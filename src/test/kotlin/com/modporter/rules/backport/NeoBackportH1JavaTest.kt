@@ -234,6 +234,56 @@ class NeoBackportH1JavaTest {
         }
     }
 
+    @Test fun propertyProofUsesTheInvokedDeclarationRegardlessOfOverloadOrder() {
+        init(entryWithRegistry())
+        val (registry, original) = itemRegistry()
+        val recipe = ownedRecipe()
+        val untouched = Files.readString(recipe)
+        val ordinary = "private static Item.Properties properties() { return new Item.Properties().stacksTo(1); }"
+        val unknown = ordinary.replace("stacksTo(1)", "durability(13)")
+        for (parameter in listOf("int n", "int... n")) {
+            for (invokedFirst in listOf(false, true)) {
+                fun source(invoked: String, overload: String): String {
+                    val other = overload.replace("properties()", "properties($parameter)")
+                    val pair = if (invokedFirst) "$invoked\n    $other" else "$other\n    $invoked"
+                    return original.replace(ordinary, pair).also { assertTrue(it != original) }
+                }
+                val unsupported = source(unknown, ordinary)
+                Files.writeString(registry, unsupported)
+                val held = developerPlan()
+                assertTrue(held.java.errors.any { "not a fresh ordinary Item.Properties" in it })
+                assertTrue(held.java.changes.none { "item-factory" in it.ruleId })
+                assertTrue(held.recipeResultIdentity == null)
+                assertEquals(unsupported, Files.readString(registry))
+
+                val supported = source(ordinary, unknown)
+                Files.writeString(registry, supported)
+                val plan = developerPlan()
+                assertTrue(plan.java.errors.isEmpty(), plan.java.errors.toString())
+                val edited = plan.java.changes.single { it.file == registry }
+                assertEquals(supported.replace("Identifier", "ResourceLocation")
+                    .replace(".setId(ResourceKey.create(Registries.ITEM, id)).useItemDescriptionPrefix()", ""), edited.after)
+                val witness = requireNotNull(plan.recipeResultIdentity)
+                witness.checkStage(root)
+                witness.checkPlannedEdit(registry, supported, edited.after)
+                assertTrue(NeoBackport1211RecipePass(witness).analyze(root).errors.isEmpty())
+                assertTrue(NeoBackport1211RecipePass().analyze(root).errors.single().contains("result: sample:prism"))
+                assertEquals(supported, Files.readString(registry))
+                assertEquals(untouched, Files.readString(recipe))
+            }
+        }
+    }
+
+    @Test fun conflictingZeroArgumentDeclarationsCannotMintAnItemProof() {
+        init(entryWithRegistry())
+        val (registry, source) = itemRegistry("private static Object properties() { return null; }")
+        val plan = developerPlan()
+        assertTrue(plan.java.errors.any { "zero-argument properties supplier" in it })
+        assertTrue(plan.java.changes.none { "item-factory" in it.ruleId })
+        assertTrue(plan.recipeResultIdentity == null)
+        assertEquals(source, Files.readString(registry))
+    }
+
     @Test fun itemRegistrationAmbiguityAndUnknownConstructorDoNotAdvance() {
         init(entryWithRegistry())
         val (registry, alias) = itemRegistry("static Object unknown() { return ITEMS; }")

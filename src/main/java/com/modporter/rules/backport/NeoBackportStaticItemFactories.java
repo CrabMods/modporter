@@ -163,8 +163,7 @@ final class NeoBackportStaticItemFactories {
             check(props.isMethodCallExpr(),"unproved properties supplier");
             var p=props.asMethodCallExpr();
             check(p.getScope().isEmpty() && p.getArguments().isEmpty(),"unproved properties supplier");
-            var property=one(declaration.getMethodsByName(p.getNameAsString()), m->m.isStatic() && m.getParameters().isEmpty() &&
-                m.getBody().isPresent() && m.getType().asString().equals("Item.Properties"),"authored zero-argument properties supplier");
+            var property=propertySupplier(declaration,p.getNameAsString());
             result.add(new ItemBinding(namespace+":"+local,v.getNameAsString(),exactFactory,items,property.getNameAsString(),
                 obj.getArguments().stream().skip(1).map(Object::toString).toList(),v.getBegin().orElseThrow().line));
         }
@@ -295,7 +294,7 @@ final class NeoBackportStaticItemFactories {
                 hold.add(item.itemId());
                 continue;
             }
-            var p=registry.getMethodsByName(item.propertiesFactory()).get(0);
+            var p=propertySupplier(registry,item.propertiesFactory());
             check(p.getTypeParameters().isEmpty() && !p.isNative() && !p.isSynchronized() &&
                 p.getBody().orElseThrow().getStatements().size()==1 &&
                 p.getBody().orElseThrow().getStatement(0).isReturnStmt() &&
@@ -437,6 +436,17 @@ final class NeoBackportStaticItemFactories {
         return call.getNameAsString().equals("fireResistant") && call.getArguments().isEmpty() ||
             call.getNameAsString().equals("stacksTo") && call.getArguments().size()==1 &&
             call.getArgument(0).isIntegerLiteralExpr() && call.getArgument(0).toString().equals("1");
+    }
+
+    // An unqualified no-argument call binds the fixed-arity declaration, not
+    // the first same-name overload in source order (including a varargs one).
+    // Use precisely the same binding for the witness and the builder body.
+    private static MethodDeclaration propertySupplier(ClassOrInterfaceDeclaration owner, String name) {
+        var method=one(owner.getMethodsByName(name), m->m.getParameters().isEmpty(),
+            "one zero-argument properties supplier");
+        check(method.isStatic() && method.getBody().isPresent() && method.getType().asString().equals("Item.Properties"),
+            "authored zero-argument properties supplier");
+        return method;
     }
 
     private static String fullyBoundType(String source, CompilationUnit u, Map<String,List<ClassOrInterfaceDeclaration>> types) {
