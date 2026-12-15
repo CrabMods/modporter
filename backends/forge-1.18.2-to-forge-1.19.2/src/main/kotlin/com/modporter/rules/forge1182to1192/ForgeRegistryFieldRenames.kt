@@ -24,6 +24,7 @@ import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.type.ClassOrInterfaceType
+import com.github.javaparser.ast.type.PrimitiveType
 import com.github.javaparser.ast.type.TypeParameter
 import com.github.javaparser.ast.type.WildcardType
 import com.modporter.core.pipeline.Change
@@ -290,8 +291,6 @@ internal class ForgeRegistryFieldRenames private constructor(
         if (input == null && method.parameters.isNotEmpty()) return false
         if (method.receiverParameter.isPresent ||
             method.typeParameters.isNotEmpty() || owner.typeParameters.isNotEmpty()) return false
-        val result = method.type as? ClassOrInterfaceType ?: return false
-        val item = result.typeArguments.orElse(null)?.singleOrNull() as? ClassOrInterfaceType ?: return false
         val payload = when (handle) {
             "ENTITIES" -> "net.minecraft.world.entity.EntityType"
             "BLOCK_ENTITIES" -> "net.minecraft.world.level.block.entity.BlockEntityType"
@@ -317,7 +316,20 @@ internal class ForgeRegistryFieldRenames private constructor(
             val wrapped = type.typeArguments.orElse(null)?.singleOrNull() as? ClassOrInterfaceType ?: return false
             return stock(type, wrapper) && value(wrapped)
         }
+        // Registry metadata belongs to IForgeRegistry itself, not to any value.
+        // Keep the native nullable default and the emptiness query unchanged.
+        if (operation == "isEmpty") {
+            val result = method.type as? PrimitiveType ?: return false
+            return result.annotations.isEmpty() && result.type == PrimitiveType.Primitive.BOOLEAN
+        }
+        val result = method.type as? ClassOrInterfaceType ?: return false
+        if (operation == "getRegistryName" || operation == "getDefaultKey") {
+            return result.typeArguments.isEmpty && stock(result, "net.minecraft.resources.ResourceLocation")
+        }
+        val item = result.typeArguments.orElse(null)?.singleOrNull() as? ClassOrInterfaceType ?: return false
         return when (operation) {
+            "getRegistryKey" -> stock(result, "net.minecraft.resources.ResourceKey") &&
+                wrapsValue(item, "net.minecraft.core.Registry")
             // Name, typed key and value use different native lookup paths.
             // Preserve the precise overload and the Optional, including absence.
             "getHolder" -> {

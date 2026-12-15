@@ -573,6 +573,112 @@ class ForgeRegistryStaticReferencesTest {
         }
     }
 
+    private val metadata = """
+        package orchard;
+
+        import static net.minecraftforge.registries.ForgeRegistries.ENTITIES;
+        import static net.minecraftforge.registries.ForgeRegistries.BLOCK_ENTITIES;
+        import net.minecraft.core.Registry;
+        import net.minecraft.resources.ResourceKey;
+        import net.minecraft.resources.ResourceLocation;
+        import net.minecraft.world.entity.EntityType;
+        import net.minecraft.world.level.block.entity.BlockEntityType;
+
+        public final class RegistryInfo {
+            public static ResourceKey<Registry<EntityType<?>>> entityKey() {
+                return ENTITIES.getRegistryKey();
+            }
+
+            public static ResourceKey<Registry<BlockEntityType<?>>> blockKey() {
+                return BLOCK_ENTITIES.getRegistryKey();
+            }
+
+            public static ResourceLocation entityName() {
+                return ENTITIES.getRegistryName();
+            }
+
+            public static ResourceLocation blockName() {
+                return BLOCK_ENTITIES.getRegistryName();
+            }
+
+            public static ResourceLocation entityDefault() {
+                return ENTITIES.getDefaultKey();
+            }
+
+            public static ResourceLocation blockDefault() {
+                return BLOCK_ENTITIES.getDefaultKey();
+            }
+
+            public static boolean noEntities() {
+                return ENTITIES.isEmpty();
+            }
+
+            public static boolean noBlockEntities() {
+                return BLOCK_ENTITIES.isEmpty();
+            }
+        }
+    """.trimIndent() + "\n"
+
+    private fun metadataRoute(text: String) {
+        val after = text.replace("BLOCK_ENTITIES", "BLOCK_ENTITY_TYPES").replace("ENTITIES", "ENTITY_TYPES")
+        route("RegistryInfo", text, after, listOf(3, 4, 13, 17, 21, 25, 29, 33, 37, 41),
+            List(10) { if (it % 2 == 0) "ENTITIES" else "BLOCK_ENTITIES" })
+    }
+
+    private fun holdMetadata(text: String) = hold(text, "orchard/RegistryInfo")
+
+    @Test fun registryKeyNameDefaultAndEmptyRemainIndependentReads() = metadataRoute(metadata)
+
+    @Test fun metadataCallsDoNotCreateImplicitFallbacksOrReformatTrivia() {
+        metadataRoute(metadata.replace(".getDefaultKey()", " /* native */ .getDefaultKey(/* nullable */)")
+            .replace(".isEmpty()", ".isEmpty( /* native */ )").replace("\n", "\r\n"))
+    }
+
+    @Test fun wrappingTheNullableDefaultHoldsTheWholeUnit() {
+        holdMetadata(metadata.replace("ResourceLocation blockDefault()", "java.util.Optional<ResourceLocation> blockDefault()")
+            .replace("return BLOCK_ENTITIES.getDefaultKey();", "return java.util.Optional.ofNullable(BLOCK_ENTITIES.getDefaultKey());"))
+        holdMetadata(metadata.replace("ENTITIES.getRegistryName();", "ENTITIES.getRegistryKey().location();"))
+        holdMetadata(metadata.replace("return ENTITIES.isEmpty();", "return !ENTITIES.isEmpty();"))
+        holdMetadata(metadata.replace("return ENTITIES.getDefaultKey();", "mark(); return ENTITIES.getDefaultKey();"))
+    }
+
+    @Test fun nativeMetadataHasExactResultTypesAndNoArguments() {
+        for (type in listOf("Registry<EntityType<?>>", "ResourceKey<EntityType<?>>", "ResourceKey",
+            "ResourceKey<Registry>", "ResourceKey<Registry<BlockEntityType<?>>>", "ResourceKey<Registry<?>>")) {
+            holdMetadata(metadata.replace("ResourceKey<Registry<EntityType<?>>> entityKey", "$type entityKey"))
+        }
+        holdMetadata(metadata.replace("boolean noEntities()", "Boolean noEntities()"))
+        holdMetadata(metadata.replace("ResourceLocation entityName()", "Object entityName()"))
+        holdMetadata(metadata.replace("ResourceLocation blockDefault()", "Object blockDefault()"))
+        holdMetadata(metadata.replace("entityName()", "entityName(int ignored)"))
+        holdMetadata(metadata.replace("ENTITIES.getRegistryName()", "ENTITIES.getRegistryName(null)"))
+        holdMetadata(metadata.replace("ENTITIES.getRegistryKey()", "ENTITIES.getRegistrySuperType()"))
+    }
+
+    @Test fun metadataReliesOnTheOriginalTypesNotJustTheirSimpleNames() {
+        for (type in listOf("net.minecraft.core.Registry", "net.minecraft.resources.ResourceLocation",
+            "net.minecraft.resources.ResourceKey", "net.minecraft.world.entity.EntityType",
+            "net.minecraft.world.level.block.entity.BlockEntityType")) {
+            holdMetadata(metadata.replace("import $type;", "import local.${type.substringAfterLast('.')};"))
+        }
+        holdMetadata(metadata.replace("class RegistryInfo", "class RegistryInfo<Registry>"))
+        holdMetadata(metadata.replace("static ResourceLocation entityName", "static <T> ResourceLocation entityName"))
+    }
+
+    @Test fun generatedOwnersCannotSupplyMetadataContracts() {
+        val owner = project.resolve("src/generated/java/mapped/Owner.java")
+        Files.createDirectories(owner.parent)
+        for (declaration in listOf(
+            "package net.minecraftforge.registries; interface IForgeRegistry<T> {}",
+            "package net.minecraft.core; class Registry<T> {}",
+            "package net.minecraft.resources; class ResourceLocation {}"
+        )) {
+            Files.writeString(owner, declaration)
+            holdMetadata(metadata)
+            assertEquals(declaration, Files.readString(owner))
+        }
+    }
+
     @Test fun restrictedAndAttributedSelectionsDoNotAcquireDirectImports() {
         val profiles = listOf(
             ForgeRegistryFieldRenames(),
@@ -580,7 +686,8 @@ class ForgeRegistryStaticReferencesTest {
             ForgeRegistryFieldRenames(ForgeNamedResourceContracts("", registeredEntityNames = true)),
         )
         for ((name, source) in listOf("RegistryLookup" to lookup, "RegistryPresence" to presence,
-                "RegistryIdentity" to identity, "RegistryViews" to views, "RegistryHolders" to holders)) {
+                "RegistryIdentity" to identity, "RegistryViews" to views,
+                "RegistryHolders" to holders, "RegistryInfo" to metadata)) {
             val file = write(source, "orchard/$name")
             for (pass in profiles) {
                 val preview = pass.analyze(project)
