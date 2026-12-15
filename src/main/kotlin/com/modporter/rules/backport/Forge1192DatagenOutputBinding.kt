@@ -385,9 +385,10 @@ internal object Forge1192DatagenOutputBinding {
                 }) return false
             expression.variables.singleOrNull() ?: return false
         }
-        val index = declarations.indexOfFirst { it.nameAsString == flag.nameAsString }
-        if (index != 0 && index != inputCount) return false
-        val capture = declarations[index]
+        // The flag can be interleaved with the other locals. Exclude it only
+        // from the getter proof, never from the source: the value is sampled
+        // in place and every addProvider argument stays eager.
+        val capture = declarations.singleOrNull { it.nameAsString == flag.nameAsString } ?: return false
         val init = capture.initializer.orElse(null) as? MethodCallExpr ?: return false
         if ((!capture.type.isVarType && capture.typeAsString != "boolean") ||
             (init.scope.orElse(null) as? NameExpr)?.nameAsString != event ||
@@ -639,8 +640,14 @@ internal object Forge1192DatagenOutputBinding {
         }
         // An inline cast selects the event API, not the identity of the event.
         // A nested owner may inherit its own type with the same simple name.
-        if (!receiverCast(method, scope, sdk)) return false
-        var child: Node = call
+        return receiverCast(method, scope, sdk) && sameReceiverOwner(method, call)
+    }
+
+    // A lexical block (also a lambda body) does not introduce a member type.
+    // Prove the owner of the declaration too: a local inside an anonymous
+    // initializer may bind a member inherited by that initializer.
+    private fun sameReceiverOwner(method: MethodDeclaration, node: Node): Boolean {
+        var child = node
         while (true) {
             val parent = child.parentNode.orElse(null) ?: return false
             if (parent === method) return true
@@ -706,13 +713,13 @@ internal object Forge1192DatagenOutputBinding {
                             // this name. A single SDK import and no inherited member type
                             // prove the explicit receiver's API, not its value or origin.
                             // This only holds a surviving getter; never replace the factory.
-                            if (owner == sdk.substringAfterLast('.') && (!event || parent === method.body.orElse(null)) &&
-                                receiverHost(method) != null) return true
+                            if (owner == sdk.substringAfterLast('.') && receiverHost(method) != null &&
+                                (!event || sameReceiverOwner(method, parent))) return true
                         }
                         var source = variable.initializer.orElse(null) ?: return false
                         while (source.isEnclosedExpr) source = source.asEnclosedExpr().inner
-                        if (variable.type.isVarType && parent === method.body.orElse(null) &&
-                            receiverCast(method, source, sdk)) return true
+                        if (variable.type.isVarType && receiverCast(method, source, sdk) &&
+                            sameReceiverOwner(method, parent)) return true
                         if (!event && eventGenerator(method, source)) return true
                         sought = (source as? NameExpr)?.nameAsString ?: return false
                     }

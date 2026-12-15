@@ -5112,8 +5112,8 @@ class Forge1192DatagenOutputBindingTest {
         checkTypedGetter(withReference(typedGroup, "$narrowedEvent $reads"), false)
     }
 
-    private fun betweenClientReads(source: String, afterOutput: Boolean): String {
-        val flag = source.lines().single { it.endsWith(" enabled = request.includeClient();") }
+    private fun betweenClientReads(source: String, afterOutput: Boolean, local: String = "enabled"): String {
+        val flag = source.lines().single { it.endsWith(" $local = request.includeClient();") }
         val getter = if (afterOutput) " = producer.getPackOutput();" else " = request.getGenerator();"
         val anchor = source.lines().single { it.endsWith(getter) }
         val moved = source.replace("$flag\n", "").replace(anchor, "$anchor\n$flag")
@@ -5239,5 +5239,123 @@ class Forge1192DatagenOutputBindingTest {
         val body = "Object client = new ClientNames() { Object selected = new ClientNames.GatherDataEvent(); " +
             "$inlineCall $inlineReference };"
         checkTypedGetter(withReference(peerGeneratorGroup, body), false)
+    }
+
+    @Test fun anEagerTranslatorSamplesItsClientFlagAfterTheGenerator() {
+        for (late in listOf(false, true)) immutableBranch(listOf(2, 0, 0)) {
+            betweenClientReads(savedClientWriter(false, late), false, "register")
+        }
+    }
+
+    @Test fun eagerSoundsKeepTheClientDecisionOnTheSameSideOfTheOutput() {
+        for (after in listOf(false, true)) immutableBranch(listOf(0, 2, 0)) {
+            betweenClientReads(savedClientWriter(true, after), after, "register")
+        }
+    }
+
+    @Test fun anInterleavedFlagStaysEagerAcrossBothWriterPasses() {
+        for (first in listOf(false, true)) immutableBranch(listOf(2, 2, 0)) {
+            val source = betweenClientReads(savedPair(first), first, "enable")
+            pairedProject(source)
+            source
+        }
+    }
+
+    @Test fun threeEagerWritersStillConsumeOneInterleavedDecision() {
+        for (after in listOf(false, true)) immutableBranch(listOf(6, 0, 0)) {
+            val order = listOf(labelCall, stateCall, itemCall)
+            betweenClientReads(savedItemProject(if (after) order.reversed() else order, after), after)
+        }
+    }
+
+    @Test fun aSavedServerDecisionCannotStandInForTheEagerClientFlag() {
+        val source = betweenClientReads(savedPair(true), true, "enable")
+        val bad = source.replace("request.includeClient()", "request.includeServer()")
+        assertTrue(bad != source)
+        pairedHold(inferredClient(finalInputs(bad)))
+    }
+
+    @Test fun anUnrelatedReadStillBlocksAllEagerModelWriters() {
+        val source = betweenClientReads(savedItemProject(listOf(labelCall, stateCall, itemCall), false), false)
+        val extra = withReference(source, "boolean observed = enabled;")
+        inferredBlocked(inferredClient(finalInputs(extra)))
+    }
+
+    @Test fun neitherBoxingNorInvertingAnEagerDecisionIsAuthorized() {
+        val source = inferredClient(finalInputs(betweenClientReads(savedClientWriter(false, false), false, "register")))
+        for (bad in listOf(source.replace("final boolean register", "final Boolean register"),
+            source.replace("request.includeClient()", "!request.includeClient()"))) {
+            assertTrue(bad != source)
+            inferredBlocked(bad)
+        }
+    }
+
+    @Test fun theInterleavedFlagCannotHideAnotherPackReader() {
+        val source = betweenClientReads(savedPair(false), true, "enable")
+        val retained = withReference(source, "java.util.function.Supplier<?> witness = pack::toString;")
+        pairedHold(inferredClient(finalInputs(retained)))
+    }
+
+    private val observedEvent = "final var observedEvent = (GatherDataEvent) selected;"
+    private val observedCall = "Object sample = observedEvent.getGenerator().getPackOutput();"
+    private val observedRef = "java.util.function.Supplier<?> ref = observedEvent.getGenerator()::getPackOutput;"
+
+    private fun nestedEvent(use: String, declaration: String = observedEvent): String =
+        "Object selected = request; if (selected != null) { $declaration $use }"
+
+    @Test fun aBlockLocalEventCastStillSelectsTheGeneratorApi() {
+        checkTypedGetter(withReference(typedGroup, nestedEvent(observedCall)), true)
+    }
+
+    @Test fun aBlockLocalMayBindTheExtraGetterAsAMethodReference() {
+        val (_, source) = nativeClientProvider(false)
+        for (text in listOf(source, inferredClient(source)))
+            getterHeld(withReference(text, nestedEvent(observedRef)))
+    }
+
+    @Test fun theExplicitEventTypeStillSelectsTheStockMemberInABlock() {
+        val declared = observedEvent.replace("final var", "GatherDataEvent")
+        checkTypedGetter(withReference(typedGroup, nestedEvent(observedCall, declared)), true)
+    }
+
+    @Test fun aLambdaBlockMayCaptureTheSameReceiverInAnAdditionalLocal() {
+        val copy = "final var again = observedEvent; " + observedCall.replace("observedEvent", "again")
+        val task = "Runnable task = () -> { " + nestedEvent(copy) + " };"
+        checkTypedGetter(withReference(typedGroup, task), true)
+    }
+
+    @Test fun aBlockLocalSoundReferenceCannotKeepAnUnknownReceiverGetter() {
+        chimes()
+        getterHeld(withReference(soundLauncher, nestedEvent(observedRef)), Forge1192SoundDefinitionsDatagen)
+    }
+
+    @Test fun aNestedProjectCastKeepsItsOwnTwoMethods() {
+        val block = nestedEvent("$observedCall $observedRef").replace("= request;", "= new Register();")
+            .replace("(GatherDataEvent)", "(Register)")
+        assertTrue("GatherDataEvent" !in block)
+        checkTypedGetter(withReference(peerGeneratorGroup, block), false)
+    }
+
+    @Test fun anotherMethodOnTheNestedGeneratorIsNotTheMissingOutput() {
+        val block = nestedEvent("$observedCall $observedRef").replace("getPackOutput", "toString")
+        assertTrue("getPackOutput" !in block)
+        checkTypedGetter(withReference(typedGroup, block), false)
+    }
+
+    @Test fun aBlockInAnAnonymousInitializerCanInheritADifferentEventType() {
+        java("EventNames", """
+            package sample;
+            public class EventNames {
+                public static class GatherDataEvent {
+                    public Register getGenerator() { return new Register(); }
+                }
+            }
+        """.trimIndent())
+        for (decl in listOf(observedEvent, observedEvent.replace("final var", "GatherDataEvent"))) {
+            val init = nestedEvent("$observedCall $observedRef", decl)
+                .replace("= request;", "= new EventNames.GatherDataEvent();")
+            val source = "Object other = new EventNames() { { $init } };"
+            checkTypedGetter(withReference(peerGeneratorGroup, source), false)
+        }
     }
 }
