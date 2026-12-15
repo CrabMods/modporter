@@ -6735,4 +6735,65 @@ class Forge1192DatagenOutputBindingTest {
     @Test fun aMethodNamedLikeTheSectionDoesNotClaimItsValue() {
         writerSignature(argumentWithOwner("static int PackMetadataSection() { return 1; }"), "")
     }
+
+    private fun mixedFactory(flag: String) = inferMetadataFactory(nativeMetadataFactory(directArgument(flag)))
+
+    @Test fun anExplicitMetadataOutputCanFollowALocalGeneratorWithFalseSelection() {
+        verifyInferredMetadata(mixedFactory("false"))
+    }
+
+    @Test fun anExplicitMetadataOutputKeepsClientSelectionAfterConstruction() {
+        verifyInferredMetadata(mixedFactory("event.includeClient()").replace("Component.literal", "Component.translatable"))
+    }
+
+    @Test fun theMixedMetadataPairPreservesServerAndTrueArguments() {
+        for (flag in listOf("true", "event.includeServer()")) verifyInferredMetadata(mixedFactory(flag))
+    }
+
+    @Test fun mixedMetadataRequiresTheRealEventAndGeneratorRoot() {
+        val source = mixedFactory("true")
+        blocked(source.replace("event.getGenerator()", "other.getGenerator()"))
+        blocked(source.replace("var factory = event.getGenerator();", "var owner = event.getGenerator(); var factory = owner;"))
+        blocked(source.replace("factory.getPackOutput()", "other.getPackOutput()"))
+    }
+
+    @Test fun mixedMetadataPreservesOtherReadsAndWrites() {
+        val source = mixedFactory("false")
+        for (read in listOf("java.util.function.Supplier<String> keep = output::toString;", "Object saved = output;",
+            "Object copy = factory.getPackOutput();"))
+            blocked(source.replace("        PackMetadataGenerator meta", "        $read\n        PackMetadataGenerator meta"))
+        for (write in listOf("((factory)) = null;", "event = null;"))
+            held(Forge1192PackMetadata, source.replace("        PackMetadataGenerator meta",
+                "        $write\n        PackMetadataGenerator meta"))
+    }
+
+    @Test fun aMixedMetadataSelectorMustBeOneExactArgument() {
+        for (flag in listOf("!event.includeServer()", "event.includeClient() && event.includeServer()", "other.includeClient()"))
+            blocked(mixedFactory(flag))
+        blocked(mixedFactory("true").replace("factory.addProvider(", "factory.<String>addProvider("))
+    }
+
+    @Test fun mixedMetadataDoesNotRelocateConditionalConstruction() {
+        for (source in listOf(guarded(), guardAll(guarded())))
+            blocked(inferMetadataFactory(nativeMetadataFactory(source)))
+    }
+
+    @Test fun mixedMetadataRequiresAClosedOwnerAndTheExactOutputImport() {
+        val source = mixedFactory("false")
+        blocked(source.replace("import net.minecraft.data.PackOutput;", "import sample.PackOutput;"))
+        blocked(source.replace("class Register {", "class Register {\n    static volatile PackMetadataSection PackMetadataSection;"))
+        holdProviderSiblings(source)
+    }
+
+    @Test fun mixedMetadataRejectsUnverifiedSourceRoots() {
+        val source = mixedFactory("true")
+        val build = root.resolve("build.gradle")
+        build.writeText(build.readText() + "sourceSets.main.java.srcDir 'other/java'\n")
+        blocked(source)
+    }
+
+    @Test fun theMixedMetadataProofDoesNotAllowVirtualGeneratorEffects() {
+        java("MeasuredEvent", measuredLootEvent)
+        clientSelectionHeld(mixedFactory("false"), Forge1192PackMetadata)
+    }
 }

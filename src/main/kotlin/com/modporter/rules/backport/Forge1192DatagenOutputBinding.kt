@@ -920,6 +920,14 @@ internal object Forge1192DatagenOutputBinding {
     ): Boolean = use.arguments.size == 1 && output?.type?.isVarType == true &&
         stableInputs(method, use, generator, output, emptyArray())
 
+    // A metadata provider can also take a typed output from an inferred
+    // event generator. Keep that combination opt-in, not part of stable().
+    fun stableMetadataFactory(
+        method: MethodDeclaration, use: ObjectCreationExpr, generator: VariableDeclarator, output: VariableDeclarator
+    ): Boolean = use.type.asString() == "PackMetadataGenerator" && use.arguments.size == 1 &&
+        output.typeAsString == "PackOutput" && generator.type.isVarType &&
+        stableInputs(method, use, generator, output, emptyArray(), metadataFactory = true)
+
     // Keep declarations in their real arm. Never flatten a gated getter into the method body.
     fun stableTagArm(
         method: MethodDeclaration, use: ObjectCreationExpr, generator: VariableDeclarator?,
@@ -929,12 +937,13 @@ internal object Forge1192DatagenOutputBinding {
 
     private fun stableInputs(
         method: MethodDeclaration, use: Node, generator: VariableDeclarator?, output: VariableDeclarator?,
-        companions: Array<out VariableDeclarator?>, body: BlockStmt? = method.body.orElse(null)
+        companions: Array<out VariableDeclarator?>, body: BlockStmt? = method.body.orElse(null),
+        metadataFactory: Boolean = false
     ): Boolean {
         if (body == null) return false
         val event = method.parameters.singleOrNull()?.takeIf { it.typeAsString == "GatherDataEvent" } ?: return false
         if (generator == null || output == null || companions.any { it == null }) return false
-        val inferredGenerator = output.type.isVarType && generator.type.isVarType
+        val inferredGenerator = (output.type.isVarType || metadataFactory) && generator.type.isVarType
         if ((!inferredGenerator && generator.typeAsString != "DataGenerator") ||
             generator.initializer.orElse(null)?.toString() != event.nameAsString + ".getGenerator()" ||
             output.initializer.orElse(null)?.toString() != generator.nameAsString + ".getPackOutput()") return false
