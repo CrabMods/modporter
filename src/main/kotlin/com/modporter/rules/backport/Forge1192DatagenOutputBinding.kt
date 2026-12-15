@@ -815,7 +815,9 @@ internal object Forge1192DatagenOutputBinding {
     // Another call on the typed event returns a DataGenerator, not necessarily
     // the same instance. Only use this fact to diagnose the missing member:
     // never substitute the first generator or elide the second event read.
-    private fun eventGenerator(root: Path, method: MethodDeclaration, receiver: Expression): Boolean {
+    private fun eventGenerator(
+        root: Path, method: MethodDeclaration, receiver: Expression, allowChoice: Boolean = true
+    ): Boolean {
         val call = receiver as? MethodCallExpr ?: return false
         if (call.nameAsString != "getGenerator" || call.arguments.isNotEmpty() || call.typeArguments.isPresent)
             return false
@@ -823,10 +825,14 @@ internal object Forge1192DatagenOutputBinding {
         val event = method.parameters.singleOrNull() ?: return false
         if (event.isVarArgs || event.typeAsString != "GatherDataEvent") return false
         val sdk = "net.minecraftforge.data.event.GatherDataEvent"
-        if (scope is NameExpr) {
+        if (scope is NameExpr || scope is ConditionalExpr) {
             val unit = method.findCompilationUnit().orElse(null) ?: return false
             if (unit.imports.none { !it.isStatic && !it.isAsterisk && it.nameAsString == sdk }) return false
-            return usesReceiverApi(root, method, event.name, scope.nameAsString, call, allowChoice = false)
+            // Spend the same single choice on the event or on the generator.
+            // Selecting an event does not establish which generator it returns.
+            if (scope is ConditionalExpr)
+                return allowChoice && selectedReceiverApi(root, method, event.name, scope)
+            return usesReceiverApi(root, method, event.name, scope.asNameExpr().nameAsString, call, allowChoice)
         }
         // An inline cast selects the event API, not the identity of the event.
         // A nested owner may inherit its own type with the same simple name.
@@ -1021,7 +1027,8 @@ internal object Forge1192DatagenOutputBinding {
             val input = receiverSource(root, method, arm)
             if (input is NameExpr)
                 return usesReceiverApi(root, method, origin, input.nameAsString, input, allowChoice = false)
-            return typedReceiver(root, method, input, sdk) || (!event && eventGenerator(root, method, input))
+            return typedReceiver(root, method, input, sdk) ||
+                (!event && eventGenerator(root, method, input, allowChoice = false))
         }
         return stock(choice.thenExpr) && stock(choice.elseExpr)
     }
@@ -1096,7 +1103,7 @@ internal object Forge1192DatagenOutputBinding {
                             return selectedReceiverApi(root, method, origin, source)
                         if (variable.type.isVarType && typedReceiver(root, method, source, sdk) &&
                             sameReceiverOwner(method, parent)) return true
-                        if (!event && eventGenerator(root, method, source)) return true
+                        if (!event && eventGenerator(root, method, source, allowChoice)) return true
                         sought = (source as? NameExpr)?.nameAsString ?: return false
                     }
                 }

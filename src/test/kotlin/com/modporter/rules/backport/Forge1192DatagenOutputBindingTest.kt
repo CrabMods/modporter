@@ -9879,4 +9879,94 @@ class Forge1192DatagenOutputBindingTest {
                 input.replace("gen.addProvider(true,", "gen.addProvider(event.includeServer(),"))
         }
     }
+
+    private val eventCopies = "final var left = event; final var right = left;"
+    private val acquireSelected = "$generatorChoice.getGenerator()"
+    private val saveEvent = "final var branch = $generatorChoice;"
+    private val acquireSaved = "branch.getGenerator()"
+
+    @Test fun aGeneratorFromASelectedEventRetainsTheStockInvocation() {
+        heldQualifiedObservation("$eventCopies ${checkedInvocation(acquireSelected)}", false)
+    }
+
+    @Test fun aGeneratorFromASelectedEventRetainsTheStockReference() {
+        heldQualifiedObservation("$eventCopies ${checkedBoundReference(acquireSelected)}", true)
+    }
+
+    @Test fun aSelectedEventLocalCannotHideASecondGeneratorRead() {
+        heldQualifiedObservation("$eventCopies $saveEvent ${checkedInvocation(acquireSaved)}", false)
+    }
+
+    @Test fun aSelectedEventLocalCannotHideABoundGeneratorRead() {
+        heldQualifiedObservation("$eventCopies $saveEvent ${checkedBoundReference(acquireSaved)}", true)
+    }
+
+    @Test fun aCopyOfASelectedEventStillAcquiresAStockGenerator() {
+        val reads = "var chosen = branch; var mirror = chosen.getGenerator(); $aliasRead"
+        heldQualifiedObservation("$eventCopies $saveEvent $reads", false)
+    }
+
+    @Test fun aCopyOfTheAcquiredGeneratorStillBindsTheStockReference() {
+        val reads = "var producer = $acquireSelected; var mirror = producer; $aliasRef"
+        heldQualifiedObservation("$eventCopies $reads", true)
+    }
+
+    @Test fun aCheckedEventChoiceRetainsTheGeneratorCall() {
+        val checked = "java.util.Objects.requireNonNull($generatorChoice).getGenerator()"
+        heldQualifiedObservation("$eventCopies ${checkedInvocation(checked)}", false)
+    }
+
+    @Test fun checkedEventOperandsRetainTheBoundGeneratorRead() {
+        val receiver = "(event.includeServer() ? Objects.requireNonNull(left) : right).getGenerator()"
+        heldQualifiedObservation("$eventCopies ${checkedBoundReference(receiver)}", true, importedObjects = true)
+    }
+
+    @Test fun typedEventChoicesDoNotHaveToProveTheSameEventIdentity() {
+        val cast = "(net.minecraftforge.data.event.GatherDataEvent) candidate"
+        val receiver = "(event.includeClient() ? (GatherDataEvent) candidate : $cast).getGenerator()"
+        heldQualifiedObservation("Object candidate = event; ${checkedInvocation(receiver)}", false)
+    }
+
+    @Test fun aDeferredReadAlsoSeesTheSelectedEventApi() {
+        val body = checkedBoundReference(acquireSaved)
+        heldQualifiedObservation("$eventCopies $saveEvent Runnable later = () -> { $body };", true)
+    }
+
+    private fun observedProjectEvents(): String {
+        projectGeneratorChoices()
+        java("ObservedEvent", """
+            package sample;
+            public final class ObservedEvent {
+                public int reads;
+                public sample.shadow.DataGenerator getGenerator() {
+                    reads++;
+                    return new sample.shadow.DataGenerator();
+                }
+            }
+        """)
+        return "final var left = new ObservedEvent(); final var right = new ObservedEvent();"
+    }
+
+    private fun checkSelectedAcquisition(observation: String) {
+        checkInlineVersionMap(withQualifiedObservation(argumentMetadata(), observation))
+        assertTrue(observation in root.resolve("src/main/java/sample/Register.java").readText())
+    }
+
+    @Test fun choosingAProjectEventDoesNotBanItsGeneratorCalls() {
+        checkSelectedAcquisition("${observedProjectEvents()} ${checkedInvocation(acquireSelected)}")
+    }
+
+    @Test fun choosingAProjectEventDoesNotBanItsBoundGeneratorReads() {
+        checkSelectedAcquisition("${observedProjectEvents()} ${checkedBoundReference(acquireSelected)}")
+    }
+
+    @Test fun acquiringFromAStoredProjectChoicePreservesBothObservations() {
+        val reads = "${checkedInvocation(acquireSaved)} ${checkedBoundReference(acquireSaved)}"
+        checkSelectedAcquisition("${observedProjectEvents()} $saveEvent $reads")
+    }
+
+    @Test fun selectingAStockEventDoesNotBanOtherGeneratorMembers() {
+        val reads = "${checkedInvocation(acquireSelected)} ${checkedBoundReference(acquireSelected)}"
+        checkSelectedAcquisition("$eventCopies $reads".replace("getPackOutput", "toString"))
+    }
 }
