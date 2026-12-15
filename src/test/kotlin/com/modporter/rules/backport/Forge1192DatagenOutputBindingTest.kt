@@ -10072,14 +10072,18 @@ class Forge1192DatagenOutputBindingTest {
     }
 
     private fun comparedServerTag(
-        source: String, predicate: String, entity: Boolean, paired: Boolean = false
+        source: String, predicate: String, entity: Boolean, paired: Boolean = false, saved: String? = null
     ) {
         val control = if (paired) guardedTagPair(source, true) else moveWholeServerArm(source, entity)
         if (entity || paired) java("AmbientTags", ambientWriter)
         if (!entity || paired) fluidWriter()
         val launcher = if (paired) oneTagPairGate(twoTagRegistrations(source, true))
             else wholeServerArm(if (entity) ambientLauncher(source) else source)
-        fun compared(text: String) = text.replace("if (event.includeServer())", "if ($predicate)")
+        fun compared(text: String) = if (saved == null) {
+            text.replace("if (event.includeServer())", "if ($predicate)")
+        } else {
+            sampledServer(text, saved).replace("if (active)", "if ($predicate)")
+        }
         val file = java("Register", compared(launcher))
         val before = Forge1192DatagenSourcePass.readSources(root)
         val passes = listOf(Forge1192BuiltinTagsDatagen, Forge1192DataProviders)
@@ -10180,5 +10184,87 @@ class Forge1192DatagenOutputBindingTest {
         val text = wholeLoot(inferredClient(lootLauncher)).replace("request.includeServer()", "false != request.includeServer()")
         val other = "java.util.function.Supplier<String> retained = pack::toString;"
         inferredBlocked(withReference(text, other), Forge1192LootModifierDatagen)
+    }
+
+    @Test fun groupedPrimitiveKeepsItsDecisionAheadOfTheTagInputs() {
+        comparedServerTag(typedFluid, "((active))", true, saved = "boolean")
+    }
+
+    @Test fun comparisonOfASingleSavedReadDoesNotSampleTheEventAgain() {
+        comparedServerTag(inferredPair, "(true) == (active)", false, saved = "final var")
+    }
+
+    @Test fun anInferredFluidArmCanTestItsSampleAgainstFalse() {
+        comparedServerTag(inferRemaining(inferredPair), "((active)) != false", false, saved = "final var")
+    }
+
+    @Test fun comparedPrimitiveCanGuardBothTagWritersInOriginalOrder() {
+        comparedServerTag(inferredPair, "false != /* keep */ active", true, paired = true, saved = "final boolean")
+    }
+
+    private fun comparedLedger(condition: String, slot: String = "final var"): String {
+        val input = inferInputs(inferredClient(lootLauncher), true, false)
+        return wholeLoot(input, slot).replace("if (include)", "if ($condition)")
+    }
+
+    @Test fun aComparedLedgerBooleanIsNotReplacedByAFreshGetter() {
+        moveLoot(comparedLedger("include == true", "boolean"))
+    }
+
+    @Test fun aLedgerMayTestItsFinalSampleOnTheRight() {
+        moveLoot(comparedLedger("false != include"))
+    }
+
+    @Test fun ledgerGroupingKeepsTheOriginalSelectorType() {
+        moveLoot(comparedLedger("((include))", "var"))
+    }
+
+    @Test fun aComparedDecisionStillNeedsAUniqueRead() {
+        ledger()
+        val pass = Forge1192LootModifierDatagen
+        inferredBlocked(comparedLedger("include && include"), pass)
+        inferredBlocked(comparedLedger("include == true")
+            .replace("addProvider(true,", "addProvider(include,"), pass)
+    }
+
+    @Test fun aWrappedSampleMustStillBePrimitive() {
+        ledger()
+        inferredBlocked(comparedLedger("include == true", "Boolean"), Forge1192LootModifierDatagen)
+    }
+
+    @Test fun aComparedSampleMayNotBeNegatedOrCombined() {
+        rejectWholeArm { source ->
+            listOf("false == active", "active != true", "!active", "active || event.includeClient()").map {
+                sampledServer(source).replace("if (active)", "if ($it)")
+            }
+        }
+    }
+
+    @Test fun aComparedLocalNeedsTheExactServerGetter() {
+        ledger()
+        val input = comparedLedger("(include) == true")
+        inferredBlocked(input.replace("request.includeServer()", "request.includeClient()"),
+            Forge1192LootModifierDatagen)
+    }
+
+    @Test fun aComparedSampleCannotBeReassignedOrReread() {
+        rejectWholeArm { source ->
+            val saved = sampledServer(source, "boolean")
+            listOf("active = false;", "boolean copy = active;").map {
+                saved.replace("if (active)", "$it\n        if (active == true)")
+            }
+        }
+    }
+
+    @Test fun aComparedDeclarationDoesNotOverrideTheLookupDispatchProof() {
+        val arm = sampledServer(wholeServerArm(inferredPair)).replace("if (active)", "if (true == active)")
+        observedLookup(arm, measuredEvent)
+    }
+
+    @Test fun aComparedLedgerDecisionCannotConsumeAnElseBranch() {
+        ledger()
+        val input = comparedLedger("false != (include)")
+            .replace("\n        }\n", "\n        } else { System.out.println(\"alternate\"); }\n")
+        inferredBlocked(input, Forge1192LootModifierDatagen)
     }
 }

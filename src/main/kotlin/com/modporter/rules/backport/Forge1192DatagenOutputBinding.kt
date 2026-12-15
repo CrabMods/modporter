@@ -198,8 +198,10 @@ internal object Forge1192DatagenOutputBinding {
     // declarations must all remain inside the original server arm.
     private data class ClientDecision(val line: ExpressionStmt, val gate: MethodCallExpr)
 
-    private fun savedIncludeCondition(body: BlockStmt, branch: IfStmt): ClientDecision? {
-        val use = branch.condition as? NameExpr ?: return null
+    private fun savedIncludeCondition(
+        body: BlockStmt, branch: IfStmt, operand: Expression = branch.condition
+    ): ClientDecision? {
+        val use = operand as? NameExpr ?: return null
         if (body.statements.lastOrNull() !== branch ||
             (branch.thenStmt !is BlockStmt && branch.thenStmt !is ExpressionStmt)) return null
         val prefix = body.statements.dropLast(1)
@@ -224,14 +226,14 @@ internal object Forge1192DatagenOutputBinding {
 
     // Recognize only the positive edge of a whole server arm. Never simplify
     // the actual predicate: grouping, comments and evaluation stay in place.
-    private fun positiveServerTest(condition: Expression): MethodCallExpr? {
+    private fun positiveServerSubject(condition: Expression): Expression? {
         fun inner(expression: Expression): Expression {
             var value = expression
             while (value.isEnclosedExpr) value = value.asEnclosedExpr().inner
             return value
         }
         val binary = inner(condition)
-        if (binary !is BinaryExpr) return binary as? MethodCallExpr
+        if (binary !is BinaryExpr) return binary
         val truth = when {
             binary.operator == BinaryExpr.Operator.EQUALS -> true
             binary.operator == BinaryExpr.Operator.NOT_EQUALS -> false
@@ -240,8 +242,8 @@ internal object Forge1192DatagenOutputBinding {
         val left = inner(binary.left)
         val right = inner(binary.right)
         return when {
-            left.isBooleanLiteralExpr && left.asBooleanLiteralExpr().value == truth -> right as? MethodCallExpr
-            right.isBooleanLiteralExpr && right.asBooleanLiteralExpr().value == truth -> left as? MethodCallExpr
+            left.isBooleanLiteralExpr && left.asBooleanLiteralExpr().value == truth -> right
+            right.isBooleanLiteralExpr && right.asBooleanLiteralExpr().value == truth -> left
             else -> null
         }
     }
@@ -253,9 +255,11 @@ internal object Forge1192DatagenOutputBinding {
         val body = method.body.orElse(null) ?: return false
         val event = method.parameters.singleOrNull()?.takeIf { it.typeAsString == "GatherDataEvent" } ?: return false
         val branch = arm.parentNode.orElse(null) as? IfStmt ?: return false
-        val gate = branch.condition as? MethodCallExpr
-            ?: (if (wholeServer) positiveServerTest(branch.condition) else null)
-            ?: (if (allowSaved) savedIncludeCondition(body, branch)?.gate else null)
+        val operand = if (wholeServer) {
+            positiveServerSubject(branch.condition) ?: return false
+        } else branch.condition
+        val gate = operand as? MethodCallExpr
+            ?: (if (allowSaved) savedIncludeCondition(body, branch, operand)?.gate else null)
             ?: return false
         val flag = call.arguments.firstOrNull() ?: return false
         return branch.parentNode.orElse(null) === body && branch.thenStmt === arm && !branch.elseStmt.isPresent &&
@@ -750,7 +754,9 @@ internal object Forge1192DatagenOutputBinding {
         val branch = body.statements.lastOrNull() as? IfStmt ?: return null
         // The only extra statement can be the condition's own primitive
         // sample. Do not admit an outer getter, a second use or an else.
-        val saved = branch.condition is NameExpr
+        // Match the actual operand node; the original decision still has
+        // to own the one primitive sample and its sole reference.
+        val saved = positiveServerSubject(branch.condition) is NameExpr
         if (body.statements.size != (if (saved) 2 else 1)) return null
         val arm = branch.thenStmt as? BlockStmt ?: return null
         val call = creation.parentNode.orElse(null) as? MethodCallExpr ?: return null
