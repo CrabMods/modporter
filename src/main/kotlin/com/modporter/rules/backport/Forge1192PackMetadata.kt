@@ -151,16 +151,15 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
             // A selector argument does not guard construction. Keep the call even
             // when the selector is false, with the original invocation order.
             val inferredCall = inferred && guard == null
-            if (inferredCall) {
-                val select = flag as? MethodCallExpr
-                if (select == null || select.nameAsString != "includeServer" ||
-                    (select.scope.orElse(null) as? NameExpr)?.nameAsString != event ||
-                    select.arguments.isNotEmpty() || select.typeArguments.isPresent || register.typeArguments.isPresent)
-                    return reject("conditional inferred metadata registration")
-            }
             val condition = flag.isBooleanLiteralExpr || (flag as? MethodCallExpr)?.let {
-                it.scope.orElse(null)?.toString() == event && it.arguments.isEmpty() && it.nameAsString in setOf("includeClient", "includeServer")
+                val scope = it.scope.orElse(null)
+                val eventSelector = if (inferredCall)
+                    (scope as? NameExpr)?.nameAsString == event && !it.typeArguments.isPresent
+                else scope?.toString() == event
+                eventSelector && it.arguments.isEmpty() && it.nameAsString in setOf("includeClient", "includeServer")
             } == true
+            if (inferredCall && (!condition || register.typeArguments.isPresent))
+                return reject("conditional inferred metadata registration")
             if (!condition || unit.findAll(NameExpr::class.java).count { it.nameAsString == meta.nameAsString } != 2 ||
                 unit.findAll(NameExpr::class.java).count { it.nameAsString == formats.nameAsString } != 1)
                 return reject("closed metadata owner and real Forge inclusion gate")

@@ -6192,8 +6192,8 @@ class Forge1192DatagenOutputBindingTest {
 
     @Test fun inferredMetadataRejectsOtherInclusionContracts() {
         val source = inferredMetadata(guarded())
-        blocked(inferredMetadata(argumentMetadata()).replace("event.includeServer()", "event.includeClient()"))
-        blocked(source.replace(registration, "gen.addProvider(true, meta);"))
+        blocked(inferredMetadata(argumentMetadata()).replace("event.includeServer()", "other.includeClient()"))
+        blocked(source.replace(registration, "gen.addProvider(Boolean.TRUE, meta);"))
         blocked(source.replace(registration, "$registration else return;"))
         blocked(source.replace("event.includeServer()", "event.includeClient()"))
     }
@@ -6299,10 +6299,19 @@ class Forge1192DatagenOutputBindingTest {
 
     @Test fun conditionalMetadataRetainsOnlyProvenGeneratorLayouts() {
         val source = inferMetadataFactory(nativeMetadataFactory(inferredMetadata(guarded())))
-        blocked(source.replace(registration.replace("gen.", "factory."), "factory.addProvider(true, meta);"))
+        val direct = source.replace(registration.replace("gen.", "factory."), "factory.addProvider(true, meta);")
+        assertEquals(inferMetadataFactory(nativeMetadataFactory(inferredMetadata(directArgument("true")))), direct)
+        val file = java("Register", direct)
+        val dry = Forge1192PackMetadata.analyze(root)
+        assertEquals(1, dry.changeCount)
+        assertEquals(0, dry.errorCount)
+        assertEquals(dry, Forge1192PackMetadata.apply(root))
+        assertTrue("factory.addProvider(true, meta);" in file.readText())
+        blocked(direct.replace("true, meta", "Boolean.TRUE, meta"))
         val build = root.resolve("build.gradle")
         build.writeText(build.readText() + "sourceSets.main.java.srcDir 'additional'\n")
         blocked(source)
+        blocked(direct)
     }
 
     private fun metadataDeclaration(source: String, statement: String) = source
@@ -6464,7 +6473,7 @@ class Forge1192DatagenOutputBindingTest {
 
     @Test fun theServerArgumentDoesNotLicenseOtherBooleanExpressions() {
         val direct = inferredMetadata(argumentMetadata())
-        for (selector in listOf("true", "false", "event.includeClient()", "!event.includeServer()",
+        for (selector in listOf("(true)", "(false)", "event.<String>includeClient()", "!event.includeServer()",
             "event.includeServer() && event.includeClient()", "event.<String>includeServer()"))
             blocked(direct.replace("event.includeServer()", selector))
     }
@@ -6592,5 +6601,75 @@ class Forge1192DatagenOutputBindingTest {
         val direct = argumentWithOwner(member)
         blocked(inferredMetadata(direct))
         blocked(direct.replace("gen.addProvider(event.includeServer(), meta);", registration))
+    }
+
+    private fun directArgument(selector: String) = argumentMetadata().replace("event.includeServer()", selector)
+
+    private fun verifyArgumentPosition(selector: String) {
+        val typed = directArgument(selector)
+        verifyInferredMetadata(typed)
+        val input = inferredMetadata(typed)
+        val file = java("Register", input)
+        assertEquals(1, Forge1192PackMetadata.apply(root).changeCount)
+        val actual = file.readText()
+        val call = "gen.addProvider($selector, meta);"
+        assertEquals(1, actual.lines().count { it.trim() == call })
+        assertTrue(actual.indexOf("new net.minecraft.data.DataProvider()") in 0 until actual.indexOf(call))
+        assertTrue(actual.indexOf("getOutputFolder()") in 0 until actual.indexOf(call))
+        assertTrue("if ($selector)" !in actual)
+    }
+
+    @Test fun trueArgumentRegistersAnInferredMetadataProvider() {
+        verifyArgumentPosition("true")
+    }
+
+    @Test fun falseArgumentDoesNotSkipConstructionOrRegistration() {
+        verifyArgumentPosition("false")
+    }
+
+    @Test fun theClientSelectorRemainsAnArgumentAfterConstruction() {
+        verifyArgumentPosition("event.includeClient()")
+    }
+
+    @Test fun inferredMetadataGeneratorPreservesEachExactBooleanArgument() {
+        for (flag in listOf("true", "false")) checkFactory(directArgument(flag))
+    }
+
+    @Test fun bothInferredDeclarationsPreserveClientSelection() {
+        checkFactory(directArgument("event.includeClient()").replace("Component.literal", "Component.translatable"))
+    }
+
+    @Test fun anInferredArgumentIsNotAnArbitraryExpressionOrAnotherReceiver() {
+        for (flag in listOf("!event.includeClient()", "event.includeClient() || event.includeServer()",
+            "event.includeClient(false)", "(event).includeClient()", "event.includeClient() ? true : false"))
+            blocked(inferredMetadata(directArgument(flag)))
+        blocked(inferredMetadata(directArgument("false")).replace("gen.addProvider(", "gen.<String>addProvider("))
+    }
+
+    @Test fun newArgumentsDoNotAuthorizeAConditionalClientBlock() {
+        for (source in listOf(guarded(), guardAll(guarded())))
+            blocked(inferredMetadata(source.replace("event.includeServer()", "event.includeClient()")))
+    }
+
+    @Test fun knownArgumentsCannotDropOtherPackOutputReads() {
+        for (flag in listOf("true", "false", "event.includeClient()")) {
+            val direct = inferredMetadata(directArgument(flag))
+            blocked(direct.replace("        PackMetadataGenerator meta",
+                "        java.util.function.Supplier<String> saved = output::toString;\n        PackMetadataGenerator meta"))
+        }
+    }
+
+    @Test fun aKnownArgumentStillRequiresOriginalGeneratorDispatch() {
+        java("MeasuredEvent", measuredLootEvent)
+        for (flag in listOf("false", "event.includeClient()"))
+            clientSelectionHeld(inferMetadataFactory(nativeMetadataFactory(inferredMetadata(directArgument(flag)))),
+                Forge1192PackMetadata)
+    }
+
+    @Test fun inferredArgumentsDoNotBypassExactStatementOrWriterOwnership() {
+        val direct = inferredMetadata(directArgument("false"))
+        blocked(direct.replace("false, meta", "false, /* own */ meta"))
+        blocked(direct.replace("class Register {", "class Register {\n    static class String {}"))
+        holdProviderSiblings(direct)
     }
 }
