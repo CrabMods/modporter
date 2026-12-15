@@ -15,7 +15,6 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 import json
-import math
 from pathlib import Path
 import re
 import sys
@@ -47,7 +46,6 @@ PLUGIN_LABELS = {
 
 DEFAULT_REPO_URL = "https://github.com/CrabMods/modporter"
 DEFAULT_SHOWCASE_URL = "https://crabmods.com/tools/modporter"
-DEFAULT_TOP_MODS_LIMIT = 10
 
 
 @dataclass(frozen=True)
@@ -98,7 +96,9 @@ def route_requires_sdk_lock(route: dict, packs: dict[str, dict] | None = None) -
             if (packs.get(pack_id) or {}).get("requiresSdkPair") is True:
                 return True
         return False
-    return route.get("from") == "forge@1.7.10" and route.get("to") == "forge@1.8.9"
+    return (route.get("from"), route.get("to")) in {
+        ("forge@1.7.10", "forge@1.8.9"), ("forge@1.8.9", "forge@1.12.2"),
+    }
 
 
 def cli_flags_for_route(route: dict, packs: dict[str, dict] | None = None) -> list[str]:
@@ -134,22 +134,14 @@ def format_target_stack(profile: dict | None) -> str:
     return ", ".join(parts)
 
 
+def mod_name(mod: dict) -> str:
+    name = mod.get("name")
+    return str((name.get("en") if isinstance(name, dict) else name) or mod["slug"])
+
+
 def ordered_mods(catalog: dict) -> list[dict]:
-    """Match crabmods-live.js orderedMods(catalog) sorting semantics."""
-    mods = list(catalog.get("mods") or [])
-    sort_cfg = catalog.get("sort") or {}
-    field = sort_cfg.get("field")
-    direction = sort_cfg.get("direction")
-    if not field or direction not in {"asc", "desc"}:
-        return mods
-    sign = -1 if direction == "desc" else 1
-
-    def sort_key(mod: dict) -> tuple[int, float, str]:
-        raw = mod.get(field)
-        has_num = isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(raw)
-        return (0 if has_num else 1, sign * float(raw) if has_num else 0.0, str(mod.get("slug") or "").lower())
-
-    return sorted(mods, key=sort_key)
+    """The README lists every project by name, independently of website pagination."""
+    return sorted(catalog.get("mods") or [], key=lambda mod: (mod_name(mod).casefold(), mod["slug"]))
 
 
 def load_strict_receipts(docs_dir: Path) -> dict[tuple[str, str], dict]:
@@ -457,23 +449,6 @@ def format_mod_coverage(mod: dict) -> str:
     return " · ".join(badges) if badges else "—"
 
 
-def format_public_port_cell(mod: dict) -> str:
-    """Explicitly distinguish public candidate repositories from local-only benchmark mods."""
-    repo = mod.get("publicRepo")
-    if isinstance(repo, dict) and repo.get("href"):
-        href = str(repo["href"])
-        match = GITHUB_REPO_RE.fullmatch(href)
-        label = match[1] if match else str(repo.get("label") or href)
-        if mod.get("firstParty"):
-            return f"[{label}]({href}) *(first-party)*"
-        lic = mod.get("codeLicense")
-        suffix = f" (`{lic}`)" if lic else ""
-        return f"[{label}]({href}){suffix}"
-    if mod.get("assetRestricted"):
-        return "Local benchmark only *(restricted assets)*"
-    return "Local benchmark only"
-
-
 def route_jdk_exports(route: dict, ctx: SyncContext) -> list[int]:
     """Return JDK major versions that must be exported as MODPORTER_JAVA_<N>_HOME for this route."""
     if route_requires_sdk_lock(route, ctx.packs):
@@ -614,9 +589,9 @@ def render_quickstart_section(ctx: SyncContext) -> str:
         else ""
     )
     notes = [
-        f"- **Toolchains & SDKs**: Set {' / '.join(env_names)} when those JDKs are not your active `JAVA_HOME`; "
-        f"`--out` must be outside `--src`.{sdk_note}",
-        "- **Skill & CI**: Install the agent skill (`npx skills add CrabMods/modporter`, [SKILL.md](skills/modporter/SKILL.md)) "
+        f"- Set {' / '.join(env_names)} when those JDKs are not your active `JAVA_HOME`. "
+        f"Keep `--out` outside `--src`.{sdk_note}",
+        "- Install the agent skill (`npx skills add CrabMods/modporter`, [SKILL.md](skills/modporter/SKILL.md)) "
         "or copy [modporter-port.yml](examples/github-workflows/modporter-port.yml) into `.github/workflows/`.",
     ]
 
@@ -633,56 +608,29 @@ def render_quickstart_section(ctx: SyncContext) -> str:
 
 def render_benchmarks_section(ctx: SyncContext) -> str:
     mods = ordered_mods(ctx.catalog)
-    total_mods = len(mods)
-    milestone = ctx.catalog.get("milestone") or ctx.version
-    updated_on = ctx.catalog.get("updatedOn") or ""
-    page_size = ctx.catalog.get("pageSize")
-    limit = page_size if isinstance(page_size, int) and page_size > 0 else DEFAULT_TOP_MODS_LIMIT
-    shown_mods = mods[:limit]
-    shown_slugs = {mod["slug"] for mod in shown_mods}
-
-    meta_parts = [f"**{total_mods}** mods verified across **{len(ctx.routes)}** routes"]
-    if milestone:
-        meta_parts.append(f"milestone `v{str(milestone).lstrip('v')}`")
-    if updated_on:
-        meta_parts.append(f"updated `{updated_on}`")
-
     lines = [
-        f"Synced from [docs/tested-mods.json](docs/tested-mods.json) ({'; '.join(meta_parts)}). "
-        "Public port repositories are published only when a mod's code and assets permit redistribution; "
-        "no third-party binaries are redistributed here.",
+        "Thank you to the authors and contributors of the projects listed below.",
+        f"Explore the [test results by Minecraft version]({DEFAULT_SHOWCASE_URL}#matrix) "
+        "or see the [catalog](docs/tested-mods.json) for source revisions and licenses.",
         "",
-        "| Mod | Verified Routes | Public Port |",
-        "| --- | --- | --- |",
+        "<details>",
+        f"<summary>View all {len(mods)} projects in alphabetical order</summary>",
+        "",
+        "| Original project | Routes tested |",
+        "| --- | --- |",
     ]
-    for mod in shown_mods:
-        name = mod["name"]["en"] if isinstance(mod.get("name"), dict) else str(mod.get("name") or mod["slug"])
-        coverage = format_mod_coverage(mod)
-        port_cell = format_public_port_cell(mod)
-        lines.append(f"| **{name}** | {coverage} | {port_cell} |")
-
-    extra_public_ports: list[str] = []
     for mod in mods:
-        if mod["slug"] in shown_slugs or mod.get("firstParty"):
-            continue
-        repo = mod.get("publicRepo")
-        if isinstance(repo, dict) and repo.get("href"):
-            name = mod["name"]["en"] if isinstance(mod.get("name"), dict) else str(mod.get("name") or mod["slug"])
-            extra_public_ports.append(f"[{name}]({repo['href']})")
-
-    if extra_public_ports:
-        lines.extend(["", f"Additional public port repositories: {', '.join(extra_public_ports)}."])
-
-    count_note = (
-        f"Showing all {total_mods} tested mods"
-        if total_mods <= len(shown_mods)
-        else f"Showing {len(shown_mods)} representative entries of {total_mods} tested mods"
-    )
+        name = mod_name(mod).replace("|", "&#124;")
+        url = mod.get("upstreamUrl")
+        label = f"[{name}]({url})" if url else name
+        lines.append(f"| {label} | {format_mod_coverage(mod)} |")
     lines.extend([
         "",
-        f"*{count_note} (ordered by upstream popularity). Browse all {total_mods} mods, upstream links, "
-        f"licenses, and receipts on [crabmods.com/tools/modporter]({DEFAULT_SHOWCASE_URL}#matrix) "
-        f"or in [docs/tested-mods.json](docs/tested-mods.json).*",
+        "A two-hop test uses the output of the first migration as input to the second. "
+        "Prepared inputs are project snapshots assembled for testing. "
+        "Reconstructed inputs come from a released JAR.",
+        "",
+        "</details>",
     ])
     return "\n".join(lines)
 
