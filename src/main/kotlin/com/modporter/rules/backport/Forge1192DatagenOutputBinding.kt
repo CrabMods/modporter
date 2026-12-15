@@ -855,6 +855,8 @@ internal object Forge1192DatagenOutputBinding {
         root: Path, method: MethodDeclaration, event: SimpleName, scope: Expression
     ): Boolean {
         if (method.parameters.singleOrNull()?.name !== event || !sameReceiverOwner(method, scope)) return false
+        val ref = scope.parentNode.orElse(null) as? MethodReferenceExpr
+        if (ref?.scope === scope && unboundEventType(root, method, scope)) return true
         // Reuse the same owner proof and preceding-declaration walk as
         // getGenerator(). A checked value can be stored in an inferred
         // local or used directly. No argument or message is evaluated.
@@ -869,6 +871,29 @@ internal object Forge1192DatagenOutputBinding {
         }
         return if (name != null) usesReceiverApi(root, method, event, name, value)
         else typedReceiver(root, method, value, "net.minecraftforge.data.event.GatherDataEvent")
+    }
+
+    // A reference can name the API itself rather than a particular event.
+    // JavaParser may also present an expression name as a TypeExpr. A value
+    // hiding the first component would bind a different reference instead.
+    private fun unboundEventType(root: Path, method: MethodDeclaration, scope: Expression): Boolean {
+        val unit = receiverHost(method) ?: return false
+        val sdk = "net.minecraftforge.data.event.GatherDataEvent"
+        val name = when (scope) {
+            is NameExpr -> scope.nameAsString
+            is TypeExpr -> {
+                val type = scope.type as? ClassOrInterfaceType ?: return false
+                if (type.typeArguments.isPresent || type.annotations.isNotEmpty()) return false
+                type.nameWithScope
+            }
+            else -> return false
+        }
+        if (name != sdk && name != sdk.substringAfterLast('.')) return false
+        if (name != sdk) {
+            val direct = unit.imports.singleOrNull { !it.isStatic && !it.isAsterisk && it.name.identifier == name }
+            if (direct?.nameAsString != sdk) return false
+        }
+        return visibleReceiverType(root, unit, name.substringBefore('.'), sdk)
     }
 
     // A cast or an explicit JDK requireNonNull<T> fixes the receiver API.
@@ -931,7 +956,11 @@ internal object Forge1192DatagenOutputBinding {
             }
             else -> return false
         }
-        // A name before a dot can be a value even in the presence of a
+        return visibleReceiverType(root, unit, receiver, owner)
+    }
+
+    private fun visibleReceiverType(root: Path, unit: CompilationUnit, receiver: String, owner: String): Boolean {
+        // A name before a dot or :: can be a value even in the presence of a
         // single-type import. Check both namespaces, including flow variables.
         fun hides(name: String) = name.filterNot(Character::isIdentifierIgnorable) == receiver
         if (unit.imports.any { it.isAsterisk || hides(it.name.identifier) && (it.isStatic || it.nameAsString != owner) } ||

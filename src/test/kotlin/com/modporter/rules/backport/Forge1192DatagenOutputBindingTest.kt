@@ -9523,4 +9523,94 @@ class Forge1192DatagenOutputBindingTest {
             " public Object getLookupProvider() { return this; } }")
         observerWithoutStockClaim(staticCheckedLookup("source", false, false))
     }
+
+    private val lookupFunction = "java.util.function.Function<GatherDataEvent, ?>"
+
+    @Test fun anUnboundLookupRetainsTheEventApi() {
+        observeOnWriter(returnLookup("GatherDataEvent::getLookupProvider", lookupFunction),
+            "retained lookup method reference")
+    }
+
+    @Test fun anUnboundQualifiedLookupRetainsTheEventApi() {
+        observeOnWriter(returnLookup("net.minecraftforge.data.event.GatherDataEvent::getLookupProvider",
+            lookupFunction), "retained lookup method reference")
+    }
+
+    @Test fun anUnboundLookupCanBeStoredForLater() {
+        observeOnWriter(copiedLookup("final $lookupFunction getter = GatherDataEvent::getLookupProvider;",
+            "getter"), "retained lookup method reference")
+    }
+
+    @Test fun anUnboundLookupCanBeChosenByALambda() {
+        observeOnWriter(returnLookup("() -> GatherDataEvent::getLookupProvider",
+            "java.util.function.Supplier<$lookupFunction>"), "retained lookup method reference")
+    }
+
+    @Test fun discardingTheLookupResultStillNeedsARealTargetMethod() {
+        observeOnWriter(returnLookup("GatherDataEvent::getLookupProvider",
+            "java.util.function.Consumer<GatherDataEvent>"), "retained lookup method reference")
+    }
+
+    @Test fun aPeerReferenceDoesNotNameTheEventType() {
+        observeOnWriter(returnLookup("LookupSource::getLookupProvider",
+            "java.util.function.Function<LookupSource, ?>"), null)
+    }
+
+    @Test fun aQualifiedPeerReferenceDoesNotNameTheEventType() {
+        observeOnWriter(returnLookup("sample.LookupSource::getLookupProvider",
+            "java.util.function.Function<LookupSource, ?>"), null)
+    }
+
+    @Test fun aFieldCanSupplyABoundLookupDespiteTheEventImport() {
+        val source = returnLookup("GatherDataEvent::getLookupProvider", "java.util.function.Supplier<?>")
+            .replace("class Observer {", "class Observer {\n" +
+                "    private static final LookupSource GatherDataEvent = new LookupSource();")
+        observeOnWriter(source, null)
+    }
+
+    @Test fun aValueCanSupplyABoundLookupDespiteTheEventImport() {
+        observeOnWriter(copiedLookup("LookupSource GatherDataEvent = peer;",
+            "GatherDataEvent::getLookupProvider", "java.util.function.Supplier<?>"), null)
+    }
+
+    @Test fun aFlowVariableCanSupplyABoundLookupDespiteTheEventImport() {
+        observeOnWriter(returnLookup("(Object) peer instanceof LookupSource GatherDataEvent" +
+            " ? GatherDataEvent::getLookupProvider : peer::getLookupProvider",
+            "java.util.function.Supplier<?>"), null)
+    }
+
+    @Test fun aLambdaParameterCanSupplyABoundLookupDespiteTheEventImport() {
+        observeOnWriter(returnLookup("GatherDataEvent -> GatherDataEvent::getLookupProvider",
+            "java.util.function.Function<LookupSource, java.util.function.Supplier<?>>"), null)
+    }
+
+    @Test fun evenTheFirstPackageNameCanBeAValueInABoundReference() {
+        defaultBuild()
+        lookupPeer()
+        java("Prefix", """
+            package sample;
+            final class Prefix {
+                final Prefix minecraftforge = this, data = this, event = this;
+                final LookupSource GatherDataEvent = new LookupSource();
+            }
+        """)
+        observerWithoutStockClaim(copiedLookup("Prefix net = new Prefix();",
+            "net.minecraftforge.data.event.GatherDataEvent::getLookupProvider", "java.util.function.Supplier<?>"))
+    }
+
+    @Test fun theProjectCanOwnTheEventTypeNamedInAnUnboundReference() {
+        defaultBuild()
+        lookupPeer()
+        val event = root.resolve("src/main/java/net/minecraftforge/data/event/GatherDataEvent.java")
+        event.parent.createDirectories()
+        event.writeText("package net.minecraftforge.data.event; public class GatherDataEvent {" +
+            " public Object getLookupProvider() { return this; } }")
+        observerWithoutStockClaim(returnLookup("GatherDataEvent::getLookupProvider", lookupFunction))
+    }
+
+    @Test fun anActualEventValueWithTheTypeNameKeepsItsBoundReference() {
+        observeOnWriter(copiedLookup("GatherDataEvent GatherDataEvent = source;",
+            "GatherDataEvent::getLookupProvider", "java.util.function.Supplier<?>"),
+            "retained lookup method reference")
+    }
 }
