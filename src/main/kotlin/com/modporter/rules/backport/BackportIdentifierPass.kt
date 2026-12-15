@@ -186,12 +186,13 @@ internal class BackportIdentifierPass : Pass {
                     val mayReadTagScalar = NeoBackportTagScalar.candidate(before)
                     val mayMatchTags = NeoBackportTagSwitch.candidate(before)
                     val mayReadKeys = NeoBackportTagKeys.candidate(before)
+                    val mayReadResourceKey = NeoBackportResourceKey.candidate(before)
                     val mayMoveImport = NeoBackportNativeImports.candidate(before)
                     val mayMoveCompoundChild = "getCompoundOrEmpty" in before &&
                         ("CompoundTag" in before || "ListTag" in before || "net.minecraft.nbt." in before || "CustomData" in before ||
                             "net.minecraft.world.item.component.*" in before)
                     if (!named && !mayMoveIdentifier && !mayMovePredicate && !mayMoveLookup && !mayMoveDirection && !mayMoveKeys &&
-                        !mayBindAssembly && !mayMoveLight && !mayVetoBreak && !maySendClient && !mayMoveOverlay && !mayMoveInventory && !mayMoveCompound && !mayMoveCompoundChild && !mayReadTagScalar && !mayMatchTags && !mayReadKeys && !mayMoveImport && !mayMoveScreen && !mayMoveSpecial && !mayMoveCustomRecipe && !mayMoveToolDurability && !mayMoveArgb) return@forEach
+                        !mayBindAssembly && !mayMoveLight && !mayVetoBreak && !maySendClient && !mayMoveOverlay && !mayMoveInventory && !mayMoveCompound && !mayMoveCompoundChild && !mayReadTagScalar && !mayMatchTags && !mayReadKeys && !mayReadResourceKey && !mayMoveImport && !mayMoveScreen && !mayMoveSpecial && !mayMoveCustomRecipe && !mayMoveToolDurability && !mayMoveArgb) return@forEach
                     val result = parser.parse(before)
                     require(result.isSuccessful) { "Java parser could not certify the source shape: ${result.problems}" }
                     val unit = result.result.orElseThrow()
@@ -251,6 +252,9 @@ internal class BackportIdentifierPass : Pass {
                             at = at.qualifier.orElse(null)
                         }
                     }
+                    val resourceKey = if (mayReadResourceKey) {
+                        NeoBackportResourceKey.edits(project, file, before, unit, lineStarts) { screenUnits }
+                    } else emptyList()
                     val nativeImports = if (mayMoveImport) {
                         NeoBackportNativeImports.edits(project, file, before, unit, lineStarts) { screenUnits }
                     } else emptyList()
@@ -298,7 +302,7 @@ internal class BackportIdentifierPass : Pass {
                     val toolDurability = if (mayMoveToolDurability) NeoBackportToolDurability.edits(before, unit) else emptyList()
                     val argb = if (mayMoveArgb) NeoBackportArgbScalar.edits(before, unit) else emptyList()
                     val tokens = offsets.map { NeoBackportItemPredicateOwner.Edit(it, "Identifier", "ResourceLocation") } +
-                        predicates + fluid + nativeImports + special + customRecipe + scalar + tagDispatch + keyViews + assembly + modelLight + toolDurability + veto + sent + overlay + argb + stockLookup.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
+                        predicates + fluid + resourceKey + nativeImports + special + customRecipe + scalar + tagDispatch + keyViews + assembly + modelLight + toolDurability + veto + sent + overlay + argb + stockLookup.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
                         direction.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
                         keyQuery.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
                         screenKey.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
@@ -320,6 +324,7 @@ internal class BackportIdentifierPass : Pass {
                             "Name only unused lambda parameters for non-preview Java 21; leave expressions, arity and captures intact".takeIf { named },
                             "Retain resource identifier type on 1.21.1".takeIf { offsets.isNotEmpty() },
                             "Relocate exact same-name native imports without touching member uses".takeIf { nativeImports.isNotEmpty() },
+                            "Read the native key entry location without changing the carrier".takeIf { resourceKey.isNotEmpty() },
                             "Retain the native ItemPredicate type in its 1.21.1 package".takeIf { predicates.isNotEmpty() },
                             "Bind the native FLUID defaulted value lookup".takeIf { fluid.isNotEmpty() },
                             "Bind the equivalent 1.21.1 ITEM registry key lookup".takeIf { stockLookup.isNotEmpty() },
@@ -342,6 +347,8 @@ internal class BackportIdentifierPass : Pass {
                             "Read the same native scalar durability from the 1.21.1 common stock tier".takeIf { toolDurability.isNotEmpty() },
                             "Pack native 26.1.2 float ARGB channels with equivalent Java 21 scalar arithmetic".takeIf { argb.isNotEmpty() }
                         ).joinToString("; ")
+                        if (resourceKey.isNotEmpty()) notes += ReportNote(NeoBackportResourceKey.SECTION,
+                            project.relativize(file).toString() + ": " + NeoBackportResourceKey.POLICY)
                         if (fluid.isNotEmpty()) notes += ReportNote(NeoBackportFluidValue.SECTION,
                             project.relativize(file).toString() + ": " + NeoBackportFluidValue.POLICY)
                         if (nativeImports.isNotEmpty()) notes += ReportNote(NeoBackportNativeImports.SECTION,
