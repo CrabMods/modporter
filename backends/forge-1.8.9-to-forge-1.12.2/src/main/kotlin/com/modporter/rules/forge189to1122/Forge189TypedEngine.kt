@@ -1714,7 +1714,16 @@ internal class Forge189TypedEngine(
                         for (extra in currentArgs.drop(1)) tailCall.addArgument(extra.clone())
                     }
                 }
-                stmt.setArguments(superStmt.arguments)
+                if (block != null && stmtIdx >= 0 && rule.flag("forward-tail-last")) {
+                    // Folding a vararg tail into a nested call can make JavaParser
+                    // compare every possible alignment of the old and new arguments.
+                    // Replace this one statement and retain its attached comment.
+                    val replacement = superStmt.clone()
+                    stmt.comment.ifPresent { replacement.setComment(it.clone()) }
+                    block.statements[stmtIdx] = replacement
+                } else {
+                    stmt.setArguments(superStmt.arguments)
+                }
                 if (block != null && stmtIdx >= 0 && newStmts.size > 1) {
                     newStmts.drop(1).forEachIndexed { offset, extraStmt ->
                         block.addStatement(stmtIdx + 1 + offset, extraStmt.clone())

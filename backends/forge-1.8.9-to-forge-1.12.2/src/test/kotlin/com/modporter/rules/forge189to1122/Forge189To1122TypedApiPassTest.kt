@@ -1061,6 +1061,13 @@ class Forge189To1122TypedApiPassTest {
                 import net.minecraft.item.Item;
                 import net.minecraft.item.ItemStack;
                 public class ClientProxy {
+                    private Object cachedModels;
+                    public Object models() {
+                        if (this.cachedModels == null) {
+                            this.cachedModels = Minecraft.getMinecraft().getRenderItem().getItemModelMesher().getModelManager();
+                        }
+                        return this.cachedModels;
+                    }
                     public void registerItemRenderers() {
                         Item item = new Item();
                         ModelBakery.addVariantName(item);
@@ -1127,6 +1134,9 @@ class Forge189To1122TypedApiPassTest {
             assertTrue("LegacyModels.registerItemMesh(" in clientProxy, clientProxy)
             assertTrue("LegacyModels.addVariantName(" in clientProxy, clientProxy)
             assertTrue("LegacyModels.onRenderManagerReady(" in clientProxy, clientProxy)
+            val query = clientProxy.substringAfter("Object models()").substringBefore("void registerItemRenderers()")
+            assertTrue("this.cachedModels =" in query, query)
+            assertFalse("onRenderManagerReady(" in query, query)
 
             val modSrc = Files.readString(pkg.resolve("ExampleMod.java"))
             assertTrue("if (event.getSide().isClient())" in modSrc, modSrc)
@@ -1975,6 +1985,9 @@ class Forge189To1122TypedApiPassTest {
                     }
                     public static class CustomShaped extends ShapedOreRecipe {
                         public CustomShaped() { super(Items.apple, "A", 'A', Items.stick); }
+                        public CustomShaped(ItemStack output) {
+                            super(output, "XYX", "YZY", "XYX", 'X', Items.stick, 'Y', Items.apple, 'Z', Blocks.stone);
+                        }
                         @Override public Object[] getInput() { return this.input; }
                     }
                     public static class CustomShapeless extends ShapelessOreRecipe {
@@ -2023,6 +2036,8 @@ class Forge189To1122TypedApiPassTest {
             assertTrue(typedRes.errors.isEmpty(), typedRes.errors.toString())
 
             val ported = Files.readString(pkg.resolve("MechanicsSample.java"))
+            val compact = ported.filterNot { it.isWhitespace() }
+            assertTrue("""normalizeShapedRecipe("XYX","YZY","XYX",'X',Items.STICK,'Y',Items.APPLE,'Z',Blocks.STONE)""" in compact, ported)
             assertTrue("playReleaseSound(" in ported, ported)
             assertTrue("LegacyWorlds.setMaxY(this, 1.5)" in ported, ported)
             assertTrue("public net.minecraft.block.material.Material getMaterial(net.minecraft.block.state.IBlockState a0)" in ported, ported)
