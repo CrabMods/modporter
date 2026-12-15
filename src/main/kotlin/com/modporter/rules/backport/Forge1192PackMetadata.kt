@@ -242,19 +242,23 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
             // the generated member. Require the same native owner proof first.
             if (guard == null && (inferredRegistration || gen.nameAsString in generatedBindings) && !closedOwner(root, cls))
                 return reject(if (inferredRegistration) "direct inferred metadata owners" else "direct metadata capture owners")
-            // In an expression, a value can hide the imported section type.
-            // Even for a static TYPE, Java evaluates and discards that receiver;
-            // replacing the add would remove a possibly volatile field read.
-            fun namesSection(value: String) = value.filterNot(Character::isIdentifierIgnorable) == "PackMetadataSection"
-            if (unit.imports.any { it.isStatic && namesSection(it.name.identifier) } ||
-                cls.fields.any { field -> field.variables.any { namesSection(it.nameAsString) } } ||
-                cls.members.any { it is TypeDeclaration<*> && namesSection(it.nameAsString) } ||
-                cls.typeParameters.any { namesSection(it.nameAsString) } ||
-                namesSection(event) || declarations.any { namesSection(it.nameAsString) } ||
-                method.typeParameters.any { namesSection(it.nameAsString) } ||
-                method.findAll(TypeDeclaration::class.java).any { namesSection(it.nameAsString) } ||
-                method.findAll(com.github.javaparser.ast.expr.TypePatternExpr::class.java).any { namesSection(it.nameAsString) })
-                return reject("metadata section receiver binding")
+            // A name before a dot can be a value even with a matching type
+            // import. A static field access can still read a volatile receiver;
+            // Map.of can instead call a project object or a nested factory.
+            // Check each owner we remove, including flow-scoped pattern names.
+            fun mayHideReceiver(vararg removedNames: String): Boolean {
+                fun matches(value: String) = value.filterNot(Character::isIdentifierIgnorable) in removedNames
+                return unit.imports.any { it.isStatic && matches(it.name.identifier) } ||
+                    cls.fields.any { field -> field.variables.any { matches(it.nameAsString) } } ||
+                    cls.members.any { it is TypeDeclaration<*> && matches(it.nameAsString) } ||
+                    cls.typeParameters.any { matches(it.nameAsString) } ||
+                    matches(event) || declarations.any { matches(it.nameAsString) } ||
+                    method.typeParameters.any { matches(it.nameAsString) } ||
+                    method.findAll(TypeDeclaration::class.java).any { matches(it.nameAsString) } ||
+                    method.findAll(com.github.javaparser.ast.expr.TypePatternExpr::class.java).any { matches(it.nameAsString) }
+            }
+            if (mayHideReceiver("PackMetadataSection")) return reject("metadata section receiver binding")
+            if (mayHideReceiver("Map", "PackType", "SharedConstants")) return reject("metadata format receiver binding")
             val prefix = if (guard == null && !inferredRegistration && gen.nameAsString !in generatedBindings)
                 directWriterPrefix(root, cls) ?: return reject("metadata writer type binding")
             else ""

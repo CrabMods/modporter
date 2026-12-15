@@ -6870,4 +6870,115 @@ class Forge1192DatagenOutputBindingTest {
         build.writeText(build.readText() + "sourceSets.main.java.srcDir 'extra/java'\n")
         blocked(input)
     }
+
+    private fun preserveFormatReceiver(source: String) {
+        val file = java("Register", source)
+        val originals = Forge1192DatagenSourcePass.readSources(root)
+        val plan = Forge1192PackMetadata.analyze(root)
+        assertEquals(listOf("Unproved native pack metadata (metadata format receiver binding): $file"), plan.errors)
+        assertTrue(plan.changes.isEmpty() && plan.fallbacks.isEmpty())
+        assertEquals(originals, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(plan, Forge1192PackMetadata.apply(root))
+        assertEquals(originals, Forge1192DatagenSourcePass.readSources(root))
+    }
+
+    private fun formatBindings() {
+        java("Formats", """
+            package sample;
+            import net.minecraft.server.packs.PackType;
+            public final class Formats {
+                public static volatile Formats Map;
+                public static volatile Formats Other;
+                public static volatile net.minecraft.server.packs.PackType PackType;
+                public static volatile net.minecraft.SharedConstants SharedConstants;
+                public int reads;
+                public java.util.Map<PackType, Integer> of(PackType key, Integer number) {
+                    reads++;
+                    return java.util.Map.of(key, number);
+                }
+            }
+        """)
+    }
+
+    private fun importedFormat(name: String): String {
+        formatBindings()
+        return argumentWithOwner().replace("import java.util.Map;",
+            "import java.util.Map;\nimport static sample.Formats.$name;")
+    }
+
+    private fun guardedFormatLookup(source: String, name: String = "Map"): String {
+        formatBindings()
+        val header = "static void gather(GatherDataEvent event) {"
+        assertTrue(header in source)
+        return source.replace(header,
+            "static Object current = new Formats();\n    $header\n        if (!(current instanceof Formats $name)) return;")
+    }
+
+    @Test fun aMapImportMayDispatchToAnInstanceFactory() {
+        preserveFormatReceiver(importedFormat("Map"))
+    }
+
+    @Test fun aConstantQueryCanStillReadTheImportedField() {
+        preserveFormatReceiver(importedFormat("SharedConstants").replace("event.includeServer()", "false"))
+    }
+
+    @Test fun aPackTypeConstantCanStillEvaluateAnImportedReceiver() {
+        preserveFormatReceiver(importedFormat("PackType"))
+    }
+
+    @Test fun aPatternMayOwnTheMapCallAfterAnEarlyReturn() {
+        preserveFormatReceiver(guardedFormatLookup(argumentWithOwner()))
+    }
+
+    @Test fun aDirectVarWriterMustPreserveAFormatReceiver() {
+        preserveFormatReceiver(guardedFormatLookup(inferPackWriter(directArgument("event.includeClient()"))))
+    }
+
+    @Test fun aServerGuardDoesNotAuthorizeAnEarlierPatternReceiver() {
+        val input = inferMetadataFactory(nativeMetadataFactory(inferredMetadata(guarded())))
+        preserveFormatReceiver(guardedFormatLookup(input))
+    }
+
+    @Test fun aConditionalWriterBlockCanAlsoCaptureAFormatReceiver() {
+        preserveFormatReceiver(guardedFormatLookup(guardAll(guarded())))
+    }
+
+    @Test fun aNestedMapTypeCanDefineItsOwnFactory() {
+        preserveFormatReceiver(argumentWithOwner("""
+            static final class Map<K, V> extends java.util.HashMap<K, V> {
+                static int calls;
+                static <K, V> Map<K, V> of(K key, V value) {
+                    calls++;
+                    Map<K, V> result = new Map<>();
+                    result.put(key, value);
+                    return result;
+                }
+            }
+        """.trimIndent()))
+    }
+
+    @Test fun anExplicitFormatImportWithAnotherNameIsNotTheReceiver() {
+        writerSignature(importedFormat("Other"), "")
+    }
+
+    @Test fun anUnrelatedPatternDoesNotChangeTheMapFactory() {
+        writerSignature(guardedFormatLookup(argumentWithOwner(), "aField"), "")
+    }
+
+    @Test fun anUnrelatedPatternDoesNotAffectTheInferredOutputProof() {
+        verifyInferredMetadata(guardedFormatLookup(guarded(), "table"))
+    }
+
+    @Test fun aMethodNamedMapIsNotAFormatValue() {
+        writerSignature(argumentWithOwner("static int Map() { return 41; }"), "")
+    }
+
+    @Test fun aNestedTypeWithAnotherNameIsNotTheFactory() {
+        writerSignature(argumentWithOwner("static final class Table<K, V> extends java.util.HashMap<K, V> {}"), "")
+    }
+
+    @Test fun anotherMethodMayUseAFlowScopedMap() {
+        val source = argumentWithOwner("static boolean isIndex(Object item) { return item instanceof java.util.Map<?, ?> Map && Map.isEmpty(); }")
+        writerSignature(source, "")
+    }
 }
