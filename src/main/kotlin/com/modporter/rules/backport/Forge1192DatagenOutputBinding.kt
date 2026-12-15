@@ -130,12 +130,12 @@ internal object Forge1192DatagenOutputBinding {
             it.statements.singleOrNull() === statement
         } ?: statement
 
-    // Keep the author's client decision in place, including between outer
-    // getters. Only the exact declaration is excluded from getter accounting;
-    // constructor and registration evaluation remains inside the true arm.
+    // Keep a sampled decision at its original site. Only a client group
+    // may interleave it with outer getters. For tags, the four input
+    // declarations must all remain inside the original server arm.
     private data class ClientDecision(val line: ExpressionStmt, val gate: MethodCallExpr)
 
-    private fun savedClientCondition(body: BlockStmt, branch: IfStmt): ClientDecision? {
+    private fun savedIncludeCondition(body: BlockStmt, branch: IfStmt): ClientDecision? {
         val use = branch.condition as? NameExpr ?: return null
         if (body.statements.lastOrNull() !== branch ||
             (branch.thenStmt !is BlockStmt && branch.thenStmt !is ExpressionStmt)) return null
@@ -160,13 +160,14 @@ internal object Forge1192DatagenOutputBinding {
     }
 
     private fun exactIncludeArm(
-        method: MethodDeclaration, arm: Node, call: MethodCallExpr, selector: String
+        method: MethodDeclaration, arm: Node, call: MethodCallExpr, selector: String,
+        allowSaved: Boolean = selector == "includeClient"
     ): Boolean {
         val body = method.body.orElse(null) ?: return false
         val event = method.parameters.singleOrNull()?.takeIf { it.typeAsString == "GatherDataEvent" } ?: return false
         val branch = arm.parentNode.orElse(null) as? IfStmt ?: return false
         val gate = branch.condition as? MethodCallExpr
-            ?: (if (selector == "includeClient") savedClientCondition(body, branch)?.gate else null)
+            ?: (if (allowSaved) savedIncludeCondition(body, branch)?.gate else null)
             ?: return false
         val flag = call.arguments.firstOrNull() ?: return false
         return branch.parentNode.orElse(null) === body && branch.thenStmt === arm && !branch.elseStmt.isPresent &&
@@ -280,7 +281,7 @@ internal object Forge1192DatagenOutputBinding {
         // Count only the getter declarations. The saved flag is a separate
         // statement whose identity, value, and sole read were proved above.
         val decision = if (last is IfStmt && last.condition is NameExpr)
-            savedClientCondition(declarations, last) ?: return false
+            savedIncludeCondition(declarations, last) ?: return false
         else null
         val statements = declarations.statements.filterNot { it === decision?.line }
         val tail = if (clientBlock != null && group != null) group.second else 1
@@ -570,12 +571,16 @@ internal object Forge1192DatagenOutputBinding {
     // the server arm. Select actual AST nodes; do not unwrap or hoist code.
     fun wholeTagArm(method: MethodDeclaration, creation: ObjectCreationExpr): BlockStmt? {
         val body = method.body.orElse(null) ?: return null
-        val branch = body.statements.singleOrNull() as? IfStmt ?: return null
+        val branch = body.statements.lastOrNull() as? IfStmt ?: return null
+        // The only extra statement can be the condition's own primitive
+        // sample. Do not admit an outer getter, a second use or an else.
+        val saved = branch.condition is NameExpr
+        if (body.statements.size != (if (saved) 2 else 1)) return null
         val arm = branch.thenStmt as? BlockStmt ?: return null
         val call = creation.parentNode.orElse(null) as? MethodCallExpr ?: return null
         val statements = arm.statements
         if (statements.size != 5 || (statements.last() as? ExpressionStmt)?.expression !== call ||
-            !exactIncludeArm(method, arm, call, "includeServer")) return null
+            !exactIncludeArm(method, arm, call, "includeServer", allowSaved = saved)) return null
         for (statement in statements.take(4)) {
             val declaration = (statement as? ExpressionStmt)?.expression as? VariableDeclarationExpr ?: return null
             if (declaration.variables.size != 1 || declaration.annotations.isNotEmpty() ||

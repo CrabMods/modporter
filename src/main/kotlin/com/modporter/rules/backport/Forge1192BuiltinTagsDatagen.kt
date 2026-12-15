@@ -188,15 +188,19 @@ internal object Forge1192BuiltinTagsDatagen : Forge1192DatagenSourcePass {
             locals.singleOrNull { it.nameAsString == slot.nameAsString } ?: return false
         }
         if (helpers.first() !== helpers.last()) return false
-        // Removing an early read must not skip a dispatched getter or
-        // delay a dereference of a custom generator until addProvider.
-        // The lookup dispatch check below remains independent.
+        return outputDispatch(root) == null
+    }
+
+    // Losing the early receiver check can move a helper observation ahead
+    // of a null dereference. The output read can itself dispatch, too.
+    // Check both edges, independently of the lookup getter below.
+    private fun outputDispatch(root: Path): String? {
         return Forge1192NativeOwnerCensus.conflict(root, setOf(generator),
             virtualRoots = setOf("DataGenerator"), virtualMembers = setOf("getPackOutput"),
-            closedJavaTree = true) == null &&
-            Forge1192NativeOwnerCensus.conflict(root, setOf(event),
+            closedJavaTree = true)
+            ?: Forge1192NativeOwnerCensus.conflict(root, setOf(event),
                 virtualRoots = setOf("GatherDataEvent"), virtualMembers = setOf("getGenerator"),
-                closedJavaTree = true) == null
+                closedJavaTree = true)
     }
 
     override fun stage(root: Path, content: Map<Path, String>, publish: (Map<Path, String>) -> kotlin.Unit): PassResult {
@@ -525,6 +529,11 @@ internal object Forge1192BuiltinTagsDatagen : Forge1192DatagenSourcePass {
             if (localOutputs.size == 1) {
                 val (out, uses) = localOutputs.entries.single()
                 if (out.type.isVarType) {
+                    // An inferred pair has already checked the same two edges.
+                    if (bindings.size == 1) {
+                        val dispatch = outputDispatch(root)
+                        if (dispatch != null) return reject(u.path, "preserve generator dispatch: $dispatch")
+                    }
                     val declaration = out.parentNode.orElse(null)?.parentNode?.orElse(null) as? ExpressionStmt
                         ?: return reject(u.path, "standalone inferred output")
                     val receiver = uses.map { it.generator.nameAsString }.distinct().singleOrNull()
@@ -535,6 +544,8 @@ internal object Forge1192BuiltinTagsDatagen : Forge1192DatagenSourcePass {
                 }
                 if (Forge1192DatagenOutputBinding.onlyPlainReads(u.ast, out.nameAsString, uses.size) &&
                     u.ast.findAll(ClassOrInterfaceType::class.java).count { it.nameAsString == "PackOutput" } == 1) {
+                    val dispatch = outputDispatch(root)
+                    if (dispatch != null) return reject(u.path, "preserve generator dispatch: $dispatch")
                     val declaration = out.parentNode.orElse(null)?.parentNode?.orElse(null) as? ExpressionStmt
                         ?: return reject(u.path, "exact PackOutput declaration")
                     val import = u.import(pack) ?: return reject(u.path, "one PackOutput import")

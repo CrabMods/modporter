@@ -5422,4 +5422,170 @@ class Forge1192DatagenOutputBindingTest {
         val retained = withReference(source, "java.util.function.Supplier<?> witness = pack::toString;")
         pairedHold(inferredClient(finalInputs(retained)))
     }
+
+    private fun sampledServer(input: String, type: String = "final boolean"): String {
+        val line = "        if (event.includeServer()) {"
+        require(input.lines().count { it == line } == 1)
+        return input.replace(line, "        $type active = event.includeServer();\n        if (active) {")
+    }
+
+    private fun savedServerMove(source: String, entity: Boolean, type: String) {
+        val direct = moveWholeServerArm(source, entity)
+        if (entity) java("AmbientTags", ambientWriter) else fluidWriter()
+        val launcher = wholeServerArm(if (entity) ambientLauncher(source) else source)
+        val file = java("Register", sampledServer(launcher, type))
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val stages = listOf(Forge1192BuiltinTagsDatagen, Forge1192DataProviders)
+        val dry = Pipeline(stages, dryRun = true).run(root)
+        assertEquals(listOf(2, 0), dry.passResults.map { it.changeCount }, dry.toString())
+        assertEquals(0, dry.totalErrors)
+        assertEquals(0, dry.totalSkipped)
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(dry.passResults, Pipeline(stages).run(root).passResults)
+        val expected = sampledServer(direct.getValue(file), type)
+        assertEquals(direct + (file to expected), Forge1192DatagenSourcePass.readSources(root))
+        assertTrue(expected.indexOf("if (active)") < expected.indexOf("event.getGenerator()"))
+        assertTrue(expected.indexOf("event.getExistingFileHelper()") < expected.indexOf("gen.addProvider(true,"))
+        assertEquals(0, Pipeline(stages, dryRun = true).run(root).totalChanges)
+    }
+
+    @Test fun theSavedServerDecisionStillGuardsEveryEntityTagInput() {
+        for (source in listOf(typedFluid, shortFluid))
+            savedServerMove(source, true, "final boolean")
+    }
+
+    @Test fun inferredEntityInputsDoNotMoveOutsideTheSavedServerArm() =
+        savedServerMove(inferRemaining(inferredPair), true, "final var")
+
+    @Test fun typedFluidTagsKeepTheAuthorsSingleServerSample() =
+        savedServerMove(typedFluid, false, "boolean")
+
+    @Test fun inferredFluidTagsKeepAllSurvivingReadsAfterTheDecision() =
+        savedServerMove(inferRemaining(inferredPair), false, "var")
+
+    @Test fun aDifferentSavedSelectorIsNotAnOwnedServerDecision() {
+        rejectWholeArm { source ->
+            val gate = sampledServer(source)
+            listOf(gate.replace("event.includeServer()", "event.includeClient()"),
+                gate.replace("event.includeServer()", "!event.includeServer()"))
+        }
+    }
+
+    @Test fun anExtraReadOfTheServerSampleKeepsTheEntireTagTransaction() {
+        rejectWholeArm { source ->
+            listOf(sampledServer(source).replace("if (active)", "boolean copy = active;\n        if (active)"))
+        }
+    }
+
+    @Test fun aSavedServerFlagDoesNotAuthorizeAnAlternativeAction() {
+        rejectWholeArm { source ->
+            val end = "        }\n    }"
+            listOf(sampledServer(source).replace(end, "        } else {\n            event.toString();\n$end"))
+        }
+    }
+
+    @Test fun aBoxedOrMutatedSampleIsNotAPlainServerDecision() {
+        rejectWholeArm { source ->
+            listOf(sampledServer(source, "Boolean"),
+                sampledServer(source, "boolean").replace("if (active)", "active = true;\n        if (active)"))
+        }
+    }
+
+    private val nullableGenerator = measuredEvent
+        .replace("java.util.concurrent.CompletableFuture<net.minecraft.core.HolderLookup.Provider> getLookupProvider()",
+            "DataGenerator getGenerator()")
+        .replace("reads++;\n        return super.getLookupProvider();",
+            "return null;\n    }\n    @Override public ExistingFileHelper getExistingFileHelper() {\n" +
+                "        reads++;\n        return super.getExistingFileHelper();")
+
+    private fun protectedTagOutput(source: String, edge: String = "getGenerator()") {
+        defaultBuild()
+        fluidWriter()
+        val file = java("Register", source)
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val pass = Forge1192BuiltinTagsDatagen
+        val dry = pass.analyze(root)
+        assertEquals(dry, pass.apply(root))
+        assertTrue(dry.changes.isEmpty() && dry.fallbacks.isEmpty(), dry.toString())
+        val error = dry.errors.single()
+        assertTrue("preserve generator dispatch" in error && edge in error && error.endsWith(": $file"), error)
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+    }
+
+    @Test fun aSingleOutputReadMustPrecedeTheHelpersObservableEffect() {
+        assertTrue(typedFluid.indexOf("gen.getPackOutput()") in 0 until typedFluid.indexOf("event.getExistingFileHelper()"))
+        assertTrue("return null;" in nullableGenerator && "getLookupProvider" !in nullableGenerator)
+        java("MeasuredEvent", nullableGenerator)
+        for (source in listOf(typedFluid, shortFluid)) protectedTagOutput(source)
+    }
+
+    @Test fun aConditionalWriterCannotDelayTheFirstGeneratorDereference() {
+        java("MeasuredEvent", nullableGenerator)
+        for (source in listOf(typedFluid, inferredPair)) protectedTagOutput(wholeServerArm(source))
+    }
+
+    @Test fun aSavedDecisionCannotHideTheOutputGetterThroughAnEventSubtype() {
+        java("MeasuredEvent", nullableGenerator)
+        protectedTagOutput(sampledServer(wholeServerArm(typedFluid)))
+        protectedTagOutput(sampledServer(wholeServerArm(inferRemaining(inferredPair)), "var"))
+    }
+
+    @Test fun aTypedOutputCannotLoseADereferenceThroughAnIntermediateEventClass() {
+        java("MeasuredEvent", nullableGenerator.replace("extends GatherDataEvent", "extends Forwarder") + "\n" + """
+            class Forwarder extends GatherDataEvent {
+                Forwarder(ModContainer owner, DataGenerator generator, DataGeneratorConfig config, ExistingFileHelper files) {
+                    super(owner, generator, config, files);
+                }
+            }
+        """.trimIndent())
+        protectedTagOutput(guardedTags(typedFluid, true))
+    }
+
+    @Test fun anAnonymousGeneratorSelectionIsNotTheStockGetter() {
+        java("Observer", """
+            package sample;
+            import net.minecraftforge.data.event.GatherDataEvent;
+            import net.minecraft.data.DataGenerator;
+            class Observer {
+                void submit(net.minecraftforge.fml.ModContainer owner, DataGenerator gen,
+                        GatherDataEvent.DataGeneratorConfig cfg, net.minecraftforge.common.data.ExistingFileHelper files) {
+                    Register.gather(new GatherDataEvent(owner, gen, cfg, files) {
+                        @Override public DataGenerator getGenerator() { return null; }
+                    });
+                }
+            }
+        """)
+        protectedTagOutput(shortFluid)
+    }
+
+    @Test fun aPossibleGeneratorOverrideCannotLoseTheSingleOutputCall() {
+        // Parser-level hierarchy control, not an assumption of SDK subclassability.
+        java("Catalog", """
+            package sample;
+            import net.minecraft.data.DataGenerator;
+            import net.minecraft.data.PackOutput;
+            abstract class Catalog extends DataGenerator {
+                Catalog(java.nio.file.Path path, net.minecraft.WorldVersion version) {
+                    super(path, version, true);
+                }
+                @Override public abstract PackOutput getPackOutput();
+            }
+        """)
+        for (source in listOf(typedFluid, shortFluid)) protectedTagOutput(source, "getPackOutput()")
+    }
+
+    @Test fun aOneArgumentEventGetterDoesNotOverrideTheNoArgumentCall() {
+        val text = nullableGenerator.replace("@Override public DataGenerator getGenerator()",
+            "public DataGenerator getGenerator(int selector)")
+        val other = java("MeasuredEvent", text)
+        savedServerMove(typedFluid, false, "boolean")
+        assertEquals(text, other.readText())
+    }
+
+    @Test fun anUnrelatedProjectsGetterCannotBlockTheStockRegistration() {
+        val text = "package sample; class Other { Object getGenerator() { return null; } }"
+        val other = java("Other", text)
+        assertEquals(moveWholeServerArm(typedFluid, false), moveWholeServerArm(inferredPair, false))
+        assertEquals(text, other.readText())
+    }
 }
