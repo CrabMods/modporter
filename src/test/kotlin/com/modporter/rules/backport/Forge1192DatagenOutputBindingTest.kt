@@ -7588,4 +7588,180 @@ class Forge1192DatagenOutputBindingTest {
         blocked(input.replace("var formats =", "@Deprecated var formats ="))
         blocked(input.replace("import java.util.Map;", "import java.util.*;"))
     }
+
+    private fun inlineVersionMap(input: String): String {
+        val declaration = input.lines().single { "Map<PackType, Integer> formats =" in it }
+        val factory = declaration.substringAfter("formats = ").removeSuffix(";")
+        val changed = input.replace("$declaration\n", "").replace(", formats));", ", $factory));")
+        assertTrue("formats" !in changed && "PackType.CLIENT_RESOURCES), Map.of(" in changed)
+        return changed
+    }
+
+    private fun checkInlineVersionMap(input: String) {
+        fun migrate(text: String): String {
+            val file = java("Register", text)
+            val passes = listOf(Forge1192PackMetadata, Forge1192DataProviders)
+            val preview = Pipeline(passes, dryRun = true).run(root)
+            assertEquals(0, preview.totalErrors, preview.toString())
+            assertEquals(listOf(1, 0), preview.passResults.map { it.changeCount })
+            assertEquals(text, file.readText())
+            assertEquals(preview.passResults, Pipeline(passes).run(root).passResults)
+            val result = file.readText()
+            val idle = Pipeline(passes, dryRun = true).run(root)
+            assertEquals(0, idle.totalChanges)
+            assertEquals(0, idle.totalErrors)
+            return result
+        }
+        val reference = migrate(input).lines().toMutableList()
+        val index = reference.indexOfFirst { "private final int dataFormat =" in it }
+        assertTrue(index >= 0 && "PackType.DATA)" in reference[index])
+        assertTrue("packDescription = Component." in reference[index + 1])
+        assertTrue("PackType.RESOURCE)" in reference[index + 2])
+        val server = reference.removeAt(index)
+        reference.add(index + 2, server)
+        // Preserve every other byte including the original registration gate.
+        assertEquals(reference.joinToString("\n"), migrate(inlineVersionMap(input)))
+    }
+
+    @Test fun anInlineMapReadsTheServerVersionAfterTheClientVersion() {
+        checkInlineVersionMap(argumentMetadata())
+    }
+
+    @Test fun anInlineMapStillReadsBothVersionsBeforeAFalseRegistration() {
+        checkInlineVersionMap(directArgument("false"))
+    }
+
+    @Test fun aBracedRegistrationDoesNotGuardAnEarlierInlineMap() {
+        checkInlineVersionMap(bracketRegistration(guarded()))
+    }
+
+    @Test fun aGuardedConstructorReadsItsInlineVersionInsideTheGate() {
+        checkInlineVersionMap(guardAll(guarded()).replace("Component.literal", "Component.translatable"))
+    }
+
+    @Test fun allThreeLocalOwnersCanBeInferredWithAnInlineMap() {
+        checkInlineVersionMap(bracketRegistration(inferredMetadata(inferPackWriter(mixedServer(false)))))
+    }
+
+    @Test fun anInlineMapCannotConsumeAPatternBoundFactory() {
+        preserveFormatReceiver(inlineVersionMap(guardedFormatLookup(argumentMetadata())))
+    }
+
+    @Test fun inlineFormatsMustUseExactlyTheServerKeyAndVersion() {
+        val input = inlineVersionMap(argumentMetadata())
+        blocked(input.replace("Map.of(PackType.SERVER_DATA,", "Map.of(event.includeClient() ? PackType.CLIENT_RESOURCES : PackType.SERVER_DATA,"))
+        blocked(input.replace("getPackVersion(PackType.SERVER_DATA)", "getPackVersion(PackType.CLIENT_RESOURCES)"))
+    }
+
+    @Test fun inlineFormatsRequireOneUnqualifiedMapFactory() {
+        val input = inlineVersionMap(guarded())
+        blocked(input.replace("Map.of(", "java.util.Map.of("))
+        blocked(input.replace("Map.of(", "Map.<PackType, Integer>of("))
+        blocked(input.replace("import java.util.Map;", "import java.util.*;"))
+    }
+
+    @Test fun anInlineWriterCannotSwallowAFollowingMember() {
+        val call = "gen.addProvider(event.includeServer(), meta);"
+        val input = inlineVersionMap(argumentMetadata()).replace(call,
+            "$call } static final String TITLE = \"Bridge\"; static String label() { return TITLE;")
+        assertTrue("return TITLE;" in input)
+        heldDirectBoundary(input)
+    }
+
+    @Test fun anInlineSectionStillRequiresAnExclusiveOutput() {
+        val input = inlineVersionMap(argumentMetadata())
+        blocked(input.replace("PackMetadataGenerator meta =", "Object retained = output;\n        PackMetadataGenerator meta ="))
+    }
+
+    private fun withQualifiedObservation(text: String, observation: String): String {
+        val getter = "PackOutput output = gen.getPackOutput();"
+        assertTrue(getter in text)
+        return text.replace(getter, "$observation\n        $getter")
+    }
+
+    private fun heldQualifiedObservation(observation: String, reference: Boolean) {
+        val original = argumentMetadata()
+        val kind = if (reference) "method reference" else "invocation"
+        for (text in listOf(original, inlineVersionMap(original))) {
+            val input = withQualifiedObservation(text, observation)
+            val file = java("Register", input)
+            val dry = Forge1192PackMetadata.analyze(root)
+            assertEquals(listOf("Unproved native pack metadata (unmigrated getPackOutput $kind): $file"), dry.errors)
+            assertTrue(dry.changes.isEmpty() && dry.refusals.isEmpty() && dry.fallbacks.isEmpty())
+            assertEquals(input, file.readText())
+            assertEquals(dry, Forge1192PackMetadata.apply(root))
+            assertEquals(input, file.readText())
+        }
+    }
+
+    private val qualifiedGenerator = "Object selected = gen; final var mirror = (net.minecraft.data.DataGenerator) selected;"
+    private val qualifiedEvent = "Object selected = event; final var checked = (net.minecraftforge.data.event.GatherDataEvent) selected;"
+
+    @Test fun aQualifiedGeneratorCastSelectsTheSourceOnlyCallInBothMetadataOrders() {
+        heldQualifiedObservation("$qualifiedGenerator $aliasRead", false)
+    }
+
+    @Test fun aQualifiedGeneratorCastSelectsTheSourceOnlyReferenceInBothMetadataOrders() {
+        heldQualifiedObservation("$qualifiedGenerator $aliasRef", true)
+    }
+
+    @Test fun anEnclosedQualifiedCastSelectsTheApiThroughAPlainCopy() {
+        val prefix = "Object selected = gen; var original = ((net.minecraft.data.DataGenerator) selected);"
+        heldQualifiedObservation("$prefix final var mirror = original; $aliasRead", false)
+    }
+
+    @Test fun aQualifiedDeclaredGeneratorIsNotLimitedToAnIdentityInitializer() {
+        val prefix = "final net.minecraft.data.DataGenerator mirror = java.util.Objects.requireNonNull(gen);"
+        heldQualifiedObservation("$prefix $aliasRead", false)
+        heldQualifiedObservation("$prefix $aliasRef", true)
+    }
+
+    @Test fun aQualifiedEventCastOwnsTheReacquiredGeneratorCall() {
+        heldQualifiedObservation("$qualifiedEvent $checkedRead", false)
+    }
+
+    @Test fun aQualifiedEventLocalOwnsTheReacquiredGeneratorReference() {
+        val prefix = "net.minecraftforge.data.event.GatherDataEvent checked = java.util.Objects.requireNonNull(event);"
+        heldQualifiedObservation("$prefix $checkedReference", true)
+    }
+
+    @Test fun aQualifiedCastIsStillBoundInsideALambda() {
+        val prefix = castLocal.replace("(DataGenerator)", "(net.minecraft.data.DataGenerator)")
+        checkTypedGetter(withReference(typedGroup, "$prefix Runnable later = () -> { $aliasRead };"), true)
+    }
+
+    @Test fun aQualifiedCastReferenceIsNotLimitedToPackMetadata() {
+        chimes()
+        val prefix = castLocal.replace("(DataGenerator)", "(net.minecraft.data.DataGenerator)")
+        getterHeld(withReference(soundLauncher, "$prefix $aliasRef"), Forge1192SoundDefinitionsDatagen)
+    }
+
+    @Test fun aQualifiedProjectGeneratorCanRetainItsOwnGetterAndReference() {
+        java("shadow/DataGenerator", """
+            package sample.shadow;
+            public final class DataGenerator {
+                private int reads;
+                public Object getPackOutput() { return ++reads; }
+            }
+        """)
+        val peer = "Object selected = new sample.shadow.DataGenerator(); final var mirror = (sample.shadow.DataGenerator) selected;"
+        checkInlineVersionMap(withQualifiedObservation(argumentMetadata(), "$peer $aliasRead $aliasRef"))
+    }
+
+    @Test fun aQualifiedGeneratorMayStillExposeAnUnrelatedMember() {
+        val reads = "$aliasRead $aliasRef".replace("getPackOutput", "toString")
+        checkInlineVersionMap(withQualifiedObservation(argumentMetadata(), "$qualifiedGenerator $reads"))
+    }
+
+    @Test fun anAnonymousFieldIsNotAnOuterQualifiedCastLocal() {
+        val source = typedGroup.replace("static Object getPackOutput()", "Object getPackOutput()")
+        val prefix = castLocal.replace("(DataGenerator)", "(net.minecraft.data.DataGenerator)")
+        checkTypedGetter(withReference(source, "$prefix Object nested = new Object() { " +
+            "Register mirror = new Register(); $aliasRead $aliasRef };"), false)
+    }
+
+    @Test fun aQualifiedProjectEventDoesNotIdentifyTheNativeGenerator() {
+        val prefix = "Object selected = new Register(); final var checked = (sample.Register) selected;"
+        checkTypedGetter(withReference(peerGeneratorGroup, "$prefix $checkedRead $checkedReference"), false)
+    }
 }

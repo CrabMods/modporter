@@ -745,10 +745,26 @@ internal object Forge1192DatagenOutputBinding {
         return host.parentNode.orElse(null) as? CompilationUnit
     }
 
+    // A qualified type selects the API independently of any short-name
+    // import. Don't infer it from the last segment: a project can expose
+    // its own DataGenerator or GatherDataEvent. The project census checks
+    // top-level owners; here exclude a locally hidden package root too.
+    private fun qualifiedReceiver(
+        method: MethodDeclaration, type: ClassOrInterfaceType, sdk: String
+    ): Boolean {
+        if (type.nameWithScope != sdk || type.typeArguments.isPresent) return false
+        val unit = receiverHost(method) ?: return false
+        val root = sdk.substringBefore('.')
+        return unit.imports.none { it.isAsterisk || it.name.identifier == root } &&
+            unit.findAll(TypeDeclaration::class.java).none { it.nameAsString == root } &&
+            unit.findAll(TypeParameter::class.java).none { it.nameAsString == root }
+    }
+
     // With var the type of a cast initializer selects the receiver's API.
     // Prove only the member owner; do not infer what object the cast returns.
     private fun receiverCast(method: MethodDeclaration, value: Expression, sdk: String): Boolean {
         val type = (value as? CastExpr)?.type as? ClassOrInterfaceType ?: return false
+        if (qualifiedReceiver(method, type, sdk)) return true
         val simple = sdk.substringAfterLast('.')
         if (type.nameWithScope != simple || type.typeArguments.isPresent) return false
         val owner = receiverHost(method)?.imports?.singleOrNull {
@@ -785,7 +801,9 @@ internal object Forge1192DatagenOutputBinding {
                         if (variable.name === origin && sought == origin.identifier) return true
                         if (variable.nameAsString != sought) continue
                         if (!variable.type.isVarType) {
-                            val owner = (variable.type as? ClassOrInterfaceType)?.nameWithScope ?: return false
+                            val type = variable.type as? ClassOrInterfaceType ?: return false
+                            if (qualifiedReceiver(method, type, sdk) && sameReceiverOwner(method, parent)) return true
+                            val owner = type.nameWithScope
                             if (owner != sdk &&
                                 (owner != sdk.substringAfterLast('.') || variable.findCompilationUnit().orElse(null)?.imports?.any {
                                     !it.isStatic && !it.isAsterisk && it.nameAsString == sdk

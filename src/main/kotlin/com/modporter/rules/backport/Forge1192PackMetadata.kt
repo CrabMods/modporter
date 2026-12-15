@@ -131,41 +131,53 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
                 providerStatement.expression.asVariableDeclarationExpr().variables.singleOrNull() !== meta)
                 return reject("single metadata provider declarator")
             // In a terminal server block even construction is conditional. Replace only its
-            // four statements: never hoist the provider or turn this into a boolean argument.
+            // own statements: never hoist the provider or turn this into a boolean argument.
             val whole = (top.lastOrNull() as? IfStmt)?.takeIf { outer ->
                 if (outer.elseStmt.isPresent || !outer.thenStmt.isBlockStmt) return@takeIf false
                 val body = outer.thenStmt.asBlockStmt().statements
-                body.size == 4 && body.first() === providerStatement
+                body.size in 3..4 && body.first() === providerStatement
             }
             val stmt = whole?.thenStmt?.asBlockStmt()?.statements ?: top
             val index = stmt.indexOfFirst { it === providerStatement }
-            if (index < 0 || stmt.size != index + 4) return reject("metadata must be the last contiguous registration")
-            val formats = ((stmt[index+1] as? ExpressionStmt)?.expression)?.let {
-                if (it.isVariableDeclarationExpr) it.asVariableDeclarationExpr().variables.singleOrNull() else null
-            } ?: return reject("pack format declaration")
-            val inferredFormats = formats.type.isVarType
+            if (index < 0 || stmt.size - index !in 3..4) return reject("metadata must be the last contiguous registration")
+            val formats = if (stmt.size == index + 4) {
+                (stmt[index + 1] as? ExpressionStmt)?.expression?.let {
+                    if (it.isVariableDeclarationExpr) it.asVariableDeclarationExpr().variables.singleOrNull() else null
+                } ?: return reject("pack format declaration")
+            } else null
             val factory = "Map.of(PackType.SERVER_DATA, SharedConstants.getCurrentVersion().getPackVersion(PackType.SERVER_DATA))"
-            if ((!inferredFormats && formats.type.asString().replace(" ", "") != "Map<PackType,Integer>") ||
-                formats.initializer.orElse(null)?.toString() != factory)
-                return reject("preserve exact independent client and server versions")
-            // This one JDK factory infers the same PackType/Integer pair. The
-            // receiver and both constants must still be bound below; never
-            // infer a format from an arbitrary map producer or a client key.
-            if (inferredFormats) {
-                val original = stmt[index + 1].tokenRange.orElseThrow().toString()
-                val expected = "var ${formats.nameAsString} = $factory;"
-                if ((original != expected && original != "final $expected") ||
-                    "\\u" in source || source.any(Character::isIdentifierIgnorable))
-                    return reject("plain inferred metadata format map")
+            val inferredOrInlineFormats = formats == null || formats.type.isVarType
+            if (formats != null) {
+                if ((!formats.type.isVarType && formats.type.asString().replace(" ", "") != "Map<PackType,Integer>") ||
+                    formats.initializer.orElse(null)?.toString() != factory)
+                    return reject("preserve exact independent client and server versions")
+                // Infer the local type only from the native pair and the single JDK factory.
+                if (formats.type.isVarType) {
+                    val original = stmt[index + 1].tokenRange.orElseThrow().toString()
+                    val expected = "var ${formats.nameAsString} = $factory;"
+                    if (original != expected && original != "final $expected")
+                        return reject("plain inferred metadata format map")
+                }
             }
-            val add = (stmt[index+2] as? ExpressionStmt)?.expression as? MethodCallExpr ?: return reject("one metadata section add")
+            if (inferredOrInlineFormats && ("\\u" in source || source.any(Character::isIdentifierIgnorable)))
+                return reject(if (formats == null) "plain inline metadata format map" else "plain inferred metadata format map")
+            val add = (stmt[stmt.lastIndex - 1] as? ExpressionStmt)?.expression as? MethodCallExpr
+                ?: return reject("one metadata section add")
             if (add.nameAsString != "add" || add.scope.orElse(null)?.toString() != meta.nameAsString ||
                add.arguments.size != 2 || add.arguments[0].toString() != "PackMetadataSection.TYPE") return reject("one Forge pack section")
             val section = add.arguments[1] as? ObjectCreationExpr ?: return reject("native section creation")
             if (section.type.asString() != "PackMetadataSection" || section.arguments.size != 3 ||
                 section.arguments[1].toString() != "SharedConstants.getCurrentVersion().getPackVersion(PackType.CLIENT_RESOURCES)" ||
-                (section.arguments[2] as? NameExpr)?.nameAsString != formats.nameAsString ||
                 section.anonymousClassBody.isPresent) return reject("exact native section constructor")
+            val mapArgument = section.arguments[2]
+            if (formats == null) {
+                // Only the direct third argument is in scope. An arbitrary map
+                // expression may evaluate a user factory, helper or key selector.
+                if (mapArgument !is MethodCallExpr || (mapArgument.scope.orElse(null) as? NameExpr)?.nameAsString != "Map" ||
+                    mapArgument.toString() != factory || mapArgument.tokenRange.orElseThrow().toString() != factory)
+                    return reject("inline native server format")
+            } else if ((mapArgument as? NameExpr)?.nameAsString != formats.nameAsString)
+                return reject("exact native section constructor")
             val desc = section.arguments[0] as? MethodCallExpr ?: return reject("literal component constructor")
             if (desc.nameAsString !in setOf("literal", "translatable") || desc.scope.orElse(null)?.toString() != "Component" ||
                 desc.arguments.singleOrNull()?.isStringLiteralExpr != true) return reject("literal component constructor")
@@ -189,11 +201,11 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
             // Keep plain calls for it and for an inferred provider; the exact
             // server guard below still determines when construction happens.
             val mixedFactory = inferredGenerator && !inferred
-            if ((inferredProvider || mixedFactory || inferredFormats || registrationBlock != null) && guard != null &&
+            if ((inferredProvider || mixedFactory || inferredOrInlineFormats || registrationBlock != null) && guard != null &&
                 (section.scope.isPresent || section.typeArguments.isPresent ||
                     add.typeArguments.isPresent || desc.typeArguments.isPresent))
                 return reject("plain guarded metadata writer")
-            val inferredCall = (inferredRegistration || inferredFormats) && guard == null
+            val inferredCall = (inferredRegistration || inferredOrInlineFormats) && guard == null
             val condition = flag.isBooleanLiteralExpr || (flag as? MethodCallExpr)?.let {
                 val scope = it.scope.orElse(null)
                 val eventSelector = if (inferredCall)
@@ -204,7 +216,7 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
             if (inferredCall && (!condition || register.typeArguments.isPresent))
                 return reject("conditional inferred metadata registration")
             if (!condition || unit.findAll(NameExpr::class.java).count { it.nameAsString == meta.nameAsString } != 2 ||
-                unit.findAll(NameExpr::class.java).count { it.nameAsString == formats.nameAsString } != 1)
+                formats != null && unit.findAll(NameExpr::class.java).count { it.nameAsString == formats.nameAsString } != 1)
                 return reject("closed metadata owner and real Forge inclusion gate")
             val from = providerStatement.range.orElseThrow().begin.line
             val rewritten = if (registrationBlock == null) stmt else stmt.dropLast(1)
@@ -324,6 +336,7 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
                     while (target.isEnclosedExpr) target = target.asEnclosedExpr().inner
                     target is NameExpr && descriptionName(target.nameAsString)
                 }) return reject("mutable metadata description receiver")
+            if (formats == null && mayHideReceiver("Component")) return reject("inline metadata description receiver")
             if (mayHideReceiver("PackMetadataSection")) return reject("metadata section receiver binding")
             if (mayHideReceiver("Map", "PackType", "SharedConstants")) return reject("metadata format receiver binding")
             // The package roots in the writer's two format expressions are
@@ -333,7 +346,7 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
             val prefix = if (guard == null && !inferredCall && gen.nameAsString !in generatedBindings)
                 directWriterPrefix(root, cls) ?: return reject("metadata writer type binding")
             else ""
-            val replacement = writer(gen.nameAsString, meta.nameAsString, finalLine, desc.toString(), prefix).prependIndent(indent)
+            val replacement = writer(gen.nameAsString, meta.nameAsString, finalLine, desc.toString(), prefix, inlineFormats = formats == null).prependIndent(indent)
             val removed = linkedSetOf(importLine)
             // A standalone launcher has no remaining PackOutput.  A mixed launcher retains
             // the original declaration and import for the separate provider provenance gate.
@@ -425,7 +438,8 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
         return if (Forge1192NativeOwnerCensus.conflict(root, peers, closedJavaTree = true) == null) "" else "java.lang."
     }
 
-    private fun writer(gen: String, name: String, registration: String?, description: String, prefix: String): String {
+    private fun writer(gen: String, name: String, registration: String?, description: String,
+                       prefix: String, inlineFormats: Boolean): String {
         // The only enclosing local used inside run is gen. Generate fresh
         // symbols here, never by replacing text inside user expressions.
         fun fresh(base: String) = if (base == gen) base + "1192" else base
@@ -433,11 +447,17 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
         val dataFormat = fresh("dataFormat")
         val packDescription = fresh("packDescription")
         val resourceFormat = fresh("resourceFormat")
+        // A local map reads the server version before constructing the section.
+        // In the inline form it is the last argument, after description and client.
+        val server = "private final int $dataFormat = net.minecraft.SharedConstants.getCurrentVersion().getPackVersion(com.mojang.bridge.game.PackType.DATA);"
+        val title = "private final net.minecraft.network.chat.Component $packDescription = $description;"
+        val client = "private final int $resourceFormat = net.minecraft.SharedConstants.getCurrentVersion().getPackVersion(com.mojang.bridge.game.PackType.RESOURCE);"
+        val initializers = if (inlineFormats) listOf(title, client, server) else listOf(server, title, client)
         return """
             net.minecraft.data.DataProvider $name = new net.minecraft.data.DataProvider() {
-                private final int $dataFormat = net.minecraft.SharedConstants.getCurrentVersion().getPackVersion(com.mojang.bridge.game.PackType.DATA);
-                private final net.minecraft.network.chat.Component $packDescription = $description;
-                private final int $resourceFormat = net.minecraft.SharedConstants.getCurrentVersion().getPackVersion(com.mojang.bridge.game.PackType.RESOURCE);
+                ${initializers[0]}
+                ${initializers[1]}
+                ${initializers[2]}
 
                 @${prefix}Override public ${prefix}String getName() { return "Pack Metadata"; }
 
