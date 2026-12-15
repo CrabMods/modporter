@@ -694,17 +694,22 @@ internal object Forge1192DatagenOutputBinding {
             (local.modifiers.isEmpty() || allowFinal && plainFinalInput(local) &&
                 local.findAll(AnnotationExpr::class.java).isEmpty())
 
-    // On a single tag writer only the registration receiver and file
-    // helper survive. The provider pass still proves their declarations,
-    // event origin and uses. Keep the two retired slots out of this opt-in.
-    private fun retainedTagInput(
-        registration: MethodCallExpr, creation: ObjectCreationExpr, declaration: VariableDeclarationExpr
+    // The generator and helper survive. A single writer can also retire
+    // a final declaration when both removed slots have explicit types.
+    // The provider still checks the imports, owners, reads and dispatch,
+    // then compares each whole declaration (including final) before editing.
+    private fun finalTagInput(
+        registration: MethodCallExpr, creation: ObjectCreationExpr,
+        declaration: VariableDeclarationExpr, locals: List<VariableDeclarationExpr>
     ): Boolean {
         val input = declaration.variables.singleOrNull()?.nameAsString ?: return false
         val generator = registration.scope.orElse(null) as? NameExpr ?: return false
         if (creation.arguments.size != 3) return false
         val (output, lookup, helper) = creation.arguments.map { (it as? NameExpr)?.nameAsString ?: return false }
-        return input != output && input != lookup && (input == generator.nameAsString || input == helper)
+        if (input != output && input != lookup) return input == generator.nameAsString || input == helper
+        val slots = locals.map { it.variables.singleOrNull() ?: return false }
+        return slots.singleOrNull { it.nameAsString == output }?.type?.asString() == "PackOutput" &&
+            slots.singleOrNull { it.nameAsString == lookup }?.type?.asString() == "CompletableFuture<HolderLookup.Provider>"
     }
 
     // Select actual AST nodes, never unwrap or hoist code. Tag writers
@@ -732,9 +737,12 @@ internal object Forge1192DatagenOutputBinding {
             if (registration === call) selected = true
         }
         if (!selected) return null
-        for (statement in statements.take(inputs)) {
-            val declaration = (statement as? ExpressionStmt)?.expression as? VariableDeclarationExpr ?: return null
-            val allowFinal = !singleTag || declaration.modifiers.isEmpty() || retainedTagInput(call, creation, declaration)
+        val locals = statements.take(inputs).map {
+            (it as? ExpressionStmt)?.expression as? VariableDeclarationExpr ?: return null
+        }
+        for (declaration in locals) {
+            val allowFinal = !singleTag || declaration.modifiers.isEmpty() ||
+                finalTagInput(call, creation, declaration, locals)
             if (!checkedServerInput(declaration, allowFinal)) return null
         }
         return arm

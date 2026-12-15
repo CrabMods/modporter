@@ -9673,12 +9673,25 @@ class Forge1192DatagenOutputBindingTest {
         oneFinalTagArm(inferRemaining(inferredPair), false, setOf("gen"))
     }
 
+    // Explicit retirement is tested separately. A var output may not
+    // borrow that proof, even when the lookup still has an explicit type.
+    private fun rejectInferredRetirement(names: Set<String>) {
+        defaultBuild()
+        java("AmbientTags", ambientWriter)
+        for (source in listOf(shortFluid, inferredPair, inferRemaining(inferredPair))) {
+            val before = wholeServerArm(ambientLauncher(source))
+            val marked = finalTagInputs(before, names)
+            assertTrue(marked != before)
+            inferredBlocked(marked, Forge1192BuiltinTagsDatagen)
+        }
+    }
+
     @Test fun finalSurvivorsDoNotAuthorizeAFinalPackOutput() {
-        rejectWholeArm { listOf(finalTagInputs(it, setOf("gen", "output"))) }
+        rejectInferredRetirement(setOf("gen", "output"))
     }
 
     @Test fun finalSurvivorsDoNotAuthorizeAFinalLookup() {
-        rejectWholeArm { listOf(finalTagInputs(it, setOf("files", "lookup"))) }
+        rejectInferredRetirement(setOf("files", "lookup"))
     }
 
     @Test fun aFinalReceiverDoesNotPermitAResidualLookupRead() {
@@ -9793,5 +9806,77 @@ class Forge1192DatagenOutputBindingTest {
         event.writeText("package net.minecraftforge.data.event; public class GatherDataEvent {" +
             " public boolean includeServer() { return true; } public Object getLookupProvider() { return this; } }")
         observerWithoutStockClaim(receiverChoice("source", true, true))
+    }
+
+    @Test fun aTypedTagOutputCanBeFinalAlongsideItsGenerator() {
+        oneFinalTagArm(typedFluid, true, setOf("gen", "output"))
+    }
+
+    @Test fun aTypedTagLookupCanBeFinalAlongsideItsFileHelper() {
+        oneFinalTagArm(typedFluid, true, setOf("files", "lookup"))
+    }
+
+    @Test fun retiringBothExplicitInputsKeepsTheExactSingleEntityWriter() {
+        assertEquals(oneFinalTagArm(typedFluid, true), oneFinalTagArm(typedFluid, true, tagInputs))
+    }
+
+    @Test fun retiringBothExplicitInputsKeepsTheSampledFluidWriter() {
+        assertEquals(oneFinalTagArm(typedFluid, false, saved = true),
+            oneFinalTagArm(typedFluid, false, tagInputs, saved = true))
+    }
+
+    @Test fun theSingleFluidWriterCanRetireOnlyAFinalOutput() {
+        oneFinalTagArm(typedFluid, false, setOf("output"))
+    }
+
+    @Test fun theSingleFluidWriterCanRetireOnlyAFinalLookup() {
+        oneFinalTagArm(typedFluid, false, setOf("lookup"))
+    }
+
+    @Test fun explicitRetirementDoesNotRequireTheSurvivorsToBeFinal() {
+        oneFinalTagArm(typedFluid, true, setOf("lookup", "output"))
+    }
+
+    @Test fun aSingleWriterCannotDropAnnotatedTypedSlots() {
+        rejectWholeArm { source ->
+            listOf(" output = ", " lookup = ").map { name ->
+                finalTagInputs(source).lines().joinToString("\n") {
+                    if (name in it) it.replace("final ", "@Deprecated final ") else it
+                }
+            }
+        }
+    }
+
+    @Test fun typedRetirementStillRejectsCompoundDeclarations() {
+        defaultBuild()
+        java("AmbientTags", ambientWriter)
+        val input = finalTagInputs(wholeServerArm(ambientLauncher(typedFluid)))
+        inferredBlocked(input.replace("gen.getPackOutput();", "gen.getPackOutput(), second = output;"),
+            Forge1192BuiltinTagsDatagen)
+        inferredBlocked(input.replace("event.getLookupProvider();", "event.getLookupProvider(), second = lookup;"),
+            Forge1192BuiltinTagsDatagen)
+    }
+
+    @Test fun typedRetirementCannotClearASecondLookupRead() {
+        rejectWholeArm { source ->
+            listOf(finalTagInputs(source).replace("gen.addProvider(true,",
+                "java.util.function.Supplier<?> retained = lookup::join;\n            gen.addProvider(true,"))
+        }
+    }
+
+    @Test fun aTypedFinalSlotCannotBypassTheActualGetter() {
+        rejectWholeArm { source ->
+            val input = finalTagInputs(source)
+            listOf(input.replace("gen.getPackOutput();", "java.util.Objects.requireNonNull(gen).getPackOutput();"),
+                input.replace("event.getLookupProvider();", "java.util.Objects.requireNonNull(event).getLookupProvider();"))
+        }
+    }
+
+    @Test fun finalTypedSlotsDoNotAuthorizeAnAlternativeRegistrationPath() {
+        rejectWholeArm { source ->
+            val input = finalTagInputs(source)
+            listOf(input.replace("        }\n    }", "        } else { event.toString(); }\n    }"),
+                input.replace("gen.addProvider(true,", "gen.addProvider(event.includeServer(),"))
+        }
     }
 }
