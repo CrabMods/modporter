@@ -872,6 +872,270 @@ class ForgeRegistryStaticReferencesTest {
         }
     }
 
+    private val deferredTypes = """
+        package orchard;
+
+        import static net.minecraftforge.registries.ForgeRegistries.*;
+        import net.minecraft.world.entity.EntityType;
+        import net.minecraft.world.level.block.entity.BlockEntityType;
+        import net.minecraftforge.registries.DeferredRegister;
+
+        public final class DeferredTypes {
+            private static final String MOD_ID = "orchard";
+            public static final DeferredRegister<EntityType<?>> CREATURES =
+                DeferredRegister.create(ENTITIES, MOD_ID);
+            public static final DeferredRegister<BlockEntityType<?>> MACHINES =
+                DeferredRegister.create(BLOCK_ENTITIES, MOD_ID);
+        }
+    """.trimIndent() + "\n"
+
+    private fun deferredRoute(text: String, lines: List<Int>) {
+        val after = text.replace("create(ENTITIES,", "create(ENTITY_TYPES,")
+            .replace("create(BLOCK_ENTITIES,", "create(BLOCK_ENTITY_TYPES,")
+        route("DeferredTypes", text, after, lines, listOf("ENTITIES", "BLOCK_ENTITIES"))
+    }
+
+    private fun holdDeferred(text: String) {
+        val file = write(text, "orchard/DeferredTypes")
+        val pass = ForgeRegistryFieldRenames().withOrdinaryImports(ProjectCopy.PortOutput())
+        val result = pass.analyze(project)
+        assertEquals(result, pass.apply(project))
+        assertEquals(0, result.errorCount)
+        assertTrue(result.changes.isEmpty() && result.acceptedMatches.isEmpty())
+        assertEquals(listOf("src/main/java/orchard/DeferredTypes.java: unproved on-demand Forge registry receiver group"),
+            result.skipped)
+        assertEquals(text, Files.readString(file))
+    }
+
+    @Test fun deferredFieldsKeepTheirFactoryAndModIdInOrder() =
+        deferredRoute(deferredTypes, listOf(11, 13))
+
+    @Test fun literalNamespacesAndCommentsRemainUntouched() {
+        val text = deferredTypes.replace("    private static final String MOD_ID = \"orchard\";\n", "")
+            .replace(", MOD_ID);", ", /* namespace */ \"other\"); // ENTITIES")
+            .replace("        DeferredRegister.create", "\tDeferredRegister.create")
+        deferredRoute(text.replace("\n", "\r\n"), listOf(10, 12))
+    }
+
+    @Test fun unprovedNamespaceOrFactoryHoldsBothInitializers() {
+        for (value in listOf("MOD_ID.trim()", "Other.MOD_ID", "id()", "(MOD_ID)", "null")) {
+            holdDeferred(deferredTypes.replace("BLOCK_ENTITIES, MOD_ID", "BLOCK_ENTITIES, $value"))
+        }
+        holdDeferred(deferredTypes.replace("final String MOD_ID", "String MOD_ID"))
+        holdDeferred(deferredTypes.replace("String MOD_ID", "Object MOD_ID"))
+        holdDeferred(deferredTypes.replace("\"orchard\"", "System.getProperty(\"namespace\")"))
+        holdDeferred(deferredTypes.replace("DeferredRegister.create(ENTITIES", "Other.create(ENTITIES"))
+        holdDeferred(deferredTypes.replace("create(ENTITIES", "createOptional(ENTITIES"))
+        holdDeferred(deferredTypes.replace("create(ENTITIES", "create(MOD_ID, ENTITIES"))
+        holdDeferred(deferredTypes.replace("create(ENTITIES", "<EntityType<?>>create(ENTITIES"))
+        holdDeferred(deferredTypes.replace("create(ENTITIES", "create((ENTITIES)"))
+    }
+
+    @Test fun deferredDeclarationsRequireTheStockFactoryAndPayload() {
+        for (type in listOf("DeferredRegister", "Object", "DeferredRegister<EntityType>",
+            "DeferredRegister<BlockEntityType<?>>", "DeferredRegister<EntityType<? extends Object>>")) {
+            holdDeferred(deferredTypes.replace("DeferredRegister<EntityType<?>>", type))
+        }
+        holdDeferred(deferredTypes.replace("final DeferredRegister", "DeferredRegister"))
+        holdDeferred(deferredTypes.replace("static final DeferredRegister", "final DeferredRegister"))
+        holdDeferred(deferredTypes.replace("net.minecraftforge.registries.DeferredRegister;", "local.DeferredRegister;"))
+        holdDeferred(deferredTypes.replace("net.minecraft.world.entity.EntityType;", "local.EntityType;"))
+        holdDeferred(deferredTypes.replace("class DeferredTypes {", "class DeferredTypes extends Other {"))
+    }
+
+    @Test fun factoryShadowingAndMixedMembersHoldTheGroup() {
+        for (name in listOf("DeferredRegister", "ENTITY_TYPES", "BLOCK_ENTITIES", "BLOCK_ENTITY_TYPES")) {
+            holdDeferred(deferredTypes.replace("CREATURES", name))
+        }
+        for (extra in listOf("static Object marker;", "static void register() {}", "static class Other {}",
+            "private static final String NOT_USED = \"unused\";")) {
+            holdDeferred(deferredTypes.replace("class DeferredTypes {", "class DeferredTypes { $extra"))
+        }
+        holdDeferred(deferredTypes.replace("public final class", "import static local.More.*;\npublic final class"))
+        holdDeferred(deferredTypes.replace("public final class", "import local.String;\npublic final class"))
+    }
+
+    @Test fun generatedDeclarationsCannotSupplyDeferredTypes() {
+        val owner = project.resolve("src/generated/java/graph/Owner.java")
+        Files.createDirectories(owner.parent)
+        for (declaration in listOf(
+            "package orchard; class String {}",
+            "package net.minecraftforge.registries; class DeferredRegister<T> {}",
+            "package net.minecraftforge.registries; class RegistryManager {}",
+            "package net.minecraftforge.registries; class ForgeRegistry<T> {}",
+            "package net.minecraftforge.registries; interface IForgeRegistryEntry<T> {}",
+            "package net.minecraftforge.registries; class ForgeRegistries {}",
+            "package net.minecraftforge.registries; interface IForgeRegistry<T> {}",
+            "package net.minecraft.world.entity; class EntityType<T> {}",
+            "package net.minecraft.world.level.block.entity; class BlockEntityType<T> {}",
+        )) {
+            Files.writeString(owner, declaration)
+            holdDeferred(deferredTypes)
+            assertEquals(declaration, Files.readString(owner))
+        }
+    }
+
+    @Test fun deferredFieldsDoNotOptInOtherRoutes() {
+        val file = write(deferredTypes, "orchard/DeferredTypes")
+        for (pass in listOf(engine(), ForgeRegistryFieldRenames(),
+                ForgeRegistryFieldRenames(setOf("BLOCK_ENTITIES")),
+                ForgeRegistryFieldRenames(ForgeNamedResourceContracts("", registeredEntityNames = true)))) {
+            val result = pass.analyze(project)
+            assertEquals(result, pass.apply(project))
+            assertEquals(0, result.errorCount)
+            assertTrue(result.changes.isEmpty() && result.skipped.isEmpty() && result.acceptedMatches.isEmpty())
+            assertEquals(deferredTypes, Files.readString(file))
+        }
+    }
+
+    private val factories = """
+        package orchard;
+
+        import net.minecraft.core.Registry;
+        import net.minecraft.resources.ResourceKey;
+        import net.minecraft.resources.ResourceLocation;
+        import net.minecraftforge.registries.RegistryObject;
+
+        public final class RegistryHandles {
+            public static <T> RegistryObject<T> byName(ResourceLocation name, ResourceLocation registry, String caller) {
+                return RegistryObject.of(name, registry, caller);
+            }
+
+            public static <V> RegistryObject<V> byKey(ResourceLocation id, ResourceKey<? extends Registry<V>> key, String mod) {
+                return RegistryObject.of(id, key, mod);
+            }
+        }
+    """.trimIndent() + "\n"
+
+    private val factoryRule = "forge-registry-object-required-factory"
+
+    private fun factoryRoute(before: String) {
+        val file = write(before, "orchard/RegistryHandles")
+        val plan = MigrationRoutes.planner.plan(
+            PlatformCoordinate("forge", "1.18.2"), PlatformCoordinate("forge", "1.19.2")
+        )
+        val context = MigrationEngine.context(plan, allowExperimental = true)
+        val options = PipelineOptions(offline = true)
+        val preview = MigrationEngine.run(project, context, options, dryRun = true)
+        assertEquals(before, Files.readString(file))
+        val applied = MigrationEngine.run(project, context, options)
+        for (run in listOf(preview, applied)) {
+            assertEquals(0, run.totalErrors)
+            assertEquals(0, run.totalSkipped)
+            assertEquals(2, run.totalChanges)
+            val pass = run.passResults.single { factoryRule in it.registeredRuleIds }
+            assertEquals(listOf(factoryRule, factoryRule), pass.acceptedMatches)
+            assertEquals(listOf(10, 14), pass.changes.map { it.line })
+            assertTrue(pass.changes.all { it.before == "of" && it.after == "create" && it.ruleId == factoryRule })
+        }
+        assertEquals(before.replace("RegistryObject.of(", "RegistryObject.create("), Files.readString(file))
+        val again = MigrationEngine.run(project, context, options, dryRun = true)
+        assertEquals(0, again.totalChanges)
+        assertEquals(0, again.totalSkipped)
+        assertEquals(0, again.totalErrors)
+    }
+
+    private fun holdFactories(source: String) {
+        val file = write(source, "orchard/RegistryHandles")
+        val pass = ForgeRegistryFieldRenames().withOrdinaryImports(ProjectCopy.PortOutput())
+        val preview = pass.analyze(project)
+        assertEquals(preview, pass.apply(project))
+        assertEquals(0, preview.errorCount)
+        assertTrue(preview.changes.isEmpty() && preview.acceptedMatches.isEmpty())
+        assertEquals(listOf("src/main/java/orchard/RegistryHandles.java: unproved required RegistryObject factory group"),
+            preview.skipped)
+        assertEquals(source, Files.readString(file))
+    }
+
+    @Test fun bothRequiredRegistryObjectFactoriesKeepTheirOriginalOverloads() = factoryRoute(factories)
+
+    @Test fun callerNamesAndSourceLayoutAreNotPartOfTheRule() {
+        val text = factories.replace("caller", "module").replace("byName", "namedView")
+            .replace("name, registry, module);", "name, /* registry */ registry, module); // of")
+            .replace("return RegistryObject.of", "\treturn RegistryObject.of")
+        factoryRoute(text.replace("\n", "\r\n"))
+    }
+
+    @Test fun aComputedArgumentOrAnUnprovenOverloadHoldsTheEntireFactoryGroup() {
+        for (bad in listOf("id, key, mod.trim()", "id, null, mod", "id, key", "id, getRegistry(), mod",
+            "id, mod, key", "id, Item.class, mod", "id, () -> Item.class")) {
+            holdFactories(factories.replace("of(id, key, mod)", "of($bad)"))
+        }
+        holdFactories(factories.replace("ResourceLocation registry", "Object registry"))
+        holdFactories(factories.replace("String mod", "CharSequence mod"))
+    }
+
+    @Test fun onlyTheExactRegistryKeyAndResultTypeParameterAreAdmitted() {
+        for (bad in listOf("ResourceKey", "ResourceKey<?>", "ResourceKey<Registry<V>>",
+            "ResourceKey<? extends Registry<?>>", "ResourceKey<? extends Registry<String>>")) {
+            holdFactories(factories.replace("ResourceKey<? extends Registry<V>>", bad))
+        }
+        holdFactories(factories.replace("RegistryObject<V>", "RegistryObject<?>"))
+        holdFactories(factories.replace("static <V>", "static <V extends Object>"))
+        holdFactories(factories.replace("static <V>", "<V>"))
+        holdFactories(factories.replace("RegistryObject.of(id", "RegistryObject.<V, V>of(id"))
+    }
+
+    @Test fun competingAndInheritedFactoryBindingsAreNotAuthorized() {
+        for (before in listOf("net.minecraft.resources.ResourceLocation", "net.minecraft.core.Registry",
+            "net.minecraft.resources.ResourceKey")) {
+            holdFactories(factories.replace(before, "custom." + before.substringAfterLast('.')))
+        }
+        holdFactories(factories.replace("class RegistryHandles", "class RegistryHandles extends Base"))
+        holdFactories(factories.replace("class RegistryHandles {", "class RegistryHandles { static Object RegistryObject;"))
+        holdFactories(factories.replace("ResourceLocation name", "ResourceLocation RegistryObject")
+            .replace("of(name,", "of(RegistryObject,"))
+        holdFactories(factories.replace("public final class", "import vendor.String;\npublic final class"))
+        holdFactories(factories.replace("public final class", "import static vendor.Values.*;\npublic final class"))
+    }
+
+    @Test fun generatedFactoryOwnersAndCallerTypeAreStillChecked() {
+        val owner = project.resolve("src/generated/java/mapped/Owner.java")
+        Files.createDirectories(owner.parent)
+        for (declaration in listOf(
+            "package net.minecraftforge.registries; class RegistryObject<V> {}",
+            "package net.minecraft.core; class Registry<V> {}",
+            "package net.minecraft.resources; class ResourceKey<V> {}",
+            "package net.minecraft.resources; class ResourceLocation {}",
+            "package orchard; class String {}"
+        )) {
+            Files.writeString(owner, declaration)
+            holdFactories(factories)
+            assertEquals(declaration, Files.readString(owner))
+        }
+    }
+
+    @Test fun foreignAndOptionalFactoriesDoNotCreateAProposal() {
+        for (source in listOf(
+            factories.replace("net.minecraftforge.registries.RegistryObject", "custom.RegistryObject"),
+            factories.replace("RegistryObject.of(", "RegistryObject.createOptional("),
+            factories.replace("RegistryObject.of(", "RegistryObject.create(")
+        )) {
+            val file = write(source, "orchard/RegistryHandles")
+            val pass = ForgeRegistryFieldRenames().withOrdinaryImports(ProjectCopy.PortOutput())
+            val preview = pass.analyze(project)
+            assertEquals(preview, pass.apply(project))
+            assertEquals(0, preview.errorCount)
+            assertTrue(preview.changes.isEmpty() && preview.skipped.isEmpty() && preview.acceptedMatches.isEmpty())
+            assertEquals(source, Files.readString(file))
+        }
+    }
+
+    @Test fun namedCommonAndLegacyImportRoutesRetainTheirOriginalScope() {
+        val file = write(factories, "orchard/RegistryHandles")
+        val passes = listOf(engine(), ForgeRegistryFieldRenames(),
+            ForgeRegistryFieldRenames(setOf("BLOCK_ENTITIES")).forCommonOutput(ProjectCopy.PortOutput()),
+            ForgeRegistryFieldRenames(ForgeNamedResourceContracts("", registeredEntityNames = true)))
+        for (pass in passes) {
+            assertFalse(factoryRule in pass.registeredRuleIds)
+            val preview = pass.analyze(project)
+            assertEquals(preview, pass.apply(project))
+            assertEquals(0, preview.errorCount)
+            assertTrue(preview.changes.isEmpty() && preview.skipped.isEmpty() && preview.acceptedMatches.isEmpty())
+            assertEquals(factories, Files.readString(file))
+        }
+    }
+
     @Test fun restrictedAndAttributedSelectionsDoNotAcquireDirectImports() {
         val profiles = listOf(
             ForgeRegistryFieldRenames(),

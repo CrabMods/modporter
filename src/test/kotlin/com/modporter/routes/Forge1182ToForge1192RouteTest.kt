@@ -205,7 +205,7 @@ class Forge1182ToForge1192RouteTest {
     @Test
     fun missingMappingsKeepsTypedRegistryAndRejectsOutsideLoopEffects() {
         val context = MigrationEngine.context(plan, allowExperimental = true)
-        val original = """
+        val unverified = """
             import net.minecraft.world.item.Item;
             import net.minecraftforge.event.RegistryEvent;
             import net.minecraftforge.eventbus.api.SubscribeEvent;
@@ -220,6 +220,13 @@ class Forge1182ToForge1192RouteTest {
             }
         """.trimIndent()
         val options = PipelineOptions(offline = true)
+
+        expectUnverifiedDelivery("mapping-unverified", unverified, context, options,
+            "src/main/java/demo/Demo.java: unverified canceled-event delivery for RegistryEvent.MissingMappings; subscribers unchanged",
+        )
+
+        // Only this distinct positive fixture starts with an unconditional subscription.
+        val original = unverified.replace("@SubscribeEvent", "@SubscribeEvent(receiveCanceled = true)")
         val file = java(workspace, "mapping", original)
         val root = workspace.resolve("mapping")
         assertEquals(1, MigrationEngine.run(root, context, options, dryRun = true).totalChanges)
@@ -237,7 +244,7 @@ class Forge1182ToForge1192RouteTest {
             original.replace("event.getAllMappings()", "event.getMappings()"),
             original.replace("mapping.ignore();", "handle(mapping);"),
             original.replace("class Demo {", "class Demo { RegistryEvent.Register<Item> other;"),
-            original.replace("@SubscribeEvent", "@Other"),
+            original.replace("@SubscribeEvent(receiveCanceled = true)", "@Other"),
         ).withIndex()) {
             val key = "mapping-negative-$i"
             val path = java(workspace, key, negative)
@@ -1061,7 +1068,7 @@ class Forge1182ToForge1192RouteTest {
     fun nativeDataProvidersKeepOriginalSideGuardsAndOrder() {
         val context = MigrationEngine.context(plan, allowExperimental = true)
         val options = PipelineOptions(offline = true)
-        val original = """
+        val unverified = """
             import net.minecraftforge.forge.event.lifecycle.GatherDataEvent;
             import net.minecraft.data.DataGenerator;
             class Demo {
@@ -1077,6 +1084,20 @@ class Forge1182ToForge1192RouteTest {
                 }
             }
         """.trimIndent().replace("    ", "\t").replace("\n", "\r\n")
+
+        expectUnverifiedDelivery("data-providers-unverified", unverified, context, options,
+            "src/main/java/demo/Demo.java: unverified canceled-event delivery for GatherDataEvent; event import unchanged",
+            "src/main/java/demo/Demo.java:5: open GatherDataEvent generator may override historical addProvider",
+            "src/main/java/demo/Demo.java:7: open GatherDataEvent generator may override historical addProvider",
+            "src/main/java/demo/Demo.java:11: open DataGenerator parameter may override historical addProvider",
+        )
+
+        // A separate source already opts in to canceled events on the MOD bus.
+        val original = unverified
+            .replace("class Demo {", "import net.minecraftforge.eventbus.api.SubscribeEvent;\r\n" +
+                "import net.minecraftforge.fml.common.Mod;\r\n" +
+                "@Mod.EventBusSubscriber(bus = Mod.EventBusSubscriber.Bus.MOD)\r\npublic class Demo {")
+            .replace("void server(", "@SubscribeEvent(receiveCanceled = true)\r\n\tpublic static void server(")
         val file = java(workspace, "data-providers", original)
         val root = workspace.resolve("data-providers")
         val preview = MigrationEngine.run(root, context, options, dryRun = true)
@@ -1167,7 +1188,7 @@ class Forge1182ToForge1192RouteTest {
     fun registryNotificationMustKeepTheOriginalTypedDispatchFilter() {
         val context = MigrationEngine.context(plan, allowExperimental = true)
         val options = PipelineOptions(offline = true)
-        val original = """
+        val unverified = """
             import net.minecraft.world.item.crafting.RecipeSerializer;
             import net.minecraftforge.event.RegistryEvent;
             import net.minecraftforge.eventbus.api.SubscribeEvent;
@@ -1178,6 +1199,13 @@ class Forge1182ToForge1192RouteTest {
                 }
             }
         """.trimIndent()
+
+        expectUnverifiedDelivery("registry-notification-unverified", unverified, context, options,
+            "src/main/java/demo/Demo.java: unverified canceled-event delivery for RegistryEvent.Register; subscribers unchanged",
+        )
+
+        // Only this distinct positive fixture starts with an unconditional subscription.
+        val original = unverified.replace("@SubscribeEvent", "@SubscribeEvent(receiveCanceled = true)")
         val file = java(workspace, "registry-notification", original)
         val root = workspace.resolve("registry-notification")
         assertEquals(1, MigrationEngine.run(root, context, options, dryRun = true).totalChanges)
@@ -1441,6 +1469,22 @@ class Forge1182ToForge1192RouteTest {
             .replace("event.getWorld()", "event.getLevel()")
         assertEquals(expected, Files.readString(file))
         assertEquals(0, MigrationEngine.run(root, patchContext, options).totalChanges)
+    }
+
+    // A guarded payload is not proof of delivery. Verify the original fixture on
+    // both paths; the migration itself must never introduce receiveCanceled.
+    private fun expectUnverifiedDelivery(
+        name: String, source: String, context: MigrationContext, options: PipelineOptions, vararg reasons: String,
+    ) {
+        val path = java(workspace, name, source)
+        for (preview in listOf(true, false)) {
+            val held = MigrationEngine.run(workspace.resolve(name), context, options, dryRun = preview)
+            assertEquals(0, held.totalChanges, name)
+            assertEquals(0, held.totalErrors, name)
+            assertEquals(reasons.size, held.totalSkipped, name)
+            assertEquals(reasons.toList(), held.passResults.flatMap { it.skipped }, name)
+            assertEquals(source, Files.readString(path), name)
+        }
     }
 
     private fun java(root: Path, sourceSet: String, body: String): Path =
