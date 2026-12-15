@@ -93,6 +93,23 @@ internal object Forge1192DatagenOutputBinding {
         vararg companions: VariableDeclarator?
     ): Boolean = output?.typeAsString == "PackOutput" && stableInputs(method, use, generator, output, companions)
 
+    // In a closed inferred-output launcher the generator and helper may
+    // themselves use var. Keep both declarations; callers still prove the
+    // exact event getter and the order and stability of all three locals.
+    fun launcherLocal(
+        unit: CompilationUnit, locals: List<VariableDeclarator>, use: NameExpr, owner: String, inferredOutput: Boolean
+    ): VariableDeclarator? {
+        val input = locals.singleOrNull { it.nameAsString == use.nameAsString } ?: return null
+        if (input.type.isVarType) {
+            if (!inferredOutput) return null
+            val call = input.initializer.orElse(null) as? MethodCallExpr ?: return null
+            if (call.scope.orElse(null) !is NameExpr || call.arguments.isNotEmpty() || call.typeArguments.isPresent)
+                return null
+        } else if (input.typeAsString != owner.substringAfterLast('.') ||
+            unit.imports.singleOrNull { !it.isStatic && !it.isAsterisk && it.nameAsString == owner } == null) return null
+        return input
+    }
+
     // Without a PackOutput import the residual provider pass cannot see this launcher.
     // The caller proves the exact provider API, constructor and registration first.
     fun closedInferredLauncher(
@@ -156,7 +173,8 @@ internal object Forge1192DatagenOutputBinding {
         val body = method.body.orElse(null) ?: return false
         val event = method.parameters.singleOrNull()?.takeIf { it.typeAsString == "GatherDataEvent" } ?: return false
         if (generator == null || output == null || companions.any { it == null }) return false
-        if (generator.typeAsString != "DataGenerator" ||
+        val inferredGenerator = output.type.isVarType && generator.type.isVarType
+        if ((!inferredGenerator && generator.typeAsString != "DataGenerator") ||
             generator.initializer.orElse(null)?.toString() != event.nameAsString + ".getGenerator()" ||
             output.initializer.orElse(null)?.toString() != generator.nameAsString + ".getPackOutput()") return false
         val unit = method.findCompilationUnit().orElse(null) ?: return false

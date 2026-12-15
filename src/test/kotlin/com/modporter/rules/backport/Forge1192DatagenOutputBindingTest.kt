@@ -1181,4 +1181,82 @@ class Forge1192DatagenOutputBindingTest {
         java("Peer", "package net.minecraftforge.common.data; class SoundDefinitionsProvider {}")
         inferredBlocked(launch, pass)
     }
+
+    private fun inferInputs(source: String, generator: Boolean, helper: Boolean): String {
+        var inferred = source
+        if (generator) inferred = inferred.replace("import net.minecraft.data.DataGenerator;\n", "")
+            .replace("DataGenerator producer =", "var producer =")
+        if (helper) inferred = inferred.replace("import net.minecraftforge.common.data.ExistingFileHelper;\n", "")
+            .replace("ExistingFileHelper assets =", "var assets =")
+        return inferred
+    }
+
+    private fun preservesEventInputs(source: String, pass: Pass, writers: Int) {
+        val launcher = java("Register", source)
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        assertEquals(writers + 1, before.size)
+        val passes = listOf(pass, Forge1192DataProviders)
+        val dry = Pipeline(passes, dryRun = true).run(root)
+        assertEquals(listOf(writers * 2, 0), dry.passResults.map { it.changeCount })
+        assertEquals(0, dry.totalErrors, dry.toString())
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(dry.passResults, Pipeline(passes).run(root).passResults)
+        val after = before.mapValues { (file, code) ->
+            if (file != launcher) code.replace("PackOutput", "DataGenerator")
+            else source.replace("var pack = producer.getPackOutput();", "")
+                .replace("(pack, assets)", "(producer, assets)").replace("Labels(pack)", "Labels(producer)")
+        }
+        assertEquals(after, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(0, Pipeline(passes, dryRun = true).run(root).totalChanges)
+    }
+
+    @Test fun eachEventInputCanBeInferredIndependently() {
+        for (inferGenerator in listOf(false, true)) {
+            val source = inferInputs(sharedLauncher(false, true), inferGenerator, !inferGenerator)
+            preservesEventInputs(source, Forge1192ModelProvidersDatagen, 2)
+        }
+    }
+
+    @Test fun threeWritersUseTheSameOriginalInferredInputs() {
+        val source = inferInputs(sharedLauncher(true, true), true, true)
+        preservesEventInputs(source, Forge1192ModelProvidersDatagen, 3)
+    }
+
+    @Test fun aLanguageWriterNeverNeedsAnInventedHelper() {
+        val (_, declared) = nativeClientProvider(true)
+        val source = inferInputs(inferredClient(declared), true, false)
+        preservesEventInputs(source, Forge1192ModelProvidersDatagen, 1)
+    }
+
+    @Test fun aSoundWriterKeepsTheActualInferredHelper() {
+        chimes()
+        val source = inferInputs(inferredClient(soundLauncher), true, true)
+        preservesEventInputs(source, Forge1192SoundDefinitionsDatagen, 1)
+    }
+
+    @Test fun inferenceDoesNotProveAliasesWritesOrRetainedRoots() {
+        val source = inferInputs(sharedLauncher(true, true), true, true)
+        for (input in listOf("var producer = request.getGenerator();", "var assets = request.getExistingFileHelper();")) {
+            val alias = "GatherDataEvent original = request;\n        " + input.replace("request.", "original.")
+            inferredBlocked(source.replace(input, alias))
+        }
+        val retained = "        java.util.function.Supplier<String> retained = pack::toString;"
+        inferredBlocked(source.replace(itemCall, "$retained\n$itemCall"))
+        for (change in listOf("producer = request.getGenerator();", "assets = request.getExistingFileHelper();", "request = null;"))
+            held(Forge1192ModelProvidersDatagen, source.replace(stateCall, "        $change\n$stateCall"))
+        inferredBlocked(source.replace("request.getExistingFileHelper()", "other()"))
+        inferredBlocked(source.replace("request.getGenerator()", "other()"))
+    }
+
+    @Test fun explicitAndInferredInputsStillNeedGenuineSdkOwners() {
+        val source = sharedLauncher(true, true)
+        val generator = inferInputs(source, true, false)
+        val helper = inferInputs(source, false, true)
+        inferredBlocked(generator.replace("import net.minecraftforge.common.data.ExistingFileHelper;\n", ""))
+        inferredBlocked(helper.replace("import net.minecraft.data.DataGenerator;\n", ""))
+        val inferred = inferInputs(source, true, true)
+        inferredBlocked(inferred.replace("import net.minecraftforge.data.event.GatherDataEvent;", "import sample.GatherDataEvent;"))
+        java("Peer", "package net.minecraftforge.common.data; class ExistingFileHelper {}")
+        inferredBlocked(inferred)
+    }
 }

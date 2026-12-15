@@ -125,7 +125,7 @@ internal object Forge1192SoundDefinitionsDatagen : Forge1192DatagenSourcePass {
                     if (inferred && (providers.size != 1 || !p.owner.isFinal || !superCall.arguments[1].isStringLiteralExpr))
                         return reject(file, "one final sound writer with a literal namespace")
                     if ((inferred && u.ast.findAll(VariableDeclarator::class.java).none { it.type.isVarType }) ||
-                        u.import(generator) == null || u.import(event) == null || u.import(helper) == null ||
+                        u.import(event) == null || (!inferred && (u.import(generator) == null || u.import(helper) == null)) ||
                         creation.anonymousClassBody.isPresent) return reject(file, "actual launcher owners")
                     val contained = creation.findAncestor(com.github.javaparser.ast.body.MethodDeclaration::class.java).orElse(null)
                         ?: return reject(file, "one event handler")
@@ -147,10 +147,10 @@ internal object Forge1192SoundDefinitionsDatagen : Forge1192DatagenSourcePass {
                     val body = contained.body.orElse(null) ?: return reject(file, "event handler body")
                     val local = body.statements.filterIsInstance<ExpressionStmt>().map { it.expression }
                         .filter { it.isVariableDeclarationExpr }.flatMap { it.asVariableDeclarationExpr().variables }
-                    val generatorDecl = local.singleOrNull { it.nameAsString == gen.nameAsString && it.type.asString() == "DataGenerator" }
+                    val generatorDecl = Forge1192DatagenOutputBinding.launcherLocal(u.ast, local, gen, generator, inferred)
                     val output = local.singleOrNull { it.nameAsString == argUse.nameAsString &&
                         (if (inferred) it.type.isVarType else it.type.asString() == "PackOutput") }
-                    val helperDecl = local.singleOrNull { it.nameAsString==helperUse.nameAsString && it.type.asString()=="ExistingFileHelper" }
+                    val helperDecl = Forge1192DatagenOutputBinding.launcherLocal(u.ast, local, helperUse, helper, inferred)
                     if (generatorDecl?.initializer?.orElse(null)?.toString() != "${eventParameter.nameAsString}.getGenerator()" ||
                         output?.initializer?.orElse(null)?.toString() != "${gen.nameAsString}.getPackOutput()" ||
                         helperDecl?.initializer?.orElse(null)?.toString()!="${eventParameter.nameAsString}.getExistingFileHelper()")
