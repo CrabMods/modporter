@@ -8606,4 +8606,102 @@ class Forge1192DatagenOutputBindingTest {
         checkInlineVersionMap(source)
         assertTrue(body in root.resolve("src/main/java/sample/Register.java").readText())
     }
+
+    private fun sampledLoot(
+        source: String = lootLauncher, lateGenerator: Boolean = true, head: String = "boolean",
+        getter: String = "request.includeServer()"
+    ): String {
+        val lines = source.replace("addProvider(request.includeServer(),", "addProvider(selected,").lines().toMutableList()
+        val input = lines.indexOfFirst { it.endsWith("producer = request.getGenerator();") }
+        lines.add(if (lateGenerator) input else input + 1, "        $head selected = $getter;")
+        return lines.joinToString("\n")
+    }
+
+    @Test fun aStoredLootSelectorBeforeTheGeneratorRemainsAnArgument() {
+        val output = moveLoot(sampledLoot())
+        val registration = output.getValue(root.resolve("src/main/java/sample/Register.java"))
+        assertTrue("boolean selected = request.includeServer();\n        DataGenerator producer" in registration)
+        assertTrue("producer.addProvider(selected, new Ledger(producer));" in registration)
+        assertTrue("rounds = Math.addExact(rounds, 1);" in output.getValue(root.resolve("src/main/java/sample/Ledger.java")))
+    }
+
+    @Test fun samplingTheLootSelectorSecondDoesNotReorderEitherObservation() {
+        val source = sampledLoot(lootLauncher, false, "final var", "request.includeClient()")
+        val text = moveLoot(source).getValue(root.resolve("src/main/java/sample/Register.java"))
+        assertTrue("request.getGenerator();\n        final var selected = request.includeClient();" in text)
+        assertTrue("producer.addProvider(selected, new Ledger(producer));" in text)
+    }
+
+    @Test fun aStoredLootSelectorHasIdenticalOutputWithVarPack() {
+        assertEquals(moveLoot(sampledLoot()), moveLoot(sampledLoot(inferredClient(lootLauncher))))
+    }
+
+    @Test fun aStoredLootSelectorKeepsBothInferredInputsInPlace() {
+        val source = inferInputs(inferredClient(lootLauncher), true, false)
+        moveLoot(sampledLoot(source, false, "final var", "request.includeClient()"))
+    }
+
+    @Test fun aBoxedLootSelectorIsNotAStoredPrimitive() {
+        ledger()
+        inferredBlocked(sampledLoot(head = "Boolean"), Forge1192LootModifierDatagen)
+    }
+
+    @Test fun aLateLootSelectorDoesNotCrossTheOutputRead() {
+        ledger()
+        val text = inferredClient(lootLauncher).replace("producer.addProvider(request.includeServer(),",
+            "boolean selected = request.includeServer();\n        producer.addProvider(selected,")
+        inferredBlocked(text, Forge1192LootModifierDatagen)
+    }
+
+    @Test fun combinedOrForeignLootDecisionsRemainUnsupported() {
+        ledger()
+        val source = inferInputs(inferredClient(lootLauncher), true, false)
+        inferredBlocked(sampledLoot(source, false, "final var", "request.includeServer() && request.includeClient()"),
+            Forge1192LootModifierDatagen)
+        val other = sampledLoot(getter = "other.includeServer()")
+            .replace("static void gather", "static GatherDataEvent other;\n    static void gather")
+        inferredBlocked(other, Forge1192LootModifierDatagen)
+    }
+
+    @Test fun aLootDecisionCannotBeReadElsewhereOrAssignedAgain() {
+        ledger()
+        for (statement in listOf("if (selected) System.out.println(\"selected\");", "selected = !selected;")) {
+            val source = sampledLoot().replace("producer.addProvider(", "$statement\n        producer.addProvider(")
+            inferredBlocked(source, Forge1192LootModifierDatagen)
+        }
+    }
+
+    @Test fun aStoredFlagDoesNotAuthorizeAnAdditionalOutputConsumer() {
+        ledger()
+        val retained = "java.util.function.Supplier<String> observer = pack::toString;"
+        for (source in listOf(lootLauncher, inferredClient(lootLauncher)))
+            inferredBlocked(withReference(sampledLoot(source), retained), Forge1192LootModifierDatagen)
+    }
+
+    @Test fun aStoredFlagNeverCertifiesAnOpenLootWriterOrSchedulingOverride() {
+        val file = ledger()
+        val original = file.readText()
+        for (variant in listOf(original.replace("final class", "class"),
+            original.replace("private int rounds;", "private int rounds; public String getName() { return \"own\"; }"),
+            original.replace("\"sample\"", "\"sample\".trim()"))) {
+            file.writeText(variant)
+            inferredBlocked(sampledLoot(), Forge1192LootModifierDatagen)
+        }
+    }
+
+    @Test fun storedLootArgumentsRespectTheOriginalEventDispatch() {
+        java("MeasuredEvent", measuredLootEvent)
+        ledger()
+        for (source in listOf(lootLauncher, inferredClient(lootLauncher)))
+            clientSelectionHeld(sampledLoot(source), Forge1192LootModifierDatagen)
+    }
+
+    @Test fun aStoredLootSelectorDoesNotRelaxSourceRootsOrImportOwners() {
+        ledger()
+        val pass = Forge1192LootModifierDatagen
+        val bad = sampledLoot().replace("net.minecraftforge.data.event.GatherDataEvent", "sample.other.GatherDataEvent")
+        inferredBlocked(bad, pass)
+        root.resolve("build.gradle").writeText("sourceSets.main.java.srcDir 'build/generated'\n")
+        inferredBlocked(sampledLoot(), pass)
+    }
 }

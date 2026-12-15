@@ -135,7 +135,8 @@ internal object Forge1192LootModifierDatagen : Forge1192DatagenSourcePass {
                         it.scope.orElse(null)?.toString() == eventParameter.nameAsString && it.arguments.isEmpty() &&
                             it.nameAsString in setOf("includeClient", "includeServer")
                     } == true
-                    if (!guard || register.nameAsString != "addProvider" || register.arguments.size != 2 ||
+                    if ((!guard && flag !is NameExpr) || register.nameAsString != "addProvider" ||
+                        register.arguments.size != 2 ||
                         register.arguments[1] !== creation || (register.parentNode.orElse(null) !is ExpressionStmt))
                         return reject(file, "preserve native include gate")
                     val argUse = creation.arguments.singleOrNull() as? NameExpr ?: return reject(file, "one owned PackOutput variable")
@@ -148,6 +149,10 @@ internal object Forge1192LootModifierDatagen : Forge1192DatagenSourcePass {
                     if (generatorDecl?.initializer?.orElse(null)?.toString() != "${eventParameter.nameAsString}.getGenerator()" ||
                         output?.initializer?.orElse(null)?.toString() != "${gen.nameAsString}.getPackOutput()")
                         return reject(file, "owned Forge launcher locals")
+                    if (flag is NameExpr && Forge1192DatagenOutputBinding.sampledArgument(
+                            body, requireNotNull(generatorDecl), requireNotNull(output),
+                            eventParameter.nameAsString, u.text) !== flag)
+                        return reject(file, "preserve native include gate")
                     // This constructor has the same single-output shape as LanguageProvider.
                     val stable = if (inferred)
                         Forge1192DatagenOutputBinding.stableInferredLanguage(contained, creation, generatorDecl, output)
@@ -158,12 +163,17 @@ internal object Forge1192LootModifierDatagen : Forge1192DatagenSourcePass {
                     if (!inferred && Forge1192DatagenOutputBinding.extraOutputInvocation(
                             root, contained, requireNotNull(generatorDecl), requireNotNull(output)))
                         return reject(file, "unmigrated getPackOutput invocation")
-                    if (inferred) {
+                    if (inferred || flag is NameExpr) {
                         val sdk = setOf(generator, pack, event, provider)
-                        if (providers.size != 1 || arg.isVarArgs || !inferredWriter(p, superCall) ||
-                            !Forge1192DatagenOutputBinding.closedInferredLauncher(root, p.ast, u.ast, creation, sdk) ||
-                            !Forge1192DatagenOutputBinding.onlyInferredReads(u.ast, requireNotNull(output), listOf(argUse)))
-                            return reject(file, "closed native owners and one direct inferred loot output")
+                        val reason = if (flag is NameExpr) "closed native owners and one direct sampled loot output"
+                            else "closed native owners and one direct inferred loot output"
+                        if (providers.size != 1 || arg.isVarArgs || !inferredWriter(p, superCall)) return reject(file, reason)
+                        val closed = if (flag is NameExpr)
+                            Forge1192DatagenOutputBinding.closedSampledOutput(
+                                root, p.ast, u.ast, creation, sdk, body, requireNotNull(output), argUse)
+                        else Forge1192DatagenOutputBinding.closedInferredLauncher(root, p.ast, u.ast, creation, sdk) &&
+                            Forge1192DatagenOutputBinding.onlyInferredReads(u.ast, requireNotNull(output), listOf(argUse))
+                        if (!closed) return reject(file, reason)
                     }
                     localBindings += Binding(u, requireNotNull(output), argUse, gen)
                 }
