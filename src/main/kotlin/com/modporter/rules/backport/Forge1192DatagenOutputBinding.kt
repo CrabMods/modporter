@@ -818,7 +818,7 @@ internal object Forge1192DatagenOutputBinding {
         if (scope is NameExpr) {
             val unit = method.findCompilationUnit().orElse(null) ?: return false
             if (unit.imports.none { !it.isStatic && !it.isAsterisk && it.nameAsString == sdk }) return false
-            return usesReceiverApi(root, method, event.name, scope.nameAsString, call)
+            return usesReceiverApi(root, method, event.name, scope.nameAsString, call, allowChoice = false)
         }
         // An inline cast selects the event API, not the identity of the event.
         // A nested owner may inherit its own type with the same simple name.
@@ -875,6 +875,7 @@ internal object Forge1192DatagenOutputBinding {
         // getGenerator(). A checked value can be stored in an inferred
         // local or used directly. No argument or message is evaluated.
         val value = receiverSource(root, method, scope)
+        if (value is ConditionalExpr) return selectedReceiverApi(root, method, event, value)
         val name = when (value) {
             is NameExpr -> value.nameAsString
             // JavaParser may represent a bare reference receiver as a type.
@@ -1002,16 +1003,17 @@ internal object Forge1192DatagenOutputBinding {
     // The condition selects a value, not an API. Both operands must
     // independently prove the same stock receiver type. Never evaluate the
     // condition, substitute a generator, or infer ownership from one arm.
-    private fun selectedGeneratorApi(
+    private fun selectedReceiverApi(
         root: Path, method: MethodDeclaration, origin: SimpleName, choice: ConditionalExpr
     ): Boolean {
         if (receiverHost(method) == null || !sameReceiverOwner(method, choice)) return false
+        val event = method.parameters.singleOrNull()?.name === origin
+        val sdk = if (event) "net.minecraftforge.data.event.GatherDataEvent" else "net.minecraft.data.DataGenerator"
         fun stock(arm: Expression): Boolean {
             val input = receiverSource(root, method, arm)
             if (input is NameExpr)
                 return usesReceiverApi(root, method, origin, input.nameAsString, input, allowChoice = false)
-            return typedReceiver(root, method, input, "net.minecraft.data.DataGenerator") ||
-                eventGenerator(root, method, input)
+            return typedReceiver(root, method, input, sdk) || (!event && eventGenerator(root, method, input))
         }
         return stock(choice.thenExpr) && stock(choice.elseExpr)
     }
@@ -1021,14 +1023,14 @@ internal object Forge1192DatagenOutputBinding {
     private fun checkedGeneratorApi(
         root: Path, method: MethodDeclaration, origin: SimpleName, receiver: Expression
     ): Boolean {
-        if (receiver is ConditionalExpr) return selectedGeneratorApi(root, method, origin, receiver)
+        if (receiver is ConditionalExpr) return selectedReceiverApi(root, method, origin, receiver)
         if (receiver !is MethodCallExpr) return false
         val sdk = "net.minecraft.data.DataGenerator"
         val source = receiverSource(root, method, receiver)
         if (source === receiver) return typedReceiver(root, method, source, sdk)
         return when (source) {
             is NameExpr -> usesReceiverApi(root, method, origin, source.nameAsString, receiver)
-            is ConditionalExpr -> selectedGeneratorApi(root, method, origin, source)
+            is ConditionalExpr -> selectedReceiverApi(root, method, origin, source)
             else -> typedReceiver(root, method, source, sdk) || eventGenerator(root, method, source)
         }
     }
@@ -1080,9 +1082,10 @@ internal object Forge1192DatagenOutputBinding {
                         while (source.isEnclosedExpr) source = source.asEnclosedExpr().inner
                         if (variable.type.isVarType) source = receiverSource(root, method, source)
                         // Follow copies through one inferred selection, not an
-                        // expanding graph of choices or an event-typed local.
-                        if (!event && allowChoice && variable.type.isVarType && source is ConditionalExpr)
-                            return selectedGeneratorApi(root, method, origin, source)
+                        // expanding graph of choices. Reacquiring a generator
+                        // from an event does not get a second selection budget.
+                        if (allowChoice && variable.type.isVarType && source is ConditionalExpr)
+                            return selectedReceiverApi(root, method, origin, source)
                         if (variable.type.isVarType && typedReceiver(root, method, source, sdk) &&
                             sameReceiverOwner(method, parent)) return true
                         if (!event && eventGenerator(root, method, source)) return true

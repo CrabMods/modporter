@@ -9715,4 +9715,83 @@ class Forge1192DatagenOutputBindingTest {
             listOf(finalTagInputs(source, setOf("gen")).replace("event.includeServer()", "event.includeClient()"))
         }
     }
+
+    private fun receiverChoice(name: String, stored: Boolean, reference: Boolean): String {
+        val choice = "(source.includeServer() ? $name : other)"
+        val declaration = "final var other = $name;" + if (stored) "\n        var selected = $choice;" else ""
+        val scope = if (stored) "selected" else choice
+        return if (reference) copiedLookup(declaration, "$scope::getLookupProvider", "java.util.function.Supplier<?>")
+        else copiedLookup(declaration, "$scope.getLookupProvider()")
+    }
+
+    @Test fun selectingTheEventStillNamesItsLookupMethod() {
+        observeOnWriter(receiverChoice("source", false, false), "retained lookup invocation")
+    }
+
+    @Test fun selectingTheEventCanFeedABoundLookupReference() {
+        observeOnWriter(receiverChoice("source", false, true), "retained lookup method reference")
+    }
+
+    @Test fun anInferredSelectionStillExposesTheEventLookup() {
+        observeOnWriter(receiverChoice("source", true, false), "retained lookup invocation")
+    }
+
+    @Test fun anInferredSelectionRetainsTheBoundEventGetter() {
+        observeOnWriter(receiverChoice("source", true, true), "retained lookup method reference")
+    }
+
+    @Test fun bothAlternativesCanComeFromEarlierEventLocals() {
+        observeOnWriter(copiedLookup("final GatherDataEvent left = source; var right = left;",
+            "(source.includeClient() ? right : left).getLookupProvider()"), "retained lookup invocation")
+    }
+
+    @Test fun aCheckedEventAndACastBothProveTheReceiver() {
+        observeOnWriter(returnLookup("(source.includeServer() ? java.util.Objects.requireNonNull(source)" +
+            " : (GatherDataEvent) (Object) source)::getLookupProvider", "java.util.function.Supplier<?>"),
+            "retained lookup method reference")
+    }
+
+    @Test fun aCopyOfAnEventSelectionKeepsItsApiInALambda() {
+        observeOnWriter(copiedLookup("var event = source; var saved = source.includeServer() ? source : event;" +
+            " final var relay = saved;", "() -> relay.getLookupProvider()", "java.util.function.Supplier<?>"),
+            "retained lookup invocation")
+    }
+
+    @Test fun theEventPredicateDoesNotProveAProjectReceiver() {
+        observeOnWriter(receiverChoice("peer", false, false), null)
+    }
+
+    @Test fun theEventPredicateDoesNotOwnABoundProjectReference() {
+        observeOnWriter(receiverChoice("peer", false, true), null)
+    }
+
+    @Test fun theInferredSelectionCanStillHaveAProjectOwner() {
+        observeOnWriter(receiverChoice("peer", true, false), null)
+    }
+
+    @Test fun aStoredProjectSelectionRetainsItsOwnReference() {
+        observeOnWriter(receiverChoice("peer", true, true), null)
+    }
+
+    @Test fun aProjectCastInEachAlternativeDoesNotNameTheEventApi() {
+        observeOnWriter(returnLookup("(source.includeServer() ? (LookupSource) (Object) peer" +
+            " : (LookupSource) (Object) peer).getLookupProvider()"), null)
+    }
+
+    @Test fun selectingThroughAFactoryIsNotProofOfAnEventOwner() {
+        val source = returnLookup("(source.includeServer() ? copy(source) : copy(source)).getLookupProvider()")
+            .replace("static Object inspect", "static LookupSource copy(Object value) { return new LookupSource(); }\n" +
+                "    static Object inspect")
+        observeOnWriter(source, null)
+    }
+
+    @Test fun aProjectDeclaringTheFullEventPathOwnsBothAlternatives() {
+        defaultBuild()
+        lookupPeer()
+        val event = root.resolve("src/main/java/net/minecraftforge/data/event/GatherDataEvent.java")
+        event.parent.createDirectories()
+        event.writeText("package net.minecraftforge.data.event; public class GatherDataEvent {" +
+            " public boolean includeServer() { return true; } public Object getLookupProvider() { return this; } }")
+        observerWithoutStockClaim(receiverChoice("source", true, true))
+    }
 }
