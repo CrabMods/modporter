@@ -183,6 +183,11 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
                 if (declarationLine >= from || lines[declarationLine - 1].trim() != declaration.toString() ||
                     lines[outputImportLine - 1].trim() != "import net.minecraft.data.PackOutput;")
                     return reject("exact unused output statement boundaries")
+                // Even a false gate originally followed the generator dereference.
+                // Do not expose the selector or construction to a changed dispatch.
+                Forge1192DatagenOutputBinding.outputConflict(root)?.let {
+                    return reject("preserve generator dispatch: $it")
+                }
                 removed += declarationLine
                 removed += outputImportLine
             } else if (guard != null) return reject("single-use conditional metadata output")

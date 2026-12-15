@@ -6043,4 +6043,88 @@ class Forge1192DatagenOutputBindingTest {
     @Test fun anOverloadDoesNotObserveTheNoArgumentLootRead() = independentLootGetter(
         measuredLootEvent.replace("@Override public DataGenerator getGenerator()",
             "public DataGenerator getGenerator(int selector)"), "MeasuredEvent")
+
+    private fun argumentMetadata() = guarded().replace(registration, "gen.addProvider(event.includeServer(), meta);")
+
+    @Test fun metadataSelectorArgumentCannotRunAfterAFailedGeneratorRead() {
+        java("MeasuredEvent", measuredLootEvent)
+        val input = argumentMetadata()
+        assertTrue(input.indexOf("gen.getPackOutput()") in 1 until input.indexOf("event.includeServer()"))
+        clientSelectionHeld(input, Forge1192PackMetadata)
+    }
+
+    @Test fun metadataRegistrationCannotConsumeAnExtraFalseSelector() {
+        java("MeasuredEvent", measuredLootEvent.replace("reads++; return true;", "reads++; return false;"))
+        clientSelectionHeld(guarded(), Forge1192PackMetadata)
+    }
+
+    @Test fun metadataConstructionGuardStillFollowsTheOriginalOutputRead() {
+        java("MeasuredEvent", measuredLootEvent)
+        clientSelectionHeld(guardAll(guarded()), Forge1192PackMetadata)
+    }
+
+    @Test fun literalMetadataRegistrationMustNotDelayTheInitialOutputCheck() {
+        java("MeasuredEvent", measuredLootEvent)
+        val source = metadataLauncher().replace("gen = next;\n        ", "")
+        clientSelectionHeld(source, Forge1192PackMetadata)
+    }
+
+    @Test fun anOutputGetterOverrideHoldsAllMetadataGates() {
+        // Source-level dispatch witness only, independent of binary subclassability.
+        java("Catalog", """
+            package sample;
+            import net.minecraft.data.DataGenerator;
+            import net.minecraft.data.PackOutput;
+            abstract class Catalog extends DataGenerator {
+                Catalog(java.nio.file.Path path, net.minecraft.WorldVersion version) {
+                    super(path, version, true);
+                }
+                @Override public abstract PackOutput getPackOutput();
+            }
+        """)
+        for (source in listOf(argumentMetadata(), guarded(), guardAll(guarded())))
+            clientSelectionHeld(source, Forge1192PackMetadata, "getPackOutput()")
+    }
+
+    @Test fun externalJavaSourcesCannotProveOutputRetirementForMetadata() {
+        val source = argumentMetadata()
+        val other = witness(measuredLootEvent, "other/java/sample/MeasuredEvent.java")
+        val build = root.resolve("build.gradle")
+        build.writeText(build.readText() + "sourceSets.main.java.srcDir 'other/java'\n")
+        clientSelectionHeld(source, Forge1192PackMetadata, "unproved Java source roots")
+        assertEquals(measuredLootEvent, other.readText())
+    }
+
+    private fun verifyMetadataSelectorMove() {
+        for (input in listOf(argumentMetadata(), guarded(), guardAll(guarded()))) {
+            val file = java("Register", input)
+            val passes = listOf(Forge1192PackMetadata, Forge1192DataProviders)
+            val plan = Pipeline(passes, dryRun = true).run(root)
+            assertEquals(listOf(1, 0), plan.passResults.map { it.changeCount })
+            assertEquals(0, plan.totalErrors, plan.toString())
+            assertEquals(input, file.readText())
+            assertEquals(plan.passResults, Pipeline(passes).run(root).passResults)
+            val result = file.readText()
+            val selector = result.indexOf("event.includeServer()")
+            val writer = result.indexOf("new net.minecraft.data.DataProvider()")
+            assertTrue(selector > 0 && writer > 0 && "PackOutput" !in result)
+            assertEquals(input.contains("if (event.includeServer()) {"), selector < writer)
+            assertEquals(selector, result.lastIndexOf("event.includeServer()"))
+        }
+    }
+
+    @Test fun metadataKeepsItsThreeGatesWithAnUnrelatedProjectGetter() {
+        val other = java("Other", "package sample; class Other { Object getGenerator() { return null; } }")
+        val prior = other.readText()
+        verifyMetadataSelectorMove()
+        assertEquals(prior, other.readText())
+    }
+
+    @Test fun metadataMayStillMovePastAGetterWithDifferentArity() {
+        val overload = measuredLootEvent.replace("@Override public DataGenerator getGenerator()",
+            "public DataGenerator getGenerator(int index)")
+        val other = java("MeasuredEvent", overload)
+        verifyMetadataSelectorMove()
+        assertEquals(overload, other.readText())
+    }
 }
