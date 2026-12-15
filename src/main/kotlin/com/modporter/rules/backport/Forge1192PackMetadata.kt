@@ -142,13 +142,22 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
             if (desc.nameAsString !in setOf("literal", "translatable") || desc.scope.orElse(null)?.toString() != "Component" ||
                 desc.arguments.singleOrNull()?.isStringLiteralExpr != true) return reject("literal component constructor")
             val guard = whole ?: (stmt.last() as? IfStmt)
-            if (inferred && guard == null) return reject("conditional inferred metadata registration")
             val registration = if (whole == null && guard != null) guard.thenStmt else stmt.last()
             val register = (registration as? ExpressionStmt)?.expression as? MethodCallExpr ?: return reject("one Forge registration")
             if (register.nameAsString != "addProvider" || register.scope.orElse(null)?.toString() != gen.nameAsString ||
                 register.arguments.size != 2 || (register.arguments[1] as? NameExpr)?.nameAsString != meta.nameAsString)
                 return reject("one Forge registration")
             val flag = register.arguments[0]
+            // A selector argument does not guard construction. Keep the call even
+            // when the selector is false, with the original invocation order.
+            val inferredCall = inferred && guard == null
+            if (inferredCall) {
+                val select = flag as? MethodCallExpr
+                if (select == null || select.nameAsString != "includeServer" ||
+                    (select.scope.orElse(null) as? NameExpr)?.nameAsString != event ||
+                    select.arguments.isNotEmpty() || select.typeArguments.isPresent || register.typeArguments.isPresent)
+                    return reject("conditional inferred metadata registration")
+            }
             val condition = flag.isBooleanLiteralExpr || (flag as? MethodCallExpr)?.let {
                 it.scope.orElse(null)?.toString() == event && it.arguments.isEmpty() && it.nameAsString in setOf("includeClient", "includeServer")
             } == true
@@ -165,7 +174,17 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
                 return reject("exact statement boundaries")
             val indent = lines[from - 1].takeWhile(Char::isWhitespace)
             val call = "${gen.nameAsString}.addProvider($flag, ${meta.nameAsString});"
+            val isolated = (guard == null && !inferred) ||
+                stmt.drop(index).withIndex().all { (offset, part) ->
+                    val span = part.range.orElseThrow()
+                    span.begin.line == from + offset && span.end.line == span.begin.line &&
+                        lines[span.begin.line - 1].trim() == part.tokenRange.orElseThrow().toString()
+                } && unit.allContainedComments.none { it.range.orElseThrow().begin.line in from..to }
             val finalLine = if (guard == null) {
+                if (inferredCall && (!isolated || lines[to - 1] != indent + call ||
+                    section.scope.isPresent || section.typeArguments.isPresent ||
+                    add.typeArguments.isPresent || desc.typeArguments.isPresent))
+                    return reject("isolated inferred metadata statements")
                 if (!lines[to - 1].trimStart().startsWith("${gen.nameAsString}.addProvider("))
                     return reject("exact statement boundaries")
                 call
@@ -187,12 +206,7 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
                         add.typeArguments.isPresent || desc.typeArguments.isPresent)
                         return reject("isolated terminal metadata block")
                 }
-                if (stmt.drop(index).withIndex().any { (offset, part) ->
-                        val span = part.range.orElseThrow()
-                        span.begin.line != from + offset || span.end.line != span.begin.line ||
-                            lines[span.begin.line - 1].trim() != part.tokenRange.orElseThrow().toString()
-                    } || unit.allContainedComments.any { it.range.orElseThrow().begin.line in from..to })
-                    return reject("isolated conditional metadata statements")
+                if (!isolated) return reject("isolated conditional metadata statements")
                 if (gen.nameAsString in generatedBindings || !closedOwner(root, cls))
                     return reject("conditional metadata owners")
                 lines[to - 1].removePrefix(indent)
@@ -209,8 +223,8 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
                 return reject("unmigrated getPackOutput invocation")
             // Direct registrations can retain the author's name by moving only
             // the generated member. Require the same native owner proof first.
-            if (guard == null && gen.nameAsString in generatedBindings && !closedOwner(root, cls))
-                return reject("direct metadata capture owners")
+            if (guard == null && (inferred || gen.nameAsString in generatedBindings) && !closedOwner(root, cls))
+                return reject(if (inferred) "direct inferred metadata owners" else "direct metadata capture owners")
             val replacement = writer(gen.nameAsString, meta.nameAsString, finalLine, desc.toString()).prependIndent(indent)
             val removed = linkedSetOf(importLine)
             // A standalone launcher has no remaining PackOutput.  A mixed launcher retains
@@ -236,7 +250,8 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
                 }
                 removed += declarationLine
                 if (outputImportLine != null) removed += outputImportLine
-            } else if (guard != null) return reject("single-use conditional metadata output")
+            } else if (inferredCall) return reject("single-use inferred metadata output")
+            else if (guard != null) return reject("single-use conditional metadata output")
             val close = cls.range.orElseThrow().end.line
             if (close <= to || lines[close-1].trim() != "}") return reject("exact class boundary")
             val helper = nativeWriter().prependIndent("    ")

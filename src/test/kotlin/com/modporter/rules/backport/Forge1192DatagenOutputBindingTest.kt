@@ -6192,7 +6192,7 @@ class Forge1192DatagenOutputBindingTest {
 
     @Test fun inferredMetadataRejectsOtherInclusionContracts() {
         val source = inferredMetadata(guarded())
-        blocked(inferredMetadata(argumentMetadata()))
+        blocked(inferredMetadata(argumentMetadata()).replace("event.includeServer()", "event.includeClient()"))
         blocked(source.replace(registration, "gen.addProvider(true, meta);"))
         blocked(source.replace(registration, "$registration else return;"))
         blocked(source.replace("event.includeServer()", "event.includeClient()"))
@@ -6429,5 +6429,85 @@ class Forge1192DatagenOutputBindingTest {
         val source = namedGeneratorMetadata("dataFormat")
         java("Peer", "package net.minecraft.data; class DataGenerator {}")
         blocked(source)
+    }
+
+    @Test fun anInferredServerArgumentMatchesTheTypedMetadataWriter() {
+        // The selector must remain an argument; it never skipped the call itself.
+        val typed = argumentMetadata()
+        verifyInferredMetadata(typed)
+        val result = java("Register", inferredMetadata(typed))
+        assertEquals(1, Forge1192PackMetadata.apply(root).changeCount)
+        val text = result.readText()
+        assertEquals(1, text.lines().count { it.trim() == "gen.addProvider(event.includeServer(), meta);" })
+        assertTrue(text.indexOf("new net.minecraft.data.DataProvider()") < text.indexOf("event.includeServer()"))
+        assertTrue("if (event.includeServer())" !in text)
+    }
+
+    @Test fun aServerSelectorArgumentCanFollowTwoInferredLocals() {
+        checkFactory(argumentMetadata().replace("Component.literal", "Component.translatable"))
+    }
+
+    @Test fun anInferredServerArgumentKeepsTheCorrectCapturedGenerator() {
+        val typed = namedGeneratorMetadata("output")
+        val inferred = typed.replace("import net.minecraft.data.PackOutput;\n", "")
+            .replace("PackOutput destination =", "var destination =")
+        val file = java("Register", inferred)
+        val dry = Forge1192PackMetadata.analyze(root)
+        assertEquals(1, dry.changeCount)
+        assertEquals(inferred, file.readText())
+        assertEquals(dry, Forge1192PackMetadata.apply(root))
+        val text = file.readText()
+        assertTrue("run(net.minecraft.data.CachedOutput output1192)" in text)
+        assertTrue("() -> output.getOutputFolder()" in text)
+        assertTrue("output.addProvider(event.includeServer(), meta);" in text)
+    }
+
+    @Test fun theServerArgumentDoesNotLicenseOtherBooleanExpressions() {
+        val direct = inferredMetadata(argumentMetadata())
+        for (selector in listOf("true", "false", "event.includeClient()", "!event.includeServer()",
+            "event.includeServer() && event.includeClient()", "event.<String>includeServer()"))
+            blocked(direct.replace("event.includeServer()", selector))
+    }
+
+    @Test fun inferredServerArgumentsCannotDiscardCommentsOrOtherStatements() {
+        val direct = inferredMetadata(argumentMetadata())
+        blocked(direct.replace("Map.of(", "Map.of(/* preserve */ "))
+        blocked(direct.replace("        meta.add(", "\n        meta.add("))
+        blocked(direct.replace("        gen.addProvider(", "        int remaining = 1;\n        gen.addProvider("))
+    }
+
+    @Test fun aRemainingOutputReadHoldsServerArgumentMetadata() {
+        val direct = inferredMetadata(argumentMetadata())
+        for (read in listOf("Object value = output;", "java.util.function.Supplier<String> saved = output::toString;",
+            "Object other = gen.getPackOutput();"))
+            blocked(direct.replace("        PackMetadataGenerator meta", "        $read\n        PackMetadataGenerator meta"))
+        blocked(direct.replace("static DataGenerator next;", "static DataGenerator next;\n    net.minecraft.data.PackOutput other;"))
+    }
+
+    @Test fun aPotentialDispatchChangeHoldsTheInferredSelectorArgument() {
+        java("MeasuredEvent", measuredLootEvent)
+        val direct = inferredMetadata(argumentMetadata())
+        clientSelectionHeld(direct, Forge1192PackMetadata)
+        clientSelectionHeld(inferMetadataFactory(nativeMetadataFactory(direct)), Forge1192PackMetadata)
+    }
+
+    @Test fun aServerArgumentDoesNotRelaxMetadataOwnership() {
+        val direct = inferredMetadata(argumentMetadata())
+        blocked(direct.replace("import net.minecraftforge.data.event.GatherDataEvent;", "import sample.GatherDataEvent;"))
+        blocked(direct.replace("import java.util.Map;", "import java.util.Map;\nimport demo.*;"))
+        val build = root.resolve("build.gradle")
+        build.writeText(build.readText() + "sourceSets.main.java.srcDir 'more'\n")
+        blocked(direct)
+    }
+
+    @Test fun directMetadataWithAnInferredOutputStillPreservesDeclaratorSiblings() {
+        holdProviderSiblings(inferredMetadata(argumentMetadata()))
+    }
+
+    @Test fun aReassignedGeneratorOrEventDoesNotOwnTheSelectorArgument() {
+        val direct = inferredMetadata(argumentMetadata())
+        for (write in listOf("((gen)) = next;", "event = null;"))
+            held(Forge1192PackMetadata, direct.replace("        PackMetadataGenerator meta",
+                "        $write\n        PackMetadataGenerator meta"))
     }
 }
