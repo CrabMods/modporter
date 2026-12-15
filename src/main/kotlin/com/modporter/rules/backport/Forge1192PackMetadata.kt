@@ -167,7 +167,7 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
             val removed = linkedSetOf(importLine)
             // A standalone launcher has no remaining PackOutput.  A mixed launcher retains
             // the original declaration and import for the separate provider provenance gate.
-            if (unit.findAll(NameExpr::class.java).count { it.nameAsString == output.nameAsString } == 1 &&
+            if (Forge1192DatagenOutputBinding.onlyPlainReads(unit, output.nameAsString, 1) &&
                 unit.findAll(com.github.javaparser.ast.type.ClassOrInterfaceType::class.java).count { it.nameAsString == "PackOutput" } == 1) {
                 val declaration = output.parentNode.orElse(null)?.parentNode?.orElse(null) as? ExpressionStmt
                     ?: return reject("exact unused output declaration")

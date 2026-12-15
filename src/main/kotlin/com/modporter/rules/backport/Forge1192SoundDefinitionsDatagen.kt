@@ -110,6 +110,8 @@ internal object Forge1192SoundDefinitionsDatagen : Forge1192DatagenSourcePass {
                 p.ast.findAll(NameExpr::class.java).count { it.nameAsString == arg.nameAsString } != 1 ||
                 p.ast.findAll(ClassOrInterfaceType::class.java).count { it.nameAsString == "PackOutput" } != 1 ||
                 p.ast.imports.any { it.name.identifier == "DataGenerator" }) return reject(p.path, "closed native owner")
+            if (!Forge1192DatagenOutputBinding.introducesGeneratorSafely(p.ast, p.text))
+                return reject(p.path, "preserve existing DataGenerator bindings")
             val localBindings = mutableListOf<Binding>()
             for ((file, text) in content) {
                 if (p.name !in text || file == p.path) continue
@@ -169,7 +171,7 @@ internal object Forge1192SoundDefinitionsDatagen : Forge1192DatagenSourcePass {
             val localOutputs = grouped.groupBy { it.output }
             if (localOutputs.size == 1) {
                 val (out, uses) = localOutputs.entries.single()
-                if (u.ast.findAll(NameExpr::class.java).count { it.nameAsString == out.nameAsString } == uses.size &&
+                if (Forge1192DatagenOutputBinding.onlyPlainReads(u.ast, out.nameAsString, uses.size) &&
                     u.ast.findAll(ClassOrInterfaceType::class.java).count { it.nameAsString == "PackOutput" } == 1) {
                     val declaration = out.parentNode.orElse(null)?.parentNode?.orElse(null) as? ExpressionStmt
                         ?: return reject(u.path, "exact PackOutput declaration")

@@ -149,7 +149,7 @@ internal object Forge1192BuiltinTagsDatagen : Forge1192DatagenSourcePass {
             val cbParam=callback.parameters.singleOrNull()?.takeIf { it.type.asString()=="HolderLookup.Provider" }
                 ?: return reject(p.path,"one native lookup callback argument")
             if(callback.isStatic || !callback.type.isVoidType || callback.annotations.none { it.nameAsString=="Override" } ||
-                callback.body.isEmpty || callback.findAll(NameExpr::class.java).any { it.nameAsString==cbParam.nameAsString })
+                callback.body.isEmpty || !Forge1192DatagenOutputBinding.onlyPlainReads(callback, cbParam.nameAsString, 0))
                 return reject(p.path,"native callback does not consume its lookup")
             val superCall = ctor.body.statements.singleOrNull() as? ExplicitConstructorInvocationStmt ?: return reject(p.path, "only a native super forward")
             val sound=isSound(p)
@@ -163,6 +163,8 @@ internal object Forge1192BuiltinTagsDatagen : Forge1192DatagenSourcePass {
                 p.ast.findAll(NameExpr::class.java).count { it.nameAsString == arg.nameAsString } != 1 ||
                 p.ast.findAll(ClassOrInterfaceType::class.java).count { it.nameAsString == "PackOutput" } != 1 ||
                 p.ast.imports.any { it.name.identifier == "DataGenerator" }) return reject(p.path, "closed native owner")
+            if (!Forge1192DatagenOutputBinding.introducesGeneratorSafely(p.ast, p.text))
+                return reject(p.path, "preserve existing DataGenerator bindings")
             val localBindings = mutableListOf<Binding>()
             for ((file, text) in content) {
                 if (p.name !in text || file == p.path) continue
@@ -243,7 +245,7 @@ internal object Forge1192BuiltinTagsDatagen : Forge1192DatagenSourcePass {
             val localLookups=grouped.groupBy { it.lookup }
             if(localLookups.size==1) {
                 val (lookup,uses)=localLookups.entries.single()
-                if(u.ast.findAll(NameExpr::class.java).count { it.nameAsString==lookup.nameAsString }==uses.size &&
+                if (Forge1192DatagenOutputBinding.onlyPlainReads(u.ast, lookup.nameAsString, uses.size) &&
                     u.ast.findAll(ClassOrInterfaceType::class.java).count { it.nameAsString=="HolderLookup" }==1 &&
                     u.ast.findAll(ClassOrInterfaceType::class.java).count { it.nameAsString=="CompletableFuture" }==1) {
                     val declaration=lookup.parentNode.orElse(null)?.parentNode?.orElse(null) as? ExpressionStmt
@@ -256,7 +258,7 @@ internal object Forge1192BuiltinTagsDatagen : Forge1192DatagenSourcePass {
             val localOutputs = grouped.groupBy { it.output }
             if (localOutputs.size == 1) {
                 val (out, uses) = localOutputs.entries.single()
-                if (u.ast.findAll(NameExpr::class.java).count { it.nameAsString == out.nameAsString } == uses.size &&
+                if (Forge1192DatagenOutputBinding.onlyPlainReads(u.ast, out.nameAsString, uses.size) &&
                     u.ast.findAll(ClassOrInterfaceType::class.java).count { it.nameAsString == "PackOutput" } == 1) {
                     val declaration = out.parentNode.orElse(null)?.parentNode?.orElse(null) as? ExpressionStmt
                         ?: return reject(u.path, "exact PackOutput declaration")

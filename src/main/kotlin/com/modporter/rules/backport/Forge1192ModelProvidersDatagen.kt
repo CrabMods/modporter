@@ -7,11 +7,8 @@ import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
-import com.github.javaparser.ast.expr.AnnotationExpr
 import com.github.javaparser.ast.expr.BooleanLiteralExpr
-import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
-import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.SimpleName
@@ -51,26 +48,6 @@ internal object Forge1192ModelProvidersDatagen : Forge1192DatagenSourcePass {
     }
     private data class Edit(val first: Int, val last: Int, val after: String)
     private data class Binding(val unit: Unit, val output: VariableDeclarator, val argument: NameExpr, val generator: NameExpr)
-
-    // Introducing a single-type import can silently retarget an existing simple
-    // name from this package. Check the provider, not the already imported launcher.
-    private fun introducesGeneratorSafely(provider: Unit): Boolean {
-        val unit = provider.ast
-        val simple = generator.substringAfterLast('.')
-        if ("\\u" in provider.text || provider.text.any(Character::isIdentifierIgnorable) ||
-            unit.findAll(TypeDeclaration::class.java).any { it.nameAsString == simple } ||
-            unit.findAll(TypeParameter::class.java).any { it.nameAsString == simple } ||
-            unit.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == simple && it.scope.isEmpty } ||
-            unit.findAll(AnnotationExpr::class.java).any { it.nameAsString.substringBefore('.') == simple }) return false
-        return unit.findAll(NameExpr::class.java).none { expr ->
-            expr.nameAsString == simple && when (val parent = expr.parentNode.orElse(null)) {
-                is FieldAccessExpr -> parent.scope === expr
-                is MethodCallExpr -> parent.scope.orElse(null) === expr
-                is MethodReferenceExpr -> parent.scope === expr
-                else -> false
-            }
-        }
-    }
 
     // Without a PackOutput import the residual provider pass cannot see this launcher.
     // Prove the direct getter and every occurrence of the inferred local before editing
@@ -200,7 +177,8 @@ internal object Forge1192ModelProvidersDatagen : Forge1192DatagenSourcePass {
                 p.ast.findAll(NameExpr::class.java).count { it.nameAsString == arg.nameAsString } != 1 ||
                 p.ast.findAll(ClassOrInterfaceType::class.java).count { it.nameAsString == "PackOutput" } != 1 ||
                 p.ast.imports.any { it.name.identifier == "DataGenerator" }) return reject(p.path, "closed native owner")
-            if (!introducesGeneratorSafely(p)) return reject(p.path, "preserve existing DataGenerator bindings")
+            if (!Forge1192DatagenOutputBinding.introducesGeneratorSafely(p.ast, p.text))
+                return reject(p.path, "preserve existing DataGenerator bindings")
             val localBindings = mutableListOf<Binding>()
             for ((file, text) in content) {
                 if (p.name !in text || file == p.path) continue
@@ -281,7 +259,7 @@ internal object Forge1192ModelProvidersDatagen : Forge1192DatagenSourcePass {
             val localOutputs = grouped.groupBy { it.output }
             if (localOutputs.size == 1) {
                 val (out, uses) = localOutputs.entries.single()
-                if (u.ast.findAll(NameExpr::class.java).count { it.nameAsString == out.nameAsString } == uses.size &&
+                if (Forge1192DatagenOutputBinding.onlyPlainReads(u.ast, out.nameAsString, uses.size) &&
                     u.ast.findAll(ClassOrInterfaceType::class.java).count { it.nameAsString == "PackOutput" } == 1) {
                     val declaration = out.parentNode.orElse(null)?.parentNode?.orElse(null) as? ExpressionStmt
                         ?: return reject(u.path, "exact PackOutput declaration")

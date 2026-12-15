@@ -5,17 +5,24 @@ import com.modporter.core.pipeline.RuleRefusal
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
+import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.expr.AnnotationExpr
 import com.github.javaparser.ast.expr.AssignExpr
 import com.github.javaparser.ast.expr.Expression
+import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.LambdaExpr
+import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.TypeExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.TypeParameter
 
 /**
@@ -28,6 +35,35 @@ internal object Forge1192DatagenOutputBinding {
         registeredRuleIds = setOf(id), refusals = listOf(RuleRefusal(id, file, use.begin.orElseThrow().line,
             "Unstable or out-of-order datagen launcher binding. PackOutput captures the original root; " +
                 "re-reading a different DataGenerator at registration can redirect output.")))
+
+    // Introducing a single-type import can silently retarget an existing simple
+    // name from this package. Check the provider, not the already imported launcher.
+    fun introducesGeneratorSafely(unit: CompilationUnit, text: String): Boolean {
+        val simple = "DataGenerator"
+        if ("\\u" in text || text.any(Character::isIdentifierIgnorable) ||
+            unit.findAll(TypeDeclaration::class.java).any { it.nameAsString == simple } ||
+            unit.findAll(TypeParameter::class.java).any { it.nameAsString == simple } ||
+            unit.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == simple && it.scope.isEmpty } ||
+            unit.findAll(AnnotationExpr::class.java).any { it.nameAsString.substringBefore('.') == simple }) return false
+        return unit.findAll(NameExpr::class.java).none { expr ->
+            expr.nameAsString == simple && when (val parent = expr.parentNode.orElse(null)) {
+                is FieldAccessExpr -> parent.scope === expr
+                is MethodCallExpr -> parent.scope.orElse(null) === expr
+                is MethodReferenceExpr -> parent.scope === expr
+                else -> false
+            }
+        }
+    }
+
+    // JavaParser also parses a value receiver in local::method as a TypeExpr.
+    // NameExpr alone misses this read. Keep the declaration for any remaining
+    // receiver and let the next provider or the residual graph check see it.
+    fun onlyPlainReads(scope: Node, name: String, expected: Int): Boolean =
+        scope.findAll(NameExpr::class.java).count { it.nameAsString == name } == expected &&
+            scope.findAll(MethodReferenceExpr::class.java).none { ref ->
+                val type = (ref.scope as? TypeExpr)?.type as? ClassOrInterfaceType
+                ref.identifier != "new" && type?.nameWithScope?.substringBefore('.') == name
+            }
 
     // The census only covers src. Do not authorize the new route on an unexamined
     // source set, including one under build/ that an ordinary copy would omit.

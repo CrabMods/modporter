@@ -612,4 +612,237 @@ class Forge1192DatagenOutputBindingTest {
             assertEquals("package sample; public final class DataGenerator {}", peer.readText())
         }
     }
+
+    private fun siblingProviders(short: Set<String>): Map<Path, String> {
+        fun provider(name: String, text: String) {
+            val owner = if (name in short) "DataGenerator" else "sample.DataGenerator"
+            java(name, text.replace("public static sample.DataGenerator originalOwner()",
+                "public static $owner originalOwner()"))
+        }
+        java("DataGenerator", """
+            package sample;
+
+            public final class DataGenerator {}
+
+        """)
+        java("Register", """
+            package sample;
+            import net.minecraft.data.DataGenerator;
+            import net.minecraft.data.PackOutput;
+            import net.minecraft.core.HolderLookup;
+            import java.util.concurrent.CompletableFuture;
+            import net.minecraftforge.common.data.ExistingFileHelper;
+            import net.minecraftforge.data.event.GatherDataEvent;
+            public final class Register {
+                static DataGenerator next;
+                static void gather(GatherDataEvent event) {
+                    DataGenerator gen = event.getGenerator();
+                    PackOutput output = gen.getPackOutput();
+                    ExistingFileHelper files = event.getExistingFileHelper();
+                    CompletableFuture<HolderLookup.Provider> lookup = event.getLookupProvider();
+                    gen.addProvider(event.includeClient(), new Sounds(output, files));
+                    gen.addProvider(event.includeServer(), new WaterTags(output, lookup, files));
+                    gen.addProvider(event.includeServer(), new Loot(output));
+                }
+            }
+        """)
+        provider("Sounds", """
+            package sample;
+            import net.minecraft.data.PackOutput;
+            import net.minecraftforge.common.data.SoundDefinitionsProvider;
+            import net.minecraftforge.common.data.ExistingFileHelper;
+            public final class Sounds extends SoundDefinitionsProvider {
+                public Sounds(PackOutput output, ExistingFileHelper helper) { super(output, "sample", helper); }
+                public static sample.DataGenerator originalOwner() { return new sample.DataGenerator(); }
+                @Override public void registerSounds() {
+                    add("migration", definition().with(sound("sample:migration")));
+                }
+            }
+        """)
+        provider("WaterTags", """
+            package sample;
+            import net.minecraft.data.PackOutput;
+            import net.minecraft.data.tags.FluidTagsProvider;
+            import net.minecraft.core.HolderLookup;
+            import java.util.concurrent.CompletableFuture;
+            import net.minecraftforge.common.data.ExistingFileHelper;
+            import net.minecraft.tags.FluidTags;
+            import net.minecraft.world.level.material.Fluids;
+            public final class WaterTags extends FluidTagsProvider {
+                public WaterTags(PackOutput output, CompletableFuture<HolderLookup.Provider> lookup, ExistingFileHelper helper) {
+                    super(output, lookup, "sample", helper);
+                }
+                public static sample.DataGenerator originalOwner() { return new sample.DataGenerator(); }
+                @Override protected void addTags(HolderLookup.Provider unused) {
+                    this.tag(FluidTags.WATER).add(Fluids.WATER);
+                }
+            }
+        """)
+        provider("Loot", """
+            package sample;
+            import net.minecraft.data.PackOutput;
+            import net.minecraftforge.common.data.GlobalLootModifierProvider;
+            public final class Loot extends GlobalLootModifierProvider {
+                private int rounds;
+                public Loot(PackOutput output) { super(output, "sample"); }
+                public static sample.DataGenerator originalOwner() { return new sample.DataGenerator(); }
+                @Override protected void start() { rounds = Math.addExact(rounds, 1); }
+            }
+        """)
+        return Forge1192DatagenSourcePass.readSources(root)
+    }
+
+    private val siblings = listOf(Forge1192SoundDefinitionsDatagen, Forge1192BuiltinTagsDatagen,
+        Forge1192LootModifierDatagen, Forge1192DataProviders)
+
+    @Test fun qualifiedProjectReturnTypesSurviveAllThreeNativeRegistrations() {
+        val before = siblingProviders(emptySet())
+        val dry = Pipeline(siblings, dryRun = true).run(root)
+        assertEquals(listOf(2, 2, 2, 0), dry.passResults.map { it.changeCount })
+        assertEquals(0, dry.totalErrors, dry.toString())
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(dry.passResults, Pipeline(siblings).run(root).passResults)
+        val after = Forge1192DatagenSourcePass.readSources(root)
+        for ((file, source) in before) {
+            val result = after.getValue(file)
+            when (file.fileName.toString()) {
+                "DataGenerator.java" -> assertEquals(source, result)
+                "Register.java" -> {
+                    assertEquals(listOf("event.includeClient()", "event.includeServer()", "event.includeServer()"),
+                        result.lines().filter { "gen.addProvider(" in it }
+                            .map { it.substringAfter("gen.addProvider(").substringBefore(",") })
+                    for (call in listOf("new Sounds(gen, files)", "new WaterTags(gen, files)", "new Loot(gen)"))
+                        assertTrue(call in result)
+                    assertTrue("PackOutput" !in result && "HolderLookup" !in result)
+                }
+                else -> {
+                    assertTrue("import net.minecraft.data.DataGenerator;" in result)
+                    assertTrue(source.lines().single { "originalOwner()" in it } in result.lines())
+                    assertTrue("PackOutput" !in result)
+                }
+            }
+        }
+    }
+
+    @Test fun siblingProviderImportsCannotRebindTheSamePackageReturnType() {
+        val before = siblingProviders(setOf("Sounds", "WaterTags", "Loot"))
+        val dry = Pipeline(siblings, dryRun = true).run(root)
+        assertEquals(0, dry.totalChanges)
+        for (pass in dry.passResults.take(3))
+            assertTrue("preserve existing DataGenerator bindings" in pass.errors.single())
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(dry.passResults, Pipeline(siblings).run(root).passResults)
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+    }
+
+    @Test fun aHeldReaderKeepsItsOwnConstructorCallAndSharedOutputBinding() {
+        val providers = listOf("Sounds", "WaterTags", "Loot")
+        for ((index, name) in providers.withIndex()) {
+            val before = siblingProviders(setOf(name))
+            val dry = Pipeline(siblings, dryRun = true).run(root)
+            assertTrue("preserve existing DataGenerator bindings" in dry.passResults[index].errors.single())
+            assertEquals(0, dry.passResults[index].changeCount)
+            assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+            assertEquals(dry.passResults, Pipeline(siblings).run(root).passResults)
+            val after = Forge1192DatagenSourcePass.readSources(root)
+            val file = root.resolve("src/main/java/sample/$name.java")
+            val launcher = file.resolveSibling("Register.java")
+            assertEquals(before.getValue(file), after.getValue(file))
+            val source = before.getValue(launcher)
+            val result = after.getValue(launcher)
+            for (line in source.lines().filter {
+                "import net.minecraft.data.PackOutput;" in it || "PackOutput output =" in it ||
+                    "new $name(output" in it || (name == "WaterTags" && "event.getLookupProvider()" in it)
+            }) assertTrue(line in result.lines(), line)
+        }
+    }
+
+    private fun extraReader(statement: String): Path {
+        siblingProviders(emptySet())
+        val file = root.resolve("src/main/java/sample/Register.java")
+        val before = "        gen.addProvider(event.includeClient()"
+        file.writeText(file.readText().replace(before, "        $statement\n$before"))
+        return file
+    }
+
+    @Test fun methodReferenceRetainsOutputUntilTheResidualProviderCheck() {
+        val reader = "java.util.function.Supplier<String> retained = output::toString;"
+        val file = extraReader(reader)
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val dry = Pipeline(siblings, dryRun = true).run(root)
+        assertEquals(listOf(2, 2, 2, 0), dry.passResults.map { it.changeCount })
+        assertEquals(listOf(0, 0, 0, 1), dry.passResults.map { it.errorCount })
+        assertTrue("all PackOutput uses" in dry.passResults.last().errors.single())
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(dry.passResults, Pipeline(siblings).run(root).passResults)
+        val result = file.readText()
+        assertTrue("import net.minecraft.data.PackOutput;" in result)
+        assertTrue("PackOutput output = gen.getPackOutput();" in result)
+        assertTrue(reader in result && "getLookupProvider" !in result)
+    }
+
+    @Test fun typedOutputMethodReferencesSurviveEveryPossibleLastReader() {
+        val reader = "java.util.function.Supplier<String> retained = output::toString;"
+        for ((index, name) in listOf("Sounds", "WaterTags", "Loot").withIndex()) {
+            val file = extraReader(reader)
+            file.writeText(file.readText().lines().filterNot {
+                "gen.addProvider(" in it && "new $name(" !in it
+            }.joinToString("\n"))
+            val pass = siblings[index]
+            val dry = pass.analyze(root)
+            assertEquals(2, dry.changeCount)
+            assertEquals(dry, pass.apply(root))
+            val result = file.readText()
+            assertTrue("PackOutput output = gen.getPackOutput();" in result && reader in result)
+        }
+        model()
+        val direct = "gen.addProvider(event.includeClient()"
+        val file = java("Register", launcher.replace(direct, "$reader\n        $direct"))
+        assertEquals(2, Forge1192ModelProvidersDatagen.apply(root).changeCount)
+        assertTrue("PackOutput output = gen.getPackOutput();" in file.readText() && reader in file.readText())
+    }
+
+    @Test fun lookupConsumersCannotDisappearWithTheCallbackOrTheLocal() {
+        val reader = "java.util.function.Supplier<?> later = lookup::join;"
+        val file = extraReader(reader)
+        val pass = Forge1192BuiltinTagsDatagen
+        val dry = pass.analyze(root)
+        assertEquals(2, dry.changeCount)
+        assertEquals(dry, pass.apply(root))
+        assertTrue("lookup = event.getLookupProvider();" in file.readText())
+        assertTrue(reader in file.readText() && "new WaterTags(gen, files)" in file.readText())
+
+        siblingProviders(emptySet())
+        val tags = file.resolveSibling("WaterTags.java")
+        tags.writeText(tags.readText().replace("this.tag", "java.util.function.Supplier<String> later = unused::toString;\n        this.tag"))
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val refusal = pass.analyze(root)
+        assertEquals(0, refusal.changeCount)
+        assertTrue("native callback does not consume its lookup" in refusal.errors.single())
+        assertEquals(refusal, pass.apply(root))
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+    }
+
+    @Test fun metadataProjectionDoesNotLoseAnOutputMethodReference() {
+        val file = mixedLauncher("        java.util.function.Supplier<String> later = output::toString;\n")
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val passes = listOf(Forge1192ModelProvidersDatagen, Forge1192PackMetadata, Forge1192DataProviders)
+        val dry = Pipeline(passes, dryRun = true).run(root)
+        assertEquals(listOf(2, 0, 0), dry.passResults.map { it.changeCount })
+        assertTrue("single-use conditional metadata output" in dry.passResults[1].errors.single())
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(dry.passResults, Pipeline(passes).run(root).passResults)
+        assertEquals(before.getValue(file).replace("new NativeModel(output, files)", "new NativeModel(gen, files)"),
+            file.readText())
+    }
+
+    @Test fun unrelatedMethodReferenceDoesNotKeepADeadOutput() {
+        val reader = "java.util.function.Function<String,String> trim = String::trim;"
+        val file = extraReader(reader)
+        val dry = Pipeline(siblings, dryRun = true).run(root)
+        assertEquals(0, dry.totalErrors)
+        assertEquals(6, dry.totalChanges)
+        assertEquals(dry.passResults, Pipeline(siblings).run(root).passResults)
+        assertTrue("PackOutput" !in file.readText() && reader in file.readText())
+    }
 }
