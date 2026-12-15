@@ -237,13 +237,16 @@ internal class ForgeRegistryFieldRenames private constructor(
         call: MethodCallExpr, receiver: NameExpr,
     ): Boolean {
         if (call.scope.orElse(null) !== receiver || call.typeArguments.isPresent) return false
-        val argument = call.arguments.singleOrNull() as? NameExpr ?: return false
         val returned = call.parentNode.orElse(null) as? ReturnStmt ?: return false
         val body = returned.parentNode.orElse(null) as? BlockStmt ?: return false
         val method = body.parentNode.orElse(null) as? MethodDeclaration ?: return false
         if (returned.expression.orElse(null) !== call || body.statements.singleOrNull() !== returned ||
             method.parentNode.orElse(null) !== owner) return false
 
+        if (call.arguments.isEmpty()) {
+            return directRegistryView(unit, owner, owners, method, call.nameAsString, receiver.nameAsString)
+        }
+        val argument = call.arguments.singleOrNull() as? NameExpr ?: return false
         val parameter = method.parameters.singleOrNull() ?: return false
         val type = parameter.type as? ClassOrInterfaceType ?: return false
         if (parameter.isVarArgs || parameter.nameAsString != argument.nameAsString || type.scope.isPresent) return false
@@ -274,6 +277,59 @@ internal class ForgeRegistryFieldRenames private constructor(
         return !imported.isStatic && imported.nameAsString == expected && !sourceOwnsQualifiedType(owners, expected) &&
             owner.nameAsString.javaLookupKey() != simple &&
             (owner.typeParameters + method.typeParameters).none { it.nameAsString.javaLookupKey() == simple }
+    }
+
+    /** Keep the original live registry view. No iteration, wrapping or
+     * collection conversion is implied by a container-shaped return type. */
+    private fun directRegistryView(
+        unit: CompilationUnit, owner: ClassOrInterfaceDeclaration, owners: Set<String>,
+        method: MethodDeclaration, operation: String, handle: String,
+    ): Boolean {
+        if (method.parameters.isNotEmpty() || method.receiverParameter.isPresent ||
+            method.typeParameters.isNotEmpty() || owner.typeParameters.isNotEmpty()) return false
+        val result = method.type as? ClassOrInterfaceType ?: return false
+        val item = result.typeArguments.orElse(null)?.singleOrNull() as? ClassOrInterfaceType ?: return false
+        val payload = when (handle) {
+            "ENTITIES" -> "net.minecraft.world.entity.EntityType"
+            "BLOCK_ENTITIES" -> "net.minecraft.world.level.block.entity.BlockEntityType"
+            else -> return false
+        }
+        if (sourceOwnsQualifiedType(owners, payload) ||
+            sourceOwnsQualifiedType(owners, "net.minecraftforge.registries.IForgeRegistry")) return false
+        fun stock(type: ClassOrInterfaceType, name: String): Boolean {
+            val simple = name.substringAfterLast('.')
+            if (type.scope.isPresent || type.annotations.isNotEmpty() || type.nameAsString != simple ||
+                owner.nameAsString.javaLookupKey() == simple || sourceOwnsQualifiedType(owners, name)) return false
+            val imported = unit.imports.singleOrNull {
+                !it.isAsterisk && it.name.identifier.javaLookupKey() == simple
+            } ?: return false
+            return !imported.isStatic && imported.nameAsString == name
+        }
+        fun value(type: ClassOrInterfaceType): Boolean {
+            val any = type.typeArguments.orElse(null)?.singleOrNull() as? WildcardType ?: return false
+            return stock(type, payload) && any.annotations.isEmpty() &&
+                any.extendedType.isEmpty && any.superType.isEmpty
+        }
+        return when (operation) {
+            "getKeys" -> stock(result, "java.util.Set") && stock(item, "net.minecraft.resources.ResourceLocation") &&
+                item.typeArguments.isEmpty
+            "getValues" -> stock(result, "java.util.Collection") && value(item)
+            "getEntries" -> {
+                if (!stock(result, "java.util.Set") || item.nameAsString != "Entry" ||
+                    item.annotations.isNotEmpty() || sourceOwnsQualifiedType(owners, "java.util.Map.Entry")) return false
+                val map = item.scope.orElse(null)
+                if (map != null) {
+                    if (map.typeArguments.isPresent || !stock(map, "java.util.Map")) return false
+                } else if (!stock(item, "java.util.Map.Entry")) return false
+                val pair = item.typeArguments.orElse(null) ?: return false
+                if (pair.size != 2) return false
+                val key = pair[0] as? ClassOrInterfaceType ?: return false
+                val member = pair[1] as? ClassOrInterfaceType ?: return false
+                val keyed = key.typeArguments.orElse(null)?.singleOrNull() as? ClassOrInterfaceType ?: return false
+                stock(key, "net.minecraft.resources.ResourceKey") && value(keyed) && value(member)
+            }
+            else -> false
+        }
     }
 
     /**

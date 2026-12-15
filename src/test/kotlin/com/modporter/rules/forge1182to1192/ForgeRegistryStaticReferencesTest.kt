@@ -356,6 +356,113 @@ class ForgeRegistryStaticReferencesTest {
         assertEquals(declaration, Files.readString(owner))
     }
 
+    private val views = """
+        package orchard;
+
+        import static net.minecraftforge.registries.ForgeRegistries.ENTITIES;
+        import static net.minecraftforge.registries.ForgeRegistries.BLOCK_ENTITIES;
+        import java.util.Collection;
+        import java.util.Map;
+        import java.util.Set;
+        import net.minecraft.resources.ResourceKey;
+        import net.minecraft.resources.ResourceLocation;
+        import net.minecraft.world.entity.EntityType;
+        import net.minecraft.world.level.block.entity.BlockEntityType;
+
+        public final class RegistryViews {
+            public static Set<ResourceLocation> entityNames() {
+                return ENTITIES.getKeys();
+            }
+
+            public static Set<ResourceLocation> blockNames() {
+                return BLOCK_ENTITIES.getKeys();
+            }
+
+            public static Collection<EntityType<?>> entities() {
+                return ENTITIES.getValues();
+            }
+
+            public static Collection<BlockEntityType<?>> blocks() {
+                return BLOCK_ENTITIES.getValues();
+            }
+
+            public static Set<Map.Entry<ResourceKey<EntityType<?>>, EntityType<?>>> entityEntries() {
+                return ENTITIES.getEntries();
+            }
+
+            public static Set<Map.Entry<ResourceKey<BlockEntityType<?>>, BlockEntityType<?>>> blockEntries() {
+                return BLOCK_ENTITIES.getEntries();
+            }
+        }
+    """.trimIndent() + "\n"
+
+    private fun viewRoute(text: String) {
+        val after = text.replace("BLOCK_ENTITIES", "BLOCK_ENTITY_TYPES").replace("ENTITIES", "ENTITY_TYPES")
+        route("RegistryViews", text, after, listOf(3, 4, 15, 19, 23, 27, 31, 35),
+            List(8) { if (it % 2 == 0) "ENTITIES" else "BLOCK_ENTITIES" })
+    }
+
+    private fun holdViews(text: String) = hold(text, "orchard/RegistryViews")
+
+    @Test fun bothHandlesRetainTheirOwnKeyValueAndEntryViews() = viewRoute(views)
+
+    @Test fun singleImportedEntryAndTriviaDoNotChangeTheExpressions() {
+        val text = views.replace("Map.Entry<", "Entry<")
+            .replace("import java.util.Map;", "import java.util.Map.Entry;")
+            .replace("return ENTITIES.", "return ENTITIES /* receiver */ .")
+            .replace("getEntries();", "getEntries(/* preserve */);")
+        viewRoute(text.replace("\n", "\r\n"))
+    }
+
+    @Test fun aCopyChainOrExtraStatementHoldsBothImports() {
+        for (expression in listOf("java.util.List.copyOf(BLOCK_ENTITIES.getValues())",
+            "BLOCK_ENTITIES.getValues().stream().toList()", "BLOCK_ENTITIES.getValues(1)",
+            "BLOCK_ENTITIES.<Object>getValues()", "BLOCK_ENTITIES.asCollection()")) {
+            holdViews(views.replace("BLOCK_ENTITIES.getValues()", expression))
+        }
+        holdViews(views.replace("return ENTITIES.getKeys();", "int n = 0; return ENTITIES.getKeys();"))
+        holdViews(views.replace("entityNames()", "entityNames(int unused)"))
+    }
+
+    @Test fun entryKeysAndValuesMustMatchThisRegistryWithoutErasure() {
+        for (replacement in listOf(
+            "EntityType<?>", "ResourceKey<BlockEntityType<?>>", "ResourceKey", "ResourceKey<EntityType>",
+            "ResourceKey<EntityType<? extends Object>>"
+        )) holdViews(views.replace("ResourceKey<EntityType<?>>", replacement))
+        holdViews(views.replace(">>, EntityType<?>>>", ">>, BlockEntityType<?>>>"))
+        holdViews(views.replace("Set<ResourceLocation>", "Set<?>"))
+        holdViews(views.replace("Collection<EntityType<?>>", "Collection"))
+        holdViews(views.replace("Collection<BlockEntityType<?>>", "Object"))
+        holdViews(views.replace("Collection<BlockEntityType<?>>", "Collection<? extends BlockEntityType<?>>"))
+    }
+
+    @Test fun anUnrelatedContainerOrPayloadCannotDescribeTheRegistryView() {
+        for (type in listOf("java.util.Set", "java.util.Collection", "java.util.Map",
+            "net.minecraft.resources.ResourceKey", "net.minecraft.resources.ResourceLocation",
+            "net.minecraft.world.entity.EntityType", "net.minecraft.world.level.block.entity.BlockEntityType")) {
+            holdViews(views.replace("import $type;", "import local.${type.substringAfterLast('.')};"))
+        }
+        holdViews(views.replace("class RegistryViews", "class RegistryViews<Set>"))
+        holdViews(views.replace("static Set<ResourceLocation> entityNames", "static <Set> Set<ResourceLocation> entityNames"))
+        holdViews(views.replace("Map.Entry<", "Entry<").replace("import java.util.Map;", "import local.Entry;"))
+        holdViews(views.replace("static Set<ResourceLocation> entityNames", "static Set<ResourceLocation> ENTITY_TYPES"))
+    }
+
+    @Test fun generatedRegistryOrPayloadOwnersKeepTheWholeUnit() {
+        val owner = project.resolve("src/generated/java/mapped/Owner.java")
+        Files.createDirectories(owner.parent)
+        for (declaration in listOf(
+            "package net.minecraftforge.registries; interface IForgeRegistry<T> {}",
+            "package net.minecraft.world.entity; class EntityType<T> {}",
+            "package net.minecraft.world.level.block.entity; class BlockEntityType<T> {}",
+            "package net.minecraft.resources; class ResourceKey<T> {}"
+        )) {
+            Files.writeString(owner, declaration)
+            holdViews(views)
+            assertEquals(declaration, Files.readString(owner))
+        }
+    }
+
     @Test fun restrictedAndAttributedSelectionsDoNotAcquireDirectImports() {
         val profiles = listOf(
             ForgeRegistryFieldRenames(),
@@ -363,7 +470,7 @@ class ForgeRegistryStaticReferencesTest {
             ForgeRegistryFieldRenames(ForgeNamedResourceContracts("", registeredEntityNames = true)),
         )
         for ((name, source) in listOf("RegistryLookup" to lookup, "RegistryPresence" to presence,
-                "RegistryIdentity" to identity)) {
+                "RegistryIdentity" to identity, "RegistryViews" to views)) {
             val file = write(source, "orchard/$name")
             for (pass in profiles) {
                 val preview = pass.analyze(project)
