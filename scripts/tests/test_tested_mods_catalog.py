@@ -90,5 +90,35 @@ class TestedModsCatalogTest(unittest.TestCase):
                 self.assertTrue(row["windowsNative"] and row["linuxServer"])
         self.assertEqual(seen, set(by_input))
 
+    def test_forge_1122_acceptance_uses_the_shared_mod_catalog(self):
+        catalog = json.loads(CATALOG.read_text(encoding="utf-8"))
+        path = "docs/strict-0.5.6.json"
+        receipt = json.loads((CATALOG.parent / "strict-0.5.6.json").read_text(encoding="utf-8"))
+        self.assertEqual((receipt["from"], receipt["to"]), ("forge@1.8.9", "forge@1.12.2"))
+        self.assertEqual(receipt["routeStatus"], "EXPERIMENTAL")
+        self.assertEqual(receipt["status"], "strict")
+        by_input = {c["inventorySha256"]: c for c in receipt["cases"]}
+        self.assertEqual(len(by_input), 13)
+        seen = set()
+        for mod in catalog["mods"]:
+            for route in mod["routes"]:
+                source = route.get("inputEvidence", {})
+                if source.get("receiptPath") != path:
+                    continue
+                self.assertEqual((route["loaderFrom"], route["from"]), ("Forge", "1.8.9"))
+                self.assertEqual((route["loaderTo"], route["to"]), ("Forge", "1.12.2"))
+                key = source["inventorySha256"]
+                self.assertNotIn(key, seen)
+                seen.add(key)
+                row = by_input[key]
+                self.assertEqual(row["name"], mod["name"]["en"])
+                self.assertEqual(row["origin"], source["origin"])
+                pins = [source[k] for k in ("revision", "binarySha256", "archiveSha256") if k in source]
+                self.assertEqual(pins, [row["source"]])
+                self.assertEqual(row["inputs"], 6 * row["items"])
+                self.assertTrue(row["windowsDedicated"] and row["windowsNative"])
+        self.assertEqual(seen, set(by_input))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -41,6 +41,7 @@ LOADER_LABELS = {
 PLUGIN_LABELS = {
     "net.neoforged.moddev": "ModDevGradle",
     "net.minecraftforge.gradle.forge": "ForgeGradle",
+    "net.minecraftforge.gradle": "ForgeGradle",
     "forge": "ForgeGradle",
 }
 
@@ -606,7 +607,9 @@ def render_quickstart_section(ctx: SyncContext) -> str:
         f"`MODPORTER_JAVA_{j}_HOME`" for j in extra_java_homes if j != 21
     ]
     sdk_note = (
-        f" For {', '.join(sdk_routes)}, prepare `sdk.json` first ([SDK guide](docs/legacy-world-validation.md))."
+        f" For {', '.join(sdk_routes)}, prepare `sdk.json` first ([1.8.9 SDK guide](docs/legacy-world-validation.md)"
+        + (", [1.12.2 SDK guide](docs/forge1122-world-validation.md)" if "`1.8.9 -> 1.12.2`" in sdk_routes else "")
+        + ")."
         if sdk_routes
         else ""
     )
@@ -855,9 +858,14 @@ def render_skill_workflow(ctx: SyncContext) -> str:
         gradle_ver = dst_profile.get("gradleVersion")
         exports = route_jdk_exports(route, ctx)
         if route_requires_sdk_lock(route, ctx.packs):
+            guide = (
+                "docs/forge1122-world-validation.md"
+                if route["from"] == "forge@1.8.9" and route["to"] == "forge@1.12.2"
+                else "docs/legacy-world-validation.md"
+            )
             toolchain_lines.append(
                 f"- **`{route['from']}` -> `{route['to']}`**: Java {dst_java or 8} to compile/test the generated legacy Gradle project; "
-                "prepare verified source and target Forge development SDKs in `sdk.json` (see `docs/legacy-world-validation.md`)."
+                f"prepare verified source and target Forge development SDKs in `sdk.json` (see `{guide}`)."
             )
         elif exports:
             env_list = " and ".join(f"`MODPORTER_JAVA_{j}_HOME`" for j in exports)

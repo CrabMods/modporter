@@ -1,12 +1,12 @@
 {
   "schemaVersion": 1,
-  "updatedOn": "2026-12-13",
-  "milestone": "0.5.5",
+  "updatedOn": "2026-12-15",
+  "milestone": "0.5.6",
   "sort": {
     "field": "downloads",
     "direction": "desc",
     "source": "CurseForge",
-    "checkedOn": "2026-12-13"
+    "checkedOn": "2026-12-15"
   },
   "pageSize": 10,
   "mods": [
@@ -1863,6 +1863,1049 @@
       "detailNote": {
         "en": "Tested the upstream 1.7.10 sources with CuchazInteractive reconstructed from the original release.",
         "zh": "实测使用上游 1.7.10 源码。CuchazInteractive 依赖由原发布包重建。"
+      }
+    },
+    {
+      "slug": "bigtrees",
+      "name": {
+        "en": "BigTrees",
+        "zh": "BigTrees"
+      },
+      "category": "unconfirmed",
+      "firstParty": false,
+      "author": "Karob, Vidaj",
+      "commit": "75170fcd",
+      "upstreamUrl": "https://github.com/vidaj/bigtrees/tree/75170fcd05caa49296f7e2f4a99d352813070277",
+      "downloads": 584156,
+      "downloadsUrl": "https://www.curseforge.com/minecraft/mc-mods/bigtrees",
+      "officialVersions": [
+        {
+          "label": {
+            "en": "Official: 1.8.9 (0.2)",
+            "zh": "官方：1.8.9 (0.2)"
+          },
+          "tone": "gap",
+          "href": "https://www.curseforge.com/minecraft/mc-mods/bigtrees/files/2273911"
+        },
+        {
+          "label": {
+            "en": "1.12.2 unconfirmed",
+            "zh": "1.12.2 未确认"
+          },
+          "tone": "muted"
+        }
+      ],
+      "routes": [
+        {
+          "from": "1.8.9",
+          "to": "1.12.2",
+          "loaderFrom": "Forge",
+          "loaderTo": "Forge",
+          "dir": "forward",
+          "inputEvidence": {
+            "origin": "upstream",
+            "inventorySha256": "fb5a9cf5a214a3e06164210a9b6fbfc1f63c479bc943baa359e7046c70447d4d",
+            "receiptPath": "docs/strict-0.5.6.json",
+            "revision": "75170fcd05caa49296f7e2f4a99d352813070277"
+          }
+        }
+      ],
+      "chain": null,
+      "backportTested": false,
+      "minVersion": ">= v0.5.6",
+      "codeLicense": "MIT",
+      "codeLicenseUrl": "https://github.com/vidaj/bigtrees/blob/75170fcd05caa49296f7e2f4a99d352813070277/LICENSE",
+      "assetLicense": {
+        "en": "MIT",
+        "zh": "MIT"
+      },
+      "assetLicenseUrl": "https://github.com/vidaj/bigtrees/blob/75170fcd05caa49296f7e2f4a99d352813070277/LICENSE",
+      "assetRestricted": false,
+      "publicRepo": null,
+      "publicRepoNote": {
+        "en": "None (local testing only)",
+        "zh": "无（仅本地验证）"
+      },
+      "playerNote": {
+        "en": "Official release for 1.8.9. The 1.12.2 test build is local only.",
+        "zh": "官方已支持 1.8.9，1.12.2 仅本地验证。"
+      },
+      "playerAccess": [
+        {
+          "label": {
+            "en": "Official CurseForge",
+            "zh": "官方 CurseForge"
+          },
+          "href": "https://www.curseforge.com/minecraft/mc-mods/bigtrees/files/2273911"
+        }
+      ],
+      "communityLinks": [],
+      "detailNote": {
+        "en": "Tested the upstream 1.8.9 checkout at commit 75170fcd (tree worldgen and dedicated/client runtime verification).",
+        "zh": "实测使用上游 1.8.9 源码（提交 75170fcd），已完成服务端与隐藏桌面客户端 Strict 验证。"
+      }
+    },
+    {
+      "slug": "infiniteinvo",
+      "name": {
+        "en": "InfiniteInvo",
+        "zh": "InfiniteInvo"
+      },
+      "category": "unconfirmed",
+      "firstParty": false,
+      "author": "Funwayguy",
+      "commit": "e1213efe",
+      "upstreamUrl": "https://github.com/Funwayguy/InfiniteInvo/tree/e1213efe9ab90134bd1a007b3ffd4552cf6e6236",
+      "downloads": 475650,
+      "downloadsUrl": "https://www.curseforge.com/minecraft/mc-mods/infiniteinvo",
+      "officialVersions": [
+        {
+          "label": {
+            "en": "Official: 1.8.9 (1.1.53)",
+            "zh": "官方：1.8.9 (1.1.53)"
+          },
+          "tone": "gap",
+          "href": "https://www.curseforge.com/minecraft/mc-mods/infiniteinvo/files/2303166"
+        },
+        {
+          "label": {
+            "en": "1.12.2 unconfirmed",
+            "zh": "1.12.2 未确认"
+          },
+          "tone": "muted"
+        }
+      ],
+      "routes": [
+        {
+          "from": "1.8.9",
+          "to": "1.12.2",
+          "loaderFrom": "Forge",
+          "loaderTo": "Forge",
+          "dir": "forward",
+          "inputEvidence": {
+            "origin": "upstream",
+            "inventorySha256": "33c02243ff582cb1e2265e28e011a67535f20045aa28e7667053e122c8f6488c",
+            "receiptPath": "docs/strict-0.5.6.json",
+            "revision": "e1213efe9ab90134bd1a007b3ffd4552cf6e6236"
+          }
+        }
+      ],
+      "chain": null,
+      "backportTested": false,
+      "minVersion": ">= v0.5.6",
+      "codeLicense": "ARR",
+      "codeLicenseUrl": "https://www.curseforge.com/minecraft/mc-mods/infiniteinvo",
+      "assetLicense": {
+        "en": "ARR",
+        "zh": "ARR"
+      },
+      "assetLicenseUrl": "https://www.curseforge.com/minecraft/mc-mods/infiniteinvo",
+      "assetRestricted": true,
+      "publicRepo": null,
+      "publicRepoNote": {
+        "en": "None (local testing only)",
+        "zh": "无（仅本地验证）"
+      },
+      "playerNote": {
+        "en": "Official release for 1.8.9. The 1.12.2 test build is local only.",
+        "zh": "官方已支持 1.8.9，1.12.2 仅本地验证。"
+      },
+      "playerAccess": [
+        {
+          "label": {
+            "en": "Official CurseForge",
+            "zh": "官方 CurseForge"
+          },
+          "href": "https://www.curseforge.com/minecraft/mc-mods/infiniteinvo/files/2303166"
+        }
+      ],
+      "communityLinks": [],
+      "detailNote": {
+        "en": "Tested upstream commit e1213efe from Funwayguy/InfiniteInvo locally with no binaries redistributed.",
+        "zh": "实测使用上游 e1213efe 提交源码在本地完成 Strict 验证，未再分发任何二进制产物。"
+      }
+    },
+    {
+      "slug": "archmagus",
+      "name": {
+        "en": "Archmagus",
+        "zh": "Archmagus"
+      },
+      "category": "unconfirmed",
+      "firstParty": false,
+      "author": "Agadar",
+      "commit": "7a776eb4",
+      "upstreamUrl": "https://github.com/Agadar/Archmagus/tree/7a776eb4fa4eba423fdc509cccba2703dd2161a6",
+      "downloads": 609771,
+      "downloadsUrl": "https://www.curseforge.com/minecraft/mc-mods/archmagus",
+      "officialVersions": [
+        {
+          "label": {
+            "en": "Official: 1.8.9 (1.0.0)",
+            "zh": "官方：1.8.9 (1.0.0)"
+          },
+          "tone": "gap",
+          "href": "https://www.curseforge.com/minecraft/mc-mods/archmagus/files/2312278"
+        },
+        {
+          "label": {
+            "en": "1.12.2 unconfirmed",
+            "zh": "1.12.2 未确认"
+          },
+          "tone": "muted"
+        }
+      ],
+      "routes": [
+        {
+          "from": "1.8.9",
+          "to": "1.12.2",
+          "loaderFrom": "Forge",
+          "loaderTo": "Forge",
+          "dir": "forward",
+          "inputEvidence": {
+            "origin": "upstream",
+            "inventorySha256": "9165682c2d9903c025c52a0d71b9e06d8b59c17a3ef2bed742b31f2cc173d56e",
+            "receiptPath": "docs/strict-0.5.6.json",
+            "revision": "7a776eb4fa4eba423fdc509cccba2703dd2161a6"
+          }
+        }
+      ],
+      "chain": null,
+      "backportTested": false,
+      "minVersion": ">= v0.5.6",
+      "codeLicense": "ARR",
+      "codeLicenseUrl": "https://www.curseforge.com/minecraft/mc-mods/archmagus",
+      "assetLicense": {
+        "en": "ARR",
+        "zh": "ARR"
+      },
+      "assetLicenseUrl": "https://www.curseforge.com/minecraft/mc-mods/archmagus",
+      "assetRestricted": true,
+      "publicRepo": null,
+      "publicRepoNote": {
+        "en": "None (local testing only)",
+        "zh": "无（仅本地验证）"
+      },
+      "playerNote": {
+        "en": "Official release for 1.8.9. The 1.12.2 test build is local only.",
+        "zh": "官方已支持 1.8.9，1.12.2 仅本地验证。"
+      },
+      "playerAccess": [
+        {
+          "label": {
+            "en": "Official CurseForge",
+            "zh": "官方 CurseForge"
+          },
+          "href": "https://www.curseforge.com/minecraft/mc-mods/archmagus/files/2312278"
+        }
+      ],
+      "communityLinks": [],
+      "detailNote": {
+        "en": "Tested upstream commit 7a776eb4 from Agadar/Archmagus covering spell books, summoning entities, and brewing recipes.",
+        "zh": "实测使用上游 7a776eb4 提交源码，验证法术书、召唤实体与酿造配方。"
+      }
+    },
+    {
+      "slug": "paintthis",
+      "name": {
+        "en": "Paint This!",
+        "zh": "Paint This!"
+      },
+      "category": "unconfirmed",
+      "firstParty": false,
+      "author": "pau101",
+      "commit": "49f755f8",
+      "upstreamUrl": "https://github.com/pau101/Paint-This/tree/49f755f86088d43d45f29d2cad11a53c53fa3754",
+      "downloads": 89519,
+      "downloadsUrl": "https://www.curseforge.com/minecraft/mc-mods/paint-this",
+      "officialVersions": [
+        {
+          "label": {
+            "en": "Official: 1.8.9 (0.0.3)",
+            "zh": "官方：1.8.9 (0.0.3)"
+          },
+          "tone": "gap",
+          "href": "https://www.curseforge.com/minecraft/mc-mods/paint-this/files/2323745"
+        },
+        {
+          "label": {
+            "en": "1.12.2 unconfirmed",
+            "zh": "1.12.2 未确认"
+          },
+          "tone": "muted"
+        }
+      ],
+      "routes": [
+        {
+          "from": "1.8.9",
+          "to": "1.12.2",
+          "loaderFrom": "Forge",
+          "loaderTo": "Forge",
+          "dir": "forward",
+          "inputEvidence": {
+            "origin": "upstream",
+            "inventorySha256": "bdbacbb957b4ee0afc6269b452aeef7adaaef5ebcb8c74906179d64c5db6397f",
+            "receiptPath": "docs/strict-0.5.6.json",
+            "revision": "49f755f86088d43d45f29d2cad11a53c53fa3754"
+          }
+        }
+      ],
+      "chain": null,
+      "backportTested": false,
+      "minVersion": ">= v0.5.6",
+      "codeLicense": "CCPL",
+      "codeLicenseUrl": "https://github.com/pau101/Paint-This/blob/49f755f86088d43d45f29d2cad11a53c53fa3754/LICENSE.md",
+      "assetLicense": {
+        "en": "CCPL",
+        "zh": "CCPL"
+      },
+      "assetLicenseUrl": "https://github.com/pau101/Paint-This/blob/49f755f86088d43d45f29d2cad11a53c53fa3754/LICENSE.md",
+      "assetRestricted": false,
+      "publicRepo": null,
+      "publicRepoNote": {
+        "en": "None (local testing only)",
+        "zh": "无（仅本地验证）"
+      },
+      "playerNote": {
+        "en": "Official release for 1.8.9. The 1.12.2 test build is local only.",
+        "zh": "官方已支持 1.8.9，1.12.2 仅本地验证。"
+      },
+      "playerAccess": [
+        {
+          "label": {
+            "en": "Official CurseForge",
+            "zh": "官方 CurseForge"
+          },
+          "href": "https://www.curseforge.com/minecraft/mc-mods/paint-this/files/2323745"
+        }
+      ],
+      "communityLinks": [],
+      "detailNote": {
+        "en": "Tested upstream commit 49f755f8 from pau101/Paint-This including canvas entities, networking, and dye palette items.",
+        "zh": "实测使用上游 49f755f8 提交源码，覆盖画布实体、网络包与调色板交互。"
+      }
+    },
+    {
+      "slug": "battlegear2",
+      "name": {
+        "en": "Mine & Blade: Battlegear 2",
+        "zh": "Mine & Blade: Battlegear 2"
+      },
+      "category": "unconfirmed",
+      "firstParty": false,
+      "author": "Mine & Blade Team",
+      "commit": "8789c1da",
+      "upstreamUrl": "https://github.com/Mine-and-blade-admin/Battlegear2/tree/8789c1da0e02321c00b54d2a1838ec9002f45b56",
+      "downloads": 9211822,
+      "downloadsUrl": "https://www.curseforge.com/minecraft/mc-mods/mb-battlegear-2",
+      "officialVersions": [
+        {
+          "label": {
+            "en": "Official: 1.8.9 (1.0.10.2)",
+            "zh": "官方：1.8.9 (1.0.10.2)"
+          },
+          "tone": "gap",
+          "href": "https://www.curseforge.com/minecraft/mc-mods/mb-battlegear-2/files/2325652"
+        },
+        {
+          "label": {
+            "en": "1.12.2 unconfirmed",
+            "zh": "1.12.2 未确认"
+          },
+          "tone": "muted"
+        }
+      ],
+      "routes": [
+        {
+          "from": "1.8.9",
+          "to": "1.12.2",
+          "loaderFrom": "Forge",
+          "loaderTo": "Forge",
+          "dir": "forward",
+          "inputEvidence": {
+            "origin": "upstream",
+            "inventorySha256": "6dec7427dcb58a39c5345033cd35b52e1922afefed2f2cdc07039a31ff106ad6",
+            "receiptPath": "docs/strict-0.5.6.json",
+            "revision": "8789c1da0e02321c00b54d2a1838ec9002f45b56"
+          }
+        }
+      ],
+      "chain": null,
+      "backportTested": false,
+      "minVersion": ">= v0.5.6",
+      "codeLicense": "Custom",
+      "codeLicenseUrl": "https://www.curseforge.com/minecraft/mc-mods/mb-battlegear-2",
+      "assetLicense": {
+        "en": "ARR",
+        "zh": "ARR"
+      },
+      "assetLicenseUrl": "https://www.curseforge.com/minecraft/mc-mods/mb-battlegear-2",
+      "assetRestricted": true,
+      "publicRepo": null,
+      "publicRepoNote": {
+        "en": "None (local testing only)",
+        "zh": "无（仅本地验证）"
+      },
+      "playerNote": {
+        "en": "Official release for 1.8.9. The 1.12.2 test build is local only.",
+        "zh": "官方已支持 1.8.9，1.12.2 仅本地验证。"
+      },
+      "playerAccess": [
+        {
+          "label": {
+            "en": "Official CurseForge",
+            "zh": "官方 CurseForge"
+          },
+          "href": "https://www.curseforge.com/minecraft/mc-mods/mb-battlegear-2/files/2325652"
+        }
+      ],
+      "communityLinks": [],
+      "detailNote": {
+        "en": "Tested upstream commit 8789c1da covering ASM coremod SRG remaps, access transformers, weapons, shields, and quivers.",
+        "zh": "实测使用上游 8789c1da 提交源码，覆盖 ASM 核心模组重映射、Access Transformer 与武器盾牌箭袋。"
+      }
+    },
+    {
+      "slug": "zeldaswordskills",
+      "name": {
+        "en": "Zelda Sword Skills",
+        "zh": "Zelda Sword Skills（塞尔达剑技）"
+      },
+      "category": "unconfirmed",
+      "firstParty": false,
+      "author": "coolAlias",
+      "commit": "7cb8b870",
+      "upstreamUrl": "https://github.com/coolAlias/ZeldaSwordSkills/tree/7cb8b870b42d4f1a87eba4c49a818486ec748f3b",
+      "downloads": 1069221,
+      "downloadsUrl": "https://www.curseforge.com/minecraft/mc-mods/zelda-sword-skills",
+      "officialVersions": [
+        {
+          "label": {
+            "en": "Official: 1.8.9 (3.4)",
+            "zh": "官方：1.8.9 (3.4)"
+          },
+          "tone": "gap",
+          "href": "https://www.curseforge.com/minecraft/mc-mods/zelda-sword-skills/files/2390553"
+        },
+        {
+          "label": {
+            "en": "1.12.2 unconfirmed",
+            "zh": "1.12.2 未确认"
+          },
+          "tone": "muted"
+        }
+      ],
+      "routes": [
+        {
+          "from": "1.8.9",
+          "to": "1.12.2",
+          "loaderFrom": "Forge",
+          "loaderTo": "Forge",
+          "dir": "forward",
+          "inputEvidence": {
+            "origin": "upstream",
+            "inventorySha256": "4f419a02deff55c33bfa488de775ba681f8eba57b7fdee3d3db0335ed1fda3a2",
+            "receiptPath": "docs/strict-0.5.6.json",
+            "revision": "7cb8b870b42d4f1a87eba4c49a818486ec748f3b"
+          }
+        }
+      ],
+      "chain": null,
+      "backportTested": false,
+      "minVersion": ">= v0.5.6",
+      "codeLicense": "GPL-3.0",
+      "codeLicenseUrl": "https://github.com/coolAlias/ZeldaSwordSkills/blob/7cb8b870b42d4f1a87eba4c49a818486ec748f3b/LICENSE",
+      "assetLicense": {
+        "en": "Custom",
+        "zh": "Custom"
+      },
+      "assetLicenseUrl": "https://www.curseforge.com/minecraft/mc-mods/zelda-sword-skills",
+      "assetRestricted": true,
+      "publicRepo": null,
+      "publicRepoNote": {
+        "en": "None (local testing only)",
+        "zh": "无（仅本地验证）"
+      },
+      "playerNote": {
+        "en": "Official release for 1.8.9. The 1.12.2 test build is local only.",
+        "zh": "官方已支持 1.8.9，1.12.2 仅本地验证。"
+      },
+      "playerAccess": [
+        {
+          "label": {
+            "en": "Official CurseForge",
+            "zh": "官方 CurseForge"
+          },
+          "href": "https://www.curseforge.com/minecraft/mc-mods/zelda-sword-skills/files/2390553"
+        }
+      ],
+      "communityLinks": [],
+      "detailNote": {
+        "en": "Tested upstream commit 7cb8b870 covering 23 blocks, 117 items, 18 creatures, models, worldgen, and Battlegear 2 optional integration.",
+        "zh": "实测使用上游 7cb8b870 提交源码，验证 23 个方块、117 件物品、18 种生物及可选 Battlegear 2 联动。"
+      }
+    },
+    {
+      "slug": "k4lib",
+      "name": {
+        "en": "K4Lib",
+        "zh": "K4Lib"
+      },
+      "category": "official-local",
+      "firstParty": false,
+      "author": "K4Unl",
+      "commit": "6f40112f",
+      "upstreamUrl": "https://github.com/K-4U/K4Lib/tree/6f40112f62d597ffb8d6b76845a8e6d9ad8565cc",
+      "downloads": 555332,
+      "downloadsUrl": "https://www.curseforge.com/minecraft/mc-mods/k4lib",
+      "officialVersions": [
+        {
+          "label": {
+            "en": "Official: 1.8.9 (1.0.17)",
+            "zh": "官方：1.8.9 (1.0.17)"
+          },
+          "tone": "gap",
+          "href": "https://www.curseforge.com/minecraft/mc-mods/k4lib/files/2291178"
+        },
+        {
+          "label": {
+            "en": "Official: 1.12.2 (K4Lib 2.1.x)",
+            "zh": "官方：1.12.2（K4Lib 2.1.x）"
+          },
+          "tone": "official",
+          "href": "https://www.curseforge.com/minecraft/mc-mods/k4lib/files/all"
+        }
+      ],
+      "routes": [
+        {
+          "from": "1.8.9",
+          "to": "1.12.2",
+          "loaderFrom": "Forge",
+          "loaderTo": "Forge",
+          "dir": "forward",
+          "inputEvidence": {
+            "origin": "upstream",
+            "inventorySha256": "19b69a4e4a243e12ea01cbb9de23f27a10685e0ea6b45fe60bdf42c933591722",
+            "receiptPath": "docs/strict-0.5.6.json",
+            "revision": "6f40112f62d597ffb8d6b76845a8e6d9ad8565cc"
+          }
+        }
+      ],
+      "chain": null,
+      "backportTested": false,
+      "minVersion": ">= v0.5.6",
+      "codeLicense": "MMPL-2.0.3",
+      "codeLicenseUrl": "https://github.com/K-4U/K4Lib/blob/6f40112f62d597ffb8d6b76845a8e6d9ad8565cc/LICENSE.md",
+      "assetLicense": {
+        "en": "MMPL-2.0.3",
+        "zh": "MMPL-2.0.3"
+      },
+      "assetLicenseUrl": "https://github.com/K-4U/K4Lib/blob/6f40112f62d597ffb8d6b76845a8e6d9ad8565cc/LICENSE.md",
+      "assetRestricted": false,
+      "publicRepo": null,
+      "publicRepoNote": {
+        "en": "None (local testing only)",
+        "zh": "无（仅本地验证）"
+      },
+      "playerNote": {
+        "en": "Official release for 1.8.9. The 1.12.2 test build is local only.",
+        "zh": "官方已支持 1.8.9，1.12.2 仅本地验证。"
+      },
+      "playerAccess": [
+        {
+          "label": {
+            "en": "Official CurseForge",
+            "zh": "官方 CurseForge"
+          },
+          "href": "https://www.curseforge.com/minecraft/mc-mods/k4lib/files/2291178"
+        }
+      ],
+      "communityLinks": [],
+      "detailNote": {
+        "en": "Tested upstream commit 6f40112f locally as the required 1.8.9 API prerequisite port for Hydraulicraft.",
+        "zh": "作为 Hydraulicraft 所需 1.8.9 API 前置依赖，使用上游 6f40112f 提交源码在本地完成移植与 Strict 验证。"
+      }
+    },
+    {
+      "slug": "mcmultipart",
+      "name": {
+        "en": "MCMultiPart",
+        "zh": "MCMultiPart"
+      },
+      "category": "official-local",
+      "firstParty": false,
+      "author": "amadornes",
+      "commit": "10d8b589",
+      "upstreamUrl": "https://github.com/amadornes/MCMultiPart/tree/10d8b589a1e06956b1b36175dfc048d58d23a979",
+      "downloads": 55002564,
+      "downloadsUrl": "https://www.curseforge.com/minecraft/mc-mods/mcmultipart",
+      "officialVersions": [
+        {
+          "label": {
+            "en": "Official: 1.8.9 (1.0.9)",
+            "zh": "官方：1.8.9 (1.0.9)"
+          },
+          "tone": "gap",
+          "href": "https://www.curseforge.com/minecraft/mc-mods/mcmultipart/files/2290800"
+        },
+        {
+          "label": {
+            "en": "Official: 1.12.2 (MCMultiPart 2.x API)",
+            "zh": "官方：1.12.2（MCMultiPart 2.x API）"
+          },
+          "tone": "official",
+          "href": "https://www.curseforge.com/minecraft/mc-mods/mcmultipart/files/all"
+        }
+      ],
+      "routes": [
+        {
+          "from": "1.8.9",
+          "to": "1.12.2",
+          "loaderFrom": "Forge",
+          "loaderTo": "Forge",
+          "dir": "forward",
+          "inputEvidence": {
+            "origin": "upstream",
+            "inventorySha256": "7a4bbc77d678216ace806177af111c2f89ca4f1eed452b1abf7dd649d7409ba5",
+            "receiptPath": "docs/strict-0.5.6.json",
+            "revision": "10d8b589a1e06956b1b36175dfc048d58d23a979"
+          }
+        }
+      ],
+      "chain": null,
+      "backportTested": false,
+      "minVersion": ">= v0.5.6",
+      "codeLicense": "MIT",
+      "codeLicenseUrl": "https://github.com/amadornes/MCMultiPart/blob/10d8b589a1e06956b1b36175dfc048d58d23a979/LICENSE",
+      "assetLicense": {
+        "en": "MIT",
+        "zh": "MIT"
+      },
+      "assetLicenseUrl": "https://github.com/amadornes/MCMultiPart/blob/10d8b589a1e06956b1b36175dfc048d58d23a979/LICENSE",
+      "assetRestricted": false,
+      "publicRepo": null,
+      "publicRepoNote": {
+        "en": "None (local testing only)",
+        "zh": "无（仅本地验证）"
+      },
+      "playerNote": {
+        "en": "Official release for 1.8.9. The 1.12.2 test build is local only.",
+        "zh": "官方已支持 1.8.9，1.12.2 仅本地验证。"
+      },
+      "playerAccess": [
+        {
+          "label": {
+            "en": "Official CurseForge",
+            "zh": "官方 CurseForge"
+          },
+          "href": "https://www.curseforge.com/minecraft/mc-mods/mcmultipart/files/2290800"
+        }
+      ],
+      "communityLinks": [],
+      "detailNote": {
+        "en": "Upstream provides MCMultiPart 2.x on 1.12.2 with a breaking API; tested the ported 1.0.9 (1.x API) prerequisite from commit 10d8b589 for Hydraulicraft.",
+        "zh": "官方 1.12.2 为不兼容旧接口的 2.x 版本；实测基于上游 10d8b589 提交将 1.0.9（1.x API）作为前置依赖移植并通过 Strict 验证。"
+      }
+    },
+    {
+      "slug": "hydraulicraft",
+      "name": {
+        "en": "Hydraulicraft",
+        "zh": "Hydraulicraft（水力工艺）"
+      },
+      "category": "unconfirmed",
+      "firstParty": false,
+      "author": "K4Unl",
+      "commit": "45d6e77c",
+      "upstreamUrl": "https://github.com/K-4U/Hydraulicraft/tree/45d6e77c3b35920c82e3c05364897128f58f72b6",
+      "downloads": 198553,
+      "downloadsUrl": "https://www.curseforge.com/minecraft/mc-mods/hydraulicraft",
+      "officialVersions": [
+        {
+          "label": {
+            "en": "Official: 1.8.9 (3.1.82)",
+            "zh": "官方：1.8.9 (3.1.82)"
+          },
+          "tone": "gap",
+          "href": "https://www.curseforge.com/minecraft/mc-mods/hydraulicraft/files/2293477"
+        },
+        {
+          "label": {
+            "en": "1.12.2 unconfirmed",
+            "zh": "1.12.2 未确认"
+          },
+          "tone": "muted"
+        }
+      ],
+      "routes": [
+        {
+          "from": "1.8.9",
+          "to": "1.12.2",
+          "loaderFrom": "Forge",
+          "loaderTo": "Forge",
+          "dir": "forward",
+          "inputEvidence": {
+            "origin": "upstream",
+            "inventorySha256": "8038e30032c8ce48626c37928ea109eda3f68cc0002c0ec233a4eedc53c2905c",
+            "receiptPath": "docs/strict-0.5.6.json",
+            "revision": "45d6e77c3b35920c82e3c05364897128f58f72b6"
+          }
+        }
+      ],
+      "chain": null,
+      "backportTested": false,
+      "minVersion": ">= v0.5.6",
+      "codeLicense": "MMPL-2.0.3",
+      "codeLicenseUrl": "https://github.com/K-4U/Hydraulicraft/blob/45d6e77c3b35920c82e3c05364897128f58f72b6/LICENSE.md",
+      "assetLicense": {
+        "en": "MMPL-2.0.3",
+        "zh": "MMPL-2.0.3"
+      },
+      "assetLicenseUrl": "https://github.com/K-4U/Hydraulicraft/blob/45d6e77c3b35920c82e3c05364897128f58f72b6/LICENSE.md",
+      "assetRestricted": false,
+      "publicRepo": null,
+      "publicRepoNote": {
+        "en": "None (local testing only)",
+        "zh": "无（仅本地验证）"
+      },
+      "playerNote": {
+        "en": "Official release for 1.8.9. The 1.12.2 test build is local only.",
+        "zh": "官方已支持 1.8.9，1.12.2 仅本地验证。"
+      },
+      "playerAccess": [
+        {
+          "label": {
+            "en": "Official CurseForge",
+            "zh": "官方 CurseForge"
+          },
+          "href": "https://www.curseforge.com/minecraft/mc-mods/hydraulicraft/files/2293477"
+        }
+      ],
+      "communityLinks": [],
+      "detailNote": {
+        "en": "Tested upstream commit 45d6e77c with the ported K4Lib 1.0.17 and MCMultiPart 1.0.9 prerequisite builds.",
+        "zh": "实测使用上游 45d6e77c 提交源码，并搭配同批通过 Strict 验证的 K4Lib 1.0.17 与 MCMultiPart 1.0.9 前置依赖。"
+      }
+    },
+    {
+      "slug": "lootplusplus",
+      "name": {
+        "en": "Loot++",
+        "zh": "Loot++"
+      },
+      "category": "unconfirmed",
+      "firstParty": false,
+      "author": "Tmtravlr",
+      "commit": null,
+      "upstreamUrl": "https://www.curseforge.com/minecraft/mc-mods/loot/files/2313594",
+      "downloads": 4258398,
+      "downloadsUrl": "https://www.curseforge.com/minecraft/mc-mods/loot",
+      "officialVersions": [
+        {
+          "label": {
+            "en": "Official: 1.8.9 (1.7.1)",
+            "zh": "官方：1.8.9 (1.7.1)"
+          },
+          "tone": "gap",
+          "href": "https://www.curseforge.com/minecraft/mc-mods/loot/files/2313594"
+        },
+        {
+          "label": {
+            "en": "1.12.2 unconfirmed",
+            "zh": "1.12.2 未确认"
+          },
+          "tone": "muted"
+        }
+      ],
+      "routes": [
+        {
+          "from": "1.8.9",
+          "to": "1.12.2",
+          "loaderFrom": "Forge",
+          "loaderTo": "Forge",
+          "dir": "forward",
+          "inputEvidence": {
+            "origin": "reconstructed",
+            "inventorySha256": "4e6e98f9b8ae56a66154459cc63a648cff6ff0366897bec3e9a0a455f6e2385d",
+            "receiptPath": "docs/strict-0.5.6.json",
+            "binarySha256": "a2bce7874c9b99302fe4dac239f95a6b5e1eeb536ac2cdc2480df12640beb84a"
+          }
+        }
+      ],
+      "chain": null,
+      "backportTested": false,
+      "minVersion": ">= v0.5.6",
+      "codeLicense": "ARR",
+      "codeLicenseUrl": "https://www.curseforge.com/minecraft/mc-mods/loot",
+      "assetLicense": {
+        "en": "ARR",
+        "zh": "ARR"
+      },
+      "assetLicenseUrl": "https://www.curseforge.com/minecraft/mc-mods/loot",
+      "assetRestricted": true,
+      "publicRepo": null,
+      "publicRepoNote": {
+        "en": "None (local testing only)",
+        "zh": "无（仅本地验证）"
+      },
+      "playerNote": {
+        "en": "Official release for 1.8.9. The 1.12.2 test build is local only.",
+        "zh": "官方已支持 1.8.9，1.12.2 仅本地验证。"
+      },
+      "playerAccess": [
+        {
+          "label": {
+            "en": "Official CurseForge",
+            "zh": "官方 CurseForge"
+          },
+          "href": "https://www.curseforge.com/minecraft/mc-mods/loot/files/2313594"
+        }
+      ],
+      "communityLinks": [],
+      "detailNote": {
+        "en": "Tested locally using source reconstructed from the official 1.8.9 release JAR (Loot++-1.7.1_for_1.8.9.jar); zero binaries redistributed.",
+        "zh": "实测基于官方 1.8.9 发布包重建源码在本地完成移植与 Strict 验证，未再分发任何二进制产物。"
+      }
+    },
+    {
+      "slug": "intangible",
+      "name": {
+        "en": "Intangible",
+        "zh": "Intangible"
+      },
+      "category": "unconfirmed",
+      "firstParty": false,
+      "author": "Emoniph",
+      "commit": null,
+      "upstreamUrl": "https://www.curseforge.com/minecraft/mc-mods/intangible/files/2284654",
+      "downloads": 272357,
+      "downloadsUrl": "https://www.curseforge.com/minecraft/mc-mods/intangible",
+      "officialVersions": [
+        {
+          "label": {
+            "en": "Official: 1.8.9 (0.0.25)",
+            "zh": "官方：1.8.9 (0.0.25)"
+          },
+          "tone": "gap",
+          "href": "https://www.curseforge.com/minecraft/mc-mods/intangible/files/2284654"
+        },
+        {
+          "label": {
+            "en": "1.12.2 unconfirmed",
+            "zh": "1.12.2 未确认"
+          },
+          "tone": "muted"
+        }
+      ],
+      "routes": [
+        {
+          "from": "1.8.9",
+          "to": "1.12.2",
+          "loaderFrom": "Forge",
+          "loaderTo": "Forge",
+          "dir": "forward",
+          "inputEvidence": {
+            "origin": "reconstructed",
+            "inventorySha256": "553d1297cd8ffd1754ebacbad12a08f581502db0f353f9bb06a792982cb2180e",
+            "receiptPath": "docs/strict-0.5.6.json",
+            "binarySha256": "f30ad1fd922391931a9ffc64a3a73e00157b84cfa1504785b3b64722a5910c3e"
+          }
+        }
+      ],
+      "chain": null,
+      "backportTested": false,
+      "minVersion": ">= v0.5.6",
+      "codeLicense": "ARR",
+      "codeLicenseUrl": "https://www.curseforge.com/minecraft/mc-mods/intangible",
+      "assetLicense": {
+        "en": "ARR",
+        "zh": "ARR"
+      },
+      "assetLicenseUrl": "https://www.curseforge.com/minecraft/mc-mods/intangible",
+      "assetRestricted": true,
+      "publicRepo": null,
+      "publicRepoNote": {
+        "en": "None (local testing only)",
+        "zh": "无（仅本地验证）"
+      },
+      "playerNote": {
+        "en": "Official release for 1.8.9. The 1.12.2 test build is local only.",
+        "zh": "官方已支持 1.8.9，1.12.2 仅本地验证。"
+      },
+      "playerAccess": [
+        {
+          "label": {
+            "en": "Official CurseForge",
+            "zh": "官方 CurseForge"
+          },
+          "href": "https://www.curseforge.com/minecraft/mc-mods/intangible/files/2284654"
+        }
+      ],
+      "communityLinks": [],
+      "detailNote": {
+        "en": "Tested locally using source reconstructed from the official 1.8.9 JAR with Baubles 1.12-1.5.2; 36 blocks, 34 items, and 12 creatures verified.",
+        "zh": "实测基于官方 1.8.9 发布包重建源码并搭配 Baubles 1.12-1.5.2 在本地通过 36 方块、34 物品、12 生物 Strict 验证。"
+      }
+    },
+    {
+      "slug": "thaumcraft",
+      "name": {
+        "en": "Thaumcraft",
+        "zh": "Thaumcraft（神秘时代 5）"
+      },
+      "category": "official-local",
+      "firstParty": false,
+      "author": "Azanor",
+      "commit": null,
+      "upstreamUrl": "https://www.curseforge.com/minecraft/mc-mods/thaumcraft/files/2287496",
+      "downloads": 63827223,
+      "downloadsUrl": "https://www.curseforge.com/minecraft/mc-mods/thaumcraft",
+      "officialVersions": [
+        {
+          "label": {
+            "en": "Official: 1.8.9 (5.2.4)",
+            "zh": "官方：1.8.9 (5.2.4)"
+          },
+          "tone": "gap",
+          "href": "https://www.curseforge.com/minecraft/mc-mods/thaumcraft/files/2287496"
+        },
+        {
+          "label": {
+            "en": "Official: 1.12.2 (Thaumcraft 6 Beta)",
+            "zh": "官方：1.12.2（神秘时代 6 测试版）"
+          },
+          "tone": "official",
+          "href": "https://www.curseforge.com/minecraft/mc-mods/thaumcraft/files/all"
+        }
+      ],
+      "routes": [
+        {
+          "from": "1.8.9",
+          "to": "1.12.2",
+          "loaderFrom": "Forge",
+          "loaderTo": "Forge",
+          "dir": "forward",
+          "inputEvidence": {
+            "origin": "reconstructed",
+            "inventorySha256": "0e236ca1aba52c2c4f875d7b73743b8be1042e9e430f380816c06cf5321d342d",
+            "receiptPath": "docs/strict-0.5.6.json",
+            "binarySha256": "c45f53a971ae23beda5d02d811a82d9061699fd5443eb1740ac95ecf2aa17688"
+          }
+        }
+      ],
+      "chain": null,
+      "backportTested": false,
+      "minVersion": ">= v0.5.6",
+      "codeLicense": "Custom",
+      "codeLicenseUrl": "https://www.curseforge.com/minecraft/mc-mods/thaumcraft",
+      "assetLicense": {
+        "en": "ARR",
+        "zh": "ARR"
+      },
+      "assetLicenseUrl": "https://www.curseforge.com/minecraft/mc-mods/thaumcraft",
+      "assetRestricted": true,
+      "publicRepo": null,
+      "publicRepoNote": {
+        "en": "None (local testing only)",
+        "zh": "无（仅本地验证）"
+      },
+      "playerNote": {
+        "en": "Official release for 1.8.9. The 1.12.2 test build is local only.",
+        "zh": "官方已支持 1.8.9，1.12.2 仅本地验证。"
+      },
+      "playerAccess": [
+        {
+          "label": {
+            "en": "Official CurseForge",
+            "zh": "官方 CurseForge"
+          },
+          "href": "https://www.curseforge.com/minecraft/mc-mods/thaumcraft/files/2287496"
+        }
+      ],
+      "communityLinks": [],
+      "detailNote": {
+        "en": "Official 1.12.2 ships Thaumcraft 6; tested the reconstructed Thaumcraft 5.2.4 prerequisite port locally with Baubles 1.12-1.5.2 (96 blocks, 126 items, 35 creatures) for Automagy.",
+        "zh": "官方 1.12.2 为神秘时代 6；作为 Automagy 的前置依赖，在本地基于 5.2.4 官方包重建并完成 96 方块、126 物品、35 生物的 Strict 验证。"
+      }
+    },
+    {
+      "slug": "automagy",
+      "name": {
+        "en": "Automagy",
+        "zh": "Automagy（魔导自动化）"
+      },
+      "category": "unconfirmed",
+      "firstParty": false,
+      "author": "Tuhljin",
+      "commit": null,
+      "upstreamUrl": "https://www.curseforge.com/minecraft/mc-mods/automagy/files/2304977",
+      "downloads": 7675020,
+      "downloadsUrl": "https://www.curseforge.com/minecraft/mc-mods/automagy",
+      "officialVersions": [
+        {
+          "label": {
+            "en": "Official: 1.8.9 (2.0.3)",
+            "zh": "官方：1.8.9 (2.0.3)"
+          },
+          "tone": "gap",
+          "href": "https://www.curseforge.com/minecraft/mc-mods/automagy/files/2304977"
+        },
+        {
+          "label": {
+            "en": "1.12.2 unconfirmed",
+            "zh": "1.12.2 未确认"
+          },
+          "tone": "muted"
+        }
+      ],
+      "routes": [
+        {
+          "from": "1.8.9",
+          "to": "1.12.2",
+          "loaderFrom": "Forge",
+          "loaderTo": "Forge",
+          "dir": "forward",
+          "inputEvidence": {
+            "origin": "reconstructed",
+            "inventorySha256": "6d7476ae994141e89f988ab51a5e8c5e9ebc4d3bfc6a0a84051f2ad56ec443a9",
+            "receiptPath": "docs/strict-0.5.6.json",
+            "binarySha256": "0ce3fb0dcbc0e29a7616570b364b04ccf75241169cd5200690549dd67f761d82"
+          }
+        }
+      ],
+      "chain": null,
+      "backportTested": false,
+      "minVersion": ">= v0.5.6",
+      "codeLicense": "Custom",
+      "codeLicenseUrl": "https://www.curseforge.com/minecraft/mc-mods/automagy",
+      "assetLicense": {
+        "en": "ARR",
+        "zh": "ARR"
+      },
+      "assetLicenseUrl": "https://www.curseforge.com/minecraft/mc-mods/automagy",
+      "assetRestricted": true,
+      "publicRepo": null,
+      "publicRepoNote": {
+        "en": "None (local testing only)",
+        "zh": "无（仅本地验证）"
+      },
+      "playerNote": {
+        "en": "Official release for 1.8.9. The 1.12.2 test build is local only.",
+        "zh": "官方已支持 1.8.9，1.12.2 仅本地验证。"
+      },
+      "playerAccess": [
+        {
+          "label": {
+            "en": "Official CurseForge",
+            "zh": "官方 CurseForge"
+          },
+          "href": "https://www.curseforge.com/minecraft/mc-mods/automagy/files/2304977"
+        }
+      ],
+      "communityLinks": [],
+      "detailNote": {
+        "en": "Tested locally from the official 1.8.9 release with the ported Thaumcraft 5.2.4 prerequisite, official Botania 1.12.2-r1.10-364.4, and Baubles 1.12-1.5.2.",
+        "zh": "实测在本地基于 2.0.3 官方包重建源码，搭配同批 Strict 通过的神秘时代 5.2.4 前置、Botania 1.12.2 与 Baubles 1.12-1.5.2 完成全量验证。"
       }
     }
   ]

@@ -1,6 +1,6 @@
 ---
 name: modporter
-description: Migrate Minecraft Java Edition mods across Forge 1.20.1 -> NeoForge 1.21.1, NeoForge 1.21.1 -> NeoForge 26.1.2 (experimental), Forge 1.7.10 -> Forge 1.8.9 (experimental) using ModPorter's deterministic CLI. Use when a user asks to inspect, plan, port, or automate a mod migration between these routes.
+description: Migrate Minecraft Java Edition mods across Forge 1.20.1 -> NeoForge 1.21.1, NeoForge 1.21.1 -> NeoForge 26.1.2 (experimental), Forge 1.7.10 -> Forge 1.8.9 (experimental), Forge 1.8.9 -> Forge 1.12.2 (experimental) using ModPorter's deterministic CLI. Use when a user asks to inspect, plan, port, or automate a mod migration between these routes.
 ---
 
 # ModPorter CLI Migration Skill
@@ -15,6 +15,7 @@ Use `modporter` to run deterministic, rule-based migrations of Minecraft mod sou
 | `forge@1.20.1` | `neoforge@1.21.1` | Available | NeoForge `21.1.230`, Java `21`, Gradle `8.14.4`, ModDevGradle `2.0.140` | *(default)* |
 | `neoforge@1.21.1` | `neoforge@26.1.2` | Experimental | NeoForge `26.1.2.126`, Java `25`, unobfuscated, Gradle `9.2.1`, ModDevGradle `2.0.148` | `--experimental` |
 | `forge@1.7.10` | `forge@1.8.9` | Experimental | Forge `11.15.1.2318-1.8.9`, Java `8`, Gradle `2.14`, ForgeGradle `2.1-SNAPSHOT` | `--experimental --sdk-lock ./sdk.json` |
+| `forge@1.8.9` | `forge@1.12.2` | Experimental | Forge `14.23.5.2860`, Java `8`, Gradle `4.9`, ForgeGradle `3.0.197` | `--experimental --sdk-lock ./sdk.json` |
 
 For `forge@1.20.1` -> `neoforge@26.1.2`, run the two single-edge hops sequentially and inspect/build the `1.21.1` intermediate output before hopping to `26.1.2`.
 <!-- modporter:auto:skill-routes:end -->
@@ -38,6 +39,7 @@ Or build from a local checkout (JDK 17 & 21, Python): `./mod-build.ps1 gradle sh
 - **`forge@1.20.1` -> `neoforge@1.21.1`**: Java 21 (`MODPORTER_JAVA_21_HOME` if not active `JAVA_HOME`) to resolve SDKs and build the generated project.
 - **`neoforge@1.21.1` -> `neoforge@26.1.2`**: Set `MODPORTER_JAVA_21_HOME` and `MODPORTER_JAVA_25_HOME` (source Java 21 classpath resolution and target Java 25 / Gradle 9.2.1 compile gate).
 - **`forge@1.7.10` -> `forge@1.8.9`**: Java 8 to compile/test the generated legacy Gradle project; prepare verified source and target Forge development SDKs in `sdk.json` (see `docs/legacy-world-validation.md`).
+- **`forge@1.8.9` -> `forge@1.12.2`**: Java 8 to compile/test the generated legacy Gradle project; prepare verified source and target Forge development SDKs in `sdk.json` (see `docs/forge1122-world-validation.md`).
 
 ## 3. Standard Migration Workflow
 
@@ -54,6 +56,7 @@ java -jar modporter-0.5.5-all.jar routes
 java -jar modporter-0.5.5-all.jar plan --src ./input-mod --from forge@1.20.1 --to neoforge@1.21.1
 java -jar modporter-0.5.5-all.jar plan --src ./input-mod --from neoforge@1.21.1 --to neoforge@26.1.2
 java -jar modporter-0.5.5-all.jar plan --src ./input-mod --from forge@1.7.10 --to forge@1.8.9
+java -jar modporter-0.5.5-all.jar plan --src ./input-mod --from forge@1.8.9 --to forge@1.12.2
 ```
 
 3. **Run migration into a fresh output directory** (never overwrite the original source tree):
@@ -80,6 +83,17 @@ java -jar modporter-0.5.5-all.jar port \
   --out ./out-forge-1.8.9 \
   --from forge@1.7.10 \
   --to forge@1.8.9 \
+  --experimental \
+  --offline \
+  --sdk-lock ./sdk.json \
+  --rule-report ./rules.json
+
+# Route: Forge 1.8.9 -> Forge 1.12.2 (Experimental)
+java -jar modporter-0.5.5-all.jar port \
+  --src ./input-mod \
+  --out ./out-forge-1.12.2 \
+  --from forge@1.8.9 \
+  --to forge@1.12.2 \
   --experimental \
   --offline \
   --sdk-lock ./sdk.json \

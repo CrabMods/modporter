@@ -82,11 +82,15 @@ class StandaloneRouteCoverageTest(unittest.TestCase):
             jar = Path(scratch) / "candidate.jar"
             with ZipFile(jar, "w") as candidate:
                 candidate.writestr("routes/migrations.json", json.dumps([*plan, extra]))
-            self.assertFalse(verify_release_route_coverage(jar))
+            self.assertEqual((False, False), verify_release_route_coverage(jar))
             extra["status"] = "EXPERIMENTAL"
             with ZipFile(jar, "w") as candidate:
                 candidate.writestr("routes/migrations.json", json.dumps([*plan, extra]))
-            self.assertTrue(verify_release_route_coverage(jar))
+            self.assertEqual((True, False), verify_release_route_coverage(jar))
+            extra_1122 = {"from": "forge@1.8.9", "to": "forge@1.12.2", "status": "EXPERIMENTAL"}
+            with ZipFile(jar, "w") as candidate:
+                candidate.writestr("routes/migrations.json", json.dumps([*plan, extra, extra_1122]))
+            self.assertEqual((True, True), verify_release_route_coverage(jar))
             extra["to"] = "forge@1.9.4"
             with ZipFile(jar, "w") as candidate:
                 candidate.writestr("routes/migrations.json", json.dumps([*plan, extra]))

@@ -370,7 +370,7 @@ jobs:
               $proof.verified -ne $true -or
               $proof.candidateSha256 -cne $actualHash -or
               $proof.legacyForgeSdk -ne 'net.minecraftforge:forge:1.20.1-47.1.33' -or
-              $routes.Count -ne 3 -or
+              $routes.Count -ne 4 -or
               $routes[0].from -ne 'forge@1.20.1' -or $routes[0].to -ne 'neoforge@1.21.1' -or
               $routes[1].from -ne 'neoforge@1.21.1' -or $routes[1].to -ne 'neoforge@26.1.2' -or
               $routes[2].from -ne 'forge@1.7.10' -or $routes[2].to -ne 'forge@1.8.9' -or
@@ -378,7 +378,12 @@ jobs:
               $routes[2].inputs -cne (Get-FileHash scripts/legacy_forge_inputs.json -Algorithm SHA256).Hash.ToLowerInvariant() -or
               $routes[2].sourceSDK -cnotmatch '^[a-f0-9]{64}$' -or $routes[2].targetSDK -cnotmatch '^[a-f0-9]{64}$' -or
               $routes[2].sdkLock -cnotmatch '^[a-f0-9]{64}$' -or $routes[2].reportSha256 -cnotmatch '^[a-f0-9]{64}$' -or
-              !$routes[0].built.Count -or !$routes[1].built.Count -or $routes[2].built.Count -ne 1
+              $routes[3].from -ne 'forge@1.8.9' -or $routes[3].to -ne 'forge@1.12.2' -or
+              $routes[3].producer -cne $actualHash -or
+              $routes[3].sourceSDK -cnotmatch '^[a-f0-9]{64}$' -or $routes[3].targetSDK -cnotmatch '^[a-f0-9]{64}$' -or
+              $routes[3].sdkLock -cnotmatch '^[a-f0-9]{64}$' -or $routes[3].fixtureSha256 -cnotmatch '^[a-f0-9]{64}$' -or
+              $routes[3].reportSha256 -cnotmatch '^[a-f0-9]{64}$' -or
+              !$routes[0].built.Count -or !$routes[1].built.Count -or $routes[2].built.Count -ne 1 -or $routes[3].built.Count -ne 1
             ) {
               throw "Cold standalone receipt does not verify the published JAR on $hostId"
             }
@@ -390,6 +395,7 @@ jobs:
           "checksum_path=$checksumPath" >> $env:GITHUB_OUTPUT
 
       - name: Intake the verified port commits from the release draft
+        if: inputs.managed-port-bundle-sha256 != ''
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -401,7 +407,8 @@ jobs:
           gh release download "$MODPORTER_RELEASE_TAG" --pattern managed-port-commits.zip --dir "$RUNNER_TEMP"
           printf '%s  %s\n' "$BUNDLE_SHA" "$RUNNER_TEMP/managed-port-commits.zip" | sha256sum --check
 
-      - uses: actions/upload-artifact@v7
+      - if: inputs.managed-port-bundle-sha256 != ''
+        uses: actions/upload-artifact@v7
         with:
           name: managed-port-commits
           path: ${{ runner.temp }}/managed-port-commits.zip
@@ -415,25 +422,39 @@ jobs:
           RELEASE_JAR: ${{ steps.release.outputs.jar_path }}
           RELEASE_CHECKSUMS: ${{ steps.release.outputs.checksum_path }}
           RELEASE_NOTES: ${{ steps.release.outputs.notes_path }}
+          BUNDLE_SHA: ${{ inputs.managed-port-bundle-sha256 }}
         run: |
           $ErrorActionPreference = "Stop"
           $tag = $env:MODPORTER_RELEASE_TAG
-          $draft = gh release view $tag --json isDraft,assets | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or !$draft.isDraft) { throw 'Expected the verified release draft' }
-          gh release upload $tag $env:RELEASE_JAR $env:RELEASE_CHECKSUMS --clobber
-          if ($LASTEXITCODE -ne 0) { throw 'Could not upload the verified release assets' }
-          if ('managed-port-commits.zip' -cin @($draft.assets.name)) {
-            gh release delete-asset $tag managed-port-commits.zip --yes
-            if ($LASTEXITCODE -ne 0) { throw 'Could not remove the draft staging asset' }
-          }
-          $assets = gh release view $tag --json assets --jq '.assets[].name'
           $expected = @((Split-Path -Leaf $env:RELEASE_JAR), (Split-Path -Leaf $env:RELEASE_CHECKSUMS))
-          if ($LASTEXITCODE -ne 0 -or (Compare-Object ($assets | Sort-Object) ($expected | Sort-Object))) {
-            throw 'Release draft asset inventory differs from the public package'
+          $draftJson = gh release view $tag --json isDraft,assets 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            $draft = $draftJson | ConvertFrom-Json
+            if (!$draft.isDraft) { throw 'Expected the verified release draft' }
+            gh release upload $tag $env:RELEASE_JAR $env:RELEASE_CHECKSUMS --clobber
+            if ($LASTEXITCODE -ne 0) { throw 'Could not upload the verified release assets' }
+            if ('managed-port-commits.zip' -cin @($draft.assets.name)) {
+              gh release delete-asset $tag managed-port-commits.zip --yes
+              if ($LASTEXITCODE -ne 0) { throw 'Could not remove the draft staging asset' }
+            }
+            $assets = gh release view $tag --json assets --jq '.assets[].name'
+            if ($LASTEXITCODE -ne 0 -or (Compare-Object ($assets | Sort-Object) ($expected | Sort-Object))) {
+              throw 'Release draft asset inventory differs from the public package'
+            }
+            gh release edit $tag --verify-tag --draft=false --prerelease `
+              --title "ModPorter $tag Developer Preview" --notes-file $env:RELEASE_NOTES
+            if ($LASTEXITCODE -ne 0) { throw 'Could not publish the verified draft' }
+          } elseif ([string]::IsNullOrWhiteSpace($env:BUNDLE_SHA)) {
+            gh release create $tag $env:RELEASE_JAR $env:RELEASE_CHECKSUMS `
+              --verify-tag --prerelease --title "ModPorter $tag Developer Preview" --notes-file $env:RELEASE_NOTES
+            if ($LASTEXITCODE -ne 0) { throw 'Could not create and publish the verified prerelease' }
+            $assets = gh release view $tag --json assets --jq '.assets[].name'
+            if ($LASTEXITCODE -ne 0 -or (Compare-Object ($assets | Sort-Object) ($expected | Sort-Object))) {
+              throw 'Published release asset inventory differs from the public package'
+            }
+          } else {
+            throw 'Expected an existing release draft when managed-port-bundle-sha256 is set'
           }
-          gh release edit $tag --verify-tag --draft=false --prerelease `
-            --title "ModPorter $tag Developer Preview" --notes-file $env:RELEASE_NOTES
-          if ($LASTEXITCODE -ne 0) { throw 'Could not publish the verified draft' }
 
   sync-readme:
     name: Update README and docs for the published release
@@ -493,6 +514,7 @@ jobs:
   sync-ports:
     name: Update the six managed source branches
     needs: [candidate, release]
+    if: ${{ !cancelled() && needs.release.result == 'success' && inputs.managed-port-bundle-sha256 != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

@@ -10,6 +10,10 @@ from urllib.request import urlopen
 FIXTURE_REPO = "Theta-Dev/ConstructionWand"
 FIXTURE_REVISION = "bc64f11a7d799e921995821878a031bcfde4e22a"
 FIXTURE_ARCHIVE = "constructionwand-source.zip"
+BIGTREES_REPO = "vidaj/bigtrees"
+BIGTREES_REVISION = "75170fcd05caa49296f7e2f4a99d352813070277"
+BIGTREES_ARCHIVE = "bigtrees-1.8.9-source.zip"
+GRADLE_49_ARCHIVE = "gradle-4.9-bin.zip"
 
 # The last column is the Gradle wrapper's URL-specific cache directory.
 GRADLE_ARCHIVES = (
@@ -24,6 +28,14 @@ ARCHIVES = {
     FIXTURE_ARCHIVE: (
         f"https://codeload.github.com/{FIXTURE_REPO}/zip/{FIXTURE_REVISION}",
         "28ce18525e5adfae916134985ec121270f1738ccfbb72d87fc75f62c4122d90f",
+    ),
+    BIGTREES_ARCHIVE: (
+        f"https://codeload.github.com/{BIGTREES_REPO}/zip/{BIGTREES_REVISION}",
+        "a43152b4c6f99cb5e1364db86a1fb19be129d3f0339b41e549d0a265497574f6",
+    ),
+    GRADLE_49_ARCHIVE: (
+        f"https://services.gradle.org/distributions/{GRADLE_49_ARCHIVE}",
+        "e66e69dce8173dd2004b39ba93586a184628bc6c28461bc771d6835f7f9b0d28",
     ),
     **{name: (f"https://services.gradle.org/distributions/{name}", checksum)
        for name, checksum, _ in GRADLE_ARCHIVES},

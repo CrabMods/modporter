@@ -71,13 +71,13 @@ def _copy_fixture_repo(dest: Path) -> Path:
         "src/main/resources/rules/packs.json",
         "src/test/resources/benchmarks/real-mods.tsv",
         "docs/tested-mods.json",
-        "docs/strict-0.5.1.json",
-        "docs/strict-0.5.5.json",
     ):
         src = REPO_ROOT / rel
         target = dest / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, target)
+    for strict_file in (REPO_ROOT / "docs").glob("strict-*.json"):
+        shutil.copyfile(strict_file, dest / "docs" / strict_file.name)
     return dest
 
 
@@ -141,11 +141,11 @@ class UpdateReleaseReadmeTests(unittest.TestCase):
             routes_file = root / "src/main/resources/routes/migrations.json"
             routes = json.loads(routes_file.read_text(encoding="utf-8"))
             routes.append({
-                "id": "forge-1.8.9-to-forge-1.12.2",
-                "from": "forge@1.8.9",
-                "to": "forge@1.12.2",
-                "rulePacks": ["forge189-forge1122"],
-                "validationProfile": "forge-1.12.2-wip",
+                "id": "forge-1.12.2-to-forge-1.16.5",
+                "from": "forge@1.12.2",
+                "to": "forge@1.16.5",
+                "rulePacks": ["forge1122-forge1165"],
+                "validationProfile": "forge-1.16.5-wip",
                 "status": "EXPERIMENTAL",
             })
             routes_file.write_text(json.dumps(routes, indent=2) + "\n", encoding="utf-8")
@@ -153,29 +153,30 @@ class UpdateReleaseReadmeTests(unittest.TestCase):
             packs_file = root / "src/main/resources/rules/packs.json"
             packs = json.loads(packs_file.read_text(encoding="utf-8"))
             packs.append({
-                "id": "forge189-forge1122",
+                "id": "forge1122-forge1165",
                 "revision": 1,
                 "requiresSdkPair": True,
-                "from": "forge@1.8.9",
-                "to": "forge@1.12.2",
+                "from": "forge@1.12.2",
+                "to": "forge@1.16.5",
             })
             packs_file.write_text(json.dumps(packs, indent=2) + "\n", encoding="utf-8")
 
             profiles_file = root / "src/main/resources/platforms/profiles.json"
             profiles = json.loads(profiles_file.read_text(encoding="utf-8"))
             profiles.append({
-                "platform": "forge@1.12.2",
+                "platform": "forge@1.16.5",
                 "javaRelease": 8,
-                "mappingMode": "mcp-srg",
-                "loaderVersion": "14.23.5.2860",
-                "gradleVersion": "4.10.3",
-                "buildPlugin": "net.minecraftforge.gradle.forge",
-                "buildPluginVersion": "2.3-SNAPSHOT",
+                "mappingMode": "official",
+                "loaderVersion": "36.2.42",
+                "gradleVersion": "7.6.4",
+                "buildPlugin": "net.minecraftforge.gradle",
+                "buildPluginVersion": "5.1.+",
             })
             profiles_file.write_text(json.dumps(profiles, indent=2) + "\n", encoding="utf-8")
 
             catalog_file = root / "docs/tested-mods.json"
             catalog = json.loads(catalog_file.read_text(encoding="utf-8"))
+            initial_count = len(catalog["mods"])
             catalog["pageSize"] = 5
             catalog["mods"].append({
                 "slug": "megamod",
@@ -222,31 +223,32 @@ class UpdateReleaseReadmeTests(unittest.TestCase):
             synced_workflow = (root / "examples/github-workflows/modporter-port.yml").read_text(encoding="utf-8")
 
             # Keeps published tag v0.6.0 untouched while refreshing JSON-driven content across all docs.
+            expected_count = initial_count + 1
             self.assertIn("[Download v0.6.0]", synced_readme)
-            self.assertIn("[Tested Mods (19)](docs/tested-mods.json)", synced_readme)
-            self.assertIn("| **Forge `1.8.9` -> Forge `1.12.2`** | Experimental |", synced_readme)
-            self.assertIn("--from forge@1.8.9 --to forge@1.12.2 --experimental --offline --sdk-lock ./sdk.json", synced_readme)
+            self.assertIn(f"[Tested Mods ({expected_count})](docs/tested-mods.json)", synced_readme)
+            self.assertIn("| **Forge `1.12.2` -> Forge `1.16.5`** | Experimental |", synced_readme)
+            self.assertIn("--from forge@1.12.2 --to forge@1.16.5 --experimental --offline --sdk-lock ./sdk.json", synced_readme)
             self.assertIn("1 upstream, 2 two-hop, 9 prepared", synced_readme)
             self.assertIn("| **MegaMod** | `1.21.1 -> 26.1.2` | [CrabMods/megamod-modporter-port]", synced_readme)
-            self.assertIn("Showing 5 representative entries of 19 tested mods", synced_readme)
+            self.assertIn(f"Showing 5 representative entries of {expected_count} tested mods", synced_readme)
             self.assertIn("Additional public port repositories:", synced_readme)
             self.assertIn("[Sakura Mod](https://github.com/CrabMods/sakura-modporter-port)", synced_readme)
             self.assertNotIn("| Downloads |", synced_readme)
             # ARCHITECTURE.md picks up new backend, profile, route, and SDK-lock requirement automatically.
-            self.assertIn("forge-1.8.9-to-forge-1.12.2/", synced_arch)
-            self.assertIn("| `forge@1.12.2` | Java `8` | `mcp-srg` | `14.23.5.2860` |", synced_arch)
-            self.assertIn("| `forge@1.8.9` | `forge@1.12.2` | `EXPERIMENTAL` | `forge189-forge1122` |", synced_arch)
+            self.assertIn("forge-1.12.2-to-forge-1.16.5/", synced_arch)
+            self.assertIn("| `forge@1.16.5` | Java `8` | `official` | `36.2.42` |", synced_arch)
+            self.assertIn("| `forge@1.12.2` | `forge@1.16.5` | `EXPERIMENTAL` | `forge1122-forge1165` |", synced_arch)
             # BENCHMARKING.md reflects all targets from real-mods.tsv.
             self.assertIn("| StarMeowCraft | `git` |", synced_bench)
             self.assertIn("| Create | `snapshot` |", synced_bench)
             self.assertIn("| WorldEdit | `prepared-worldedit` |", synced_bench)
             # SDK-locked route appears in SKILL.md and in example workflow comment (not zero-install options).
-            self.assertIn("`forge@1.8.9` | `forge@1.12.2`", synced_skill)
-            self.assertIn("forge@1.8.9 -> forge@1.12.2", synced_workflow)
-            self.assertNotIn("- forge@1.12.2", synced_workflow)
+            self.assertIn("`forge@1.12.2` | `forge@1.16.5`", synced_skill)
+            self.assertIn("forge@1.12.2 -> forge@1.16.5", synced_workflow)
+            self.assertNotIn("- forge@1.16.5", synced_workflow)
 
     def test_rendered_live_docs_cover_all_routes_and_respect_doc_wording_policy(self):
-        ctx = load_context(REPO_ROOT, "v0.5.5")
+        ctx = load_context(REPO_ROOT, "v0.5.6")
         readme_text = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
         arch_text = (REPO_ROOT / "docs/ARCHITECTURE.md").read_text(encoding="utf-8")
         bench_text = (REPO_ROOT / "docs/BENCHMARKING.md").read_text(encoding="utf-8")
@@ -258,24 +260,30 @@ class UpdateReleaseReadmeTests(unittest.TestCase):
         rendered_workflow = render_example_workflow(ctx)
 
         self.assertIn("Forge `1.7.10` -> Forge `1.8.9`", rendered_readme)
+        self.assertIn("Forge `1.8.9` -> Forge `1.12.2`", rendered_readme)
         self.assertIn("--sdk-lock ./sdk.json", rendered_readme)
         self.assertIn("MODPORTER_JAVA_25_HOME", rendered_readme)
         self.assertIn("docs/strict-0.5.5.json", rendered_readme)
+        self.assertIn("docs/strict-0.5.6.json", rendered_readme)
         self.assertIn("Local benchmark only", rendered_readme)
         self.assertNotIn("| Downloads |", rendered_readme)
         self.assertNotIn("--add-tool-credit", rendered_readme)
         self.assertNotIn("--pipeline forge2neo", rendered_readme)
         self.assertIn("forge-1.7.10-to-forge-1.8.9/", rendered_arch)
+        self.assertIn("forge-1.8.9-to-forge-1.12.2/", rendered_arch)
         self.assertIn("| `forge@1.8.9` | Java `8` | `mcp-srg` | `11.15.1.2318-1.8.9` |", rendered_arch)
+        self.assertIn("| `forge@1.12.2` | Java `8` | `mcp-srg` | `14.23.5.2860` |", rendered_arch)
         self.assertIn("| `forge@1.7.10` | `forge@1.8.9` | `EXPERIMENTAL` | `forge1710-forge189` |", rendered_arch)
+        self.assertIn("| `forge@1.8.9` | `forge@1.12.2` | `EXPERIMENTAL` | `forge189-forge1122` |", rendered_arch)
         self.assertIn("| WorldEdit | `prepared-worldedit` |", rendered_bench)
         self.assertIn("`forge@1.7.10` | `forge@1.8.9`", rendered_skill)
+        self.assertIn("`forge@1.8.9` | `forge@1.12.2`", rendered_skill)
         self.assertIn("MODPORTER_JAVA_25_HOME", rendered_skill)
         self.assertIn("./mod-build.ps1 gradle shadowJar", rendered_skill)
         self.assertNotIn("./mod-build.ps1 shadowJar", rendered_skill)
         self.assertNotIn("--add-tool-credit", rendered_skill)
         self.assertNotIn("plan --src ./input-mod --from forge@1.7.10 --to forge@1.8.9 --sdk-lock", rendered_skill)
-        self.assertIn("modporter-0.5.5-all.jar", rendered_workflow)
+        self.assertIn("modporter-0.5.6-all.jar", rendered_workflow)
         self.assertIn("MODPORTER_JAVA_25_HOME", rendered_workflow)
         self.assertIn('"$RUNNER_TEMP/ported-output"', rendered_workflow)
         self.assertNotIn("--add-tool-credit", rendered_workflow)
