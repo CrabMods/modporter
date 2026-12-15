@@ -120,7 +120,7 @@ class AstTransformPass(
     }
 
     // Custom providers can bypass PackOutput.PathProvider entirely and build
-    // the old plural directory by hand. Change only the registry segment.
+    // the old plural directory directly. Change only the registry segment.
     private fun migrateCustomDataPaths(cu: CompilationUnit, file: Path, changes: MutableList<Change>) {
         fun type(name: String, fqn: String): Boolean = name == fqn ||
             name == fqn.substringAfterLast('.') && cu.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == fqn }

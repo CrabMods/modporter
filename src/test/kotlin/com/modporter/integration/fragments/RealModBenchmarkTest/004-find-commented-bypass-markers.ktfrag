@@ -1,4 +1,298 @@
 
+    private fun findCommentedBypassMarkers(srcDir: Path): List<String> {
+        if (!srcDir.exists()) return emptyList()
+        val markerPatterns = listOf(
+            Regex("""//\s*\[forge2neo]""", RegexOption.IGNORE_CASE),
+            Regex("""//\s*TODO:\s*\[forge2neo]""", RegexOption.IGNORE_CASE),
+            Regex("""//\s*TODO:\s*(NetworkHooks|DeserializationContext|BowlFoodItem|MissingMappingsEvent|IIngredientSerializer|GuiOverlayManager|RenderGuiOverlayEvent).*removed""", RegexOption.IGNORE_CASE),
+            Regex("""/\*\s*TODO:\s*[^*]*(removed|forge2neo)[^*]*\*/""", RegexOption.IGNORE_CASE),
+            Regex("""//\s*Phase check removed""", RegexOption.IGNORE_CASE),
+            Regex("""//\s*\[forge2neo].*(excluded|unavailable|fallback|SimpleChannel removed|Phase check removed|REMOVED|TODO)""", RegexOption.IGNORE_CASE),
+            Regex("""//\s*\[forge2neo]\s*(import|return|if|for|while|switch|try|catch|@Override|\w+\s*\()""")
+        )
+        val hits = mutableListOf<String>()
+        val stream = Files.walk(srcDir)
+        try {
+            stream
+                .filter { Files.isRegularFile(it) && it.toString().endsWith(".java") }
+                .filter { !srcDir.relativize(it).toString().replace('\\', '/').startsWith("references/") }
+                .forEach { file ->
+                    val text = file.readText()
+                    Regex("""(?s)/\*.*?\*/""").findAll(text).forEach { block ->
+                        val codeLikeBypass = Regex("""@\s*SubscribeEvent|\[forge2neo]|BrewingRecipesEvent|BrewingRecipeRegister""")
+                            .containsMatchIn(block.value) &&
+                            Regex("""\b(public|private|protected|if|return|event\.|import)\b""")
+                                .containsMatchIn(block.value)
+                        if (codeLikeBypass) {
+                            val lineNumber = text.substring(0, block.range.first).count { it == '\n' } + 1
+                            hits.add("${srcDir.relativize(file)}:$lineNumber")
+                        }
+                    }
+                    text.lines().forEachIndexed { index, line ->
+                        if (markerPatterns.any { it.containsMatchIn(line) }) {
+                            hits.add("${srcDir.relativize(file)}:${index + 1}")
+                        }
+                    }
+                }
+        } finally {
+            stream.close()
+        }
+        return hits
+    }
+
+    private fun findInvalidSourceMigrationArtifacts(srcDir: Path): List<String> {
+        if (!srcDir.exists()) return emptyList()
+        val markerPatterns = listOf(
+            "RecipeHolder<var>" to Regex("""\bRecipeHolder\s*<\s*var\s*>""")
+        )
+        val hits = mutableListOf<String>()
+        val stream = Files.walk(srcDir)
+        try {
+            stream
+                .filter { Files.isRegularFile(it) && it.toString().endsWith(".java") }
+                .filter { !srcDir.relativize(it).toString().replace('\\', '/').startsWith("references/") }
+                .forEach { file ->
+                    val active = activeCode(file.readText())
+                    for ((label, pattern) in markerPatterns) {
+                        pattern.findAll(active).forEach { match ->
+                            val lineNumber = active.substring(0, match.range.first).count { it == '\n' } + 1
+                            hits.add("${srcDir.relativize(file)}:$lineNumber contains $label")
+                        }
+                    }
+                    active.lines().forEachIndexed { index, line ->
+                        val match = Regex("""^public\s+(?:abstract\s+|final\s+)?(?:class|interface|enum|record)\s+([A-Za-z_$][\w$]*)\b""")
+                            .find(line)
+                            ?: return@forEachIndexed
+                        val publicType = match.groupValues[1]
+                        val fileStem = file.fileName.toString().substringBeforeLast('.')
+                        if (publicType != fileStem) {
+                            hits.add("${srcDir.relativize(file)}:${index + 1} public type $publicType does not match file $fileStem")
+                        }
+                    }
+                }
+        } finally {
+            stream.close()
+        }
+        return hits
+    }
+
+    private fun findBuildMigrationPlaceholders(projectDir: Path, buildFiles: List<Path>): List<String> {
+        val markerPatterns = listOf(
+            Regex("""TODO:\s*Update for NeoForge""", RegexOption.IGNORE_CASE),
+            Regex("""\[(?:forge2neo|modporter)\]""", RegexOption.IGNORE_CASE),
+            Regex("""//\s*(implementation|compileOnly|runtimeOnly|annotationProcessor)\b.*\b(excluded|unavailable|removed)\b""", RegexOption.IGNORE_CASE)
+        )
+        return buildFiles.flatMap { file ->
+            file.readText().lines().mapIndexedNotNull { index, line ->
+                if (markerPatterns.any { it.containsMatchIn(line) }) {
+                    "${projectDir.relativize(file)}:${index + 1}"
+                } else {
+                    null
+                }
+            }
+        }
+    }
+
+    private fun activeCode(text: String): String =
+        text.replace(Regex("""(?s)/\*.*?\*/"""), "")
+            .lines()
+            .filterNot { line ->
+                val trimmed = line.trimStart()
+                trimmed.startsWith("//") || trimmed.startsWith("*")
+            }
+            .joinToString("\n")
+
+    // Use a populated dependency cache without changing the requested build or runtime checks.
+    private fun benchmarkGradleOfflineArgs(): List<String> =
+        if (System.getenv("MODPORTER_BENCHMARK_OFFLINE").equals("true", ignoreCase = true)) listOf("--offline")
+        else emptyList()
+
+    private fun runGradleTask(
+        projectDir: Path,
+        reportsDir: Path,
+        caseId: String,
+        task: String,
+        timeoutSeconds: Long,
+        additionalArguments: List<String> = emptyList()
+    ): CheckResult {
+        val command = gradleCommand(projectDir)
+            ?: return CheckResult(CheckStatus.FAIL, "No Gradle wrapper found in converted output")
+        val logFile = reportsDir.resolve("$caseId-$task.log")
+
+        return runProcess(
+            command + listOf(task) + additionalArguments + listOf("--no-daemon", "--stacktrace") + benchmarkGradleOfflineArgs(),
+            projectDir,
+            logFile,
+            timeoutSeconds,
+            scopedProcessDir = projectDir
+        )
+    }
+
+    private fun runLeasedGradleTask(
+        projectDir: Path,
+        reportsDir: Path,
+        caseId: String,
+        task: String,
+        timeoutSeconds: Long,
+        runtimeDirectory: Path,
+        sessionReceipt: Path
+    ): CheckResult {
+        val command = gradleCommand(projectDir)
+            ?: return CheckResult(CheckStatus.FAIL, "No Gradle wrapper found in converted output")
+        val logFile = reportsDir.resolve("$caseId-$task.log")
+        if (Files.exists(sessionReceipt, LinkOption.NOFOLLOW_LINKS)) {
+            return CheckResult(
+                CheckStatus.FAIL,
+                "Refusing to overwrite runtime lease receipt: $sessionReceipt"
+            )
+        }
+        val normalizedRuntimeDirectory = runtimeDirectory.toAbsolutePath().normalize()
+        val guarded = MinecraftRuntimeLease.guard(
+            projectDir,
+            command + listOf(
+                task,
+                "--no-daemon",
+                "--stacktrace",
+                "--console=plain",
+                "-PminecraftModTestingRuntimeDirectory=$normalizedRuntimeDirectory"
+            ) + benchmarkGradleOfflineArgs(),
+            MinecraftRuntimeLease.kindForTask(task),
+            sessionReceipt = MinecraftRuntimeLease.SessionReceiptContract(
+                runtimeDirectory = normalizedRuntimeDirectory,
+                receiptPath = sessionReceipt
+            )
+        )
+        return runProcess(
+            guarded,
+            projectDir,
+            logFile,
+            timeoutSeconds,
+            scopedProcessDir = projectDir
+        )
+    }
+
+    private fun runRuntimeGradleTask(
+        projectDir: Path,
+        reportsDir: Path,
+        caseId: String,
+        task: String,
+        timeoutSeconds: Long,
+        runtimeLogPolicy: RuntimeLogPolicy,
+        inputSourceDir: Path? = null,
+        strictReviewRequest: StrictReviewRuntimeRequest? = null
+    ): CheckResult {
+        val command = gradleCommand(projectDir)
+            ?: return CheckResult(CheckStatus.FAIL, "No Gradle wrapper found in converted output")
+        val logFile = reportsDir.resolve("$caseId-$task.log")
+        val gameTestWorld = if (task == "runGameTestServer") {
+            try {
+                GameTestWorldIsolation.prepare(projectDir, reportsDir, caseId)
+            } catch (failure: Exception) {
+                return CheckResult(CheckStatus.FAIL, "GameTest world isolation failed: ${failure.message}")
+            }
+        } else null
+        val harnessReceipt = strictReviewRequest?.let { request ->
+            MinecraftRuntimeLease.HarnessReceiptContract(
+                runtimeDirectory = request.runtimeDirectory,
+                receiptPath = request.wrapperReceiptPath,
+                harnessReceiptPath = if (request.stationMapRequired) {
+                    request.coordinatorReceiptPath
+                } else {
+                    request.receiptPath
+                },
+                expectedScenarioCount = if (request.stationMapRequired) {
+                    StrictSpawnValidationContract.scenarioIds.size + 1
+                } else {
+                    StrictSpawnValidationContract.scenarioIds.size
+                }
+            )
+        }
+        val result = runRuntimeProcess(
+            MinecraftRuntimeLease.guard(
+                projectDir,
+                command + listOf(task, "--no-daemon", "--stacktrace") + benchmarkGradleOfflineArgs() + gameTestWorld?.gradleArguments.orEmpty(),
+                MinecraftRuntimeLease.kindForTask(task),
+                harnessReceipt
+            ),
+            projectDir,
+            logFile,
+            timeoutSeconds,
+            runtimeLogPolicy,
+            inputSourceDir
+        )
+        if (task == "runClientWorld" && result.status == CheckStatus.PASS) {
+            val repository = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize()
+            val verifier = LegacyDimensionVisits.verifier(repository)
+            val python = System.getenv("PYTHON")?.takeIf { it.isNotBlank() } ?: if (isWindows()) "python" else "python3"
+            val arguments = mutableListOf(python, "-B", verifier.toString(), "--log", logFile.toString(),
+                "--input", GradleModLayout.modModule(projectDir).toString(),
+                "--namespace", detectBenchmarkModId(GradleModLayout.modModule(projectDir)) ?: caseId)
+            if (inputSourceDir != null) arguments += listOf("--input", GradleModLayout.modModule(inputSourceDir).toString())
+            val proof = runProcess(arguments, repository, reportsDir.resolve("$caseId-dimension-visits.log"), 60)
+            if (proof.status != CheckStatus.PASS) return proof.copy(note = "Dimension gate failed: ${proof.note}")
+        }
+        return if (gameTestWorld == null) result else result.copy(note = "${result.note}; ${gameTestWorld.note}")
+    }
+
+    private fun runProcess(
+        command: List<String>,
+        workingDir: Path,
+        logFile: Path,
+        timeoutSeconds: Long,
+        scopedProcessDir: Path? = null
+    ): CheckResult {
+        logFile.parent?.createDirectories()
+        val processBuilder = ProcessBuilder(command)
+            .directory(workingDir.toFile())
+            .redirectErrorStream(true)
+            .redirectOutput(logFile.toFile())
+        configureJavaHome(processBuilder)
+
+        return BenchmarkOwnedProcesses.use(processBuilder) { process ->
+            val finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS)
+            if (!finished) {
+                terminateProcessTree(process, forcibly = true)
+                val terminated = scopedProcessDir?.let(::terminateScopedJavaProcesses).orEmpty()
+                settleRuntimeProcess(process, logFile)
+                CheckResult(CheckStatus.FAIL,
+                    "Timed out after ${timeoutSeconds}s; log=$logFile${scopedCleanupNote(terminated)}")
+            } else {
+                settleRuntimeProcess(process, logFile)
+                val terminated = scopedProcessDir?.let(::terminateScopedJavaProcesses).orEmpty()
+                val exitCode = process.exitValue()
+                if (exitCode == 0) {
+                    CheckResult(CheckStatus.PASS, "Passed; log=$logFile${scopedCleanupNote(terminated)}")
+                } else {
+                    CheckResult(CheckStatus.FAIL,
+                        "Exited $exitCode; log=$logFile${scopedCleanupNote(terminated)}; tail=${logTail(logFile)}")
+                }
+            }
+        }
+    }
+
+    private fun runRuntimeProcess(
+        command: List<String>,
+        workingDir: Path,
+        logFile: Path,
+        timeoutSeconds: Long,
+        runtimeLogPolicy: RuntimeLogPolicy,
+        inputSourceDir: Path? = null,
+        requiresScopedJavaCleanup: Boolean = true
+    ): CheckResult {
+        logFile.parent?.createDirectories()
+        Files.deleteIfExists(logFile)
+        val processBuilder = ProcessBuilder(command)
+            .directory(workingDir.toFile())
+            .redirectErrorStream(true)
+            .redirectOutput(logFile.toFile())
+        configureJavaHome(processBuilder)
+
+        return BenchmarkOwnedProcesses.use(processBuilder) { process ->
+            runStartedRuntimeProcess(process, workingDir, logFile, timeoutSeconds, runtimeLogPolicy,
+                inputSourceDir, requiresScopedJavaCleanup)
+        }
+    }
+
     private fun runStartedRuntimeProcess(
         process: Process,
         workingDir: Path,
@@ -888,277 +1182,4 @@
         } finally {
             stream.close()
         }
-    }
-
-    private fun prepareClientSmokeWorldFixture(
-        repoRoot: Path,
-        tempRoot: Path,
-        reportsDir: Path,
-        options: BenchmarkOptions
-    ): ClientSmokeWorldFixture {
-        val override = System.getenv("MODPORTER_BENCHMARK_CLIENT_WORLD")
-            ?.takeIf { it.isNotBlank() }
-            ?.let { Path.of(it).toAbsolutePath().normalize() }
-        if (override != null) {
-            val issues = validateSmokeWorld(override)
-            return if (issues.isEmpty()) {
-                ClientSmokeWorldFixture(override, CheckResult(CheckStatus.PASS, "Using client smoke world override at $override"))
-            } else {
-                ClientSmokeWorldFixture(null, CheckResult(CheckStatus.FAIL, issues.joinToString("; ")))
-            }
-        }
-
-        val serverJar = locateMinecraftServerJar()
-            ?: return ClientSmokeWorldFixture(
-                null,
-                CheckResult(
-                    CheckStatus.FAIL,
-                    "Could not find minecraft_1.21.1_server.jar; set MODPORTER_BENCHMARK_CLIENT_WORLD to a prepared vanilla save"
-                )
-            )
-
-        val properties = """
-            online-mode=false
-            server-ip=127.0.0.1
-            server-port=0
-            level-name=$CLIENT_SMOKE_WORLD
-            gamemode=creative
-            force-gamemode=true
-            enable-status=false
-            motd=ModPorter client smoke world
-            view-distance=2
-            simulation-distance=2
-            spawn-protection=0
-            """.trimIndent() + "\n"
-        val log = reportsDir.resolve("client-smoke-world-vanilla-server.log")
-        val java = Path.of(java21Executable())
-        var failure = ""
-        var generatedWorld: Path? = null
-        fun generate(): Path? {
-            val fixtureRoot = tempRoot.resolve("client-smoke-world")
-            val serverDir = fixtureRoot.resolve("server")
-            resetDirectory(serverDir, tempRoot)
-            serverDir.resolve("eula.txt").writeText("eula=true\n")
-            serverDir.resolve("server.properties").writeText(properties)
-            val result = runRuntimeProcess(
-                listOf(java.toString(), "-jar", serverJar.toString(), "--nogui"),
-                serverDir, log, options.timeoutSeconds,
-                RuntimeLogPolicy.standaloneServerStop(failOnWarnings = false)
-            )
-            if (result.status != CheckStatus.PASS) {
-                failure = "Vanilla smoke world generation failed: ${result.note}"
-                return null
-            }
-            val world = serverDir.resolve(CLIENT_SMOKE_WORLD)
-            val issues = validateSmokeWorld(world)
-            if (issues.isNotEmpty()) {
-                failure = issues.joinToString("; ")
-                return null
-            }
-            generatedWorld = world
-            return world
-        }
-        val world = if (System.getenv("MODPORTER_BENCHMARK_FRESH") == "true") generate() else {
-            try {
-                val key = LegacyBenchmarkReceiptCache.digest(listOf(
-                    "1.21.1-client-smoke-world-v1", properties,
-                    LegacyBenchmarkReceiptCache.hash(serverJar), LegacyBenchmarkReceiptCache.hash(java),
-                    LegacyBenchmarkReceiptCache.hash(java.parent.parent.resolve("lib/modules"))
-                ))
-                LegacyBenchmarkReceiptCache.worldFixture(repoRoot.resolve("build/strict-case-cache/legacy-worlds"),
-                    key, log, ::generate, ::copyDirectoryForRuntimeWorld)
-            } catch (error: Exception) {
-                println("Smoke world reuse unavailable: ${error.message}")
-                generatedWorld ?: if (!Files.exists(log)) generate() else null
-            }
-        }
-        if (world == null) return ClientSmokeWorldFixture(null, CheckResult(CheckStatus.FAIL, failure))
-        val issues = validateSmokeWorld(world)
-        return if (issues.isEmpty()) ClientSmokeWorldFixture(world, CheckResult(CheckStatus.PASS, "Verified vanilla client smoke world at $world"))
-        else ClientSmokeWorldFixture(null, CheckResult(CheckStatus.FAIL, issues.joinToString("; ")))
-    }
-
-    private fun stageClientSmokeWorld(projectDir: Path, fixtureWorld: Path): List<String> {
-        val fixtureIssues = validateSmokeWorld(fixtureWorld)
-        if (fixtureIssues.isNotEmpty()) return fixtureIssues
-
-        val savesDir = projectDir.resolve("run/saves")
-        val clientWorld = savesDir.resolve(CLIENT_SMOKE_WORLD)
-        savesDir.createDirectories()
-        resetDirectory(clientWorld, projectDir)
-        copyDirectoryForRuntimeWorld(fixtureWorld, clientWorld)
-        stageClientRuntime(projectDir)
-        return emptyList()
-    }
-
-    private fun stageClientRuntime(projectDir: Path) {
-        stageClientRuntimeOptions(projectDir)
-        stageBenchmarkFmlConfig(projectDir)
-    }
-
-    private fun stageClientRuntimeOptions(projectDir: Path) {
-        val runDir = projectDir.resolve("run")
-        runDir.createDirectories()
-        val optionsFile = runDir.resolve("options.txt")
-        val options = linkedMapOf(
-            "onboardAccessibility" to "false",
-            "skipMultiplayerWarning" to "true",
-            "tutorialStep" to "none",
-            "pauseOnLostFocus" to "false",
-            "fullscreen" to "false",
-            // the client runs hidden on its own desktop; it must also be silent
-            "soundCategory_master" to "0.0"
-        )
-        val existing = linkedMapOf<String, String>()
-        if (optionsFile.exists()) {
-            Files.readAllLines(optionsFile)
-                .filter { it.isNotBlank() && ":" in it }
-                .forEach { line ->
-                    val key = line.substringBefore(":")
-                    val value = line.substringAfter(":")
-                    existing[key] = value
-                }
-        }
-        options.forEach { (key, value) -> existing[key] = value }
-        optionsFile.writeText(existing.entries.joinToString(separator = "\n", postfix = "\n") { (key, value) -> "$key:$value" })
-    }
-
-    private fun stageBenchmarkFmlConfig(projectDir: Path) {
-        val configDir = projectDir.resolve("run/config")
-        configDir.createDirectories()
-        val fmlConfig = configDir.resolve("fml.toml")
-        fmlConfig.writeText(benchmarkFmlConfigContent())
-    }
-
-    private fun benchmarkFmlConfigContent(): String = """
-        disableConfigWatcher = false
-        earlyWindowControl = false
-        maxThreads = -1
-        versionCheck = false
-        defaultConfigPath = "defaultconfigs"
-        disableOptimizedDFU = true
-        earlyWindowProvider = "fmlearlywindow"
-        earlyWindowWidth = 854
-        earlyWindowHeight = 480
-        earlyWindowFBScale = 1
-        earlyWindowMaximized = false
-        earlyWindowSkipGLVersions = []
-        earlyWindowSquir = false
-
-        [dependencyOverrides]
-    """.trimIndent() + "\n"
-
-    private fun stageBenchmarkGameTestSmoke(projectDir: Path): List<String> {
-        if (projectHasGameTests(projectDir)) return emptyList()
-
-        return try {
-            val modId = detectBenchmarkModId(projectDir) ?: "minecraft"
-            val harnessPackage = benchmarkHarnessPackage(projectDir)
-            val sourceDir = projectDir.resolve("src/main/java/${harnessPackage.replace('.', '/')}")
-            sourceDir.createDirectories()
-            sourceDir.resolve("ModPorterBenchmarkGameTests.java").writeText("""
-                package $harnessPackage;
-
-                import net.minecraft.gametest.framework.GameTest;
-                import net.minecraft.gametest.framework.GameTestHelper;
-                import net.neoforged.neoforge.gametest.GameTestHolder;
-                import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
-
-                @GameTestHolder("$modId")
-                @PrefixGameTestTemplate(false)
-                public final class ModPorterBenchmarkGameTests {
-                    private ModPorterBenchmarkGameTests() {
-                    }
-
-                    @GameTest(template = "modporter_benchmark_empty", timeoutTicks = 20)
-                    public static void modporterSmoke(GameTestHelper helper) {
-                        helper.succeed();
-                    }
-                }
-            """.trimIndent() + "\n")
-
-            // 1.21.1 dev runs (SharedConstants.IS_RUNNING_IN_IDE) load SNBT test structures from
-            // StructureUtils.testStructuresDir, gameteststructures/ under the run's working directory;
-            // resources only provide data/<ns>/structure/*.nbt
-            val structureDir = projectDir.resolve("run/gameteststructures")
-            structureDir.createDirectories()
-            val structure = structureDir.resolve("modporter_benchmark_empty.snbt")
-            if (!structure.exists()) {
-                structure.writeText(BENCHMARK_EMPTY_GAMETEST_STRUCTURE_SNBT)
-            }
-            emptyList()
-        } catch (ex: Exception) {
-            listOf("Failed to stage benchmark GameTest smoke harness: ${ex.message}")
-        }
-    }
-
-    private fun projectHasGameTests(projectDir: Path): Boolean {
-        val roots = listOf(
-            projectDir.resolve("src/main/java"),
-            projectDir.resolve("src/main/kotlin"),
-            projectDir.resolve("src/test/java"),
-            projectDir.resolve("src/test/kotlin")
-        ).filter { it.exists() }
-
-        for (root in roots) {
-            val stream = Files.walk(root)
-            try {
-                if (stream.anyMatch { path ->
-                        Files.isRegularFile(path) &&
-                            (path.toString().endsWith(".java") || path.toString().endsWith(".kt")) &&
-                            path.readText().contains("@GameTest")
-                    }) {
-                    return true
-                }
-            } finally {
-                stream.close()
-            }
-        }
-        return false
-    }
-
-    private fun detectBenchmarkModId(projectDir: Path): String? {
-        val gradleProperties = projectDir.resolve("gradle.properties")
-        if (gradleProperties.exists()) {
-            Regex("""(?m)^mod_id\s*=\s*([A-Za-z0-9_.-]+)\s*$""")
-                .find(gradleProperties.readText())
-                ?.let { return it.groupValues[1] }
-        }
-
-        val modsToml = listOf(
-            projectDir.resolve("src/main/resources/META-INF/neoforge.mods.toml"),
-            projectDir.resolve("src/main/resources/META-INF/mods.toml")
-        ).firstOrNull { it.exists() }
-        if (modsToml != null) {
-            Regex("""modId\s*=\s*"([^"]+)"""")
-                .findAll(modsToml.readText())
-                .map { it.groupValues[1] }
-                .firstOrNull { it != "minecraft" && it != "neoforge" && it != "forge" }
-                ?.let { return it }
-        }
-
-        val srcDir = projectDir.resolve("src/main/java")
-        if (srcDir.exists()) {
-            val stream = Files.walk(srcDir)
-            val files = try {
-                stream
-                    .filter { Files.isRegularFile(it) && it.toString().endsWith(".java") }
-                    .toList()
-            } finally {
-                stream.close()
-            }
-            for (file in files) {
-                val text = file.readText()
-                Regex("""@Mod\s*\(\s*"([^"]+)"""").find(text)?.let { return it.groupValues[1] }
-                val className = file.fileName.toString().removeSuffix(".java")
-                val constRef = Regex("""@Mod\s*\(\s*$className\.(\w+)\s*\)""").find(text)
-                if (constRef != null) {
-                    Regex("""static\s+final\s+String\s+${Regex.escape(constRef.groupValues[1])}\s*=\s*"([^"]+)"""")
-                        .find(text)
-                        ?.let { return it.groupValues[1] }
-                }
-            }
-        }
-
-        return null
     }

@@ -1,4 +1,277 @@
 
+    private fun prepareClientSmokeWorldFixture(
+        repoRoot: Path,
+        tempRoot: Path,
+        reportsDir: Path,
+        options: BenchmarkOptions
+    ): ClientSmokeWorldFixture {
+        val override = System.getenv("MODPORTER_BENCHMARK_CLIENT_WORLD")
+            ?.takeIf { it.isNotBlank() }
+            ?.let { Path.of(it).toAbsolutePath().normalize() }
+        if (override != null) {
+            val issues = validateSmokeWorld(override)
+            return if (issues.isEmpty()) {
+                ClientSmokeWorldFixture(override, CheckResult(CheckStatus.PASS, "Using client smoke world override at $override"))
+            } else {
+                ClientSmokeWorldFixture(null, CheckResult(CheckStatus.FAIL, issues.joinToString("; ")))
+            }
+        }
+
+        val serverJar = locateMinecraftServerJar()
+            ?: return ClientSmokeWorldFixture(
+                null,
+                CheckResult(
+                    CheckStatus.FAIL,
+                    "Could not find minecraft_1.21.1_server.jar; set MODPORTER_BENCHMARK_CLIENT_WORLD to a prepared vanilla save"
+                )
+            )
+
+        val properties = """
+            online-mode=false
+            server-ip=127.0.0.1
+            server-port=0
+            level-name=$CLIENT_SMOKE_WORLD
+            gamemode=creative
+            force-gamemode=true
+            enable-status=false
+            motd=ModPorter client smoke world
+            view-distance=2
+            simulation-distance=2
+            spawn-protection=0
+            """.trimIndent() + "\n"
+        val log = reportsDir.resolve("client-smoke-world-vanilla-server.log")
+        val java = Path.of(java21Executable())
+        var failure = ""
+        var generatedWorld: Path? = null
+        fun generate(): Path? {
+            val fixtureRoot = tempRoot.resolve("client-smoke-world")
+            val serverDir = fixtureRoot.resolve("server")
+            resetDirectory(serverDir, tempRoot)
+            serverDir.resolve("eula.txt").writeText("eula=true\n")
+            serverDir.resolve("server.properties").writeText(properties)
+            val result = runRuntimeProcess(
+                listOf(java.toString(), "-jar", serverJar.toString(), "--nogui"),
+                serverDir, log, options.timeoutSeconds,
+                RuntimeLogPolicy.standaloneServerStop(failOnWarnings = false)
+            )
+            if (result.status != CheckStatus.PASS) {
+                failure = "Vanilla smoke world generation failed: ${result.note}"
+                return null
+            }
+            val world = serverDir.resolve(CLIENT_SMOKE_WORLD)
+            val issues = validateSmokeWorld(world)
+            if (issues.isNotEmpty()) {
+                failure = issues.joinToString("; ")
+                return null
+            }
+            generatedWorld = world
+            return world
+        }
+        val world = if (System.getenv("MODPORTER_BENCHMARK_FRESH") == "true") generate() else {
+            try {
+                val key = LegacyBenchmarkReceiptCache.digest(listOf(
+                    "1.21.1-client-smoke-world-v1", properties,
+                    LegacyBenchmarkReceiptCache.hash(serverJar), LegacyBenchmarkReceiptCache.hash(java),
+                    LegacyBenchmarkReceiptCache.hash(java.parent.parent.resolve("lib/modules"))
+                ))
+                LegacyBenchmarkReceiptCache.worldFixture(repoRoot.resolve("build/strict-case-cache/legacy-worlds"),
+                    key, log, ::generate, ::copyDirectoryForRuntimeWorld)
+            } catch (error: Exception) {
+                println("Smoke world reuse unavailable: ${error.message}")
+                generatedWorld ?: if (!Files.exists(log)) generate() else null
+            }
+        }
+        if (world == null) return ClientSmokeWorldFixture(null, CheckResult(CheckStatus.FAIL, failure))
+        val issues = validateSmokeWorld(world)
+        return if (issues.isEmpty()) ClientSmokeWorldFixture(world, CheckResult(CheckStatus.PASS, "Verified vanilla client smoke world at $world"))
+        else ClientSmokeWorldFixture(null, CheckResult(CheckStatus.FAIL, issues.joinToString("; ")))
+    }
+
+    private fun stageClientSmokeWorld(projectDir: Path, fixtureWorld: Path): List<String> {
+        val fixtureIssues = validateSmokeWorld(fixtureWorld)
+        if (fixtureIssues.isNotEmpty()) return fixtureIssues
+
+        val savesDir = projectDir.resolve("run/saves")
+        val clientWorld = savesDir.resolve(CLIENT_SMOKE_WORLD)
+        savesDir.createDirectories()
+        resetDirectory(clientWorld, projectDir)
+        copyDirectoryForRuntimeWorld(fixtureWorld, clientWorld)
+        stageClientRuntime(projectDir)
+        return emptyList()
+    }
+
+    private fun stageClientRuntime(projectDir: Path) {
+        stageClientRuntimeOptions(projectDir)
+        stageBenchmarkFmlConfig(projectDir)
+    }
+
+    private fun stageClientRuntimeOptions(projectDir: Path) {
+        val runDir = projectDir.resolve("run")
+        runDir.createDirectories()
+        val optionsFile = runDir.resolve("options.txt")
+        val options = linkedMapOf(
+            "onboardAccessibility" to "false",
+            "skipMultiplayerWarning" to "true",
+            "tutorialStep" to "none",
+            "pauseOnLostFocus" to "false",
+            "fullscreen" to "false",
+            // the client runs hidden on its own desktop; it must also be silent
+            "soundCategory_master" to "0.0"
+        )
+        val existing = linkedMapOf<String, String>()
+        if (optionsFile.exists()) {
+            Files.readAllLines(optionsFile)
+                .filter { it.isNotBlank() && ":" in it }
+                .forEach { line ->
+                    val key = line.substringBefore(":")
+                    val value = line.substringAfter(":")
+                    existing[key] = value
+                }
+        }
+        options.forEach { (key, value) -> existing[key] = value }
+        optionsFile.writeText(existing.entries.joinToString(separator = "\n", postfix = "\n") { (key, value) -> "$key:$value" })
+    }
+
+    private fun stageBenchmarkFmlConfig(projectDir: Path) {
+        val configDir = projectDir.resolve("run/config")
+        configDir.createDirectories()
+        val fmlConfig = configDir.resolve("fml.toml")
+        fmlConfig.writeText(benchmarkFmlConfigContent())
+    }
+
+    private fun benchmarkFmlConfigContent(): String = """
+        disableConfigWatcher = false
+        earlyWindowControl = false
+        maxThreads = -1
+        versionCheck = false
+        defaultConfigPath = "defaultconfigs"
+        disableOptimizedDFU = true
+        earlyWindowProvider = "fmlearlywindow"
+        earlyWindowWidth = 854
+        earlyWindowHeight = 480
+        earlyWindowFBScale = 1
+        earlyWindowMaximized = false
+        earlyWindowSkipGLVersions = []
+        earlyWindowSquir = false
+
+        [dependencyOverrides]
+    """.trimIndent() + "\n"
+
+    private fun stageBenchmarkGameTestSmoke(projectDir: Path): List<String> {
+        if (projectHasGameTests(projectDir)) return emptyList()
+
+        return try {
+            val modId = detectBenchmarkModId(projectDir) ?: "minecraft"
+            val harnessPackage = benchmarkHarnessPackage(projectDir)
+            val sourceDir = projectDir.resolve("src/main/java/${harnessPackage.replace('.', '/')}")
+            sourceDir.createDirectories()
+            sourceDir.resolve("ModPorterBenchmarkGameTests.java").writeText("""
+                package $harnessPackage;
+
+                import net.minecraft.gametest.framework.GameTest;
+                import net.minecraft.gametest.framework.GameTestHelper;
+                import net.neoforged.neoforge.gametest.GameTestHolder;
+                import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
+
+                @GameTestHolder("$modId")
+                @PrefixGameTestTemplate(false)
+                public final class ModPorterBenchmarkGameTests {
+                    private ModPorterBenchmarkGameTests() {
+                    }
+
+                    @GameTest(template = "modporter_benchmark_empty", timeoutTicks = 20)
+                    public static void modporterSmoke(GameTestHelper helper) {
+                        helper.succeed();
+                    }
+                }
+            """.trimIndent() + "\n")
+
+            // 1.21.1 dev runs (SharedConstants.IS_RUNNING_IN_IDE) load SNBT test structures from
+            // StructureUtils.testStructuresDir, gameteststructures/ under the run's working directory;
+            // resources only provide data/<ns>/structure/*.nbt
+            val structureDir = projectDir.resolve("run/gameteststructures")
+            structureDir.createDirectories()
+            val structure = structureDir.resolve("modporter_benchmark_empty.snbt")
+            if (!structure.exists()) {
+                structure.writeText(BENCHMARK_EMPTY_GAMETEST_STRUCTURE_SNBT)
+            }
+            emptyList()
+        } catch (ex: Exception) {
+            listOf("Failed to stage benchmark GameTest smoke harness: ${ex.message}")
+        }
+    }
+
+    private fun projectHasGameTests(projectDir: Path): Boolean {
+        val roots = listOf(
+            projectDir.resolve("src/main/java"),
+            projectDir.resolve("src/main/kotlin"),
+            projectDir.resolve("src/test/java"),
+            projectDir.resolve("src/test/kotlin")
+        ).filter { it.exists() }
+
+        for (root in roots) {
+            val stream = Files.walk(root)
+            try {
+                if (stream.anyMatch { path ->
+                        Files.isRegularFile(path) &&
+                            (path.toString().endsWith(".java") || path.toString().endsWith(".kt")) &&
+                            path.readText().contains("@GameTest")
+                    }) {
+                    return true
+                }
+            } finally {
+                stream.close()
+            }
+        }
+        return false
+    }
+
+    private fun detectBenchmarkModId(projectDir: Path): String? {
+        val gradleProperties = projectDir.resolve("gradle.properties")
+        if (gradleProperties.exists()) {
+            Regex("""(?m)^mod_id\s*=\s*([A-Za-z0-9_.-]+)\s*$""")
+                .find(gradleProperties.readText())
+                ?.let { return it.groupValues[1] }
+        }
+
+        val modsToml = listOf(
+            projectDir.resolve("src/main/resources/META-INF/neoforge.mods.toml"),
+            projectDir.resolve("src/main/resources/META-INF/mods.toml")
+        ).firstOrNull { it.exists() }
+        if (modsToml != null) {
+            Regex("""modId\s*=\s*"([^"]+)"""")
+                .findAll(modsToml.readText())
+                .map { it.groupValues[1] }
+                .firstOrNull { it != "minecraft" && it != "neoforge" && it != "forge" }
+                ?.let { return it }
+        }
+
+        val srcDir = projectDir.resolve("src/main/java")
+        if (srcDir.exists()) {
+            val stream = Files.walk(srcDir)
+            val files = try {
+                stream
+                    .filter { Files.isRegularFile(it) && it.toString().endsWith(".java") }
+                    .toList()
+            } finally {
+                stream.close()
+            }
+            for (file in files) {
+                val text = file.readText()
+                Regex("""@Mod\s*\(\s*"([^"]+)"""").find(text)?.let { return it.groupValues[1] }
+                val className = file.fileName.toString().removeSuffix(".java")
+                val constRef = Regex("""@Mod\s*\(\s*$className\.(\w+)\s*\)""").find(text)
+                if (constRef != null) {
+                    Regex("""static\s+final\s+String\s+${Regex.escape(constRef.groupValues[1])}\s*=\s*"([^"]+)"""")
+                        .find(text)
+                        ?.let { return it.groupValues[1] }
+                }
+            }
+        }
+
+        return null
+    }
+
     private fun stageClientWorldHarness(
         projectDir: Path,
         strictReviewRequest: StrictReviewRuntimeRequest? = null,
@@ -924,280 +1197,4 @@
         if (!sourceDeclaresRegistryModelId(project, warning.namespace, warning.modelFolder, warning.modelPath)) return null
         val relative = "assets/${warning.namespace}/models/${warning.modelFolder}/${warning.modelPath}.json"
         return "input and converted sources declare ${warning.modelFolder} id '${warning.namespace}:${warning.modelPath}' and both omit model '$relative'"
-    }
-
-    private fun missingModelWarning(line: String): MissingModelWarning? {
-        val match = Regex("""Unable to load model: '([a-z0-9_.-]+):([a-z0-9_./-]+)' referenced from: [a-z0-9_.-]+:[a-z0-9_./-]+: java\.io\.FileNotFoundException: ([a-z0-9_.-]+):models/(item|block)/([a-z0-9_./-]+)\.json""")
-            .find(line)
-            ?: return null
-        val modelNamespace = match.groupValues[1]
-        val modelIdPath = match.groupValues[2]
-        val fileNamespace = match.groupValues[3]
-        val modelFolder = match.groupValues[4]
-        val modelPath = match.groupValues[5]
-        if (modelNamespace != fileNamespace) return null
-        if (modelIdPath != "$modelFolder/$modelPath") return null
-        return MissingModelWarning(modelNamespace, modelFolder, modelPath)
-    }
-
-    private data class MissingModelWarning(
-        val namespace: String,
-        val modelFolder: String,
-        val modelPath: String
-    )
-
-
-    private fun journeyMapSepiaColorModulatorEvidence(
-        lines: List<String>,
-        index: Int,
-        evidenceCache: RuntimeLogEvidenceCache,
-        expectedSha256: String = JOURNEYMAP_RUNTIME_SHA256,
-        expectedSize: Long = JOURNEYMAP_RUNTIME_SIZE,
-        requirePinnedMapping: Boolean = true
-    ): String? {
-        val loggedMessage = Regex(
-            """^\[[^\]\r\n]+]\s+\[Render thread/WARN]\s+\[minecraft/ShaderInstance]:\s+(.+)$"""
-        ).matchEntire(lines[index])?.groupValues?.get(1) ?: return null
-        val exactMessage = journeyMapSepiaColorModulatorMessages.singleOrNull {
-            loggedMessage == it
-        } ?: return null
-        val artifact = evidenceCache.journeyMapSepiaEvidence(
-            lines,
-            expectedSha256,
-            expectedSize,
-            requirePinnedMapping
-        ) ?: return null
-        return "$artifact; ${exactMessage.substringBefore(" could not find uniform")}"
-    }
-
-    private fun journeyMapSepiaArtifactEvidence(
-        lines: List<String>,
-        expectedSha256: String,
-        expectedSize: Long,
-        requirePinnedMapping: Boolean
-    ): String? {
-        if (requirePinnedMapping && !journeyMapRuntimePinMatches(expectedSha256)) return null
-        val loadPattern = Regex("""Loading mod file (.+?\.jar) with languages(?:\s|$)""")
-        val loadedJars = lines.mapNotNull { line ->
-            loadPattern.find(line)?.groupValues?.get(1)?.trim()?.trim('"')
-        }.mapNotNull { raw ->
-            runCatching { Path.of(raw).toAbsolutePath().normalize() }.getOrNull()
-        }.distinct().filter { jar ->
-            Files.isRegularFile(jar) && modIdFromJar(jar) == "journeymap"
-        }
-        if (loadedJars.size != 1) return null
-        val jar = loadedJars.single()
-        if (Files.size(jar) != expectedSize || sha256File(jar) != expectedSha256.lowercase()) {
-            return null
-        }
-
-        val vertexShader = readJarEntryText(
-            jar,
-            "assets/journeymap/shaders/core/jm_position_tex_color.vsh"
-        ) ?: return null
-        if (Regex("""\bColorModulator\b""").containsMatchIn(vertexShader)) return null
-        for (shaderIndex in 1..3) {
-            val base = "assets/journeymap/shaders/core/sepia_$shaderIndex"
-            val descriptor = readJarEntryText(jar, "$base.json") ?: return null
-            val fragmentShader = readJarEntryText(jar, "$base.fsh") ?: return null
-            if (!journeyMapSepiaDescriptorMatches(descriptor, shaderIndex)) return null
-            val colorModulatorCount =
-                Regex("""\bColorModulator\b""").findAll(fragmentShader).count()
-            if (shaderIndex < 3) {
-                if (
-                    colorModulatorCount != 1 ||
-                    !Regex("""(?m)^\s*uniform\s+vec4\s+ColorModulator\s*;\s*$""")
-                        .containsMatchIn(fragmentShader)
-                ) {
-                    return null
-                }
-            } else if (colorModulatorCount != 0) {
-                return null
-            }
-        }
-        return "unique loaded full JourneyMap jar ${jar.fileName} has sha256 ${expectedSha256.lowercase()} and exact sepia descriptor/shader ownership"
-    }
-
-    private fun journeyMapSepiaDescriptorMatches(text: String, shaderIndex: Int): Boolean =
-        runCatching {
-            val descriptor = Json.parseToJsonElement(text).jsonObject
-            if (
-                descriptor["vertex"]?.jsonPrimitive?.contentOrNull !=
-                "journeymap:jm_position_tex_color" ||
-                descriptor["fragment"]?.jsonPrimitive?.contentOrNull !=
-                "journeymap:sepia_$shaderIndex"
-            ) {
-                return@runCatching false
-            }
-            val uniforms = descriptor["uniforms"]?.jsonArray ?: return@runCatching false
-            val colorModulator = uniforms.map { it.jsonObject }.singleOrNull {
-                it["name"]?.jsonPrimitive?.contentOrNull == "ColorModulator"
-            } ?: return@runCatching false
-            colorModulator["type"]?.jsonPrimitive?.contentOrNull == "float" &&
-                colorModulator["count"]?.jsonPrimitive?.contentOrNull == "4" &&
-                colorModulator["values"]?.jsonArray?.let { values ->
-                    values.size == 4 &&
-                        values.all {
-                            it.jsonPrimitive.contentOrNull?.toDoubleOrNull() == 1.0
-                        }
-                } == true
-        }.getOrDefault(false)
-
-    private fun journeyMapRuntimePinMatches(expectedSha256: String): Boolean =
-        runCatching {
-            val mapping = Path.of(System.getProperty("user.dir"))
-                .resolve("backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/neoforge-deps.json")
-            val dependencies = Json.parseToJsonElement(mapping.readText())
-                .jsonObject
-                .getValue("dependencies")
-                .jsonArray
-            val staging = dependencies.mapNotNull { dependency ->
-                dependency.jsonObject["runtimeArtifactStaging"]?.jsonObject
-            }.singleOrNull {
-                it["id"]?.jsonPrimitive?.contentOrNull == "journeymap"
-            } ?: return@runCatching false
-            staging["coordinate"]?.jsonPrimitive?.contentOrNull ==
-                "maven.modrinth:journeymap:1.21.1-6.0.0-beta.54+neoforge" &&
-                staging["sha256"]?.jsonPrimitive?.contentOrNull ==
-                expectedSha256.lowercase() &&
-                staging["runtimeFileName"]?.jsonPrimitive?.contentOrNull ==
-                "journeymap-121d84332dba0910.jar"
-        }.getOrDefault(false)
-
-    private fun sha256File(path: Path): String =
-        java.security.MessageDigest.getInstance("SHA-256")
-            .digest(Files.readAllBytes(path))
-            .joinToString("") { "%02x".format(it) }
-
-    private val journeyMapSepiaColorModulatorMessages = setOf(
-        "Shader journeymap:sepia_1 could not find uniform named ColorModulator in the specified shader program.",
-        "Shader journeymap:sepia_2 could not find uniform named ColorModulator in the specified shader program.",
-        "Shader journeymap:sepia_3 could not find uniform named ColorModulator in the specified shader program."
-    )
-
-    private val JOURNEYMAP_RUNTIME_SHA256 =
-        "121d84332dba09100ea8c654a8c5b75bdf1257639d00aca1210c5dc31f36cb38"
-    private val JOURNEYMAP_RUNTIME_SIZE = 3_546_019L
-    /**
-     * `Exception loading blockstate definition: 'ns:blockstates/x.json' missing model for variant:
-     * 'ns:x#a=1,b=2'`: the mod's own definition when the input and converted blockstate files are
-     * the same JSON and none of their variants covers that state (1.20.1 resolved and warned about
-     * the same file the same way).
-     */
-    private fun sourceInheritedMissingBlockstateVariantEvidence(
-        line: String,
-        evidenceCache: RuntimeLogEvidenceCache
-    ): String? {
-        val warning = Regex(
-            """Exception loading blockstate definition: '([a-z0-9_.-]+):blockstates/([a-z0-9_./-]+)\.json' missing model for variant: '([a-z0-9_.-]+):([a-z0-9_./-]+)#([^']*)'"""
-        ).find(line) ?: return null
-        val (namespace, block, stateNamespace, stateBlock, properties) = warning.destructured
-        if (namespace != stateNamespace || block != stateBlock) return null
-        val project = evidenceCache.projectDir ?: return null
-        val sourceDir = evidenceCache.inputSourceDir ?: benchmarkInputSourceDir(project) ?: return null
-        if (namespace != (evidenceCache.targetMod ?: return null)) return null
-        val relative = "assets/$namespace/blockstates/$block.json"
-        val converted = resourceJsonObject(project, relative) ?: return null
-        val input = resourceJsonObject(sourceDir, relative) ?: return null
-        if (converted != input) return null
-        val variants = converted["variants"] as? JsonObject ?: return null
-        val state = blockStateProperties(properties) ?: return null
-        if (variants.keys.any { key -> blockStateProperties(key)?.all { (name, value) -> state[name] == value } == true }) return null
-        return "input and converted blockstate '$relative' are identical and none of their ${variants.size} variants covers '$properties'"
-    }
-
-    /**
-     * `Missing textures in model ns:x#a=1:` followed by indented `atlas:textures/atlas/blocks.png:tns:path`
-     * lines: the mod's own references when the input and converted blockstate map that state to the
-     * same model, that model's `textures` are the same in both, each listed texture is one of them
-     * (an unqualified name resolves to `minecraft`), and neither resource tree provides the file.
-     */
-    private fun sourceInheritedMissingModelTextureEvidence(
-        lines: List<String>,
-        index: Int,
-        evidenceCache: RuntimeLogEvidenceCache
-    ): String? {
-        val header = Regex("""Missing textures in model ([a-z0-9_.-]+):([a-z0-9_./-]+)#([^:\s]*):\s*$""").find(lines[index]) ?: return null
-        val (namespace, block, properties) = header.destructured
-        val project = evidenceCache.projectDir ?: return null
-        val sourceDir = evidenceCache.inputSourceDir ?: benchmarkInputSourceDir(project) ?: return null
-        if (namespace != (evidenceCache.targetMod ?: return null)) return null
-        val listed = Regex("""^\s+[a-z0-9_.-]+:textures/atlas/[a-z0-9_./-]+\.png:([a-z0-9_.-]+):([a-z0-9_./-]+)\s*$""")
-        val textures = mutableListOf<Pair<String, String>>()
-        var next = index + 1
-        while (next < lines.size && lines[next].isNotBlank() && lines[next][0].isWhitespace()) {
-            val texture = listed.find(lines[next]) ?: return null
-            textures += texture.groupValues[1] to texture.groupValues[2]
-            next++
-        }
-        if (textures.isEmpty()) return null
-        val blockstate = "assets/$namespace/blockstates/$block.json"
-        val model = blockstateVariantModel(project, blockstate, properties) ?: return null
-        if (blockstateVariantModel(sourceDir, blockstate, properties) != model) return null
-        val modelRelative = "assets/${model.first}/models/${model.second}.json"
-        val convertedTextures = (resourceJsonObject(project, modelRelative)?.get("textures") as? JsonObject) ?: return null
-        val inputTextures = (resourceJsonObject(sourceDir, modelRelative)?.get("textures") as? JsonObject) ?: return null
-        if (convertedTextures != inputTextures) return null
-        val references = convertedTextures.values.mapNotNull { (it as? JsonPrimitive)?.takeIf { value -> value.isString }?.content }
-        val missing = textures.map { (textureNamespace, texturePath) ->
-            val referenced = references.any { it == "$textureNamespace:$texturePath" || (textureNamespace == "minecraft" && it == texturePath) }
-            if (!referenced) return null
-            val textureRelative = "assets/$textureNamespace/textures/$texturePath.png"
-            if (resourceFile(project, textureRelative) != null || resourceFile(sourceDir, textureRelative) != null) return null
-            textureRelative
-        }
-        return "input and converted model '$modelRelative' reference the same textures and neither provides ${missing.joinToString { "'$it'" }}"
-    }
-
-    /** `a=1,b=2` as a map; empty for the catch-all variant key; null for anything else. */
-    private fun blockStateProperties(text: String): Map<String, String>? {
-        if (text.isEmpty()) return emptyMap()
-        val properties = linkedMapOf<String, String>()
-        for (entry in text.split(',')) {
-            val separator = entry.indexOf('=')
-            if (separator <= 0 || separator == entry.length - 1) return null
-            properties[entry.substring(0, separator)] = entry.substring(separator + 1)
-        }
-        return properties
-    }
-
-    /** The one model (namespace to path) a blockstate's variants give a state, or null when none or several. */
-    private fun blockstateVariantModel(root: Path, relative: String, properties: String): Pair<String, String>? {
-        val variants = resourceJsonObject(root, relative)?.get("variants") as? JsonObject ?: return null
-        val state = blockStateProperties(properties) ?: return null
-        val models = variants.entries
-            .filter { (key, _) -> blockStateProperties(key)?.all { (name, value) -> state[name] == value } == true }
-            .flatMap { (_, value) -> if (value is JsonArray) value.toList() else listOf(value) }
-            .mapNotNull { ((it as? JsonObject)?.get("model") as? JsonPrimitive)?.takeIf { model -> model.isString }?.content }
-            .distinct()
-        val model = models.singleOrNull() ?: return null
-        return if (model.contains(':')) model.substringBefore(':') to model.substringAfter(':') else "minecraft" to model
-    }
-
-    private fun resourceFile(projectDir: Path, relative: String): Path? =
-        resourceRoots(projectDir).map { it.resolve(relative) }.firstOrNull { it.exists() }
-
-    private fun resourceJsonObject(projectDir: Path, relative: String): JsonObject? =
-        resourceFile(projectDir, relative)?.let { file ->
-            runCatching { Json.parseToJsonElement(file.readText()) as? JsonObject }.getOrNull()
-        }
-
-    private fun sourceInheritedTextureMipEvidence(
-        line: String,
-        evidenceCache: RuntimeLogEvidenceCache
-    ): String? {
-        val match = Regex("""Texture ([a-z0-9_.-]+):([a-z0-9_./-]+) with size (\d+)x(\d+) limits mip level from \d+ to \d+""")
-            .find(line)
-            ?: return null
-        val namespace = match.groupValues[1]
-        val texturePath = match.groupValues[2]
-        val expectedSize = ImageSize(match.groupValues[3].toInt(), match.groupValues[4].toInt())
-        val project = evidenceCache.projectDir ?: return null
-        val sourceDir = evidenceCache.inputSourceDir ?: benchmarkInputSourceDir(project) ?: return null
-        val targetMod = evidenceCache.targetMod ?: return null
-        if (namespace != targetMod) return null
-        val projectSize = resourceTextureSize(project, namespace, texturePath) ?: return null
-        val sourceSize = resourceTextureSize(sourceDir, namespace, texturePath) ?: return null
-        if (projectSize != expectedSize || sourceSize != expectedSize) return null
-        return "input and converted resources contain texture '$namespace:$texturePath' with inherited size ${expectedSize.width}x${expectedSize.height}"
     }

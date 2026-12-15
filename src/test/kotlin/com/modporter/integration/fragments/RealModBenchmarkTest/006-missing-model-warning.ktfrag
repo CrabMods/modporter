@@ -1,4 +1,280 @@
 
+    private fun missingModelWarning(line: String): MissingModelWarning? {
+        val match = Regex("""Unable to load model: '([a-z0-9_.-]+):([a-z0-9_./-]+)' referenced from: [a-z0-9_.-]+:[a-z0-9_./-]+: java\.io\.FileNotFoundException: ([a-z0-9_.-]+):models/(item|block)/([a-z0-9_./-]+)\.json""")
+            .find(line)
+            ?: return null
+        val modelNamespace = match.groupValues[1]
+        val modelIdPath = match.groupValues[2]
+        val fileNamespace = match.groupValues[3]
+        val modelFolder = match.groupValues[4]
+        val modelPath = match.groupValues[5]
+        if (modelNamespace != fileNamespace) return null
+        if (modelIdPath != "$modelFolder/$modelPath") return null
+        return MissingModelWarning(modelNamespace, modelFolder, modelPath)
+    }
+
+    private data class MissingModelWarning(
+        val namespace: String,
+        val modelFolder: String,
+        val modelPath: String
+    )
+
+
+    private fun journeyMapSepiaColorModulatorEvidence(
+        lines: List<String>,
+        index: Int,
+        evidenceCache: RuntimeLogEvidenceCache,
+        expectedSha256: String = JOURNEYMAP_RUNTIME_SHA256,
+        expectedSize: Long = JOURNEYMAP_RUNTIME_SIZE,
+        requirePinnedMapping: Boolean = true
+    ): String? {
+        val loggedMessage = Regex(
+            """^\[[^\]\r\n]+]\s+\[Render thread/WARN]\s+\[minecraft/ShaderInstance]:\s+(.+)$"""
+        ).matchEntire(lines[index])?.groupValues?.get(1) ?: return null
+        val exactMessage = journeyMapSepiaColorModulatorMessages.singleOrNull {
+            loggedMessage == it
+        } ?: return null
+        val artifact = evidenceCache.journeyMapSepiaEvidence(
+            lines,
+            expectedSha256,
+            expectedSize,
+            requirePinnedMapping
+        ) ?: return null
+        return "$artifact; ${exactMessage.substringBefore(" could not find uniform")}"
+    }
+
+    private fun journeyMapSepiaArtifactEvidence(
+        lines: List<String>,
+        expectedSha256: String,
+        expectedSize: Long,
+        requirePinnedMapping: Boolean
+    ): String? {
+        if (requirePinnedMapping && !journeyMapRuntimePinMatches(expectedSha256)) return null
+        val loadPattern = Regex("""Loading mod file (.+?\.jar) with languages(?:\s|$)""")
+        val loadedJars = lines.mapNotNull { line ->
+            loadPattern.find(line)?.groupValues?.get(1)?.trim()?.trim('"')
+        }.mapNotNull { raw ->
+            runCatching { Path.of(raw).toAbsolutePath().normalize() }.getOrNull()
+        }.distinct().filter { jar ->
+            Files.isRegularFile(jar) && modIdFromJar(jar) == "journeymap"
+        }
+        if (loadedJars.size != 1) return null
+        val jar = loadedJars.single()
+        if (Files.size(jar) != expectedSize || sha256File(jar) != expectedSha256.lowercase()) {
+            return null
+        }
+
+        val vertexShader = readJarEntryText(
+            jar,
+            "assets/journeymap/shaders/core/jm_position_tex_color.vsh"
+        ) ?: return null
+        if (Regex("""\bColorModulator\b""").containsMatchIn(vertexShader)) return null
+        for (shaderIndex in 1..3) {
+            val base = "assets/journeymap/shaders/core/sepia_$shaderIndex"
+            val descriptor = readJarEntryText(jar, "$base.json") ?: return null
+            val fragmentShader = readJarEntryText(jar, "$base.fsh") ?: return null
+            if (!journeyMapSepiaDescriptorMatches(descriptor, shaderIndex)) return null
+            val colorModulatorCount =
+                Regex("""\bColorModulator\b""").findAll(fragmentShader).count()
+            if (shaderIndex < 3) {
+                if (
+                    colorModulatorCount != 1 ||
+                    !Regex("""(?m)^\s*uniform\s+vec4\s+ColorModulator\s*;\s*$""")
+                        .containsMatchIn(fragmentShader)
+                ) {
+                    return null
+                }
+            } else if (colorModulatorCount != 0) {
+                return null
+            }
+        }
+        return "unique loaded full JourneyMap jar ${jar.fileName} has sha256 ${expectedSha256.lowercase()} and exact sepia descriptor/shader ownership"
+    }
+
+    private fun journeyMapSepiaDescriptorMatches(text: String, shaderIndex: Int): Boolean =
+        runCatching {
+            val descriptor = Json.parseToJsonElement(text).jsonObject
+            if (
+                descriptor["vertex"]?.jsonPrimitive?.contentOrNull !=
+                "journeymap:jm_position_tex_color" ||
+                descriptor["fragment"]?.jsonPrimitive?.contentOrNull !=
+                "journeymap:sepia_$shaderIndex"
+            ) {
+                return@runCatching false
+            }
+            val uniforms = descriptor["uniforms"]?.jsonArray ?: return@runCatching false
+            val colorModulator = uniforms.map { it.jsonObject }.singleOrNull {
+                it["name"]?.jsonPrimitive?.contentOrNull == "ColorModulator"
+            } ?: return@runCatching false
+            colorModulator["type"]?.jsonPrimitive?.contentOrNull == "float" &&
+                colorModulator["count"]?.jsonPrimitive?.contentOrNull == "4" &&
+                colorModulator["values"]?.jsonArray?.let { values ->
+                    values.size == 4 &&
+                        values.all {
+                            it.jsonPrimitive.contentOrNull?.toDoubleOrNull() == 1.0
+                        }
+                } == true
+        }.getOrDefault(false)
+
+    private fun journeyMapRuntimePinMatches(expectedSha256: String): Boolean =
+        runCatching {
+            val mapping = Path.of(System.getProperty("user.dir"))
+                .resolve("backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/neoforge-deps.json")
+            val dependencies = Json.parseToJsonElement(mapping.readText())
+                .jsonObject
+                .getValue("dependencies")
+                .jsonArray
+            val staging = dependencies.mapNotNull { dependency ->
+                dependency.jsonObject["runtimeArtifactStaging"]?.jsonObject
+            }.singleOrNull {
+                it["id"]?.jsonPrimitive?.contentOrNull == "journeymap"
+            } ?: return@runCatching false
+            staging["coordinate"]?.jsonPrimitive?.contentOrNull ==
+                "maven.modrinth:journeymap:1.21.1-6.0.0-beta.54+neoforge" &&
+                staging["sha256"]?.jsonPrimitive?.contentOrNull ==
+                expectedSha256.lowercase() &&
+                staging["runtimeFileName"]?.jsonPrimitive?.contentOrNull ==
+                "journeymap-121d84332dba0910.jar"
+        }.getOrDefault(false)
+
+    private fun sha256File(path: Path): String =
+        java.security.MessageDigest.getInstance("SHA-256")
+            .digest(Files.readAllBytes(path))
+            .joinToString("") { "%02x".format(it) }
+
+    private val journeyMapSepiaColorModulatorMessages = setOf(
+        "Shader journeymap:sepia_1 could not find uniform named ColorModulator in the specified shader program.",
+        "Shader journeymap:sepia_2 could not find uniform named ColorModulator in the specified shader program.",
+        "Shader journeymap:sepia_3 could not find uniform named ColorModulator in the specified shader program."
+    )
+
+    private val JOURNEYMAP_RUNTIME_SHA256 =
+        "121d84332dba09100ea8c654a8c5b75bdf1257639d00aca1210c5dc31f36cb38"
+    private val JOURNEYMAP_RUNTIME_SIZE = 3_546_019L
+    /**
+     * `Exception loading blockstate definition: 'ns:blockstates/x.json' missing model for variant:
+     * 'ns:x#a=1,b=2'`: the mod's own definition when the input and converted blockstate files are
+     * the same JSON and none of their variants covers that state (1.20.1 resolved and warned about
+     * the same file the same way).
+     */
+    private fun sourceInheritedMissingBlockstateVariantEvidence(
+        line: String,
+        evidenceCache: RuntimeLogEvidenceCache
+    ): String? {
+        val warning = Regex(
+            """Exception loading blockstate definition: '([a-z0-9_.-]+):blockstates/([a-z0-9_./-]+)\.json' missing model for variant: '([a-z0-9_.-]+):([a-z0-9_./-]+)#([^']*)'"""
+        ).find(line) ?: return null
+        val (namespace, block, stateNamespace, stateBlock, properties) = warning.destructured
+        if (namespace != stateNamespace || block != stateBlock) return null
+        val project = evidenceCache.projectDir ?: return null
+        val sourceDir = evidenceCache.inputSourceDir ?: benchmarkInputSourceDir(project) ?: return null
+        if (namespace != (evidenceCache.targetMod ?: return null)) return null
+        val relative = "assets/$namespace/blockstates/$block.json"
+        val converted = resourceJsonObject(project, relative) ?: return null
+        val input = resourceJsonObject(sourceDir, relative) ?: return null
+        if (converted != input) return null
+        val variants = converted["variants"] as? JsonObject ?: return null
+        val state = blockStateProperties(properties) ?: return null
+        if (variants.keys.any { key -> blockStateProperties(key)?.all { (name, value) -> state[name] == value } == true }) return null
+        return "input and converted blockstate '$relative' are identical and none of their ${variants.size} variants covers '$properties'"
+    }
+
+    /**
+     * `Missing textures in model ns:x#a=1:` followed by indented `atlas:textures/atlas/blocks.png:tns:path`
+     * lines: the mod's own references when the input and converted blockstate map that state to the
+     * same model, that model's `textures` are the same in both, each listed texture is one of them
+     * (an unqualified name resolves to `minecraft`), and neither resource tree provides the file.
+     */
+    private fun sourceInheritedMissingModelTextureEvidence(
+        lines: List<String>,
+        index: Int,
+        evidenceCache: RuntimeLogEvidenceCache
+    ): String? {
+        val header = Regex("""Missing textures in model ([a-z0-9_.-]+):([a-z0-9_./-]+)#([^:\s]*):\s*$""").find(lines[index]) ?: return null
+        val (namespace, block, properties) = header.destructured
+        val project = evidenceCache.projectDir ?: return null
+        val sourceDir = evidenceCache.inputSourceDir ?: benchmarkInputSourceDir(project) ?: return null
+        if (namespace != (evidenceCache.targetMod ?: return null)) return null
+        val listed = Regex("""^\s+[a-z0-9_.-]+:textures/atlas/[a-z0-9_./-]+\.png:([a-z0-9_.-]+):([a-z0-9_./-]+)\s*$""")
+        val textures = mutableListOf<Pair<String, String>>()
+        var next = index + 1
+        while (next < lines.size && lines[next].isNotBlank() && lines[next][0].isWhitespace()) {
+            val texture = listed.find(lines[next]) ?: return null
+            textures += texture.groupValues[1] to texture.groupValues[2]
+            next++
+        }
+        if (textures.isEmpty()) return null
+        val blockstate = "assets/$namespace/blockstates/$block.json"
+        val model = blockstateVariantModel(project, blockstate, properties) ?: return null
+        if (blockstateVariantModel(sourceDir, blockstate, properties) != model) return null
+        val modelRelative = "assets/${model.first}/models/${model.second}.json"
+        val convertedTextures = (resourceJsonObject(project, modelRelative)?.get("textures") as? JsonObject) ?: return null
+        val inputTextures = (resourceJsonObject(sourceDir, modelRelative)?.get("textures") as? JsonObject) ?: return null
+        if (convertedTextures != inputTextures) return null
+        val references = convertedTextures.values.mapNotNull { (it as? JsonPrimitive)?.takeIf { value -> value.isString }?.content }
+        val missing = textures.map { (textureNamespace, texturePath) ->
+            val referenced = references.any { it == "$textureNamespace:$texturePath" || (textureNamespace == "minecraft" && it == texturePath) }
+            if (!referenced) return null
+            val textureRelative = "assets/$textureNamespace/textures/$texturePath.png"
+            if (resourceFile(project, textureRelative) != null || resourceFile(sourceDir, textureRelative) != null) return null
+            textureRelative
+        }
+        return "input and converted model '$modelRelative' reference the same textures and neither provides ${missing.joinToString { "'$it'" }}"
+    }
+
+    /** `a=1,b=2` as a map; empty for the catch-all variant key; null for anything else. */
+    private fun blockStateProperties(text: String): Map<String, String>? {
+        if (text.isEmpty()) return emptyMap()
+        val properties = linkedMapOf<String, String>()
+        for (entry in text.split(',')) {
+            val separator = entry.indexOf('=')
+            if (separator <= 0 || separator == entry.length - 1) return null
+            properties[entry.substring(0, separator)] = entry.substring(separator + 1)
+        }
+        return properties
+    }
+
+    /** The one model (namespace to path) a blockstate's variants give a state, or null when none or several. */
+    private fun blockstateVariantModel(root: Path, relative: String, properties: String): Pair<String, String>? {
+        val variants = resourceJsonObject(root, relative)?.get("variants") as? JsonObject ?: return null
+        val state = blockStateProperties(properties) ?: return null
+        val models = variants.entries
+            .filter { (key, _) -> blockStateProperties(key)?.all { (name, value) -> state[name] == value } == true }
+            .flatMap { (_, value) -> if (value is JsonArray) value.toList() else listOf(value) }
+            .mapNotNull { ((it as? JsonObject)?.get("model") as? JsonPrimitive)?.takeIf { model -> model.isString }?.content }
+            .distinct()
+        val model = models.singleOrNull() ?: return null
+        return if (model.contains(':')) model.substringBefore(':') to model.substringAfter(':') else "minecraft" to model
+    }
+
+    private fun resourceFile(projectDir: Path, relative: String): Path? =
+        resourceRoots(projectDir).map { it.resolve(relative) }.firstOrNull { it.exists() }
+
+    private fun resourceJsonObject(projectDir: Path, relative: String): JsonObject? =
+        resourceFile(projectDir, relative)?.let { file ->
+            runCatching { Json.parseToJsonElement(file.readText()) as? JsonObject }.getOrNull()
+        }
+
+    private fun sourceInheritedTextureMipEvidence(
+        line: String,
+        evidenceCache: RuntimeLogEvidenceCache
+    ): String? {
+        val match = Regex("""Texture ([a-z0-9_.-]+):([a-z0-9_./-]+) with size (\d+)x(\d+) limits mip level from \d+ to \d+""")
+            .find(line)
+            ?: return null
+        val namespace = match.groupValues[1]
+        val texturePath = match.groupValues[2]
+        val expectedSize = ImageSize(match.groupValues[3].toInt(), match.groupValues[4].toInt())
+        val project = evidenceCache.projectDir ?: return null
+        val sourceDir = evidenceCache.inputSourceDir ?: benchmarkInputSourceDir(project) ?: return null
+        val targetMod = evidenceCache.targetMod ?: return null
+        if (namespace != targetMod) return null
+        val projectSize = resourceTextureSize(project, namespace, texturePath) ?: return null
+        val sourceSize = resourceTextureSize(sourceDir, namespace, texturePath) ?: return null
+        if (projectSize != expectedSize || sourceSize != expectedSize) return null
+        return "input and converted resources contain texture '$namespace:$texturePath' with inherited size ${expectedSize.width}x${expectedSize.height}"
+    }
+
     private fun sourceInheritedMalformedLootEntryEvidence(
         line: String,
         evidenceCache: RuntimeLogEvidenceCache
@@ -906,279 +1182,5 @@
         assertTrue(
             runCatching { prepareBenchmarkReportRoot(repoRoot, "strict87-escape") }.isFailure,
             "A linked benchmark ancestor outside the repository must be rejected"
-        )
-    }
-
-    private fun prepareBenchmarkReportRoot(repoRoot: Path, runId: String?): Path {
-        val normalizedRepoRoot = repoRoot.toAbsolutePath().normalize()
-        val sharedRoot = normalizedRepoRoot.resolve("build/real-mod-benchmark")
-        if (runId == null) return sharedRoot
-
-        require(Regex("""[A-Za-z0-9][A-Za-z0-9_-]{0,79}""").matches(runId)) {
-            "MODPORTER_BENCHMARK_RUN_ID must be one path-safe segment"
-        }
-        val runsRoot = sharedRoot.resolve("runs")
-        val runRoot = runsRoot.resolve(runId).normalize()
-        require(runRoot.parent == runsRoot) { "Benchmark run root escaped its owned runs directory: $runRoot" }
-        require(!Files.exists(runRoot, LinkOption.NOFOLLOW_LINKS)) {
-            "Benchmark run id already exists; choose a unique id to preserve its evidence: $runRoot"
-        }
-
-        val realRepoRoot = normalizedRepoRoot.toRealPath()
-        var existingAncestor = runsRoot
-        while (!Files.exists(existingAncestor, LinkOption.NOFOLLOW_LINKS)) {
-            existingAncestor = existingAncestor.parent
-                ?: error("Benchmark output root has no existing ancestor: $runsRoot")
-        }
-        require(existingAncestor.toRealPath().startsWith(realRepoRoot)) {
-            "Benchmark output root resolves outside the repository: $runsRoot"
-        }
-
-        runsRoot.createDirectories()
-        require(runsRoot.toRealPath().startsWith(realRepoRoot)) {
-            "Benchmark output root resolves outside the repository: $runsRoot"
-        }
-        try {
-            Files.createDirectory(runRoot)
-        } catch (e: FileAlreadyExistsException) {
-            throw IllegalArgumentException(
-                "Benchmark run id was reserved concurrently; choose a unique id: $runRoot",
-                e
-            )
-        }
-        return runRoot
-    }
-    private fun renderReport(outcomes: List<BenchmarkOutcome>, options: BenchmarkOptions): String =
-        buildString {
-            appendLine("# Real Mod Benchmark Report")
-            appendLine()
-            appendLine("| Option | Value |")
-            appendLine("|--------|-------|")
-            appendLine("| scope | ${options.scope} |")
-            appendLine("| resolveOnly | ${options.resolveOnly} |")
-            appendLine("| strict | ${options.strict} |")
-            appendLine("| strictRuntime | ${options.strictRuntime} |")
-            appendLine("| handsOff | ${options.handsOff} |")
-            appendLine("| compile | ${options.compile} |")
-            appendLine("| runServer | ${options.runServer} |")
-            appendLine("| runGameTestServer | ${options.runGameTestServer} |")
-            appendLine("| runClient | ${options.runClient} |")
-            appendLine("| runClientWorld | ${options.runClientWorld} |")
-            appendLine("| logClean | ${options.logClean} |")
-            appendLine("| keepWork | ${options.keepWork} |")
-            appendLine("| updateReadme | ${options.updateReadme} |")
-            appendLine("| runId | ${options.runId ?: "shared-default"} |")
-            appendLine("| outputRoot | `${options.outputRootLabel()}` |")
-            appendLine("| timeoutSeconds | ${options.timeoutSeconds} |")
-            appendLine("| progressGraceSeconds | ${options.progressGraceSeconds} |")
-            appendLine("| requested cases | ${options.caseIds?.joinToString(",") ?: "all"} |")
-            appendLine("| resolved cases | ${outcomes.joinToString(",") { it.case.id }} |")
-            appendLine()
-            appendLine("| Mod | Status | Changes | High | Medium | Low | Review Raw | Validated | Unresolved | Compile | Data Maps | runServer | runGameTestServer | runClient | runClientWorld | Note |")
-            appendLine("|-----|--------|---------|------|--------|-----|------------|-----------|------------|---------|-----------|-----------|-------------------|-----------|----------------|------|")
-            for (outcome in outcomes) {
-                val result = outcome.pipelineResult
-                appendLine("| ${outcome.case.displayName} | ${outcome.status} | " +
-                    "${result?.totalChanges ?: "-"} | " +
-                    "${result?.passResults?.sumOf { it.highConfidence } ?: "-"} | " +
-                    "${result?.passResults?.sumOf { it.mediumConfidence } ?: "-"} | " +
-                    "${result?.passResults?.sumOf { it.lowConfidence } ?: "-"} | " +
-                    "${outcome.rawReviewSignalCount()} | ${outcome.validatedReviewSignalCount()} | " +
-                    "${outcome.unresolvedReviewSignalCount()} | " +
-                    "${outcome.compile.status} | ${outcome.dataGeneration.check.status} | " +
-                    "${outcome.runServer.status} | " +
-                    "${outcome.runGameTestServer.status} | ${outcome.runClient.status} | " +
-                    "${outcome.runClientWorld.status} | ${outcome.note.replace("|", "\\|")} |")
-            }
-            appendLine()
-            appendLine("## Sources")
-            appendLine()
-            for (outcome in outcomes) {
-                appendLine("- `${outcome.case.id}`: `${outcome.source}`")
-                if (outcome.case.dependencies.isNotEmpty()) {
-                    appendLine("  Dependencies: `${outcome.case.dependencies.joinToString(",")}`")
-                }
-                if (outcome.outputDir != null) {
-                    val suffix = if (options.keepWork) "" else " (deleted after run)"
-                    appendLine("  Output: `${outcome.outputDir}`$suffix")
-                }
-            }
-            appendLine()
-            appendReviewChanges(outcomes, Confidence.MEDIUM, "Medium Confidence")
-            appendReviewChanges(outcomes, Confidence.LOW, "Low Confidence")
-        }
-
-    private fun StringBuilder.appendReviewChanges(
-        outcomes: List<BenchmarkOutcome>,
-        confidence: Confidence,
-        title: String
-    ) {
-        val outcomesWithChanges = outcomes.mapNotNull { outcome ->
-            val changes = outcome.pipelineResult?.passResults
-                ?.flatMap { passResult ->
-                    passResult.changes
-                        .filter { it.confidence == confidence }
-                        .map { passResult.passName to it }
-                }
-                .orEmpty()
-            if (changes.isEmpty()) null else outcome to changes
-        }
-        if (outcomesWithChanges.isEmpty()) return
-
-        appendLine()
-        appendLine("## $title Changes")
-        appendLine()
-        for ((outcome, changes) in outcomesWithChanges) {
-            appendLine("### ${outcome.case.displayName}")
-            for ((passName, change) in changes) {
-                appendLine("- `${change.file}:${change.line}` `${change.ruleId}` in `$passName`")
-                appendLine("  - ${change.description}")
-                appendLine("  - Before: `${change.before.replace("`", "'")}`")
-                appendLine("  - After: `${change.after.replace("`", "'")}`")
-            }
-            appendLine()
-        }
-    }
-
-    private fun renderTelemetry(outcomes: List<BenchmarkOutcome>, options: BenchmarkOptions): String {
-        val payload = linkedMapOf(
-            "schema" to "modporter.real-mod-benchmark.telemetry.v1",
-            "options" to linkedMapOf(
-                "scope" to options.scope,
-                "resolveOnly" to options.resolveOnly,
-                "strict" to options.strict,
-                "strictRuntime" to options.strictRuntime,
-                "handsOff" to options.handsOff,
-                "compile" to options.compile,
-                "runServer" to options.runServer,
-                "runGameTestServer" to options.runGameTestServer,
-                "runClient" to options.runClient,
-                "runClientWorld" to options.runClientWorld,
-                "logClean" to options.logClean,
-                "runtimeWarningPolicy" to "verified-upstream-and-vanilla.v2",
-                "keepWork" to options.keepWork,
-                "updateReadme" to options.updateReadme,
-                "runId" to options.runId,
-                "outputRoot" to options.outputRootLabel(),
-                "timeoutSeconds" to options.timeoutSeconds,
-                "progressGraceSeconds" to options.progressGraceSeconds,
-                "requestedCases" to (options.caseIds ?: listOf("all")),
-                "resolvedCases" to outcomes.map { it.case.id }
-            ),
-            "outcomes" to outcomes.map { it.toTelemetryMap() },
-            "totals" to linkedMapOf(
-                "targets" to outcomes.size,
-                "passed" to outcomes.count { it.status == Status.PASS },
-                "failed" to outcomes.count { it.status == Status.FAIL },
-                "skipped" to outcomes.count { it.status == Status.SKIP },
-                "changes" to outcomes.sumOf { it.pipelineResult?.totalChanges ?: 0 },
-                "high" to outcomes.sumOf { it.pipelineResult?.passResults?.sumOf { pass -> pass.highConfidence } ?: 0 },
-                "medium" to outcomes.sumOf { it.pipelineResult?.passResults?.sumOf { pass -> pass.mediumConfidence } ?: 0 },
-                "low" to outcomes.sumOf { it.pipelineResult?.passResults?.sumOf { pass -> pass.lowConfidence } ?: 0 },
-                "skippedTransforms" to outcomes.sumOf { it.pipelineResult?.totalSkipped ?: 0 },
-                "errors" to outcomes.sumOf { it.pipelineResult?.totalErrors ?: 0 },
-                "reviewSignalCount" to outcomes.sumOf { it.reviewSignalCount() },
-                "rawReviewSignalCount" to outcomes.sumOf { it.rawReviewSignalCount() },
-                "validatedReviewSignalCount" to outcomes.sumOf { it.validatedReviewSignalCount() },
-                "unresolvedReviewSignalCount" to outcomes.sumOf { it.unresolvedReviewSignalCount() }
-            )
-        )
-        return jsonValue(payload) + "\n"
-    }
-
-    private fun updateReadmeBenchmarkSnapshot(
-        repoRoot: Path,
-        allCases: List<BenchmarkCase>,
-        outcomes: List<BenchmarkOutcome>,
-        options: BenchmarkOptions
-    ): Boolean {
-        if (!options.updateReadme) return false
-        if (!isCompleteStrictReadmeSnapshot(allCases, outcomes, options)) return false
-
-        val readme = repoRoot.resolve("README.md")
-        val original = readme.readText()
-        val start = original.indexOf(readmeSnapshotStart)
-        val end = original.indexOf(readmeSnapshotEnd)
-        require(start >= 0 && end > start) {
-            "README benchmark snapshot markers are required when MODPORTER_BENCHMARK_UPDATE_README=true"
-        }
-
-        val replacement = buildString {
-            appendLine(readmeSnapshotStart)
-            append(renderReadmeBenchmarkSnapshot(outcomes))
-            append(readmeSnapshotEnd)
-        }
-        val migrated = original.substring(0, start) + replacement + original.substring(end + readmeSnapshotEnd.length)
-        if (migrated == original) return false
-        readme.writeText(migrated)
-        return true
-    }
-
-    private fun isCompleteStrictReadmeSnapshot(
-        allCases: List<BenchmarkCase>,
-        outcomes: List<BenchmarkOutcome>,
-        options: BenchmarkOptions
-    ): Boolean {
-        if (!options.strictRuntime ||
-            !options.strict ||
-            !options.handsOff ||
-            !options.compile ||
-            !options.runServer ||
-            !options.runGameTestServer ||
-            !options.runClient ||
-            !options.runClientWorld ||
-            !options.logClean) {
-            return false
-        }
-        if (outcomes.any { it.status != Status.PASS }) return false
-
-        val availableIds = allCases
-            .filterNot { it.provider.equals("missing", ignoreCase = true) }
-            .map { it.id }
-            .toSet()
-        val outcomeIds = outcomes.map { it.case.id }.toSet()
-        if (availableIds != outcomeIds || availableIds.size != outcomes.size) return false
-
-        return outcomes.all { it.resolvedGitSource() != null }
-    }
-
-    private fun renderReadmeBenchmarkSnapshot(outcomes: List<BenchmarkOutcome>): String =
-        buildString {
-            appendLine("| Target | Provider | Source | Resolved Git commit | Strict gate status |")
-            appendLine("|--------|----------|--------|---------------------|--------------------|")
-            for (outcome in outcomes) {
-                val source = outcome.resolvedGitSource()
-                    ?: error("README benchmark snapshot requires resolved git source for ${outcome.case.id}: ${outcome.source}")
-                val repo = gitRepositoryLabel(source.url)
-                val dependencies = outcome.case.dependencies.takeIf { it.isNotEmpty() }
-                    ?.joinToString(prefix = " with `", postfix = "` dependency", separator = "`, `")
-                    .orEmpty()
-                appendLine(
-                    "| ${markdownCell(outcome.case.displayName)} | Git | " +
-                        "`${markdownCell(repo)}`, `${markdownCell(source.ref)}`$dependencies | " +
-                        "`${source.commit}` | ${outcome.status} |"
-                )
-            }
-        }
-
-    private fun gitRepositoryLabel(url: String): String {
-        val trimmed = url.removeSuffix(".git")
-        val githubPrefix = "https://github.com/"
-        return if (trimmed.startsWith(githubPrefix)) {
-            trimmed.removePrefix(githubPrefix)
-        } else {
-            trimmed
-        }
-    }
-
-    private fun markdownCell(value: String): String =
-        value.replace("|", "\\|")
-
-    private fun BenchmarkOutcome.resolvedGitSource(): ResolvedGitSource? {
-        val match = Regex("""^git:(.+)#([^@]+)@([0-9a-fA-F]{40})$""").matchEntire(source) ?: return null
-        return ResolvedGitSource(
-            url = match.groupValues[1],
-            ref = match.groupValues[2],
-            commit = match.groupValues[3].lowercase()
         )
     }

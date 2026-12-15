@@ -1,5 +1,35 @@
 
     @Test
+    fun `generated resources do not duplicate item models already in main resources`() {
+        val projectDir = setupResourceProject()
+        val javaDir = projectDir.resolve("src/main/java/com/example")
+        javaDir.createDirectories()
+        javaDir.resolve("ItemRegister.java").writeText("""
+            package com.example;
+
+            class ItemRegister {
+                static final Registry ITEMS = null;
+
+                static void register() {
+                    ITEMS.register("sample_item", () -> new Item(new Item.Properties()));
+                }
+            }
+        """.trimIndent())
+        val mainModelDir = projectDir.resolve("src/main/resources/assets/resmod/models/item")
+        mainModelDir.createDirectories()
+        mainModelDir.resolve("sample_item.json").writeText("""{"parent":"minecraft:item/generated"}""")
+        val generatedTextureDir = projectDir.resolve("src/generated/resources/assets/resmod/textures/item")
+        generatedTextureDir.createDirectories()
+        generatedTextureDir.resolve("sample_item.png").writeText("png")
+
+        val db = MappingDatabase.loadDefault()
+        ResourceMigrationPass(db).apply(projectDir)
+
+        assertFalse(projectDir.resolve("src/generated/resources/assets/resmod/models/item/sample_item.json").exists())
+        assertTrue(mainModelDir.resolve("sample_item.json").exists())
+    }
+
+    @Test
     fun `registered item without matching texture does not guess model texture from class names`() {
         val projectDir = setupResourceProject()
         val javaDir = projectDir.resolve("src/main/java/com/example")
