@@ -463,6 +463,116 @@ class ForgeRegistryStaticReferencesTest {
         }
     }
 
+    private val holders = """
+        package orchard;
+
+        import static net.minecraftforge.registries.ForgeRegistries.ENTITIES;
+        import static net.minecraftforge.registries.ForgeRegistries.BLOCK_ENTITIES;
+        import java.util.Optional;
+        import net.minecraft.core.Holder;
+        import net.minecraft.resources.ResourceKey;
+        import net.minecraft.resources.ResourceLocation;
+        import net.minecraft.world.entity.EntityType;
+        import net.minecraft.world.level.block.entity.BlockEntityType;
+
+        public final class RegistryHolders {
+            public static Optional<Holder<EntityType<?>>> entityAt(ResourceLocation name) {
+                return ENTITIES.getHolder(name);
+            }
+
+            public static Optional<Holder<BlockEntityType<?>>> blockAt(ResourceLocation name) {
+                return BLOCK_ENTITIES.getHolder(name);
+            }
+
+            public static Optional<Holder<EntityType<?>>> entityKey(ResourceKey<EntityType<?>> key) {
+                return ENTITIES.getHolder(key);
+            }
+
+            public static Optional<Holder<BlockEntityType<?>>> blockKey(ResourceKey<BlockEntityType<?>> key) {
+                return BLOCK_ENTITIES.getHolder(key);
+            }
+
+            public static Optional<Holder<EntityType<?>>> entityValue(EntityType<?> value) {
+                return ENTITIES.getHolder(value);
+            }
+
+            public static Optional<Holder<BlockEntityType<?>>> blockValue(BlockEntityType<?> value) {
+                return BLOCK_ENTITIES.getHolder(value);
+            }
+        }
+    """.trimIndent() + "\n"
+
+    private fun holderRoute(text: String) {
+        val after = text.replace("BLOCK_ENTITIES", "BLOCK_ENTITY_TYPES").replace("ENTITIES", "ENTITY_TYPES")
+        route("RegistryHolders", text, after, listOf(3, 4, 14, 18, 22, 26, 30, 34),
+            List(8) { if (it % 2 == 0) "ENTITIES" else "BLOCK_ENTITIES" })
+    }
+
+    private fun holdHolders(text: String) = hold(text, "orchard/RegistryHolders")
+
+    @Test fun nativeOptionalHoldersKeepTheirNameKeyAndValueOverloads() = holderRoute(holders)
+
+    @Test fun holderLookupKeepsArgumentNamesTriviaAndLineEndings() {
+        val text = holders.replace(" name)", " address)").replace("(name)", "(/* name */ address)")
+            .replace(".getHolder(key)", " /* receiver */ .getHolder(key)")
+        holderRoute(text.replace("\n", "\r\n"))
+    }
+
+    @Test fun indirectOrChainedHolderReadsKeepBothImportsIntact() {
+        for (replacement in listOf(
+            "BLOCK_ENTITIES.getHolder(java.util.Objects.requireNonNull(name))",
+            "BLOCK_ENTITIES.getHolder(name).map(h -> h)", "BLOCK_ENTITIES.getHolder(null)",
+            "BLOCK_ENTITIES.getHolder()", "BLOCK_ENTITIES.getHolder(name, name)",
+            "BLOCK_ENTITIES.<Object>getHolder(name)", "BLOCK_ENTITIES.getDelegate(name)"
+        )) holdHolders(holders.replace("BLOCK_ENTITIES.getHolder(name)", replacement))
+        holdHolders(holders.replace("blockAt(ResourceLocation name)", "blockAt(ResourceLocation... name)"))
+        holdHolders(holders.replace("entityValue(EntityType<?> value)", "entityValue(EntityType<?> value, int n)"))
+        holdHolders(holders.replace("return ENTITIES.getHolder(value);", "log(); return ENTITIES.getHolder(value);"))
+    }
+
+    @Test fun inputsMustIdentifyTheOriginalHolderOverloadWithoutGuessing() {
+        for (type in listOf("Object", "EntityType", "EntityType<? extends Object>", "BlockEntityType<?>")) {
+            holdHolders(holders.replace("entityValue(EntityType<?> value)", "entityValue($type value)"))
+        }
+        for (type in listOf("ResourceKey", "ResourceKey<?>", "ResourceKey<BlockEntityType<?>>",
+            "ResourceKey<EntityType>", "ResourceKey<EntityType<? super Object>>")) {
+            holdHolders(holders.replace("entityKey(ResourceKey<EntityType<?>> key)", "entityKey($type key)"))
+        }
+    }
+
+    @Test fun aBareMismatchedOrRawReturnCannotDescribeAnOptionalHolder() {
+        for (type in listOf("Optional", "Holder<EntityType<?>>", "Optional<EntityType<?>>", "Optional<Holder>",
+            "Optional<Holder<?>>", "Optional<Holder<BlockEntityType<?>>>", "Optional<Holder<EntityType>>",
+            "Optional<Holder<EntityType<? extends Object>>>")) {
+            holdHolders(holders.replace("Optional<Holder<EntityType<?>>> entityAt", "$type entityAt"))
+        }
+    }
+
+    @Test fun projectTypesCannotStandInForTheHolderContract() {
+        for (type in listOf("java.util.Optional", "net.minecraft.core.Holder",
+            "net.minecraft.resources.ResourceKey", "net.minecraft.resources.ResourceLocation",
+            "net.minecraft.world.entity.EntityType", "net.minecraft.world.level.block.entity.BlockEntityType")) {
+            holdHolders(holders.replace("import $type;", "import local.${type.substringAfterLast('.')};"))
+        }
+        holdHolders(holders.replace("class RegistryHolders", "class RegistryHolders<Holder>"))
+        holdHolders(holders.replace("static Optional<", "static <ResourceKey> Optional<"))
+    }
+
+    @Test fun aGeneratedOwnerAlsoHoldsAllTheDirectLookups() {
+        val owner = project.resolve("src/generated/java/mapped/Owner.java")
+        Files.createDirectories(owner.parent)
+        for (declaration in listOf(
+            "package net.minecraftforge.registries; interface IForgeRegistry<T> {}",
+            "package net.minecraft.core; interface Holder<T> {}",
+            "package net.minecraft.resources; class ResourceKey<T> {}",
+            "package net.minecraft.world.entity; class EntityType<T> {}"
+        )) {
+            Files.writeString(owner, declaration)
+            holdHolders(holders)
+            assertEquals(declaration, Files.readString(owner))
+        }
+    }
+
     @Test fun restrictedAndAttributedSelectionsDoNotAcquireDirectImports() {
         val profiles = listOf(
             ForgeRegistryFieldRenames(),
@@ -470,7 +580,7 @@ class ForgeRegistryStaticReferencesTest {
             ForgeRegistryFieldRenames(ForgeNamedResourceContracts("", registeredEntityNames = true)),
         )
         for ((name, source) in listOf("RegistryLookup" to lookup, "RegistryPresence" to presence,
-                "RegistryIdentity" to identity, "RegistryViews" to views)) {
+                "RegistryIdentity" to identity, "RegistryViews" to views, "RegistryHolders" to holders)) {
             val file = write(source, "orchard/$name")
             for (pass in profiles) {
                 val preview = pass.analyze(project)

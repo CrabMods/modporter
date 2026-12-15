@@ -244,12 +244,15 @@ internal class ForgeRegistryFieldRenames private constructor(
             method.parentNode.orElse(null) !== owner) return false
 
         if (call.arguments.isEmpty()) {
-            return directRegistryView(unit, owner, owners, method, call.nameAsString, receiver.nameAsString)
+            return directRegistryView(unit, owner, owners, method, call.nameAsString, receiver.nameAsString, null)
         }
         val argument = call.arguments.singleOrNull() as? NameExpr ?: return false
         val parameter = method.parameters.singleOrNull() ?: return false
         val type = parameter.type as? ClassOrInterfaceType ?: return false
         if (parameter.isVarArgs || parameter.nameAsString != argument.nameAsString || type.scope.isPresent) return false
+        if (call.nameAsString == "getHolder") {
+            return directRegistryView(unit, owner, owners, method, call.nameAsString, receiver.nameAsString, type)
+        }
         val expected = when (call.nameAsString) {
             "getValue", "containsKey" -> {
                 if (type.typeArguments.isPresent) return false
@@ -279,13 +282,13 @@ internal class ForgeRegistryFieldRenames private constructor(
             (owner.typeParameters + method.typeParameters).none { it.nameAsString.javaLookupKey() == simple }
     }
 
-    /** Keep the original live registry view. No iteration, wrapping or
-     * collection conversion is implied by a container-shaped return type. */
+    /** Keep the native lookup or live view; never assemble one from another. */
     private fun directRegistryView(
         unit: CompilationUnit, owner: ClassOrInterfaceDeclaration, owners: Set<String>,
-        method: MethodDeclaration, operation: String, handle: String,
+        method: MethodDeclaration, operation: String, handle: String, input: ClassOrInterfaceType?,
     ): Boolean {
-        if (method.parameters.isNotEmpty() || method.receiverParameter.isPresent ||
+        if (input == null && method.parameters.isNotEmpty()) return false
+        if (method.receiverParameter.isPresent ||
             method.typeParameters.isNotEmpty() || owner.typeParameters.isNotEmpty()) return false
         val result = method.type as? ClassOrInterfaceType ?: return false
         val item = result.typeArguments.orElse(null)?.singleOrNull() as? ClassOrInterfaceType ?: return false
@@ -310,7 +313,19 @@ internal class ForgeRegistryFieldRenames private constructor(
             return stock(type, payload) && any.annotations.isEmpty() &&
                 any.extendedType.isEmpty && any.superType.isEmpty
         }
+        fun wrapsValue(type: ClassOrInterfaceType, wrapper: String): Boolean {
+            val wrapped = type.typeArguments.orElse(null)?.singleOrNull() as? ClassOrInterfaceType ?: return false
+            return stock(type, wrapper) && value(wrapped)
+        }
         return when (operation) {
+            // Name, typed key and value use different native lookup paths.
+            // Preserve the precise overload and the Optional, including absence.
+            "getHolder" -> {
+                if (input == null || !stock(result, "java.util.Optional") ||
+                    !wrapsValue(item, "net.minecraft.core.Holder")) return false
+                (input.typeArguments.isEmpty && stock(input, "net.minecraft.resources.ResourceLocation")) ||
+                    wrapsValue(input, "net.minecraft.resources.ResourceKey") || value(input)
+            }
             "getKeys" -> stock(result, "java.util.Set") && stock(item, "net.minecraft.resources.ResourceLocation") &&
                 item.typeArguments.isEmpty
             "getValues" -> stock(result, "java.util.Collection") && value(item)
