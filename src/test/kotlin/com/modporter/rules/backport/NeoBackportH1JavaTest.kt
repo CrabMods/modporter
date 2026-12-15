@@ -183,9 +183,55 @@ class NeoBackportH1JavaTest {
         assertEquals(original, projection.before)
         assertEquals(original.replace("Identifier", "ResourceLocation")
             .replace("id -> new Prism(properties().setId(ResourceKey.create(Registries.ITEM, id)).useItemDescriptionPrefix())",
-                "() -> new Prism(properties())"), projection.after)
+                "id -> new Prism(properties())"), projection.after)
         assertEquals(original, Files.readString(registry))
         assertEquals(entryWithRegistry(), Files.readString(entry))
+    }
+
+    @Test fun nativeFactoryKeepsItsSingleArgumentOverloadAndTrivia() {
+        val entry = init(entryWithRegistry())
+        val (registry, raw) = itemRegistry()
+        val source = raw.replace("id ->", "slot /* deferred key */ ->").replace("ITEM, id)", "ITEM, slot)")
+        Files.writeString(registry, source)
+        val plan = developerPlan()
+        assertEquals(emptyList(), plan.java.errors)
+        val witness = requireNotNull(plan.recipeResultIdentity)
+        val after = plan.java.changes.single { it.file == registry }.after
+        assertEquals(source.replace("Identifier", "ResourceLocation")
+            .replace(".setId(ResourceKey.create(Registries.ITEM, slot)).useItemDescriptionPrefix()", ""), after)
+        witness.checkPlannedEdit(registry, source, after)
+        val token = "slot /* deferred key */"
+        for (different in listOf("()", "(slot)", "other")) {
+            assertFailsWith<IllegalArgumentException> {
+                witness.checkPlannedEdit(registry, source, after.replace(token, different))
+            }
+        }
+        assertEquals(source, Files.readString(registry))
+        assertEquals(entryWithRegistry(), Files.readString(entry))
+    }
+
+    @Test fun targetItemWitnessRejectsSupplierWrongArityAndAdditionalKeyUse() {
+        val entry = init(entryWithRegistry())
+        val (registry, _) = itemRegistry()
+        val item = registry.resolveSibling("Prism.java")
+        val edits = developerPlan().java.changes.associate { it.file to it.after }
+        val projected = edits.getValue(registry)
+        val relativeRegistry = "src/main/java/example/OrdinaryItems.java"
+        fun inspect(contents: String) = NeoBackportStaticItemFactories.inspect(
+            mapOf(relative to edits.getValue(entry), relativeRegistry to contents,
+                "src/main/java/example/Prism.java" to Files.readString(item)),
+            relative, relativeRegistry, false)
+        assertEquals("sample:prism", inspect(projected).items().single().itemId())
+        val bad = listOf("()", "(a, b)", "(id)", "(ResourceLocation id)").map {
+            projected.replace("id ->", "$it ->")
+        } + listOf(
+            projected.replace("new Prism(properties())", "new Prism(properties(), id)"),
+            projected.replace("new Prism(properties())", "new Prism(properties(), id.toString())")
+        )
+        for (changed in bad) {
+            assertTrue(changed != projected)
+            assertFailsWith<IllegalArgumentException> { inspect(changed) }
+        }
     }
 
     @Test fun itemRegistrationAmbiguityAndUnknownConstructorDoNotAdvance() {

@@ -127,8 +127,17 @@ final class NeoBackportStaticItemFactories {
             String local=literal(call.getArgument(0));
             check(local.matches("[a-z0-9_./-]+") && ids.add(local),"invalid or collided ITEM id");
             var lam=call.getArgument(1).asLambdaExpr();
-            check(lam.getParameters().size()==(identified?1:0) && lam.getBody().isExpressionStmt() &&
+            // Both pinned DeferredRegister APIs accept Function<id, ? extends I>.
+            // Keep that overload and the spelling of its inferred argument. Switching
+            // to Supplier would insert an additional delegate before the factory.
+            check(lam.getParameters().size()==1 && lam.getBody().isExpressionStmt() &&
                 lam.getBody().asExpressionStmt().getExpression().isObjectCreationExpr(),"not a direct item factory");
+            if (!identified) {
+                var key=lam.getParameter(0);
+                check(!lam.isEnclosingParameters() && key.getType().isUnknownType() && key.getAnnotations().isEmpty() &&
+                    lam.getBody().findAll(NameExpr.class).stream().noneMatch(n -> sameName(n,key.getNameAsString())),
+                    "target factory must retain a single unused native key");
+            }
             var obj=lam.getBody().asExpressionStmt().getExpression().asObjectCreationExpr();
             check(obj.getAnonymousClassBody().isEmpty() && obj.getScope().isEmpty() && !obj.getArguments().isEmpty(),"wrapped or dynamic item factory");
             var exactFactory=fullyBoundType(obj.getType().getNameWithScope(),itemsUnit,all);
@@ -298,9 +307,8 @@ final class NeoBackportStaticItemFactories {
             var keyVar=lam.getParameter(0).getName();
             var props=obj.getArgument(0);
             var propBase=props.asMethodCallExpr().getScope().orElseThrow().asMethodCallExpr().getScope().orElseThrow();
-            var token=range(before,keyVar,"()");
+            var token=range(before,keyVar,keyVar.asString());
             check(before.substring(token.a,token.b).equals(keyVar.asString()),"factory lambda parameter token drift");
-            replacements.add(token);
             var outer=range(before,props,"");
             var value=range(before,propBase,"");
             check(outer.a<=value.a && value.b<outer.b &&
