@@ -287,4 +287,83 @@ class Forge1192DatagenOutputBindingTest {
         java("Peer", "package net.minecraft.data; class DataGenerator {}")
         blocked(original)
     }
+
+    private fun mixedLauncher(extra: String = ""): Path {
+        model()
+        val start = "        PackMetadataGenerator meta"
+        val client = "        gen.addProvider(event.includeClient(), new NativeModel(output, files));\n"
+        return java("Register", guarded().replace(start, client + extra + start))
+    }
+
+    @Test fun guardedMetadataSeesTheProjectedModelRegistration() {
+        val file = mixedLauncher()
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val passes = listOf(Forge1192ModelProvidersDatagen, Forge1192PackMetadata, Forge1192DataProviders)
+        val dry = Pipeline(passes, dryRun = true).run(root)
+        assertEquals(0, dry.totalErrors, dry.toString())
+        assertEquals(0, dry.totalSkipped)
+        assertEquals(listOf(2, 1, 0), dry.passResults.map { it.changeCount })
+        assertEquals(RuleOutcome("forge1192-native-pack-metadata", true, 1, 0, 0, 0),
+            dry.passResults[1].ruleOutcomes().single())
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(dry.passResults, Pipeline(passes).run(root).passResults)
+        val text = file.readText()
+        assertTrue("gen.addProvider(event.includeClient(), new NativeModel(gen, files));" in text)
+        assertEquals(1, text.lines().count { it.trim() == registration })
+        assertTrue("gen.getOutputFolder()" in text && "PackOutput" !in text)
+    }
+
+    @Test fun mixedMetadataDoesNotDropAnUnrelatedReader() {
+        val file = mixedLauncher("        Object copy = output;\n")
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val passes = listOf(Forge1192ModelProvidersDatagen, Forge1192PackMetadata, Forge1192DataProviders)
+        val dry = Pipeline(passes, dryRun = true).run(root)
+        assertEquals(listOf(2, 0, 0), dry.passResults.map { it.changeCount })
+        assertEquals(listOf(0, 1, 1), dry.passResults.map { it.errorCount })
+        assertTrue("single-use conditional metadata output" in dry.passResults[1].errors.single())
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(dry.passResults, Pipeline(passes).run(root).passResults)
+        assertEquals(before.getValue(file).replace("new NativeModel(output, files)", "new NativeModel(gen, files)"),
+            file.readText())
+    }
+
+    @Test fun metadataNeverTrustsMissingDuplicateOrStalePlans() {
+        val file = mixedLauncher()
+        val original = file.readText()
+        val plan = Forge1192ModelProvidersDatagen.analyze(root)
+        assertEquals(2, plan.changeCount)
+        val pass = Forge1192PackMetadata
+        for (bad in listOf(
+            emptyList(), listOf(plan, plan), listOf(plan.copy(passName = pass.name)),
+            listOf(plan.copy(changes = plan.changes.filter { it.file == file })),
+            listOf(plan.copy(changes = plan.changes.map { it.copy(after = "unverified") }))
+        )) {
+            val dry = pass.analyze(root, bad)
+            assertTrue(dry.errorCount > 0 && dry.changes.isEmpty(), dry.toString())
+        }
+        assertEquals(original, file.readText())
+        val changed = original.replace("gen.addProvider(event.includeClient()", "gen = next; gen.addProvider(event.includeClient()")
+        file.writeText(changed)
+        val stale = pass.analyze(root, listOf(plan))
+        assertTrue(stale.errorCount > 0 && stale.changes.isEmpty())
+        assertEquals(changed, file.readText())
+    }
+
+    @Test fun metadataRechecksAllEarlierOwnersInPhaseOrder() {
+        val (file, owners) = shared()
+        val lines = file.readText().lines().filter { "gen.addProvider(" in it }.joinToString("\n")
+        val start = "        PackMetadataGenerator meta"
+        file.writeText(guarded().replace(start, lines + "\n" + start))
+        val passes = owners + listOf(Forge1192PackMetadata, Forge1192DataProviders)
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val dry = Pipeline(passes, dryRun = true).run(root)
+        assertEquals(0, dry.totalErrors, dry.toString())
+        assertEquals(listOf(2, 2, 2, 1, 0), dry.passResults.map { it.changeCount })
+        val prior = dry.passResults.take(owners.size)
+        assertTrue(Forge1192PackMetadata.analyze(root, prior.reversed()).errorCount > 0)
+        assertTrue(Forge1192PackMetadata.analyze(root, prior.dropLast(1)).errorCount > 0)
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(dry.passResults, Pipeline(passes).run(root).passResults)
+        assertTrue("PackOutput" !in file.readText() && registration in file.readText())
+    }
 }

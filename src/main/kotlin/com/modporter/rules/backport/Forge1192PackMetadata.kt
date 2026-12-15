@@ -15,12 +15,13 @@ import com.github.javaparser.ast.type.TypeParameter
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.PlannedChangesAwarePass
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 
 /** Retarget only a closed, typed native pack metadata registrar, not other PackOutput consumers. */
-internal object Forge1192PackMetadata : Forge1192DatagenSourcePass {
+internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChangesAwarePass {
     override val name = "Forge 1.19.2 native pack metadata provider"
     override val order = 29
     private const val ID = "forge1192-native-pack-metadata"
@@ -30,6 +31,24 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass {
     private val owners = setOf(modern, "net.minecraft.SharedConstants", "net.minecraft.data.DataGenerator",
         "net.minecraft.data.PackOutput", "net.minecraft.network.chat.Component", "net.minecraft.server.packs.PackType",
         "net.minecraft.server.packs.metadata.pack.PackMetadataSection", "net.minecraftforge.data.event.GatherDataEvent", "java.util.Map")
+
+    // In dry runs the previous owner has not yet written its constructor and
+    // launcher edits. Replay verified plans only, then check the same remaining
+    // readers as Apply. Never discount an output read simply by its spelling.
+    override fun analyze(projectDir: Path, precedingResults: List<PassResult>): PassResult {
+        val raw = Forge1192DatagenSourcePass.readSources(projectDir)
+        val earlier = listOf(Forge1192ModelProvidersDatagen, Forge1192SoundDefinitionsDatagen,
+            Forge1192BuiltinTagsDatagen, Forge1192LootModifierDatagen).associate { it.name to it.order }
+        val plans = precedingResults.filter { it.passName in earlier }
+        if (plans.none { plan -> plan.changes.any { modern in raw[it.file].orEmpty() } })
+            return stage(projectDir, raw) {}
+        val phases = plans.map { earlier.getValue(it.passName) }
+        val snapshot = if (phases == phases.sorted())
+            Forge1192DatagenSourcePass.project(projectDir, raw, plans) else null
+        if (snapshot == null)
+            return PassResult(name, emptyList(), errors = listOf("Stale or overlapping native datagen plans before pack metadata"))
+        return stage(projectDir, snapshot) {}
+    }
 
     override fun stage(root: Path, content: Map<Path, String>, publish: (Map<Path, String>) -> kotlin.Unit): PassResult {
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17))
