@@ -363,6 +363,7 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
         val stackReads = ForgeStackExtensionReads.select(context, options.forwardOutput(), claimed = !ordinary)
         val bucketReads = ForgeBucketVolumeReads.select(context, options.forwardOutput(), claimed = !ordinary)
         val capabilityQueries = ForgeCapabilityQueries.select(context, options.forwardOutput(), claimed = !ordinary)
+        val particleFactories = ForgeParticleFactorySubscriptions.select(context, options.forwardOutput(), claimed = !ordinary)
         return selectedProfiles + listOfNotNull(workspace?.preflight, workspace, mixedPack?.preflight, mixedPack ?: PlainLanguagePackMetadata(
             requireNotNull(context.source.resourcePackFormat),
             requireNotNull(context.target.resourcePackFormat),
@@ -371,7 +372,7 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
                 context.source.resourcePackFormat == 8 && context.source.dataPackFormat == 9 &&
                 context.target.resourcePackFormat == 9 && context.target.dataPackFormat == 10
         ).forOutput(options.portOutput), chatFactories, BlockTickRandomSource().forOutput(options.portOutput), legacyMissingMappings, legacyRegistryAliases,
-            ordinaryRecipeCalls, stackReads, bucketReads, capabilityQueries,
+            ordinaryRecipeCalls, stackReads, bucketReads, capabilityQueries, particleFactories,
             if (nativeSchedule) ForgeEventAccessors.withDataLifecycle(entityJoin != null, blockPlace != null, placeDryReceipt,
                 livingDeath != null, tracking != null, finalDamage != null, playerTransitions != null, interactionOwner)
             else if (entityJoin == null && blockPlace == null && livingDeath == null && tracking == null && finalDamage == null && playerTransitions == null && !interactionOwner)
