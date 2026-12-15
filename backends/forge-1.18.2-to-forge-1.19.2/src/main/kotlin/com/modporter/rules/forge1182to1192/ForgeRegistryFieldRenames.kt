@@ -71,17 +71,25 @@ internal class ForgeRegistryFieldRenames private constructor(
     // ownership with an attribution profile must not consume these imports.
     private var importedOutput: ProjectCopy.PortOutput? = null
     private var ordinaryImports = false
+    private var qualifiedRegisters = false
+    private val registerFields = mapOf("CONTAINERS" to "MENU_TYPES", "PROFESSIONS" to "VILLAGER_PROFESSIONS")
 
     @JvmSynthetic
     internal fun withExplicitImports(output: ProjectCopy.PortOutput) = also {
         check(supported == null && renames.size == 2)
         it.importedOutput = output
         it.ordinaryImports = false
+        it.qualifiedRegisters = false
     }
 
     @JvmSynthetic
     internal fun withOrdinaryImports(output: ProjectCopy.PortOutput) = withExplicitImports(output).also {
         it.ordinaryImports = true
+    }
+
+    @JvmSynthetic
+    internal fun withQualifiedRegisters(unclaimed: Boolean) = also {
+        it.qualifiedRegisters = unclaimed && it.ordinaryImports
     }
 
     // A copy writer is not permission to migrate static imports on the common route.
@@ -116,7 +124,9 @@ internal class ForgeRegistryFieldRenames private constructor(
                 val text = Files.readString(file)
                 val handles = registry in text && renames.keys.any { it in text }
                 // Explicit and attributed handle paths keep their existing priority.
-                if (!handles && !(ordinaryImports && registry !in text && registryObject in text && "of" in text)) continue
+                val registers = qualifiedRegisters && !handles && registry in text &&
+                    "net.minecraftforge.registries.DeferredRegister" in text && registerFields.keys.any { it in text }
+                if (!handles && !registers && !(ordinaryImports && registry !in text && registryObject in text && "of" in text)) continue
                 val parsed = parser.parse(text)
                 if (!parsed.isSuccessful || Regex("\\r(?!\\n)").containsMatchIn(text)) {
                     skipped += "${project.relativize(file)}: invalid or unsupported Java"
@@ -124,6 +134,20 @@ internal class ForgeRegistryFieldRenames private constructor(
                 }
                 val unit = parsed.result.orElseThrow()
                 val sink = importedOutput
+                if (registers) {
+                    if (unit.imports.none { !it.isStatic && !it.isAsterisk && it.nameAsString == registry } ||
+                        unit.findAll(FieldAccessExpr::class.java).none {
+                            it.nameAsString in registerFields && (it.scope as? NameExpr)?.nameAsString == "ForgeRegistries"
+                        }) continue
+                    val plan = qualifiedFields(unit, owners, file, text)
+                    if (plan == null) {
+                        skipped += "${project.relativize(file)}: unproved qualified DeferredRegister field group"
+                    } else {
+                        if (apply) requireNotNull(sink).writeString(file, plan.first)
+                        edits += plan.second
+                    }
+                    continue
+                }
                 if (!handles) {
                     val calls = unit.findAll(MethodCallExpr::class.java).filter {
                         it.nameAsString == "of" && (it.scope.orElse(null) as? NameExpr)?.nameAsString == "RegistryObject"
@@ -331,7 +355,7 @@ internal class ForgeRegistryFieldRenames private constructor(
             if (star != null) {
                 if (token.identifier !in renames) return null
                 if (deferred != null) {
-                    if (deferred.none { it === value }) return null
+                    if (deferred.none { it === token }) return null
                 } else {
                     val slot = value.parentNode.orElse(null) as? MethodCallExpr ?: return null
                     if (!directRegistryLookup(unit, owner, owners, slot, value, onDemand = true)) return null
@@ -359,17 +383,40 @@ internal class ForgeRegistryFieldRenames private constructor(
             if (uses.isEmpty() || uses.size != (deferred?.size ?: owner.members.size)) return null
         }
 
+        val sites: List<Pair<Node, String>> = selected.map { it.name to it.name.identifier } +
+            uses.map { it to it.identifier }
+        return renameTokens(sites, renames, file, text)
+    }
+
+    /** Match only typed field initializers, not events, Keys or registry operations. */
+    private fun qualifiedFields(
+        unit: CompilationUnit, owners: Set<String>?, file: Path, text: String,
+    ): Pair<String, List<Change>>? {
+        if (owners == null || sourceOwnsQualifiedType(owners, "$registry.Keys") ||
+            unit.imports.any { it.isStatic || it.isAsterisk } ||
+            unit.imports.singleOrNull { it.name.identifier.javaLookupKey() == "ForgeRegistries" }?.nameAsString != registry ||
+            !unambiguousRoot(unit, text, owners, "net", true) ||
+            !unambiguousRoot(unit, text, owners, "ForgeRegistries", false) ||
+            unit.findAll(AnnotationExpr::class.java).isNotEmpty()) return null
+        val owner = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
+        if (owner.isInterface || owner.extendedTypes.isNotEmpty() || owner.implementedTypes.isNotEmpty()) return null
+        val handles = deferredHandles(unit, owner, owners, qualified = true) ?: return null
+        return renameTokens(handles.map { it to it.identifier }, registerFields, file, text)
+    }
+
+    private fun renameTokens(
+        sites: List<Pair<Node, String>>, moves: Map<String, String>, file: Path, text: String,
+    ): Pair<String, List<Change>>? {
         val offsets = mutableListOf(0)
         text.forEachIndexed { index, ch -> if (ch == '\n') offsets += index + 1 }
         val spans = mutableMapOf<Int, Change>()
-        val sites = selected.map { it.name to it.name.identifier } + uses.map { it to it.identifier }
         for ((token, previous) in sites) {
             val end = token.end.orElse(null) ?: return null
             val line = offsets.getOrNull(end.line - 1) ?: return null
             val start = line + end.column - previous.length
             if (start < line || !text.startsWith(previous, start) || start in spans) return null
             spans[start] = Change(file, end.line, "Rename the handle for the same typed Forge registry",
-                previous, renames.getValue(previous), Confidence.HIGH, rule)
+                previous, moves.getValue(previous), Confidence.HIGH, rule)
         }
         val after = StringBuilder(text)
         for ((start, change) in spans.toSortedMap(reverseOrder())) {
@@ -464,8 +511,8 @@ internal class ForgeRegistryFieldRenames private constructor(
      * A value name can shadow the factory receiver even with a type import.
      */
     private fun deferredHandles(
-        unit: CompilationUnit, owner: ClassOrInterfaceDeclaration, owners: Set<String>,
-    ): List<NameExpr>? {
+        unit: CompilationUnit, owner: ClassOrInterfaceDeclaration, owners: Set<String>, qualified: Boolean = false,
+    ): List<SimpleName>? {
         val pkg = unit.packageDeclaration.orElse(null)?.nameAsString.orEmpty()
         val localString = if (pkg.isEmpty()) "String" else "$pkg.String"
         if (owner.nameAsString.javaLookupKey() == "String" || localString.javaLookupKey() in owners ||
@@ -480,7 +527,7 @@ internal class ForgeRegistryFieldRenames private constructor(
         val declared = mutableSetOf<String>()
         val constants = mutableSetOf<String>()
         val referenced = mutableSetOf<String>()
-        val handles = mutableListOf<NameExpr>()
+        val handles = mutableListOf<SimpleName>()
         for (member in owner.members) {
             val field = member as? FieldDeclaration ?: return null
             val slot = field.variables.singleOrNull() ?: return null
@@ -498,14 +545,23 @@ internal class ForgeRegistryFieldRenames private constructor(
             val factory = call.scope.orElse(null) as? NameExpr ?: return null
             if (factory.nameAsString != "DeferredRegister" || call.nameAsString != "create" ||
                 call.typeArguments.isPresent || call.arguments.size != 2) return null
-            val handle = call.arguments[0] as? NameExpr ?: return null
+            val handle = if (qualified) {
+                val ref = call.arguments[0] as? FieldAccessExpr ?: return null
+                if ((ref.scope as? NameExpr)?.nameAsString != "ForgeRegistries" ||
+                    ref.nameAsString !in registerFields) return null
+                ref.name
+            } else {
+                val ref = call.arguments[0] as? NameExpr ?: return null
+                if (ref.nameAsString !in renames) return null
+                ref.name
+            }
             val modId = call.arguments[1]
             if (modId is NameExpr) {
                 if (modId.nameAsString !in constants) return null
                 referenced += modId.nameAsString
             } else if (modId !is StringLiteralExpr) return null
             if (!registryResult(unit, owner, owners, type, call.nameAsString,
-                    handle.nameAsString, null, deferredField = true)) return null
+                    handle.identifier, null, deferredField = true)) return null
             handles += handle
         }
         return handles.takeIf { it.isNotEmpty() && referenced == constants }
@@ -518,6 +574,8 @@ internal class ForgeRegistryFieldRenames private constructor(
     ): Boolean {
         if (owner.typeParameters.isNotEmpty()) return false
         val payload = when (handle) {
+            "CONTAINERS" -> if (deferredField) "net.minecraft.world.inventory.MenuType" else return false
+            "PROFESSIONS" -> if (deferredField) "net.minecraft.world.entity.npc.VillagerProfession" else return false
             "ENTITIES" -> "net.minecraft.world.entity.EntityType"
             "BLOCK_ENTITIES" -> "net.minecraft.world.level.block.entity.BlockEntityType"
             else -> return false
@@ -534,6 +592,7 @@ internal class ForgeRegistryFieldRenames private constructor(
             return !imported.isStatic && imported.nameAsString == name
         }
         fun value(type: ClassOrInterfaceType): Boolean {
+            if (handle == "PROFESSIONS") return type.typeArguments.isEmpty && stock(type, payload)
             val any = type.typeArguments.orElse(null)?.singleOrNull() as? WildcardType ?: return false
             return stock(type, payload) && any.annotations.isEmpty() &&
                 any.extendedType.isEmpty && any.superType.isEmpty

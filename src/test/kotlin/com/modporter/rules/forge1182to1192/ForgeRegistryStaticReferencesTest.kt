@@ -1321,4 +1321,127 @@ class ForgeRegistryStaticReferencesTest {
             assertEquals(importedQueries, Files.readString(file))
         }
     }
+
+    private val qualifiedCatalog = """
+        package orchard;
+
+        import net.minecraft.world.entity.npc.VillagerProfession;
+        import net.minecraft.world.inventory.MenuType;
+        import net.minecraftforge.registries.DeferredRegister;
+        import net.minecraftforge.registries.ForgeRegistries;
+
+        public final class CatalogRegisters {
+            private static final String DOMAIN = "orchard";
+            public static final DeferredRegister<MenuType<?>> MENUS =
+                DeferredRegister.create(ForgeRegistries.CONTAINERS, DOMAIN);
+            public static final DeferredRegister<VillagerProfession> WORK =
+                DeferredRegister.create(ForgeRegistries.PROFESSIONS, DOMAIN);
+        }
+    """.trimIndent() + "\n"
+
+    private fun catalogRoute(text: String, lines: List<Int>) {
+        val expected = text.replace(".CONTAINERS,", ".MENU_TYPES,")
+            .replace(".PROFESSIONS,", ".VILLAGER_PROFESSIONS,")
+        route("CatalogRegisters", text, expected, lines, listOf("CONTAINERS", "PROFESSIONS"))
+    }
+
+    private fun holdCatalog(text: String) {
+        val file = write(text, "orchard/CatalogRegisters")
+        val pass = ForgeRegistryFieldRenames().withOrdinaryImports(ProjectCopy.PortOutput()).withQualifiedRegisters(true)
+        val preview = pass.analyze(project)
+        assertEquals(0, preview.errorCount)
+        assertTrue(preview.changes.isEmpty() && preview.acceptedMatches.isEmpty())
+        assertEquals(listOf("src/main/java/orchard/CatalogRegisters.java: unproved qualified DeferredRegister field group"),
+            preview.skipped)
+        assertEquals(text, Files.readString(file))
+        assertEquals(preview, pass.apply(project))
+        assertEquals(text, Files.readString(file))
+    }
+
+    @Test fun qualifiedMenuAndProfessionPreserveFactoryAndNamespace() =
+        catalogRoute(qualifiedCatalog, listOf(11, 13))
+
+    @Test fun qualifiedInitializerTokensRetainCommentsTabsAndCrlf() {
+        val text = qualifiedCatalog.replace("    private static final String DOMAIN = \"orchard\";\n", "")
+            .replace("        DeferredRegister.create", "\tDeferredRegister.create")
+            .replace(", DOMAIN);", ", /* domain */ \"other\"); // CONTAINERS and PROFESSIONS")
+            .replace("ForgeRegistries.", "ForgeRegistries /* native */ .")
+        catalogRoute(text.replace("\n", "\r\n"), listOf(10, 12))
+    }
+
+    @Test fun computedDomainOrASecondFactoryNeverChangesTheFirstField() {
+        for (arg in listOf("DOMAIN.trim()", "owner.MOD_ID", "id()", "(DOMAIN)")) {
+            holdCatalog(qualifiedCatalog.replace("PROFESSIONS, DOMAIN", "PROFESSIONS, $arg"))
+        }
+        holdCatalog(qualifiedCatalog.replace("DeferredRegister.create(ForgeRegistries.PROFESSIONS",
+            "Other.create(ForgeRegistries.PROFESSIONS"))
+        holdCatalog(qualifiedCatalog.replace("ForgeRegistries.PROFESSIONS", "ForgeRegistries.Keys.VILLAGER_PROFESSIONS"))
+        holdCatalog(qualifiedCatalog.replace("final String DOMAIN", "String DOMAIN"))
+    }
+
+    @Test fun bothCatalogPayloadsRequireTheExactNativeType() {
+        for ((from, to) in listOf(
+            "MenuType<?>" to "MenuType",
+            "MenuType<?>" to "MenuType<? extends Widget>",
+            "<VillagerProfession> WORK" to "<MenuType<?>> WORK",
+            "DeferredRegister<VillagerProfession> WORK" to "Object WORK",
+            "net.minecraft.world.inventory.MenuType" to "local.MenuType",
+            "net.minecraft.world.entity.npc.VillagerProfession" to "other.VillagerProfession",
+        )) {
+            assertTrue(from in qualifiedCatalog)
+            holdCatalog(qualifiedCatalog.replace(from, to))
+        }
+    }
+
+    @Test fun localOrInheritedOwnersCannotResolveCatalogRegisters() {
+        holdCatalog(qualifiedCatalog.replace("class CatalogRegisters", "class CatalogRegisters extends Parent"))
+        holdCatalog(qualifiedCatalog.replace("class CatalogRegisters", "class CatalogRegisters<ForgeRegistries>"))
+        holdCatalog(qualifiedCatalog.replace("String DOMAIN", "String ForgeRegistries"))
+        holdCatalog(qualifiedCatalog.replace("String DOMAIN", "String DeferredRegister"))
+        holdCatalog(qualifiedCatalog.replace("public final class", "import static local.Names.*;\npublic final class"))
+        holdCatalog(qualifiedCatalog.replace("public final class", "class Another {}\npublic final class"))
+    }
+
+    @Test fun generatedNativeOwnerLeavesBothQualifiedInitializersAlone() {
+        val file = project.resolve("src/generated/java/net/minecraft/world/entity/npc/VillagerProfession.java")
+        val definition = "package net.minecraft.world.entity.npc; public class VillagerProfession {}"
+        Files.createDirectories(file.parent)
+        Files.writeString(file, definition)
+        holdCatalog(qualifiedCatalog)
+        assertEquals(definition, Files.readString(file))
+    }
+
+    @Test fun unqualifiedOrForeignCatalogExpressionsHaveNoQualifiedEdits() {
+        val pass = ForgeRegistryFieldRenames().withOrdinaryImports(ProjectCopy.PortOutput()).withQualifiedRegisters(true)
+        for (text in listOf(
+            qualifiedCatalog.replace("net.minecraftforge.registries.ForgeRegistries", "other.ForgeRegistries"),
+            qualifiedCatalog.replace("import net.minecraftforge.registries.ForgeRegistries;",
+                "import static net.minecraftforge.registries.ForgeRegistries.*;").replace("create(ForgeRegistries.", "create("),
+            qualifiedCatalog.replace("ForgeRegistries.CONTAINERS", "ForgeRegistries.Keys.CONTAINER_TYPES")
+                .replace("ForgeRegistries.PROFESSIONS", "ForgeRegistries.Keys.VILLAGER_PROFESSIONS"),
+        )) {
+            val file = write(text, "orchard/CatalogRegisters")
+            val check = pass.analyze(project)
+            assertEquals(check, pass.apply(project))
+            assertEquals(0, check.errorCount)
+            assertTrue(check.changes.isEmpty() && check.skipped.isEmpty() && check.acceptedMatches.isEmpty())
+            assertEquals(text, Files.readString(file))
+        }
+    }
+
+    @Test fun selectedProfilesAndNarrowerPassesDoNotAcquireCatalogOwnership() {
+        val file = write(qualifiedCatalog, "orchard/CatalogRegisters")
+        for (pass in listOf(
+            ForgeRegistryFieldRenames().withOrdinaryImports(ProjectCopy.PortOutput()).withQualifiedRegisters(false),
+            engine().withQualifiedRegisters(true),
+            ForgeRegistryFieldRenames(setOf("BLOCK_ENTITIES")).forCommonOutput(ProjectCopy.PortOutput()).withQualifiedRegisters(true),
+            ForgeRegistryFieldRenames(ForgeNamedResourceContracts("", registeredEntityNames = true)).withQualifiedRegisters(true),
+        )) {
+            val check = pass.analyze(project)
+            assertEquals(check, pass.apply(project))
+            assertEquals(0, check.errorCount)
+            assertTrue(check.changes.isEmpty() && check.skipped.isEmpty() && check.acceptedMatches.isEmpty())
+            assertEquals(qualifiedCatalog, Files.readString(file))
+        }
+    }
 }
