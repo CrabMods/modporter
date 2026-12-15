@@ -6284,7 +6284,13 @@ class Forge1192DatagenOutputBindingTest {
 
     @Test fun anInferredMetadataFactoryDoesNotConsumePartialTypeImports() {
         val source = nativeMetadataFactory(guarded())
-        blocked(inferMetadataFactory(source))
+        // An explicit native output is complete with a var generator: its
+        // import and declaration agree. An unused type import is not proof.
+        val mixed = inferMetadataFactory(source)
+        verifyInferredMetadata(mixed)
+        val unusedOutputImport = mixed.replace("PackOutput output =", "var output =")
+        assertTrue(mixed != unusedOutputImport && "import net.minecraft.data.PackOutput;" in unusedOutputImport)
+        blocked(unusedOutputImport)
         blocked(inferredMetadata(source).replace("DataGenerator factory =", "var factory ="))
         blocked(inferMetadataFactory(inferredMetadata(source)).replace(
             "import net.minecraftforge.data.event.GatherDataEvent;", "import sample.GatherDataEvent;"))
@@ -6774,8 +6780,11 @@ class Forge1192DatagenOutputBindingTest {
     }
 
     @Test fun mixedMetadataDoesNotRelocateConditionalConstruction() {
-        for (source in listOf(guarded(), guardAll(guarded())))
-            blocked(inferMetadataFactory(nativeMetadataFactory(source)))
+        for (source in listOf(guarded(), guardAll(guarded()))) {
+            val mixed = inferMetadataFactory(nativeMetadataFactory(source))
+            verifyInferredMetadata(mixed)
+            blocked(mixed.replace("event.includeServer()", "!event.includeServer()"))
+        }
     }
 
     @Test fun mixedMetadataRequiresAClosedOwnerAndTheExactOutputImport() {
@@ -6845,8 +6854,11 @@ class Forge1192DatagenOutputBindingTest {
 
     @Test fun providerInferenceDoesNotChangeTheConditionalRegistrationContract() {
         for (input in listOf(guarded(), guardAll(guarded()))) {
-            blocked(inferPackWriter(input))
-            blocked(inferPackWriter(inferredMetadata(inferMetadataFactory(nativeMetadataFactory(input)))))
+            verifyPackWriter(input)
+            checkFactory(inferPackWriter(input))
+            val wrongPredicate = input.replace("event.includeServer()", "event.includeClient()")
+            blocked(inferPackWriter(wrongPredicate))
+            blocked(inferPackWriter(inferredMetadata(inferMetadataFactory(nativeMetadataFactory(wrongPredicate)))))
         }
     }
 
@@ -6869,6 +6881,196 @@ class Forge1192DatagenOutputBindingTest {
         val build = root.resolve("build.gradle")
         build.writeText(build.readText() + "sourceSets.main.java.srcDir 'extra/java'\n")
         blocked(input)
+    }
+
+    private fun checkWriterPosition(typed: String, block: Boolean, full: Boolean) {
+        val from = if (full) inferMetadataFactory(nativeMetadataFactory(inferredMetadata(typed))) else typed
+        val source = inferPackWriter(from)
+        val file = java("Register", source)
+        val passes = listOf(Forge1192PackMetadata, Forge1192DataProviders)
+        val plan = Pipeline(passes, dryRun = true).run(root)
+        assertEquals(source, file.readText())
+        assertEquals(0, plan.totalErrors, plan.toString())
+        assertEquals(listOf(1, 0), plan.passResults.map { it.changeCount })
+        assertEquals(plan.passResults, Pipeline(passes).run(root).passResults)
+        val actual = file.readText()
+        val receiver = if (full) "factory" else "gen"
+        val gate = "if (event.includeServer())"
+        val call = "$receiver.addProvider(true, meta);"
+        val writer = "new net.minecraft.data.DataProvider()"
+        val description = "packDescription = Component.translatable"
+        val lookup = "$receiver.getOutputFolder()"
+        val sequence = if (block) listOf("$gate {", writer, description, lookup, "$call\n        }\n    }")
+            else listOf(writer, description, lookup, "$gate $call")
+        assertTrue(sequence.all { token -> actual.indexOf(token) >= 0 && actual.indexOf(token) == actual.lastIndexOf(token) })
+        assertTrue(sequence.map { actual.indexOf(it) }.zipWithNext().all { (a, b) -> a < b }, actual)
+        assertEquals(1, actual.lines().count { "includeServer(" in it })
+        assertEquals(1, actual.lines().count { "addProvider(" in it })
+        assertTrue("PackOutput" !in actual && "PackMetadataGenerator" !in actual)
+        assertEquals(0, Pipeline(passes, dryRun = true).run(root).totalChanges)
+        assertEquals(actual, file.readText())
+    }
+
+    @Test fun varMetadataRegistrationRemainsAfterUnconditionalWriterConstruction() {
+        checkWriterPosition(guarded().replace("Component.literal", "Component.translatable"), false, false)
+    }
+
+    @Test fun varMetadataConstructionStaysInsideTheServerBlock() {
+        checkWriterPosition(guardAll(guarded()).replace("Component.literal", "Component.translatable"), true, false)
+    }
+
+    @Test fun inferredMetadataRootsPreserveAnOuterWriterAndATerminalGate() {
+        checkWriterPosition(guarded().replace("Component.literal", "Component.translatable"), false, true)
+    }
+
+    @Test fun allVarRootsDoNotMoveAConditionalWriter() {
+        checkWriterPosition(guardAll(guarded()).replace("Component.literal", "Component.translatable"), true, true)
+    }
+
+    @Test fun conditionalWriterInferenceDoesNotInventASecondBranch() {
+        blocked(inferPackWriter(guarded()).replace(registration, "$registration else return;"))
+        val input = inferPackWriter(guardAll(guarded()))
+        val end = "gen.addProvider(true, meta);\n        }"
+        assertTrue(end in input)
+        blocked(input.replace(end, "$end else return;"))
+    }
+
+    @Test fun theGuardCannotHideAnotherReadOfTheMetadataRoot() {
+        for (input in listOf(guarded(), guardAll(guarded()))) {
+            val source = inferPackWriter(input)
+            for (read in listOf("Object other = output;", "java.util.function.Supplier<String> keep = output::toString;")) {
+                val line = "        PackOutput output = gen.getPackOutput();"
+                assertTrue(line in source)
+                blocked(source.replace(line, "$line\n        $read"))
+            }
+        }
+    }
+
+    @Test fun varMetadataDoesNotWeakenTheGateOrItsCall() {
+        val input = inferPackWriter(guarded())
+        for (selector in listOf("!event.includeServer()", "event.includeClient()", "enabled()", "other.includeServer()"))
+            blocked(input.replace("event.includeServer()", selector))
+        blocked(input.replace("addProvider(true,", "addProvider(false,"))
+        blocked(input.replace("gen.addProvider", "next.addProvider"))
+    }
+
+    @Test fun guardedInferredMetadataRejectsSpecializedCallsAndNonIsolatedStatements() {
+        val input = inferPackWriter(guarded())
+        blocked(input.replace("Component.literal", "Component.<String>literal"))
+        blocked(input.replace("meta.add(", "meta.<String>add("))
+        blocked(input.replace("var meta =", "touch(); var meta ="))
+        blocked(input.replace("var meta =", "var /* retained */ meta ="))
+    }
+
+    @Test fun guardedInferenceStillRequiresTheOriginalGeneratorProof() {
+        for (input in listOf(guarded(), guardAll(guarded()))) {
+            val source = inferPackWriter(input)
+            val mixed = inferMetadataFactory(nativeMetadataFactory(source))
+            verifyInferredMetadata(mixed)
+            blocked(mixed.replace("event.getGenerator()", "other.getGenerator()"))
+            held(Forge1192PackMetadata, source.replace("        PackOutput output", "        gen = next;\n        PackOutput output"))
+        }
+    }
+
+    @Test fun aGuardedInferredProviderDoesNotUseAnUnprovedWriterNamespace() {
+        val input = inferPackWriter(guardAll(guarded()))
+        java("Marker", "package sample; @interface Override {}")
+        blocked(input)
+    }
+
+    private fun mixedServer(block: Boolean): String {
+        val text = if (block) guardAll(guarded()) else guarded()
+        return inferMetadataFactory(nativeMetadataFactory(text))
+    }
+
+    private fun verifyMixedServer(block: Boolean, translated: Boolean) {
+        val text = mixedServer(block)
+        val source = if (translated) text.replace("Component.literal", "Component.translatable") else text
+        verifyPackWriter(source)
+        val result = root.resolve("src/main/java/sample/Register.java").readText()
+        val make = "new net.minecraft.data.DataProvider()"
+        val gate = "if (event.includeServer())"
+        val add = "factory.addProvider(true, meta);"
+        val pack = "packDescription = Component." + (if (translated) "translatable" else "literal")
+        val path = "() -> factory.getOutputFolder()"
+        val order = if (block) listOf("$gate {", make, pack, path, "$add\n        }\n    }")
+            else listOf(make, pack, path, "$gate $add")
+        assertTrue(order.all { result.indexOf(it) >= 0 && result.indexOf(it) == result.lastIndexOf(it) }, result)
+        assertTrue(order.map { result.indexOf(it) }.zipWithNext().all { (a, b) -> a < b })
+        assertEquals(1, result.lines().count { "includeServer(" in it })
+        assertEquals(1, result.lines().count { "addProvider(" in it })
+        assertTrue("var factory = event.getGenerator();" in result && "PackOutput" !in result)
+    }
+
+    @Test fun aMixedServerCallDoesNotMoveConstructionIntoTheGuard() {
+        verifyMixedServer(block = false, translated = false)
+    }
+
+    @Test fun aMixedServerBlockDoesNotConstructBeforeTheGuard() {
+        verifyMixedServer(block = true, translated = false)
+    }
+
+    @Test fun mixedServerMetadataPreservesTheTranslatableFactory() {
+        verifyMixedServer(block = false, translated = true)
+        verifyMixedServer(block = true, translated = true)
+    }
+
+    @Test fun mixedServerMetadataDoesNotBroadenThePredicateOrTheRegistration() {
+        for (source in listOf(mixedServer(false), mixedServer(true))) {
+            for (predicate in listOf("event.includeServer() && event.includeClient()", "event.includeClient()", "other.includeServer()"))
+                blocked(source.replace("event.includeServer()", predicate))
+            blocked(inferPackWriter(source).replace("addProvider(true,", "addProvider(false,"))
+            blocked(source.replace("factory.addProvider", "other.addProvider"))
+        }
+    }
+
+    @Test fun mixedServerMetadataRejectsAnElseOrAnExtraStatement() {
+        val call = mixedServer(false)
+        val line = "factory.addProvider(true, meta);"
+        blocked(call.replace(line, "$line else return;"))
+        blocked(inferPackWriter(mixedServer(true)).replace(line, "$line observe();"))
+    }
+
+    @Test fun mixedServerMetadataRequiresTheEventGeneratorAndOriginalOutput() {
+        for (source in listOf(mixedServer(true), inferPackWriter(mixedServer(false)))) {
+            blocked(source.replace("event.getGenerator()", "other.getGenerator()"))
+            blocked(source.replace("factory.getPackOutput()", "other.getPackOutput()"))
+            blocked(source.replace("import net.minecraft.data.PackOutput;", "import sample.PackOutput;"))
+        }
+    }
+
+    @Test fun mixedServerMetadataCannotDropAnotherReadOrGetter() {
+        val line = "        PackOutput output = factory.getPackOutput();"
+        for (source in listOf(mixedServer(false), inferPackWriter(mixedServer(true)))) {
+            assertTrue(line in source)
+            for (read in listOf("Object keep = output;", "java.util.function.Supplier<String> keep = output::toString;",
+                "Object other = factory.getPackOutput();"))
+                blocked(source.replace(line, "$line\n        $read"))
+        }
+    }
+
+    @Test fun aGuardCannotRescueAReboundMixedFactory() {
+        val line = "        PackOutput output = factory.getPackOutput();"
+        for (source in listOf(mixedServer(true), inferPackWriter(mixedServer(false)))) {
+            assertTrue(line in source)
+            for (write in listOf("((factory)) = null;", "event = null;"))
+                held(Forge1192PackMetadata, source.replace(line, "$line\n        $write"))
+        }
+    }
+
+    @Test fun mixedServerMetadataKeepsThePlainCallAndSingleDeclarationProof() {
+        val source = mixedServer(false)
+        blocked(source.replace("Component.literal", "Component.<String>literal"))
+        blocked(source.replace("meta.add(", "meta.<String>add("))
+        blocked(source.replace("factory.addProvider(", "factory.<String>addProvider("))
+        blocked(source.replace("new PackMetadataGenerator(output);", "new PackMetadataGenerator(output), other[] = null;"))
+    }
+
+    @Test fun mixedServerMetadataDoesNotAssumeNativeDispatchAcrossAProjectOverride() {
+        val input = mixedServer(true)
+        java("MeasuredEvent", measuredLootEvent)
+        clientSelectionHeld(input, Forge1192PackMetadata)
+        clientSelectionHeld(inferPackWriter(input), Forge1192PackMetadata)
     }
 
     private fun preserveFormatReceiver(source: String) {
@@ -7033,5 +7235,110 @@ class Forge1192DatagenOutputBindingTest {
 
     @Test fun anUnrelatedIdentifierStillAllowsTheAnonymousWriter() {
         writerSignature(guardedFormatLookup(argumentWithOwner(), "network"), "")
+    }
+
+    @Test fun aConditionalVarMetadataWriterCannotDiscardAnInstanceMapCall() {
+        val source = inferPackWriter(inferMetadataFactory(nativeMetadataFactory(inferredMetadata(guarded()))))
+        preserveFormatReceiver(guardedFormatLookup(source))
+    }
+
+    @Test fun aMixedMetadataBlockPreservesTheOriginalFormatReceiver() {
+        preserveFormatReceiver(guardedFormatLookup(inferPackWriter(mixedServer(true))))
+    }
+
+    @Test fun aConditionalVarWriterCannotCaptureTheVersionNamespace() {
+        val source = inferPackWriter(inferMetadataFactory(nativeMetadataFactory(inferredMetadata(guarded()))))
+        cannotQualifyFormatReads(source, "net")
+    }
+
+    @Test fun aMixedVarWriterCannotCaptureThePackNamespace() {
+        cannotQualifyFormatReads(inferPackWriter(mixedServer(true)), "com")
+    }
+
+    private fun patternDescription(
+        source: String, name: String = "Component", write: Boolean = true
+    ): String {
+        java("Captions", """
+            package sample;
+            public final class Captions {
+                int reads;
+                net.minecraft.network.chat.Component literal(String key) {
+                    reads++;
+                    return net.minecraft.network.chat.Component.literal(key);
+                }
+                net.minecraft.network.chat.Component translatable(String key) {
+                    reads++;
+                    return net.minecraft.network.chat.Component.translatable(key);
+                }
+            }
+        """)
+        val header = "static void gather(GatherDataEvent event) {"
+        assertTrue(header in source)
+        val condition = "if (!(choice instanceof Captions $name)) return;"
+        val replacement = if (write) "\n        $name = new Captions();" else ""
+        return source.replace(header, "static Object choice = new Captions();\n    $header\n        $condition$replacement")
+    }
+
+    private fun keepLocalDescription(text: String) {
+        val file = java("Register", text)
+        val original = Forge1192DatagenSourcePass.readSources(root)
+        val plan = Forge1192PackMetadata.analyze(root)
+        assertEquals(listOf("Unproved native pack metadata (mutable metadata description receiver): $file"), plan.errors)
+        assertTrue(plan.changes.isEmpty() && plan.fallbacks.isEmpty())
+        assertEquals(original, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(plan, Forge1192PackMetadata.apply(root))
+        assertEquals(original, Forge1192DatagenSourcePass.readSources(root))
+    }
+
+    @Test fun aDirectWriterCannotCaptureAnAssignedPatternReceiver() {
+        keepLocalDescription(patternDescription(argumentWithOwner()))
+    }
+
+    @Test fun translatedMetadataCannotCaptureAnAssignedPatternReceiver() {
+        keepLocalDescription(patternDescription(guarded().replace("Component.literal", "Component.translatable")))
+    }
+
+    @Test fun aGuardedVarWriterCannotCaptureAReassignedDescription() {
+        keepLocalDescription(patternDescription(inferPackWriter(guarded())))
+    }
+
+    @Test fun aMixedMetadataBlockCannotCaptureAReassignedDescription() {
+        keepLocalDescription(patternDescription(inferPackWriter(mixedServer(true))))
+    }
+
+    @Test fun aParenthesizedWriteAlsoPreventsDescriptionCapture() {
+        val source = patternDescription(mixedServer(false))
+        val enclosed = source.replace("Component = new Captions();", "(Component) = new Captions();")
+        assertTrue(enclosed != source)
+        keepLocalDescription(enclosed)
+    }
+
+    @Test fun anEffectivelyFinalDescriptionCanStillBeCaptured() {
+        verifyInferredMetadata(patternDescription(inferPackWriter(mixedServer(true)), write = false))
+    }
+
+    @Test fun aDifferentReassignedPatternDoesNotChangeTheDescription() {
+        writerSignature(patternDescription(argumentWithOwner(), "decor"), "")
+    }
+
+    @Test fun aPatternAssignmentInAnotherMethodDoesNotReachTheDescription() {
+        val method = "static void hint(Object o) { if (o instanceof String Component) Component = null; }"
+        writerSignature(argumentWithOwner(method), "")
+    }
+
+    @Test fun aPatternWriteConfinedToAnotherBlockDoesNotReachTheDescription() {
+        val statement = "{ if (new Object() instanceof String Component) Component = null; }"
+        val source = argumentWithOwner()
+        val header = "static void gather(GatherDataEvent event) {"
+        assertTrue(header in source)
+        writerSignature(source.replace(header, "$header\n        $statement"), "")
+    }
+
+    @Test fun aPositivePatternArmDoesNotCaptureTheFollowingDescription() {
+        val arm = "if (new Object() instanceof String Component) Component = null;"
+        val source = argumentWithOwner()
+        val header = "static void gather(GatherDataEvent event) {"
+        assertTrue(header in source)
+        writerSignature(source.replace(header, "$header\n        $arm"), "")
     }
 }

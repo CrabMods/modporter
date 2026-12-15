@@ -6,9 +6,12 @@ import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.expr.AssignExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.TypePatternExpr
+import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.stmt.IfStmt
 import com.github.javaparser.ast.type.TypeParameter
@@ -162,12 +165,13 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
             val flag = register.arguments[0]
             // A selector argument does not guard construction. Keep the call even
             // when the selector is false, with the original invocation order.
-            // A var generator with explicit PackOutput is a separate direct-call
-            // proof. Do not relax the existing conditional registration contract.
-            if (inferredProvider && guard != null)
-                return reject("direct registration for inferred metadata provider")
-            if (!inferred && inferredGenerator && guard != null)
-                return reject("direct registration for inferred metadata generator")
+            // The mixed factory proof fixes the generator before this point.
+            // Keep plain calls for it and for an inferred provider; the exact
+            // server guard below still determines when construction happens.
+            val mixedFactory = inferredGenerator && !inferred
+            if ((inferredProvider || mixedFactory) && guard != null && (section.scope.isPresent || section.typeArguments.isPresent ||
+                    add.typeArguments.isPresent || desc.typeArguments.isPresent))
+                return reject("plain guarded metadata writer")
             val inferredCall = inferredRegistration && guard == null
             val condition = flag.isBooleanLiteralExpr || (flag as? MethodCallExpr)?.let {
                 val scope = it.scope.orElse(null)
@@ -257,6 +261,31 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
                     method.findAll(TypeDeclaration::class.java).any { matches(it.nameAsString) } ||
                     method.findAll(com.github.javaparser.ast.expr.TypePatternExpr::class.java).any { matches(it.nameAsString) }
             }
+            // The literal call is kept, but it becomes an initializer of the
+            // anonymous provider. Unlike the original expression, it cannot
+            // capture a reassigned pattern variable as its receiver.
+            val receiverName = (desc.scope.orElse(null) as? NameExpr)?.nameAsString
+                ?: return reject("literal component receiver")
+            fun descriptionName(value: String) =
+                value.filterNot(Character::isIdentifierIgnorable) == receiverName
+            val localDescription = method.findAll(TypePatternExpr::class.java).any { pattern ->
+                if (!descriptionName(pattern.nameAsString)) return@any false
+                // A nested block (including a sibling method or local class)
+                // cannot introduce a name in the enclosing statement list.
+                var enclosing = pattern.parentNode.orElse(null)
+                // A positive instanceof arm without else has an unbound
+                // false path, so this name ends with that arm.
+                val direct = enclosing?.parentNode?.orElse(null)
+                if (direct is IfStmt && direct.condition === enclosing && !direct.elseStmt.isPresent)
+                    return@any false
+                while (enclosing != null && enclosing !is BlockStmt) enclosing = enclosing.parentNode.orElse(null)
+                enclosing === method.body.orElse(null)
+            }
+            if (localDescription && method.findAll(AssignExpr::class.java).any { write ->
+                    var target = write.target
+                    while (target.isEnclosedExpr) target = target.asEnclosedExpr().inner
+                    target is NameExpr && descriptionName(target.nameAsString)
+                }) return reject("mutable metadata description receiver")
             if (mayHideReceiver("PackMetadataSection")) return reject("metadata section receiver binding")
             if (mayHideReceiver("Map", "PackType", "SharedConstants")) return reject("metadata format receiver binding")
             // The package roots in the writer's two format expressions are
