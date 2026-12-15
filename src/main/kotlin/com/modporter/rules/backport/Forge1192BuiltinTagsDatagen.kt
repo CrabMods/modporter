@@ -524,7 +524,8 @@ internal object Forge1192BuiltinTagsDatagen : Forge1192DatagenSourcePass {
                 if (out.type.isVarType) {
                     // An inferred pair has already checked the same two edges.
                     if (bindings.size == 1) {
-                        val dispatch = outputDispatch(root)
+                        val dispatch = Forge1192DatagenOutputBinding.outputConflict(
+                            root, providers.singleOrNull()?.name, u.ast)
                         if (dispatch != null) return reject(u.path, "preserve generator dispatch: $dispatch")
                     }
                     val declaration = out.parentNode.orElse(null)?.parentNode?.orElse(null) as? ExpressionStmt

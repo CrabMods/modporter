@@ -5859,4 +5859,96 @@ class Forge1192DatagenOutputBindingTest {
         kotlin.test.assertFailsWith<IllegalArgumentException> { Forge1192GroovyLayout.dependencyLines(script, 0) }
         assertTrue(!Forge1192GroovyLayout.standardJavaRoots(script + "apply from: 'more.gradle'\n"))
     }
+
+    @Test fun anInferredStaticTagWithAnIndependentTestMatchesTheTypedTree() {
+        val other = witness(independentWitness)
+        assertEquals(moveFluid(typedFluid), moveFluid(shortFluid))
+        assertEquals(independentWitness, other.readText())
+        assertTrue(!Forge1192DatagenOutputBinding.defaultLauncher(root))
+    }
+
+    @Test fun anInferredSoundWithAnIndependentTestMatchesTheTypedTree() {
+        val other = witness(independentWitness)
+        val pass = Forge1192SoundDefinitionsDatagen
+        fun transfer(source: String): Map<Path, String> {
+            val writer = chimes()
+            val file = java("Register", source)
+            val before = Forge1192DatagenSourcePass.readSources(root)
+            val dry = pass.analyze(root)
+            assertEquals(0, dry.errorCount, dry.toString())
+            assertEquals(2, dry.changeCount)
+            assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+            assertEquals(dry, pass.apply(root))
+            assertEquals(before.getValue(writer).replace("PackOutput", "DataGenerator"), writer.readText())
+            assertEquals(inferredClient(soundLauncher).replace("var pack = producer.getPackOutput();", "")
+                .replace("Chimes(pack,", "Chimes(producer,"), file.readText())
+            assertEquals(independentWitness, other.readText())
+            return Forge1192DatagenSourcePass.readSources(root)
+        }
+        assertEquals(transfer(soundLauncher), transfer(inferredClient(soundLauncher)))
+    }
+
+    @Test fun theInferredSoundRootCannotDiscardATestGeneratorOverride() {
+        val other = witness(measuredClientEvent, "src/test/java/sample/MeasuredEvent.java")
+        chimes()
+        inferredBlocked(inferredClient(soundLauncher), Forge1192SoundDefinitionsDatagen)
+        assertEquals(measuredClientEvent, other.readText())
+    }
+
+    @Test fun theInferredTagRootCannotDiscardATestLookupOverride() {
+        val other = witness(measuredEvent, "src/test/java/sample/MeasuredEvent.java")
+        defaultBuild()
+        fluidWriter()
+        inferredBlocked(shortFluid, Forge1192BuiltinTagsDatagen)
+        assertEquals(measuredEvent, other.readText())
+    }
+
+    @Test fun aTestReadOfTheInferredProviderIsStillAContractUse() {
+        val code = "package sample; class Fixture { Chimes writer; }"
+        val other = witness(code)
+        chimes()
+        inferredBlocked(inferredClient(soundLauncher), Forge1192SoundDefinitionsDatagen)
+        assertEquals(code, other.readText())
+    }
+
+    @Test fun testOwnershipStillIncludesTheActualProviderAncestor() {
+        val text = "package net.minecraftforge.common.data; class SoundDefinitionsProvider {}"
+        val other = witness(text, "src/test/java/net/minecraftforge/common/data/SoundDefinitionsProvider.java")
+        chimes()
+        inferredBlocked(inferredClient(soundLauncher), Forge1192SoundDefinitionsDatagen)
+        assertEquals(text, other.readText())
+    }
+
+    @Test fun unrelatedTestCodeDoesNotAdmitExtraDeclaredJavaRoots() {
+        val other = witness(independentWitness)
+        chimes()
+        val build = root.resolve("build.gradle")
+        build.writeText(build.readText() + "sourceSets.main.java.srcDir 'fixtures/java'\n")
+        inferredBlocked(inferredClient(soundLauncher), Forge1192SoundDefinitionsDatagen)
+        assertEquals(independentWitness, other.readText())
+    }
+
+    @Test fun testsCannotEnlargeTheInferredRegistrationLayout() {
+        witness(independentWitness)
+        chimes()
+        val build = root.resolve("build.gradle")
+        build.writeText(build.readText() + "sourceSets.main.resources {\n    srcDir 'src/generated/resources'\n}\n")
+        inferredBlocked(inferredClient(soundLauncher), Forge1192SoundDefinitionsDatagen)
+    }
+
+    @Test fun aSecondarySourceSetIsNotAConventionalTestWitness() {
+        val other = witness(independentWitness, "src/integration/java/sample/Fixture.java")
+        witness("package sample; class Other {}", "src/test/java/sample/Other.java")
+        defaultBuild()
+        fluidWriter()
+        inferredBlocked(shortFluid, Forge1192BuiltinTagsDatagen)
+        assertEquals(independentWitness, other.readText())
+    }
+
+    @Test fun theSharedSingleOutputContractHasNotChangedForLootWriters() {
+        val other = witness(independentWitness)
+        ledger()
+        inferredBlocked(inferredClient(lootLauncher), Forge1192LootModifierDatagen)
+        assertEquals(independentWitness, other.readText())
+    }
 }

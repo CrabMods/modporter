@@ -72,10 +72,13 @@ internal object Forge1192DatagenOutputBinding {
 
     // The census only covers src. Do not authorize the new route on an unexamined
     // source set, including one under build/ that an ordinary copy would omit.
-    fun defaultLauncher(root: Path): Boolean {
+    fun defaultLauncher(root: Path): Boolean = defaultLayout(root, includeTests = false)
+
+    private fun defaultLayout(root: Path, includeTests: Boolean): Boolean {
         val build = root.resolve("build.gradle")
         if (!Files.isRegularFile(build, NOFOLLOW_LINKS) || Files.exists(root.resolve("build.gradle.kts"), NOFOLLOW_LINKS) ||
-            !Forge1192GroovyLayout.singleProject(root) || !Forge1192JavaSources.closedRoot(root)) return false
+            !Forge1192GroovyLayout.singleProject(root) ||
+            (!includeTests && !Forge1192JavaSources.closedRoot(root))) return false
         val layout = try {
             Forge1192GroovyLayout.validated(Files.readString(build), 0)
         } catch (_: IllegalArgumentException) {
@@ -121,7 +124,8 @@ internal object Forge1192DatagenOutputBinding {
 
     fun closedInferredTagLauncher(
         root: Path, provider: CompilationUnit, launcher: CompilationUnit, creation: ObjectCreationExpr, sdk: Set<String>
-    ): Boolean = closedInferredLauncher(root, provider, launcher, creation, sdk, allowServerGate = true)
+    ): Boolean = closedInferredLauncher(root, provider, launcher, creation, sdk, allowServerGate = true,
+        includeTests = true)
 
     // Preserve the original call and construction under the very same guard.
     // This must be the immediate then statement, not a nested or delayed use.
@@ -373,8 +377,8 @@ internal object Forge1192DatagenOutputBinding {
     }
 
     // A test source is not a rewrite target, but it can override the getter
-    // or use the old constructor. Keep the closed-tree proof for inference
-    // and shared roots. Only one typed writer may use the read-only graph.
+    // or use the old constructor. Keep the strict graph for shared roots.
+    // A single writer may prove closure with read-only Java test witnesses.
     fun outputConflict(root: Path, writer: String? = null, launcher: CompilationUnit? = null): String? {
         if (!knownSourceRoots(root)) return "unproved Java source roots"
         val strict = generatorDispatch(root, true) ?: return null
@@ -613,7 +617,7 @@ internal object Forge1192DatagenOutputBinding {
         root: Path, provider: CompilationUnit, launcher: CompilationUnit, creation: ObjectCreationExpr,
         sdk: Set<String>, projection: (String) -> CompilationUnit?
     ): Boolean = closedInferredLauncher(root, provider, launcher, creation, sdk, allowServerGate = false,
-        projection = projection)
+        projection = projection, includeTests = true)
 
     // The whole transaction, including both surviving getters, may be inside
     // the server arm. Select actual AST nodes; do not unwrap or hoist code.
@@ -646,7 +650,7 @@ internal object Forge1192DatagenOutputBinding {
         root: Path, provider: CompilationUnit, launcher: CompilationUnit, creation: ObjectCreationExpr,
         sdk: Set<String>, allowServerGate: Boolean, typedArm: Boolean = false,
         projection: ((String) -> CompilationUnit?)? = null, clientBlock: BlockStmt? = null,
-        capturedBody: BlockStmt? = null
+        capturedBody: BlockStmt? = null, includeTests: Boolean = false
     ): Boolean {
         val writer = provider.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
         val owner = launcher.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
@@ -684,8 +688,18 @@ internal object Forge1192DatagenOutputBinding {
         if (launcher.imports.count { it.nameAsString == "net.minecraft.data.PackOutput" } != declarations ||
             launcher.findAll(ClassOrInterfaceType::class.java).count { it.nameAsString == "PackOutput" } != declarations)
             return false
-        return defaultLauncher(root) &&
-            Forge1192NativeOwnerCensus.conflict(root, sdk, closedJavaTree = true) == null
+        if (defaultLauncher(root))
+            return Forge1192NativeOwnerCensus.conflict(root, sdk, closedJavaTree = true) == null
+
+        // Only the dedicated single sound / static tag callers also prove the
+        // writer and both virtual edges again, after grouping all registrations.
+        // Keep the same Gradle shape; scan SDK ownership across all witnesses.
+        if (!includeTests || !defaultLayout(root, includeTests = true)) return false
+        val graph = Forge1192JavaSources.snapshotWithPeers(root) ?: return false
+        if (graph.keys.none { it.startsWith(root.resolve("src/test/java")) } ||
+            Forge1192NativeOwnerCensus.conflict(root, sdk) != null ||
+            outputConflict(root, writer.nameAsString, launcher) != null) return false
+        return Forge1192JavaSources.snapshotWithPeers(root) == graph
     }
 
     // Another call on the typed event returns a DataGenerator, not necessarily
