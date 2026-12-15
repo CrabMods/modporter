@@ -6981,4 +6981,57 @@ class Forge1192DatagenOutputBindingTest {
         val source = argumentWithOwner("static boolean isIndex(Object item) { return item instanceof java.util.Map<?, ?> Map && Map.isEmpty(); }")
         writerSignature(source, "")
     }
+
+    private fun cannotQualifyFormatReads(source: String, name: String) {
+        val input = guardedFormatLookup(source, name)
+        val file = java("Register", input)
+        val original = Forge1192DatagenSourcePass.readSources(root)
+        val plan = Forge1192PackMetadata.analyze(root)
+        assertEquals(listOf("Unproved native pack metadata (metadata package receiver binding): $file"), plan.errors)
+        assertTrue(plan.changes.isEmpty() && plan.fallbacks.isEmpty())
+        assertEquals(original, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(plan, Forge1192PackMetadata.apply(root))
+        assertEquals(original, Forge1192DatagenSourcePass.readSources(root))
+    }
+
+    @Test fun aLocalNetPatternWouldCaptureTheGeneratedVersionCall() {
+        cannotQualifyFormatReads(argumentWithOwner(), "net")
+    }
+
+    @Test fun aLocalComPatternWouldCaptureTheGeneratedFormatConstants() {
+        cannotQualifyFormatReads(directArgument("false"), "com")
+    }
+
+    @Test fun anInferredWriterCannotQualifyThroughALocalNetPattern() {
+        cannotQualifyFormatReads(inferPackWriter(directArgument("event.includeClient()")), "net")
+    }
+
+    @Test fun anInferredWriterCannotQualifyThroughALocalComPattern() {
+        cannotQualifyFormatReads(inferPackWriter(inferredMetadata(argumentMetadata())), "com")
+    }
+
+    @Test fun aGuardDoesNotHideTheGeneratedVersionReceiver() {
+        cannotQualifyFormatReads(guarded(), "net")
+    }
+
+    @Test fun aGuardedBlockDoesNotHideTheGeneratedFormatReceiver() {
+        cannotQualifyFormatReads(guardAll(guarded()), "com")
+    }
+
+    @Test fun javaAsAValueDoesNotChangeGeneratedTypeNames() {
+        writerSignature(guardedFormatLookup(argumentWithOwner(), "java"), "")
+    }
+
+    @Test fun aSiblingMethodHasIndependentPackageRoots() {
+        writerSignature(argumentWithOwner("static boolean has(Object obj) { return obj instanceof String net; }"), "")
+    }
+
+    @Test fun aPatternInAnotherClassIsNotAnEnclosingReceiver() {
+        val member = "static class Info { static boolean has(Object obj) { return obj instanceof String com; } }"
+        writerSignature(argumentWithOwner(member), "")
+    }
+
+    @Test fun anUnrelatedIdentifierStillAllowsTheAnonymousWriter() {
+        writerSignature(guardedFormatLookup(argumentWithOwner(), "network"), "")
+    }
 }

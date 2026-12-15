@@ -259,6 +259,10 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
             }
             if (mayHideReceiver("PackMetadataSection")) return reject("metadata section receiver binding")
             if (mayHideReceiver("Map", "PackType", "SharedConstants")) return reject("metadata format receiver binding")
+            // The package roots in the writer's two format expressions are
+            // resolved as values first, including captured pattern variables.
+            // java occurs only in type positions, not as an expression here.
+            if (mayHideReceiver("net", "com")) return reject("metadata package receiver binding")
             val prefix = if (guard == null && !inferredRegistration && gen.nameAsString !in generatedBindings)
                 directWriterPrefix(root, cls) ?: return reject("metadata writer type binding")
             else ""
