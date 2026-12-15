@@ -24,7 +24,7 @@ class NativeMappingReadTest {
 
         @Mod.EventBusSubscriber(modid = "orchard", bus = Mod.EventBusSubscriber.Bus.FORGE)
         public final class MappingAudit {
-            @SubscribeEvent
+            @SubscribeEvent(receiveCanceled = true)
             public static void missing(RegistryEvent.MissingMappings<Item> event) {
                 for (final RegistryEvent.MissingMappings.Mapping<Item> mapping : event.getAllMappings()) {
                     if (mapping.id >= 0 && !mapping.registry.containsKey(mapping.key)) {
@@ -45,7 +45,7 @@ class NativeMappingReadTest {
 
         @Mod.EventBusSubscriber(modid = "orchard", bus = Mod.EventBusSubscriber.Bus.FORGE)
         public final class MappingAudit {
-            @SubscribeEvent
+            @SubscribeEvent(receiveCanceled = true)
             public static void missing(net.minecraftforge.registries.MissingMappingsEvent event) {
                 for (final net.minecraftforge.registries.MissingMappingsEvent.Mapping<Item> mapping : event.getAllMappings(ForgeRegistries.Keys.ITEMS)) {
                     if (mapping.getId() >= 0 && !mapping.getRegistry().containsKey(mapping.getKey())) {
@@ -139,7 +139,38 @@ class NativeMappingReadTest {
         checkFile(before.replace("class MappingAudit", "class MappingAudit extends Parent"))
         checkFile(before.replace("net.minecraftforge.fml.common.Mod;", "other.Mod;"))
         checkFile(before.replace("net.minecraft.world.item.Item;", "other.Item;"))
-        checkFile(before.replace("@SubscribeEvent", "@SubscribeEvent(priority = Priority.HIGH)"))
+        checkFile(before.replace("@SubscribeEvent(receiveCanceled = true)", "@SubscribeEvent(priority = net.minecraftforge.eventbus.api.EventPriority.HIGH)"))
+    }
+
+    @Test fun ordinaryDeliveryNeedsAnExistingTrueLiteralForEveryRegistry() {
+        val subscribed = "@SubscribeEvent(receiveCanceled = true)"
+        for (name in listOf("Item", "Block", "EntityType<?>")) {
+            val payload = when (name) {
+                "Item" -> "net.minecraft.world.item.Item"
+                "Block" -> "net.minecraft.world.level.block.Block"
+                else -> "net.minecraft.world.entity.EntityType"
+            }
+            val source = before.replace("net.minecraft.world.item.Item", payload).replace("<Item>", "<" + name + ">")
+            for (listener in listOf("@SubscribeEvent", "@SubscribeEvent()", "@SubscribeEvent(receiveCanceled = false)",
+                "@SubscribeEvent(receiveCanceled = !false)", "@SubscribeEvent(receiveCanceled = true, priority = net.minecraftforge.eventbus.api.EventPriority.HIGH)")) {
+                val input = source.replace(subscribed, listener)
+                checkFile(input)
+                assertEquals(listOf("src/main/java/orchard/MappingAudit.java: unverified canceled-event delivery for " +
+                    "RegistryEvent.MissingMappings; subscribers unchanged"), pass.analyze(root).skipped)
+            }
+        }
+    }
+
+    @Test fun oneDefaultListenerKeepsTheEntireFileIncludingActionOnlyHandlers() {
+        val action = before.replace("mapping.id >= 0 && !mapping.registry.containsKey(mapping.key)", "true")
+        val afterAction = after.replace("mapping.getId() >= 0 && !mapping.getRegistry().containsKey(mapping.getKey())", "true")
+        checkFile(action, afterAction)
+        val marker = action.replace("@SubscribeEvent(receiveCanceled = true)", "@SubscribeEvent")
+        checkFile(marker)
+        val second = marker.substringAfter("public final class MappingAudit {").substringBeforeLast("}")
+            .replace("void missing(", "void second(")
+        checkFile(before.substringBeforeLast("}") + second + "}\n")
+        checkFile(action.replace("class MappingAudit", "class MappingAudit extends Parent"))
     }
 
     @Test fun onlyDirectReadsInTheCurrentExecutable() {
@@ -162,7 +193,9 @@ class NativeMappingReadTest {
         for (qualified in listOf(
             "net.minecraft.world.item.Item", "net.minecraftforge.event.RegistryEvent",
             "net.minecraftforge.registries.MissingMappingsEvent", "net.minecraftforge.registries.ForgeRegistries",
-            "net.minecraftforge.eventbus.api.SubscribeEvent", "net.minecraftforge.fml.common.Mod"
+            "net.minecraftforge.eventbus.api.SubscribeEvent", "net.minecraftforge.fml.common.Mod",
+            "net.minecraftforge.eventbus.api.Event", "net.minecraftforge.eventbus.api.GenericEvent",
+            "net.minecraftforge.eventbus.api.IGenericEvent", "net.minecraftforge.fml.event.IModBusEvent"
         )) {
             val declaration = "package " + qualified.substringBeforeLast('.') +
                 "; class " + qualified.substringAfterLast('.') + " {}"

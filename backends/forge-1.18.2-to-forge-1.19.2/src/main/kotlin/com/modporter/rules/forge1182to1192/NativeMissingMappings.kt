@@ -112,6 +112,24 @@ internal class NativeMissingMappings : Pass {
         return PassResult(name, changes, skipped = skipped)
     }
 
+    // GameData posts once per affected registry on the Forge bus. The new keyed
+    // iteration runs after EventBus dispatch: it cannot restore a notification
+    // skipped due to a prior cancellation on the transformed target event.
+    private fun requireDelivery(method: MethodDeclaration, unit: CompilationUnit, source: String,
+                                owners: Set<String>, payload: String) {
+        val flag = (method.annotations.singleOrNull() as? NormalAnnotationExpr)?.pairs?.singleOrNull()
+        if (flag == null || flag.nameAsString != "receiveCanceled" ||
+            !flag.value.isBooleanLiteralExpr || flag.value.toString() != "true")
+            throw Refusal("unverified canceled-event delivery for RegistryEvent.MissingMappings; subscribers unchanged")
+        if (hasUnprovedInheritedQualifier(method) ||
+            !unambiguousRoot(unit, source, owners, "net", true) ||
+            !unambiguousRoot(unit, source, owners, "SubscribeEvent", false) ||
+            listOf(old, target, subscribes, registries, payload, "net.minecraftforge.eventbus.api.Event",
+                "net.minecraftforge.eventbus.api.GenericEvent", "net.minecraftforge.eventbus.api.IGenericEvent",
+                "net.minecraftforge.fml.event.IModBusEvent").any { sourceOwnsQualifiedType(owners, it) })
+            throw Refusal("unproved stock missing-mappings subscription owner")
+    }
+
     // Stock GameData posts MissingMappings on the Forge bus in both versions. Both
     // ForgeRegistry factories build the base Mapping with the same registry and id.
     // The typed profile has its own proof contract; do not extend its surface here.
@@ -127,7 +145,7 @@ internal class NativeMissingMappings : Pass {
             as? NormalAnnotationExpr ?: throw Refusal()
         val mod = "net.minecraftforge.fml.common.Mod"
         requireShape(subscriber.pairs.singleOrNull { it.nameAsString == "bus" }?.value?.toString() ==
-            "Mod.EventBusSubscriber.Bus.FORGE" && method.annotations.singleOrNull()?.isMarkerAnnotationExpr == true)
+            "Mod.EventBusSubscriber.Bus.FORGE")
         requireShape(unit.findAll(SimpleName::class.java).none { it.identifier != it.identifier.javaLookupKey() })
         for (name in listOf(old, registries, payload, subscribes, mod)) {
             val imported = unit.imports.singleOrNull { it.name.identifier == name.substringAfterLast('.') }
@@ -244,6 +262,8 @@ internal class NativeMissingMappings : Pass {
                 if (unit.imports.any { it.isStatic && !it.isAsterisk && it.name.identifier == "ForgeRegistries" }) {
                     throw Refusal("explicit static import may shadow ForgeRegistries in the generated mapping key")
                 }
+                requireDelivery(method, unit, source,
+                    ordinaryOwners?.value ?: throw Refusal("missing-mappings subscription owner census unavailable"), qualified)
                 edits += edit(iterable, "${receiver.nameAsString}.getAllMappings(ForgeRegistries.Keys.$key)")
             } else {
                 val pos = offset(iterable.begin.orElseThrow())

@@ -40,7 +40,7 @@ class NativeMappingImportOwnerTest {
 
             @Mod.EventBusSubscriber(modid = "meadow", bus = Mod.EventBusSubscriber.Bus.FORGE)
             public final class Orchard {
-                @SubscribeEvent
+                @SubscribeEvent(receiveCanceled = true)
                 public static void missing(RegistryEvent.MissingMappings<Item> event) {
                     for (final RegistryEvent.MissingMappings.Mapping<Item> mapping : event.getAllMappings()) {
                         mapping.warn();
