@@ -59,8 +59,10 @@ internal class ForgeDataProviders : Pass {
         val skipped = mutableListOf<String>()
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17).setTabSize(1))
         val providerNames = DataProviderNameRisk()
+        val callbackUses = mutableSetOf<String>()
         val authoredOwners by lazy {
-            sourceDeclaredOwners(project, java, providerNames)?.mapTo(mutableSetOf()) { it.javaLookupKey() }
+            sourceOwnersWithCallbackUses(project, java, providerNames, callbackUses)
+                ?.mapTo(mutableSetOf()) { it.javaLookupKey() }
         }
         Files.walk(java).use { files ->
             for (file in files.sorted().toList()) {
@@ -94,6 +96,8 @@ internal class ForgeDataProviders : Pass {
                 }
                 val stableEscapes by lazy { ForgeJavaLexicalLayout.stableEscapeLayout(text, unit) }
                 val unstableProviderName by lazy { providerNames.holds(unit) }
+                val holdGather by lazy { unverifiedGatherDelivery(unit, text, authoredOwners, callbackUses) }
+                var deliveryReported = false
                 for (method in unit.findAll(MethodDeclaration::class.java)) {
                     val body = method.body.orElse(null) ?: continue
                     val shadowed = body.findAll(Parameter::class.java).map { it.nameAsString }.toSet() +
@@ -231,6 +235,13 @@ internal class ForgeDataProviders : Pass {
                         if (unstableProviderName) {
                             skipped += "${project.relativize(file)}:${call.begin.orElseThrow().line}: " +
                                 "43.x can read an authored provider getName earlier; scheduling group unchanged"
+                            continue
+                        }
+                        if (alias != null && holdGather) {
+                            if (!deliveryReported) {
+                                skipped += "${project.relativize(file)}: unverified canceled-event delivery for GatherDataEvent; alias scheduling unchanged"
+                                deliveryReported = true
+                            }
                             continue
                         }
                         val position = call.arguments.single().begin.orElseThrow()

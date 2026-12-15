@@ -18,11 +18,16 @@ class OrdinaryCallbackOutputTest {
         package sky;
         import net.minecraftforge.forge.event.lifecycle.GatherDataEvent;
 
-        final class LanternSource {
+        import net.minecraftforge.eventbus.api.SubscribeEvent;
+        import net.minecraftforge.fml.common.Mod;
+
+        @Mod.EventBusSubscriber(modid = "sky", bus = Mod.EventBusSubscriber.Bus.MOD)
+        public final class LanternSource {
             private static int seen;
 
+            @SubscribeEvent(receiveCanceled = true)
             public static void collect(GatherDataEvent event) {
-                if (event != null) seen++;
+                if (event.includeClient()) seen++;
             }
         }
     """.trimIndent()

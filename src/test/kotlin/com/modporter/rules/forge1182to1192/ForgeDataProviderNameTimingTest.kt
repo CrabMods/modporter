@@ -17,8 +17,12 @@ class ForgeDataProviderNameTimingTest {
         package demo;
         import net.minecraft.data.DataGenerator;
         import net.minecraftforge.forge.event.lifecycle.GatherDataEvent;
-        final class Registry {
-            static void schedule(GatherDataEvent event) {
+        import net.minecraftforge.eventbus.api.SubscribeEvent;
+        import net.minecraftforge.fml.common.Mod;
+        @Mod.EventBusSubscriber(modid = "demo", bus = Mod.EventBusSubscriber.Bus.MOD)
+        public final class Registry {
+            @SubscribeEvent(receiveCanceled = true)
+            public static void schedule(GatherDataEvent event) {
                 DataGenerator g = event.getGenerator();
                 if (g.getClass() != DataGenerator.class) return;
                 if (event.includeClient()) {
@@ -241,7 +245,7 @@ class ForgeDataProviderNameTimingTest {
             }
         """.trimIndent())
         val input = use.replace("new Words(g)", "source(g)")
-            .replace("static void schedule", "static Plain source(DataGenerator g) { return new Plain(g); }\n    static void schedule")
+            .replace("    @SubscribeEvent", "    static Plain source(DataGenerator g) { return new Plain(g); }\n    @SubscribeEvent")
         val path = write("src/main/java/demo/Registry.java", input)
         val providers = ForgeDataProviders().apply(project)
         assertTrue(providers.skipped.isEmpty())

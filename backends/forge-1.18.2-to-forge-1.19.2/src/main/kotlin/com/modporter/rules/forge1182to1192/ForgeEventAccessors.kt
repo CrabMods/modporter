@@ -271,8 +271,10 @@ internal class ForgeEventAccessors private constructor(
         val providerNames = DataProviderNameRisk()
         val notifications = listOfNotNull(levelNotifications, chunkNotifications)
         val receivers = AuthoredReceivers(departure, notifications)
+        val callbackUses = mutableSetOf<String>()
         val ownerCensus by lazy {
-            inspectSourceOwners(project, java, providerNames, receivers::collect)?.mapTo(mutableSetOf()) { it.javaLookupKey() }
+            sourceOwnersWithCallbackUses(project, java, providerNames, callbackUses, receivers::collect)
+                ?.mapTo(mutableSetOf()) { it.javaLookupKey() }
         }
         val optInCallbacks = listOfNotNull(inputKey, inputScroll, departure) + notifications
         Files.walk(java).use { files ->
@@ -510,6 +512,11 @@ internal class ForgeEventAccessors private constructor(
                             skipped += "${project.relativize(file)}: provider getName evaluation order is not stable; event import unchanged"
                             continue
                         }
+                        if (boundEdits.isNotEmpty() && api.old == "GatherDataEvent" &&
+                            unverifiedGatherDelivery(unit, text, ownerCensus, callbackUses)) {
+                            skipped += "${project.relativize(file)}: unverified canceled-event delivery for GatherDataEvent; event import unchanged"
+                            continue
+                        }
                         fileEdits.addAll(boundEdits)
                         changes.addAll(boundChanges)
                     } catch (failure: Refusal) {
@@ -524,6 +531,89 @@ internal class ForgeEventAccessors private constructor(
         }
         return PassResult(name, changes, skipped = skipped)
     }
+}
+
+// Negative evidence from the same decoded main/generated Java units as the
+// owner census. A public subscriber may also be registered through a method
+// reference, or called by a lambda whose own delivery flag defaults to false.
+// Names can conservatively hold an edit, never authorize one. A literal null
+// argument cannot forward the live event; other single arguments are unknown.
+@JvmSynthetic
+internal fun sourceOwnersWithCallbackUses(
+    project: Path, root: Path, providerNames: DataProviderNameRisk,
+    uses: MutableSet<String>, collect: ((CompilationUnit) -> Unit)? = null,
+): Set<String>? = inspectSourceOwners(project, root, providerNames) { unit ->
+    collect?.invoke(unit)
+    for (ref in unit.findAll(MethodReferenceExpr::class.java)) {
+        if (ref.identifier != "new") uses += ref.identifier.javaLookupKey()
+    }
+    for (call in unit.findAll(MethodCallExpr::class.java)) {
+        val argument = call.arguments.singleOrNull() ?: continue
+        if (!argument.isNullLiteralExpr) uses += call.nameAsString.javaLookupKey()
+    }
+}
+
+// GatherData is delivered once per mod, but earlier listeners in that mod can
+// still cancel the same transformed event. A later addProvider(true, ...) only
+// controls scheduling after delivery. Decide on the original import group in
+// both passes so a held listener cannot get a partial alias rewrite.
+internal fun unverifiedGatherDelivery(
+    unit: CompilationUnit, text: String, owners: Set<String>?, callbackUses: Set<String>,
+): Boolean {
+    val old = "net.minecraftforge.forge.event.lifecycle.GatherDataEvent"
+    if (unit.imports.none { !it.isStatic && !it.isAsterisk && it.nameAsString == old }) return false
+    val callbacks = unit.findAll(MethodDeclaration::class.java).filter { method ->
+        val type = method.parameters.singleOrNull()?.type as? ClassOrInterfaceType
+        type?.nameWithScope?.javaLookupKey() == "GatherDataEvent"
+    }
+    // A helper with several arguments cannot itself be the one-event listener.
+    if (callbacks.isEmpty()) return false
+    val mod = "net.minecraftforge.fml.common.Mod"
+    val subscribe = "net.minecraftforge.eventbus.api.SubscribeEvent"
+    if (owners == null || listOf(old, "net.minecraftforge.data.event.GatherDataEvent", mod, subscribe,
+            "net.minecraftforge.fml.event.IModBusEvent", "net.minecraftforge.eventbus.api.Event")
+            .any { sourceOwnsQualifiedType(owners, it) }) return true
+    for (qualified in listOf(old, mod, subscribe)) {
+        val simple = qualified.substringAfterLast('.')
+        val imported = unit.imports.singleOrNull { it.name.identifier.javaLookupKey() == simple }
+        if (imported == null || imported.isStatic || imported.isAsterisk || imported.nameAsString != qualified ||
+            !unambiguousRoot(unit, text, owners, simple, false)) return true
+    }
+    val getters = setOf("getGenerator", "getExistingFileHelper", "getModContainer",
+        "includeClient", "includeServer", "includeDev", "includeReports", "validate")
+    for (method in callbacks) {
+        val owner = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return true
+        val parameter = method.parameters.single()
+        val body = method.body.orElse(null) ?: return true
+        if (!owner.isTopLevelType || !owner.isPublic || owner.isInterface || hasUnprovedInheritedQualifier(method) ||
+            owner.methods.count { it.nameAsString.javaLookupKey() == method.nameAsString.javaLookupKey() } != 1 ||
+            !method.isPublic || !method.isStatic || !method.type.isVoidType || method.typeParameters.isNotEmpty() ||
+            method.receiverParameter.isPresent || parameter.isVarArgs || parameter.typeAsString != "GatherDataEvent")
+            return true
+        val subscriber = owner.annotations.singleOrNull { it.nameAsString == "Mod.EventBusSubscriber" }
+        if (subscriber == null || !subscriber.isNormalAnnotationExpr ||
+            subscriber.asNormalAnnotationExpr().pairs.singleOrNull { it.nameAsString == "bus" }?.value?.toString() !=
+                "Mod.EventBusSubscriber.Bus.MOD") return true
+        val listener = method.annotations.singleOrNull() ?: return true
+        if (listener.nameAsString != "SubscribeEvent" || !listener.isNormalAnnotationExpr) return true
+        val flag = listener.asNormalAnnotationExpr().pairs.singleOrNull() ?: return true
+        if (flag.nameAsString != "receiveCanceled" || !flag.value.isBooleanLiteralExpr ||
+            flag.value.toString() != "true") return true
+        // A true flag settles the annotation filter, not code observing cancellation
+        // or a method reference separately registered as a default Consumer.
+        if (method.nameAsString.javaLookupKey() in callbackUses || unit.findAll(MethodReferenceExpr::class.java).any {
+                it.identifier.javaLookupKey() == method.nameAsString.javaLookupKey()
+            }) return true
+        val receiver = parameter.nameAsString
+        for (name in body.findAll(SimpleName::class.java)) {
+            if (name.identifier.javaLookupKey() != receiver.javaLookupKey()) continue
+            val use = name.parentNode.orElse(null) as? NameExpr ?: return true
+            val call = use.parentNode.orElse(null) as? MethodCallExpr ?: return true
+            if (name.identifier != receiver || call.scope.orElse(null) !== use || call.nameAsString !in getters ||
+                call.arguments.isNotEmpty() || call.typeArguments.isPresent) return true
+        }
+    }
+    return false
 }
 
 internal object ForgeJavaLexicalLayout {
