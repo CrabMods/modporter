@@ -1,0 +1,26 @@
+{
+  "baseCommit": "8a5688cfa4e01fc3aa8fbb818396770aaac9c531",
+  "files": {
+    "build.gradle.kts": {
+      "blob": "be92d893978eb4391161b8b0ed79a9824d3f25eb",
+      "reason": "Version and Forge 1.12.2 source sets only.",
+      "routes": [
+        "forge-1.8.9-to-forge-1.12.2"
+      ]
+    },
+    "src/main/kotlin/com/modporter/registry/SdkPair.kt": {
+      "blob": "bf808bee8ab75e67c18d1b0bbe8d29ff6c854444",
+      "reason": "Correct the SDK help link in the missing-lock diagnostic. No resolver behavior changed.",
+      "routes": [
+        "forge-1.8.9-to-forge-1.12.2"
+      ]
+    },
+    "src/main/resources/rules/com.modporter.rules.RulePackProvider": {
+      "blob": "11f8b2c092bbd5e2a571542efd966c78713355cc",
+      "reason": "Append the new Forge provider. Existing provider names and order are unchanged.",
+      "routes": [
+        "forge-1.8.9-to-forge-1.12.2"
+      ]
+    }
+  }
+}

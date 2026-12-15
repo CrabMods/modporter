@@ -627,6 +627,31 @@ class PlacementReaderTest(unittest.TestCase):
         self.assertIsNone(parsed["extra"])
         self.assertEqual(parsed["faces"]["down"]["cullface"], "down")
 
+    def test_extra_forge_blockstate_detail_requires_matching_missing_resource(self):
+        variant = "example:crate#normal"
+        spec = {"missingVariants": [variant], "missingTextures": [],
+                "sourceAssetsDigest": "3" * 64, "missingBlockstates": [variant]}
+        lines = [
+            "[08:00:01] [Client thread/ERROR] [FML]: Exception loading model for variant " + variant,
+            "net.minecraftforge.client.model.ModelLoaderRegistry$LoaderException: Exception loading model " + variant,
+            "Caused by: net.minecraft.client.renderer.block.model.ModelBlockDefinition$MissingVariantException",
+            "[08:00:01] [Client thread/ERROR] [FML]: Exception loading blockstate for the variant " + variant + ": ",
+            "java.lang.Exception: Could not load model definition for variant example:crate",
+            "\tat net.minecraftforge.client.model.ModelLoader.load(ModelLoader.java:269)",
+            "Caused by: java.lang.RuntimeException: Encountered an exception when loading model definition of model example:blockstates/crate.json",
+            "Caused by: java.io.FileNotFoundException: example:blockstates/crate.json",
+            "MODPORTER1122_CLIENT_TARGET_OK example",
+        ]
+        def audit(rows, inherited=spec):
+            return reader.verify_client_log_alarms("\n".join(rows), "example", "candidate.jar", inherited)
+        self.assertEqual(audit(lines)["printedVariants"], [variant])
+        with self.assertRaises(ValueError):
+            audit(lines, dict(spec, missingBlockstates=[]))
+        for bad in (lines[3:], lines[:8] + lines[3:], lines[:7] + lines[8:],
+                    lines[:7] + [lines[7].replace("crate.json", "other.json")] + lines[8:]):
+            with self.assertRaises(ValueError):
+                audit(bad)
+
     def test_dependency_inherited_asset_diagnostics_binding(self):
         import zipfile
         with tempfile.TemporaryDirectory() as work:

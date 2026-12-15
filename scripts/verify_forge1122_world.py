@@ -283,9 +283,14 @@ def validate_inherited_asset_diagnostics(raw, namespace, candidate, runtime_jars
             require(matched_in_cand,
                     f"Missing texture {tex_rel} is no longer referenced identically in candidate JAR")
 
+        missing_files = []
         for variant_spec in missing_variants:
             m = variant_re.fullmatch(variant_spec)
             path, variant = m.groups()
+            relative = f"blockstates/{path}.json"
+            entry = f"assets/{namespace}/{relative}"
+            if relative not in src_files_lower and entry not in cand_lower and entry not in other_entries_lower:
+                missing_files.append(variant_spec)
             if variant == "inventory":
                 item_rel = f"models/item/{path}.json"
                 require(item_rel not in src_files_lower,
@@ -324,6 +329,7 @@ def validate_inherited_asset_diagnostics(raw, namespace, candidate, runtime_jars
         "sourceAssetsDigest": digest,
         "missingTextures": list(missing_textures),
         "missingVariants": list(missing_variants),
+        "missingBlockstates": missing_files,
     }
 
 
@@ -388,6 +394,7 @@ def verify_client_log_alarms(text, namespace, candidate_name, inherited=None, de
             "jarName": candidate_name,
             "sourceAssetsDigest": inherited["sourceAssetsDigest"],
             "expectedVariants": set(inherited["missingVariants"]),
+            "missingBlockstates": set(inherited.get("missingBlockstates", [])),
             "expectedTextures": list(inherited["missingTextures"]),
         }
     for dep_ns, dep_val in sorted((dep_inherited or {}).items()):
@@ -396,12 +403,17 @@ def verify_client_log_alarms(text, namespace, candidate_name, inherited=None, de
             "jarSha256": dep_val["jarSha256"],
             "sourceAssetsDigest": dep_val["sourceAssetsDigest"],
             "expectedVariants": set(dep_val["missingVariants"]),
+            "missingBlockstates": set(dep_val.get("missingBlockstates", [])),
             "expectedTextures": list(dep_val["missingTextures"]),
         }
 
     variant_err_re = re.compile(
         r"^\[\d{2}:\d{2}:\d{2}\] \[Client thread/ERROR\] \[FML\]: Exception loading model for variant "
         r"(([a-z0-9_.-]+):[a-z0-9_./-]+#[a-z0-9_=,-]+)(?:, (?:normal|blockstate) location exception:)?\s*$"
+    )
+    blockstate_err_re = re.compile(
+        r"^\[\d{2}:\d{2}:\d{2}\] \[Client thread/ERROR\] \[FML\]: Exception loading blockstate for the variant "
+        r"(([a-z0-9_.-]+):([a-z0-9_./-]+)#[a-z0-9_=,-]+):\s*$"
     )
     suppressed_re = re.compile(
         r"^\[\d{2}:\d{2}:\d{2}\] \[Client thread/FATAL\] \[FML\]: Suppressed additional (\d+) model loading errors for domain "
@@ -416,6 +428,7 @@ def verify_client_log_alarms(text, namespace, candidate_name, inherited=None, de
     state = {
         dom: {
             "printed": set(),
+            "details": set(),
             "suppressed": 0,
             "seen_suppressed": False,
             "textures": [],
@@ -446,6 +459,28 @@ def verify_client_log_alarms(text, namespace, candidate_name, inherited=None, de
             i += 1
             while i < n and (before_lines[i].startswith("\tat ") or re.fullmatch(r"\t\.\.\. \d+ more", before_lines[i])):
                 i += 1
+            continue
+
+        # Forge may follow the model error with the underlying blockstate
+        # lookup. Require the exact same variant and missing file at every level.
+        extra = blockstate_err_re.fullmatch(line)
+        if extra:
+            variant, dom, path = extra.groups()
+            require(dom in domain_specs and variant in domain_specs[dom]["missingBlockstates"]
+                    and variant in state[dom]["printed"] and variant not in state[dom]["details"],
+                    "Unbound blockstate error: " + variant)
+            state[dom]["details"].add(variant)
+            resource = f"{dom}:blockstates/{path}.json"
+            i += 1
+            for detail in (
+                f"java.lang.Exception: Could not load model definition for variant {dom}:{path}",
+                "Caused by: java.lang.RuntimeException: Encountered an exception when loading model definition of model " + resource,
+                "Caused by: java.io.FileNotFoundException: " + resource,
+            ):
+                require(i < n and before_lines[i].rstrip() == detail, "Unexpected blockstate cause for " + variant)
+                i += 1
+                while i < n and (before_lines[i].startswith("\tat ") or re.fullmatch(r"\t\.\.\. \d+ more", before_lines[i])):
+                    i += 1
             continue
 
         m_sup = suppressed_re.fullmatch(line)

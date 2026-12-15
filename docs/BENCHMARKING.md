@@ -3,6 +3,39 @@
 ModPorter can be driven as an engineering benchmark instead of a one-off conversion script.
 The benchmark manifest is `src/test/resources/benchmarks/real-mods.tsv`.
 
+## Release scope and evidence reuse
+
+Compare the candidate with the previous published tag. This policy applies to
+every migration route. Keep the canonical build, unit tests, archive checks
+and package checksums on both CI hosts. Select route-specific Strict suites
+and cold migrations with `python -B scripts/release_scope.py --baseline <tag>`.
+A newly registered route and changes to a backend, rule pack or endpoint
+select the affected routes. Unknown shared build or runtime changes select
+all enabled routes. A narrower review of a shared file must identify the base
+commit, candidate blob, affected routes and reason in `docs/releases/impact.json`.
+A changed blob invalidates the review. A downstream fixture may require an
+upstream conversion or SDK bootstrap. This confers no additional Strict result.
+
+1. Keep the last accepted receipt for each unaffected route, including its
+   original release and producer. Do not relabel it as a new test.
+2. For an affected route, resolve each pinned source, SDK lock, rule set and
+   dependencies. Use a valid conversion cache entry or regenerate the mod with
+   the candidate Ubuntu JAR. Verify the output inventory and migration report.
+3. Compare each built JAR with the tested one. `scripts/strict_artifacts.py`
+   fingerprints member names and uncompressed bytes including services,
+   resources and manifests. Only archive metadata such as timestamps,
+   compression and ZIP order may differ. Use the raw hash for signed or
+   byte-sensitive consumers. Compare ordered runtime dependencies, game,
+   loader, relevant environment, scenario and required observations as well.
+4. Validate the original evidence and receipt hashes with the current reader.
+   Retain the tested JAR hash and the candidate JAR hash separately. A different
+   producer alone does not invalidate equivalent native evidence. A changed
+   dependency invalidates the dependent scenarios. A missing, incomplete or
+   incompatible record requires a fresh run of the affected checks.
+5. Record the producing CI build, current hashes, fresh and reused counts,
+   observed actions and exceptions. Publish only a package with the same
+   SHA-256 as the accepted producer. Keep raw logs and local inputs private.
+
 ## Recorded input scope
 
 The default public regression manifest locks the source revisions in the
@@ -237,17 +270,27 @@ For the full success gate, prefer:
 
 ## Current Benchmark Targets
 
-| Target | Provider | Notes |
-|--------|----------|-------|
-| ConstructionWand | `git` | Required baseline target |
-| InstantWorldMirror | `git` | Public benchmark target from `CrabMods/InstantWorldMirror` branch `1.20.1` |
-| HotBath | `git` | Public benchmark target from `CrabMods/hotBath` branch `1.20.1`; publishes a temporary benchmark jar for dependents |
-| ShowerCore | `git` | Public benchmark target from `CrabMods/ShowerCore` branch `1.20.1`; depends on `hotbath`, whose dependency jar is staged automatically |
-| Sakura Mod | `git` | Public benchmark target from upstream `0999312/Sakura_mod` branch `1.20.1` with broad API coverage |
-| Twilight Forest | `git` | Public large-mod target from official `TeamTwilight/twilightforest` branch `1.20.1`; compare failures against their official `1.21.1` branch |
-| The Aether | `git` | Public large-mod target from official `The-Aether-Team/The-Aether` branch `1.20.1-develop` |
-| Beyond the Veil | `git` | Public large-mod target from `valeriotor/Beyond-The-Veil` branch `1.20` |
-| Radios, LeaningTower, VillagerTourism, ping_system | `missing` | Known future targets; skipped unless strict mode is enabled |
+Synced from `src/test/resources/benchmarks/real-mods.tsv`:
+
+<!-- modporter:auto:benchmark-targets:start -->
+| Target | Provider | Source / Pin | Required | Dependencies |
+| --- | --- | --- | --- | --- |
+| ConstructionWand | `git` | `Theta-Dev/ConstructionWand@bc64f11a` | yes | — |
+| InstantWorldMirror | `git` | `crabsatellite/InstantWorldMirror@eeeafdb6` | yes | — |
+| HotBath | `git` | `crabsatellite/hotBath@7d284519` | yes | — |
+| ShowerCore | `git` | `crabsatellite/ShowerCore@2f17206e` | yes | `hotbath` |
+| Sakura Mod | `git` | `0999312/Sakura_mod@0201301e` | yes | — |
+| Twilight Forest | `git` | `TeamTwilight/twilightforest@1bc3a4c2` | yes | — |
+| The Aether | `git` | `The-Aether-Team/The-Aether@2f0be3a5` | yes | — |
+| Beyond the Veil | `git` | `valeriotor/Beyond-The-Veil@f86887c1` | yes | — |
+| StarMeowCraft | `git` | `rawchickenNEG/StarMeowCraft@77c9f63b` | yes | — |
+| Create | `snapshot` | SHA-256 `d6a7482014bf…` | yes | — |
+| WorldEdit | `prepared-worldedit` | `EngineHub/WorldEdit@b04ab0e2` | yes | — |
+| Radios | `missing` | Known future target (skipped unless strict mode is enabled) | no | — |
+| LeaningTower | `missing` | Known future target (skipped unless strict mode is enabled) | no | — |
+| VillagerTourism | `missing` | Known future target (skipped unless strict mode is enabled) | no | — |
+| ping_system | `missing` | Known future target (skipped unless strict mode is enabled) | no | — |
+<!-- modporter:auto:benchmark-targets:end -->
 
 The intended iteration loop is:
 
@@ -286,6 +329,14 @@ such as the original resources, a matching baseline log with identical content,
 or the pinned game assets. A namespace or a matching substring alone cannot
 establish origin. Crashes, incomplete interactions, missing registrations and
 failed runtime assertions remain failures regardless of origin.
+
+For a warning in an isolated upstream GameTest, both game logs must contain
+one matching warning in the same single-test batch. The full logger, server
+thread, message and all result values must agree. Only an unsigned time ID
+with a literal prefix in the identical test method can vary. The audit keeps
+both log locations, the source digests and the successful native test report.
+The final verifier reads that evidence again. A failed or skipped test cannot
+use this exception.
 
 For an external client dependency diagnostic, run the same pinned dependencies
 with a different zero-item target in an isolated client session. Set
@@ -389,11 +440,23 @@ archive set and recorded build steps. If native datagen changed staged resources
 the direct archive must reproduce the earlier source digest. Every integration
 profile still requires its own matching runtime evidence and final verification.
 
+For a native strict case copied into another working directory, a cache miss
+also checks earlier sealed projects with the same candidate JAR and profile.
+Only the local project prefix and elapsed resolution timings may differ in
+the source SDK inventory. Both raw inventory hashes must match their own
+provenance. The runner compares ordered artifact hashes, loader, source sets
+and resolution limits, reconstructs the previous project digest and checks
+the sealed acceptance again. Missing evidence or a different JVM configuration
+prevents this reuse.
+
 The 26.1.2 candidate build collects diagnostics in one Gradle invocation with
 `--continue`. A failed non-core check may be attributed to the 1.21.1 input
 only after a successful upstream assembly and reproduction of the same
 failure. For tests, both runs must report the same failed cases, exceptions,
-assertion sites and suite counts. An upstream test compilation failure cannot
+assertion sites and suite counts. When the conversion exposes ModDevGradle's
+main classpath to unit tests, the comparison runs the unchanged input tests
+with the input's own main classpath. The proof records the module, the
+candidate build script and the Gradle hook. An upstream test compilation failure cannot
 explain a failing test in the migrated project. The strict receipt retains the
 original logs and their hashes. Reuse checks the proof again. These exceptions
 do not waive any required runtime scenario or gameplay observation.

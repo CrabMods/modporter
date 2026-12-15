@@ -1,0 +1,179 @@
+"""Select release checks from the previous published source and validate both smoke receipts."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+import zipfile
+
+ROUTES = "src/main/resources/routes/migrations.json"
+PACKS = "src/main/resources/rules/packs.json"
+PROFILES = "src/main/resources/platforms/profiles.json"
+PROVIDERS = "src/main/resources/rules/com.modporter.rules.RulePackProvider"
+MODERN = ("forge@1.20.1", "neoforge@1.21.1")
+NEXT = ("neoforge@1.21.1", "neoforge@26.1.2")
+LEGACY = ("forge@1.7.10", "forge@1.8.9")
+FORGE1122 = ("forge@1.8.9", "forge@1.12.2")
+
+
+def check(value, why):
+    if not value:
+        raise ValueError(why)
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args]).decode("utf-8").strip()
+
+
+def key(edge):
+    return edge["from"], edge["to"]
+
+
+def select(base, head, reviewed=None):
+    """Unknown shared production changes invalidate all active routes."""
+    for commit in (base, head):
+        check(re.fullmatch(r"[0-9a-f]{40}", commit), "Require an exact commit")
+    def data(rev, name, field="id"):
+        values = json.loads(git("show", f"{rev}:{name}"))
+        rows = {r[field]: r for r in values}
+        check(len(rows) == len(values), f"Duplicate {field} in {name}")
+        return rows
+    edges = data(head, ROUTES)
+    live = {name: row for name, row in edges.items() if row["status"] != "PLANNED"}
+    prior = data(base, ROUTES)
+    packs, old_packs = data(head, PACKS), data(base, PACKS)
+    profiles, old_profiles = data(head, PROFILES, "platform"), data(base, PROFILES, "platform")
+    paths = set(git("diff", "--no-renames", "--name-only", base, head, "--",
+                    "backends", "src/main", "build.gradle.kts", "settings.gradle.kts",
+                    "gradle", "gradle.properties", "buildSrc", "config").splitlines())
+    selected = {name for name, edge in live.items()
+                if edge != prior.get(name)
+                or any(packs[p] != old_packs.get(p) for p in edge["rulePacks"])
+                or any(profiles[p] != old_profiles.get(p) for p in key(edge))}
+    shared = paths - {ROUTES, PACKS, PROFILES}
+    for path in sorted(shared):
+        if path.startswith("backends/"):
+            bits = path.split("/")
+            if "/src/test/" in path or "/validation/" in path or path.endswith(".md"):
+                continue
+            if bits[1] in edges:
+                if bits[1] in live:
+                    selected.add(bits[1])
+                continue
+        note = (reviewed or {}).get(path)
+        if note:
+            check(note.get("reason") and note.get("blob") == git("rev-parse", f"{head}:{path}"),
+                  f"Stale shared-file review for {path}")
+            check(set(note["routes"]) <= set(live), f"Unknown reviewed route for {path}")
+            selected.update(note["routes"])
+        else:
+            selected.update(live)
+    return [list(key(edge)) for name, edge in live.items() if name in selected]
+
+
+def release_scope(base_tag, head):
+    check(re.fullmatch(r"v\d+\.\d+\.\d+", base_tag), "Invalid baseline tag")
+    base = git("rev-parse", f"refs/tags/{base_tag}^{{commit}}")
+    notes = Path("docs/releases/impact.json")
+    review = json.loads(notes.read_bytes()) if notes.is_file() else {}
+    reviewed = review.get("files", {}) if review.get("baseCommit") == base else {}
+    affected = select(base, head, reviewed)
+    # The NeoForge smoke consumes the generated 1.21.1 source from the preceding hop.
+    smoke = list(affected)
+    if list(NEXT) in smoke and list(MODERN) not in smoke:
+        smoke.insert(0, list(MODERN))
+    return {"base": base, "head": head, "affected": affected, "smoke": smoke}
+
+
+def verify_receipt(proof, scope, digest):
+    check(proof["schema"] == "modporter-standalone-release-v1" and proof["verified"] is True
+          and proof["candidateSha256"] == digest and proof.get("scope") == scope,
+          "Wrong package or scope")
+    expected = {tuple(pair) for pair in scope["smoke"]}
+    actual = proof["routes"]
+    check(len(actual) == len(expected) and {key(row) for row in actual} == expected,
+          "Missing, duplicate or unrelated standalone receipt")
+    if MODERN in expected:
+        check(proof["legacyForgeSdk"] == "net.minecraftforge:forge:1.20.1-47.1.33", "Wrong SDK")
+    for row in actual:
+        pair = key(row)
+        check(pair in {MODERN, NEXT, LEGACY, FORGE1122}, "Unrecognized route")
+        def sha(value):
+            return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value)
+        check(sha(row["reportSha256"]) and row["built"]
+              and all(sha(p["sha256"]) and p["name"].endswith(".jar") for p in row["built"]),
+              "Invalid build or migration proof")
+        if pair in {LEGACY, FORGE1122}:
+            check(row["producer"] == digest and len(row["built"]) == 1 and
+                  all(sha(row[k]) for k in ("sourceSDK", "targetSDK", "sdkLock")), "Unbound SDK")
+            if pair == LEGACY:
+                check(row["inputs"] == hashlib.sha256(Path("scripts/legacy_forge_inputs.json").read_bytes()).hexdigest(),
+                      "Changed legacy input list")
+            else:
+                from standalone_release_inputs import ARCHIVES, BIGTREES_ARCHIVE
+                check(row["fixtureSha256"] == ARCHIVES[BIGTREES_ARCHIVE][1], "Wrong migration fixture")
+
+
+def verify_world_suite(suite, producer, endpoints, release):
+    """Check public hashes and measured totals before publishing an affected Forge package."""
+    def digest(value):
+        return isinstance(value, str) and re.fullmatch("[a-f0-9]{64}", value)
+    check(suite["schema"] == "modporter.forge-world-suite.v1" and key(suite) == endpoints
+          and suite["release"] == release and suite["status"] == "strict"
+          and suite["producerSha256"] == producer and digest(producer),
+          "The current package is not bound to its Strict suite")
+    cases = suite["cases"]
+    check(cases and len({row["inventorySha256"] for row in cases}) == len(cases),
+          "Empty suite or duplicate inputs")
+    for row in cases:
+        check(all(digest(row[k]) for k in ("inventorySha256", "windowsJar", "testedJar", "jarContents",
+                                          "worldReceiptSha256", "reportSha256", "sdkLockSha256", "runtimeKey")),
+              "Missing conversion or native evidence digest")
+        check(row["windowsNative"] is True and row["windowsDedicated"] is True
+              and row["verification"] in ("fresh", "reused")
+              and row["jarContents"] == row["testedJarContents"]
+              and (row["verification"] == "reused" or row["windowsJar"] == row["testedJar"]),
+              "Mismatched native check")
+        exempt = row["selfClearingItems"]
+        check(len(set(exempt)) == len(exempt) <= row["items"]
+              and row["inputs"] == (row["items"] - len(exempt)) * 6
+              and 0 <= row["blocks"] <= row["registeredBlocks"]
+              and row["creatures"] >= 0, "Observed coverage does not match the inventory")
+    for total, field in (("blocks", "blocks"), ("registeredBlocks", "registeredBlocks"),
+                         ("otherItems", "items"), ("inputs", "inputs"), ("creatures", "creatures")):
+        check(suite["totals"][total] == sum(row[field] for row in cases), "Incorrect suite total")
+    for mode in ("fresh", "reused"):
+        check(suite["totals"][mode] == sum(row["verification"] == mode for row in cases), "Incorrect run count")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--baseline")
+    parser.add_argument("--scope")
+    parser.add_argument("--tag")
+    parser.add_argument("--jar", type=Path)
+    parser.add_argument("--receipts", type=Path)
+    args = parser.parse_args()
+    head = git("rev-parse", "HEAD")
+    if args.baseline:
+        print(json.dumps(release_scope(args.baseline, head), separators=(",", ":")))
+        return
+    scope = json.loads(args.scope)
+    check(scope["head"] == head, "Receipt scope does not match the tag")
+    with args.jar.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    with zipfile.ZipFile(args.jar) as jar:
+        active = {key(e) for e in json.loads(jar.read("routes/migrations.json")) if e["status"] != "PLANNED"}
+    check({tuple(p) for p in scope["affected"]} <= {tuple(p) for p in scope["smoke"]} <= active,
+          "Missing changed route")
+    if list(FORGE1122) in scope["affected"]:
+        check(args.tag and re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Missing version tag")
+        suite = json.loads(Path(f"docs/strict-{args.tag[1:]}.json").read_bytes())
+        verify_world_suite(suite, digest, FORGE1122, args.tag)
+    for host in ("ubuntu", "windows"):
+        verify_receipt(json.loads((args.receipts / f"{host}.json").read_bytes()), scope, digest)
+
+
+if __name__ == "__main__":
+    main()

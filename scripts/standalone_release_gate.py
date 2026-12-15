@@ -111,6 +111,8 @@ def configure_java_toolchains(gradle_home, env, homes):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--scope", default=os.getenv("MODPORTER_RELEASE_SCOPE"),
+                        help="JSON scope computed against the previous published release")
     parser.add_argument("--jar",type=Path,required=True)
     parser.add_argument("--checksums",type=Path,required=True)
     parser.add_argument("--inputs-dir", type=Path, help="Verified public archives to reuse")
@@ -135,10 +137,18 @@ def main():
     require(args.checksums.read_text(encoding="ascii").split()==[original_sha,published.name],
             "Packaged release bytes do not match SHA256SUMS")
     legacy_enabled, forge1122_enabled = verify_release_route_coverage(published)
-    if legacy_enabled or forge1122_enabled:
-        require(args.java_8, "The enabled legacy Forge routes require --java-8")
+    scope = json.loads(args.scope) if args.scope else None
+    enabled = {(start, end) for start, end, *_ in ROUTES}
+    if legacy_enabled:
+        enabled.add(legacy.ROUTE)
     if forge1122_enabled:
-        require(legacy_enabled, "The enabled Forge 1.8.9 -> 1.12.2 route builds on the 1.8.9 SDK from legacy Forge smoke")
+        enabled.add(forge1122.ROUTE)
+    selected = {tuple(p) for p in scope["smoke"]} if scope else enabled
+    require(selected <= enabled, "Release scope names an unavailable route")
+    legacy_enabled = legacy.ROUTE in selected
+    forge1122_enabled = forge1122.ROUTE in selected
+    if legacy_enabled or forge1122_enabled:
+        require(args.java_8, "The selected Forge routes require --java-8")
     consumer=work/"consumer"
     consumer.mkdir()
     jar=shutil.copy2(published,consumer/published.name)
@@ -165,43 +175,50 @@ def main():
     isolated_java_home.mkdir()
     user_option=f"-Duser.home={isolated_java_home}"
     env["JAVA_TOOL_OPTIONS"]=f'"{user_option}"'
-    probe=Path(__file__).resolve().with_name("StandaloneLegacySdkProbe.java")
-    probe_dir=work/"sdk-probe"
-    run([hosts["21"], "-classpath", jar, probe, probe_dir], cwd=consumer, env=env, log=work/"legacy-sdk.log")
-    graph=json.loads((probe_dir/"source-sdk.json").read_text(encoding="utf-8"))
-    require(graph["phase"]=="source" and graph["schema"]=="modporter-legacy-plant-resolved-graph-v1",
-            "Packaged resolver did not produce the Forge SDK graph")
-    require(graph["platformIdentity"]["resolvedLoaderCoordinate"]=="net.minecraftforge:forge:1.20.1-47.1.33",
-            "Packaged resolver produced the wrong Forge SDK coordinate")
-    require(not graph["unresolved"], "Packaged resolver graph has unresolved dependencies")
-
-    source=extract_fixture(work, fixture_archive)
     results=[]
-    for start,end,name,major in ROUTES:
-        out=work/name
-        report=work/(name+".md")
-        options=["--experimental"] if major=="25" else []
-        run([hosts[major], "-jar", jar, "port", "--src", source, "--out", out,
-             "--from", start, "--to", end, "--report", report, *options],
-            cwd=consumer, env={**env,"JAVA_HOME":str(homes[major])}, log=work/(name+"-cli.log"))
-        text=report.read_text(encoding="utf-8")
-        require("**Total errors**: 0" in text and "**Total skipped**: 0" in text,
-                f"Migration report did not record a clean {start} -> {end} conversion")
-        wrapper=(out/"gradle/wrapper/gradle-wrapper.jar").resolve(strict=True)
-        run([hosts[major], "-classpath", wrapper, "org.gradle.wrapper.GradleWrapperMain",
-             "jar", "--no-daemon", "--console=plain", "--max-workers=3"],
-            cwd=out, env={**env,"JAVA_HOME":str(homes[major])}, log=work/(name+"-build.log"))
-        binaries=list((out/"build/libs").glob("*.jar"))
-        require(binaries, f"No candidate JAR after building {end}")
-        results.append({"from":start,"to":end,"reportSha256":sha256(report),
-                        "built":[{"name":f.name,"sha256":sha256(f)} for f in sorted(binaries)]})
-        source=out
-    if legacy_enabled:
+    legacy_sdk = None
+    if any((start, end) in selected for start, end, *_ in ROUTES):
+        probe=Path(__file__).resolve().with_name("StandaloneLegacySdkProbe.java")
+        probe_dir=work/"sdk-probe"
+        run([hosts["21"], "-classpath", jar, probe, probe_dir], cwd=consumer, env=env, log=work/"legacy-sdk.log")
+        graph=json.loads((probe_dir/"source-sdk.json").read_text(encoding="utf-8"))
+        require(graph["phase"]=="source" and graph["schema"]=="modporter-legacy-plant-resolved-graph-v1",
+                "Packaged resolver did not produce the Forge SDK graph")
+        require(graph["platformIdentity"]["resolvedLoaderCoordinate"]=="net.minecraftforge:forge:1.20.1-47.1.33",
+                "Packaged resolver produced the wrong Forge SDK coordinate")
+        require(not graph["unresolved"], "Packaged resolver graph has unresolved dependencies")
+
+        source=extract_fixture(work, fixture_archive)
+        for start,end,name,major in ROUTES:
+            if (start, end) not in selected:
+                continue
+            out=work/name
+            report=work/(name+".md")
+            options=["--experimental"] if major=="25" else []
+            run([hosts[major], "-jar", jar, "port", "--src", source, "--out", out,
+                 "--from", start, "--to", end, "--report", report, *options],
+                cwd=consumer, env={**env,"JAVA_HOME":str(homes[major])}, log=work/(name+"-cli.log"))
+            text=report.read_text(encoding="utf-8")
+            require("**Total errors**: 0" in text and "**Total skipped**: 0" in text,
+                    f"Migration report did not record a clean {start} -> {end} conversion")
+            wrapper=(out/"gradle/wrapper/gradle-wrapper.jar").resolve(strict=True)
+            run([hosts[major], "-classpath", wrapper, "org.gradle.wrapper.GradleWrapperMain",
+                 "jar", "--no-daemon", "--console=plain", "--max-workers=3"],
+                cwd=out, env={**env,"JAVA_HOME":str(homes[major])}, log=work/(name+"-build.log"))
+            binaries=list((out/"build/libs").glob("*.jar"))
+            require(binaries, f"No candidate JAR after building {end}")
+            results.append({"from":start,"to":end,"reportSha256":sha256(report),
+                            "built":[{"name":f.name,"sha256":sha256(f)} for f in sorted(binaries)]})
+            source=out
+        legacy_sdk = graph["platformIdentity"]["resolvedLoaderCoordinate"]
+    if legacy_enabled or forge1122_enabled:
         java8 = args.java_8.resolve() / "bin" / ("java.exe" if os.name == "nt" else "java")
         cache = args.legacy_cache or work / "raw-legacy-inputs"
         export_189_dir = (work / "forge189-sdk-export") if forge1122_enabled else None
-        results.append(legacy.run_legacy(work / "legacy", cache, Path(jar), java8, hosts["17"], env,
-                                         export_189_sdk_dir=export_189_dir))
+        legacy_result = legacy.run_legacy(work / "legacy", cache, Path(jar), java8, hosts["17"], env,
+                                          export_189_sdk_dir=export_189_dir, sdk_only=not legacy_enabled)
+        if legacy_enabled:
+            results.append(legacy_result)
     if forge1122_enabled:
         java8 = args.java_8.resolve() / "bin" / ("java.exe" if os.name == "nt" else "java")
         inputs_root = args.inputs_dir or (work / "forge1122-inputs")
@@ -214,7 +231,7 @@ def main():
         json.dump({"schema":"modporter-standalone-release-v1","verified":True,
                    "candidateSha256":original_sha,"fixtureRevision":FIXTURE_REVISION,
                    "publicCentralMirror":args.public_central_mirror,
-                   "legacyForgeSdk":graph["platformIdentity"]["resolvedLoaderCoordinate"],
+                   "legacyForgeSdk":legacy_sdk, "scope":scope,
                    "routes":results},file,indent=2)
     print("Standalone cold release gate passed for",original_sha,flush=True)
 

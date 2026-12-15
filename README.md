@@ -1,145 +1,123 @@
 # ModPorter — Rule-Based Mod Porter & Migration Tool for Minecraft
 
-ModPorter is a deterministic, rule-based source migration tool for Minecraft
-Java Edition mod developers. No language model participates in migration
-execution: static project inspection, Java 21 classpath symbol resolution,
-isolated versioned AST rules, Gradle toolchain rewrites, and resource/datagen
-transports convert projects across explicit routes so developers can focus on
-mod-specific behavior and testing.
+ModPorter helps Minecraft Java Edition mod developers migrate a project to a
+new game version or loader. It applies version-specific rules to Java source,
+Gradle builds and resources. You can inspect a project, preview the changes
+and test the converted copy before deciding what to release.
 
-**[Download v0.5.4](https://github.com/CrabMods/modporter/releases/tag/v0.5.4)** ·
+<!-- modporter:auto:header-links:start -->
+**[Download v0.5.7](https://github.com/CrabMods/modporter/releases/tag/v0.5.7)** ·
 **[Interactive Showcase](https://crabmods.com/tools/modporter)** ·
-**[0.5.1 Benchmark JSON](docs/strict-0.5.1.json)** ·
+**[Tested Mods (31)](docs/tested-mods.json)** ·
 **[Architecture](docs/ARCHITECTURE.md)** ·
-**[Report Rule Issue](https://github.com/CrabMods/modporter/issues)**
+**[Report Issue](https://github.com/CrabMods/modporter/issues)**
+<!-- modporter:auto:header-links:end -->
 
 ## Supported Migration Routes
 
-| Route | Source | Target Stack | CLI Flag | `v0.5.1` Strict Result |
+<!-- modporter:auto:routes:start -->
+| Route | Status | Target Stack | CLI Flags | Strict Result |
 | --- | --- | --- | --- | --- |
-| **`1.20.1 -> 1.21.1`** | Forge `1.20.1` | NeoForge `21.1.230`, Java `21`, Gradle `8.14.4`, ModDevGradle `2.0.140` | *(default)* | **11 / 11** passed (`274` GameTests) |
-| **`1.21.1 -> 26.1.2`** | NeoForge `1.21.1` | NeoForge `26.1.2.126`, Java `25`, unobfuscated Minecraft, Gradle `9.2.1`, ModDevGradle `2.0.148` | `--experimental` | **11 / 11** passed (`33 / 33` exact-JAR lanes) |
+| **Forge `1.20.1` -> NeoForge `1.21.1`** | Available | NeoForge `21.1.230`, Java `21`, Gradle `8.14.4`, ModDevGradle `2.0.140` | *(default)* | **11** mods ([v0.5.1](docs/strict-0.5.1.json): `11/11`, `274` GameTests) |
+| **NeoForge `1.21.1` -> NeoForge `26.1.2`** | Experimental | NeoForge `26.1.2.126`, Java `25`, unobfuscated, Gradle `9.2.1`, ModDevGradle `2.0.148` | `--experimental` | **11** mods (2 two-hop, 9 prepared; [v0.5.1](docs/strict-0.5.1.json): `33` lanes) |
+| **Forge `1.7.10` -> Forge `1.8.9`** | Experimental | Forge `11.15.1.2318-1.8.9`, Java `8`, Gradle `2.14`, ForgeGradle `2.1-SNAPSHOT` | `--experimental --sdk-lock ./sdk.json` | **7** mods ([v0.5.5](docs/strict-0.5.5.json): `7/7`, `46` blocks, `114` items, `2` creatures) |
+| **Forge `1.8.9` -> Forge `1.12.2`** | Experimental | Forge `14.23.5.2860`, Java `8`, Gradle `4.9`, ForgeGradle `3.0.197` | `--experimental --sdk-lock ./sdk.json` | **13** mods ([v0.5.7](docs/strict-0.5.7.json): `13/13`, `230` blocks, `385` items, `75` creatures) |
 
-The experimental [Forge 1.7.10 to Forge 1.8.9 backend](docs/legacy-world-validation.md)
-uses a separate pair of verified Forge development SDKs. Run ModPorter on JDK 17
-or newer and the migrated Gradle project on JDK 8. The historical counts above
-apply to the two routes in the table.
-
-*For `Forge 1.20.1 -> NeoForge 26.1.2`, run the two routes sequentially
-(`1.20.1 -> 1.21.1`, then `1.21.1 -> 26.1.2`), validated end-to-end on
-ConstructionWand.*
+*Multi-hop `1.20.1 -> 26.1.2` runs sequentially (`1.20.1 -> 1.21.1`, then `1.21.1 -> 26.1.2`); verified end-to-end on Construction Wand, InstantWorldMirror.*
+<!-- modporter:auto:routes:end -->
 
 ## Quick Start
 
-### 1. Download & Verify `v0.5.4`
-
-*(Running the ModPorter CLI requires Java 17+.)*
+<!-- modporter:auto:quickstart:start -->
+Requires **Java 17+** to run the CLI.
 
 ```sh
-curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.4/modporter-0.5.4-all.jar
-curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.4/SHA256SUMS
+# 1. Download & verify v0.5.7
+curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.7/modporter-0.5.7-all.jar
+curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.7/SHA256SUMS
 sha256sum -c SHA256SUMS
-```
 
-### 2. Migrate `Forge 1.20.1 -> NeoForge 1.21.1` (Java 21)
+# 2. Inspect & plan (read-only)
+java -jar modporter-0.5.7-all.jar inspect --src ./my-mod
+java -jar modporter-0.5.7-all.jar plan --src ./my-mod --from forge@1.20.1 --to neoforge@1.21.1
 
-On this route the packaged CLI uses a checksum-pinned Gradle bootstrap and an
-embedded dependency resolver. It resolves the Minecraft and loader SDKs from
-the upstream Gradle repositories. A ModPorter checkout and pre-existing Gradle
-cache are optional. Network access is needed for dependencies that are missing
-locally. Set `MODPORTER_JAVA_21_HOME` if the Java 21 installation is not the Java
-used to launch the CLI. Keep any additional Java toolchains required by the
-input project's build available to Gradle.
+# 3a. Forge 1.20.1 -> NeoForge 1.21.1 (Java 21; auto-resolves SDKs)
+java -jar modporter-0.5.7-all.jar port --src ./my-mod --out ./out-1.21.1 \
+  --from forge@1.20.1 --to neoforge@1.21.1
 
-```sh
-java -jar modporter-0.5.4-all.jar inspect --src ./my-forge-mod
-java -jar modporter-0.5.4-all.jar plan --src ./my-forge-mod --from forge@1.20.1 --to neoforge@1.21.1
-java -jar modporter-0.5.4-all.jar port \
-  --src ./my-forge-mod \
-  --out ./my-neoforge-1.21.1 \
-  --from forge@1.20.1 \
-  --to neoforge@1.21.1 \
-  --add-tool-credit
-```
-
-### 3. Migrate `NeoForge 1.21.1 -> NeoForge 26.1.2` (Java 25, Unobfuscated)
-
-```sh
+# 3b. NeoForge 1.21.1 -> NeoForge 26.1.2 (Experimental; JDK 21 source -> Java 25 / Gradle 9.2.1)
 export MODPORTER_JAVA_21_HOME=/path/to/jdk-21
-java -jar modporter-0.5.4-all.jar port \
-  --src ./my-neoforge-1.21.1 \
-  --out ./my-neoforge-26.1.2 \
-  --from neoforge@1.21.1 \
-  --to neoforge@26.1.2 \
-  --experimental \
-  --add-tool-credit
+export MODPORTER_JAVA_25_HOME=/path/to/jdk-25
+java -jar modporter-0.5.7-all.jar port --src ./my-mod --out ./out-26.1.2 \
+  --from neoforge@1.21.1 --to neoforge@26.1.2 --experimental
+
+# 3c. Forge 1.7.10 -> Forge 1.8.9 (Experimental; Java 8 target; requires sdk.json)
+java -jar modporter-0.5.7-all.jar port --src ./my-mod --out ./out-1.8.9 \
+  --from forge@1.7.10 --to forge@1.8.9 --experimental --offline --sdk-lock ./sdk.json
+
+# 3d. Forge 1.8.9 -> Forge 1.12.2 (Experimental; Java 8 target; requires sdk.json)
+java -jar modporter-0.5.7-all.jar port --src ./my-mod --out ./out-1.12.2 \
+  --from forge@1.8.9 --to forge@1.12.2 --experimental --offline --sdk-lock ./sdk.json
 ```
 
-ModPorter resolves and hashes the original `1.21.1` Gradle classpath with
-JDK 21 before rewriting the build to Java 25 and Gradle 9.2.1.
-`--add-tool-credit` appends a concise ModPorter credit while preserving original
-authors and existing licenses. `--pipeline forge2neo` remains a deprecated CLI
-alias for `forge@1.20.1 -> neoforge@1.21.1`.
+- Set `MODPORTER_JAVA_21_HOME` / `MODPORTER_JAVA_25_HOME` when those JDKs are not your active `JAVA_HOME`. Keep `--out` outside `--src`. For `1.7.10 -> 1.8.9`, `1.8.9 -> 1.12.2`, prepare `sdk.json` first ([1.8.9 SDK guide](docs/legacy-world-validation.md), [1.12.2 SDK guide](docs/forge1122-world-validation.md)).
+- Install the agent skill (`npx skills add CrabMods/modporter`, [SKILL.md](skills/modporter/SKILL.md)) or copy [modporter-port.yml](examples/github-workflows/modporter-port.yml) into `.github/workflows/`.
+<!-- modporter:auto:quickstart:end -->
 
-### 4. AI Agent Skill & GitHub Actions
+## Tested Mods
 
-- **AI Agent Skill** ([skills/modporter/SKILL.md](skills/modporter/SKILL.md)) for
-  Antigravity, Codex, Claude Code, and Cursor:
+<!-- modporter:auto:benchmarks:start -->
+Thank you to the authors and contributors of the projects listed below.
+Explore the [test results by Minecraft version](https://crabmods.com/tools/modporter#matrix) or see the [catalog](docs/tested-mods.json) for source revisions and licenses.
 
-```sh
-npx skills add CrabMods/modporter
-```
+<details>
+<summary>View all 31 projects in alphabetical order</summary>
 
-- **GitHub Actions** ([examples/github-workflows/modporter-port.yml](examples/github-workflows/modporter-port.yml)):
-  Copy into `.github/workflows/` to run zero-local-install cloud migrations and
-  download the converted project artifact.
+| Original project | Routes tested |
+| --- | --- |
+| [Archmagus](https://github.com/Agadar/Archmagus/tree/7a776eb4fa4eba423fdc509cccba2703dd2161a6) | `1.8.9 -> 1.12.2` |
+| [Automagy](https://www.curseforge.com/minecraft/mc-mods/automagy/files/2304977) | `1.8.9 -> 1.12.2` *(reconstructed)* |
+| [BetterStorage](https://github.com/copygirl/BetterStorage/tree/f48dcb1243df6f1fc2fc8c605de2493f49ef4503) | `1.7.10 -> 1.8.9` |
+| [Beyond the Veil](https://github.com/valeriotor/Beyond-The-Veil/tree/f86887c1) | `1.20.1 -> 1.21.1` · `1.21.1 -> 26.1.2` *(prepared)* |
+| [BigTrees](https://github.com/vidaj/bigtrees/tree/75170fcd05caa49296f7e2f4a99d352813070277) | `1.8.9 -> 1.12.2` |
+| [BuildCraft Additions](https://github.com/AEnterprise/Buildcraft-Additions/tree/63e9ab1ca223a3e14dba203ef661c08309f6410e) | `1.7.10 -> 1.8.9` |
+| [Construction Wand](https://github.com/Theta-Dev/ConstructionWand/tree/bc64f11a7d799e921995821878a031bcfde4e22a) | `1.20.1 -> 1.21.1 -> 26.1.2` *(two-hop)* |
+| [Create](https://github.com/Creators-of-Create/Create) | `1.20.1 -> 1.21.1` · `1.21.1 -> 26.1.2` *(prepared)* |
+| [Cuchaz Ships](https://github.com/cuchaz/ships-mod/tree/d319e9eb8d14cb5ba75eb9264654e3c2674391c7) | `1.7.10 -> 1.8.9` *(rebuilt dep)* |
+| [Hot Bath](https://github.com/CrabMods/hotBath/tree/7d284519) | `1.20.1 -> 1.21.1` · `1.21.1 -> 26.1.2` *(prepared)* |
+| [Hydraulicraft](https://github.com/K-4U/Hydraulicraft/tree/45d6e77c3b35920c82e3c05364897128f58f72b6) | `1.8.9 -> 1.12.2` |
+| [InfiniteInvo](https://github.com/Funwayguy/InfiniteInvo/tree/e1213efe9ab90134bd1a007b3ffd4552cf6e6236) | `1.8.9 -> 1.12.2` |
+| [InstantWorldMirror](https://github.com/CrabMods/InstantWorldMirror/tree/eeeafdb6) | `1.20.1 -> 1.21.1 -> 26.1.2` *(two-hop)* |
+| [Intangible](https://www.curseforge.com/minecraft/mc-mods/intangible/files/2284654) | `1.8.9 -> 1.12.2` *(reconstructed)* |
+| [K4Lib](https://github.com/K-4U/K4Lib/tree/6f40112f62d597ffb8d6b76845a8e6d9ad8565cc) | `1.8.9 -> 1.12.2` |
+| [Loot++](https://www.curseforge.com/minecraft/mc-mods/loot/files/2313594) | `1.8.9 -> 1.12.2` *(reconstructed)* |
+| [MCMultiPart](https://github.com/amadornes/MCMultiPart/tree/10d8b589a1e06956b1b36175dfc048d58d23a979) | `1.8.9 -> 1.12.2` |
+| [Mine & Blade: Battlegear 2](https://github.com/Mine-and-blade-admin/Battlegear2/tree/8789c1da0e02321c00b54d2a1838ec9002f45b56) | `1.8.9 -> 1.12.2` |
+| [Paint This!](https://github.com/pau101/Paint-This/tree/49f755f86088d43d45f29d2cad11a53c53fa3754) | `1.8.9 -> 1.12.2` |
+| [Project Blue](https://www.csse.canterbury.ac.nz/greg.ewing/minecraft/mods/ProjectBlue/) | `1.7.10 -> 1.8.9` |
+| [RF Windmills](https://github.com/EmilyMansfield/rfwindmill/tree/b00fd2f4cd51a336df89aa720aa106e68fd48c41) | `1.7.10 -> 1.8.9` |
+| [Sakura Mod](https://github.com/0999312/Sakura_mod/tree/0201301e) | `1.20.1 -> 1.21.1` · `1.21.1 -> 26.1.2` *(prepared)* |
+| [ShowerCore](https://github.com/CrabMods/ShowerCore/tree/2f17206e) | `1.20.1 -> 1.21.1` · `1.21.1 -> 26.1.2` *(prepared)* |
+| [StarMeowCraft](https://github.com/rawchickenNEG/StarMeowCraft/tree/77c9f63b) | `1.20.1 -> 1.21.1` · `1.21.1 -> 26.1.2` *(prepared)* |
+| [Steve's Workshop](https://github.com/Vswe/Production) | `1.7.10 -> 1.8.9` *(reconstructed)* |
+| [Thaumcraft](https://www.curseforge.com/minecraft/mc-mods/thaumcraft/files/2287496) | `1.8.9 -> 1.12.2` *(reconstructed)* |
+| [The Aether](https://github.com/The-Aether-Team/The-Aether/tree/2f0be3a5) | `1.20.1 -> 1.21.1` · `1.21.1 -> 26.1.2` *(prepared)* |
+| [Tubes](https://github.com/Schmoller/Tubes/tree/e9f50892e4accadcdd873980fbf9c3b4012c6e2b) | `1.7.10 -> 1.8.9` |
+| [Twilight Forest](https://github.com/TeamTwilight/twilightforest/tree/1bc3a4c2) | `1.20.1 -> 1.21.1` · `1.21.1 -> 26.1.2` *(prepared)* |
+| [WorldEdit (Forge)](https://github.com/EngineHub/WorldEdit/tree/b04ab0e267285e51bcc064a25cf429f10f9b4aba) | `1.20.1 -> 1.21.1` · `1.21.1 -> 26.1.2` *(prepared)* |
+| [Zelda Sword Skills](https://github.com/coolAlias/ZeldaSwordSkills/tree/7cb8b870b42d4f1a87eba4c49a818486ec748f3b) | `1.8.9 -> 1.12.2` |
 
-## `v0.5.1` Strict Benchmark Matrix (11 / 11 Real-World Mods)
+A two-hop test uses the output of the first migration as input to the second. Prepared inputs are project snapshots assembled for testing. Reconstructed inputs come from a released JAR.
 
-Starting with [v0.5.3](docs/releases/0.5.3.md), the NeoForge 26.1.2 gate
-checks and runs the JAR built from the direct migration output before
-datagen. The server receipt records the load result for each packaged
-recipe, loot table, biome and configured or placed feature under its
-NeoForge conditions.
+</details>
+<!-- modporter:auto:benchmarks:end -->
 
-| Mod | Pinned Source Input | `1.20.1 -> 1.21.1` | `1.21.1 -> 26.1.2` Exact-JAR Lanes | Highlighted Verification |
-| --- | --- | --- | --- | --- |
-| **ConstructionWand** | `Theta-Dev/ConstructionWand@bc64f11a` | Passed (`1/1` GameTest) | Server · GameTest · Client | End-to-end two-hop `1.20.1 -> 1.21.1 -> 26.1.2` |
-| **InstantWorldMirror** | `CrabMods/InstantWorldMirror@eeeafdb6` | Passed (`51/51` GameTests) | Server · GameTest · Client | Two-hop run through a ModPorter-generated 1.21.1 project |
-| **HotBath** | `CrabMods/hotBath@7d284519` | Passed (`1/1` GameTest) | Server · GameTest · Client | Custom fluids, particles & block entities |
-| **ShowerCore** | `CrabMods/ShowerCore@2f17206e` | Passed (`155/155` GameTests) | Server · GameTest · Client | 155-case GameTest suite |
-| **Sakura Mod** | `0999312/Sakura_mod@0201301e` | Passed (`1/1` GameTest) | Server · GameTest · Client | `263/263` datagen equivalence vs `1.21.1` |
-| **Twilight Forest** | `TeamTwilight/twilightforest@1bc3a4c2` | Passed (`1/1` GameTest) | Server · GameTest · Client | `892/892` datagen equivalence vs `1.21.1` |
-| **The Aether** | `The-Aether-Team/The-Aether@2f0be3a5` | Passed (`1/1` GameTest) | Server · GameTest · Client | `559/559` datagen equivalence vs `1.21.1` |
-| **Beyond the Veil** | `valeriotor/Beyond-The-Veil@f86887c1` | Passed (`1/1` GameTest) | Server · GameTest · Client | `135/135` datagen equivalence vs `1.21.1` |
-| **StarMeowCraft** | `rawchickenNEG/StarMeowCraft@77c9f63b` | Passed (`1/1` GameTest) | Server · GameTest · Client | `307/307` datagen equivalence vs `1.21.1` |
-| **Create** | Create 1.20.1 snapshot (`d6a74820`) | Passed (`60/60` GameTests) | Server · GameTest · Client | `2,406/2,406` datagen items + `60/60` native `26.1.2` GameTests |
-| **WorldEdit (Forge)** | `EngineHub/WorldEdit@b04ab0e2` | Passed (`1/1` GameTest) | Server · GameTest · Client | Multi-module Kotlin DSL + ShadowJar relocation |
-
-What each strict run verifies:
-- **Compile & Datagen**: Build-system, source, and resource migration plus datagen parity against `1.21.1` baselines (`0` errors on `1.21.1` across `38,900` rule transformations).
-- **Dedicated Server**: Clean server boot, world save, and shutdown gate.
-- **Native GameTests**: All `274` required GameTests on `1.21.1` and `60/60` native Create GameTests plus lane suites on `26.1.2`.
-- **Client & Saved-World Load**: Client boot, saved-world loading, creative-tab inventory browsing, and icon checks.
-- **Zero Unexplained Log Findings**: `0` unexplained warnings or errors across all `33` exact-JAR `26.1.2` receipts (full hashes in [docs/strict-0.5.1.json](docs/strict-0.5.1.json) and [docs/BENCHMARKING.md](docs/BENCHMARKING.md)).
-
-Automated gates verify compilation, datagen parity, server/client world loading,
-creative-tab presentation, and clean logs. Detailed gameplay behavior of
-individual items, machines, and mod integrations remains an area for developer
-review and focused playtesting before wider release. Report repeatable
-migration defects to [ModPorter Issues](https://github.com/CrabMods/modporter/issues)
-so reusable rules can be improved.
-
-## Public Example Port Repositories
-
-Public candidate repositories are published only when a mod's complete license
-(both code and assets) permits open-source redistribution:
-
-| Mod | License | Default Branch (`26.1.2`) | Legacy Branch | Releases |
-| --- | --- | --- | --- | --- |
-| **ConstructionWand** | MIT | [CrabMods/construction-wand-modporter-port](https://github.com/CrabMods/construction-wand-modporter-port) | [`1.21.1`](https://github.com/CrabMods/construction-wand-modporter-port/tree/1.21.1) | [Releases](https://github.com/CrabMods/construction-wand-modporter-port/releases) |
-| **Sakura Mod** | MIT | [CrabMods/sakura-modporter-port](https://github.com/CrabMods/sakura-modporter-port) | [`1.21.1`](https://github.com/CrabMods/sakura-modporter-port/tree/1.21.1) | [Releases](https://github.com/CrabMods/sakura-modporter-port/releases) |
-| **WorldEdit (Forge)** | GPL-3.0 | [CrabMods/worldedit-modporter-port](https://github.com/CrabMods/worldedit-modporter-port) | [`1.21.1`](https://github.com/CrabMods/worldedit-modporter-port/tree/1.21.1) | [Releases](https://github.com/CrabMods/worldedit-modporter-port/releases) |
+Each result covers the versions, inputs and scenarios in its
+[test record](docs/BENCHMARKING.md). The [Forge 1.8.9](docs/legacy-world-validation.md)
+and [Forge 1.12.2](docs/forge1122-world-validation.md) guides describe the in-game
+checks. Please test the gameplay and integrations your project relies on
+before distributing a port. You can [report migration issues](https://github.com/CrabMods/modporter/issues)
+with the source revision and steps to reproduce them.
 
 ## Architecture & Building from Source
 
@@ -158,18 +136,18 @@ The [backend directories](backends) are named for the full source-to-target rout
   receipt ([docs/PORT_CANDIDATES.md](docs/PORT_CANDIDATES.md)).
 
 ```powershell
-# Build, run tests, and package fat JAR (requires JDK 21, Python, PowerShell 7)
+# Build, run tests, and package fat JAR (requires JDK 17 & 21, Python)
 ./mod-build.ps1 build shadowJar --no-daemon `
   '-Dorg.gradle.jvmargs=-Xmx4g' `
   '-Pkotlin.compiler.execution.strategy=in-process'
 
-# Run root and 26.1.2 backend rule tests
+# Run root (1.21.1 + 1.8.9 + 1.12.2) and 26.1.2 backend rule tests
 ./mod-build.ps1 gradle :test :backend-neoforge-2612:test --no-daemon
 ```
 
 ## License
 
 ModPorter is licensed under [Apache-2.0](LICENSE). Third-party dependencies
-and regression fixtures retain their own licenses; see [NOTICE](NOTICE) and
+and regression fixtures retain their own licenses. See [NOTICE](NOTICE) and
 [third-party attribution](third_party/README.md). Original mod copyrights and
 licenses remain with their respective owners.

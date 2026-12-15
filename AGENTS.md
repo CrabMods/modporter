@@ -21,6 +21,19 @@
 - For a real source or generated mod project, pass its exact `gradle/wrapper/gradle-wrapper.properties` as `--wrapper` to the shared bootstrap. Keep the project's Gradle and Java versions and record any unresolved coordinate or URL.
 - This branch uses the [dependency profile for this branch](https://github.com/CrabMods/modporter-dependencies/tree/3fcbb70b66a41482cbea13729066f19a61fad0a4/pipelines/forge-1.7.10-to-1.8.9). Add `--pipeline forge-1.7.10-to-1.8.9` when preparing the wrapper. Use the same profile with `fetch` to obtain its pinned archives.
 
+## Release verification across all routes
+
+- Compare the candidate with the last published release. Run Strict only on
+  affected routes. Review changes to shared code for every route they affect.
+  Retain the last verified version and evidence for unaffected routes.
+- On an affected route, check each mod independently. Reuse a valid conversion
+  when its inputs match. Reuse native checks when the complete mod payload,
+  ordered runtime dependencies, environment and scenario match and the original
+  evidence passes the current reader. Record the original tested artifact and
+  the new producer separately. Rerun only changed cases or missing checks.
+- Follow [the release and cache procedure](docs/BENCHMARKING.md#release-scope-and-evidence-reuse).
+  Keep SDKs, upstream binaries, machine paths and raw game evidence private.
+
 ## Strict integration dependencies
 
 - When a required integration has no verified target-version artifact, add the
