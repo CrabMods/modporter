@@ -185,11 +185,12 @@ internal class BackportIdentifierPass : Pass {
                     val mayMoveCompound = "getStringOr" in before && ("CompoundTag" in before || "net.minecraft.nbt." in before)
                     val mayReadTagScalar = NeoBackportTagScalar.candidate(before)
                     val mayMatchTags = NeoBackportTagSwitch.candidate(before)
+                    val mayReadKeys = NeoBackportTagKeys.candidate(before)
                     val mayMoveCompoundChild = "getCompoundOrEmpty" in before &&
                         ("CompoundTag" in before || "ListTag" in before || "net.minecraft.nbt." in before || "CustomData" in before ||
                             "net.minecraft.world.item.component.*" in before)
                     if (!named && !mayMoveIdentifier && !mayMovePredicate && !mayMoveLookup && !mayMoveDirection && !mayMoveKeys &&
-                        !mayBindAssembly && !mayMoveLight && !mayVetoBreak && !maySendClient && !mayMoveOverlay && !mayMoveInventory && !mayMoveCompound && !mayMoveCompoundChild && !mayReadTagScalar && !mayMatchTags && !mayMoveScreen && !mayMoveSpecial && !mayMoveCustomRecipe && !mayMoveToolDurability && !mayMoveArgb) return@forEach
+                        !mayBindAssembly && !mayMoveLight && !mayVetoBreak && !maySendClient && !mayMoveOverlay && !mayMoveInventory && !mayMoveCompound && !mayMoveCompoundChild && !mayReadTagScalar && !mayMatchTags && !mayReadKeys && !mayMoveScreen && !mayMoveSpecial && !mayMoveCustomRecipe && !mayMoveToolDurability && !mayMoveArgb) return@forEach
                     val result = parser.parse(before)
                     require(result.isSuccessful) { "Java parser could not certify the source shape: ${result.problems}" }
                     val unit = result.result.orElseThrow()
@@ -268,6 +269,9 @@ internal class BackportIdentifierPass : Pass {
                     val inventory = if (mayMoveInventory) NeoBackportMainInventoryList.edits(before, unit) else emptyList()
                     val compound = if (mayMoveCompound) NeoBackportCompoundString.edits(before, unit) else emptyList()
                     val compoundChild = if (mayMoveCompoundChild) NeoBackportCompoundChild.edits(before, unit) else emptyList()
+                    val keyViews = if (mayReadKeys) {
+                        NeoBackportTagKeys.edits(project, file, before, unit, lineStarts) { screenUnits }
+                    } else emptyList()
                     val tagDispatch = if (mayMatchTags) {
                         NeoBackportTagSwitch.edits(project, file, before, unit, lineStarts) { screenUnits }
                     } else emptyList()
@@ -287,7 +291,7 @@ internal class BackportIdentifierPass : Pass {
                     val toolDurability = if (mayMoveToolDurability) NeoBackportToolDurability.edits(before, unit) else emptyList()
                     val argb = if (mayMoveArgb) NeoBackportArgbScalar.edits(before, unit) else emptyList()
                     val tokens = offsets.map { NeoBackportItemPredicateOwner.Edit(it, "Identifier", "ResourceLocation") } +
-                        predicates + special + customRecipe + scalar + tagDispatch + assembly + modelLight + toolDurability + veto + sent + overlay + argb + stockLookup.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
+                        predicates + special + customRecipe + scalar + tagDispatch + keyViews + assembly + modelLight + toolDurability + veto + sent + overlay + argb + stockLookup.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
                         direction.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
                         keyQuery.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
                         screenKey.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
@@ -319,6 +323,7 @@ internal class BackportIdentifierPass : Pass {
                             "Keep the same native 1.21.1 player main inventory list carrier".takeIf { inventory.isNotEmpty() },
                             "Preserve the documented empty default of the native 1.21.1 CompoundTag string getter".takeIf { compound.isNotEmpty() },
                             "Preserve the native 1.21.1 CompoundTag child read and existing CustomData ownership".takeIf { compoundChild.isNotEmpty() },
+                            "Rebind direct native compound key iteration".takeIf { keyViews.isNotEmpty() },
                             "Restore the compiler fallback on the open native Tag interface".takeIf { tagDispatch.isNotEmpty() },
                             "Read native scalar tags directly without coercion".takeIf { scalar.isNotEmpty() },
                             "Keep the captured special recipe and explicit category lazy until native save".takeIf { special.isNotEmpty() },
@@ -328,11 +333,14 @@ internal class BackportIdentifierPass : Pass {
                             "Read the same native scalar durability from the 1.21.1 common stock tier".takeIf { toolDurability.isNotEmpty() },
                             "Pack native 26.1.2 float ARGB channels with equivalent Java 21 scalar arithmetic".takeIf { argb.isNotEmpty() }
                         ).joinToString("; ")
+                        if (keyViews.isNotEmpty()) notes += ReportNote(NeoBackportTagKeys.SECTION,
+                            project.relativize(file).toString() + ": " + NeoBackportTagKeys.POLICY)
                         if (tagDispatch.isNotEmpty()) notes += ReportNote(NeoBackportTagSwitch.SECTION,
                             project.relativize(file).toString() + ": " + NeoBackportTagSwitch.POLICY)
                         if (scalar.isNotEmpty()) notes += ReportNote(NeoBackportTagScalar.SECTION,
                             project.relativize(file).toString() + ": " + NeoBackportTagScalar.POLICY)
-                        if ((tagDispatch.isNotEmpty() || scalar.isNotEmpty()) && NeoBackportTagScalar.usesUnwrap(unit))
+                        if ((tagDispatch.isNotEmpty() || scalar.isNotEmpty() || keyViews.isNotEmpty()) &&
+                            NeoBackportTagScalar.usesUnwrap(unit))
                             errors += project.relativize(file).toString() + ": " + NeoBackportTagScalar.MIXED
                         if (assembly.isNotEmpty()) notes += ReportNote(NeoBackportAssembly.SECTION,
                             project.relativize(file).toString() + ": " + NeoBackportAssembly.POLICY)

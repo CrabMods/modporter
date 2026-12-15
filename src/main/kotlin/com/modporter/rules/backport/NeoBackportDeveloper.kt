@@ -90,7 +90,7 @@ internal object NeoBackportDeveloper {
                     " unsupported, " + pass.skipped.size + " unresolved"
                 details += pass.notes.filter { it.section == NeoBackportManualBreak.SECTION || it.section == NeoBackportClientPayload.SECTION || it.section == NeoBackportPlayerOverlay.SECTION ||
                     it.section == NeoBackportAssembly.SECTION || it.section == NeoBackportTagScalar.SECTION ||
-                    it.section == NeoBackportTagSwitch.SECTION }.map { "  " + it.text }
+                    it.section == NeoBackportTagSwitch.SECTION || it.section == NeoBackportTagKeys.SECTION }.map { "  " + it.text }
                 details += (pass.errors + pass.skipped).map { "  " + it.replace(stage.toString() + "/", "") }
             }
             if (wrapper.isFailure) details += "Gradle wrapper: " + wrapper.exceptionOrNull()?.message
