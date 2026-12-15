@@ -80,10 +80,18 @@ internal class ForgeEventAccessors private constructor(
     private data class Api(
         val source: String, val target: String, val parameterTypes: Set<String>, val accessors: Map<String, String>,
         val withholdUnverifiedDispatch: Boolean = false,
+        val directMemberImport: Boolean = false,
     ) {
         val old get() = source.substringAfterLast('.')
         val next get() = target.substringAfterLast('.')
     }
+
+    // Explicit callback profiles own their original source graph. Do not add another
+    // spelling to those profiles or to the restricted 1.18.1 fallback.
+    private val ordinaryCallbacks = supported == null && placeDryReceipt == null &&
+        !entityJoinOwnedByTypedProfile && !placementOwnedByTypedProfile && !livingDeathOwnedByTypedProfile &&
+        !trackingOwnedByTypedProfile && !finalDamageOwnedByTypedProfile && !loginOwnedByTypedProfile &&
+        !interactionOwnedByTypedProfile && !dataOwnedByTypedProfile
 
     private val apis = listOf(
         Api("net.minecraftforge.forge.event.lifecycle.GatherDataEvent", "net.minecraftforge.data.event.GatherDataEvent",
@@ -118,6 +126,15 @@ internal class ForgeEventAccessors private constructor(
                     if (loginOwnedByTypedProfile) add("PlayerEvent.PlayerLoggedInEvent")
                 })
             else api
+        }.flatMap { api ->
+            // import ...BlockEvent.BreakEvent; names the same member as BlockEvent.BreakEvent.
+            // Keep a separate binding per import, derived from the existing owner and getter map.
+            if (!ordinaryCallbacks || api.source != "net.minecraftforge.event.world.BlockEvent") listOf(api)
+            else listOf(api) + api.parameterTypes.map { qualified ->
+                val member = qualified.substringAfterLast('.')
+                api.copy(source = "${api.source}.$member", target = "${api.target}.$member",
+                    parameterTypes = setOf(member), directMemberImport = true)
+            }
         }
 
     /** The syntactic callback pass has no classpath proof of the dynamic receiver.
@@ -251,6 +268,16 @@ internal class ForgeEventAccessors private constructor(
                                 val replacements = body.findAll(MethodCallExpr::class.java).filter {
                                     (it.scope.orElse(null) as? NameExpr)?.nameAsString == receiver &&
                                         it.nameAsString in api.accessors
+                                }
+                                if (api.directMemberImport) {
+                                    // Never move just the import if this event can also escape to an alias,
+                                    // a method reference or a consumer outside the proven getter sites.
+                                    ensure(replacements.isNotEmpty())
+                                    for (use in body.findAll(NameExpr::class.java)) {
+                                        if (use.nameAsString != receiver) continue
+                                        val read = use.parentNode.orElse(null) as? MethodCallExpr
+                                        ensure(read != null && read.scope.orElse(null) === use && read.nameAsString in api.accessors)
+                                    }
                                 }
                                 if (replacements.isNotEmpty()) {
                                     ensure(body.findAll(VariableDeclarator::class.java).none { it.nameAsString == receiver } &&
