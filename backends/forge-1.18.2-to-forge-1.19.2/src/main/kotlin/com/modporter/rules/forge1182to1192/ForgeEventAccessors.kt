@@ -10,6 +10,7 @@ import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
@@ -118,6 +119,18 @@ internal class ForgeEventAccessors private constructor(
                 .associateWith { name -> name }, directMemberImport = true)
     }
 
+    // Client and server both post the stock leave notification directly after
+    // onRemovedFromWorld. An existing subscriber may observe its Level and Entity.
+    private var departure: Api? = null
+
+    @JvmSynthetic
+    internal fun withDepartureCallbacks() = also {
+        check(ordinaryCallbacks)
+        val events = "net.minecraftforge.event.entity"
+        it.departure = Api("$events.EntityLeaveWorldEvent", "$events.EntityLeaveLevelEvent",
+            setOf("EntityLeaveWorldEvent"), mapOf("getWorld" to "getLevel", "getEntity" to "getEntity"))
+    }
+
     private val apis = listOf(
         Api("net.minecraftforge.forge.event.lifecycle.GatherDataEvent", "net.minecraftforge.data.event.GatherDataEvent",
             setOf("GatherDataEvent"), emptyMap()),
@@ -165,8 +178,13 @@ internal class ForgeEventAccessors private constructor(
     /** The syntactic callback pass has no classpath proof of the dynamic receiver.
      * A project-owned direct subclass also opens dispatch to its descendants.
      * Simple names are blockers only, never positive evidence or edit locations. */
-    private class AuthoredReceivers {
+    private class AuthoredReceivers(private val departure: Api?) {
         private val parents = mutableSetOf<String>()
+        var createsDeparture = false
+            private set
+
+        private fun departureType(simple: String): Boolean =
+            departure != null && (simple == departure.old || simple == departure.next)
 
         fun collect(unit: CompilationUnit) {
             unit.findAll(ClassOrInterfaceDeclaration::class.java).forEach { declaration ->
@@ -175,7 +193,16 @@ internal class ForgeEventAccessors private constructor(
                 }
             }
             unit.findAll(ObjectCreationExpr::class.java).forEach { creation ->
-                if (creation.anonymousClassBody.isPresent) parents += creation.type.nameAsString.javaLookupKey()
+                val name = creation.type.nameAsString.javaLookupKey()
+                if (creation.anonymousClassBody.isPresent) parents += name
+                if (departureType(name)) createsDeparture = true
+            }
+            if (departure != null && !createsDeparture) {
+                createsDeparture = unit.findAll(MethodReferenceExpr::class.java).any { reference ->
+                    reference.identifier == "new" && reference.scope.findAll(SimpleName::class.java).any {
+                        departureType(it.identifier.javaLookupKey())
+                    }
+                }
             }
         }
 
@@ -185,12 +212,13 @@ internal class ForgeEventAccessors private constructor(
     private data class Edit(val start: Int, val end: Int, val value: String)
     // A field initializer inside a local or anonymous class can see its own inherited
     // member in preference to the outer callback parameter. Its nearest *method*
-    // can still be the outer callback. Lambdas alone do not establish that boundary.
-    private fun sameReceiverScope(call: MethodCallExpr, method: MethodDeclaration): Boolean {
+    // can still be the outer callback. Departure observers must not defer an event read.
+    private fun sameReceiverScope(call: MethodCallExpr, method: MethodDeclaration, immediate: Boolean): Boolean {
         var child: Node = call
         while (child !== method) {
             val parent = child.parentNode.orElse(null) ?: return false
             if (parent is MethodDeclaration && parent !== method || parent is TypeDeclaration<*>) return false
+            if (immediate && parent is LambdaExpr) return false
             // Arguments run at the enclosing call site, not inside an anonymous member.
             if (parent is ObjectCreationExpr && parent.anonymousClassBody.orElse(null)?.any { it === child } == true) {
                 return false
@@ -215,16 +243,16 @@ internal class ForgeEventAccessors private constructor(
         val skipped = mutableListOf<String>()
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17).setTabSize(1))
         val providerNames = DataProviderNameRisk()
-        val receivers = AuthoredReceivers()
+        val receivers = AuthoredReceivers(departure)
         val ownerCensus by lazy {
             inspectSourceOwners(project, java, providerNames, receivers::collect)?.mapTo(mutableSetOf()) { it.javaLookupKey() }
         }
-        val inputs = listOfNotNull(inputKey, inputScroll)
+        val optInCallbacks = listOfNotNull(inputKey, inputScroll, departure)
         Files.walk(java).use { files ->
             for (file in files.sorted().toList()) {
                 if (!file.fileName.toString().endsWith(".java") || !Files.isRegularFile(file, NOFOLLOW_LINKS)) continue
                 val text = Files.readString(file)
-                val callbacks = inputs.filter { it.old in text && it.source.substringBeforeLast('.') in text }
+                val callbacks = optInCallbacks.filter { it.old in text && it.source.substringBeforeLast('.') in text }
                 if (callbacks.isEmpty() && apis.none { it.source in text }) continue
                 val parsed = parser.parse(text)
                 if (!parsed.isSuccessful || Regex("\\r(?!\\n)").containsMatchIn(text)) {
@@ -253,6 +281,8 @@ internal class ForgeEventAccessors private constructor(
                 val fileEdits = mutableListOf<Edit>()
                 for (api in if (callbacks.isEmpty()) apis else apis + callbacks) {
                     val input = api === inputKey || api === inputScroll
+                    val leaving = api === departure
+                    val subscriber = input || leaving
                     val direct = imports[api.old]?.singleOrNull()?.takeIf { it.nameAsString == api.source }
                     val viaOuter = input && direct == null
                     val imp = if (viaOuter) {
@@ -285,10 +315,10 @@ internal class ForgeEventAccessors private constructor(
                         })
                         // Never use an equivalent spelling to authorize or locate a rewrite.
                         ensure(allNames.none { it.identifier != api.old && it.identifier.javaLookupKey() == api.old })
-                        if (input) {
-                            ensure("InputEvent" !in typeNames && "SubscribeEvent" !in typeNames)
+                        if (subscriber) {
+                            ensure("SubscribeEvent" !in typeNames && (!input || "InputEvent" !in typeNames))
                             ensure(unit.imports.none { it.isAsterisk ||
-                                it !== imp && it.name.identifier.javaLookupKey() == "InputEvent" })
+                                input && it !== imp && it.name.identifier.javaLookupKey() == "InputEvent" })
                             val annotation = unit.imports.singleOrNull {
                                 it.name.identifier.javaLookupKey() == "SubscribeEvent"
                             }
@@ -307,7 +337,7 @@ internal class ForgeEventAccessors private constructor(
                             for (param in method.parameters) {
                                 val type = param.type as? ClassOrInterfaceType ?: continue
                                 if (param.isVarArgs || type.nameWithScope !in api.parameterTypes || type.typeArguments.isPresent) continue
-                                if (input) {
+                                if (subscriber) {
                                     ensure(type.scope.isPresent == viaOuter && method.parameters.size == 1 &&
                                         method.isPublic && method.isStatic && method.type.isVoidType &&
                                         method.typeParameters.isEmpty() && method.receiverParameter.isEmpty)
@@ -324,7 +354,7 @@ internal class ForgeEventAccessors private constructor(
                                     (it.scope.orElse(null) as? NameExpr)?.nameAsString == receiver &&
                                         it.nameAsString in api.accessors
                                 }
-                                if (api.directMemberImport) {
+                                if (api.directMemberImport || leaving) {
                                     // Never move just the import if this event can also escape to an alias,
                                     // a method reference or a consumer outside the proven getter sites.
                                     ensure(replacements.isNotEmpty())
@@ -339,14 +369,16 @@ internal class ForgeEventAccessors private constructor(
                                         body.findAll(Parameter::class.java).none { it.nameAsString == receiver })
                                 }
                                 ensure(body.findAll(MethodReferenceExpr::class.java).none {
-                                    it.scope.toString() == receiver && (api === inputScroll || it.identifier in api.accessors)
+                                    if (leaving) it.scope.findAll(SimpleName::class.java).any { name ->
+                                        name.identifier.javaLookupKey() == receiver
+                                    } else it.scope.toString() == receiver && (api === inputScroll || it.identifier in api.accessors)
                                 })
                                 for (call in replacements) {
                                     ensure(call.arguments.isEmpty() && call.typeArguments.isEmpty &&
-                                        sameReceiverScope(call, method))
+                                        sameReceiverScope(call, method, immediate = leaving))
                                     // Unchanged payload getters prove the allowed use; they are not edits.
-                                    if (input) continue
                                     val next = api.accessors.getValue(call.nameAsString)
+                                    if (next == call.nameAsString) continue
                                     boundEdits += change(call.name, next)
                                     boundChanges += Change(file, call.name.begin.orElseThrow().line, "Read the same native event payload",
                                         call.nameAsString, next, Confidence.MEDIUM, "forge-typed-event-accessor")
@@ -367,7 +399,7 @@ internal class ForgeEventAccessors private constructor(
                                 knownTypeUses.any { pos in it.start until it.end }
                             })
                             if (!viaOuter) boundEdits += knownTypeUses.first()
-                            if (input && !viaOuter) boundChanges += Change(file, imp.begin.orElseThrow().line,
+                            if (subscriber && !viaOuter) boundChanges += Change(file, imp.begin.orElseThrow().line,
                                 "Update the imported native event type", api.source, api.target,
                                 Confidence.MEDIUM, "forge-native-event-type")
                             if (api.old == api.next) boundChanges += Change(file, imp.begin.orElseThrow().line, "Use relocated native event",
@@ -388,14 +420,21 @@ internal class ForgeEventAccessors private constructor(
                             }
                             val owners = ownerCensus
                             if (owners == null || sourceOwnsQualifiedType(owners, api.source) || sourceOwnsQualifiedType(owners, api.target) ||
-                                input && sourceOwnsQualifiedType(owners, "net.minecraftforge.eventbus.api.SubscribeEvent")) {
+                                subscriber && sourceOwnsQualifiedType(owners, "net.minecraftforge.eventbus.api.SubscribeEvent") ||
+                                leaving && (sourceOwnsQualifiedType(owners, "net.minecraftforge.event.entity.EntityEvent") ||
+                                    sourceOwnsQualifiedType(owners, "net.minecraft.world.entity.Entity") ||
+                                    sourceOwnsQualifiedType(owners, "net.minecraft.world.level.Level"))) {
                                 val why = if (owners == null) "event source-owner census unavailable"
                                     else "authored source declares the historical or target Forge event owner"
                                 skipped += "${project.relativize(file)}: $why; no event edit"
                                 continue
                             }
+                            if (leaving && receivers.createsDeparture) {
+                                skipped += "${project.relativize(file)}: authored departure event construction; no event edit"
+                                continue
+                            }
                             if (api.accessors.isNotEmpty() && (receivers.mayDispatch(api.parameterTypes) ||
-                                input && receivers.mayDispatch(setOf(api.next)))) {
+                                subscriber && receivers.mayDispatch(setOf(api.next)))) {
                                 skipped += "${project.relativize(file)}: possible authored ${api.old} subtype; no event edit"
                                 continue
                             }
