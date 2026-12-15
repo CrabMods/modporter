@@ -47,7 +47,13 @@ internal object Forge1192DataProviders : PlannedChangesAwarePass {
         val unit = parsed.result.orElse(null) ?: return null
         fun imports(owner: String) =
             unit.imports.singleOrNull { it.name.identifier == owner.substringAfterLast('.') }?.nameAsString == owner
-        if (unit.imports.any { it.isStatic || it.isAsterisk } || !imports(gather)) return null
+        // A single static JDK import may introduce the check's spelling,
+        // not its binding. retainedEventReceiver must still prove the actual
+        // call, including ordinary method shadowing in this class.
+        val statics = unit.imports.filter { it.isStatic }
+        if (!imports(gather) || unit.imports.any { it.isAsterisk } ||
+            (statics.isNotEmpty() && statics.singleOrNull()?.nameAsString != "java.util.Objects.requireNonNull"))
+            return null
         val typedFuture = lookupOwners.all(::imports)
         val type = unit.types.singleOrNull()?.takeIf { it.isClassOrInterfaceDeclaration }?.asClassOrInterfaceDeclaration()
             ?: return null

@@ -9433,4 +9433,94 @@ class Forge1192DatagenOutputBindingTest {
             " public Object getLookupProvider() { return this; } }")
         observerWithoutStockClaim(checkedLookup("source", true, true))
     }
+
+    private fun staticCheckedLookup(receiver: String, saved: Boolean, reference: Boolean): String =
+        checkedLookup(receiver, saved, reference)
+            .replace("import java.util.Objects;\n", "")
+            .replace("java.util.Objects.requireNonNull(", "requireNonNull(")
+            .replace("Objects.requireNonNull(", "requireNonNull(")
+            .replace("package sample;", "package sample;\nimport static java.util.Objects.requireNonNull;")
+
+    private fun localCheckInsteadOfJdk(reference: Boolean): String {
+        val stock = staticCheckedLookup("source", false, reference)
+        return stock.substringBeforeLast('}') +
+            "    private static LookupSource requireNonNull(GatherDataEvent value, String message) {\n" +
+            "        return new LookupSource();\n    }\n}"
+    }
+
+    @Test fun theStaticJdkImportCanSupplyTheCheckedEvent() {
+        observeOnWriter(staticCheckedLookup("source", false, false), "retained lookup invocation")
+    }
+
+    @Test fun theStaticJdkImportCanSupplyABoundLookupReference() {
+        observeOnWriter(staticCheckedLookup("source", false, true), "retained lookup method reference")
+    }
+
+    @Test fun aStaticCheckSavedWithALazyMessageRetainsTheEvent() {
+        observeOnWriter(staticCheckedLookup("source", true, false), "retained lookup invocation")
+    }
+
+    @Test fun theCheckedEventReferenceMayUseTheStaticCheckResultLater() {
+        observeOnWriter(staticCheckedLookup("source", true, true), "retained lookup method reference")
+    }
+
+    @Test fun aStaticCheckDoesNotTurnAPeerIntoAnEvent() {
+        observeOnWriter(staticCheckedLookup("peer", false, false), null)
+        observeOnWriter(staticCheckedLookup("peer", true, false), null)
+    }
+
+    @Test fun aStaticCheckDoesNotChangeAPeerMethodReference() {
+        observeOnWriter(staticCheckedLookup("peer", false, true), null)
+        observeOnWriter(staticCheckedLookup("peer", true, true), null)
+    }
+
+    @Test fun theEnclosingMethodWinsOverTheStaticJdkImport() {
+        observeOnWriter(localCheckInsteadOfJdk(false), null)
+    }
+
+    @Test fun aBoundReferenceCanUseTheEnclosingCheckerInsteadOfTheJdk() {
+        observeOnWriter(localCheckInsteadOfJdk(true), null)
+    }
+
+    @Test fun aSingleArgumentStaticCheckCanKeepTheExactFutureReason() {
+        val source = copiedLookup("var kept = requireNonNull(source).getLookupProvider();", "kept")
+            .replace("package sample;", "package sample;\nimport static java.util.Objects.requireNonNull;")
+        observeOnWriter(source, "retained lookup future")
+    }
+
+    @Test fun aProjectStaticCheckWithTheSameNameHasNoJdkContract() {
+        defaultBuild()
+        lookupPeer()
+        java("Checks", """
+            package sample;
+            public final class Checks {
+                public static LookupSource requireNonNull(Object input, String message) { return new LookupSource(); }
+            }
+        """)
+        val source = staticCheckedLookup("source", false, false)
+        observerWithoutStockClaim(source.replace("java.util.Objects.requireNonNull", "sample.Checks.requireNonNull"))
+    }
+
+    @Test fun anInheritedCheckCanTakePrecedenceOverAStaticImport() {
+        defaultBuild()
+        lookupPeer()
+        java("Family", """
+            package sample;
+            public class Family {
+                protected static LookupSource requireNonNull(Object input, String message) { return new LookupSource(); }
+            }
+        """)
+        val source = staticCheckedLookup("source", false, true)
+        observerWithoutStockClaim(source.replace("class Observer {", "class Observer extends Family {"))
+    }
+
+    @Test fun aStaticCheckDoesNotProveTheOwnerOfASameNamedProjectEvent() {
+        defaultBuild()
+        lookupPeer()
+        val event = root.resolve("src/main/java/net/minecraftforge/data/event/GatherDataEvent.java")
+        event.parent.createDirectories()
+        event.writeText("package net.minecraftforge.data.event; public class GatherDataEvent {" +
+            " public Object getLookupProvider() { return this; } }")
+        observerWithoutStockClaim(staticCheckedLookup("source", false, false))
+    }
 }
