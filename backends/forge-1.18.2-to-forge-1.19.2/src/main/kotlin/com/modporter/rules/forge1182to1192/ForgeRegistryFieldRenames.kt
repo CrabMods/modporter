@@ -10,6 +10,7 @@ import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.EnumConstantDeclaration
 import com.github.javaparser.ast.body.EnumDeclaration
+import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.RecordDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.TypeDeclaration
@@ -19,6 +20,7 @@ import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.Name
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.SimpleName
+import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.type.ClassOrInterfaceType
@@ -196,7 +198,8 @@ internal class ForgeRegistryFieldRenames private constructor(
             val direct = when (val slot = value.parentNode.orElse(null)) {
                 is ReturnStmt -> slot.expression.orElse(null) === value
                 is VariableDeclarator -> slot.initializer.orElse(null) === value
-                is MethodCallExpr -> slot.arguments.any { it === value }
+                is MethodCallExpr -> slot.arguments.any { it === value } ||
+                    directRegistryLookup(unit, owner, owners, slot, value)
                 is ObjectCreationExpr -> directHolderArguments(unit, owner, slot, imports.keys)
                 else -> false
             }
@@ -222,6 +225,37 @@ internal class ForgeRegistryFieldRenames private constructor(
             after.replace(start, start + change.before.length, change.after)
         }
         return after.toString() to spans.toSortedMap().values.toList()
+    }
+
+    /**
+     * Keep the original IForgeRegistry.getValue(ResourceLocation) call, including a
+     * possible null result. Only rename its statically imported receiver. A single
+     * direct return binds the unchanged key to the method parameter without aliases.
+     */
+    private fun directRegistryLookup(
+        unit: CompilationUnit, owner: ClassOrInterfaceDeclaration, owners: Set<String>,
+        call: MethodCallExpr, receiver: NameExpr,
+    ): Boolean {
+        if (call.scope.orElse(null) !== receiver || call.nameAsString != "getValue" || call.typeArguments.isPresent)
+            return false
+        val key = call.arguments.singleOrNull() as? NameExpr ?: return false
+        val returned = call.parentNode.orElse(null) as? ReturnStmt ?: return false
+        val body = returned.parentNode.orElse(null) as? BlockStmt ?: return false
+        val method = body.parentNode.orElse(null) as? MethodDeclaration ?: return false
+        if (returned.expression.orElse(null) !== call || body.statements.singleOrNull() !== returned ||
+            method.parentNode.orElse(null) !== owner) return false
+
+        val parameter = method.parameters.singleOrNull() ?: return false
+        val type = parameter.type as? ClassOrInterfaceType ?: return false
+        if (parameter.isVarArgs || parameter.nameAsString != key.nameAsString ||
+            type.scope.isPresent || type.typeArguments.isPresent || type.nameAsString != "ResourceLocation") return false
+        val location = "net.minecraft.resources.ResourceLocation"
+        val imported = unit.imports.singleOrNull {
+            !it.isAsterisk && it.name.identifier.javaLookupKey() == "ResourceLocation"
+        } ?: return false
+        return !imported.isStatic && imported.nameAsString == location && !sourceOwnsQualifiedType(owners, location) &&
+            owner.nameAsString.javaLookupKey() != "ResourceLocation" &&
+            (owner.typeParameters + method.typeParameters).none { it.nameAsString.javaLookupKey() == "ResourceLocation" }
     }
 
     /**

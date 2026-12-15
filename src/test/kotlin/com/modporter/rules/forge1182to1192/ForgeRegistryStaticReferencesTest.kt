@@ -1,6 +1,10 @@
 package com.modporter.rules.forge1182to1192
 
 import com.modporter.core.pipeline.ProjectCopy
+import com.modporter.platforms.PlatformCoordinate
+import com.modporter.registry.PipelineOptions
+import com.modporter.routes.MigrationEngine
+import com.modporter.routes.MigrationRoutes
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -96,5 +100,111 @@ class ForgeRegistryStaticReferencesTest {
         val r = engine().apply(project)
         assertTrue(r.changes.isEmpty() && r.skipped.isEmpty())
         assertEquals(other, Files.readString(p))
+    }
+
+    private val lookup = """
+        package orchard;
+        import static net.minecraftforge.registries.ForgeRegistries.ENTITIES;
+        import static net.minecraftforge.registries.ForgeRegistries.BLOCK_ENTITIES;
+        import net.minecraft.resources.ResourceLocation;
+        import net.minecraft.world.entity.EntityType;
+        import net.minecraft.world.level.block.entity.BlockEntityType;
+        final class RegistryLookup {
+            static EntityType<?> entity(ResourceLocation key) {
+                return ENTITIES.getValue(key);
+            }
+            static BlockEntityType<?> blockEntity(ResourceLocation key) {
+                return BLOCK_ENTITIES.getValue(key);
+            }
+        }
+    """.trimIndent()
+
+    private val mapped = lookup.replace("BLOCK_ENTITIES", "BLOCK_ENTITY_TYPES").replace("ENTITIES", "ENTITY_TYPES")
+
+    @Test fun bothImportedRegistryLookupsStayOnTheirOriginalKeys() {
+        val file = project.resolve("src/main/java/orchard/RegistryLookup.java")
+        Files.createDirectories(file.parent)
+        Files.writeString(file, lookup)
+        val plan = MigrationRoutes.planner.plan(
+            PlatformCoordinate("forge", "1.18.2"), PlatformCoordinate("forge", "1.19.2")
+        )
+        val context = MigrationEngine.context(plan, allowExperimental = true)
+        val options = PipelineOptions(offline = true)
+        val preview = MigrationEngine.run(project, context, options, dryRun = true)
+        assertEquals(lookup, Files.readString(file))
+        val applied = MigrationEngine.run(project, context, options)
+        for (run in listOf(preview, applied)) {
+            assertEquals(0, run.totalErrors)
+            assertEquals(0, run.totalSkipped)
+            assertEquals(4, run.totalChanges)
+            val handles = run.passResults.single { rule in it.registeredRuleIds }
+            assertEquals(List(4) { rule }, handles.acceptedMatches)
+            assertEquals(listOf(2, 3, 9, 12), handles.changes.map { it.line })
+            assertEquals(listOf("ENTITIES", "BLOCK_ENTITIES", "ENTITIES", "BLOCK_ENTITIES"),
+                handles.changes.map { it.before })
+        }
+        assertEquals(mapped, Files.readString(file))
+        val done = MigrationEngine.run(project, context, options, dryRun = true)
+        assertEquals(0, done.totalChanges)
+        assertEquals(0, done.totalSkipped)
+        assertEquals(0, done.totalErrors)
+    }
+
+    @Test fun onlyTheReceiverTokenAndItsImportMove() {
+        fun decorate(text: String) = text.replace(".getValue(key)", " /* receiver */ .getValue(/* argument */ key)")
+            .replace("final class RegistryLookup {",
+                "final class RegistryLookup {\n    static final String NOTE = \"ENTITIES.getValue(key)\";")
+            .replace("\n", "\r\n")
+        val file = write(decorate(lookup))
+        val pass = engine()
+        val preview = pass.analyze(project)
+        assertEquals(List(4) { rule }, preview.acceptedMatches)
+        assertEquals(decorate(lookup), Files.readString(file))
+        assertEquals(preview, pass.apply(project))
+        assertEquals(decorate(mapped), Files.readString(file))
+    }
+
+    @Test fun computedKeyHoldsBothReceiverAndImportPairs() =
+        hold(lookup.replace("BLOCK_ENTITIES.getValue(key)",
+            "BLOCK_ENTITIES.getValue(java.util.Objects.requireNonNull(key))"))
+
+    @Test fun onlyDirectReturnsOfTheParameterAreSelected() {
+        hold(lookup.replace("return ENTITIES.getValue(key);",
+            "EntityType<?> found = ENTITIES.getValue(key); return found;"))
+        hold(lookup.replace("return ENTITIES.getValue(key);",
+            "return java.util.Objects.requireNonNull(ENTITIES.getValue(key));"))
+        hold(lookup.replace("return ENTITIES.getValue(key);",
+            "return ENTITIES.getValues().iterator().next();"))
+    }
+
+    @Test fun localKeyTypesAndUnrelatedImportsCannotSupplyTheStockParameter() {
+        hold(lookup.replace("net.minecraft.resources.ResourceLocation", "orchard.other.ResourceLocation"))
+        hold(lookup.replace("static EntityType<?> entity(",
+            "static <ResourceLocation extends net.minecraft.resources.ResourceLocation> EntityType<?> entity("))
+        hold(lookup.replace("final class RegistryLookup {", "final class RegistryLookup { static Object ENTITY_TYPES;"))
+    }
+
+    @Test fun generatedLocationDeclarationHoldsTheWholeLookupUnit() {
+        val owner = project.resolve("src/generated/java/different/ResourceLocation.java")
+        Files.createDirectories(owner.parent)
+        val declaration = "package net.minecraft.resources; public class ResourceLocation {}"
+        Files.writeString(owner, declaration)
+        hold(lookup)
+        assertEquals(declaration, Files.readString(owner))
+    }
+
+    @Test fun restrictedAndAttributedSelectionsDoNotAcquireDirectImports() {
+        val file = write(lookup)
+        for (pass in listOf(
+            ForgeRegistryFieldRenames(),
+            ForgeRegistryFieldRenames(setOf("BLOCK_ENTITIES")),
+            ForgeRegistryFieldRenames(ForgeNamedResourceContracts("", registeredEntityNames = true)),
+        )) {
+            val preview = pass.analyze(project)
+            assertEquals(preview, pass.apply(project))
+            assertEquals(0, preview.errorCount)
+            assertTrue(preview.changes.isEmpty() && preview.skipped.isEmpty() && preview.acceptedMatches.isEmpty())
+            assertEquals(lookup, Files.readString(file))
+        }
     }
 }
