@@ -2,6 +2,8 @@ package com.modporter.rules.backport
 
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.RuleRefusal
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.body.MethodDeclaration
@@ -27,14 +29,47 @@ internal object Forge1192DatagenOutputBinding {
             "Unstable or out-of-order datagen launcher binding. PackOutput captures the original root; " +
                 "re-reading a different DataGenerator at registration can redirect output.")))
 
+    // The census only covers src. Do not authorize the new route on an unexamined
+    // source set, including one under build/ that an ordinary copy would omit.
+    fun defaultLauncher(root: Path): Boolean {
+        val build = root.resolve("build.gradle")
+        if (!Files.isRegularFile(build, NOFOLLOW_LINKS) || Files.exists(root.resolve("build.gradle.kts"), NOFOLLOW_LINKS) ||
+            !Forge1192GroovyLayout.singleProject(root) || !Forge1192JavaSources.closedRoot(root)) return false
+        val layout = try {
+            Forge1192GroovyLayout.validated(Files.readString(build), 0)
+        } catch (_: IllegalArgumentException) {
+            return false
+        }
+        if (layout.children.map { it.head }.toSet() != setOf("plugins", "minecraft", "dependencies")) return false
+        val mc = layout.one("minecraft")
+        val mapping = mc.lines.singleOrNull()?.text ?: return false
+        return mc.children.isEmpty() && mapping in setOf(
+            "mappings channel: mapping_channel, version: mapping_version",
+            "mappings channel: project.mapping_channel, version: project.mapping_version") &&
+            layout.one("dependencies").lines.singleOrNull()?.text?.replace("\${project.", "\${") ==
+            "minecraft \"net.minecraftforge:forge:\${minecraft_version}-\${forge_version}\""
+    }
+
     fun stable(
         method: MethodDeclaration, use: Node, generator: VariableDeclarator?, output: VariableDeclarator?,
         vararg companions: VariableDeclarator?
+    ): Boolean = output?.typeAsString == "PackOutput" && stableInputs(method, use, generator, output, companions)
+
+    // Opt-in only. Other providers still require a declared PackOutput. The model
+    // planner additionally closes the SDK owners and the single inferred reader.
+    fun stableInferredModel(
+        method: MethodDeclaration, use: ObjectCreationExpr, generator: VariableDeclarator?,
+        output: VariableDeclarator?, helper: VariableDeclarator?
+    ): Boolean = output?.type?.isVarType == true && stableInputs(method, use, generator, output, arrayOf(helper))
+
+    private fun stableInputs(
+        method: MethodDeclaration, use: Node, generator: VariableDeclarator?, output: VariableDeclarator?,
+        companions: Array<out VariableDeclarator?>
     ): Boolean {
         val body = method.body.orElse(null) ?: return false
         val event = method.parameters.singleOrNull()?.takeIf { it.typeAsString == "GatherDataEvent" } ?: return false
         if (generator == null || output == null || companions.any { it == null }) return false
-        if (generator.typeAsString != "DataGenerator" || output.typeAsString != "PackOutput" ||
+        if (generator.typeAsString != "DataGenerator" ||
             generator.initializer.orElse(null)?.toString() != event.nameAsString + ".getGenerator()" ||
             output.initializer.orElse(null)?.toString() != generator.nameAsString + ".getPackOutput()") return false
         val unit = method.findCompilationUnit().orElse(null) ?: return false

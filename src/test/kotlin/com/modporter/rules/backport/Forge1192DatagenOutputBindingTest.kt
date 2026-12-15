@@ -181,7 +181,7 @@ class Forge1192DatagenOutputBindingTest {
     }
 
     private val registration = "if (event.includeServer()) gen.addProvider(true, meta);"
-    private fun guarded(): String {
+    private fun defaultBuild() {
         root.resolve("build.gradle").writeText("""
             plugins {
                 id 'net.minecraftforge.gradle' version '[6.0,6.2)'
@@ -193,6 +193,10 @@ class Forge1192DatagenOutputBindingTest {
                 minecraft "net.minecraftforge:forge:${'$'}{minecraft_version}-${'$'}{forge_version}"
             }
         """.trimIndent() + "\n")
+    }
+
+    private fun guarded(): String {
+        defaultBuild()
         return metadataLauncher().replace("gen = next;\n        ", "")
             .replace("gen.addProvider(true, meta);", registration)
     }
@@ -452,5 +456,160 @@ class Forge1192DatagenOutputBindingTest {
         val build = root.resolve("build.gradle")
         build.writeText(build.readText() + "sourceSets.main.java.srcDir 'build/generated'\n")
         blocked(source)
+    }
+
+    private fun inferredItem(): String {
+        defaultBuild()
+        model()
+        return launcher.replace("import net.minecraft.data.PackOutput;\n", "")
+            .replace("PackOutput output =", "var output =")
+    }
+
+    private fun inferredBlocked(source: String) {
+        java("Register", source)
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val pass = Forge1192ModelProvidersDatagen
+        val dry = pass.analyze(root)
+        assertEquals(dry, pass.apply(root))
+        assertTrue(dry.changes.isEmpty() && dry.fallbacks.isEmpty() &&
+            (dry.errorCount > 0 || dry.refusals.isNotEmpty()), dry.toString())
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+    }
+
+    @Test fun inferredPackOutputMovesTheConstructorAndItsOnlyUseTogether() {
+        val source = inferredItem()
+        val file = java("Register", source)
+        val provider = root.resolve("src/main/java/sample/NativeModel.java")
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val passes = listOf(Forge1192ModelProvidersDatagen, Forge1192DataProviders)
+        val dry = Pipeline(passes, dryRun = true).run(root)
+        assertEquals(0, dry.totalErrors, dry.toString())
+        assertEquals(listOf(2, 0), dry.passResults.map { it.changeCount })
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(dry.passResults, Pipeline(passes).run(root).passResults)
+        assertEquals(source.replace("var output = gen.getPackOutput();", "")
+            .replace("new NativeModel(output, files)", "new NativeModel(gen, files)"), file.readText())
+        assertEquals(before.getValue(provider).replace("PackOutput", "DataGenerator"), provider.readText())
+        assertEquals(0, Pipeline(passes, dryRun = true).run(root).totalChanges)
+    }
+
+    @Test fun inferredOutputBindsToDeclarationsNotNames() {
+        val source = inferredItem().replace(" event)", " request)").replace("event.get", "request.get")
+            .replace("event.include", "request.include").replace(Regex("\\bgen\\b"), "producer")
+            .replace(Regex("\\boutput\\b"), "pack").replace(Regex("\\bfiles\\b"), "assets")
+        val file = java("Register", source)
+        val pass = Forge1192ModelProvidersDatagen
+        val plan = pass.analyze(root)
+        assertEquals(2, plan.changeCount, plan.toString())
+        assertEquals(plan, pass.apply(root))
+        assertEquals(source.replace("var pack = producer.getPackOutput();", "")
+            .replace("new NativeModel(pack, assets)", "new NativeModel(producer, assets)"), file.readText())
+    }
+
+    @Test fun inferredOutputCannotLeaveAnAliasOrDelayedReadWithoutAPackImport() {
+        val source = inferredItem()
+        val call = "gen.addProvider(event.includeClient(), new NativeModel(output, files));"
+        for (read in listOf(
+            "Object extra = output;",
+            "java.util.function.Supplier<String> name = output::toString;",
+            "Runnable later = () -> output.toString();",
+            "var second = gen.getPackOutput();"
+        )) inferredBlocked(source.replace(call, "$read\n        $call"))
+        inferredBlocked(source.replace("var output =", "var output = /* preserve */"))
+        inferredBlocked(source.replace("gen.getPackOutput()", "next.getPackOutput()"))
+        inferredBlocked(source.replace("gen.getPackOutput()", "pick(gen.getPackOutput())"))
+    }
+
+    @Test fun inferredOutputCannotBypassOriginalOrderingAndCaptureProofs() {
+        val source = inferredItem()
+        val call = "gen.addProvider(event.includeClient(), new NativeModel(output, files));"
+        for (edit in listOf("gen = next;", "(output) = next.getPackOutput();", "event = null;",
+            "files = event.getExistingFileHelper();")) {
+            held(Forge1192ModelProvidersDatagen, source.replace(call, "$edit\n        $call"))
+        }
+        held(Forge1192ModelProvidersDatagen, source.replace(call, "Runnable later = () -> { $call };"))
+    }
+
+    @Test fun inferredOutputRequiresTheVerifiedDefaultLayoutAndActualSdkOwners() {
+        val source = inferredItem()
+        inferredBlocked(source.replace("class Register {", "class Register extends Peer {"))
+        inferredBlocked(source.replace("static DataGenerator next;", "static class NativeModel {}"))
+        val build = root.resolve("build.gradle")
+        build.writeText(build.readText() + "sourceSets.main.java.srcDir 'build/generated'\n")
+        inferredBlocked(source)
+        defaultBuild()
+        java("Peer", "package net.minecraft.data; class DataGenerator {}")
+        inferredBlocked(source)
+    }
+
+    private fun ownerModel(member: String): Path {
+        val file = model()
+        file.writeText(file.readText().replace("    @Override", "    $member\n    @Override"))
+        return file
+    }
+
+    @Test fun samePackageGeneratorCannotChangeTheProviderReturnType() {
+        val inferred = inferredItem()
+        java("DataGenerator", "package sample;\n\npublic final class DataGenerator {}")
+        ownerModel("public static DataGenerator originalOwner() { return new sample.DataGenerator(); }")
+        val passes = listOf(Forge1192ModelProvidersDatagen, Forge1192DataProviders)
+        for (text in listOf(launcher, inferred)) {
+            java("Register", text)
+            val before = Forge1192DatagenSourcePass.readSources(root)
+            val dry = Pipeline(passes, dryRun = true).run(root)
+            assertEquals(listOf(0, 0), dry.passResults.map { it.changeCount })
+            assertTrue("preserve existing DataGenerator bindings" in dry.passResults.first().errors.single())
+            assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+            assertEquals(dry.passResults, Pipeline(passes).run(root).passResults)
+            assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        }
+    }
+
+    @Test fun generatorOwnersIncludeMemberReferencesNestedAndStaticScopes() {
+        val source = inferredItem()
+        java("DataGenerator", """
+            package sample;
+            public final class DataGenerator {
+                static final int ID = 1;
+                static int id() { return ID; }
+                static final class View {}
+            }
+        """)
+        java("Register", source)
+        for (member in listOf(
+            "private DataGenerator.View view;",
+            "private int id = DataGenerator.ID;",
+            "private int id() { return DataGenerator.id(); }",
+            "private java.util.function.IntSupplier id = DataGenerator::id;",
+            "private java.util.List<DataGenerator> data;",
+            "private static class DataGenerator {}",
+            "private <DataGenerator> void keep(DataGenerator original) {}"
+        )) {
+            ownerModel(member)
+            val before = Forge1192DatagenSourcePass.readSources(root)
+            val pass = Forge1192ModelProvidersDatagen
+            val dry = pass.analyze(root)
+            assertTrue("preserve existing DataGenerator bindings" in dry.errors.single())
+            assertEquals(dry, pass.apply(root))
+            assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        }
+    }
+
+    @Test fun qualifiedProjectTypeAndUnrelatedIdentifiersRetainTheirMeaning() {
+        val inferred = inferredItem()
+        val peer = java("DataGenerator", "package sample; public final class DataGenerator {}")
+        val member = "public static sample.DataGenerator DataGenerator() { return new sample.DataGenerator(); }"
+        for (text in listOf(launcher, inferred)) {
+            java("Register", text)
+            val provider = ownerModel(member)
+            val pass = Forge1192ModelProvidersDatagen
+            val before = provider.readText()
+            val dry = pass.analyze(root)
+            assertEquals(2, dry.changeCount, dry.toString())
+            assertEquals(dry, pass.apply(root))
+            assertEquals(before.replace("PackOutput", "DataGenerator"), provider.readText())
+            assertTrue(member in provider.readText())
+            assertEquals("package sample; public final class DataGenerator {}", peer.readText())
+        }
     }
 }

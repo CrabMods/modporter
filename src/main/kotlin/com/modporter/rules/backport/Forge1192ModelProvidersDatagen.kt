@@ -5,14 +5,20 @@ import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.expr.AnnotationExpr
 import com.github.javaparser.ast.expr.BooleanLiteralExpr
+import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.SimpleName
 import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
+import com.github.javaparser.ast.type.TypeParameter
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.PassResult
@@ -45,6 +51,59 @@ internal object Forge1192ModelProvidersDatagen : Forge1192DatagenSourcePass {
     }
     private data class Edit(val first: Int, val last: Int, val after: String)
     private data class Binding(val unit: Unit, val output: VariableDeclarator, val argument: NameExpr, val generator: NameExpr)
+
+    // Introducing a single-type import can silently retarget an existing simple
+    // name from this package. Check the provider, not the already imported launcher.
+    private fun introducesGeneratorSafely(provider: Unit): Boolean {
+        val unit = provider.ast
+        val simple = generator.substringAfterLast('.')
+        if ("\\u" in provider.text || provider.text.any(Character::isIdentifierIgnorable) ||
+            unit.findAll(TypeDeclaration::class.java).any { it.nameAsString == simple } ||
+            unit.findAll(TypeParameter::class.java).any { it.nameAsString == simple } ||
+            unit.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == simple && it.scope.isEmpty } ||
+            unit.findAll(AnnotationExpr::class.java).any { it.nameAsString.substringBefore('.') == simple }) return false
+        return unit.findAll(NameExpr::class.java).none { expr ->
+            expr.nameAsString == simple && when (val parent = expr.parentNode.orElse(null)) {
+                is FieldAccessExpr -> parent.scope === expr
+                is MethodCallExpr -> parent.scope.orElse(null) === expr
+                is MethodReferenceExpr -> parent.scope === expr
+                else -> false
+            }
+        }
+    }
+
+    // Without a PackOutput import the residual provider pass cannot see this launcher.
+    // Prove the direct getter and every occurrence of the inferred local before editing
+    // either file. In particular a method-reference scope need not be a NameExpr.
+    private fun closedInferredItem(root: Path, provider: Unit, launcher: Unit,
+        creation: ObjectCreationExpr, output: VariableDeclarator, argument: NameExpr): Boolean {
+        val owner = launcher.owner
+        if (launcher.pkg != provider.pkg || creation.type.nameWithScope != provider.name ||
+            creation.scope.isPresent || creation.typeArguments.isPresent || creation.type.typeArguments.isPresent ||
+            owner.isInterface || owner.extendedTypes.isNotEmpty() || owner.implementedTypes.isNotEmpty() ||
+            provider.owner.implementedTypes.isNotEmpty()) return false
+        val call = creation.parentNode.orElse(null) as? MethodCallExpr ?: return false
+        val statement = call.parentNode.orElse(null) as? ExpressionStmt ?: return false
+        val body = statement.parentNode.orElse(null) ?: return false
+        if (call.typeArguments.isPresent || owner.methods.none { it.isStatic && it.body.orElse(null) === body &&
+                it.parameters.singleOrNull()?.isVarArgs == false }) return false
+        val sdk = setOf(generator, pack, event, helper, "net.minecraftforge.client.model.generators.ItemModelProvider")
+        val reserved = sdk.map { it.substringAfterLast('.') }.toSet()
+        for (u in listOf(provider, launcher)) {
+            if (u.name in reserved || u.ast.findAll(TypeDeclaration::class.java).size != 1 ||
+                u.ast.findAll(TypeParameter::class.java).isNotEmpty() ||
+                u.ast.imports.any { it.isAsterisk || it.isStatic || it.name.identifier == provider.name ||
+                    it.name.identifier in reserved && it.nameAsString !in sdk }) return false
+        }
+        if (launcher.ast.imports.any { it.nameAsString == pack } ||
+            launcher.ast.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == "PackOutput" }) return false
+        val names = launcher.ast.findAll(SimpleName::class.java)
+        val uses = names.filter { it.identifier == output.nameAsString }
+        if (uses.size != 2 || uses.none { it === output.name } || uses.none { it === argument.name } ||
+            names.count { it.identifier == "getPackOutput" } != 1) return false
+        return Forge1192DatagenOutputBinding.defaultLauncher(root) &&
+            Forge1192NativeOwnerCensus.conflict(root, sdk, closedJavaTree = true) == null
+    }
 
     override fun stage(root: Path, content: Map<Path, String>, publish: (Map<Path, String>) -> kotlin.Unit): PassResult {
         val main = root.resolve("src/main/java")
@@ -141,6 +200,7 @@ internal object Forge1192ModelProvidersDatagen : Forge1192DatagenSourcePass {
                 p.ast.findAll(NameExpr::class.java).count { it.nameAsString == arg.nameAsString } != 1 ||
                 p.ast.findAll(ClassOrInterfaceType::class.java).count { it.nameAsString == "PackOutput" } != 1 ||
                 p.ast.imports.any { it.name.identifier == "DataGenerator" }) return reject(p.path, "closed native owner")
+            if (!introducesGeneratorSafely(p)) return reject(p.path, "preserve existing DataGenerator bindings")
             val localBindings = mutableListOf<Binding>()
             for ((file, text) in content) {
                 if (p.name !in text || file == p.path) continue
@@ -150,7 +210,10 @@ internal object Forge1192ModelProvidersDatagen : Forge1192DatagenSourcePass {
                     }) return reject(file, "unknown constructor reference")
                 for (creation in u.ast.findAll(ObjectCreationExpr::class.java).filter { it.type.nameAsString == p.name }) {
                     if (!resolves(u, p, creation)) return reject(file, "actual provider class owner")
-                    if (u.import(pack) == null || u.import(generator) == null || u.import(event) == null || (!language && u.import(helper)==null) ||
+                    val inferred = u.import(pack) == null
+                    if ((inferred && (hook != "registerModels" || audited || providers.size != 1 ||
+                            u.ast.findAll(VariableDeclarator::class.java).none { it.type.isVarType })) ||
+                        u.import(generator) == null || u.import(event) == null || (!language && u.import(helper)==null) ||
                         creation.anonymousClassBody.isPresent) return reject(file, "actual launcher owners")
                     val contained = creation.findAncestor(com.github.javaparser.ast.body.MethodDeclaration::class.java).orElse(null)
                         ?: return reject(file, "one event handler")
@@ -173,15 +236,20 @@ internal object Forge1192ModelProvidersDatagen : Forge1192DatagenSourcePass {
                     val local = body.statements.filterIsInstance<ExpressionStmt>().map { it.expression }
                         .filter { it.isVariableDeclarationExpr }.flatMap { it.asVariableDeclarationExpr().variables }
                     val generatorDecl = local.singleOrNull { it.nameAsString == gen.nameAsString && it.type.asString() == "DataGenerator" }
-                    val output = local.singleOrNull { it.nameAsString == argUse.nameAsString && it.type.asString() == "PackOutput" }
+                    val output = local.singleOrNull { it.nameAsString == argUse.nameAsString &&
+                        (if (inferred) it.type.isVarType else it.type.asString() == "PackOutput") }
                     val helperDecl = local.singleOrNull { it.nameAsString==helperUse?.nameAsString && it.type.asString()=="ExistingFileHelper" }
                     if (generatorDecl?.initializer?.orElse(null)?.toString() != "${eventParameter.nameAsString}.getGenerator()" ||
                         output?.initializer?.orElse(null)?.toString() != "${gen.nameAsString}.getPackOutput()" ||
                         (!language && helperDecl?.initializer?.orElse(null)?.toString()!="${eventParameter.nameAsString}.getExistingFileHelper()"))
                         return reject(file, "owned Forge launcher locals")
                     val helpers = if (language) emptyArray() else arrayOf(helperDecl)
-                    if (!Forge1192DatagenOutputBinding.stable(contained, creation, generatorDecl, output, *helpers))
-                        return Forge1192DatagenOutputBinding.refuse(name, "forge1192-native-model-provider", file, creation)
+                    val stable = if (inferred)
+                        Forge1192DatagenOutputBinding.stableInferredModel(contained, creation, generatorDecl, output, helperDecl)
+                    else Forge1192DatagenOutputBinding.stable(contained, creation, generatorDecl, output, *helpers)
+                    if (!stable) return Forge1192DatagenOutputBinding.refuse(name, "forge1192-native-model-provider", file, creation)
+                    if (inferred && !closedInferredItem(root, p, u, creation, requireNotNull(output), argUse))
+                        return reject(file, "closed native owners and one direct inferred PackOutput use")
                     if (named && !Forge1192ItemModelNames.closed(root, content, p.ast, u.ast, superCall.arguments[1], register))
                         return refuseKey(p, "Keep the provider name, class hierarchy, registration count and cache key closed; a dynamic name changes read timing")
                     localBindings += Binding(u, requireNotNull(output), argUse, gen)
@@ -200,6 +268,15 @@ internal object Forge1192ModelProvidersDatagen : Forge1192DatagenSourcePass {
                 if (!edit(u, argument, gen.nameAsString, output.nameAsString)) return reject(u.path, "exact constructor argument")
                 changes += Change(u.path, argument.range.orElseThrow().begin.line, "Keep the original addProvider gate and native output root",
                     output.nameAsString, gen.nameAsString, Confidence.HIGH, "forge1192-native-model-provider")
+            }
+            if (grouped.any { it.output.type.isVarType }) {
+                val binding = grouped.singleOrNull() ?: return reject(u.path, "one inferred output binding")
+                val declaration = binding.output.parentNode.orElse(null)?.parentNode?.orElse(null) as? ExpressionStmt
+                    ?: return reject(u.path, "standalone inferred output")
+                val expected = "var ${binding.output.nameAsString} = ${binding.generator.nameAsString}.getPackOutput();"
+                if (!edit(u, declaration, "", expected, flexibleWhitespace = true))
+                    return reject(u.path, "exact inferred output declaration")
+                continue
             }
             val localOutputs = grouped.groupBy { it.output }
             if (localOutputs.size == 1) {

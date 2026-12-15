@@ -16,8 +16,6 @@ import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.PlannedChangesAwarePass
-import java.nio.file.Files
-import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 
 /** Retarget only a closed, typed native pack metadata registrar, not other PackOutput consumers. */
@@ -211,28 +209,7 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
             unit.findAll(VariableDeclarator::class.java).any { it.nameAsString in reserved }) return false
         val sdk = owners + setOf("net.minecraft.data.DataProvider", "net.minecraft.data.CachedOutput",
             "com.google.gson.JsonObject", "com.mojang.bridge.game.PackType", "$pkg.Integer", "$pkg.String", "$pkg.Override")
-        return defaultLauncher(root) && Forge1192NativeOwnerCensus.conflict(root, sdk, closedJavaTree = true) == null
-    }
-
-    // The census only covers src. Do not authorize the new route on an unexamined
-    // source set, including one under build/ that an ordinary copy would omit.
-    private fun defaultLauncher(root: Path): Boolean {
-        val build = root.resolve("build.gradle")
-        if (!Files.isRegularFile(build, NOFOLLOW_LINKS) || Files.exists(root.resolve("build.gradle.kts"), NOFOLLOW_LINKS) ||
-            !Forge1192GroovyLayout.singleProject(root) || !Forge1192JavaSources.closedRoot(root)) return false
-        val layout = try {
-            Forge1192GroovyLayout.validated(Files.readString(build), 0)
-        } catch (_: IllegalArgumentException) {
-            return false
-        }
-        if (layout.children.map { it.head }.toSet() != setOf("plugins", "minecraft", "dependencies")) return false
-        val mc = layout.one("minecraft")
-        val mapping = mc.lines.singleOrNull()?.text ?: return false
-        return mc.children.isEmpty() && mapping in setOf(
-            "mappings channel: mapping_channel, version: mapping_version",
-            "mappings channel: project.mapping_channel, version: project.mapping_version") &&
-            layout.one("dependencies").lines.singleOrNull()?.text?.replace("\${project.", "\${") ==
-            "minecraft \"net.minecraftforge:forge:\${minecraft_version}-\${forge_version}\""
+        return Forge1192DatagenOutputBinding.defaultLauncher(root) && Forge1192NativeOwnerCensus.conflict(root, sdk, closedJavaTree = true) == null
     }
 
     private fun writer(gen: String, name: String, registration: String, description: String): String = """
