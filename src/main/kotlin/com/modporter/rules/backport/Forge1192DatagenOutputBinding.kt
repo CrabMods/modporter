@@ -1050,9 +1050,10 @@ internal object Forge1192DatagenOutputBinding {
         }
     }
 
-    // The condition selects a value, not an API. Both operands must
-    // independently prove the same stock receiver type. Never evaluate the
-    // condition, substitute a generator, or infer ownership from one arm.
+    // The condition selects a value, not an API. For a standalone
+    // reference conditional the literal null type contributes no members:
+    // the other operand supplies its type. Two typed operands still need
+    // both proofs. Never evaluate the condition or replace the receiver.
     private fun selectedReceiverApi(
         root: Path, method: MethodDeclaration, origin: SimpleName, choice: ConditionalExpr
     ): Boolean {
@@ -1066,7 +1067,18 @@ internal object Forge1192DatagenOutputBinding {
             return typedReceiver(root, method, input, sdk) ||
                 (!event && eventGenerator(root, method, input, allowChoice = false))
         }
-        return stock(choice.thenExpr) && stock(choice.elseExpr)
+        fun nullLiteral(arm: Expression): Boolean {
+            var value = arm
+            while (value.isEnclosedExpr) value = value.asEnclosedExpr().inner
+            // A cast, field or invocation has its own type even if it
+            // always returns null. Do not strip checks or trust its name.
+            return value.isNullLiteralExpr
+        }
+        return when {
+            nullLiteral(choice.thenExpr) -> stock(choice.elseExpr)
+            nullLiteral(choice.elseExpr) -> stock(choice.thenExpr)
+            else -> stock(choice.thenExpr) && stock(choice.elseExpr)
+        }
     }
 
     // A value passed to a check is never an unbound class reference.

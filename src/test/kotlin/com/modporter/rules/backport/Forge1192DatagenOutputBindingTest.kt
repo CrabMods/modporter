@@ -10267,4 +10267,98 @@ class Forge1192DatagenOutputBindingTest {
             .replace("\n        }\n", "\n        } else { System.out.println(\"alternate\"); }\n")
         inferredBlocked(input, Forge1192LootModifierDatagen)
     }
+
+    private val selectedOrNull = "(event != null ? right : (null))"
+    private val storedMaybeEvent = "final var branch = (event == null ? null : right);"
+
+    @Test fun aNullLiteralDoesNotHideTheOtherGeneratorsInvocation() {
+        heldQualifiedObservation("$twoGenerators ${checkedInvocation(selectedOrNull)}", false)
+    }
+
+    @Test fun aGroupedNullDoesNotHideTheBoundGeneratorMethod() {
+        heldQualifiedObservation("$twoGenerators ${checkedBoundReference(selectedOrNull)}", true)
+    }
+
+    @Test fun aGeneratorMayAlsoFollowTheNullArm() {
+        val value = "(event == null ? ((null)) : event.getGenerator())"
+        heldQualifiedObservation(checkedInvocation(value), false)
+    }
+
+    @Test fun anInferredLocalStillHasTheNonNullOperandType() {
+        heldQualifiedObservation("$twoGenerators final var mirror = $selectedOrNull; $aliasRef", true)
+    }
+
+    @Test fun theNullTypeCannotEraseAReacquiredGeneratorMethod() {
+        heldQualifiedObservation("$eventCopies $storedMaybeEvent ${checkedInvocation(acquireSaved)}", false)
+    }
+
+    @Test fun theStoredEventAndNullPairStillBindsAStockReference() {
+        heldQualifiedObservation("$eventCopies $storedMaybeEvent ${checkedBoundReference(acquireSaved)}", true)
+    }
+
+    @Test fun aCheckedGeneratorAndNullRetainTheObservedMethod() {
+        val choice = "(event == null ? null : java.util.Objects.requireNonNull(gen))"
+        heldQualifiedObservation(checkedBoundReference(choice), true)
+    }
+
+    @Test fun theNullTypeDoesNotTurnAProjectGeneratorIntoAStockOwner() {
+        checkSelectedAcquisition("${projectGeneratorChoices()} ${checkedInvocation(selectedOrNull)}")
+    }
+
+    @Test fun theProjectGeneratorMayStillSupplyItsOwnBoundReference() {
+        checkSelectedAcquisition("${projectGeneratorChoices()} ${checkedBoundReference(selectedOrNull)}")
+    }
+
+    @Test fun aNullableProjectEventKeepsTheIndependentGeneratorCall() {
+        checkSelectedAcquisition("${observedProjectEvents()} $storedMaybeEvent ${checkedInvocation(acquireSaved)}")
+    }
+
+    @Test fun aNullableProjectEventKeepsTheIndependentMethodReference() {
+        checkSelectedAcquisition("${observedProjectEvents()} $storedMaybeEvent ${checkedBoundReference(acquireSaved)}")
+    }
+
+    @Test fun aNullableStockChoiceDoesNotBanOtherMethods() {
+        val read = checkedInvocation(selectedOrNull).replace("getPackOutput", "toString")
+        checkSelectedAcquisition("$twoGenerators $read")
+    }
+
+    private fun nullableLookupChoice(owner: String, stored: Boolean, reference: Boolean): String {
+        val source = receiverChoice(owner, stored, reference)
+        val test = if (stored) "(source == null ? null : other)" else "(source != null ? other : (null))"
+        return source.replace("(source.includeServer() ? $owner : other)", test)
+            .replace("LookupSource peer =", "if (source == null) return null;\n        LookupSource peer =")
+    }
+
+    @Test fun theDirectLookupReceiverCanBePairedWithANullLiteral() {
+        observeOnWriter(nullableLookupChoice("source", false, false), "retained lookup invocation")
+    }
+
+    @Test fun theStoredLookupReferenceRetainsTheNonNullArmType() {
+        observeOnWriter(nullableLookupChoice("source", true, true), "retained lookup method reference")
+    }
+
+    @Test fun aNullableProjectValueKeepsItsOwnLookupInvocation() {
+        observeOnWriter(nullableLookupChoice("peer", false, false), null)
+    }
+
+    @Test fun aNullableProjectValueKeepsItsOwnLookupReference() {
+        observeOnWriter(nullableLookupChoice("peer", true, true), null)
+    }
+
+    @Test fun theFullEventPathMayStillBelongToTheProjectOnANullableEdge() {
+        defaultBuild()
+        lookupPeer()
+        val event = root.resolve("src/main/java/net/minecraftforge/data/event/GatherDataEvent.java")
+        event.parent.createDirectories()
+        event.writeText("package net.minecraftforge.data.event; public class GatherDataEvent {" +
+            " public Object getLookupProvider() { return this; } }")
+        observerWithoutStockClaim(nullableLookupChoice("source", true, true))
+    }
+
+    @Test fun aProjectFactoryPairedWithNullDoesNotBecomeAnEventGetter() {
+        val text = returnLookup("(source != null ? copy(source) : null).getLookupProvider()")
+            .replace("static Object inspect", "static LookupSource copy(Object value) { return new LookupSource(); }\n" +
+                "    static Object inspect")
+        observeOnWriter(text, null)
+    }
 }
