@@ -69,20 +69,22 @@ internal object NeoBackportTagScalar {
         else -> false
     }
 
-    private fun verify(root: Path, path: Path, source: String, owner: String, project: Map<Path, CompilationUnit>) {
+    internal fun verifyOwners(root: Path, path: Path, source: String, owner: String,
+                              project: Map<Path, CompilationUnit>, guarded: Set<String>) {
         NeoBackportModelLight.requireModelSources(root, project)
-        require(project[path]?.tokenRange?.orElseThrow()?.toString() == source) { "Unaccounted scalar source" }
-        val owners = getters.keys + setOf("Tag", "NumericTag", owner)
+        require(project[path]?.tokenRange?.orElseThrow()?.toString() == source) { "Unaccounted NBT source" }
+        val owners = guarded + setOf("Tag", "NumericTag", owner)
         for ((file, unit) in project) {
             val raw = unit.tokenRange.orElseThrow().toString()
             val pkg = unit.packageDeclaration.orElseThrow().nameAsString
-            require(pkg != "net" && pkg != "net.minecraft" && !pkg.startsWith("net.minecraft.") &&
+            require(("MatchException" !in guarded || pkg != "java" && !pkg.startsWith("java.")) &&
+                pkg != "net" && pkg != "net.minecraft" && !pkg.startsWith("net.minecraft.") &&
                 "\\u" !in raw && raw.none(Character::isIdentifierIgnorable) &&
                 unit.findAll(TypeDeclaration::class.java).none { it.nameAsString in setOf("net", "java") ||
-                    it.nameAsString == owner && file != path }) { "Ambiguous native scalar ownership" }
+                    it.nameAsString == owner && file != path }) { "Ambiguous native NBT ownership" }
             if ("Mixin" in raw) require(unit.findAll(AnnotationExpr::class.java)
                 .filter { it.name.identifier == "Mixin" }.all { unrelatedTarget(it, owners) }) {
-                "Native scalar target may be rewritten by a project Mixin"
+                "Native NBT target may be rewritten by a project Mixin"
             }
         }
         Files.walk(root.resolve("src")).use { paths ->
@@ -92,7 +94,7 @@ internal object NeoBackportTagScalar {
                     name == "coremods.json" || name == "accesstransformer.cfg" ||
                     (name == "neoforge.mods.toml" && (Files.size(file) > 1_048_576 ||
                         "accessTransformers" in Files.readString(file)))
-            }) { "Native scalar binding requires unmodified native owners" }
+            }) { "Native NBT binding requires unmodified native owners" }
         }
     }
 
@@ -138,7 +140,7 @@ internal object NeoBackportTagScalar {
             require(source.startsWith("value", offset)) { "Scalar tag token moved" }
             edits += NeoBackportItemPredicateOwner.Edit(offset, "value", replacement)
         }
-        if (edits.isNotEmpty()) verify(root, path, source, owner.nameAsString, project())
+        if (edits.isNotEmpty()) verifyOwners(root, path, source, owner.nameAsString, project(), getters.keys)
         return edits
     }
 }
