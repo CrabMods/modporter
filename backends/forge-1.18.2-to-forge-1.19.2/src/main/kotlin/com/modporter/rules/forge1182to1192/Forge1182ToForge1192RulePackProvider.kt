@@ -407,6 +407,7 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
         val livingItemUseFinishReads = ForgeLivingItemUseFinishReads.select(context, options.forwardOutput(), claimed = !ordinary)
         val livingItemUseTickReads = ForgeLivingItemUseTickReads.select(context, options.forwardOutput(), claimed = !ordinary)
         val playerItemSmeltedReads = ForgePlayerItemSmeltedReads.select(context, options.forwardOutput(), claimed = !ordinary)
+        val playerItemCraftedReads = ForgePlayerItemCraftedReads.select(context, options.forwardOutput(), claimed = !ordinary || craftResult != null)
         return selectedProfiles + listOfNotNull(workspace?.preflight, workspace, mixedPack?.preflight, mixedPack ?: PlainLanguagePackMetadata(
             requireNotNull(context.source.resourcePackFormat),
             requireNotNull(context.target.resourcePackFormat),
@@ -419,7 +420,7 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
             localModelReads, itemEnchantments, directBlockPathHooks, bakedModelReads, screenPostObservations,
             staticCraftRemainder, effectAddedObservations, serverLevelTickReads, itemStackMaximums, cameraAngleCallbacks,
             sleepFinishedTimeCallbacks, itemColorSubscriptions, bonemealPayloadReads, farmlandTrampleCallbacks, livingTickCallbacks,
-            craftingRemainderOverrides, clientNameTagCallbacks, lootingPayloadReads, livingHurtPayloadReads, fillBucketPayloadReads, playerSleepPayloadReads, playerWakePayloadReads, playerXpChangeReads, playerLevelChangeReads, playerPickupXpReads, playerFlyableFallReads, playerSpawnReads, playerContainerCloseReads, playerContainerOpenReads, playerCriticalObservationReads, playerBreakSpeedReads, playerHarvestCheckReads, livingVisibilityReads, livingHealReads, livingJumpReads, livingEquipmentChangeReads, livingKnockbackReads, livingItemUseStopReads, livingItemUseFinishReads, livingItemUseTickReads, playerItemSmeltedReads,
+            craftingRemainderOverrides, clientNameTagCallbacks, lootingPayloadReads, livingHurtPayloadReads, fillBucketPayloadReads, playerSleepPayloadReads, playerWakePayloadReads, playerXpChangeReads, playerLevelChangeReads, playerPickupXpReads, playerFlyableFallReads, playerSpawnReads, playerContainerCloseReads, playerContainerOpenReads, playerCriticalObservationReads, playerBreakSpeedReads, playerHarvestCheckReads, livingVisibilityReads, livingHealReads, livingJumpReads, livingEquipmentChangeReads, livingKnockbackReads, livingItemUseStopReads, livingItemUseFinishReads, livingItemUseTickReads, playerItemSmeltedReads, playerItemCraftedReads,
             if (nativeSchedule) ForgeEventAccessors.withDataLifecycle(entityJoin != null, blockPlace != null, placeDryReceipt,
                 livingDeath != null, tracking != null, finalDamage != null, playerTransitions != null, interactionOwner)
             else if (entityJoin == null && blockPlace == null && livingDeath == null && tracking == null && finalDamage == null && playerTransitions == null && !interactionOwner)
