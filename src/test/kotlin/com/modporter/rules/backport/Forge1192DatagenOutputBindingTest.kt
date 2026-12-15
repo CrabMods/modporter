@@ -5951,4 +5951,96 @@ class Forge1192DatagenOutputBindingTest {
         inferredBlocked(inferredClient(lootLauncher), Forge1192LootModifierDatagen)
         assertEquals(independentWitness, other.readText())
     }
+
+    private val measuredLootEvent = measuredClientEvent.replace("includeClient()", "includeServer()")
+
+    @Test fun aTypedLootRootMustKeepTheEarlyGeneratorDereference() {
+        java("MeasuredEvent", measuredLootEvent)
+        ledger()
+        assertTrue("return null;" in measuredLootEvent && "includeServer() { reads++" in measuredLootEvent)
+        clientSelectionHeld(lootLauncher, Forge1192LootModifierDatagen)
+    }
+
+    @Test fun anInferredLootRootMustKeepTheEarlyGeneratorDereference() {
+        java("MeasuredEvent", measuredLootEvent)
+        ledger()
+        val source = inferredClient(lootLauncher)
+        clientSelectionHeld(source, Forge1192LootModifierDatagen)
+        clientSelectionHeld(inferInputs(source, true, false), Forge1192LootModifierDatagen)
+    }
+
+    @Test fun aPossibleOutputOverrideHoldsTheLootRegistration() {
+        // A source-graph witness only, not an SDK subclassability assertion.
+        java("Catalog", """
+            package sample;
+            import net.minecraft.data.DataGenerator;
+            import net.minecraft.data.PackOutput;
+            abstract class Catalog extends DataGenerator {
+                Catalog(java.nio.file.Path path, net.minecraft.WorldVersion version) {
+                    super(path, version, true);
+                }
+                @Override public abstract PackOutput getPackOutput();
+            }
+        """)
+        ledger()
+        for (source in listOf(lootLauncher, inferredClient(lootLauncher)))
+            clientSelectionHeld(source, Forge1192LootModifierDatagen, "getPackOutput()")
+    }
+
+    @Test fun aTestEventCanWitnessAChangedLootGate() {
+        val other = witness(measuredLootEvent, "src/test/java/sample/MeasuredEvent.java")
+        ledger()
+        clientSelectionHeld(lootLauncher, Forge1192LootModifierDatagen)
+        assertEquals(measuredLootEvent, other.readText())
+    }
+
+    @Test fun anExtraJavaRootCannotHideAProviderOverride() {
+        val other = witness(measuredLootEvent, "other/java/sample/MeasuredEvent.java")
+        ledger()
+        val build = root.resolve("build.gradle")
+        build.writeText(build.readText() + "sourceSets.main.java.srcDir 'other/java'\n")
+        clientSelectionHeld(lootLauncher, Forge1192LootModifierDatagen, "unproved Java source roots")
+        assertEquals(measuredLootEvent, other.readText())
+    }
+
+    @Test fun aSharedClientAndServerRootCannotPartiallyRetireTheCall() {
+        pairedProject(typedGroup)
+        ledger()
+        java("MeasuredEvent", measuredLootEvent)
+        val passes = listOf(Forge1192ModelProvidersDatagen, Forge1192SoundDefinitionsDatagen,
+            Forge1192LootModifierDatagen)
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val dry = Pipeline(passes, dryRun = true).run(root)
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(dry.passResults, Pipeline(passes).run(root).passResults)
+        assertEquals(listOf(0, 0, 0), dry.passResults.map { it.changeCount })
+        for (stage in dry.passResults) assertTrue("preserve generator dispatch" in stage.errors.single())
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+    }
+
+    private fun independentLootGetter(text: String, name: String) {
+        val peer = java(name, text)
+        for (source in listOf(lootLauncher, inferredClient(lootLauncher))) {
+            val writer = ledger()
+            val file = java("Register", source)
+            val before = Forge1192DatagenSourcePass.readSources(root)
+            val pass = Forge1192LootModifierDatagen
+            val dry = pass.analyze(root)
+            assertEquals(0, dry.errorCount, dry.toString())
+            assertEquals(2, dry.changeCount)
+            assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+            assertEquals(dry, pass.apply(root))
+            assertEquals(before.getValue(writer).replace("PackOutput", "DataGenerator"), writer.readText())
+            assertEquals(inferredClient(source).replace("var pack = producer.getPackOutput();", "")
+                .replace("new Ledger(pack)", "new Ledger(producer)"), file.readText())
+            assertEquals(text, peer.readText())
+        }
+    }
+
+    @Test fun anUnrelatedLootGetterIsNotAnEventOverride() = independentLootGetter(
+        "package sample; class Other { Object getGenerator() { return null; } }", "Other")
+
+    @Test fun anOverloadDoesNotObserveTheNoArgumentLootRead() = independentLootGetter(
+        measuredLootEvent.replace("@Override public DataGenerator getGenerator()",
+            "public DataGenerator getGenerator(int selector)"), "MeasuredEvent")
 }

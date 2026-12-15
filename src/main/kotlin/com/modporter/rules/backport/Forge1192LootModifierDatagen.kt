@@ -175,6 +175,12 @@ internal object Forge1192LootModifierDatagen : Forge1192DatagenSourcePass {
             changes += Change(p.path, arg.range.orElseThrow().begin.line, "Transfer a genuine Forge loot modifier provider to native DataGenerator",
                 "PackOutput", "DataGenerator", Confidence.HIGH, "forge1192-loot-modifier-provider")
         }
+        // The original output read can fail before includeServer, or dispatch
+        // to an override. Check it even when another provider owns the last
+        // use of the local, before publishing either side of the registration.
+        val dispatch = Forge1192DatagenOutputBinding.outputConflict(root, providers.singleOrNull()?.name,
+            bindings.singleOrNull()?.unit?.ast)
+        if (dispatch != null) return reject(bindings.first().unit.path, "preserve generator dispatch: $dispatch")
         for ((u, grouped) in bindings.groupBy { it.unit }) {
             for ((_, output, argument, gen) in grouped) {
                 if (!edit(u, argument, gen.nameAsString, output.nameAsString)) return reject(u.path, "exact constructor argument")
