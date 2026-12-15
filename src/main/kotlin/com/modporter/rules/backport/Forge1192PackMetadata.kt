@@ -2,6 +2,7 @@ package com.modporter.rules.backport
 
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
+import com.github.javaparser.TokenRange
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.TypeDeclaration
@@ -157,7 +158,14 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
             if (desc.nameAsString !in setOf("literal", "translatable") || desc.scope.orElse(null)?.toString() != "Component" ||
                 desc.arguments.singleOrNull()?.isStringLiteralExpr != true) return reject("literal component constructor")
             val guard = whole ?: (stmt.last() as? IfStmt)
-            val registration = if (whole == null && guard != null) guard.thenStmt else stmt.last()
+            // A block containing only the registration leaves metadata construction
+            // outside the guard. Retain that entire block in place, including its call.
+            val registrationBlock = if (whole == null) guard?.thenStmt as? BlockStmt else null
+            val registration = when {
+                registrationBlock != null -> registrationBlock.statements.singleOrNull()
+                whole == null && guard != null -> guard.thenStmt
+                else -> stmt.last()
+            }
             val register = (registration as? ExpressionStmt)?.expression as? MethodCallExpr ?: return reject("one Forge registration")
             if (register.nameAsString != "addProvider" || register.scope.orElse(null)?.toString() != gen.nameAsString ||
                 register.arguments.size != 2 || (register.arguments[1] as? NameExpr)?.nameAsString != meta.nameAsString)
@@ -169,7 +177,8 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
             // Keep plain calls for it and for an inferred provider; the exact
             // server guard below still determines when construction happens.
             val mixedFactory = inferredGenerator && !inferred
-            if ((inferredProvider || mixedFactory) && guard != null && (section.scope.isPresent || section.typeArguments.isPresent ||
+            if ((inferredProvider || mixedFactory || registrationBlock != null) && guard != null &&
+                (section.scope.isPresent || section.typeArguments.isPresent ||
                     add.typeArguments.isPresent || desc.typeArguments.isPresent))
                 return reject("plain guarded metadata writer")
             val inferredCall = inferredRegistration && guard == null
@@ -186,17 +195,27 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
                 unit.findAll(NameExpr::class.java).count { it.nameAsString == formats.nameAsString } != 1)
                 return reject("closed metadata owner and real Forge inclusion gate")
             val from = providerStatement.range.orElseThrow().begin.line
-            val to = stmt.last().range.orElseThrow().end.line
+            val rewritten = if (registrationBlock == null) stmt else stmt.dropLast(1)
+            val to = rewritten.last().range.orElseThrow().end.line
             val importLine = unit.imports.single { it.nameAsString == modern }.range.orElseThrow().begin.line
             val lines = source.split('\n')
             if (lines[importLine - 1].trim() != "import $modern;" || from <= importLine ||
                 lines[from - 1].trimStart().substringBefore(' ').trim() != (if (inferredProvider) "var" else "PackMetadataGenerator") ||
                 lines[to - 1].trimEnd().lastOrNull() != ';')
                 return reject("exact statement boundaries")
+            if (guard == null && !inferredRegistration) {
+                // This route permits multi-line statements. Its line-based replacement
+                // must cover only the AST span from the declaration to the final call.
+                // Another statement before it or class members after it may share a line.
+                val owned = TokenRange(providerStatement.tokenRange.orElseThrow().begin,
+                    rewritten.last().tokenRange.orElseThrow().end)
+                if (lines.subList(from - 1, to).joinToString("\n").trim() != owned.toString())
+                    return reject("direct metadata statement boundaries")
+            }
             val indent = lines[from - 1].takeWhile(Char::isWhitespace)
             val call = "${gen.nameAsString}.addProvider($flag, ${meta.nameAsString});"
             val isolated = (guard == null && !inferredRegistration) ||
-                stmt.drop(index).withIndex().all { (offset, part) ->
+                rewritten.drop(index).withIndex().all { (offset, part) ->
                     val span = part.range.orElseThrow()
                     span.begin.line == from + offset && span.end.line == span.begin.line &&
                         lines[span.begin.line - 1].trim() == part.tokenRange.orElseThrow().toString()
@@ -215,8 +234,15 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
                 if (guard.elseStmt.isPresent || gate.nameAsString != "includeServer" ||
                     (gate.scope.orElse(null) as? NameExpr)?.nameAsString != event ||
                     gate.arguments.isNotEmpty() || gate.typeArguments.isPresent || register.typeArguments.isPresent ||
-                    !flag.isBooleanLiteralExpr || !flag.asBooleanLiteralExpr().value ||
-                    lines[to - 1] != indent + (if (whole == null) "if ($event.includeServer()) $call" else call))
+                    !flag.isBooleanLiteralExpr || !flag.asBooleanLiteralExpr().value)
+                    return reject("exact conditional Forge registration")
+                if (registrationBlock != null) {
+                    val span = guard.range.orElseThrow()
+                    if (span.begin.line != to + 1 || span.end.line != to + 3 ||
+                        lines[to] != indent + "if ($event.includeServer()) {" ||
+                        lines[to + 1].trimStart() != call || lines[to + 2] != indent + "}")
+                        return reject("isolated metadata registration block")
+                } else if (lines[to - 1] != indent + (if (whole == null) "if ($event.includeServer()) $call" else call))
                     return reject("exact conditional Forge registration")
                 if (whole != null) {
                     val span = whole.range.orElseThrow()
@@ -230,7 +256,7 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
                 if (!isolated) return reject("isolated conditional metadata statements")
                 if (gen.nameAsString in generatedBindings || !closedOwner(root, cls))
                     return reject("conditional metadata owners")
-                lines[to - 1].removePrefix(indent)
+                if (registrationBlock == null) lines[to - 1].removePrefix(indent) else null
             }
             // This may be the last reader after another provider projected its
             // edits. Check the real event receiver before retiring the output.
@@ -387,7 +413,7 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
         return if (Forge1192NativeOwnerCensus.conflict(root, peers, closedJavaTree = true) == null) "" else "java.lang."
     }
 
-    private fun writer(gen: String, name: String, registration: String, description: String, prefix: String): String {
+    private fun writer(gen: String, name: String, registration: String?, description: String, prefix: String): String {
         // The only enclosing local used inside run is gen. Generate fresh
         // symbols here, never by replacing text inside user expressions.
         fun fresh(base: String) = if (base == gen) base + "1192" else base
@@ -407,8 +433,7 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
                     $writerName($output, () -> $gen.getOutputFolder().resolve("pack.mcmeta"), $packDescription, $resourceFormat, $dataFormat);
                 }
             };
-            $registration
-        """.trimIndent()
+        """.trimIndent() + (registration?.let { "\n$it" } ?: "")
     }
 
     private fun nativeWriter(): String = """

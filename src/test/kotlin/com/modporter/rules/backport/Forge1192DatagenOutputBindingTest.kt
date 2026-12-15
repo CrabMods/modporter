@@ -7341,4 +7341,172 @@ class Forge1192DatagenOutputBindingTest {
         assertTrue(header in source)
         writerSignature(source.replace(header, "$header\n        $arm"), "")
     }
+
+    private fun bracketRegistration(input: String): String {
+        val gate = "if (event.includeServer())"
+        val line = input.lines().single { it.trimStart().startsWith("$gate ") }
+        val call = line.substringAfter("$gate ")
+        assertTrue(call.endsWith(".addProvider(true, meta);"))
+        val indent = line.takeWhile(Char::isWhitespace)
+        return input.replace(line, "$indent$gate {\n$indent    $call\n$indent}")
+    }
+
+    private fun verifyBracketed(source: String) {
+        // Compute the desired tree from the existing no-braces route alone.
+        val file = java("Register", source)
+        assertEquals(1, Forge1192PackMetadata.apply(root).changeCount)
+        val expected = bracketRegistration(file.readText())
+        val input = bracketRegistration(source)
+        file.writeText(input)
+        val passes = listOf(Forge1192PackMetadata, Forge1192DataProviders)
+        val plan = Pipeline(passes, dryRun = true).run(root)
+        assertEquals(listOf(1, 0), plan.passResults.map { it.changeCount })
+        assertEquals(0, plan.totalErrors, plan.toString())
+        assertEquals(input, file.readText())
+        assertEquals(plan.passResults, Pipeline(passes).run(root).passResults)
+        assertEquals(expected, file.readText())
+        val writer = expected.indexOf("new net.minecraft.data.DataProvider()")
+        val gate = expected.indexOf("if (event.includeServer()) {")
+        assertTrue(writer >= 0 && writer < gate && gate < expected.indexOf(".addProvider(true, meta);"))
+        assertEquals(input.substringAfter("if (event.includeServer()) {").substringBefore("\n    }"),
+            expected.substringAfter("if (event.includeServer()) {").substringBefore("\n    }"))
+        val idle = Pipeline(passes, dryRun = true).run(root)
+        assertEquals(0, idle.totalErrors)
+        assertEquals(0, idle.totalChanges)
+    }
+
+    @Test fun aBracedRegistrationDoesNotMoveTheTypedWriterBehindTheGate() {
+        verifyBracketed(guarded())
+    }
+
+    @Test fun aBracedRegistrationKeepsTheInferredDescriptionAndCall() {
+        verifyBracketed(inferPackWriter(guarded()).replace("Component.literal", "Component.translatable"))
+    }
+
+    @Test fun aBracedRegistrationKeepsTheMixedGeneratorAndOutputBinding() {
+        verifyBracketed(inferPackWriter(mixedServer(false)))
+    }
+
+    @Test fun aBracedRegistrationAcceptsThreeLocallyInferredInputs() {
+        verifyBracketed(inferredMetadata(inferPackWriter(mixedServer(false))))
+    }
+
+    @Test fun aBracedRegistrationDoesNotCaptureAnAssignedDescription() {
+        keepLocalDescription(bracketRegistration(patternDescription(guarded())))
+    }
+
+    @Test fun bracedRegistrationStillRequiresOneNativeCallAndNoElse() {
+        val input = bracketRegistration(guarded())
+        val call = "gen.addProvider(true, meta);"
+        for (extra in listOf("touch();\n            $call", "$call\n            touch();", "$call\n            $call"))
+            blocked(input.replace(call, extra))
+        val end = "$call\n        }"
+        assertTrue(end in input)
+        blocked(input.replace(end, "$end else { return; }"))
+    }
+
+    @Test fun bracedRegistrationKeepsTheExactSelectorAndFlagProof() {
+        val input = bracketRegistration(inferPackWriter(mixedServer(false)))
+        blocked(input.replace("event.includeServer()", "event.includeClient()"))
+        blocked(input.replace("event.includeServer()", "event.includeServer() && ready()"))
+        blocked(input.replace("factory.addProvider", "other.addProvider"))
+        blocked(input.replace("addProvider(true,", "addProvider(false,"))
+        blocked(input.replace("addProvider(true,", "addProvider(event.includeClient(),"))
+    }
+
+    @Test fun bracedRegistrationDoesNotRewriteUnverifiedStatementBoundaries() {
+        val input = bracketRegistration(inferPackWriter(guarded()))
+        val call = "gen.addProvider(true, meta);"
+        for (edit in listOf("\n            $call", "/* keep */ $call", "gen.addProvider(\n                true, meta);"))
+            blocked(input.replace(call, edit))
+        blocked(input.replace("meta.add(", "meta.<Object>add("))
+        blocked(input.replace("var meta =", "int prior = ping(); var meta ="))
+    }
+
+    @Test fun aBracedRegistrationStillNeedsSingleUseAndAnUnshadowedGenerator() {
+        val input = bracketRegistration(guarded())
+        blocked(input.replace("PackMetadataGenerator meta =", "Object keep = output;\n        PackMetadataGenerator meta ="))
+        blocked(input.replace("PackMetadataGenerator meta =", "gen = next;\n        PackMetadataGenerator meta ="))
+        blocked(input.replace(Regex("\\bgen\\b"), "dataFormat"))
+    }
+
+    @Test fun aBracedRegistrationCannotRemoveAnObservableGetter() {
+        java("MeasuredEvent", measuredLootEvent)
+        clientSelectionHeld(bracketRegistration(inferPackWriter(mixedServer(false))), Forge1192PackMetadata)
+    }
+
+    private val metadataPredecessor =
+        "static int reads;\n    private static <T> T[] audit() { reads++; return null; }"
+
+    private fun heldDirectBoundary(input: String) {
+        val file = java("Register", input)
+        val preview = Forge1192PackMetadata.analyze(root)
+        assertEquals(listOf("Unproved native pack metadata (direct metadata statement boundaries): $file"),
+            preview.errors)
+        assertTrue(preview.changes.isEmpty() && preview.fallbacks.isEmpty())
+        assertEquals(input, file.readText())
+        assertEquals(preview, Forge1192PackMetadata.apply(root))
+        assertEquals(input, file.readText())
+    }
+
+    @Test fun thePreviousMetadataArrayStatementIsNotPartOfTheWriter() {
+        val prefix = "PackMetadataGenerator previous[] = audit(); "
+        val text = argumentWithOwner(metadataPredecessor).replace("PackMetadataGenerator meta =",
+            prefix + "PackMetadataGenerator meta =")
+        assertTrue(prefix in text)
+        heldDirectBoundary(text)
+    }
+
+    @Test fun aTypedMetadataCallCannotEraseFollowingClassMembers() {
+        val tail = " } static final String TITLE = \"Harbor\"; static String label() { return TITLE;"
+        val input = directArgument("true").replace("gen.addProvider(true, meta);", "gen.addProvider(true, meta);$tail")
+        assertTrue(tail in input)
+        heldDirectBoundary(input)
+    }
+
+    @Test fun aMetadataSelectorCannotEraseAFollowingInitializer() {
+        val call = "gen.addProvider(event.includeServer(), meta);"
+        val input = argumentWithOwner(metadataPredecessor)
+            .replace(call, "$call } static Object[] cached = audit(); static void reset() { reads = 0;")
+        assertTrue("cached = audit();" in input)
+        heldDirectBoundary(input)
+    }
+
+    @Test fun commentsFollowingADirectRegistrationRemainOwnedByTheSource() {
+        val call = "gen.addProvider(false, meta);"
+        val input = directArgument("false").replace(call, "$call // keep this context;")
+        assertTrue("keep this context;" in input)
+        heldDirectBoundary(input)
+    }
+
+    @Test fun aSeparatePrecedingArrayReadIsPreserved() {
+        val previous = "Object previous[] = audit();"
+        val input = argumentWithOwner(metadataPredecessor)
+            .replace("PackMetadataGenerator meta =", "$previous\n        PackMetadataGenerator meta =")
+        writerSignature(input, "")
+        val output = root.resolve("src/main/java/sample/Register.java").readText()
+        assertTrue(output.indexOf(previous) in 0 until output.indexOf("new net.minecraft.data.DataProvider()"))
+    }
+
+    @Test fun aFollowingMemberOnItsOwnLineIsPreserved() {
+        val call = "gen.addProvider(event.includeServer(), meta);"
+        val tail = "\n    }\n    static final String TITLE = \"Harbor\";\n    static String label() { return TITLE;"
+        writerSignature(argumentWithOwner().replace(call, "$call$tail"), "")
+        assertTrue("$call$tail" in root.resolve("src/main/java/sample/Register.java").readText())
+    }
+
+    @Test fun typedMetadataStillAcceptsAMultilineSection() {
+        val input = argumentWithOwner()
+            .replace("meta.add(PackMetadataSection.TYPE, ", "meta.add(PackMetadataSection.TYPE,\n            ")
+        assertTrue("PackMetadataSection.TYPE,\n" in input)
+        writerSignature(input, "")
+    }
+
+    @Test fun indentationAndTrailingSpacesDoNotOwnASecondStatement() {
+        val input = argumentWithOwner()
+            .replace("        PackMetadataGenerator meta", "\tPackMetadataGenerator meta")
+            .replace("gen.addProvider(event.includeServer(), meta);", "gen.addProvider(event.includeServer(), meta);  ")
+        assertTrue("\tPackMetadataGenerator meta" in input)
+        writerSignature(input, "")
+    }
 }
