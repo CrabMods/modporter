@@ -379,6 +379,7 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
         val sleepFinishedTimeCallbacks = ForgeSleepFinishedTimeCallbacks.select(context, options.forwardOutput(), claimed = !ordinary)
         val itemColorSubscriptions = ForgeItemColorSubscriptions.select(context, options.forwardOutput(), claimed = !ordinary)
         val bonemealPayloadReads = ForgeBonemealPayloadReads.select(context, options.forwardOutput(), claimed = !ordinary)
+        val farmlandTrampleCallbacks = ForgeFarmlandTrampleCallbacks.select(context, options.forwardOutput(), claimed = !ordinary)
         return selectedProfiles + listOfNotNull(workspace?.preflight, workspace, mixedPack?.preflight, mixedPack ?: PlainLanguagePackMetadata(
             requireNotNull(context.source.resourcePackFormat),
             requireNotNull(context.target.resourcePackFormat),
@@ -390,7 +391,7 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
             ordinaryRecipeCalls, stackReads, bucketReads, capabilityQueries, particleFactories, tooltipPlayerReads, blockColorCallbacks,
             localModelReads, itemEnchantments, directBlockPathHooks, bakedModelReads, screenPostObservations,
             staticCraftRemainder, effectAddedObservations, serverLevelTickReads, itemStackMaximums, cameraAngleCallbacks,
-            sleepFinishedTimeCallbacks, itemColorSubscriptions, bonemealPayloadReads,
+            sleepFinishedTimeCallbacks, itemColorSubscriptions, bonemealPayloadReads, farmlandTrampleCallbacks,
             if (nativeSchedule) ForgeEventAccessors.withDataLifecycle(entityJoin != null, blockPlace != null, placeDryReceipt,
                 livingDeath != null, tracking != null, finalDamage != null, playerTransitions != null, interactionOwner)
             else if (entityJoin == null && blockPlace == null && livingDeath == null && tracking == null && finalDamage == null && playerTransitions == null && !interactionOwner)
