@@ -85,7 +85,7 @@ class ForgeScrollCallbackTest {
 
     @Test fun twoSubscribersCanShareTheOuterImport() {
         val both = outer.substringBeforeLast("}") +
-            "    @SubscribeEvent\n    public static void observeKey(InputEvent.KeyInputEvent key) {\n" +
+            "    @SubscribeEvent(receiveCanceled = true)\n    public static void observeKey(InputEvent.KeyInputEvent key) {\n" +
             "        held = key.getModifiers() != 0;\n    }\n}\n"
         route(both, both.replace("MouseScrollEvent", "MouseScrollingEvent").replace("KeyInputEvent", "Key"),
             listOf(11, 18))

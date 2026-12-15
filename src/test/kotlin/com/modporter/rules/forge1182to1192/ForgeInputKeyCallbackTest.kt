@@ -22,7 +22,7 @@ class ForgeInputKeyCallbackTest {
         public final class HintRefresh {
             static boolean redraw;
 
-            @SubscribeEvent
+            @SubscribeEvent(receiveCanceled = true)
             public static void refresh(InputEvent.KeyInputEvent event) {
                 if (event.getAction() == 1) redraw = true;
             }
@@ -75,6 +75,16 @@ class ForgeInputKeyCallbackTest {
         assertEquals(source, Files.readString(file))
     }
 
+    @Test fun cancellationDeliveryMustBeExplicitOnEveryAffectedSubscriber() {
+        val explicit = "@SubscribeEvent(receiveCanceled = true)"
+        val why = "unverified canceled-event delivery for KeyInputEvent"
+        for (subscription in listOf("@SubscribeEvent", "@SubscribeEvent(receiveCanceled = false)",
+            "@SubscribeEvent(receiveCanceled = FLAG)", "@SubscribeEvent(receiveCanceled = true, priority = HIGH)")) {
+            hold(outer.replaceFirst(explicit, subscription), why)
+            hold(direct.replaceFirst(explicit, subscription), why)
+        }
+    }
+
     @Test fun ownerImportKeepsBothTheOwnerAndMethodBody() = route(outer, listOf(10))
 
     @Test fun directTypeImportAndItsParameterMoveTogether() = route(direct, listOf(3, 10))
@@ -102,7 +112,7 @@ class ForgeInputKeyCallbackTest {
     }
 
     @Test fun aSubscriberIsNotAnArbitraryMethodWithTheSameParameter() {
-        hold(outer.replace("@SubscribeEvent", ""))
+        hold(outer.replace("@SubscribeEvent(receiveCanceled = true)", ""))
         hold(direct.replace("net.minecraftforge.eventbus.api.SubscribeEvent", "other.SubscribeEvent"))
         hold(outer.replace("static void refresh(", "static void refresh(int other, "))
         hold(direct.replace("if (event.getAction() == 1) ", ""))

@@ -26,7 +26,7 @@ class ForgeDepartureCallbackTest {
         public final class Departures {
             static final Map<Level, Set<Entity>> tracked = new IdentityHashMap<>();
 
-            @SubscribeEvent
+            @SubscribeEvent(receiveCanceled = true)
             public static void onLeave(EntityLeaveWorldEvent event) {
                 Set<Entity> active = tracked.get(event.getWorld());
                 if (active != null) active.remove(event.getEntity());
@@ -79,6 +79,15 @@ class ForgeDepartureCallbackTest {
         assertEquals(text, Files.readString(file))
     }
 
+    @Test fun cancellationDeliveryMustBeExplicitOnEveryAffectedSubscriber() {
+        val explicit = "@SubscribeEvent(receiveCanceled = true)"
+        val why = "unverified canceled-event delivery for EntityLeaveWorldEvent"
+        for (subscription in listOf("@SubscribeEvent", "@SubscribeEvent(receiveCanceled = false)",
+            "@SubscribeEvent(receiveCanceled = FLAG)", "@SubscribeEvent(receiveCanceled = true, priority = HIGH)")) {
+            hold(before.replaceFirst(explicit, subscription), why)
+        }
+    }
+
     @Test fun leaveObservationPreservesTheLookupAndShortCircuit() =
         checkRoute(before, after, 8 to type, 15 to type, 16 to getter)
 
@@ -90,7 +99,7 @@ class ForgeDepartureCallbackTest {
 
     @Test fun twoSubscribersShareOneImportWithoutSharingReceivers() {
         fun both(text: String, event: String, method: String) = text.substringBeforeLast("}") +
-            "    @SubscribeEvent\n    public static void another($event outgoing) {\n" +
+            "    @SubscribeEvent(receiveCanceled = true)\n    public static void another($event outgoing) {\n" +
             "        Level origin = outgoing.$method();\n    }\n}\n"
         checkRoute(both(before, "EntityLeaveWorldEvent", "getWorld"),
             both(after, "EntityLeaveLevelEvent", "getLevel"),
@@ -100,7 +109,7 @@ class ForgeDepartureCallbackTest {
     @Test fun commentsLiteralsAndOtherReceiversDoNotMove() {
         fun decorated(text: String) = text
             .replace("event.get", "event /* payload */ .get")
-            .replace("    @SubscribeEvent", "    // EntityLeaveWorldEvent\n    @SubscribeEvent")
+            .replace("    @SubscribeEvent(receiveCanceled = true)", "    // EntityLeaveWorldEvent\n    @SubscribeEvent(receiveCanceled = true)")
             .replace("        if (active", "        String note = \"event.getWorld()\";\n" +
                 "        Level other = new Other().getWorld();\n        if (active")
             .replace("    static final Map", "    static class Other { Level getWorld() { return null; } }\n    static final Map")
@@ -109,8 +118,7 @@ class ForgeDepartureCallbackTest {
     }
 
     @Test fun onlyAnExactPublicSubscriberCanMove() {
-        hold(before.replace("@SubscribeEvent", ""))
-        hold(before.replace("@SubscribeEvent", "@SubscribeEvent(receiveCanceled = true)"))
+        hold(before.replace("@SubscribeEvent(receiveCanceled = true)", ""))
         hold(before.replace("net.minecraftforge.eventbus.api.SubscribeEvent", "other.SubscribeEvent"))
         hold(before.replace("public static void", "private static void"))
         hold(before.replace("public static void", "public void"))
@@ -127,7 +135,7 @@ class ForgeDepartureCallbackTest {
             "java.util.function.Supplier<Entity> later = () -> event.getEntity();",
             "Object deferred = new Object() { Object value = event.getWorld(); };"
         )) hold(before.replace("        Set<Entity> active", "        $use\n        Set<Entity> active"))
-        hold(before.replace("    @SubscribeEvent", "    static EntityLeaveWorldEvent stored;\n    @SubscribeEvent"))
+        hold(before.replace("    @SubscribeEvent(receiveCanceled = true)", "    static EntityLeaveWorldEvent stored;\n    @SubscribeEvent(receiveCanceled = true)"))
     }
 
     @Test fun authoredOldNewParentAndAnnotationTypesAreNotStock() {

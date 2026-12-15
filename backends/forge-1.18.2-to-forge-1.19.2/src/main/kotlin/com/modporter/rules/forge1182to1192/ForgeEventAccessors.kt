@@ -254,7 +254,7 @@ internal class ForgeEventAccessors private constructor(
         return true
     }
 
-    private class Refusal : IllegalArgumentException()
+    private class Refusal(val reason: String? = null) : IllegalArgumentException(reason)
     private fun ensure(ok: Boolean) { if (!ok) throw Refusal() }
     override fun analyze(projectDir: Path) = migrate(projectDir, false)
     override fun apply(projectDir: Path) = migrate(projectDir, true)
@@ -382,9 +382,21 @@ internal class ForgeEventAccessors private constructor(
                                             qualifier.typeArguments.isEmpty && qualifier.annotations.isEmpty() && type.annotations.isEmpty())
                                         memberNames += type.nameAsString
                                     }
-                                    val annotation = method.annotations.singleOrNull()
-                                    ensure(annotation != null && annotation.isMarkerAnnotationExpr &&
-                                        annotation.nameAsString == "SubscribeEvent")
+                                    val annotation = method.annotations.singleOrNull() ?: throw Refusal()
+                                    ensure(annotation.nameAsString == "SubscribeEvent")
+                                    if (immediate || api === inputKey) {
+                                        // EventBus 6.0.3 can make the target parent cancelable where
+                                        // 5.0.3 did not. A marker may now miss delivery after a prior
+                                        // cancellation. Never synthesize a different subscription.
+                                        val flags = if (annotation.isNormalAnnotationExpr)
+                                            annotation.asNormalAnnotationExpr().pairs.singleOrNull() else null
+                                        if (flags == null || flags.nameAsString != "receiveCanceled" ||
+                                            !flags.value.isBooleanLiteralExpr || flags.value.toString() != "true")
+                                            throw Refusal("unverified canceled-event delivery for ${api.old}; subscriber unchanged")
+                                    } else {
+                                        // Mouse scrolling is explicitly cancelable in both versions.
+                                        ensure(annotation.isMarkerAnnotationExpr)
+                                    }
                                 }
                                 // A nested member type inherited from a different unit wins over the import.
                                 ensure(!hasUnprovedInheritedQualifier(param))
@@ -463,6 +475,8 @@ internal class ForgeEventAccessors private constructor(
                             val owners = ownerCensus
                             if (owners == null || sourceOwnsQualifiedType(owners, api.source) || sourceOwnsQualifiedType(owners, api.target) ||
                                 subscriber && sourceOwnsQualifiedType(owners, "net.minecraftforge.eventbus.api.SubscribeEvent") ||
+                                (immediate || api === inputKey) &&
+                                    sourceOwnsQualifiedType(owners, "net.minecraftforge.eventbus.api.Event") ||
                                 chunk && (sourceOwnsQualifiedType(owners, "net.minecraftforge.event.world.WorldEvent") ||
                                     sourceOwnsQualifiedType(owners, "net.minecraftforge.event.level.LevelEvent") ||
                                     sourceOwnsQualifiedType(owners, "net.minecraft.world.level.chunk.ChunkAccess")) ||
@@ -498,8 +512,9 @@ internal class ForgeEventAccessors private constructor(
                         }
                         fileEdits.addAll(boundEdits)
                         changes.addAll(boundChanges)
-                    } catch (_: Refusal) {
-                        skipped += "${project.relativize(file)}: unsupported ${api.old} binding"
+                    } catch (failure: Refusal) {
+                        val reason = failure.reason ?: "unsupported ${api.old} binding"
+                        skipped += "${project.relativize(file)}: $reason"
                     }
                 }
                 if (apply && fileEdits.isNotEmpty()) output.writeString(file, fileEdits.distinct().sortedByDescending(Edit::start).fold(text) {

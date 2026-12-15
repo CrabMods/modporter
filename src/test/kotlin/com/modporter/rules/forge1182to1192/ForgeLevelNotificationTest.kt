@@ -24,19 +24,19 @@ class ForgeLevelNotificationTest {
         public final class LevelSessions {
             static final Map<LevelAccessor, Integer> saves = new IdentityHashMap<>();
 
-            @SubscribeEvent
+            @SubscribeEvent(receiveCanceled = true)
             public static void opened(WorldEvent.Load event) {
                 LevelAccessor world = event.getWorld();
                 if (world != null) saves.putIfAbsent(world, 0);
             }
 
-            @SubscribeEvent
+            @SubscribeEvent(receiveCanceled = true)
             public static void written(WorldEvent.Save event) {
                 LevelAccessor world = event.getWorld();
                 if (saves.containsKey(world)) saves.put(world, saves.get(world) + 1);
             }
 
-            @SubscribeEvent
+            @SubscribeEvent(receiveCanceled = true)
             public static void closed(WorldEvent.Unload event) {
                 saves.remove(event.getWorld());
             }
@@ -59,7 +59,7 @@ class ForgeLevelNotificationTest {
         public final class RegionLedger {
             static final Map<LevelAccessor, Map<ChunkAccess, Boolean>> live = new IdentityHashMap<>();
 
-            @SubscribeEvent
+            @SubscribeEvent(receiveCanceled = true)
             public static void arrived(ChunkEvent.Load added) {
                 LevelAccessor level = added.getWorld();
                 if (level != null) {
@@ -67,13 +67,13 @@ class ForgeLevelNotificationTest {
                 }
             }
 
-            @SubscribeEvent
+            @SubscribeEvent(receiveCanceled = true)
             public static void departed(ChunkEvent.Unload removed) {
                 Map<ChunkAccess, Boolean> chunks = live.get(removed.getWorld());
                 if (chunks != null) chunks.remove(removed.getChunk());
             }
 
-            @SubscribeEvent
+            @SubscribeEvent(receiveCanceled = true)
             public static void clear(WorldEvent.Unload event) {
                 live.remove(event.getWorld());
             }
@@ -126,22 +126,44 @@ class ForgeLevelNotificationTest {
         assertEquals(text, Files.readString(file))
     }
 
+    @Test fun cancellationDeliveryMustBeExplicitOnEveryAffectedSubscriber() {
+        val explicit = "@SubscribeEvent(receiveCanceled = true)"
+        val why = "unverified canceled-event delivery for WorldEvent"
+        for (subscription in listOf("@SubscribeEvent", "@SubscribeEvent(receiveCanceled = false)",
+            "@SubscribeEvent(receiveCanceled = FLAG)", "@SubscribeEvent(receiveCanceled = true, priority = HIGH)")) {
+            hold(before.replaceFirst(explicit, subscription), why)
+        }
+    }
+
+    @Test fun saveNotificationRequiresItsOwnDeliveryProof() {
+        val explicit = "@SubscribeEvent(receiveCanceled = true)"
+        hold(before.replace("$explicit\n    public static void written",
+            "@SubscribeEvent\n    public static void written"), "unverified canceled-event delivery for WorldEvent")
+    }
+
+    @Test fun chunkNotificationsRequireTheirOwnDeliveryProof() {
+        val explicit = "@SubscribeEvent(receiveCanceled = true)"
+        for (name in listOf("arrived", "departed"))
+            hold(chunksOnly().replace("$explicit\n    public static void $name",
+                "@SubscribeEvent\n    public static void $name"), "unverified canceled-event delivery for ChunkEvent")
+    }
+
     @Test fun oneImportOwnsAllThreeLevelNotifications() =
         checkRoute(before, after, 6 to type, 13 to type, 14 to getter, 19 to type, 20 to getter,
             25 to type, 26 to getter)
 
     @Test fun saveAloneUsesTheExistingLevelAccessorIdentity() {
-        fun saveOnly(text: String) = text.substringBefore("    @SubscribeEvent") +
-            "    @SubscribeEvent\n    public static void written" +
-            text.substringAfter("    public static void written").substringBefore("    @SubscribeEvent") + "}\n"
+        fun saveOnly(text: String) = text.substringBefore("    @SubscribeEvent(receiveCanceled = true)") +
+            "    @SubscribeEvent(receiveCanceled = true)\n    public static void written" +
+            text.substringAfter("    public static void written").substringBefore("    @SubscribeEvent(receiveCanceled = true)") + "}\n"
         checkRoute(saveOnly(before), saveOnly(after), 6 to type, 13 to type, 14 to getter)
     }
 
     @Test fun onlyTheRealReceiverAndQualifierAreEdited() {
         fun decorated(text: String) = text
-            .replace("    @SubscribeEvent\n    public static void opened",
+            .replace("    @SubscribeEvent(receiveCanceled = true)\n    public static void opened",
                 "    static class Other { LevelAccessor getWorld() { return null; } }\n" +
-                    "    @SubscribeEvent\n    public static void opened")
+                    "    @SubscribeEvent(receiveCanceled = true)\n    public static void opened")
             .replace("event.get", "event /* local */ .get")
             .replace("        saves.remove", "        // WorldEvent.Load\n" +
                 "        String literal = \"WorldEvent.Save event.getWorld()\";\n" +
@@ -152,7 +174,7 @@ class ForgeLevelNotificationTest {
     }
 
     @Test fun aDifferentNestedNotificationBlocksTheSharedImport() {
-        val mixed = before.dropLast(2) + "\n    @SubscribeEvent\n" +
+        val mixed = before.dropLast(2) + "\n    @SubscribeEvent(receiveCanceled = true)\n" +
             "    public static void spawning(WorldEvent.CreateSpawnPosition event) {\n" +
             "        if (event.getWorld() == null) return;\n    }\n}\n"
         hold(mixed)
@@ -163,8 +185,7 @@ class ForgeLevelNotificationTest {
     }
 
     @Test fun anyUnprovedSubscriberBlocksTheOtherTwo() {
-        hold(before.replaceFirst("@SubscribeEvent", ""))
-        hold(before.replaceFirst("@SubscribeEvent", "@SubscribeEvent(receiveCanceled = true)"))
+        hold(before.replaceFirst("@SubscribeEvent(receiveCanceled = true)", ""))
         hold(before.replace("net.minecraftforge.eventbus.api.SubscribeEvent", "external.SubscribeEvent"))
         hold(before.replace("public static void written", "private static void written"))
         hold(before.replace("public static void written", "public void written"))
@@ -244,14 +265,14 @@ class ForgeLevelNotificationTest {
     }
 
     @Test fun chunkOnlyAccessStillNeedsTheNewPackageButNoGetterEdit() {
-        val source = regions.substringBefore("    @SubscribeEvent")
+        val source = regions.substringBefore("    @SubscribeEvent(receiveCanceled = true)")
             .replace("import net.minecraftforge.event.world.WorldEvent;\n", "") +
-            "    @SubscribeEvent\n    public static void unload(ChunkEvent.Unload event) {\n" +
+            "    @SubscribeEvent(receiveCanceled = true)\n    public static void unload(ChunkEvent.Unload event) {\n" +
             "        ChunkAccess removed = event.getChunk();\n    }\n}\n"
         checkRoute(source, source.replace("event.world.ChunkEvent", "event.level.ChunkEvent"), 7 to type)
     }
 
-    private fun chunksOnly() = regions.substringBefore("    @SubscribeEvent\n    public static void clear")
+    private fun chunksOnly() = regions.substringBefore("    @SubscribeEvent(receiveCanceled = true)\n    public static void clear")
         .trimEnd().replace("import net.minecraftforge.event.world.WorldEvent;\n", "") + "\n}\n"
 
     @Test fun chunkCallbacksCannotEscapeOrBePartiallyRewritten() {
