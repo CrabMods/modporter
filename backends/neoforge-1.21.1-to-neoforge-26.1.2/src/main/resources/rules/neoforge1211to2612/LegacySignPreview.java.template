@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.platform.Lighting;
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.math.Axis;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.navigation.ScreenRectangle;
+import net.minecraft.client.gui.render.pip.PictureInPictureRenderer;
+import net.minecraft.client.model.Model;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.state.gui.pip.PictureInPictureRenderState;
+import net.minecraft.client.renderer.texture.OverlayTexture;
+import net.minecraft.client.resources.model.sprite.SpriteId;
+import net.minecraft.resources.Identifier;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.RegisterPictureInPictureRenderersEvent;
+import org.jspecify.annotations.Nullable;
+
+/** Submit custom sign textures through the native 3D preview path. */
+@EventBusSubscriber(modid = "@MODID@", value = Dist.CLIENT)
+public final class LegacySignPreview {
+    private LegacySignPreview() {}
+
+    public static void submit(GuiGraphicsExtractor graphics, Model.Simple model, Identifier atlas,
+                              Identifier texture, boolean front, boolean standing, float scale) {
+        // The sign editor has translated to its text origin. The original
+        // board extends 14 model pixels above and the stick 12 below its pivot.
+        float center = graphics.pose().m20();
+        float pivot = graphics.pose().m21() + 31.0F;
+        int x0 = (int)Math.floor(center - 12.0F * scale / 16.0F) - 1;
+        int x1 = (int)Math.ceil(center + 12.0F * scale / 16.0F) + 1;
+        int y0 = (int)Math.floor(pivot - 14.0F * scale / 16.0F) - 1;
+        int y1 = (int)Math.ceil(pivot + 12.0F * scale / 16.0F) + 1;
+        ScreenRectangle clip = graphics.peekScissorStack();
+        ScreenRectangle bounds = PictureInPictureRenderState.getBounds(x0, y0, x1, y1, clip);
+        if (bounds != null) graphics.submitPictureInPictureRenderState(new Scene(model, new SpriteId(atlas, texture),
+            front, standing, pivot - y0, x0, y0, x1, y1, scale, clip, bounds));
+    }
+
+    private record Scene(Model.Simple model, SpriteId sprite, boolean front, boolean standing, float pivot,
+                         int x0, int y0, int x1, int y1, float scale, @Nullable ScreenRectangle scissorArea,
+                         ScreenRectangle bounds) implements PictureInPictureRenderState {}
+
+    @SubscribeEvent
+    public static void register(RegisterPictureInPictureRenderersEvent event) {
+        event.register(Scene.class, Renderer::new);
+    }
+
+    private static final class Renderer extends PictureInPictureRenderer<Scene> {
+        private Renderer(MultiBufferSource.BufferSource buffers) { super(buffers); }
+        @Override public Class<Scene> getRenderStateClass() { return Scene.class; }
+        @Override protected String getTextureLabel() { return "modporter custom sign"; }
+        @Override protected float getTranslateY(int height, int guiScale) { return 0.0F; }
+
+        @Override protected void renderToTexture(Scene scene, PoseStack pose) {
+            Minecraft client = Minecraft.getInstance();
+            client.gameRenderer.getLighting().setupFor(Lighting.Entry.ITEMS_FLAT);
+            pose.translate(0.0F, scene.pivot() / scene.scale(), 0.0F);
+            if (!scene.front()) pose.mulPose(Axis.YP.rotationDegrees(180.0F));
+            Model.Simple model = scene.model();
+            model.root().getChild("stick").visible = scene.standing();
+            var vertices = scene.sprite().buffer(client.getAtlasManager(), this.bufferSource, model.renderType());
+            model.renderToBuffer(pose, vertices, 15728880, OverlayTexture.NO_OVERLAY);
+        }
+    }
+}

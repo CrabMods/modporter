@@ -131,6 +131,10 @@ def validate_sample(key, sample, originals=None, canceled_drops=None, self_clear
                 else:
                     require(sample.get("onGround") is True, f"Missing onGround observation for {key}")
                 return
+            if "floorContact" in sample:
+                require(sample["floorContact"] == "NATIVE_MOVE_NO_DISPLACEMENT" and sample.get("onGround") is True
+                        and "replacement" not in sample and "dropType" not in sample,
+                        f"Invalid stationary drop collision evidence for {key}")
             require(sample.get("inputs") == INPUTS, f"Missing or repeated interaction targets for {key}")
             require(sample.get("held") is True, f"Missing held observation for {key}")
             if sample.get("dropCancelled") is True and "replacement" not in sample:

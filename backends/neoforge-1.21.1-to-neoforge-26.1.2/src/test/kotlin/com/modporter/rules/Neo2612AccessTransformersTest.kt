@@ -9,6 +9,17 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class Neo2612AccessTransformersTest {
+    @Test fun `shoulder data setters retain their descriptor and access on the dedicated player`() {
+        val input = listOf("Left", "Right").joinToString("\n") {
+            "public net.minecraft.world.entity.player.Player setShoulderEntity$it(Lnet/minecraft/nbt/CompoundTag;)V"
+        }
+        val result = Neo2612AccessTransformers.migrate(input)
+        assertTrue(result.errors.isEmpty(), result.errors.toString())
+        assertEquals(input.replace("net.minecraft.world.entity.player.Player", "net.minecraft.server.level.ServerPlayer"),
+            result.text.lines().filterNot { it.startsWith("#") }.joinToString("\n"))
+        assertEquals(2, result.text.lines().count { it.startsWith("# ModPorter") && "moved with shoulder NBT" in it })
+    }
+
     @Test
     fun `entries whose targets exist stay and a vanished descriptor with nothing left to widen becomes a comment`() {
         val source = """

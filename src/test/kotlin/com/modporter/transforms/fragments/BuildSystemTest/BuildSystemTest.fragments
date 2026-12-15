@@ -1,4 +1,5 @@
 001-header.ktfrag
+001-retired-generated-refmap.ktfrag
 002-entity-visibility-reflection-migration-ignores-comments-strings-and-text.ktfrag
 003-season-helper-reflection-migration-ignores-text-block-reflection-documen.ktfrag
 004-model-resource-location-id-migration-ignores-comments-strings-and-text-b.ktfrag

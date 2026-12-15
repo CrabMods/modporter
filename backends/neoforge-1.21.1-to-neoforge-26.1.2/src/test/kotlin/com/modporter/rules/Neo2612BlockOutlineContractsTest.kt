@@ -22,7 +22,14 @@ class Neo2612BlockOutlineContractsTest {
         val api = temp.resolve("api")
         mapOf(
             "com/mojang/blaze3d/vertex/PoseStack.java" to "package com.mojang.blaze3d.vertex; public class PoseStack { public void translate(double x,double y,double z) {} }",
-            "com/mojang/blaze3d/vertex/VertexConsumer.java" to "package com.mojang.blaze3d.vertex; public interface VertexConsumer {}",
+            "com/mojang/blaze3d/vertex/VertexConsumer.java" to """
+                package com.mojang.blaze3d.vertex;
+                public interface VertexConsumer {
+                    VertexConsumer addVertex(float x, float y, float z);
+                    VertexConsumer setColor(int r, int g, int b, int a);
+                    VertexConsumer setNormal(float x, float y, float z);
+                }
+            """,
             "net/minecraft/world/phys/AABB.java" to "package net.minecraft.world.phys; public class AABB {}",
             "net/minecraft/client/renderer/RenderType.java" to "package net.minecraft.client.renderer; public class RenderType { public static final RenderType LINES = new RenderType(); }",
             "net/minecraft/client/renderer/MultiBufferSource.java" to "package net.minecraft.client.renderer; public interface MultiBufferSource { com.mojang.blaze3d.vertex.VertexConsumer getBuffer(RenderType type); }",
@@ -63,12 +70,12 @@ class Neo2612BlockOutlineContractsTest {
                 }
             }
         """.trimIndent())
-        fun run(): com.modporter.core.pipeline.PassResult {
+        fun run(root: Path = source): com.modporter.core.pipeline.PassResult {
             val solver = CombinedTypeSolver()
             val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
-            solver.add(JavaParserTypeSolver(api, config)); solver.add(JavaParserTypeSolver(source.resolve("src/main/java"), config)); solver.add(ReflectionTypeSolver())
+            solver.add(JavaParserTypeSolver(api, config)); solver.add(JavaParserTypeSolver(root.resolve("src/main/java"), config)); solver.add(ReflectionTypeSolver())
             val context = MigrationEngine.context(MigrationRoutes.planner.plan(PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "26.1.2")), allowExperimental = true)
-            return Neo2612ApiTypesPass(context, { config }, { solver }).apply(source)
+            return Neo2612ApiTypesPass(context, { config }, { solver }).apply(root)
         }
         val supported = file.readText()
         val unsupported = supported.replace("for (AABB", "pose.translate(1, 2, 3); for (AABB")
@@ -77,6 +84,28 @@ class Neo2612BlockOutlineContractsTest {
         assertTrue(refused.errors.any { "mutated or escapes" in it }, refused.errors.joinToString())
         assertEquals(unsupported, file.readText())
         file.writeText(supported)
+        val boxes = temp.resolve("boxes-only").createDirectories()
+        put(boxes, "gradle.properties", "mod_id=example\n")
+        put(boxes, "src/main/java/example/Outline.java", supported)
+        val boxesResult = run(boxes)
+        assertTrue(boxesResult.errors.isEmpty(), boxesResult.errors.joinToString())
+        val boxesRoot = boxes.resolve("src/main/java/com/modporter/generated/example/v2612")
+        val boxesOnly = boxesRoot.resolve("render/LegacyBlockOutline.java").readText()
+        assertFalse("LegacyLineStrips" in boxesOnly || boxesRoot.resolve("client/LegacyLineStrips.java").exists(), boxesOnly)
+        assertTrue("ShapeRenderer.renderShape(poses, vertices, shape, 0, 0, 0, color, lineWidth())" in boxesOnly)
+        put(source, "src/main/java/example/Segments.java", """
+            package example;
+            import com.mojang.blaze3d.vertex.VertexConsumer;
+            import net.minecraft.client.renderer.MultiBufferSource;
+            import net.minecraft.client.renderer.RenderType;
+            public class Segments {
+                static void draw(MultiBufferSource buffers) {
+                    VertexConsumer lines = buffers.getBuffer(RenderType.LINES);
+                    lines.addVertex(0, 0, 0).setColor(1, 2, 3, 4).setNormal(0, 1, 0);
+                    lines.addVertex(1, 0, 0).setColor(1, 2, 3, 4).setNormal(0, 1, 0);
+                }
+            }
+        """.trimIndent())
         val result = run()
         assertTrue(result.errors.isEmpty(), result.errors.joinToString())
         val output = file.readText()
@@ -88,7 +117,11 @@ class Neo2612BlockOutlineContractsTest {
         assertTrue(output.indexOf("modporterOutline.cancel(true);") < output.indexOf("modporterOutline.submit();"), output)
         assertFalse(output.contains("setCanceled("), output)
         assertFalse(output.contains("import net.minecraft.client.renderer.RenderType;"), output)
-        assertTrue(source.resolve("src/main/java/com/modporter/generated/example/v2612/render/LegacyBlockOutline.java").exists())
+        val render = source.resolve("src/main/java/com/modporter/generated/example/v2612")
+        val outline = render.resolve("render/LegacyBlockOutline.java").readText()
+        assertTrue("LegacyLineStrips.nativeSegments(vertices), shape, 0, 0, 0, color, lineWidth()" in outline, outline)
+        val adapter = render.resolve("client/LegacyLineStrips.java").readText()
+        assertTrue("vertices instanceof Strip strip && !strip.connected" in adapter && "return strip.target;" in adapter)
     }
 
     @Test fun `outline shapes drawn through private helpers with the vanilla edge loop become recorded shapes`() {
@@ -260,6 +293,7 @@ class Neo2612BlockOutlineContractsTest {
         assertEquals(split, splitFile.readText())
         val template = source.resolve("src/main/java/com/modporter/generated/example/v2612/render/LegacyBlockOutline.java").readText()
         assertTrue(template.contains("ShapeRenderer.renderShape(poses, vertices, shape, x, y, z, color, lineWidth)"), template)
+        assertTrue("LegacyLineStrips.nativeSegments(vertices)" in template, template)
         val refused = listOf(
             // The helper also draws outside the outline handler.
             supported.replace("private static void renderHitOutline(", "static void other(PoseStack pose, VertexConsumer lines) { renderShape(pose, lines, Shapes.block(), 0, 0, 0, 1F, 1F, 1F, 1F); }\n    private static void renderHitOutline("),

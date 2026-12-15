@@ -32,7 +32,20 @@ class Neo2612LineStripUsesTest {
         val api = root.resolve("api").createDirectories()
         put(api, "net/minecraft/client/renderer/RenderType.java", """
             package net.minecraft.client.renderer;
-            public class RenderType { public static RenderType lineStrip() { return null; } }
+            public class RenderType {
+                public static RenderType lineStrip() { return null; }
+                public static RenderType lines() { return null; }
+            }
+        """)
+        put(api, "net/minecraft/world/phys/shapes/Shapes.java", """
+            package net.minecraft.world.phys.shapes;
+            public class Shapes {
+                public interface DoubleLineConsumer { void consume(double a, double b, double c, double x, double y, double z); }
+            }
+        """)
+        put(api, "net/minecraft/world/phys/shapes/VoxelShape.java", """
+            package net.minecraft.world.phys.shapes;
+            public class VoxelShape { public void forAllEdges(Shapes.DoubleLineConsumer edges) {} }
         """)
         put(api, "net/minecraft/client/renderer/MultiBufferSource.java", """
             package net.minecraft.client.renderer;
@@ -87,6 +100,42 @@ class Neo2612LineStripUsesTest {
             }
         """)
         assertDoesNotThrow { prove(bound) }
+    }
+
+    @Test fun `independent segments follow shared shape helpers and synchronous consumers only`() {
+        val shape = "net.minecraft.world.phys.shapes.VoxelShape"
+        val consumer = "com.mojang.blaze3d.vertex.VertexConsumer"
+        val body = """
+            static java.util.function.Consumer<$shape> saved;
+            private static void walk($shape shape, java.util.function.Consumer<$shape> visitor) {
+                visitor.accept(shape);
+            }
+            public static void edges($shape shape, $consumer buffer) {
+                shape.forAllEdges((a,b,c,x,y,z) -> {
+                    buffer.addVertex((float)a,(float)b,(float)c).setColor(1,2,3,4).setNormal(0,1,0);
+                    buffer.addVertex((float)x,(float)y,(float)z).setColor(1,2,3,4).setNormal(0,1,0);
+                });
+            }
+            void draw(net.minecraft.client.renderer.MultiBufferSource source, $shape shape) {
+                $consumer line = source.getBuffer(net.minecraft.client.renderer.RenderType.lines());
+                edges(shape, line);
+                walk(shape, s -> { edges(s, line); });
+            }
+        """
+        fun check(id: String, code: String) {
+            val bound = bind(id, code)
+            val buffer = bound.unit.findAll(MethodCallExpr::class.java).single { it.nameAsString == "getBuffer" }
+            Neo2612LineStripUses.requireSupported(bound.unit, buffer, bound.types, segments = true)
+        }
+        assertDoesNotThrow { check("immediate", body) }
+        for ((index, invalid) in listOf(
+            body.replace("visitor.accept(shape);", "saved = visitor; visitor.accept(shape);"),
+            body.replace("visitor.accept(shape);", "Runnable later = () -> visitor.accept(shape);"),
+            body.replace("public static void edges", "public void edges"),
+            body.replace("setColor(1,2,3,4)", "setColor(1,2,3,4).setLight(1)")
+        ).withIndex()) {
+            assertThrows<IllegalArgumentException> { check("escaping$index", invalid) }
+        }
     }
 
     @Test fun `accepts a direct complete vertex chain`() {

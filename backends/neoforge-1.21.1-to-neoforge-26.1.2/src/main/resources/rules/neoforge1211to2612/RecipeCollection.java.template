@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.List;
+import net.minecraft.core.RegistryAccess;
+import net.minecraft.world.item.crafting.RecipeHolder;
+
+/** A search index entry with its source recipes, independent of the vanilla display-only recipe book. */
+public record RecipeCollection(RegistryAccess registryAccess, List<RecipeHolder<@RECIPE_CLASS@>> getRecipes) {
+    public RecipeCollection {
+        getRecipes = List.copyOf(getRecipes);
+    }
+}

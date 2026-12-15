@@ -15,6 +15,27 @@ import kotlin.test.*
 
 class Neo2612EntityRenderingContractsTest {
     @TempDir lateinit var temp: Path
+    @Test fun `only the unshaded partial block path receives the solid entity sheet attributes`() {
+        val buffers = com.modporter.rules.neoforge1211to2612.Neo2612LegacyCachedBuffers(temp, true)
+        fun selected(factory: String, lighting: String, layer: String): Boolean {
+            val unit = com.github.javaparser.StaticJavaParser.parse("""
+                class Preview { void render() {
+                    SuperByteBuffer sbb = $factory;
+                    sbb.$lighting.renderInto(pose, buffers.getBuffer($layer));
+                } }
+            """.trimIndent())
+            return unit.findAll(com.github.javaparser.ast.expr.MethodCallExpr::class.java).any(buffers::requiresEntityQuad)
+        }
+        val factory = "CachedBuffers.partial(model, state)"
+        val light = "disableDiffuse().light(packed)"
+        val sheet = "Sheets.solidBlockSheet()"
+        assertTrue(selected(factory, light, sheet))
+        assertFalse(selected("other.partial(model, state)", light, sheet))
+        assertFalse(selected(factory, "light(packed)", sheet))
+        assertFalse(selected(factory, light, "Sheets.translucentBlockSheet()"))
+        assertFalse(selected(factory, "disableDiffuse().overlay(overlay).light(packed)", sheet))
+    }
+
     private fun put(root: Path, name: String, value: String) = root.resolve(name).also { it.parent.createDirectories(); it.writeText(value.trimIndent()) }
 
     private val api = mapOf(
@@ -140,6 +161,7 @@ class Neo2612EntityRenderingContractsTest {
             package net.minecraft.client.renderer.entity;
             public class EntityRenderDispatcher {
                 public net.minecraft.client.Camera camera;
+                public <T extends net.minecraft.world.entity.Entity> EntityRenderer<? super T> getRenderer(T entity) { return null; }
                 public org.joml.Quaternionf cameraOrientation() { return null; }
                 public <E extends net.minecraft.world.entity.Entity> void render(E entity, double x, double y, double z, float yaw, float partialTick,
                     com.mojang.blaze3d.vertex.PoseStack pose, net.minecraft.client.renderer.MultiBufferSource buffers, int light) {}
@@ -214,6 +236,9 @@ class Neo2612EntityRenderingContractsTest {
             private static final ResourceLocation TEXTURE = ResourceLocation.fromNamespaceAndPath("example", "textures/orb.png");
             private final OrbModel<Orb> model = null;
             public OrbRenderer(EntityRendererProvider.Context context) { super(context); }
+            static boolean active(net.minecraft.client.renderer.entity.EntityRenderDispatcher dispatcher, Orb orb) {
+                return dispatcher.getRenderer(orb) instanceof OrbRenderer renderer && renderer.model != null;
+            }
             @Override
             public void render(Orb orb, float yaw, float partialTicks, PoseStack pose, MultiBufferSource buffers, int light) {
                 pose.pushPose();
@@ -263,6 +288,129 @@ class Neo2612EntityRenderingContractsTest {
         return Neo2612ApiTypesPass(context, { config }, { solver }).apply(root)
     }
 
+    @Test fun `buffered model layers keep vertex alpha and reject state spanning a flush or different pipeline`() {
+        val (root, sdk) = fixture("deferred-state", emptyMap())
+        put(sdk, "com/mojang/blaze3d/systems/RenderSystem.java", """
+            package com.mojang.blaze3d.systems;
+            public class RenderSystem {
+                public static void enableBlend() {}
+                public static void disableBlend() {}
+                public static void enableDepthTest() {}
+                public static void disableDepthTest() {}
+                public static void setShaderColor(float r, float g, float b, float a) {}
+            }
+        """)
+        put(sdk, "net/minecraft/client/renderer/RenderType.java", """
+            package net.minecraft.client.renderer;
+            public class RenderType {
+                public static RenderType entityTranslucent(String path) {return null;}
+                public static RenderType entityCutout(String path) {return null;}
+            }
+        """)
+        put(sdk, "net/minecraft/client/renderer/MultiBufferSource.java", """
+            package net.minecraft.client.renderer;
+            public interface MultiBufferSource {
+                com.mojang.blaze3d.vertex.VertexConsumer getBuffer(RenderType type);
+                void endBatch();
+            }
+        """)
+        put(sdk, "net/minecraft/client/model/Model.java", """
+            package net.minecraft.client.model;
+            public class Model {
+                public void renderToBuffer(Object pose, com.mojang.blaze3d.vertex.VertexConsumer out, int light, int overlay, int color) {}
+            }
+        """)
+        val example = """
+            package example;
+            import net.minecraft.client.renderer.RenderType;
+            import net.minecraft.client.renderer.MultiBufferSource;
+            import com.mojang.blaze3d.vertex.VertexConsumer;
+            import com.mojang.blaze3d.systems.RenderSystem;
+            import net.minecraft.client.model.Model;
+            class Layer {
+                void draw(Model model, MultiBufferSource buffers, boolean translucent) {
+                    final VertexConsumer out = buffers.getBuffer(RenderType.entityTranslucent("cracks"));
+                    RenderSystem.enableBlend();
+                    RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 0.5F);
+                    model.renderToBuffer(null, out, 1, 0, 0x80FFFFFF);
+                    RenderSystem.disableBlend();
+                    RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
+                }
+            }
+        """.trimIndent()
+        fun apply(text: String): String {
+            val file = put(root, "src/main/java/example/Layer.java", text)
+            val solver = CombinedTypeSolver(JavaParserTypeSolver(sdk), JavaParserTypeSolver(root.resolve("src/main/java")), ReflectionTypeSolver())
+            val parser = com.github.javaparser.JavaParser(ParserConfiguration().setSymbolResolver(JavaSymbolSolver(solver)))
+            val unit = parser.parse(file).result.orElseThrow()
+            val layer = unit.getClassByName("Layer").orElseThrow()
+            val actions = mutableListOf<() -> Unit>()
+            val notes = mutableListOf<Pair<com.github.javaparser.ast.CompilationUnit, String>>()
+            com.modporter.rules.neoforge1211to2612.Neo2612BufferedLayerState(solver, mapOf("example.Layer" to layer))
+                .plan(unit, layer, actions, notes)
+            actions.forEach { it() }
+            assertEquals(actions.size, notes.size)
+            return unit.toString()
+        }
+        val result = apply(example)
+        assertContains(result, "RenderType.entityTranslucent")
+        assertContains(result, "model.renderToBuffer(null, out, 1, 0, 0x80FFFFFF)")
+        assertFalse("RenderSystem.enableBlend()" in result, result)
+        val guarded = example.replace("RenderSystem.enableBlend();", "if (translucent) { RenderSystem.enableBlend(); RenderSystem.enableDepthTest();")
+            .replace("0.5F);", "0.5F); }")
+            .replace("RenderSystem.disableBlend();", "if (translucent) { RenderSystem.disableBlend(); RenderSystem.disableDepthTest();")
+            .replace("1.0F, 1.0F, 1.0F, 1.0F);", "1.0F, 1.0F, 1.0F, 1.0F); }")
+        assertFalse("RenderSystem.enableBlend()" in apply(guarded))
+        for (other in listOf(example.replace("entityTranslucent", "entityCutout"),
+            example.replace("RenderSystem.disableBlend()", "buffers.endBatch(); RenderSystem.disableBlend()"),
+            guarded.replace("model.renderToBuffer", "buffers.endBatch(); model.renderToBuffer"),
+            guarded.replace("if (translucent)", "if (Boolean.getBoolean(\"state\"))"),
+            guarded.replace("if (translucent) { RenderSystem.disableBlend", "if (!translucent) { RenderSystem.disableBlend"),
+            example.replace("0.5F", "0.2F"))) {
+            assertContains(apply(other), "RenderSystem.enableBlend()")
+        }
+    }
+
+    @Test fun `native arm pose uses the entity captured during extraction and rejects model escapes`() {
+        val pose = """
+            package example;
+            import net.minecraft.client.model.HumanoidModel;
+            import net.minecraft.world.entity.HumanoidArm;
+            import net.minecraft.world.entity.LivingEntity;
+            import net.neoforged.neoforge.client.IArmPoseTransformer;
+            class Gesture implements IArmPoseTransformer {
+                @Override public void applyTransform(HumanoidModel<?> model, LivingEntity who, HumanoidArm arm) {
+                    if (who != null) model.leftArm.xRot = 1.0F;
+                }
+            }
+        """.trimIndent()
+        val (root, sdk) = fixture("arm-transformer", mapOf("Gesture.java" to pose,
+            "Unused.java" to "package example; import net.neoforged.neoforge.client.IArmPoseTransformer; class Unused {}"))
+        put(sdk, "net/minecraft/world/entity/HumanoidArm.java", "package net.minecraft.world.entity; public enum HumanoidArm { LEFT, RIGHT }")
+        put(sdk, "net/neoforged/neoforge/client/IArmPoseTransformer.java", """
+            package net.neoforged.neoforge.client;
+            public interface IArmPoseTransformer {
+                void applyTransform(net.minecraft.client.model.HumanoidModel<?> model, net.minecraft.world.entity.LivingEntity entity, net.minecraft.world.entity.HumanoidArm arm);
+            }
+        """)
+        val file = root.resolve("src/main/java/example/Gesture.java")
+        val escape = pose.replace("model.leftArm.xRot = 1.0F", "System.out.println(model)")
+        file.writeText(escape)
+        val refused = run(root, sdk)
+        assertTrue(refused.errors.any { "model escapes native arm access" in it }, refused.errors.joinToString())
+        assertEquals(escape, file.readText())
+        file.writeText(pose)
+        val result = run(root, sdk)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = file.readText()
+        assertContains(output, "implements com.modporter.generated.example.v2612.client.entity.LegacyArmPoseTransformer")
+        assertContains(output, "HumanoidModel<?> model, LivingEntity who, HumanoidArm arm")
+        assertFalse("LegacyHumanoidModel" in output, output)
+        val generated = root.resolve("src/main/java/com/modporter/generated/example/v2612/client/entity")
+        assertContains(generated.resolve("LegacyArmPoseTransformer.java").readText(), "state.getRenderData(LegacyArmorWearer.WEARER)")
+        assertContains(generated.resolve("LegacyArmorWearer.java").readText(), "state.setRenderData(WEARER, entity)")
+    }
+
     @Test fun `source models renderers and layers move onto the generated 1_21_1 contracts`() {
         val (root, apiRoot) = fixture("accepted", mapOf("OrbModel.java" to model, "OrbRenderer.java" to renderer, "GolemRenderer.java" to mob,
             "RendererAccessor.java" to """
@@ -284,6 +432,7 @@ class Neo2612EntityRenderingContractsTest {
         assertTrue(modelOut.contains("$pkg.LegacyModelParts.copyFrom(this.body, other);"), modelOut)
         val rendererOut = root.resolve("src/main/java/example/OrbRenderer.java").readText()
         assertTrue(rendererOut.contains("extends LegacyEntityRenderer<Orb>"), rendererOut)
+        assertTrue(rendererOut.contains("dispatcher.getRenderer(orb) instanceof OrbRenderer renderer"), rendererOut)
         assertTrue(rendererOut.contains("pose.mulPose($pkg.LegacyEntityRenderer.cameraOrientation());"), rendererOut)
         assertTrue(rendererOut.contains("this.entityRenderDispatcher.camera.yRot()"), rendererOut)
         assertTrue(rendererOut.contains("RenderTypes.entityCutout(TEXTURE)"), rendererOut)
@@ -462,12 +611,19 @@ class Neo2612EntityRenderingContractsTest {
                     com.mojang.blaze3d.vertex.VertexConsumer glint = ItemRenderer.getArmorFoilBuffer(buffer, null, true);
                     ItemInHandRenderer hands = new ItemInHandRenderer(Minecraft.getInstance(), null, Minecraft.getInstance().getItemRenderer());
                     hands.renderItem(null, new ItemStack(), ItemDisplayContext.GROUND, false, pose, buffer, light);
+                    Minecraft.getInstance().getEntityRenderDispatcher().getItemInHandRenderer().renderItem(null, new ItemStack(), ItemDisplayContext.GROUND, false, pose, buffer, light);
                 }
                 @Override
                 public net.minecraft.resources.ResourceLocation getTextureLocation(Orb orb) { return null; }
             }
         """
         val (root, apiRoot) = fixture("thrown", mapOf("ThrownRenderer.java" to thrown))
+        put(apiRoot, "net/minecraft/client/renderer/entity/EntityRenderDispatcher.java", """
+            package net.minecraft.client.renderer.entity;
+            public class EntityRenderDispatcher {
+                public net.minecraft.client.renderer.ItemInHandRenderer getItemInHandRenderer() { return null; }
+            }
+        """)
         mapOf(
             "net/minecraft/world/level/Level.java" to "package net.minecraft.world.level; public class Level {}",
             "net/minecraft/world/item/ItemStack.java" to "package net.minecraft.world.item; public class ItemStack {}",
@@ -477,6 +633,7 @@ class Neo2612EntityRenderingContractsTest {
                 public class Minecraft {
                     public static Minecraft getInstance() { return null; }
                     public net.minecraft.client.renderer.entity.ItemRenderer getItemRenderer() { return null; }
+                    public net.minecraft.client.renderer.entity.EntityRenderDispatcher getEntityRenderDispatcher() { return null; }
                 }
             """,
             "net/minecraft/client/renderer/entity/ItemRenderer.java" to """
@@ -508,6 +665,7 @@ class Neo2612EntityRenderingContractsTest {
         assertTrue(output.contains("items.renderStatic(new ItemStack(), ItemDisplayContext.GROUND, light, 0, pose, buffer, null, 0);"), output)
         assertTrue(output.contains("glint = $target.getArmorFoilBuffer(buffer, null, true);"), output)
         assertTrue(output.contains("$target.InHand hands = new $target.InHand(Minecraft.getInstance(), null, $target.instance());"), output)
+        assertContains(output, "$target.InHand.fromClient(Minecraft.getInstance()).renderItem(null, new ItemStack(), ItemDisplayContext.GROUND, false, pose, buffer, light)")
         assertFalse(output.contains("import net.minecraft.client.renderer.ItemInHandRenderer;"), output)
         assertFalse(output.contains("import net.minecraft.client.renderer.entity.ItemRenderer;"), output)
         assertTrue(root.resolve("src/main/java/com/modporter/generated/example/v2612/client/entity/LegacyEntityItemRenderer.java").exists())

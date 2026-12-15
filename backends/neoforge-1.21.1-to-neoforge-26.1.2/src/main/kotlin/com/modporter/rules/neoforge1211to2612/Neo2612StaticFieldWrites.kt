@@ -252,10 +252,32 @@ internal object Neo2612TargetRuntime {
         } ?: dir
     }
 
+    /**
+     * A multi-loader project can have an incompatible sibling plugin. Scope probes
+     * to the recorded Gradle project, including its actual dependencies. Never infer
+     * a Gradle path from a folder alone. The init scripts also verify the directory.
+     */
+    internal fun probeTask(root: Path, module: Path, name: String): List<String> {
+        val target = module.toAbsolutePath().normalize()
+        val manifest = root.resolve(".modporter/source-sdk/classpath-current.json")
+        if (target == root || !target.startsWith(root) || !manifest.isRegularFile()) return listOf(name)
+        val source = Json.parseToJsonElement(manifest.readText()).jsonObject
+        val path = source["project"]?.jsonPrimitive?.content ?: return listOf(name)
+        if (!Regex("""(?::[a-zA-Z0-9_][a-zA-Z0-9_.-]*)+""").matches(path)) return listOf(name)
+        val expected = root.resolve(path.drop(1).replace(':', '/')).normalize()
+        val bound = source["sourceRoots"]?.jsonArray?.any {
+            Path.of(it.jsonPrimitive.content).toAbsolutePath().normalize().startsWith(target)
+        } == true
+        if (!bound || expected != target) return listOf(name)
+        return listOf("--configure-on-demand", "--no-configuration-cache", "$path:$name")
+    }
+
     /** The Gradle command resolving [module]'s runtime closure, run from the returned build root. */
     fun invocation(module: Path, init: Path, output: Path, javaHome: Path, offline: Boolean): ProcessBuilder {
         val root = buildRoot(module)
-        val arguments = mutableListOf("--init-script", init.toAbsolutePath().toString(), "modporterTargetRuntimeClasspath",
+        val arguments = mutableListOf("--init-script", init.toAbsolutePath().toString())
+        arguments += probeTask(root, module, "modporterTargetRuntimeClasspath")
+        arguments += listOf(
             "-Dmodporter.targetRuntimeProject=${module.toAbsolutePath().normalize()}",
             "-Dmodporter.targetRuntimeOutput=${output.toAbsolutePath()}", "-Dorg.gradle.java.home=$javaHome", "--console=plain", "--no-daemon")
         if (offline) arguments += "--offline"

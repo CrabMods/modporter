@@ -12,6 +12,126 @@
   },
   "dependencyPorts": [
     {
+      "id": "citadel",
+      "name": "Citadel",
+      "route": [
+        "neoforge@1.21.1 -> neoforge@26.1.2"
+      ],
+      "baselineArtifact": {
+        "coordinate": "curse.maven:citadel-331936:7476597",
+        "release": "https://www.curseforge.com/minecraft/mc-mods/citadel/files/7476597",
+        "sha256": "a80af1dbc6d00ea908366bcc175951a11fbf83a12aeadd36b5035a772ff7c3a6"
+      },
+      "source": {
+        "repository": "https://github.com/crabsatellite/Citadel",
+        "commit": "8c0ff49450cac707d60ee56d8739cdbabbe773a1",
+        "tree": "314934be2698f6ddd0868a1a4d43bbab04892fdb",
+        "module": "",
+        "version": "1.21.1"
+      },
+      "requiredEvidence": [
+        "Verify the 2.7.0 source against the baseline API and load both dependent mods with the same ported library"
+      ],
+      "distribution": "local-only"
+    },
+    {
+      "id": "alexsmobs",
+      "name": "Alex's Mobs",
+      "route": [
+        "neoforge@1.21.1 -> neoforge@26.1.2"
+      ],
+      "prerequisites": [
+        "citadel"
+      ],
+      "baselineArtifact": {
+        "coordinate": "curse.maven:alexs-mobs-1-21-1-port-1415721:7391745",
+        "release": "https://www.curseforge.com/minecraft/mc-mods/alexs-mobs-1-21-1-port/files/7391745",
+        "sha256": "045647db907098d8a14d85f9ecea3d3f335acbad77dbad4ccf9240fd8e5fc338"
+      },
+      "source": {
+        "repository": "https://github.com/crabsatellite/AlexsMobs",
+        "commit": "26fb2461e66f30dadf19035a4a304945953e45d2",
+        "tree": "3d53def8aa9b1d6f22fa9f3ca11f9055c0ed8c22",
+        "module": "",
+        "version": "1.21.1"
+      },
+      "requiredEvidence": [
+        "Compare the 1.22.9 source API with the installed port before migration",
+        "Observe the Hot Bath capuchin monkey interaction in a hot spring"
+      ],
+      "distribution": "local-only"
+    },
+    {
+      "id": "alexscaves",
+      "name": "Alex's Caves",
+      "route": [
+        "neoforge@1.21.1 -> neoforge@26.1.2"
+      ],
+      "prerequisites": [
+        "citadel"
+      ],
+      "baselineArtifact": {
+        "coordinate": "curse.maven:alexs-caves-unofficial-port-1420348:7485074",
+        "release": "https://www.curseforge.com/minecraft/mc-mods/alexs-caves-unofficial-port/files/7485074",
+        "sha256": "bf0450c8fb5cd1e5adcf0d60a2d0fcf1ba4f0c2a21c1d7078d8ad51fce1a123b"
+      },
+      "source": null,
+      "requiredEvidence": [
+        "Establish the matching 2.0.8 source or verify an equivalent implementation against the pinned port",
+        "Exercise the original bath interactions for Gummy Bear, Raycat, Gammaroach and radiation cure"
+      ],
+      "distribution": "local-only"
+    },
+    {
+      "id": "legendarysurvivaloverhaul",
+      "name": "Legendary Survival Overhaul",
+      "route": [
+        "neoforge@1.21.1 -> neoforge@26.1.2"
+      ],
+      "baselineArtifact": {
+        "coordinate": "curse.maven:legendary-survival-overhaul-840254:7254309",
+        "release": "https://www.curseforge.com/minecraft/mc-mods/legendary-survival-overhaul/files/7254309",
+        "sha256": "85aa7acca6022dc01254ad63da65a2284e4833f529a75351a762202ab7a8e5ef"
+      },
+      "source": null,
+      "targetCandidate": {
+        "coordinate": "curse.maven:legendary-survival-overhaul-unofficial-port-1521957:9012947",
+        "release": "https://www.curseforge.com/minecraft/mc-mods/legendary-survival-overhaul-unofficial-port/files/9012947",
+        "sha256": "81021f68865417923f80e1894bebd80d14ad86d6b88c8cbfbcd6a139dbbbb01c",
+        "verified": false
+      },
+      "requiredEvidence": [
+        "Verify the temperature, thirst and listener APIs against the 1.21.1 baseline",
+        "Test bath temperature changes and thirst restoration for built-in and custom bottles"
+      ],
+      "distribution": "local-only"
+    },
+    {
+      "id": "museumcurator",
+      "name": "Museum Curator",
+      "route": [
+        "neoforge@1.21.1 -> neoforge@26.1.2"
+      ],
+      "baselineArtifact": {
+        "coordinate": "maven.modrinth:dtzDCJjl:9kudo0jl",
+        "release": "https://modrinth.com/mod/museum-curator/version/9kudo0jl",
+        "sha256": "081968871754ac114aa03e21e87e244d345fa47dbd0af308af5d128a3f1dde4b"
+      },
+      "source": {
+        "repository": "https://github.com/immortius/museumcurator",
+        "commit": "5af9526eed7393156cf052c902d7e6511a5dd17b",
+        "tree": "9afd17d66b58e1e037c8761256c89d55770f1839",
+        "archiveSha256": "de27ba5004b3ceaddf630ce6d12653571ac80c0c8d8653456b773e63043caa32",
+        "module": "neoforge",
+        "commonModule": "common",
+        "version": "1.21.1"
+      },
+      "requiredEvidence": [
+        "Load and render The Twilight Forest exhibits on 26.1.2, including ordered insert groups and filtered stacks",
+        "Preserve the shared module and confirm checklist state updates with the migrated dependency installed"
+      ]
+    },
+    {
       "id": "libx",
       "name": "LibX dynamic pack metadata",
       "kind": "runtime-dependency-repair",
@@ -94,11 +214,38 @@
         "repository": "https://github.com/CraftTweaker/CraftTweaker",
         "commit": "407cb65fc6d62a0b738d95616d582e263bf114da",
         "tree": "9468df00c4b6d3fc3867baff5359fab729baced6",
+        "archiveSha256": "a9182dc8fe2478862bbf95991014ec839cf227f1dd1d9cb06731e34095d8082c",
+        "submodules": [
+          {
+            "path": "ZenCode",
+            "commit": "e643a466d6c165497a9b4eaf6cbe8251cb58dbec",
+            "tree": "e45961e8afde89a98b6fee547603aa1a9b8111a8",
+            "archiveFile": "zencode-e643a466d6c165497a9b4eaf6cbe8251cb58dbec.zip",
+            "archiveSha256": "9f4e30f0d470a909cb6f55f357ce6c3da724bc726d08460a11a57ae9d136b9a3",
+            "submodules": [
+              {
+                "path": "StdLibs",
+                "commit": "08927818c710ae6e68c5a6dae675873622062d84",
+                "tree": "a17dc932f6f34f7488f1a693fceea13261fe279a",
+                "archiveFile": "stdlibs-08927818c710ae6e68c5a6dae675873622062d84.zip",
+                "archiveSha256": "21135dd349db96c2dfeb9ed64ffac13ae6af30ac0927f309290293f87dc7711c"
+              }
+            ]
+          }
+        ],
         "module": "neoforge",
         "version": "1.21.1"
       },
+      "consumerBaselines": {
+        "farmersdelight": {
+          "coordinate": "com.blamejared.crafttweaker:CraftTweaker-neoforge-1.21:20.0.21",
+          "sha256": "9ee01aa4bd9c86f11f7d88c665af7c91dff2c5010b4993ac02262d9c785bcd7d"
+        }
+      },
       "requiredEvidence": [
-        "Aether-specific recipes can be added and removed through CraftTweaker scripts"
+        "Aether-specific recipes can be added and removed through CraftTweaker scripts",
+        "Verify the Farmer's Delight plugin against its 20.0.21 API before sharing a migrated CraftTweaker build with Aether",
+        "Load the Farmer's Delight recipe components, add cooking pot and cutting board recipes, then remove a cutting board recipe through CraftTweaker"
       ]
     },
     {
@@ -116,6 +263,7 @@
         "repository": "https://github.com/VazkiiMods/Zeta",
         "commit": "569c38ef788f27b5b26e224eb35f8e59fdc7ee13",
         "tree": "80e8ad30a1e73fe5f56ab04c7a282fd917fe0f16",
+        "archiveSha256": "e94b769813d33181dcce068de8b3a21f1cf612dced070ec103b071a339ab0c57",
         "module": "",
         "version": "1.21.1"
       },
@@ -141,6 +289,16 @@
         "repository": "https://github.com/VazkiiMods/Quark",
         "commit": "d1ac16463f1d4fe642e42c99599409d7f6f16794",
         "tree": "9b5e16f1a529ca47e42aaafde137b6610a6fc7cb",
+        "archiveSha256": "de0a7ffc0838b9e7281eaf5ac55b3912b739ae906ecd2c61c3d8aa239429b06d",
+        "submodules": [
+          {
+            "path": "QuarkWeb",
+            "commit": "355b8a47e8ca71c45781cdc5d11e9e27c025c486",
+            "tree": "da979bced95ef99490acd2011112ec3d65c1c965",
+            "archiveFile": "quarkweb-355b8a47e8ca71c45781cdc5d11e9e27c025c486.zip",
+            "archiveSha256": "d790d22a61cb53084a0a1de0908181916fe66e027f37f2184d664ec8030b621b"
+          }
+        ],
         "module": "",
         "version": "1.21.1"
       },
@@ -291,12 +449,18 @@
           "id": "jade",
           "installedMods": [
             "jade"
+          ],
+          "requiredEvidence": [
+            "The registered Jade provider adds a nonempty tooltip for the coal golem observed on both sides"
           ]
         },
         {
           "id": "theoneprobe",
           "installedMods": [
             "theoneprobe"
+          ],
+          "requiredEvidence": [
+            "The registered The One Probe provider adds normal and extended descriptions for the same coal golem"
           ]
         }
       ],
@@ -366,16 +530,25 @@
       "testProfiles": [
         {
           "id": "base",
+          "dependencyPorts": [
+            "crafttweaker"
+          ],
           "installedMods": []
         },
         {
           "id": "jei",
+          "dependencyPorts": [
+            "crafttweaker"
+          ],
           "installedMods": [
             "jei"
           ]
         },
         {
           "id": "emi",
+          "dependencyPorts": [
+            "crafttweaker"
+          ],
           "installedMods": [
             "emi"
           ]
@@ -550,6 +723,9 @@
       "testProfiles": [
         {
           "id": "base",
+          "dependencyPorts": [
+            "museumcurator"
+          ],
           "installedMods": []
         },
         {
@@ -595,18 +771,27 @@
         },
         {
           "id": "legendarysurvivaloverhaul",
+          "dependencyPorts": [
+            "legendarysurvivaloverhaul"
+          ],
           "installedMods": [
             "legendarysurvivaloverhaul"
           ]
         },
         {
           "id": "alexsmobs",
+          "dependencyPorts": [
+            "alexsmobs"
+          ],
           "installedMods": [
             "alexsmobs"
           ]
         },
         {
           "id": "alexscaves",
+          "dependencyPorts": [
+            "alexscaves"
+          ],
           "installedMods": [
             "alexscaves"
           ]

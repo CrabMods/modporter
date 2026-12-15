@@ -53,6 +53,25 @@ class Neo2612BakedModelsTest {
                     renderer.getModelRenderer().renderModel(pose, vertices, state, model, 1, 1, 1, 0, 0, ModelData.EMPTY, RenderType.cutout());
                 }
             }
+            class ForwardedRenderer implements BlockEntityRenderer<Object> {
+                protected final BlockRenderDispatcher dispatcher;
+                ForwardedRenderer(BlockEntityRendererProvider.Context context, boolean ignored) {
+                    this.dispatcher = context.getBlockRenderDispatcher();
+                }
+                void submit(Helper helper) { helper.render(dispatcher); }
+            }
+            class Helper {
+                private VertexConsumer vertices;
+                private RenderType captured;
+                void bind(MultiBufferSource buffers, RenderType selected) {
+                    this.captured = selected;
+                    this.vertices = buffers.getBuffer(selected);
+                }
+                void render(BlockRenderDispatcher forwarded) {
+                    RenderType filter = RenderType.cutout();
+                    forwarded.getModelRenderer().renderModel(null, vertices, null, null, 1, 1, 1, 0, 0, ModelData.EMPTY, filter);
+                }
+            }
         """, file = "RenderProbe.java")
         val sdk = api()
         put(sdk, "com/mojang/blaze3d/vertex/PoseStack.java",
@@ -97,7 +116,12 @@ class Neo2612BakedModelsTest {
         assertFalse(printed.contains("BlockRenderDispatcher"), printed)
         assertContains(printed, "final VertexConsumer vertices = buffers.getBuffer(type);")
         assertContains(printed, "LegacyBlockRenderer.held(vertices, type)")
-        assertContains(printed, "LegacyBlockRenderer.held(vertices, RenderType.cutout())")
+        assertContains(printed, "LegacyBlockRenderer.held(vertices, com.modporter.generated.example.v2612.client.model.LegacyRenderTypes.cutout())")
+        assertContains(printed, "context.blockModelResolver()")
+        assertContains(printed, "net.minecraft.client.renderer.block.BlockModelResolver forwarded")
+        assertContains(printed, "LegacyBlockRenderer.held(vertices, this.captured)")
+        assertContains(printed, "ModelData.EMPTY, filter)")
+        assertFalse("LegacyBlockRenderer.held(vertices, filter)" in printed)
     }
 
     /** 1.21.1 / NeoForge 21.1 declarations the sources name. */
@@ -399,7 +423,10 @@ class Neo2612BakedModelsTest {
             "net/minecraft/world/level/Level.java" to "package net.minecraft.world.level; public abstract class Level implements BlockAndTintGetter {}",
             "net/minecraft/client/resources/model/ModelManager.java" to """
                 package net.minecraft.client.resources.model;
-                public class ModelManager { public BakedModel getModel(ModelResourceLocation location) { return null; } }
+                public class ModelManager {
+                    public BakedModel getModel(ModelResourceLocation location) { return null; }
+                    public BakedModel getMissingModel() { return null; }
+                }
             """,
             "net/minecraft/client/renderer/ItemModelShaper.java" to """
                 package net.minecraft.client.renderer;
@@ -648,6 +675,11 @@ class Neo2612BakedModelsTest {
                 held.renderSingleBlock(state, stack, buffers, 15, 0, ModelData.EMPTY, null);
                 Minecraft.getInstance().getBlockRenderer().renderSingleBlock(state, stack, buffers, 15, 0, ModelData.EMPTY, RenderType.cutout());
             }
+            boolean missing() {
+                var manager = Minecraft.getInstance().getModelManager();
+                var selected = manager.getModel(SHIELD);
+                return selected == manager.getMissingModel();
+            }
             void shield(PoseStack stack, MultiBufferSource buffer, RandomSource random) {
                 BakedModel model = Minecraft.getInstance().getModelManager().getModel(SHIELD);
                 Minecraft.getInstance().getItemRenderer().renderQuadList(stack, buffer.getBuffer(Sheets.translucentCullBlockSheet()),
@@ -682,6 +714,25 @@ class Neo2612BakedModelsTest {
         }
     """
 
+    @Test fun `a render layer argument follows the single block renderer even outside a model unit`() {
+        val root = project("block-layer", """
+            package example;
+            import net.minecraft.client.Minecraft;
+            import net.minecraft.client.renderer.RenderType;
+            import net.neoforged.neoforge.client.model.data.ModelData;
+            class Flower {
+                void draw(net.minecraft.world.level.block.state.BlockState state, com.mojang.blaze3d.vertex.PoseStack pose,
+                          net.minecraft.client.renderer.MultiBufferSource buffers) {
+                    Minecraft.getInstance().getBlockRenderer().renderSingleBlock(state, pose, buffers, 15, 0, ModelData.EMPTY, RenderType.cutout());
+                }
+            }
+        """, "Flower.java")
+        val result = run(root)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = root.resolve("src/main/java/example/Flower.java").readText()
+        assertTrue("LegacyBlockRenderer.renderSingleBlock" in output && "LegacyRenderTypes.cutout()" in output, output)
+    }
+
     @Test fun `1_21_1 block model consumers port onto the legacy block renderer and the standalone registry`() {
         val root = project("consumers", consumers, "Consumers.java")
         val result = run(root)
@@ -694,6 +745,8 @@ class Neo2612BakedModelsTest {
         assertTrue(output.contains("$pkg.LegacyBlockRenderer.renderSingleBlock(state, stack, buffers, 15, 0, ModelData.EMPTY, null);"), output)
         assertTrue(output.contains("$pkg.LegacyBlockRenderer.renderSingleBlock(state, stack, buffers, 15, 0, ModelData.EMPTY, $pkg.LegacyRenderTypes.cutout());"), output)
         assertTrue(output.contains("$pkg.LegacyBakedModels.model(SHIELD)"), output)
+        assertTrue(output.contains("selected == $pkg.LegacyBakedModels.missing()"), output)
+        assertTrue(output.contains("var selected = $pkg.LegacyBakedModels.model(SHIELD)"), output)
         assertTrue(output.contains("$pkg.LegacyBlockRenderer.renderQuadList(stack, $pkg.LegacyBlockRenderer.target(buffer, $pkg.LegacyRenderTypes.translucentCullBlockSheet()),"), output)
         assertTrue(output.contains("$pkg.LegacyBakedModels.item(item).getParticleIcon(ModelData.EMPTY)"), output)
         assertTrue(output.contains("$pkg.LegacyBlockRenderer.render(item, ItemDisplayContext.GUI, false, stack, buffers, 15728880, 0, back.applyTransform(ItemDisplayContext.GUI, stack, false));"), output)
@@ -880,6 +933,8 @@ class Neo2612BakedModelsTest {
         val cases = mapOf(
             "escaping" to "BlockRenderDispatcher d = Minecraft.getInstance().getBlockRenderer(); keep(d);" to "is read as `keep(d)`",
             "reassigned" to "BlockRenderDispatcher d = Minecraft.getInstance().getBlockRenderer(); d = null; d.getBlockModel(state);" to "is reassigned",
+            "reassigned-manager" to "net.minecraft.client.resources.model.ModelManager m = Minecraft.getInstance().getModelManager(); m = null; m.getModel(null);" to "held model manager",
+            "escaped-manager" to "net.minecraft.client.resources.model.ModelManager m = Minecraft.getInstance().getModelManager(); keep(m); m.getMissingModel();" to "Missing-model identity",
             "opaque" to "com.mojang.blaze3d.vertex.VertexConsumer c = buffers.getBuffer(RenderType.cutout()); Minecraft.getInstance().getBlockRenderer().getModelRenderer().tesselateBlock(null, null, state, null, stack, c, false, null, 0L, 0, ModelData.EMPTY, null);" to "not taken from a buffer source",
             "item" to "net.minecraft.client.renderer.entity.ItemRenderer r = Minecraft.getInstance().getItemRenderer(); keep(r); r.render(null, net.minecraft.world.item.ItemDisplayContext.GUI, false, stack, buffers, 15, 0, Minecraft.getInstance().getModelManager().getModel(null));" to "render on a renderer other than Minecraft's",
             "transform" to "Minecraft.getInstance().getItemRenderer().getModel(null, null, null, 0).getTransforms().getTransform(net.minecraft.world.item.ItemDisplayContext.GROUND).scale.mul(2.0F);" to "read-only Vector3fc",

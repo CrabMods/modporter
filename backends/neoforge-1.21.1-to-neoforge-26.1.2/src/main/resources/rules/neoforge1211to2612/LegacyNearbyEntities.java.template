@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.ArrayList;
+import java.util.List;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.ai.targeting.TargetingConditions;
+import net.minecraft.world.level.EntityGetter;
+import net.minecraft.world.phys.AABB;
+
+/** For a bound, unrestricted noncombat predicate only. */
+public final class LegacyNearbyEntities {
+    private LegacyNearbyEntities() {}
+
+    public static <T extends LivingEntity> List<T> find(EntityGetter world, Class<T> type,
+            TargetingConditions conditions, LivingEntity origin, AABB bounds) {
+        if (world instanceof ServerLevel server) {
+            return server.getNearbyEntities(type, conditions, origin, bounds);
+        }
+        List<T> snapshot = world.getEntitiesOfClass(type, bounds, candidate -> true);
+        List<T> selected = new ArrayList<>();
+        for (T candidate : snapshot) {
+            if (candidate != origin && candidate.canBeSeenByAnyone()) selected.add(candidate);
+        }
+        return selected;
+    }
+}

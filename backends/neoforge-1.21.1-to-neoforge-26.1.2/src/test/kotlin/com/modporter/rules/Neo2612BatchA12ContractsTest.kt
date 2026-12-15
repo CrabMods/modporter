@@ -39,6 +39,35 @@ class Neo2612BatchA12ContractsTest {
         assertTrue(result.errors.isEmpty(), result.errors.joinToString("\n"))
     }
 
+    @Test fun `identifier parsing moves exception and argument types without changing a project namesake`() {
+        val api = temp.resolve("id-api")
+        val root = temp.resolve("id-source")
+        put(root, "gradle.properties", "mod_id=example")
+        put(api, "net/minecraft/ResourceLocationException.java",
+            "package net.minecraft; public class ResourceLocationException extends RuntimeException {}")
+        put(api, "net/minecraft/commands/arguments/ResourceLocationArgument.java",
+            "package net.minecraft.commands.arguments; public class ResourceLocationArgument { public static ResourceLocationArgument id(){ return null; } }")
+        val file = put(root, "src/main/java/example/Arguments.java", """
+            package example;
+            import net.minecraft.ResourceLocationException;
+            import net.minecraft.commands.arguments.ResourceLocationArgument;
+            public class Arguments {
+                public Object parse() {
+                    try { return ResourceLocationArgument.id(); }
+                    catch (ResourceLocationException e) { return null; }
+                }
+            }
+        """)
+        val own = put(root, "src/main/java/local/ResourceLocationArgument.java",
+            "package local; public class ResourceLocationArgument {}")
+        runApiPass(root, api)
+        val output = file.readText()
+        assertContains(output, "net.minecraft.IdentifierException")
+        assertContains(output, "IdentifierArgument.id()")
+        assertFalse("ResourceLocationArgument.id()" in output, output)
+        assertContains(own.readText(), "class ResourceLocationArgument")
+    }
+
     private fun minimalApi(api: Path) {
         mapOf(
             "net/minecraft/core/BlockPos.java" to "package net.minecraft.core; public class BlockPos { public int getX() { return 0; } }",
@@ -60,7 +89,7 @@ class Neo2612BatchA12ContractsTest {
             "net/minecraft/world/level/block/state/BlockState.java" to "package net.minecraft.world.level.block.state; public class BlockState {}",
             "net/minecraft/world/level/block/SnowyDirtBlock.java" to "package net.minecraft.world.level.block; public class SnowyDirtBlock extends Block { public SnowyDirtBlock(Properties p) {} }",
             "net/minecraft/world/level/block/SpreadingSnowyDirtBlock.java" to "package net.minecraft.world.level.block; public class SpreadingSnowyDirtBlock extends SnowyDirtBlock { public SpreadingSnowyDirtBlock(Properties p) { super(p); } }",
-            "net/minecraft/util/valueproviders/IntProvider.java" to "package net.minecraft.util.valueproviders; public abstract class IntProvider { public static Object codec(int min, int max) { return null; } public int getMinValue() { return 0; } public int getMaxValue() { return 1; } }",
+            "net/minecraft/util/valueproviders/IntProvider.java" to "package net.minecraft.util.valueproviders; public abstract class IntProvider { public static final Object NON_NEGATIVE_CODEC = null; public static Object codec(int min, int max) { return null; } public int getMinValue() { return 0; } public int getMaxValue() { return 1; } }",
             "net/minecraft/util/valueproviders/UniformInt.java" to "package net.minecraft.util.valueproviders; public class UniformInt extends IntProvider { public static UniformInt of(int min, int max) { return new UniformInt(); } }",
             "net/minecraft/world/level/levelgen/feature/stateproviders/BlockStateProvider.java" to "package net.minecraft.world.level.levelgen.feature.stateproviders; public abstract class BlockStateProvider { public abstract net.minecraft.world.level.block.state.BlockState getState(net.minecraft.util.RandomSource r, net.minecraft.core.BlockPos p); }",
             "net/minecraft/world/level/levelgen/feature/stateproviders/SimpleStateProvider.java" to "package net.minecraft.world.level.levelgen.feature.stateproviders; public class SimpleStateProvider extends BlockStateProvider { public net.minecraft.world.level.block.state.BlockState getState(net.minecraft.util.RandomSource r, net.minecraft.core.BlockPos p) { return null; } }",
@@ -133,6 +162,7 @@ class Neo2612BatchA12ContractsTest {
             import net.minecraft.world.level.storage.loot.parameters.LootContextParam;
             public class WorldgenProbe extends SnowyDirtBlock {
                 public static final Object C = IntProvider.codec(1, 4);
+                public static final Object D = IntProvider.NON_NEGATIVE_CODEC;
                 public WorldgenProbe(Properties p) { super(p); }
                 static void outer(WorldGenLevel level, RandomSource rand, BlockPos pos, SimpleStateProvider prov, UniformInt u) {
                     int m = u.getMinValue();
@@ -214,6 +244,7 @@ class Neo2612BatchA12ContractsTest {
         val wgOut = worldgenFile.readText()
         assertContains(wgOut, "SnowyBlock")
         assertContains(wgOut, "IntProviders.codec(1, 4)")
+        assertContains(wgOut, "net.minecraft.util.valueproviders.IntProviders.NON_NEGATIVE_CODEC")
         assertContains(wgOut, "u.minInclusive()")
         assertContains(wgOut, "prov.getState(modporterWgl, rand, pos)")
         assertContains(wgOut, "helper(level, rand, pos, prov)")

@@ -58,7 +58,12 @@ internal fun StructuralRefactorPass.migrateFinalizedVanillaHooks(source: String,
                 method.setName("calculateBoundingBox").setType("net.minecraft.world.phys.AABB")
                 method.addParameter("net.minecraft.core.BlockPos", anchor)
                 method.addParameter("net.minecraft.core.Direction", facing)
-                for (exit in body.findAll(ReturnStmt::class.java)) exit.setExpression(parser.parseExpression<com.github.javaparser.ast.expr.Expression>("this.getBoundingBox()").result.orElseThrow())
+                // The final vanilla caller moves the entity to the returned box's
+                // center. During spawn the previous box can still be at the origin.
+                for (exit in body.findAll(ReturnStmt::class.java)) exit.setExpression(
+                    parser.parseExpression<com.github.javaparser.ast.expr.Expression>(
+                        "this.getBoundingBox().move(this.position().subtract(this.getBoundingBox().getCenter()))"
+                    ).result.orElseThrow())
                 last.replace(ReturnStmt(setter.arguments[0].clone()))
                 changed = true
             }

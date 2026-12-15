@@ -18,7 +18,17 @@ internal class Neo2612BlockPropertyCopies {
     private fun typeScope(scope:Expression,types:TypeSolver):Boolean {
         if(scope !is NameExpr && scope !is FieldAccessExpr && scope !is TypeExpr)return false
         val context=JavaParserFactory.getContext(scope,types);val text=scope.toString()
-        return !context.solveSymbol(text.substringBefore('.')).isSolved && context.solveType(text).isSolved
+        if (context.solveSymbol(text.substringBefore('.')).isSolved) return false
+        if (context.solveType(text).isSolved) return true
+        // Block.Properties is an inherited nested type. JavaParser can bind the
+        // factory but fail to resolve that spelling as a type in isolation.
+        if (scope !is FieldAccessExpr || scope.nameAsString != "Properties") return false
+        val qualifier = context.solveType(scope.scope.toString())
+        if (!qualifier.isSolved || !qualifier.correspondingDeclaration.isReferenceType) return false
+        val declaration = qualifier.correspondingDeclaration.asReferenceType()
+        if (declaration.allFields.any { it.name == "Properties" }) return false
+        return (listOf(declaration) + declaration.allAncestors.mapNotNull { it.typeDeclaration.orElse(null) })
+            .any { it.qualifiedName == owner.substringBeforeLast('.') }
     }
     fun plan(project:Path,unit:CompilationUnit,types:TypeSolver):List<Pair<Node,()->Unit>> {
         val actions=mutableListOf<Pair<Node,()->Unit>>()

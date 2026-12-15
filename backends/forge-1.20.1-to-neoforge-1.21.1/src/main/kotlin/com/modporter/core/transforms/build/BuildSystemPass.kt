@@ -271,6 +271,7 @@ class BuildSystemPass(
         val notes = mutableListOf<ReportNote>()
         // Handle build.gradle (Groovy)
         val buildGradle = projectDir.resolve("build.gradle")
+        val legacyMaps = generatedMainRefmaps(projectDir, buildGradle)
         if (buildGradle.exists()) {
             try {
                 notes += staticProjectPropertyNotes(buildGradle)
@@ -649,7 +650,7 @@ class BuildSystemPass(
         }
 
         try {
-            changes.addAll(registerExistingMixinConfigs(projectDir, dryRun, plannedChanges))
+            changes.addAll(registerExistingMixinConfigs(projectDir, dryRun, plannedChanges, legacyMaps))
         } catch (e: Exception) {
             errors.add("Failed to register existing mixin configs: ${e.message}")
         }
@@ -4894,10 +4895,42 @@ sourceSets.named('test') {
         return changes
     }
 
+    // Only MixinGradle's main-source output disappears with the Forge mapping step.
+    // Keep separately supplied or custom maps, including dependency-owned resources.
+    private fun generatedMainRefmaps(project: Path, script: Path): Set<String> {
+        if (!script.isRegularFile()) return emptySet()
+        val build = script.readText()
+        val legacyModDev = Regex("""(?m)^\s*id\s*\(?\s*["']net\.neoforged\.moddev\.legacyforge["']""").containsMatchIn(build)
+        if (!legacyModDev) {
+            if (!Regex("""(?m)^\s*id\s*\(?\s*["']net\.(?:minecraftforge|neoforged)\.gradle["']""").containsMatchIn(build)) return emptySet()
+            if (!Regex("""(?m)^\s*(?:id\s*\(?|apply\s+plugin\s*:)\s*["']org\.spongepowered\.mixin["']""").containsMatchIn(build)) return emptySet()
+        }
+        val props = project.resolve("gradle.properties")
+        val id = if (props.isRegularFile()) java.util.Properties().apply {
+            props.bufferedReader().use { load(it) }
+        }.getProperty("mod_id") else null
+        val names = mutableSetOf<String>()
+        val declaration = Regex("""(?m)^\s*(?:[A-Za-z_]\w*\s*=\s*)?add\s*\(?\s*sourceSets\.main\s*,\s*(["'])([^"'\r\n]+)\1\s*\)?\s*;?\s*$""")
+        for (block in Regex("""(?m)^\s*mixin\s*\{((?:[^{}]|\$\{[^{}]*})*)}""").findAll(build)) {
+            for (match in declaration.findAll(block.groupValues[1])) {
+                val raw = match.groupValues[2]
+                val name = if (match.groupValues[1] == "\"" && id != null) {
+                    raw.replace("\${project.mod_id}", id).replace("\${mod_id}", id)
+                } else raw
+                if (!name.matches(Regex("""[\w.-]+\.refmap\.json"""))) continue
+                if (listOf("src/main/resources", "src/generated/resources").none { project.resolve(it).resolve(name).exists() }) {
+                    names += name
+                }
+            }
+        }
+        return names
+    }
+
     private fun registerExistingMixinConfigs(
         projectDir: Path,
         dryRun: Boolean,
-        plannedChanges: List<Change>
+        plannedChanges: List<Change>,
+        legacyMaps: Set<String>
     ): List<Change> {
         val resourcesDir = projectDir.resolve("src/main/resources")
         if (!resourcesDir.exists()) return emptyList()
@@ -4925,7 +4958,22 @@ sourceSets.named('test') {
             .toList()
         if (configNames.isEmpty()) return emptyList()
 
-        return ensureNeoForgeModsTomlMixinEntries(
+        val relocated = mutableListOf<Change>()
+        if (legacyMaps.isNotEmpty() && (dryRun || projectDir.resolve("build.gradle").readText().let {
+                "net.neoforged.moddev" in it && "org.spongepowered.mixin'" !in it && "org.spongepowered.mixin\"" !in it
+            })) {
+            for ((file, source) in configsByPath) {
+                if (!isStructuredMixinConfig(source)) continue
+                val config = Json.parseToJsonElement(source).jsonObject
+                val reference = config["refmap"]?.jsonPrimitive?.content ?: continue
+                if (reference !in legacyMaps || plannedChanges.any { it.file.fileName.toString() == reference }) continue
+                val updated = Json { prettyPrint = true }.encodeToString(kotlinx.serialization.json.JsonObject(config - "refmap")) + "\n"
+                relocated += Change(file, 1, "Drop the retired MixinGradle main refmap declaration on the Mojang-named target",
+                    source, updated, Confidence.HIGH, "build-retire-generated-mixin-refmap")
+                if (!dryRun) file.writeText(updated)
+            }
+        }
+        return relocated + ensureNeoForgeModsTomlMixinEntries(
             projectDir = projectDir,
             configNames = configNames,
             dryRun = dryRun,

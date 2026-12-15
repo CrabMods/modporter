@@ -1,0 +1,33 @@
+    /** SimpleContainer saves non-empty stacks in insertion order. Only its
+     * ender chest subtype persists slot numbers. */
+    public static ListTag saveContainer(net.minecraft.world.SimpleContainer container, HolderLookup.Provider registries) {
+        if (container instanceof PlayerEnderChestContainer ender) return createTag(ender, registries);
+        ListTag entries = new ListTag();
+        for (int slot = 0; slot < container.getContainerSize(); slot++) {
+            ItemStack stack = container.getItem(slot);
+            if (!stack.isEmpty()) {
+                entries.add(markItem(ItemStack.CODEC.encodeStart(registries.createSerializationContext(NbtOps.INSTANCE), stack).getOrThrow()));
+            }
+        }
+        return entries;
+    }
+
+    public static void loadContainer(net.minecraft.world.SimpleContainer container, ListTag entries, HolderLookup.Provider registries) {
+        loadContainer(container, entries, registries, true);
+    }
+
+    public static void loadCurrentContainer(net.minecraft.world.SimpleContainer container, ListTag entries, HolderLookup.Provider registries) {
+        loadContainer(container, entries, registries, false);
+    }
+
+    private static void loadContainer(net.minecraft.world.SimpleContainer container, ListTag entries, HolderLookup.Provider registries, boolean legacy) {
+        if (container instanceof PlayerEnderChestContainer ender) {
+            fromTag(ender, entries, registries, legacy);
+            return;
+        }
+        container.clearContent();
+        for (int index = 0; index < entries.size(); index++) {
+            ItemStack stack = parseItem(registries, entries.getCompoundOrEmpty(index), legacy);
+            if (!stack.isEmpty()) container.addItem(stack);
+        }
+    }

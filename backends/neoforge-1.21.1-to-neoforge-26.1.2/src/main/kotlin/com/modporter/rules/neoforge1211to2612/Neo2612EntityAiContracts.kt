@@ -80,6 +80,8 @@ internal class Neo2612EntityAiContracts(
         validateMethodReferences()
         scanPredicateConstructors(predicates, targetAssignments)
         scanCalls(predicates, navigation, authority)
+        bindMobHooks()
+        bindNearbyQueries()
         val mobTravel = localControlOverrides.any { it.mobFallback != null }
         val needsAuthorityBridge = authority.isNotEmpty() || mobTravel || localControlOverrides.any { it.guard != null }
 
@@ -177,6 +179,12 @@ internal class Neo2612EntityAiContracts(
     fun lateActions(unit: CompilationUnit): List<() -> Unit> = late[unit].orEmpty()
 
     fun generated(): Map<Path, String> = buildMap {
+        if (FAMILY_NEARBY in used) {
+            put(sourcePath("$helperPackage.LegacyNearbyEntities"), template("LegacyNearbyEntities").replace("@PACKAGE@", helperPackage))
+        }
+        if (FAMILY_TYPE_FILTER in used) {
+            put(sourcePath("$helperPackage.LegacyMobTypeFilter"), template("LegacyMobTypeFilter").replace("@PACKAGE@", helperPackage))
+        }
         if (FAMILY_PREDICATE in used) put(
             sourcePath(predicateHelper),
             template("LegacyTargetSelectors").replace("@PACKAGE@", predicateHelper.substringBeforeLast('.'))
@@ -211,6 +219,15 @@ internal class Neo2612EntityAiContracts(
     }
 
     fun notes(): List<ReportNote> = buildList {
+        if (FAMILY_NEARBY in used) add(ReportNote("Nearby entity queries",
+            "The server uses ServerLevel.getNearbyEntities. An unrestricted noncombat selector on a client level " +
+                "filters an ordered entity snapshot with the original self and visibility checks."))
+        if (FAMILY_TYPE_FILTER in used) add(ReportNote("Entity target checks",
+            "1.21.1 tested canAttack and canAttackType in sequence. 26.1.2 tests canAttack once. " +
+                "The migrated override runs the living eligibility check before its own type predicate. " +
+                "Direct type queries retain the project's dispatch and the vanilla type rules."))
+        if (FAMILY_SUN in used) add(ReportNote("Entity daylight checks",
+            "Mob.isSunBurnTick is private in 26.1.2. The generated invoker uses that native check, including the dimension's MONSTERS_BURN attribute."))
         if (FAMILY_ANIMAL_ATTRIBUTES in used) add(ReportNote(
             "Animal attributes",
             "The native Animal attribute factory retains the Mob defaults and supplies the 10-block temptation range " +
@@ -637,6 +654,111 @@ internal class Neo2612EntityAiContracts(
         wrapper.addArgument(original)
     }
 
+    /** A plain Level no longer exposes getNearbyEntities. Only a fresh
+     * noncombat predicate without a selector, range or line-of-sight test has
+     * a level-independent answer on both sides. */
+    private fun bindNearbyQueries() {
+        for (unit in units) for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString != "getNearbyEntities" || call.arguments.size != 4 || call.scope.isEmpty) continue
+            val method = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
+            if (method.declaringType().qualifiedName != "net.minecraft.world.level.EntityGetter" ||
+                erased(method.getParam(1).type) != TARGETING_CONDITIONS) continue
+            val selector = call.getArgument(1) as? NameExpr ?: continue
+            val body = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: continue
+            if (body.findAll(NameExpr::class.java).count { it.nameAsString == selector.nameAsString } != 1) continue
+            val variable = body.findAll(com.github.javaparser.ast.body.VariableDeclarator::class.java)
+                .singleOrNull { it.nameAsString == selector.nameAsString } ?: continue
+            if (variable.parentNode.orElse(null) !is com.github.javaparser.ast.expr.VariableDeclarationExpr ||
+                variable.type.resolve().describe() != TARGETING_CONDITIONS) continue
+            var step = variable.initializer.orElse(null) as? MethodCallExpr ?: continue
+            val options = mutableSetOf<String>()
+            while (step.nameAsString in setOf("ignoreLineOfSight", "ignoreInvisibilityTesting") &&
+                step.arguments.isEmpty() && options.add(step.nameAsString)) {
+                step = step.scope.orElse(null) as? MethodCallExpr ?: break
+            }
+            if ("ignoreLineOfSight" !in options || step.nameAsString != "forNonCombat" || !step.arguments.isEmpty() ||
+                runCatching { Neo2612Resolution.method(step, types).declaringType().qualifiedName }.getOrNull() != TARGETING_CONDITIONS) continue
+            val helper = "$helperPackage.LegacyNearbyEntities"
+            requireGeneratedName(helper, "noncombat entity lookup")
+            used += FAMILY_NEARBY
+            add(unit) { redirect(call, helper, "find") }
+        }
+    }
+
+    private fun bindMobHooks() {
+        val declarations = units.flatMap { it.findAll(MethodDeclaration::class.java) }
+        val overrides = declarations.filter { method ->
+            if (method.nameAsString != "canAttackType" || method.parameters.size != 1 || method.isStatic) return@filter false
+            val type = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return@filter false
+            runCatching { method.getParameter(0).type.resolve().erasure().describe() == ENTITY_TYPE &&
+                inherits(type.resolve(), MOB) }.getOrDefault(false)
+        }
+        val owners = overrides.map { it.parentNode.orElseThrow() as ClassOrInterfaceDeclaration }
+        for (owner in owners) {
+            val base = owner.extendedTypes.singleOrNull()?.let { it.resolve().asReferenceType().qualifiedName }
+            require(base in setOf(MOB, "net.minecraft.world.entity.PathfinderMob", "net.minecraft.world.entity.animal.AbstractGolem", IRON_GOLEM) &&
+                owner.getMethodsByName("canAttack").none { it.parameters.size == 1 }) {
+                "A custom canAttackType override must have a proven living attack predicate: ${owner.nameAsString}"
+            }
+            val filter = "$helperPackage.LegacyMobTypeFilter"
+            requireGeneratedName(filter, "mob type predicate")
+            used += FAMILY_TYPE_FILTER
+            add(owner.findCompilationUnit().orElseThrow()) {
+                owner.addImplementedType(filter)
+                owner.addMember(StaticJavaParser.parseBodyDeclaration("""
+                    @Override public boolean canAttack(net.minecraft.world.entity.LivingEntity target) {
+                        return $filter.livingAllows(this, target) && this.canAttackType(target.getType());
+                    }
+                """.trimIndent()))
+            }
+        }
+        val bound = owners.map { it.resolve().qualifiedName }.toSet()
+        for (unit in units) for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString !in setOf("canAttackType", "isSunBurnTick")) continue
+            val method = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
+            val owner = method.declaringType().qualifiedName
+            if (call.nameAsString == "isSunBurnTick" && owner == MOB && call.arguments.isEmpty()) {
+                require(call.scope.orElse(null) !is SuperExpr && declarations.none { candidate ->
+                    candidate.nameAsString == "isSunBurnTick" && candidate.parameters.isEmpty() &&
+                        candidate.findAncestor(ClassOrInterfaceDeclaration::class.java).map {
+                            runCatching { inherits(it.resolve(), MOB) }.getOrDefault(false)
+                        }.orElse(false)
+                }) { "A custom daylight override needs virtual dispatch: $call" }
+                val accessor = "LegacyMobSunInvoker"
+                val qualified = "${mixins.packageName(project)}.$accessor"
+                if (used.add(FAMILY_SUN)) {
+                    requireGeneratedName(qualified, "mob daylight invoker")
+                    mixins.register(project, Neo2612GeneratedMixins.Mixin(
+                        accessor, template(accessor), MOB, "net/minecraft/world/entity/Mob.java",
+                        "e212c6b65898750bcfbd7dd357b762343fa93b87c01329b8e9ce7296ae22ce56", family = FAMILY_SUN))
+                }
+                add(unit) {
+                    val target = call.scope.orElse(null) ?: ThisExpr()
+                    call.setScope(StaticJavaParser.parseExpression("(($qualified) (Object) ($target))"))
+                    call.setName("modporter\$sunBurnTick")
+                }
+            } else if (call.nameAsString == "canAttackType" && call.arguments.size == 1 &&
+                method.getParam(0).type.erasure().describe() == ENTITY_TYPE) {
+                if (owner in bound) continue
+                if (owner !in setOf(MOB, IRON_GOLEM, "net.minecraft.world.entity.LivingEntity",
+                        "net.minecraft.world.entity.monster.Phantom", "net.minecraft.world.entity.monster.breeze.Breeze")) continue
+                val filter = "$helperPackage.LegacyMobTypeFilter"
+                requireGeneratedName(filter, "mob type predicate")
+                used += FAMILY_TYPE_FILTER
+                if (call.scope.orElse(null) is SuperExpr) {
+                    require(call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) in owners) {
+                        "A super.canAttackType call needs a bound type override: $call"
+                    }
+                    add(unit) {
+                        call.setScope(StaticJavaParser.parseExpression(filter))
+                        call.setName("inherited")
+                        call.arguments.addFirst(ThisExpr())
+                    }
+                } else add(unit) { redirect(call, filter, "test") }
+            }
+        }
+    }
+
     private fun redirect(call: MethodCallExpr, helper: String, method: String) {
         val receiver = call.scope.orElseGet { ThisExpr() }
         if (call.scope.isPresent) call.removeScope()
@@ -693,6 +815,11 @@ internal class Neo2612EntityAiContracts(
         private const val PATH_NAVIGATION = "net.minecraft.world.entity.ai.navigation.PathNavigation"
         private const val ENTITY = "net.minecraft.world.entity.Entity"
         private const val MOB = "net.minecraft.world.entity.Mob"
+        private const val ENTITY_TYPE = "net.minecraft.world.entity.EntityType"
+        private const val IRON_GOLEM = "net.minecraft.world.entity.animal.IronGolem"
+        private const val FAMILY_TYPE_FILTER = "entity-ai-mob-type-filter"
+        private const val FAMILY_SUN = "entity-ai-daylight-hook"
+        private const val FAMILY_NEARBY = "entity-ai-nearby-noncombat"
         private const val ANIMAL = "net.minecraft.world.entity.animal.Animal"
         private const val ATTRIBUTE_BUILDER = "net.minecraft.world.entity.ai.attributes.AttributeSupplier.Builder"
         private const val FAMILY_ANIMAL_ATTRIBUTES = "entity-ai-animal-attributes"
@@ -705,6 +832,8 @@ internal class Neo2612EntityAiContracts(
         private const val TARGET_ENTITY_SHA256 = "f03d8ba41fc253b97855aea7f39e058e003c76eabd22df41229d95f0c3b7e1cd"
         private const val TARGET_PLAYER_SHA256 = "b8a46f24e18ecd1e83ec553881732ed8a44f5768f38d749e46733676b3d128ef"
         val names = listOf(
+            "canAttackType", "isSunBurnTick",
+            "getNearbyEntities",
             "createMobAttributes",
             TARGETING_CONDITIONS,
             TARGET_SELECTOR,

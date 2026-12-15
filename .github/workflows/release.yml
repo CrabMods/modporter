@@ -436,7 +436,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Could not publish the verified draft' }
 
   sync-readme:
-    name: Update the README for the published release
+    name: Update README and docs for the published release
     needs: [candidate, release]
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -452,7 +452,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-      - name: Update the current release links
+      - name: Update README, skill, and example workflow
         env:
           GH_TOKEN: ${{ github.token }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
@@ -463,16 +463,32 @@ jobs:
           jar="modporter-${MODPORTER_RELEASE_TAG#v}-all.jar"
           gh release view "$MODPORTER_RELEASE_TAG" --json isDraft,assets --jq \
             ".isDraft == false and ([.assets[].name] | contains([\"$jar\",\"SHA256SUMS\"]))" | grep -qx true
-          python -B scripts/update_release_readme.py "$MODPORTER_RELEASE_TAG"
-          if git diff --quiet -- README.md; then exit 0; fi
           [[ "$RELEASE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
           git fetch --no-tags origin "$RELEASE_COMMIT"
           author_name=$(git show -s --format=%an "$RELEASE_COMMIT")
           author_email=$(git show -s --format=%ae "$RELEASE_COMMIT")
-          git add -- README.md
-          git -c user.name="$author_name" -c user.email="$author_email" \
-            commit -m "Update README for $MODPORTER_RELEASE_TAG"
-          git push origin "HEAD:refs/heads/$DEFAULT_BRANCH"
+          synced_files=(
+            README.md
+            docs/ARCHITECTURE.md
+            docs/BENCHMARKING.md
+            skills/modporter/SKILL.md
+            examples/github-workflows/modporter-port.yml
+          )
+          for attempt in 1 2; do
+            python -B scripts/update_release_readme.py "$MODPORTER_RELEASE_TAG"
+            if git diff --quiet -- "${synced_files[@]}"; then exit 0; fi
+            git add -- "${synced_files[@]}"
+            git -c user.name="$author_name" -c user.email="$author_email" \
+              commit -m "Update README and docs for $MODPORTER_RELEASE_TAG"
+            if git push origin "HEAD:refs/heads/$DEFAULT_BRANCH"; then
+              exit 0
+            fi
+            if [[ "$attempt" -eq 2 ]]; then
+              exit 1
+            fi
+            git fetch --no-tags origin "$DEFAULT_BRANCH"
+            git reset --hard "origin/$DEFAULT_BRANCH"
+          done
 
   sync-ports:
     name: Update the six managed source branches

@@ -63,6 +63,7 @@ internal object LegacyDatagenAndLootContracts {
         val workspace = WorkingUnits(pass, javaRoot, javaFiles)
         migrateBlockLootStaticAccessors(workspace)
         migrateDatapackBuiltinLookupChain(workspace)
+        migrateStateModelPropertyReads(workspace)
         migrateRecipeSerializerReturnTypes(workspace)
         migrateNamespacedLootContextParamSets(workspace, moduleDir.resolve("src/main/resources"))
 
@@ -320,6 +321,97 @@ internal object LegacyDatagenAndLootContracts {
 
     // --- 2. GatherDataEvent DatapackBuiltinEntriesProvider lookupProvider chaining ---
 
+    // 1.20.1 inStructure accepted a key. The 1.21.1 advancement generator dereferences
+    // it, so the vanilla lookup from GatherDataEvent no longer suffices for mod structures.
+    // Loot tables and recipes can resolve enchantment keys before the mod's
+    // registry provider runs. Prove the forwarding constructors without changing
+    // registration order or passing the future back into its own producer.
+    private fun wireEarlyAdvancements(
+        ws: WorkingUnits, cu: CompilationUnit, src: String, method: MethodDeclaration, block: BlockStmt,
+        lookupVars: Set<String>, providers: Set<String>, edits: MutableList<Pair<IntRange, String>>
+    ) {
+        val event = method.parameters.singleOrNull { it.typeAsString.substringAfterLast('.') == "GatherDataEvent" } ?: return
+        if (lookupVars.size != 1) return
+        val lookup = lookupVars.single()
+        val vars = block.statements.mapIndexedNotNull { index, statement ->
+            val expr = (statement as? ExpressionStmt)?.expression as? VariableDeclarationExpr ?: return@mapIndexedNotNull null
+            expr.variables.singleOrNull()?.let { index to it }
+        }
+        val (lookupIndex, original) = vars.singleOrNull { it.second.nameAsString == lookup } ?: return
+        if (original.initializer.orElse(null)?.toString() != "${event.nameAsString}.getLookupProvider()") return
+        val pkg = cu.packageDeclaration.map { it.nameAsString }.orElse("")
+        fun resolve(type: String): String {
+            if ('.' in type) return type
+            return cu.imports.firstOrNull { !it.isStatic && !it.isAsterisk && it.name.identifier == type }?.nameAsString
+                ?: if (pkg.isEmpty()) type else "$pkg.$type"
+        }
+        val (dataIndex, data) = vars.singleOrNull { (_, v) ->
+            val ctor = v.initializer.orElse(null) as? ObjectCreationExpr ?: return@singleOrNull false
+            resolve(ctor.type.nameWithScope) in providers && ctor.arguments.any { it is NameExpr && it.nameAsString == lookup }
+        } ?: return
+        if (lookupIndex >= dataIndex || block.findAll(AssignExpr::class.java).any {
+                it.target.toString() in setOf(lookup, data.nameAsString)
+            }) return
+        val (readyIndex, ready) = vars.singleOrNull { (_, v) ->
+            v.initializer.orElse(null)?.toString() == "${data.nameAsString}.getRegistryProvider()"
+        } ?: return
+        if (readyIndex != dataIndex + 1) return
+        val registration = (block.statements.getOrNull(readyIndex + 1) as? ExpressionStmt)?.expression as? MethodCallExpr ?: return
+        if (registration.nameAsString != "addProvider" || registration.arguments.size != 2 ||
+            registration.getArgument(1).toString() != data.nameAsString) return
+        val earlier = block.statements.subList(lookupIndex + 1, dataIndex)
+        if (earlier.any { it !is ExpressionStmt }) return
+        fun forwardsLookup(type: String, arity: Int): Boolean {
+            var current = type
+            val seen = mutableSetOf<String>()
+            while (seen.add(current)) {
+                val path = ws.javaRoot.resolve(current.replace('.', '/') + ".java")
+                if (path !in ws.javaFiles) return false
+                val owner = ws.parse(path)?.types?.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
+                val constructor = owner.constructors.singleOrNull() ?: return false
+                if (constructor.parameters.size != arity || arity !in 2..3) return false
+                val forward = constructor.body.statements.singleOrNull() as? com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
+                    ?: return false
+                if (forward.isThis) return false
+                val parent = ws.parents[current] ?: return false
+                val slot = if (parent == "net.minecraft.data.loot.LootTableProvider") 3 else 1
+                if (forward.arguments.getOrNull(slot)?.toString() != constructor.getParameter(1).nameAsString) return false
+                when (parent) {
+                    "net.neoforged.neoforge.common.data.AdvancementProvider" -> return arity == 3
+                    "net.minecraft.data.loot.LootTableProvider" -> return arity == 2 && forward.arguments.size == 4
+                    "net.minecraft.data.recipes.RecipeProvider" -> return arity == 2 && forward.arguments.size == 2
+                }
+                if (forward.arguments.size != arity) return false
+                current = parent
+            }
+            return false
+        }
+        val uses = earlier.mapNotNull { stmt ->
+            val call = (stmt as ExpressionStmt).expression as? MethodCallExpr ?: return@mapNotNull null
+            if (call.nameAsString != "addProvider" || call.arguments.size != 2 ||
+                call.scope != registration.scope || call.getArgument(0) != registration.getArgument(0)) return@mapNotNull null
+            val ctor = call.getArgument(1) as? ObjectCreationExpr ?: return@mapNotNull null
+            val fqn = resolve(ctor.type.nameWithScope)
+            if (ctor.arguments.getOrNull(1)?.toString() != lookup || !forwardsLookup(fqn, ctor.arguments.size))
+                return@mapNotNull null
+            ws.range(src, ctor.getArgument(1))
+        }
+        if (uses.isEmpty()) return
+        val bridge = "modporterAdvancementLookup"
+        if (listOf(bridge, "modporterEntries", "modporterFailure").any { it in method.toString() }) return
+        val start = ws.range(src, block.statements[lookupIndex]) ?: return
+        val end = ws.range(src, block.statements[readyIndex]) ?: return
+        edits += start to (src.substring(start) + "\n        var $bridge = new java.util.concurrent.CompletableFuture<net.minecraft.core.HolderLookup.Provider>();")
+        for (use in uses) edits += use to bridge
+        edits += end to (src.substring(end) + """
+
+            ${ready.nameAsString}.whenComplete((modporterEntries, modporterFailure) -> {
+                if (modporterFailure != null) $bridge.completeExceptionally(modporterFailure);
+                else $bridge.complete(modporterEntries);
+            });
+        """.trimIndent().let { "\n        " + it.replace("\n", "\n        ") })
+    }
+
     private fun migrateDatapackBuiltinLookupChain(ws: WorkingUnits) {
         val datapackProviderClasses = mutableSetOf<String>()
         for ((child, parent) in ws.parents) {
@@ -363,6 +455,7 @@ internal object LegacyDatagenAndLootContracts {
                     }
                 }
                 if (lookupVars.isEmpty()) continue
+                wireEarlyAdvancements(ws, cu, src, method, body, lookupVars, datapackProviderClasses, reps)
                 val stmts = body.statements
                 for (idx in stmts.indices) {
                     val stmt = stmts[idx] as? ExpressionStmt ?: continue
@@ -391,6 +484,82 @@ internal object LegacyDatagenAndLootContracts {
                 RULE_LOOKUP_CHAIN,
                 "Thread DatapackBuiltinEntriesProvider.getRegistryProvider() into downstream GatherDataEvent lookup consumers"
             )
+        }
+    }
+
+    /**
+     * StateHolder switched from equality to identity keys. A model selector may
+     * request the vanilla property while the state was built with an equal local
+     * property. Rebind only this read; keep the distinct property objects intact.
+     */
+    private fun migrateStateModelPropertyReads(ws: WorkingUnits) {
+        val base = "net.neoforged.neoforge.client.model.generators.BlockStateProvider"
+        val helper = "modporterModelProperty"
+        val nodes = mutableMapOf<String, ClassOrInterfaceDeclaration?>()
+        fun declaration(fqn: String): ClassOrInterfaceDeclaration? = nodes.getOrPut(fqn) {
+            val path = ws.javaRoot.resolve(fqn.replace('.', '/') + ".java")
+            if (path !in ws.javaFiles) null else ws.parse(path)?.types?.singleOrNull() as? ClassOrInterfaceDeclaration
+        }
+        fun inherited(owner: ClassOrInterfaceDeclaration, name: String): Boolean {
+            var current = owner
+            val visited = mutableSetOf<String>()
+            while (true) {
+                val type = current.fullyQualifiedName.orElse(null) ?: return false
+                if (!visited.add(type) || current.getMethodsByName(name).any { it.parameters.size == 2 || it.parameters.any { p -> p.isVarArgs } }) return false
+                val superName = ws.parents[type] ?: return false
+                if (superName == base) return true
+                current = declaration(superName) ?: return false
+            }
+        }
+        for (file in ws.javaFiles) {
+            val text = ws.text(file)
+            if ("getValue" !in text || helper in text ||
+                ("horizontalBlock" !in text && "directionalBlock" !in text)) continue
+            val cu = ws.parse(file) ?: continue
+            val owner = cu.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: continue
+            val edits = mutableListOf<Pair<IntRange, String>>()
+            for (call in owner.findAll(MethodCallExpr::class.java)) {
+                if (call.nameAsString !in setOf("horizontalBlock", "directionalBlock") || call.arguments.size != 2 ||
+                    call.scope.map { it !is ThisExpr || it.typeName.isPresent }.orElse(false) ||
+                    call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) !== owner ||
+                    call.findAncestor(ObjectCreationExpr::class.java).isPresent ||
+                    !inherited(owner, call.nameAsString)) continue
+                val callback = call.getArgument(1) as? LambdaExpr ?: continue
+                val param = callback.parameters.singleOrNull() ?: continue
+                if (!param.type.isUnknownType && param.typeAsString !in setOf("BlockState", "net.minecraft.world.level.block.state.BlockState")) continue
+                for (read in callback.body.findAll(MethodCallExpr::class.java)) {
+                    if (read.nameAsString != "getValue" || read.arguments.size != 1 ||
+                        (read.scope.orElse(null) as? NameExpr)?.nameAsString != param.nameAsString ||
+                        read.findAncestor(LambdaExpr::class.java).orElse(null) !== callback ||
+                        read.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) !== owner ||
+                        read.findAncestor(ObjectCreationExpr::class.java).filter { it.anonymousClassBody.isPresent }.isPresent) continue
+                    val key = read.getArgument(0)
+                    if (key !is NameExpr && key !is FieldAccessExpr) continue
+                    val range = ws.range(text, read) ?: continue
+                    edits += range to "$helper(${param.nameAsString}, $key)"
+                }
+            }
+            if (edits.isEmpty()) continue
+            val end = ws.range(text, owner)?.last ?: continue
+            if (text[end] != '}') continue
+            val props = "net.minecraft.world.level.block.state.properties.Property"
+            edits += (end..end) to """
+
+                private static <T extends Comparable<T>> T $helper(
+                        net.minecraft.world.level.block.state.BlockState state, $props<T> key) {
+                    if (!state.hasProperty(key)) {
+                        for ($props<?> candidate : state.getProperties()) {
+                            if (key.equals(candidate) && key.getValueClass() == candidate.getValueClass()) {
+                                return key.getValueClass().cast(state.getValue(candidate));
+                            }
+                        }
+                    }
+                    return state.getValue(key);
+                }
+            }
+            """.trimIndent()
+            ws.applyReplacements(file, edits, "struct-model-state-property-identity",
+                "Resolve equivalent state properties for inherited block model selectors")
         }
     }
 

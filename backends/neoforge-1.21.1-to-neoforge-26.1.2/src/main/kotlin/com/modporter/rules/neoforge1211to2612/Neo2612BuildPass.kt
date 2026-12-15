@@ -36,7 +36,9 @@ class Neo2612BuildPass(
     /** Module identities of the resolved 1.21.1 artifacts: the evidence for dependencies without a 26.1.2 build. */
     private val sourceModules: () -> List<ResolvedSourceModule> = { emptyList() },
     /** Receives the carried data generator outputs for the provenance record. */
-    private val carriedOutputs: Neo2612CarriedOutputs = Neo2612CarriedOutputs()
+    private val carriedOutputs: Neo2612CarriedOutputs = Neo2612CarriedOutputs(),
+    /** Source roots proven by the selected loader's actual compileJava inputs. */
+    private val sourceJavaRoots: () -> List<Path> = { emptyList() }
 ) : ProjectScopedPass {
     private val dependencies = Neo2612Dependencies(context.target.coordinate, candidates)
     private val neoGradle = Json { ignoreUnknownKeys = false }.decodeFromString<NeoGradleProfile>(
@@ -209,10 +211,26 @@ class Neo2612BuildPass(
                 dependencyPlanCarried = dependencyPlan.carried
             }
             notes += dependencyPlan.notes
+            // A shared Java project may also be compiled on its own as a compileOnly
+            // dependency of the loader. Keep that task and the full dependency graph.
+            // Only roots already admitted by the source classpath pass are eligible.
+            val base = root.toAbsolutePath().normalize()
+            val loader = GradleModLayout.modModule(root).toAbsolutePath().normalize()
+            if (loader != base && loader.startsWith(base)) {
+                val loaderName = base.relativize(loader).joinToString("/")
+                for (tree in sourceJavaRoots().map { it.toAbsolutePath().normalize() }.distinct()) {
+                    if (!tree.startsWith(base) || tree.startsWith(loader) || !tree.endsWith("src/main/java")) continue
+                    val shared = tree.parent.parent.parent
+                    if (shared == base || !shared.startsWith(base)) continue
+                    val file = root.resolve(base.relativize(shared)).resolve("build.gradle")
+                    edit(file) { before -> sharedModDev(before, loaderName, requireNotNull(profile.loaderVersion)) }
+                }
+            }
             // Gradle 9 build logic, exact source platform literals and Java release parameters in every build file.
             val logic = Neo2612BuildLogic(requireNotNull(profile.buildPlugin), requireNotNull(profile.buildPluginVersion))
             val buildFiles = logic.files(root)
             val releaseParameters = logic.releaseParameters(buildFiles)
+            val javaProperty = dependencies.properties(modules)["java_version"]?.toIntOrNull()
             val versions = buildMap {
                 put(context.source.coordinate.minecraft, profile.coordinate.minecraft)
                 sourceLoaderVersion()?.let { put(it, requireNotNull(profile.loaderVersion)) }
@@ -223,7 +241,22 @@ class Neo2612BuildPass(
                     // Every Gradle script of the build (applied scripts and subproject scripts included) takes the target Java
                     // level; a script kept among sources (showercore's src/references copy of another project) is not built.
                     val script = file.name.endsWith(".gradle") || file.name.endsWith(".gradle.kts")
-                    if (script && root.relativize(file).none { it.toString() == "src" }) migrateJavaLevel(migrated) else migrated
+                    val relative = root.relativize(file).map { it.toString() }
+                    val convention = relative.take(4) == listOf("buildSrc", "src", "main", "groovy") &&
+                        file.name.endsWith(".gradle")
+                    if (convention && javaProperty == context.source.javaRelease) {
+                        // Precompiled Gradle conventions may choose their Java level through
+                        // a common property. Change only this toolchain read, not the property
+                        // shared by other loaders or unrelated code in the convention.
+                        val code = SourceMask.mask(migrated)
+                        if (Regex("""\b(?:def|var|val|int|String)\s+java_version\b|\bjava_version\s*=""").containsMatchIn(code)) migrated
+                        else {
+                            val sink = Regex("""\btoolchain\s*\.\s*languageVersion\s*=\s*JavaLanguageVersion\.of\(\s*(java_version)\s*\)""")
+                            sink.findAll(code).toList().asReversed().fold(migrated) { text, match ->
+                                text.replaceRange(requireNotNull(match.groups[1]).range, profile.javaRelease.toString())
+                            }
+                        }
+                    } else if (script && "src" !in relative) migrateJavaLevel(migrated) else migrated
                 }
             }
             // Build-wide Gradle 9 rules over the migrated build logic: the shaded jar leaves out the game ModDevGradle
@@ -435,6 +468,7 @@ class Neo2612BuildPass(
         }.toList().asReversed().forEach {
             result = result.replaceRange(it.range, "clientData()")
         }
+        if (!kotlinDsl) result = qualifyBareDataRun(result, dependencyPlan.finalProperties["mod_id"])
         if (!kotlinDsl && result.contains("modporter_gametest_dimensions")) {
             val newline = if ("\r\n" in result) "\r\n" else "\n"
             val dataMajor = requireNotNull(context.target.dataPackFormat)
@@ -454,6 +488,25 @@ class Neo2612BuildPass(
             }
         }
         return dependencies.migrate(result, blocks(result, listOf("dependencies")), kotlinDsl, dependencyPlan)
+    }
+
+    // Empty --mod makes the 26.1 client generator shut down the shared executor
+    // before NeoForge starts its lookup. Only supply arguments for a bare run
+    // and a single, property-backed mod declaration. Keep explicit runs intact.
+    private fun qualifyBareDataRun(script: String, modId: String?): String {
+        if (modId == null || !modId.matches(Regex("[a-z][a-z0-9_]{1,63}"))) return script
+        val runs = blocks(script, listOf("neoForge", "runs", "data")).singleOrNull() ?: return script
+        val mods = blocks(script, listOf("neoForge", "mods")).singleOrNull() ?: return script
+        val active = SourceMask.mask(script, literals = false)
+        if (!Regex("""mods\s*\{\s*"\$\{mod_id}"\s*\{\s*sourceSet\s+sourceSets\.main\s*;?\s*}\s*}""")
+                .matches(active.substring(mods))) return script
+        val masked = SourceMask.mask(script)
+        if (Regex("""\b(?:programArguments?|args)\b""").containsMatchIn(masked)) return script
+        val body = active.substring(runs)
+        if (!Regex("""data\s*\{\s*clientData\s*\(\s*\)\s*;?\s*}""").matches(body)) return script
+        val end = masked.indexOf(')', runs.first + body.indexOf("clientData")) + 1
+        val args = "; programArguments.addAll '--mod', mod_id, '--all', '--output', file('src/generated/resources').absolutePath"
+        return script.replaceRange(end, end, args)
     }
 
     private fun usesNeoGradle(script: String): Boolean {
@@ -521,6 +574,33 @@ class Neo2612BuildPass(
         result = result.replace(Regex("""["']-Werror["']\s*,\s*"""), "")
         result = result.replace(Regex("""\s*,\s*["']-Werror["']"""), "")
         return result
+    }
+
+    internal fun sharedModDev(source: String, loader: String, target: String): String {
+        val marker = "// modporter-shared-compile-inputs-v1"
+        if (marker in source) return source
+        val plugins = SourceMask.mask(source, literals = false)
+        if (!Regex("""\bid\s*\(?\s*["']net\.neoforged\.moddev["']""").containsMatchIn(plugins)) return source
+        val config = blocks(source, listOf("neoForge")).singleOrNull() ?: return source
+        val masked = SourceMask.mask(source)
+        val assignment = Regex("""(?m)^[ \t]*neoFormVersion\s*=\s*\w+[ \t]*;?[ \t]*$""")
+            .findAll(masked).singleOrNull { it.range.first in config } ?: return source
+        require(loader.matches(Regex("""[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*"""))) { "Unsupported loader module path: $loader" }
+        val line = source.substring(assignment.range)
+        var migrated = source.replaceRange(assignment.range, line.takeWhile { it.isWhitespace() } + "version = '$target'")
+        for (part in blocks(migrated, listOf("neoForge", "parchment")).asReversed()) {
+            migrated = migrated.removeRange(part)
+        }
+        // Keep sourceSets untouched: consumers may expose the one original source
+        // directory as an outgoing variant. Only javac needs the generated helpers.
+        return migrated.trimEnd() + "\n\n" + """
+            $marker
+            tasks.named('compileJava', org.gradle.api.tasks.compile.JavaCompile) {
+                source(rootProject.fileTree('$loader/src/main/java') {
+                    include 'com/modporter/generated/**/*.java'
+                })
+            }
+        """.trimIndent() + "\n"
     }
 
     private fun blocks(source: String, path: List<String>): List<IntRange> {

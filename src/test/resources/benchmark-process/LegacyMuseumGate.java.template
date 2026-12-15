@@ -1,0 +1,149 @@
+// Observes the optional Museum Curator API on the 1.21.1 client. The dependency
+// stays runtime-only, so its own public codec, collections and widget are bound
+// after ModList confirms it is present.
+final class LegacyMuseumGate {
+    private static final String BASE = "xyz.immortius.museumcurator.";
+    private static boolean done;
+    private static Probe screen;
+
+    static boolean tick(Minecraft mc, String namespace) {
+        if (done) return true;
+        if (!net.neoforged.fml.ModList.get().isLoaded("museumcurator")) return done = true;
+        if (screen == null) {
+            if (mc.screen != null) return false;
+            var server = java.util.Objects.requireNonNull(mc.getSingleplayerServer());
+            var files = server.getResourceManager().listResources("museumexhibits",
+                id -> namespace.equals(id.getNamespace()) && id.getPath().endsWith(".json"));
+            if (files.isEmpty()) return done = true;
+            try {
+                screen = new Probe(mc, files);
+            } catch (ReflectiveOperationException | java.io.IOException e) {
+                throw new IllegalStateException("Museum exhibit inspection failed", e);
+            }
+            mc.setScreen(screen);
+            return false;
+        }
+        if (mc.screen != screen) throw new IllegalStateException("Museum screen interrupted");
+        if (screen.next < screen.widgets.size()) return false;
+        mc.setScreen(null);
+        System.out.println("[ModPorterMuseum] PASS " + namespace + " files=" + screen.files +
+            " groups=" + screen.groups + " filtered=" + screen.filtered + " entries=" + screen.entries +
+            " widgets=" + screen.next + " rendered=" + screen.rendered);
+        screen = null;
+        return done = true;
+    }
+
+    private static Object get(Object instance, String name) throws ReflectiveOperationException {
+        return instance.getClass().getMethod(name).invoke(instance);
+    }
+
+    private record Row(ItemStack stack, net.minecraft.core.component.DataComponentPatch filter) {
+        static Row read(Object item) throws ReflectiveOperationException {
+            ItemStack stack = (ItemStack)get(item, "itemStack");
+            if (stack.isEmpty()) throw new IllegalStateException("Empty museum exhibit item");
+            return new Row(stack.copy(), (net.minecraft.core.component.DataComponentPatch)get(item, "componentFilter"));
+        }
+        boolean matches(Row other) {
+            return ItemStack.matches(stack, other.stack) && filter.equals(other.filter);
+        }
+    }
+
+    private record Display(Object exhibit, List<Row> rows) {}
+
+    private static final class Probe extends Screen {
+        private final java.util.List<Display> widgets = new java.util.ArrayList<>();
+        private final java.lang.reflect.Constructor<?> widget;
+        private final java.lang.reflect.Method draw;
+        private int next, files, entries, groups, filtered, rendered;
+
+        Probe(Minecraft mc, java.util.Map<ResourceLocation, net.minecraft.server.packs.resources.Resource> resources)
+                throws ReflectiveOperationException, java.io.IOException {
+            super(net.minecraft.network.chat.Component.literal("Museum exhibit validation"));
+            Class<?> api = Class.forName(BASE + "common.data.MuseumCollections");
+            Class<?> exhibitType = Class.forName(BASE + "common.data.MuseumExhibit");
+            Class<?> widgetType = Class.forName(BASE + "client.uielements.ChecklistExhibitWidget");
+            widget = widgetType.getConstructor(int.class, int.class, int.class, int.class, exhibitType);
+            draw = widgetType.getMethod("renderWidget", net.minecraft.client.gui.GuiGraphics.class,
+                int.class, int.class, float.class);
+            var codec = (com.mojang.serialization.Codec<?>)Class.forName(BASE + "common.data.RawExhibit")
+                .getField("EXHIBIT_CODEC").get(null);
+            var ops = mc.level.registryAccess().createSerializationContext(com.mojang.serialization.JsonOps.INSTANCE);
+            var live = new java.util.LinkedHashMap<String, Display>();
+            for (Object collection : (List<?>)api.getMethod("getCollections").invoke(null)) {
+                for (Object exhibit : (List<?>)get(collection, "getExhibits")) {
+                    String key = get(collection, "getRawName") + "/" + get(exhibit, "getRawName");
+                    var rows = new java.util.ArrayList<Row>();
+                    for (Object element : (List<?>)get(exhibit, "getItems")) rows.add(Row.read(element));
+                    if (live.putIfAbsent(key, new Display(exhibit, rows)) != null)
+                        throw new IllegalStateException("Ambiguous museum exhibit " + key);
+                }
+            }
+            var used = new java.util.HashSet<String>();
+            for (var file : new java.util.TreeMap<>(resources).entrySet()) {
+                Object raw;
+                try (var reader = file.getValue().openAsReader()) {
+                    raw = codec.parse(ops, com.google.gson.JsonParser.parseReader(reader)).getOrThrow();
+                }
+                String key = get(raw, "getCollection") + "/" + get(raw, "getName");
+                Display display = java.util.Objects.requireNonNull(live.get(key), "Missing museum exhibit " + key);
+                if (used.add(key)) widgets.add(display);
+                checkItems(display, (List<?>)get(raw, "getItems"), 0, display.rows.size(), key);
+                for (Object group : (List<?>)get(raw, "getInsertGroups")) {
+                    var anchor = Row.read(get(group, "relativeTo"));
+                    int at = indexOf(display, anchor, 0, display.rows.size(), key);
+                    String placement = (String)get(get(group, "placement"), "getId");
+                    if (!placement.equals("before") && !placement.equals("after"))
+                        throw new IllegalStateException("Unsupported museum insertion " + placement);
+                    boolean before = placement.equals("before");
+                    checkItems(display, (List<?>)get(group, "items"), before ? 0 : at + 1,
+                        before ? at : display.rows.size(), key);
+                    groups++;
+                }
+                files++;
+            }
+            if (entries == 0) throw new IllegalStateException("No museum content in " + files + " files");
+        }
+
+        private void checkItems(Display display, List<?> expected, int start, int end, String key)
+                throws ReflectiveOperationException {
+            for (Object item : expected) {
+                Row row = Row.read(item);
+                start = indexOf(display, row, start, end, key) + 1;
+                if (!row.filter.isEmpty()) filtered++;
+                entries++;
+            }
+        }
+
+        private int indexOf(Display display, Row row, int start, int end, String key) {
+            for (int i = start; i < end; i++) if (display.rows.get(i).matches(row)) return i;
+            throw new IllegalStateException("Missing or misplaced museum stack " + row + " in " + key);
+        }
+
+        @Override public boolean isPauseScreen() { return false; }
+
+        @Override public void render(net.minecraft.client.gui.GuiGraphics graphics, int mouseX, int mouseY, float delta) {
+            if (next == widgets.size()) return;
+            Display display = widgets.get(next);
+            var observer = new net.minecraft.client.gui.GuiGraphics(minecraft, minecraft.renderBuffers().bufferSource()) {
+                int count;
+                @Override public void renderItem(ItemStack stack, int x, int y) {
+                    if (count >= display.rows.size() || !ItemStack.matches(stack, display.rows.get(count).stack))
+                        throw new IllegalStateException("Unexpected museum widget item " + stack);
+                    super.renderItem(stack, x, y);
+                    count++;
+                }
+            };
+            try {
+                Object actual = widget.newInstance(0, 0, width, height, display.exhibit);
+                draw.invoke(actual, observer, -1, -1, delta);
+                observer.flush();
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException("Museum widget did not render", e);
+            }
+            if (observer.count != display.rows.size())
+                throw new IllegalStateException("Incomplete museum widget render " + observer.count + "/" + display.rows.size());
+            rendered += observer.count;
+            next++;
+        }
+    }
+}

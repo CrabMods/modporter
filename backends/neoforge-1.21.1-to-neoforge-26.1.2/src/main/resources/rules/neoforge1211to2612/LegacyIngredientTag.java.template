@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.datafixers.util.Either;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import net.minecraft.core.Holder;
+import net.minecraft.core.HolderSet;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.tags.TagKey;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.Items;
+
+/** A source recipe field can initialize before the first tag bind. The tag
+ * codec needs only the key. The first actual item query takes the snapshot. */
+public final class LegacyIngredientTag extends HolderSet.ListBacked<Item> {
+    private final TagKey<Item> key;
+    private volatile List<Holder<Item>> snapshot;
+
+    public LegacyIngredientTag(TagKey<Item> key) {
+        this.key = key;
+    }
+
+    @Override public Either<TagKey<Item>, List<Holder<Item>>> unwrap() {
+        return Either.left(key);
+    }
+
+    @Override public Optional<TagKey<Item>> unwrapKey() {
+        return Optional.of(key);
+    }
+
+    @Override public boolean isImmediatelyResolvable() { return false; }
+    @Override public boolean isBound() { return snapshot != null || BuiltInRegistries.ITEM.get(key).isPresent(); }
+    @Override public boolean contains(Holder<Item> item) { return contents().contains(item); }
+
+    @Override public List<Holder<Item>> contents() {
+        List<Holder<Item>> items = snapshot;
+        return items != null ? items : resolve();
+    }
+
+    private synchronized List<Holder<Item>> resolve() {
+        if (snapshot == null) {
+            var values = new ArrayList<Holder<Item>>();
+            BuiltInRegistries.ITEM.getTagOrEmpty(key).forEach(values::add);
+            // NeoForge 1.21.1 TagValue contributes the barrier item on an empty tag.
+            if (values.isEmpty()) values.add(Items.BARRIER.builtInRegistryHolder());
+            snapshot = List.copyOf(values);
+        }
+        return snapshot;
+    }
+}

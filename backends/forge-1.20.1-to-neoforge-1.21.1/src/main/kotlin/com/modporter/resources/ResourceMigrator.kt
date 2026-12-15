@@ -124,7 +124,7 @@ internal fun normalizeLegacyTagReference(currentKey: String?, value: String): St
     }
 }
 
-private val RESOURCE_ID_RENAMES_121 = mapOf(
+internal val RESOURCE_ID_RENAMES_121 = mapOf(
     "minecraft:grass" to "minecraft:short_grass",
     "minecraft:block/grass" to "minecraft:block/short_grass"
 )
@@ -270,7 +270,7 @@ class ResourceMigrationPass(
                     transformDataFunctionFiles(dataDir, changes, errors)
                     generateMissingSourceDefinedBlockTags(projectDir, resourceDir, changes, errors, dryRun)
                 }
-                migrateBannerPatternDataResources(dataDir, changes, errors, dryRun)
+                migrateBannerPatternDataResources(projectDir, dataDir, changes, errors, dryRun)
                 migrateMuseumExhibits(dataDir, changes, errors, dryRun) { item -> museumItemRegistry.blockEntityType(item) }
             }
 
@@ -1411,13 +1411,32 @@ class ResourceMigrationPass(
     }
 
     private fun migrateBannerPatternDataResources(
+        projectDir: Path,
         dataDir: Path,
         changes: MutableList<Change>,
         errors: MutableList<String>,
         dryRun: Boolean
     ) {
         try {
-            Files.walk(dataDir)
+            val main = projectDir.resolve("src/main/resources/data")
+            val generated = projectDir.resolve("src/generated/resources/data")
+            // The tag provider checks ExistingFileHelper before the generator writes
+            // its outputs. Supply synthesized definitions through the authored input
+            // pack when that pack is explicitly declared as an existing resource root.
+            val fromGeneratedTags = dataDir == generated
+            val lookup = if (fromGeneratedTags && main.parent.isDirectory()) {
+                listOf("build.gradle", "build.gradle.kts").any { name ->
+                    val script = projectDir.resolve(name)
+                    if (!script.isRegularFile()) return@any false
+                    val text = script.readText()
+                    val live = com.modporter.platforms.SourceMask.mask(text)
+                    Regex("""["']--existing["']\s*,\s*(?:project\.)?file\s*\(\s*["'](?:\./)?src/main/resources/?["']\s*\)""")
+                        .findAll(com.modporter.platforms.SourceMask.mask(text, literals = false)).any { match ->
+                            Regex("""\bfile\s*\(""").containsMatchIn(live.substring(match.range))
+                        }
+                }
+            } else false
+            Files.walk(dataDir).use { paths -> paths
                 .filter { Files.isRegularFile(it) && it.toString().replace("\\", "/").contains("/tags/banner_pattern/pattern_item/") }
                 .filter { it.toString().endsWith(".json") }
                 .forEach { tagFile ->
@@ -1433,8 +1452,14 @@ class ResourceMigrationPass(
                         val path = id.substringAfter(':', missingDelimiterValue = "")
                         if (namespace.isBlank() || path.isBlank()) continue
 
-                        val target = dataDir.resolve("$namespace/banner_pattern/$path.json")
-                        if (target.exists()) continue
+                        require(namespace.matches(Regex("[a-z0-9_.-]+")) && namespace !in setOf(".", "..") &&
+                            path.split('/').all { it.matches(Regex("[a-z0-9_.-]+")) && it != "." && it != ".." }) {
+                            "Invalid banner pattern location '$id'"
+                        }
+                        val relative = "$namespace/banner_pattern/$path.json"
+                        val target = (if (lookup) main else dataDir).resolve(relative)
+                        if (target.exists() || (dataDir == main || dataDir == generated) &&
+                            (main.resolve(relative).exists() || generated.resolve(relative).exists())) continue
 
                         val content = bannerPatternJson(namespace, path)
                         changes.add(Change(
@@ -1452,6 +1477,7 @@ class ResourceMigrationPass(
                         }
                     }
                 }
+            }
         } catch (e: Exception) {
             errors.add("Failed to migrate banner pattern data resources: ${e.message}")
         }

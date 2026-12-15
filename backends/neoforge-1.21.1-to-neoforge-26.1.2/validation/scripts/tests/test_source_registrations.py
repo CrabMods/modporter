@@ -76,6 +76,48 @@ class SourceRegistrationTests(unittest.TestCase):
                 'src/main/java/example/registry/ModItems.java': items,
                 'src/main/java/example/registry/ModBlocks.java': blocks}
 
+    def test_block_item_factories_anchor_runtime_receipts_without_claiming_static_completeness(self):
+        java = '''package example;
+        import net.neoforged.neoforge.registries.DeferredHolder;
+        import net.neoforged.neoforge.registries.DeferredRegister;
+        public class Index {
+            static final DeferredRegister.Blocks BLOCKS = DeferredRegister.createBlocks("example");
+            static final DeferredRegister.Items ITEMS = DeferredRegister.createItems("example");
+            public static final class Blocks {
+                static final DeferredHolder<Block, Block> A = create("clock", () -> new Clock());
+                static final DeferredHolder<Block, Block> B = wall("shelf", () -> new Shelf());
+                private static DeferredHolder<Block, Block> create(String name, Supplier<Block> make) {
+                    return both(name, make, Items::asItem);
+                }
+                private static DeferredHolder<Block, Block> wall(String name, Supplier<Block> make) {
+                    return both(name, make, block -> Items.add(block.getId().getPath(), () -> new WallItem(block.get())));
+                }
+                private static DeferredHolder<Block, Block> both(String path, Supplier<Block> create, Function<Holder, Holder> fn) {
+                    final DeferredHolder<Block, Block> key = BLOCKS.register(path, create);
+                    final DeferredHolder<Item, Item> item = fn.apply(key);
+                    return key;
+                }
+            }
+            public static final class Items {
+                private static DeferredHolder<Item, Item> asItem(DeferredHolder<Block, Block> holder) {
+                    return add(holder.getId().getPath(), () -> new BlockItem(holder.get()));
+                }
+                private static DeferredHolder<Item, Item> add(String path, Supplier<Item> make) {
+                    return ITEMS.register(path, make);
+                }
+            }
+        }'''
+        def subset(text):
+            result = self.derive({'src/main/java/example/Index.java': text})
+            self.assertTrue(result['refused'])
+            self.assertEqual(result['itemIds'], [])
+            return result['provableSubsetItemIds']
+        self.assertEqual(subset(java), ['example:clock', 'example:shelf'])
+        self.assertEqual(subset(java.replace('fn.apply(key)', 'fn.apply(other)')), [])
+        self.assertEqual(subset(java.replace('createBlocks("example")', 'createBlocks("other")')), [])
+        self.assertEqual(subset(java.replace('holder.getId()', 'other.getId()')), ['example:shelf'])
+        self.assertEqual(subset(java.replace('block.getId().getPath()', 'block.getId().getPath() + "_wall"')), ['example:clock'])
+
     def test_direct_constant_and_wrapper_registrations(self):
         document = self.derive(self.base())
         self.assertFalse(document['refused'], document['reasons'])

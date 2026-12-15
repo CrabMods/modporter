@@ -390,6 +390,15 @@
                 dataGeneration.check.passedOrNotRun && artifactPublish.passedOrNotRun &&
                 runServer.passedOrNotRun && runGameTestServer.passedOrNotRun && options.runClient) {
                 stageClientRuntime(projectDir = modDir)
+                // Observe the actual title screen. Audio may start before resource
+                // loading and client-side class preparation have finished.
+                val titlePackage = benchmarkHarnessPackage(modDir)
+                val harness = modDir.resolve("src/main/java/${titlePackage.replace('.', '/')}")
+                    .resolve(StrictSpawnValidationContract.GENERIC_HARNESS_FILE)
+                val titleSource = LegacyDimensionVisits.clientSource(clientWorldHarnessSource(titlePackage))
+                require(!harness.exists() || harness.readText() == titleSource) { "Existing client harness differs: $harness" }
+                harness.parent.createDirectories()
+                if (!harness.exists()) harness.writeText(titleSource)
                 runClient = runRuntimeGradleTask(
                     outputDir,
                     reportsDir,

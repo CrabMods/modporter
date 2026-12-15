@@ -205,11 +205,13 @@ class Neo2612DataFamiliesTest {
                 package net.minecraft.nbt;
                 public class CompoundTag implements Tag {
                     public void putInt(String key, int value) {}
+                    public void remove(String key) {}
                     public int getInt(String key) { return 0; }
                     public boolean contains(String key) { return false; }
                 }
             """.trimIndent(),
             "net/minecraft/core/HolderLookup.java" to "package net.minecraft.core; public interface HolderLookup { interface Provider {} }",
+            "net/minecraft/util/datafix/DataFixTypes.java" to "package net.minecraft.util.datafix; public enum DataFixTypes { LEVEL, UNKNOWN }",
             "net/minecraft/world/level/saveddata/SavedData.java" to """
                 package net.minecraft.world.level.saveddata;
                 public abstract class SavedData {
@@ -217,6 +219,7 @@ class Neo2612DataFamiliesTest {
                     public void setDirty() {}
                     public static class Factory<T extends SavedData> {
                         public Factory(java.util.function.Supplier<T> constructor, java.util.function.BiFunction<net.minecraft.nbt.CompoundTag, net.minecraft.core.HolderLookup.Provider, T> deserializer) {}
+                        public Factory(java.util.function.Supplier<T> constructor, java.util.function.BiFunction<net.minecraft.nbt.CompoundTag, net.minecraft.core.HolderLookup.Provider, T> deserializer, net.minecraft.util.datafix.DataFixTypes type) {}
                     }
                 }
             """.trimIndent(),
@@ -245,7 +248,7 @@ class Neo2612DataFamiliesTest {
                     public boolean save(CompoundTag tag) { return true; }
                     public void load(CompoundTag tag) {}
                     protected abstract void readAdditionalSaveData(CompoundTag tag);
-                    protected abstract void addAdditionalSaveData(CompoundTag tag);
+                    protected void addAdditionalSaveData(CompoundTag tag) {}
                 }
             """.trimIndent(),
             "net/minecraft/world/entity/EntityType.java" to """
@@ -372,6 +375,24 @@ class Neo2612DataFamiliesTest {
         }
     }
 
+    @Test fun `saved data refuses a source-only data fix enum member`() {
+        val (source, api) = fixture()
+        val file = put(source, "src/main/java/example/Unmapped.java", """
+            package example;
+            import net.minecraft.world.level.saveddata.SavedData;
+            import net.minecraft.util.datafix.DataFixTypes;
+            public abstract class Unmapped extends SavedData {
+                static SavedData.Factory<Unmapped> factory() {
+                    return new SavedData.Factory<>(() -> null, (tag, registries) -> null, DataFixTypes.UNKNOWN);
+                }
+            }
+        """.trimIndent())
+        val original = file.readText()
+        val result = pass(source, api)
+        assertTrue(result.errors.any { "saved data fix type" in it }, result.errors.joinToString())
+        assertEquals(original, file.readText())
+    }
+
     @Test fun `saved data keeps its 1_21_1 file and compound through the generated storage and mixin`() {
         val (source, api) = fixture()
         val data = put(source, "src/main/java/example/Data.java", """
@@ -382,6 +403,8 @@ class Neo2612DataFamiliesTest {
             public class Data extends SavedData {
                 private static final SavedData.Factory<Data> FACTORY = new SavedData.Factory<>(
                         Data::new, Data::load);
+                private static final SavedData.Factory<Data> LEVEL = new SavedData.Factory<>(
+                        Data::new, Data::load, net.minecraft.util.datafix.DataFixTypes.LEVEL);
                 int value;
                 static Data load(CompoundTag tag, HolderLookup.Provider registries) { Data data = new Data(); data.value = tag.getInt("value"); return data; }
                 @Override public CompoundTag save(CompoundTag tag, HolderLookup.Provider registries) { tag.putInt("value", value); return tag; }
@@ -409,6 +432,7 @@ class Neo2612DataFamiliesTest {
         val pkg = "com.modporter.generated.example.v2612.saveddata"
         assertTrue(output.contains("public class Data extends $pkg.LegacySavedData {"), output)
         assertTrue(output.contains("$pkg.LegacySavedData.Factory<Data> FACTORY = new $pkg.LegacySavedData.Factory<>(Data::new, Data::load);"), output)
+        assertTrue(output.contains("Data::new, Data::load, net.minecraft.util.datafix.DataFixTypes.LEVEL)"), output)
         assertTrue(output.contains("return $pkg.LegacySavedDataStorage.computeIfAbsent(level.getDataStorage(), new $pkg.LegacySavedData.Factory<>(Data::new, Data::load), \"exampleData\");"), output)
         assertTrue(output.contains("$pkg.LegacySavedDataStorage.set(level.getDataStorage(), \"exampleData\", data);"), output)
         val backupOutput = backup.readText()
@@ -507,15 +531,87 @@ class Neo2612DataFamiliesTest {
         }
     }
 
+    @Test fun `simple container lists retain insertion order and reject unrelated item writers`() {
+        val (source, api) = fixture()
+        put(api, "net/minecraft/nbt/ListTag.java", "package net.minecraft.nbt; public class ListTag implements Tag {}")
+        put(api, "net/minecraft/nbt/CompoundTag.java", """
+            package net.minecraft.nbt;
+            public class CompoundTag implements Tag {
+                public ListTag getList(String name, int type) { return null; }
+                public Tag put(String key, Tag data) { return data; }
+            }
+        """)
+        put(api, "net/minecraft/world/SimpleContainer.java", """
+            package net.minecraft.world;
+            import net.minecraft.nbt.ListTag;
+            import net.minecraft.core.HolderLookup;
+            public class SimpleContainer {
+                public ListTag createTag(HolderLookup.Provider provider) { return null; }
+                public void fromTag(ListTag tag, HolderLookup.Provider provider) {}
+            }
+        """)
+        val text = """
+            package example;
+            import net.minecraft.nbt.CompoundTag;
+            import net.minecraft.core.HolderLookup;
+            import net.minecraft.world.SimpleContainer;
+            public abstract class Collector extends net.minecraft.world.entity.Entity {
+                abstract SimpleContainer storage();
+                abstract HolderLookup.Provider access();
+                @Override protected void readAdditionalSaveData(CompoundTag tag) { readBag(tag, access()); }
+                @Override protected void addAdditionalSaveData(CompoundTag tag) { writeBag(tag, access()); }
+                public void readBag(CompoundTag tag, HolderLookup.Provider lookup) {
+                    storage().fromTag(tag.getList("Bag", 10), lookup);
+                }
+                public void writeBag(CompoundTag tag, HolderLookup.Provider lookup) {
+                    tag.put("Bag", storage().createTag(lookup));
+                }
+            }
+        """.trimIndent()
+        val file = put(source, "src/main/java/example/Collector.java", text)
+        val bad = text.replace("storage().createTag(lookup)", "new net.minecraft.nbt.ListTag()")
+        file.writeText(bad)
+        val rejected = pass(source, api)
+        assertTrue(rejected.errors.any { "provenance" in it }, rejected.errors.joinToString())
+        assertEquals(bad, file.readText())
+        file.writeText(text)
+        val result = pass(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = file.readText()
+        assertTrue("LegacyEntityNbt.loadContainer(storage()," in output, output)
+        assertTrue("LegacyEntityNbt.saveContainer(storage(), lookup)" in output, output)
+        val helper = source.resolve("src/main/java/com/modporter/generated/example/v2612/entity/LegacyEntityNbt.java").readText()
+        assertTrue("container instanceof PlayerEnderChestContainer" in helper && "container.addItem(stack)" in helper, helper)
+        assertTrue("entries.add(markItem(ItemStack.CODEC.encodeStart" in helper, helper)
+        assertTrue("parseItem(registries, entries.getCompoundOrEmpty(index), legacy)" in helper, helper)
+    }
+
     @Test fun `entity compound data, creation and registered builders keep their 1_21_1 effect`() {
         val (source, api) = fixture()
+        put(api, "net/minecraft/resources/ResourceLocation.java", "package net.minecraft.resources; public class ResourceLocation {}")
+        put(api, "net/minecraft/core/registries/Registries.java", """
+            package net.minecraft.core.registries;
+            public class Registries { public static final Object ENTITY_TYPE = new Object(); }
+        """.trimIndent())
+        put(api, "net/neoforged/neoforge/registries/RegisterEvent.java", """
+            package net.neoforged.neoforge.registries;
+            public class RegisterEvent { public void register(Object key, Object id, java.util.function.Supplier<?> value) {} }
+        """.trimIndent())
         val portal = put(source, "src/main/java/example/Portal.java", """
             package example;
             import net.minecraft.nbt.CompoundTag;
             public class Portal extends net.minecraft.world.entity.Entity {
                 int life;
+                void capture(Portal[] portals, int index, CompoundTag out) {
+                    portals[index++].addAdditionalSaveData(out);
+                }
+                void captureList(java.util.List<Portal> portals, int index, CompoundTag out) {
+                    portals.get(index++).addAdditionalSaveData(out);
+                }
                 @Override protected void readAdditionalSaveData(CompoundTag compound) { this.life = compound.getInt("Life"); }
                 @Override protected void addAdditionalSaveData(CompoundTag compound) {
+                    super.addAdditionalSaveData(compound);
+                    if (life == 0) compound.remove("Life" + life++);
                     if (life < 0) return;
                     compound.putInt("Life", life);
                 }
@@ -534,16 +630,30 @@ class Neo2612DataFamiliesTest {
                 static final String MODID = "example";
                 static final DeferredRegister<EntityType<?>> TYPES = new DeferredRegister<>();
                 static final Object PORTAL = TYPES.register("portal", () -> EntityType.Builder.<Portal>of().build(MODID + ":portal"));
+                Object entry;
+                void dynamic(net.neoforged.neoforge.registries.RegisterEvent event, net.minecraft.resources.ResourceLocation id) {
+                    event.register(net.minecraft.core.registries.Registries.ENTITY_TYPE, id, () -> {
+                        this.entry = EntityType.Builder.<Portal>of().build(id.toString());
+                        return this.entry;
+                    });
+                }
             }
         """.trimIndent())
         val result = pass(source, api)
         assertTrue(result.errors.isEmpty(), result.errors.joinToString())
         val helper = "com.modporter.generated.example.v2612.entity.LegacyEntityNbt"
         val output = portal.readText()
+        assertTrue(output.split("portals[index++]").size == 2 && "final var modporterEntity" in output, output)
+        assertTrue("ResourceKey.create(net.minecraft.core.registries.Registries.ENTITY_TYPE, id)" in types.readText(), types.readText())
         assertTrue(output.contains("protected void readAdditionalSaveData(net.minecraft.world.level.storage.ValueInput input) {") &&
             output.contains("CompoundTag compound = $helper.tag(input);"), output)
         assertTrue(output.contains("protected void addAdditionalSaveData(net.minecraft.world.level.storage.ValueOutput output) {") &&
             output.contains("CompoundTag compound = new CompoundTag();") && output.contains("} finally {") && output.contains("output.store(compound);"), output)
+        assertTrue(output.contains("$helper.discard(output, compound, \"Life\" + life++);"), output)
+        assertTrue("$helper.writeParent(compound, output, super::addAdditionalSaveData);" in output, output)
+        assertEquals(1, output.split("life++").size - 1)
+        assertEquals(1, output.split("portals.get(index++)").size - 1)
+        assertTrue("final var modporterEntity" in output && "= portals.get(index++);" in output, output)
         assertTrue(output.contains("type.create(level, net.minecraft.world.entity.EntitySpawnReason.LOAD)"), output)
         assertTrue(output.contains("if ($helper.saveEntity(this, tag)) $helper.loadEntity(created, tag);"), output)
         assertTrue(types.readText().replace(Regex("\\s+"), " ").contains("TYPES.register(\"portal\", modporterEntityTypeId -> EntityType.Builder.<Portal>of().build(" +

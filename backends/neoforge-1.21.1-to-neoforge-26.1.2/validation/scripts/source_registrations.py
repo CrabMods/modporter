@@ -328,6 +328,86 @@ def registrate_object_items(source, java, receiver, open_paren, used_contracts):
     raise Refusal(f'{where}: Registrate {receiver}.object({name}).{starter}(...) is not statically enumerable')
 
 
+def block_item_callback_sites(java, item_register, mod_id, all_registers):
+    """Prove a subset, never a complete manifest, through a block-holder callback.
+
+    The caller supplies a literal path to a two-argument wrapper. Its three-argument
+    delegate registers the block under that path and invokes an item factory on the
+    resulting holder. Trace both method references and expression lambdas; leave
+    any extra call paths to the required runtime inventory.
+    """
+    if ".getPath" not in java.masked or "DeferredHolder" not in java.masked:
+        return
+    methods = {}
+    end_by_start = dict(java.braces)
+    classes = [(m.group(1), m.end() - 1, end_by_start.get(m.end() - 1, -1))
+               for m in re.finditer(r'\bclass\s+(\w+)\s*\{', java.masked)]
+
+    def owner(pos):
+        containing = [(start, name) for name, start, end in classes if start < pos < end]
+        return max(containing)[1] if containing else None
+
+    for m in re.finditer(r'\bprivate\s+static\s+DeferredHolder\s*<\s*(Block|Item)\s*,\s*\1\s*>\s+'
+                         r'(\w+)\s*\(([^(){};]*)\)\s*\{', java.masked):
+        start = m.end() - 1
+        if start not in end_by_start:
+            continue
+        params = parameter_names(m.group(3))
+        body = re.sub(r'\s+', '', java.masked[start + 1:end_by_start[start]])
+        key = (owner(start), m.group(2), len(params))
+        methods[key] = None if key in methods else (m.group(1), params, body)
+
+    def register_item(cls, name):
+        method = methods.get((cls, name, 2))
+        if not method or method[0] != 'Item':
+            return False
+        path, supplier = method[1]
+        call = re.escape(f'{item_register}.register({path},{supplier})')
+        return re.fullmatch(r'return' + call + r';', method[2]) or re.fullmatch(
+            r'(?:final)?DeferredHolder<Item,Item>(\w+)=' + call + r';(?:\w+\.add\(\1\);)?return\1;', method[2])
+
+    def callback(raw):
+        ref = re.fullmatch(r'(\w+)::(\w+)', raw)
+        if ref:
+            cls, name = ref.groups()
+            method = methods.get((cls, name, 1))
+            if not method or method[0] != 'Item':
+                return False
+            block = method[1][0]
+            match = re.fullmatch(r'return(\w+)\(' + re.escape(block) + r'\.getId\(\)\.getPath\(\),\(\)->new.+\);', method[2])
+            return match and register_item(cls, match[1])
+        expr = re.fullmatch(r'(\w+)->(\w+)\.(\w+)\(\1\.getId\(\)\.getPath\(\),\(\)->new[^;]+\)', raw)
+        return expr and register_item(expr[2], expr[3])
+
+    def paired(cls, name):
+        short = methods.get((cls, name, 2))
+        if not short or short[0] != 'Block':
+            return False
+        path, supplier = short[1]
+        wrapper = re.fullmatch(r'return(\w+)\(' + re.escape(path + ',' + supplier + ',') + r'(.+)\);', short[2])
+        if not wrapper or not callback(wrapper[2]):
+            return False
+        long = methods.get((cls, wrapper[1], 3))
+        if not long or long[0] != 'Block':
+            return False
+        path, supplier, factory = long[1]
+        relay = re.fullmatch(r'(?:final)?DeferredHolder<Block,Block>(\w+)=(\w+)\.register\(' +
+                             re.escape(path + ',' + supplier) + r'\);(?:final)?DeferredHolder<Item,Item>\w+=' +
+                             re.escape(factory) + r'\.apply\(\1\);return\1;', long[2])
+        return relay and all_registers.get((java.relative, relay[2])) == mod_id and re.search(
+            r'\bDeferredRegister\.Blocks\s+' + re.escape(relay[2]) + r'\s*=\s*DeferredRegister\.createBlocks\s*\(', java.masked)
+
+    for field in re.finditer(r'\bstatic\s+final\s+DeferredHolder\s*<\s*Block\s*,\s*Block\s*>\s+\w+\s*=\s*(\w+)\s*\(', java.masked):
+        if not paired(owner(field.start()), field[1]):
+            continue
+        args, close = arguments(java, field.end() - 1)
+        if len(args) != 2 or not re.match(r'\s*;', java.masked[close + 1:]):
+            continue
+        path = java.text[slice(*args[0])].strip()
+        if re.fullmatch(r'"[a-z0-9/._-]+"', path):
+            yield path[1:-1], field.start()
+
+
 def derive(root, mod_id, files):
     source = Source(root, files)
     ids, reasons, registers = {}, [], []
@@ -837,6 +917,13 @@ def derive(root, mod_id, files):
         for caller in source.files:
             for reference in re.finditer(r'(?:\b' + re.escape(java.simple) + r'|\bthis)\s*::\s*' + re.escape(method) + r'\b', caller.masked):
                 reasons.append(f'{caller.where(reference.start())}: wrapper {method} is used as a method reference')
+    # Keep the refusal: these callback paths anchor the runtime receipt but
+    # do not prove the absence of other dynamic item names.
+    if reasons:
+        for java, field in declared:
+            for path, position in block_item_callback_sites(java, field, mod_id, all_registers):
+                add(path, java, position)
+
     # 4. Registrate items: `<registrate>.item("name", ...)` and `<registrate>.block("name", ...)` chains whose top-level
     # calls include `.item(...)`/`.simpleItem()`. Every other use of a Registrate instance (object(), entity() with its
     # spawn egg, fluid() with its bucket, a custom helper, the instance passed on or used from another class) may
@@ -969,22 +1056,32 @@ def main(argv):
     root = Path(argv[1]).resolve()
     mod_id = argv[2]
     output = Path(argv[3])
-    module, source_set = '', 'main'
+    module, source_set, shared = '', 'main', []
     rest = list(argv[4:])
-    while rest[:1] in (['--module'], ['--source-set']):
+    while rest[:1] in (['--module'], ['--source-set'], ['--shared-module']):
         if rest[0] == '--module':
             module = rest[1].strip('/\\')
+        elif rest[0] == '--shared-module':
+            path = rest[1]
+            if not re.fullmatch(r'[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*', path):
+                raise SystemExit('invalid shared module')
+            shared.append(path)
         else:
             source_set = rest[1]
             if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*', source_set):
                 raise SystemExit(f'source set is not a Gradle source set name: {source_set}')
         rest = rest[2:]
     if rest:
-        if rest[0] != '--files':
+        if rest[0] != '--files' or shared:
             raise SystemExit('expected --module <dir>, --source-set <name> and/or --files <paths>')
         files = rest[1:]
     else:
         files = module_java_files(root, module, source_set)
+        for name in shared:
+            extra = module_java_files(root, name, source_set)
+            if not extra or not files or set(extra).intersection(files):
+                raise SystemExit(f'Missing or overlapping source tree for shared module {name}')
+            files = sorted(files + extra)
     no_items, proof = False, None
     try:
         ids, reasons, registers, used, contracts, proof = derive(root, mod_id, files)
@@ -992,6 +1089,8 @@ def main(argv):
             reasons.append('no Java source was scanned')
         elif proof is not None:
             other = [] if rest else other_jvm_sources(root, module, source_set)
+            if shared:
+                reasons.append('A shared project with no proven items needs a full cross-module zero-item inventory')
             extra_java = [path for path in other if Path(path).suffix == '.java']
             if extra_java:
                 # A separately named Java source set may be part of the production build. Scan its contents

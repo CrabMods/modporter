@@ -89,7 +89,7 @@ public final class LegacyBlockOutline {
 
     /** Draw the same shape from a separate world render stage with the target line format. */
     public static void drawShape(PoseStack poses, VertexConsumer vertices, VoxelShape shape, int color) {
-        ShapeRenderer.renderShape(poses, vertices, shape, 0, 0, 0, color, lineWidth());
+        ShapeRenderer.renderShape(poses, @SHAPE_TARGET@, shape, 0, 0, 0, color, lineWidth());
     }
 
     /** 1.21.1 RenderHighlightEvent.setCanceled: the last value decides whether vanilla draws its outline. */

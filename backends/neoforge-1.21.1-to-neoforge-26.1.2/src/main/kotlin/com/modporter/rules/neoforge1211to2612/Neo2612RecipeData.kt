@@ -19,7 +19,7 @@ import kotlinx.serialization.json.*
 internal object Neo2612RecipeData {
     private const val TYPE_KEY = "neoforge:ingredient_type"
     // 26.1.2 DataFixers.java:1616, ItemRenameFix v4541. Keep tag and non-vanilla identifiers intact.
-    private val itemRenames = mapOf("minecraft:chain" to "minecraft:iron_chain")
+    internal val itemRenames = mapOf("minecraft:chain" to "minecraft:iron_chain")
 
     internal fun itemId(id: String): String = itemRenames[if (':' in id) id else "minecraft:$id"] ?: id
 

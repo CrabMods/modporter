@@ -22,6 +22,103 @@ class Neo2612TransferContractsTest {
     @TempDir lateinit var temp: Path
     private fun put(root: Path, name: String, value: String) = root.resolve(name).also { it.parent.createDirectories(); it.writeText(value) }
 
+    @Test fun `slot owning wrappers defer the successful insert observer and reject delegated inventories`() {
+        val api = temp.resolve("slots-api")
+        val source = temp.resolve("slots")
+        put(source, "gradle.properties", "mod_id=example\n")
+        put(api, "net/minecraft/core/NonNullList.java", """
+            package net.minecraft.core;
+            public class NonNullList<T> extends java.util.ArrayList<T> {
+                public static <T> NonNullList<T> withSize(int size,T initial) { return null; }
+            }
+        """)
+        put(api, "net/minecraft/world/item/ItemStack.java", "package net.minecraft.world.item; public class ItemStack { public static final ItemStack EMPTY=null; public int getCount(){return 0;} }")
+        put(api, "net/minecraft/world/level/block/entity/RandomizableContainerBlockEntity.java",
+            "package net.minecraft.world.level.block.entity; public class RandomizableContainerBlockEntity { public boolean isEmpty() {return false;} }")
+        put(api, "net/minecraft/world/level/block/entity/BlockEntityType.java", "package net.minecraft.world.level.block.entity; public class BlockEntityType<T> {}")
+        put(api, "net/neoforged/neoforge/items/IItemHandler.java", "package net.neoforged.neoforge.items; public interface IItemHandler {}")
+        put(api, "net/neoforged/neoforge/items/wrapper/InvWrapper.java", """
+            package net.neoforged.neoforge.items.wrapper;
+            import net.minecraft.world.item.ItemStack;
+            public class InvWrapper implements net.neoforged.neoforge.items.IItemHandler {
+                public InvWrapper(Object storage) {}
+                public ItemStack insertItem(int slot, ItemStack stack, boolean test) { return stack; }
+            }
+        """)
+        put(api, "net/neoforged/neoforge/capabilities/Capabilities.java", """
+            package net.neoforged.neoforge.capabilities;
+            public class Capabilities { public static class ItemHandler { public static final Object BLOCK = null; } }
+        """)
+        put(api, "net/neoforged/neoforge/capabilities/RegisterCapabilitiesEvent.java", """
+            package net.neoforged.neoforge.capabilities;
+            public class RegisterCapabilitiesEvent {
+                public <T> void registerBlockEntity(Object capability, net.minecraft.world.level.block.entity.BlockEntityType<T> type,
+                    java.util.function.BiFunction<T,Object,net.neoforged.neoforge.items.IItemHandler> create) {}
+            }
+        """)
+        val code = """
+            package example;
+            import net.minecraft.core.NonNullList;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.level.block.entity.*;
+            import net.neoforged.neoforge.capabilities.*;
+            import net.neoforged.neoforge.items.wrapper.InvWrapper;
+            class Store extends RandomizableContainerBlockEntity {
+                private NonNullList<ItemStack> slots = NonNullList.withSize(9, ItemStack.EMPTY);
+                private int delay;
+                static BlockEntityType<Store> TYPE;
+                NonNullList<ItemStack> getItems() { return slots; }
+                void setItems(NonNullList<ItemStack> replacement) { this.slots = replacement; }
+                public boolean locked() { return this.delay > 4; }
+                public void reset(int ticks) { this.delay = ticks; }
+                static void register(RegisterCapabilitiesEvent event) {
+                    event.registerBlockEntity(Capabilities.ItemHandler.BLOCK, TYPE, (be, side) -> new Inventory(be));
+                }
+            }
+            class Inventory extends InvWrapper {
+                final Store box;
+                Inventory(Store owner) { super(owner); this.box = owner; }
+                @Override public ItemStack insertItem(int i, ItemStack offered, boolean probe) {
+                    if (probe) { return super.insertItem(i, offered, true); }
+                    else {
+                        boolean vacant = box.isEmpty();
+                        int before = offered.getCount();
+                        offered = super.insertItem(i, offered, false);
+                        if (vacant && before > offered.getCount()) {
+                            if (!box.locked()) { box.reset(4); }
+                        }
+                        return offered;
+                    }
+                }
+            }
+        """.trimIndent()
+        val file = put(source, "src/main/java/example/Store.java", code)
+        fun convert(text: String): String {
+            file.writeText(text)
+            val solver = CombinedTypeSolver()
+            val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
+            solver.add(JavaParserTypeSolver(api, config))
+            solver.add(JavaParserTypeSolver(source.resolve("src/main/java"), config))
+            solver.add(ReflectionTypeSolver())
+            val unit = JavaParser(config).parse(file).result.orElseThrow()
+            val contract = com.modporter.rules.neoforge1211to2612.Neo2612TransferContracts()
+            contract.plan(source, unit).forEach { it() }
+            return unit.toString()
+        }
+        val converted = convert(code)
+        assertContains(converted, "LegacyItemHandler.OwnedContainer")
+        assertContains(converted, "LegacyItemHandler.afterCommit(() -> box.reset(4))")
+        assertContains(converted, "return super.insertItem(i, offered, true);")
+        assertContains(converted, "LegacyItemHandler.nativeOf(new Inventory(be))")
+        val plain = code.substringBefore("class Inventory").replace("new Inventory(be)", "new InvWrapper(be)")
+        assertContains(convert(plain), "VanillaContainerWrapper.of(be)")
+        for (bad in listOf(code.replace("return slots;", "return getItems();"), code.replace("box.reset(4)", "box.reset(5)"),
+            code.replace("super(owner)", "super(null)"), code.replace("box.reset(4);", "box.reset(4); box.reset(4);"),
+            plain.replace("return slots;", "return getItems();"))) {
+            assertFailsWith<IllegalArgumentException> { convert(bad) }
+        }
+    }
+
     @Test fun `the mounted inventory constructor prints and reparses the full native wrapper type`() {
         val api = temp.resolve("api")
         put(api, "net/neoforged/neoforge/items/wrapper/CombinedInvWrapper.java", """

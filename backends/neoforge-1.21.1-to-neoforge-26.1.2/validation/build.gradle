@@ -88,6 +88,21 @@ def clientRuntimeDirectory = layout.buildDirectory.dir("${runtimeRoot}/client")
 def serverRuntimeDirectory = layout.buildDirectory.dir("${runtimeRoot}/server")
 def gameTestRuntimeDirectory = layout.buildDirectory.dir("${runtimeRoot}/gametest")
 
+// The JVM and the post-exit inventory both read ModDev's @argument files. Two
+// clients must not rewrite one another's launch paths while either is running.
+if (runtimeGroup) {
+    afterEvaluate {
+        ["Client", "Server", "GameTest"].each { lane ->
+            tasks.named("prepareValidation${lane}Run") { prep ->
+                def prefix = "moddev/${runtimeGroup}-${prep.name}"
+                prep.vmArgsFile.set(layout.buildDirectory.file("${prefix}-vm.txt"))
+                prep.programArgsFile.set(layout.buildDirectory.file("${prefix}-program.txt"))
+                prep.log4jConfigFile.set(layout.buildDirectory.file("${prefix}-log4j.xml"))
+            }
+        }
+    }
+}
+
 def prepareValidationGameTest = tasks.register("prepareValidationGameTest", Exec) {
     group = "verification"
     description = "Stages the exact target JAR for the native GameTest server."
@@ -282,6 +297,7 @@ apply from: 'gradle/modporter-testing.gradle'
 // Independent compilation lane; the client SDK adapter remains part of the full validation project.
 if (providers.gradleProperty('validationCompileLane').orElse('all').get() == 'server') {
     sourceSets.main.java.exclude('com/modporter/validation/ClientValidationHarness.java')
+    sourceSets.main.java.exclude('com/modporter/validation/EntityOverlayEvidence.java')
 }
 neoForge.runs.configureEach { jvmArguments.add('-Dterminal.jline=false') }
 

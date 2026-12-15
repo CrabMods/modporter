@@ -532,7 +532,8 @@
 
             fun clientStart(failOnWarnings: Boolean): RuntimeLogPolicy =
                 RuntimeLogPolicy(
-                    readyChecks = clientStartChecks,
+                    readyChecks = clientStartChecks + RuntimeMarkerCheck("title screen rendered without loading overlay",
+                        listOf(Regex("""\[ModPorterBenchmark] TITLE_RENDERED\b"""))),
                     terminateAfterReady = true,
                     requireZeroExit = false,
                     failOnWarnings = failOnWarnings
@@ -689,6 +690,7 @@
                 private static boolean attempted;
                 private static int ticks;
                 private static int titleTicks;
+                private static boolean titleRendered;
                 private static int confirmTicks;
                 private static String lastWaitingScreen = "";
                 private static BrowseState browseState = BrowseState.WAITING_FOR_WORLD;
@@ -724,9 +726,22 @@
                 }
 
                 @SubscribeEvent
+                public static void onTitleRendered(net.neoforged.neoforge.client.event.ScreenEvent.Render.Post event) {
+                    if (!titleRendered && System.getProperty("modporter.benchmark.clientWorld", "").isBlank()
+                            && event.getScreen() instanceof TitleScreen && Minecraft.getInstance().getOverlay() == null) {
+                        titleRendered = true;
+                        System.out.println("[ModPorterBenchmark] TITLE_RENDERED");
+                    }
+                }
+
+                @SubscribeEvent
                 public static void onClientTick(ClientTickEvent.Post event) {
                     String world = System.getProperty("modporter.benchmark.clientWorld");
                     if (world == null || world.isBlank()) {
+                        Minecraft client = Minecraft.getInstance();
+                        if (!titleRendered && client.screen != null && client.getOverlay() == null) {
+                            dismissInitialScreen(client.screen);
+                        }
                         return;
                     }
 
@@ -797,6 +812,7 @@
                         }
                         if (dimensions == null && minecraft.screen != null) return;
                         if (dimensions == null) dimensions = new LegacyDimensionGate();
+                        if (!LegacyMuseumGate.tick(minecraft, System.getProperty("modporter.benchmark.modId"))) return;
                         if (!dimensions.tick(minecraft)) return;
                         if (content == null) content = new LegacyContentGate(System.getProperty("modporter.benchmark.modId"));
                         if (!content.tick(minecraft)) return;

@@ -21,6 +21,121 @@ class StructuralRefactorExtraTest {
     @TempDir
     lateinit var tempDir: Path
 
+    @Test
+    fun `early advancement generators await mod structures without reordering or changing unrelated providers`() {
+        val dir = tempDir.resolve("src/main/java/example").createDirectories()
+        dir.resolve("Entries.java").writeText("""
+            package example;
+            import net.neoforged.neoforge.common.data.DatapackBuiltinEntriesProvider;
+            class Entries extends DatapackBuiltinEntriesProvider {}
+        """.trimIndent())
+        dir.resolve("Tables.java").writeText("""
+            package example;
+            import net.minecraft.data.loot.LootTableProvider;
+            class Tables extends LootTableProvider {
+                Tables(PackOutput output, CompletableFuture<HolderLookup.Provider> lookup) {
+                    super(output, required, entries, lookup);
+                }
+            }
+        """.trimIndent())
+        dir.resolve("Progress.java").writeText("""
+            package example;
+            import net.neoforged.neoforge.common.data.AdvancementProvider;
+            class Progress extends AdvancementProvider {
+                Progress(PackOutput out, CompletableFuture<HolderLookup.Provider> lookup, ExistingFileHelper helper) {
+                    super(out, lookup, helper, List.of(new Steps()));
+                }
+            }
+        """.trimIndent())
+        val file = dir.resolve("Generators.java")
+        val initial = """
+            package example;
+            import net.neoforged.neoforge.data.event.GatherDataEvent;
+            class Generators {
+                void collect(GatherDataEvent e) {
+                    var registry = e.getLookupProvider();
+                    g.addProvider(e.includeServer(), new Progress(out, registry, files));
+                    g.addProvider(e.includeServer(), new Tables(out, registry));
+                    g.addProvider(e.includeServer(), new Other(out, registry, files));
+                    var pack = new Entries(out, registry);
+                    var ready = pack.getRegistryProvider();
+                    g.addProvider(e.includeServer(), pack);
+                }
+            }
+        """.trimIndent()
+        file.writeText(initial)
+        StructuralRefactorPass().apply(tempDir)
+        val text = file.readText()
+        assertTrue("new Progress(out, modporterAdvancementLookup, files)" in text, text)
+        assertTrue("new Tables(out, modporterAdvancementLookup)" in text, text)
+        assertTrue("new Other(out, registry, files)" in text && "new Entries(out, registry)" in text)
+        assertTrue(text.indexOf("new Progress(") < text.indexOf("new Entries("))
+        assertTrue("ready.whenComplete(" in text && "completeExceptionally(modporterFailure)" in text)
+        StructuralRefactorPass().apply(tempDir)
+        assertEquals(text, file.readText())
+        file.writeText(initial.replace("var pack =", "var duplicate = new Entries(out, registry); var pack ="))
+        StructuralRefactorPass().apply(tempDir)
+        assertFalse("modporterAdvancementLookup" in file.readText())
+    }
+
+    @Test
+    fun `plain plant survival follows soil then original fallback and rejects custom contracts`() {
+        val dir = tempDir.resolve("src/main/java/example").createDirectories()
+        val imports = """
+            package example;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.world.level.block.BushBlock;
+            import net.minecraft.world.level.block.state.BlockState;
+            import net.minecraft.world.level.BlockGetter;
+            import net.minecraft.world.level.LevelReader;
+            import net.minecraft.core.Direction;
+            import net.minecraft.core.BlockPos;
+        """.trimIndent()
+        val simple = """
+            $imports
+            import net.neoforged.neoforge.common.PlantType;
+            class Reed extends Block implements net.neoforged.neoforge.common.IPlantable {
+                @Override public PlantType getPlantType(BlockGetter level, BlockPos pos) { return PlantType.PLAINS; }
+                @Override public BlockState getPlant(BlockGetter level, BlockPos pos) { return defaultBlockState(); }
+                public boolean canSurvive(BlockState state, LevelReader world, BlockPos pos) {
+                    BlockState below = world.getBlockState(pos.below());
+                    if (below.canSustainPlant(world, pos.below(), Direction.UP, this)) return true;
+                    return below.getBlock() == this;
+                }
+            }
+        """.trimIndent()
+        val bush = """
+            $imports
+            class Stem extends BushBlock {
+                public boolean canSurvive(BlockState state, LevelReader world, BlockPos pos) {
+                    BlockPos below = pos.below();
+                    if (state.getBlock() == this)
+                        return world.getBlockState(below).canSustainPlant(world, below, Direction.UP, this);
+                    return mayPlaceOn(world.getBlockState(below), world, below);
+                }
+            }
+        """.trimIndent()
+        val reed = dir.resolve("Reed.java").apply { writeText(simple) }
+        val stem = dir.resolve("Stem.java").apply { writeText(bush) }
+        val result = StructuralRefactorPass().apply(tempDir)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        for (source in listOf(reed.readText(), stem.readText())) {
+            assertTrue("if (!decision.isDefault())" in source && "return decision.isTrue();" in source, source)
+            assertTrue("BlockTags.DIRT" in source && "Blocks.FARMLAND" in source, source)
+            assertFalse("IPlantable" in source || "PlantType" in source || ".isFalse()" in source, source)
+        }
+        assertTrue("return below.getBlock() == this;" in reed.readText())
+        assertTrue("getPlant(level, ground.above())" in reed.readText())
+        assertTrue("mayPlaceOn(soil, level, ground)" in stem.readText())
+        assertTrue("current.getBlock() == this ? current : defaultBlockState()" in stem.readText())
+        for (different in listOf(simple.replace("PLAINS", "CROP"), simple.replace("defaultBlockState()", "level.getBlockState(pos)"))) {
+            reed.writeText(different)
+            val failed = StructuralRefactorPass().apply(tempDir)
+            assertTrue(failed.errors.any { "IPlantable" in it }, failed.errors.joinToString())
+            assertTrue("getPlantType" in reed.readText() && "IPlantable" in reed.readText())
+        }
+    }
+
     private fun createFile(filename: String, content: String): Path {
         val srcDir = tempDir.resolve("src/main/java/com/example")
         srcDir.createDirectories()
@@ -4523,6 +4638,7 @@ bus.addListener(ActualListenerRegistry::register);
                     String global = resourceText("data/forge/loot_modifiers/global_loot_modifiers.json");
                     assertModifierHasCondition(helper, "fishing", "forge:loot_table_id", "minecraft:gameplay/fishing");
                     assertModifierTargetsBlock(helper, "grass_seeds", "minecraft:grass");
+                    assertModifierTargetsBlock(helper, "surface", "minecraft:grass_block");
                 }
 
                 @GameTest
@@ -4547,7 +4663,8 @@ bus.addListener(ActualListenerRegistry::register);
         assertTrue(!content.contains("META-INF/mods.toml"))
         assertTrue(!content.contains("mandatory=false"))
         assertTrue(!content.contains("\"forge:loot_table_id\""))
-        assertTrue(!content.contains("minecraft:grass"))
+        assertTrue(!content.contains("\"minecraft:grass\""))
+        assertTrue(content.contains("\"minecraft:grass_block\""))
     }
 
     @Test
@@ -12002,8 +12119,10 @@ bus.addListener(ActualListenerRegistry::register);
         assertTrue(capabilities.contains("Supplier<AttachmentType<LevelData>> LEVEL_DATA"), capabilities)
         assertTrue(capabilities.contains("DeferredRegister<AttachmentType<?>> ATTACHMENT_TYPES"), capabilities)
         assertTrue(capabilities.contains("AttachmentType.<net.minecraft.nbt.CompoundTag, LevelData>serializable(holder -> new LevelDataCapability((Level) holder)).build()"), capabilities)
-        assertTrue(capabilities.contains("new PlayerDataCapability(player)"), capabilities)
-        assertTrue(capabilities.contains("if (!(entity instanceof Player player)) return null;"), capabilities)
+        assertTrue(capabilities.contains("new PlayerDataCapability(((Player) holder))"), capabilities)
+        assertTrue(capabilities.contains("if (!(entity instanceof Player)) return null;"), capabilities)
+        assertTrue(capabilities.contains("entity.getData(PLAYER_DATA_STATE.get())"), capabilities)
+        assertFalse(capabilities.contains("WeakHashMap"), capabilities)
         assertFalse(capabilities.contains("AttachCapabilitiesEvent"))
         assertFalse(capabilities.contains("CapabilityProvider"))
         assertFalse(Regex("""@SubscribeEvent\s+public static void registerAttachments""").containsMatchIn(capabilities.replace("\r\n", "\n")), capabilities)
@@ -31489,9 +31608,12 @@ bus.addListener(ActualListenerRegistry::register);
         val filter = worldDir.resolve("DungeonBlacklistFilter.java").readText()
         val localUsage = accessorDir.resolve("AccessorLocalUsage.java").readText()
         val config = mixinConfig.readText()
-        assertTrue(filter.contains("StructureManager structureManager = context.getLevel().getLevel().structureManager();"), filter)
+        for (source in listOf(filter, localUsage)) {
+            assertTrue(source.contains("StructureManager structureManager = modporterRegionStructures(context.getLevel());"), source)
+            assertTrue(source.contains("return region.getLevel().structureManager().forWorldGenRegion(region);"), source)
+            assertFalse(source.contains("context.getLevel().getLevel().structureManager();"), source)
+        }
         assertFalse(filter.contains("WorldGenRegionAccessor"), filter)
-        assertTrue(localUsage.contains("StructureManager structureManager = context.getLevel().getLevel().structureManager();"), localUsage)
         assertFalse(localUsage.contains("ActualWorldGenRegionAccessor"), localUsage)
         assertFalse(localUsage.contains("MisnamedWorldGenRegionAccessor"), localUsage)
         assertFalse(accessorFile.exists())

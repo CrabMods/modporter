@@ -1320,6 +1320,14 @@ class Neo2612Datagen {
         for ((call, method) in seeds) {
             val signature = runCatching { method.resolve().qualifiedSignature }.getOrNull()
             if (signature in kept || runCatching { provider(method) || providedLookup(method) != null }.getOrDefault(false)) continue
+            if (call is MethodCallExpr && staticIngredientSeed(call, method, references[signature].orEmpty())) {
+                deferredTagSites += siteKey(call)
+                runtimeCandidates.remove(siteKey(call))
+                inWorldNotes += "`$call` at ${siteKey(call)} stores its tag key in a static recipe ingredient. " +
+                    "The tag is serialized by name. The first item query caches the source membership including the empty-tag barrier. " +
+                    "The target holder list does not carry the legacy empty-tag stack's custom display name."
+                continue
+            }
             // A site inside a helper the data run also calls is covered by that helper's report.
             if (references[signature].orEmpty().any { dataRun(it) }) { skippedSites += siteKey(call); continue }
             skippedSites += siteKey(call)
@@ -1388,6 +1396,28 @@ class Neo2612Datagen {
 
     /** Call sites, by position, that receive the runtime item registry instead of a data-run lookup. */
     private val runtimeSites = linkedMapOf<String, String>()
+    private val deferredTagSites = mutableSetOf<String>()
+
+    /** A private factory used exclusively to initialize static Ingredient fields
+     * cannot receive a RecipeProvider lookup. It must preserve the lazy tag. */
+    private fun staticIngredientSeed(call: MethodCallExpr, method: MethodDeclaration, callers: List<Expression>): Boolean {
+        val ingredient = "net.minecraft.world.item.crafting.Ingredient"
+        if (!method.isPrivate || !method.isStatic || callers.isEmpty() || call.nameAsString != "of" || call.arguments.size != 1 ||
+            method.body.orElse(null)?.statements?.singleOrNull() !is com.github.javaparser.ast.stmt.ReturnStmt)
+            return false
+        return runCatching {
+            val target = methodOf(call) ?: return false
+            target.isStatic && target.declaringType().qualifiedName == ingredient && target.numberOfParams == 1 &&
+                method.findAll(MethodCallExpr::class.java).count { it.nameAsString == "of" && methodOf(it)?.declaringType()?.qualifiedName == ingredient } == 1 &&
+                target.getParam(0).type.describe() == "net.minecraft.tags.TagKey<net.minecraft.world.item.Item>" &&
+                method.type.resolve().describe() == ingredient && callers.all { caller ->
+                    val variable = caller.parentNode.orElse(null) as? com.github.javaparser.ast.body.VariableDeclarator ?: return@all false
+                    val field = variable.parentNode.orElse(null) as? com.github.javaparser.ast.body.FieldDeclaration ?: return@all false
+                    caller is MethodCallExpr && variable.initializer.orElse(null) === caller && field.isStatic &&
+                        variable.type.resolve().describe() == ingredient && field.parentNode.orElse(null) === method.parentNode.orElse(null)
+                }
+        }.getOrDefault(false)
+    }
     private val runtimeCandidates = linkedMapOf<String, MethodCallExpr>()
     /** Why a method that a method reference names is not a proven runtime context, for the fail-closed report. */
     private val runtimeReasons = linkedMapOf<String, String>()
@@ -1773,6 +1803,32 @@ class Neo2612Datagen {
 
     fun plan(project: Path, unit: CompilationUnit, reprints: MutableList<Expression> = mutableListOf()): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
+        // HolderSet.unwrap().map(Ingredient::of, ...) selects the removed
+        // TagKey overload on its left arm. Keep the caller's right arm and
+        // the old first-query timing, including tags that resolve to no items.
+        for (ref in unit.findAll(MethodReferenceExpr::class.java)) {
+            if (ref.identifier != "of") continue
+            val scope = ref.scope as? TypeExpr ?: continue
+            if (runCatching { scope.type.resolve().describe() }.getOrNull() != "net.minecraft.world.item.crafting.Ingredient") continue
+            val map = ref.parentNode.orElse(null) as? MethodCallExpr ?: continue
+            if (map.nameAsString != "map" || map.arguments.size != 2 || map.getArgument(0) !== ref) continue
+            val unwrap = map.scope.orElse(null) as? MethodCallExpr ?: continue
+            if (unwrap.nameAsString != "unwrap" || unwrap.arguments.isNotEmpty() ||
+                runCatching { Neo2612Resolution.method(unwrap, sourceTypes).declaringType().qualifiedName }.getOrNull() != "net.minecraft.core.HolderSet") continue
+            val receiver = unwrap.scope.orElse(null) ?: continue
+            if (runCatching { Neo2612Resolution.type(receiver, sourceTypes).describe() }.getOrNull() !=
+                "net.minecraft.core.HolderSet<net.minecraft.world.item.Item>") continue
+            val used = unit.findAll(SimpleName::class.java).map { it.identifier }.toSet()
+            val local = generateSequence(0) { it + 1 }.map { "modporterTag$it" }.first { it !in used }
+            val tag = "com.modporter.generated.${modId(project)}.v2612.datagen.LegacyIngredientTag"
+            deferredTagSites += siteKey(ref)
+            inWorldNotes += "`$ref` at ${siteKey(ref)} retains the lazy item tag, including the empty-tag barrier. " +
+                "The target holder list cannot carry the barrier stack's custom name."
+            actions += {
+                check(ref.replace(StaticJavaParser.parseExpression<Expression>(
+                    "$local -> net.minecraft.world.item.crafting.Ingredient.of(new $tag($local))")))
+            }
+        }
         planModelFolders(unit, actions)
         planPackOutputRecipePaths(unit, actions)
         // A unit inheriting a linked library's model-generator replicas names that library's (Neo2612LinkedDatagenTypes).
@@ -1924,14 +1980,23 @@ class Neo2612Datagen {
             val declaration = try {
                 creation.type.resolve().asReferenceType().typeDeclaration.orElseThrow()
             } catch (failure: RuntimeException) {
-                // `outer.new Inner()` looks up Inner in the type of outer, not among imports and top-level declarations.
-                val enclosing = creation.scope.orElse(null) ?: throw failure
-                val direct = runCatching { Neo2612Resolution.type(enclosing, sourceTypes) }.getOrNull()
-                val reference = direct?.takeIf { it.isReferenceType }
-                    ?: Neo2612Resolution.referenceScopeWithErasure(enclosing, sourceTypes)?.takeIf { it.isReferenceType }
-                    ?: throw failure
-                val owner = reference.asReferenceType().typeDeclaration.orElseThrow { failure }
-                owner.internalTypes().singleOrNull { it.name == creation.type.nameAsString } ?: throw failure
+                val enclosing = creation.scope.orElse(null)
+                if (enclosing == null) {
+                    // new Child.Member() can name a nested type declared by Child's superclass.
+                    // Only the raw constructor declaration determines whether this is a
+                    // provider. Preserve unresolved generic arguments for the typed compiler.
+                    if (creation.type.scope.isEmpty && creation.type.typeArguments.isEmpty) throw failure
+                    Neo2612Resolution.solveStaticType(JavaParserFactory.getContext(creation, sourceTypes), creation.type.nameWithScope)
+                        ?: throw failure
+                } else {
+                    // outer.new Inner() looks up Inner on the enclosing instance.
+                    val direct = runCatching { Neo2612Resolution.type(enclosing, sourceTypes) }.getOrNull()
+                    val reference = direct?.takeIf { it.isReferenceType }
+                        ?: Neo2612Resolution.referenceScopeWithErasure(enclosing, sourceTypes)?.takeIf { it.isReferenceType }
+                        ?: throw failure
+                    val owner = reference.asReferenceType().typeDeclaration.orElseThrow { failure }
+                    owner.internalTypes().singleOrNull { it.name == creation.type.nameAsString } ?: throw failure
+                }
             }
             if (declaration.allAncestors.none { it.qualifiedName == recipeProvider }) continue
             // Only concrete source providers of this project receive the generated runner.
@@ -1978,6 +2043,23 @@ class Neo2612Datagen {
             if (deferrals?.covers(call) == true) continue
             // A carrier's own tag site takes no lookup: the carrier materializes it later (Neo2612LookupCarriers).
             if (carriers?.covers(call) == true) continue
+            // A static ingredient array can be initialized before tags are bound. It is a
+            // runtime field, so the datagen reachability filter cannot own its lookup.
+            if (call.nameAsString == "of" && call.arguments.size == 1 &&
+                call.parentNode.orElse(null) is ArrayInitializerExpr &&
+                call.findAncestor(com.github.javaparser.ast.body.FieldDeclaration::class.java).orElse(null)?.let { field ->
+                    field.isStatic && field.isFinal && field.variables.singleOrNull()?.typeAsString?.endsWith("Ingredient[]") == true
+                } == true && methodOf(call)?.declaringType()?.qualifiedName == "net.minecraft.world.item.crafting.Ingredient" &&
+                runCatching { Neo2612Resolution.type(call.getArgument(0), sourceTypes).describe() }.getOrNull() ==
+                    "net.minecraft.tags.TagKey<net.minecraft.world.item.Item>") {
+                val helper = "com.modporter.generated.${modId(project)}.v2612.datagen.LegacyIngredientTag"
+                deferredTagSites += siteKey(call)
+                actions += {
+                    call.setArgument(0, ObjectCreationExpr().setType(StaticJavaParser.parseClassOrInterfaceType(helper))
+                        .addArgument(call.getArgument(0).clone()))
+                }
+                continue
+            }
             // Sites the data run does not reach take no data-run lookup (reported by the data-run scope).
             if (siteKey(call) in skippedSites) continue
             // Provider callbacks may sit in field initializers; they carry their own lookup.
@@ -2015,6 +2097,15 @@ class Neo2612Datagen {
             }
             if (owner == "net.minecraft.world.item.crafting.Ingredient" && call.nameAsString == "of" && call.arguments.size == 1 &&
                 Neo2612Resolution.type(call.getArgument(0), sourceTypes).describe().startsWith("net.minecraft.tags.TagKey<")) {
+                if (siteKey(call) in deferredTagSites) {
+                    val helper = "com.modporter.generated.${modId(project)}.v2612.datagen.LegacyIngredientTag"
+                    actions += {
+                        val instance = ObjectCreationExpr().setType(StaticJavaParser.parseClassOrInterfaceType(helper))
+                        instance.addArgument(call.getArgument(0).clone())
+                        call.setArgument(0, instance)
+                    }
+                    continue
+                }
                 val registry = dualContextBuilders?.tagLookup(call) ?: lookupFor() ?: continue
                 actions += {
                     val holderSet = MethodCallExpr(StaticJavaParser.parseExpression(registry), "getOrThrow").addArgument(call.getArgument(0).clone())
@@ -2123,6 +2214,7 @@ class Neo2612Datagen {
             (if (blockStates) listOf("BlockModelBuilder", "BlockModelProvider", "LegacyCutoutMaterials", "ConfiguredModel", "VariantBlockStateBuilder",
                 "MultiPartBlockStateBuilder", "LegacyBlockStateProvider") else emptyList()) +
             (if (cookingHelpers) listOf("LegacyCookingRecipes") else emptyList()) +
+            (if (deferredTagSites.isNotEmpty()) listOf("LegacyIngredientTag") else emptyList()) +
             (if (smithingTrimHelpers) listOf("LegacySmithingTrimRecipes") else emptyList()) +
             (if (cookingHelpers || datagenStacks?.used == true || bootstrapStacksUsed || defaultsRequired || dualContextBuilders?.used == true || advancementRecorder) listOf("LegacyDatagenDefaults") else emptyList()) +
             (if (conditionBuilders) listOf("LegacyConditionBuilder") else emptyList()) +

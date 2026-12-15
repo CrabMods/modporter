@@ -194,6 +194,46 @@ def verify(logs, inputs, harness=None, manifest=None, namespace=None, audit=None
     for item in coverage["inventory"]["BLOCK"]:
         effect = policy.get("consumedPlacements", {}).get(item)
         observed = coverage["observations"][f"BLOCK/{item}"]
+        attachment = policy.get("attachedPlacements", {}).get(item)
+        if attachment is not None:
+            require(observed["placed"] == item and item != attachment["host"]
+                    and observed.get("attachedTo") == attachment["host"]
+                    and observed.get("attachmentStateKey") == attachment["stateKey"],
+                    f"Missing native attached state for {item}")
+        else:
+            require("attachedTo" not in observed and "attachmentStateKey" not in observed,
+                    f"Unapproved attachment for {item}")
+        primer = policy.get("primedPlacements", {}).get(item)
+        if primer is not None:
+            require(observed.get("primedBy") == primer and observed.get("primedStackSynced") is True
+                    and observed["placed"] != primer, f"Missing synchronized first use for {item}")
+        else:
+            require("primedBy" not in observed and "primedStackSynced" not in observed,
+                    f"Unapproved first use for {item}")
+        if item in policy.get("sneakPlacements", []):
+            require(observed.get("sneakPlacement") is True, f"Missing sneak placement for {item}")
+        else:
+            require("sneakPlacement" not in observed, f"Unapproved sneak placement for {item}")
+        conversion = policy.get("inPlacePlacements", {}).get(item)
+        if conversion is not None:
+            require(conversion["input"] != conversion["result"] and observed.get("convertedFrom") == conversion["input"]
+                    and observed.get("placed") == conversion["result"] and observed.get("conversionInput") == "USE_BLOCK",
+                    f"Missing in-place block use for {item}")
+        else:
+            require("convertedFrom" not in observed and "conversionInput" not in observed,
+                    f"Unapproved in-place placement for {item}")
+        link = policy.get("linkPlacements", {}).get(item)
+        if link is not None:
+            require(observed.get("placed") == link["result"] and observed.get("linkedAnchors") == 2,
+                    f"Missing native two-point placement for {item}")
+        else:
+            require("linkedAnchors" not in observed, f"Unapproved link placement for {item}")
+        layout = policy.get("blockSupports", {}).get(item)
+        if layout is not None:
+            require(policy.get("supportLayouts", {}).get(layout) and observed.get("supportLayout") == layout,
+                    f"Missing verified placement support for {item}")
+        else:
+            require("supportLayout" not in observed, f"Unapproved placement support for {item}")
         if effect is not None:
             spawned = observed.get("spawnedUuids")
             require(effect["entity"] in coverage["inventory"]["MOB"] and observed.get("spawnedType") == effect["entity"]
@@ -203,7 +243,17 @@ def verify(logs, inputs, harness=None, manifest=None, namespace=None, audit=None
         else:
             require("spawnedUuids" not in observed and "spawnedType" not in observed,
                     f"Unapproved placement substitution for {item}")
+    for item in coverage["inventory"]["ITEM"]:
+        drop_type = policy.get("livingDrops", {}).get(item)
+        observed = coverage["observations"][f"ITEM/{item}"]
+        if drop_type is not None:
+            require(observed.get("dropType") == drop_type and observed.get("dropStackSynced") is True,
+                    f"Missing native drop with synchronized item for {item}")
+        else:
+            require("dropType" not in observed and "dropStackSynced" not in observed, f"Unapproved drop for {item}")
     summons = policy["summonItems"]
+    block_summons = set(policy.get("blockUseSummons", []))
+    require(block_summons <= set(summons), "Block summons must identify a registered spawning item")
     companions = policy["companionMobs"]
     for creature in coverage["inventory"]["MOB"]:
         if creature in companions:
@@ -218,6 +268,10 @@ def verify(logs, inputs, harness=None, manifest=None, namespace=None, audit=None
             require(item in coverage["inventory"]["ITEM"] and
                     coverage["observations"][f"MOB/{creature}"].get("spawnItem") == item,
                     f"Missing native summoning evidence for {creature} from {item}")
+        if creature in block_summons:
+            sample = coverage["observations"][f"MOB/{creature}"]
+            require(sample.get("spawnInput") == "USE_BLOCK" and sample.get("spawnStackSynced") is True,
+                    f"Missing block use and synchronized entity stack for {creature}")
     require(coverage["player"] == result["player"], "Player changed between dimension and content checks")
     return {"passed": True, "contract": live_contract(), "expectedDimensions": sorted(expected),
             "runtime": result, "worldContent": coverage}

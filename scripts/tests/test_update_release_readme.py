@@ -1,12 +1,31 @@
+import contextlib
+import io
+import json
 from pathlib import Path
+import re
+import shutil
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from update_release_readme import readme_for_release
+from update_release_readme import (
+    load_context,
+    main as sync_main,
+    ordered_mods,
+    readme_for_release,
+    render_architecture,
+    render_benchmarking,
+    render_example_workflow,
+    render_readme,
+    render_skill,
+    sync_repository_docs,
+)
 
 
-README = """# ModPorter
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+LEGACY_README = """# ModPorter
 
 **[Download v0.5.4](https://github.com/CrabMods/modporter/releases/tag/v0.5.4)**
 
@@ -23,10 +42,48 @@ java -jar modporter-0.5.4-all.jar inspect
 See the v0.5.4 benchmark and modporter-0.5.4-all.jar.
 """
 
+FORBIDDEN_DOC_PATTERNS = [
+    re.compile(r"\bmanual\b", re.IGNORECASE),
+    re.compile(r"follow[- ]ups?", re.IGNORECASE),
+    re.compile(r"\bby\s+hand\b", re.IGNORECASE),
+    re.compile(r"hand[- ]edit", re.IGNORECASE),
+    re.compile(r"requires\s+human", re.IGNORECASE),
+    re.compile(r"needs\s+human", re.IGNORECASE),
+    re.compile(r"human\s+verification", re.IGNORECASE),
+    re.compile(r"human\s+review", re.IGNORECASE),
+    re.compile(r"human[- ]in[- ]the[- ]loop", re.IGNORECASE),
+    re.compile(r"comment\s+out", re.IGNORECASE),
+    re.compile(r"commented\s+out", re.IGNORECASE),
+    re.compile(r"\bplaceholder\b", re.IGNORECASE),
+]
+
+
+def _copy_fixture_repo(dest: Path) -> Path:
+    for rel in (
+        "README.md",
+        "docs/ARCHITECTURE.md",
+        "docs/BENCHMARKING.md",
+        "skills/modporter/SKILL.md",
+        "examples/github-workflows/modporter-port.yml",
+        "settings.gradle.kts",
+        "src/main/resources/routes/migrations.json",
+        "src/main/resources/platforms/profiles.json",
+        "src/main/resources/rules/packs.json",
+        "src/test/resources/benchmarks/real-mods.tsv",
+        "docs/tested-mods.json",
+        "docs/strict-0.5.1.json",
+        "docs/strict-0.5.5.json",
+    ):
+        src = REPO_ROOT / rel
+        target = dest / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, target)
+    return dest
+
 
 class UpdateReleaseReadmeTests(unittest.TestCase):
     def test_updates_active_examples_and_keeps_historical_results(self):
-        updated = readme_for_release(README, "v0.5.10")
+        updated = readme_for_release(LEGACY_README, "v0.5.10")
         active, historical = updated.split("## Historical results")
         self.assertNotIn("0.5.4", active)
         self.assertIn("/download/v0.5.10/SHA256SUMS", active)
@@ -34,7 +91,208 @@ class UpdateReleaseReadmeTests(unittest.TestCase):
         self.assertIn("the v0.5.4 benchmark and modporter-0.5.4-all.jar", historical)
 
     def test_replays_and_older_releases_do_not_rewrite_the_file(self):
-        self.assertEqual(readme_for_release(README, "v0.5.4"), README)
-        self.assertEqual(readme_for_release(README, "v0.5.3"), README)
+        self.assertEqual(readme_for_release(LEGACY_README, "v0.5.4"), LEGACY_README)
+        self.assertEqual(readme_for_release(LEGACY_README, "v0.5.3"), LEGACY_README)
         with self.assertRaises(ValueError):
-            readme_for_release(README, "v0.6.0-draft")
+            readme_for_release(LEGACY_README, "v0.6.0-draft")
+
+    def test_ordered_mods_matches_website_sort_rules(self):
+        catalog = {
+            "sort": {"field": "downloads", "direction": "desc"},
+            "mods": [
+                {"slug": "unknown", "downloads": None},
+                {"slug": "small", "downloads": 100},
+                {"slug": "big", "downloads": 5000},
+                {"slug": "also_unknown"},
+            ],
+        }
+        self.assertEqual(
+            [m["slug"] for m in ordered_mods(catalog)],
+            ["big", "small", "also_unknown", "unknown"],
+        )
+
+    def test_sync_repository_docs_for_new_release_and_json_updates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_fixture_repo(Path(tmp))
+
+            # Advance release tag to v0.6.0 and verify all three files update.
+            changed = sync_repository_docs(root, "v0.6.0")
+            self.assertEqual(
+                {p.relative_to(root).as_posix() for p in changed},
+                {
+                    "README.md",
+                    "skills/modporter/SKILL.md",
+                    "examples/github-workflows/modporter-port.yml",
+                },
+            )
+            readme = (root / "README.md").read_text(encoding="utf-8")
+            skill = (root / "skills/modporter/SKILL.md").read_text(encoding="utf-8")
+            workflow = (root / "examples/github-workflows/modporter-port.yml").read_text(encoding="utf-8")
+            self.assertIn("[Download v0.6.0](https://github.com/CrabMods/modporter/releases/tag/v0.6.0)", readme)
+            self.assertIn("modporter-0.6.0-all.jar", readme)
+            self.assertIn("modporter-0.6.0-all.jar", skill)
+            self.assertIn("modporter-0.6.0-all.jar", workflow)
+
+            # Older release tag never downgrades or rewrites.
+            self.assertEqual(sync_repository_docs(root, "v0.5.5"), [])
+            self.assertEqual(sync_main(["--root", str(root), "--check"]), 0)
+
+            # Mutate JSONs (add a new SDK-locked route + new high-download mod + direct verifiedRun) and sync without tag.
+            routes_file = root / "src/main/resources/routes/migrations.json"
+            routes = json.loads(routes_file.read_text(encoding="utf-8"))
+            routes.append({
+                "id": "forge-1.8.9-to-forge-1.12.2",
+                "from": "forge@1.8.9",
+                "to": "forge@1.12.2",
+                "rulePacks": ["forge189-forge1122"],
+                "validationProfile": "forge-1.12.2-wip",
+                "status": "EXPERIMENTAL",
+            })
+            routes_file.write_text(json.dumps(routes, indent=2) + "\n", encoding="utf-8")
+
+            packs_file = root / "src/main/resources/rules/packs.json"
+            packs = json.loads(packs_file.read_text(encoding="utf-8"))
+            packs.append({
+                "id": "forge189-forge1122",
+                "revision": 1,
+                "requiresSdkPair": True,
+                "from": "forge@1.8.9",
+                "to": "forge@1.12.2",
+            })
+            packs_file.write_text(json.dumps(packs, indent=2) + "\n", encoding="utf-8")
+
+            profiles_file = root / "src/main/resources/platforms/profiles.json"
+            profiles = json.loads(profiles_file.read_text(encoding="utf-8"))
+            profiles.append({
+                "platform": "forge@1.12.2",
+                "javaRelease": 8,
+                "mappingMode": "mcp-srg",
+                "loaderVersion": "14.23.5.2860",
+                "gradleVersion": "4.10.3",
+                "buildPlugin": "net.minecraftforge.gradle.forge",
+                "buildPluginVersion": "2.3-SNAPSHOT",
+            })
+            profiles_file.write_text(json.dumps(profiles, indent=2) + "\n", encoding="utf-8")
+
+            catalog_file = root / "docs/tested-mods.json"
+            catalog = json.loads(catalog_file.read_text(encoding="utf-8"))
+            catalog["pageSize"] = 5
+            catalog["mods"].append({
+                "slug": "megamod",
+                "name": {"en": "MegaMod"},
+                "firstParty": False,
+                "downloads": 500_000_000,
+                "downloadsUrl": "https://www.curseforge.com/minecraft/mc-mods/megamod",
+                "upstreamUrl": "https://github.com/example/megamod",
+                "routes": [],
+                "verifiedRuns": [
+                    {
+                        "schema": "modporter.public-benchmark-acceptance.v1",
+                        "modId": "megamod",
+                        "status": "strict",
+                        "from": "neoforge@1.21.1",
+                        "to": "neoforge@26.1.2",
+                        "input": {"kind": "upstream", "revision": "a" * 40, "inventorySha256": "b" * 64},
+                        "producerVersion": "0.6.0",
+                        "producerSha256": "c" * 64,
+                        "candidateSha256": "d" * 64,
+                        "acceptanceSha256": "e" * 64,
+                        "lanes": ["client", "gametest", "server"],
+                        "recordedAt": "2026-12-14T00:00:00+00:00",
+                    }
+                ],
+                "codeLicense": "MIT",
+                "publicRepo": {
+                    "label": "megamod-modporter-port",
+                    "href": "https://github.com/CrabMods/megamod-modporter-port",
+                    "note": {"en": "26.1.2 default"},
+                },
+            })
+            catalog_file.write_text(json.dumps(catalog, indent=2) + "\n", encoding="utf-8")
+
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(sync_main(["--root", str(root), "--check"]), 1)
+            self.assertEqual(sync_main(["--root", str(root)]), 0)
+            self.assertEqual(sync_main(["--root", str(root), "--check"]), 0)
+
+            synced_readme = (root / "README.md").read_text(encoding="utf-8")
+            synced_arch = (root / "docs/ARCHITECTURE.md").read_text(encoding="utf-8")
+            synced_bench = (root / "docs/BENCHMARKING.md").read_text(encoding="utf-8")
+            synced_skill = (root / "skills/modporter/SKILL.md").read_text(encoding="utf-8")
+            synced_workflow = (root / "examples/github-workflows/modporter-port.yml").read_text(encoding="utf-8")
+
+            # Keeps published tag v0.6.0 untouched while refreshing JSON-driven content across all docs.
+            self.assertIn("[Download v0.6.0]", synced_readme)
+            self.assertIn("[Tested Mods (19)](docs/tested-mods.json)", synced_readme)
+            self.assertIn("| **Forge `1.8.9` -> Forge `1.12.2`** | Experimental |", synced_readme)
+            self.assertIn("--from forge@1.8.9 --to forge@1.12.2 --experimental --offline --sdk-lock ./sdk.json", synced_readme)
+            self.assertIn("1 upstream, 2 two-hop, 9 prepared", synced_readme)
+            self.assertIn("| **MegaMod** | `1.21.1 -> 26.1.2` | [CrabMods/megamod-modporter-port]", synced_readme)
+            self.assertIn("Showing 5 representative entries of 19 tested mods", synced_readme)
+            self.assertIn("Additional public port repositories:", synced_readme)
+            self.assertIn("[Sakura Mod](https://github.com/CrabMods/sakura-modporter-port)", synced_readme)
+            self.assertNotIn("| Downloads |", synced_readme)
+            # ARCHITECTURE.md picks up new backend, profile, route, and SDK-lock requirement automatically.
+            self.assertIn("forge-1.8.9-to-forge-1.12.2/", synced_arch)
+            self.assertIn("| `forge@1.12.2` | Java `8` | `mcp-srg` | `14.23.5.2860` |", synced_arch)
+            self.assertIn("| `forge@1.8.9` | `forge@1.12.2` | `EXPERIMENTAL` | `forge189-forge1122` |", synced_arch)
+            # BENCHMARKING.md reflects all targets from real-mods.tsv.
+            self.assertIn("| StarMeowCraft | `git` |", synced_bench)
+            self.assertIn("| Create | `snapshot` |", synced_bench)
+            self.assertIn("| WorldEdit | `prepared-worldedit` |", synced_bench)
+            # SDK-locked route appears in SKILL.md and in example workflow comment (not zero-install options).
+            self.assertIn("`forge@1.8.9` | `forge@1.12.2`", synced_skill)
+            self.assertIn("forge@1.8.9 -> forge@1.12.2", synced_workflow)
+            self.assertNotIn("- forge@1.12.2", synced_workflow)
+
+    def test_rendered_live_docs_cover_all_routes_and_respect_doc_wording_policy(self):
+        ctx = load_context(REPO_ROOT, "v0.5.5")
+        readme_text = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        arch_text = (REPO_ROOT / "docs/ARCHITECTURE.md").read_text(encoding="utf-8")
+        bench_text = (REPO_ROOT / "docs/BENCHMARKING.md").read_text(encoding="utf-8")
+        skill_text = (REPO_ROOT / "skills/modporter/SKILL.md").read_text(encoding="utf-8")
+        rendered_readme = render_readme(readme_text, ctx)
+        rendered_arch = render_architecture(arch_text, ctx)
+        rendered_bench = render_benchmarking(bench_text, ctx)
+        rendered_skill = render_skill(skill_text, ctx)
+        rendered_workflow = render_example_workflow(ctx)
+
+        self.assertIn("Forge `1.7.10` -> Forge `1.8.9`", rendered_readme)
+        self.assertIn("--sdk-lock ./sdk.json", rendered_readme)
+        self.assertIn("MODPORTER_JAVA_25_HOME", rendered_readme)
+        self.assertIn("docs/strict-0.5.5.json", rendered_readme)
+        self.assertIn("Local benchmark only", rendered_readme)
+        self.assertNotIn("| Downloads |", rendered_readme)
+        self.assertNotIn("--add-tool-credit", rendered_readme)
+        self.assertNotIn("--pipeline forge2neo", rendered_readme)
+        self.assertIn("forge-1.7.10-to-forge-1.8.9/", rendered_arch)
+        self.assertIn("| `forge@1.8.9` | Java `8` | `mcp-srg` | `11.15.1.2318-1.8.9` |", rendered_arch)
+        self.assertIn("| `forge@1.7.10` | `forge@1.8.9` | `EXPERIMENTAL` | `forge1710-forge189` |", rendered_arch)
+        self.assertIn("| WorldEdit | `prepared-worldedit` |", rendered_bench)
+        self.assertIn("`forge@1.7.10` | `forge@1.8.9`", rendered_skill)
+        self.assertIn("MODPORTER_JAVA_25_HOME", rendered_skill)
+        self.assertIn("./mod-build.ps1 gradle shadowJar", rendered_skill)
+        self.assertNotIn("./mod-build.ps1 shadowJar", rendered_skill)
+        self.assertNotIn("--add-tool-credit", rendered_skill)
+        self.assertNotIn("plan --src ./input-mod --from forge@1.7.10 --to forge@1.8.9 --sdk-lock", rendered_skill)
+        self.assertIn("modporter-0.5.5-all.jar", rendered_workflow)
+        self.assertIn("MODPORTER_JAVA_25_HOME", rendered_workflow)
+        self.assertIn('"$RUNNER_TEMP/ported-output"', rendered_workflow)
+        self.assertNotIn("--add-tool-credit", rendered_workflow)
+
+        for label, content in (
+            ("README.md", rendered_readme),
+            ("docs/ARCHITECTURE.md", rendered_arch),
+            ("docs/BENCHMARKING.md", rendered_bench),
+            ("skills/modporter/SKILL.md", rendered_skill),
+            ("examples/github-workflows/modporter-port.yml", rendered_workflow),
+        ):
+            for pattern in FORBIDDEN_DOC_PATTERNS:
+                self.assertIsNone(
+                    pattern.search(content),
+                    f"Forbidden wording matched {pattern.pattern!r} in {label}",
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

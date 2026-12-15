@@ -16,6 +16,61 @@ import java.util.Properties
 import java.util.concurrent.TimeUnit
 import kotlin.io.path.*
 
+/** Additional complete Java source trees consumed by this exact Gradle compile task.
+ * Only accept conventional sources inside the copied build. A filtered subset must
+ * never cause the whole sibling module to be rewritten. */
+internal fun sharedCompileRoots(project: Path, module: Path, declared: List<Path>, compiled: List<Path>): List<Path> {
+    val root = project.toAbsolutePath().normalize()
+    val leaf = module.toAbsolutePath().normalize()
+    val sources = compiled.map { it.toAbsolutePath().normalize() }.toSet()
+    val candidates = linkedSetOf<Path>()
+    for (file in sources) {
+        if (file.extension != "java" || declared.any { file.startsWith(it) && it.startsWith(leaf) }) continue
+        val tree = generateSequence(file.parent) { it.parent }.firstOrNull { it.endsWith("src/main/java") } ?: continue
+        require(tree.startsWith(root) && tree.toRealPath().startsWith(root.toRealPath()) &&
+            tree.toRealPath() == root.toRealPath().resolve(root.relativize(tree)) &&
+            root.relativize(tree).none { it.toString() in setOf("build", ".gradle", "buildSrc", ".modporter") }) {
+            "Shared compile source is outside the migrated build: $file"
+        }
+        require(file.isRegularFile(NOFOLLOW_LINKS) && file.toRealPath() == tree.toRealPath().resolve(tree.relativize(file))) {
+            "Invalid shared Java source: $file"
+        }
+        candidates.add(tree)
+    }
+    for (tree in candidates) {
+        val actual = Files.walk(tree).use { files ->
+            files.filter { it.extension == "java" && it.isRegularFile(NOFOLLOW_LINKS) }.toList().toSet()
+        }
+        require(actual.isNotEmpty() && actual == sources.filter { it.startsWith(tree) }.toSet()) {
+            "Partial shared source selection cannot be migrated as a whole tree: $tree"
+        }
+    }
+    return candidates.sorted()
+}
+
+/** Only migrate complete, actually packaged resource trees beside admitted Java sources. */
+internal fun sharedResourceRoots(project: Path, sharedJava: List<Path>, packaged: List<Path>): List<Path> {
+    val build = project.toAbsolutePath().normalize()
+    val sources = packaged.map { it.toAbsolutePath().normalize() }.toSet()
+    return sharedJava.map { it.toAbsolutePath().normalize().resolveSibling("resources") }.distinct().filter { tree ->
+        val selected = sources.filter { it.startsWith(tree) }.toSet()
+        if (selected.isEmpty()) return@filter false
+        require(tree.startsWith(build) && tree.endsWith("src/main/resources") &&
+            tree.toRealPath() == build.toRealPath().resolve(build.relativize(tree))) {
+            "Shared resource tree is outside the migrated build: $tree"
+        }
+        val actual = Files.walk(tree).use { files ->
+            files.peek { path ->
+                require(!path.isSymbolicLink() && path.toRealPath() == build.toRealPath().resolve(build.relativize(path))) {
+                    "Invalid shared resource: $path"
+                }
+            }.filter { it.isRegularFile(NOFOLLOW_LINKS) }.toList().toSet()
+        }
+        require(actual == selected) { "Partial shared resources cannot be migrated as a whole tree: $tree" }
+        true
+    }.sorted()
+}
+
 /** Resolve the real source classpath before its Gradle profile is migrated. */
 class NeoForgeSourceClasspath(
     private val profile: PlatformProfile,
@@ -38,13 +93,18 @@ class NeoForgeSourceClasspath(
     /** Declared Java source roots bound by [solver]: main first, then every other source set with Java sources. */
     var javaRoots: List<Path> = emptyList()
         private set
+    var sharedResources: List<Path> = emptyList()
+        private set
     /** Module identities of the resolved 1.21.1 compile and runtime artifacts of every source set. */
     var modules: List<ResolvedSourceModule> = emptyList()
         private set
     /** The watchdog record of the last resolution run (modporter.resolution-watchdog.v1): durations, limits and outcome. */
     var resolution: JsonObject? = null
         private set
-    override fun finishProject(projectDir: Path) { solver = null; artifacts = emptyList(); javaRoots = emptyList(); modules = emptyList(); resolution = null }
+    override fun finishProject(projectDir: Path) {
+        solver = null; artifacts = emptyList(); javaRoots = emptyList(); sharedResources = emptyList()
+        modules = emptyList(); resolution = null
+    }
     override fun analyze(projectDir: Path) = PassResult(name, emptyList(), errors = if (required(GradleModLayout.modModule(projectDir))) listOf(
         "Typed API analysis needs a source classpath receipt produced in an output project; use port to prepare it without changing the original input") else emptyList())
     override fun apply(projectDir: Path): PassResult {
@@ -101,6 +161,16 @@ class NeoForgeSourceClasspath(
                 for (file in listOf(init, manifest, log, watchdogRecord)) {
                     Files.copy(file, stage.resolve(file.fileName), REPLACE_EXISTING)
                 }
+                val binding = stage.resolve("processed-mod.json")
+                val metadata = document["processedMod"] as? JsonObject
+                if (metadata != null) {
+                    require(Path.of(metadata.getValue("module").jsonPrimitive.content).toAbsolutePath().normalize() ==
+                        leaf.toAbsolutePath().normalize()) { "Processed mod descriptor belongs to another module" }
+                    metadata.toString().byteInputStream().use { Files.copy(it, binding, REPLACE_EXISTING) }
+                } else if (Files.exists(binding, NOFOLLOW_LINKS)) {
+                    require(Files.isRegularFile(binding, NOFOLLOW_LINKS)) { "Unexpected processed mod evidence path" }
+                    Files.delete(binding)
+                }
             } catch (failure: IOException) {
                 throw IllegalStateException("Source classpath evidence could not be archived; see $log", failure)
             }
@@ -109,8 +179,13 @@ class NeoForgeSourceClasspath(
             val configuration = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.valueOf("JAVA_${profile.javaRelease}"))
             val types = CombinedTypeSolver()
             configuration.setSymbolResolver(JavaSymbolSolver(types))
-            document.getValue("sourceRoots").jsonArray.map { Path.of(it.jsonPrimitive.content) }.filter { it.isDirectory() }
-                .forEach { types.add(JavaParserTypeSolver(it, configuration)) }
+            val declared = document.getValue("sourceRoots").jsonArray.map { Path.of(it.jsonPrimitive.content).toAbsolutePath().normalize() }
+            val shared = sharedCompileRoots(projectDir, leaf, declared,
+                document["mainCompileSources"]?.jsonArray.orEmpty().map { Path.of(it.jsonPrimitive.content) })
+            val mainRoots = (declared + shared).distinct()
+            val packaged = sharedResourceRoots(projectDir, shared,
+                document["mainResourceSources"]?.jsonArray.orEmpty().map { Path.of(it.jsonPrimitive.content) })
+            mainRoots.filter { it.isDirectory() }.forEach { types.add(JavaParserTypeSolver(it, configuration)) }
             val fingerprints = mutableListOf<JsonObject>()
             val jars = mutableListOf<Path>()
             for (element in document.getValue("classpath").jsonArray) {
@@ -154,7 +229,6 @@ class NeoForgeSourceClasspath(
             }
             // Other declared source sets (test sources, separate test mods) share one solver with main; their
             // classpath adds library types only, and source-set outputs are bound through their source roots.
-            val mainRoots = document.getValue("sourceRoots").jsonArray.map { Path.of(it.jsonPrimitive.content).toAbsolutePath().normalize() }
             val extraRoots = mutableListOf<Path>()
             val extraFingerprints = mutableListOf<JsonObject>()
             val boundJars = jars.map { it.toAbsolutePath().normalize() }.toMutableSet()
@@ -204,6 +278,30 @@ class NeoForgeSourceClasspath(
                         put("path", leaf.relativize(source).toString().replace('\\', '/')); put("sha256", sha256(source))
                     } }.toList()
                 } else emptyList()))
+                if (shared.isNotEmpty()) {
+                    val build = projectDir.toAbsolutePath().normalize()
+                    put("sharedCompileSources", JsonArray(shared.flatMap { root ->
+                        Files.walk(root).use { files ->
+                            files.filter { it.isRegularFile(NOFOLLOW_LINKS) && it.extension == "java" }.sorted().map { file ->
+                                buildJsonObject {
+                                    put("path", build.relativize(file).toString().replace('\\', '/'))
+                                    put("sha256", sha256(file))
+                                }
+                            }.toList()
+                        }
+                    }))
+                }
+                if (packaged.isNotEmpty()) {
+                    val build = projectDir.toAbsolutePath().normalize()
+                    put("sharedResourceSources", JsonArray(packaged.flatMap { tree ->
+                        Files.walk(tree).use { paths ->
+                            paths.filter { it.isRegularFile(NOFOLLOW_LINKS) }.sorted().map { source -> buildJsonObject {
+                                put("path", build.relativize(source).toString().replace('\\', '/'))
+                                put("sha256", sha256(source))
+                            } }.toList()
+                        }
+                    }))
+                }
                 put("module", document.getValue("project"))
                 resolution?.let { put("resolution", it) }
                 put("artifacts", JsonArray(fingerprints))
@@ -218,6 +316,7 @@ class NeoForgeSourceClasspath(
             }) + "\n")
             solver = types
             javaRoots = mainRoots.filter { it.isDirectory() } + extraRoots
+            sharedResources = packaged
             artifacts = jars.toList()
             modules = document["modules"]?.jsonArray.orEmpty().map { element ->
                 val record = element.jsonObject

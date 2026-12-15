@@ -90,6 +90,10 @@ public final class LegacyEntityItemRenderer {
             return new InHand(Minecraft.getInstance(), context.getEntityRenderDispatcher(), LegacyEntityItemRenderer.instance());
         }
 
+        public static InHand fromClient(Minecraft client) {
+            return new InHand(client, client.getEntityRenderDispatcher(), LegacyEntityItemRenderer.instance());
+        }
+
         public void renderItem(LivingEntity holder, ItemStack stack, ItemDisplayContext context, boolean leftHand, PoseStack poseStack,
                                MultiBufferSource buffers, int light) {
             if (!stack.isEmpty()) {

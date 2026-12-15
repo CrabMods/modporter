@@ -49,6 +49,8 @@ internal class Neo2612ItemInterfaces(
         const val ITEM_PROPERTIES = "net.minecraft.world.item.Item.Properties"
         const val ITEM_STACK = "net.minecraft.world.item.ItemStack"
         const val ITEM_INSTANCE = "net.minecraft.world.item.ItemInstance"
+        private const val ITEM_EXTENSION = "net.neoforged.neoforge.common.extensions.IItemExtension"
+        private const val ENCHANTMENT_HOLDER = "net.minecraft.core.Holder<net.minecraft.world.item.enchantment.Enchantment>"
         const val LIVING_ENTITY = "net.minecraft.world.entity.LivingEntity"
         const val PLAYER = "net.minecraft.world.entity.player.Player"
         const val LOCAL_PLAYER = "net.minecraft.client.player.LocalPlayer"
@@ -82,6 +84,7 @@ internal class Neo2612ItemInterfaces(
     private var slotLookups = 0
     private var abilityUsed = false
     private var flight = false
+    private var flightDefaults = false
 
     init {
         equipables()
@@ -114,6 +117,11 @@ internal class Neo2612ItemInterfaces(
             "Legacy item abilities",
             "Source canPerformAction bodies remain, with their stack parameter transported from ItemStack to ItemInstance. The 1.21.1 identity-backed " +
                 "axe, hoe, shovel, pickaxe and sword sets remain, including AXE_DIG, HOE_DIG, SHOVEL_DIG, PICKAXE_DIG and SWORD_DIG; shears keep the native target set."
+        ))
+        if (flightDefaults) add(ReportNote(
+            "Item extension flight",
+            "Keep default item extension predicates virtual. When only the eligibility callback is overridden, " +
+                "the inherited NeoForge 21.1 flight tick returns false. Native items use the target chest glider query."
         ))
         if (flight) add(ReportNote(
             "Legacy chest-slot flight",
@@ -305,10 +313,46 @@ internal class Neo2612ItemInterfaces(
         return uses.single()
     }
 
+    // Keep the source stack for delegates written against ItemStack. An actual
+    // stack must retain identity and mutation semantics. A template is materialized
+    // once with its count and component patch, even when referenced more than once.
+    private fun adaptItemParameter(method: MethodDeclaration) {
+        val parameter = method.getParameter(0)
+        val body = method.body.orElse(null)
+        val name = parameter.nameAsString
+        val uses = body?.findAll(NameExpr::class.java).orEmpty().filter { it.nameAsString == name }
+        val forwardsOnly = uses.all { use ->
+            val parent = use.parentNode.orElse(null) as? MethodCallExpr
+            parent != null && parent.nameAsString == method.nameAsString &&
+                parent.scope.orElse(null) is SuperExpr && parent.arguments.firstOrNull() === use
+        }
+        parameter.setType(StaticJavaParser.parseType(ITEM_INSTANCE))
+        if (body == null || forwardsOnly) return
+        val occupied = method.findAll(SimpleName::class.java).mapTo(mutableSetOf()) { it.identifier }
+        val input = generateSequence("modporterInput") { it + "_" }.first { it !in occupied }
+        parameter.setName(input)
+        body.statements.addFirst(StaticJavaParser.parseStatement("""
+            if ($input != null && !($input instanceof $ITEM_STACK) && !($input instanceof net.minecraft.world.item.ItemStackTemplate))
+                throw new IllegalArgumentException("Unsupported item instance for a legacy stack callback: " + $input.getClass());
+        """.trimIndent()))
+        body.statements.add(1, StaticJavaParser.parseStatement(
+            "$ITEM_STACK $name = $input instanceof net.minecraft.world.item.ItemStackTemplate ? " +
+                "((net.minecraft.world.item.ItemStackTemplate) $input).create() : ($ITEM_STACK) $input;"))
+    }
+
     /** 1.21.1 ItemAbility callbacks keep their bodies and exact identity-backed action sets. */
     private fun abilities() {
-        for (method in units.flatMap { it.findAll(MethodDeclaration::class.java) }.filter { it.nameAsString == "canPerformAction" && it.parameters.size == 2 }) {
+        for (method in units.flatMap { it.findAll(MethodDeclaration::class.java) }.filter {
+            it.nameAsString in setOf("canPerformAction", "getEnchantmentLevel") && it.parameters.size == 2 && !it.isStatic
+        }) {
             val signature = methodSignature(method)
+            if (method.nameAsString == "getEnchantmentLevel") {
+                if (signature != ("int" to listOf(ITEM_STACK, ENCHANTMENT_HOLDER))) continue
+                val owner = method.findAncestor(ClassOrInterfaceDeclaration::class.java).orElseThrow()
+                val parents = ancestry(owner)
+                if (ITEM in parents || ITEM_EXTENSION in parents) add(unit(method)) { adaptItemParameter(method) }
+                continue
+            }
             val looksLegacy = method.getParameter(0).type.asString().substringAfterLast('.') == "ItemStack" &&
                 method.getParameter(1).type.asString().substringAfterLast('.') == "ItemAbility"
             if (signature == null) {
@@ -317,13 +361,16 @@ internal class Neo2612ItemInterfaces(
             }
             if (signature.second != listOf(ITEM_STACK, ITEM_ABILITY) || signature.first != "boolean") continue
             val owner = method.findAncestor(ClassOrInterfaceDeclaration::class.java).orElseThrow()
-            require(ITEM in ancestry(owner)) { "canPerformAction source callback is not owned by an Item: $method" }
+            val parents = ancestry(owner)
+            require(ITEM in parents || ITEM_EXTENSION in parents) {
+                "canPerformAction source callback is not owned by an Item or IItemExtension: $method"
+            }
             val replacements = abilitySets(method) + abilityConstants(method)
             val sourceUnit = unit(method)
             helpers += "LegacyItemAbilities"
             abilityUsed = true
             add(sourceUnit) {
-                method.getParameter(0).setType(StaticJavaParser.parseType(ITEM_INSTANCE))
+                adaptItemParameter(method)
                 for ((reference, field) in replacements) reference.replace(
                     StaticJavaParser.parseExpression<Expression>("$helperPackage.LegacyItemAbilities.$field")
                 )
@@ -389,7 +436,31 @@ internal class Neo2612ItemInterfaces(
                 "Duplicate source elytra callback in ${owner.nameAsString}: ${method.nameAsString}"
             }
         }
-        val pairs = byOwner.map { (owner, methods) ->
+        val pairs = byOwner.mapNotNull { (owner, methods) ->
+            if (owner.isInterface && ITEM_EXTENSION in ancestry(owner)) {
+                val predicate = methods["canElytraFly"]
+                require(predicate != null && predicate.isDefault && predicate.body.isPresent &&
+                    methods.values.all { it.isDefault && it.body.isPresent }) {
+                    "Item extension flight requires a concrete default eligibility callback: ${owner.nameAsString}"
+                }
+                val missingTick = "elytraFlightTick" !in methods
+                if (missingTick) {
+                    val sources = owner.resolve().allAncestors.filter { type ->
+                        type.typeDeclaration.orElseThrow().declaredMethods.any { it.name == "elytraFlightTick" &&
+                            it.numberOfParams == 3 && it.getParam(0).type.describe() == ITEM_STACK &&
+                            it.getParam(1).type.describe() == LIVING_ENTITY && it.getParam(2).type.describe() == "int" }
+                    }.map { it.qualifiedName }.toSet()
+                    require(sources == setOf(ITEM_EXTENSION)) { "Ambiguous inherited flight tick: $sources" }
+                }
+                helpers += setOf("LegacyElytraItem", "LegacyElytraFlight")
+                addLate(unit(owner)) {
+                    val marker = "$helperPackage.LegacyElytraItem" + if (missingTick) ".InheritedTick" else ""
+                    if (owner.extendedTypes.none { it.toString() == marker }) owner.addExtendedType(marker)
+                }
+                flightDefaults = true
+                flight = true
+                return@mapNotNull null
+            }
             require(methods.keys == setOf("canElytraFly", "elytraFlightTick")) {
                 "Source elytra item needs both 1.21.1 callbacks: ${owner.fullyQualifiedName.orElse(owner.nameAsString)}"
             }
@@ -463,6 +534,46 @@ internal class Neo2612ItemInterfaces(
 
     /** Existing source flight mixins: bind their removed call/descriptor and prove ordering with generated fallbacks. */
     private fun flightCallSites() {
+        for (source in units) {
+            val calls = source.findAll(MethodCallExpr::class.java)
+            for (call in calls) {
+                if (call.nameAsString != "canElytraFly" || call.arguments.size != 1) continue
+                val receiver = call.scope.orElse(null) ?: continue
+                if (runCatching { receiver.calculateResolvedType().describe() }.getOrNull() != ITEM_STACK ||
+                    runCatching { call.resolve().declaringType().qualifiedName }.getOrNull() != ITEM_STACK_EXTENSION) continue
+                helpers += "LegacyGliderQuery"
+                add(source) {
+                    val original = call.scope.orElseThrow()
+                    call.setScope(StaticJavaParser.parseExpression("$helperPackage.LegacyGliderQuery"))
+                    call.arguments.addFirst(original)
+                }
+            }
+            // Preserve the source short circuit and exact last-durability test.
+            for (call in calls) {
+                if (call.nameAsString != "isFlyEnabled" || call.arguments.size != 1) continue
+                val stack = call.getArgument(0) as? NameExpr ?: continue
+                val predicate = call.parentNode.orElse(null) as? BinaryExpr ?: continue
+                if (predicate.operator != BinaryExpr.Operator.AND || predicate.right !== call) continue
+                val test = predicate.left as? InstanceOfExpr ?: continue
+                val item = test.expression as? MethodCallExpr ?: continue
+                val elytra = "net.minecraft.world.item.ElytraItem"
+                if (test.pattern.isPresent || item.nameAsString != "getItem" || !item.arguments.isEmpty() ||
+                    item.scope.orElse(null)?.toString() != stack.nameAsString ||
+                    runCatching { test.type.resolve().describe() }.getOrNull() != elytra ||
+                    runCatching { call.resolve().declaringType().qualifiedName }.getOrNull() != elytra ||
+                    runCatching { stack.calculateResolvedType().describe() }.getOrNull() != ITEM_STACK) continue
+                add(source) {
+                    check(predicate.replace(StaticJavaParser.parseExpression<Expression>(
+                        "$stack.has(net.minecraft.core.component.DataComponents.GLIDER) && " +
+                            "$stack.getDamageValue() < $stack.getMaxDamage() - 1")))
+                }
+                addLate(source) {
+                    if (source.findAll(ClassOrInterfaceType::class.java).none { it.nameAsString == "ElytraItem" } &&
+                        source.findAll(NameExpr::class.java).none { it.nameAsString == "ElytraItem" })
+                        source.imports.removeIf { it.nameAsString == elytra }
+                }
+            }
+        }
         val oldTargets = units.flatMap { it.findAll(StringLiteralExpr::class.java) }.filter { it.value == OLD_LOCAL_FLIGHT_TARGET }
         for (literal in oldTargets) {
             val method = literal.findAncestor(MethodDeclaration::class.java).orElseThrow()

@@ -237,17 +237,27 @@ For the full success gate, prefer:
 
 ## Current Benchmark Targets
 
-| Target | Provider | Notes |
-|--------|----------|-------|
-| ConstructionWand | `git` | Required baseline target |
-| InstantWorldMirror | `git` | Public benchmark target from `CrabMods/InstantWorldMirror` branch `1.20.1` |
-| HotBath | `git` | Public benchmark target from `CrabMods/hotBath` branch `1.20.1`; publishes a temporary benchmark jar for dependents |
-| ShowerCore | `git` | Public benchmark target from `CrabMods/ShowerCore` branch `1.20.1`; depends on `hotbath`, whose dependency jar is staged automatically |
-| Sakura Mod | `git` | Public benchmark target from upstream `0999312/Sakura_mod` branch `1.20.1` with broad API coverage |
-| Twilight Forest | `git` | Public large-mod target from official `TeamTwilight/twilightforest` branch `1.20.1`; compare failures against their official `1.21.1` branch |
-| The Aether | `git` | Public large-mod target from official `The-Aether-Team/The-Aether` branch `1.20.1-develop` |
-| Beyond the Veil | `git` | Public large-mod target from `valeriotor/Beyond-The-Veil` branch `1.20` |
-| Radios, LeaningTower, VillagerTourism, ping_system | `missing` | Known future targets; skipped unless strict mode is enabled |
+Synced from `src/test/resources/benchmarks/real-mods.tsv`:
+
+<!-- modporter:auto:benchmark-targets:start -->
+| Target | Provider | Source / Pin | Required | Dependencies |
+| --- | --- | --- | --- | --- |
+| ConstructionWand | `git` | `Theta-Dev/ConstructionWand@bc64f11a` | yes | — |
+| InstantWorldMirror | `git` | `crabsatellite/InstantWorldMirror@eeeafdb6` | yes | — |
+| HotBath | `git` | `crabsatellite/hotBath@7d284519` | yes | — |
+| ShowerCore | `git` | `crabsatellite/ShowerCore@2f17206e` | yes | `hotbath` |
+| Sakura Mod | `git` | `0999312/Sakura_mod@0201301e` | yes | — |
+| Twilight Forest | `git` | `TeamTwilight/twilightforest@1bc3a4c2` | yes | — |
+| The Aether | `git` | `The-Aether-Team/The-Aether@2f0be3a5` | yes | — |
+| Beyond the Veil | `git` | `valeriotor/Beyond-The-Veil@f86887c1` | yes | — |
+| StarMeowCraft | `git` | `rawchickenNEG/StarMeowCraft@77c9f63b` | yes | — |
+| Create | `snapshot` | SHA-256 `d6a7482014bf…` | yes | — |
+| WorldEdit | `prepared-worldedit` | `EngineHub/WorldEdit@b04ab0e2` | yes | — |
+| Radios | `missing` | Known future target (skipped unless strict mode is enabled) | no | — |
+| LeaningTower | `missing` | Known future target (skipped unless strict mode is enabled) | no | — |
+| VillagerTourism | `missing` | Known future target (skipped unless strict mode is enabled) | no | — |
+| ping_system | `missing` | Known future target (skipped unless strict mode is enabled) | no | — |
+<!-- modporter:auto:benchmark-targets:end -->
 
 The intended iteration loop is:
 
@@ -286,6 +296,14 @@ such as the original resources, a matching baseline log with identical content,
 or the pinned game assets. A namespace or a matching substring alone cannot
 establish origin. Crashes, incomplete interactions, missing registrations and
 failed runtime assertions remain failures regardless of origin.
+
+For a warning in an isolated upstream GameTest, both game logs must contain
+one matching warning in the same single-test batch. The full logger, server
+thread, message and all result values must agree. Only an unsigned time ID
+with a literal prefix in the identical test method can vary. The audit keeps
+both log locations, the source digests and the successful native test report.
+The final verifier reads that evidence again. A failed or skipped test cannot
+use this exception.
 
 For an external client dependency diagnostic, run the same pinned dependencies
 with a different zero-item target in an isolated client session. Set
@@ -389,11 +407,23 @@ archive set and recorded build steps. If native datagen changed staged resources
 the direct archive must reproduce the earlier source digest. Every integration
 profile still requires its own matching runtime evidence and final verification.
 
+For a native strict case copied into another working directory, a cache miss
+also checks earlier sealed projects with the same candidate JAR and profile.
+Only the local project prefix and elapsed resolution timings may differ in
+the source SDK inventory. Both raw inventory hashes must match their own
+provenance. The runner compares ordered artifact hashes, loader, source sets
+and resolution limits, reconstructs the previous project digest and checks
+the sealed acceptance again. Missing evidence or a different JVM configuration
+prevents this reuse.
+
 The 26.1.2 candidate build collects diagnostics in one Gradle invocation with
 `--continue`. A failed non-core check may be attributed to the 1.21.1 input
 only after a successful upstream assembly and reproduction of the same
 failure. For tests, both runs must report the same failed cases, exceptions,
-assertion sites and suite counts. An upstream test compilation failure cannot
+assertion sites and suite counts. When the conversion exposes ModDevGradle's
+main classpath to unit tests, the comparison runs the unchanged input tests
+with the input's own main classpath. The proof records the module, the
+candidate build script and the Gradle hook. An upstream test compilation failure cannot
 explain a failing test in the migrated project. The strict receipt retains the
 original logs and their hashes. Reuse checks the proof again. These exceptions
 do not waive any required runtime scenario or gameplay observation.

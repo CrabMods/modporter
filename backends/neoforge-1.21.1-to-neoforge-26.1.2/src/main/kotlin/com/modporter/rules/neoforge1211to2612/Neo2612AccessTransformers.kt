@@ -408,6 +408,10 @@ internal object Neo2612AccessTransformers {
         val owner26 = mapClass(owner, source, evidence)
         if (target == null || target == "*" || target == "*()") return Mapped(owner26, target, evidence)
         val canonical = owner.replace('$', '.')
+        if (canonical == Neo2612ServerPlayerShoulders.PLAYER && target in Neo2612ServerPlayerShoulders.descriptors) {
+            evidence += "$canonical.$target moved with shoulder NBT to ServerPlayer"
+            return Mapped(Neo2612ServerPlayerShoulders.SERVER, target, evidence)
+        }
         if ('(' in target) {
             val name = target.substringBefore('(')
             val descriptor = target.substring(target.indexOf('('))

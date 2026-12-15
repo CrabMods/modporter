@@ -24,6 +24,81 @@ class AstTransformTest {
     }
 
     @Test
+    fun `custom pack providers target singular JSON registries without touching recipe subfolders`() {
+        val root = createTestFile("Outputs.java", """
+            package com.example;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraft.data.PackOutput;
+            import net.minecraft.data.DataProvider;
+            class Outputs implements DataProvider {
+                private final PackOutput output;
+                private final Other other;
+                void write(ResourceLocation id, ResourceLocation second) {
+                    this.output.getOutputFolder().resolve("data/" + id.getNamespace() + "/recipes/nested/" + id.getPath() + ".json");
+                    this.output.getOutputFolder().resolve("data/" + id.getNamespace() + "/loot_tables/" + id.getPath() + ".json");
+                    this.output.getOutputFolder().resolve("data/" + id.getNamespace() + "/advancement/recipes/" + id.getPath() + ".json");
+                    this.output.getOutputFolder().resolve("assets/" + id.getNamespace() + "/recipes/asset/" + id.getPath() + ".json");
+                    this.output.getOutputFolder().resolve("data/" + id.getNamespace() + "/recipes/other/" + second.getPath() + ".json");
+                    this.other.getOutputFolder().resolve("data/" + id.getNamespace() + "/recipes/foreign/" + id.getPath() + ".json");
+                    String hint = "/recipes/tooltip/";
+                }
+            }
+        """.trimIndent())
+        val path = root.resolve("src/main/java/com/example/Outputs.java")
+        val pass = AstTransformPass(MappingDatabase.loadDefault())
+        val before = path.readText()
+        val preview = pass.analyze(root)
+        assertTrue(before == path.readText())
+        val result = pass.apply(root)
+        assertTrue(result.errors.isEmpty() && preview.changes == result.changes)
+        assertTrue(result.changes.count { it.ruleId == "ast-pack-output-registry-path" } == 2)
+        val after = path.readText()
+        for (text in listOf("/recipe/nested/", "/loot_table/", "/advancement/recipes/", "/recipes/asset/",
+            "/recipes/other/", "/recipes/foreign/", "/recipes/tooltip/")) assertTrue(text in after, after)
+        assertTrue(pass.apply(root).changes.isEmpty())
+    }
+
+    @Test
+    fun `ResourceLocation texture renames are exact and scoped to vanilla namespaces`() {
+        val root = createTestFile("Textures.java", """
+            package com.example;
+            import net.minecraft.resources.ResourceLocation;
+            class Textures {
+                void models(String ns) {
+                    var a = new ResourceLocation("block/grass");
+                    var b = new ResourceLocation("minecraft", "block/grass");
+                    var c = ResourceLocation.parse("minecraft:block/grass");
+                    var d = ResourceLocation.withDefaultNamespace("block/grass");
+                    var e = ResourceLocation.fromNamespaceAndPath("other", "block/grass");
+                    var f = ResourceLocation.parse("other:block/grass");
+                    var g = ResourceLocation.parse("minecraft:block/grass_block");
+                    var h = ResourceLocation.fromNamespaceAndPath(ns, "block/grass");
+                    String text = "block/grass";
+                    var i = Other.parse("block/grass");
+                }
+            }
+        """.trimIndent())
+        val pass = AstTransformPass(MappingDatabase.loadDefault())
+        val file = root.resolve("src/main/java/com/example/Textures.java")
+        val initial = file.readText()
+        val plan = pass.analyze(root)
+        assertTrue(file.readText() == initial)
+        val result = pass.apply(root)
+        assertTrue(plan.changes == result.changes && result.errors.isEmpty())
+        assertTrue(result.changes.count { it.ruleId == "ast-rl-block-texture" } == 4)
+        val output = file.readText()
+        assertTrue("ResourceLocation.parse(\"block/short_grass\")" in output)
+        assertTrue("ResourceLocation.fromNamespaceAndPath(\"minecraft\", \"block/short_grass\")" in output)
+        assertTrue("ResourceLocation.parse(\"minecraft:block/short_grass\")" in output)
+        assertTrue("ResourceLocation.withDefaultNamespace(\"block/short_grass\")" in output)
+        for (marker in listOf("\"other\", \"block/grass\"", "\"other:block/grass\"", "\"minecraft:block/grass_block\"",
+            "ns, \"block/grass\"", "String text = \"block/grass\"", "Other.parse(\"block/grass\")")) {
+            assertTrue(marker in output, output)
+        }
+        assertTrue(pass.apply(root).changes.isEmpty())
+    }
+
+    @Test
     fun `ResourceLocation two-arg constructor transformed to fromNamespaceAndPath`() {
         val projectDir = createTestFile("TestRL.java", """
             package com.example;

@@ -2639,6 +2639,26 @@ if ($Lane -eq 'gametest') {
     }
 }
 
+if ($Lane -eq 'gametest' -and $null -ne $expectedUpstream -and $null -ne $nativeTestReport -and
+    $nativeTestReport.passed -and @($findings | Where-Object { $_.severity -eq 'warning' }).Count -gt 0) {
+    $pythonExe = (Get-Command $(if ($IsWindows) { 'python' } else { 'python3' }) -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    $proofScript = Join-Path $PSScriptRoot '../../../../scripts/verify_gametest_warnings.py'
+    $raw = & $pythonExe -B $proofScript (Split-Path -Parent $LogPath)
+    if ($LASTEXITCODE -ne 0) { throw 'GameTest upstream warning verification failed' }
+    $matchesByLine = @{}
+    foreach ($entry in ($raw | ConvertFrom-Json).matches) { $matchesByLine[[int]$entry.line] = $entry }
+    $unmatched = [Collections.Generic.List[object]]::new()
+    foreach ($finding in $findings) {
+        $number = [int]$finding.line
+        if ($matchesByLine.ContainsKey($number) -and !$finding.Contains('log') -and $finding.severity -ceq 'warning' -and
+                $matchesByLine[$number].text -ceq $finding.text) {
+            $allowed.Add($matchesByLine[$number])
+            $matchesByLine.Remove($number)
+        } else { $unmatched.Add($finding) }
+    }
+    $findings = $unmatched
+}
+
 $audit = [ordered]@{
     schemaVersion = 1
     lane = $Lane

@@ -7,7 +7,75 @@
     "twilightforest:lich_minion": "twilightforest:lich"
   },
   "summonItems": {
-    "aether:cloud_minion": "aether:cloud_staff"
+    "aether:cloud_minion": "aether:cloud_staff",
+    "create:package": "create:cardboard_package_12x10"
+  },
+  "blockUseSummons": ["create:package"],
+  "livingDrops": {
+    "create:cardboard_package_10x12": "create:package",
+    "create:cardboard_package_10x8": "create:package",
+    "create:cardboard_package_12x10": "create:package",
+    "create:cardboard_package_12x12": "create:package",
+    "create:rare_creeper_package": "create:package",
+    "create:rare_darcy_package": "create:package",
+    "create:rare_evan_package": "create:package",
+    "create:rare_jinx_package": "create:package",
+    "create:rare_kryppers_package": "create:package",
+    "create:rare_simi_package": "create:package",
+    "create:rare_starlotte_package": "create:package",
+    "create:rare_thunder_package": "create:package",
+    "create:rare_up_package": "create:package",
+    "create:rare_vector_package": "create:package"
+  },
+  "sneakPlacements": ["create:clipboard"],
+  "primedPlacements": {
+    "create:factory_gauge": "create:stock_ticker",
+    "create:track_observer": "create:track",
+    "create:track_signal": "create:track",
+    "create:track_station": "create:track"
+  },
+  "attachedPlacements": {
+    "create:metal_bracket": {"host": "create:shaft", "properties": {"axis": "z"}, "stateKey": "Bracket"},
+    "create:wooden_bracket": {"host": "create:shaft", "properties": {"axis": "z"}, "stateKey": "Bracket"}
+  },
+  "inPlacePlacements": {
+    "create:cart_assembler": {"input": "minecraft:rail", "result": "create:cart_assembler"}
+  },
+  "linkPlacements": {
+    "create:belt_connector": {
+      "anchor": "create:shaft",
+      "properties": {"axis": "z"},
+      "result": "create:belt",
+      "waitTicks": 6
+    }
+  },
+  "blockSupports": {
+    "create:andesite_tunnel": "create:horizontal_belt",
+    "create:brass_tunnel": "create:horizontal_belt",
+    "create:gantry_carriage": "create:horizontal_gantry",
+    "create:large_water_wheel": "create:vertical_axle",
+    "create:nozzle": "create:upward_fan",
+    "create:steam_engine": "create:tank",
+    "create:steam_whistle": "create:tank"
+  },
+  "supportLayouts": {
+    "create:vertical_axle": [
+      {"x": 0, "z": 0, "block": "create:shaft", "properties": {"axis": "y"}}
+    ],
+    "create:horizontal_gantry": [
+      {"x": 0, "z": 0, "block": "create:gantry_shaft", "properties": {"facing": "east"}}
+    ],
+    "create:upward_fan": [
+      {"x": 0, "z": 0, "block": "create:encased_fan", "properties": {"facing": "up"}}
+    ],
+    "create:tank": [
+      {"x": 0, "z": 0, "block": "create:fluid_tank", "properties": {}}
+    ],
+    "create:horizontal_belt": [
+      {"x": -1, "z": 0, "block": "create:belt", "properties": {"facing": "east", "slope": "horizontal", "part": "start"}},
+      {"x": 0, "z": 0, "block": "create:belt", "properties": {"facing": "east", "slope": "horizontal", "part": "middle"}},
+      {"x": 1, "z": 0, "block": "create:belt", "properties": {"facing": "east", "slope": "horizontal", "part": "end"}}
+    ]
   },
   "naturalMobs": {
     "aether:the_aether": [

@@ -13,6 +13,60 @@ spec.loader.exec_module(audit)
 from dimension_fixtures import attach
 
 
+class CanonicalBuildTests(unittest.TestCase):
+    def test_hygiene_entry_binds_both_scripts_and_requires_the_full_build(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            source, project = [Path(tmp) / folder for folder in ("source", "candidate")]
+            for root in (source, project):
+                (root / "scripts").mkdir(parents=True)
+                for path in audit.HYGIENE_ENTRY:
+                    (root / path).write_text(path, encoding="utf-8")
+            pins = {name: audit.sha(source / name) for name in audit.HYGIENE_ENTRY}
+            log = ("Source hygiene passed: no internal reports or local runtime files.\n"
+                   "> Task :check\n> Task :build\n> Task :modporterRouteArchive\nBUILD SUCCESSFUL in 1m")
+            with self.assertRaises(ValueError):
+                audit.canonical_build_evidence(project, source, log)
+            with patch.object(audit, "HYGIENE_ENTRY", pins):
+                self.assertEqual("source-hygiene-gradle", audit.canonical_build_evidence(project, source, log)["entry"])
+                for invalid in (log.split("\n", 1)[1], log.replace(":build", ":build SKIPPED"),
+                                log.replace(":check", ":check FAILED"), log.replace(":check", ":build"),
+                                log.replace(":modporterRouteArchive", ":jar"), log + "\nBUILD FAILED"):
+                    with self.assertRaises(ValueError):
+                        audit.canonical_build_evidence(project, source, invalid)
+                (source / "scripts/check_public_tree.py").write_text("changed", encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    audit.canonical_build_evidence(project, source, log)
+
+
+class SharedResourceTests(unittest.TestCase):
+    def test_shared_copy_inputs_are_complete_and_reach_direct_coverage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            resources = root / "common/src/main/resources"
+            recipe = resources / "data/demo/recipe/tool.json"
+            recipe.parent.mkdir(parents=True)
+            recipe.write_text("{}", encoding="utf-8")
+            row = dict(path=recipe.relative_to(root).as_posix(), sha256=audit.sha(recipe))
+            src = dict(sharedCompileSources=[dict(path="common/src/main/java/Tool.java")],
+                       sharedResourceSources=[row])
+            roots = audit.verified_shared_resources(root, src)
+            self.assertEqual([resources], roots)
+            self.assertIn("data/demo/recipe/tool.json", audit.source_coverage(roots, {}, lambda _: False)[2])
+            with self.assertRaisesRegex(ValueError, "not owned"):
+                audit.verified_shared_resources(root, dict(src, sharedCompileSources=[]))
+            with self.assertRaisesRegex(ValueError, "duplicated"):
+                audit.verified_shared_resources(root, dict(src, sharedResourceSources=[row, row]))
+            with self.assertRaisesRegex(ValueError, "not owned"):
+                audit.verified_shared_resources(root, dict(src, sharedResourceSources=[dict(row, path="../file")]))
+            (resources / "other.txt").write_text("another", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Incomplete"):
+                audit.verified_shared_resources(root, src)
+            recipe.write_text("changed", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "changed"):
+                audit.verified_shared_resources(root, src)
+
+
 class InheritedLogConditionTests(unittest.TestCase):
     """modporter.inherited-1211-resource-defect.v1 evidence of an allowed runtime line."""
 
@@ -502,6 +556,25 @@ class GameTestReportTests(unittest.TestCase):
 
 
 class PinnedDependencyTests(unittest.TestCase):
+    def test_overlay_proof_requires_registered_content_for_the_exact_mob_and_both_probe_modes(self):
+        loaded = [dict(modIds=[key], observedInModList=True) for key in ("jade", "theoneprobe")]
+        subject = dict(observations={"MOB/golems:golem": dict(clientLoaded=True, uuid="unique")})
+        jade = dict(uid="golems:jade_entity_provider", rows=2)
+        top = dict(uid="golems", rows=dict(NORMAL=2, EXTENDED=3))
+        for key, details in (("jade", jade), ("theoneprobe", top)):
+            proof = dict(entity="golems:golem", material="golems:coal", uuid="unique", providers={key: details})
+            def verify(value, mods=loaded):
+                return audit.verify_entity_overlays(dict(entityOverlayEvidence=value), mods, subject, [key])
+            self.assertEqual(verify(proof), proof)
+            with self.assertRaises(ValueError):
+                verify(proof, [])
+            for replacement in (dict(uuid="other"), dict(material="golems:stone"), dict(providers={}),
+                                dict(providers={key: dict(details, uid="another")}),
+                                dict(providers={key: dict(details, rows=False)}),
+                                dict(providers={key: dict(details, rows=dict(NORMAL=1, EXTENDED=0))})):
+                with self.assertRaises(ValueError):
+                    verify(dict(proof, **replacement))
+
     def test_botania_provider_requires_observed_dependencies_and_real_mana_consumption(self):
         mods = [dict(modIds=[mid], observedInModList=True) for mid in ("botania", "patchouli")]
         evidence = dict(passed=True, provider="botania:dirt_rod", manaBefore=150,
@@ -741,6 +814,18 @@ class InheritedExcludedBuildTaskTests(unittest.TestCase):
             candidate.write_text(text, encoding="utf-8")
             upstream.write_text(text.replace("file:///x", "file:///y"), encoding="utf-8")
             audit.inherited_build.compare(candidate, upstream, [":test"])
+            def missing(project, file="item.json"):
+                return text.replace("missing foo", json.dumps(
+                    f"missing {project / 'src' / 'main' / 'resources' / file} (cwd={project})")[1:-1])
+            roots = dict(candidate_root=Path(directory) / "target", source_root=Path(directory) / "input")
+            candidate.write_text(missing(roots["candidate_root"]), encoding="utf-8")
+            upstream.write_text(missing(roots["source_root"]), encoding="utf-8")
+            audit.inherited_build.compare(candidate, upstream, [":test"], **roots)
+            for changed in (missing(roots["source_root"], "other.json"), missing(Path(directory) / "foreign")):
+                upstream.write_text(changed, encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "changed failure"):
+                    audit.inherited_build.compare(candidate, upstream, [":test"], **roots)
+            candidate.write_text(text, encoding="utf-8")
             for other in [text.replace("test1", "test2"), text.replace("missing foo", "missing bar"),
                           text.replace('":test"', '":other"'), text.replace('"failed": 1', '"failed": 2'),
                           text.replace(":test FAILED", ":compileTestJava FAILED"),
@@ -750,6 +835,55 @@ class InheritedExcludedBuildTaskTests(unittest.TestCase):
                     audit.inherited_build.compare(candidate, upstream, [":test"])
             with self.assertRaisesRegex(ValueError, "distinct logs"):
                 audit.inherited_build.compare(candidate, candidate, [":test"])
+
+    def test_input_classpath_must_match_the_candidate_and_the_executed_input_test(self):
+        import json
+        with tempfile.TemporaryDirectory(prefix="modporter-input-classpath-") as directory:
+            root = Path(directory)
+            upstream = root / "input"
+            upstream.mkdir()
+            def write(path, text):
+                path.write_text(text, encoding="utf-8")
+                return audit.artifact(path)
+            hook = SCRIPTS.parent / "backends/neoforge-1.21.1-to-neoforge-26.1.2/validation/scripts/strict-failures.init.gradle"
+            rows = [{"kind": "failure", "task": ":test", "className": "Example", "name": "checksTag",
+                     "causes": [{"type": "AssertionError", "message": "missing tag", "site": "Example:8"}]},
+                    {"kind": "summary", "task": ":test", "failed": 1, "total": 3, "skipped": 0, "result": "FAILURE"}]
+            failure = ("> Task :test FAILED\n" +
+                       "".join(audit.inherited_build.MARKER + json.dumps(row) + "\n" for row in rows) +
+                       "Execution failed for task ':test'.\n> There were failing tests.\nBUILD FAILED\n")
+            proof = {"schema": audit.inherited_build.SCHEMA, "inputRoot": str(upstream), "sourceModule": ":",
+                     "inputBuildScript": write(upstream / "build.gradle", "plugins { id 'net.neoforged.moddev' }"),
+                     "assembleLog": write(root / "assemble.log", "BUILD SUCCESSFUL\n"),
+                     "probeLog": write(root / "candidate.log", failure), "tasks": [":test"],
+                     "inputTestClasspath": {"module": ":", "initScript": audit.artifact(hook),
+                                            "candidateBuildScript": write(root / "build.gradle",
+                                                                          "// modporter-test-modding-classpath\n")}}
+            export = {"projectDir": str(root), "inheritedExcludedTasks": [
+                {"path": ":test", "type": "org.gradle.api.tasks.testing.Test"}]}
+
+            def verify(prefix="MODPORTER_INPUT_TEST_CLASSPATH :\n"):
+                proof["tasksLog"] = write(root / "input.log", prefix + failure)
+                path = root / "proof.json"
+                write(path, json.dumps(proof))
+                return audit.inherited_excluded_build_tasks(export, path, "> Task :test SKIPPED\n",
+                                                            upstream, upstream, "")
+
+            self.assertEqual(verify()[0]["path"], ":test")
+            for wrong in ("", "MODPORTER_INPUT_TEST_CLASSPATH :other\n",
+                          "MODPORTER_INPUT_TEST_CLASSPATH :\n" * 2):
+                with self.assertRaisesRegex(ValueError, "recorded module"):
+                    verify(wrong)
+            export["projectDir"] = str(upstream)
+            with self.assertRaisesRegex(ValueError, "Candidate lacks"):
+                verify()
+            export["projectDir"] = str(root)
+            proof["inputTestClasspath"]["module"] = ":different"
+            with self.assertRaisesRegex(ValueError, "matching failed test"):
+                verify()
+            del proof["inputTestClasspath"]
+            with self.assertRaisesRegex(ValueError, "recorded module"):
+                verify()
 
     def test_proven_inherited_failure_passes_and_unproven_or_core_tasks_fail_closed(self):
         import json

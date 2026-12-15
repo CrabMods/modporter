@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import net.minecraft.tags.ItemTags;
+import net.minecraft.tags.TagKey;
+import net.minecraft.world.entity.npc.villager.Villager;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+
+@Mixin(Villager.class)
+abstract class LegacyVillagerPickupMixin {
+    // Keep the original profession, planting and inventory capacity checks.
+    @WrapOperation(method = "wantsToPickUp(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/item/ItemStack;)Z",
+        at = @At(value = "INVOKE", target = "Lnet/minecraft/world/item/ItemStack;is(Lnet/minecraft/tags/TagKey;)Z"),
+        require = 1, allow = 1)
+    private boolean modporter$includeWantedItems(ItemStack stack, TagKey<Item> tag, Operation<Boolean> original) {
+        return original.call(stack, tag)
+            || (tag == ItemTags.VILLAGER_PICKS_UP && @ITEM_PACKAGE@.LegacyVillagerPickup.additions.contains(stack.getItem()));
+    }
+}

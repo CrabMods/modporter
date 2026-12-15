@@ -504,7 +504,8 @@ class Neo2612ApiTypesPass(
         // Project call sites for constant-argument proofs; a method reference hides its arguments.
         val callsByName by lazy { sourceUnits.values.flatMap { it.second.findAll(MethodCallExpr::class.java) }.groupBy { it.nameAsString } }
         val projectUnits by lazy { sourceUnits.values.map { it.second } }
-        val clientEventWiring = Neo2612ClientEventWiring(projectUnits)
+        val ownedContainers by lazy { Neo2612OwnedContainers(projectUnits) }
+        val clientEventWiring = Neo2612ClientEventWiring(project, projectUnits)
         val uiResources = Neo2612UiResources()
         val clientSends by lazy { Neo2612PayloadContracts.clientOnlySends(callsByName, types()) }
         val fluidStorage = Neo2612FluidStorage(projectUnits)
@@ -653,6 +654,9 @@ class Neo2612ApiTypesPass(
         catch (failure: Exception) {
             return PassResult(name, emptyList(), errors = listOf("Cannot prove item interaction holder producers: ${failure.message}"))
         }
+        val retainedStaticHolders by lazy {
+            Neo2612ItemContracts.retainedStaticHolders(projectUnits, types(), itemRecipes.itemUseResults)
+        }
         val blockConstructors = Neo2612BlockConstructors(project, types())
         val containerOpeners = try { Neo2612ContainerOpenersContracts(project, sourceUnits.values.map { it.second }, types()) }
         catch (failure: Exception) {
@@ -691,7 +695,7 @@ class Neo2612ApiTypesPass(
         val dynamicTileRenderer = Neo2612DynamicTileRenderer(project, targetPonderPinned)
         val legacyAddresses = Neo2612LegacyAddresses(project, targetPonderPinned, mixins)
         val legacyMenuSupport = Neo2612LegacyMenuSupport(project, projectUnits, targetPonderPinned, mixins)
-        val legacyGuiFinish = Neo2612LegacyGuiFinish(project)
+        val legacyGuiFinish = Neo2612LegacyGuiFinish(project, units = projectUnits)
         val legacyGuiVisuals = Neo2612LegacyGuiVisuals(project)
         val legacyModelPreviews = Neo2612LegacyModelPreviews(project, targetPonderPinned, mixins)
         val legacyCachedBuffers = Neo2612LegacyCachedBuffers(project, targetPonderPinned)
@@ -829,6 +833,7 @@ class Neo2612ApiTypesPass(
                     val datagenOwner = linkedDatagen.owner(unit)
                     for (specification in delta.types) {
                         if (specification.outsideMixins && mixinUnit) continue
+                        if (specification.from == Neo2612EntityRendering.HUMANOID_MODEL && entityRendering.ownsNativePoseModel(unit)) continue
                         if (specification.from == Neo2612AvatarModelFlow.PLAYER_MODEL &&
                             avatarModelFlow.ownsPlayerModel(unit)) continue
                         if (!Neo2612LibraryApiSurfaces.isExternalLibraryType(specification.from, projectDeclaredTypes)) continue
@@ -1090,7 +1095,8 @@ class Neo2612ApiTypesPass(
                         if (itemRecipes.replaces(call)) continue
                         // A call that cannot be any candidate owner's method needs no resolution to be left alone.
                         val resolved = try { Neo2612Resolution.method(call, types()) } catch (failure: RuntimeException) {
-                            if (Neo2612Resolution.cannotBeOwnedBy(call, possible.map { it.owner }.toSet(), types())) continue else throw failure
+                            if (Neo2612Resolution.excludesRegistryGet(call, possible.map { it.owner to it.parameters }, types()) ||
+                                Neo2612Resolution.cannotBeOwnedBy(call, possible.map { it.owner }.toSet(), types())) continue else throw failure
                         }
                         val owner = resolved.declaringType().qualifiedName
                         val parameters = (0 until resolved.numberOfParams).map { resolved.getParam(it).type.describe() }
@@ -1286,7 +1292,9 @@ class Neo2612ApiTypesPass(
                         actions += Neo2612PayloadContracts.repairClientSends(unit, clientSends, types())
                     }
                     actions += Neo2612PropertyContracts.plan(unit, types())
-                    actions += Neo2612ExactCustomModelData.plan(unit, types())
+                    actions += Neo2612ExactCustomModelData.plan(unit, types(), projectUnits)
+                    actions += Neo2612ServerPlayerShoulders.plan(unit, types())
+                    actions += Neo2612BlockInteractionContracts.plan(unit, types())
                     actions += Neo2612Registrations.plan(unit, constructorIds, types(), projectUnits)
                     actions += Neo2612LibraryFactoryIdentities.plan(unit)
                     actions += Neo2612LibraryLifecycleStacks.plan(project, unit)
@@ -1343,7 +1351,7 @@ class Neo2612ApiTypesPass(
                     actions += legacyPackageMotion.plan(unit)
                     actions += spawnEggs.plan(project, unit, visuals)
                     spawnEggs.observeLibraryUse(project, unit, types())
-                    actions += inventories.plan(project, unit, types())
+                    actions += inventories.plan(project, unit, types(), mixins)
                     actions += inventoryTicks.plan(unit)
                     actions += entityDrops.plan(unit)
                     actions += lootTables.plan(unit)
@@ -1382,7 +1390,7 @@ class Neo2612ApiTypesPass(
                     val itemActions = Neo2612ItemContracts.plan(unit, types(), interactions.itemUse(project, unit, types()),
                         itemProducers, retainedItemProducers, useExits, itemRecipes.itemUseResults, tooltipAppenders)
                     actions += itemActions
-                    actions += Neo2612ItemContracts.retainedStaticHolders(unit, projectUnits, types(), itemRecipes.itemUseResults)
+                    actions += retainedStaticHolders[unit].orEmpty()
                     val recipeActions = recipes.plan(project, unit)
                     actions += recipeActions
                     actions += serializers.plan(unit)
@@ -1406,7 +1414,7 @@ class Neo2612ApiTypesPass(
                     actions += tags.plan(project, unit)
                     actions += legacyTagAppenders.plan(unit, tagAppenderBase)
                     actions += nbt.plan(project, unit, types(), projectUnits)
-                    actions += transfers.plan(project, unit)
+                    actions += transfers.plan(project, unit, ownedContainers)
                     actions += Neo2612Resolution.memoized {
                         fluidStorage.plan(project, unit, types(), reprintExpressions)
                     }
@@ -1644,7 +1652,7 @@ class Neo2612ApiTypesPass(
             project,
             legacyGuiFinish.generated() + legacyGuiVisuals.generated() + legacyScreenInput.generated() + legacyModelPreviews.generated() + legacyEntityHandInteraction.generated() + legacyFakePlayerFood.generated() + curiosSlots.generated() +
                 geckoPoses?.generated().orEmpty() + legacyEntityCallbacks.generated() + legacyInteractionPackets.generated() + legacyPersistence.generated() + legacyNeighborOrigins.generated() + legacyBlockParticles.generated() + legacyBlockEntityVisibility.generated() +
-                visuals?.generated(project).orEmpty() + layers.generated(project) + blockColors.generated(project, visuals?.needsBlockTints == true) + recipes.generated(project) + serializers.generated() + specialRecipes.generated() + emptyIngredients.generated() + recipeOps.generated() + recipeStacks.generated() + airLoot.generated() + particles.generated() + nbt.generated(project) + datagen.generated(project) + tags.generated(project) + transfers.generated(project) + fluidStorage.generated(project) + storage.generated(project) + outlines.generated(project) + inventories.generated(project) + inventoryTicks.generated() +
+                visuals?.generated(project).orEmpty() + layers.generated(project) + blockColors.generated(project, visuals?.needsBlockTints == true) + recipes.generated(project) + serializers.generated() + specialRecipes.generated() + emptyIngredients.generated() + recipeOps.generated() + recipeStacks.generated() + airLoot.generated() + particles.generated() + nbt.generated(project) + datagen.generated(project) + tags.generated(project) + transfers.generated(project) + fluidStorage.generated(project) + storage.generated(project) + outlines.generated(project, renderContracts.generatedLineHelper) + inventories.generated(project) + inventoryTicks.generated() +
                 interactions.generated(project) + blockEntities.generated(project) + lifecycle.generated() + blockTooltips.generated() + tooltipAppenders.generated() + blockConstructors.generated() + propertyIdentity.generated(project) + gameTests.generated() +
                 legacyMinecartRails.generated() + screens.generated(project) + guiText.generated(project) + renderState.generated(project) + blockEntityRenderers.generated() + entityRendering.generated() + livingRenderHeads.generated() + datagenRegistries.generated() + bakedModels.generated(layers, visuals?.hasColors == true, blockEntityRenderers.legacyItemModelType != null, blockEntityRenderers.submissionBuffers) + itemRecipes.generated() + repairs.generated() + guiCallsHelper(project, guiCalls, guiTint) + guiTint.generated(project) + commonSetupStacks.generated() + general.generated(project) + uiResources.generated(project) +
                 serverInternals.generated() + serverCommands.generated(project) + entityDrops.generated() + lootTables.generated() + effectCallbacks.generated() + villagerTradeFiles + tagStrings.generated() + itemCooldowns.generated() + attributeComputations.generated() + bookEnchanting.generated() + actualHurt.generated() + clientDamageAmount.generated() + itemHitTransport.generated() + mixins.javaSources(project) + library.generated(project) + armour.generated() + spawnEggs.generated(project) +
@@ -1674,6 +1682,7 @@ class Neo2612ApiTypesPass(
                 }
             }
             if (errors.isEmpty()) {
+                Neo2612SourceAssertions.plan(project, targetParser, sourceUnits, updates, changes)
                 val slotIcons = clientFluids.slotIconTextures()
                 for ((file, bytes) in slotIcons) {
                     val sha = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes))
@@ -2161,8 +2170,12 @@ class Neo2612ApiTypesPass(
                     // Neo2612ItemRecipeContracts
                     "net.minecraft.world.item.crafting.RecipeHolder", "net.minecraft.world.item.ItemStack",
                     Neo2612ExactCustomModelData.OWNER,
+                    Neo2612ViewportEvents.VIEWPORT, "ComputeFov",
+                    "getShoulderEntityLeft", "getShoulderEntityRight", "setShoulderEntityLeft", "setShoulderEntityRight",
+                    "RespawnPosAngle", "getRegistryAccess", "canSetSpawn", "startSleepInBed", "JukeboxPlayable",
                     "NativeImage", "DynamicTexture", "takeScreenshot", "getPixelRGBA", "resizeDisplay", "getRecipeBook",
-                    "ImmediateWindowHandler", "ObjectSelectionList", "AbstractSelectionList", "CycleButton",
+                    "ImmediateWindowHandler", "InputConstants", "ClipboardManager", "com.mojang.blaze3d.audio.Listener",
+                    "ObjectSelectionList", "AbstractSelectionList", "CycleButton",
                     "net.minecraft.world.item.crafting.CraftingRecipe",
                     "net.neoforged.neoforge.common.loot.LootModifier", "net.minecraft.world.food.FoodProperties",
                     "net.minecraft.world.item.crafting.Ingredient",

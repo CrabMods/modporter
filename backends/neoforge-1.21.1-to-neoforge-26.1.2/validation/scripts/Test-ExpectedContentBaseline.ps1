@@ -195,44 +195,58 @@ if (-not (Test-Path -LiteralPath $OriginalSourceRoot -PathType Container)) {
     throw "OriginalSourceRoot does not exist: $OriginalSourceRoot"
 }
 $sourceRoot = (Resolve-Path -LiteralPath $OriginalSourceRoot).Path
-$repositoryTopLevel = Invoke-ReadOnlyGitText $sourceRoot @(
-    'rev-parse', '--show-toplevel')
-$repositoryTopLevel = (Resolve-Path -LiteralPath $repositoryTopLevel).Path
-if ([IO.Path]::GetFullPath($repositoryTopLevel) -cne
-        [IO.Path]::GetFullPath($sourceRoot)) {
-    throw "OriginalSourceRoot must be the repository root: expected $repositoryTopLevel, observed $sourceRoot"
-}
-
+$archivePin = $null
 $pinnedCommit = ([string]$manifest.source.commit).ToLowerInvariant()
-$head = (Invoke-ReadOnlyGitText $sourceRoot @(
-    'rev-parse', '--verify', 'HEAD^{commit}')).ToLowerInvariant()
-if ($head -cne $pinnedCommit) {
-    throw "Original source commit mismatch: expected $pinnedCommit, observed $head"
-}
-$tree = (Invoke-ReadOnlyGitText $sourceRoot @(
-    'rev-parse', '--verify', ($pinnedCommit + '^{tree}'))).
-    ToLowerInvariant()
-$headTree = (Invoke-ReadOnlyGitText $sourceRoot @(
-    'rev-parse', '--verify', 'HEAD^{tree}')).ToLowerInvariant()
-if ($headTree -cne $tree) {
-    throw "Original source tree mismatch: expected $tree, observed $headTree"
-}
-$origin = Invoke-ReadOnlyGitText $sourceRoot @(
-    'remote', 'get-url', 'origin')
-if ((Normalize-RepositoryUrl $origin) -cne
-        (Normalize-RepositoryUrl ([string]$manifest.source.repository))) {
-    throw "Original source repository mismatch: expected $($manifest.source.repository), observed $origin"
+if ($manifest.source.Contains('archive')) {
+    $archivePin = Read-PinnedSourceArchive -Root $sourceRoot -Archive $manifest.source.archive.path -ModId $modId
+    if ($manifestEvidence.noItemRegistrations -or $manifest.derivationRule -cne 'modporter.registered-items.v1' -or
+        $archivePin.commit -cne $pinnedCommit -or $archivePin.repository -cne $manifest.source.repository -or
+        $archivePin.sha256 -cne $manifest.source.archive.sha256 -or $archivePin.tree -cne $manifest.source.archive.tree) {
+        throw 'The source archive must match the pinned tree and a positive static registration proof'
+    }
+    $tree = $archivePin.tree
+    $origin = $archivePin.repository
+} else {
+    $repositoryTopLevel = Invoke-ReadOnlyGitText $sourceRoot @(
+        'rev-parse', '--show-toplevel')
+    $repositoryTopLevel = (Resolve-Path -LiteralPath $repositoryTopLevel).Path
+    if ([IO.Path]::GetFullPath($repositoryTopLevel) -cne
+            [IO.Path]::GetFullPath($sourceRoot)) {
+        throw "OriginalSourceRoot must be the repository root: expected $repositoryTopLevel, observed $sourceRoot"
+    }
+
+    $head = (Invoke-ReadOnlyGitText $sourceRoot @(
+        'rev-parse', '--verify', 'HEAD^{commit}')).ToLowerInvariant()
+    if ($head -cne $pinnedCommit) {
+        throw "Original source commit mismatch: expected $pinnedCommit, observed $head"
+    }
+    $tree = (Invoke-ReadOnlyGitText $sourceRoot @(
+        'rev-parse', '--verify', ($pinnedCommit + '^{tree}'))).
+        ToLowerInvariant()
+    $headTree = (Invoke-ReadOnlyGitText $sourceRoot @(
+        'rev-parse', '--verify', 'HEAD^{tree}')).ToLowerInvariant()
+    if ($headTree -cne $tree) {
+        throw "Original source tree mismatch: expected $tree, observed $headTree"
+    }
+    $origin = Invoke-ReadOnlyGitText $sourceRoot @(
+        'remote', 'get-url', 'origin')
+    if ((Normalize-RepositoryUrl $origin) -cne
+            (Normalize-RepositoryUrl ([string]$manifest.source.repository))) {
+        throw "Original source repository mismatch: expected $($manifest.source.repository), observed $origin"
+    }
 }
 
 $sourceFiles = @($manifest.source.files)
 $gitPaths = @($sourceFiles | ForEach-Object {
     ([string]$_.path).Replace('\', '/')
 })
-$relevantStatus = Invoke-ReadOnlyGitText $sourceRoot (
-    @('status', '--porcelain=v1', '--untracked-files=all', '--') +
-        $gitPaths)
-if (-not [string]::IsNullOrWhiteSpace($relevantStatus)) {
-    throw "Relevant original-source derivation inputs are dirty or untracked:$([Environment]::NewLine)$relevantStatus"
+if ($null -eq $archivePin) {
+    $relevantStatus = Invoke-ReadOnlyGitText $sourceRoot (
+        @('status', '--porcelain=v1', '--untracked-files=all', '--') +
+            $gitPaths)
+    if (-not [string]::IsNullOrWhiteSpace($relevantStatus)) {
+        throw "Relevant original-source derivation inputs are dirty or untracked:$([Environment]::NewLine)$relevantStatus"
+    }
 }
 
 $sourceFileEvidence = @()
@@ -252,17 +266,27 @@ foreach ($sourceFile in $sourceFiles) {
         throw "Pinned original source file is missing: $sourcePath"
     }
 
-    $blobId = (Invoke-ReadOnlyGitText $sourceRoot @(
-        'rev-parse', '--verify',
-        ($pinnedCommit + ':' + $relativeSourcePath))).ToLowerInvariant()
-    $indexBlobId = (Invoke-ReadOnlyGitText $sourceRoot @(
-        'rev-parse', '--verify',
-        (':' + $relativeSourcePath))).ToLowerInvariant()
-    if ($indexBlobId -cne $blobId) {
-        throw "Relevant original-source index entry differs from the pinned blob: $relativeSourcePath"
-    }
+    if ($null -ne $archivePin) {
+        $record = $archivePin.files[$relativeSourcePath]
+        if ($null -eq $record -or $record.sha256 -cne $record.exportedSha256) {
+            throw "Registration evidence must match an exact Git blob: $relativeSourcePath"
+        }
+        $blobId = $record.blob
+        $blobBytes = [IO.File]::ReadAllBytes($sourcePath)
+        if ((Get-BytesSha256 $blobBytes) -cne $record.sha256) { throw 'Pinned source changed after archive verification' }
+    } else {
+        $blobId = (Invoke-ReadOnlyGitText $sourceRoot @(
+            'rev-parse', '--verify',
+            ($pinnedCommit + ':' + $relativeSourcePath))).ToLowerInvariant()
+        $indexBlobId = (Invoke-ReadOnlyGitText $sourceRoot @(
+            'rev-parse', '--verify',
+            (':' + $relativeSourcePath))).ToLowerInvariant()
+        if ($indexBlobId -cne $blobId) {
+            throw "Relevant original-source index entry differs from the pinned blob: $relativeSourcePath"
+        }
 
-    $blobBytes = Read-PinnedGitBlob $sourceRoot $blobId
+        $blobBytes = Read-PinnedGitBlob $sourceRoot $blobId
+    }
     $blobSha256 = Get-BytesSha256 $blobBytes
     $worktreeBytes = [IO.File]::ReadAllBytes($sourcePath)
     $worktreeSha256 = Get-BytesSha256 $worktreeBytes
@@ -281,17 +305,22 @@ foreach ($sourceFile in $sourceFiles) {
     } catch {
         throw "Pinned source blob is not strict UTF-8: $relativeSourcePath"
     }
-    $sourceFileEvidence += [ordered]@{
+    $entry = [ordered]@{
         path = $relativeSourcePath
         expectedSha256 = $expectedSha256
         pinnedBlobSha256 = $blobSha256
         worktreeSha256 = $worktreeSha256
         pinnedBlobId = $blobId
-        indexBlobId = $indexBlobId
         bytes = $blobBytes.Length
-        indexMatchesPinnedBlob = $true
         worktreeMatchesPinnedBlob = $true
     }
+    if ($null -ne $archivePin) {
+        $entry.archiveMatchesPinnedBlob = $true
+    } else {
+        $entry.indexBlobId = $indexBlobId
+        $entry.indexMatchesPinnedBlob = $true
+    }
+    $sourceFileEvidence += $entry
 }
 
 $derivedIds = @()
@@ -494,12 +523,8 @@ $receipt = [ordered]@{
         repository = [string]$manifest.source.repository
         observedOrigin = $origin
         commit = $pinnedCommit
-        observedHead = $head
         tree = $tree
-        observedHeadTree = $headTree
         derivation = [string]$manifest.source.derivation
-        derivationInputMode = 'exact-pinned-git-blobs'
-        gitOptionalLocksDisabled = $true
         relevantInputStatusClean = $true
         files = $sourceFileEvidence
         derivationInputsCanonicalSha256 =
@@ -513,6 +538,17 @@ $receipt = [ordered]@{
         runtimeRegistryReceipt = $runtimeReceiptEvidence
     }
     capturedAtUtc = [DateTime]::UtcNow.ToString('o')
+}
+if ($null -ne $archivePin) {
+    $receipt.originalSource.derivationInputMode = 'exact-pinned-archive-blobs'
+    $receipt.originalSource.archive = $manifest.source.archive
+    $receipt.originalSource.observedArchiveCommit = $archivePin.commit
+    $receipt.originalSource.observedArchiveTree = $archivePin.tree
+} else {
+    $receipt.originalSource.derivationInputMode = 'exact-pinned-git-blobs'
+    $receipt.originalSource.observedHead = $head
+    $receipt.originalSource.observedHeadTree = $headTree
+    $receipt.originalSource.gitOptionalLocksDisabled = $true
 }
 $receiptArtifact = Write-BaselineJsonAtomic -PathValue $OutputPath -Value $receipt
 

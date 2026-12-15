@@ -51,6 +51,11 @@ public final class LegacyTieredItems {
         return table;
     }
 
+    static boolean vanillaKind(Item item, Kind kind) {
+        Entry entry = vanilla().get(item);
+        return entry != null && entry.kind() == kind;
+    }
+
     private static boolean is(Item item, Kind kind) {
         return switch (kind) {
             case TIERED -> true;
@@ -63,8 +68,10 @@ public final class LegacyTieredItems {
 
     /** The 1.21.1 tier of [item] when it was an instance of [kind]; null when it was not or had no 1.21.1 identity. */
     public static @Nullable ToolMaterial tier(Item item, Kind kind) {
+        if (item == null) return null;
         if (item instanceof LegacyTieredItem tiered) {
-            return kind == Kind.TIERED || (kind == Kind.SWORD && item instanceof LegacySwordItem) ? tiered.getTier() : null;
+            return kind == Kind.TIERED || (kind == Kind.SWORD && item instanceof LegacySwordItem)
+                || (kind == Kind.PICKAXE && item instanceof LegacyPickaxeItem) ? tiered.getTier() : null;
         }
         ToolMaterial captured = CAPTURED.get(item);
         if (captured != null) {

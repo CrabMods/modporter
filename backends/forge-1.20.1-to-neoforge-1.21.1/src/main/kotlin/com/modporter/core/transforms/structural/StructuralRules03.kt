@@ -6173,24 +6173,36 @@ internal fun StructuralRefactorPass.migrateBaseContainerBlockEntityItemsSource(s
     ) {
         return source
     }
-    if (source.contains("protected NonNullList<ItemStack> getItems()") &&
-        source.contains("protected void setItems(NonNullList<ItemStack>")
-    ) {
-        return source
+    val unit = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.BLEEDING_EDGE))
+        .parse(source).result.orElse(null) ?: return source
+    val owner = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return source
+    if (owner.extendedTypes.singleOrNull()?.nameAsString != "BaseContainerBlockEntity") return source
+    fun inventory(type: String) = type.replace("net.minecraft.core.", "")
+        .replace("net.minecraft.world.item.", "").replace(" ", "") == "NonNullList<ItemStack>"
+    if (owner.fields.none { field -> !field.isStatic && field.variables.any {
+            it.nameAsString == "items" && inventory(it.typeAsString)
+        } }) return source
+    val hasGetter = owner.getMethodsByName("getItems").any { it.parameters.isEmpty() && inventory(it.typeAsString) }
+    val hasSetter = owner.getMethodsByName("setItems").any {
+        it.parameters.size == 1 && it.type.isVoidType && inventory(it.getParameter(0).typeAsString)
     }
-
-    val insertion = """
+    if (hasGetter && hasSetter) return source
+    val insertion = buildString {
+        if (!hasGetter) append("""
 
   @Override
   protected NonNullList<ItemStack> getItems() {
     return this.items;
   }
+""".trimEnd())
+        if (!hasSetter) append("""
 
   @Override
   protected void setItems(NonNullList<ItemStack> items) {
     this.items = items;
   }
-""".trimEnd()
+""".trimEnd())
+    }
     val anchor = Regex("""(?m)^([ \t]*)@Override\s*\r?\n[ \t]*protected\s+AbstractContainerMenu\s+createMenu\b""").find(source)
     if (anchor != null) {
         return source.substring(0, anchor.range.first) + insertion + "\n\n" + source.substring(anchor.range.first)

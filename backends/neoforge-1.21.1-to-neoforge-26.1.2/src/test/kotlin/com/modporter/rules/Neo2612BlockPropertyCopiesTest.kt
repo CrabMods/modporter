@@ -80,11 +80,14 @@ class Neo2612BlockPropertyCopiesTest {
             }
         """)
         val propertyApi=put(api,"net/minecraft/world/level/block/state/BlockBehaviour.java",properties(false))
+        put(api,"net/minecraft/world/level/block/Block.java",
+            "package net.minecraft.world.level.block; public class Block extends net.minecraft.world.level.block.state.BlockBehaviour {}")
         val file=put(source,"src/main/java/example/Copies.java","""
             package example;
             import net.minecraft.world.level.block.state.BlockBehaviour;
             import net.minecraft.world.level.block.state.BlockBehaviour.Properties;
             import net.minecraft.world.level.block.Blocks;
+            import net.minecraft.world.level.block.Block;
             import net.minecraft.world.level.material.MapColor;
             public class Copies {
                 static String order="";
@@ -101,6 +104,7 @@ class Neo2612BlockPropertyCopiesTest {
                     if(!custom.effectiveDrops().equals("fixed:empty") || !custom.effectiveDescriptionId().equals("custom"))throw new AssertionError("explicit identity override");
                     if(factory().apply(Blocks.WHEAT).color!=MapColor.PLANT || factory().apply(Blocks.OTHER).color!=MapColor.OTHER)throw new AssertionError("method reference/dynamic argument");
                     if(Other.ofFullCopy(Blocks.WHEAT)!=17)throw new AssertionError("unrelated owner");
+                    if(Block.Properties.ofFullCopy(Blocks.WHEAT).color!=MapColor.PLANT)throw new AssertionError("inherited nested type");
                 }
             }
             class Other { static int ofFullCopy(BlockBehaviour block){return 17;} }

@@ -107,18 +107,21 @@ internal class Neo2612RenderContracts(
     private val lightTextureHelper by lazy { "$pkg.LegacyLightTexture" }
     private val customDimEffectsHelper by lazy { "$pkg.LegacyCustomDimensionEffects" }
     private val skyCloudsHelper by lazy { "$pkg.LegacySkyCloudsCompat" }
+    private val rgbHelper by lazy { "com.modporter.generated.$owner.v2612.PackedRgb" }
     private val shaderHelper by lazy { "$pkg.LegacyShaderInstance" }
     private val uniformHelper by lazy { "$pkg.LegacyUniform" }
     private val registerShadersHelper by lazy { "$pkg.LegacyRegisterShadersEvent" }
     private val renderStateHelper by lazy { "$pkg.LegacyRenderStateShard" }
     private var worldUsed = false
     private var lineUsed = false
+    internal val generatedLineHelper: String? get() = if (lineUsed) lineHelper else null
     private var colorUsed = false
     private var cameraUsed = false
     private var vboUsed = false
     private var lightTextureUsed = false
     private var customDimEffectsUsed = false
     private var skyCloudsUsed = false
+    private var rgbUsed = false
     private var shaderUsed = false
     private var uniformUsed = false
     private var registerShadersUsed = false
@@ -214,6 +217,13 @@ internal class Neo2612RenderContracts(
     fun plan(unit: CompilationUnit, reprints: MutableList<Expression> = mutableListOf()): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
         planWorld(unit, actions)
+        Neo2612BlockQuadSubmissions.plan(unit)?.let { actions += it; touchedUnits += unit }
+        val primitives = Neo2612GuiPrimitives.plan(unit)
+        if (primitives.isNotEmpty()) {
+            actions += primitives
+            touchedUnits += unit
+        }
+        planGuiTextureInputs(unit, actions)
         planWeatherAndMultiStageEvents(unit, actions)
         planStageEvents(unit, actions)
         planWorldUtilities(unit, actions)
@@ -1172,14 +1182,85 @@ internal class Neo2612RenderContracts(
         }
     }
 
+    private fun planGuiTextureInputs(unit: CompilationUnit, actions: MutableList<() -> Unit>) {
+        fun field(expression: Expression) = runCatching {
+            when (expression) {
+                is NameExpr -> expression.resolve()
+                is FieldAccessExpr -> if (expression.scope is ThisExpr) expression.resolve() else null
+                else -> null
+            }?.takeIf { it.isField }?.asField()?.let { it.declaringType().qualifiedName to it.name }
+        }.getOrNull()
+        for (bind in unit.findAll(MethodCallExpr::class.java)) {
+            if (bind.nameAsString != "setShaderTexture" || bind.arguments.size != 2 ||
+                bind.getArgument(0).toString() != "0" || methodOwner(bind) != RENDER_SYSTEM) continue
+            val texture = field(bind.getArgument(1)) ?: continue
+            val stmt = bind.parentNode.orElse(null) as? ExpressionStmt ?: continue
+            val method = bind.findAncestor(MethodDeclaration::class.java).orElse(null) ?: continue
+            val body = method.body.orElse(null) ?: continue
+            if (method.nameAsString != "renderWidget" || body.statements.firstOrNull() !== stmt) continue
+            val blit = (body.statements.lastOrNull() as? ExpressionStmt)?.expression as? MethodCallExpr ?: continue
+            if (blit.nameAsString != "blit" || blit.arguments.isEmpty() || field(blit.getArgument(0)) != texture ||
+                methodOwner(blit) != "net.minecraft.client.gui.GuiGraphics" ||
+                body.findAll(MethodCallExpr::class.java).any { it !== bind && it !== blit &&
+                    it.nameAsString !in setOf("isActive", "getX", "getY", "floor") }) continue
+            // The target blit carries the same texture field as an explicit pipeline argument.
+            actions += { stmt.remove() }
+            touchedUnits += unit
+        }
+    }
+
     private fun planLineAndCamera(unit: CompilationUnit, actions: MutableList<() -> Unit>) {
-        val usedBefore = lineUsed
+        var connectedStrip = false
         val cameraBefore = cameraUsed
         for (buffer in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "getBuffer" && it.arguments.size == 1 }) {
+            val layer = buffer.getArgument(0)
+            val lines = layer is MethodCallExpr && layer.nameAsString == "lines" && layer.arguments.isEmpty() &&
+                methodOwner(layer) == OLD_RENDER_TYPE || layer is FieldAccessExpr && layer.nameAsString == "LINES" &&
+                fieldOwner(layer)?.first == OLD_RENDER_TYPE
+            if (lines &&
+                buffer.parentNode.orElse(null) is VariableDeclarator &&
+                methodOwner(buffer) in setOf(MULTI_BUFFER, "$MULTI_BUFFER.BufferSource") &&
+                unit.findAll(MethodCallExpr::class.java).any { terminal ->
+                    val color = terminal.scope.orElse(null) as? MethodCallExpr
+                    terminal.nameAsString == "setNormal" && color?.nameAsString == "setColor" &&
+                        (color.scope.orElse(null) as? MethodCallExpr)?.nameAsString == "addVertex"
+                }) {
+                // Width belongs to the selected buffer, not to every call of a shared vertex helper.
+                Neo2612LineStripUses.requireSupported(unit, buffer, types, segments = true)
+                val receiver = requireNotNull(buffer.scope.orElse(null)) { "A lines buffer needs an explicit receiver: $buffer" }
+                // This immediate shader selection has no effect on buffered lines. The
+                // target render type selects the line shader at submission time.
+                val stmt = buffer.findAncestor(ExpressionStmt::class.java).orElse(null)
+                val block = stmt?.parentNode?.orElse(null) as? BlockStmt
+                val index = block?.statements?.indexOfFirst { it === stmt } ?: -1
+                val immediate = block?.statements?.getOrNull(index - 1) as? ExpressionStmt
+                val reset = immediate?.expression as? MethodCallExpr
+                val neutral = reset != null && reset.nameAsString == "setShaderColor" && reset.arguments.size == 4 &&
+                    reset.arguments.all { it is DoubleLiteralExpr && it.asDouble() == 1.0 } && methodOwner(reset) == RENDER_SYSTEM
+                val previous = if (neutral) block?.statements?.getOrNull(index - 2) as? ExpressionStmt else immediate
+                val shader = previous?.expression as? MethodCallExpr
+                if (block != null && previous != null && shader != null && shader.nameAsString == "setShader" &&
+                    shader.arguments.singleOrNull()?.toString() == "GameRenderer::getPositionColorShader" &&
+                    methodOwner(shader) == RENDER_SYSTEM &&
+                    block.findAll(MethodCallExpr::class.java).none { it.nameAsString == "drawWithShader" }) {
+                    actions += { previous.remove() }
+                }
+                lineUsed = true
+                touchedUnits += unit
+                actions += {
+                    buffer.setScope(StaticJavaParser.parseExpression(lineHelper))
+                    buffer.setName("segments")
+                    buffer.arguments.clear()
+                    buffer.addArgument(receiver)
+                }
+                report += ReportNote("Line segments", "Preserve independent RenderType.lines endpoints with the native window-scaled vertex width")
+                continue
+            }
+            val lineStrip = layer as? MethodCallExpr ?: continue
             if (methodOwner(buffer) != MULTI_BUFFER) continue
-            val lineStrip = buffer.getArgument(0) as? MethodCallExpr ?: continue
             if (lineStrip.nameAsString != "lineStrip" || lineStrip.arguments.isNotEmpty() || methodOwner(lineStrip) != OLD_RENDER_TYPE) continue
             Neo2612LineStripUses.requireSupported(unit, buffer, types)
+            connectedStrip = true
             val receiver = buffer.scope.orElse(null) ?: throw IllegalArgumentException("RenderType.lineStrip buffer has no MultiBufferSource receiver: $buffer")
             lineUsed = true
             actions += {
@@ -1206,7 +1287,7 @@ internal class Neo2612RenderContracts(
                 camera.addArgument(dispatcher)
             }
         }
-        if (!usedBefore && lineUsed) report += ReportNote("Fishing lines", "1.21.1 lineStrip vertices become adjacent target LINES segments with exact window-scaled width; target BufferBuilder expands each logical endpoint pair to four physical vertices")
+        if (connectedStrip) report += ReportNote("Fishing lines", "1.21.1 lineStrip vertices become adjacent target LINES segments with exact window-scaled width; target BufferBuilder expands each logical endpoint pair to four physical vertices")
         if (!cameraBefore && cameraUsed) report += ReportNote("Camera near plane",
             "The legacy point query retains the source window aspect, global option FOV, fixed 0.05F distance and evaluation order; it does not use the target projection size or near distance. " +
                 "Result identity escapes and project camera callback collisions refuse. Source Camera.java sha256 3f3d37289e5cef1cf23f6c913f13a381fd478bae2fab71f2bba38d5c6690187e; " +
@@ -2198,12 +2279,11 @@ internal class Neo2612RenderContracts(
                         if (call.parentNode.isPresent) call.setName("blockPosition")
                     }
                 }
-                "fromRGB24" -> if (call.arguments.size == 1 &&
-                    (methodOwner(call) == "net.minecraft.world.phys.Vec3" || call.scope.orElse(null)?.toString() == "Vec3")
-                ) {
-                    skyCloudsUsed = true; touchedUnits += unit
+                "fromRGB24" -> if (call.arguments.size == 1 && methodOwner(call) == "net.minecraft.world.phys.Vec3") {
+                    // Registry codecs also decode colours on the dedicated server.
+                    rgbUsed = true; touchedUnits += unit
                     actions += {
-                        if (call.parentNode.isPresent) call.setScope(StaticJavaParser.parseExpression(skyCloudsHelper))
+                        if (call.parentNode.isPresent) call.setScope(StaticJavaParser.parseExpression(rgbHelper))
                     }
                 }
                 "getStarBrightness" -> if (call.arguments.size == 1 && methodOwner(call) == clientLevelFqn) {
@@ -2358,16 +2438,17 @@ internal class Neo2612RenderContracts(
     fun generated(): Map<Path, String> {
         if (!worldUsed && !lineUsed && !colorUsed && !cameraUsed && !vboUsed &&
             !lightTextureUsed && !customDimEffectsUsed && !skyCloudsUsed && !shaderUsed && !uniformUsed &&
-            !registerShadersUsed && !renderStateShardUsed
+            !registerShadersUsed && !renderStateShardUsed && !rgbUsed
         ) return emptyMap()
         val result = linkedMapOf<Path, String>()
-        fun template(name: String): String {
+        fun template(name: String, packageName: String = pkg): String {
             var txt = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/$name.java.template"))
-                .bufferedReader().use { it.readText() }.replace("@PACKAGE@", pkg)
+                .bufferedReader().use { it.readText() }.replace("@PACKAGE@", packageName)
             if (modId != null) txt = txt.replace("@MODID@", modId)
             return txt
         }
         val root = project.resolve("src/main/java/${pkg.replace('.', '/')}")
+        if (rgbUsed) result[root.parent.resolve("PackedRgb.java")] = template("PackedRgb", rgbHelper.substringBeforeLast('.'))
         if (worldUsed || shaderUsed) {
             val id = requireNotNull(modId) { "Immediate world render pipelines need a literal owning mod_id" }
             result[root.resolve("LegacyWorldGeometry.java")] = template("LegacyWorldGeometry").replace("@MODID@", id)
@@ -2375,7 +2456,13 @@ internal class Neo2612RenderContracts(
         if (lineUsed) result[root.resolve("LegacyLineStrips.java")] = template("LegacyLineStrips")
         if (colorUsed) result[root.resolve("LegacyRenderColors.java")] = template("LegacyRenderColors")
         if (cameraUsed) result[root.resolve("LegacyCameraPlane.java")] = template("LegacyCameraPlane")
-        if (vboUsed || skyCloudsUsed) result[root.resolve("LegacyVertexBuffer.java")] = template("LegacyVertexBuffer")
+        if (vboUsed || skyCloudsUsed) {
+            // The sky/cloud helper itself calls the legacy disc bridge even when no source
+            // file names a VertexBuffer. Keep the required access tied to the emitted class.
+            widenings.record(project, Neo2612AccessWidenings.Entry(
+                SKY_RENDERER_AT, "1.21.1 LevelRenderer.skyBuffer/darkBuffer draw via SkyRenderer"))
+            result[root.resolve("LegacyVertexBuffer.java")] = template("LegacyVertexBuffer")
+        }
         if (lightTextureUsed || customDimEffectsUsed) result[root.resolve("LegacyLightTexture.java")] = template("LegacyLightTexture")
         if (customDimEffectsUsed) result[root.resolve("LegacyCustomDimensionEffects.java")] = template("LegacyCustomDimensionEffects")
         if (skyCloudsUsed) result[root.resolve("LegacySkyCloudsCompat.java")] = template("LegacySkyCloudsCompat")

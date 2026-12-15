@@ -37,7 +37,7 @@ public final class LegacyItemUseResults {
         }
     }
 
-    /** The 1.21.1 InteractionResultHolder<ItemStack> of an item use, as a project consumer reads it ({@link #use}). */
+    /** The 1.21.1 {@code InteractionResultHolder<ItemStack>} of an item use, as a project consumer reads it ({@link #use}). */
     public static final class Holder {
         private final InteractionResult result;
         private final ItemStack object;

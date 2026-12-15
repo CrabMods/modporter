@@ -600,9 +600,9 @@ internal fun StructuralRefactorPass.migrateLegacyWorldGenRegionStructureManagerA
             changes.add(Change(
                 file = javaFile,
                 line = 0,
-                description = "Replace obsolete WorldGenRegion structureManager accessor calls with the public level structure manager API",
+                description = "Bind the public structure manager to the original world generation region",
                 before = "((${accessor.simpleName}) receiver).${accessor.methodName}()",
-                after = "receiver.getLevel().structureManager()",
+                after = "region.getLevel().structureManager().forWorldGenRegion(region)",
                 confidence = Confidence.HIGH,
                 ruleId = "struct-worldgenregion-structuremanager-accessor-call"
             ))
@@ -622,7 +622,7 @@ internal fun StructuralRefactorPass.migrateLegacyWorldGenRegionStructureManagerA
             line = 0,
             description = "Remove obsolete WorldGenRegion structureManager accessor mixin after call sites use public API",
             before = "@Accessor(\"structureManager\")",
-            after = "WorldGenRegion#getLevel().structureManager()",
+            after = "region.getLevel().structureManager().forWorldGenRegion(region)",
             confidence = Confidence.HIGH,
             ruleId = "struct-worldgenregion-structuremanager-accessor-remove"
         ))
@@ -658,11 +658,15 @@ internal fun StructuralRefactorPass.rewriteWorldGenRegionStructureManagerAccesso
     accessorSimpleName: String,
     methodName: String
 ): String {
+    if (accessorSimpleName !in source || methodName !in source) return source
+    // The removed 1.20.1 field was constructed with forWorldGenRegion(this).
+    // A bare ServerLevel manager reads a different chunk view during placement.
+    val helper = generateSequence("modporterRegionStructures") { it + "_" }.first { it !in source }
     var result = source
     var cursor = 0
     val castPrefix = Regex("""\(\(\s*${Regex.escape(accessorSimpleName)}\s*\)""")
     while (true) {
-        val match = castPrefix.find(result, cursor) ?: break
+        val match = castPrefix.find(maskJavaCommentsAndLiterals(result), cursor) ?: break
         val receiverStart = match.range.last + 1
         val receiverEnd = findAccessorCastReceiverEnd(result, receiverStart)
         if (receiverEnd < 0) {
@@ -680,12 +684,22 @@ internal fun StructuralRefactorPass.rewriteWorldGenRegionStructureManagerAccesso
             cursor = receiverEnd + 1
             continue
         }
-        val replacement = "${chainableReceiverExpression(receiver)}.getLevel().structureManager()"
+        val replacement = "$helper($receiver)"
         val replaceEnd = receiverEnd + 1 + methodCall.range.last + 1
         result = result.substring(0, match.range.first) + replacement + result.substring(replaceEnd)
         cursor = match.range.first + replacement.length
     }
-    return result
+    if (result == source) return source
+    val parsed = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.BLEEDING_EDGE)).parse(result)
+    require(parsed.isSuccessful && parsed.result.orElseThrow().types.singleOrNull() is ClassOrInterfaceDeclaration) {
+        "Cannot bind the world generation region helper to one enclosing type"
+    }
+    return insertBeforeLastClassBrace(result, """
+        private static net.minecraft.world.level.StructureManager $helper(java.lang.Object receiver) {
+            net.minecraft.server.level.WorldGenRegion region = (net.minecraft.server.level.WorldGenRegion) receiver;
+            return region.getLevel().structureManager().forWorldGenRegion(region);
+        }
+    """.trimIndent().prependIndent("    "))
 }
 
 internal fun StructuralRefactorPass.findAccessorCastReceiverEnd(source: String, receiverStart: Int): Int {
@@ -1506,9 +1520,9 @@ internal fun StructuralRefactorPass.migrateCustomEntityCapabilities(
                 it.modIdExpression != null && !levelCapabilitySpecs.containsKey(it.fieldName)
         }
         val levelCapabilities = levelCapabilitySpecs.values.toList()
-        val attachmentCapabilitiesPresent = entityAttachmentCapabilities.isNotEmpty() || levelCapabilities.isNotEmpty()
-        if (entityCapabilities.isEmpty() && entityAttachmentCapabilities.isEmpty() && levelCapabilities.isEmpty()) continue
-        val attachmentRegisterModRef = if (attachmentCapabilitiesPresent) {
+        val existingAttachments = entityAttachmentCapabilities.isNotEmpty() || levelCapabilities.isNotEmpty()
+        if (entityCapabilities.isEmpty() && !existingAttachments) continue
+        val attachmentRegisterModRef = if (existingAttachments) {
             attachmentRegisterModIdExpression(
                 capabilityFile,
                 levelCapabilities,
@@ -1516,7 +1530,7 @@ internal fun StructuralRefactorPass.migrateCustomEntityCapabilities(
                 errors
             ) ?: continue
         } else {
-            null
+            "${entityCapabilities.first().apiType}.ID.getNamespace()"
         }
 
         entityCapabilityNames.addAll(entityCapabilities.map { it.fieldName })
@@ -1551,7 +1565,7 @@ internal fun StructuralRefactorPass.migrateCustomEntityCapabilities(
                 """public\s+static\s+final\s+Capability<\s*${Regex.escape(capability.apiType)}\s*>\s+${Regex.escape(capability.fieldName)}\s*=\s*CapabilityManager\.get\s*\(\s*new\s+CapabilityToken<>\s*\(\s*\)\s*\{\s*}\s*\)\s*;"""
             ).replace(modified, replacement)
         }
-        if (attachmentCapabilitiesPresent && !modified.contains("DeferredRegister<AttachmentType<?>> ATTACHMENT_TYPES")) {
+        if (!modified.contains("DeferredRegister<AttachmentType<?>> ATTACHMENT_TYPES")) {
             val firstField = Regex("""(?m)^[ \t]*public\s+static\s+final\s+(?:Supplier<AttachmentType<[^>]+>>|EntityCapability<[^;]+>)\s+[A-Za-z_$][\w$]*\s*=""")
                 .find(modified)
             val registerField = """
@@ -1569,7 +1583,7 @@ internal fun StructuralRefactorPass.migrateCustomEntityCapabilities(
         } else {
             removeRegisterCapabilitiesEventMethod(modified)
         }
-        if (attachmentCapabilitiesPresent && !modified.contains("registerAttachments(IEventBus")) {
+        if (!modified.contains("registerAttachments(IEventBus")) {
             modified = insertBeforeLastClassBrace(modified, """
 
 	public static void registerAttachments(IEventBus modEventBus) {
@@ -1603,9 +1617,6 @@ internal fun StructuralRefactorPass.migrateCustomEntityCapabilities(
             ""
         )
         if (entityCapabilities.isNotEmpty()) {
-            modified = addImportIfMissing(modified, "java.util.Collections")
-            modified = addImportIfMissing(modified, "java.util.Map")
-            modified = addImportIfMissing(modified, "java.util.WeakHashMap")
             modified = addImportIfMissing(modified, "net.minecraft.core.Direction")
             modified = addImportIfMissing(modified, "net.minecraft.core.registries.BuiltInRegistries")
             modified = addImportIfMissing(modified, "net.minecraft.world.entity.EntityType")
@@ -1614,26 +1625,17 @@ internal fun StructuralRefactorPass.migrateCustomEntityCapabilities(
                 entityKindImport(entityKind)?.let { modified = addImportIfMissing(modified, it) }
             }
         }
-        if (levelCapabilities.isNotEmpty()) {
-            modified = addImportIfMissing(modified, "java.util.function.Supplier")
-            modified = addImportIfMissing(modified, "net.minecraft.world.level.Level")
-            modified = addImportIfMissing(modified, "net.neoforged.bus.api.IEventBus")
-            modified = addImportIfMissing(modified, "net.neoforged.neoforge.attachment.AttachmentType")
-            modified = addImportIfMissing(modified, "net.neoforged.neoforge.registries.DeferredRegister")
-            modified = addImportIfMissing(modified, "net.neoforged.neoforge.registries.NeoForgeRegistries")
-        }
+        if (levelCapabilities.isNotEmpty()) modified = addImportIfMissing(modified, "net.minecraft.world.level.Level")
         if (entityCapabilities.isNotEmpty()) {
             modified = addImportIfMissing(modified, "net.neoforged.neoforge.capabilities.RegisterCapabilitiesEvent")
         }
-        if (attachmentCapabilitiesPresent) {
-            modified = addImportIfMissing(modified, "java.util.function.Supplier")
-            modified = addImportIfMissing(modified, "net.neoforged.bus.api.IEventBus")
-            modified = addImportIfMissing(modified, "net.neoforged.neoforge.attachment.AttachmentType")
-            modified = addImportIfMissing(modified, "net.neoforged.neoforge.registries.DeferredRegister")
-            modified = addImportIfMissing(modified, "net.neoforged.neoforge.registries.NeoForgeRegistries")
-            for (entityKind in entityAttachmentCapabilities.map { it.entityKind }.toSet()) {
-                entityKindImport(entityKind)?.let { modified = addImportIfMissing(modified, it) }
-            }
+        modified = addImportIfMissing(modified, "java.util.function.Supplier")
+        modified = addImportIfMissing(modified, "net.neoforged.bus.api.IEventBus")
+        modified = addImportIfMissing(modified, "net.neoforged.neoforge.attachment.AttachmentType")
+        modified = addImportIfMissing(modified, "net.neoforged.neoforge.registries.DeferredRegister")
+        modified = addImportIfMissing(modified, "net.neoforged.neoforge.registries.NeoForgeRegistries")
+        for (entityKind in entityAttachmentCapabilities.map { it.entityKind }.toSet()) {
+            entityKindImport(entityKind)?.let { modified = addImportIfMissing(modified, it) }
         }
         modified = removeUnusedImportsBySimpleNamePattern(
             modified,
@@ -1728,7 +1730,7 @@ internal fun StructuralRefactorPass.migrateCustomEntityCapabilities(
             changes.add(Change(
                 file = mainClass,
                 line = 1,
-                description = "Register migrated level capability attachments on the mod event bus",
+                description = "Register migrated capability attachments on the mod event bus",
                 before = "AttachCapabilitiesEvent<Level>",
                 after = "$ownerClass.registerAttachments($busName)",
                 confidence = Confidence.HIGH,
@@ -1923,50 +1925,40 @@ internal fun StructuralRefactorPass.replaceRegisterCapabilitiesMethod(source: St
 }
 
 internal fun StructuralRefactorPass.renderEntityCapabilityRegisterMethod(capabilities: List<LegacyEntityCapability>): String {
-    val caches = capabilities.joinToString(System.lineSeparator()) { capability ->
-        "    private static final Map<Entity, ${capability.apiType}> ${capability.fieldName}_CACHE = Collections.synchronizedMap(new WeakHashMap<>());"
+    // Entity.equals/hashCode use the network ID. A global entity map can return the
+    // integrated server's handler to its client counterpart (and leak the holder).
+    // A non-serializing attachment has exactly the lifetime of that physical entity.
+    val attachments = capabilities.joinToString(System.lineSeparator()) { capability ->
+        val field = capability.fieldName
+        val api = capability.apiType
+        val implementation = capability.implementationType ?: api
+        val entity = "((${capability.entityKind}) holder)"
+        val constructor = if (capability.constructorArgFromEntity) "new $implementation($entity)" else "new $implementation()"
+        val initialize = if (capability.setsEntity && !capability.constructorArgFromEntity)
+            "            capability.setEntity($entity);${System.lineSeparator()}" else ""
+        """
+    private static final Supplier<AttachmentType<$api>> ${field}_STATE = ATTACHMENT_TYPES.register(
+        "modporter/entity/" + $field.name().getNamespace() + "/" + $field.name().getPath(),
+        () -> AttachmentType.<$api>builder(holder -> {
+            $implementation capability = $constructor;
+${initialize}            return capability;
+        }).build());
+""".trimEnd()
     }
     val registrations = capabilities.joinToString(System.lineSeparator()) { capability ->
         "            event.registerEntity(${capability.fieldName}, (EntityType) entityType, (entity, side) -> getOrCreate${capability.fieldName}(entity));"
     }
     val helpers = capabilities.joinToString(System.lineSeparator() + System.lineSeparator()) { capability ->
-        val implementation = capability.implementationType ?: capability.apiType
-        val entityVariable = capability.entityVariableName
-        val guard = when (capability.entityKind) {
-            "Entity" -> ""
-            else -> "if (!(entity instanceof ${capability.entityKind} $entityVariable)) return null;"
-        }
-        val constructor = if (capability.constructorArgFromEntity) {
-            "new $implementation($entityVariable)"
-        } else {
-            "new $implementation()"
-        }
-        val setEntityArg = when {
-            capability.constructorArgFromEntity -> null
-            capability.entityKind == "Entity" -> "entity"
-            else -> entityVariable
-        }
-        val setEntity = if (capability.setsEntity && setEntityArg != null) {
-            "            capability.setEntity($setEntityArg);${System.lineSeparator()}"
-        } else {
-            ""
-        }
-        val guardLine = if (guard.isBlank()) {
-            ""
-        } else {
-            "        $guard${System.lineSeparator()}"
-        }
+        val guard = if (capability.entityKind == "Entity") "" else
+            "        if (!(entity instanceof ${capability.entityKind})) return null;${System.lineSeparator()}"
         """
     private static ${capability.apiType} getOrCreate${capability.fieldName}(Entity entity) {
-$guardLine        return ${capability.fieldName}_CACHE.computeIfAbsent(entity, key -> {
-            $implementation capability = $constructor;
-$setEntity            return capability;
-        });
+${guard}        return entity.getData(${capability.fieldName}_STATE.get());
     }
 """.trimEnd()
     }
     return """
-$caches
+$attachments
 
     @SuppressWarnings({"unchecked", "rawtypes"})
     public static void registerCapabilities(RegisterCapabilitiesEvent event) {
@@ -6206,6 +6198,11 @@ internal fun StructuralRefactorPass.migrateTransparentBlockBeaconSource(source: 
 }
 
 internal fun StructuralRefactorPass.migrateLegacyPlantApiSource(source: String): String {
+    LegacyPlantables.simpleSurvival(source)?.let { return it }
+    // Leave an unsupported implementation intact for the project-level diagnostic.
+    if ("IPlantable" in source && Regex("""\bimplements\b[^{;]*\bIPlantable\b""").containsMatchIn(maskJavaCommentsAndLiterals(source))) {
+        return source
+    }
     var result = source
     result = Regex("""(?m)^[ \t]*(?://.*)?PlantType removed in NeoForge 1\.21[^\r\n]*\r?\n""")
         .replace(result, "")

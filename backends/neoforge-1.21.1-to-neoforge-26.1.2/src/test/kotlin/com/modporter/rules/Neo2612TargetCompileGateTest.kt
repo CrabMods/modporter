@@ -235,6 +235,54 @@ class Neo2612TargetCompileGateTest {
         assertEquals(listOf("-source", "21", "-target", "21"), legacy.take(4))
     }
 
+    @Test fun `shared resources use the selected loader copy inputs and retain the original module`() {
+        val root = temp.resolve("packaged").createDirectories()
+        val loader = root.resolve("loader").createDirectories()
+        val java = root.resolve("common/src/main/java").createDirectories()
+        val tree = java.resolveSibling("resources").createDirectories()
+        val json = """{"type":"minecraft:crafting_shaped","pattern":["ps"],"key":{"p":{"item":"minecraft:paper"},"s":{"tag":"minecraft:wooden_slabs"}},"result":{"id":"sample:test"}}"""
+        val recipe = put(tree, "data/sample/recipe/sample.json", json)
+        val ignored = put(root, "fabric/src/main/resources/data/sample/recipe/sample.json", json)
+        val text = put(tree, "notes.txt", "Keep this file.")
+        fun selected(vararg files: Path) = com.modporter.platforms.neoforge.sharedResourceRoots(root, listOf(java), files.toList())
+        assertTrue(selected(ignored).isEmpty())
+        assertFailsWith<IllegalArgumentException> { selected(recipe) }
+        val roots = selected(recipe, text, ignored)
+        assertEquals(listOf(tree), roots)
+        val context = MigrationEngine.context(MigrationRoutes.planner.plan(PlatformCoordinate("neoforge", "1.21.1"),
+            PlatformCoordinate("neoforge", "26.1.2")), allowExperimental = true)
+        val pass = com.modporter.rules.neoforge1211to2612.Neo2612ResourcesPass(context, sharedResources = { roots })
+        val preview = pass.analyze(loader)
+        assertTrue(preview.errors.isEmpty(), preview.errors.joinToString())
+        assertEquals(json, recipe.readText())
+        val result = pass.apply(loader)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        assertTrue(result.changes.any { it.file == recipe })
+        assertContains(recipe.readText(), "\"#minecraft:wooden_slabs\"")
+        assertFalse("\"item\"" in recipe.readText())
+        assertEquals("Keep this file.", text.readText())
+        assertEquals(json, ignored.readText())
+        assertEquals(0, pass.apply(loader).changeCount)
+    }
+
+    @Test fun `only whole in-build Java trees from the selected compile task join migration`() {
+        val root = temp.resolve("multi").createDirectories()
+        val mod = root.resolve("loader").createDirectories()
+        val main = mod.resolve("src/main/java").createDirectories()
+        val shared = root.resolve("common/src/main/java").createDirectories()
+        val other = root.resolve("sibling/src/main/java").createDirectories()
+        other.resolve("Ignored.java").writeText("class Ignored {}")
+        val first = shared.resolve("A.java").also { it.writeText("class A {}") }
+        val second = shared.resolve("B.java").also { it.writeText("class B {}") }
+        val external = temp.resolve("outside/src/main/java").createDirectories()
+            .resolve("Foreign.java").also { it.writeText("class Foreign {}") }
+        fun roots(vararg files: Path) = com.modporter.platforms.neoforge.sharedCompileRoots(root, mod, listOf(main), files.toList())
+        assertEquals(listOf(shared), roots(second, first))
+        assertEquals(emptyList(), roots())
+        assertFailsWith<IllegalArgumentException> { roots(first) }
+        assertFailsWith<IllegalArgumentException> { roots(external) }
+    }
+
     @Test fun `compile inputs resolve from the build root for the mod module and only this run's record is accepted`() {
         val root = temp.resolve("worldedit").createDirectories()
         root.resolve("settings.gradle.kts").writeText("include(\"worldedit-core\", \"worldedit-forge\")\n")
@@ -245,6 +293,15 @@ class Neo2612TargetCompileGateTest {
         assertEquals(root.toAbsolutePath().normalize(), invocation.directory().toPath())
         assertTrue(Neo2612TargetCompileInputs.TASK in command && command.none { it.endsWith(":" + Neo2612TargetCompileInputs.TASK) }, command.joinToString(" "))
         assertTrue("-Dmodporter.targetCompileProject=${module.toAbsolutePath().normalize()}" in command && "-Dmodporter.targetCompileNonce=n1" in command)
+        val manifest = root.resolve(".modporter/source-sdk/classpath-current.json")
+        manifest.parent.createDirectories()
+        val javaRoot = module.resolve("src/main/java").toAbsolutePath().toString().replace('\\', '/')
+        manifest.writeText("""{"project":":worldedit-forge","sourceRoots":["$javaRoot"]}""")
+        val scoped = Neo2612TargetCompileInputs.invocation(module, temp.resolve("i.gradle"), temp.resolve("o.json"), "n2", temp.resolve("jdk"), true).command()
+        assertTrue(":worldedit-forge:${Neo2612TargetCompileInputs.TASK}" in scoped && "--configure-on-demand" in scoped, scoped.toString())
+        manifest.writeText("""{"project":":different","sourceRoots":["$javaRoot"]}""")
+        val mismatch = Neo2612TargetCompileInputs.invocation(module, temp.resolve("i.gradle"), temp.resolve("o.json"), "n3", temp.resolve("jdk"), true).command()
+        assertTrue(Neo2612TargetCompileInputs.TASK in mismatch && "--configure-on-demand" !in mismatch, mismatch.toString())
         val java = Path.of(System.getProperty("java.home"))
         fun record(dir: Path, nonce: String) = kotlinx.serialization.json.buildJsonObject {
             put("schema", kotlinx.serialization.json.JsonPrimitive(Neo2612TargetCompileInputs.SCHEMA)); put("nonce", kotlinx.serialization.json.JsonPrimitive(nonce))

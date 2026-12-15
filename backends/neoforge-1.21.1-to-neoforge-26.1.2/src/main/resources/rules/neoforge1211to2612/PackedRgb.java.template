@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.phys.Vec3;
+
+/** Shared colour decoding for data, server logic and client rendering. */
+public final class PackedRgb {
+    private PackedRgb() {}
+
+    public static Vec3 fromRGB24(int packed) {
+        return new Vec3(((packed >>> 16) & 255) / 255.0, ((packed >>> 8) & 255) / 255.0, (packed & 255) / 255.0);
+    }
+}

@@ -1748,10 +1748,18 @@ class RealModBenchmarkTest {
         assertTrue(harness.readText().contains("package com.modporter.generated.resmod.benchmark;"))
         assertTrue(harness.readText().contains("Creative tab browse complete"))
         assertTrue(harness.readText().contains("dimensions.tick(minecraft)"))
+        assertTrue(harness.readText().contains("LegacyMuseumGate.tick(minecraft,"))
+        assertTrue(harness.readText().contains("ChecklistExhibitWidget"))
+        assertTrue(harness.readText().contains("super.renderItem(stack, x, y);"))
         assertTrue(harness.readText().contains("content.tick(minecraft)"))
         assertTrue(harness.readText().contains("InteractionKeyMappingTriggered"))
         assertTrue(harness.readText().contains("abstract class ModPorterContentGate"))
         assertTrue(harness.readText().contains("abstract class ModPorterDimensionGate"))
+        assertTrue(harness.readText().contains("event.getScreen() instanceof TitleScreen && Minecraft.getInstance().getOverlay() == null"))
+        val title = RuntimeLogPolicy.clientStart(true).readyChecks.single { it.label.startsWith("title screen rendered") }
+        assertTrue(title.patterns.none { it.containsMatchIn("Sound engine started") })
+        assertTrue(title.patterns.single().containsMatchIn("[ModPorterBenchmark] TITLE_RENDERED"))
+        assertTrue(RuntimeLogPolicy.clientWorld(true, 60L).readyChecks.none { it.label == title.label })
         // only a mod with no registered items may finish without a tab of its own
         assertTrue(harness.readText().contains(".anyMatch(key -> key.getNamespace().equals(modId));"))
         assertTrue(harness.readText().contains("tabContainsNamespace(tab, modId)"))
@@ -2871,6 +2879,15 @@ class RealModBenchmarkTest {
                 dataGeneration.check.passedOrNotRun && artifactPublish.passedOrNotRun &&
                 runServer.passedOrNotRun && runGameTestServer.passedOrNotRun && options.runClient) {
                 stageClientRuntime(projectDir = modDir)
+                // Observe the actual title screen. Audio may start before resource
+                // loading and client-side class preparation have finished.
+                val titlePackage = benchmarkHarnessPackage(modDir)
+                val harness = modDir.resolve("src/main/java/${titlePackage.replace('.', '/')}")
+                    .resolve(StrictSpawnValidationContract.GENERIC_HARNESS_FILE)
+                val titleSource = LegacyDimensionVisits.clientSource(clientWorldHarnessSource(titlePackage))
+                require(!harness.exists() || harness.readText() == titleSource) { "Existing client harness differs: $harness" }
+                harness.parent.createDirectories()
+                if (!harness.exists()) harness.writeText(titleSource)
                 runClient = runRuntimeGradleTask(
                     outputDir,
                     reportsDir,
@@ -5436,7 +5453,12 @@ class RealModBenchmarkTest {
             else null
         val evidenceCache = RuntimeLogEvidenceCache(projectDir, inputSourceDir)
         val verifiedVanillaSounds by lazy { LegacyVanillaSoundOmissions.verifiedEvents(lines) }
-        val appliedCuriosConfigs by lazy { LegacyCuriosRefmapEvidence.appliedConfigs(lines) }
+        val refmapProofs by lazy {
+            val title = logFile.fileName.toString()
+            val server = if (title.endsWith("-runClient.log"))
+                logFile.resolveSibling(title.removeSuffix("-runClient.log") + "-runServer.log") else null
+            LegacyUpstreamRefmapEvidence.verifiedConfigs(lines, listOfNotNull(projectDir, inputSourceDir), server)
+        }
         var clientShutdownStarted = false
         lines.forEachIndexed { index, line ->
             if (line.contains("[minecraft/Minecraft]: Stopping!")) {
@@ -5454,9 +5476,9 @@ class RealModBenchmarkTest {
                 }
                 val issue = knownVanillaSound?.let {
                     RuntimeLogIssue("pinned 1.21.1 vanilla asset omission (minecraft:$it)")
-                } ?: LegacyCuriosRefmapEvidence.configName(trimmed)
-                    ?.takeIf { warning && !fatal && it in appliedCuriosConfigs }
-                    ?.let { RuntimeLogIssue("pinned upstream Curios refmap omission ($it, mixin application recorded)") }
+                } ?: LegacyUpstreamRefmapEvidence.configName(trimmed)
+                    ?.takeIf { warning && !fatal && projectDir != null && inputSourceDir != null }
+                    ?.let { refmapProofs[it]?.let { detail -> RuntimeLogIssue(detail) } }
                     ?: flywheelJarJarEvidence?.allowedIssueAt(index)
                     ?.let { RuntimeLogIssue(it) }
                     ?: classifyRuntimeLogIssue(lines, index, evidenceCache)
@@ -7914,7 +7936,8 @@ class RealModBenchmarkTest {
 
             fun clientStart(failOnWarnings: Boolean): RuntimeLogPolicy =
                 RuntimeLogPolicy(
-                    readyChecks = clientStartChecks,
+                    readyChecks = clientStartChecks + RuntimeMarkerCheck("title screen rendered without loading overlay",
+                        listOf(Regex("""\[ModPorterBenchmark] TITLE_RENDERED\b"""))),
                     terminateAfterReady = true,
                     requireZeroExit = false,
                     failOnWarnings = failOnWarnings
@@ -8071,6 +8094,7 @@ class RealModBenchmarkTest {
                 private static boolean attempted;
                 private static int ticks;
                 private static int titleTicks;
+                private static boolean titleRendered;
                 private static int confirmTicks;
                 private static String lastWaitingScreen = "";
                 private static BrowseState browseState = BrowseState.WAITING_FOR_WORLD;
@@ -8106,9 +8130,22 @@ class RealModBenchmarkTest {
                 }
 
                 @SubscribeEvent
+                public static void onTitleRendered(net.neoforged.neoforge.client.event.ScreenEvent.Render.Post event) {
+                    if (!titleRendered && System.getProperty("modporter.benchmark.clientWorld", "").isBlank()
+                            && event.getScreen() instanceof TitleScreen && Minecraft.getInstance().getOverlay() == null) {
+                        titleRendered = true;
+                        System.out.println("[ModPorterBenchmark] TITLE_RENDERED");
+                    }
+                }
+
+                @SubscribeEvent
                 public static void onClientTick(ClientTickEvent.Post event) {
                     String world = System.getProperty("modporter.benchmark.clientWorld");
                     if (world == null || world.isBlank()) {
+                        Minecraft client = Minecraft.getInstance();
+                        if (!titleRendered && client.screen != null && client.getOverlay() == null) {
+                            dismissInitialScreen(client.screen);
+                        }
                         return;
                     }
 
@@ -8179,6 +8216,7 @@ class RealModBenchmarkTest {
                         }
                         if (dimensions == null && minecraft.screen != null) return;
                         if (dimensions == null) dimensions = new LegacyDimensionGate();
+                        if (!LegacyMuseumGate.tick(minecraft, System.getProperty("modporter.benchmark.modId"))) return;
                         if (!dimensions.tick(minecraft)) return;
                         if (content == null) content = new LegacyContentGate(System.getProperty("modporter.benchmark.modId"));
                         if (!content.tick(minecraft)) return;

@@ -76,6 +76,8 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
                          val receiver: String? = null) : Root
         /** A compound only mod code writes item data into (NeoForge persistent data, item custom data, project data in this process). */
         data class Owned(val text: String) : Root
+        /** First parameter of a bound SavedData.Factory deserializer consumed by vanilla storage. */
+        data class SavedInput(val holder: ClassOrInterfaceDeclaration) : Root
         /** A compound 26.1.2 vanilla code just wrote. */
         data class Vanilla(val text: String) : Root
         /** Packet or contraption capture transports the tag of the same project-owned holder. */
@@ -176,7 +178,11 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
                 val direct = if (shape == Shape.ITEM && implied == null) {
                     freshItemCompound(compound, read, types) ?: pairedItemKey(compound, read, types)
                 } else null
-                direct ?: merge(trace(compound, types, emptySet()).map { root(it, implied, shape, types, 0) }, read)
+                direct ?: run {
+                    val paths = trace(compound, types, emptySet())
+                    val fallback = if (shape == Shape.HANDLER && implied == null) rootHandlerFallback(paths, types) else null
+                    merge(paths.map { if (fallback != null && it.path.isEmpty()) fallback else root(it, implied, shape, types, 0) }, read)
+                }
             }
         } catch (failure: Unproven) {
             if (shape == Shape.FLUID) throw IllegalArgumentException("$FLUID_CHANGED: ${site(project, unit, read)} has no proven fluid data provenance: ${failure.message}")
@@ -479,6 +485,9 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
                 }
                 is LambdaExpr -> {
                     // `list.forEach(entry -> ...)` or `list.stream()...map(entry -> ...)` over a ListTag: the parameter is each element.
+                    savedFactoryOwner(owner, declaration, types)?.let { holder ->
+                        return listOf(Trace(Root.SavedInput(holder), emptyList()))
+                    }
                     val attached = attachedItemInput(owner, types)
                     if (attached != null) {
                         trace(attached, types, next).map { it + Step.AttachedItem }
@@ -749,6 +758,31 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
         return null
     }
 
+    private fun savedFactoryOwner(lambda: LambdaExpr, parameter: Parameter, types: TypeSolver): ClassOrInterfaceDeclaration? {
+        if (lambda.parameters.size != 2 || lambda.parameters[0] !== parameter) return null
+        val factory = lambda.parentNode.orElse(null) as? ObjectCreationExpr ?: return null
+        if (factory.arguments.size !in 2..3 || factory.getArgument(1) !== lambda || factory.anonymousClassBody.isPresent) return null
+        val constructor = runCatching { factory.resolve() }.getOrNull() ?: return null
+        if (constructor.declaringType().qualifiedName != "$SAVED_DATA.Factory") return null
+        val read = factory.parentNode.orElse(null) as? MethodCallExpr ?: return null
+        if (read.nameAsString !in setOf("computeIfAbsent", "get") || read.arguments.size != 2 ||
+            read.getArgument(0) !== factory) return null
+        val method = sourceCall(read, types) ?: return null
+        if (method.declaringType().qualifiedName != "net.minecraft.world.level.storage.DimensionDataStorage") return null
+        val holder = lambda.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: return null
+        val name = holder.fullyQualifiedName.orElse(null) ?: return null
+        if (!runCatching { isA(holder.resolve(), SAVED_DATA) }.getOrDefault(false)) return null
+        val loaded = (lambda.expressionBody.orElse(null) as? MethodCallExpr) ?: return null
+        val deserializer = sourceCall(loaded, types) ?: return null
+        if (!deserializer.isStatic || deserializer.declaringType().qualifiedName != name ||
+            deserializer.returnType.describe() != name) return null
+        // Only allow direct, unmodified forwarding of the compound. Every caller and
+        // the matching item writer must independently satisfy the normal proof.
+        if (loaded.arguments.none { it is NameExpr && declaration(it) === parameter }) return null
+        if (lambda.findAll(AssignExpr::class.java).isNotEmpty()) return null
+        return holder
+    }
+
     /**
      * The pinned Catnip IntAttached#read sends the Item compound to its decoder in both SDKs. Bind the Ejector's
      * matched list before using that contract: its entries are only produced by IntAttached.withZero and read.
@@ -855,6 +889,9 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
         is Root.BlockEntityData -> Proof(Mode.RUNTIME, "block entity data of `${root.stack}` (written by its type's own writer); " +
             blockEntityClasses(trace.path, implied) + "; " + writers(trace.path, implied, shape, types, required = false), root.stack)
         is Root.Owned -> Proof(Mode.LEGACY, "${root.text}; ${writers(trace.path, implied, shape, types)}")
+        is Root.SavedInput -> Proof(Mode.LEGACY,
+            "the ${root.holder.nameAsString} SavedData.Factory deserializer; " +
+                writers(trace.path, implied, shape, types, holder = root.holder))
         is Root.Param -> param(root, trace.path, implied, shape, types, depth)
         // The port's marked save reads as written, and an empty compound (or one below it) as the empty stack, whatever an
         // unmarked compound is taken for.
@@ -1598,6 +1635,42 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
         return writer === holder
     }
 
+    /**
+     * Old saves can store the handler directly on the block entity, while the
+     * current writer stores a nested handler. Only the root list "Items" feeds
+     * the legacy stack parser. Prove the nested path separately as usual.
+     */
+    private fun rootHandlerFallback(paths: List<Trace>, types: TypeSolver): Proof? {
+        val direct = paths.singleOrNull { it.path.isEmpty() } ?: return null
+        val parameter = direct.root as? Root.Param ?: return null
+        val reader = parameter.method as? MethodDeclaration ?: return null
+        if (paths.size != 2 || parameter.index != 0 || parameter.receiver != null ||
+            reader.nameAsString != "loadAdditional" || reader.isStatic) return null
+        val other = paths.single { it !== direct }
+        val key = other.path.singleOrNull() as? Step.Key ?: return null
+        if (other.root != parameter || !key.compoundOnly || key.name == "Items") return null
+        val holder = reader.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return null
+        if (runCatching { reader.parameters.map { it.type.resolve().describe() } }.getOrNull() != listOf(COMPOUND, PROVIDER) ||
+            !runCatching { isA(holder.resolve(), BLOCK_ENTITY) }.getOrDefault(false)) return null
+        val writer = writerMethod(holder, "saveAdditional") ?: return null
+        if (writer.parameters.size != 2) return null
+        val output = writer.getParameter(0)
+        var nested = false
+        for (use in writer.findAll(NameExpr::class.java).filter { it.nameAsString == output.nameAsString }) {
+            val call = use.parentNode.orElse(null) as? MethodCallExpr ?: return null
+            if (call.scope.orElse(null) is SuperExpr && call.nameAsString == "saveAdditional" &&
+                call.arguments.firstOrNull() === use) continue
+            if (call.scope.orElse(null) !== use || !call.nameAsString.startsWith("put") || call.arguments.size != 2) return null
+            val name = constant(call.getArgument(0)) ?: return null
+            if (name == key.name && boundMethod(call, "put", 2, COMPOUND, types) &&
+                marks(call.getArgument(1), Value.HANDLER, types)) nested = true
+        }
+        if (!nested) return null
+        val vanilla = superclassKeys(holder, "saveAdditional", emptyList(), "Items")
+        val project = writers(emptyList(), "Items", Shape.ITEM_LIST, types, required = false, holder = holder)
+        return Proof(Mode.LEGACY, "root handler fallback before the nested \"${key.name}\" writer; $vanilla; $project")
+    }
+
     private fun readsRecipesSection(read: MethodCallExpr, compound: Expression): Boolean {
         if (read.nameAsString != "deserializeNBT") return false
         val call = when (compound) {
@@ -1968,7 +2041,8 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
         val method = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: return false
         val owner = method.declaringType().qualifiedName
         if (!attached && (owner == INVENTORY && call.nameAsString == "save" && call.arguments.size == 1 ||
-            owner == ENDER_CHEST && call.nameAsString == "createTag")) return true
+            owner in setOf(ENDER_CHEST, "net.minecraft.world.SimpleContainer") &&
+                call.nameAsString == "createTag" && method.numberOfParams == 1 && method.getParam(0).type.erasure().describe() == PROVIDER)) return true
         // Both 1.21.1 helpers put the result of the callback directly into the list. Only a proven stack save marks it.
         val parameters = (0 until method.numberOfParams).map { method.getParam(it).type.erasure().describe() }
         val writer = owner == CATNIP_NBT_HELPER && method.isStatic && call.nameAsString == "writeCompoundList" &&
@@ -2250,6 +2324,7 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
             "net.minecraft.world.entity.LivingEntity" to setOf("equipment"),
             "net.minecraft.world.entity.Mob" to setOf("equipment"),
             "net.minecraft.world.entity.PathfinderMob" to setOf("equipment"),
+            "net.minecraft.world.entity.animal.IronGolem" to setOf("equipment"),
             "net.minecraft.world.entity.monster.Monster" to setOf("equipment"),
             "net.minecraft.world.entity.AgeableMob" to setOf("equipment"),
             "net.minecraft.world.entity.animal.Animal" to setOf("equipment"),
@@ -2272,6 +2347,8 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
             ENTITY to "Entity.java saveWithoutId writes no item data",
             "net.minecraft.world.entity.LivingEntity" to "LivingEntity.java:768-770 \"equipment\"",
             "net.minecraft.world.entity.Mob" to "LivingEntity.java:768-770 \"equipment\"; Mob.java:378-394 writes no item data",
+            "net.minecraft.world.entity.animal.IronGolem" to "LivingEntity stores equipment. AbstractGolem has no writer and " +
+                "26.1.2 animal/golem/IronGolem.java:145-149 adds creation and anger state only.",
             "net.minecraft.world.entity.PathfinderMob" to "LivingEntity.java:768-770 \"equipment\"",
             "net.minecraft.world.entity.monster.Monster" to "LivingEntity.java:768-770 \"equipment\"",
             "net.minecraft.world.entity.AgeableMob" to "LivingEntity.java:768-770 \"equipment\"; AgeableMob.java:161-166 writes no item data",

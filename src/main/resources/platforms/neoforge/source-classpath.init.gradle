@@ -5,6 +5,14 @@ allprojects { sourceProject ->
         tasks.register('modporterSourceClasspath') {
             notCompatibleWithConfigurationCache('Source inventory queries the live project and resolved artifact graph')
             dependsOn(sourceSets.main.compileClasspath)
+            // Some buildSrc conventions supply the namespace only during resource
+            // processing. Ask the selected loader's task for the actual descriptor.
+            def descriptorPath = 'META-INF/neoforge.mods.toml'
+            def descriptor = sourceProject.file("src/main/resources/$descriptorPath")
+            def needDescriptor = descriptor.isFile() &&
+                    !sourceProject.hasProperty('mod_id') && !sourceProject.hasProperty('modid') &&
+                    (descriptor.getText('UTF-8') =~ /(?m)^\s*modId\s*=\s*"\$\{[a-zA-Z_][a-zA-Z_0-9]*}"/).find()
+            if (needDescriptor) dependsOn(sourceSets.main.processResourcesTaskName)
             def destination = providers.systemProperty('modporter.sourceClasspathOutput')
             outputs.file(destination)
             doLast {
@@ -25,6 +33,27 @@ allprojects { sourceProject ->
                 } else {
                     def resolved = classpathConfiguration.resolvedConfiguration.resolvedArtifacts*.moduleVersion*.id
                             .findAll { it.name == 'neoforge' && it.group in ['net.neoforged', 'ng_dummy_ng.net.neoforged'] }*.version.unique()
+                    // Architectury Loom consumes neoForge separately. Its main compile classpath
+                    // contains a remapped net.minecraft module rather than the original loader.
+                    // Require both the explicit coordinate and a matching named, resolved module.
+                    if (sourceProject.pluginManager.hasPlugin('dev.architectury.loom')) {
+                        def loomLoader = configurations.findByName('neoForge')
+                        def loomDeclared = loomLoader == null ? [] : loomLoader.allDependencies
+                                .findAll { it.group == 'net.neoforged' && it.name == 'neoforge' }*.version.unique()
+                        if (!loomDeclared.isEmpty()) {
+                            def named = classpathConfiguration.resolvedConfiguration.resolvedArtifacts.findAll {
+                                it.moduleVersion.id.group == 'net.minecraft' &&
+                                    it.moduleVersion.id.name ==~ /neoforge-.+-minecraft-(merged|client|server)(?:-[0-9a-f]{10})?/ &&
+                                    paths.contains(it.file.absolutePath)
+                            }
+                            if (loomDeclared.size() != 1 || named.size() != 1 ||
+                                    !named[0].moduleVersion.id.name.startsWith("neoforge-${loomDeclared[0]}-minecraft-") ||
+                                    !named[0].moduleVersion.id.version.endsWith("-neoforge-${loomDeclared[0]}")) {
+                                throw new GradleException("Mismatched Architectury Loom NeoForge loader: ${loomDeclared}, named modules ${named*.moduleVersion*.id}")
+                            }
+                            declared = (declared + loomDeclared).unique()
+                        }
+                    }
                     def versions = (declared + resolved).unique()
                     if (versions.size() != 1) throw new GradleException("Expected one net.neoforged:neoforge loader dependency, found declared ${declared}, resolved ${resolved}")
                     loaderVersion = versions[0]
@@ -83,11 +112,29 @@ allprojects { sourceProject ->
                 }
                 def output = new File(destination.get())
                 output.parentFile.mkdirs()
+                def processedMod = null
+                if (needDescriptor) {
+                    def resources = sourceProject.tasks.named(sourceSets.main.processResourcesTaskName).get()
+                    def resolved = new File(resources.destinationDir, descriptorPath)
+                    if (!resolved.isFile()) throw new GradleException("Missing processed mod descriptor at $resolved")
+                    processedMod = [module: sourceProject.projectDir.absolutePath,
+                                    template: descriptor.getText('UTF-8'),
+                                    result: resolved.getText('UTF-8')]
+                }
                 output.text = JsonOutput.prettyPrint(JsonOutput.toJson([
                     project: sourceProject.path,
+                    processedMod: processedMod,
                     loaderVersion: loaderVersion,
                     classpath: paths,
                     sourceRoots: sourceSets.main.java.srcDirs.collect { it.absolutePath },
+                    // A shared loader convention can add Java directly to compileJava.
+                    // Probe the actual task without assuming every sibling belongs to this mod.
+                    mainCompileSources: tasks.named(sourceSets.main.compileJavaTaskName, JavaCompile).get().source.files
+                            .findAll { it.name.endsWith('.java') }.collect { it.absolutePath }.sort(),
+                    // SourceSet.resources alone misses common resources wired directly
+                    // through processResources.from(configurations.commonResources).
+                    mainResourceSources: tasks.named(sourceSets.main.processResourcesTaskName).get().source.files
+                            .findAll { it.isFile() }.collect { it.absolutePath }.sort(),
                     sourceSets: extraSourceSets,
                     modules: modules
                 ]))

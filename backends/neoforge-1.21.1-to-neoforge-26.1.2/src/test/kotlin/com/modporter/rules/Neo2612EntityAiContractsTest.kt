@@ -101,6 +101,162 @@ class Neo2612EntityAiContractsTest {
         }
     }
 
+    @Test fun `nearby filtering keeps the native server query and refuses extra predicate constraints`() {
+        val api = mapOf(
+            "net/minecraft/world/entity/LivingEntity.java" to "package net.minecraft.world.entity; public class LivingEntity {}",
+            "net/minecraft/world/phys/AABB.java" to "package net.minecraft.world.phys; public class AABB {}",
+            "net/minecraft/world/entity/ai/targeting/TargetingConditions.java" to """
+                package net.minecraft.world.entity.ai.targeting;
+                public class TargetingConditions {
+                    public static TargetingConditions forNonCombat() {return new TargetingConditions();}
+                    public TargetingConditions ignoreLineOfSight() {return this;}
+                    public TargetingConditions ignoreInvisibilityTesting() {return this;}
+                    public TargetingConditions range(double d) {return this;}
+                }
+            """,
+            "net/minecraft/world/level/EntityGetter.java" to """
+                package net.minecraft.world.level;
+                import net.minecraft.world.entity.LivingEntity;
+                import net.minecraft.world.entity.ai.targeting.TargetingConditions;
+                public interface EntityGetter {
+                    <T extends LivingEntity> java.util.List<T> getNearbyEntities(Class<T> type, TargetingConditions conditions, LivingEntity origin, net.minecraft.world.phys.AABB bounds);
+                }
+            """
+        )
+        val source = """
+            package sample;
+            import net.minecraft.world.entity.LivingEntity;
+            import net.minecraft.world.entity.ai.targeting.TargetingConditions;
+            import net.minecraft.world.level.EntityGetter;
+            class Nearby {
+                void search(EntityGetter world, LivingEntity entity) {
+                    TargetingConditions any = TargetingConditions.forNonCombat().ignoreLineOfSight().ignoreInvisibilityTesting();
+                    world.getNearbyEntities(LivingEntity.class, any, entity, null);
+                    TargetingConditions limited = TargetingConditions.forNonCombat().range(3.0).ignoreLineOfSight();
+                    world.getNearbyEntities(LivingEntity.class, limited, entity, null);
+                }
+            }
+        """
+        val input = project("nearby", api, mapOf("sample/Nearby.java" to source))
+        val mixins = Neo2612GeneratedMixins()
+        val contract = Neo2612EntityAiContracts(input.root, input.units, input.solver, mixins)
+        input.units.forEach { unit -> contract.plan(unit).forEach { it() } }
+        val output = print(input).getValue("sample/Nearby.java")
+        assertContains(output, "LegacyNearbyEntities.find(world, LivingEntity.class, any, entity, null)")
+        assertContains(output, "world.getNearbyEntities(LivingEntity.class, limited, entity, null)")
+        val helper = generated(input, contract, mixins).values.single()
+        assertContains(helper, "server.getNearbyEntities(type, conditions, origin, bounds)")
+        assertContains(helper, "candidate != origin && candidate.canBeSeenByAnyone()")
+    }
+
+    @Test fun `mob type predicates preserve virtual dispatch and compose with native living eligibility`() {
+        val base = "net/minecraft/world/entity"
+        val api = mapOf(
+            "$base/EntityType.java" to """
+                package net.minecraft.world.entity;
+                public final class EntityType<T> {
+                    public static final EntityType<?> PLAYER = new EntityType<>(), CREEPER = new EntityType<>(),
+                        GHAST = new EntityType<>(), IRON_GOLEM = new EntityType<>();
+                }
+            """,
+            "$base/LivingEntity.java" to """
+                package net.minecraft.world.entity;
+                public class LivingEntity {
+                    public EntityType<?> getType() { return EntityType.IRON_GOLEM; }
+                    public boolean canAttackType(EntityType<?> other) { return true; }
+                    public boolean canBeSeenAsEnemy() { return true; }
+                    public boolean canAttack(LivingEntity target) { return target.canBeSeenAsEnemy(); }
+                    public LivingEntity level() { return this; }
+                    public net.minecraft.world.Difficulty getDifficulty() { return net.minecraft.world.Difficulty.NORMAL; }
+                }
+            """,
+            "net/minecraft/world/Difficulty.java" to "package net.minecraft.world; public enum Difficulty { PEACEFUL, NORMAL }",
+            "$base/Mob.java" to """
+                package net.minecraft.world.entity;
+                public class Mob extends LivingEntity {
+                    @Override public boolean canAttackType(EntityType<?> type) { return type != EntityType.GHAST; }
+                    protected boolean isSunBurnTick() {return false;}
+                }
+            """,
+            "$base/player/Player.java" to """
+                package net.minecraft.world.entity.player;
+                public class Player extends net.minecraft.world.entity.LivingEntity {
+                    @Override public net.minecraft.world.entity.EntityType<?> getType() { return net.minecraft.world.entity.EntityType.PLAYER; }
+                }
+            """,
+            "$base/animal/IronGolem.java" to """
+                package net.minecraft.world.entity.animal;
+                import net.minecraft.world.entity.*;
+                public class IronGolem extends Mob {
+                    public boolean isPlayerCreated() { return true; }
+                    public boolean canAttackType(EntityType<?> target) { return target != EntityType.PLAYER && target != EntityType.CREEPER && super.canAttackType(target); }
+                }
+            """
+        )
+        val scenario = """
+            package example;
+            import net.minecraft.world.entity.*;
+            import net.minecraft.world.entity.animal.IronGolem;
+            public class Pet extends IronGolem {
+                @Override public boolean canAttackType(EntityType<?> type) {
+                    if (type == EntityType.PLAYER) return true;
+                    if (type == EntityType.IRON_GOLEM) return false;
+                    return super.canAttackType(type);
+                }
+                static boolean check(Mob actor, EntityType<?> type) { return actor.canAttackType(type); }
+            }
+        """.trimIndent()
+        val input = project("type-predicate", api, mapOf("example/Pet.java" to scenario))
+        val mixins = Neo2612GeneratedMixins()
+        val contract = Neo2612EntityAiContracts(input.root, input.units, input.solver, mixins)
+        input.units.forEach { unit -> contract.plan(unit).forEach { it() } }
+        val result = print(input).getValue("example/Pet.java")
+        assertContains(result, "LegacyMobTypeFilter.test(actor, type)")
+        assertContains(result, "LegacyMobTypeFilter.inherited(this, type)")
+        val target = api.filterKeys { it != "$base/animal/IronGolem.java" }.toMutableMap()
+        target["$base/LivingEntity.java"] = api.getValue("$base/LivingEntity.java")
+            .replace("public boolean canAttackType(EntityType<?> other) { return true; }", "")
+        target["$base/Mob.java"] = "package net.minecraft.world.entity; public class Mob extends LivingEntity {}"
+        target["$base/animal/golem/IronGolem.java"] = "package net.minecraft.world.entity.animal.golem; public class IronGolem extends net.minecraft.world.entity.Mob { public boolean isPlayerCreated(){return true;} }"
+        target["$base/monster/breeze/Breeze.java"] = "package net.minecraft.world.entity.monster.breeze; public class Breeze extends net.minecraft.world.entity.Mob {}"
+        target["$base/monster/Phantom.java"] = "package net.minecraft.world.entity.monster; public class Phantom extends net.minecraft.world.entity.Mob {}"
+        target["example/Pet.java"] = result.replace("entity.animal.IronGolem", "entity.animal.golem.IronGolem")
+        target["example/Probe.java"] = """
+            package example;
+            import net.minecraft.world.entity.*;
+            import net.minecraft.world.entity.player.Player;
+            public class Probe {
+                public static String run() {
+                    Pet pet = new Pet();
+                    Pet peaceful = new Pet() { @Override public net.minecraft.world.Difficulty getDifficulty() {return net.minecraft.world.Difficulty.PEACEFUL;} };
+                    if (!pet.canAttack(new Player()) || peaceful.canAttack(new Player())) throw new AssertionError();
+                    if (pet.canAttack(new Player() { @Override public boolean canBeSeenAsEnemy(){return false;} })) throw new AssertionError();
+                    if (Pet.check(pet, EntityType.GHAST) || Pet.check(pet, EntityType.CREEPER) ||
+                            Pet.check(pet, EntityType.IRON_GOLEM) || !Pet.check(pet, EntityType.PLAYER)) throw new AssertionError();
+                    if (Pet.check(new Mob(), EntityType.GHAST) || !Pet.check(new net.minecraft.world.entity.monster.Phantom(), EntityType.GHAST)) throw new AssertionError();
+                    if (Pet.check(new net.minecraft.world.entity.monster.breeze.Breeze(), EntityType.CREEPER)) throw new AssertionError();
+                    return "ok";
+                }
+            }
+        """
+        assertEquals("ok", compileAndRun("compiled-type-predicate", target + generated(input, contract, mixins), "example.Probe"))
+        val mixed = project("conflicting-predicates", api, mapOf("example/Pet.java" to scenario.replace(
+            "static boolean check", "public boolean canAttack(LivingEntity other) { return false; } static boolean check")))
+        assertFailsWith<IllegalArgumentException> { Neo2612EntityAiContracts(mixed.root, mixed.units, mixed.solver, Neo2612GeneratedMixins()) }
+        val sunlight = project("sun", api, mapOf("example/Sun.java" to """
+            package example;
+            class Sun extends net.minecraft.world.entity.Mob { boolean checks() {return this.isSunBurnTick();} }
+            class Other { boolean isSunBurnTick() {return true;} boolean checks(){return this.isSunBurnTick();} }
+        """))
+        val sunMixins = Neo2612GeneratedMixins()
+        val sunContract = Neo2612EntityAiContracts(sunlight.root, sunlight.units, sunlight.solver, sunMixins)
+        sunlight.units.forEach { unit -> sunContract.plan(unit).forEach { it() } }
+        val printed = print(sunlight).getValue("example/Sun.java")
+        assertContains(printed, "modporter\$sunBurnTick()")
+        assertContains(printed, "return this.isSunBurnTick()")
+        assertTrue(sunMixins.registered(sunlight.root).any { it.target == "net.minecraft.world.entity.Mob" })
+    }
+
     @Test fun `only animal factories inherit native temptation range and retain explicit overrides`() {
         val api = oldApi() + mapOf(
             "net/minecraft/world/entity/ai/attributes/AttributeSupplier.java" to """

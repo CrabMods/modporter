@@ -549,21 +549,42 @@ internal class Neo2612LevelInternals(
 
     private fun tickets(unit: CompilationUnit, types: TypeSolver, actions: MutableList<Pair<Node, () -> Unit>>, note: (Node, String, String) -> Unit) {
         val fields = ticketFields(types)
-        looseTickets.firstOrNull { it.findCompilationUnit().orElse(null) === unit }?.let {
-            throw IllegalArgumentException("$TICKET_EVIDENCE: only a TicketType.create held alone in a static final field is transported: $it")
+        val locals = Collections.newSetFromMap(IdentityHashMap<MethodCallExpr, Boolean>())
+        for (create in looseTickets.filter { it.findCompilationUnit().orElse(null) === unit }) {
+            val declarator = create.parentNode.orElse(null) as? VariableDeclarator
+            val declaration = declarator?.parentNode?.orElse(null) as? VariableDeclarationExpr
+            val method = declaration?.findAncestor(MethodDeclaration::class.java)?.orElse(null)
+            require(declarator != null && declaration != null && declaration.variables.size == 1 && method != null &&
+                declarator.initializer.orElse(null) === create && (declarator.type is ClassOrInterfaceType || declarator.type.isVarType) &&
+                create.arguments.size in 2..3 && create.getArgument(0) is StringLiteralExpr && comparatorFree(create.getArgument(1))) {
+                "$TICKET_EVIDENCE: expected a single project ticket field or a local used only for region tickets: $create"
+            }
+            val name = declarator.nameAsString
+            require(method.findAll(VariableDeclarator::class.java).count { it.nameAsString == name } == 1 &&
+                method.findAll(Parameter::class.java).none { it.nameAsString == name }) {
+                "$TICKET_EVIDENCE: ambiguous local ticket $name"
+            }
+            val calls = method.findAll(NameExpr::class.java).filter { it.nameAsString == name }.map { reference ->
+                val call = reference.parentNode.orElse(null) as? MethodCallExpr
+                require(call != null && call.nameAsString in setOf("addRegionTicket", "removeRegionTicket") &&
+                    regionCall(call) && call.getArgument(0) === reference && pure(call.getArgument(3)) &&
+                    runCatching { Neo2612Resolution.method(call, types).declaringType().qualifiedName }.getOrNull() == CHUNK_CACHE) {
+                    "$TICKET_EVIDENCE: local ticket $name escapes its region calls or drops a key with effects at $reference"
+                }
+                call
+            }
+            require(calls.isNotEmpty() && keyedByPosition(create.getArgument(1), calls)) {
+                "$TICKET_EVIDENCE: local ticket $name must use its position as its key or a constant comparator"
+            }
+            locals.addAll(calls)
+            transported += declaration
+            actions += declaration to { convertTicket(declarator, create) }
         }
         for (ticket in fields.values) {
             if (ticket.field.findCompilationUnit().orElse(null) !== unit) continue
             require(ticket.failure == null) { "$TICKET_EVIDENCE: ${ticket.failure}: ${ticket.declarator}" }
             transported += ticket.field
-            actions += ticket.field to {
-                val timeout = if (ticket.create.arguments.size == 3) ticket.create.getArgument(2) else LongLiteralExpr("0L")
-                val type = ticket.declarator.type.clone() as ClassOrInterfaceType
-                type.removeTypeArguments()
-                ticket.declarator.setType(StaticJavaParser.parseClassOrInterfaceType(type.toString()))
-                ticket.declarator.setInitializer(ObjectCreationExpr(null, StaticJavaParser.parseClassOrInterfaceType(TICKET_TYPE),
-                    NodeList<Expression>(timeout, StaticJavaParser.parseExpression(TICKET_FLAGS))))
-            }
+            actions += ticket.field to { convertTicket(ticket.declarator, ticket.create) }
         }
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             val name = call.nameAsString
@@ -575,7 +596,7 @@ internal class Neo2612LevelInternals(
             val key = field?.let { "${it.declaringType().qualifiedName}.${it.name}" }
             val project = key?.let { fields[it] }
             val vanilla = field?.takeIf { it.declaringType().qualifiedName == TICKET_TYPE && it.isStatic }?.name
-            require(regionCall(call) && (project != null || (vanilla in KEPT_TICKETS && name == "addRegionTicket" && pure(call.getArgument(3))))) {
+            require(regionCall(call) && (call in locals || project != null || (vanilla in KEPT_TICKETS && name == "addRegionTicket" && pure(call.getArgument(3))))) {
                 "$TICKET_EVIDENCE: only a project ticket type held in a static final field, or an added vanilla DRAGON, FORCED, PORTAL or UNKNOWN " +
                     "ticket with an effect-free key, has an exact 26.1.2 form: $call"
             }
@@ -589,6 +610,19 @@ internal class Neo2612LevelInternals(
                 while (call.arguments.size > 3) call.arguments.removeAt(3)
             }
         }
+    }
+
+    private fun convertTicket(declarator: VariableDeclarator, create: MethodCallExpr) {
+        // TicketStorage compares ticket types by identity. Allocate once at the original declaration,
+        // including for per-invocation locals captured by a delayed removal.
+        val timeout = if (create.arguments.size == 3) create.getArgument(2) else LongLiteralExpr("0L")
+        if (!declarator.type.isVarType) {
+            val type = declarator.type.clone() as ClassOrInterfaceType
+            type.removeTypeArguments()
+            declarator.setType(StaticJavaParser.parseClassOrInterfaceType(type.toString()))
+        }
+        declarator.setInitializer(ObjectCreationExpr(null, StaticJavaParser.parseClassOrInterfaceType(TICKET_TYPE),
+            NodeList<Expression>(timeout, StaticJavaParser.parseExpression(TICKET_FLAGS))))
     }
 
     /** `addRegionTicket(type, pos, distance, key)`, or NeoForge's five-argument form with forceTicks false. */
@@ -656,7 +690,7 @@ internal class Neo2612LevelInternals(
             comparator.expressionBody.map { it is IntegerLiteralExpr && it.asNumber().toInt() == 0 }.orElse(false)
         if (constant) return true
         val text = comparator.toString().replace(Regex("\\s+"), "")
-        val chunkOrder = text == "Comparator.comparingLong(ChunkPos::toLong)" ||
+        val chunkOrder = Regex("""(?:java\.util\.)?Comparator\.comparingLong\((?:net\.minecraft\.world\.level\.)?ChunkPos::toLong\)""").matches(text) ||
             (comparator is LambdaExpr && comparator.parameters.size == 2 && run {
                 val (a, b) = comparator.parameters.map { it.nameAsString }
                 text.endsWith("->Long.compare($a.toLong(),$b.toLong())")

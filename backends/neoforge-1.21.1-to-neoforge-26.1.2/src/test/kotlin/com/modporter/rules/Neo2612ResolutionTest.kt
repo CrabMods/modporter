@@ -20,6 +20,134 @@ import kotlin.test.assertTrue
 class Neo2612ResolutionTest {
     @TempDir lateinit var temp: Path
 
+    @Test fun `a later local cannot create a cycle through a field and nested conditionals`() {
+        val solver = CombinedTypeSolver(ReflectionTypeSolver())
+        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+            .setSymbolResolver(JavaSymbolSolver(solver)))
+        val unit = parser.parse("""
+            class View {
+                StringBuilder text;
+                void render(Object value, boolean show) {
+                    var first = show ? (text == null ? null : text.toString()) : null;
+                    var text = first == null ? null : first.trim();
+                    if (text != null) text.length();
+                    var other = value instanceof String s ? (show ? s.trim() : null) : null;
+                    if (other != null) other.isEmpty();
+                }
+            }
+        """).result.orElseThrow()
+        val calls = unit.findAll(MethodCallExpr::class.java).associateBy { it.nameAsString }
+        for ((method, owner) in mapOf("toString" to "StringBuilder", "length" to "String", "isEmpty" to "String")) {
+            val call = calls.getValue(method)
+            assertTrue(!Neo2612Resolution.cannotBeOwnedBy(call, setOf("java.lang.$owner"), solver))
+            assertTrue(Neo2612Resolution.cannotBeOwnedBy(call, setOf("net.minecraft.client.Camera"), solver))
+        }
+    }
+
+    @Test fun `unresolved initializer cycles do not establish ownership or poison another expression`() {
+        val solver = CombinedTypeSolver(ReflectionTypeSolver())
+        val unit = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+            .setSymbolResolver(JavaSymbolSolver(solver))).parse("""
+            class Loop {
+                void read(boolean ok) {
+                    var a = ok ? b.get() : null;
+                    var b = ok ? a.get() : null;
+                    a.read();
+                }
+                void valid() { var a = "value"; a.length(); }
+            }
+        """).result.orElseThrow()
+        val calls = unit.findAll(MethodCallExpr::class.java).associateBy { it.nameAsString }
+        val owners = setOf("net.minecraft.client.Camera")
+        Neo2612Resolution.memoized {
+            assertTrue(!Neo2612Resolution.cannotBeOwnedBy(calls.getValue("read"), owners, solver))
+            assertTrue(Neo2612Resolution.cannotBeOwnedBy(calls.getValue("length"), owners, solver))
+        }
+    }
+
+    @Test fun `a positive pattern with an explicit null alternative keeps the tested type`() {
+        val solver = CombinedTypeSolver(ReflectionTypeSolver())
+        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+            .setSymbolResolver(JavaSymbolSolver(solver)))
+        val unit = parser.parse("""
+            class View {
+                void render(Object value) {
+                    var item = value instanceof String s && !s.isBlank() ? s : null;
+                    if (item != null) item.length();
+                }
+            }
+        """).result.orElseThrow()
+        val read = unit.findAll(MethodCallExpr::class.java).single { it.nameAsString == "length" }
+        assertTrue(Neo2612Resolution.cannotBeOwnedBy(read, setOf("net.minecraft.client.Camera"), solver))
+    }
+
+    @Test fun `a concrete collection copied into var keeps local and foreach element types`() {
+        val solver = CombinedTypeSolver(ReflectionTypeSolver())
+        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+            .setSymbolResolver(JavaSymbolSolver(solver)))
+        val unit = parser.parse("""
+            package example;
+            import java.util.*;
+            class Snapshot {
+                record Row(String key, Map<String,Integer> index) {}
+                static class Group { final Map<String,Integer> members = new HashMap<>(); }
+                void scan(List<Row> rows, Map<String,Group> groups) {
+                    var copy = List.copyOf(rows);
+                    copy.stream().map(r -> r.index().get(r.key())).toList();
+                    for (var group : List.copyOf(groups.values())) group.members.get("name");
+                }
+            }
+        """.trimIndent()).result.orElseThrow()
+        val reads = unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "get" }
+        assertEquals(2, reads.size)
+        for (read in reads) {
+            assertTrue(Neo2612Resolution.cannotBeOwnedBy(read, setOf("net.minecraft.core.Registry"), solver), read.toString())
+        }
+    }
+
+    @Test fun `a qualified construction can use a static nested type inherited from a parent`() {
+        val sources = temp.resolve("members").createDirectories()
+        val pkg = sources.resolve("example").createDirectories()
+        pkg.resolve("Base.java").writeText("package example; public class Base { public static class Point {} }")
+        pkg.resolve("Child.java").writeText("package example; public class Child extends Base {}")
+        val types = CombinedTypeSolver()
+        val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+            .setSymbolResolver(JavaSymbolSolver(types))
+        types.add(JavaParserTypeSolver(sources, config))
+        types.add(ReflectionTypeSolver())
+        val unit = JavaParser(config).parse("package example; class View { Object p = new Child.Point(); }").result.orElseThrow()
+        val ctor = unit.findFirst(com.github.javaparser.ast.expr.ObjectCreationExpr::class.java).orElseThrow()
+        val context = com.github.javaparser.symbolsolver.javaparsermodel.JavaParserFactory.getContext(ctor, types)
+        assertEquals("example.Base.Point", Neo2612Resolution.solveStaticType(context, ctor.type.nameWithScope)?.qualifiedName)
+        assertNull(Neo2612Resolution.solveStaticType(context, "Child.NoSuchPoint"))
+    }
+
+    @Test fun `only incompatible arguments rule out a registry lookup on a lost receiver`() {
+        val solver = CombinedTypeSolver(ReflectionTypeSolver())
+        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+            .setSymbolResolver(JavaSymbolSolver(solver)))
+        val renames = Neo2612MemberRenames()
+        fun check(key: String) = renames.plan(parser.parse("""
+            package example;
+            class Data {
+                static Object lookup(String name, int index, java.util.UUID id, Object unknown) {
+                    return missing.get($key);
+                }
+            }
+        """.trimIndent()).result.orElseThrow(), solver)
+        for (key in listOf("\"key\"", "0", "name", "index", "index++", "id", "missingPrefix + \".suffix\"")) {
+            assertTrue(check(key).isEmpty(), key)
+        }
+        for (key in listOf("null", "unknown", "unbound()")) {
+            val error = kotlin.test.assertFailsWith<IllegalArgumentException> { check(key) }
+            assertTrue("Cannot bind" in error.message.orEmpty(), error.message)
+        }
+        val future = parser.parse("class Timed { void test(){ missing.get(3, timeoutUnit); } }").result.orElseThrow()
+        assertTrue(Neo2612HolderLookups.plan(future, solver).isEmpty())
+        val unknown = parser.parse("class Registry { void test(){ missing.get(first, second); } }").result.orElseThrow()
+        kotlin.test.assertFailsWith<IllegalArgumentException> { Neo2612HolderLookups.plan(unknown, solver) }
+    }
+
     @Test fun `an invariant class token binds a delegated recipe predicate to its enclosing generic receiver`() {
         val types = CombinedTypeSolver(ReflectionTypeSolver())
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)

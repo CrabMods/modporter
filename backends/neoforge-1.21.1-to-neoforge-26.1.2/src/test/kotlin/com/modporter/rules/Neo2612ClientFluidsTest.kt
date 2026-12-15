@@ -587,6 +587,32 @@ class Neo2612ClientFluidsTest {
         fails(glint, "has no LegacyMaterials counterpart")
     }
 
+    @Test fun `vanilla sign atlas stitches ordinary and hanging signs without a second atlas file`() {
+        val code = """
+            package example;
+            import net.minecraft.client.renderer.Sheets;
+            import net.minecraft.client.resources.model.Material;
+            import net.minecraft.resources.ResourceLocation;
+            class Signs {
+                static final Material SIGN = new Material(Sheets.SIGN_SHEET,
+                    ResourceLocation.fromNamespaceAndPath("example", "entity/signs/linen"));
+            }
+        """
+        val fixture = project("sign-directories", mapOf("Signs.java" to code))
+        put(fixture, "src/main/resources/assets/example/textures/entity/signs/linen.png", "test")
+        put(fixture, "src/generated/resources/assets/example/textures/entity/signs/hanging/linen.png", "test")
+        put(fixture, "src/main/resources/assets/example/textures/entity/other/linen.png", "test")
+        val result = run(fixture)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val materials = fixture.resolve("$render/LegacyMaterials.java").readText()
+        assertContains(materials, "example:entity/signs/linen")
+        assertContains(materials, "example:entity/signs/hanging/linen")
+        assertFalse("example:entity/other/linen" in materials)
+        val unproven = project("absent-sign", mapOf("Signs.java" to code))
+        put(unproven, "src/main/resources/assets/example/textures/entity/signs/linen.png.mcmeta", "{}")
+        fails(unproven, "stitches no sprite of its own")
+    }
+
     @Test fun `standard non-block Sheets materials read stitched sprites from their atlas definitions`() {
         val shield = """
             package example;

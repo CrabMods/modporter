@@ -114,14 +114,29 @@ class Neo2612ItemVisuals {
                 val receiver = call.scope.map { runCatching { it.calculateResolvedType().describe() }.getOrNull() }.orElse(null)
                 if (receiver != null && receiver !in owners && owners.none { receiver.startsWith("$it<") }) continue
             }
-            val owner = resolution.getOrThrow()
+            // JavaParser may fail overload inference for a method reference followed by
+            // Stream.toArray(ItemLike[]::new). Bind the single event descriptor first.
+            val owner = resolution.getOrElse { failed ->
+                val event = "net.neoforged.neoforge.client.event.RegisterColorHandlersEvent.Item"
+                val declaration = runCatching {
+                    call.scope.orElseThrow().calculateResolvedType().asReferenceType().typeDeclaration.orElseThrow()
+                }.getOrNull()
+                if (declaration?.qualifiedName != event || call.arguments.size != 2 ||
+                    call.getArgument(0) !is MethodReferenceExpr || !nonAir.concreteItemMapArray(call.getArgument(1))) throw failed
+                val registration = declaration.allMethods.singleOrNull { it.name == "register" }?.declaration ?: throw failed
+                if (registration.declaringType().qualifiedName != event || registration.numberOfParams != 2 ||
+                    !registration.hasVariadicParameter() || registration.getParam(0).type.describe() != "net.minecraft.client.color.item.ItemColor" ||
+                    registration.getParam(1).type.describe() != "net.minecraft.world.level.ItemLike[]") throw failed
+                event
+            }
             if (owner == "net.minecraft.client.renderer.item.ItemProperties") {
                 require(call.arguments.size == 3) { "Unsupported legacy property registration: $call" }
                 val argument = call.getArgument(1)
                 val property = identifier(clipboardInitializer(project, unit, argument) ?: argument, emptyMap(), 0)
                 // The generated registry is keyed by property and item; a foreign-namespace property is
                 // only this project's own when it is attached to an item this project registers.
-                require(property.substringBefore(':') == id || projectItem(call.getArgument(0))) {
+                require(property.substringBefore(':') == id || projectItem(call.getArgument(0)) ||
+                    nonAir.ownsRegisteredItem(call.getArgument(0))) {
                     "Cross-mod or vanilla property replacement needs a shared registry adapter: $property"
                 }
                 properties += property
@@ -383,6 +398,7 @@ class Neo2612ItemVisuals {
         val initializer = constantInitializer(expression.scope.orElse(null) ?: return false) as? MethodCallExpr ?: return false
         // The holder's declaration can come from the solver's own parse, which carries no resolver:
         // bind its register field inside the same class and that field's type through its file imports.
+        if (initializer.nameAsString !in setOf("register", "registerItem")) return false
         val register = initializer.scope.orElse(null) as? NameExpr ?: return false
         val owner = initializer.findAncestor(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration::class.java).orElse(null) ?: return false
         val field = owner.getFieldByName(register.nameAsString).orElse(null) ?: return false

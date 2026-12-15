@@ -3219,7 +3219,7 @@ internal fun StructuralRefactorPass.migrateNeoForgeGameTestResourceAssertions(so
     result = result.replace("\"META-INF/mods.toml\"", "\"META-INF/neoforge.mods.toml\"")
     result = result.replace("block.contains(\"mandatory=false\")", "block.contains(\"type=\\\"optional\\\"\")")
     result = result.replace("forge:loot_table_id", "neoforge:loot_table_id")
-    result = result.replace("minecraft:grass", "minecraft:short_grass")
+    result = result.replace("\"minecraft:grass\"", "\"minecraft:short_grass\"")
     return result
 }
 

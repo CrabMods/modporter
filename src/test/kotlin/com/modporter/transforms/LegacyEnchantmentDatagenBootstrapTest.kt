@@ -122,7 +122,33 @@ class LegacyEnchantmentDatagenBootstrapTest {
     }
 
     @Test
-    fun `definitions with data driven effects are left to the static data`() {
+    fun `post attack codecs keep both targets and cannot claim a foreign effect`() {
+        writeProject()
+        val effect = """{"minecraft:post_attack":[{"affected":"attacker","enchanted":"victim","effect":{"type":"example:modporter/post_hurt/hex"}}]}"""
+        fun withEffect(value: String) = hexDefinition.replace("\"weight\": 1", "\"weight\": 1, \"effects\": $value")
+        generated("example/enchantment/hex.json", withEffect(effect.replace("example:", "other:")))
+        assertTrue(migrate(dryRun = true).isEmpty())
+        generated("example/enchantment/hex.json", withEffect(effect))
+        assertEquals(4, migrate(dryRun = false).size)
+        val text = read("example/registry/ModEnchantments.java")
+        assertTrue("minecraft:post_attack" in text && "example:modporter/post_hurt/hex" in text)
+        assertTrue("attacker" in text && "victim" in text)
+    }
+
+    @Test
+    fun `derived item effects pass through the native effect codec and retain their exact numbers`() {
+        writeProject()
+        val effects = """{"minecraft:damage":[{"effect":{"type":"minecraft:add","value":{"type":"minecraft:linear","base":-1.5,"per_level_above_first":-1.5}}}]}"""
+        generated("example/enchantment/hex.json", hexDefinition.replace("\"weight\": 1", "\"weight\": 1, \"effects\": $effects"))
+        assertEquals(4, migrate(dryRun = false).size)
+        val text = read("example/registry/ModEnchantments.java")
+        assertTrue(text.contains("EnchantmentEffectComponents.CODEC.parse("))
+        assertTrue(text.contains("minecraft:linear") && text.contains("-1.5") && text.contains("getOrThrow()"))
+        assertTrue(migrate(dryRun = false).isEmpty())
+    }
+
+    @Test
+    fun `empty or unproven effect maps are left to the static data`() {
         writeProject()
         generated(
             "example/enchantment/hex.json",

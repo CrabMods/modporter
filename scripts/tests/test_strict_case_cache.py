@@ -79,6 +79,61 @@ class StrictCaseCacheTests(unittest.TestCase):
     def record(self):
         remember(self.scope, self.receipt, self.entry, fingerprint(self.scope))
 
+    def test_relocated_sdk_requires_the_same_ordered_inputs_provenance_and_sealed_acceptance(self):
+        self.scope["mode"] = "native"
+        self.scope["profile"]["gate"] = "strict"
+        self.scope["files"].pop("producer")
+        old_project = self.root / "first"
+        new_project = self.root / "second"
+
+        def bind(root, elapsed, loader="21.1.230", order=("mod.jar", "api.jar"), cap=3600, extra=False):
+            inventory = root / ".modporter/source-sdk/inventory-current.json"
+            inventory.parent.mkdir(parents=True, exist_ok=True)
+            sdk = dict(schema="modporter.source-classpath.v1", loaderVersion=loader, sourceFiles=4,
+                       resolution=dict(schema="modporter.resolution-watchdog.v1", exited=True,
+                                       elapsedSeconds=elapsed, longestSilenceSeconds=elapsed / 2,
+                                       stallLimitSeconds=600, capSeconds=cap),
+                       artifacts=[dict(path=str(root / "build" / name), sha256=digest(name)) for name in order])
+            inventory.write_text(json.dumps(sdk), encoding="utf-8")
+            provenance = dict(generator=str(root),
+                              migration=dict(sourceSdkInventorySha256=artifact(inventory)["sha256"], changed=extra))
+            (root / "MODPORTER-PROVENANCE.json").write_text(json.dumps(provenance), encoding="utf-8")
+            return inventory
+
+        source = bind(old_project, 30)
+        self.scope["trees"]["candidateProject"] = str(old_project)
+        (self.root / "strict-cache-scope.json").write_text(json.dumps(self.scope), encoding="utf-8")
+        old = fingerprint(self.scope)
+        remember(self.scope, self.receipt, self.root / (digest(old) + ".json"), old)
+        self.scope["trees"]["candidateProject"] = str(new_project)
+        current = bind(new_project, 4)
+
+        def check():
+            return lookup_receipt(fingerprint(self.scope), self.root, self.scope)
+
+        self.assertNotEqual(fingerprint(self.scope), old)
+        self.assertEqual(check(), artifact(self.receipt))
+        stale = fingerprint(self.scope)
+        stale["trees"]["candidateProject"] = "0" * 64
+        self.assertIsNone(lookup_receipt(stale, self.root, self.scope))
+        self.scope["profile"]["javaOptions"] = "-XX:ActiveProcessorCount=2"
+        self.assertIsNone(check())
+        self.scope["profile"].pop("javaOptions")
+        for change in [dict(loader="21.1.231"), dict(order=("api.jar", "mod.jar")), dict(cap=120),
+                       dict(extra=True), dict(order=("new.jar", "api.jar"))]:
+            bind(new_project, 4, **change)
+            self.assertIsNone(check(), str(change))
+        bind(new_project, 4)
+        current.write_text("{}", encoding="utf-8")
+        self.assertIsNone(check())
+        bind(new_project, 4)
+        source.write_text("{}", encoding="utf-8")
+        self.assertIsNone(check())
+        bind(old_project, 30)
+        self.assertEqual(check(), artifact(self.receipt))
+        self.receipt.write_text("{}", encoding="utf-8")
+        self.assertIsNone(check())
+
     def post_datagen_run(self, junit_only=False):
         project = self.root / "candidate-project"
         project.mkdir()

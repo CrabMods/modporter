@@ -18,6 +18,61 @@ import kotlin.test.*
 
 class Neo2612ItemRecipeContractsTest {
     @TempDir lateinit var temp: Path
+
+    @Test fun `static result holder lookup scans the source graph once and keeps units separate`() {
+        val (source, api) = fixture("indexed")
+        val java = source.resolve("src/main/java")
+        val imports = """
+            package demo;
+            import net.minecraft.world.InteractionResultHolder;
+            import net.minecraft.world.item.ItemStack;
+        """.trimIndent()
+        val helper = put(java, "demo/Utility.java", """
+            $imports
+            class Utility {
+                static InteractionResultHolder<ItemStack> box(ItemStack stack) {
+                    return InteractionResultHolder.pass(stack);
+                }
+                static int box(int other) { return other; }
+            }
+        """)
+        val caller = put(java, "demo/Consumer.java", """
+            $imports
+            class Consumer {
+                void use(ItemStack value) {
+                    InteractionResultHolder<ItemStack> held = Utility.box(value);
+                }
+            }
+        """)
+        val unrelated = put(java, "demo/Other.java", """
+            package demo;
+            class Other { int use() { return Utility.box(5); } }
+        """)
+        val types = CombinedTypeSolver()
+        val config = ParserConfiguration().setSymbolResolver(JavaSymbolSolver(types))
+        types.add(JavaParserTypeSolver(api, config))
+        types.add(JavaParserTypeSolver(java, config))
+        types.add(ReflectionTypeSolver())
+        val parser = JavaParser(config)
+        val files = listOf(helper, caller, unrelated).map { parser.parse(it).result.orElseThrow() }
+        var scans = 0
+        val sourceGraph = object : AbstractList<com.github.javaparser.ast.CompilationUnit>() {
+            override val size = files.size
+            override fun get(index: Int) = files[index].also { scans++ }
+        }
+        val results = com.modporter.rules.neoforge1211to2612.Neo2612ItemUseResults(source,
+            com.modporter.rules.neoforge1211to2612.Neo2612GeneratedMixins(), emptySet())
+        val index = com.modporter.rules.neoforge1211to2612.Neo2612ItemContracts.retainedStaticHolders(sourceGraph, types, results)
+        assertEquals(2, index.size)
+        assertNull(index[files[2]])
+        assertNull(index[files[0].clone()])
+        for (file in files) index[file].orEmpty().forEach { it() }
+        assertContains(files[0].toString(), "LegacyItemUseResults.Holder box(ItemStack stack)")
+        assertContains(files[0].toString(), "InteractionResult.PASS")
+        assertContains(files[1].toString(), "LegacyItemUseResults.Holder held = Utility.box(value)")
+        assertContains(files[2].toString(), "Utility.box(5)")
+        assertEquals(files.size * 2, scans)
+    }
     private fun put(root: Path, name: String, content: String) = root.resolve(name).also { it.parent.createDirectories(); it.writeText(content.trimIndent()) }
     private fun snapshot(root: Path) = Files.walk(root).use { stream -> stream.filter { it.isRegularFile() }
         .toList().associate { root.relativize(it).toString() to it.readText() } }
@@ -313,6 +368,48 @@ class Neo2612ItemRecipeContractsTest {
         for (helper in listOf("LegacyTieredItem", "LegacyDiggerItem", "LegacySwordItem")) {
             assertTrue(source.resolve("src/main/java/com/modporter/generated/example/v2612/items/$helper.java").exists(), helper)
         }
+    }
+
+    @Test fun `forwarded digger properties keep caller attributes and pickaxe queries preserve the distinct subtype`() {
+        val (source, api) = fixture("forwarded-digger")
+        val item = put(source, "src/main/java/example/Chisel.java", """
+            package example;
+            import net.minecraft.world.item.*;
+            public class Chisel extends DiggerItem {
+                static final net.minecraft.tags.TagKey<Object> WORK = new net.minecraft.tags.TagKey<>();
+                public Chisel(Tier tier, Item.Properties settings) { super(tier, WORK, settings); }
+            }
+        """)
+        val registry = put(source, "src/main/java/example/Tools.java", """
+            package example;
+            import net.minecraft.world.item.*;
+            class Tools {
+                static Item.Properties props(Tier material) {
+                    return new Item.Properties().attributes(Chisel.createAttributes(material, 0.5F, -2.0F));
+                }
+                static boolean mine(ItemStack stack) {
+                    return stack.getItem() instanceof PickaxeItem || stack.getItem() instanceof AxeItem;
+                }
+            }
+            class Miner extends PickaxeItem {
+                Miner(Tier tier, Item.Properties p) { super(tier, p.attributes(DiggerItem.createAttributes(tier, 2.0F, -2.5F))); }
+            }
+        """)
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = registry.readText()
+        val pkg = "com.modporter.generated.example.v2612.items"
+        assertTrue("extends $pkg.LegacyDiggerItem" in item.readText() && "super(tier, WORK, settings);" in item.readText(), item.readText())
+        assertTrue("extends $pkg.LegacyPickaxeItem" in output, output)
+        assertTrue("$pkg.LegacyToolAttributes.createAttributes(material, 0.5F, -2.0F)" in output, output)
+        assertTrue("$pkg.LegacyTieredItems.tier(stack.getItem(), $pkg.LegacyTieredItems.Kind.PICKAXE) != null ||" in output, output)
+        val helpers = source.resolve("src/main/java/com/modporter/generated/example/v2612/items")
+        val table = helpers.resolve("LegacyTieredItems.java").readText()
+        assertTrue("table.put(Items.IRON_PICKAXE, new Entry(Kind.PICKAXE, ToolMaterial.IRON));" in table, table)
+        assertTrue("item instanceof LegacyPickaxeItem" in table && "item instanceof LegacyDiggerItem" !in table, table)
+        assertTrue("if (item == null) return null;" in table, table)
+        val diggers = helpers.resolve("LegacyDiggerItem.java").readText()
+        assertTrue("Tool.Rule.minesAndDrops" in diggers && ".attributes(" !in diggers, diggers)
     }
 
     @Test fun `tier tests read the 1_21_1 tier table and project axes capture their material`() {

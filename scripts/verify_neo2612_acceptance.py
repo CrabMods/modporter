@@ -825,6 +825,31 @@ def verify_inherited_log_conditions(audit, lane, jar_sha, mod_id, harness=None):
             require(len(texts) == 1, f"Inherited resource line is not verbatim in the 1.21.1 baseline: {lane}")
 
 
+def verify_entity_overlays(harness, dependencies, content, integrations):
+    """Tie the registered description providers to the mob seen on both sides."""
+    requested = set(integrations) & {"jade", "theoneprobe"}
+    loaded = {mid for dep in dependencies if dep["observedInModList"] for mid in dep["modIds"]}
+    require(requested and requested <= loaded, "Entity overlay dependency was not loaded")
+    evidence = harness.get("entityOverlayEvidence")
+    subject = content.get("observations", {}).get("MOB/golems:golem", {})
+    require(isinstance(evidence, dict) and evidence.get("entity") == "golems:golem"
+            and evidence.get("material") == "golems:coal" and subject.get("clientLoaded") is True
+            and subject.get("uuid") and evidence.get("uuid") == subject["uuid"],
+            "The overlay must describe the observed coal golem")
+    providers = evidence.get("providers")
+    require(isinstance(providers, dict) and set(providers) == requested, "Missing or unexpected entity overlay")
+    if "jade" in requested:
+        jade = providers["jade"]
+        require(isinstance(jade, dict) and jade.get("uid") == "golems:jade_entity_provider"
+                and type(jade.get("rows")) is int and jade["rows"] > 0, "Missing Jade golem tooltip")
+    if "theoneprobe" in requested:
+        top = providers["theoneprobe"]
+        require(isinstance(top, dict) and top.get("uid") == "golems" and isinstance(top.get("rows"), dict)
+                and all(type(top["rows"].get(mode)) is int and top["rows"][mode] > 0 for mode in ("NORMAL", "EXTENDED")),
+                "Missing normal or extended The One Probe golem description")
+    return evidence
+
+
 def verify_botania_block_provider(harness, dependencies):
     loaded = {mid for dependency in dependencies if dependency["observedInModList"] for mid in dependency["modIds"]}
     require({"botania", "patchouli"} <= loaded, "Botania provider proof requires both pinned mods")
@@ -908,6 +933,8 @@ def verify_lane(directory, lane, jar_sha, mod_id):
     verify_records(harness)
     verify_records(audit)
     import vanilla_sound_evidence
+    import verify_gametest_warnings
+    verify_gametest_warnings.verify(audit, lane, directory)
     vanilla_sound_evidence.verify_audit(audit, harness, directory)
     verify_inherited_log_conditions(audit, lane, jar_sha, mod_id, harness)
     verify_missing_model_texture_conditions(audit, harness, lane, jar_sha, mod_id)
@@ -1033,6 +1060,9 @@ def verify_lane(directory, lane, jar_sha, mod_id):
                   scenarioCount=len(scenarios), unknownLogFindingCount=0, logConditionNotes=list(notes.values()))
     if lane == "client":
         result["dimensionVisits"] = dimensions.verify_sealed_client(run, jar_sha)
+        if mod_id == "golems" and set(integrations) & {"jade", "theoneprobe"}:
+            result["entityOverlayEvidence"] = verify_entity_overlays(
+                harness, dependencies, result["dimensionVisits"]["worldContent"], integrations)
     if botania is not None:
         result["botaniaBlockProvider"] = botania
     if jei is not None:
@@ -1562,8 +1592,27 @@ def inherited_excluded_build_tasks(export, proof_path, build_log, input_root, in
                 f"Inherited excluded task was not skipped in candidate build: {path}")
         records.append(dict(path=path, type=task_type, reason=INHERITED_TASK_FAILURE_REASON))
     require(sorted(proof.get("tasks") or []) == sorted(seen), "Inherited build tasks proof task set differs from archive record")
-    inherited_build.compare(Path(proof["probeLog"]["path"]), Path(proof["tasksLog"]["path"]), sorted(seen),
-                            {task["path"] for task in excluded if task["type"] == "org.gradle.api.tasks.testing.Test"})
+    classpath = proof.get("inputTestClasspath")
+    wiring = re.findall(r"(?m)^MODPORTER_INPUT_TEST_CLASSPATH (\S+)$",
+                        Path(proof["tasksLog"]["path"]).read_text(encoding="utf-8-sig"))
+    require(wiring == ([proof["sourceModule"]] if classpath else []),
+            "Upstream test classpath does not match its recorded module")
+    if classpath:
+        require(classpath.get("module") == proof["sourceModule"]
+                and proof["sourceModule"].rstrip(":") + ":test" in seen,
+                "Upstream test classpath requires a matching failed test task")
+        hook = Path(__file__).resolve().parents[1] / "backends/neoforge-1.21.1-to-neoforge-26.1.2/validation/scripts/strict-failures.init.gradle"
+        require(same_path(classpath["initScript"]["path"], hook)
+                and classpath["initScript"]["sha256"] == sha(hook), "Changed upstream test classpath hook")
+        script = Path(classpath["candidateBuildScript"]["path"])
+        require(same_path(script.parent, export["projectDir"]) and script.name in ("build.gradle", "build.gradle.kts")
+                and "// modporter-test-modding-classpath" in script.read_text(encoding="utf-8-sig").splitlines(),
+                "Candidate lacks the corresponding ModDevGradle test classpath wiring")
+    tasks_log = Path(proof["tasksLog"]["path"])
+    inherited_build.compare(Path(proof["probeLog"]["path"]), tasks_log, sorted(seen),
+                            {task["path"] for task in excluded if task["type"] == "org.gradle.api.tasks.testing.Test"},
+                            Path(export["projectDir"]) if export.get("projectDir") else None,
+                            tasks_log.parent / "inherited-1211-probe" / (source_module or ""))
     return records
 
 
@@ -2007,8 +2056,62 @@ def verify_carried(project, provenance, datagen, archive):
     return len(carried)
 
 
+# Reviewed source-hygiene wrapper. It runs the checker, propagates its exit code
+# and then invokes gradlew.bat with the supplied tasks. It emits no ModPorter marker.
+HYGIENE_ENTRY = {
+    "mod-build.ps1": "886aea0bc054c22d2a053f094b493557f2bd3c682c1f8cbe7471cd87eec79b40",
+    "scripts/check_public_tree.py": "e0211ea8be99abfaea8dee3400d2b3ac830c553f57e35b4491aa3a85dca1cb8c",
+}
+
+
+def canonical_build_evidence(project, source, log):
+    require("BUILD SUCCESSFUL" in log and not re.search(r"(?m)^> Task .* FAILED\s*$", log)
+            and not re.search(r"(?m)^BUILD FAILED\b", log), "Canonical candidate build did not pass")
+    if not (project / "mod-build.ps1").is_file():
+        return {"entry": "gradle-wrapper"}
+    if "modporter_build=passed profile=public command=build" in log:
+        return {"entry": "public-build"}
+    for name, digest in HYGIENE_ENTRY.items():
+        for root in (project, source):
+            path = root / name
+            require(path.is_file() and not path.is_symlink() and sha(path) == digest,
+                    "Canonical candidate build did not pass: unverified build entry")
+    lines = log.splitlines()
+    marker = "Source hygiene passed: no internal reports or local runtime files."
+    require(lines and lines[0] == marker and lines.count(marker) == 1,
+            "Missing canonical source hygiene evidence")
+    tasks = [line for line in lines if line.startswith("> Task ")]
+    for task in (":check", ":build", ":modporterRouteArchive"):
+        require(tasks.count("> Task " + task) == 1, f"Missing canonical task {task}")
+    require(tasks.index("> Task :check") < tasks.index("> Task :build") < tasks.index("> Task :modporterRouteArchive")
+            and log.rindex("> Task :modporterRouteArchive") < log.rindex("BUILD SUCCESSFUL"),
+            "Canonical build tasks out of order")
+    return {"entry": "source-hygiene-gradle", "inputs": dict(HYGIENE_ENTRY)}
+
+
+def verified_shared_resources(source, inventory):
+    """Only include entire resource trees recorded by the loader's copy task and bound to its Java inputs."""
+    root = source.resolve(strict=True)
+    java = {entry["path"].split("/src/main/java/", 1)[0]
+            for entry in inventory.get("sharedCompileSources", []) if "/src/main/java/" in entry["path"]}
+    files = {}
+    for record in inventory.get("sharedResourceSources", []):
+        rel = Path(record["path"])
+        module, sep, name = rel.as_posix().partition("/src/main/resources/")
+        require(sep and name and not rel.is_absolute() and ".." not in rel.parts and module in java,
+                "Shared resource input is not owned by an admitted project")
+        path = root / rel
+        require(path.is_file() and path.resolve(strict=True) == path and path not in files and
+                sha(path) == record["sha256"], f"Shared resource changed, linked or duplicated: {rel}")
+        files[path] = root / module / "src/main/resources"
+    roots = sorted(set(files.values()))
+    actual = {path for tree in roots for path in tree.rglob("*") if path.is_file()}
+    require(set(files) == actual, "Incomplete shared resource input inventory")
+    return roots
+
+
 def verify_direct_resources(report_path, direct_export_path, direct_build_log, module, input_module, source_module,
-                            archive_task):
+                            archive_task, shared_roots=()):
     """Re-derive the exact direct artifact and require all source-packaged recipe and loot paths."""
     report = read(report_path)
     direct = Path(report["jar"]["path"]).resolve(strict=True)
@@ -2026,7 +2129,7 @@ def verify_direct_resources(report_path, direct_export_path, direct_build_log, m
         for pattern in extract_gradle_exclude_literals(script.read_text(encoding="utf-8"))
     }
     inherited = source_excludes & set(export.get("resourceExcludes") or ())
-    source_roots = [input_module / "src/main/resources", input_module / "src/generated/resources"]
+    source_roots = [input_module / "src/main/resources", input_module / "src/generated/resources", *shared_roots]
     required, excluded, missing = source_coverage(
         source_roots, report["files"],
         lambda name: any(gradle_exclude_matches(pattern, name) for pattern in inherited))
@@ -2098,10 +2201,7 @@ def main():
     require(sha(args.producer) == provenance["generator"]["jarSha256"], "Candidate producer drifted")
     build_log = args.build_log.read_text(encoding="utf-8-sig")
     # The canonical entry is mandatory when the candidate has one; otherwise its Gradle wrapper built it.
-    canonical = (project / "mod-build.ps1").is_file()
-    require("BUILD SUCCESSFUL" in build_log
-            and (not canonical or "modporter_build=passed profile=public command=build" in build_log),
-            "Canonical candidate build did not pass")
+    build_entry = canonical_build_evidence(project, args.input, build_log)
     excluded_lint = excluded_lint_tasks(export, build_log)
     inherited_excluded = inherited_excluded_build_tasks(
         export, args.inherited_build_tasks, build_log, args.input.resolve(strict=True),
@@ -2141,6 +2241,15 @@ def main():
     require(inventory.get("module", ":") == gradle_path(args.source_module), "Source inventory names another module")
     for source in inventory["sourceFiles"]:
         require(sha(input_module / source["path"]) == source["sha256"], "Original Java input changed")
+    shared_sources = inventory.get("sharedCompileSources", [])
+    for source in shared_sources:
+        relative = Path(source["path"])
+        shared_input = (args.input / relative).resolve(strict=True)
+        require(not relative.is_absolute() and ".." not in relative.parts
+                and shared_input.is_relative_to(args.input.resolve(strict=True))
+                and shared_input.suffix == ".java" and sha(shared_input) == source["sha256"],
+                "Shared Java input changed or escaped its source build")
+    shared_roots = verified_shared_resources(args.input, inventory)
     datagen = read(args.datagen_evidence)
     require(Path(datagen["candidate"]).resolve() == project, "Datagen identity drift")
     not_applicable = None
@@ -2177,12 +2286,13 @@ def main():
         require(not replicas or datagen.get("applicable", True) is False,
                 f"Replicated 1.21.1 datagen helpers need the comparison with the 1.21.1 data run: {replicas}")
     direct_jar, direct_data = verify_direct_resources(args.direct_data, args.direct_archive_export, args.direct_build_log,
-                                                     module, input_module, args.source_module, export["archiveTask"])
+                                                     module, input_module, args.source_module, export["archiveTask"], shared_roots)
     lanes = {lane: verify_lane(getattr(args, lane), lane, sha(direct_jar), mod_id) for lane in SCENARIOS}
     direct_data["native"] = verify_native_direct_data(args.server, direct_jar, direct_data)
     require(len({v["sourceSha256"] for v in lanes.values()}) == 1, "Native harness differs between lanes")
     dependencies = [artifact(Path(__file__).with_name(name)) for name in
-                    ("verify_strict_acceptance.py", "verify_neo2612_direct_data.py", "verify_dimension_gate.py")]
+                    ("verify_strict_acceptance.py", "verify_neo2612_direct_data.py", "verify_dimension_gate.py",
+                     "verify_gametest_warnings.py")]
     dependencies.extend(artifact(path) for path in (dimensions.HARNESS, dimensions.POLICY,
                         dimensions.HARNESS.with_name("ModPorterContentGate.java"), Path(dimensions.content.__file__)))
     if accounting is not None and accounting["relocatedClassCheck"] is not None:
@@ -2207,7 +2317,9 @@ def main():
                   postDatagenBuild=artifact(jar), directData=direct_data,
                   baselineArchiveComparison=baseline_comparison,
                   inputLicenses=licenses, rootLicenseFiles=root_licenses, licenseCarryOver=license_carry_over,
-                  producer=artifact(args.producer), upstreamJavaFilesUnchanged=len(inventory["sourceFiles"]),
+                  producer=artifact(args.producer), buildEntry=build_entry,
+                  upstreamJavaFilesUnchanged=len(inventory["sourceFiles"]) + len(shared_sources),
+                  upstreamSharedResourcesUnchanged=len(inventory.get("sharedResourceSources", [])),
                   compiledClassEntries=len(classes), packagedResourceEntries=len(resources),
                   generatedJsonCount=datagen["generatedJsonCount"],
                   excludedGeneratedJsonCount=len(excluded_generated),

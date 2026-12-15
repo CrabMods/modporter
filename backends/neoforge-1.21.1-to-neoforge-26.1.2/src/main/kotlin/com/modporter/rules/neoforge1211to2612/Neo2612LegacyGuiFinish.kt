@@ -11,7 +11,11 @@ import com.github.javaparser.ast.stmt.ForEachStmt
 import java.nio.file.Path
 
 /** Finish callback, tooltip and input contracts of legacy GUI screens and overlays. */
-internal class Neo2612LegacyGuiFinish(private val project: Path, private val enabled: Boolean = true) {
+internal class Neo2612LegacyGuiFinish(
+    private val project: Path,
+    private val enabled: Boolean = true,
+    private val units: List<CompilationUnit> = emptyList()
+) {
     private val pkg by lazy { "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.gui" }
     private val helper get() = "$pkg.LegacyGuiTooltips"
     private var used = false
@@ -194,9 +198,34 @@ internal class Neo2612LegacyGuiFinish(private val project: Path, private val ena
         }
     }
 
+    /** The loading overlay can draw the title screen before a registry holder has its
+     * components. A proven Registrate ItemEntry creates a new stack on each frame.
+     * Defer only that icon while it is unbound, retaining normal errors after loading. */
+    private fun loadingIconEntry(unit: CompilationUnit, label: MethodDeclaration): String? {
+        val first = label.body.orElse(null)?.statements?.firstOrNull() as? ExpressionStmt ?: return null
+        val local = first.expression as? com.github.javaparser.ast.expr.VariableDeclarationExpr ?: return null
+        val icon = local.variables.singleOrNull()?.takeIf { it.nameAsString == "icon" } ?: return null
+        val call = icon.initializer.orElse(null) as? MethodCallExpr ?: return null
+        if (call.nameAsString != "asStack" || call.arguments.isNotEmpty()) return null
+        val entry = call.scope.orElse(null) as? com.github.javaparser.ast.expr.FieldAccessExpr ?: return null
+        val owner = entry.scope as? NameExpr ?: return null
+        val imported = unit.imports.singleOrNull { !it.isStatic && !it.isAsterisk &&
+            it.name.identifier == owner.nameAsString } ?: return null
+        val declaration = units.asSequence().flatMap { it.types.asSequence() }
+            .singleOrNull { it.fullyQualifiedName.orElse("") == imported.nameAsString } ?: return null
+        val field = declaration.getFieldByName(entry.nameAsString).orElse(null) ?: return null
+        if (!field.isStatic || !field.isFinal) return null
+        val type = field.variables.singleOrNull()?.type?.asString()?.substringBefore('<') ?: return null
+        val itemEntry = "com.tterrag.registrate.util.entry.ItemEntry"
+        if (type != itemEntry && !(type == "ItemEntry" && declaration.findCompilationUnit().orElseThrow().imports.any {
+                !it.isStatic && !it.isAsterisk && it.nameAsString == itemEntry })) return null
+        return entry.toString()
+    }
+
     private fun openMenuButton(unit: CompilationUnit, owner: ClassOrInterfaceDeclaration): () -> Unit {
         val label = owner.getMethodsByName("renderString").single()
         val body = label.body.orElseThrow()
+        val icon = loadingIconEntry(unit, label)
         return {
             label.setName("extractContents")
             label.parameters.removeLast()
@@ -204,6 +233,9 @@ internal class Neo2612LegacyGuiFinish(private val project: Path, private val ena
             label.addParameter("int", "mouseX")
             label.addParameter("int", "mouseY")
             label.addParameter("float", "partialTick")
+            if (icon != null) body.addStatement(0, StaticJavaParser.parseStatement(
+                "if (net.minecraft.client.Minecraft.getInstance().getOverlay() instanceof net.minecraft.client.gui.screens.LoadingOverlay " +
+                    "&& !$icon.get().builtInRegistryHolder().areComponentsBound()) return;"))
             body.addStatement(0, StaticJavaParser.parseStatement("this.extractDefaultSprite(graphics);"))
             unit.imports.removeIf { it.nameAsString == "net.minecraft.client.gui.Font" }
         }

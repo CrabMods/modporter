@@ -6,10 +6,15 @@ no language-model service participates in the registered execution path.
 
 ## Source layout
 
-    src/                                          CLI, route registry, planner, executor and provider API
-    backends/
-      forge-1.20.1-to-neoforge-1.21.1/              Forge-to-NeoForge rules, mappings and support templates
-      neoforge-1.21.1-to-neoforge-26.1.2/           NeoForge version rules, templates and target validation
+<!-- modporter:auto:arch-layout:start -->
+```text
+src/                                     CLI, route registry, planner, executor and provider API
+backends/
+  forge-1.20.1-to-neoforge-1.21.1/       forge@1.20.1 -> neoforge@1.21.1 (AVAILABLE; root Gradle source set)
+  neoforge-1.21.1-to-neoforge-26.1.2/    neoforge@1.21.1 -> neoforge@26.1.2 (EXPERIMENTAL; Gradle subproject :backend-neoforge-2612)
+  forge-1.7.10-to-forge-1.8.9/           forge@1.7.10 -> forge@1.8.9 (EXPERIMENTAL; root Gradle source set, requires --sdk-lock)
+```
+<!-- modporter:auto:arch-layout:end -->
 
 Backend directory names match the route IDs in `routes/migrations.json`.
 Each name identifies both the source and target. The host's
@@ -19,9 +24,10 @@ Each name identifies both the source and target. The host's
 | --- | --- |
 | `src/main/resources/platforms/profiles.json` | Java, loader, mapping mode, build and resource settings |
 | `src/main/resources/routes/migrations.json` | Directed source/target edges, status, aliases, validation profile |
-| `src/main/resources/rules/packs.json` | Rule-pack revision, exact applicability, mapping namespace |
-| `backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/` | Existing accepted mapping data, scoped to the old route |
+| `src/main/resources/rules/packs.json` | Rule-pack revision, exact applicability, SDK lock requirement, mapping namespace |
+| `backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/` | Existing accepted mapping data, scoped to the Forge 1.20.1 -> NeoForge 1.21.1 route |
 | Local `--port-catalog` | Exact generated dependency artifacts, provenance and receipt hashes |
+| Local `--sdk-lock` | Pinned source and target Forge development SDK and library checksums for SDK-locked routes |
 | Kotlin rule implementations | Semantic analysis, source rewriting and explicit refusal |
 
 Descriptors select semantic code. They do not turn structured migrations into
@@ -37,11 +43,18 @@ identifiers, not floating-point numbers or assumed `1.x.y` values. Minecraft and
 loader versions remain separate fields.
 
 `PlatformProfile` owns the target toolchain and resource configuration. A profile
-is not an acceptance claim: the 26.1.2 profile pins Java 25, unobfuscated names,
-NeoForge 26.1.2.126, ModDevGradle 2.0.148, Gradle 9.2.1 and its distribution
-checksum. Resource/data formats retain both major and minor components. The
-route stays marked `EXPERIMENTAL` on the CLI while single-invocation chained
-execution remains future work.
+is not an acceptance claim. Resource/data formats retain both major and minor
+components. Registered profiles (synced from `platforms/profiles.json`):
+
+<!-- modporter:auto:arch-profiles:start -->
+| Platform | Java | Mapping Mode | Loader | Gradle / Build Plugin | Pack Formats |
+| --- | --- | --- | --- | --- | --- |
+| `forge@1.20.1` | Java `17` | `mojang-mapped` | — | — | — |
+| `neoforge@1.21.1` | Java `21` | `mojang-mapped` | `21.1.230` | Gradle `8.14.4`, ModDevGradle `2.0.140` | data `48`, res `34` |
+| `neoforge@26.1.2` | Java `25` | `unobfuscated` | `26.1.2.126` | Gradle `9.2.1`, ModDevGradle `2.0.148` | data `101.1`, res `84.0` |
+| `forge@1.7.10` | Java `8` | `mcp-srg` | — | ForgeGradle `1.2-SNAPSHOT` | — |
+| `forge@1.8.9` | Java `8` | `mcp-srg` | `11.15.1.2318-1.8.9` | Gradle `2.14`, ForgeGradle `2.1-SNAPSHOT` | — |
+<!-- modporter:auto:arch-profiles:end -->
 
 `ProjectInspector` reads static build/property/import evidence without evaluating
 Gradle. Import-only projects need an explicit source version. Explicit `--from`
@@ -53,16 +66,20 @@ shim imports in generated projects.
 
 ## Route planning and execution
 
-The current registered routes are:
+The current registered routes (synced from `routes/migrations.json` and `rules/packs.json`) are:
 
-| Source | Target | Status |
-| --- | --- | --- |
-| `forge@1.20.1` | `neoforge@1.21.1` | AVAILABLE |
-| `neoforge@1.21.1` | `neoforge@26.1.2` | EXPERIMENTAL |
+<!-- modporter:auto:arch-routes:start -->
+| Source | Target | Status | Rule Packs | Validation Profile | CLI Flags |
+| --- | --- | --- | --- | --- | --- |
+| `forge@1.20.1` | `neoforge@1.21.1` | `AVAILABLE` | `forge1201-neoforge1211` | `neoforge-1.21.1-strict11` | *(default)* |
+| `neoforge@1.21.1` | `neoforge@26.1.2` | `EXPERIMENTAL` | `neoforge1211-neoforge2612` | `neoforge-26.1.2` | `--experimental` |
+| `forge@1.7.10` | `forge@1.8.9` | `EXPERIMENTAL` | `forge1710-forge189` | `forge-1.8.9-legacy-strict7` | `--experimental --sdk-lock ./sdk.json` |
+<!-- modporter:auto:arch-routes:end -->
 
 `plan` can show planned or experimental edges, without modifying a project.
-`port` and `analyze` require `--experimental` for experimental routes; planned
-routes never execute. Graph search considers registered edges only and prefers executable
+`port` and `analyze` require `--experimental` for experimental routes (and
+`--sdk-lock <sdk.json>` for routes whose rule pack declares `requiresSdkPair`);
+planned routes never execute. Graph search considers registered edges only and prefers executable
 paths. A path being present does not prove composition: the current executor
 accepts one registered enabled edge, and refuses multi-edge execution until
 an intermediate-artifact executor and separate composition gates are added.
@@ -100,11 +117,12 @@ acceptance still checks unresolved contracts and the resulting artifact.
 The Forge backend's `api-surfaces.json` lists source files relative to its
 backend directory.
 
-Both routes use the same `RulePackProvider` lookup. The root Gradle
-project includes the Forge 1.20.1 backend's source and resources in its
-main source set, so it uses JavaParser 3.26.4 and can supply the legacy
-API. The NeoForge 26.1.2 backend shades JavaParser 3.28.2, Javassist and
-Guava into private packages in its own Gradle module. The fat JAR merges
+All registered routes use the same `RulePackProvider` lookup. The root Gradle
+project includes the `forge-1.20.1-to-neoforge-1.21.1` and
+`forge-1.7.10-to-forge-1.8.9` backends in its main source set, so they use
+JavaParser 3.26.4 and supply the legacy APIs. The `neoforge-1.21.1-to-neoforge-26.1.2`
+backend compiles in its own Gradle module (`:backend-neoforge-2612`) and shades
+JavaParser 3.28.2, Javassist and Guava into private packages. The fat JAR merges
 the provider records. The 26.1.2 route also recognizes selected generated
 1.21.1 helpers by matching the exact originals from the first route.
 
@@ -224,10 +242,15 @@ and candidate integrity/configuration handling. The normal JVM/build/TestKit
 checks remain the canonical build gate. The frozen 0.4.0 strict record remains
 historical evidence for its exact tool bytes; architecture tests do not refresh it.
 
-Both routes passed all 11 strict benchmark targets on `0.5.1` (`main`):
-`forge@1.20.1 -> neoforge@1.21.1` (274 required GameTests including 60/60 native
-Create GameTests) and `neoforge@1.21.1 -> neoforge@26.1.2` (3-lane exact-JAR
-`server`, `gametest`, and `client` receipts plus two-hop chaining validated
-end-to-end on ConstructionWand). Automatic multi-edge composition inside a
-single `port` invocation and target-dependency publication for private or
-restricted third-party assets remain separate work.
+<!-- modporter:auto:arch-validation:start -->
+Current strict coverage across **3** registered routes (**18** mods in [tested-mods.json](tested-mods.json), milestone `v0.5.5`):
+
+- `forge@1.20.1 -> neoforge@1.21.1` (`AVAILABLE`): **11** mods ([v0.5.1](strict-0.5.1.json): `11/11`, `274` GameTests)
+- `neoforge@1.21.1 -> neoforge@26.1.2` (`EXPERIMENTAL`): **11** mods (2 two-hop, 9 prepared; [v0.5.1](strict-0.5.1.json): `33` lanes)
+- `forge@1.7.10 -> forge@1.8.9` (`EXPERIMENTAL`): **7** mods ([v0.5.5](strict-0.5.5.json): `7/7`, `46` blocks, `114` items, `2` creatures)
+- Sequential multi-hop `1.20.1 -> 26.1.2`: verified end-to-end on Construction Wand, InstantWorldMirror.
+<!-- modporter:auto:arch-validation:end -->
+
+Automatic multi-edge composition inside a single `port` invocation and
+target-dependency publication for private or restricted third-party assets
+remain separate work.

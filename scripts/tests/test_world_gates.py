@@ -110,6 +110,125 @@ class WorldGatesTest(unittest.TestCase):
         mob["spawnItem"] = "aether:cloud_staff"
         self.assertTrue(self.check(self.transcript())["passed"])
 
+    def test_item_backed_entities_require_the_real_block_interaction_and_synced_stack(self):
+        item, creature = "create:cardboard_package_12x10", "create:package"
+        self.manifest = dict(targetModId="create", expectedRegisteredItemIds=[item])
+        self.inventory = dict(BLOCK=[], ITEM=[item], MOB=[creature])
+        mob = dict(self.samples["MOB/aether:sheepuff"], spawnItem=item)
+        drop = dict(self.samples["ITEM/aether:wand"], dropType=creature, dropStackSynced=True)
+        self.samples = {"ITEM/" + item: drop, "MOB/" + creature: mob}
+        with self.assertRaisesRegex(ValueError, "Missing block use"):
+            self.check(self.transcript())
+        mob.update(spawnInput="USE_BLOCK", spawnStackSynced=False)
+        with self.assertRaisesRegex(ValueError, "Missing block use"):
+            self.check(self.transcript())
+        mob["spawnStackSynced"] = True
+        self.assertTrue(self.check(self.transcript())["passed"])
+        mob["spawnInput"] = "USE_AIR"
+        with self.assertRaisesRegex(ValueError, "Missing block use"):
+            self.check(self.transcript())
+
+    def test_stationary_collision_never_replaces_the_ground_or_held_observation(self):
+        sample = self.samples["ITEM/aether:wand"]
+        sample["floorContact"] = "NATIVE_MOVE_NO_DISPLACEMENT"
+        self.assertTrue(self.check(self.transcript())["passed"])
+        for changes in (dict(onGround=False), dict(held=False), dict(floorContact="NO_GRAVITY"),
+                        dict(replacement={}), dict(dropType="minecraft:cow")):
+            self.samples["ITEM/aether:wand"] = dict(sample, **changes)
+            with self.assertRaises(ValueError):
+                self.check(self.transcript())
+
+    def test_custom_drop_requires_matching_entity_stack_and_regular_interactions(self):
+        item = "create:cardboard_package_10x12"
+        self.manifest = dict(targetModId="create", expectedRegisteredItemIds=[item])
+        self.inventory = dict(BLOCK=[], ITEM=[item], MOB=[])
+        observation = self.samples["ITEM/aether:wand"]
+        self.samples = {"ITEM/" + item: observation}
+        with self.assertRaisesRegex(ValueError, "Missing native drop"):
+            self.check(self.transcript())
+        observation.update(dropType="create:package", dropStackSynced=True)
+        self.assertTrue(self.check(self.transcript())["passed"])
+        for changes in (dict(dropType="minecraft:item"), dict(dropStackSynced=False), dict(onGround=False),
+                        dict(held=False), dict(inputs=["USE_BLOCK"])):
+            self.samples["ITEM/" + item] = dict(observation, **changes)
+            with self.assertRaises(ValueError):
+                self.check(self.transcript())
+
+    def test_attachment_requires_the_persisted_target_on_the_declared_host(self):
+        item = "create:metal_bracket"
+        self.manifest = dict(targetModId="create", expectedRegisteredItemIds=[item])
+        self.inventory = dict(BLOCK=[item], ITEM=[], MOB=[])
+        block = dict(clientLoaded=True, placed=item, attachedTo="create:shaft", attachmentStateKey="Bracket")
+        self.samples = {"BLOCK/" + item: block}
+        self.assertTrue(self.check(self.transcript())["passed"])
+        for changes in (dict(placed="create:shaft"), dict(attachedTo=item), dict(attachmentStateKey="Other")):
+            self.samples["BLOCK/" + item] = dict(block, **changes)
+            with self.assertRaisesRegex(ValueError, "Missing native attached state"):
+                self.check(self.transcript())
+
+    def test_configured_placement_requires_changed_synchronized_item(self):
+        item = "create:factory_gauge"
+        self.manifest = dict(targetModId="create", expectedRegisteredItemIds=[item])
+        self.inventory = dict(BLOCK=[item], ITEM=[], MOB=[])
+        block = dict(clientLoaded=True, placed=item, primedBy="create:stock_ticker", primedStackSynced=True)
+        self.samples = {"BLOCK/" + item: block}
+        self.assertTrue(self.check(self.transcript())["passed"])
+        for changes in (dict(primedStackSynced=False), dict(primedBy=item), dict(placed="create:stock_ticker")):
+            self.samples["BLOCK/" + item] = dict(block, **changes)
+            with self.assertRaisesRegex(ValueError, "Missing synchronized first use"):
+                self.check(self.transcript())
+
+    def test_secondary_use_placement_must_be_confirmed(self):
+        item = "create:clipboard"
+        self.manifest = dict(targetModId="create", expectedRegisteredItemIds=[item])
+        self.inventory = dict(BLOCK=[item], ITEM=[], MOB=[])
+        block = dict(clientLoaded=True, placed=item)
+        self.samples = {"BLOCK/" + item: block}
+        with self.assertRaisesRegex(ValueError, "Missing sneak placement"):
+            self.check(self.transcript())
+        block["sneakPlacement"] = True
+        self.assertTrue(self.check(self.transcript())["passed"])
+
+    def test_in_place_placement_requires_original_and_result_and_native_use(self):
+        item = "create:cart_assembler"
+        self.manifest = dict(targetModId="create", expectedRegisteredItemIds=[item])
+        self.inventory = dict(BLOCK=[item], ITEM=[], MOB=[])
+        valid = dict(clientLoaded=True, placed=item, convertedFrom="minecraft:rail", conversionInput="USE_BLOCK")
+        self.samples = {"BLOCK/" + item: valid}
+        self.assertTrue(self.check(self.transcript())["passed"])
+        for changes in (dict(placed="minecraft:rail"), dict(convertedFrom=item), dict(conversionInput="USE_AIR")):
+            self.samples["BLOCK/" + item] = dict(valid, **changes)
+            with self.assertRaisesRegex(ValueError, "Missing in-place block use"):
+                self.check(self.transcript())
+
+    def test_link_item_must_connect_both_ends_with_the_declared_result(self):
+        item = "create:belt_connector"
+        self.manifest = dict(targetModId="create", expectedRegisteredItemIds=[item])
+        self.inventory = dict(BLOCK=[item], ITEM=[], MOB=[])
+        block = dict(clientLoaded=True, placed="create:belt")
+        self.samples = {"BLOCK/" + item: block}
+        with self.assertRaisesRegex(ValueError, "Missing native two-point placement"):
+            self.check(self.transcript())
+        block["linkedAnchors"] = 2
+        self.assertTrue(self.check(self.transcript())["passed"])
+        block["placed"] = "create:shaft"
+        with self.assertRaisesRegex(ValueError, "Missing native two-point placement"):
+            self.check(self.transcript())
+
+    def test_supported_placements_require_the_verified_fixture_and_real_target(self):
+        item = "create:andesite_tunnel"
+        self.manifest = dict(targetModId="create", expectedRegisteredItemIds=[item])
+        self.inventory = dict(BLOCK=[item], ITEM=[], MOB=[])
+        block = dict(clientLoaded=True, placed=item)
+        self.samples = {"BLOCK/" + item: block}
+        with self.assertRaisesRegex(ValueError, "Missing verified placement support"):
+            self.check(self.transcript())
+        block["supportLayout"] = "create:horizontal_belt"
+        self.assertTrue(self.check(self.transcript())["passed"])
+        block["supportLayout"] = "unverified"
+        with self.assertRaisesRegex(ValueError, "Missing verified placement support"):
+            self.check(self.transcript())
+
     def test_disabled_spawner_is_a_persistent_block_and_its_mob_is_still_required(self):
         # TeamTwilight/twilightforest@1bc3a4c21213bc443967e92125613cb9ef47891e
         # FinalBossSpawnerBlockEntity.spawnMyBoss returns false. BossSpawnerBlockEntity.tick

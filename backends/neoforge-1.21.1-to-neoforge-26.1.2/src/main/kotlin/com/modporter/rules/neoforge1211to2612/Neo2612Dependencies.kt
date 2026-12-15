@@ -21,7 +21,8 @@ import kotlin.io.path.*
 @Serializable private data class RuntimeExclusion(val group: String, val module: String, val reason: String)
 @Serializable private data class DependencyPin(val module: String, val coordinate: String, val repository: String, val evidence: String,
     val stability: String = "release", val note: String = "", val runtimeExclusions: List<RuntimeExclusion> = emptyList(),
-    val runtimeDependencies: List<String> = emptyList(), val apiInMainArtifact: Boolean = false)
+    val runtimeDependencies: List<String> = emptyList(), val apiInMainArtifact: Boolean = false,
+    val sourceAliases: List<String> = emptyList())
 /** A surveyed module with no NeoForge 26.1.2 build: the evidence of the survey, never a rewrite rule. */
 @Serializable private data class UnavailableModule(val module: String, val checked: String, val evidence: List<String>, val note: String = "")
 
@@ -44,10 +45,14 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
         val document = Json.decodeFromString<DependencyPins>(requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/dependencies.json"))
             .bufferedReader().use { it.readText() })
         require(document.target == target.toString())
-        require(document.pins.map { it.module }.distinct().size == document.pins.size)
+        val sourcePins = document.pins.flatMap { pin ->
+            require(pin.sourceAliases.all { it.matches(Regex("[A-Za-z0-9_.-]+:[A-Za-z0-9_.+-]+")) })
+            listOf(pin) + pin.sourceAliases.map { pin.copy(module = it, sourceAliases = emptyList()) }
+        }
+        require(sourcePins.map { it.module }.distinct().size == sourcePins.size)
         require(document.unavailable.map { it.module }.distinct().size == document.unavailable.size)
-        require(document.unavailable.none { record -> document.pins.any { it.module == record.module } }) { "A module is both pinned and unavailable" }
-        val upstream = document.pins.associate { pin ->
+        require(document.unavailable.none { record -> sourcePins.any { it.module == record.module } }) { "A module is both pinned and unavailable" }
+        val upstream = sourcePins.associate { pin ->
             require(pin.evidence.startsWith("https://") && pin.repository.startsWith("https://"))
             require(pin.stability in setOf("release", "beta", "alpha", "snapshot"))
             require(pin.coordinate.split(':').size in 3..4)
@@ -240,13 +245,39 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
         }
     }
 
+    /** Groovy builds can bind one Maven coordinate to a local and use it for
+     * both compileOnly and runtimeOnly. Keep the local and both uses intact.
+     * Never treat this assignment as a removable dependency statement. */
+    private fun localCoordinate(source: String, code: String, block: IntRange, literal: Literal): Declaration? {
+        val start = code.lastIndexOf('\n', literal.start - 1) + 1
+        val binding = Regex("""[ \t]*def[ \t]+([a-zA-Z_][a-zA-Z0-9_]*)[ \t]*=[ \t]*""")
+            .matchEntire(code.substring(start, literal.start)) ?: return null
+        val name = binding.groupValues[1]
+        val tail = code.indexOf('\n', literal.end).takeIf { it in block } ?: return null
+        if (literal.triple || code.substring(literal.end, tail).trim().trimEnd(';').isNotEmpty()) return null
+        val uses = Regex("""(?m)^[ \t]*(compileOnly|runtimeOnly)[ \t]+$name[ \t]*;?[ \t]*\r?$""")
+            .findAll(code).filter { it.range.first > tail && it.range.last in block }.toList()
+        val roles = uses.map { it.groupValues[1] }
+        if (roles.size != 2 || roles.toSet() != setOf("compileOnly", "runtimeOnly")) return null
+        val references = Regex("""(?<![\w])$name(?![\w])""").findAll(SourceMask.mask(source, literals = false)).toList()
+        if (references.size != 3 || code.substring(tail, uses.first().range.first).isNotBlank() ||
+            code.substring(uses.first().range.last + 1, uses.last().range.first).isNotBlank()) return null
+        val components = parts(source.substring(literal.contentStart, literal.contentEnd), literal.quote == '"', propertyNames(source, false))
+        if (segments(components).size != 3) return null
+        return Declaration(start, literal.end, literal, roles, components, simple = false, removable = false)
+    }
+
     private fun declarations(source: String, blocks: List<IntRange>, kotlinDsl: Boolean): List<Declaration> {
         val code = SourceMask.mask(source)
         val names = propertyNames(source, kotlinDsl)
         val out = mutableListOf<Declaration>()
         val stringLiterals = literals(source)
         for (literal in stringLiterals) {
-            if (blocks.none { literal.start in it }) continue
+            val block = blocks.firstOrNull { literal.start in it } ?: continue
+            if (!kotlinDsl && !literal.triple) {
+                val local = localCoordinate(source, code, block, literal)
+                if (local != null) { out += local; continue }
+            }
             var i = literal.start - 1
             fun skipSpace(newlines: Boolean) { while (i >= 0 && (code[i] == ' ' || code[i] == '\t' || (newlines && (code[i] == '\n' || code[i] == '\r')))) i-- }
             fun identifier(): Pair<String, Int>? {
@@ -777,7 +808,18 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
                     val rewrite = rewrite(source, declaration, pin, plan.sourceProperties, plan.finalProperties, plan.managedProperties)
                     require(rewrite.errors.isEmpty()) { rewrite.errors.joinToString() }
                     val settings = mutableListOf<String>()
-                    if (!pin.transitive) settings += "setTransitive(false)"
+                    // Retain an exact existing non-transitive closure, including
+                    // its DSL spelling. Other settings still require independent
+                    // proof and are never dropped when replacing a coordinate.
+                    val alreadyNonTransitive = !pin.transitive && declaration.removable &&
+                        declaration.configurations.size == 1 && !declaration.simple &&
+                        Regex("""\s*\)\s*\{\s*(?:${if (kotlinDsl) "isTransitive" else "transitive"}\s*=\s*false|setTransitive\s*\(\s*false\s*\))\s*;?\s*}\s*""")
+                            .matches(source.substring(declaration.literal.end, declaration.end))
+                    if (!pin.transitive && !alreadyNonTransitive) settings += "setTransitive(false)"
+                    require(declaration.removable || declaration.configurations.size == 1 ||
+                        pin.runtimeExclusions.isEmpty() || declaration.configurations.none { runtimeOnly(it) }) {
+                        "Runtime exclusions require an explicit declaration for $module"
+                    }
                     if (declaration.configurations.size == 1 && runtimeOnly(declaration.configurations.single())) settings += pin.runtimeExclusions.map { (group, name) ->
                         if (kotlinDsl) "exclude(group = \"$group\", module = \"$name\")" else "exclude(group: \"$group\", module: \"$name\")"
                     }

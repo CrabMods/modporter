@@ -22,7 +22,8 @@ internal object LegacyDimensionVisits {
         val packageEnd = harness.indexOf(';') + 1
         require(packageEnd > 0)
         val gates = sources.joinToString("\n") { it.substring(it.indexOf("abstract class ModPorter")) }
-        return harness.take(packageEnd) + "\n" + imports + harness.drop(packageEnd) + "\n" + gates + "\n" + adapter
+        return harness.take(packageEnd) + "\n" + imports + harness.drop(packageEnd) + "\n" + gates + "\n" + adapter +
+            "\n" + resource("/benchmark-process/LegacyMuseumGate.java.template").decodeToString()
     }
 
     private val adapter = """

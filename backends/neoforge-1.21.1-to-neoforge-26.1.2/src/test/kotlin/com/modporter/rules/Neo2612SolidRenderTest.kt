@@ -43,6 +43,32 @@ class Neo2612SolidRenderTest {
         put(api, "net/minecraft/world/level/block/state/BlockState.java", "package net.minecraft.world.level.block.state; public class BlockState extends BlockBehaviour.BlockStateBase {}")
         val source = temp.resolve("input").createDirectories()
         put(source, "gradle.properties", "mod_id=example\n")
+        put(api, "net/minecraft/world/level/block/BushBlock.java", """
+            package net.minecraft.world.level.block;
+            public class BushBlock {
+                protected boolean mayPlaceOn(net.minecraft.world.level.block.state.BlockState state,
+                    net.minecraft.world.level.BlockGetter level, net.minecraft.core.BlockPos pos) { return false; }
+            }
+        """.trimIndent())
+        val plant = put(source, "src/main/java/example/Plant.java", """
+            package example;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.level.BlockGetter;
+            import net.minecraft.world.level.LevelReader;
+            import net.minecraft.world.level.block.BushBlock;
+            import net.minecraft.world.level.block.state.BlockState;
+            class Plant extends BushBlock {
+                @Override protected boolean mayPlaceOn(BlockState floor, BlockGetter world, BlockPos below) {
+                    return floor.isSolidRender(world, below);
+                }
+                public boolean canSurvive(BlockState state, LevelReader level, BlockPos pos) {
+                    BlockState floor = level.getBlockState(pos);
+                    return this.mayPlaceOn(floor, level, pos);
+                }
+            }
+        """.trimIndent())
+        val unsafe = put(source, "src/main/java/example/LoosePlant.java",
+            plant.readText().replace("class Plant", "class LoosePlant").replace("mayPlaceOn(floor, level, pos)", "mayPlaceOn(state, level, pos)"))
         val accepted = put(source, "src/main/java/example/Mirror.java", """
             package example;
             import net.minecraft.core.BlockPos;
@@ -86,14 +112,17 @@ class Neo2612SolidRenderTest {
         assertTrue(first.errors.any { "Loose.java" in it && "not read from a live level" in it }, first.errors.joinToString())
         assertTrue(first.errors.any { "Getter.java" in it && "not a live level" in it }, first.errors.joinToString())
         assertTrue(first.errors.any { "Effect.java" in it && "not a plain name" in it }, first.errors.joinToString())
-        refused.deleteExisting(); getter.deleteExisting(); effect.deleteExisting()
+        assertTrue(first.errors.any { "LoosePlant.java" in it && "not a live level" in it }, first.errors.joinToString())
+        refused.deleteExisting(); getter.deleteExisting(); effect.deleteExisting(); unsafe.deleteExisting()
         val result = run(api, source)
         assertTrue(result.errors.isEmpty(), result.errors.joinToString())
         val text = accepted.readText()
         assertTrue(text.contains("return level.getBlockState(pos.above()).isSolidRender();"), text)
         assertTrue(text.contains("return state.isSolidRender();"), text)
         val notes = result.notes.filter { it.section == "Block occlusion reads" }
-        assertEquals(2, notes.size, notes.joinToString())
-        assertTrue(notes.all { "src/main/java/example/Mirror.java:" in it.text && "platform semantics" in it.text }, notes.joinToString())
+        assertContains(plant.readText(), "return floor.isSolidRender();")
+        assertEquals(3, notes.size, notes.joinToString())
+        assertEquals(2, notes.count { "src/main/java/example/Mirror.java:" in it.text })
+        assertTrue(notes.all { "platform semantics" in it.text }, notes.joinToString())
     }
 }

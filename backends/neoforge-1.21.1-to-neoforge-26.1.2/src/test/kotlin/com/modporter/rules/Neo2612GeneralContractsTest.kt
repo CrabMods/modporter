@@ -221,6 +221,46 @@ class Neo2612GeneralContractsTest {
         Neo2612ApiTypesPass(context, { config }, { solver }).apply(source)
     }
 
+    @Test fun `strict stack lists keep element and collection semantics and item arguments unwrap only the holder`() {
+        val (source, api) = fixture()
+        put(api, "net/minecraft/world/item/Item.java", "package net.minecraft.world.item; public class Item {}")
+        put(api, "net/minecraft/world/item/ItemStack.java", """
+            package net.minecraft.world.item;
+            public class ItemStack {
+                public static final net.minecraft.network.codec.StreamCodec<net.minecraft.network.RegistryFriendlyByteBuf, java.util.List<ItemStack>> LIST_STREAM_CODEC = null;
+                public static final net.minecraft.network.codec.StreamCodec<net.minecraft.network.RegistryFriendlyByteBuf, java.util.List<ItemStack>> OPTIONAL_LIST_STREAM_CODEC = null;
+                public Item getItem() { return null; }
+            }
+        """.trimIndent())
+        put(api, "net/minecraft/commands/arguments/item/ItemInput.java", """
+            package net.minecraft.commands.arguments.item;
+            public class ItemInput { public net.minecraft.world.item.Item getItem() { return null; } }
+        """.trimIndent())
+        val file = put(source, "src/main/java/example/Stacks.java", """
+            package example;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.commands.arguments.item.ItemInput;
+            import static net.minecraft.world.item.ItemStack.LIST_STREAM_CODEC;
+            class Stacks {
+                static class Local { static Object LIST_STREAM_CODEC; }
+                static ItemInput input() { return null; }
+                Object[] use(ItemStack stack) {
+                    return new Object[]{ ItemStack.LIST_STREAM_CODEC, LIST_STREAM_CODEC, Local.LIST_STREAM_CODEC,
+                        ItemStack.OPTIONAL_LIST_STREAM_CODEC, input().getItem(), stack.getItem() };
+                }
+            }
+        """.trimIndent())
+        val result = pass(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.toString())
+        val text = file.readText()
+        assertEquals(2, text.split("LegacyItemStackCodecs.LIST_STREAM_CODEC").size - 1, text)
+        assertTrue("input().item().value()" in text && "stack.getItem()" in text, text)
+        assertTrue("Local.LIST_STREAM_CODEC" in text && "ItemStack.OPTIONAL_LIST_STREAM_CODEC" in text, text)
+        assertFalse("import static net.minecraft.world.item.ItemStack.LIST_STREAM_CODEC" in text, text)
+        val generated = source.resolve("src/main/java/com/modporter/generated/example/v2612/network/LegacyItemStackCodecs.java").readText()
+        assertTrue("ItemStack.STREAM_CODEC.apply(ByteBufCodecs.collection(NonNullList::createWithCapacity))" in generated)
+    }
+
     @Test fun `registry lookups follow the target names and keep the value-returning overloads`() {
         val (source, api) = fixture()
         val file = put(source, "src/main/java/example/Lookups.java", """
@@ -459,6 +499,48 @@ class Neo2612GeneralContractsTest {
         assertFalse(output.contains("import net.minecraft.world.entity.animal.WaterAnimal;"), output)
     }
 
+    @Test fun `native input and clipboard injections keep their cancellable actions and handle snapshots`() {
+        val (source, api) = fixture()
+        val input = put(source, "src/main/java/example/InputHooks.java", """
+            package example;
+            import com.mojang.blaze3d.platform.InputConstants;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.injection.Inject;
+            @Mixin(InputConstants.class) class InputHooks {
+                @Inject(method = "isKeyDown", at = @At("HEAD"), cancellable = true)
+                static void poll(long pointer, int key, CallbackInfoReturnable<Boolean> ci) {
+                    if (pointer != 0) ci.setReturnValue(false);
+                }
+                @Inject(method = "other", at = @At("HEAD")) static void untouched(long pointer, CallbackInfo ci) {}
+            }
+        """)
+        val audio = put(source, "src/main/java/example/AudioHooks.java", """
+            package example;
+            import com.mojang.blaze3d.audio.Listener;
+            import org.lwjgl.openal.AL10;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.injection.Redirect;
+            @Mixin(Listener.class) class AudioHooks {
+                @Redirect(method = "setGain", at = @At(value = "INVOKE", target = "Lorg/lwjgl/openal/AL10;alListenerf(IF)V"))
+                private void gain(int key, float value) {
+                    boolean quiet = Demo.enabled();
+                    AL10.alListenerf(key, quiet ? 0.0f : value);
+                    if (quiet) { Demo.observed++; }
+                }
+            }
+        """)
+        val result = pass(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val text = input.readText()
+        assertTrue("poll(com.mojang.blaze3d.platform.Window modporterWindow," in text, text)
+        assertTrue("long pointer = modporterWindow.handle();" in text && "ci.setReturnValue(false)" in text, text)
+        assertTrue("untouched(long pointer," in text, text)
+        val gain = audio.readText()
+        assertTrue("method = \"reset\"" in gain && "CallbackInfo modporterCallback" in gain, gain)
+        assertTrue(gain.indexOf("if (quiet)") in 0 until gain.indexOf("AL10.alListenerf(AL10.AL_GAIN, 0.0F);"), gain)
+        assertTrue("Demo.observed++" in gain, gain)
+    }
+
     @Test fun `window redirect forwards the backend and keeps the original custom branch guarded`() {
         val (source, api) = fixture()
         val file = put(source, "src/main/java/example/WindowHooks.java", """
@@ -525,9 +607,81 @@ class Neo2612GeneralContractsTest {
         assertFalse("withInitialValue(first)" in output, output)
     }
 
+    @Test fun `constructor cycle widgets capture initial values after their options and retain explicit button colors`() {
+        val (source, api) = fixture()
+        put(api, "net/minecraft/client/gui/GuiGraphics.java", "package net.minecraft.client.gui; public class GuiGraphics {}")
+        put(api, "net/minecraft/client/gui/Font.java", "package net.minecraft.client.gui; public class Font {}")
+        put(api, "net/minecraft/network/chat/Component.java", "package net.minecraft.network.chat; public interface Component {}")
+        put(api, "net/minecraft/client/gui/components/AbstractButton.java", """
+            package net.minecraft.client.gui.components;
+            public class AbstractButton {
+                public void renderString(net.minecraft.client.gui.GuiGraphics g, net.minecraft.client.gui.Font font, int color) {}
+            }
+        """.trimIndent())
+        put(api, "net/minecraft/client/gui/components/CycleButton.java", """
+            package net.minecraft.client.gui.components;
+            public class CycleButton {
+                public static class Builder<T> {
+                    public Builder(java.util.function.Function<T, net.minecraft.network.chat.Component> label) {}
+                    public Builder<T> withValues(T... values) { return this; }
+                    public Builder<T> withInitialValue(T initial) { return this; }
+                }
+            }
+        """.trimIndent())
+        val file = put(source, "src/main/java/example/OptionButton.java", """
+            package example;
+            import net.minecraft.client.gui.GuiGraphics;
+            import net.minecraft.client.gui.Font;
+            import net.minecraft.client.gui.components.CycleButton;
+            import net.minecraft.client.gui.components.AbstractButton;
+            class OptionButton extends AbstractButton {
+                Font font;
+                int color;
+                Object make(java.util.function.Supplier<Boolean> source, Boolean[] options) {
+                    return new CycleButton.Builder<Boolean>(value -> null).withValues(options).withInitialValue(source.get());
+                }
+                public void renderWidget(GuiGraphics g, int x, int y, float tick) {
+                    this.renderString(g, font, color);
+                }
+            }
+        """.trimIndent())
+        val result = pass(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val text = com.github.javaparser.StaticJavaParser.parse(file.readText()).toString()
+        assertContains(text, "java.util.List.<Boolean>of(options), source.get()")
+        assertEquals(1, text.split("source.get()").size - 1)
+        assertContains(text, "() -> initial")
+        assertFalse("withInitialValue" in text)
+        assertContains(text, "this.modporterButtonLabel(g, font, color)")
+        assertContains(text, "graphics.centeredText(font, label, center, baseline, argb)")
+        assertContains(text, "graphics.disableScissor()")
+    }
+
     @Test fun `selection lists forward the original body and row geometry to the target hooks`() {
         val (source, api) = fixture()
         put(api, "net/minecraft/client/gui/GuiGraphics.java", "package net.minecraft.client.gui; public class GuiGraphics {}")
+        put(api, "net/minecraft/client/gui/components/ContainerObjectSelectionList.java", """
+            package net.minecraft.client.gui.components;
+            public class ContainerObjectSelectionList<E> {
+                public abstract static class Entry<E> {
+                    public abstract void render(net.minecraft.client.gui.GuiGraphics g, int i, int y, int x, int w, int h, int mx, int my, boolean over, float tick);
+                }
+            }
+        """.trimIndent())
+        val nested = put(source, "src/main/java/example/Options.java", """
+            package example;
+            import net.minecraft.client.gui.GuiGraphics;
+            import net.minecraft.client.gui.components.ContainerObjectSelectionList;
+            class Options extends ContainerObjectSelectionList<Options.Row> {
+                abstract static class Row extends Entry<Row> {}
+                abstract class Widget<V> extends Row {
+                    @Override public void render(GuiGraphics g, int i, int y, int x, int w, int h, int mx, int my, boolean over, float tick) {
+                        System.out.println(x + y + w + h);
+                    }
+                }
+                class Toggle extends Widget<Boolean> {}
+            }
+        """.trimIndent())
         put(api, "net/minecraft/client/gui/components/ObjectSelectionList.java", """
             package net.minecraft.client.gui.components;
             import net.minecraft.client.gui.GuiGraphics;
@@ -567,6 +721,10 @@ class Neo2612GeneralContractsTest {
         val result = pass(source, api)
         assertTrue(result.errors.isEmpty(), result.errors.joinToString())
         val output = com.github.javaparser.StaticJavaParser.parse(file.readText()).toString()
+        val nestedText = nested.readText()
+        assertEquals(1, nestedText.split("void extractContent(").size - 1, nestedText)
+        assertContains(nestedText, "this.getContentHeight()")
+        assertContains(nestedText, "System.out.println(x + y + w + h)")
         for (part in listOf("extractListBackground(", "super.extractListBackground(g)", "extractListSeparators(",
             "extractSelection(", "this.renderSelection(g, entry.getContentY()", "this.list.children().indexOf(this)",
             "this.getContentHeight()", "extractContent(", "this.maxScrollAmount()", "this.contentHeight() - 4",
@@ -582,7 +740,8 @@ class Neo2612GeneralContractsTest {
             "com/mojang/blaze3d/pipeline/RenderTarget.java" to "package com.mojang.blaze3d.pipeline; public class RenderTarget {}",
             "com/mojang/blaze3d/platform/NativeImage.java" to "package com.mojang.blaze3d.platform; public class NativeImage { public int getPixelRGBA(int x, int y) { return 0; } }",
             "net/minecraft/client/Screenshot.java" to "package net.minecraft.client; public class Screenshot { public static com.mojang.blaze3d.platform.NativeImage takeScreenshot(com.mojang.blaze3d.pipeline.RenderTarget t) { return null; } }",
-            "net/minecraft/client/renderer/texture/DynamicTexture.java" to "package net.minecraft.client.renderer.texture; public class DynamicTexture { public DynamicTexture(com.mojang.blaze3d.platform.NativeImage image) {} }",
+            "net/minecraft/client/renderer/texture/DynamicTexture.java" to "package net.minecraft.client.renderer.texture; public class DynamicTexture { public DynamicTexture(com.mojang.blaze3d.platform.NativeImage image) {} public DynamicTexture(int width, int height, boolean zero) {} }",
+            "net/minecraft/world/item/ItemStack.java" to "package net.minecraft.world.item; public class ItemStack { public Object getItemHolder() { return null; } }",
             "net/minecraft/client/renderer/texture/TextureManager.java" to "package net.minecraft.client.renderer.texture; public class TextureManager { public Object register(String name, DynamicTexture image) { return null; } }"
         ).forEach { (path, code) -> put(api, path, code) }
         val file = put(source, "src/main/java/example/Images.java", """
@@ -597,6 +756,8 @@ class Neo2612GeneralContractsTest {
                     NativeImage src = Screenshot.takeScreenshot(target);
                     int pixel = src.getPixelRGBA(1, 2);
                     DynamicTexture texture = new DynamicTexture(src);
+                    DynamicTexture pixels = new DynamicTexture(16 * 4, 64, true);
+                    Object holder = new net.minecraft.world.item.ItemStack().getItemHolder();
                     return textures.register("thumbnail", texture);
                 }
             }
@@ -607,6 +768,8 @@ class Neo2612GeneralContractsTest {
         assertContains(code, "LegacyClientImages.takeScreenshot(target)")
         assertContains(code, "net.minecraft.util.ARGB.toABGR(src.getPixel(1, 2))")
         assertContains(code, "new DynamicTexture(() -> \"dynamic\", src)")
+        assertContains(code, "new DynamicTexture(\"dynamic\", 16 * 4, 64, true)")
+        assertContains(code, ".typeHolder()")
         assertContains(code, "LegacyClientImages.register(textures, \"thumbnail\", texture)")
         val helper = source.resolve("src/main/java/com/modporter/generated/example/v2612/client/LegacyClientImages.java").readText()
         for (part in listOf("encoder.createFence()", "encoder.mapBuffer", "height - y - 1", "manager.register(id, texture)")) {

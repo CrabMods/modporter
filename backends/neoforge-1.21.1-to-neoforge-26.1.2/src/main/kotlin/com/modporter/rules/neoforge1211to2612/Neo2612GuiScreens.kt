@@ -186,6 +186,17 @@ internal class Neo2612GuiScreens(private val project: Path, private val types: T
             // stop overriding (26.1.2 has no such member to override), so it fails closed instead.
             val texts = method.parameters.map { it.type.asString().substringAfterLast('.') }
             when {
+                method.nameAsString == "renderBlurredBackground" && texts == listOf("float") &&
+                    method.type.isVoidType && method.isProtected && method.body.orElse(null)?.statements?.isEmpty() == true &&
+                    SCREEN in ownerLineage(method).orEmpty() -> {
+                    // The empty override explicitly disables the vanilla blur.
+                    // A body reading partialTick needs its own time transport.
+                    actions += {
+                        method.setName("extractBlurredBackground")
+                        method.getParameter(0).setType("net.minecraft.client.gui.GuiGraphicsExtractor")
+                        method.getParameter(0).setName("modporterGraphics")
+                    }
+                }
                 method.nameAsString == "resize" && method.parameters.size == 3 -> {
                     val lineage = ownerLineage(method)
                     if (lineage == null) {

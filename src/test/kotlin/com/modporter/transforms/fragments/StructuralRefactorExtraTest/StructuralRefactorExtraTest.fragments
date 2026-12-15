@@ -1,3 +1,4 @@
+000-plant-and-advancement-contracts.ktfrag
 001-header.ktfrag
 002-legacy-pack-resource-compat-generation-rejects-same-file-multiple-mod-id.ktfrag
 003-common-bus-mod-event-listener-migration-matches-declared-handler-type-na.ktfrag

@@ -266,6 +266,16 @@ internal fun interface LegacyMigrationSourcePreflight {
     fun verify(leaf: Path)
 }
 
+internal fun managedPlantResolverScript(repositoryRoot: Path): Path {
+    val script = repositoryRoot.resolve(
+        "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/legacy-plant-resolve.init.gradle"
+    )
+    require(script.isRegularFile()) {
+        "Managed legacy inventory init script is missing: $script"
+    }
+    return script
+}
+
 private class ProductionLegacyMigrationInventoryDriver(
     private val buildSystemPass: BuildSystemPass
 ) : LegacyMigrationInventoryDriver {
@@ -279,7 +289,7 @@ private class ProductionLegacyMigrationInventoryDriver(
 
     override fun produceAndVerify(owner: Path, leaf: Path): PassResult {
         val repositoryRoot = explicitRepositoryRoot()
-        val initScript = repositoryRoot?.resolve("src/main/resources/legacy-plant-resolve.init.gradle")
+        val initScript = repositoryRoot?.let(::managedPlantResolverScript)
         val resolver = ManagedLegacyPlantGradleResolver(
             repositoryRoot = repositoryRoot,
             initScript = initScript,
@@ -353,11 +363,6 @@ private class ProductionLegacyMigrationInventoryDriver(
         val root = Path.of(explicit).toAbsolutePath().normalize()
         require(root.resolve("mod-build.ps1").isRegularFile()) {
             "Explicit ModPorter repository root lacks the managed build launcher: $root"
-        }
-        require(
-            root.resolve("src/main/resources/legacy-plant-resolve.init.gradle").isRegularFile()
-        ) {
-            "Managed legacy inventory init script is missing from repository root $root"
         }
         return root
     }

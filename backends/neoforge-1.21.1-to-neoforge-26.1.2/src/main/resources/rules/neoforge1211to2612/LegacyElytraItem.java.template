@@ -9,4 +9,11 @@ public interface LegacyElytraItem {
     boolean canElytraFly(ItemStack stack, LivingEntity entity);
 
     boolean elytraFlightTick(ItemStack stack, LivingEntity entity, int flightTicks);
+
+    /** NeoForge 21.1 IItemExtension's unmodified default for eligibility-only interfaces. */
+    interface InheritedTick extends LegacyElytraItem {
+        @Override default boolean elytraFlightTick(ItemStack stack, LivingEntity entity, int flightTicks) {
+            return false;
+        }
+    }
 }

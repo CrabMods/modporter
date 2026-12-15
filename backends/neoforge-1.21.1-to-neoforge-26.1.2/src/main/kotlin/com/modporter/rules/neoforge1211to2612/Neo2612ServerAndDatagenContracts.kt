@@ -2726,6 +2726,7 @@ internal class Neo2612ServerAndDatagenContracts {
             owner to name
         }.getOrNull()
 
+        val handledDirections = Collections.newSetFromMap(IdentityHashMap<Expression, Boolean>())
         for (td in unit.findAll(TypeDeclaration::class.java)) {
             if (td !is ClassOrInterfaceDeclaration || td.extendedTypes.isEmpty()) continue
             val decl = runCatching { td.resolve() }.getOrNull() ?: continue
@@ -2738,24 +2739,25 @@ internal class Neo2612ServerAndDatagenContracts {
                         assignTargets[assign.target] = assign
                     }
                 }
-                val handledAssigns = Collections.newSetFromMap(IdentityHashMap<AssignExpr, Boolean>())
-                for (expr in td.findAll(Expression::class.java)) {
+                // Rewrite RHS reads before copying them into a setter. The old field
+                // write did not perform rotation, validate horizontal axes or call
+                // overridden setDirection methods (which can re-enter this write).
+                for (expr in td.findAll(Expression::class.java).asReversed()) {
                     if (expr !is FieldAccessExpr && expr !is NameExpr) continue
                     val name = if (expr is FieldAccessExpr) expr.nameAsString else (expr as NameExpr).nameAsString
                     if (name != "direction") continue
                     val owner = resolveFieldOwnerFqn(expr)?.first ?: continue
-                    if (owner != HANGING_ENTITY) continue
+                    if (owner != HANGING_ENTITY || !handledDirections.add(expr)) continue
+                    val receiver = (expr as? FieldAccessExpr)?.scope ?: ThisExpr()
                     val assign = assignTargets[expr]
-                    if (assign != null && assign !in handledAssigns) {
-                        handledAssigns += assign
+                    if (assign != null) {
                         actions += assign to {
-                            val rhs = assign.value.clone()
-                            val call = MethodCallExpr(ThisExpr(), "setDirection", NodeList(rhs))
+                            val call = MethodCallExpr(receiver.clone(), "setDirectionRaw", NodeList(assign.value.clone()))
                             assign.replace(call)
                         }
-                    } else if (expr !in assignTargets) {
+                    } else {
                         actions += expr to {
-                            expr.replace(MethodCallExpr(ThisExpr(), "getDirection"))
+                            expr.replace(MethodCallExpr(receiver.clone(), "getDirection"))
                         }
                     }
                 }
@@ -2833,19 +2835,25 @@ internal class Neo2612ServerAndDatagenContracts {
                         }
                     }
                 }
-                "EFFECT" -> {
+                "EFFECT", "INSTANT_EFFECT" -> {
                     val owner = resolveFieldOwnerFqn(fa)?.first ?: continue
                     if (owner != PARTICLE_TYPES) continue
                     val parentCall = fa.parentNode.orElse(null) as? MethodCallExpr ?: continue
-                    if (parentCall.arguments.firstOrNull() !== fa) continue
-                    if (parentCall.nameAsString !in setOf("addParticle", "addAlwaysVisibleParticle", "sendParticles")) continue
+                    val index = parentCall.arguments.indexOfFirst { it === fa }
+                    if (index < 0) continue
+                    val direct = index == 0 && parentCall.nameAsString in setOf("addParticle", "addAlwaysVisibleParticle", "sendParticles")
+                    if (!direct && !runCatching {
+                            val method = Neo2612Resolution.method(parentCall, types)
+                            method.getParam(index).type.erasure().describe() == "net.minecraft.core.particles.ParticleOptions"
+                        }.getOrDefault(false)) continue
+                    val particle = fa.nameAsString
                     actions += fa to {
                         fa.replace(
                             MethodCallExpr(
                                 StaticJavaParser.parseExpression("net.minecraft.core.particles.SpellParticleOption"),
                                 "create",
                                 NodeList(
-                                    StaticJavaParser.parseExpression("net.minecraft.core.particles.ParticleTypes.EFFECT"),
+                                    StaticJavaParser.parseExpression("net.minecraft.core.particles.ParticleTypes.$particle"),
                                     StaticJavaParser.parseExpression("-1"),
                                     StaticJavaParser.parseExpression("1.0F")
                                 )
@@ -4344,6 +4352,33 @@ internal class Neo2612ServerAndDatagenContracts {
                 "set", "component" -> {
                     if (call.arguments.size != 2) continue
                     val a0Str = call.getArgument(0).toString()
+                    if (call.nameAsString == "set" && a0Str.substringAfterLast('.') == "UNBREAKABLE") {
+                        val scope = call.scope.orElse(null) ?: continue
+                        val value = call.getArgument(1) as? ObjectCreationExpr ?: continue
+                        // ItemStack.set returns the old component. Only a discarded result
+                        // can move to a void helper without projecting an old Unbreakable.
+                        if (call.parentNode.orElse(null) !is ExpressionStmt || value.arguments.size != 1 ||
+                            value.anonymousClassBody.isPresent || resolveExprTypeFqn(scope) != ITEM_STACK ||
+                            resolveExprTypeFqn(value) != "net.minecraft.world.item.component.Unbreakable") continue
+                        val field = runCatching {
+                            when (val key = call.getArgument(0)) {
+                                is FieldAccessExpr -> key.resolve()
+                                is NameExpr -> key.resolve()
+                                else -> null
+                            }?.asField()?.declaringType()?.qualifiedName
+                        }.getOrNull()
+                        if (field != DATA_COMPONENTS) continue
+                        val compat = markServer(project)
+                        actions += call to {
+                            call.replace(MethodCallExpr(StaticJavaParser.parseExpression(compat), "setUnbreakable",
+                                NodeList(scope.clone(), value.getArgument(0).clone())))
+                            if (unit.findAll(ClassOrInterfaceType::class.java).none { it.nameAsString == "Unbreakable" }) {
+                                unit.imports.removeIf { !it.isStatic && !it.isAsterisk &&
+                                    it.nameAsString == "net.minecraft.world.item.component.Unbreakable" }
+                            }
+                        }
+                        continue
+                    }
                     if (a0Str != "DataComponents.HIDE_ADDITIONAL_TOOLTIP" && a0Str != "$DATA_COMPONENTS.HIDE_ADDITIONAL_TOOLTIP") continue
                     val scope = call.scope.orElse(null) ?: continue
                     val compat = markServer(project)
@@ -5109,6 +5144,7 @@ internal class Neo2612ServerAndDatagenContracts {
             "SINGLE_PIECE_OF_GRASS",
             "NOT_POSSIBLE_NOW",
             "HIDE_ADDITIONAL_TOOLTIP",
+            "UNBREAKABLE",
             "DataComponentPredicate",
             "worldData",
             "getDataTag",

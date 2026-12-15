@@ -102,7 +102,7 @@ gradle.taskGraph.whenReady { graph ->
     excludedLint.sort { it.path }
     inheritedExcluded.sort { it.path }
 }
-gradle.projectsEvaluated { g ->
+def configureArchive = { g ->
     buildWithoutDatagen = g.rootProject.providers.gradleProperty('modporterBuildWithoutDatagen').getOrElse('false') == 'true'
     def rawInherited = g.rootProject.providers.gradleProperty('modporterInheritedExcludedTasks').getOrElse('')
     rawInherited.split(',').collect { it.trim() }.findAll { !it.isEmpty() }.each { requestedInherited << it }
@@ -320,4 +320,11 @@ gradle.projectsEvaluated { g ->
             output.setText(groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(record)) + '\n', 'UTF-8')
         }
     }
+}
+// With configuration on demand Gradle selects qualified tasks before projectsEvaluated.
+// Register the lazy archive task before selection, retaining the normal lifecycle elsewhere.
+if (gradle.startParameter.configureOnDemand) {
+    gradle.projectsLoaded(configureArchive)
+} else {
+    gradle.projectsEvaluated(configureArchive)
 }

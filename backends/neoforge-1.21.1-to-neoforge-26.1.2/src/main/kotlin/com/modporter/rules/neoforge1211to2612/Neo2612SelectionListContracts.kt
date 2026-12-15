@@ -12,23 +12,29 @@ internal object Neo2612SelectionListContracts {
     private const val ROOT = "net.minecraft.client.gui.components."
     private const val GUI = "net.minecraft.client.gui.GuiGraphics"
     private const val TARGET = "net.minecraft.client.gui.GuiGraphicsExtractor"
-    private val lists = setOf(ROOT + "ObjectSelectionList", ROOT + "AbstractSelectionList")
+    private val lists = setOf(ROOT + "ObjectSelectionList", ROOT + "AbstractSelectionList", ROOT + "ContainerObjectSelectionList")
     private val entries = lists.map { "$it.Entry" }.toSet()
 
     fun plan(unit: CompilationUnit): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
         for (owner in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
             val base = owner.extendedTypes.singleOrNull() ?: continue
-            if (base.nameAsString !in setOf("ObjectSelectionList", "AbstractSelectionList", "Entry")) continue
-            val parent = runCatching { base.resolve().asReferenceType().qualifiedName }.getOrNull() ?: continue
-            if (parent !in lists && parent !in entries) continue
+            if (base.nameAsString !in setOf("ObjectSelectionList", "AbstractSelectionList", "ContainerObjectSelectionList", "Entry") &&
+                owner.getMethodsByName("render").none { it.parameters.size == 10 && it.isAnnotationPresent("Override") }) continue
+            val reference = runCatching { base.resolve().asReferenceType() }.getOrNull() ?: continue
+            val parent = reference.qualifiedName
+            // Mod entry hierarchies often introduce an abstract entry and a
+            // generic widget entry before implementing the list callback.
+            val entryOwner = parent in entries || parent !in lists &&
+                runCatching { reference.allAncestors.any { it.qualifiedName in entries } }.getOrDefault(false)
+            if (parent !in lists && !entryOwner) continue
             for (method in owner.methods.toList()) {
                 if (method.isStatic || !method.type.isVoidType || !method.isAnnotationPresent("Override")) continue
                 val params = method.parameters
                 if (params.isEmpty() || runCatching { params[0].type.resolve().describe() }.getOrNull() != GUI) continue
                 val tail = params.drop(1).map { it.type.asString() }
                 val name = method.nameAsString
-                if (parent in entries) {
+                if (entryOwner) {
                     if (name == "render" && tail == List(7) { "int" } + listOf("boolean", "float")) {
                         actions += bridge(owner, method, "extractContent", """
                             @Override public void extractContent($TARGET g, int x, int y, boolean hovered, float partial) {

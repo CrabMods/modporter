@@ -122,6 +122,12 @@ internal object Neo2612WorldAndUiContracts {
         BANNER_PATTERN_ITEM,
         "customServerAiStep",
         "pickUpItem",
+        "wantsToPickUp",
+        "setRemainingPersistentAngerTime",
+        "setPersistentAngerTarget",
+        "getBurnTime",
+        "net.minecraft.util.valueproviders.IntProvider",
+        "net.minecraft.world.entity.projectile.Snowball",
         "isInvulnerableTo",
         "shouldDropLoot",
         "causeFallDamage",
@@ -134,9 +140,9 @@ internal object Neo2612WorldAndUiContracts {
         "guiOverlay"
     )
 
-    fun plan(project: Path, unit: CompilationUnit, types: TypeSolver): List<Pair<Node, () -> Unit>> {
+    fun plan(project: Path, unit: CompilationUnit, types: TypeSolver, componentReloads: Neo2612ComponentReloads): List<Pair<Node, () -> Unit>> {
         val actions = mutableListOf<Pair<Node, () -> Unit>>()
-        reloadListeners(project, unit, types, actions)
+        reloadListeners(project, unit, types, actions, componentReloads)
         chatEvents(unit, types, actions)
         clientTooltipComponents(unit, actions)
         fluidTypes(unit, actions)
@@ -144,6 +150,7 @@ internal object Neo2612WorldAndUiContracts {
         bucketUsers(unit, actions)
         ultraWarm(unit, types, actions)
         entityHooks(unit, types, actions)
+        entityInputs(unit, types, actions)
         stateOffsets(unit, types, actions)
         entityMixinHooks(unit, types, actions)
         chunkMapInvokers(unit, types, actions)
@@ -154,6 +161,89 @@ internal object Neo2612WorldAndUiContracts {
         entityAndBlockOverrideSignatures(unit, types, actions)
         clientParticleAndLevelContracts(unit, types, actions)
         return actions
+    }
+
+    /** Restore the default projectile stack and bind calls which formerly
+     * obtained their context implicitly from the executing entity. */
+    private fun entityInputs(unit: CompilationUnit, types: TypeSolver, actions: MutableList<Pair<Node, () -> Unit>>) {
+        for (creation in unit.findAll(ObjectCreationExpr::class.java)) {
+            if (creation.type.nameAsString != "Snowball" || creation.arguments.size !in setOf(2, 4)) continue
+            val constructor = runCatching { creation.resolve() }.getOrNull() ?: continue
+            if (constructor.declaringType().qualifiedName != "net.minecraft.world.entity.projectile.Snowball") continue
+            val signature = (0 until constructor.numberOfParams).map { constructor.getParam(it).type.describe() }
+            if (signature == listOf(LEVEL, LIVING_ENTITY) || signature == listOf(LEVEL, "double", "double", "double")) {
+                actions += creation to {
+                    creation.addArgument(StaticJavaParser.parseExpression<Expression>(
+                        "new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.SNOWBALL)"))
+                }
+            }
+        }
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            val receiver = call.scope.orElse(null) ?: continue
+            when (call.nameAsString) {
+                "setRemainingPersistentAngerTime", "setPersistentAngerTarget" -> {
+                    if (call.arguments.size != 1 || receiver !is NameExpr ||
+                        runCatching { Neo2612Resolution.type(receiver, types).describe() }.getOrNull() != "net.minecraft.world.entity.NeutralMob") continue
+                    val method = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
+                    if (method.declaringType().qualifiedName != "net.minecraft.world.entity.NeutralMob") continue
+                    val arg = call.getArgument(0)
+                    if (call.nameAsString == "setRemainingPersistentAngerTime" && method.getParam(0).type.describe() == "int" &&
+                        arg.isIntegerLiteralExpr && arg.asIntegerLiteralExpr().value == "0") {
+                        // Clearing anger uses the target's no-deadline sentinel, not tick zero.
+                        actions += call to {
+                            call.setName("setPersistentAngerEndTime")
+                            call.setArgument(0, StaticJavaParser.parseExpression("-1L"))
+                        }
+                    } else if (call.nameAsString == "setPersistentAngerTarget" && arg is MethodCallExpr &&
+                        arg.nameAsString == "getUUID" && arg.arguments.isEmpty() && method.getParam(0).type.describe() == "java.util.UUID" &&
+                        runCatching { Neo2612Resolution.method(arg, types).declaringType().qualifiedName }.getOrNull() == ENTITY) {
+                        actions += call to {
+                            val factory = StaticJavaParser.parseExpression<Expression>("net.minecraft.world.entity.EntityReference")
+                            call.setArgument(0, MethodCallExpr(factory, "of").addArgument(call.getArgument(0).clone()))
+                        }
+                    }
+                }
+                "getBurnTime" -> {
+                    if (call.arguments.size != 1 || receiver !is NameExpr || call.getArgument(0).isNullLiteralExpr) continue
+                    val method = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
+                    if (method.declaringType().qualifiedName !in setOf(ITEM_STACK, "net.neoforged.neoforge.common.extensions.IItemStackExtension") ||
+                        method.getParam(0).type.erasure().describe() != "net.minecraft.world.item.crafting.RecipeType") continue
+                    val body = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: continue
+                    val local = body.findAll(VariableDeclarator::class.java).singleOrNull { it.nameAsString == receiver.nameAsString } ?: continue
+                    val hand = local.initializer.orElse(null) as? MethodCallExpr ?: continue
+                    if (hand.nameAsString != "getItemInHand" || hand.arguments.size != 1 ||
+                        runCatching { Neo2612Resolution.method(hand, types).declaringType().qualifiedName }.getOrNull() != LIVING_ENTITY) continue
+                    val player = hand.scope.orElse(null) as? NameExpr ?: continue
+                    val parameter = body.parameters.singleOrNull { it.nameAsString == player.nameAsString } ?: continue
+                    if (describe(parameter.type) != "net.minecraft.world.entity.player.Player") continue
+                    val start = call.begin.orElse(null) ?: continue
+                    if (body.findAll(AssignExpr::class.java).any { assignment ->
+                        assignment.begin.map { it.isBefore(start) }.orElse(true) &&
+                            (assignment.target as? NameExpr)?.nameAsString in setOf(player.nameAsString, receiver.nameAsString)
+                    }) continue
+                    actions += call to {
+                        call.addArgument(MethodCallExpr(MethodCallExpr(player.clone(), "level"), "fuelValues"))
+                    }
+                }
+                "getType" -> {
+                    if (call.arguments.isNotEmpty() ||
+                        runCatching { Neo2612Resolution.method(call, types).declaringType().qualifiedName }.getOrNull() !=
+                        "net.minecraft.util.valueproviders.IntProvider") continue
+                    // The target dispatch registry is keyed by MapCodec. Only
+                    // comparisons and hashing of the registry identity use it.
+                    val use = call.parentNode.orElse(null)
+                    val identity = use is com.github.javaparser.ast.expr.BinaryExpr &&
+                        use.operator.name in setOf("EQUALS", "NOT_EQUALS") && listOf(use.left, use.right).all { operand ->
+                            operand is MethodCallExpr && operand.nameAsString == "getType" && operand.arguments.isEmpty() &&
+                                runCatching { Neo2612Resolution.method(operand, types).declaringType().qualifiedName }.getOrNull() ==
+                                "net.minecraft.util.valueproviders.IntProvider"
+                        }
+                    val hash = use is MethodCallExpr && use.nameAsString == "hash" &&
+                        runCatching { Neo2612Resolution.method(use, types).declaringType().qualifiedName }.getOrNull() == "java.util.Objects"
+                    if (identity || hash) actions += call to { call.setName("codec") }
+                }
+            }
+        }
     }
 
     private fun clientParticleAndLevelContracts(
@@ -244,7 +334,7 @@ internal object Neo2612WorldAndUiContracts {
     )
 
     private fun reloadListeners(project: Path, unit: CompilationUnit, types: TypeSolver,
-                                actions: MutableList<Pair<Node, () -> Unit>>) {
+                                actions: MutableList<Pair<Node, () -> Unit>>, componentReloads: Neo2612ComponentReloads) {
         val modId = Neo2612ModMetadata.supportOwner(project) ?: "modporter"
         val replacedEventTypes = mutableSetOf<String>()
         val extraEventTypeEdits = mutableListOf<Pair<ClassOrInterfaceType, (ClassOrInterfaceType) -> com.github.javaparser.ast.type.Type>>()
@@ -278,6 +368,17 @@ internal object Neo2612WorldAndUiContracts {
             val hasSingleImport = unit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == spec.source }
             fun idExpr(slug: String) = "net.minecraft.resources.Identifier.fromNamespaceAndPath(\"$modId\", \"$slug\")"
             calls.zip(slugs).forEach { (call, slug) ->
+                if (spec.source == ADD_SERVER_RELOAD_SOURCE && calls.size == 1 && orderedTopLevel.size == 1 &&
+                    componentReloads.match(call.getArgument(0), parameter.nameAsString, types)) {
+                    val helper = componentReloads.register(project, modId)
+                    actions += call to {
+                        call.setScope(StaticJavaParser.parseExpression(helper))
+                        call.setName("register")
+                        call.arguments.addFirst(StaticJavaParser.parseExpression(idExpr(slug)))
+                        call.arguments.addFirst(NameExpr(parameter.nameAsString))
+                    }
+                    return@forEach
+                }
                 val lambda = call.getArgument(0) as? com.github.javaparser.ast.expr.LambdaExpr
                 actions += call to {
                     if (lambda != null && lambda.parameters.size == 6) {
@@ -1045,6 +1146,22 @@ internal object Neo2612WorldAndUiContracts {
             val isLiving = implementsOrExtends(decl, LIVING_ENTITY)
             val isMob = implementsOrExtends(decl, MOB)
             val isBlock = implementsOrExtends(decl, BLOCK_BEHAVIOUR) || implementsOrExtends(decl, I_BLOCK_EXTENSION)
+            if (!isMixin && implementsOrExtends(decl, "net.minecraft.world.entity.ai.goal.Goal")) {
+                for (tick in type.getMethodsByName("tick").filter { !it.isStatic && it.parameters.isEmpty() }) {
+                    for (call in tick.findAll(MethodCallExpr::class.java)) {
+                        if (call.nameAsString != "wantsToPickUp" || call.arguments.size != 1) continue
+                        val receiver = call.scope.orElse(null) as? NameExpr ?: continue
+                        val field = type.fields.singleOrNull { it.isFinal && !it.isStatic &&
+                            it.variables.any { variable -> variable.nameAsString == receiver.nameAsString } } ?: continue
+                        if (field.variables.size != 1 || !runCatching { receiver.resolve().isField }.getOrDefault(false)) continue
+                        val method = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
+                        if (method.declaringType().qualifiedName != MOB || method.getParam(0).type.describe() != ITEM_STACK) continue
+                        actions += call to {
+                            call.arguments.addFirst(MethodCallExpr("getServerLevel").addArgument(receiver.clone()))
+                        }
+                    }
+                }
+            }
             if (!isEntity && !isBlock) continue
 
             for (method in type.methods.filter { !it.isStatic }) {
@@ -1063,11 +1180,28 @@ internal object Neo2612WorldAndUiContracts {
                             }
                         }
                     }
-                    !isMixin && isMob && name == "pickUpItem" && pCount == 1 &&
-                        describe(method.getParameter(0).type) == "net.minecraft.world.entity.item.ItemEntity" -> {
+                    !isMixin && isMob && name == "wantsToPickUp" && pCount == 1 &&
+                        describe(method.getParameter(0).type) == ITEM_STACK && method.type.asString() == "boolean" -> {
                         val levelName = uniqueName(usedNames(method), "modporterLevel")
                         actions += method to {
                             method.parameters.addFirst(Parameter(StaticJavaParser.parseType(SERVER_LEVEL), levelName))
+                            rewriteSuperCalls(method, "wantsToPickUp", 1) { call ->
+                                call.arguments.addFirst(NameExpr(levelName))
+                            }
+                        }
+                    }
+                    !isMixin && isMob && name == "pickUpItem" && pCount == 1 &&
+                        describe(method.getParameter(0).type) == "net.minecraft.world.entity.item.ItemEntity" -> {
+                        val levelName = uniqueName(usedNames(method), "modporterLevel")
+                        val carriers = method.findAll(MethodCallExpr::class.java).filter { call ->
+                            call.nameAsString == "pickUpItem" && call.arguments.size == 3 &&
+                                call.getArgument(0) is ThisExpr && call.getArgument(1) is ThisExpr &&
+                                runCatching { Neo2612Resolution.method(call, types).declaringType().qualifiedName }.getOrNull() ==
+                                "net.minecraft.world.entity.npc.InventoryCarrier"
+                        }
+                        actions += method to {
+                            method.parameters.addFirst(Parameter(StaticJavaParser.parseType(SERVER_LEVEL), levelName))
+                            carriers.forEach { it.arguments.addFirst(NameExpr(levelName)) }
                             rewriteSuperCalls(method, "pickUpItem", 1) { call ->
                                 call.arguments.addFirst(NameExpr(levelName))
                             }

@@ -121,7 +121,7 @@ private data class LegacyPlantBuildInputSnapshot(
 internal object LegacyPlantMetadataTransportFailureClassifier {
     private const val REASON = "dependency-metadata-transport-failure"
     private val dependencyFailure =
-        Regex("""^\s*>\s+Could not resolve (?!all files for configuration)(.+)$""")
+        Regex("""^\s*>\s+Could not resolve (?!all (?:files|artifacts) for configuration)(.+)$""")
     private val repositoryFailure =
         Regex("""^\s*>\s+Failed to list versions for (.+)$""")
     private val disabledRepository =
@@ -169,10 +169,15 @@ internal object LegacyPlantMetadataTransportFailureClassifier {
     private data class RequestCause(val url: String, val text: String)
 
     fun classify(log: String): String? {
-        if (!log.contains("Execution failed for task ':modporterLegacyPlantResolve'.")) {
-            return null
-        }
-        if (!log.contains("Could not resolve all files for configuration")) return null
+        val resolvingGraph = log.contains("Execution failed for task ':modporterLegacyPlantResolve'.") &&
+            log.contains("Could not resolve all files for configuration")
+        // ModDev resolves its NeoForm classpath before the graph task can run.
+        // Permit the same verified offline retry for metadata transport failures
+        // here, never for a compilation error or an unavailable artifact.
+        val resolvingArtifacts = log.contains("Execution failed for task ':createMinecraftArtifacts'.") &&
+            log.contains("Error while evaluating property 'artifactManifestEntries' of task ':createMinecraftArtifacts'.") &&
+            log.contains("Could not resolve all artifacts for configuration ':neoFormRuntimeDependenciesCompileClasspath'.")
+        if (!resolvingGraph && !resolvingArtifacts) return null
         if (semanticMarkers.any { log.contains(it, ignoreCase = true) }) return null
         val lines = log.lineSequence().toList()
         val failureStarts = lines.indices.filter {
@@ -215,6 +220,7 @@ internal object LegacyPlantMetadataTransportFailureClassifier {
                 }
                 if (requests.isEmpty()) return null
                 requests.mapIndexed { requestPosition, (requestStart, url) ->
+                    if (resolvingArtifacts && !url.endsWith("/maven-metadata.xml")) return null
                     val requestEnd =
                         requests.getOrNull(requestPosition + 1)?.first ?: repository.size
                     RequestCause(

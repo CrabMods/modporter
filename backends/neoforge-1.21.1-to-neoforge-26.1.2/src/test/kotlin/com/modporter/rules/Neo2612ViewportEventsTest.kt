@@ -86,6 +86,26 @@ class Neo2612ViewportEventsTest {
         ).forEach { (path, code) -> put(api, path, code) }
     }
 
+    @Test fun `guarded absolute camera projection narrows degrees only at the target event`() {
+        val root = project("absolute", mapOf("Lens.java" to """
+            package example;
+            import net.neoforged.neoforge.client.event.ViewportEvent;
+            class Lens {
+                static boolean active() { return true; }
+                static float radians(float partial) { return partial; }
+                public static void fov(ViewportEvent.ComputeFov event) {
+                    if (active()) { event.setFOV(Math.toDegrees(radians((float) event.getPartialTick()))); }
+                }
+            }
+        """))
+        val result = run(root)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val text = root.resolve("src/main/java/example/Lens.java").readText()
+        assertTrue(result.notes.any { it.section == "Viewport events" && "absolute FOV" in it.text }, result.notes.toString())
+        assertTrue("event.setFOV((float) Math.toDegrees(radians((float) event.getPartialTick())))" in text, text)
+        assertTrue(text.split("event.getPartialTick()").size == 2)
+    }
+
     private fun project(name: String, sources: Map<String, String>): Path = temp.resolve(name).createDirectories().also { root ->
         put(root, "gradle.properties", "mod_id=example\n")
         sources.forEach { (path, code) -> put(root, "src/main/java/example/$path", code) }

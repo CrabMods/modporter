@@ -326,6 +326,8 @@ class TextReplacementTest {
         val projectDir = createTestFile("""
             DeferredRegister.create(ForgeRegistries.ITEMS, MOD_ID);
             DeferredRegister.create(ForgeRegistries.BLOCKS, MOD_ID);
+            DeferredRegister.create(ForgeRegistries.BIOMES, MOD_ID);
+            DeferredRegister.create(ForgeRegistries.BIOMES_EXTRA, MOD_ID);
             DeferredRegister.create(ForgeRegistries.ENTITY_TYPES, MOD_ID);
             DeferredRegister.create(ForgeRegistries.FLUIDS, MOD_ID);
             DeferredRegister.create(ForgeRegistries.POI_TYPES, MOD_ID);
@@ -356,6 +358,8 @@ class TextReplacementTest {
         // DeferredRegister.create uses Registries (ResourceKey)
         assertTrue(transformed.contains("DeferredRegister.create(Registries.ITEM"))
         assertTrue(transformed.contains("DeferredRegister.create(Registries.BLOCK"))
+        assertTrue(transformed.contains("DeferredRegister.create(Registries.BIOME, MOD_ID)"), transformed)
+        assertTrue(transformed.contains("ForgeRegistries.BIOMES_EXTRA"), transformed)
         assertTrue(transformed.contains("DeferredRegister.create(Registries.ENTITY_TYPE"))
         assertTrue(transformed.contains("DeferredRegister.create(Registries.FLUID"))
         assertTrue(transformed.contains("DeferredRegister.create(Registries.POINT_OF_INTEREST_TYPE"))

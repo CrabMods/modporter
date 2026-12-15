@@ -43,6 +43,11 @@ import com.github.javaparser.symbolsolver.javaparsermodel.JavaParserFactory
  * the typed arguments (or all such overloads return the same type).
  */
 internal object Neo2612Resolution {
+    /** Shadow relocates constant strings beginning with Guava's package,
+     * but source symbols belong to the input project's original classpath. */
+    private val sourceGuava = listOf("com", "google", "common").joinToString(".")
+    fun guavaOwner(relativeName: String): String = "$sourceGuava.$relativeName"
+
     fun method(call: MethodCallExpr, types: TypeSolver): ResolvedMethodDeclaration = try {
         call.resolve()
     } catch (failure: RuntimeException) {
@@ -244,6 +249,32 @@ internal object Neo2612Resolution {
      * qualified call only those of its receiver's type. When none of those types is or extends an owner, the call is
      * provably none of the owners' methods. Anything not typable keeps the answer false.
      */
+    /** A lost lambda receiver does not make a string key or index a ResourceKey.
+     * Keep ambiguous calls (including null and unbound method invocations) under the ownership gate. */
+    fun excludesRegistryGet(call: MethodCallExpr, candidates: List<Pair<String, List<String>>>, types: TypeSolver): Boolean {
+        if (call.nameAsString != "get" || call.arguments.size != 1 || candidates.isEmpty() ||
+            candidates.any { (owner, params) ->
+                owner !in setOf("net.minecraft.core.Registry", "net.minecraft.core.DefaultedRegistry",
+                    "net.minecraft.core.MappedRegistry", "net.minecraft.core.DefaultedMappedRegistry") ||
+                    params.singleOrNull() !in setOf("net.minecraft.resources.ResourceKey", "net.minecraft.resources.ResourceLocation")
+            }) return false
+        return incompatibleRegistryKey(call.getArgument(0), types)
+    }
+
+    fun incompatibleRegistryKey(key: Expression, types: TypeSolver): Boolean {
+        if (key is LiteralExpr) return key !is NullLiteralExpr
+        // All Java unary operators yield numeric or boolean values, including index++.
+        if (key is UnaryExpr) return true
+        if (key is BinaryExpr && key.operator == BinaryExpr.Operator.PLUS &&
+            (key.left is StringLiteralExpr || key.right is StringLiteralExpr)) return true
+        // Do not use a context-dependent type inferred for a generic method invocation.
+        if (key !is NameExpr && key !is FieldAccessExpr && key !is MethodCallExpr) return false
+        val type = runCatching {
+            if (key is MethodCallExpr) method(key, types).returnType else key.calculateResolvedType()
+        }.getOrNull() ?: return false
+        return type.isPrimitive || type.isReferenceType && type.asReferenceType().qualifiedName in setOf("java.lang.String", "java.util.UUID")
+    }
+
     fun cannotBeOwnedBy(call: MethodCallExpr, owners: Set<String>, types: TypeSolver): Boolean = runCatching {
         fun reaches(type: com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration) =
             type.qualifiedName in owners || type.getAllAncestors().any { it.qualifiedName in owners }
@@ -512,11 +543,14 @@ internal object Neo2612Resolution {
     }
 
     private fun typeOf(expression: Expression, types: TypeSolver): ResolvedType? {
-        val memo = typeMemo.get()
-        memo?.get(expression)?.let { return if (it === untyped) null else it as ResolvedType }
+        val memo = typeMemo.get() ?: return memoized { typeOf(expression, types) }
+        memo[expression]?.let { return if (it === untyped) null else it as ResolvedType }
+        // A recursive request for this exact node cannot prove a receiver type.
+        // Mark it before following any initializer, lambda or overload edges.
+        memo[expression] = untyped
         // An operand JavaParser cannot type is unknown, which every caller handles; it must not abort its neighbours.
         val type = runCatching { typed(expression, types) }.getOrNull()?.takeUnless { leaksInference(it) }
-        memo?.put(expression, type ?: untyped)
+        if (type != null) memo[expression] = type
         return type
     }
 
@@ -566,6 +600,9 @@ internal object Neo2612Resolution {
         for (parent in generateSequence(name.parentNode.orElse(null)) { it.parentNode.orElse(null) }) {
             if (parent is CallableDeclaration<*> || parent is LambdaExpr || parent is TypeDeclaration<*>) break
             when {
+                parent is ConditionalExpr && (parent.thenExpr === site || parent.thenExpr.isAncestorOf(site)) -> {
+                    positivePattern(parent.condition)?.let { return JavaParserFacade.get(types).convertToUsage(it.type) }
+                }
                 parent is IfStmt && (parent.thenStmt === site || parent.thenStmt.isAncestorOf(site)) -> {
                     positivePattern(parent.condition)?.let { return JavaParserFacade.get(types).convertToUsage(it.type) }
                 }
@@ -610,6 +647,9 @@ internal object Neo2612Resolution {
             val bound = if (type.isWildcard && type.asWildcard().isExtends) type.asWildcard().boundedType else type
             return bound.takeIf { it.isReferenceType && !mentionsTypeVariable(it) }
         }
+        // Only reference types survive upper(); no numeric conditional or null unboxing is introduced.
+        if (expression.elseExpr is NullLiteralExpr) return upper(expression.thenExpr)
+        if (expression.thenExpr is NullLiteralExpr) return upper(expression.elseExpr)
         val thenType = upper(expression.thenExpr) ?: return null
         val elseType = upper(expression.elseExpr) ?: return null
         // Leave numeric and boolean conditionals to JavaParser, including their boxed forms.
@@ -1088,17 +1128,55 @@ internal object Neo2612Resolution {
         val scope = name.findAncestor(com.github.javaparser.ast.body.CallableDeclaration::class.java).orElse(null) ?: return null
         val declarations = scope.findAll(VariableDeclarator::class.java).filter { it.nameAsString == name.nameAsString }
         val declarator = declarations.singleOrNull()?.takeIf { it.type.isVarType } ?: return null
-        val loop = (declarator.parentNode.orElse(null) as? VariableDeclarationExpr)?.parentNode?.orElse(null) as? com.github.javaparser.ast.stmt.ForEachStmt
-        val type = if (loop != null && loop.variable.variables.any { it === declarator }) {
-            val iterable = typeOf(loop.iterable, types) ?: return null
+        val declaration = declarator.parentNode.orElse(null) as? VariableDeclarationExpr ?: return null
+        val parent = declaration.parentNode.orElse(null)
+        val type = if (parent is com.github.javaparser.ast.stmt.ForEachStmt && parent.variable === declaration) {
+            val loop = parent
+            if (!loop.body.isAncestorOf(name)) return null
+            val iterable = copiedList(loop.iterable, types) ?: typeOf(loop.iterable, types) ?: return null
             when {
                 iterable.isArray -> iterable.asArrayType().componentType
                 iterable.isReferenceType -> iterable.asReferenceType().getAllAncestors().plus(iterable.asReferenceType())
                     .firstOrNull { it.qualifiedName == "java.lang.Iterable" }?.typeParametersValues()?.singleOrNull() ?: return null
                 else -> return null
             }
-        } else typeOf(declarator.initializer.orElse(null) ?: return null, types) ?: return null
+        } else {
+            // A same-named field or pattern in an earlier/sibling statement must
+            // not follow this local's initializer back to the original use.
+            when (parent) {
+                is com.github.javaparser.ast.stmt.ExpressionStmt -> {
+                    val block = parent.parentNode.orElse(null) as? BlockStmt ?: return null
+                    val use = block.statements.indexOfFirst { it.isAncestorOf(name) }
+                    val start = block.statements.indexOfFirst { it === parent }
+                    if (start < 0 || use <= start) return null
+                }
+                is com.github.javaparser.ast.stmt.ForStmt -> {
+                    if (!parent.isAncestorOf(name) || declaration.isAncestorOf(name)) return null
+                }
+                else -> return null
+            }
+            val value = declarator.initializer.orElse(null) ?: return null
+            copiedList(value, types) ?: typeOf(value, types) ?: return null
+        }
         return type.takeUnless { mentionsTypeVariable(it) || it.isWildcard }
+    }
+
+    /** With no target type, List.copyOf(Collection<? extends E>) infers the concrete
+     * element type of its argument. Do not carry the unbound E into a stream callback. */
+    private fun copiedList(value: Expression, types: TypeSolver): ResolvedType? {
+        val call = value as? MethodCallExpr ?: return null
+        if (call.nameAsString != "copyOf" || call.arguments.size != 1 || call.typeArguments.isPresent) return null
+        val scope = call.scope.orElse(null) ?: return null
+        val context = JavaParserFactory.getContext(call, types)
+        if (scope.toString() !in setOf("List", "java.util.List") ||
+            context.solveSymbol(scope.toString().substringBefore('.')).isSolved ||
+            solveStaticType(context, scope.toString())?.qualifiedName != "java.util.List") return null
+        val source = typeOf(call.getArgument(0), types)?.takeIf { it.isReferenceType }?.asReferenceType() ?: return null
+        val collection = (listOf(source) + source.allAncestors).firstOrNull { it.qualifiedName == "java.util.Collection" }
+            ?: return null
+        val element = collection.typeParametersValues().singleOrNull() ?: return null
+        if (element.isWildcard || mentionsTypeVariable(element)) return null
+        return ReferenceTypeImpl(types.solveType("java.util.List"), listOf(element))
     }
 
     /**

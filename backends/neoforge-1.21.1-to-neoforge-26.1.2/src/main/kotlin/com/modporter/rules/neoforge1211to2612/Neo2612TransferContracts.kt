@@ -22,7 +22,9 @@ class Neo2612TransferContracts {
     private var used = false
     private var combinedUsed = false
     private var versionedUsed = false
-    fun plan(project: Path, unit: CompilationUnit): List<() -> Unit> {
+    fun plan(project: Path, unit: CompilationUnit): List<() -> Unit> = plan(project, unit, Neo2612OwnedContainers(listOf(unit)))
+
+    internal fun plan(project: Path, unit: CompilationUnit, containers: Neo2612OwnedContainers): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
         val unitOwner = unit.types.singleOrNull()?.fullyQualifiedName?.orElse(null)
         val compatPrefix = Neo2612ModMetadata.modIdOrNull(project)?.let { "com.modporter.generated.$it.compat." }
@@ -71,6 +73,10 @@ class Neo2612TransferContracts {
             // generated LegacyItemStackHandler, a native resource handler): no provider delegate to verify.
             if (Neo2612ItemStorageContracts.storageSubclass(type, project)) continue
             val base = type.extendedTypes.singleOrNull()
+            if (base?.nameAsString == "InvWrapper" && containers.planSubclass(type, base, pkg, actions)) {
+                used = true
+                continue
+            }
             val baseDecl = base?.let {
                 runCatching { it.resolve().asReferenceType().typeDeclaration.orElse(null)?.toAst()?.orElse(null) as? ClassOrInterfaceDeclaration }.getOrNull()
             }
@@ -308,8 +314,19 @@ class Neo2612TransferContracts {
                         .map { it.expression.orElseThrow() }
                 require(expressions.isNotEmpty()) { "Item capability provider has no explicit return: $factory" }
                 actions += { argument.setScope(StaticJavaParser.parseExpression("net.neoforged.neoforge.capabilities.Capabilities.Item")) }
-                for (expression in expressions) actions += {
-                    expression.replace(MethodCallExpr(StaticJavaParser.parseExpression(target), "nativeOf").addArgument(expression.clone()))
+                for (expression in expressions) {
+                    if (expression is ObjectCreationExpr && expression.type.nameAsString == "InvWrapper" &&
+                        expression.type.resolve().asReferenceType().qualifiedName == Neo2612OwnedContainers.WRAPPER) {
+                        require(containers.ownedFactory(expression) != null && expression.anonymousClassBody.isEmpty) {
+                            "InvWrapper needs a verified slot-owning container: $expression"
+                        }
+                        actions += {
+                            val wrapper = "net.neoforged.neoforge.transfer.item.VanillaContainerWrapper"
+                            expression.replace(MethodCallExpr(StaticJavaParser.parseExpression(wrapper), "of").addArgument(expression.getArgument(0).clone()))
+                        }
+                    } else actions += {
+                        expression.replace(MethodCallExpr(StaticJavaParser.parseExpression(target), "nativeOf").addArgument(expression.clone()))
+                    }
                 }
             }
         }

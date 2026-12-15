@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemInstance;
+import net.minecraft.world.item.ToolMaterial;
+import net.neoforged.neoforge.common.ItemAbility;
+
+/** Retain the source pickaxe subtype independently of the block tag it mines. */
+public class LegacyPickaxeItem extends LegacyDiggerItem {
+    public LegacyPickaxeItem(ToolMaterial material, Item.Properties properties) {
+        super(material, properties);
+    }
+
+    @Override
+    public boolean canPerformAction(ItemInstance stack, ItemAbility ability) {
+        return ability == ItemAbility.get("pickaxe_dig") || super.canPerformAction(stack, ability);
+    }
+}

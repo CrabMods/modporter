@@ -146,11 +146,20 @@ class StructuralRefactorPass : Pass {
 
         projectParents = runCatching { ProjectValueFacts.collect(this, javaFiles).parents }.getOrDefault(emptyMap())
 
+        val localTeleporters = LegacyLocalTeleporters(this, javaFiles)
         for (file in javaFiles) {
             try {
                 val source = file.readText()
                 val fileChanges = mutableListOf<Change>()
-                var distSource = migrateDistExecutorDistGuards(source, file, fileChanges)
+                val portalSource = localTeleporters.rewrite(source)
+                if (portalSource != source) fileChanges.add(Change(
+                    file = file, line = 1,
+                    description = "Use the converted local teleporter's dimension transition without reconstructing the object",
+                    before = "changeDimension(destination, teleporter)",
+                    after = "changeDimension(teleporter.getPortalInfo(entity, destination))",
+                    confidence = Confidence.HIGH, ruleId = "struct-local-teleporter-transition"
+                ))
+                var distSource = migrateDistExecutorDistGuards(portalSource, file, fileChanges)
                 distSource = migrateClientPlayerDistLinkage(distSource, file, fileChanges)
                 distSource = migrateClientOnlyEventBusSubscriberDist(distSource, file, fileChanges)
                 distSource = migrateAbstractScreenInitSubscriberFanout(distSource, file, fileChanges)

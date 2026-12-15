@@ -20,6 +20,65 @@ class Neo2612ContainerContractsTest {
     @TempDir lateinit var temp: Path
     private fun put(root: Path, path: String, value: String) = root.resolve(path).also { it.parent.createDirectories(); it.writeText(value) }
 
+    @Test fun `item data in a forwarded saved data factory is bound to storage and the matching writer`() {
+        val (_, api) = fixture()
+        put(api, "net/minecraft/world/level/saveddata/SavedData.java", """
+            package net.minecraft.world.level.saveddata;
+            import net.minecraft.nbt.CompoundTag;
+            import net.minecraft.core.HolderLookup.Provider;
+            public abstract class SavedData {
+                public abstract CompoundTag save(CompoundTag tag, Provider provider);
+                public static class Factory<T extends SavedData> {
+                    public Factory(java.util.function.Supplier<T> create, java.util.function.BiFunction<CompoundTag, Provider, T> load) {}
+                }
+            }
+        """.trimIndent())
+        put(api, "net/minecraft/world/level/storage/DimensionDataStorage.java", """
+            package net.minecraft.world.level.storage;
+            import net.minecraft.world.level.saveddata.SavedData;
+            public class DimensionDataStorage {
+                public <T extends SavedData> T computeIfAbsent(SavedData.Factory<T> factory, String name) { return null; }
+            }
+        """.trimIndent())
+        for (variant in listOf("verified", "wrongKey", "otherCaller")) {
+            val source = temp.resolve(variant).createDirectories()
+            put(source, "gradle.properties", "mod_id=example\n")
+            val file = put(source, "src/main/java/example/Checklist.java", """
+                package example;
+                import net.minecraft.world.level.saveddata.SavedData;
+                import net.minecraft.world.level.storage.DimensionDataStorage;
+                import net.minecraft.core.HolderLookup.Provider;
+                import net.minecraft.nbt.CompoundTag;
+                import net.minecraft.world.item.ItemStack;
+                public class Checklist extends SavedData {
+                    private ItemStack stack;
+                    static Checklist get(DimensionDataStorage storage, String id) {
+                        return storage.computeIfAbsent(new SavedData.Factory<>(Checklist::new,
+                            (tag, provider) -> Checklist.load(provider, tag, id)), id);
+                    }
+                    private static Checklist load(Provider provider, CompoundTag input, String id) {
+                        Checklist result = new Checklist();
+                        result.stack = ItemStack.parseOptional(provider, input.getCompound("item"));
+                        return result;
+                    }
+                    ${if (variant == "otherCaller") "static Checklist fromNetwork(Provider p, CompoundTag external) { return load(p, external, \"x\"); }" else ""}
+                    public CompoundTag save(CompoundTag tag, Provider provider) {
+                        tag.put("${if (variant == "wrongKey") "wrong" else "item"}", stack.save(provider, new CompoundTag()));
+                        return tag;
+                    }
+                }
+            """.trimIndent())
+            val result = pass(source, api)
+            if (variant == "verified") {
+                assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+                assertTrue(result.notes.any { "SavedData.Factory deserializer" in it.text }, result.notes.joinToString())
+                assertFalse("ItemStack.parseOptional(provider," in file.readText())
+            } else {
+                assertTrue(result.errors.any { "proven item data provenance" in it }, "$variant: ${result.errors}")
+            }
+        }
+    }
+
     @Test fun `paired item saves follow literal key overrides without allowing a colliding write`() {
         val (_, api) = fixture()
         put(api, "net/minecraft/world/level/block/entity/BlockEntity.java", """

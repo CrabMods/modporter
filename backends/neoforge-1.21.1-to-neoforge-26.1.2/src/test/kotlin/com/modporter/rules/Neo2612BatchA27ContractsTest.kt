@@ -53,6 +53,250 @@ class Neo2612BatchA27ContractsTest {
     }
 
     @Test
+    fun `unbreakable components retain dynamic visibility without re-evaluating the stack or changing foreign keys`() {
+        val (root, api) = setupProject("unbreakable")
+        put(api, "net/minecraft/world/item/component/Unbreakable.java", """
+            package net.minecraft.world.item.component;
+            public record Unbreakable(boolean showInTooltip) {}
+        """)
+        put(api, "net/minecraft/core/component/DataComponents.java", """
+            package net.minecraft.core.component;
+            public class DataComponents { public static final Object UNBREAKABLE = new Object(); }
+        """)
+        put(api, "net/minecraft/world/item/ItemStack.java", """
+            package net.minecraft.world.item;
+            public class ItemStack { public Object set(Object key, Object value) { return null; } }
+        """)
+        val source = put(root, "src/main/java/example/Equipment.java", """
+            package example;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.core.component.DataComponents;
+            import net.minecraft.world.item.component.Unbreakable;
+            class Equipment {
+                static ItemStack next() { return new ItemStack(); }
+                void equip(ItemStack sword, boolean visible) {
+                    sword.set(net.minecraft.core.component.DataComponents.UNBREAKABLE, new net.minecraft.world.item.component.Unbreakable(true));
+                    next().set(DataComponents.UNBREAKABLE, new Unbreakable(visible));
+                }
+            }
+        """)
+        val other = put(root, "src/main/java/example/Other.java", """
+            package example;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.component.Unbreakable;
+            class Other {
+                static final Object UNBREAKABLE = new Object();
+                void equip(ItemStack stack) { stack.set(Other.UNBREAKABLE, new Unbreakable(false)); }
+            }
+        """)
+        val result = run(root, api)
+        assertTrue(result.errors.isEmpty(), result.errors.toString())
+        val after = source.readText()
+        assertTrue("LegacyServerCompat.setUnbreakable(sword, true)" in after, after)
+        assertTrue("LegacyServerCompat.setUnbreakable(next(), visible)" in after, after)
+        assertFalse("component.Unbreakable" in after)
+        assertTrue("stack.set(Other.UNBREAKABLE, new Unbreakable(false))" in other.readText())
+        val helper = root.resolve("src/main/java/com/modporter/generated/examplemod/v2612/server/LegacyServerCompat.java").readText()
+        assertTrue("stack.set(DataComponents.UNBREAKABLE, net.minecraft.util.Unit.INSTANCE)" in helper)
+        assertTrue("display.withHidden(DataComponents.UNBREAKABLE, !showInTooltip)" in helper)
+    }
+
+    @Test
+    fun `respawn orientation, jukebox holders and tag registries retain their inputs`() {
+        val (root, api) = setupProject("blockContracts")
+        put(api, "net/minecraft/server/level/ServerPlayer.java", """
+            package net.minecraft.server.level;
+            public class ServerPlayer { public record RespawnPosAngle(Object pos, float angle) {} }
+        """)
+        put(api, "net/neoforged/neoforge/event/TagsUpdatedEvent.java", """
+            package net.neoforged.neoforge.event;
+            public class TagsUpdatedEvent { public Object getRegistryAccess() { return null; } }
+        """)
+        put(api, "net/minecraft/world/item/JukeboxPlayable.java", """
+            package net.minecraft.world.item;
+            public class JukeboxPlayable { public Song song() { return null; }
+                public static class Song { public Object unwrap(Object value) { return null; } }
+            }
+        """)
+        val file = put(root, "src/main/java/example/BlockUses.java", """
+            package example;
+            import net.minecraft.server.level.ServerPlayer;
+            import net.minecraft.world.item.JukeboxPlayable;
+            import net.neoforged.neoforge.event.TagsUpdatedEvent;
+            class BlockUses {
+                Object angle(Object position, float yaw) { return new ServerPlayer.RespawnPosAngle(position, yaw); }
+                Object registry(TagsUpdatedEvent event) { return event.getRegistryAccess(); }
+                Object registryAccess() { return null; }
+                Object music(JukeboxPlayable playable) { return playable.song().unwrap(this.registryAccess()); }
+            }
+        """)
+        val result = run(root, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val out = file.readText()
+        assertTrue("RespawnPosAngle(position, yaw, 0.0F)" in out, out)
+        assertTrue("return event.getRegistries()" in out, out)
+        assertTrue("modporter\$jukeboxSong(playable.song(), this.registryAccess())" in out, out)
+        assertTrue("return java.util.Optional.of(song)" in out, out)
+    }
+
+    @Test
+    fun `block interactions read and clear shoulder data only after returning on the client`() {
+        val (root, api) = setupProject("shoulders")
+        put(api, "net/minecraft/world/level/Level.java", """
+            package net.minecraft.world.level; public class Level { public boolean isClientSide() { return false; } }
+        """)
+        put(api, "net/minecraft/nbt/CompoundTag.java", "package net.minecraft.nbt; public class CompoundTag {}")
+        put(api, "net/minecraft/world/entity/player/Player.java", """
+            package net.minecraft.world.entity.player;
+            import net.minecraft.nbt.CompoundTag;
+            public class Player {
+                public CompoundTag getShoulderEntityLeft() { return null; }
+                public void setShoulderEntityLeft(CompoundTag tag) {}
+            }
+        """)
+        val file = put(root, "src/main/java/example/Cage.java", """
+            package example;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.entity.player.Player;
+            import net.minecraft.nbt.CompoundTag;
+            class Base { public boolean useWithoutItem(Level level, Player player) { return false; } }
+            class Cage extends Base {
+                @Override public boolean useWithoutItem(Level level, Player player) {
+                    if (level.isClientSide()) { return false; }
+                    CompoundTag left = player.getShoulderEntityLeft();
+                    if (accept(left)) player.setShoulderEntityLeft(new CompoundTag());
+                    return true;
+                }
+                boolean accept(CompoundTag tag) { return true; }
+            }
+        """)
+        val before = file.readText()
+        val result = run(root, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        assertTrue("((net.minecraft.server.level.ServerPlayer) player).getShoulderEntityLeft()" in file.readText(), file.readText())
+        assertTrue("if (accept(left)) ((net.minecraft.server.level.ServerPlayer) player).setShoulderEntityLeft" in file.readText(), file.readText())
+        file.writeText(before.replace("if (level.isClientSide()) { return false; }", ""))
+        assertTrue(run(root, api).errors.any { "returning client-side guard" in it })
+    }
+
+    @Test
+    fun `common RGB decoding never loads sky render classes or rewrites unrelated vectors`() {
+        val (root, api) = setupProject("packedRgb")
+        put(api, "net/minecraft/world/phys/Vec3.java", """
+            package net.minecraft.world.phys;
+            public class Vec3 { public static Vec3 fromRGB24(int packed) { return null; } }
+        """)
+        val data = put(root, "src/main/java/example/Data.java", """
+            package example;
+            import net.minecraft.world.phys.Vec3;
+            class Data {
+                int next() { return 0; }
+                Vec3 colour() { return Vec3.fromRGB24(next()); }
+            }
+        """)
+        val other = put(root, "src/main/java/other/Vec3.java", """
+            package other;
+            public class Vec3 {
+                static int fromRGB24(int packed) { return packed; }
+                int unchanged() { return Vec3.fromRGB24(5); }
+            }
+        """)
+        val result = run(root, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        assertTrue("v2612.PackedRgb.fromRGB24(next())" in data.readText(), data.readText())
+        assertTrue("Vec3.fromRGB24(5)" in other.readText(), other.readText())
+        val generated = root.resolve("src/main/java/com/modporter/generated/examplemod/v2612")
+        val rgb = generated.resolve("PackedRgb.java").readText()
+        assertTrue(rgb.startsWith("// SPDX-License-Identifier: Apache-2.0"))
+        assertTrue("package com.modporter.generated.examplemod.v2612;" in rgb)
+        assertFalse("net.minecraft.client" in rgb)
+        assertTrue(rgb.split("/ 255.0").size == 4)
+        assertFalse(generated.resolve("client/LegacySkyCloudsCompat.java").exists())
+        assertFalse(generated.resolve("client/LegacyVertexBuffer.java").exists())
+    }
+
+    @Test
+    fun `entity inputs retain source identities fuel context and typed particle arguments`() {
+        val (root, api) = setupProject("entityInputs")
+        put(api, "net/minecraft/world/level/Level.java", "package net.minecraft.world.level; public class Level {}")
+        put(api, "net/minecraft/world/InteractionHand.java", "package net.minecraft.world; public enum InteractionHand { MAIN_HAND }")
+        put(api, "net/minecraft/world/item/crafting/RecipeType.java", """
+            package net.minecraft.world.item.crafting;
+            public class RecipeType<T> { public static final RecipeType<String> SMELTING = null; }
+        """)
+        put(api, "net/minecraft/world/item/ItemStack.java", """
+            package net.minecraft.world.item;
+            public class ItemStack { public int getBurnTime(net.minecraft.world.item.crafting.RecipeType<?> type) { return 0; } }
+        """)
+        put(api, "net/minecraft/world/entity/Entity.java", """
+            package net.minecraft.world.entity;
+            public class Entity { public java.util.UUID getUUID() { return java.util.UUID.randomUUID(); } }
+        """)
+        put(api, "net/minecraft/world/entity/LivingEntity.java", """
+            package net.minecraft.world.entity;
+            public class LivingEntity extends Entity { public net.minecraft.world.item.ItemStack getItemInHand(net.minecraft.world.InteractionHand hand) { return null; } }
+        """)
+        put(api, "net/minecraft/world/entity/player/Player.java", "package net.minecraft.world.entity.player; public class Player extends net.minecraft.world.entity.LivingEntity {}")
+        put(api, "net/minecraft/world/entity/NeutralMob.java", """
+            package net.minecraft.world.entity;
+            public interface NeutralMob { void setPersistentAngerTarget(java.util.UUID id); void setRemainingPersistentAngerTime(int remaining); }
+        """)
+        put(api, "net/minecraft/world/entity/projectile/Snowball.java", """
+            package net.minecraft.world.entity.projectile;
+            public class Snowball { public Snowball(net.minecraft.world.level.Level level, net.minecraft.world.entity.LivingEntity entity) {} }
+        """)
+        put(api, "net/minecraft/util/valueproviders/IntProvider.java", "package net.minecraft.util.valueproviders; public class IntProvider { public Object getType() { return null; } }")
+        put(api, "net/minecraft/core/particles/ParticleOptions.java", "package net.minecraft.core.particles; public interface ParticleOptions {}")
+        put(api, "net/minecraft/core/particles/ParticleTypes.java", """
+            package net.minecraft.core.particles;
+            public class ParticleTypes { public static final ParticleOptions INSTANT_EFFECT = null; }
+        """)
+        val source = put(root, "src/main/java/example/Inputs.java", """
+            package example;
+            import net.minecraft.world.entity.NeutralMob;
+            import net.minecraft.world.entity.LivingEntity;
+            import net.minecraft.world.entity.player.Player;
+            import net.minecraft.world.entity.projectile.Snowball;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.crafting.RecipeType;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.InteractionHand;
+            import net.minecraft.util.valueproviders.IntProvider;
+            import net.minecraft.core.particles.ParticleTypes;
+            import net.minecraft.core.particles.ParticleOptions;
+            class Inputs {
+                void apply(NeutralMob mob, LivingEntity target, Player player, InteractionHand hand, Level level) {
+                    mob.setRemainingPersistentAngerTime(0);
+                    mob.setPersistentAngerTarget(target.getUUID());
+                    mob.setPersistentAngerTarget(null);
+                    ItemStack held = player.getItemInHand(hand);
+                    int ticks = held.getBurnTime(RecipeType.SMELTING);
+                    Object snow = new Snowball(level, target);
+                    spawn(7, ParticleTypes.INSTANT_EFFECT);
+                    unrelated(ParticleTypes.INSTANT_EFFECT);
+                }
+                boolean same(IntProvider a, IntProvider b) { return a.getType() == b.getType(); }
+                int hash(IntProvider a) { return java.util.Objects.hash(42, a.getType()); }
+                Object expose(IntProvider a) { return a.getType(); }
+                int other(ItemStack unbound) { return unbound.getBurnTime(RecipeType.SMELTING); }
+                void spawn(int amount, ParticleOptions particle) {}
+                void unrelated(Object value) {}
+            }
+        """)
+        val result = run(root, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = source.readText()
+        for (expected in listOf("mob.setPersistentAngerEndTime(-1L)", "EntityReference.of(target.getUUID())",
+            "mob.setPersistentAngerTarget(null)", "held.getBurnTime(RecipeType.SMELTING, player.level().fuelValues())",
+            "new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.SNOWBALL)",
+            "SpellParticleOption.create(net.minecraft.core.particles.ParticleTypes.INSTANT_EFFECT, -1, 1.0F)",
+            "unrelated(ParticleTypes.INSTANT_EFFECT)", "a.codec() == b.codec()", "hash(42, a.codec())",
+            "return a.getType()", "return unbound.getBurnTime(RecipeType.SMELTING)")) {
+            assertTrue(expected in output, "Missing $expected in $output")
+        }
+    }
+
+    @Test
     fun `removes Tier from enum implementations, supports ItemModelBuilder renderType, and detects inherited model providers`() {
         val (project, api) = setupProject("tier-and-datagen")
         put(api, "net/minecraft/tags/TagKey.java", "package net.minecraft.tags; public class TagKey<T> {}")

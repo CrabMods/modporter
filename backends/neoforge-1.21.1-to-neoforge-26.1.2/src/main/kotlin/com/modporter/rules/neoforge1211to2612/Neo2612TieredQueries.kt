@@ -77,7 +77,7 @@ internal class Neo2612TieredQueries(private val project: Path, units: List<Compi
         val type = (test.pattern.orElse(null) as? TypePatternExpr)?.type as? ClassOrInterfaceType ?: test.type as? ClassOrInterfaceType ?: return null
         val name = qualified(type) ?: return null
         val kind = KINDS[name] ?: return null
-        if (kind == "TIERED") return kind
+        if (kind == "TIERED" || kind == "PICKAXE" && test.pattern.isEmpty) return kind
         val binding = (test.pattern.orElse(null) as? TypePatternExpr)?.nameAsString ?: return null
         val scope = test.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return null
         return kind.takeIf { scope.findAll(MethodCallExpr::class.java).any { call -> call.nameAsString == "getTier" && call.arguments.isEmpty() &&
@@ -103,7 +103,7 @@ internal class Neo2612TieredQueries(private val project: Path, units: List<Compi
             (test.type as? ClassOrInterfaceType)?.let { handledTypes += it }
             ((test.pattern.orElse(null) as? TypePatternExpr)?.type as? ClassOrInterfaceType)?.let { handledTypes += it }
             note(test)
-            require(kind != "PICKAXE" && kind != "DIGGER") {
+            require(kind != "DIGGER") {
                 "1.21.1 ${kind.lowercase()} tier test has no 26.1.2 class distinguishing it from other LegacyDiggerItem tools: $test"
             }
             val operand = test.expression
@@ -169,8 +169,8 @@ internal class Neo2612TieredQueries(private val project: Path, units: List<Compi
     fun capture(item: Expression, material: Expression): MethodCallExpr =
         MethodCallExpr(StaticJavaParser.parseExpression(helper), "capture").addArgument(item).addArgument(material)
 
-    fun generated(): Map<Path, String> {
-        if (!used) return emptyMap()
+    fun generated(requireTable: Boolean = false): Map<Path, String> {
+        if (!used && !requireTable) return emptyMap()
         fun table(name: String) = Json.parseToJsonElement(requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/$name"))
             .bufferedReader().use { it.readText() }).jsonObject
         val legacy = table("vanilla-1211-items.json").getValue("tiered").jsonObject.entries.map { (id, value) ->

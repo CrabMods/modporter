@@ -1,5 +1,15 @@
 Set-StrictMode -Version Latest
 
+function Read-PinnedSourceArchive([string]$Root, [string]$Archive, [string]$ModId) {
+    $python = (Get-Command $(if ($IsWindows) { 'python' } else { 'python3' }) -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    $file = Join-Path $PSScriptRoot '../../../../scripts/verify_source_archive.py'
+    $json = & $python -B -I $file $Root $Archive $ModId
+    if ($LASTEXITCODE -ne 0) { throw "Cannot verify the pinned source archive for $ModId" }
+    $proof = ($json -join "`n") | ConvertFrom-Json -AsHashtable -Depth 20
+    if ($proof.schema -cne 'modporter.archive-source.v1' -or $proof.fileCount -lt 1) { throw 'Empty or malformed archive proof' }
+    return $proof
+}
+
 function Get-ManifestRequiredProperty(
     [hashtable]$Values,
     [string]$Name

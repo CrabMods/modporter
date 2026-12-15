@@ -259,6 +259,27 @@ class LegacyPlantManagedGradleResolverTest {
     }
 
     @Test
+    fun `the NeoForm artifact task can retry metadata transport but not missing files or credentials`() {
+        val failure = """
+            Execution failed for task ':createMinecraftArtifacts'.
+            > Error while evaluating property 'artifactManifestEntries' of task ':createMinecraftArtifacts'.
+               > Could not resolve all artifacts for configuration ':neoFormRuntimeDependenciesCompileClasspath'.
+                  > Could not resolve net.jodah:typetools:0.6.+.
+                     > Failed to list versions for net.jodah:typetools.
+                        > Unable to load Maven meta-data from https://example.org/net/jodah/typetools/maven-metadata.xml.
+                           > Could not GET 'https://example.org/net/jodah/typetools/maven-metadata.xml'. Received status code 502 from server: Bad Gateway
+        """.trimIndent()
+        val classifier = LegacyPlantMetadataTransportFailureClassifier
+        assertEquals("dependency-metadata-transport-failure", classifier.classify(failure))
+        for (other in listOf(failure.replace("502", "404"), failure.replace("502", "401"),
+            failure.replace("createMinecraftArtifacts", "compileJava"),
+            failure.replace("neoFormRuntimeDependenciesCompileClasspath", "compileClasspath"),
+            failure.replace("maven-metadata.xml'", "typetools.jar'"), failure + "\n> Could not resolve example:absent:1.0.")) {
+            assertNull(classifier.classify(other), other)
+        }
+    }
+
+    @Test
     fun `classifier accepts the complete create318 failure and duplicated wrappers`() {
         val full = assertNotNull(
             javaClass.getResource(

@@ -17,6 +17,85 @@ class Neo2612BuildLogicTest {
     private fun context() = MigrationEngine.context(MigrationRoutes.planner.plan(PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "26.1.2")), allowExperimental = true)
     private fun put(root: Path, name: String, value: String) = root.resolve(name).also { it.parent.createDirectories(); it.writeText(value.trimIndent() + "\n") }
 
+    @Test fun `bare datagen targets the declared mod without overriding authored run arguments`() {
+        val script = """
+            plugins { id 'net.neoforged.moddev' }
+            neoForge {
+                runs {
+                    configureEach { systemProperty 'enabled', mod_id }
+                    data { data() }
+                }
+                mods { "${'$'}{mod_id}" { sourceSet sourceSets.main } }
+            }
+        """.trimIndent()
+        val pass = Neo2612BuildPass(context())
+        fun migrate(name: String, input: String, id: String = "sample"): String {
+            val root = temp.resolve(name).createDirectories()
+            put(root, "gradle.properties", "mod_id=$id")
+            val file = put(root, "build.gradle", input)
+            assertEquals(emptyList(), pass.apply(root).errors)
+            assertEquals(0, pass.apply(root).changeCount)
+            return file.readText()
+        }
+        val args = "programArguments.addAll '--mod', mod_id, '--all', '--output', file('src/generated/resources').absolutePath"
+        assertContains(migrate("bare", script), "clientData(); $args")
+        assertFalse(args in migrate("custom", script.replace("data()", "data(); programArguments.add '--all'")))
+        assertFalse(args in migrate("shared", script.replace("configureEach {", "configureEach { programArguments.add '--flat';")))
+        assertFalse(args in migrate("unknown", script.replace("sourceSets.main", "sourceSets.test")))
+        assertFalse(args in migrate("invalid", script, "bad.id"))
+    }
+
+    @Test fun `only compiled shared Java projects use target game classes and generated helpers`() {
+        val root = temp.resolve("joined").createDirectories()
+        put(root, "settings.gradle", "include 'shared', 'loader', 'unrelated'")
+        put(root, "build.gradle", "plugins { id 'java' }")
+        put(root, "loader/build.gradle", "plugins { id 'net.neoforged.moddev' }")
+        put(root, "loader/src/main/java/mod/Main.java", "package mod; class Main {}")
+        put(root, "loader/src/main/resources/META-INF/neoforge.mods.toml", "[[mods]]\nmodId=\"example\"")
+        val script = """
+            plugins { id 'net.neoforged.moddev' }
+            neoForge {
+                neoFormVersion = neo_form_version
+                parchment { mappingsVersion = pinned }
+                accessTransformers.from(file('access.cfg'))
+            }
+            artifacts { commonJava sourceSets.main.java.sourceDirectories.singleFile }
+        """
+        val shared = put(root, "shared/build.gradle", script)
+        val unrelated = put(root, "unrelated/build.gradle", script)
+        val java = root.resolve("shared/src/main/java")
+        put(java, "lib/Shared.java", "package lib; class Shared {}")
+        val pass = Neo2612BuildPass(context(), sourceJavaRoots = { listOf(java) })
+        val result = pass.apply(root)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val target = shared.readText()
+        assertContains(target, "version = '${context().target.loaderVersion}'")
+        assertContains(target, "source(rootProject.fileTree('loader/src/main/java')")
+        assertContains(target, "include 'com/modporter/generated/**/*.java'")
+        assertContains(target, "accessTransformers.from(file('access.cfg'))")
+        assertContains(target, "commonJava sourceSets.main.java.sourceDirectories.singleFile")
+        assertFalse("parchment {" in target)
+        assertContains(unrelated.readText(), "neoFormVersion = neo_form_version")
+        assertFalse("modporter-shared-compile-inputs" in unrelated.readText())
+        assertEquals(0, pass.apply(root).changeCount)
+    }
+
+    @Test fun `shared loader convention selects the target Java release only for the toolchain`() {
+        val root = temp.resolve("convention").createDirectories()
+        put(root, "build.gradle", "plugins { id 'java' }")
+        val properties = put(root, "gradle.properties", "java_version=21")
+        val read = "toolchain.languageVersion = JavaLanguageVersion.of(java_version)"
+        val script = put(root, "buildSrc/src/main/groovy/multiloader-common.gradle",
+            "java { $read }\n// $read\nprintln(java_version)")
+        val local = put(root, "buildSrc/src/main/groovy/local.gradle", "def java_version = 21\njava { $read }")
+        val pass = Neo2612BuildPass(context(), sourceLoaderVersion = { "21.1.230" })
+        assertEquals(emptyList(), pass.apply(root).errors)
+        assertTrue("JavaLanguageVersion.of(25)" in script.readText(), script.readText())
+        assertTrue("// $read" in script.readText() && "println(java_version)" in script.readText())
+        assertTrue(read in local.readText() && "java_version=21" in properties.readText())
+        assertEquals(0, pass.apply(root).changeCount)
+    }
+
     @Test fun `Xaero compiler support coexists with the generated archive contract on repeated migration`() {
         for (name in listOf("build.gradle", "build.gradle.kts")) {
             val root = temp.resolve(name).createDirectories()

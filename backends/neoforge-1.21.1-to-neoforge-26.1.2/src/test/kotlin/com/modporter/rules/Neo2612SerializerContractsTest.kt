@@ -401,6 +401,97 @@ class Neo2612SerializerContractsTest {
         }
     }
 
+    @Test fun `a registered serializer singleton binds once after its codecs initialize and rejects escaped values`() {
+        val (root, api) = fixture("singleton", """
+            package example.codec;
+            import example.recipe.ExampleRecipe;
+            import net.minecraft.network.RegistryFriendlyByteBuf;
+            import net.minecraft.network.codec.StreamCodec;
+            import net.minecraft.world.item.crafting.RecipeSerializer;
+            import com.mojang.serialization.MapCodec;
+            public class SourceSerializer implements RecipeSerializer<ExampleRecipe> {
+                public static final SourceSerializer INSTANCE = new SourceSerializer();
+                public static final MapCodec<ExampleRecipe> MAP = new MapCodec<>();
+                public static final StreamCodec<RegistryFriendlyByteBuf, ExampleRecipe> STREAM = new StreamCodec<>();
+                @Override public MapCodec<ExampleRecipe> codec() { return MAP; }
+                @Override public StreamCodec<RegistryFriendlyByteBuf, ExampleRecipe> streamCodec() { return STREAM; }
+            }
+        """)
+        put(api, "net/minecraft/core/registries/Registries.java", """
+            package net.minecraft.core.registries;
+            public class Registries { public static final Object RECIPE_SERIALIZER = new Object(); }
+        """)
+        put(api, "net/neoforged/neoforge/registries/RegisterEvent.java", """
+            package net.neoforged.neoforge.registries;
+            import net.minecraft.world.item.crafting.RecipeSerializer;
+            public class RegisterEvent {
+                public RecipeSerializer<?> stored;
+                public interface RegisterHelper { void register(String id, RecipeSerializer<?> value); }
+                public void register(Object key, java.util.function.Consumer<RegisterHelper> action) {
+                    action.accept((id, value) -> stored = value);
+                }
+            }
+        """)
+        put(root, "src/main/java/example/Registry.java", """
+            package example;
+            import example.codec.SourceSerializer;
+            import net.minecraft.core.registries.Registries;
+            import net.neoforged.neoforge.registries.RegisterEvent;
+            public class Registry {
+                public static void bind(RegisterEvent event) {
+                    event.register(Registries.RECIPE_SERIALIZER, helper -> {
+                        helper.register("demo", SourceSerializer.INSTANCE);
+                    });
+                }
+            }
+        """)
+        put(root, "src/main/java/example/recipe/ExampleRecipe.java", """
+            package example.recipe;
+            import example.codec.SourceSerializer;
+            import net.minecraft.world.item.crafting.*;
+            public class ExampleRecipe implements Recipe<Object> {
+                public RecipeSerializer<?> getSerializer() { return SourceSerializer.INSTANCE; }
+            }
+        """)
+        val caller = put(root, "src/main/java/example/client/Caller.java", """
+            package example.client;
+            import example.codec.SourceSerializer;
+            public class Caller { Object leak() { return SourceSerializer.INSTANCE; } }
+        """)
+        val before = snapshot(root)
+        val refused = run(root, api)
+        assertTrue(refused.errors.any { "directly registered source factory" in it }, refused.errors.joinToString())
+        assertEquals(before, snapshot(root))
+        caller.writeText("package example.client; public class Caller {}")
+        val result = run(root, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        put(api, "net/minecraft/world/item/crafting/RecipeSerializer.java", """
+            package net.minecraft.world.item.crafting;
+            public record RecipeSerializer<T extends Recipe<?>>(com.mojang.serialization.MapCodec<T> codec,
+                net.minecraft.network.codec.StreamCodec<net.minecraft.network.RegistryFriendlyByteBuf,T> streamCodec) {}
+        """)
+        put(root, "src/main/java/example/Probe.java", """
+            package example;
+            public class Probe {
+                public static void verify() {
+                    var event = new net.neoforged.neoforge.registries.RegisterEvent();
+                    Registry.bind(event);
+                    var record = new example.recipe.ExampleRecipe().getSerializer();
+                    if (record != event.stored || record.codec() == null || record.streamCodec() == null)
+                        throw new AssertionError("early codec access or multiple records");
+                    if (record.codec() != example.codec.SourceSerializer.MAP ||
+                        record.streamCodec() != example.codec.SourceSerializer.STREAM)
+                        throw new AssertionError("different codecs");
+                }
+            }
+        """)
+        val classes = temp.resolve("singleton-classes")
+        javac(javaFiles(api, root.resolve("src/main/java")), classes)
+        java.net.URLClassLoader(arrayOf(classes.toUri().toURL()), javaClass.classLoader).use { loader ->
+            loader.loadClass("example.Probe").getMethod("verify").invoke(null)
+        }
+    }
+
     @Test fun `nested serializer with static codecs registered by constructor reference keeps codec identity`() =
         staticReference(false)
 

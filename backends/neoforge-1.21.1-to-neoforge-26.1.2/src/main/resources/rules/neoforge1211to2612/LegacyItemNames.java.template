@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.google.gson.JsonPrimitive;
+import com.mojang.datafixers.util.Pair;
+import com.mojang.serialization.Codec;
+import com.mojang.serialization.DataResult;
+import com.mojang.serialization.Decoder;
+import com.mojang.serialization.DynamicOps;
+import net.minecraft.world.item.Item;
+
+/** Accept the original vanilla names in JSON data packs and encode with the target registry. */
+public final class LegacyItemNames {
+    private LegacyItemNames() {}
+
+    public static Codec<Item> decode(Codec<Item> registry) {
+        return Codec.of(registry, new Decoder<Item>() {
+            @Override public <T> DataResult<Pair<Item, T>> decode(DynamicOps<T> ops, T input) {
+                if (input instanceof JsonPrimitive value && value.isString()) {
+                    String mapped = switch (value.getAsString()) {
+                        @RENAMES@
+                        default -> null;
+                    };
+                    if (mapped != null) return registry.decode(ops, ops.createString(mapped));
+                }
+                return registry.decode(ops, input);
+            }
+        });
+    }
+}

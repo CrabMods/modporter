@@ -71,7 +71,7 @@ object ProjectInspector {
         return inspect(leaf)
     }
 
-    private fun includedModules(project: Path): List<Path> {
+    internal fun includedModules(project: Path): List<Path> {
         return listOf("settings.gradle", "settings.gradle.kts").map { project.resolve(it) }
             .filter { it.isRegularFile() }.flatMap { settings ->
                 val text = SourceMask.mask(settings.readText(), literals = false)

@@ -168,6 +168,94 @@ class Neo2612RecipeLookupsTest {
 
     private val lookup = "com.modporter.generated.example.v2612.recipes.LegacyRecipeLookup"
 
+    @Test fun `client search indexes keep typed recipe holders when the recipe book switches to display entries`() {
+        val (source, api) = fixture("clientIndex")
+        put(api, "net/minecraft/world/inventory/ResultContainer.java", """
+            package net.minecraft.world.inventory;
+            public class ResultContainer {
+                public net.minecraft.world.item.crafting.RecipeHolder<?> getRecipeUsed() { return null; }
+            }
+        """)
+        val menu = put(source, "src/main/java/example/Menu.java", """
+            package example;
+            import net.minecraft.world.item.crafting.RecipeHolder;
+            class Menu {
+                net.minecraft.world.inventory.ResultContainer slot;
+                Object display(net.minecraft.core.HolderLookup.Provider access) {
+                    RecipeHolder<?> selected = this.slot.getRecipeUsed();
+                    return selected.value().getResultItem(access);
+                }
+            }
+        """)
+        put(api, "com/google/common/collect/ImmutableList.java", """
+            package com.google.common.collect;
+            public class ImmutableList {
+                public static <E> java.util.List<E> of(E value) { return java.util.List.of(value); }
+            }
+        """)
+        put(api, "net/neoforged/neoforge/client/event/RecipesUpdatedEvent.java", """
+            package net.neoforged.neoforge.client.event;
+            public class RecipesUpdatedEvent {
+                public net.minecraft.world.item.crafting.RecipeManager getRecipeManager() { return null; }
+            }
+        """)
+        put(api, "net/minecraft/client/gui/screens/recipebook/RecipeCollection.java", """
+            package net.minecraft.client.gui.screens.recipebook;
+            public class RecipeCollection {
+                public RecipeCollection(net.minecraft.core.RegistryAccess access,
+                    java.util.List<net.minecraft.world.item.crafting.RecipeHolder<?>> entries) {}
+            }
+        """)
+        put(api, "net/minecraft/core/RegistryAccess.java",
+            "package net.minecraft.core; public interface RegistryAccess extends HolderLookup.Provider {}")
+        put(api, "net/minecraft/client/gui/components/ImageButton.java",
+            "package net.minecraft.client.gui.components; public class ImageButton { public void setTooltip(String tooltip) {} }")
+        val level = api.resolve("net/minecraft/world/level/Level.java")
+        level.writeText(level.readText().trimEnd().dropLast(1) +
+            " public net.minecraft.core.RegistryAccess registryAccess() { return null; } }")
+        val reader = put(source, "src/main/java/example/Index.java", """
+            package example;
+            import com.google.common.collect.ImmutableList;
+            import net.minecraft.client.gui.screens.recipebook.RecipeCollection;
+            import net.neoforged.neoforge.client.event.RecipesUpdatedEvent;
+            public class Index {
+                static void update(RecipesUpdatedEvent event) {
+                    var all = event.getRecipeManager().getAllRecipesFor(Types.COOKING.get());
+                    all.stream().map(holder -> new RecipeCollection(null, ImmutableList.of(holder))).toList();
+                }
+            }
+        """)
+        val button = put(source, "src/main/java/example/Button.java", """
+            package example;
+            import net.minecraft.client.Minecraft;
+            import net.minecraft.world.item.crafting.Recipe;
+            import net.minecraft.world.item.crafting.RecipeHolder;
+            public class Button extends net.minecraft.client.gui.components.ImageButton {
+                private Recipe<?> value;
+                private net.minecraft.world.item.ItemStack icon;
+                public void select(Recipe<?> value) {
+                    this.value = value;
+                    this.icon = value.getResultItem(Minecraft.getInstance().level.registryAccess());
+                    setTooltip(icon.toString());
+                }
+                public void selectFromHolder(RecipeHolder<?> selected) {
+                    this.value = selected.value();
+                    this.icon = value.getResultItem(Minecraft.getInstance().level.registryAccess());
+                    setTooltip(icon.toString());
+                }
+            }
+        """)
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        assertContains(reader.readText(), "RecipesReceivedEvent")
+        assertContains(menu.readText(), "LegacyRecipeResults.getResultItem(selected, access)")
+        assertContains(reader.readText(), "LegacyClientRecipeLookup.of(")
+        assertEquals(2, button.readText().split("getResultItemInLevel(").size - 1)
+        val pkg = source.resolve("src/main/java/com/modporter/generated/example/v2612/recipes")
+        assertContains(pkg.resolve("RecipeCollection.java").readText(), "List<RecipeHolder<example.Cooking>>")
+        assertContains(pkg.resolve("LegacyRecipeLookup.java").readText(), "sendRecipes(")
+    }
+
     @Test fun `a virtual level keeps looking up the recipes of its final backing level`() {
         val (source, api) = fixture("virtual-recipe-level")
         val virtual = put(source, "src/main/java/example/VirtualLevel.java", """
@@ -716,6 +804,89 @@ class Neo2612RecipeLookupsTest {
         assertTrue(bamboo.readText().contains("return com.modporter.generated.example.v2612.items.LegacyItemAbilities.axeDig(player.getMainHandItem()) ? 1.0F : 0.5F;"), bamboo.readText())
         val helper = source.resolve("src/main/java/com/modporter/generated/example/v2612/items/LegacyItemAbilities.java").readText()
         assertTrue(helper.contains("stack.getItem() instanceof AxeItem || stack.canPerformAction(AXE_DIG)") && helper.contains("ItemAbility.get(\"axe_dig\")"), helper)
+    }
+
+    @Test fun `villager pickup additions keep the tag and the remaining native inventory checks`() {
+        val (source, api) = fixture("pickup")
+        put(api, "net/minecraft/world/entity/npc/Villager.java", """
+            package net.minecraft.world.entity.npc;
+            import net.minecraft.world.item.Item;
+            public class Villager {
+                public static java.util.Set<Item> WANTED_ITEMS;
+                public static java.util.Map<Item, Integer> FOOD_POINTS;
+            }
+        """)
+        put(api, "com/google/common/collect/Sets.java", """
+            package com.google.common.collect;
+            public class Sets { public static <E> java.util.HashSet<E> newHashSet(E... elements) { return null; } }
+        """)
+        put(api, "com/google/common/collect/ImmutableSet.java", """
+            package com.google.common.collect;
+            public class ImmutableSet { public static <E> java.util.Set<E> copyOf(java.util.Set<E> entries) { return entries; } }
+        """)
+        val input = """
+            package example;
+            import net.minecraft.world.entity.npc.Villager;
+            import net.minecraft.world.item.Item;
+            import com.google.common.collect.ImmutableSet;
+            import com.google.common.collect.Sets;
+            class Setup {
+                static void register(Item first, Item second) {
+                    java.util.Set<Item> items = Sets.newHashSet(first, second);
+                    items.addAll(Villager.WANTED_ITEMS);
+                    Villager.WANTED_ITEMS = ImmutableSet.copyOf(items);
+                    Villager.FOOD_POINTS.put(first, 3);
+                }
+            }
+        """.trimIndent()
+        val file = put(source, "src/main/java/example/Setup.java", input)
+        for (bad in listOf(input.replace("items.addAll", "items.removeAll"),
+            input.replace("Villager.FOOD_POINTS.put", "items.clear(); Villager.FOOD_POINTS.put"))) {
+            file.writeText(bad)
+            val rejected = apply(source, api)
+            assertTrue(rejected.errors.any { "non-escaping set union" in it }, rejected.errors.joinToString())
+            assertEquals(bad, file.readText())
+        }
+        file.writeText(input)
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = file.readText()
+        assertTrue("WANTED_ITEMS" !in output && "Villager.FOOD_POINTS.put(first, 3)" in output, output)
+        assertEquals(2, Regex("LegacyVillagerPickup\\.additions").findAll(output).count(), output)
+        val runtime = source.resolve("src/main/java/com/modporter/generated/example/v2612")
+        assertTrue(runtime.resolve("items/LegacyVillagerPickup.java").isRegularFile())
+        val mixin = runtime.resolve("mixin/LegacyVillagerPickupMixin.java").readText()
+        assertTrue("original.call(stack, tag)" in mixin && "tag == ItemTags.VILLAGER_PICKS_UP" in mixin, mixin)
+        assertTrue("require = 1, allow = 1" in mixin && "setReturnValue" !in mixin, mixin)
+    }
+
+    @Test fun `recipe helper arguments keep their digging identity for later dynamic item queries`() {
+        val (source, api) = fixture("stored-ability")
+        val probe = put(source, "src/main/java/example/Probe.java", """
+            package example;
+            import net.minecraft.world.item.ItemStack;
+            import net.neoforged.neoforge.common.ItemAbilities;
+            import net.neoforged.neoforge.common.ItemAbility;
+            class Probe {
+                static final ItemAbility SAVED = remember(ItemAbilities.AXE_DIG, 1);
+                static ItemAbility remember(ItemAbility action, int count) { return action; }
+                boolean check(ItemStack stack, ItemAbility requested) { return stack.canPerformAction(requested); }
+                boolean viaField(ItemStack stack) { return stack.canPerformAction(SAVED); }
+                boolean unrelated(Foreign stack, ItemAbility requested) { return stack.canPerformAction(requested); }
+            }
+            class Foreign { boolean canPerformAction(ItemAbility action) { return false; } }
+        """)
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = probe.readText()
+        assertTrue("LegacyItemAbilities.AXE_DIG, 1)" in output, output)
+        assertTrue("LegacyDigActions.canPerform(stack, requested)" in output, output)
+        assertTrue("LegacyDigActions.canPerform(stack, SAVED)" in output, output)
+        assertTrue("return stack.canPerformAction(requested);" in output, output)
+        val helpers = source.resolve("src/main/java/com/modporter/generated/example/v2612/items")
+        val dispatch = helpers.resolve("LegacyDigActions.java").readText()
+        assertTrue("stack.canPerformAction(ability)" in dispatch && "vanillaKind(stack.getItem(), kind)" in dispatch, dispatch)
+        assertTrue("Items.IRON_AXE" in helpers.resolve("LegacyTieredItems.java").readText())
     }
 
     @Test fun `axe dig outside a stack query or with axe ability overrides refuses atomically`() {

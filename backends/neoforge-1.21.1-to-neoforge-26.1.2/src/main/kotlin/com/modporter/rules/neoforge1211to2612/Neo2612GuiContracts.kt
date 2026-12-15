@@ -19,6 +19,7 @@ class Neo2612GuiContracts(project: Path, types: TypeSolver, mixins: Neo2612Gener
                           fileOf: (CompilationUnit) -> String) {
     private val layers = Neo2612GuiLayers(types, fileOf)
     private val pose = Neo2612GuiPose(project, types, units, fileOf)
+    private val signs = Neo2612SignEditors(project)
     private val blockAnimations = Neo2612GuiBlockAnimations(project, fileOf)
     private val screens = Neo2612GuiScreens(project, types, mixins, fileOf)
     private val simi = Neo2612LegacySimiScreens(project, targetPonderPinned)
@@ -34,7 +35,7 @@ class Neo2612GuiContracts(project: Path, types: TypeSolver, mixins: Neo2612Gener
         val actions = mutableListOf<() -> Unit>()
         val failures = mutableListOf<String>()
         val guiPose: (CompilationUnit) -> List<() -> Unit> = { candidate ->
-            trainMap.plan(candidate) ?: trainHud.plan(candidate) ?: toolSelection.plan(candidate)
+            signs.plan(candidate, pose::plan) ?: trainMap.plan(candidate) ?: trainHud.plan(candidate) ?: toolSelection.plan(candidate)
                 ?: tooltips.plan(candidate) ?: blockAnimations.plan(candidate) ?: cannonDecorator.plan(candidate)
                 ?: wrenchMenu.plan(candidate) ?: schedule.plan(candidate, pose::plan)
         }
@@ -52,7 +53,7 @@ class Neo2612GuiContracts(project: Path, types: TypeSolver, mixins: Neo2612Gener
     internal fun ownsInventoryCall(call: MethodCallExpr): Boolean = pose.ownsInventoryCall(call)
 
     fun generated(): Map<Path, String> = screens.generated() + blockAnimations.generated() + pose.generated() + simi.generated() +
-        tooltips.generated() + trainMap.generated() + wrenchMenu.generated()
+        tooltips.generated() + trainMap.generated() + wrenchMenu.generated() + signs.generated()
 
     fun notes(): List<ReportNote> = layers.notes + pose.notes + screens.notes + blockAnimations.notes
 

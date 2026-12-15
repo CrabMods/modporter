@@ -29,7 +29,7 @@ import java.nio.file.Path
  *   become the 26.1.2 ValueInput/ValueOutput overrides (Entity.java:2119-2121). A reader sees the complete entity compound
  *   (26.1.2 Entity#load passes its input over the entity compound, as 1.21.1 passed the compound); a writer writes a fresh
  *   compound that is stored into the output when it ends. Entity#saveWithoutId wrote the base entity keys before
- *   calling the 1.21.1 writer into the same compound: a writer that reads or removes keys of its compound fails closed.
+ *   calling the 1.21.1 writer into the same compound. Discards reach both layers. Reads still need the base keys.
  *   Super calls run at their position against the compound (a reader passing its own unchanged compound reads the
  *   26.1.2 input directly).
  * - `Entity#save(CompoundTag)` / `#load(CompoundTag)` (1.21.1 Entity.java:1657, :1748) run 26.1.2 `save(ValueOutput)` /
@@ -60,6 +60,7 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
     private val checked = mutableSetOf<Path>()
     private val keyUsers = mutableSetOf<Path>()
     private val flyingMobUsers = mutableSetOf<Path>()
+    private val simpleContainerUsers = mutableSetOf<Path>()
     private val notes = mutableMapOf<Path, MutableSet<com.modporter.core.pipeline.ReportNote>>()
 
     fun notes(project: Path): List<com.modporter.core.pipeline.ReportNote> = notes[key(project)].orEmpty().toList() + provenance.notes(project)
@@ -148,6 +149,16 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
                 name == "createTag" && params == listOf(PROVIDER) && owner.qualifiedName == ENDER_CHEST -> instance(call, ENDER_CHEST, "createTag", helper, types, actions)
                 name == "fromTag" && params == listOf(LIST, PROVIDER) && owner.qualifiedName == ENDER_CHEST ->
                     instance(call, ENDER_CHEST, if (current(project, unit, call, types)) "fromCurrentTag" else "fromTag", helper, types, actions)
+                owner.qualifiedName == SIMPLE_CONTAINER && (name == "createTag" && params == listOf(PROVIDER) ||
+                    name == "fromTag" && params == listOf(LIST, PROVIDER)) -> {
+                    val adapter = when {
+                        name == "createTag" -> "saveContainer"
+                        current(project, unit, call, types) -> "loadCurrentContainer"
+                        else -> "loadContainer"
+                    }
+                    instance(call, SIMPLE_CONTAINER, adapter, helper, types, actions)
+                    simpleContainerUsers.add(key(project))
+                }
                 name == "save" && params.isEmpty() && owner.qualifiedName == EFFECT -> instance(call, EFFECT, "saveEffect", helper, types, actions)
                 name == "load" && params == listOf(COMPOUND) && owner.qualifiedName == EFFECT -> {
                     val scope = call.scope.orElse(null)
@@ -183,7 +194,7 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
             if (reference.identifier !in CALL_NAMES) continue
             val resolved = runCatching { reference.resolve() }.getOrNull() ?: continue
             val owner = resolved.declaringType().qualifiedName
-            require(owner !in setOf(ENTITY_TYPE, INVENTORY, ENDER_CHEST, EFFECT, FOOD_DATA, ENTITY_TYPE_BUILDER) &&
+            require(owner !in setOf(ENTITY_TYPE, INVENTORY, ENDER_CHEST, SIMPLE_CONTAINER, EFFECT, FOOD_DATA, ENTITY_TYPE_BUILDER) &&
                 owner != NEUTRAL_MOB &&
                 !(owner == ENTITY && reference.identifier in setOf("save", "load") + DATA_METHODS) &&
                 !(owner == ENTITY_EXTENSION && reference.identifier in setOf("serializeNBT", "deserializeNBT")) &&
@@ -205,6 +216,10 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
         if (key(project) !in users) return output
         val source = template("LegacyEntityNbt").replace("@PACKAGE@", pkg)
             .replace("@ACCESSOR@", "${mixins.packageName(project)}.LegacyFoodDataAccessor")
+            .let { text ->
+                if (key(project) !in simpleContainerUsers) text
+                else text.substringBeforeLast('}') + "\n" + template("LegacySimpleContainerTags") + "\n}\n"
+            }
         output[project.resolve("src/main/java/${pkg.replace('.', '/')}/LegacyEntityNbt.java")] = source
         return output
     }
@@ -229,16 +244,26 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
         val tag = method.getParameter(0)
         val body = method.body.orElseThrow()
         require(!reassigned(method, tag.nameAsString)) { "Entity data ${method.nameAsString} replaces its compound: ${method.declarationAsString}" }
+        val name = freshName(method, if (write) "output" else "input")
         if (write) {
             for (use in body.findAll(NameExpr::class.java).filter { it.nameAsString == tag.nameAsString }) {
                 val parent = use.parentNode.orElse(null) as? MethodCallExpr ?: continue
+                if (parent.scope.orElse(null) === use && parent.nameAsString == "remove" &&
+                    parent.arguments.size == 1 && parent.parentNode.orElse(null) is ExpressionStmt &&
+                    parent.findAncestor(MethodDeclaration::class.java).orElse(null) === method) {
+                    actions += parent to {
+                        // Preserve the condition and evaluate a computed key only once.
+                        parent.replace(MethodCallExpr(StaticJavaParser.parseExpression(helper.value), "discard",
+                            NodeList(NameExpr(name), use.clone(), parent.getArgument(0).clone())))
+                    }
+                    continue
+                }
                 require(parent.scope.orElse(null) !== use || parent.nameAsString.startsWith("put") || parent.nameAsString == "merge") {
                     "1.21.1 Entity#saveWithoutId wrote the base entity keys into the compound before ${method.nameAsString}; a writer that " +
                         "reads or removes its compound has no exact 26.1.2 transport: $parent"
                 }
             }
         }
-        val name = freshName(method, if (write) "output" else "input")
         val returns = body.findAll(ReturnStmt::class.java).any { statement ->
             statement.findAncestor(LambdaExpr::class.java).map { !body.isAncestorOf(it) }.orElse(true) &&
                 statement.findAncestor(ObjectCreationExpr::class.java).map { !body.isAncestorOf(it) }.orElse(true)
@@ -275,11 +300,24 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
         val method = call.findAncestor(MethodDeclaration::class.java).orElse(null)
         val write = call.nameAsString == "addAdditionalSaveData"
         val own = method != null && dataMethod(method) != null && method.nameAsString == call.nameAsString
+        val sharedOutput = if (write && own && scope is SuperExpr &&
+            (call.getArgument(0) as? NameExpr)?.nameAsString == method!!.getParameter(0).nameAsString
+        ) freshName(method, "output") else null
+        val capture = if ((scope is ArrayAccessExpr || scope is MethodCallExpr) && method != null) {
+            val statement = call.parentNode.orElse(null) as? ExpressionStmt
+            val block = statement?.parentNode?.orElse(null) as? BlockStmt
+            require(statement != null && block != null && statement.expression === call) {
+                "An evaluated entity receiver needs its own expression statement: $call"
+            }
+            val pos = call.begin.orElseThrow()
+            Triple(block, statement, freshName(method, "modporterEntity${pos.line}_${pos.column}"))
+        } else null
         val receiver: Expression = when (scope) {
             is SuperExpr -> { require(scope.typeName.isEmpty && own) { "A super entity data call outside its own override needs explicit transport: $call" }; SuperExpr() }
             null, is ThisExpr -> { require(enclosingClass(call) != null) { "An implicit entity data receiver outside its own class body needs explicit transport: $call" }; ThisExpr() }
             // A receiver named twice (the entity and the bound method reference) must be free of evaluation effects.
             is NameExpr -> scope.clone()
+            is ArrayAccessExpr, is MethodCallExpr -> NameExpr(requireNotNull(capture) { "Cannot capture entity receiver: $call" }.third)
             is FieldAccessExpr -> { require(scope.scope is ThisExpr || scope.scope is NameExpr) { "An entity data receiver with evaluation effects needs explicit transport: $call" }; scope.clone() }
             else -> throw IllegalArgumentException("An entity data receiver with evaluation effects needs explicit transport: $call")
         }
@@ -302,7 +340,15 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
             else -> null
         }
         actions += call to {
-            val entity: Expression = when (val current = call.scope.orElse(null)) {
+            // Evaluate the receiver once, before any compound argument or bound callback.
+            val entity: Expression = if (capture != null) {
+                val (block, statement, name) = capture
+                val index = block.statements.indexOfFirst { it === statement }
+                check(index >= 0)
+                val snapshot = StaticJavaParser.parseStatement("final var $name = ${call.scope.orElseThrow()};")
+                block.addStatement(index, snapshot)
+                NameExpr(name)
+            } else when (val current = call.scope.orElse(null)) {
                 null, is SuperExpr -> ThisExpr()
                 else -> current
             }
@@ -313,8 +359,13 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
             }
             val target = if (invoker == null) MethodReferenceExpr(receiver, null, methodName) else
                 MethodReferenceExpr(EnclosedExpr(CastExpr(StaticJavaParser.parseType(invoker), receiver)), null, methodName)
-            call.replace(MethodCallExpr(StaticJavaParser.parseExpression(helper.value), if (write) "save" else "load",
-                NodeList(call.getArgument(0), entity, target)))
+            if (sharedOutput != null) {
+                call.replace(MethodCallExpr(StaticJavaParser.parseExpression(helper.value), "writeParent",
+                    NodeList(call.getArgument(0), NameExpr(sharedOutput), target)))
+            } else {
+                call.replace(MethodCallExpr(StaticJavaParser.parseExpression(helper.value), if (write) "save" else "load",
+                    NodeList(call.getArgument(0), entity, target)))
+            }
         }
     }
 
@@ -344,6 +395,36 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
         var node: Node = call
         while (node.parentNode.orElse(null) is EnclosedExpr) node = node.parentNode.get()
         val parent = node.parentNode.orElse(null)
+        // RegisterEvent#register(key, id, supplier) already supplies its identifier.
+        // Only forward a captured name that is also the exact build(id.toString()) input.
+        val eventSupplier = node.findAncestor(LambdaExpr::class.java).orElse(null)
+        val registration = eventSupplier?.parentNode?.orElse(null) as? MethodCallExpr
+        if (eventSupplier != null && eventSupplier.parameters.isEmpty() && registration?.nameAsString == "register" &&
+            registration.arguments.size == 3 && registration.getArgument(2) === eventSupplier &&
+            runCatching { registration.scope.orElseThrow().calculateResolvedType().describe() }.getOrNull() ==
+                "net.neoforged.neoforge.registries.RegisterEvent") {
+            val keyField = registration.getArgument(0) as? FieldAccessExpr
+            val id = registration.getArgument(1) as? NameExpr
+            val string = call.arguments.singleOrNull() as? MethodCallExpr
+            val assignment = parent as? AssignExpr
+            val statements = (eventSupplier.body as? BlockStmt)?.statements
+            val returned = (statements?.lastOrNull() as? ReturnStmt)?.expression?.orElse(null)
+            val direct = eventSupplier.expressionBody.orElse(null) === node || parent is ReturnStmt &&
+                statements?.size == 1 && returned === node
+            val throughField = assignment != null && assignment.operator == AssignExpr.Operator.ASSIGN &&
+                assignment.value === node && assignment.target is FieldAccessExpr && statements?.size == 2 &&
+                statements.first() === assignment.parentNode.orElse(null) && returned?.toString() == assignment.target.toString()
+            if ((direct || throughField) && keyField?.nameAsString == "ENTITY_TYPE" &&
+                runCatching { keyField.resolve().asField().declaringType().qualifiedName }.getOrNull() == "net.minecraft.core.registries.Registries" &&
+                id != null && string?.nameAsString == "toString" && string.arguments.isEmpty() &&
+                string.scope.orElse(null)?.toString() == id.nameAsString) {
+                actions += call to {
+                    call.setArgument(0, StaticJavaParser.parseExpression(
+                        "net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.ENTITY_TYPE, $id)"))
+                }
+                return
+            }
+        }
         val lambda = when (parent) {
             is LambdaExpr -> parent
             // An expression lambda body is an ExpressionStmt holding the expression.
@@ -460,6 +541,7 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
         private const val ENTITY_TYPE_BUILDER = "net.minecraft.world.entity.EntityType.Builder"
         private const val INVENTORY = "net.minecraft.world.entity.player.Inventory"
         private const val ENDER_CHEST = "net.minecraft.world.inventory.PlayerEnderChestContainer"
+        private const val SIMPLE_CONTAINER = "net.minecraft.world.SimpleContainer"
         private const val EFFECT = "net.minecraft.world.effect.MobEffectInstance"
         private const val FOOD_DATA = "net.minecraft.world.food.FoodData"
         private const val BLOCK_ENTITY = "net.minecraft.world.level.block.entity.BlockEntity"
@@ -479,6 +561,6 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
             "loadWithComponents", "getExhaustionLevel", "setExhaustion", "build", "addPersistentAngerSaveData", "readPersistentAngerSaveData")
 
         /** Source APIs this family migrates, for the per-file symbol gate. */
-        val names = listOf(ENTITY, ENTITY_TYPE, INVENTORY, ENDER_CHEST, EFFECT, FOOD_DATA, BLOCK_ENTITY, FLYING_MOB, NEUTRAL_MOB)
+        val names = listOf(ENTITY, ENTITY_TYPE, INVENTORY, ENDER_CHEST, SIMPLE_CONTAINER, EFFECT, FOOD_DATA, BLOCK_ENTITY, FLYING_MOB, NEUTRAL_MOB)
     }
 }

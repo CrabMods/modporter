@@ -45,18 +45,21 @@
     },
     {
       "module": "mezz.jei:jei-1.21.1-common-api",
+      "sourceAliases": ["mezz.jei:jei-1.21-common-api"],
       "coordinate": "mezz.jei:jei-26.1.2-common-api:29.53.0.115",
       "repository": "https://maven.blamejared.com",
       "evidence": "https://maven.blamejared.com/mezz/jei/jei-26.1.2-common-api/maven-metadata.xml"
     },
     {
       "module": "mezz.jei:jei-1.21.1-neoforge-api",
+      "sourceAliases": ["mezz.jei:jei-1.21-neoforge-api"],
       "coordinate": "mezz.jei:jei-26.1.2-neoforge-api:29.53.0.115",
       "repository": "https://maven.blamejared.com",
       "evidence": "https://maven.blamejared.com/mezz/jei/jei-26.1.2-neoforge-api/maven-metadata.xml"
     },
     {
       "module": "mezz.jei:jei-1.21.1-neoforge",
+      "sourceAliases": ["mezz.jei:jei-1.21-neoforge"],
       "coordinate": "mezz.jei:jei-26.1.2-neoforge:29.53.0.115",
       "repository": "https://maven.blamejared.com",
       "evidence": "https://maven.blamejared.com/mezz/jei/jei-26.1.2-neoforge/maven-metadata.xml",

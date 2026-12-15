@@ -15,8 +15,20 @@ internal class Neo2612NbtStrings(private val project:Path) {
         val actions=mutableListOf<()->Unit>()
         for(call in unit.findAll(MethodCallExpr::class.java)) {
             if(call.nameAsString!="getAsString"||call.arguments.isNotEmpty())continue
-            val resolved=Neo2612Resolution.method(call,types)
-            if(resolved.declaringType().qualifiedName !in setOf("net.minecraft.nbt.Tag","net.minecraft.nbt.StringTag"))continue
+            val owner = try {
+                Neo2612Resolution.method(call,types).declaringType().qualifiedName
+            } catch (failure: RuntimeException) {
+                // Implicit lambda / var receivers can defeat JavaParser. Only a typed Tag or
+                // JsonElement can compile against the two overloads in the generated adapter.
+                if (call.scope.isEmpty) throw failure
+                val usesGson = unit.imports.any { it.nameAsString == "com.google.gson" ||
+                    it.nameAsString.startsWith("com.google.gson.") } ||
+                    unit.findAll(com.github.javaparser.ast.type.ClassOrInterfaceType::class.java)
+                        .any { it.nameWithScope.startsWith("com.google.gson.") }
+                if (!usesGson) throw failure
+                null
+            }
+            if (owner != null && owner !in setOf("net.minecraft.nbt.Tag","net.minecraft.nbt.StringTag")) continue
             val receiver=call.scope.orElseThrow{IllegalArgumentException("Unqualified tag text read needs an explicit source receiver: $call")}
             used=true
             actions += {call.setName("getAsString");call.setScope(StaticJavaParser.parseExpression("$pkg.LegacyTagStrings"));call.addArgument(receiver)}

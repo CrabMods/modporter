@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import @INVENTORY@.LegacyContainerListener;
+import java.util.ArrayList;
+import java.util.List;
+import net.minecraft.world.SimpleContainer;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+@Mixin(SimpleContainer.class)
+public abstract class LegacyContainerListenerMixin implements LegacyContainerListener.Access {
+    @Unique private List<LegacyContainerListener> modporter$@ID@$listeners;
+
+    @Override
+    public void modporter$@ID@$add(LegacyContainerListener listener) {
+        if (modporter$@ID@$listeners == null) modporter$@ID@$listeners = new ArrayList<>();
+        modporter$@ID@$listeners.add(listener);
+    }
+
+    @Override
+    public void modporter$@ID@$remove(LegacyContainerListener listener) {
+        if (modporter$@ID@$listeners != null) modporter$@ID@$listeners.remove(listener);
+    }
+
+    @Inject(method = "setChanged()V", at = @At("RETURN"), require = 1)
+    private void modporter$@ID@$changed(CallbackInfo ci) {
+        if (modporter$@ID@$listeners == null) return;
+        for (var listener : modporter$@ID@$listeners) {
+            listener.containerChanged((SimpleContainer)(Object)this);
+        }
+    }
+}

@@ -1,3 +1,6 @@
+# Synced by scripts/update_release_readme.py for ModPorter v0.5.5.
+# Zero-install cloud routes: forge@1.20.1 -> neoforge@1.21.1, neoforge@1.21.1 -> neoforge@26.1.2.
+# SDK-locked experimental routes (forge@1.7.10 -> forge@1.8.9) require prepared Forge development SDKs; see docs/legacy-world-validation.md.
 name: ModPorter Source Migration
 
 on:
@@ -37,43 +40,49 @@ jobs:
       - name: Record Java 21 home
         run: echo "MODPORTER_JAVA_21_HOME=${JAVA_HOME}" >> "$GITHUB_ENV"
 
-      - name: Set up Java 25 (26.1.2 target build)
+      - name: Set up Java 25 (unobfuscated target build)
         if: inputs.target_route == 'neoforge@26.1.2'
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "25"
 
-      - name: Download and verify ModPorter v0.5.1
+      - name: Record Java 25 home
+        if: inputs.target_route == 'neoforge@26.1.2'
+        run: echo "MODPORTER_JAVA_25_HOME=${JAVA_HOME}" >> "$GITHUB_ENV"
+
+      - name: Download and verify ModPorter v0.5.5
         run: |
-          mkdir -p .modporter-ci
-          curl -fsSL https://github.com/CrabMods/modporter/releases/download/v0.5.1/modporter-0.5.1-all.jar \
-            -o .modporter-ci/modporter-0.5.1-all.jar
-          curl -fsSL https://github.com/CrabMods/modporter/releases/download/v0.5.1/SHA256SUMS \
-            -o .modporter-ci/SHA256SUMS
-          (cd .modporter-ci && sha256sum -c SHA256SUMS)
+          mkdir -p "$RUNNER_TEMP/modporter-ci"
+          curl -fsSL https://github.com/CrabMods/modporter/releases/download/v0.5.5/modporter-0.5.5-all.jar \
+            -o "$RUNNER_TEMP/modporter-ci/modporter-0.5.5-all.jar"
+          curl -fsSL https://github.com/CrabMods/modporter/releases/download/v0.5.5/SHA256SUMS \
+            -o "$RUNNER_TEMP/modporter-ci/SHA256SUMS"
+          (cd "$RUNNER_TEMP/modporter-ci" && sha256sum -c SHA256SUMS)
 
       - name: Inspect and port mod source
         env:
           TARGET_ROUTE: ${{ inputs.target_route }}
           SOURCE_DIR: ${{ inputs.source_subdir }}
         run: |
-          java -jar .modporter-ci/modporter-0.5.1-all.jar inspect --src "$SOURCE_DIR"
+          java -jar "$RUNNER_TEMP/modporter-ci/modporter-0.5.5-all.jar" inspect --src "$SOURCE_DIR"
           EXTRA_ARGS=""
-          if [ "$TARGET_ROUTE" = "neoforge@26.1.2" ]; then
-            EXTRA_ARGS="--experimental"
-          fi
-          java -jar .modporter-ci/modporter-0.5.1-all.jar port \
+          case "$TARGET_ROUTE" in
+            neoforge@26.1.2) EXTRA_ARGS="--experimental" ;;
+          esac
+          java -jar "$RUNNER_TEMP/modporter-ci/modporter-0.5.5-all.jar" port \
             --src "$SOURCE_DIR" \
-            --out ported-output \
+            --out "$RUNNER_TEMP/ported-output" \
             --from auto \
             --to "$TARGET_ROUTE" \
-            $EXTRA_ARGS \
-            --add-tool-credit
+            --report "$RUNNER_TEMP/ported-output-report.md" \
+            $EXTRA_ARGS
 
       - name: Upload migrated project and report
         uses: actions/upload-artifact@v4
         with:
           name: modporter-${{ inputs.target_route }}-candidate
-          path: ported-output
+          path: |
+            ${{ runner.temp }}/ported-output
+            ${{ runner.temp }}/ported-output-report.md
           retention-days: 14

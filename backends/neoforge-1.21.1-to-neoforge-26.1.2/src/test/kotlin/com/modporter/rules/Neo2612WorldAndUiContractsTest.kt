@@ -208,6 +208,72 @@ class Neo2612WorldAndUiContractsTest {
         Neo2612ApiTypesPass(context, { config }, { solver }).apply(source)
     }
 
+    @Test fun `constructor-bound reload hooks register on the mod bus without touching an absent client`() {
+        val (source, api) = fixture()
+        put(api, "net/neoforged/bus/api/IEventBus.java", "package net.neoforged.bus.api; public interface IEventBus { void register(Class<?> type); }")
+        put(api, "net/minecraft/client/Minecraft.java", """
+            package net.minecraft.client;
+            public class Minecraft {
+                public static Minecraft getInstance() {return null;}
+                public net.minecraft.server.packs.resources.ResourceManager getResourceManager() {return null;}
+            }
+        """)
+        val resources = "net.minecraft.server.packs.resources"
+        put(api, "net/minecraft/server/packs/resources/ResourceManager.java", "package $resources; public interface ResourceManager {}")
+        put(api, "net/minecraft/server/packs/resources/ReloadableResourceManager.java", """
+            package $resources;
+            public class ReloadableResourceManager implements ResourceManager {
+                public void registerReloadListener(PreparableReloadListener listener) {}
+            }
+        """)
+        put(api, "net/minecraft/server/packs/resources/SimplePreparableReloadListener.java", """
+            package $resources;
+            public abstract class SimplePreparableReloadListener<T> implements PreparableReloadListener { public abstract void apply(); }
+        """)
+        val text = """
+            package example;
+            import net.minecraft.client.Minecraft;
+            import net.neoforged.bus.api.IEventBus;
+            import net.minecraft.server.packs.resources.ResourceManager;
+            import net.minecraft.server.packs.resources.ReloadableResourceManager;
+            import net.minecraft.server.packs.resources.SimplePreparableReloadListener;
+            class Client {
+                static int reloadCount;
+                public static void bind(IEventBus bus) {
+                    bus.register(Events.class);
+                    Events.attach();
+                }
+                static class Events {
+                    public static void attach() {
+                        ResourceManager manager = Minecraft.getInstance().getResourceManager();
+                        if (manager instanceof ReloadableResourceManager) {
+                            ((ReloadableResourceManager) manager).registerReloadListener(new SimplePreparableReloadListener<String>() {
+                                @Override public void apply() { reloadCount++; }
+                            });
+                        }
+                    }
+                }
+            }
+        """.trimIndent()
+        val file = put(source, "src/main/java/example/Client.java", text)
+        for (notBound in listOf(text.replace("bus.register(Events.class);", ""),
+            text.replace("reloadCount++;", "if (manager != null) reloadCount++;"),
+            text.replace("Events.attach();", "if (reloadCount > 0) Events.attach();"))) {
+            file.writeText(notBound)
+            val untouched = apply(source, api)
+            assertTrue(untouched.errors.isEmpty(), untouched.errors.joinToString())
+            assertTrue("Events.attach();" in file.readText() && "modporterCreate" !in file.readText(), file.readText())
+        }
+        file.writeText(text)
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = file.readText()
+        assertTrue("Events.attach();" !in output && "bus.addListener((net.neoforged.neoforge.client.event.AddClientReloadListenersEvent" in output, output)
+        assertTrue("Events.modporterCreateAttach()" in output && "registerReloadListener(modporterCreateAttach())" in output, output)
+        assertTrue("fromNamespaceAndPath(\"example\", \"example.client.events.attach\")" in output, output)
+        assertTrue(Regex("reloadCount\\+\\+").findAll(output).count() == 1, output)
+    }
+
     @Test fun `run command text transport keeps lexical payload and value qualifiers`() {
         val (source, api) = fixture()
         val owner = "net.minecraft.network.chat.ClickEvent"

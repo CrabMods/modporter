@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.Container;
+import net.minecraft.world.SimpleContainer;
+
+/** The removed change callback on SimpleContainer, distinct from menu slot listeners. */
+@FunctionalInterface
+public interface LegacyContainerListener {
+    void containerChanged(Container container);
+
+    interface Access {
+        void modporter$@ID@$add(LegacyContainerListener listener);
+        void modporter$@ID@$remove(LegacyContainerListener listener);
+    }
+
+    static void addListener(SimpleContainer container, LegacyContainerListener listener) {
+        ((Access) container).modporter$@ID@$add(listener);
+    }
+
+    static void removeListener(SimpleContainer container, LegacyContainerListener listener) {
+        ((Access) container).modporter$@ID@$remove(listener);
+    }
+}
