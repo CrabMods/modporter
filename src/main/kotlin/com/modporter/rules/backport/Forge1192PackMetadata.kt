@@ -70,7 +70,7 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
             if (cls.methods.any { it.nameAsString == writerName }) return reject("metadata writer name is already owned")
             val method = cls.methods.singleOrNull { it.isStatic && it.parameters.singleOrNull()?.type?.asString() == "GatherDataEvent" }
                 ?: return reject("one real Forge event handler")
-            val stmt = method.body.orElse(null)?.statements ?: return reject("one method body")
+            val top = method.body.orElse(null)?.statements ?: return reject("one method body")
             val declarations = method.findAll(VariableDeclarator::class.java)
             val gen = declarations.singleOrNull { it.type.asString() == "DataGenerator" } ?: return reject("owned DataGenerator")
             val output = declarations.singleOrNull { it.type.asString() == "PackOutput" } ?: return reject("owned PackOutput")
@@ -83,7 +83,15 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
             if (!Forge1192DatagenOutputBinding.stable(method, meta, gen, output))
                 return Forge1192DatagenOutputBinding.refuse(name, ID, file, meta)
             val providerStatement = meta.parentNode.orElse(null)?.parentNode?.orElse(null) as? ExpressionStmt ?: return reject("local declaration")
-            val index = stmt.indexOf(providerStatement)
+            // In a terminal server block even construction is conditional. Replace only its
+            // four statements: never hoist the provider or turn this into a boolean argument.
+            val whole = (top.lastOrNull() as? IfStmt)?.takeIf { outer ->
+                if (outer.elseStmt.isPresent || !outer.thenStmt.isBlockStmt) return@takeIf false
+                val body = outer.thenStmt.asBlockStmt().statements
+                body.size == 4 && body.first() === providerStatement
+            }
+            val stmt = whole?.thenStmt?.asBlockStmt()?.statements ?: top
+            val index = stmt.indexOfFirst { it === providerStatement }
             if (index < 0 || stmt.size != index + 4) return reject("metadata must be the last contiguous registration")
             val formats = ((stmt[index+1] as? ExpressionStmt)?.expression)?.let {
                 if (it.isVariableDeclarationExpr) it.asVariableDeclarationExpr().variables.singleOrNull() else null
@@ -102,8 +110,8 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
             val desc = section.arguments[0] as? MethodCallExpr ?: return reject("literal component constructor")
             if (desc.nameAsString !in setOf("literal", "translatable") || desc.scope.orElse(null)?.toString() != "Component" ||
                 desc.arguments.singleOrNull()?.isStringLiteralExpr != true) return reject("literal component constructor")
-            val guard = stmt.last() as? IfStmt
-            val registration = guard?.thenStmt ?: stmt.last()
+            val guard = whole ?: (stmt.last() as? IfStmt)
+            val registration = if (whole == null && guard != null) guard.thenStmt else stmt.last()
             val register = (registration as? ExpressionStmt)?.expression as? MethodCallExpr ?: return reject("one Forge registration")
             if (register.nameAsString != "addProvider" || register.scope.orElse(null)?.toString() != gen.nameAsString ||
                 register.arguments.size != 2 || (register.arguments[1] as? NameExpr)?.nameAsString != meta.nameAsString)
@@ -130,15 +138,24 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
                     return reject("exact statement boundaries")
                 call
             } else {
-                // A false gate makes NO call. Keep the entire conditional after construction,
-                // never lower it to addProvider(event.includeServer(), meta).
+                // A false gate makes no call. Preserve its exact position relative to construction.
                 val gate = guard.condition as? MethodCallExpr ?: return reject("direct server guard")
                 if (guard.elseStmt.isPresent || gate.nameAsString != "includeServer" ||
                     (gate.scope.orElse(null) as? NameExpr)?.nameAsString != event ||
                     gate.arguments.isNotEmpty() || gate.typeArguments.isPresent || register.typeArguments.isPresent ||
                     !flag.isBooleanLiteralExpr || !flag.asBooleanLiteralExpr().value ||
-                    lines[to - 1] != indent + "if ($event.includeServer()) $call")
+                    lines[to - 1] != indent + (if (whole == null) "if ($event.includeServer()) $call" else call))
                     return reject("exact conditional Forge registration")
+                if (whole != null) {
+                    val span = whole.range.orElseThrow()
+                    if (span.begin.line != from - 1 || span.end.line != to + 1 ||
+                        lines[from - 2].trim() != "if ($event.includeServer()) {" || lines[to].trim() != "}" ||
+                        providerStatement.expression.asVariableDeclarationExpr().variables.singleOrNull() !== meta ||
+                        whole.findAll(com.github.javaparser.ast.expr.AnnotationExpr::class.java).isNotEmpty() ||
+                        section.scope.isPresent || section.typeArguments.isPresent ||
+                        add.typeArguments.isPresent || desc.typeArguments.isPresent)
+                        return reject("isolated terminal metadata block")
+                }
                 if (stmt.drop(index).withIndex().any { (offset, part) ->
                         val span = part.range.orElseThrow()
                         span.begin.line != from + offset || span.end.line != span.begin.line ||

@@ -366,4 +366,91 @@ class Forge1192DatagenOutputBindingTest {
         assertEquals(dry.passResults, Pipeline(passes).run(root).passResults)
         assertTrue("PackOutput" !in file.readText() && registration in file.readText())
     }
+
+    private fun guardAll(source: String, declaration: String = "PackMetadataGenerator meta"): String {
+        val start = source.indexOf("        $declaration")
+        val end = source.indexOf(registration) + registration.length
+        val body = source.substring(start, end).replace(registration, "gen.addProvider(true, meta);")
+            .lines().joinToString("\n") { "    $it" }
+        return source.replaceRange(start, end, "        if (event.includeServer()) {\n$body\n        }")
+    }
+
+    @Test fun serverBlockGuardsConstructionAndTheSameNativeWriter() {
+        val registerOnly = guarded()
+        val source = guardAll(registerOnly)
+        val file = java("Register", source)
+        val passes = listOf(Forge1192PackMetadata, Forge1192DataProviders)
+        val dry = Pipeline(passes, dryRun = true).run(root)
+        assertEquals(0, dry.totalErrors, dry.toString())
+        assertEquals(listOf(1, 0), dry.passResults.map { it.changeCount })
+        assertEquals(RuleOutcome("forge1192-native-pack-metadata", true, 1, 0, 0, 0),
+            dry.passResults.first().ruleOutcomes().single())
+        assertEquals(source, file.readText())
+        assertEquals(dry.passResults, Pipeline(passes).run(root).passResults)
+        val text = file.readText()
+        val order = listOf("if (event.includeServer()) {", "new net.minecraft.data.DataProvider()",
+            "dataFormat =", "packDescription = Component.literal", "resourceFormat =",
+            "() -> gen.getOutputFolder()", "gen.addProvider(true, meta);\n        }\n    }").map { text.indexOf(it) }
+        assertTrue(order.first() >= 0 && order.zipWithNext().all { (a, b) -> a < b }, text)
+        assertTrue("PackOutput" !in text && "PackMetadataGenerator" !in text)
+        assertEquals(0, Pipeline(passes, dryRun = true).run(root).totalChanges)
+
+        // Compare the entire emitted file, not just the condition or the final call.
+        file.writeText(registerOnly)
+        assertEquals(1, Forge1192PackMetadata.apply(root).changeCount)
+        assertEquals(guardAll(file.readText(), "net.minecraft.data.DataProvider meta"), text)
+    }
+
+    @Test fun serverBlockRetainsEarlierClientRegistrationInBothModes() {
+        model()
+        val client = "gen.addProvider(event.includeClient(), new NativeModel(output, files));"
+        val source = guardAll(guarded()).replace("if (event.includeServer())", "$client\n        if (event.includeServer())")
+        val file = java("Register", source)
+        val passes = listOf(Forge1192ModelProvidersDatagen, Forge1192PackMetadata, Forge1192DataProviders)
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val dry = Pipeline(passes, dryRun = true).run(root)
+        assertEquals(0, dry.totalErrors, dry.toString())
+        assertEquals(listOf(2, 1, 0), dry.passResults.map { it.changeCount })
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(dry.passResults, Pipeline(passes).run(root).passResults)
+        val text = file.readText()
+        val edge = "new NativeModel(gen, files));\n        if (event.includeServer()) {\n" +
+            "            net.minecraft.data.DataProvider meta"
+        assertTrue(edge in text && "PackOutput" !in text)
+    }
+
+    @Test fun serverBlockDoesNotEraseElseActionsOrUnknownExpressions() {
+        val source = guardAll(guarded())
+        val call = "gen.addProvider(true, meta);"
+        for (bad in listOf(
+            source.replace("        }\n    }", "        } else {\n            throw new IllegalStateException(\"server data disabled\");\n        }\n    }"),
+            source.replace("event.includeServer()", "event.includeClient()"),
+            source.replace("event.includeServer()", "other.includeServer()"),
+            source.replace(call, "gen.addProvider(false, meta);"),
+            source.replace(call, "next.addProvider(true, meta);"),
+            source.replace(call, "if (event.includeServer()) $call"),
+            source.replace(call, "notifyUser();\n            $call"),
+            source.replace(call, "$call // keep"),
+            source.replace("Map<PackType, Integer> formats", "@Keep Map<PackType, Integer> formats"),
+            source.replace("new PackMetadataSection(", "owner().new PackMetadataSection("),
+            source.replace("        }\n    }", "        }\n        notifyUser();\n    }")
+        )) {
+            assertTrue(bad != source)
+            blocked(bad)
+        }
+    }
+
+    @Test fun serverBlockPreservesRootAndSingleUseProofs() {
+        val source = guardAll(guarded())
+        val gate = "if (event.includeServer()) {"
+        for (edit in listOf("gen = next;", "output = next.getPackOutput();", "event = null;")) {
+            held(Forge1192PackMetadata, source.replace(gate, "$edit\n        $gate"))
+        }
+        blocked(source.replace(gate, "Object extra = output;\n        $gate"))
+        blocked(source.replace(Regex("\\bgen\\b"), "resourceFormat"))
+        blocked(source.replace("static DataGenerator next;", "static class PackMetadataSection {}"))
+        val build = root.resolve("build.gradle")
+        build.writeText(build.readText() + "sourceSets.main.java.srcDir 'build/generated'\n")
+        blocked(source)
+    }
 }
