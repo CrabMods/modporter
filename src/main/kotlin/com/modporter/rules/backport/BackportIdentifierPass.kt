@@ -256,6 +256,9 @@ internal class BackportIdentifierPass : Pass {
                     } else emptyList()
                     val predicates = if (mayMovePredicate) NeoBackportItemPredicateOwner.edits(before, unit) else emptyList()
                     val stockLookup = if (mayMoveLookup) NeoBackportStockItemLookup.edits(before, unit) else emptyList()
+                    val fluid = if (mayMoveLookup && "FLUID" in before)
+                        NeoBackportFluidValue.edits(project, file, before, unit, lineStarts, offsets) { screenUnits }
+                    else emptyList()
                     val direction = if (mayMoveDirection) NeoBackportDirectionVector.edits(before, unit) +
                         NeoBackportDirectionVector.nearestEdits(before, unit) else emptyList()
                     val keyQuery = if (mayMoveKeys) NeoBackportLocalKeyQueries.edits(before, unit) else emptyList()
@@ -295,7 +298,7 @@ internal class BackportIdentifierPass : Pass {
                     val toolDurability = if (mayMoveToolDurability) NeoBackportToolDurability.edits(before, unit) else emptyList()
                     val argb = if (mayMoveArgb) NeoBackportArgbScalar.edits(before, unit) else emptyList()
                     val tokens = offsets.map { NeoBackportItemPredicateOwner.Edit(it, "Identifier", "ResourceLocation") } +
-                        predicates + nativeImports + special + customRecipe + scalar + tagDispatch + keyViews + assembly + modelLight + toolDurability + veto + sent + overlay + argb + stockLookup.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
+                        predicates + fluid + nativeImports + special + customRecipe + scalar + tagDispatch + keyViews + assembly + modelLight + toolDurability + veto + sent + overlay + argb + stockLookup.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
                         direction.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
                         keyQuery.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
                         screenKey.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
@@ -318,6 +321,7 @@ internal class BackportIdentifierPass : Pass {
                             "Retain resource identifier type on 1.21.1".takeIf { offsets.isNotEmpty() },
                             "Relocate exact same-name native imports without touching member uses".takeIf { nativeImports.isNotEmpty() },
                             "Retain the native ItemPredicate type in its 1.21.1 package".takeIf { predicates.isNotEmpty() },
+                            "Bind the native FLUID defaulted value lookup".takeIf { fluid.isNotEmpty() },
                             "Bind the equivalent 1.21.1 ITEM registry key lookup".takeIf { stockLookup.isNotEmpty() },
                             "Use the equivalent native 1.21.1 Direction vector operation".takeIf { direction.isNotEmpty() },
                             "Use the original native 1.21.1 local key query argument carriers".takeIf { keyQuery.isNotEmpty() },
@@ -338,6 +342,8 @@ internal class BackportIdentifierPass : Pass {
                             "Read the same native scalar durability from the 1.21.1 common stock tier".takeIf { toolDurability.isNotEmpty() },
                             "Pack native 26.1.2 float ARGB channels with equivalent Java 21 scalar arithmetic".takeIf { argb.isNotEmpty() }
                         ).joinToString("; ")
+                        if (fluid.isNotEmpty()) notes += ReportNote(NeoBackportFluidValue.SECTION,
+                            project.relativize(file).toString() + ": " + NeoBackportFluidValue.POLICY)
                         if (nativeImports.isNotEmpty()) notes += ReportNote(NeoBackportNativeImports.SECTION,
                             project.relativize(file).toString() + ": " + NeoBackportNativeImports.POLICY)
                         if (keyViews.isNotEmpty()) notes += ReportNote(NeoBackportTagKeys.SECTION,

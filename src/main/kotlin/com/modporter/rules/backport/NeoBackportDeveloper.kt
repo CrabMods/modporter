@@ -91,7 +91,7 @@ internal object NeoBackportDeveloper {
                 details += pass.notes.filter { it.section == NeoBackportManualBreak.SECTION || it.section == NeoBackportClientPayload.SECTION || it.section == NeoBackportPlayerOverlay.SECTION ||
                     it.section == NeoBackportAssembly.SECTION || it.section == NeoBackportTagScalar.SECTION ||
                     it.section == NeoBackportTagSwitch.SECTION || it.section == NeoBackportTagKeys.SECTION ||
-                    it.section == NeoBackportNativeImports.SECTION }.map { "  " + it.text }
+                    it.section == NeoBackportFluidValue.SECTION || it.section == NeoBackportNativeImports.SECTION }.map { "  " + it.text }
                 details += (pass.errors + pass.skipped).map { "  " + it.replace(stage.toString() + "/", "") }
             }
             if (wrapper.isFailure) details += "Gradle wrapper: " + wrapper.exceptionOrNull()?.message
