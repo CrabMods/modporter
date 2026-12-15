@@ -1,12 +1,11 @@
-# Forge 1.8.9 -> Forge 1.12.2 Strict Acceptance Notes
+# Forge 1.8.9 to 1.12.2 Linux checkpoints
 
-All 10 prescribed Forge 1.8.9 -> Forge 1.12.2 benchmark mods (BigTrees,
-InfiniteInvo, Archmagus, Paint This!, Mine & Blade: Battlegear 2, Zelda Sword
-Skills, Hydraulicraft, Loot++, Intangible, and Automagy) and all 3 required
-prerequisite dependency ports (K4Lib, MCMultiPart 1.0.9, and Thaumcraft 5.2.4)
-passed full isolated Windows dedicated-server + hidden-desktop native client
-Strict verification as recorded in `docs/strict-0.5.6.json`.
+The files here record individual Linux development checks. A full Linux
+gameplay result requires an independently reproducible build, client
+rendering and interactions, and dedicated server persistence and restart
+checks where supported.
 
-Separate Linux native client acceptance runs remain independent of the
-Windows Strict suite recorded for `v0.5.6`. Zero third-party binaries or
-non-redistributable assets are published in this repository.
+The [0.5.7 route guide](../../docs/legacy-forge/1.8.9-to-1.12.2.md) covers
+the Windows world checks. The separate Ubuntu and Windows standalone checks
+build a project with the published tool. Each result applies to the
+environment and behavior it tested.

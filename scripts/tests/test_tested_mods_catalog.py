@@ -92,11 +92,16 @@ class TestedModsCatalogTest(unittest.TestCase):
 
     def test_forge_1122_acceptance_uses_the_shared_mod_catalog(self):
         catalog = json.loads(CATALOG.read_text(encoding="utf-8"))
-        path = "docs/strict-0.5.6.json"
-        receipt = json.loads((CATALOG.parent / "strict-0.5.6.json").read_text(encoding="utf-8"))
+        path = "docs/strict-0.5.7.json"
+        receipt = json.loads((CATALOG.parent / "strict-0.5.7.json").read_text(encoding="utf-8"))
         self.assertEqual((receipt["from"], receipt["to"]), ("forge@1.8.9", "forge@1.12.2"))
         self.assertEqual(receipt["routeStatus"], "EXPERIMENTAL")
         self.assertEqual(receipt["status"], "strict")
+        self.assertRegex(receipt["producerSha256"], r"^[0-9a-f]{64}$")
+        self.assertEqual(receipt["totals"]["inputs"], sum(c["inputs"] for c in receipt["cases"]))
+        self.assertEqual(receipt["totals"]["otherItems"], sum(c["items"] for c in receipt["cases"]))
+        self.assertEqual(receipt["totals"]["blocks"], sum(c["blocks"] for c in receipt["cases"]))
+        self.assertEqual(receipt["totals"]["creatures"], sum(c["creatures"] for c in receipt["cases"]))
         by_input = {c["inventorySha256"]: c for c in receipt["cases"]}
         self.assertEqual(len(by_input), 13)
         seen = set()
@@ -115,7 +120,11 @@ class TestedModsCatalogTest(unittest.TestCase):
                 self.assertEqual(row["origin"], source["origin"])
                 pins = [source[k] for k in ("revision", "binarySha256", "archiveSha256") if k in source]
                 self.assertEqual(pins, [row["source"]])
-                self.assertEqual(row["inputs"], 6 * row["items"])
+                self.assertEqual(row["inputs"], 6 * (row["items"] - len(row["selfClearingItems"])))
+                self.assertIn(row["verification"], ("fresh", "reused"))
+                self.assertEqual(row["jarContents"], row["testedJarContents"])
+                if row["verification"] == "fresh":
+                    self.assertEqual(row["windowsJar"], row["testedJar"])
                 self.assertTrue(row["windowsDedicated"] and row["windowsNative"])
         self.assertEqual(seen, set(by_input))
 

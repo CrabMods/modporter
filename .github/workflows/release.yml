@@ -39,11 +39,16 @@ jobs:
       actions: read
     outputs:
       commit: ${{ steps.verify.outputs.commit }}
+      scope: ${{ steps.verify.outputs.scope }}
     steps:
       - uses: actions/checkout@v7
         with:
           ref: refs/tags/${{ inputs.release-tag }}
           persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
       - name: Verify the accepted CI run
         id: verify
         shell: pwsh
@@ -63,6 +68,12 @@ jobs:
               $run.head_sha -cne $commit -or $run.event -ne 'workflow_dispatch' -or $run.conclusion -ne 'success') {
             throw "The accepted CI run must pass on the exact tagged commit"
           }
+          $base = gh release list --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName'
+          if ($LASTEXITCODE -ne 0 -or !$base) { throw "Missing published baseline" }
+          $scope = python -B scripts/release_scope.py --baseline $base
+          if ($LASTEXITCODE -ne 0 -or !$scope) { throw "Could not determine affected routes" }
+          Write-Host "Release scope $scope"
+          "scope=$scope" >> $env:GITHUB_OUTPUT
           "commit=$commit" >> $env:GITHUB_OUTPUT
 
   inputs:
@@ -172,6 +183,8 @@ jobs:
     steps:
       - name: Check out verification code
         uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.candidate.outputs.commit || github.sha }}
 
       - name: Set up public Java toolchains
         uses: actions/setup-java@v6
@@ -236,10 +249,11 @@ jobs:
           pipeline: modporter-release
           output: ${{ runner.temp }}/modporter-dependencies.init.gradle
 
-      - name: Verify SDK resolution and all enabled routes from the JAR alone
+      - name: Verify affected routes from the JAR alone
         shell: pwsh
         env:
           VERIFY_PUBLISHED: ${{ inputs.verify-published }}
+          MODPORTER_RELEASE_SCOPE: ${{ needs.candidate.outputs.scope }}
           ACCEPTED_SHA256: ${{ inputs.accepted-producer-sha256 }}
         run: |
           $ErrorActionPreference = "Stop"
@@ -270,7 +284,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: standalone-logs-${{ matrix.id }}
-          path: ${{ runner.temp }}/modporter-cold/*.log
+          path: ${{ runner.temp }}/modporter-cold/**/*.log
           if-no-files-found: ignore
 
   release:
@@ -306,10 +320,15 @@ jobs:
           path: standalone-receipts
           merge-multiple: true
 
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
       - name: Validate release inputs
         id: release
         shell: pwsh
         env:
+          MODPORTER_RELEASE_SCOPE: ${{ needs.candidate.outputs.scope }}
           ACCEPTED_SHA256: ${{ inputs.accepted-producer-sha256 }}
         run: |
           $ErrorActionPreference = "Stop"
@@ -361,33 +380,8 @@ jobs:
             throw "SHA256SUMS does not match $jarName"
           }
 
-          foreach ($hostId in @("ubuntu", "windows")) {
-            $receiptPath = Join-Path "standalone-receipts" "$hostId.json"
-            $proof = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
-            $routes = @($proof.routes)
-            if (
-              $proof.schema -ne 'modporter-standalone-release-v1' -or
-              $proof.verified -ne $true -or
-              $proof.candidateSha256 -cne $actualHash -or
-              $proof.legacyForgeSdk -ne 'net.minecraftforge:forge:1.20.1-47.1.33' -or
-              $routes.Count -ne 4 -or
-              $routes[0].from -ne 'forge@1.20.1' -or $routes[0].to -ne 'neoforge@1.21.1' -or
-              $routes[1].from -ne 'neoforge@1.21.1' -or $routes[1].to -ne 'neoforge@26.1.2' -or
-              $routes[2].from -ne 'forge@1.7.10' -or $routes[2].to -ne 'forge@1.8.9' -or
-              $routes[2].producer -cne $actualHash -or
-              $routes[2].inputs -cne (Get-FileHash scripts/legacy_forge_inputs.json -Algorithm SHA256).Hash.ToLowerInvariant() -or
-              $routes[2].sourceSDK -cnotmatch '^[a-f0-9]{64}$' -or $routes[2].targetSDK -cnotmatch '^[a-f0-9]{64}$' -or
-              $routes[2].sdkLock -cnotmatch '^[a-f0-9]{64}$' -or $routes[2].reportSha256 -cnotmatch '^[a-f0-9]{64}$' -or
-              $routes[3].from -ne 'forge@1.8.9' -or $routes[3].to -ne 'forge@1.12.2' -or
-              $routes[3].producer -cne $actualHash -or
-              $routes[3].sourceSDK -cnotmatch '^[a-f0-9]{64}$' -or $routes[3].targetSDK -cnotmatch '^[a-f0-9]{64}$' -or
-              $routes[3].sdkLock -cnotmatch '^[a-f0-9]{64}$' -or $routes[3].fixtureSha256 -cnotmatch '^[a-f0-9]{64}$' -or
-              $routes[3].reportSha256 -cnotmatch '^[a-f0-9]{64}$' -or
-              !$routes[0].built.Count -or !$routes[1].built.Count -or $routes[2].built.Count -ne 1 -or $routes[3].built.Count -ne 1
-            ) {
-              throw "Cold standalone receipt does not verify the published JAR on $hostId"
-            }
-          }
+          python -B scripts/release_scope.py --scope $env:MODPORTER_RELEASE_SCOPE --tag $env:MODPORTER_RELEASE_TAG --jar $jarPath --receipts standalone-receipts
+          if ($LASTEXITCODE -ne 0) { throw "Independent verification failed" }
 
           "version=$version" >> $env:GITHUB_OUTPUT
           "notes_path=$notesPath" >> $env:GITHUB_OUTPUT

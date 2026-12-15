@@ -26,10 +26,18 @@ def check(value, message):
         raise ValueError(message)
 
 
-def fetch(cache):
+def fetch(cache, *, sdk_only=False):
     """Cache raw public input bytes by digest. Keep all generated Forge state per run."""
     metadata = json.loads(PIN_FILE.read_bytes())
     check(metadata["schema"] == "modporter.legacy-inputs.v1", "Unknown input manifest")
+    if sdk_only:
+        # The next route needs only the named 1.8.9 SDK. Skip the 1.7.10 game,
+        # ForgeGradle 1.2, the old fixture and its Gradle distribution.
+        metadata["inputs"] = {
+            name: row for name, row in metadata["inputs"].items()
+            if "1.7.10" not in name and "/ForgeGradle/1.2-" not in name
+            and name not in {"gradle-2.14-bin.zip", "fixture.zip"}
+        }
     cache.mkdir(parents=True, exist_ok=True)
     unique = {}
     for name, record in metadata["inputs"].items():
@@ -71,15 +79,15 @@ def invoke(command, cwd, env, output):
         subprocess.run(command, cwd=cwd, env=env, check=True, stdout=log, stderr=subprocess.STDOUT, timeout=600)
 
 
-def prepare(work, cache):
-    metadata = fetch(cache)
+def prepare(work, cache, *, sdk_only=False):
+    metadata = fetch(cache, sdk_only=sdk_only)
     for name, record in metadata["inputs"].items():
         target = work / name
         target.parent.mkdir(parents=True, exist_ok=True)
         check(not target.exists(), "Refusing to replace a workspace input")
         shutil.copyfile(cache / record["sha256"], target)
         check(sha256(target) == record["sha256"], "Wrong staged dependency " + name)
-    for version in ("2.7", "2.14"):
+    for version in (("2.7",) if sdk_only else ("2.7", "2.14")):
         extract(work / ("gradle-" + version + "-bin.zip"), work)
     return metadata
 
@@ -161,11 +169,11 @@ def _export_189_sdk(export_dir: Path, target_sdk: Path, source_classpath: list[P
         shutil.copyfile(lib, libs_dir / lib.name)
 
 
-def run_legacy(work, cache, jar, java8, java17, env, export_189_sdk_dir=None):
+def run_legacy(work, cache, jar, java8, java17, env, export_189_sdk_dir=None, *, sdk_only=False):
     work = work.resolve()
     check(not work.exists(), "A clean legacy workspace is required")
     work.mkdir(parents=True)
-    metadata = prepare(work, cache.resolve())
+    metadata = prepare(work, cache.resolve(), sdk_only=sdk_only)
     env = {k: v for k, v in env.items() if k not in {"_JAVA_OPTIONS", "JAVA_TOOL_OPTIONS", "JAVA_OPTS", "GRADLE_OPTS",
                                                    "JDK_JAVA_OPTIONS", "CLASSPATH", "GRADLE_RO_DEP_CACHE"}
            and not k.startswith(("MODPORTER_", "SHOWCASE_"))}
@@ -176,10 +184,14 @@ def run_legacy(work, cache, jar, java8, java17, env, export_189_sdk_dir=None):
         thread = threading.Thread(target=local.serve_forever, daemon=True)
         thread.start()
         try:
-            source, _ = bootstrap(work, env, java8, SOURCE, local.server_port, metadata)
+            if not sdk_only:
+                source, _ = bootstrap(work, env, java8, SOURCE, local.server_port, metadata)
             target, target_home = bootstrap(work, env, java8, TARGET, local.server_port, metadata)
             if export_189_sdk_dir is not None:
                 _export_189_sdk(Path(export_189_sdk_dir), target, [work / p for p in metadata["sourceClasspath"]])
+            if sdk_only:
+                check(export_189_sdk_dir is not None, "SDK-only bootstrap needs an export destination")
+                return None
             return build_fixture(work, jar, source, target, target_home, metadata, env, java8, java17, local.server_port)
         finally:
             local.shutdown()

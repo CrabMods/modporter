@@ -3,6 +3,39 @@
 ModPorter can be driven as an engineering benchmark instead of a one-off conversion script.
 The benchmark manifest is `src/test/resources/benchmarks/real-mods.tsv`.
 
+## Release scope and evidence reuse
+
+Compare the candidate with the previous published tag. This policy applies to
+every migration route. Keep the canonical build, unit tests, archive checks
+and package checksums on both CI hosts. Select route-specific Strict suites
+and cold migrations with `python -B scripts/release_scope.py --baseline <tag>`.
+A newly registered route and changes to a backend, rule pack or endpoint
+select the affected routes. Unknown shared build or runtime changes select
+all enabled routes. A narrower review of a shared file must identify the base
+commit, candidate blob, affected routes and reason in `docs/releases/impact.json`.
+A changed blob invalidates the review. A downstream fixture may require an
+upstream conversion or SDK bootstrap. This confers no additional Strict result.
+
+1. Keep the last accepted receipt for each unaffected route, including its
+   original release and producer. Do not relabel it as a new test.
+2. For an affected route, resolve each pinned source, SDK lock, rule set and
+   dependencies. Use a valid conversion cache entry or regenerate the mod with
+   the candidate Ubuntu JAR. Verify the output inventory and migration report.
+3. Compare each built JAR with the tested one. `scripts/strict_artifacts.py`
+   fingerprints member names and uncompressed bytes including services,
+   resources and manifests. Only archive metadata such as timestamps,
+   compression and ZIP order may differ. Use the raw hash for signed or
+   byte-sensitive consumers. Compare ordered runtime dependencies, game,
+   loader, relevant environment, scenario and required observations as well.
+4. Validate the original evidence and receipt hashes with the current reader.
+   Retain the tested JAR hash and the candidate JAR hash separately. A different
+   producer alone does not invalidate equivalent native evidence. A changed
+   dependency invalidates the dependent scenarios. A missing, incomplete or
+   incompatible record requires a fresh run of the affected checks.
+5. Record the producing CI build, current hashes, fresh and reused counts,
+   observed actions and exceptions. Publish only a package with the same
+   SHA-256 as the accepted producer. Keep raw logs and local inputs private.
+
 ## Recorded input scope
 
 The default public regression manifest locks the source revisions in the

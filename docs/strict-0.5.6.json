@@ -3,7 +3,6 @@
   "from": "forge@1.8.9",
   "to": "forge@1.12.2",
   "routeStatus": "EXPERIMENTAL",
-  "release": "v0.5.6",
   "commit": "7bb1c9a4493717210fd54220bcd147456e9fef87",
   "cases": [
     {
@@ -34,11 +33,14 @@
       "registeredBlocks": 0,
       "items": 2,
       "creatures": 0,
-      "inputs": 12,
+      "inputs": 6,
       "windowsJar": "f1507f14ec63a2ee8d567fa05d1aeecb8de1a277e88954bb25c3e55e11c6329b",
       "windowsDedicated": true,
       "windowsNative": true,
-      "worldReceiptSha256": "50b88c8d017cb9a0b197485137c54a9d194e7bc1a08ca95744e49110c0b7709d"
+      "worldReceiptSha256": "50b88c8d017cb9a0b197485137c54a9d194e7bc1a08ca95744e49110c0b7709d",
+      "selfClearingItems": [
+        "infiniteinvo:locked_slot"
+      ]
     },
     {
       "name": "Archmagus",
@@ -233,7 +235,9 @@
     "registeredBlocks": 240,
     "otherItems": 385,
     "creatures": 75,
-    "inputs": 2310
+    "inputs": 2304
   },
-  "status": "strict"
+  "status": "historical",
+  "candidateTag": "v0.5.6",
+  "supersededBy": "docs/strict-0.5.7.json"
 }

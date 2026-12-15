@@ -8,6 +8,10 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /** Normalizes 1.8.9 assets/metadata to 1.12.2 requirements (lowercase asset paths, en_us.lang, pack_format 3, mcmod.info). */
 internal class Forge189To1122ResourcePass : ProjectScopedPass {
@@ -18,11 +22,24 @@ internal class Forge189To1122ResourcePass : ProjectScopedPass {
     override fun apply(projectDir: Path) = run(projectDir, true)
     override fun finishProject(projectDir: Path) = Unit
 
+    // In a 1.12.2 blockstate, the model key resolves under models/block/.
+    // The built-in entity renderer is an item model parent instead.
+    private fun entityInventory(json: String): Boolean {
+        if ("builtin/entity" !in json) return false
+        val root = runCatching { Json.parseToJsonElement(json) }.getOrNull() as? JsonObject ?: return false
+        if (root["forge_marker"] != JsonPrimitive(1) || "defaults" in root) return false
+        val inventory = (root["variants"] as? JsonObject)?.get("inventory") ?: return false
+        val entry = if (inventory is JsonArray) inventory.singleOrNull() else inventory
+        return entry is JsonObject && entry.size == 1 && entry["model"] == JsonPrimitive("builtin/entity")
+    }
+
     private fun run(project: Path, apply: Boolean): PassResult {
         val changes = mutableListOf<Change>()
         val roots = Forge189JavaLayout.resourceRoots(project)
         val moves = loadClassMoves()
 
+        val itemModels = mutableSetOf<String>()
+        val entityModels = linkedMapOf<String, Path>()
         for (root in roots) {
             // 1. mcmod.info version and lowercase modid update
             val mcmod = root.resolve("mcmod.info")
@@ -76,6 +93,7 @@ internal class Forge189To1122ResourcePass : ProjectScopedPass {
                     val relToAssets = assetsDir.relativize(file)
                     val loweredRel = relToAssets.toString().replace('\\', '/').lowercase()
                     val targetFile = assetsDir.resolve(loweredRel)
+                    if ("/models/item/" in loweredRel) itemModels += loweredRel
                     if (file.fileName.toString().endsWith(".json")) {
                         val beforeJson = Files.readString(file)
                         var afterJson = normalizeLenientJson(beforeJson)
@@ -107,6 +125,10 @@ internal class Forge189To1122ResourcePass : ProjectScopedPass {
                             }
                         }
                         if (relToAssets.nameCount >= 3 && relToAssets.getName(1).toString().equals("blockstates", ignoreCase = true)) {
+                            if (entityInventory(afterJson)) {
+                                val item = loweredRel.replaceFirst("/blockstates/", "/models/item/")
+                                entityModels.putIfAbsent(item, assetsDir.resolve(item))
+                            }
                             val sanitizedBlockstate = sanitizeBlockstateJsonKeys(afterJson)
                             if (sanitizedBlockstate != afterJson) {
                                 changes += Change(project.relativize(file), 1, "Sanitize blockstate property/variant names for 1.12.2",
@@ -166,6 +188,16 @@ internal class Forge189To1122ResourcePass : ProjectScopedPass {
                         if (apply) Files.deleteIfExists(depFile)
                     }
                 }
+            }
+        }
+        for ((resource, output) in entityModels) {
+            if (resource in itemModels || Files.exists(output)) continue
+            val model = """{"parent":"builtin/entity"}"""
+            changes += Change(project.relativize(output), 1, "Preserve a built-in entity inventory renderer",
+                "", model, Confidence.HIGH, "forge189-1122-inventory-entity-parent")
+            if (apply) {
+                Files.createDirectories(output.parent)
+                Files.writeString(output, model + "\n", StandardCharsets.UTF_8, java.nio.file.StandardOpenOption.CREATE_NEW)
             }
         }
         return PassResult(name, changes)

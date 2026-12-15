@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "updatedOn": "2026-12-15",
-  "milestone": "0.5.6",
+  "milestone": "0.5.7",
   "sort": {
     "field": "downloads",
     "direction": "desc",
@@ -1904,15 +1904,15 @@
           "dir": "forward",
           "inputEvidence": {
             "origin": "upstream",
-            "inventorySha256": "fb5a9cf5a214a3e06164210a9b6fbfc1f63c479bc943baa359e7046c70447d4d",
-            "receiptPath": "docs/strict-0.5.6.json",
+            "inventorySha256": "2c448789075c69f15c243427f68a845dd750e47d3a4381338dab3e930f5e8bf0",
+            "receiptPath": "docs/strict-0.5.7.json",
             "revision": "75170fcd05caa49296f7e2f4a99d352813070277"
           }
         }
       ],
       "chain": null,
       "backportTested": false,
-      "minVersion": ">= v0.5.6",
+      "minVersion": ">= v0.5.7",
       "codeLicense": "MIT",
       "codeLicenseUrl": "https://github.com/vidaj/bigtrees/blob/75170fcd05caa49296f7e2f4a99d352813070277/LICENSE",
       "assetLicense": {
@@ -1941,8 +1941,8 @@
       ],
       "communityLinks": [],
       "detailNote": {
-        "en": "Tested the upstream 1.8.9 checkout at commit 75170fcd (tree worldgen and dedicated/client runtime verification).",
-        "zh": "实测使用上游 1.8.9 源码（提交 75170fcd），已完成服务端与隐藏桌面客户端 Strict 验证。"
+        "en": "Both server and client loaded the port and saved the test world. Tree generation needs separate testing.",
+        "zh": "已验证专服与客户端加载和测试世界保存。树木生成需要单独测试。"
       }
     },
     {
@@ -1984,15 +1984,15 @@
           "dir": "forward",
           "inputEvidence": {
             "origin": "upstream",
-            "inventorySha256": "33c02243ff582cb1e2265e28e011a67535f20045aa28e7667053e122c8f6488c",
-            "receiptPath": "docs/strict-0.5.6.json",
+            "inventorySha256": "1cadd655e254ed5e1f18267dcf16cb816c2318dcbbe245aca0fe458fd31e24ad",
+            "receiptPath": "docs/strict-0.5.7.json",
             "revision": "e1213efe9ab90134bd1a007b3ffd4552cf6e6236"
           }
         }
       ],
       "chain": null,
       "backportTested": false,
-      "minVersion": ">= v0.5.6",
+      "minVersion": ">= v0.5.7",
       "codeLicense": "ARR",
       "codeLicenseUrl": "https://www.curseforge.com/minecraft/mc-mods/infiniteinvo",
       "assetLicense": {
@@ -2021,8 +2021,8 @@
       ],
       "communityLinks": [],
       "detailNote": {
-        "en": "Tested upstream commit e1213efe from Funwayguy/InfiniteInvo locally with no binaries redistributed.",
-        "zh": "实测使用上游 e1213efe 提交源码在本地完成 Strict 验证，未再分发任何二进制产物。"
+        "en": "The unlock item received six actions. The locked slot cleared itself before use.",
+        "zh": "解锁物品完成了六种操作。锁定槽位在使用前自动清除，未计入操作次数。"
       }
     },
     {
@@ -2064,15 +2064,15 @@
           "dir": "forward",
           "inputEvidence": {
             "origin": "upstream",
-            "inventorySha256": "9165682c2d9903c025c52a0d71b9e06d8b59c17a3ef2bed742b31f2cc173d56e",
-            "receiptPath": "docs/strict-0.5.6.json",
+            "inventorySha256": "2724c197d51c97ba2431c8743b4bc7b087facd86bcbd3bf1fae032b4b65982a6",
+            "receiptPath": "docs/strict-0.5.7.json",
             "revision": "7a776eb4fa4eba423fdc509cccba2703dd2161a6"
           }
         }
       ],
       "chain": null,
       "backportTested": false,
-      "minVersion": ">= v0.5.6",
+      "minVersion": ">= v0.5.7",
       "codeLicense": "ARR",
       "codeLicenseUrl": "https://www.curseforge.com/minecraft/mc-mods/archmagus",
       "assetLicense": {
@@ -2101,8 +2101,8 @@
       ],
       "communityLinks": [],
       "detailNote": {
-        "en": "Tested upstream commit 7a776eb4 from Agadar/Archmagus covering spell books, summoning entities, and brewing recipes.",
-        "zh": "实测使用上游 7a776eb4 提交源码，验证法术书、召唤实体与酿造配方。"
+        "en": "Tested on Forge 1.12.2. The checks recorded 2 block placements, 30 item actions and 9 creature types.",
+        "zh": "在 Forge 1.12.2 验证了 2 个方块的放置、30 次物品操作和 9 种生物。"
       }
     },
     {
@@ -2144,15 +2144,15 @@
           "dir": "forward",
           "inputEvidence": {
             "origin": "upstream",
-            "inventorySha256": "bdbacbb957b4ee0afc6269b452aeef7adaaef5ebcb8c74906179d64c5db6397f",
-            "receiptPath": "docs/strict-0.5.6.json",
+            "inventorySha256": "35000c1450f858a2dc2f7da2b5794cc4fee16f0b6e180fbb7b970c9eb236c4cd",
+            "receiptPath": "docs/strict-0.5.7.json",
             "revision": "49f755f86088d43d45f29d2cad11a53c53fa3754"
           }
         }
       ],
       "chain": null,
       "backportTested": false,
-      "minVersion": ">= v0.5.6",
+      "minVersion": ">= v0.5.7",
       "codeLicense": "CCPL",
       "codeLicenseUrl": "https://github.com/pau101/Paint-This/blob/49f755f86088d43d45f29d2cad11a53c53fa3754/LICENSE.md",
       "assetLicense": {
@@ -2181,8 +2181,8 @@
       ],
       "communityLinks": [],
       "detailNote": {
-        "en": "Tested upstream commit 49f755f8 from pau101/Paint-This including canvas entities, networking, and dye palette items.",
-        "zh": "实测使用上游 49f755f8 提交源码，覆盖画布实体、网络包与调色板交互。"
+        "en": "Tested on Forge 1.12.2. The checks recorded 0 block placements, 60 item actions and 1 creature types.",
+        "zh": "在 Forge 1.12.2 验证了 0 个方块的放置、60 次物品操作和 1 种生物。"
       }
     },
     {
@@ -2224,15 +2224,15 @@
           "dir": "forward",
           "inputEvidence": {
             "origin": "upstream",
-            "inventorySha256": "6dec7427dcb58a39c5345033cd35b52e1922afefed2f2cdc07039a31ff106ad6",
-            "receiptPath": "docs/strict-0.5.6.json",
+            "inventorySha256": "5dd27250268fca42c8ee0b84a09a86f820cdc2d908324dfb4bbf60bd8e36427d",
+            "receiptPath": "docs/strict-0.5.7.json",
             "revision": "8789c1da0e02321c00b54d2a1838ec9002f45b56"
           }
         }
       ],
       "chain": null,
       "backportTested": false,
-      "minVersion": ">= v0.5.6",
+      "minVersion": ">= v0.5.7",
       "codeLicense": "Custom",
       "codeLicenseUrl": "https://www.curseforge.com/minecraft/mc-mods/mb-battlegear-2",
       "assetLicense": {
@@ -2261,8 +2261,8 @@
       ],
       "communityLinks": [],
       "detailNote": {
-        "en": "Tested upstream commit 8789c1da covering ASM coremod SRG remaps, access transformers, weapons, shields, and quivers.",
-        "zh": "实测使用上游 8789c1da 提交源码，覆盖 ASM 核心模组重映射、Access Transformer 与武器盾牌箭袋。"
+        "en": "Verified startup, placement and item inputs. Some legacy class patches and model lookups reported warnings. Combat, rendering and networking need further testing.",
+        "zh": "完成加载、放置与物品操作检查。部分旧版类补丁和模型查找存在警告，战斗、渲染及联网行为仍需验证。"
       }
     },
     {
@@ -2304,15 +2304,15 @@
           "dir": "forward",
           "inputEvidence": {
             "origin": "upstream",
-            "inventorySha256": "4f419a02deff55c33bfa488de775ba681f8eba57b7fdee3d3db0335ed1fda3a2",
-            "receiptPath": "docs/strict-0.5.6.json",
+            "inventorySha256": "425af9e922ea05789e857e7711157d4811a4e16b4bb08716dd5c697facbc6ff2",
+            "receiptPath": "docs/strict-0.5.7.json",
             "revision": "7cb8b870b42d4f1a87eba4c49a818486ec748f3b"
           }
         }
       ],
       "chain": null,
       "backportTested": false,
-      "minVersion": ">= v0.5.6",
+      "minVersion": ">= v0.5.7",
       "codeLicense": "GPL-3.0",
       "codeLicenseUrl": "https://github.com/coolAlias/ZeldaSwordSkills/blob/7cb8b870b42d4f1a87eba4c49a818486ec748f3b/LICENSE",
       "assetLicense": {
@@ -2341,8 +2341,8 @@
       ],
       "communityLinks": [],
       "detailNote": {
-        "en": "Tested upstream commit 7cb8b870 covering 23 blocks, 117 items, 18 creatures, models, worldgen, and Battlegear 2 optional integration.",
-        "zh": "实测使用上游 7cb8b870 提交源码，验证 23 个方块、117 件物品、18 种生物及可选 Battlegear 2 联动。"
+        "en": "Loaded with Battlegear 2 and Antique Atlas. Battlegear 2 hook limitations apply. The checks covered 23 blocks, 117 items and 18 creature types.",
+        "zh": "与 Battlegear 2 和 Antique Atlas 一同加载，检查了 23 个方块、117 件物品和 18 种生物。"
       }
     },
     {
@@ -2385,15 +2385,15 @@
           "dir": "forward",
           "inputEvidence": {
             "origin": "upstream",
-            "inventorySha256": "19b69a4e4a243e12ea01cbb9de23f27a10685e0ea6b45fe60bdf42c933591722",
-            "receiptPath": "docs/strict-0.5.6.json",
+            "inventorySha256": "627a2b5391635a5161a635ab1bc21b9c2aa2c80392733ef29446ea7172008c68",
+            "receiptPath": "docs/strict-0.5.7.json",
             "revision": "6f40112f62d597ffb8d6b76845a8e6d9ad8565cc"
           }
         }
       ],
       "chain": null,
       "backportTested": false,
-      "minVersion": ">= v0.5.6",
+      "minVersion": ">= v0.5.7",
       "codeLicense": "MMPL-2.0.3",
       "codeLicenseUrl": "https://github.com/K-4U/K4Lib/blob/6f40112f62d597ffb8d6b76845a8e6d9ad8565cc/LICENSE.md",
       "assetLicense": {
@@ -2422,8 +2422,8 @@
       ],
       "communityLinks": [],
       "detailNote": {
-        "en": "Tested upstream commit 6f40112f locally as the required 1.8.9 API prerequisite port for Hydraulicraft.",
-        "zh": "作为 Hydraulicraft 所需 1.8.9 API 前置依赖，使用上游 6f40112f 提交源码在本地完成移植与 Strict 验证。"
+        "en": "Verified startup and world saving, then loaded as a dependency of Hydraulicraft.",
+        "zh": "验证了加载与世界保存，并作为 Hydraulicraft 的依赖运行。"
       }
     },
     {
@@ -2466,15 +2466,15 @@
           "dir": "forward",
           "inputEvidence": {
             "origin": "upstream",
-            "inventorySha256": "7a4bbc77d678216ace806177af111c2f89ca4f1eed452b1abf7dd649d7409ba5",
-            "receiptPath": "docs/strict-0.5.6.json",
+            "inventorySha256": "e91284db7703807f933704f4d68c617dad876c11991c5632f5c4a649dcc375c8",
+            "receiptPath": "docs/strict-0.5.7.json",
             "revision": "10d8b589a1e06956b1b36175dfc048d58d23a979"
           }
         }
       ],
       "chain": null,
       "backportTested": false,
-      "minVersion": ">= v0.5.6",
+      "minVersion": ">= v0.5.7",
       "codeLicense": "MIT",
       "codeLicenseUrl": "https://github.com/amadornes/MCMultiPart/blob/10d8b589a1e06956b1b36175dfc048d58d23a979/LICENSE",
       "assetLicense": {
@@ -2503,8 +2503,8 @@
       ],
       "communityLinks": [],
       "detailNote": {
-        "en": "Upstream provides MCMultiPart 2.x on 1.12.2 with a breaking API; tested the ported 1.0.9 (1.x API) prerequisite from commit 10d8b589 for Hydraulicraft.",
-        "zh": "官方 1.12.2 为不兼容旧接口的 2.x 版本；实测基于上游 10d8b589 提交将 1.0.9（1.x API）作为前置依赖移植并通过 Strict 验证。"
+        "en": "Verified startup and world saving for 1.0.9, then loaded it with Hydraulicraft.",
+        "zh": "验证了 1.0.9 的加载与世界保存，并与 Hydraulicraft 一同运行。"
       }
     },
     {
@@ -2546,15 +2546,15 @@
           "dir": "forward",
           "inputEvidence": {
             "origin": "upstream",
-            "inventorySha256": "8038e30032c8ce48626c37928ea109eda3f68cc0002c0ec233a4eedc53c2905c",
-            "receiptPath": "docs/strict-0.5.6.json",
+            "inventorySha256": "e14060ac6ca55efcafef9cb28cc6d59c4f08e7730bf9b749a4e844fc9d1b9310",
+            "receiptPath": "docs/strict-0.5.7.json",
             "revision": "45d6e77c3b35920c82e3c05364897128f58f72b6"
           }
         }
       ],
       "chain": null,
       "backportTested": false,
-      "minVersion": ">= v0.5.6",
+      "minVersion": ">= v0.5.7",
       "codeLicense": "MMPL-2.0.3",
       "codeLicenseUrl": "https://github.com/K-4U/Hydraulicraft/blob/45d6e77c3b35920c82e3c05364897128f58f72b6/LICENSE.md",
       "assetLicense": {
@@ -2583,8 +2583,8 @@
       ],
       "communityLinks": [],
       "detailNote": {
-        "en": "Tested upstream commit 45d6e77c with the ported K4Lib 1.0.17 and MCMultiPart 1.0.9 prerequisite builds.",
-        "zh": "实测使用上游 45d6e77c 提交源码，并搭配同批通过 Strict 验证的 K4Lib 1.0.17 与 MCMultiPart 1.0.9 前置依赖。"
+        "en": "Tested on Forge 1.12.2. The checks recorded 52 block placements, 240 item actions and 0 creature types.",
+        "zh": "在 Forge 1.12.2 验证了 52 个方块的放置、240 次物品操作和 0 种生物。"
       }
     },
     {
@@ -2626,15 +2626,15 @@
           "dir": "forward",
           "inputEvidence": {
             "origin": "reconstructed",
-            "inventorySha256": "4e6e98f9b8ae56a66154459cc63a648cff6ff0366897bec3e9a0a455f6e2385d",
-            "receiptPath": "docs/strict-0.5.6.json",
+            "inventorySha256": "4106163b715fcb1c377d9cb5773f9091afbcbb89eedbfbf18ed4b06d223de9e2",
+            "receiptPath": "docs/strict-0.5.7.json",
             "binarySha256": "a2bce7874c9b99302fe4dac239f95a6b5e1eeb536ac2cdc2480df12640beb84a"
           }
         }
       ],
       "chain": null,
       "backportTested": false,
-      "minVersion": ">= v0.5.6",
+      "minVersion": ">= v0.5.7",
       "codeLicense": "ARR",
       "codeLicenseUrl": "https://www.curseforge.com/minecraft/mc-mods/loot",
       "assetLicense": {
@@ -2663,8 +2663,8 @@
       ],
       "communityLinks": [],
       "detailNote": {
-        "en": "Tested locally using source reconstructed from the official 1.8.9 release JAR (Loot++-1.7.1_for_1.8.9.jar); zero binaries redistributed.",
-        "zh": "实测基于官方 1.8.9 发布包重建源码在本地完成移植与 Strict 验证，未再分发任何二进制产物。"
+        "en": "Tested on Forge 1.12.2. The checks recorded 1 block placements, 36 item actions and 0 creature types.",
+        "zh": "在 Forge 1.12.2 验证了 1 个方块的放置、36 次物品操作和 0 种生物。"
       }
     },
     {
@@ -2706,15 +2706,15 @@
           "dir": "forward",
           "inputEvidence": {
             "origin": "reconstructed",
-            "inventorySha256": "553d1297cd8ffd1754ebacbad12a08f581502db0f353f9bb06a792982cb2180e",
-            "receiptPath": "docs/strict-0.5.6.json",
+            "inventorySha256": "6b6786e2649e779bdd2ba176e2d8165b1b8687a8faf2637ffc7a9b2645090d6e",
+            "receiptPath": "docs/strict-0.5.7.json",
             "binarySha256": "f30ad1fd922391931a9ffc64a3a73e00157b84cfa1504785b3b64722a5910c3e"
           }
         }
       ],
       "chain": null,
       "backportTested": false,
-      "minVersion": ">= v0.5.6",
+      "minVersion": ">= v0.5.7",
       "codeLicense": "ARR",
       "codeLicenseUrl": "https://www.curseforge.com/minecraft/mc-mods/intangible",
       "assetLicense": {
@@ -2743,8 +2743,8 @@
       ],
       "communityLinks": [],
       "detailNote": {
-        "en": "Tested locally using source reconstructed from the official 1.8.9 JAR with Baubles 1.12-1.5.2; 36 blocks, 34 items, and 12 creatures verified.",
-        "zh": "实测基于官方 1.8.9 发布包重建源码并搭配 Baubles 1.12-1.5.2 在本地通过 36 方块、34 物品、12 生物 Strict 验证。"
+        "en": "Tested on Forge 1.12.2. The checks recorded 36 block placements, 204 item actions and 12 creature types.",
+        "zh": "在 Forge 1.12.2 验证了 36 个方块的放置、204 次物品操作和 12 种生物。"
       }
     },
     {
@@ -2787,15 +2787,15 @@
           "dir": "forward",
           "inputEvidence": {
             "origin": "reconstructed",
-            "inventorySha256": "0e236ca1aba52c2c4f875d7b73743b8be1042e9e430f380816c06cf5321d342d",
-            "receiptPath": "docs/strict-0.5.6.json",
+            "inventorySha256": "fb74225fe788d68dd57e8cda39d64c06b31e8537da82398431eba24b9559407f",
+            "receiptPath": "docs/strict-0.5.7.json",
             "binarySha256": "c45f53a971ae23beda5d02d811a82d9061699fd5443eb1740ac95ecf2aa17688"
           }
         }
       ],
       "chain": null,
       "backportTested": false,
-      "minVersion": ">= v0.5.6",
+      "minVersion": ">= v0.5.7",
       "codeLicense": "Custom",
       "codeLicenseUrl": "https://www.curseforge.com/minecraft/mc-mods/thaumcraft",
       "assetLicense": {
@@ -2824,8 +2824,8 @@
       ],
       "communityLinks": [],
       "detailNote": {
-        "en": "Official 1.12.2 ships Thaumcraft 6; tested the reconstructed Thaumcraft 5.2.4 prerequisite port locally with Baubles 1.12-1.5.2 (96 blocks, 126 items, 35 creatures) for Automagy.",
-        "zh": "官方 1.12.2 为神秘时代 6；作为 Automagy 的前置依赖，在本地基于 5.2.4 官方包重建并完成 96 方块、126 物品、35 生物的 Strict 验证。"
+        "en": "Tested on Forge 1.12.2. The checks recorded 92 block placements, 756 item actions and 35 creature types.",
+        "zh": "在 Forge 1.12.2 验证了 92 个方块的放置、756 次物品操作和 35 种生物。"
       }
     },
     {
@@ -2867,15 +2867,15 @@
           "dir": "forward",
           "inputEvidence": {
             "origin": "reconstructed",
-            "inventorySha256": "6d7476ae994141e89f988ab51a5e8c5e9ebc4d3bfc6a0a84051f2ad56ec443a9",
-            "receiptPath": "docs/strict-0.5.6.json",
+            "inventorySha256": "e57d08a542ab3ca7264b20675b76dbb423397ac8366131a76104f3d0b5ba07fc",
+            "receiptPath": "docs/strict-0.5.7.json",
             "binarySha256": "0ce3fb0dcbc0e29a7616570b364b04ccf75241169cd5200690549dd67f761d82"
           }
         }
       ],
       "chain": null,
       "backportTested": false,
-      "minVersion": ">= v0.5.6",
+      "minVersion": ">= v0.5.7",
       "codeLicense": "Custom",
       "codeLicenseUrl": "https://www.curseforge.com/minecraft/mc-mods/automagy",
       "assetLicense": {
@@ -2904,8 +2904,8 @@
       ],
       "communityLinks": [],
       "detailNote": {
-        "en": "Tested locally from the official 1.8.9 release with the ported Thaumcraft 5.2.4 prerequisite, official Botania 1.12.2-r1.10-364.4, and Baubles 1.12-1.5.2.",
-        "zh": "实测在本地基于 2.0.3 官方包重建源码，搭配同批 Strict 通过的神秘时代 5.2.4 前置、Botania 1.12.2 与 Baubles 1.12-1.5.2 完成全量验证。"
+        "en": "The test used ported Thaumcraft 5.2.4, Botania r1.10-354 and Baubles. It covered loading, placement and item actions.",
+        "zh": "与移植版 Thaumcraft 5.2.4、Botania r1.10-354 和 Baubles 一同加载，验证方块放置和物品操作。"
       }
     }
   ]

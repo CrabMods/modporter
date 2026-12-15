@@ -8,6 +8,33 @@ import org.junit.jupiter.api.Test
 
 class Forge189To1122ResourcePassTest {
     @Test
+    fun `emits the builtin entity item parent only for unambiguous inventory declarations`() {
+        val dir = createTempDirectory("fg189-entity")
+        try {
+            val assets = dir.resolve("src/main/resources/assets/example")
+            val states = Files.createDirectories(assets.resolve("blockstates"))
+            val items = Files.createDirectories(assets.resolve("models/item"))
+            val state = """{"forge_marker":1,"variants":{"inventory":[{"model":"builtin/entity"}]}}"""
+            Files.writeString(states.resolve("DisplayCase.json"), state)
+            Files.writeString(states.resolve("existing.json"), state)
+            Files.writeString(states.resolve("custom.json"), state.replace("""{"model":""", """{"y":90,"model":"""))
+            val existing = """{"parent":"item/generated"}"""
+            Files.writeString(items.resolve("existing.json"), existing)
+            val pass = Forge189To1122ResourcePass()
+            val created = items.resolve("displaycase.json")
+            pass.analyze(dir)
+            assertFalse(Files.exists(created))
+            assertTrue(pass.apply(dir).errors.isEmpty())
+            assertTrue(Files.readString(created).trim() == """{"parent":"builtin/entity"}""")
+            assertTrue(Files.readString(items.resolve("existing.json")) == existing)
+            assertFalse(Files.exists(items.resolve("custom.json")))
+            assertTrue(pass.apply(dir).errors.isEmpty())
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun `lowercases asset paths, updates mcmod and pack_format, and relocates AT classes`() {
         val dir = createTempDirectory("fg189-res")
         try {

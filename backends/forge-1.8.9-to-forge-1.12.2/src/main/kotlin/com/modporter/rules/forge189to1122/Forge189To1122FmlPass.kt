@@ -162,7 +162,9 @@ internal class Forge189To1122FmlPass : ProjectScopedPass {
                 val isEventHandler = m.annotations.any {
                     it.nameAsString == "EventHandler" || it.nameAsString.endsWith(".EventHandler")
                 }
-                if (isEventHandler) continue
+                // Value-returning queries must run synchronously. A model lookup
+                // in a getter does not turn it into a registration callback.
+                if (isEventHandler || !m.type.isVoidType) continue
                 val body = m.body.orElse(null) ?: continue
                 val bodyText = body.toString()
                 if (modelMarkers.any { it in bodyText }) {
@@ -550,7 +552,7 @@ internal class Forge189To1122FmlPass : ProjectScopedPass {
                     val deferredTargetMethods = linkedSetOf<MethodDeclaration>()
                     for (m in cls.methods) {
                         if (!m.parameters.isEmpty() || !m.body.isPresent || m.thrownExceptions.isNotEmpty()) continue
-                        if (m.nameAsString !in modelRegMethods) continue
+                        if (!m.type.isVoidType || m.nameAsString !in modelRegMethods) continue
                         val isAnnotatedHandler = m.annotations.any {
                             it.nameAsString == "EventHandler" || it.nameAsString.endsWith(".EventHandler") ||
                                 it.nameAsString == "SubscribeEvent" || it.nameAsString.endsWith(".SubscribeEvent")
@@ -565,7 +567,7 @@ internal class Forge189To1122FmlPass : ProjectScopedPass {
                                 val s = c.scope.orElse(null)
                                 if (!c.arguments.isEmpty() || (s != null && s.toString() != "this")) continue
                                 val helper = cls.methods.firstOrNull { cand ->
-                                    cand !in deferredTargetMethods && cand.parameters.isEmpty() &&
+                                    cand !in deferredTargetMethods && cand.type.isVoidType && cand.parameters.isEmpty() &&
                                         cand.body.isPresent && cand.thrownExceptions.isEmpty() &&
                                         cand.nameAsString == c.nameAsString &&
                                         cand.annotations.none { a ->
