@@ -34,7 +34,10 @@ internal object Forge1192LootModifierDatagen : Forge1192DatagenSourcePass {
         fun import(fqn: String) = ast.imports.singleOrNull { !it.isStatic && !it.isAsterisk && it.nameAsString == fqn }
     }
     private data class Edit(val first: Int, val last: Int, val after: String)
-    private data class Binding(val unit: Unit, val output: VariableDeclarator, val argument: NameExpr, val generator: NameExpr)
+    private data class Binding(
+        val unit: Unit, val output: VariableDeclarator, val argument: NameExpr, val generator: NameExpr,
+        val guarded: Boolean
+    )
 
     // The two native providers invoke start() but their run contracts differ.
     // Do not translate an authored scheduler, cache key or constructor factory.
@@ -182,7 +185,7 @@ internal object Forge1192LootModifierDatagen : Forge1192DatagenSourcePass {
                             Forge1192DatagenOutputBinding.onlyInferredReads(u.ast, requireNotNull(output), listOf(argUse))
                         if (!closed) return reject(file, reason)
                     }
-                    localBindings += Binding(u, requireNotNull(output), argUse, gen)
+                    localBindings += Binding(u, requireNotNull(output), argUse, gen, guarded = server != null)
                 }
             }
             if (localBindings.size != 1) return reject(p.path, "unique incoming provider construction")
@@ -210,7 +213,13 @@ internal object Forge1192LootModifierDatagen : Forge1192DatagenSourcePass {
                 if (out.type.isVarType) {
                     val declaration = out.parentNode.orElse(null)?.parentNode?.orElse(null) as? ExpressionStmt
                         ?: return reject(u.path, "standalone inferred output")
-                    val expected = "var ${out.nameAsString} = ${uses.single().generator.nameAsString}.getPackOutput();"
+                    // The closed arm owns this exact, single declaration. Keep the generator,
+                    // including its own modifiers, on the original true edge. Never consume a
+                    // prefix outside the statement or opt an eager registration into this rule.
+                    val use = uses.singleOrNull() ?: return reject(u.path, "one inferred output consumer")
+                    val prefix = if (use.guarded && declaration.expression.asVariableDeclarationExpr().isFinal)
+                        "final var" else "var"
+                    val expected = "$prefix ${out.nameAsString} = ${use.generator.nameAsString}.getPackOutput();"
                     if (!edit(u, declaration, "", expected)) return reject(u.path, "exact inferred output declaration")
                     continue
                 }

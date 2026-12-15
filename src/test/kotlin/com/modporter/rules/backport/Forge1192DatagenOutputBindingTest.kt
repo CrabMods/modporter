@@ -9142,6 +9142,9 @@ class Forge1192DatagenOutputBindingTest {
     private val tagInputs = setOf("gen", "files", "lookup", "output")
 
     private fun finalTagInputs(source: String, names: Set<String> = tagInputs): String =
+        withFinalInputs(source, names)
+
+    private fun withFinalInputs(source: String, names: Set<String>): String =
         source.lines().joinToString("\n") { line ->
             if (names.none { " $it = " in line }) line
             else line.takeWhile { it == ' ' } + "final " + line.trimStart()
@@ -9235,5 +9238,103 @@ class Forge1192DatagenOutputBindingTest {
         defaultBuild()
         fluidWriter()
         inferredBlocked(finalTagInputs(wholeServerArm(inferredPair)), Forge1192BuiltinTagsDatagen)
+    }
+
+    private val lootInputs = setOf("producer", "pack")
+
+    private fun finalLoot(
+        source: String, saved: String? = null, names: Set<String> = lootInputs
+    ): Map<Path, String> {
+        val original = wholeLoot(source, saved)
+        val prior = moveLoot(original)
+        ledger()
+        val path = java("Register", withFinalInputs(original, names))
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val passes = listOf(Forge1192LootModifierDatagen, Forge1192DataProviders)
+        val dry = Pipeline(passes, dryRun = true).run(root)
+        assertEquals(listOf(2, 0), dry.passResults.map { it.changeCount }, dry.toString())
+        assertEquals(0, dry.totalErrors)
+        assertEquals(0, dry.totalSkipped)
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(dry.passResults, Pipeline(passes).run(root).passResults)
+        val expected = withFinalInputs(prior.getValue(path), names)
+        val result = Forge1192DatagenSourcePass.readSources(root)
+        assertEquals(prior + (path to expected), result)
+        assertEquals(1, expected.lines().count { "request.includeServer()" in it })
+        assertTrue("getPackOutput" !in expected && "PackOutput" !in expected)
+        assertTrue("producer.addProvider(true, new Ledger(producer));" in expected)
+        assertEquals(0, Pipeline(passes, dryRun = true).run(root).totalChanges)
+        return result
+    }
+
+    @Test fun finalLootInputsKeepTheGeneratorOnTheTrueEdge() {
+        val text = finalLoot(lootLauncher).getValue(root.resolve("src/main/java/sample/Register.java"))
+        assertTrue("if (request.includeServer()) {\n            final DataGenerator producer = request.getGenerator();" in text)
+    }
+
+    @Test fun finalLootRootsAgreeForTypedAndInferredOutputs() {
+        assertEquals(finalLoot(lootLauncher), finalLoot(inferredClient(lootLauncher)))
+    }
+
+    @Test fun finalLootInputsCanBothBeInferred() {
+        val text = finalLoot(inferInputs(inferredClient(lootLauncher), true, false))
+        assertTrue("final var producer = request.getGenerator();" in text.getValue(root.resolve("src/main/java/sample/Register.java")))
+    }
+
+    @Test fun aFinalLootSampleStaysOutsideTheGuardedInputs() {
+        val text = finalLoot(inferInputs(inferredClient(lootLauncher), true, false), "final var")
+        assertTrue("final var include = request.includeServer();\n        if (include) {" in
+            text.getValue(root.resolve("src/main/java/sample/Register.java")))
+    }
+
+    @Test fun removingOnlyAFinalLootOutputDoesNotLeaveADanglingModifier() {
+        val launcher = inferredClient(lootLauncher)
+        assertEquals(moveLoot(wholeLoot(launcher)), finalLoot(launcher, names = setOf("pack")))
+    }
+
+    @Test fun aFinalLootGeneratorDoesNotRequireAFinalOutput() {
+        assertEquals(finalLoot(lootLauncher, "boolean"), finalLoot(lootLauncher, "boolean", setOf("producer")))
+    }
+
+    @Test fun aFinalLootRootCannotAuthorizeAnotherReader() {
+        ledger()
+        val source = withFinalInputs(wholeLoot(inferredClient(lootLauncher)), lootInputs)
+        inferredBlocked(withReference(source, "java.util.function.Supplier<String> retained = pack::toString;"),
+            Forge1192LootModifierDatagen)
+    }
+
+    @Test fun finalLootInputsNeverAuthorizeAnElseOrDifferentGate() {
+        ledger()
+        val source = withFinalInputs(wholeLoot(), lootInputs)
+        inferredBlocked(source.replace("\n        }\n", "\n        } else { System.out.println(\"other\"); }\n"),
+            Forge1192LootModifierDatagen)
+        inferredBlocked(source.replace("request.includeServer()", "request.includeClient()"), Forge1192LootModifierDatagen)
+    }
+
+    @Test fun aFinalLootDeclarationRejectsAnnotationsAndExtraVariables() {
+        ledger()
+        val source = withFinalInputs(wholeLoot(), lootInputs)
+        inferredBlocked(source.replace("final PackOutput", "@SuppressWarnings(\"unused\") final PackOutput"),
+            Forge1192LootModifierDatagen)
+        inferredBlocked(source.replace("getPackOutput();", "getPackOutput(), another = pack;"), Forge1192LootModifierDatagen)
+    }
+
+    @Test fun aFinalLootOutputStillNeedsAnExactTokenMatch() {
+        ledger()
+        val source = withFinalInputs(wholeLoot(inferredClient(lootLauncher)), lootInputs)
+        inferredBlocked(source.replace("final var pack =", "final var pack  ="), Forge1192LootModifierDatagen)
+    }
+
+    @Test fun anEagerLootRegistrationCannotUseTheGuardedFinalOutputPath() {
+        ledger()
+        val eager = withFinalInputs(inferredClient(lootLauncher), lootInputs)
+        inferredBlocked(eager, Forge1192LootModifierDatagen)
+    }
+
+    @Test fun finalLootInputsStillRequireNativeDispatch() {
+        java("MeasuredEvent", measuredLootEvent)
+        ledger()
+        val source = withFinalInputs(wholeLoot(inferredClient(lootLauncher)), lootInputs)
+        clientSelectionHeld(source, Forge1192LootModifierDatagen)
     }
 }
