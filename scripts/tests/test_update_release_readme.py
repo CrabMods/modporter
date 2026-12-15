@@ -96,7 +96,7 @@ class UpdateReleaseReadmeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             readme_for_release(LEGACY_README, "v0.6.0-draft")
 
-    def test_ordered_mods_matches_website_sort_rules(self):
+    def test_readme_order_is_independent_of_download_count(self):
         catalog = {
             "sort": {"field": "downloads", "direction": "desc"},
             "mods": [
@@ -108,7 +108,7 @@ class UpdateReleaseReadmeTests(unittest.TestCase):
         }
         self.assertEqual(
             [m["slug"] for m in ordered_mods(catalog)],
-            ["big", "small", "also_unknown", "unknown"],
+            ["also_unknown", "big", "small", "unknown"],
         )
 
     def test_sync_repository_docs_for_new_release_and_json_updates(self):
@@ -229,10 +229,15 @@ class UpdateReleaseReadmeTests(unittest.TestCase):
             self.assertIn("| **Forge `1.12.2` -> Forge `1.16.5`** | Experimental |", synced_readme)
             self.assertIn("--from forge@1.12.2 --to forge@1.16.5 --experimental --offline --sdk-lock ./sdk.json", synced_readme)
             self.assertIn("1 upstream, 2 two-hop, 9 prepared", synced_readme)
-            self.assertIn("| **MegaMod** | `1.21.1 -> 26.1.2` | [CrabMods/megamod-modporter-port]", synced_readme)
-            self.assertIn(f"Showing 5 representative entries of {expected_count} tested mods", synced_readme)
-            self.assertIn("Additional public port repositories:", synced_readme)
-            self.assertIn("[Sakura Mod](https://github.com/CrabMods/sakura-modporter-port)", synced_readme)
+            self.assertIn(f"View all {expected_count} projects in alphabetical order", synced_readme)
+            listing = synced_readme.split("| Original project | Routes tested |", 1)[1].split("</details>", 1)[0]
+            rows = [line for line in listing.splitlines() if line.startswith("| ") and "---" not in line]
+            self.assertEqual(len(rows), expected_count)
+            self.assertTrue(any("MegaMod" in row for row in rows))
+            self.assertTrue(any("[Sakura Mod](https://github.com/0999312/" in row for row in rows))
+            self.assertNotIn("modporter-port", listing)
+            self.assertNotIn("upstream popularity", synced_readme)
+            self.assertNotIn("Additional public port repositories", synced_readme)
             self.assertNotIn("| Downloads |", synced_readme)
             # ARCHITECTURE.md picks up new backend, profile, route, and SDK-lock requirement automatically.
             self.assertIn("forge-1.12.2-to-forge-1.16.5/", synced_arch)
@@ -265,7 +270,7 @@ class UpdateReleaseReadmeTests(unittest.TestCase):
         self.assertIn("MODPORTER_JAVA_25_HOME", rendered_readme)
         self.assertIn("docs/strict-0.5.5.json", rendered_readme)
         self.assertIn("docs/strict-0.5.6.json", rendered_readme)
-        self.assertIn("Local benchmark only", rendered_readme)
+        self.assertNotIn("Local benchmark only", rendered_readme)
         self.assertNotIn("| Downloads |", rendered_readme)
         self.assertNotIn("--add-tool-credit", rendered_readme)
         self.assertNotIn("--pipeline forge2neo", rendered_readme)
