@@ -3,15 +3,24 @@ package com.modporter.rules.forge1182to1192
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.Position
+import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.Node
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.expr.AnnotationExpr
+import com.github.javaparser.ast.expr.AssignExpr
+import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.NormalAnnotationExpr
+import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.SimpleName
+import com.github.javaparser.ast.expr.UnaryExpr
 import com.github.javaparser.ast.stmt.ForEachStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.TypeParameter
@@ -78,13 +87,14 @@ internal class NativeMissingMappings : Pass {
         val changes = mutableListOf<Change>()
         val skipped = mutableListOf<String>()
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17).setTabSize(1))
+        val owners = lazy { sourceDeclaredOwners(project, java)?.mapTo(mutableSetOf()) { it.javaLookupKey() } }
         Files.walk(java).use { files ->
             for (file in files.sorted().toList()) {
                 if (!file.fileName.toString().endsWith(".java") || !Files.isRegularFile(file, NOFOLLOW_LINKS)) continue
                 val source = Files.readString(file)
                 if (old !in source || "RegistryEvent.MissingMappings" !in source) continue
                 try {
-                    val (edits, receipts) = plan(source, file, parser)
+                    val (edits, receipts) = plan(source, file, parser, ordinaryOwners = owners)
                     if (apply && edits.isNotEmpty()) {
                         val updated = edits.sortedByDescending(Edit::start).fold(source) { text, edit ->
                             text.replaceRange(edit.start, edit.end, edit.replacement)
@@ -102,8 +112,51 @@ internal class NativeMissingMappings : Pass {
         return PassResult(name, changes, skipped = skipped)
     }
 
+    // Stock GameData posts MissingMappings on the Forge bus in both versions. Both
+    // ForgeRegistry factories build the base Mapping with the same registry and id.
+    // The typed profile has its own proof contract; do not extend its surface here.
+    private fun checkMappingReads(
+        source: String, unit: CompilationUnit, method: MethodDeclaration, loop: ForEachStmt,
+        fields: List<FieldAccessExpr>, payload: String, owners: Set<String>
+    ) {
+        val owner = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: throw Refusal()
+        requireShape(owner.isTopLevelType && !owner.isInterface && method.isStatic &&
+            !hasUnprovedInheritedQualifier(method) &&
+            owner.methods.count { it.nameAsString == method.nameAsString } == 1)
+        val subscriber = owner.annotations.singleOrNull { it.nameAsString == "Mod.EventBusSubscriber" }
+            as? NormalAnnotationExpr ?: throw Refusal()
+        val mod = "net.minecraftforge.fml.common.Mod"
+        requireShape(subscriber.pairs.singleOrNull { it.nameAsString == "bus" }?.value?.toString() ==
+            "Mod.EventBusSubscriber.Bus.FORGE" && method.annotations.singleOrNull()?.isMarkerAnnotationExpr == true)
+        requireShape(unit.findAll(SimpleName::class.java).none { it.identifier != it.identifier.javaLookupKey() })
+        for (name in listOf(old, registries, payload, subscribes, mod)) {
+            val imported = unit.imports.singleOrNull { it.name.identifier == name.substringAfterLast('.') }
+            requireShape(imported != null && !imported.isStatic && !imported.isAsterisk &&
+                imported.nameAsString == name && !sourceOwnsQualifiedType(owners, name))
+        }
+        requireShape(!sourceOwnsQualifiedType(owners, target) &&
+            unambiguousRoot(unit, source, owners, "net", true) &&
+            unambiguousRoot(unit, source, owners, "Mod", false) &&
+            unambiguousRoot(unit, source, owners, "ForgeRegistries", false))
+
+        // Keep name binding local to this executable. A field write is never a getter.
+        requireShape(loop.body.findAll(TypeDeclaration::class.java).isEmpty() &&
+            loop.body.findAll(ObjectCreationExpr::class.java).none { it.anonymousClassBody.isPresent } &&
+            loop.body.findAll(LambdaExpr::class.java).isEmpty())
+        for (field in fields) {
+            var leaf: Node = field
+            while (leaf.parentNode.orElse(null) is EnclosedExpr) leaf = leaf.parentNode.orElseThrow()
+            when (val parent = leaf.parentNode.orElse(null)) {
+                is AssignExpr -> requireShape(parent.target !== leaf)
+                is UnaryExpr -> requireShape(parent.operator !in setOf(
+                    UnaryExpr.Operator.POSTFIX_DECREMENT, UnaryExpr.Operator.POSTFIX_INCREMENT,
+                    UnaryExpr.Operator.PREFIX_DECREMENT, UnaryExpr.Operator.PREFIX_INCREMENT))
+            }
+        }
+    }
+
     private fun plan(source: String, path: Path, parser: JavaParser,
-                     typedSites: Map<Int, String>? = null): Pair<List<Edit>, List<Change>> {
+                     typedSites: Map<Int, String>? = null, ordinaryOwners: Lazy<Set<String>?>? = null): Pair<List<Edit>, List<Change>> {
         val consumed = mutableSetOf<Int>()
         requireShape(!Regex("\\r(?!\\n)").containsMatchIn(source))
         val parsed = parser.parse(source)
@@ -159,16 +212,30 @@ internal class NativeMissingMappings : Pass {
             requireShape(loop.body.findAll(VariableDeclarator::class.java).none { it.nameAsString == mapping } &&
                 loop.body.findAll(Parameter::class.java).none { it.nameAsString == mapping } &&
                 loop.body.findAll(NameExpr::class.java).none { it.nameAsString == param.nameAsString })
+            val fields = mutableListOf<FieldAccessExpr>()
             for (use in loop.body.findAll(NameExpr::class.java).filter { it.nameAsString == mapping }) {
                 when (val owner = use.parentNode.orElse(null)) {
                     is FieldAccessExpr -> {
-                        requireShape(owner.scope === use && owner.nameAsString == "key")
-                        edits += edit(owner.name, "getKey()")
+                        requireShape(owner.scope === use)
+                        val getter = when (owner.nameAsString) {
+                            "key" -> "getKey()"
+                            "id" -> "getId()"
+                            "registry" -> "getRegistry()"
+                            else -> throw Refusal()
+                        }
+                        fields += owner
+                        edits += edit(owner.name, getter)
                     }
                     is MethodCallExpr -> requireShape(owner.scope.orElse(null) === use &&
                         actions[owner.nameAsString] == owner.arguments.size)
                     else -> throw Refusal()
                 }
+            }
+            if (fields.any { it.nameAsString != "key" }) {
+                requireShape(typedSites == null && type.findAll(AnnotationExpr::class.java).isEmpty() &&
+                    localType.findAll(AnnotationExpr::class.java).isEmpty())
+                checkMappingReads(source, unit, method, loop, fields, qualified,
+                    ordinaryOwners?.value ?: throw Refusal("unavailable source owners for missing mapping reads"))
             }
             edits += edit(type, target)
             edits += edit(localType, "$target.Mapping<$kind>")
