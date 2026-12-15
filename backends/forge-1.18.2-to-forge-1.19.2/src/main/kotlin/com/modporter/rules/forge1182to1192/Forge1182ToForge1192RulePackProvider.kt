@@ -393,6 +393,7 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
         val playerPickupXpReads = ForgePlayerPickupXpReads.select(context, options.forwardOutput(), claimed = !ordinary)
         val playerFlyableFallReads = ForgePlayerFlyableFallReads.select(context, options.forwardOutput(), claimed = !ordinary)
         val playerSpawnReads = ForgePlayerSpawnReads.select(context, options.forwardOutput(), claimed = !ordinary)
+        val playerContainerCloseReads = ForgePlayerContainerCloseReads.select(context, options.forwardOutput(), claimed = !ordinary)
         return selectedProfiles + listOfNotNull(workspace?.preflight, workspace, mixedPack?.preflight, mixedPack ?: PlainLanguagePackMetadata(
             requireNotNull(context.source.resourcePackFormat),
             requireNotNull(context.target.resourcePackFormat),
@@ -405,7 +406,7 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
             localModelReads, itemEnchantments, directBlockPathHooks, bakedModelReads, screenPostObservations,
             staticCraftRemainder, effectAddedObservations, serverLevelTickReads, itemStackMaximums, cameraAngleCallbacks,
             sleepFinishedTimeCallbacks, itemColorSubscriptions, bonemealPayloadReads, farmlandTrampleCallbacks, livingTickCallbacks,
-            craftingRemainderOverrides, clientNameTagCallbacks, lootingPayloadReads, livingHurtPayloadReads, fillBucketPayloadReads, playerSleepPayloadReads, playerWakePayloadReads, playerXpChangeReads, playerLevelChangeReads, playerPickupXpReads, playerFlyableFallReads, playerSpawnReads,
+            craftingRemainderOverrides, clientNameTagCallbacks, lootingPayloadReads, livingHurtPayloadReads, fillBucketPayloadReads, playerSleepPayloadReads, playerWakePayloadReads, playerXpChangeReads, playerLevelChangeReads, playerPickupXpReads, playerFlyableFallReads, playerSpawnReads, playerContainerCloseReads,
             if (nativeSchedule) ForgeEventAccessors.withDataLifecycle(entityJoin != null, blockPlace != null, placeDryReceipt,
                 livingDeath != null, tracking != null, finalDamage != null, playerTransitions != null, interactionOwner)
             else if (entityJoin == null && blockPlace == null && livingDeath == null && tracking == null && finalDamage == null && playerTransitions == null && !interactionOwner)
