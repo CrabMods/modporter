@@ -284,6 +284,75 @@ class NeoBackportH1JavaTest {
         assertEquals(source, Files.readString(registry))
     }
 
+    @Test fun directItemSubscriptionRequiresTheOriginalInjectedBusOnNormalReturn() {
+        val subscribe = "OrdinaryItems.ITEMS.register(bus);"
+        val entry = entryWithRegistry().replace("if ($current == net.neoforged.api.distmarker.Dist.CLIENT) bus.addListener(this::setup);", "")
+        val main = init(entry)
+        val (registry, original) = itemRegistry()
+        for (earlier in listOf(
+            "if (bus != null) return;",
+            "try { if (bus != null) return; } finally {}",
+            "bus = null;",
+            "if (bus != null) ((bus)) = null;",
+            "java.util.Objects.isNull(bus = null);",
+            "new java.util.concurrent.atomic.AtomicReference<IEventBus>(bus = null) {};"
+        )) {
+            val modified = entry.replace(subscribe, "$earlier $subscribe")
+            Files.writeString(main, modified)
+            val plan = developerPlan()
+            assertTrue(plan.java.errors.any { "skip the ITEM subscription or replace" in it }, plan.java.errors.toString())
+            assertTrue(plan.java.changes.none { "item-factory" in it.ruleId })
+            assertTrue(plan.recipeResultIdentity == null)
+            assertEquals(modified, Files.readString(main))
+            assertEquals(original, Files.readString(registry))
+        }
+        for (safe in listOf(
+            entry.replace("private void setup", "private IEventBus bus; private void setup")
+                .replace(subscribe, "this.bus = bus; $subscribe"),
+            entry.replace(subscribe, "Runnable action = () -> { return; }; action.run(); $subscribe"),
+            entry.replace(subscribe, "class Local { IEventBus bus; void set() { bus = null; return; } } new Local().set(); $subscribe"),
+            entry.replace(subscribe, "$subscribe bus = null; return;")
+        )) {
+            Files.writeString(main, safe)
+            val plan = developerPlan()
+            assertTrue(plan.java.errors.isEmpty(), plan.java.errors.toString())
+            requireNotNull(plan.recipeResultIdentity).checkStage(root)
+        }
+    }
+
+    @Test fun itemEntryInjectionIsPublicExactAndUniqueAfterImportResolution() {
+        val entry = entryWithRegistry().replace("if ($current == net.neoforged.api.distmarker.Dist.CLIENT) bus.addListener(this::setup);", "")
+        val main = init(entry)
+        itemRegistry()
+        val nested = entry.replace("private void setup", "interface IEventBus extends net.neoforged.bus.api.IEventBus {} private void setup")
+        val container = "net.neoforged.fml.ModContainer"
+        val dist = "net.neoforged.api.distmarker.Dist"
+        val extra = entry.replace("package example;", "package example; import $container;")
+            .replace("IEventBus bus)", "IEventBus bus, ModContainer first)")
+        for (changed in listOf(
+            entry.replace("public final class", "final class") to "FML lifecycle owner",
+            nested to "shadows the FML injection",
+            extra.replace("private void setup", "static class ModContainer {} private void setup") to "shadows the FML injection",
+            extra.replace("ModContainer first)", "ModContainer first, $container second)") to "duplicate FML injection",
+            entry.replace("IEventBus bus)", "IEventBus bus, $dist first, $dist second)") to "duplicate FML injection"
+        )) {
+            Files.writeString(main, changed.first)
+            val plan = developerPlan()
+            assertTrue(plan.java.errors.any { changed.second in it }, plan.java.errors.toString())
+            assertTrue(plan.java.changes.none { "item-factory" in it.ruleId })
+            assertTrue(plan.recipeResultIdentity == null)
+        }
+        for (safe in listOf(
+            nested.replace("IEventBus bus)", "net.neoforged.bus.api.IEventBus bus)"),
+            extra.replace("ModContainer first)", "ModContainer first, $dist side)")
+        )) {
+            Files.writeString(main, safe)
+            val plan = developerPlan()
+            assertTrue(plan.java.errors.isEmpty(), plan.java.errors.toString())
+            requireNotNull(plan.recipeResultIdentity).checkStage(root)
+        }
+    }
+
     @Test fun itemRegistrationAmbiguityAndUnknownConstructorDoNotAdvance() {
         init(entryWithRegistry())
         val (registry, alias) = itemRegistry("static Object unknown() { return ITEMS; }")

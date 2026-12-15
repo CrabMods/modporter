@@ -50,7 +50,7 @@ final class NeoBackportStaticItemFactories {
         var declaration = singleOwner(itemsUnit);
         var name = qname(entry);
         var items = qname(declaration);
-        check(entryUnit.getImports().stream().noneMatch(i->i.isStatic() || i.isAsterisk()) &&
+        check(entryUnit.getImports().stream().noneMatch(i->i.isStatic() || i.isAsterisk() || i.getName().getIdentifier().equals("net")) &&
             !shadowsValue(entryUnit,Set.of("net",declaration.getNameAsString())),
             "item registration receiver can be a non-native or unrelated value");
         var all = new TreeMap<String,List<ClassOrInterfaceDeclaration>>();
@@ -77,17 +77,35 @@ final class NeoBackportStaticItemFactories {
         String field=register.getNameAsString();
         var ctor=one(entry.getConstructors(),ConstructorDeclaration::isPublic,"one public injected mod constructor");
         check(entry.getConstructors().size()==1,"alternate mod construction path");
-        check(!entry.isAbstract() && entry.getTypeParameters().isEmpty() && entry.getExtendedTypes().isEmpty() &&
-            entry.getImplementedTypes().isEmpty() && ctor.getTypeParameters().isEmpty(), "unproved FML lifecycle owner");
+        check(entry.isPublic() && !entry.isAbstract() && !entry.isInterface() && entry.getTypeParameters().isEmpty() &&
+            entry.getExtendedTypes().isEmpty() && entry.getImplementedTypes().isEmpty() && ctor.getTypeParameters().isEmpty(),
+            "unproved FML lifecycle owner");
+        // Both JavaFML containers look up actual parameter classes, not assignable
+        // subtypes, and reject the same injected class appearing more than once.
+        var roles = new HashSet<String>();
+        for (var parameter : ctor.getParameters()) {
+            var type = parameter.getType();
+            var role = one(List.of(EVENT_BUS, "net.neoforged.fml.ModContainer", "net.neoforged.api.distmarker.Dist"),
+                t -> expectedType(entryUnit,type,t), "known FML constructor injection");
+            String spelling = type.asClassOrInterfaceType().getNameWithScope();
+            check(!parameter.isVarArgs() && type.asClassOrInterfaceType().getTypeArguments().isEmpty() && roles.add(role),
+                "unsupported or duplicate FML injection");
+            check(entry.getMembers().stream().noneMatch(m -> m instanceof TypeDeclaration<?> t &&
+                t.getNameAsString().equals(spelling)), "nested type shadows the FML injection");
+        }
         var bus=one(ctor.getParameters(),p->expectedType(entryUnit,p.getType(),EVENT_BUS),"native mod event bus");
-        check(ctor.getParameters().stream().allMatch(p -> !p.isVarArgs() && List.of(EVENT_BUS,
-            "net.neoforged.fml.ModContainer", "net.neoforged.api.distmarker.Dist").stream().anyMatch(t -> expectedType(entryUnit,p.getType(),t))),
-            "unknown FML constructor injection");
         var busCall=one(ctor.getBody().getStatements().stream().filter(Statement::isExpressionStmt)
             .map(x->x.asExpressionStmt().getExpression()).filter(Expression::isMethodCallExpr)
             .map(Expression::asMethodCallExpr).toList(), m->m.getNameAsString().equals("register") &&
                 m.getScope().map(x->isMember(entryUnit,x,items,field)).orElse(false) && m.getArguments().size()==1 &&
                 sameName(m.getArgument(0),bus.getNameAsString()),"one direct unguarded ITEM subscription");
+        // A top-level statement alone does not ensure subscription: on a normal
+        // constructor return it must already have received the injected value.
+        for (var statement : ctor.getBody().getStatements()) {
+            if (statement.isExpressionStmt() && statement.asExpressionStmt().getExpression()==busCall) break;
+            check(preservesSubscription(statement,bus.getNameAsString()),
+                "constructor may skip the ITEM subscription or replace its injected bus");
+        }
         long busConsumers = units.values().stream().flatMap(u->u.findAll(MethodCallExpr.class).stream().filter(m ->
             m.getNameAsString().equals("register") && m.getScope().map(x->isMember(u,x,items,field)).orElse(false))).count();
         check(busConsumers==1,"additional external registration effect");
@@ -436,6 +454,20 @@ final class NeoBackportStaticItemFactories {
         return call.getNameAsString().equals("fireResistant") && call.getArguments().isEmpty() ||
             call.getNameAsString().equals("stacksTo") && call.getArguments().size()==1 &&
             call.getArgument(0).isIntegerLiteralExpr() && call.getArgument(0).toString().equals("1");
+    }
+
+    private static boolean preservesSubscription(Node node, String bus) {
+        // A lambda or class member returns in its own context, not the mod
+        // constructor. Still inspect arguments of anonymous class creation.
+        if (node instanceof LambdaExpr || node instanceof BodyDeclaration<?>) return true;
+        if (node instanceof ReturnStmt) return false;
+        if (node instanceof AssignExpr write) {
+            Expression target = write.getTarget();
+            while (target.isEnclosedExpr()) target = target.asEnclosedExpr().getInner();
+            if (sameName(target,bus)) return false;
+        }
+        for (var child : node.getChildNodes()) if (!preservesSubscription(child,bus)) return false;
+        return true;
     }
 
     // An unqualified no-argument call binds the fixed-arity declaration, not
