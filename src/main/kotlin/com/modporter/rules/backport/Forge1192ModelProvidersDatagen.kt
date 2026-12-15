@@ -56,23 +56,16 @@ internal object Forge1192ModelProvidersDatagen : Forge1192DatagenSourcePass {
         return Forge1192DatagenOutputBinding.closedInferredLauncher(root, provider.ast, launcher.ast, creation, sdk)
     }
 
-    private fun oneInferredRoot(binding: Binding, all: List<Binding>): Boolean {
-        if (all.any { it.unit !== binding.unit || it.output !== binding.output ||
-                it.generator.nameAsString != binding.generator.nameAsString }) return false
-        return Forge1192DatagenOutputBinding.onlyInferredReads(binding.unit.ast, binding.output, all.map { it.argument })
-    }
-
-    // The next native owner may consume a second direct argument. This is
-    // only a candidate: before publishing anything we require that owner's
-    // own proof on the projected launcher, including retirement of the root.
-    private fun secondInput(binding: Binding): Boolean {
-        val use = binding.unit.ast.findAll(NameExpr::class.java).singleOrNull {
-            it.nameAsString == binding.output.nameAsString && it !== binding.argument
+    // A final reader belongs to the next pass only when it is the first
+    // constructor argument and every other occurrence is already accounted for.
+    // The Sound planner still has to prove that reader before publication.
+    private fun oneRemainingInput(binding: Binding, inputs: List<NameExpr>): Boolean {
+        val use = binding.unit.ast.findAll(NameExpr::class.java).singleOrNull { node ->
+            node.nameAsString == binding.output.nameAsString && inputs.none { it === node }
         } ?: return false
         val other = use.parentNode.orElse(null) as? ObjectCreationExpr ?: return false
         return other.arguments.size == 2 && other.arguments[0] === use &&
-            Forge1192DatagenOutputBinding.onlyInferredReads(binding.unit.ast, binding.output,
-                listOf(binding.argument, use))
+            Forge1192DatagenOutputBinding.onlyInferredReads(binding.unit.ast, binding.output, inputs + use)
     }
 
     private fun completesWithSound(root: Path, projected: Map<Path, String>, binding: Binding): Boolean {
@@ -260,9 +253,18 @@ internal object Forge1192ModelProvidersDatagen : Forge1192DatagenSourcePass {
                 "PackOutput", "DataGenerator", Confidence.HIGH, "forge1192-native-model-provider")
         }
         val shared = bindings.firstOrNull { it.output.type.isVarType }
-        val paired = shared?.takeUnless { oneInferredRoot(it, bindings) }
-        if (paired != null && (bindings.size != 1 || nativeOwner(providers.single())?.value != "addTranslations" ||
-                !secondInput(paired))) return reject(paired.unit.path, inferredProof)
+        val paired = shared?.let { rootBinding ->
+            if (bindings.any { it.unit !== rootBinding.unit || it.output !== rootBinding.output ||
+                    it.generator.nameAsString != rootBinding.generator.nameAsString })
+                return reject(rootBinding.unit.path, inferredProof)
+            val inputs = bindings.map { it.argument }
+            when {
+                Forge1192DatagenOutputBinding.onlyInferredReads(rootBinding.unit.ast, rootBinding.output, inputs) -> null
+                itemModels.any { Forge1192ItemModelNames.defaultNamespace(it.owner) == null } ||
+                    !oneRemainingInput(rootBinding, inputs) -> return reject(rootBinding.unit.path, inferredProof)
+                else -> rootBinding
+            }
+        }
         for ((u, grouped) in bindings.groupBy { it.unit }) {
             for ((_, output, argument, gen) in grouped) {
                 if (!edit(u, argument, gen.nameAsString, output.nameAsString)) return reject(u.path, "exact constructor argument")

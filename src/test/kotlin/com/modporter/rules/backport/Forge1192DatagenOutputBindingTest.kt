@@ -1506,4 +1506,88 @@ class Forge1192DatagenOutputBindingTest {
         assertTrue(result.errorCount > 0 && result.changes.isEmpty())
         assertEquals(changed, Forge1192DatagenSourcePass.readSources(root))
     }
+
+    private fun mixedLauncher(group: Boolean, infer: Boolean): String {
+        chimes()
+        val declared = if (group) {
+            sharedLauncher(true, false).replace(labelCall, "$soundCall\n$labelCall")
+        } else {
+            model()
+            soundLauncher.replace(soundCall, "$soundCall\n$itemCall")
+        }
+        return if (infer) inferredClient(declared) else declared
+    }
+
+    private fun mixedMove(source: String, models: Int): Map<Path, String> {
+        val file = java("Register", source)
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        assertEquals(models + 2, before.size)
+        val dry = Pipeline(pairedPasses, dryRun = true).run(root)
+        assertEquals(listOf(2 * models, 2, 0), dry.passResults.map { it.changeCount })
+        assertEquals(0, dry.totalErrors, dry.toString())
+        assertEquals(0, dry.totalSkipped)
+        assertEquals(RuleOutcome("forge1192-native-model-provider", false, 2 * models, 0, 0, 0),
+            dry.passResults.first().ruleOutcomes().single())
+        assertEquals(RuleOutcome("forge1192-sound-definitions-provider", false, 2, 0, 0, 0),
+            dry.passResults[1].ruleOutcomes().single())
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(dry.passResults, Pipeline(pairedPasses).run(root).passResults)
+        val expected = before.mapValues { (path, code) ->
+            if (path != file) code.replace("PackOutput", "DataGenerator")
+            else inferredClient(code).replace("var pack = producer.getPackOutput();", "")
+                .replace("(pack, assets)", "(producer, assets)").replace("Labels(pack)", "Labels(producer)")
+        }
+        assertEquals(expected, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(0, Pipeline(pairedPasses, dryRun = true).run(root).totalChanges)
+        return expected
+    }
+
+    @Test fun itemWriterAndSoundMatchTheTypedRootWithSoundFirst() {
+        assertEquals(mixedMove(mixedLauncher(false, false), 1), mixedMove(mixedLauncher(false, true), 1))
+    }
+
+    @Test fun interleavedSoundMatchesAllThreeTypedNativeWriters() {
+        assertEquals(mixedMove(mixedLauncher(true, false), 3), mixedMove(mixedLauncher(true, true), 3))
+    }
+
+    @Test fun mixedProvidersKeepEachGateAndBothInferredInputLocals() {
+        val source = mixedLauncher(true, true).replace("request.includeClient(), new Chimes",
+            "request.includeServer(), new Chimes")
+        mixedMove(inferInputs(source, true, true), 3)
+    }
+
+    private fun mixedHold(source: String) {
+        java("Register", source)
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val dry = Pipeline(pairedPasses, dryRun = true).run(root)
+        assertEquals(listOf(0, 0, 0), dry.passResults.map { it.changeCount })
+        assertTrue(dry.passResults.all { it.errorCount > 0 })
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(dry.passResults, Pipeline(pairedPasses).run(root).passResults)
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+    }
+
+    @Test fun mixedOutputReferenceCannotBeRetiredByEitherPlanner() {
+        val source = mixedLauncher(true, true)
+        mixedHold(withReference(source, "java.util.function.Supplier<String> retained = pack::toString;"))
+        mixedHold(withReference(source, "Object alias = pack;"))
+    }
+
+    @Test fun mixedWritersRejectDistinctLocalsEvenWithMatchingGetterText() {
+        val source = mixedLauncher(true, true)
+        for (call in listOf(itemCall, soundCall)) {
+            val moved = call.replace("producer.", "other.")
+            mixedHold(source.replace(call, "        DataGenerator other = request.getGenerator();\n$moved"))
+        }
+    }
+
+    @Test fun dynamicItemNamespaceCannotJoinTheInferredSoundGroup() {
+        val source = mixedLauncher(false, true)
+        val writer = model()
+        val before = writer.readText()
+        val dynamic = before.replace("\"sample\"", "\"sample\".trim()")
+        assertTrue(before != dynamic)
+        writer.writeText(dynamic)
+        mixedHold(source)
+    }
 }
