@@ -87,7 +87,20 @@ internal object NeoBackportH1Java {
                 sets.noneMatch { it != javaRoot.parent && (Files.exists(it.resolve("java"), NOFOLLOW_LINKS) ||
                     Files.exists(it.resolve("resources/META-INF/neoforge.mods.toml"), NOFOLLOW_LINKS)) }
             }) { "Additional Java or JavaFML source sets need ownership proof" }
-            val facts = sources.mapValues { (_, value) -> NeoBackportLoadedDist.facts(value) }
+            // Resolve FML owners on a Java 21 syntax view, never on a partially
+            // recovered Java 25 tree. The transaction itself retains raw sources.
+            val facts = sources.mapValues { (path, value) ->
+                val syntax = NeoBackportUnnamedLambda.lower(value)
+                if (syntax != value) {
+                    val prior = edits[path]
+                    require(prior != null && prior.before == value && prior.ruleId == "backport-identifier" &&
+                        prior.confidence == Confidence.HIGH &&
+                        NeoBackportUnnamedLambda.lower(prior.after) == prior.after) {
+                        "Missing prior Java binding preimage"
+                    }
+                }
+                NeoBackportLoadedDist.facts(syntax)
+            }
             require(facts.values.none { it.pkg() == "net.neoforged" || it.pkg().startsWith("net.neoforged.") }) {
                 "Project sources declare NeoForge-owned packages; native FML ownership cannot be established"
             }

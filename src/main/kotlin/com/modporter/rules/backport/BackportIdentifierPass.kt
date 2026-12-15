@@ -52,7 +52,7 @@ internal class BackportIdentifierPass : Pass {
             require(!Files.isSymbolicLink(file) && Files.isRegularFile(file) && Files.size(file) <= 1_048_576L) {
                 "Unbounded or linked screen source ownership"
             }
-            val result = parser.parse(file.readText())
+            val result = parser.parse(NeoBackportUnnamedLambda.lower(file.readText()))
             require(result.isSuccessful) {
                 "Cannot establish screen callback ownership with unparsed source: ${project.relativize(file)}"
             }
@@ -160,7 +160,9 @@ internal class BackportIdentifierPass : Pass {
                 if (src == null || parts.take(src).any { it in setOf(".git", ".gradle", "build", "out", "run") }) return@forEach
                 try {
                     require(!Files.isSymbolicLink(file)) { "Linked Java input" }
-                    val before = file.readText()
+                    val original = file.readText()
+                    val before = NeoBackportUnnamedLambda.lower(original)
+                    val named = before != original
                     val mayMoveIdentifier = pkg in before && "Identifier" in before
                     val mayMovePredicate = "ItemPredicate" in before &&
                         ("advancements" in before || "criterion" in before)
@@ -184,7 +186,7 @@ internal class BackportIdentifierPass : Pass {
                     val mayMoveCompoundChild = "getCompoundOrEmpty" in before &&
                         ("CompoundTag" in before || "ListTag" in before || "net.minecraft.nbt." in before || "CustomData" in before ||
                             "net.minecraft.world.item.component.*" in before)
-                    if (!mayMoveIdentifier && !mayMovePredicate && !mayMoveLookup && !mayMoveDirection && !mayMoveKeys &&
+                    if (!named && !mayMoveIdentifier && !mayMovePredicate && !mayMoveLookup && !mayMoveDirection && !mayMoveKeys &&
                         !mayBindAssembly && !mayMoveLight && !mayVetoBreak && !maySendClient && !mayMoveOverlay && !mayMoveInventory && !mayMoveCompound && !mayMoveCompoundChild && !mayMoveScreen && !mayMoveSpecial && !mayMoveCustomRecipe && !mayMoveToolDurability && !mayMoveArgb) return@forEach
                     val result = parser.parse(before)
                     require(result.isSuccessful) { "Java parser could not certify the source shape: ${result.problems}" }
@@ -294,8 +296,9 @@ internal class BackportIdentifierPass : Pass {
                             preceding = token.offset()
                         }
                     }.toString()
-                    if (before != after) {
+                    if (original != after) {
                         val description = listOfNotNull(
+                            "Name only unused lambda parameters for non-preview Java 21; leave expressions, arity and captures intact".takeIf { named },
                             "Retain resource identifier type on 1.21.1".takeIf { offsets.isNotEmpty() },
                             "Retain the native ItemPredicate type in its 1.21.1 package".takeIf { predicates.isNotEmpty() },
                             "Bind the equivalent 1.21.1 ITEM registry key lookup".takeIf { stockLookup.isNotEmpty() },
@@ -323,7 +326,7 @@ internal class BackportIdentifierPass : Pass {
                             project.relativize(file).toString() + ": " + NeoBackportClientPayload.POLICY)
                         if (overlay.isNotEmpty()) notes += ReportNote(NeoBackportPlayerOverlay.SECTION,
                             project.relativize(file).toString() + ": " + NeoBackportPlayerOverlay.POLICY)
-                        edits += Projection(file, before, after, description)
+                        edits += Projection(file, original, after, description)
                     }
                 } catch (err: RuntimeException) { errors += "${project.relativize(file)}: ${err.message}" }
             }
