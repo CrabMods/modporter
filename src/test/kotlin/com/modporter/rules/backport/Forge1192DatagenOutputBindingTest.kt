@@ -9138,4 +9138,102 @@ class Forge1192DatagenOutputBindingTest {
             " return ((GatherDataEvent) item).getLookupProvider(); } }"
         observerWithoutStockClaim(returnLookup(expression))
     }
+
+    private val tagInputs = setOf("gen", "files", "lookup", "output")
+
+    private fun finalTagInputs(source: String, names: Set<String> = tagInputs): String =
+        source.lines().joinToString("\n") { line ->
+            if (names.none { " $it = " in line }) line
+            else line.takeWhile { it == ' ' } + "final " + line.trimStart()
+        }
+
+    private fun finalTagPair(
+        source: String, waterFirst: Boolean = false, saved: String? = null, names: Set<String> = tagInputs
+    ): Map<Path, String> {
+        val prior = guardedTagPair(source, waterFirst, saved)
+        fluidWriter()
+        java("AmbientTags", ambientWriter)
+        val input = finalTagInputs(oneTagPairGate(twoTagRegistrations(source, waterFirst), saved), names)
+        val path = java("Register", input)
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val passes = listOf(Forge1192BuiltinTagsDatagen, Forge1192DataProviders)
+        val dry = Pipeline(passes, dryRun = true).run(root)
+        assertEquals(listOf(4, 0), dry.passResults.map { it.changeCount }, dry.toString())
+        assertEquals(0, dry.totalErrors)
+        assertEquals(0, dry.totalSkipped)
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(dry.passResults, Pipeline(passes).run(root).passResults)
+        val expected = finalTagInputs(prior.getValue(path), names)
+        val result = Forge1192DatagenSourcePass.readSources(root)
+        assertEquals(prior + (path to expected), result)
+        assertEquals(1, expected.lines().count { "event.includeServer()" in it })
+        assertEquals(2, expected.lines().count { "gen.addProvider(true, new " in it })
+        assertTrue(expected.indexOf("if (") < expected.indexOf("event.getGenerator()"))
+        assertTrue("getPackOutput()" !in expected && "getLookupProvider()" !in expected)
+        assertEquals(0, Pipeline(passes, dryRun = true).run(root).totalChanges)
+        return result
+    }
+
+    @Test fun finalTypedAndInferredTagInputsGiveTheSameTwoRegistrations() {
+        assertEquals(finalTagPair(typedFluid), finalTagPair(inferredPair))
+    }
+
+    @Test fun finalTagInputsKeepTheOppositeWriterOrder() {
+        assertEquals(finalTagPair(typedFluid, true), finalTagPair(inferredPair, true))
+    }
+
+    @Test fun allFourFinalInferencesCanFollowAFinalSavedServerGate() {
+        finalTagPair(inferRemaining(inferredPair), saved = "final var")
+    }
+
+    @Test fun onlyTheTwoRetiredTagInputsMayBeFinal() {
+        assertEquals(guardedTagPair(inferredPair, false),
+            finalTagPair(inferredPair, names = setOf("output", "lookup")))
+    }
+
+    @Test fun theSurvivingTagLocalsKeepTheirFinalModifiersAfterTheSavedDecision() {
+        finalTagPair(typedFluid, true, "boolean", setOf("gen", "files"))
+    }
+
+    @Test fun aFinalFutureCanAccompanyAnInferredOutputInTheSameTagPair() {
+        finalTagPair(shortFluid, names = setOf("lookup", "gen"))
+    }
+
+    @Test fun aFinalTagPairDoesNotConsumeALookupOrOutputWitness() {
+        holdTagArm { finalTagInputs(it).replace("gen.addProvider(true, new AmbientTags",
+            "java.util.function.Supplier<?> witness = lookup::join;\n            gen.addProvider(true, new AmbientTags") }
+        holdTagArm { finalTagInputs(it).replace("gen.addProvider(true, new WaterTags",
+            "output.toString();\n            gen.addProvider(true, new WaterTags") }
+    }
+
+    @Test fun finalInputsDoNotAdmitAnElseOrASecondDecision() {
+        holdTagArm { finalTagInputs(it).replace("        }\n    }", "        } else { event.toString(); }\n    }") }
+        holdTagArm { finalTagInputs(it).replace("true, new WaterTags", "event.includeServer(), new WaterTags") }
+    }
+
+    @Test fun aFinalTagDeclarationStillRequiresAnUnannotatedSingleInput() {
+        holdTagArm { finalTagInputs(it).replace("final DataGenerator", "@Deprecated final DataGenerator") }
+        holdTagArm { finalTagInputs(it).replace("event.getExistingFileHelper();",
+            "event.getExistingFileHelper(), another = event.getExistingFileHelper();") }
+    }
+
+    @Test fun aFinalLookupDeclarationDoesNotEraseAnObservableOverride() {
+        for (input in listOf(typedFluid, inferredPair)) {
+            java("AmbientTags", ambientWriter)
+            observedLookup(finalTagInputs(oneTagPairGate(twoTagRegistrations(input))), measuredEvent)
+        }
+    }
+
+    @Test fun aPairOfEagerTagWritersCannotBorrowTheFinalArmProof() {
+        defaultBuild()
+        fluidWriter()
+        java("AmbientTags", ambientWriter)
+        inferredBlocked(finalTagInputs(twoTagRegistrations(inferredPair)), Forge1192BuiltinTagsDatagen)
+    }
+
+    @Test fun aSingleTagWriterCannotBorrowThePairedFinalInputContract() {
+        defaultBuild()
+        fluidWriter()
+        inferredBlocked(finalTagInputs(wholeServerArm(inferredPair)), Forge1192BuiltinTagsDatagen)
+    }
 }

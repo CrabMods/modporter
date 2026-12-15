@@ -178,7 +178,7 @@ internal object Forge1192BuiltinTagsDatagen : Forge1192DatagenSourcePass {
             val expr = (it as? ExpressionStmt)?.expression ?: return false
             if (!expr.isVariableDeclarationExpr) return false
             val local = expr.asVariableDeclarationExpr()
-            if (local.annotations.isNotEmpty() || local.modifiers.isNotEmpty()) return false
+            if (!Forge1192DatagenOutputBinding.serverInput(local, pairedTagArm = arm != null)) return false
             local.variables.singleOrNull() ?: return false
         }
         if (locals.none { it === first.output } || locals.none { it === first.lookup }) return false
@@ -199,6 +199,16 @@ internal object Forge1192BuiltinTagsDatagen : Forge1192DatagenSourcePass {
         }
         if (helpers.first() !== helpers.last()) return false
         return outputDispatch(root) == null
+    }
+
+    // The pair proof checked all four declarations in this same block.
+    // Include the keyword in the exact source comparison; do not strip it
+    // independently or edit the generator and helper that remain in use.
+    private fun pairedDeclaration(uses: List<Binding>, line: ExpressionStmt, expected: String): String {
+        if (uses.size != 2 || uses.any { it.arm == null || it.arm !== line.parentNode.orElse(null) }) return expected
+        val expression = line.expression
+        return if (expression.isVariableDeclarationExpr && expression.asVariableDeclarationExpr().isFinal)
+            "final $expected" else expected
     }
 
     // Losing the early receiver check can move a helper observation ahead
@@ -515,7 +525,8 @@ internal object Forge1192BuiltinTagsDatagen : Forge1192DatagenSourcePass {
                         val receiver = (lookup.initializer.orElse(null) as? MethodCallExpr)?.scope?.orElse(null) as? NameExpr
                             ?: return reject(u.path, "direct lookup receiver")
                         val type = if (lookup.type.isVarType) "var" else "CompletableFuture<HolderLookup.Provider>"
-                        val expected = "$type ${lookup.nameAsString} = $receiver.getLookupProvider();"
+                        val expected = pairedDeclaration(uses, declaration,
+                            "$type ${lookup.nameAsString} = $receiver.getLookupProvider();")
                         if (declaration.toString() != expected) return reject(u.path, "exact inferred lookup declaration")
                     }
                     if (!edit(u, declaration, "", declaration.toString()))
@@ -544,7 +555,8 @@ internal object Forge1192BuiltinTagsDatagen : Forge1192DatagenSourcePass {
                         ?: return reject(u.path, "standalone inferred output")
                     val receiver = uses.map { it.generator.nameAsString }.distinct().singleOrNull()
                         ?: return reject(u.path, "one proven output generator")
-                    val expected = "var ${out.nameAsString} = $receiver.getPackOutput();"
+                    val expected = pairedDeclaration(uses, declaration,
+                        "var ${out.nameAsString} = $receiver.getPackOutput();")
                     if (!edit(u, declaration, "", expected)) return reject(u.path, "exact inferred output declaration")
                     continue
                 }

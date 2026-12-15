@@ -362,7 +362,7 @@ internal object Forge1192DatagenOutputBinding {
         return nativeOutputGetters(root)
     }
 
-    // Only a certified client branch or saved decision can opt in to final
+    // Only a certified branch or saved decision can opt in to final
     // locals. No annotation, extra declaration or additional keyword is retired.
     private fun plainFinalInput(local: VariableDeclarationExpr): Boolean =
         local.modifiers.singleOrNull()?.keyword == com.github.javaparser.ast.Modifier.Keyword.FINAL &&
@@ -683,6 +683,13 @@ internal object Forge1192DatagenOutputBinding {
     fun wholeSingleOutputArm(method: MethodDeclaration, creation: ObjectCreationExpr): BlockStmt? =
         wholeServerArm(method, creation, 2)
 
+    // A final input is still read on the same edge. Limit the modifier
+    // to both tags in a single closed arm, not eager calls or other writers.
+    fun serverInput(local: VariableDeclarationExpr, pairedTagArm: Boolean): Boolean =
+        local.variables.size == 1 && local.annotations.isEmpty() &&
+            (local.modifiers.isEmpty() || pairedTagArm && plainFinalInput(local) &&
+                local.findAll(AnnotationExpr::class.java).isEmpty())
+
     // Select actual AST nodes, never unwrap or hoist code. Tag writers
     // still require both companion declarations in addition to the root.
     private fun wholeServerArm(
@@ -710,8 +717,7 @@ internal object Forge1192DatagenOutputBinding {
         if (!selected) return null
         for (statement in statements.take(inputs)) {
             val declaration = (statement as? ExpressionStmt)?.expression as? VariableDeclarationExpr ?: return null
-            if (declaration.variables.size != 1 || declaration.annotations.isNotEmpty() ||
-                declaration.modifiers.isNotEmpty()) return null
+            if (!serverInput(declaration, pairedTagArm = registrations == 2)) return null
         }
         return arm
     }
