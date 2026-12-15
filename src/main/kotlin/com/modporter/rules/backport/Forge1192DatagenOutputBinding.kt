@@ -24,7 +24,9 @@ import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.SimpleName
 import com.github.javaparser.ast.expr.TypeExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
+import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.stmt.IfStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.TypeParameter
 
@@ -115,6 +117,34 @@ internal object Forge1192DatagenOutputBinding {
     // The caller proves the exact provider API, constructor and registration first.
     fun closedInferredLauncher(
         root: Path, provider: CompilationUnit, launcher: CompilationUnit, creation: ObjectCreationExpr, sdk: Set<String>
+    ): Boolean = closedInferredLauncher(root, provider, launcher, creation, sdk, allowServerGate = false)
+
+    fun closedInferredTagLauncher(
+        root: Path, provider: CompilationUnit, launcher: CompilationUnit, creation: ObjectCreationExpr, sdk: Set<String>
+    ): Boolean = closedInferredLauncher(root, provider, launcher, creation, sdk, allowServerGate = true)
+
+    // Preserve the original call and construction under the very same guard.
+    // This must be the immediate then statement, not a nested or delayed use.
+    private fun serverGate(
+        method: MethodDeclaration, statement: ExpressionStmt, call: MethodCallExpr
+    ): Boolean {
+        val body = method.body.orElse(null) ?: return false
+        val event = method.parameters.singleOrNull()?.takeIf { it.typeAsString == "GatherDataEvent" } ?: return false
+        val arm = (statement.parentNode.orElse(null) as? BlockStmt)?.takeIf {
+            it.statements.singleOrNull() === statement
+        } ?: statement
+        val branch = arm.parentNode.orElse(null) as? IfStmt ?: return false
+        val gate = branch.condition as? MethodCallExpr ?: return false
+        val flag = call.arguments.firstOrNull() ?: return false
+        return branch.parentNode.orElse(null) === body && branch.thenStmt === arm && !branch.elseStmt.isPresent &&
+            gate.nameAsString == "includeServer" && gate.arguments.isEmpty() && !gate.typeArguments.isPresent &&
+            (gate.scope.orElse(null) as? NameExpr)?.nameAsString == event.nameAsString &&
+            flag.isBooleanLiteralExpr && flag.asBooleanLiteralExpr().value
+    }
+
+    private fun closedInferredLauncher(
+        root: Path, provider: CompilationUnit, launcher: CompilationUnit, creation: ObjectCreationExpr,
+        sdk: Set<String>, allowServerGate: Boolean
     ): Boolean {
         val writer = provider.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
         val owner = launcher.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
@@ -126,8 +156,10 @@ internal object Forge1192DatagenOutputBinding {
         val call = creation.parentNode.orElse(null) as? MethodCallExpr ?: return false
         val statement = call.parentNode.orElse(null) as? ExpressionStmt ?: return false
         val body = statement.parentNode.orElse(null) ?: return false
-        if (call.typeArguments.isPresent || owner.methods.none { it.isStatic && it.body.orElse(null) === body &&
-                it.parameters.singleOrNull()?.isVarArgs == false }) return false
+        if (call.typeArguments.isPresent || owner.methods.none {
+                it.isStatic && it.parameters.singleOrNull()?.isVarArgs == false &&
+                    (it.body.orElse(null) === body || allowServerGate && serverGate(it, statement, call))
+            }) return false
         val reserved = sdk.map { it.substringAfterLast('.') }.toSet()
         if (writer.nameAsString in reserved || owner.nameAsString in reserved) return false
         for (unit in listOf(provider, launcher)) {

@@ -360,7 +360,7 @@ internal object Forge1192BuiltinTagsDatagen : Forge1192DatagenSourcePass {
                         if (providers.size != 1 || !inferredStaticWriter(p, superCall) ||
                             !onlyRemovedTypes(p, setOf("HolderLookup", "CompletableFuture", "PackOutput")) ||
                             !onlyRemovedTypes(u, setOf("HolderLookup", "CompletableFuture")) ||
-                            !Forge1192DatagenOutputBinding.closedInferredLauncher(root, p.ast, u.ast, creation, sdk) ||
+                            !Forge1192DatagenOutputBinding.closedInferredTagLauncher(root, p.ast, u.ast, creation, sdk) ||
                             !Forge1192DatagenOutputBinding.onlyInferredReads(u.ast, requireNotNull(output), listOf(argUse)))
                             return reject(file, if (entityWriter in writerOwners)
                                 "closed static entity tag writer and one direct inferred output"

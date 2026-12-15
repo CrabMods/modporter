@@ -2530,4 +2530,89 @@ class Forge1192DatagenOutputBindingTest {
             "package sample;\nimport static net.minecraft.world.entity.EntityType.*;")
             .replace("EntityType.RABBIT", "LocalNames.CAMEL"))
     }
+
+    private fun guardedTags(source: String, block: Boolean): String {
+        val original = source.lines().single { it.trimStart().startsWith("gen.addProvider(event.includeServer(), ") }
+        val invoke = original.trim().replace("event.includeServer(),", "true,")
+        val arm = if (block) "{\n            $invoke\n        }" else invoke
+        return source.replace(original, "        if (event.includeServer()) $arm")
+    }
+
+    private fun moveGuardedTags(source: String, block: Boolean, entity: Boolean = true) {
+        val typed = if (entity) moveAmbient(typedFluid) else moveFluid(typedFluid)
+        if (entity) java("AmbientTags", ambientWriter) else fluidWriter()
+        val handler = if (entity) ambientLauncher(source) else source
+        val caller = java("Register", guardedTags(handler, block))
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val stages = listOf(Forge1192BuiltinTagsDatagen, Forge1192DataProviders)
+        val dry = Pipeline(stages, dryRun = true).run(root)
+        assertEquals(listOf(2, 0), dry.passResults.map { it.changeCount })
+        assertEquals(0, dry.totalErrors, dry.toString())
+        assertEquals(0, dry.totalSkipped)
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(dry.passResults, Pipeline(stages).run(root).passResults)
+        val expected = guardedTags(typed.getValue(caller), block)
+        assertEquals(typed + (caller to expected), Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(0, Pipeline(stages, dryRun = true).run(root).totalChanges)
+    }
+
+    @Test fun singleServerGuardKeepsTheOnlyConstructionInsideTheBranch() {
+        moveGuardedTags(shortFluid, false)
+        moveGuardedTags(inferredPair, false)
+    }
+
+    @Test fun isolatedServerBlockMatchesTheCorrespondingTypedAssembly() {
+        moveGuardedTags(typedFluid, true)
+        moveGuardedTags(shortFluid, true)
+        moveGuardedTags(inferredPair, true)
+    }
+
+    @Test fun anElseBranchOrASecondOperationDoesNotBecomeAnIsolatedEntry() {
+        defaultBuild()
+        java("AmbientTags", ambientWriter)
+        val source = guardedTags(ambientLauncher(shortFluid), true)
+        val close = "        }\n    }"
+        for (variant in listOf(
+            source.replace(close, "        } else {\n            gen.toString();\n$close"),
+            source.replace("            gen.addProvider(", "            gen.toString();\n            gen.addProvider("),
+            source.replace("if (event.includeServer()) {", "while (event.includeServer()) {")
+        )) inferredBlocked(variant, Forge1192BuiltinTagsDatagen)
+    }
+
+    @Test fun theGuardReadsTheExactEventOnceAndTheInnerFlagMustBeTrue() {
+        defaultBuild()
+        java("AmbientTags", ambientWriter)
+        val source = guardedTags(ambientLauncher(shortFluid), true)
+        for (variant in listOf(
+            source.replace("event.includeServer()", "event.includeServer() && gen != null"),
+            source.replace("event.includeServer()", "other.includeServer()"),
+            source.replace("event.includeServer()", "event.includeClient()"),
+            source.replace("gen.addProvider(true,", "gen.addProvider(false,"),
+            source.replace("gen.addProvider(true,", "gen.addProvider(event.includeServer(),")
+        )) inferredBlocked(variant, Forge1192BuiltinTagsDatagen)
+    }
+
+    @Test fun aGuardDoesNotHideAReadOutsideTheConditional() {
+        defaultBuild()
+        java("AmbientTags", ambientWriter)
+        val source = guardedTags(ambientLauncher(inferredPair), false)
+        for (read in listOf("Object copy = output;",
+            "java.util.function.Supplier<?> callback = lookup::join;", "gen = event.getGenerator();")) {
+            inferredBlocked(source.replace("if (event.", "$read\n        if (event."), Forge1192BuiltinTagsDatagen)
+        }
+    }
+
+    @Test fun theSameConditionalProofKeepsTheFluidWritersGate() {
+        for (source in listOf(shortFluid, inferredPair)) {
+            moveGuardedTags(source, true, entity = false)
+            moveGuardedTags(source, false, entity = false)
+        }
+    }
+
+    @Test fun aConditionalConstructionDoesNotLicenseDroppingObservedLookupDispatch() {
+        for (block in listOf(false, true)) {
+            observedLookup(guardedTags(shortFluid, block), measuredEvent)
+            observedLookup(guardedTags(inferRemaining(inferredPair), block), measuredEvent)
+        }
+    }
 }
