@@ -5,17 +5,14 @@ import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
-import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.BooleanLiteralExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
-import com.github.javaparser.ast.expr.SimpleName
 import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
-import com.github.javaparser.ast.type.TypeParameter
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.PassResult
@@ -49,49 +46,20 @@ internal object Forge1192ModelProvidersDatagen : Forge1192DatagenSourcePass {
     private data class Edit(val first: Int, val last: Int, val after: String)
     private data class Binding(val unit: Unit, val output: VariableDeclarator, val argument: NameExpr, val generator: NameExpr)
 
-    // Without a PackOutput import the residual provider pass cannot see this launcher.
-    // Check each constructor's owners first; close the entire read set before publishing.
     private fun closedInferredModel(root: Path, provider: Unit, launcher: Unit, creation: ObjectCreationExpr): Boolean {
-        val owner = launcher.owner
-        if (launcher.pkg != provider.pkg || creation.type.nameWithScope != provider.name ||
-            creation.scope.isPresent || creation.typeArguments.isPresent || creation.type.typeArguments.isPresent ||
-            owner.isInterface || owner.extendedTypes.isNotEmpty() || owner.implementedTypes.isNotEmpty() ||
-            provider.owner.implementedTypes.isNotEmpty()) return false
-        val call = creation.parentNode.orElse(null) as? MethodCallExpr ?: return false
-        val statement = call.parentNode.orElse(null) as? ExpressionStmt ?: return false
-        val body = statement.parentNode.orElse(null) ?: return false
-        if (call.typeArguments.isPresent || owner.methods.none { it.isStatic && it.body.orElse(null) === body &&
-                it.parameters.singleOrNull()?.isVarArgs == false }) return false
         val ancestor = nativeOwner(provider) ?: return false
         val sdk = when (ancestor.value) {
             "registerModels", "registerStatesAndModels" -> setOf(generator, pack, event, helper, ancestor.key)
             "addTranslations" -> setOf(generator, pack, event, ancestor.key)
             else -> return false
         }
-        val reserved = sdk.map { it.substringAfterLast('.') }.toSet()
-        for (u in listOf(provider, launcher)) {
-            if (u.name in reserved || u.ast.findAll(TypeDeclaration::class.java).size != 1 ||
-                u.ast.findAll(TypeParameter::class.java).isNotEmpty() ||
-                u.ast.imports.any { it.isAsterisk || it.isStatic || it.name.identifier == provider.name ||
-                    it.name.identifier in reserved && it.nameAsString !in sdk }) return false
-        }
-        if (launcher.ast.imports.any { it.nameAsString == pack } ||
-            launcher.ast.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == "PackOutput" }) return false
-        return Forge1192DatagenOutputBinding.defaultLauncher(root) &&
-            Forge1192NativeOwnerCensus.conflict(root, sdk, closedJavaTree = true) == null
+        return Forge1192DatagenOutputBinding.closedInferredLauncher(root, provider.ast, launcher.ast, creation, sdk)
     }
 
-    // All incoming registrations must share the same declaration, not just the
-    // same variable spelling. Count SimpleName nodes by identity: a retained
-    // method-reference receiver is not necessarily a NameExpr.
     private fun oneInferredRoot(binding: Binding, all: List<Binding>): Boolean {
         if (all.any { it.unit !== binding.unit || it.output !== binding.output ||
                 it.generator.nameAsString != binding.generator.nameAsString }) return false
-        val names = binding.unit.ast.findAll(SimpleName::class.java)
-        val occurrences = names.filter { it.identifier == binding.output.nameAsString }
-        val allowed = listOf(binding.output.name) + all.map { it.argument.name }
-        return names.count { it.identifier == "getPackOutput" } == 1 &&
-            occurrences.size == allowed.size && occurrences.all { node -> allowed.any { it === node } }
+        return Forge1192DatagenOutputBinding.onlyInferredReads(binding.unit.ast, binding.output, all.map { it.argument })
     }
 
     override fun stage(root: Path, content: Map<Path, String>, publish: (Map<Path, String>) -> kotlin.Unit): PassResult {

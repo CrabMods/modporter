@@ -7,6 +7,7 @@ import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.Node
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
@@ -19,6 +20,7 @@ import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.SimpleName
 import com.github.javaparser.ast.expr.TypeExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.ExpressionStmt
@@ -91,8 +93,50 @@ internal object Forge1192DatagenOutputBinding {
         vararg companions: VariableDeclarator?
     ): Boolean = output?.typeAsString == "PackOutput" && stableInputs(method, use, generator, output, companions)
 
-    // Opt-in only. Other providers still require a declared PackOutput. The model
-    // planner additionally closes the SDK owners and the single inferred reader.
+    // Without a PackOutput import the residual provider pass cannot see this launcher.
+    // The caller proves the exact provider API, constructor and registration first.
+    fun closedInferredLauncher(
+        root: Path, provider: CompilationUnit, launcher: CompilationUnit, creation: ObjectCreationExpr, sdk: Set<String>
+    ): Boolean {
+        val writer = provider.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
+        val owner = launcher.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
+        val pkg = provider.packageDeclaration.orElse(null)?.nameAsString ?: return false
+        if (launcher.packageDeclaration.orElse(null)?.nameAsString != pkg || creation.type.nameWithScope != writer.nameAsString ||
+            creation.scope.isPresent || creation.typeArguments.isPresent || creation.type.typeArguments.isPresent ||
+            owner.isInterface || owner.extendedTypes.isNotEmpty() || owner.implementedTypes.isNotEmpty() ||
+            writer.implementedTypes.isNotEmpty()) return false
+        val call = creation.parentNode.orElse(null) as? MethodCallExpr ?: return false
+        val statement = call.parentNode.orElse(null) as? ExpressionStmt ?: return false
+        val body = statement.parentNode.orElse(null) ?: return false
+        if (call.typeArguments.isPresent || owner.methods.none { it.isStatic && it.body.orElse(null) === body &&
+                it.parameters.singleOrNull()?.isVarArgs == false }) return false
+        val reserved = sdk.map { it.substringAfterLast('.') }.toSet()
+        if (writer.nameAsString in reserved || owner.nameAsString in reserved) return false
+        for (unit in listOf(provider, launcher)) {
+            if (unit.findAll(TypeDeclaration::class.java).size != 1 ||
+                unit.findAll(TypeParameter::class.java).isNotEmpty() ||
+                unit.imports.any { it.isAsterisk || it.isStatic || it.name.identifier == writer.nameAsString ||
+                    it.name.identifier in reserved && it.nameAsString !in sdk }) return false
+        }
+        if (launcher.imports.any { it.nameAsString == "net.minecraft.data.PackOutput" } ||
+            launcher.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == "PackOutput" }) return false
+        return defaultLauncher(root) &&
+            Forge1192NativeOwnerCensus.conflict(root, sdk, closedJavaTree = true) == null
+    }
+
+    // Count exact nodes, not spellings: a receiver in a method reference
+    // is a read even when the parser represents it as a type.
+    fun onlyInferredReads(unit: CompilationUnit, output: VariableDeclarator, arguments: List<NameExpr>): Boolean {
+        if (!output.type.isVarType || arguments.isEmpty()) return false
+        val names = unit.findAll(SimpleName::class.java)
+        val occurrences = names.filter { it.identifier == output.nameAsString }
+        val allowed = listOf(output.name) + arguments.map { it.name }
+        return names.count { it.identifier == "getPackOutput" } == 1 &&
+            occurrences.size == allowed.size && occurrences.all { node -> allowed.any { it === node } }
+    }
+
+    // Opt in only for a native constructor with an actual ExistingFileHelper.
+    // Each planner must separately close its SDK owners and every inferred read.
     fun stableInferredModel(
         method: MethodDeclaration, use: ObjectCreationExpr, generator: VariableDeclarator?,
         output: VariableDeclarator?, helper: VariableDeclarator?

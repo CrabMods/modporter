@@ -121,7 +121,11 @@ internal object Forge1192SoundDefinitionsDatagen : Forge1192DatagenSourcePass {
                     }) return reject(file, "unknown constructor reference")
                 for (creation in u.ast.findAll(ObjectCreationExpr::class.java).filter { it.type.nameAsString == p.name }) {
                     if (!resolves(u, p, creation)) return reject(file, "actual provider class owner")
-                    if (u.import(pack) == null || u.import(generator) == null || u.import(event) == null || u.import(helper)==null ||
+                    val inferred = u.import(pack) == null
+                    if (inferred && (providers.size != 1 || !p.owner.isFinal || !superCall.arguments[1].isStringLiteralExpr))
+                        return reject(file, "one final sound writer with a literal namespace")
+                    if ((inferred && u.ast.findAll(VariableDeclarator::class.java).none { it.type.isVarType }) ||
+                        u.import(generator) == null || u.import(event) == null || u.import(helper) == null ||
                         creation.anonymousClassBody.isPresent) return reject(file, "actual launcher owners")
                     val contained = creation.findAncestor(com.github.javaparser.ast.body.MethodDeclaration::class.java).orElse(null)
                         ?: return reject(file, "one event handler")
@@ -144,14 +148,23 @@ internal object Forge1192SoundDefinitionsDatagen : Forge1192DatagenSourcePass {
                     val local = body.statements.filterIsInstance<ExpressionStmt>().map { it.expression }
                         .filter { it.isVariableDeclarationExpr }.flatMap { it.asVariableDeclarationExpr().variables }
                     val generatorDecl = local.singleOrNull { it.nameAsString == gen.nameAsString && it.type.asString() == "DataGenerator" }
-                    val output = local.singleOrNull { it.nameAsString == argUse.nameAsString && it.type.asString() == "PackOutput" }
+                    val output = local.singleOrNull { it.nameAsString == argUse.nameAsString &&
+                        (if (inferred) it.type.isVarType else it.type.asString() == "PackOutput") }
                     val helperDecl = local.singleOrNull { it.nameAsString==helperUse.nameAsString && it.type.asString()=="ExistingFileHelper" }
                     if (generatorDecl?.initializer?.orElse(null)?.toString() != "${eventParameter.nameAsString}.getGenerator()" ||
                         output?.initializer?.orElse(null)?.toString() != "${gen.nameAsString}.getPackOutput()" ||
                         helperDecl?.initializer?.orElse(null)?.toString()!="${eventParameter.nameAsString}.getExistingFileHelper()")
                         return reject(file, "owned Forge launcher locals")
-                    if (!Forge1192DatagenOutputBinding.stable(contained, creation, generatorDecl, output, helperDecl))
-                        return Forge1192DatagenOutputBinding.refuse(name, "forge1192-sound-definitions-provider", file, creation)
+                    val stable = if (inferred)
+                        Forge1192DatagenOutputBinding.stableInferredModel(contained, creation, generatorDecl, output, helperDecl)
+                    else Forge1192DatagenOutputBinding.stable(contained, creation, generatorDecl, output, helperDecl)
+                    if (!stable) return Forge1192DatagenOutputBinding.refuse(name, "forge1192-sound-definitions-provider", file, creation)
+                    if (inferred) {
+                        val sdk = setOf(generator, pack, event, helper, provider)
+                        if (!Forge1192DatagenOutputBinding.closedInferredLauncher(root, p.ast, u.ast, creation, sdk) ||
+                            !Forge1192DatagenOutputBinding.onlyInferredReads(u.ast, requireNotNull(output), listOf(argUse)))
+                            return reject(file, "closed native owners and one direct inferred sound output")
+                    }
                     localBindings += Binding(u, requireNotNull(output), argUse, gen)
                 }
             }
@@ -167,6 +180,15 @@ internal object Forge1192SoundDefinitionsDatagen : Forge1192DatagenSourcePass {
                 if (!edit(u, argument, gen.nameAsString, output.nameAsString)) return reject(u.path, "exact constructor argument")
                 changes += Change(u.path, argument.range.orElseThrow().begin.line, "Keep the original addProvider gate and native output root",
                     output.nameAsString, gen.nameAsString, Confidence.HIGH, "forge1192-sound-definitions-provider")
+            }
+            val inferred = grouped.singleOrNull()?.takeIf { it.output.type.isVarType }
+            if (inferred != null) {
+                val declaration = inferred.output.parentNode.orElse(null)?.parentNode?.orElse(null) as? ExpressionStmt
+                    ?: return reject(u.path, "standalone inferred sound output")
+                val expected = "var ${inferred.output.nameAsString} = ${inferred.generator.nameAsString}.getPackOutput();"
+                if (!edit(u, declaration, "", expected, flexibleWhitespace = true))
+                    return reject(u.path, "exact inferred sound output declaration")
+                continue
             }
             val localOutputs = grouped.groupBy { it.output }
             if (localOutputs.size == 1) {

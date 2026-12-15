@@ -465,10 +465,9 @@ class Forge1192DatagenOutputBindingTest {
             .replace("PackOutput output =", "var output =")
     }
 
-    private fun inferredBlocked(source: String) {
+    private fun inferredBlocked(source: String, pass: Pass = Forge1192ModelProvidersDatagen) {
         java("Register", source)
         val before = Forge1192DatagenSourcePass.readSources(root)
-        val pass = Forge1192ModelProvidersDatagen
         val dry = pass.analyze(root)
         assertEquals(dry, pass.apply(root))
         assertTrue(dry.changes.isEmpty() && dry.fallbacks.isEmpty() &&
@@ -1079,5 +1078,107 @@ class Forge1192DatagenOutputBindingTest {
         val other = launch.replace("class Register", "class Other").replace(stateCall, extra)
         java("Other", other)
         inferredBlocked(launch.replace(labelCall, extra))
+    }
+
+    private val soundLauncher = """
+        package sample;
+        import net.minecraft.data.DataGenerator;
+        import net.minecraft.data.PackOutput;
+        import net.minecraftforge.common.data.ExistingFileHelper;
+        import net.minecraftforge.data.event.GatherDataEvent;
+
+        public final class Register {
+            static void gather(GatherDataEvent request) {
+                DataGenerator producer = request.getGenerator();
+                PackOutput pack = producer.getPackOutput();
+                ExistingFileHelper assets = request.getExistingFileHelper();
+                producer.addProvider(request.includeClient(), new Chimes(pack, assets));
+            }
+        }
+    """.trimIndent()
+
+    private fun chimes(): Path {
+        defaultBuild()
+        return java("Chimes", """
+            package sample;
+            import net.minecraft.data.PackOutput;
+            import net.minecraftforge.common.data.SoundDefinitionsProvider;
+            import net.minecraftforge.common.data.ExistingFileHelper;
+            public final class Chimes extends SoundDefinitionsProvider {
+                public Chimes(PackOutput output, ExistingFileHelper helper) { super(output, "sample", helper); }
+                @Override public void registerSounds() {
+                    add("chime", definition().with(sound("sample:chime")));
+                }
+            }
+        """)
+    }
+
+    @Test fun soundWriterKeepsDefinitionsAndTheExactTypedOutput() {
+        val inferred = inferredClient(soundLauncher)
+        val passes = listOf(Forge1192SoundDefinitionsDatagen, Forge1192DataProviders)
+        fun move(source: String): Map<Path, String> {
+            val writer = chimes()
+            val file = java("Register", source)
+            val before = Forge1192DatagenSourcePass.readSources(root)
+            val dry = Pipeline(passes, dryRun = true).run(root)
+            assertEquals(listOf(2, 0), dry.passResults.map { it.changeCount })
+            assertEquals(0, dry.totalErrors, dry.toString())
+            assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+            assertEquals(dry.passResults, Pipeline(passes).run(root).passResults)
+            assertEquals(before.getValue(writer).replace("PackOutput", "DataGenerator"), writer.readText())
+            assertEquals(inferred.replace("var pack = producer.getPackOutput();", "")
+                .replace("new Chimes(pack, assets)", "new Chimes(producer, assets)"), file.readText())
+            assertEquals(0, Pipeline(passes, dryRun = true).run(root).totalChanges)
+            return Forge1192DatagenSourcePass.readSources(root)
+        }
+        assertEquals(move(soundLauncher), move(inferred))
+    }
+
+    @Test fun anInferredSoundRootNeedsAnUnsharedNativeLauncher() {
+        chimes()
+        val launch = inferredClient(soundLauncher)
+        val call = "        producer.addProvider("
+        val extra = "        java.util.function.Supplier<String> retained = pack::toString;"
+        val pass = Forge1192SoundDefinitionsDatagen
+        for (reader in listOf(extra, "        Object other = pack;", "        var other = producer.getPackOutput();"))
+            inferredBlocked(launch.replace(call, "$reader\n$call"), pass)
+        for (write in listOf("assets = request.getExistingFileHelper();", "producer = request.getGenerator();"))
+            held(pass, launch.replace(call, "        $write\n$call"))
+        inferredBlocked(launch.replace("class Register {", "class Register extends Peer {"), pass)
+        inferredBlocked(launch.replace("var pack =", "var pack = /* keep */"), pass)
+        val build = root.resolve("build.gradle")
+        build.writeText(build.readText() + "sourceSets.main.java.srcDir 'build/generated'\n")
+        inferredBlocked(launch, pass)
+    }
+
+    @Test fun inferredSoundRegistrationNeedsTheOriginalFinalWriter() {
+        val file = chimes()
+        val original = file.readText()
+        val launch = inferredClient(soundLauncher)
+        val pass = Forge1192SoundDefinitionsDatagen
+        for (source in listOf(
+            original.replace("public final class Chimes", "public class Chimes"),
+            original.replace("    @Override", "    public void run(Runnable r) { r.run(); }\n    @Override"),
+            original.replace("\"sample\"", "namespace()")
+                .replace("    @Override", "    private static String namespace() { return \"sample\"; }\n    @Override")
+        )) {
+            file.writeText(source)
+            inferredBlocked(launch, pass)
+        }
+    }
+
+    @Test fun aDeclaredSoundOwnerDoesNotQualifyAsTheSdk() {
+        val writer = chimes()
+        val original = writer.readText()
+        val pass = Forge1192SoundDefinitionsDatagen
+        val launch = inferredClient(soundLauncher)
+        java("DataGenerator", "package sample; public class DataGenerator {}")
+        val extra = "    public static DataGenerator existing() { return new sample.DataGenerator(); }"
+        writer.writeText(original.replace("    @Override", "$extra\n    @Override"))
+        inferredBlocked(launch, pass)
+
+        writer.writeText(original)
+        java("Peer", "package net.minecraftforge.common.data; class SoundDefinitionsProvider {}")
+        inferredBlocked(launch, pass)
     }
 }
