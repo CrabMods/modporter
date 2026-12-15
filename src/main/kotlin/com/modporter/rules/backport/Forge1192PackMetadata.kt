@@ -225,7 +225,10 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
             // the generated member. Require the same native owner proof first.
             if (guard == null && (inferred || gen.nameAsString in generatedBindings) && !closedOwner(root, cls))
                 return reject(if (inferred) "direct inferred metadata owners" else "direct metadata capture owners")
-            val replacement = writer(gen.nameAsString, meta.nameAsString, finalLine, desc.toString()).prependIndent(indent)
+            val prefix = if (guard == null && !inferred && gen.nameAsString !in generatedBindings)
+                directWriterPrefix(root, cls) ?: return reject("metadata writer type binding")
+            else ""
+            val replacement = writer(gen.nameAsString, meta.nameAsString, finalLine, desc.toString(), prefix).prependIndent(indent)
             val removed = linkedSetOf(importLine)
             // A standalone launcher has no remaining PackOutput.  A mixed launcher retains
             // the original declaration and import for the separate provider provenance gate.
@@ -284,7 +287,40 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
         return Forge1192DatagenOutputBinding.defaultLauncher(root) && Forge1192NativeOwnerCensus.conflict(root, sdk, closedJavaTree = true) == null
     }
 
-    private fun writer(gen: String, name: String, registration: String, description: String): String {
+    // The typed, unconditional route may have ordinary project types called
+    // String or Override. The generated writer must still implement the JDK
+    // signature. Do not treat a field in the value namespace as a type.
+    private fun directWriterPrefix(root: Path, cls: ClassOrInterfaceDeclaration): String? {
+        val unit = cls.findCompilationUnit().orElse(null) ?: return null
+        val pkg = unit.packageDeclaration.orElse(null)?.nameAsString ?: return null
+        val roots = setOf("java", "net", "com")
+        if (cls.isInterface || cls.extendedTypes.isNotEmpty() || cls.implementedTypes.isNotEmpty() ||
+            unit.imports.any { it.isAsterisk || it.name.identifier in roots }) return null
+        val types = unit.findAll(TypeDeclaration::class.java).map { it.nameAsString }.toSet() +
+            unit.findAll(TypeParameter::class.java).map { it.nameAsString }
+        if (types.any { it in roots }) return null
+        val sdk = owners + setOf("java.lang.String", "java.lang.Override", "java.io.IOException",
+            "java.util.function.Supplier", "java.nio.file.Path", "com.google.gson.JsonObject",
+            "com.mojang.bridge.game.PackType", "net.minecraft.data.DataProvider", "net.minecraft.data.CachedOutput")
+        if (Forge1192NativeOwnerCensus.conflict(root, sdk, closedJavaTree = true) != null) return null
+
+        // An explicit java.lang import wins over a type in a sibling file,
+        // but not over a member type. A package peer need not be public or
+        // named like its file. Qualify both generated types, not user text.
+        val implicit = mutableSetOf("String", "Override")
+        if (types.any { it in implicit }) return "java.lang."
+        for (entry in unit.imports) {
+            val simple = entry.name.identifier
+            if (simple != "String" && simple != "Override") continue
+            if (entry.isStatic || entry.nameAsString != "java.lang.$simple") return "java.lang."
+            implicit.remove(simple)
+        }
+        if (implicit.isEmpty()) return ""
+        val peers = implicit.mapTo(linkedSetOf()) { "$pkg.$it" }
+        return if (Forge1192NativeOwnerCensus.conflict(root, peers, closedJavaTree = true) == null) "" else "java.lang."
+    }
+
+    private fun writer(gen: String, name: String, registration: String, description: String, prefix: String): String {
         // The only enclosing local used inside run is gen. Generate fresh
         // symbols here, never by replacing text inside user expressions.
         fun fresh(base: String) = if (base == gen) base + "1192" else base
@@ -298,9 +334,9 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
                 private final net.minecraft.network.chat.Component $packDescription = $description;
                 private final int $resourceFormat = net.minecraft.SharedConstants.getCurrentVersion().getPackVersion(com.mojang.bridge.game.PackType.RESOURCE);
 
-                @Override public String getName() { return "Pack Metadata"; }
+                @${prefix}Override public ${prefix}String getName() { return "Pack Metadata"; }
 
-                @Override public void run(net.minecraft.data.CachedOutput $output) throws java.io.IOException {
+                @${prefix}Override public void run(net.minecraft.data.CachedOutput $output) throws java.io.IOException {
                     $writerName($output, () -> $gen.getOutputFolder().resolve("pack.mcmeta"), $packDescription, $resourceFormat, $dataFormat);
                 }
             };

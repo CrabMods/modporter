@@ -6510,4 +6510,87 @@ class Forge1192DatagenOutputBindingTest {
             held(Forge1192PackMetadata, direct.replace("        PackMetadataGenerator meta",
                 "        $write\n        PackMetadataGenerator meta"))
     }
+
+    private fun writerSignature(source: String, prefix: String) {
+        val file = java("Register", source)
+        val passes = listOf(Forge1192PackMetadata, Forge1192DataProviders)
+        val preview = Pipeline(passes, dryRun = true).run(root)
+        assertEquals(0, preview.totalErrors, preview.toString())
+        assertEquals(listOf(1, 0), preview.passResults.map { it.changeCount })
+        assertEquals(source, file.readText())
+        assertEquals(preview.passResults, Pipeline(passes).run(root).passResults)
+        val output = file.readText()
+        assertTrue("@${prefix}Override public ${prefix}String getName() { return \"Pack Metadata\"; }" in output)
+        assertTrue("@${prefix}Override public void run(net.minecraft.data.CachedOutput output)" in output)
+        assertTrue("gen.addProvider(event.includeServer(), meta);" in output)
+        assertTrue("Component.literal(\"String Override\")" in output)
+        assertEquals(0, Pipeline(passes, dryRun = true).run(root).totalChanges)
+    }
+
+    private fun argumentWithOwner(member: String = "") = argumentMetadata()
+        .replace("static DataGenerator next;", "static DataGenerator next;\n    $member")
+        .replace("Component.literal(\"test\")", "Component.literal(\"String Override\")")
+
+    @Test fun aMetadataMemberReturnTypeDoesNotRebindTheWriter() {
+        writerSignature(argumentWithOwner("static final class String {}"), "java.lang.")
+    }
+
+    @Test fun aMetadataMemberAnnotationDoesNotRebindTheWriter() {
+        writerSignature(argumentWithOwner("@interface Override { int code(); }"), "java.lang.")
+    }
+
+    @Test fun metadataWriterChecksDeclaredPackageRatherThanFilename() {
+        val peer = java("Headers", "package sample; final class String {}")
+        writerSignature(argumentWithOwner(), "java.lang.")
+        assertEquals("package sample; final class String {}", peer.readText())
+    }
+
+    @Test fun aPackageAnnotationCannotReplaceTheGeneratedMetadataMarker() {
+        java("Headers", "package sample; @interface Override { int code(); }")
+        writerSignature(argumentWithOwner(), "java.lang.")
+    }
+
+    @Test fun metadataValuesDoNotOwnTheWriterTypeNamespace() {
+        writerSignature(argumentWithOwner("static int String, Override;"), "")
+    }
+
+    @Test fun unrelatedMetadataPeerTypesKeepTheExistingWriter() {
+        java("Headers", "package unrelated; final class String {} @interface Override {}")
+        writerSignature(argumentWithOwner(), "")
+    }
+
+    @Test fun explicitLanguageImportsBeatPackagePeersButNotMembers() {
+        java("Headers", "package sample; final class String {} @interface Override {}")
+        val input = argumentWithOwner().replace("import java.util.Map;",
+            "import java.util.Map;\nimport java.lang.String;\nimport java.lang.Override;")
+        writerSignature(input, "")
+        writerSignature(input.replace("static DataGenerator next;", "static class String {}\n    static DataGenerator next;"),
+            "java.lang.")
+    }
+
+    @Test fun aMetadataTypeParameterDoesNotChangeTheWriterSignature() {
+        writerSignature(argumentWithOwner().replace("static void gather(", "static <String> void gather("), "java.lang.")
+    }
+
+    @Test fun metadataCannotQualifyThroughAProjectPackageRoot() {
+        for (name in listOf("java", "com", "net"))
+            blocked(argumentWithOwner("static class $name {} static class String {}"))
+    }
+
+    @Test fun aProjectPeerCannotStandInForTheJavaRoot() {
+        java("Headers", "package sample; class java {} @interface Override {}")
+        blocked(argumentWithOwner())
+    }
+
+    @Test fun directMetadataDoesNotGuessImportedOrInheritedPackageRoots() {
+        blocked(argumentWithOwner().replace("import java.util.Map;", "import java.util.Map;\nimport other.*;"))
+        blocked(argumentWithOwner().replace("class Register {", "class Register extends Parent {"))
+    }
+
+    @Test fun writerQualificationDoesNotWidenExistingProtectedMetadataGraphs() {
+        val member = "static class String {}"
+        val direct = argumentWithOwner(member)
+        blocked(inferredMetadata(direct))
+        blocked(direct.replace("gen.addProvider(event.includeServer(), meta);", registration))
+    }
 }
