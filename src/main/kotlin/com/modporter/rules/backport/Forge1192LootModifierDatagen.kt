@@ -16,10 +16,11 @@ import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.PlannedChangesAwarePass
 import java.nio.file.Path
 
 /** Advance only the genuine Forge GlobalLootModifierProvider constructor and registration pair. */
-internal object Forge1192LootModifierDatagen : Forge1192DatagenSourcePass {
+internal object Forge1192LootModifierDatagen : Forge1192DatagenSourcePass, PlannedChangesAwarePass {
     override val name = "Forge 1.19.2 native loot modifier provider ownership"
     override val order = 28
     private const val pack = "net.minecraft.data.PackOutput"
@@ -55,7 +56,16 @@ internal object Forge1192LootModifierDatagen : Forge1192DatagenSourcePass {
             }
     }
 
-    override fun stage(root: Path, content: Map<Path, String>, publish: (Map<Path, String>) -> kotlin.Unit): PassResult {
+    override fun analyze(projectDir: Path, precedingResults: List<PassResult>): PassResult =
+        stage(projectDir, Forge1192DatagenSourcePass.readSources(projectDir), precedingResults, null)
+
+    override fun stage(root: Path, content: Map<Path, String>, publish: (Map<Path, String>) -> kotlin.Unit): PassResult =
+        stage(root, content, emptyList(), publish)
+
+    internal fun stage(
+        root: Path, content: Map<Path, String>, buildPlans: List<PassResult>,
+        publish: ((Map<Path, String>) -> kotlin.Unit)?
+    ): PassResult {
         val main = root.resolve("src/main/java")
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17))
         val units = linkedMapOf<Path, Unit>()
@@ -180,8 +190,9 @@ internal object Forge1192LootModifierDatagen : Forge1192DatagenSourcePass {
                         if (providers.size != 1 || arg.isVarArgs || !inferredWriter(p, superCall)) return reject(file, reason)
                         val closed = if (server != null || flag is NameExpr)
                             Forge1192DatagenOutputBinding.closedSingleOutput(
-                                root, p.ast, u.ast, creation, sdk, scope, requireNotNull(output), argUse)
-                        else Forge1192DatagenOutputBinding.closedInferredLauncher(root, p.ast, u.ast, creation, sdk) &&
+                                root, p.ast, u.ast, creation, sdk, scope, requireNotNull(output), argUse, buildPlans)
+                        else Forge1192DatagenOutputBinding.closedInferredLauncher(
+                            root, p.ast, u.ast, creation, sdk, buildPlans) &&
                             Forge1192DatagenOutputBinding.onlyInferredReads(u.ast, requireNotNull(output), listOf(argUse))
                         if (!closed) return reject(file, reason)
                     }
@@ -199,7 +210,7 @@ internal object Forge1192LootModifierDatagen : Forge1192DatagenSourcePass {
         // to an override. Check it even when another provider owns the last
         // use of the local, before publishing either side of the registration.
         val dispatch = Forge1192DatagenOutputBinding.outputConflict(root, providers.singleOrNull()?.name,
-            bindings.singleOrNull()?.unit?.ast)
+            bindings.singleOrNull()?.unit?.ast, buildPlans)
         if (dispatch != null) return reject(bindings.first().unit.path, "preserve generator dispatch: $dispatch")
         for ((u, grouped) in bindings.groupBy { it.unit }) {
             for ((_, output, argument, gen) in grouped) {
@@ -243,7 +254,7 @@ internal object Forge1192LootModifierDatagen : Forge1192DatagenSourcePass {
             if (parse(file, updated) == null) return reject(file, "generated Java parse")
             output[file] = updated
         }
-        publish(output)
+        publish?.invoke(output)
         return PassResult(name, changes)
     }
 }

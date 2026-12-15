@@ -44,16 +44,22 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
             Forge1192BuiltinTagsDatagen, Forge1192LootModifierDatagen).associate { it.name to it.order }
         val plans = precedingResults.filter { it.passName in earlier }
         if (plans.none { plan -> plan.changes.any { modern in raw[it.file].orEmpty() } })
-            return stage(projectDir, raw) {}
+            return stage(projectDir, raw, precedingResults) {}
         val phases = plans.map { earlier.getValue(it.passName) }
         val snapshot = if (phases == phases.sorted())
             Forge1192DatagenSourcePass.project(projectDir, raw, plans, precedingResults) else null
         if (snapshot == null)
             return PassResult(name, emptyList(), errors = listOf("Stale or overlapping native datagen plans before pack metadata"))
-        return stage(projectDir, snapshot) {}
+        return stage(projectDir, snapshot, precedingResults) {}
     }
 
-    override fun stage(root: Path, content: Map<Path, String>, publish: (Map<Path, String>) -> kotlin.Unit): PassResult {
+    override fun stage(root: Path, content: Map<Path, String>, publish: (Map<Path, String>) -> kotlin.Unit): PassResult =
+        stage(root, content, emptyList(), publish)
+
+    internal fun stage(
+        root: Path, content: Map<Path, String>, buildPlans: List<PassResult>,
+        publish: (Map<Path, String>) -> kotlin.Unit
+    ): PassResult {
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17))
         val outputs = linkedMapOf<Path, String>()
         val changes = mutableListOf<Change>()
@@ -289,7 +295,7 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
                         return reject("isolated terminal metadata block")
                 }
                 if (!isolated) return reject("isolated conditional metadata statements")
-                if (gen.nameAsString in generatedBindings || !closedOwner(root, cls))
+                if (gen.nameAsString in generatedBindings || !closedOwner(root, cls, buildPlans))
                     return reject("conditional metadata owners")
                 if (registrationBlock == null) lines[to - 1].removePrefix(indent) else null
             }
@@ -305,7 +311,7 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
                 return reject("unmigrated getPackOutput invocation")
             // Direct registrations can retain the author's name by moving only
             // the generated member. Require the same native owner proof first.
-            if (guard == null && (strictCall || gen.nameAsString in generatedBindings) && !closedOwner(root, cls))
+            if (guard == null && (strictCall || gen.nameAsString in generatedBindings) && !closedOwner(root, cls, buildPlans))
                 return reject(if (strictCall) "direct $bindingKind metadata owners" else "direct metadata capture owners")
             // A name before a dot can be a value even with a matching type
             // import. A static field access can still read a volatile receiver;
@@ -383,7 +389,7 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
                     return reject("exact unused output statement boundaries")
                 // Even a false gate originally followed the generator dereference.
                 // Do not expose the selector or construction to a changed dispatch.
-                Forge1192DatagenOutputBinding.outputConflict(root)?.let {
+                Forge1192DatagenOutputBinding.outputConflict(root, plans = buildPlans)?.let {
                     return reject("preserve generator dispatch: $it")
                 }
                 removed += declarationLine
@@ -406,7 +412,7 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
 
     private val generatedBindings = setOf("output", "dataFormat", "packDescription", "resourceFormat")
 
-    private fun closedOwner(root: Path, cls: ClassOrInterfaceDeclaration): Boolean {
+    private fun closedOwner(root: Path, cls: ClassOrInterfaceDeclaration, buildPlans: List<PassResult>): Boolean {
         if (cls.isInterface || cls.extendedTypes.isNotEmpty() || cls.implementedTypes.isNotEmpty()) return false
         val unit = cls.findCompilationUnit().orElse(null) ?: return false
         val pkg = unit.packageDeclaration.orElse(null)?.nameAsString ?: return false
@@ -419,7 +425,8 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
             unit.findAll(VariableDeclarator::class.java).any { it.nameAsString in reserved }) return false
         val sdk = owners + setOf("net.minecraft.data.DataProvider", "net.minecraft.data.CachedOutput",
             "com.google.gson.JsonObject", "com.mojang.bridge.game.PackType", "$pkg.Integer", "$pkg.String", "$pkg.Override")
-        return Forge1192DatagenOutputBinding.defaultLauncher(root) && Forge1192NativeOwnerCensus.conflict(root, sdk, closedJavaTree = true) == null
+        return Forge1192DatagenOutputBinding.defaultLauncher(root, buildPlans) &&
+            Forge1192NativeOwnerCensus.conflict(root, sdk, closedJavaTree = true) == null
     }
 
     // The typed, unconditional route may have ordinary project types called

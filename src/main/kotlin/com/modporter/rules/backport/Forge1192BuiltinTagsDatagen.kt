@@ -20,10 +20,11 @@ import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.PlannedChangesAwarePass
 import java.nio.file.Path
 
 /** Advance only the reviewed vanilla static-registry tag provider constructor/callback and Forge registration pair. */
-internal object Forge1192BuiltinTagsDatagen : Forge1192DatagenSourcePass {
+internal object Forge1192BuiltinTagsDatagen : Forge1192DatagenSourcePass, PlannedChangesAwarePass {
     override val name = "Forge 1.19.2 native built-in entity/fluid/sound tag provider ownership"
     override val order = 26
     private const val pack = "net.minecraft.data.PackOutput"
@@ -160,7 +161,7 @@ internal object Forge1192BuiltinTagsDatagen : Forge1192DatagenSourcePass {
     // One static entity and one static fluid provider; never fuse gates.
     // Preserve either two eager registrations with independent reads, or one
     // whole server arm containing both true calls. Never convert between them.
-    private fun sharedTagInputs(root: Path, group: List<Binding>): Boolean {
+    private fun sharedTagInputs(root: Path, group: List<Binding>, buildPlans: List<PassResult>): Boolean {
         if (group.size != 2) return false
         val (first, second) = group
         val u = first.unit
@@ -198,7 +199,7 @@ internal object Forge1192BuiltinTagsDatagen : Forge1192DatagenSourcePass {
             locals.singleOrNull { it.nameAsString == slot.nameAsString } ?: return false
         }
         if (helpers.first() !== helpers.last()) return false
-        return outputDispatch(root) == null
+        return Forge1192DatagenOutputBinding.outputConflict(root, plans = buildPlans) == null
     }
 
     // The single writer or shared pair proved all four inputs in this arm.
@@ -214,9 +215,16 @@ internal object Forge1192BuiltinTagsDatagen : Forge1192DatagenSourcePass {
     // Losing the early receiver check can move a helper observation ahead
     // of a null dereference. The output read can itself dispatch, too.
     // Check both edges, independently of the lookup getter below.
-    private fun outputDispatch(root: Path): String? = Forge1192DatagenOutputBinding.outputConflict(root)
+    override fun analyze(projectDir: Path, precedingResults: List<PassResult>): PassResult =
+        stage(projectDir, Forge1192DatagenSourcePass.readSources(projectDir), precedingResults, null)
 
-    override fun stage(root: Path, content: Map<Path, String>, publish: (Map<Path, String>) -> kotlin.Unit): PassResult {
+    override fun stage(root: Path, content: Map<Path, String>, publish: (Map<Path, String>) -> kotlin.Unit): PassResult =
+        stage(root, content, emptyList(), publish)
+
+    internal fun stage(
+        root: Path, content: Map<Path, String>, buildPlans: List<PassResult>,
+        publish: ((Map<Path, String>) -> kotlin.Unit)?
+    ): PassResult {
         val main = root.resolve("src/main/java")
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17))
         val units = linkedMapOf<Path, Unit>()
@@ -455,8 +463,10 @@ internal object Forge1192BuiltinTagsDatagen : Forge1192DatagenSourcePass {
                             fluidWriter, fluidTags, fluids) else writerOwners
                         val sdk = setOf(pack, generator, event, holder, future, helper) + members
                         val closed = if (inferred)
-                            Forge1192DatagenOutputBinding.closedInferredTagLauncher(root, p.ast, u.ast, creation, sdk, paired)
-                        else Forge1192DatagenOutputBinding.closedTypedTagArm(root, p.ast, u.ast, creation, sdk, paired)
+                            Forge1192DatagenOutputBinding.closedInferredTagLauncher(
+                                root, p.ast, u.ast, creation, sdk, paired, buildPlans)
+                        else Forge1192DatagenOutputBinding.closedTypedTagArm(
+                            root, p.ast, u.ast, creation, sdk, paired, buildPlans)
                         if ((!paired && providers.size != 1) || !inferredStaticWriter(p, superCall) || !closed ||
                             (paired && fluidWriter in writerOwners && !plainStaticEntries(p, entity = false)) ||
                             !onlyRemovedTypes(p, setOf("HolderLookup", "CompletableFuture", "PackOutput")) ||
@@ -499,7 +509,7 @@ internal object Forge1192BuiltinTagsDatagen : Forge1192DatagenSourcePass {
                 "PackOutput + per-provider HolderLookup", "DataGenerator + native static registry", Confidence.HIGH, "forge1192-builtin-tags")
         }
         if (bindings.size > 1 && bindings.any { it.output.type.isVarType || it.arm != null } &&
-            (!staticPair || !sharedTagInputs(root, bindings)))
+            (!staticPair || !sharedTagInputs(root, bindings, buildPlans)))
             return reject(bindings.first().unit.path, "one closed pair of tag writers sharing both locals")
         for ((u, grouped) in bindings.groupBy { it.unit }) {
             for ((_,out,_,argument,lookupArg,gen) in grouped) {
@@ -548,7 +558,7 @@ internal object Forge1192BuiltinTagsDatagen : Forge1192DatagenSourcePass {
                     // An inferred pair has already checked the same two edges.
                     if (bindings.size == 1) {
                         val dispatch = Forge1192DatagenOutputBinding.outputConflict(
-                            root, providers.singleOrNull()?.name, u.ast)
+                            root, providers.singleOrNull()?.name, u.ast, buildPlans)
                         if (dispatch != null) return reject(u.path, "preserve generator dispatch: $dispatch")
                     }
                     val declaration = out.parentNode.orElse(null)?.parentNode?.orElse(null) as? ExpressionStmt
@@ -563,7 +573,7 @@ internal object Forge1192BuiltinTagsDatagen : Forge1192DatagenSourcePass {
                 if (Forge1192DatagenOutputBinding.onlyPlainReads(u.ast, out.nameAsString, uses.size) &&
                     u.ast.findAll(ClassOrInterfaceType::class.java).count { it.nameAsString == "PackOutput" } == 1) {
                     val dispatch = Forge1192DatagenOutputBinding.outputConflict(
-                        root, providers.singleOrNull()?.name, bindings.singleOrNull()?.unit?.ast)
+                        root, providers.singleOrNull()?.name, bindings.singleOrNull()?.unit?.ast, buildPlans)
                     if (dispatch != null) return reject(u.path, "preserve generator dispatch: $dispatch")
                     val declaration = out.parentNode.orElse(null)?.parentNode?.orElse(null) as? ExpressionStmt
                         ?: return reject(u.path, "exact PackOutput declaration")
@@ -583,7 +593,7 @@ internal object Forge1192BuiltinTagsDatagen : Forge1192DatagenSourcePass {
             if (parse(file, updated) == null) return reject(file, "generated Java parse")
             output[file] = updated
         }
-        publish(output)
+        publish?.invoke(output)
         return PassResult(name, changes)
     }
 }

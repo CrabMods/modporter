@@ -135,9 +135,9 @@ internal object Forge1192DatagenOutputBinding {
 
     fun closedInferredTagLauncher(
         root: Path, provider: CompilationUnit, launcher: CompilationUnit, creation: ObjectCreationExpr, sdk: Set<String>,
-        pair: Boolean
+        pair: Boolean, plans: List<PassResult>
     ): Boolean = closedInferredLauncher(root, provider, launcher, creation, sdk, allowServerGate = true,
-        includeTests = true, tagPair = pair)
+        includeTests = true, tagPair = pair, plans = plans)
 
     // A primitive decision preceding the output read stays in its original
     // slot on either side of getGenerator(). It is the actual argument, not
@@ -183,14 +183,15 @@ internal object Forge1192DatagenOutputBinding {
     // Prove the exact output consumer even on the explicitly typed route.
     fun closedSingleOutput(
         root: Path, provider: CompilationUnit, launcher: CompilationUnit, creation: ObjectCreationExpr,
-        sdk: Set<String>, body: BlockStmt, output: VariableDeclarator, argument: NameExpr
+        sdk: Set<String>, body: BlockStmt, output: VariableDeclarator, argument: NameExpr,
+        plans: List<PassResult>
     ): Boolean {
         val host = launcher.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
         val serverArm = body.parentNode.orElse(null) is IfStmt
         if (host.members.size != 1 || body.statements.size != (if (serverArm) 3 else 4) ||
             !onlyTagOutputReads(launcher, output, listOf(argument))) return false
         return closedInferredLauncher(root, provider, launcher, creation, sdk,
-            allowServerGate = serverArm, typedArm = !output.type.isVarType, capturedBody = body)
+            allowServerGate = serverArm, typedArm = !output.type.isVarType, capturedBody = body, plans = plans)
     }
 
     // Preserve the original call and construction under the very same guard.
@@ -804,9 +805,9 @@ internal object Forge1192DatagenOutputBinding {
 
     fun closedTypedTagArm(
         root: Path, provider: CompilationUnit, launcher: CompilationUnit, creation: ObjectCreationExpr, sdk: Set<String>,
-        pair: Boolean
+        pair: Boolean, plans: List<PassResult>
     ): Boolean = closedInferredLauncher(root, provider, launcher, creation, sdk,
-        allowServerGate = true, typedArm = true, tagPair = pair)
+        allowServerGate = true, typedArm = true, tagPair = pair, plans = plans)
 
     private fun closedInferredLauncher(
         root: Path, provider: CompilationUnit, launcher: CompilationUnit, creation: ObjectCreationExpr,

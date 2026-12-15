@@ -10709,4 +10709,144 @@ class Forge1192DatagenOutputBindingTest {
         assertEquals(plan, Forge1192GradlePins.apply(root))
         assertEquals(pass.analyze(root), pass.apply(root))
     }
+
+    // The Gradle pass proves its own afterimage; dry-run must see it without
+    // creating or editing the build files, just as later Java passes see it.
+    private fun projectedServerBuild(
+        owner: Pass, changes: Int, crlf: Boolean = false, secondary: Boolean = false
+    ) {
+        val build = legacyClientBuild(if (secondary) "\nsourceSets.main.java.srcDir 'extra/java'\n" else "", crlf)
+        val files = listOf(build, root.resolve("gradle.properties"), root.resolve("gradle/wrapper/gradle-wrapper.properties"))
+        val layout = files.associateWith { it.readText() }
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val phases = listOf(Forge1192GradlePins, Forge1192ModelProvidersDatagen, Forge1192SoundDefinitionsDatagen,
+            Forge1192BuiltinTagsDatagen, Forge1192LootModifierDatagen, Forge1192PackMetadata, Forge1192DataProviders)
+        val dry = Pipeline(phases, dryRun = true).run(root)
+        val result = dry.passResults.single { it.passName == owner.name }
+        assertEquals(1, dry.passResults.first().changes.count { it.ruleId == "forge1192-gradle-legacy-classpath" })
+        if (secondary) {
+            assertTrue(result.errorCount > 0)
+            assertEquals(0, dry.passResults.drop(1).sumOf { it.changeCount })
+        } else {
+            assertEquals(0, dry.totalErrors, dry.toString())
+            assertEquals(changes, result.changeCount)
+            assertEquals(changes, dry.passResults.drop(1).sumOf { it.changeCount })
+        }
+        assertEquals(0, dry.totalSkipped)
+        val projected = Forge1192DatagenSourcePass.project(root, before, dry.passResults)
+        assertEquals(layout, files.associateWith { it.readText() })
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(dry.passResults, Pipeline(phases).run(root).passResults)
+        assertTrue(!build.readText().contains("buildscript"))
+        assertEquals(projected, Forge1192DatagenSourcePass.readSources(root))
+        if (secondary) assertEquals(before, projected)
+    }
+
+    @Test fun inferredFluidTagsSeeTheValidatedRootAfterAnApprovedBuildEdit() {
+        fluidWriter()
+        java("Register", shortFluid)
+        projectedServerBuild(Forge1192BuiltinTagsDatagen, 2)
+    }
+
+    @Test fun typedConditionalTagsSeeTheExactPlannedBuildWithoutMovingTheirGuard() {
+        java("AmbientTags", ambientWriter)
+        java("Register", wholeServerArm(ambientLauncher(typedFluid)))
+        projectedServerBuild(Forge1192BuiltinTagsDatagen, 2, crlf = true)
+    }
+
+    @Test fun savedTagDecisionCanReplayThePlannedJavaOutput() {
+        fluidWriter()
+        java("Register", sampledServer(wholeServerArm(shortFluid)))
+        projectedServerBuild(Forge1192BuiltinTagsDatagen, 2)
+    }
+
+    @Test fun inferredTagPairCanUseTheSharedSourceProof() {
+        fluidWriter()
+        java("AmbientTags", ambientWriter)
+        java("Register", oneTagPairGate(twoTagRegistrations(inferredPair, true)))
+        projectedServerBuild(Forge1192BuiltinTagsDatagen, 4)
+    }
+
+    @Test fun lootCanValidateItsPlannedOutputOnTypedRoots() {
+        ledger()
+        java("Register", lootLauncher)
+        projectedServerBuild(Forge1192LootModifierDatagen, 2)
+    }
+
+    @Test fun inferredLootCanValidateThePlannedOutputBeforeARealGuard() {
+        ledger()
+        java("Register", wholeLoot(inferredClient(lootLauncher)))
+        projectedServerBuild(Forge1192LootModifierDatagen, 2, crlf = true)
+    }
+
+    @Test fun sampledLootSeesTheSameDeclarationBeforeAndAfterApplyingTheBuildPlan() {
+        ledger()
+        java("Register", sampledLoot(inferredClient(lootLauncher)))
+        projectedServerBuild(Forge1192LootModifierDatagen, 2)
+    }
+
+    @Test fun guardedMetadataCanValidateTheJavaRootFromAnEarlierPass() {
+        java("Register", guarded())
+        projectedServerBuild(Forge1192PackMetadata, 1)
+    }
+
+    @Test fun inferredMetadataValidatesItsOwnerBeforeAcceptingTheProjectedBuild() {
+        java("Register", inferredMetadata(guarded()))
+        projectedServerBuild(Forge1192PackMetadata, 1, crlf = true)
+    }
+
+    @Test fun savedMetadataKeepsItsReadUnderOneVerifiedBuildPlan() {
+        java("Register", sampledMetadata())
+        projectedServerBuild(Forge1192PackMetadata, 1)
+    }
+
+    @Test fun aSecondSourceRootStillBlocksTagProjection() {
+        fluidWriter()
+        java("Register", shortFluid)
+        projectedServerBuild(Forge1192BuiltinTagsDatagen, 2, secondary = true)
+    }
+
+    @Test fun aSecondSourceRootStillBlocksLootProjection() {
+        ledger()
+        java("Register", lootLauncher)
+        projectedServerBuild(Forge1192LootModifierDatagen, 2, secondary = true)
+    }
+
+    @Test fun aSecondSourceRootStillBlocksMetadataProjection() {
+        java("Register", guarded())
+        projectedServerBuild(Forge1192PackMetadata, 1, secondary = true)
+    }
+
+    @Test fun duplicateBuildPlansDoNotSatisfyTheTagProof() {
+        fluidWriter()
+        java("Register", wholeServerArm(shortFluid))
+        legacyClientBuild()
+        val pass = Forge1192BuiltinTagsDatagen
+        val plan = Forge1192GradlePins.analyze(root)
+        assertEquals(2, pass.analyze(root, listOf(plan)).changeCount)
+        assertTrue(pass.analyze(root).errorCount > 0)
+        assertEquals(pass.analyze(root), pass.analyze(root, listOf(plan, plan)))
+    }
+
+    @Test fun recheckingLootDoesNotTrustAPlanWithAnOmittedEdit() {
+        ledger()
+        java("Register", wholeLoot())
+        legacyClientBuild()
+        val pass = Forge1192LootModifierDatagen
+        val plan = Forge1192GradlePins.analyze(root)
+        assertEquals(2, pass.analyze(root, listOf(plan)).changeCount)
+        assertTrue(pass.analyze(root).errorCount > 0)
+        assertEquals(pass.analyze(root), pass.analyze(root, listOf(plan.copy(changes = plan.changes.drop(1)))))
+    }
+
+    @Test fun metadataReplayStillChecksTheActualWrapper() {
+        java("Register", inferredMetadata(guarded()))
+        legacyClientBuild()
+        val pass = Forge1192PackMetadata
+        val plan = Forge1192GradlePins.analyze(root)
+        assertEquals(1, pass.analyze(root, listOf(plan)).changeCount)
+        root.resolve("gradle/wrapper/gradle-wrapper.properties").writeText("notTheDistributionUrl=unknown\n")
+        assertTrue(pass.analyze(root).errorCount > 0)
+        assertEquals(pass.analyze(root), pass.analyze(root, listOf(plan)))
+    }
 }

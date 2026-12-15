@@ -30,6 +30,9 @@ internal interface Forge1192DatagenSourcePass : Pass {
         ): PassResult = when (owner) {
             Forge1192ModelProvidersDatagen -> Forge1192ModelProvidersDatagen.stage(root, current, buildPlans, publish)
             Forge1192SoundDefinitionsDatagen -> Forge1192SoundDefinitionsDatagen.stage(root, current, buildPlans, publish)
+            Forge1192BuiltinTagsDatagen -> Forge1192BuiltinTagsDatagen.stage(root, current, buildPlans, publish)
+            Forge1192LootModifierDatagen -> Forge1192LootModifierDatagen.stage(root, current, buildPlans, publish)
+            Forge1192PackMetadata -> Forge1192PackMetadata.stage(root, current, buildPlans, publish)
             else -> owner.stage(root, current, publish)
         }
 
