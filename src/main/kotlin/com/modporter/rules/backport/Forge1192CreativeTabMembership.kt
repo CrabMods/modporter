@@ -66,7 +66,9 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
             val classes = sources.flatMap { src ->
                 src.body.types.filterIsInstance<ClassOrInterfaceDeclaration>().map { OwnedClass(src.body, it) }
             }.groupBy { ownerFqn(it.unit, it.node.nameAsString) }
-            fun owned(fqn: String) = classes[fqn]?.singleOrNull()
+            fun owned(fqn: String) = classes[fqn]?.singleOrNull()?.also { item ->
+                checkCreativeTabDispatch(item, classes)
+            }
             // A plan removes its subscriber from the parsed unit. Capture references
             // from the original graph before planning even the first file.
             val arrays = mutableListOf<NameExpr>()
@@ -119,6 +121,33 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
         val imports = unit.imports.filter { !it.isAsterisk && !it.isStatic && it.name.identifier == type }
         require(imports.size <= 1) { "Ambiguous constructor owner: $type" }
         return imports.singleOrNull()?.nameAsString ?: ownerFqn(unit, type)
+    }
+
+    // Forge 43.5 calls getCreativeTabs before the category fallback in
+    // Item.allowedIn. A covariant getter can still intercept the call, and a
+    // second interface default conflicts even without a class override.
+    // The separate recipe-category proof doesn't transfer a subscriber.
+    private fun checkCreativeTabDispatch(item: OwnedClass, classes: Map<String, List<OwnedClass>>) {
+        val pending = ArrayDeque<OwnedClass>()
+        val seen = mutableSetOf<String>()
+        pending.add(item)
+        while (pending.isNotEmpty()) {
+            val owner = pending.removeFirst()
+            val type = owner.node
+            require(type.methods.none { method ->
+                method.nameAsString == "getCreativeTabs" && method.parameters.isEmpty() &&
+                    (!type.isInterface || !method.isStatic && !method.isPrivate)
+            }) { "Item may override native creative tab collection behavior" }
+
+            val contracts = if (type.isInterface) type.extendedTypes else type.implementedTypes
+            for (contract in contracts) {
+                val name = fqn(owner.unit, contract.nameWithScope)
+                if (!seen.add(name)) continue
+                val parent = classes[name]?.singleOrNull()
+                require(parent != null && parent.node.isInterface) { "Unproved creative item interface $name" }
+                pending.add(parent)
+            }
+        }
     }
 
     private fun allowedForward(prop: Expression, param: String): Boolean {

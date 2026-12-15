@@ -336,4 +336,155 @@ class Forge1192CreativeTabMembershipTest {
             assertEquals(text, source.readText())
         }
     }
+
+    private fun tabHook(declaration: String) = observedShape
+        .replace(
+            "import net.minecraft.world.item.Item;",
+            "import net.minecraft.world.item.Item;\nimport net.minecraft.world.item.CreativeModeTab;"
+        )
+        .replace("class Ours extends Item {", "class Ours extends Item {\n    $declaration")
+
+    private fun acceptsTabPeer(text: String, retained: String) {
+        setup(text)
+        val dry = Forge1192CreativeTabMembership.analyze(project)
+        assertTrue(dry.errors.isEmpty() && dry.changes.size == 3, dry.toString())
+        assertEquals(text, source.readText())
+        assertEquals(dry, Forge1192CreativeTabMembership.apply(project))
+        val output = source.readText()
+        assertTrue(retained in output && "new Ours(props().tab(CreativeModeTab.TAB_TOOLS))" in output, output)
+        assertTrue("BuildCreativeModeTabContentsEvent" !in output && "event.accept(" !in output, output)
+    }
+
+    @Test fun aNativeTabCollectionHookIsNotANeutralFluentProperty() {
+        rejects(tabHook("public java.util.Collection<CreativeModeTab> getCreativeTabs() { return null; }"))
+    }
+
+    @Test fun aCovariantTabCollectionCanStillInterceptTheNativeCall() {
+        rejects(tabHook("public java.util.List<CreativeModeTab> getCreativeTabs() { return java.util.List.of(); }"))
+    }
+
+    @Test fun aNonCollectionHookIsAlsoIncompatibleWithTheNativeSignature() {
+        rejects(tabHook("public String getCreativeTabs() { return \"labels\"; }"))
+    }
+
+    @Test fun aTabHookOnTheSuperConstructorPathCanHaveObservableEffects() {
+        val original = tabHook("").replace("extends Item {", "extends Earlier {")
+        rejects(original + "\n" + """
+
+            class Earlier extends Item {
+                Earlier(Properties init) { super(init); }
+                int reads;
+                public java.util.Collection<CreativeModeTab> getCreativeTabs() {
+                    reads++;
+                    return java.util.List.of();
+                }
+            }
+        """.trimIndent())
+    }
+
+    @Test fun aSameNamedOverloadDoesNotOverrideTheNativeGetter() {
+        val overload = "public int getCreativeTabs(int year) { return year; }"
+        acceptsTabPeer(tabHook(overload), overload)
+    }
+
+    @Test fun anUnrelatedItemIsNotPartOfTheTransferredRegistration() {
+        val other = "public java.util.Collection<CreativeModeTab> getCreativeTabs() { return null; }"
+        val peer = "class Unregistered extends Item { Unregistered(Properties p) { super(p); } $other }"
+        acceptsTabPeer(tabHook("") + "\n$peer", other)
+    }
+
+    @Test fun aNestedClassDoesNotOverrideTheRegisteredItemGetter() {
+        val nested = "static class Helper { String getCreativeTabs() { return \"local\"; } }"
+        acceptsTabPeer(tabHook(nested), nested)
+    }
+
+    @Test fun aFixedRecipeCategoryDoesNotNeedToTransferASubscriber() {
+        val parser = com.github.javaparser.JavaParser()
+        val registry = parser.parse("""
+            package demo;
+            import net.minecraft.world.item.Item;
+            import net.minecraft.world.item.CreativeModeTab;
+            import net.minecraftforge.registries.DeferredRegister;
+            import net.minecraftforge.registries.ForgeRegistries;
+            import net.minecraftforge.registries.RegistryObject;
+            class Catalog {
+                static final DeferredRegister<Item> ITEMS = DeferredRegister.create(ForgeRegistries.ITEMS, "demo");
+                static final RegistryObject<Item> PAPER = ITEMS.register("paper",
+                    () -> new Paper(new Item.Properties().tab(CreativeModeTab.TAB_MATERIALS)));
+            }
+        """.trimIndent()).result.orElseThrow()
+        val item = parser.parse("""
+            package demo;
+            import net.minecraft.world.item.Item;
+            import net.minecraft.world.item.CreativeModeTab;
+            class Paper extends Item {
+                Paper(Properties init) { super(init); }
+                public java.util.Collection<CreativeModeTab> getCreativeTabs() { return java.util.List.of(); }
+            }
+        """.trimIndent()).result.orElseThrow()
+        val proof = Forge1192CreativeTabMembership.nativeResults(listOf(registry, item), registry, setOf("PAPER"), "\"demo\"")
+        assertEquals(mapOf("PAPER" to "paper"), proof)
+    }
+
+    private val tabContract =
+        "default java.util.Collection<CreativeModeTab> getCreativeTabs() { return java.util.List.of(); }"
+
+    private fun implementsTab(name: String, declarations: String) =
+        tabHook("").replace("Ours extends Item", "Ours extends Item implements $name") + "\n$declarations"
+
+    @Test fun anotherDefaultInterfaceCanConflictWithTheTargetForgeItem() {
+        rejects(implementsTab("Tabs", "interface Tabs { $tabContract }"))
+    }
+
+    @Test fun aParentItemCanInheritTheConflictingDefaultIndirectly() {
+        val child = tabHook("").replace("Ours extends Item", "Ours extends Earlier")
+        rejects(child + "\n" + """
+            class Earlier extends Item implements Labels {
+                Earlier(Properties init) { super(init); }
+            }
+            interface Labels extends Tabs {}
+            interface Tabs { $tabContract }
+        """.trimIndent())
+    }
+
+    @Test fun anImportedInterfaceResolvesItsOwnPackageBeforeCheckingSuperinterfaces() {
+        val peer = project.resolve("src/main/java/paper/Marker.java")
+        peer.parent.createDirectories()
+        peer.writeText("""
+            package paper;
+            import net.minecraft.world.item.CreativeModeTab;
+            public interface Marker extends Tabs {}
+            interface Tabs { $tabContract }
+        """.trimIndent())
+        val registry = implementsTab("Marker", "interface Tabs {}")
+        rejects(registry.replace("package demo;", "package demo;\nimport paper.Marker;"))
+    }
+
+    @Test fun unknownInterfaceParentsCannotCertifyTheNativeTabDispatch() {
+        rejects(implementsTab("Marker", "interface Marker extends missing.Base {}"))
+    }
+
+    @Test fun aQualifiedMarkerWithTheSameSimpleNameAsAPeerDoesNotConflict() {
+        val peer = project.resolve("src/main/java/paper/Tabs.java")
+        peer.parent.createDirectories()
+        peer.writeText("package paper; public interface Tabs {}")
+        val registry = implementsTab("paper.Tabs", "interface Tabs { $tabContract }")
+        acceptsTabPeer(registry, "implements paper.Tabs")
+    }
+
+    @Test fun staticAndPrivateInterfaceHelpersAreNotInheritedByTheItem() {
+        val static = "interface A { static int getCreativeTabs() { return 1; } }"
+        val privateHelper = "interface B { private int getCreativeTabs() { return 2; } }"
+        acceptsTabPeer(implementsTab("A, B", "$static\n$privateHelper"), privateHelper)
+    }
+
+    @Test fun anInheritedOverloadDoesNotSupplyTheNativeNoArgMethod() {
+        val overload = "default int getCreativeTabs(int year) { return year; }"
+        acceptsTabPeer(implementsTab("Tabs", "interface Tabs { $overload }"), overload)
+    }
+
+    @Test fun aDiamondOfPlainMarkerInterfacesCanStillTransferMembership() {
+        val markers = "interface Left extends Shared {} interface Right extends Shared {} interface Shared {}"
+        acceptsTabPeer(implementsTab("Left, Right", markers), "implements Left, Right")
+    }
 }
