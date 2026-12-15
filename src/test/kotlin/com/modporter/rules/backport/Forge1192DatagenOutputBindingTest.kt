@@ -10070,4 +10070,115 @@ class Forge1192DatagenOutputBindingTest {
         inferredBlocked(input.replace("event.getLookupProvider()", "java.util.Objects.requireNonNull(event).getLookupProvider()"),
             Forge1192BuiltinTagsDatagen)
     }
+
+    private fun comparedServerTag(
+        source: String, predicate: String, entity: Boolean, paired: Boolean = false
+    ) {
+        val control = if (paired) guardedTagPair(source, true) else moveWholeServerArm(source, entity)
+        if (entity || paired) java("AmbientTags", ambientWriter)
+        if (!entity || paired) fluidWriter()
+        val launcher = if (paired) oneTagPairGate(twoTagRegistrations(source, true))
+            else wholeServerArm(if (entity) ambientLauncher(source) else source)
+        fun compared(text: String) = text.replace("if (event.includeServer())", "if ($predicate)")
+        val file = java("Register", compared(launcher))
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val passes = listOf(Forge1192BuiltinTagsDatagen, Forge1192DataProviders)
+        val dry = Pipeline(passes, dryRun = true).run(root)
+        assertEquals(listOf(if (paired) 4 else 2, 0), dry.passResults.map { it.changeCount }, dry.toString())
+        assertEquals(0, dry.totalErrors)
+        assertEquals(0, dry.totalSkipped)
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(dry.passResults, Pipeline(passes).run(root).passResults)
+        val expected = compared(control.getValue(file))
+        assertEquals(1, expected.lines().count { "event.includeServer()" in it })
+        assertTrue(expected.indexOf("if ($predicate)") in 0 until expected.indexOf("event.getGenerator()"))
+        assertEquals(control + (file to expected), Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(0, Pipeline(passes, dryRun = true).run(root).totalChanges)
+    }
+
+    @Test fun groupedEventConditionKeepsEveryDelimiterInTheEntityArm() {
+        comparedServerTag(typedFluid, "(((event.includeServer())))", true)
+    }
+
+    @Test fun explicitTrueComparisonStillEvaluatesTheEventOnce() {
+        comparedServerTag(inferredPair, "event.includeServer() == true", true)
+    }
+
+    @Test fun literalFirstComparisonKeepsTheOriginalFluidGuardComment() {
+        comparedServerTag(typedFluid, "true /* server */ == (event.includeServer())", false)
+    }
+
+    @Test fun comparisonAgainstFalseKeepsTheEntireFluidArm() {
+        comparedServerTag(inferredPair, "event.includeServer()!=false", false)
+    }
+
+    @Test fun oneComparedConditionCanControlBothTagWriters() {
+        comparedServerTag(inferredPair, "((false) != (event.includeServer()))", true, paired = true)
+    }
+
+    @Test fun aComparedLedgerConditionCanStartWithTheFalseLiteral() {
+        moveLoot(wholeLoot().replace("request.includeServer()", "(false) != request.includeServer()"))
+    }
+
+    @Test fun aComparedLedgerRetainsItsNestedPredicateAndBothVarSlots() {
+        val launcher = inferInputs(inferredClient(lootLauncher), true, false)
+        moveLoot(wholeLoot(launcher).replace("request.includeServer()", "((request.includeServer()) == (true))"))
+    }
+
+    @Test fun invertedComparisonsDoNotAuthorizeAnEntityWriter() {
+        rejectWholeArm { text ->
+            listOf("false == event.includeServer()", "event.includeServer() != (true)").map {
+                text.replace("event.includeServer()", it)
+            }
+        }
+    }
+
+    @Test fun aBooleanFieldIsNotThePrimitiveGuardLiteral() {
+        rejectWholeArm { listOf(it.replace("event.includeServer()", "event.includeServer() == Boolean.TRUE")) }
+    }
+
+    @Test fun aSecondEventReadIsNotDiscardedAsAConstant() {
+        rejectWholeArm { listOf(it.replace("event.includeServer()", "event.includeServer() == event.includeClient()")) }
+    }
+
+    @Test fun comparingAnotherEventOrSelectorDoesNotProveTheServerEdge() {
+        rejectWholeArm { text ->
+            listOf("other.includeServer() == true", "true == event.includeClient()").map {
+                text.replace("event.includeServer()", it)
+            }
+        }
+    }
+
+    @Test fun aCompoundLedgerConditionCannotBorrowTheLiteralProof() {
+        ledger()
+        val old = wholeLoot()
+        val condition = "request.includeServer() && request.includeClient()"
+        inferredBlocked(old.replace("request.includeServer()", condition), Forge1192LootModifierDatagen)
+    }
+
+    @Test fun aComparedGuardStillRejectsAnyAlternateBranch() {
+        ledger()
+        val input = wholeLoot().replace("request.includeServer()", "true == request.includeServer()")
+            .replace("\n        }\n", "\n        } else { System.out.println(\"other\"); }\n")
+        inferredBlocked(input, Forge1192LootModifierDatagen)
+    }
+
+    @Test fun aComparedArmStillNeedsUnconditionalRegistrations() {
+        holdTagArm { text ->
+            text.replace("event.includeServer()", "event.includeServer() == true")
+                .replaceFirst("gen.addProvider(true,", "gen.addProvider(false,")
+        }
+    }
+
+    @Test fun aComparedArmCannotConcealAnObservedLookup() {
+        val input = wholeServerArm(inferredPair).replace("event.includeServer()", "event.includeServer() == true")
+        observedLookup(input, measuredEvent)
+    }
+
+    @Test fun literalComparisonCannotConsumeAnAdditionalLedgerOutputReader() {
+        ledger()
+        val text = wholeLoot(inferredClient(lootLauncher)).replace("request.includeServer()", "false != request.includeServer()")
+        val other = "java.util.function.Supplier<String> retained = pack::toString;"
+        inferredBlocked(withReference(text, other), Forge1192LootModifierDatagen)
+    }
 }

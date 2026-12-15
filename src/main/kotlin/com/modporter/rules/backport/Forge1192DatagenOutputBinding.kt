@@ -14,6 +14,7 @@ import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AnnotationExpr
 import com.github.javaparser.ast.expr.AssignExpr
+import com.github.javaparser.ast.expr.BinaryExpr
 import com.github.javaparser.ast.expr.CastExpr
 import com.github.javaparser.ast.expr.ConditionalExpr
 import com.github.javaparser.ast.expr.Expression
@@ -221,14 +222,39 @@ internal object Forge1192DatagenOutputBinding {
         return ClientDecision(line, gate)
     }
 
+    // Recognize only the positive edge of a whole server arm. Never simplify
+    // the actual predicate: grouping, comments and evaluation stay in place.
+    private fun positiveServerTest(condition: Expression): MethodCallExpr? {
+        fun inner(expression: Expression): Expression {
+            var value = expression
+            while (value.isEnclosedExpr) value = value.asEnclosedExpr().inner
+            return value
+        }
+        val binary = inner(condition)
+        if (binary !is BinaryExpr) return binary as? MethodCallExpr
+        val truth = when {
+            binary.operator == BinaryExpr.Operator.EQUALS -> true
+            binary.operator == BinaryExpr.Operator.NOT_EQUALS -> false
+            else -> return null
+        }
+        val left = inner(binary.left)
+        val right = inner(binary.right)
+        return when {
+            left.isBooleanLiteralExpr && left.asBooleanLiteralExpr().value == truth -> right as? MethodCallExpr
+            right.isBooleanLiteralExpr && right.asBooleanLiteralExpr().value == truth -> left as? MethodCallExpr
+            else -> null
+        }
+    }
+
     private fun exactIncludeArm(
         method: MethodDeclaration, arm: Node, call: MethodCallExpr, selector: String,
-        allowSaved: Boolean = selector == "includeClient"
+        allowSaved: Boolean = selector == "includeClient", wholeServer: Boolean = false
     ): Boolean {
         val body = method.body.orElse(null) ?: return false
         val event = method.parameters.singleOrNull()?.takeIf { it.typeAsString == "GatherDataEvent" } ?: return false
         val branch = arm.parentNode.orElse(null) as? IfStmt ?: return false
         val gate = branch.condition as? MethodCallExpr
+            ?: (if (wholeServer) positiveServerTest(branch.condition) else null)
             ?: (if (allowSaved) savedIncludeCondition(body, branch)?.gate else null)
             ?: return false
         val flag = call.arguments.firstOrNull() ?: return false
@@ -736,7 +762,8 @@ internal object Forge1192DatagenOutputBinding {
         for (statement in statements.drop(inputs)) {
             val registration = (statement as? ExpressionStmt)?.expression as? MethodCallExpr ?: return null
             if (registration.nameAsString != "addProvider" || registration.arguments.size != 2 ||
-                !exactIncludeArm(method, arm, registration, "includeServer", allowSaved = saved)) return null
+                !exactIncludeArm(method, arm, registration, "includeServer", allowSaved = saved, wholeServer = true))
+                return null
             if (registration === call) selected = true
         }
         if (!selected) return null
