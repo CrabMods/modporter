@@ -371,6 +371,7 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
         val directBlockPathHooks = ForgeDirectBlockPathHooks.select(context, options.forwardOutput(), claimed = !ordinary)
         val bakedModelReads = ForgeBakedModelReads.select(context, options.forwardOutput(), claimed = !ordinary)
         val screenPostObservations = ForgeScreenPostObservations.select(context, options.forwardOutput(), claimed = !ordinary)
+        val staticCraftRemainder = ForgeStaticCraftRemainder.select(context, options.forwardOutput(), claimed = !ordinary)
         return selectedProfiles + listOfNotNull(workspace?.preflight, workspace, mixedPack?.preflight, mixedPack ?: PlainLanguagePackMetadata(
             requireNotNull(context.source.resourcePackFormat),
             requireNotNull(context.target.resourcePackFormat),
@@ -381,6 +382,7 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
         ).forOutput(options.portOutput), chatFactories, BlockTickRandomSource().forOutput(options.portOutput), legacyMissingMappings, legacyRegistryAliases,
             ordinaryRecipeCalls, stackReads, bucketReads, capabilityQueries, particleFactories, tooltipPlayerReads, blockColorCallbacks,
             localModelReads, itemEnchantments, directBlockPathHooks, bakedModelReads, screenPostObservations,
+            staticCraftRemainder,
             if (nativeSchedule) ForgeEventAccessors.withDataLifecycle(entityJoin != null, blockPlace != null, placeDryReceipt,
                 livingDeath != null, tracking != null, finalDamage != null, playerTransitions != null, interactionOwner)
             else if (entityJoin == null && blockPlace == null && livingDeath == null && tracking == null && finalDamage == null && playerTransitions == null && !interactionOwner)
