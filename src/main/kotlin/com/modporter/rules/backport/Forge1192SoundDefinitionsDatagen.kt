@@ -189,10 +189,10 @@ internal object Forge1192SoundDefinitionsDatagen : Forge1192DatagenSourcePass, P
                         else -> Forge1192DatagenOutputBinding.stable(contained, creation, generatorDecl, output, helperDecl)
                     }
                     if (!stable) return Forge1192DatagenOutputBinding.refuse(name, "forge1192-sound-definitions-provider", file, creation)
-                    if (Forge1192DatagenOutputBinding.referencesOutputGetter(contained, gen, u.import(generator) != null))
+                    if (Forge1192DatagenOutputBinding.referencesOutputGetter(root, contained, gen, u.import(generator) != null))
                         return reject(file, "unmigrated getPackOutput method reference")
                     if (!inferred && Forge1192DatagenOutputBinding.extraOutputInvocation(
-                            contained, requireNotNull(generatorDecl), requireNotNull(output), body))
+                            root, contained, requireNotNull(generatorDecl), requireNotNull(output), body))
                         return reject(file, "unmigrated getPackOutput invocation")
                     if (arm != null) {
                         if (providers.size != 1 || !superCall.arguments[1].isStringLiteralExpr ||

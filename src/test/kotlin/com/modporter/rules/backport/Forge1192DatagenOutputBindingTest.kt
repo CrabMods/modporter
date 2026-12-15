@@ -7679,8 +7679,9 @@ class Forge1192DatagenOutputBindingTest {
         return text.replace(getter, "$observation\n        $getter")
     }
 
-    private fun heldQualifiedObservation(observation: String, reference: Boolean) {
-        val original = argumentMetadata()
+    private fun heldQualifiedObservation(observation: String, reference: Boolean, importedObjects: Boolean = false) {
+        val original = if (importedObjects) argumentMetadata().replace("import java.util.Map;",
+            "import java.util.Map;\nimport java.util.Objects;") else argumentMetadata()
         val kind = if (reference) "method reference" else "invocation"
         for (text in listOf(original, inlineVersionMap(original))) {
             val input = withQualifiedObservation(text, observation)
@@ -7763,5 +7764,236 @@ class Forge1192DatagenOutputBindingTest {
     @Test fun aQualifiedProjectEventDoesNotIdentifyTheNativeGenerator() {
         val prefix = "Object selected = new Register(); final var checked = (sample.Register) selected;"
         checkTypedGetter(withReference(peerGeneratorGroup, "$prefix $checkedRead $checkedReference"), false)
+    }
+
+    private val checkedCopy = "final var mirror = java.util.Objects.requireNonNull(gen);"
+    private val importedCopy = checkedCopy.replace("java.util.Objects", "Objects")
+
+    @Test fun anInferredNullCheckedGeneratorRetainsTheNativeCall() {
+        heldQualifiedObservation("$checkedCopy $aliasRead", false)
+    }
+
+    @Test fun anInferredNullCheckedGeneratorRetainsTheNativeReference() {
+        heldQualifiedObservation("$checkedCopy $aliasRef", true)
+    }
+
+    @Test fun aJdkSingleTypeImportIdentifiesTheCheckedGeneratorInvocation() {
+        heldQualifiedObservation("$importedCopy $aliasRead", false, importedObjects = true)
+    }
+
+    @Test fun aJdkSingleTypeImportIdentifiesTheCheckedGeneratorReference() {
+        heldQualifiedObservation("$importedCopy $aliasRef", true, importedObjects = true)
+    }
+
+    @Test fun aCheckedLocalCanCopyAnEarlierGeneratorInASmallerScope() {
+        val prefix = "final var copy = gen; Runnable inspect = () -> {"
+        heldQualifiedObservation("$prefix final var mirror = (java.util.Objects.requireNonNull((copy))); $aliasRead };", false)
+    }
+
+    @Test fun aCheckedEventCanStillReacquireTheNativeGenerator() {
+        val prefix = "var checked = java.util.Objects.requireNonNull(event);"
+        heldQualifiedObservation("$prefix $checkedRead", false)
+        heldQualifiedObservation("$prefix $checkedReference", true)
+    }
+
+    @Test fun checkingALauncherLocalDoesNotHideAReadFromOtherProviders() {
+        val prefix = checkedCopy.replace("(gen)", "(producer)")
+        checkTypedGetter(withReference(typedGroup, "$prefix $aliasRead"), true)
+    }
+
+    @Test fun aSoundLauncherCanStillSeeTheReferenceOnACheckedLocal() {
+        chimes()
+        val prefix = checkedCopy.replace("(gen)", "(producer)")
+        getterHeld(withReference(soundLauncher, "$prefix $aliasRef"), Forge1192SoundDefinitionsDatagen)
+    }
+
+    private fun withProjectCheck(text: String): String {
+        val member = "static DataGenerator next;"
+        assertTrue(member in text)
+        return text.replace(member, "$member\n    static final class Checker { " +
+            "int calls; Checker requireNonNull(Object input) { ++calls; return this; } " +
+            "Object getPackOutput() { return calls; } }")
+    }
+
+    @Test fun aFieldCanHideTheImportedJdkClassAndReturnItsOwnObject() {
+        val source = withProjectCheck(argumentMetadata()).replace("import java.util.Map;",
+            "import java.util.Map;\nimport java.util.Objects;").replace("static DataGenerator next;",
+            "static DataGenerator next;\n    static final Checker Objects = new Checker();")
+        checkInlineVersionMap(withQualifiedObservation(source, "$importedCopy $aliasRead $aliasRef"))
+    }
+
+    @Test fun aLocalCanHideAnImportedObjectsType() {
+        val source = withProjectCheck(argumentMetadata()).replace("import java.util.Map;",
+            "import java.util.Map;\nimport java.util.Objects;")
+        val prefix = "final Checker Objects = new Checker();"
+        checkInlineVersionMap(withQualifiedObservation(source, "$prefix $importedCopy $aliasRead $aliasRef"))
+    }
+
+    @Test fun aFlowVariableCanSelectAProjectCheckEvenWithTheJdkImport() {
+        val source = withProjectCheck(argumentMetadata()).replace("import java.util.Map;",
+            "import java.util.Map;\nimport java.util.Objects;")
+        val branch = "if ((Object) new Checker() instanceof Checker Objects) { $importedCopy $aliasRead $aliasRef }"
+        checkInlineVersionMap(withQualifiedObservation(source, branch))
+    }
+
+    @Test fun anExplicitProjectCheckCanReturnItsOwnGeneratorOnTheSameArgument() {
+        java("shadow/Objects", """
+            package sample.shadow;
+            public final class Objects {
+                private int reads;
+                public static Objects requireNonNull(Object input) { return new Objects(); }
+                public Object getPackOutput() { return ++reads; }
+            }
+        """)
+        val source = argumentMetadata().replace("import java.util.Map;", "import java.util.Map;\nimport sample.shadow.Objects;")
+        checkInlineVersionMap(withQualifiedObservation(source, "$importedCopy $aliasRead $aliasRef"))
+        val project = checkedCopy.replace("java.util.Objects", "sample.shadow.Objects")
+        checkInlineVersionMap(withQualifiedObservation(argumentMetadata(), "$project $aliasRead $aliasRef"))
+    }
+
+    @Test fun theJdkCheckAlsoPreservesAnUnrelatedProjectType() {
+        val source = withProjectCheck(argumentMetadata())
+        val copy = "Checker previous = new Checker(); " + checkedCopy.replace("(gen)", "(previous)")
+        checkInlineVersionMap(withQualifiedObservation(source, "$copy $aliasRead $aliasRef"))
+    }
+
+    @Test fun theJdkCheckDoesNotTurnAnotherMemberIntoAnOutputRead() {
+        val other = "$aliasRead $aliasRef".replace("getPackOutput", "toString")
+        checkInlineVersionMap(withQualifiedObservation(argumentMetadata(), "$checkedCopy $other"))
+    }
+
+    @Test fun aSamePackageJavaRootIsNotAJdkInvocationDiagnostic() {
+        java("java", """
+            package sample;
+            class java {
+                static class util {
+                    static class Objects {
+                        static Objects requireNonNull(Object input) { return new Objects(); }
+                        Object getPackOutput() { return this; }
+                    }
+                }
+            }
+        """)
+        val text = withQualifiedObservation(argumentMetadata(), "$checkedCopy $aliasRead")
+        val file = java("Register", text)
+        // The generated writer itself would need an unshadowed java root.
+        val dry = Forge1192PackMetadata.analyze(root)
+        assertEquals(listOf("Unproved native pack metadata (metadata writer type binding): $file"), dry.errors)
+        assertTrue(dry.changes.isEmpty())
+        assertEquals(dry, Forge1192PackMetadata.apply(root))
+        assertEquals(text, file.readText())
+    }
+
+    private fun checkedInvocation(receiver: String) = aliasRead.replace("mirror.getPackOutput", "$receiver.getPackOutput")
+    private fun checkedBoundReference(receiver: String) = aliasRef.replace("mirror::", "$receiver::")
+
+    @Test fun aJdkCheckMayBeTheImmediateInvocationReceiver() {
+        heldQualifiedObservation(checkedInvocation("Objects.requireNonNull(gen)"), false, importedObjects = true)
+    }
+
+    @Test fun aJdkCheckMayBeTheImmediateBoundReferenceReceiver() {
+        heldQualifiedObservation(checkedBoundReference("java.util.Objects.requireNonNull(gen)"), true)
+    }
+
+    @Test fun aCheckedAliasDoesNotLoseItsEagerMessageWhenTheReadIsHeld() {
+        val init = checkedCopy.replace("(gen)", "(gen, event.toString())")
+        heldQualifiedObservation("$init $aliasRead", false)
+    }
+
+    @Test fun aCheckedAliasDoesNotLoseItsSupplierWhenTheReferenceIsHeld() {
+        val init = importedCopy.replace("(gen)", "(gen, () -> event.toString())")
+        heldQualifiedObservation("$init $aliasRef", true, importedObjects = true)
+    }
+
+    @Test fun nestedChecksRetainTheReceiverApiAndOriginalCheckOrder() {
+        val receiver = "java.util.Objects.requireNonNull((java.util.Objects.requireNonNull(gen)), event::toString)"
+        heldQualifiedObservation(checkedInvocation(receiver), false)
+        heldQualifiedObservation(checkedBoundReference(receiver), true)
+    }
+
+    @Test fun aCheckedImmediateEventCanStillReacquireTheGenerator() {
+        val receiver = "java.util.Objects.requireNonNull(event, gen::toString).getGenerator()"
+        heldQualifiedObservation(checkedInvocation(receiver), false)
+        heldQualifiedObservation(checkedBoundReference(receiver), true)
+    }
+
+    @Test fun aCheckedGeneratorGetterMayBeAnInitializerOrAnImmediateReceiver() {
+        val receiver = "java.util.Objects.requireNonNull(event.getGenerator())"
+        heldQualifiedObservation("var mirror = $receiver; $aliasRead", false)
+        heldQualifiedObservation(checkedBoundReference(receiver), true)
+    }
+
+    @Test fun aCheckedQualifiedCastKeepsTheSourceOnlyApi() {
+        val init = "Object selected = gen;"
+        val receiver = "java.util.Objects.requireNonNull((net.minecraft.data.DataGenerator) selected)"
+        heldQualifiedObservation("$init " + checkedInvocation(receiver), false)
+    }
+
+    @Test fun aCheckedInvocationCanStopAllWritersInTheSameLauncher() {
+        val read = checkedInvocation("java.util.Objects.requireNonNull(producer, request.toString())")
+        checkTypedGetter(withReference(typedGroup, "Runnable inspect = () -> { $read };"), true)
+    }
+
+    @Test fun theSoundProviderDoesNotIgnoreACheckedMethodReference() {
+        chimes()
+        val reference = checkedBoundReference("java.util.Objects.requireNonNull(producer, request::toString)")
+        getterHeld(withReference(soundLauncher, reference), Forge1192SoundDefinitionsDatagen)
+    }
+
+    @Test fun aGeneratorSpellingInAnArgumentRemainsAValueAndNotAnUnboundType() {
+        val source = withProjectCheck(argumentMetadata())
+        val prefix = "Checker DataGenerator = new Checker();"
+        val receiver = "java.util.Objects.requireNonNull(DataGenerator)"
+        val observations = "$prefix " + checkedInvocation(receiver) + " " + checkedBoundReference(receiver)
+        val input = withQualifiedObservation(source, observations)
+        val file = java("Register", input)
+        val dry = Forge1192PackMetadata.analyze(root)
+        assertEquals(1, dry.changeCount)
+        assertTrue(dry.errors.isEmpty())
+        assertEquals(input, file.readText())
+        assertEquals(dry, Forge1192PackMetadata.apply(root))
+        assertTrue(observations in file.readText())
+        // The inline map has an independent closed-owner restriction.
+        val inline = inlineVersionMap(input)
+        file.writeText(inline)
+        val withheld = Forge1192PackMetadata.analyze(root)
+        assertEquals(listOf("Unproved native pack metadata (direct inferred metadata owners): $file"), withheld.errors)
+        assertTrue(withheld.changes.isEmpty())
+        assertEquals(withheld, Forge1192PackMetadata.apply(root))
+        assertEquals(inline, file.readText())
+    }
+
+    @Test fun aProjectMethodCanOwnBothMessageOverloadsAndObserveTheCaller() {
+        java("shadow/Objects", """
+            package sample.shadow;
+            public final class Objects {
+                private static int notices;
+                public static Objects requireNonNull(Object obj, String text) { ++notices; return new Objects(); }
+                public static Objects requireNonNull(Object obj, java.util.function.Supplier<String> text) {
+                    notices += text.get().length();
+                    return new Objects();
+                }
+                public Object getPackOutput() { return notices; }
+            }
+        """)
+        val source = argumentMetadata().replace("import java.util.Map;", "import java.util.Map;\nimport sample.shadow.Objects;")
+        val eager = checkedInvocation("Objects.requireNonNull(gen, event.toString())")
+        val lazy = checkedBoundReference("Objects.requireNonNull(gen, event::toString)")
+        checkInlineVersionMap(withQualifiedObservation(source, "$eager $lazy"))
+    }
+
+    @Test fun aCheckedProjectGetterBeforeTheGeneratorDeclarationIsNotTheLocal() {
+        val source = withProjectCheck(argumentMetadata()).replace("static DataGenerator next;",
+            "static DataGenerator next; static final Checker gen = new Checker();")
+        val declaration = "DataGenerator gen = event.getGenerator();"
+        val receiver = "java.util.Objects.requireNonNull(gen)"
+        checkInlineVersionMap(source.replace(declaration,
+            checkedInvocation(receiver) + " " + checkedBoundReference(receiver) + "\n        " + declaration))
+    }
+
+    @Test fun checkingAnotherMemberDoesNotConsumeTheOutput() {
+        val receiver = "java.util.Objects.requireNonNull(gen, event::toString)"
+        val observers = checkedInvocation(receiver) + " " + checkedBoundReference(receiver)
+        checkInlineVersionMap(withQualifiedObservation(argumentMetadata(), observers.replace("getPackOutput", "toString")))
     }
 }

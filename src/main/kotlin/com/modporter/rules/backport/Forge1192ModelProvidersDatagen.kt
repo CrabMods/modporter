@@ -261,10 +261,10 @@ internal object Forge1192ModelProvidersDatagen : Forge1192DatagenSourcePass {
                         else -> Forge1192DatagenOutputBinding.stableInferredModel(contained, creation, generatorDecl, output, helperDecl)
                     }
                     if (!stable) return Forge1192DatagenOutputBinding.refuse(name, "forge1192-native-model-provider", file, creation)
-                    if (Forge1192DatagenOutputBinding.referencesOutputGetter(contained, gen, u.import(generator) != null))
+                    if (Forge1192DatagenOutputBinding.referencesOutputGetter(root, contained, gen, u.import(generator) != null))
                         return reject(file, "unmigrated getPackOutput method reference")
                     if (!inferred && Forge1192DatagenOutputBinding.extraOutputInvocation(
-                            contained, requireNotNull(generatorDecl), requireNotNull(output), body))
+                            root, contained, requireNotNull(generatorDecl), requireNotNull(output), body))
                         return reject(file, "unmigrated getPackOutput invocation")
                     // Leave existing explicitly typed, method-local captures on
                     // their original path. Never hoist a declaration out of an arm.

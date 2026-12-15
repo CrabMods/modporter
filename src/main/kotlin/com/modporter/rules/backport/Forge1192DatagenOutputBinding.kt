@@ -9,6 +9,7 @@ import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AnnotationExpr
@@ -23,6 +24,7 @@ import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.SimpleName
 import com.github.javaparser.ast.expr.TypeExpr
+import com.github.javaparser.ast.expr.TypePatternExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
@@ -705,19 +707,18 @@ internal object Forge1192DatagenOutputBinding {
     // Another call on the typed event returns a DataGenerator, not necessarily
     // the same instance. Only use this fact to diagnose the missing member:
     // never substitute the first generator or elide the second event read.
-    private fun eventGenerator(method: MethodDeclaration, receiver: Expression): Boolean {
+    private fun eventGenerator(root: Path, method: MethodDeclaration, receiver: Expression): Boolean {
         val call = receiver as? MethodCallExpr ?: return false
         if (call.nameAsString != "getGenerator" || call.arguments.isNotEmpty() || call.typeArguments.isPresent)
             return false
-        var scope = call.scope.orElse(null) ?: return false
-        while (scope.isEnclosedExpr) scope = scope.asEnclosedExpr().inner
+        val scope = receiverSource(root, method, call.scope.orElse(null) ?: return false)
         val event = method.parameters.singleOrNull() ?: return false
         if (event.isVarArgs || event.typeAsString != "GatherDataEvent") return false
         val sdk = "net.minecraftforge.data.event.GatherDataEvent"
         if (scope is NameExpr) {
             val unit = method.findCompilationUnit().orElse(null) ?: return false
             if (unit.imports.none { !it.isStatic && !it.isAsterisk && it.nameAsString == sdk }) return false
-            return usesReceiverApi(method, event.name, scope.nameAsString, call)
+            return usesReceiverApi(root, method, event.name, scope.nameAsString, call)
         }
         // An inline cast selects the event API, not the identity of the event.
         // A nested owner may inherit its own type with the same simple name.
@@ -773,6 +774,67 @@ internal object Forge1192DatagenOutputBinding {
         return !owner.isStatic && owner.nameAsString == sdk
     }
 
+    // In a var initializer or as the receiver of a call/reference, all
+    // three JDK overloads infer T from the first argument. This is a type
+    // check only: keep the null check, eager message and lazy supplier intact.
+    // A project method of the same name can return a different type.
+    private fun checkedValue(root: Path, method: MethodDeclaration, value: Expression): Expression? {
+        val call = value as? MethodCallExpr ?: return null
+        if (call.nameAsString != "requireNonNull" || call.typeArguments.isPresent ||
+            call.arguments.size !in 1..2 || !sameReceiverOwner(method, call)) return null
+        val unit = receiverHost(method) ?: return null
+        val owner = "java.util.Objects"
+        val receiver = when (val scope = call.scope.orElse(null)) {
+            is NameExpr -> {
+                if (scope.nameAsString != "Objects") return null
+                val direct = unit.imports.singleOrNull { !it.isAsterisk && it.name.identifier == "Objects" }
+                    ?: return null
+                if (direct.isStatic || direct.nameAsString != owner) return null
+                "Objects"
+            }
+            is FieldAccessExpr -> {
+                val util = scope.scope as? FieldAccessExpr ?: return null
+                val head = util.scope as? NameExpr ?: return null
+                if (scope.nameAsString != "Objects" || util.nameAsString != "util" || head.nameAsString != "java" ||
+                    scope.typeArguments.isPresent || util.typeArguments.isPresent) return null
+                "java"
+            }
+            else -> return null
+        }
+        // A name before a dot can be a value even in the presence of a
+        // single-type import. Check both namespaces, including flow variables.
+        fun hides(name: String) = name.filterNot(Character::isIdentifierIgnorable) == receiver
+        if (unit.imports.any { it.isAsterisk || hides(it.name.identifier) && (it.isStatic || it.nameAsString != owner) } ||
+            unit.findAll(VariableDeclarator::class.java).any { hides(it.nameAsString) } ||
+            unit.findAll(Parameter::class.java).any { hides(it.nameAsString) } ||
+            unit.findAll(TypePatternExpr::class.java).any { hides(it.nameAsString) } ||
+            unit.findAll(TypeDeclaration::class.java).any { hides(it.nameAsString) } ||
+            unit.findAll(TypeParameter::class.java).any { hides(it.nameAsString) } ||
+            Forge1192NativeOwnerCensus.conflict(root, setOf(owner)) != null) return null
+        return call.arguments[0]
+    }
+
+    private fun receiverSource(root: Path, method: MethodDeclaration, initial: Expression): Expression {
+        var value = initial
+        while (true) {
+            while (value.isEnclosedExpr) value = value.asEnclosedExpr().inner
+            value = checkedValue(root, method, value) ?: return value
+        }
+    }
+
+    // A value passed to a check is never an unbound class reference.
+    // Resolve a simple name at the check itself, including declaration order.
+    private fun checkedGeneratorApi(
+        root: Path, method: MethodDeclaration, origin: SimpleName, receiver: Expression
+    ): Boolean {
+        val argument = checkedValue(root, method, receiver) ?: return false
+        return when (val source = receiverSource(root, method, argument)) {
+            is NameExpr -> usesReceiverApi(root, method, origin, source.nameAsString, receiver)
+            is CastExpr -> receiverCast(method, source, "net.minecraft.data.DataGenerator")
+            else -> eventGenerator(root, method, source)
+        }
+    }
+
     private fun receiverBoundary(parent: Node, child: Node): Boolean =
         parent is MethodDeclaration || parent is TypeDeclaration<*> ||
             (parent is ObjectCreationExpr && parent.anonymousClassBody.orElse(null)?.any { it === child } == true)
@@ -781,7 +843,7 @@ internal object Forge1192DatagenOutputBinding {
     // getter it also suffices to prove the static API of an outer local.
     // Do not assume two events or the generators they return are identical.
     private fun usesReceiverApi(
-        method: MethodDeclaration, origin: SimpleName, name: String, site: Node
+        root: Path, method: MethodDeclaration, origin: SimpleName, name: String, site: Node
     ): Boolean {
         val event = method.parameters.singleOrNull()?.name === origin
         val sdk = if (event) "net.minecraftforge.data.event.GatherDataEvent" else "net.minecraft.data.DataGenerator"
@@ -817,9 +879,10 @@ internal object Forge1192DatagenOutputBinding {
                         }
                         var source = variable.initializer.orElse(null) ?: return false
                         while (source.isEnclosedExpr) source = source.asEnclosedExpr().inner
+                        if (variable.type.isVarType) source = receiverSource(root, method, source)
                         if (variable.type.isVarType && receiverCast(method, source, sdk) &&
                             sameReceiverOwner(method, parent)) return true
-                        if (!event && eventGenerator(method, source)) return true
+                        if (!event && eventGenerator(root, method, source)) return true
                         sought = (source as? NameExpr)?.nameAsString ?: return false
                     }
                 }
@@ -831,7 +894,9 @@ internal object Forge1192DatagenOutputBinding {
     // A method-reference identifier is not a SimpleName. It can survive
     // removal of the last PackOutput declaration. Only consider the same
     // gathering method, not a namesake local in another handler.
-    fun referencesOutputGetter(method: MethodDeclaration, generator: NameExpr, importedGenerator: Boolean): Boolean {
+    fun referencesOutputGetter(
+        root: Path, method: MethodDeclaration, generator: NameExpr, importedGenerator: Boolean
+    ): Boolean {
         fun nativeOwner(name: String?) = name == "net.minecraft.data.DataGenerator" ||
             (importedGenerator && name == "DataGenerator")
 
@@ -840,7 +905,7 @@ internal object Forge1192DatagenOutputBinding {
                 ref.findAncestor(MethodDeclaration::class.java).orElse(null) !== method) return@any false
             var receiver: Expression = ref.scope
             while (receiver.isEnclosedExpr) receiver = receiver.asEnclosedExpr().inner
-            if (eventGenerator(method, receiver)) return@any true
+            if (eventGenerator(root, method, receiver)) return@any true
             // A cast selects the receiver type, even if its operand would
             // have a different member. Never peel a cast to an unrelated type.
             if (receiver.isCastExpr)
@@ -853,7 +918,8 @@ internal object Forge1192DatagenOutputBinding {
             if (name == generator.nameAsString || nativeOwner(name)) return@any true
             val declaration = method.findAll(VariableDeclarator::class.java)
                 .singleOrNull { it.nameAsString == generator.nameAsString } ?: return@any false
-            usesReceiverApi(method, declaration.name, name ?: return@any false, ref)
+            if (name == null) checkedGeneratorApi(root, method, declaration.name, receiver)
+            else usesReceiverApi(root, method, declaration.name, name, ref)
         }
     }
 
@@ -862,12 +928,9 @@ internal object Forge1192DatagenOutputBinding {
     // never a second, structurally equal call. The caller has proved the
     // generator's single SDK import and its stable top-level declaration.
     fun extraOutputInvocation(
-        method: MethodDeclaration, generator: VariableDeclarator, output: VariableDeclarator
-    ): Boolean = extraOutputInvocation(method, generator, output, method.body.orElse(null))
-
-    // A tag writer may supply the exact scoped declaration block proven by wholeTagArm.
-    fun extraOutputInvocation(
-        method: MethodDeclaration, generator: VariableDeclarator, output: VariableDeclarator, body: BlockStmt?
+        root: Path, method: MethodDeclaration, generator: VariableDeclarator, output: VariableDeclarator,
+        // A tag writer may supply the exact scoped declaration block proven by wholeTagArm.
+        body: BlockStmt? = method.body.orElse(null)
     ): Boolean {
         val init = output.initializer.orElse(null) ?: return true
         if (body == null) return true
@@ -878,13 +941,14 @@ internal object Forge1192DatagenOutputBinding {
             if (call === init || call.nameAsString != "getPackOutput" || call.arguments.isNotEmpty()) return@any false
             var receiver = call.scope.orElse(null) ?: return@any false
             while (receiver.isEnclosedExpr) receiver = receiver.asEnclosedExpr().inner
-            if (eventGenerator(method, receiver)) return@any true
+            if (eventGenerator(root, method, receiver) || checkedGeneratorApi(root, method, generator.name, receiver))
+                return@any true
             val cast = (receiver as? CastExpr)?.type as? ClassOrInterfaceType
             val sdkCast = cast?.nameWithScope == "DataGenerator" || cast?.nameWithScope == "net.minecraft.data.DataGenerator"
             if (!sdkCast) {
                 if (receiver !is NameExpr) return@any false
                 if (receiver.nameAsString != generator.nameAsString)
-                    return@any usesReceiverApi(method, generator.name, receiver.nameAsString, call)
+                    return@any usesReceiverApi(root, method, generator.name, receiver.nameAsString, call)
             }
 
             var child: Node = call

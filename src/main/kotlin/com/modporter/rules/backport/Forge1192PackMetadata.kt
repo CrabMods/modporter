@@ -288,9 +288,9 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
             if (inferredGenerator &&
                 Forge1192DatagenOutputBinding.launcherLocal(unit, declarations, receiver, generatorOwner, true) !== gen)
                 return reject("bound inferred metadata generator")
-            if (Forge1192DatagenOutputBinding.referencesOutputGetter(method, receiver, importedGenerator = !inferredGenerator))
+            if (Forge1192DatagenOutputBinding.referencesOutputGetter(root, method, receiver, importedGenerator = !inferredGenerator))
                 return reject("unmigrated getPackOutput method reference")
-            if (Forge1192DatagenOutputBinding.extraOutputInvocation(method, gen, output))
+            if (Forge1192DatagenOutputBinding.extraOutputInvocation(root, method, gen, output))
                 return reject("unmigrated getPackOutput invocation")
             // Direct registrations can retain the author's name by moving only
             // the generated member. Require the same native owner proof first.

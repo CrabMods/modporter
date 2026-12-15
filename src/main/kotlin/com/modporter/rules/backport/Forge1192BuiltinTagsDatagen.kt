@@ -421,10 +421,10 @@ internal object Forge1192BuiltinTagsDatagen : Forge1192DatagenSourcePass {
                     else Forge1192DatagenOutputBinding.stable(contained, creation, generatorDecl, output, lookup, helperVariable)
                     if (!stable)
                         return Forge1192DatagenOutputBinding.refuse(name, "forge1192-builtin-tags", file, creation)
-                    if (Forge1192DatagenOutputBinding.referencesOutputGetter(contained, gen, importedGenerator = !inferredPeers))
+                    if (Forge1192DatagenOutputBinding.referencesOutputGetter(root, contained, gen, importedGenerator = !inferredPeers))
                         return reject(file, "unmigrated getPackOutput method reference")
                     if (Forge1192DatagenOutputBinding.extraOutputInvocation(
-                            contained, requireNotNull(generatorDecl), requireNotNull(output), body))
+                            root, contained, requireNotNull(generatorDecl), requireNotNull(output), body))
                         return reject(file, "unmigrated getPackOutput invocation")
                     if (inferred || guarded) {
                         val writerOwners = if (p.owner.extendedTypes.singleOrNull()?.asString() == "EntityTypeTagsProvider")
