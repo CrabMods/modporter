@@ -1411,4 +1411,99 @@ class Forge1192DatagenOutputBindingTest {
         assertEquals(before.getValue(writer).replace("PackOutput", "DataGenerator"), writer.readText())
         assertEquals(before.getValue(local), local.readText())
     }
+
+    private val soundCall = "        producer.addProvider(request.includeClient(), new Chimes(pack, assets));"
+    private val pairedLauncher = soundLauncher.replace(soundCall, "$labelCall\n$soundCall")
+    private val pairedPasses = listOf(Forge1192ModelProvidersDatagen, Forge1192SoundDefinitionsDatagen, Forge1192DataProviders)
+
+    private fun pairedProject(text: String, changeSound: (String) -> String = { it }): Path {
+        nativeClientProvider(true)
+        val writer = chimes()
+        writer.writeText(changeSound(writer.readText()))
+        return java("Register", text)
+    }
+
+    private fun pairedMove(text: String): Map<Path, String> {
+        val file = pairedProject(text)
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val dry = Pipeline(pairedPasses, dryRun = true).run(root)
+        assertEquals(0, dry.totalErrors, dry.toString())
+        assertEquals(0, dry.totalSkipped)
+        assertEquals(listOf(2, 2, 0), dry.passResults.map { it.changeCount })
+        assertEquals(RuleOutcome("forge1192-native-model-provider", false, 2, 0, 0, 0),
+            dry.passResults[0].ruleOutcomes().single())
+        assertEquals(RuleOutcome("forge1192-sound-definitions-provider", false, 2, 0, 0, 0),
+            dry.passResults[1].ruleOutcomes().single())
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(dry.passResults, Pipeline(pairedPasses).run(root).passResults)
+        val expected = before.mapValues { (path, code) ->
+            if (path != file) code.replace("PackOutput", "DataGenerator")
+            else inferredClient(code).replace("var pack = producer.getPackOutput();", "")
+                .replace("Labels(pack)", "Labels(producer)").replace("Chimes(pack, assets)", "Chimes(producer, assets)")
+        }
+        assertEquals(expected, Forge1192DatagenSourcePass.readSources(root))
+        return expected
+    }
+
+    @Test fun sharedLanguageAndSoundUseTheSameRootAsTheTypedLaunch() {
+        assertEquals(pairedMove(pairedLauncher), pairedMove(inferredClient(pairedLauncher)))
+    }
+
+    @Test fun sharedSoundCanComeFirstWithItsOwnGuardAndInferredHelper() {
+        val ordered = soundLauncher.replace(soundCall, "$soundCall\n$labelCall")
+            .replace("request.includeClient(), new Chimes", "request.includeServer(), new Chimes")
+        pairedMove(inferInputs(inferredClient(ordered), true, true))
+    }
+
+    private fun pairedHold(text: String, changeSound: (String) -> String = { it }) {
+        pairedProject(text, changeSound)
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val dry = Pipeline(pairedPasses, dryRun = true).run(root)
+        assertEquals(listOf(0, 0, 0), dry.passResults.map { it.changeCount })
+        assertTrue(dry.passResults.all { it.errorCount > 0 })
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(dry.passResults, Pipeline(pairedPasses).run(root).passResults)
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+    }
+
+    @Test fun aThirdReadKeepsBothProvidersAndTheRegistrationUnchanged() {
+        val source = inferredClient(pairedLauncher)
+        pairedHold(withReference(source, "java.util.function.Supplier<String> retained = pack::toString;"))
+        pairedHold(withReference(source, "Object alias = pack;"))
+        pairedHold(withReference(source, boundGetter))
+    }
+
+    @Test fun theSecondNativeWriterMustBeProvedBeforeTheFirstEdit() {
+        val source = inferredClient(pairedLauncher)
+        pairedHold(source) { it.replace("final class Chimes", "class Chimes") }
+        pairedHold(source) { it.replace("super(output, \"sample\"", "super(output, \"sample\".trim()") }
+        pairedHold(source.replace("new Chimes(pack, assets)", "new Chimes(pack, request.getExistingFileHelper())"))
+    }
+
+    @Test fun theSoundRegistrationCannotUseADifferentGenerator() {
+        val changed = soundCall.replace("producer.", "other.")
+        val source = inferredClient(pairedLauncher).replace(soundCall,
+            "        DataGenerator other = request.getGenerator();\n$changed")
+        pairedHold(source)
+    }
+
+    @Test fun independentSoundAnalysisCannotTrustAnUnverifiedFirstPlan() {
+        val file = pairedProject(inferredClient(pairedLauncher))
+        val prior = Forge1192ModelProvidersDatagen.analyze(root)
+        val sound = Forge1192SoundDefinitionsDatagen
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        assertEquals(2, prior.changeCount)
+        assertEquals(2, sound.analyze(root, listOf(prior)).changeCount)
+        for (bad in listOf(emptyList(), listOf(prior, prior), listOf(prior.copy(passName = sound.name)),
+            listOf(prior.copy(changes = prior.changes.take(1))))) {
+            val result = sound.analyze(root, bad)
+            assertTrue(result.errorCount > 0 && result.changes.isEmpty())
+        }
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        file.writeText(withReference(before.getValue(file), "Object retained = pack;"))
+        val changed = Forge1192DatagenSourcePass.readSources(root)
+        val result = sound.analyze(root, listOf(prior))
+        assertTrue(result.errorCount > 0 && result.changes.isEmpty())
+        assertEquals(changed, Forge1192DatagenSourcePass.readSources(root))
+    }
 }

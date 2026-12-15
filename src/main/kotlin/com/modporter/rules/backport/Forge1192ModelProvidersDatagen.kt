@@ -62,6 +62,29 @@ internal object Forge1192ModelProvidersDatagen : Forge1192DatagenSourcePass {
         return Forge1192DatagenOutputBinding.onlyInferredReads(binding.unit.ast, binding.output, all.map { it.argument })
     }
 
+    // The next native owner may consume a second direct argument. This is
+    // only a candidate: before publishing anything we require that owner's
+    // own proof on the projected launcher, including retirement of the root.
+    private fun secondInput(binding: Binding): Boolean {
+        val use = binding.unit.ast.findAll(NameExpr::class.java).singleOrNull {
+            it.nameAsString == binding.output.nameAsString && it !== binding.argument
+        } ?: return false
+        val other = use.parentNode.orElse(null) as? ObjectCreationExpr ?: return false
+        return other.arguments.size == 2 && other.arguments[0] === use &&
+            Forge1192DatagenOutputBinding.onlyInferredReads(binding.unit.ast, binding.output,
+                listOf(binding.argument, use))
+    }
+
+    private fun completesWithSound(root: Path, projected: Map<Path, String>, binding: Binding): Boolean {
+        var post: Map<Path, String> = emptyMap()
+        val checked = Forge1192SoundDefinitionsDatagen.stage(root, projected) { post = it }
+        val call = checked.changes.singleOrNull { it.file == binding.unit.path } ?: return false
+        return checked.errorCount == 0 && checked.skipped.isEmpty() && checked.fallbacks.isEmpty() &&
+            checked.changeCount == 2 && checked.changes.all { it.ruleId == "forge1192-sound-definitions-provider" } &&
+            post.keys == checked.changes.map { it.file }.toSet() &&
+            call.before == binding.output.nameAsString && call.after == binding.generator.nameAsString
+    }
+
     override fun stage(root: Path, content: Map<Path, String>, publish: (Map<Path, String>) -> kotlin.Unit): PassResult {
         val main = root.resolve("src/main/java")
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17))
@@ -237,13 +260,17 @@ internal object Forge1192ModelProvidersDatagen : Forge1192DatagenSourcePass {
                 "PackOutput", "DataGenerator", Confidence.HIGH, "forge1192-native-model-provider")
         }
         val shared = bindings.firstOrNull { it.output.type.isVarType }
-        if (shared != null && !oneInferredRoot(shared, bindings)) return reject(shared.unit.path, inferredProof)
+        val paired = shared?.takeUnless { oneInferredRoot(it, bindings) }
+        if (paired != null && (bindings.size != 1 || nativeOwner(providers.single())?.value != "addTranslations" ||
+                !secondInput(paired))) return reject(paired.unit.path, inferredProof)
         for ((u, grouped) in bindings.groupBy { it.unit }) {
             for ((_, output, argument, gen) in grouped) {
                 if (!edit(u, argument, gen.nameAsString, output.nameAsString)) return reject(u.path, "exact constructor argument")
                 changes += Change(u.path, argument.range.orElseThrow().begin.line, "Keep the original addProvider gate and native output root",
                     output.nameAsString, gen.nameAsString, Confidence.HIGH, "forge1192-native-model-provider")
             }
+            // Preserve the initializer until SoundDefinitions owns its last read.
+            if (paired != null) continue
             if (shared != null) {
                 val declaration = shared.output.parentNode.orElse(null)?.parentNode?.orElse(null) as? ExpressionStmt
                     ?: return reject(u.path, "standalone inferred output")
@@ -286,6 +313,8 @@ internal object Forge1192ModelProvidersDatagen : Forge1192DatagenSourcePass {
             }
             output[file] = updated
         }
+        if (paired != null && !completesWithSound(root, content + output, paired))
+            return reject(paired.unit.path, inferredProof)
         publish(output)
         return PassResult(name, changes, registeredRuleIds = if (audited)
             setOf(Forge1192ItemModelNames.ID, "forge1192-native-model-provider") else emptySet(),

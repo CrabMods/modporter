@@ -16,10 +16,11 @@ import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.PlannedChangesAwarePass
 import java.nio.file.Path
 
 /** Advance only the genuine Forge SoundDefinitionsProvider constructor and registration pair. */
-internal object Forge1192SoundDefinitionsDatagen : Forge1192DatagenSourcePass {
+internal object Forge1192SoundDefinitionsDatagen : Forge1192DatagenSourcePass, PlannedChangesAwarePass {
     override val name = "Forge 1.19.2 native sound definitions provider ownership"
     override val order = 24
     private const val pack = "net.minecraft.data.PackOutput"
@@ -36,6 +37,18 @@ internal object Forge1192SoundDefinitionsDatagen : Forge1192DatagenSourcePass {
     }
     private data class Edit(val first: Int, val last: Int, val after: String)
     private data class Binding(val unit: Unit, val output: VariableDeclarator, val argument: NameExpr, val generator: NameExpr)
+
+    // Model precedes Sound at the same priority. Replay a real prior plan
+    // against the unchanged sources, never discount an argument by name.
+    override fun analyze(projectDir: Path, precedingResults: List<PassResult>): PassResult {
+        val raw = Forge1192DatagenSourcePass.readSources(projectDir)
+        val plans = precedingResults.filter { it.passName == Forge1192ModelProvidersDatagen.name }
+        if (plans.all { it.changes.isEmpty() } || raw.values.none { provider in it && pack in it })
+            return stage(projectDir, raw) {}
+        val projected = Forge1192DatagenSourcePass.project(projectDir, raw, plans)
+            ?: return PassResult(name, emptyList(), errors = listOf("Stale or overlapping model plans before sound definitions"))
+        return stage(projectDir, projected) {}
+    }
 
     override fun stage(root: Path, content: Map<Path, String>, publish: (Map<Path, String>) -> kotlin.Unit): PassResult {
         val main = root.resolve("src/main/java")
