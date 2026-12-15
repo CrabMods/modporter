@@ -1009,7 +1009,7 @@ class ForgeRegistryStaticReferencesTest {
 
     private val factoryRule = "forge-registry-object-required-factory"
 
-    private fun factoryRoute(before: String) {
+    private fun factoryRoute(before: String, lines: List<Int> = listOf(10, 14)) {
         val file = write(before, "orchard/RegistryHandles")
         val plan = MigrationRoutes.planner.plan(
             PlatformCoordinate("forge", "1.18.2"), PlatformCoordinate("forge", "1.19.2")
@@ -1022,10 +1022,10 @@ class ForgeRegistryStaticReferencesTest {
         for (run in listOf(preview, applied)) {
             assertEquals(0, run.totalErrors)
             assertEquals(0, run.totalSkipped)
-            assertEquals(2, run.totalChanges)
+            assertEquals(lines.size, run.totalChanges)
             val pass = run.passResults.single { factoryRule in it.registeredRuleIds }
-            assertEquals(listOf(factoryRule, factoryRule), pass.acceptedMatches)
-            assertEquals(listOf(10, 14), pass.changes.map { it.line })
+            assertEquals(List(lines.size) { factoryRule }, pass.acceptedMatches)
+            assertEquals(lines, pass.changes.map { it.line })
             assertTrue(pass.changes.all { it.before == "of" && it.after == "create" && it.ruleId == factoryRule })
         }
         assertEquals(before.replace("RegistryObject.of(", "RegistryObject.create("), Files.readString(file))
@@ -1035,9 +1035,10 @@ class ForgeRegistryStaticReferencesTest {
         assertEquals(0, again.totalErrors)
     }
 
-    private fun holdFactories(source: String) {
+    private fun holdFactories(source: String, keyed: Boolean = false) {
         val file = write(source, "orchard/RegistryHandles")
         val pass = ForgeRegistryFieldRenames().withOrdinaryImports(ProjectCopy.PortOutput())
+            .withQualifiedRegisters(keyed)
         val preview = pass.analyze(project)
         assertEquals(preview, pass.apply(project))
         assertEquals(0, preview.errorCount)
@@ -1417,7 +1418,7 @@ class ForgeRegistryStaticReferencesTest {
             qualifiedCatalog.replace("net.minecraftforge.registries.ForgeRegistries", "other.ForgeRegistries"),
             qualifiedCatalog.replace("import net.minecraftforge.registries.ForgeRegistries;",
                 "import static net.minecraftforge.registries.ForgeRegistries.*;").replace("create(ForgeRegistries.", "create("),
-            qualifiedCatalog.replace("ForgeRegistries.CONTAINERS", "ForgeRegistries.Keys.CONTAINER_TYPES")
+            qualifiedCatalog.replace("ForgeRegistries.CONTAINERS", "ForgeRegistries.Keys.MENU_TYPES")
                 .replace("ForgeRegistries.PROFESSIONS", "ForgeRegistries.Keys.VILLAGER_PROFESSIONS"),
         )) {
             val file = write(text, "orchard/CatalogRegisters")
@@ -1442,6 +1443,189 @@ class ForgeRegistryStaticReferencesTest {
             assertEquals(0, check.errorCount)
             assertTrue(check.changes.isEmpty() && check.skipped.isEmpty() && check.acceptedMatches.isEmpty())
             assertEquals(qualifiedCatalog, Files.readString(file))
+        }
+    }
+
+    // The same two pure Keys references formerly had no ordinary route.
+    // Keep the profession field and registry-key overload byte-for-byte.
+    private val keyedCatalog = qualifiedCatalog
+        .replace("ForgeRegistries.CONTAINERS", "ForgeRegistries.Keys.CONTAINER_TYPES")
+        .replace("ForgeRegistries.PROFESSIONS", "ForgeRegistries.Keys.VILLAGER_PROFESSIONS")
+
+    @Test fun theRequiredMenuKeyMovesButTheProfessionKeyAndFactoryStayNative() {
+        route("CatalogRegisters", keyedCatalog, keyedCatalog.replace(".CONTAINER_TYPES,", ".MENU_TYPES,"),
+            listOf(11), listOf("CONTAINER_TYPES"))
+    }
+
+    @Test fun aSingleMenuKeyRetainsItsScopeAndTrivia() {
+        val before = keyedCatalog.substringBefore("    public static final DeferredRegister<VillagerProfession>")
+            .replace("    private static final String DOMAIN = \"orchard\";\n", "")
+            .replace("CONTAINER_TYPES, DOMAIN", "CONTAINER_TYPES, \"orchard\"")
+            .replace("Keys.", "Keys /* CONTAINER_TYPES */ .\t") + "}\n"
+        val text = before.replace("\n", "\r\n")
+        route("CatalogRegisters", text, text.replace(".\tCONTAINER_TYPES,", ".\tMENU_TYPES,"),
+            listOf(10), listOf("CONTAINER_TYPES"))
+    }
+
+    @Test fun unstableOrOptionalKeyGroupsHoldEveryInitializer() {
+        for ((old, replacement) in listOf(
+            "create(ForgeRegistries.Keys.VILLAGER_PROFESSIONS" to
+                "createOptional(ForgeRegistries.Keys.VILLAGER_PROFESSIONS",
+            "create(ForgeRegistries.Keys.CONTAINER_TYPES" to "createOptional(ForgeRegistries.Keys.CONTAINER_TYPES",
+            "VILLAGER_PROFESSIONS, DOMAIN" to "VILLAGER_PROFESSIONS, DOMAIN.trim()",
+            "ForgeRegistries.Keys.VILLAGER_PROFESSIONS" to "ForgeRegistries.PROFESSIONS",
+            "ForgeRegistries.Keys.VILLAGER_PROFESSIONS" to "Other.Keys.VILLAGER_PROFESSIONS",
+            "ForgeRegistries.Keys.VILLAGER_PROFESSIONS" to "ForgeRegistries.Keys.ITEMS",
+            "CONTAINER_TYPES, DOMAIN" to "CONTAINER_TYPES.location(), DOMAIN",
+            "net.minecraft.world.inventory.MenuType" to "other.MenuType",
+            "MenuType<?>" to "MenuType<? extends Window>",
+            "<VillagerProfession> WORK" to "<MenuType<?>> WORK",
+        )) {
+            assertTrue(old in keyedCatalog)
+            holdCatalog(keyedCatalog.replace(old, replacement))
+        }
+    }
+
+    @Test fun projectRegistryKeyDefinitionsPreventTheStockOverloadAssumption() {
+        val file = project.resolve("src/generated/java/net/minecraft/resources/ResourceKey.java")
+        val code = "package net.minecraft.resources; public final class ResourceKey<T> {}"
+        Files.createDirectories(file.parent)
+        Files.writeString(file, code)
+        holdCatalog(keyedCatalog)
+        assertEquals(code, Files.readString(file))
+    }
+
+    @Test fun directKeysAndUnrelatedOwnersAreNotMenuKeyReceivers() {
+        val pass = ForgeRegistryFieldRenames().withOrdinaryImports(ProjectCopy.PortOutput()).withQualifiedRegisters(true)
+        for (text in listOf(
+            keyedCatalog.replace("ForgeRegistries.Keys.", "Foreign.Keys."),
+            keyedCatalog.replace("ForgeRegistries.Keys.", "Keys.")
+                .replace("import $reg;", "import $reg.Keys;"),
+            keyedCatalog.replace("net.minecraftforge.registries.ForgeRegistries", "other.ForgeRegistries"),
+            keyedCatalog.replace("ForgeRegistries.Keys.CONTAINER_TYPES", "ForgeRegistries.CONTAINER_TYPES"),
+        )) {
+            val file = write(text, "orchard/CatalogRegisters")
+            val preview = pass.analyze(project)
+            assertEquals(preview, pass.apply(project))
+            assertEquals(0, preview.errorCount)
+            assertTrue(preview.changes.isEmpty() && preview.skipped.isEmpty() && preview.acceptedMatches.isEmpty())
+            assertEquals(text, Files.readString(file))
+        }
+    }
+
+    @Test fun anAlreadySelectedRegistryProfileGetsNoAutomaticKeyMigration() {
+        val file = write(keyedCatalog, "orchard/CatalogRegisters")
+        val pass = ForgeRegistryFieldRenames().withOrdinaryImports(ProjectCopy.PortOutput()).withQualifiedRegisters(false)
+        val preview = pass.analyze(project)
+        assertEquals(preview, pass.apply(project))
+        assertEquals(0, preview.errorCount)
+        assertTrue(preview.changes.isEmpty() && preview.skipped.isEmpty() && preview.acceptedMatches.isEmpty())
+        assertEquals(keyedCatalog, Files.readString(file))
+    }
+
+    private val keyedObjects = """
+        package orchard;
+
+        import net.minecraft.resources.ResourceLocation;
+        import net.minecraft.world.entity.EntityType;
+        import net.minecraft.world.entity.npc.VillagerProfession;
+        import net.minecraft.world.item.Item;
+        import net.minecraft.world.level.block.Block;
+        import net.minecraft.world.level.block.entity.BlockEntityType;
+        import net.minecraftforge.registries.ForgeRegistries;
+        import net.minecraftforge.registries.RegistryObject;
+
+        public final class RegistryHandles {
+            private static final String OWNER = "orchard";
+            public static final RegistryObject<Item> FRUIT = RegistryObject.of(
+                new ResourceLocation(OWNER, "pear"), ForgeRegistries.Keys.ITEMS, OWNER);
+            public static final RegistryObject<Block> TREE = RegistryObject.of(
+                new ResourceLocation(OWNER, "tree"), ForgeRegistries.Keys.BLOCKS, OWNER);
+            public static final RegistryObject<EntityType<?>> BIRD = RegistryObject.of(
+                new ResourceLocation(OWNER, "bird"), ForgeRegistries.Keys.ENTITY_TYPES, OWNER);
+            public static final RegistryObject<BlockEntityType<?>> MILL = RegistryObject.of(
+                new ResourceLocation(OWNER, "mill"), ForgeRegistries.Keys.BLOCK_ENTITY_TYPES, OWNER);
+            public static final RegistryObject<VillagerProfession> TRADE = RegistryObject.of(
+                new ResourceLocation(OWNER, "grower"), ForgeRegistries.Keys.VILLAGER_PROFESSIONS, OWNER);
+        }
+    """.trimIndent() + "\n"
+
+    @Test fun typedRequiredKeyFieldsKeepAllLocationsAndCallers() =
+        factoryRoute(keyedObjects, listOf(14, 16, 18, 20, 22))
+
+    @Test fun inlineAndNamespacedLocationsPreserveInitializationOrderAndTrivia() {
+        val text = keyedObjects.replace("new ResourceLocation(OWNER, \"pear\")",
+            "new ResourceLocation(\"orchard:pear\")")
+            .replace("ForgeRegistries.Keys.", "ForgeRegistries.Keys /* native */ .")
+            .replace("Keys /* native */ .BLOCKS, OWNER", "Keys /* native */ .BLOCKS, \"other\"")
+            .replace("    public static", "\tpublic static").replace("\n", "\r\n")
+        factoryRoute(text, listOf(14, 16, 18, 20, 22))
+    }
+
+    @Test fun anUnverifiedFactoryOrCallerKeepsTheEntireRequiredGroup() {
+        for ((from, to) in listOf(
+            "VILLAGER_PROFESSIONS, OWNER" to "VILLAGER_PROFESSIONS, OWNER.trim()",
+            "VILLAGER_PROFESSIONS, OWNER" to "VILLAGER_PROFESSIONS, otherCaller",
+            "VILLAGER_PROFESSIONS, OWNER" to "VILLAGER_PROFESSIONS",
+            "Keys.VILLAGER_PROFESSIONS" to "Keys.VILLAGER_PROFESSIONS.location()",
+            "Keys.VILLAGER_PROFESSIONS" to "VILLAGER_PROFESSIONS",
+            "TRADE = RegistryObject.of(" to "TRADE = RegistryObject.createOptional(",
+            "OWNER, \"grower\"" to "OWNER, path()",
+            "final String OWNER" to "String OWNER",
+            "private static final String OWNER" to "public static final String OWNER",
+            "public final class RegistryHandles" to "public final class RegistryHandles extends Catalog",
+        )) {
+            assertTrue(from in keyedObjects)
+            holdFactories(keyedObjects.replace(from, to), keyed = true)
+        }
+    }
+
+    @Test fun resultTypeAndKeyMustAgreeBeforeChangingAnInitializer() {
+        for ((from, to) in listOf(
+            "Keys.ITEMS" to "Keys.BLOCKS", "Keys.BLOCKS" to "Keys.ITEMS",
+            "<EntityType<?>>" to "<EntityType>", "<BlockEntityType<?>>" to "<EntityType<?>>",
+            "<EntityType<?>>" to "<EntityType<? extends Bird>>",
+            "<VillagerProfession>" to "<Item>",
+            "net.minecraft.world.item.Item" to "other.Item",
+            "net.minecraftforge.registries.ForgeRegistries" to "other.ForgeRegistries",
+            "RegistryObject<Block>" to "Object",
+        )) {
+            assertTrue(from in keyedObjects)
+            holdFactories(keyedObjects.replace(from, to), keyed = true)
+        }
+    }
+
+    @Test fun generatedTypedOwnersKeepTheRequiredGroupUnchanged() {
+        val definition = project.resolve("src/generated/java/mapped/Owner.java")
+        Files.createDirectories(definition.parent)
+        for (source in listOf(
+            "package net.minecraftforge.registries; class ForgeRegistries {}",
+            "package net.minecraftforge.registries; class RegistryObject<V> {}",
+            "package net.minecraft.resources; class ResourceKey<V> {}",
+            "package net.minecraft.core; class Registry<V> {}",
+            "package net.minecraft.world.item; class Item {}",
+            "package net.minecraft.world.level.block; class Block {}",
+        )) {
+            Files.writeString(definition, source)
+            holdFactories(keyedObjects, keyed = true)
+            assertEquals(source, Files.readString(definition))
+        }
+    }
+
+    @Test fun qualifiedKeyFactoryAdmissionDoesNotLeakToProfilesOrForeignImports() {
+        for ((source, ordinary) in listOf(
+            keyedObjects to false,
+            keyedObjects.replace("net.minecraftforge.registries.RegistryObject", "other.RegistryObject") to true,
+            keyedObjects.replace("RegistryObject.of(", "RegistryObject.createOptional(") to true,
+        )) {
+            val file = write(source, "orchard/RegistryHandles")
+            val pass = ForgeRegistryFieldRenames().withOrdinaryImports(ProjectCopy.PortOutput())
+                .withQualifiedRegisters(ordinary)
+            val preview = pass.analyze(project)
+            assertEquals(preview, pass.apply(project))
+            assertEquals(0, preview.errorCount)
+            assertTrue(preview.changes.isEmpty() && preview.skipped.isEmpty() && preview.acceptedMatches.isEmpty())
+            assertEquals(source, Files.readString(file))
         }
     }
 }
