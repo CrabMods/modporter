@@ -89,7 +89,7 @@ internal object NeoBackportDeveloper {
                 details += pass.passName + ": " + pass.changeCount + " proposed edits, " + pass.errors.size +
                     " unsupported, " + pass.skipped.size + " unresolved"
                 details += pass.notes.filter { it.section == NeoBackportManualBreak.SECTION || it.section == NeoBackportClientPayload.SECTION || it.section == NeoBackportPlayerOverlay.SECTION ||
-                    it.section == NeoBackportAssembly.SECTION }.map { "  " + it.text }
+                    it.section == NeoBackportAssembly.SECTION || it.section == NeoBackportTagScalar.SECTION }.map { "  " + it.text }
                 details += (pass.errors + pass.skipped).map { "  " + it.replace(stage.toString() + "/", "") }
             }
             if (wrapper.isFailure) details += "Gradle wrapper: " + wrapper.exceptionOrNull()?.message
