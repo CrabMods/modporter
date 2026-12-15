@@ -358,7 +358,13 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
         ).forOutput(options.portOutput), chatFactories, BlockTickRandomSource().forOutput(options.portOutput), legacyMissingMappings, legacyRegistryAliases,
             if (nativeSchedule) ForgeEventAccessors.withDataLifecycle(entityJoin != null, blockPlace != null, placeDryReceipt,
                 livingDeath != null, tracking != null, finalDamage != null, playerTransitions != null, interactionOwner)
-            else if (entityJoin == null && blockPlace == null && livingDeath == null && tracking == null && finalDamage == null && playerTransitions == null && !interactionOwner) ForgeEventAccessors().forOutput(options.portOutput)
+            else if (entityJoin == null && blockPlace == null && livingDeath == null && tracking == null && finalDamage == null && playerTransitions == null && !interactionOwner)
+                ForgeEventAccessors().forOutput(options.portOutput).also {
+                    if (clientKeys == null && context.allowExperimental &&
+                        context.route.id == "forge-1.18.2-to-forge-1.19.2" && id in context.route.rulePacks &&
+                        context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
+                        it.withInputKeyCallbacks()
+                }
             else ForgeEventAccessors.withVerifiedCallbackProfiles(entityJoin != null, blockPlace != null, placeDryReceipt, livingDeath != null, tracking != null, finalDamage != null, playerTransitions != null, interactionOwner),
             if (nativeSchedule) null else ForgeDataProviders().forOutput(options.portOutput), ForgeArmorItemExtensions().forOutput(options.portOutput), ForgeLegacyLootCodecs(), ForgeRegistrySubscribers().forOutput(options.portOutput), ForgeLootListAbi().forOutput(options.portOutput), ForgeOreExperienceCompat(), ForgeBlockPredicateCompat(sharedPredicate != null), UnusedSpawnRandom().forOutput(options.portOutput), ForgeLootFormulaRedirect().forOutput(options.portOutput), ForgeItemDamageRngCompat(sharedDurability != null), ForgeOreFeatureRandomGraph(), ForgeLegacyToolHook(sharedLegacyTool != null), ForgeNativeCropRandom().forOutput(options.portOutput))
     }
