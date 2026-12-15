@@ -6672,4 +6672,67 @@ class Forge1192DatagenOutputBindingTest {
         blocked(direct.replace("class Register {", "class Register {\n    static class String {}"))
         holdProviderSiblings(direct)
     }
+
+    private fun preserveSectionRead(source: String) {
+        val file = java("Register", source)
+        val dry = Forge1192PackMetadata.analyze(root)
+        assertEquals(listOf("Unproved native pack metadata (metadata section receiver binding): $file"), dry.errors)
+        assertTrue(dry.changes.isEmpty() && dry.fallbacks.isEmpty())
+        assertEquals(source, file.readText())
+        assertEquals(dry, Forge1192PackMetadata.apply(root))
+        assertEquals(source, file.readText())
+    }
+
+    private fun sectionSlot(name: String): String {
+        java("SectionSlot", """
+            package sample;
+            import net.minecraft.server.packs.metadata.pack.PackMetadataSection;
+            public final class SectionSlot { public static volatile PackMetadataSection $name; }
+        """)
+        return argumentWithOwner().replace("import java.util.Map;",
+            "import java.util.Map;\nimport static sample.SectionSlot.$name;")
+    }
+
+    @Test fun aFalseArgumentStillEvaluatesTheVolatileSectionReceiver() {
+        preserveSectionRead(argumentWithOwner("static volatile PackMetadataSection PackMetadataSection;")
+            .replace("event.includeServer()", "false"))
+    }
+
+    @Test fun anImportedVolatileSectionReceiverIsNotAType() {
+        preserveSectionRead(sectionSlot("PackMetadataSection").replace("event.includeServer()", "event.includeClient()"))
+    }
+
+    @Test fun anEarlierSectionLocalPreventsDiscardingTheReceiver() {
+        preserveSectionRead(argumentWithOwner().replace("        PackMetadataGenerator meta",
+            "        PackMetadataSection PackMetadataSection = null;\n        PackMetadataGenerator meta"))
+    }
+
+    @Test fun aSectionPatternInScopeAtTheRegistrationIsNotAnSdkOwner() {
+        preserveSectionRead(argumentWithOwner("static Object candidate;").replace("        DataGenerator gen",
+            "        if (!(candidate instanceof PackMetadataSection PackMetadataSection)) return;\n        DataGenerator gen"))
+    }
+
+    @Test fun aMemberTypeCannotClaimTheNativeSection() {
+        preserveSectionRead(argumentWithOwner("static final class PackMetadataSection {}"))
+    }
+
+    @Test fun aSectionFieldDoesNotWeakenTheInferredOwnerGate() {
+        blocked(inferredMetadata(argumentWithOwner("static volatile PackMetadataSection PackMetadataSection;")))
+    }
+
+    @Test fun anUnrelatedStaticSectionImportStillPermitsTheWriter() {
+        writerSignature(sectionSlot("anotherSection"), "")
+    }
+
+    @Test fun anUnrelatedMethodMayNameItsParameterAfterTheSection() {
+        writerSignature(argumentWithOwner("static void consume(Object PackMetadataSection) {}"), "")
+    }
+
+    @Test fun aSectionFieldInASeparateNestedClassIsNotAReceiver() {
+        writerSignature(argumentWithOwner("static class Other { static volatile PackMetadataSection PackMetadataSection; }"), "")
+    }
+
+    @Test fun aMethodNamedLikeTheSectionDoesNotClaimItsValue() {
+        writerSignature(argumentWithOwner("static int PackMetadataSection() { return 1; }"), "")
+    }
 }

@@ -224,6 +224,19 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
             // the generated member. Require the same native owner proof first.
             if (guard == null && (inferred || gen.nameAsString in generatedBindings) && !closedOwner(root, cls))
                 return reject(if (inferred) "direct inferred metadata owners" else "direct metadata capture owners")
+            // In an expression, a value can hide the imported section type.
+            // Even for a static TYPE, Java evaluates and discards that receiver;
+            // replacing the add would remove a possibly volatile field read.
+            fun namesSection(value: String) = value.filterNot(Character::isIdentifierIgnorable) == "PackMetadataSection"
+            if (unit.imports.any { it.isStatic && namesSection(it.name.identifier) } ||
+                cls.fields.any { field -> field.variables.any { namesSection(it.nameAsString) } } ||
+                cls.members.any { it is TypeDeclaration<*> && namesSection(it.nameAsString) } ||
+                cls.typeParameters.any { namesSection(it.nameAsString) } ||
+                namesSection(event) || declarations.any { namesSection(it.nameAsString) } ||
+                method.typeParameters.any { namesSection(it.nameAsString) } ||
+                method.findAll(TypeDeclaration::class.java).any { namesSection(it.nameAsString) } ||
+                method.findAll(com.github.javaparser.ast.expr.TypePatternExpr::class.java).any { namesSection(it.nameAsString) })
+                return reject("metadata section receiver binding")
             val prefix = if (guard == null && !inferred && gen.nameAsString !in generatedBindings)
                 directWriterPrefix(root, cls) ?: return reject("metadata writer type binding")
             else ""
