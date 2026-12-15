@@ -1590,4 +1590,129 @@ class Forge1192DatagenOutputBindingTest {
         writer.writeText(dynamic)
         mixedHold(source)
     }
+
+    private val lootLauncher = """
+        package sample;
+        import net.minecraft.data.DataGenerator;
+        import net.minecraft.data.PackOutput;
+        import net.minecraftforge.data.event.GatherDataEvent;
+
+        public final class Register {
+            static void gather(GatherDataEvent request) {
+                DataGenerator producer = request.getGenerator();
+                PackOutput pack = producer.getPackOutput();
+                producer.addProvider(request.includeServer(), new Ledger(pack));
+            }
+        }
+    """.trimIndent()
+
+    private fun ledger(): Path {
+        defaultBuild()
+        return java("Ledger", """
+            package sample;
+            import net.minecraft.data.PackOutput;
+            import net.minecraftforge.common.data.GlobalLootModifierProvider;
+
+            public final class Ledger extends GlobalLootModifierProvider {
+                private int rounds;
+                public Ledger(PackOutput target) { super(target, "sample"); }
+                @Override protected void start() { rounds = Math.addExact(rounds, 1); }
+            }
+        """)
+    }
+
+    private fun moveLoot(text: String): Map<Path, String> {
+        val writer = ledger()
+        val registrationFile = java("Register", text)
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val passes = listOf(Forge1192LootModifierDatagen, Forge1192DataProviders)
+        val dry = Pipeline(passes, dryRun = true).run(root)
+        assertEquals(0, dry.totalErrors, dry.toString())
+        assertEquals(0, dry.totalSkipped)
+        assertEquals(listOf(2, 0), dry.passResults.map { it.changeCount })
+        assertEquals(RuleOutcome("forge1192-loot-modifier-provider", false, 2, 0, 0, 0),
+            dry.passResults.first().ruleOutcomes().single())
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(dry.passResults, Pipeline(passes).run(root).passResults)
+        val after = mapOf(writer to before.getValue(writer).replace("PackOutput", "DataGenerator"),
+            registrationFile to inferredClient(text).replace("var pack = producer.getPackOutput();", "")
+                .replace("new Ledger(pack)", "new Ledger(producer)"))
+        assertEquals(after, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(0, Pipeline(passes, dryRun = true).run(root).totalChanges)
+        return after
+    }
+
+    @Test fun lootWriterAndItsOriginalStartMatchTheTypedRegistration() {
+        assertEquals(moveLoot(lootLauncher), moveLoot(inferredClient(lootLauncher)))
+    }
+
+    @Test fun lootWriterKeepsTheGeneratorLocalAndTheOriginalGate() {
+        val text = inferInputs(inferredClient(lootLauncher), true, false)
+        moveLoot(text)
+        moveLoot(text.replace("request.includeServer()", "false"))
+    }
+
+    @Test fun lootWriterRejectsExistingNativeGetterReferences() {
+        ledger()
+        val pass = Forge1192LootModifierDatagen
+        for (source in listOf(lootLauncher, inferredClient(lootLauncher))) {
+            for (ref in listOf(boundGetter, unboundGetter, qualifiedGetter, castGetter))
+                getterHeld(withReference(source, ref), pass)
+        }
+        getterHeld(withReference(inferInputs(inferredClient(lootLauncher), true, false), boundGetter), pass)
+    }
+
+    @Test fun aProjectGetterOrOtherNativeMethodIsNotTheOutputGetter() {
+        val other = lootLauncher.replace("    static void gather",
+            "    static Object getPackOutput() { return \"own\"; }\n    static void gather")
+        moveLoot(withReference(other, boundGetter.replace("producer::", "Register::")))
+        moveLoot(withReference(inferredClient(lootLauncher), boundGetter.replace("getPackOutput", "toString")))
+    }
+
+    @Test fun everyRemainingLootOutputReadMustBeAccountedFor() {
+        ledger()
+        val text = inferredClient(lootLauncher)
+        for (extra in listOf("java.util.function.Supplier<String> later = pack::toString;",
+            "Object alias = pack;", "Object other = producer.getPackOutput();",
+            "producer = request.getGenerator();"))
+            inferredBlocked(withReference(text, extra), Forge1192LootModifierDatagen)
+    }
+
+    @Test fun theInferredLootWriterCannotReplaceAnAuthoredSchedulerOrCacheKey() {
+        val file = ledger()
+        val original = file.readText()
+        val source = inferredClient(lootLauncher)
+        val overrides = listOf(
+            "@Override public String getName() { return \"custom\"; }",
+            "@Override public java.util.concurrent.CompletableFuture<?> run(net.minecraft.data.CachedOutput cache)" +
+                " { return super.run(cache); }",
+            "static Ledger copy() { return new Ledger(null); }")
+        for (member in overrides) {
+            file.writeText(original.replace("private int rounds;", "private int rounds;\n    $member"))
+            inferredBlocked(source, Forge1192LootModifierDatagen)
+        }
+    }
+
+    @Test fun theInferredLootWriterNeedsOneFinalOwnerAndALiteralDomain() {
+        val file = ledger()
+        val original = file.readText()
+        for (changed in listOf(original.replace("final class", "class"),
+            original.replace("\"sample\"", "\"sample\".trim()"),
+            original.replace("\"sample\"", "\"not a domain\""))) {
+            assertTrue(changed != original)
+            file.writeText(changed)
+            inferredBlocked(inferredClient(lootLauncher), Forge1192LootModifierDatagen)
+        }
+    }
+
+    @Test fun theInferredLootWriterNeedsTheClosedLauncherAndCapture() {
+        ledger()
+        val pass = Forge1192LootModifierDatagen
+        val text = inferredClient(lootLauncher)
+        inferredBlocked(text.replace("var pack =", "var pack = /* retain */"), pass)
+        inferredBlocked(text.replace("new Ledger(pack)", "new Ledger(producer.getPackOutput())"), pass)
+        inferredBlocked(text.replace("request.includeServer()", "Boolean.TRUE"), pass)
+        root.resolve("build.gradle").writeText("sourceSets.main.java.srcDir 'build/generated'\n")
+        inferredBlocked(text, pass)
+    }
 }

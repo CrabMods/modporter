@@ -36,6 +36,22 @@ internal object Forge1192LootModifierDatagen : Forge1192DatagenSourcePass {
     private data class Edit(val first: Int, val last: Int, val after: String)
     private data class Binding(val unit: Unit, val output: VariableDeclarator, val argument: NameExpr, val generator: NameExpr)
 
+    // The two native providers invoke start() but their run contracts differ.
+    // Do not translate an authored scheduler, cache key or constructor factory.
+    private fun inferredWriter(p: Unit, call: ExplicitConstructorInvocationStmt): Boolean {
+        val type = p.owner
+        val domain = call.arguments[1]
+        val start = type.getMethodsByName("start").singleOrNull() ?: return false
+        if (!type.isFinal || !domain.isStringLiteralExpr || !domain.asStringLiteralExpr().value.matches(Regex("[a-z0-9_.-]+")) ||
+            type.getMethodsByName("run").isNotEmpty() || type.getMethodsByName("getName").isNotEmpty() ||
+            start.isStatic || !start.type.isVoidType || start.parameters.isNotEmpty() || start.body.isEmpty ||
+            (!start.isProtected && !start.isPublic)) return false
+        return p.ast.findAll(ObjectCreationExpr::class.java).none { it.type.nameAsString == p.name } &&
+            p.ast.findAll(com.github.javaparser.ast.expr.MethodReferenceExpr::class.java).none {
+                it.identifier == "new" && it.scope.toString().substringAfterLast('.') == p.name
+            }
+    }
+
     override fun stage(root: Path, content: Map<Path, String>, publish: (Map<Path, String>) -> kotlin.Unit): PassResult {
         val main = root.resolve("src/main/java")
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17))
@@ -105,7 +121,8 @@ internal object Forge1192LootModifierDatagen : Forge1192DatagenSourcePass {
                     }) return reject(file, "unknown constructor reference")
                 for (creation in u.ast.findAll(ObjectCreationExpr::class.java).filter { it.type.nameAsString == p.name }) {
                     if (!resolves(u, p, creation)) return reject(file, "actual provider class owner")
-                    if (u.import(pack) == null || u.import(generator) == null || u.import(event) == null ||
+                    val inferred = u.import(pack) == null
+                    if (u.import(event) == null || (!inferred && u.import(generator) == null) ||
                         creation.anonymousClassBody.isPresent) return reject(file, "actual launcher owners")
                     val contained = creation.findAncestor(com.github.javaparser.ast.body.MethodDeclaration::class.java).orElse(null)
                         ?: return reject(file, "one event handler")
@@ -125,13 +142,26 @@ internal object Forge1192LootModifierDatagen : Forge1192DatagenSourcePass {
                     val body = contained.body.orElse(null) ?: return reject(file, "event handler body")
                     val local = body.statements.filterIsInstance<ExpressionStmt>().map { it.expression }
                         .filter { it.isVariableDeclarationExpr }.flatMap { it.asVariableDeclarationExpr().variables }
-                    val generatorDecl = local.singleOrNull { it.nameAsString == gen.nameAsString && it.type.asString() == "DataGenerator" }
-                    val output = local.singleOrNull { it.nameAsString == argUse.nameAsString && it.type.asString() == "PackOutput" }
+                    val generatorDecl = Forge1192DatagenOutputBinding.launcherLocal(u.ast, local, gen, generator, inferred)
+                    val output = local.singleOrNull { it.nameAsString == argUse.nameAsString &&
+                        (if (inferred) it.type.isVarType else it.type.asString() == "PackOutput") }
                     if (generatorDecl?.initializer?.orElse(null)?.toString() != "${eventParameter.nameAsString}.getGenerator()" ||
                         output?.initializer?.orElse(null)?.toString() != "${gen.nameAsString}.getPackOutput()")
                         return reject(file, "owned Forge launcher locals")
-                    if (!Forge1192DatagenOutputBinding.stable(contained, creation, generatorDecl, output))
-                        return Forge1192DatagenOutputBinding.refuse(name, "forge1192-loot-modifier-provider", file, creation)
+                    // This constructor has the same single-output shape as LanguageProvider.
+                    val stable = if (inferred)
+                        Forge1192DatagenOutputBinding.stableInferredLanguage(contained, creation, generatorDecl, output)
+                    else Forge1192DatagenOutputBinding.stable(contained, creation, generatorDecl, output)
+                    if (!stable) return Forge1192DatagenOutputBinding.refuse(name, "forge1192-loot-modifier-provider", file, creation)
+                    if (Forge1192DatagenOutputBinding.referencesOutputGetter(contained, gen, u.import(generator) != null))
+                        return reject(file, "unmigrated getPackOutput method reference")
+                    if (inferred) {
+                        val sdk = setOf(generator, pack, event, provider)
+                        if (providers.size != 1 || arg.isVarArgs || !inferredWriter(p, superCall) ||
+                            !Forge1192DatagenOutputBinding.closedInferredLauncher(root, p.ast, u.ast, creation, sdk) ||
+                            !Forge1192DatagenOutputBinding.onlyInferredReads(u.ast, requireNotNull(output), listOf(argUse)))
+                            return reject(file, "closed native owners and one direct inferred loot output")
+                    }
                     localBindings += Binding(u, requireNotNull(output), argUse, gen)
                 }
             }
@@ -151,6 +181,13 @@ internal object Forge1192LootModifierDatagen : Forge1192DatagenSourcePass {
             val localOutputs = grouped.groupBy { it.output }
             if (localOutputs.size == 1) {
                 val (out, uses) = localOutputs.entries.single()
+                if (out.type.isVarType) {
+                    val declaration = out.parentNode.orElse(null)?.parentNode?.orElse(null) as? ExpressionStmt
+                        ?: return reject(u.path, "standalone inferred output")
+                    val expected = "var ${out.nameAsString} = ${uses.single().generator.nameAsString}.getPackOutput();"
+                    if (!edit(u, declaration, "", expected)) return reject(u.path, "exact inferred output declaration")
+                    continue
+                }
                 if (Forge1192DatagenOutputBinding.onlyPlainReads(u.ast, out.nameAsString, uses.size) &&
                     u.ast.findAll(ClassOrInterfaceType::class.java).count { it.nameAsString == "PackOutput" } == 1) {
                     val declaration = out.parentNode.orElse(null)?.parentNode?.orElse(null) as? ExpressionStmt
