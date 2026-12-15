@@ -371,8 +371,12 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
                 val outputImportLine = if (inferred) null else unit.imports.single {
                     it.nameAsString == "net.minecraft.data.PackOutput"
                 }.range.orElseThrow().begin.line
-                if (declarationLine >= from || lines[declarationLine - 1].trim() != declaration.toString() ||
-                    (inferred && declaration.toString() != "var ${output.nameAsString} = ${gen.nameAsString}.getPackOutput();") ||
+                // The sole read and the event getter are already bound. A final
+                // output is retired only as the same complete, isolated local.
+                val text = declaration.toString()
+                val plain = "var ${output.nameAsString} = ${gen.nameAsString}.getPackOutput();"
+                if (declarationLine >= from || lines[declarationLine - 1].trim() != text ||
+                    (inferred && text != plain && text != "final $plain") ||
                     (outputImportLine != null && lines[outputImportLine - 1].trim() != "import net.minecraft.data.PackOutput;"))
                     return reject("exact unused output statement boundaries")
                 // Even a false gate originally followed the generator dereference.

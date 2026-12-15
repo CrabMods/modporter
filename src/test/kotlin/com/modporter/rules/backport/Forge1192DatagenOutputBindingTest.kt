@@ -6178,7 +6178,7 @@ class Forge1192DatagenOutputBindingTest {
     @Test fun inferredMetadataRejectsOtherGettersAndNoncanonicalDeclarations() {
         val source = inferredMetadata(guarded())
         blocked(source.replace("gen.getPackOutput()", "next.getPackOutput()"))
-        blocked(source.replace("var output =", "final var output ="))
+        blocked(source.replace("var output =", "@Deprecated final var output ="))
         blocked(source.replace("getPackOutput();", "getPackOutput(); // keep"))
         blocked(source.replace("import net.minecraft.data.DataGenerator;", "import sample.DataGenerator;"))
         held(Forge1192PackMetadata, source.replace("public final class Register", "public final class Register<PackOutput>"))
@@ -8185,5 +8185,191 @@ class Forge1192DatagenOutputBindingTest {
         val prefix = "var mirror = " + checkedWithType.replace("(gen)", "(producer);")
         checkTypedGetter(withReference(source, "$prefix Object inner = new Object() { " +
             "Register mirror = new Register(); $aliasRead $aliasRef };"), false)
+    }
+
+    private fun finalMetadataOutput(source: String): String {
+        val declaration = "PackOutput output ="
+        assertEquals(1, source.lines().count { declaration in it })
+        return source.replace(declaration, "final $declaration")
+    }
+
+    @Test fun aFinalInferredOutputHasTheSameResultAsItsExplicitPair() {
+        verifyInferredMetadata(finalMetadataOutput(withFinalWriter(argumentMetadata())))
+    }
+
+    @Test fun aFinalOutputDoesNotMoveRegistrationAheadOfConstruction() {
+        verifyInferredMetadata(finalMetadataOutput(guarded()))
+    }
+
+    @Test fun aFinalOutputDoesNotPullConstructionOutOfItsServerArm() {
+        val source = withFinalWriter(inlineVersionMap(guardAll(guarded())))
+        verifyInferredMetadata(finalMetadataOutput(source))
+    }
+
+    @Test fun finalInferredRootsStillReadTheEventBeforeConditionalRegistration() {
+        val inferred = inlineVersionMap(bracketRegistration(inferPackWriter(mixedServer(false))))
+        verifyInferredMetadata(finalMetadataOutput(withFinalWriter(inferred)))
+    }
+
+    @Test fun aFalseSelectorKeepsTheCallWithAFinalInferredOutput() {
+        val source = withFinalWriter(inferPackWriter(directArgument("false")))
+        verifyInferredMetadata(finalMetadataOutput(source))
+        assertTrue("gen.addProvider(false, meta);" in root.resolve("src/main/java/sample/Register.java").readText())
+    }
+
+    @Test fun aFinalOutputCannotDropAnotherReader() {
+        val source = inferredMetadata(finalMetadataOutput(guarded()))
+        val statement = "final var output = gen.getPackOutput();"
+        for (read in listOf("Object seen = output;", "java.util.function.Supplier<String> seen = output::toString;")) {
+            blocked(source.replace(statement, "$statement\n        $read"))
+        }
+    }
+
+    @Test fun aFinalOutputStillNeedsTheExactOriginalGetter() {
+        val source = inferredMetadata(finalMetadataOutput(argumentMetadata()))
+        blocked(source.replace("gen.getPackOutput()", "next.getPackOutput()"))
+        blocked(source.replace("gen.getPackOutput()", "(gen.getPackOutput())"))
+        blocked(source.replace("final var output =", "gen = next;\n        final var output ="))
+    }
+
+    @Test fun aFinalOutputCannotConsumeAnAdjacentStatementOrComment() {
+        val source = inferredMetadata(finalMetadataOutput(argumentMetadata())).replace(
+            "static DataGenerator next;", "static DataGenerator next; static int reads;")
+        val statement = "final var output = gen.getPackOutput();"
+        for (text in listOf("reads++; $statement", "$statement reads++;", "$statement // retain",
+            "final /* retain */ var output = gen.getPackOutput();")) {
+            blocked(source.replace(statement, text))
+        }
+    }
+
+    @Test fun aFinalOutputDoesNotOverrideTheProjectSourceRootGuard() {
+        val source = inferredMetadata(finalMetadataOutput(withFinalWriter(argumentMetadata())))
+        val build = root.resolve("build.gradle")
+        build.writeText(build.readText() + "sourceSets.main.java.srcDir 'other/java'\n")
+        blocked(source)
+    }
+
+    @Test fun aFinalOutputDoesNotOverrideTheGeneratorDispatchGuard() {
+        java("MeasuredEvent", measuredLootEvent)
+        val source = inferredMetadata(finalMetadataOutput(guarded()))
+        clientSelectionHeld(source, Forge1192PackMetadata)
+        clientSelectionHeld(guardAll(source), Forge1192PackMetadata)
+    }
+
+    private fun staticCheckSource(source: String = argumentMetadata(), owner: String = "java.util.Objects") =
+        source.replace("import java.util.Map;", "import java.util.Map;\nimport static $owner.requireNonNull;")
+
+    private fun staticReadHeld(read: String, reference: Boolean, source: String = staticCheckSource()) {
+        val input = withQualifiedObservation(source, read)
+        val file = java("Register", input)
+        val dry = Forge1192PackMetadata.analyze(root)
+        val kind = if (reference) "method reference" else "invocation"
+        assertEquals(listOf("Unproved native pack metadata (unmigrated getPackOutput $kind): $file"), dry.errors)
+        assertTrue(dry.changes.isEmpty() && dry.refusals.isEmpty() && dry.fallbacks.isEmpty())
+        assertEquals(input, file.readText())
+        assertEquals(dry, Forge1192PackMetadata.apply(root))
+        assertEquals(input, file.readText())
+    }
+
+    private fun staticReadRetained(source: String, observation: String) {
+        val input = withQualifiedObservation(source, observation)
+        val file = java("Register", input)
+        val dry = Forge1192PackMetadata.analyze(root)
+        assertEquals(1, dry.changeCount, dry.toString())
+        assertTrue(dry.errors.isEmpty() && dry.refusals.isEmpty() && dry.fallbacks.isEmpty())
+        assertEquals(input, file.readText())
+        assertEquals(dry, Forge1192PackMetadata.apply(root))
+        val after = file.readText()
+        val single = input.lines().single { it.startsWith("import static ") }
+        assertTrue(single in after && observation in after && "gen.getOutputFolder()" in after)
+        assertEquals(0, Forge1192PackMetadata.analyze(root).changeCount)
+        assertEquals(after, file.readText())
+    }
+
+    @Test fun aSingleStaticCheckKeepsTheGeneratorGetter() {
+        staticReadHeld(checkedInvocation("requireNonNull(gen)"), false)
+    }
+
+    @Test fun aSingleStaticCheckKeepsTheGeneratorReference() {
+        staticReadHeld(checkedBoundReference("requireNonNull(gen)"), true)
+    }
+
+    @Test fun anEagerStaticCheckCanInitializeAnInferredRelay() {
+        staticReadHeld("final var mirror = requireNonNull(gen, event.toString()); $aliasRead", false)
+    }
+
+    @Test fun aStaticCheckCanReacquireTheGeneratorWithoutDroppingTheSupplier() {
+        staticReadHeld(checkedBoundReference("requireNonNull(event, () -> gen.toString()).getGenerator()"), true)
+    }
+
+    @Test fun aStaticCheckCanWrapAnImportedTypeCheckInALambda() {
+        val read = checkedInvocation("requireNonNull(java.util.Objects.requireNonNull(gen))")
+        staticReadHeld("Runnable inspect = () -> { $read };", false)
+    }
+
+    @Test fun aNestedNamesakeDoesNotShadowTheOuterStaticImport() {
+        val member = "static final class Other { static Object requireNonNull(Object o) { return o; } }"
+        staticReadHeld(checkedBoundReference("requireNonNull(gen)"), true, staticCheckSource(argumentWithOwner(member)))
+    }
+
+    @Test fun anObjectsFieldDoesNotShadowTheStaticMethodImport() {
+        val code = staticCheckSource(argumentWithOwner("static int Objects;"))
+        staticReadHeld(checkedInvocation("requireNonNull(gen)"), false, code)
+    }
+
+    @Test fun aStaticImportOfAProjectCheckCanReturnItsOwnObject() {
+        java("shadow/Checks", """
+            package sample.shadow;
+            public final class Checks {
+                private static int reads;
+                public static Checks requireNonNull(Object source) { ++reads; return new Checks(); }
+                public int getPackOutput() { return reads; }
+            }
+        """)
+        val code = staticCheckSource(owner = "sample.shadow.Checks")
+        staticReadRetained(code, checkedInvocation("requireNonNull(gen)"))
+        staticReadRetained(code, checkedBoundReference("requireNonNull(gen)"))
+    }
+
+    private fun localStaticCheck(): String {
+        val code = withProjectCheck(argumentMetadata()).replace("static DataGenerator next;",
+            "static DataGenerator next;\n    static Checker requireNonNull(Object o) { return new Checker(); }")
+        return staticCheckSource(code)
+    }
+
+    @Test fun anEnclosingMethodWinsOverAStaticImportForAnInvocation() {
+        staticReadRetained(localStaticCheck(), checkedInvocation("requireNonNull(gen)"))
+    }
+
+    @Test fun anEnclosingMethodWinsOverAStaticImportForAReference() {
+        staticReadRetained(localStaticCheck(), checkedBoundReference("requireNonNull(gen)"))
+    }
+
+    @Test fun aStaticCheckDoesNotChangeTheArgumentTypeToGenerator() {
+        val source = staticCheckSource(withProjectCheck(argumentMetadata()))
+        val prefix = "Checker item = new Checker(); var mirror = requireNonNull(item);"
+        staticReadRetained(source, "$prefix $aliasRead $aliasRef")
+    }
+
+    @Test fun aStaticCheckDoesNotProhibitOtherMembers() {
+        val read = checkedInvocation("requireNonNull(gen)") + " " + checkedBoundReference("requireNonNull(gen)")
+        staticReadRetained(staticCheckSource(), read.replace("getPackOutput", "toString"))
+    }
+
+    @Test fun anAnonymousInitializerMayOwnItsOwnCheckMethod() {
+        val source = staticCheckSource(withProjectCheck(argumentMetadata()))
+        val read = checkedInvocation("requireNonNull(gen)")
+        val body = "Checker requireNonNull(Object o) { return new Checker(); }"
+        staticReadRetained(source, "Object inner = new Object() { $body $read };")
+    }
+
+    @Test fun aStaticImportDoesNotOpenTheInferredWriter() {
+        val source = staticCheckSource(inferredMetadata(finalMetadataOutput(argumentMetadata())))
+        val file = java("Register", source)
+        val dry = Forge1192PackMetadata.analyze(root)
+        assertEquals(listOf("Unproved native pack metadata (direct inferred metadata owners): $file"), dry.errors)
+        assertTrue(dry.changes.isEmpty())
+        assertEquals(dry, Forge1192PackMetadata.apply(root))
+        assertEquals(source, file.readText())
     }
 }

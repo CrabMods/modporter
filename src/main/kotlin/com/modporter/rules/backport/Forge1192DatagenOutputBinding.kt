@@ -791,6 +791,19 @@ internal object Forge1192DatagenOutputBinding {
             call.arguments.size !in 1..2 || !sameReceiverOwner(method, call)) return false
         val unit = receiverHost(method) ?: return false
         val owner = "java.util.Objects"
+        // A bare invocation can bind a single static import, but a method
+        // in the enclosing class is searched first. receiverHost excludes
+        // inherited members; sameReceiverOwner excludes nested type bodies.
+        if (!call.scope.isPresent) {
+            if (call.typeArguments.isPresent || unit.imports.any { it.isStatic && it.isAsterisk }) return false
+            val member = call.nameAsString
+            fun sameMember(name: String) = name.filterNot(Character::isIdentifierIgnorable) == member
+            val direct = unit.imports.singleOrNull { it.isStatic && sameMember(it.name.identifier) } ?: return false
+            if (direct.nameAsString != "$owner.$member") return false
+            val launcher = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return false
+            if (launcher.methods.any { sameMember(it.nameAsString) }) return false
+            return Forge1192NativeOwnerCensus.conflict(root, setOf(owner)) == null
+        }
         val receiver = when (val scope = call.scope.orElse(null)) {
             is NameExpr -> {
                 if (scope.nameAsString != "Objects") return false
