@@ -101,7 +101,7 @@ internal object Forge1192GroovyLayout {
     // A nested closure still has Gradle project access. In particular,
     // project.dependencies.add(...) inside a run or source set changes
     // the active graph without appearing in the dependencies block.
-    private fun verifyRunScopes(tree: Block) {
+    private fun verifyRunScopes(tree: Block, directMappings: Boolean = false) {
         tree.children.singleOrNull { it.head == "sourceSets.main.resources" }?.let { resources ->
             resources.only()
             require(resources.lines.all { it.shape == "srcDir @" })
@@ -109,6 +109,7 @@ internal object Forge1192GroovyLayout {
         val mc = tree.children.singleOrNull { it.head == "minecraft" } ?: return
         mc.only("runs")
         require(mc.lines.all { it.shape == "copyIdeResources = true" ||
+            (directMappings && it.text == "mappings channel: mapping_channel, version: mapping_version") ||
             it.shape.matches(Regex("""mappings channel: project\.[a-zA-Z_]+, version: project\.[a-zA-Z_]+""")) })
         val runs = mc.children.singleOrNull() ?: return
         runs.only("client", "server", "gameTestServer", "data")
@@ -128,6 +129,17 @@ internal object Forge1192GroovyLayout {
                 require(source.children.isEmpty() && source.lines.map { it.text } == listOf("source sourceSets.main"))
             }
         }
+    }
+
+    /** Dispatch evidence must cover all declared Java roots. A resource
+     * folder is not a Java source set, and a run configuration is not a
+     * license to evaluate arbitrary statements in that context. */
+    internal fun standardJavaRoots(script: String): Boolean = try {
+        val tree = validated(script, 0)
+        verifyRunScopes(tree, directMappings = true)
+        true
+    } catch (_: IllegalArgumentException) {
+        false
     }
 
     /** Only active, direct calls; no arbitrary task closures or apply-from scripts. */

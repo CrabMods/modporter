@@ -194,14 +194,7 @@ internal object Forge1192BuiltinTagsDatagen : Forge1192DatagenSourcePass {
     // Losing the early receiver check can move a helper observation ahead
     // of a null dereference. The output read can itself dispatch, too.
     // Check both edges, independently of the lookup getter below.
-    private fun outputDispatch(root: Path): String? {
-        return Forge1192NativeOwnerCensus.conflict(root, setOf(generator),
-            virtualRoots = setOf("DataGenerator"), virtualMembers = setOf("getPackOutput"),
-            closedJavaTree = true)
-            ?: Forge1192NativeOwnerCensus.conflict(root, setOf(event),
-                virtualRoots = setOf("GatherDataEvent"), virtualMembers = setOf("getGenerator"),
-                closedJavaTree = true)
-    }
+    private fun outputDispatch(root: Path): String? = Forge1192DatagenOutputBinding.outputConflict(root)
 
     override fun stage(root: Path, content: Map<Path, String>, publish: (Map<Path, String>) -> kotlin.Unit): PassResult {
         val main = root.resolve("src/main/java")
@@ -544,7 +537,8 @@ internal object Forge1192BuiltinTagsDatagen : Forge1192DatagenSourcePass {
                 }
                 if (Forge1192DatagenOutputBinding.onlyPlainReads(u.ast, out.nameAsString, uses.size) &&
                     u.ast.findAll(ClassOrInterfaceType::class.java).count { it.nameAsString == "PackOutput" } == 1) {
-                    val dispatch = outputDispatch(root)
+                    val dispatch = Forge1192DatagenOutputBinding.outputConflict(
+                        root, providers.singleOrNull()?.name, bindings.singleOrNull()?.unit?.ast)
                     if (dispatch != null) return reject(u.path, "preserve generator dispatch: $dispatch")
                     val declaration = out.parentNode.orElse(null)?.parentNode?.orElse(null) as? ExpressionStmt
                         ?: return reject(u.path, "exact PackOutput declaration")

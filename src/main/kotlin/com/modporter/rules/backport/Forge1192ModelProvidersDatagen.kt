@@ -328,7 +328,8 @@ internal object Forge1192ModelProvidersDatagen : Forge1192DatagenSourcePass {
         }
         // Also check the original root when a sibling owns the last read.
         // Never publish just one side of a shared client registration.
-        val dispatch = Forge1192DatagenOutputBinding.clientOutputConflict(root)
+        val dispatch = Forge1192DatagenOutputBinding.outputConflict(root, providers.singleOrNull()?.name,
+            bindings.singleOrNull()?.takeUnless { it.output.type.isVarType }?.unit?.ast)
         if (dispatch != null) return reject(bindings.first().unit.path, "preserve generator dispatch: $dispatch")
         for ((u, grouped) in bindings.groupBy { it.unit }) {
             for ((_, output, argument, gen) in grouped) {

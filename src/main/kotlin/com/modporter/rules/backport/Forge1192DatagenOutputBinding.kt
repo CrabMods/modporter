@@ -346,18 +346,61 @@ internal object Forge1192DatagenOutputBinding {
         return "final $expected"
     }
 
-    private fun nativeOutputGetters(root: Path): Boolean = clientOutputConflict(root) == null
+    private fun nativeOutputGetters(root: Path): Boolean = generatorDispatch(root, true) == null
 
     // A direct addProvider call evaluates its arguments before checking a
     // nullable receiver. Losing the earlier getPackOutput dereference can
     // therefore expose a selector, helper getter or constructor effect.
-    fun clientOutputConflict(root: Path): String? {
+    private fun generatorDispatch(root: Path, mainOnly: Boolean): String? {
         return Forge1192NativeOwnerCensus.conflict(root, setOf("net.minecraft.data.DataGenerator"),
             virtualRoots = setOf("DataGenerator"), virtualMembers = setOf("getPackOutput"),
-            closedJavaTree = true)
+            closedJavaTree = mainOnly)
             ?: Forge1192NativeOwnerCensus.conflict(root, setOf("net.minecraftforge.data.event.GatherDataEvent"),
                 virtualRoots = setOf("GatherDataEvent"), virtualMembers = setOf("getGenerator"),
-                closedJavaTree = true)
+                closedJavaTree = mainOnly)
+    }
+
+    // Scanning src is not proof about a custom source set. A standalone
+    // Java tree can be checked directly; a project must prove its layout.
+    private fun knownSourceRoots(root: Path): Boolean {
+        val build = root.resolve("build.gradle")
+        if (Files.notExists(build, NOFOLLOW_LINKS))
+            return Files.list(root).use { files -> files.allMatch { it == root.resolve("src") } }
+        return Files.isRegularFile(build, NOFOLLOW_LINKS) &&
+            Files.notExists(root.resolve("build.gradle.kts"), NOFOLLOW_LINKS) &&
+            Forge1192GroovyLayout.singleProject(root) &&
+            Forge1192GroovyLayout.standardJavaRoots(Files.readString(build))
+    }
+
+    // A test source is not a rewrite target, but it can override the getter
+    // or use the old constructor. Keep the closed-tree proof for inference
+    // and shared roots. Only one typed writer may use the read-only graph.
+    fun outputConflict(root: Path, writer: String? = null, launcher: CompilationUnit? = null): String? {
+        if (!knownSourceRoots(root)) return "unproved Java source roots"
+        val strict = generatorDispatch(root, true) ?: return null
+        if (writer == null || launcher == null ||
+            launcher.findAll(ObjectCreationExpr::class.java).size != 1 ||
+            launcher.findAll(MethodCallExpr::class.java).count { it.nameAsString == "addProvider" } != 1)
+            return strict
+        val graph = Forge1192JavaSources.snapshotWithPeers(root) ?: return strict
+        val peers = graph.filterKeys { !it.startsWith(root.resolve("src/main/java")) }
+        if (peers.isEmpty() || peers.keys.any { !it.startsWith(root.resolve("src/test/java")) })
+            return strict
+        generatorDispatch(root, false)?.let { return it }
+        val parser = com.github.javaparser.JavaParser(com.github.javaparser.ParserConfiguration()
+            .setLanguageLevel(com.github.javaparser.ParserConfiguration.LanguageLevel.JAVA_17)
+            .setPreprocessUnicodeEscapes(true))
+        val changed = setOf(writer, "PackOutput", "HolderLookup")
+        for ((path, text) in peers) {
+            val parsed = parser.parse(text)
+            if (!parsed.isSuccessful || parsed.result.isEmpty) return "unparsed Java witness in $path"
+            val unit = parsed.result.get()
+            if (unit.findAll(SimpleName::class.java).any { it.identifier in changed } ||
+                unit.findAll(com.github.javaparser.ast.expr.Name::class.java).any { it.identifier in changed })
+                return "possible use of a changed provider contract in $path"
+        }
+        if (Forge1192JavaSources.snapshotWithPeers(root) != graph) return "changed source witnesses"
+        return null
     }
 
     // The helper depends on the event, not on the output. Identify each

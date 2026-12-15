@@ -5687,4 +5687,176 @@ class Forge1192DatagenOutputBindingTest {
         }
         assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
     }
+
+    private fun witness(text: String, path: String = "src/test/java/sample/Fixture.java") =
+        root.resolve(path).also { it.parent.createDirectories(); it.writeText(text) }
+
+    private val independentWitness =
+        "package sample; class Fixture { Object getGenerator() { return null; } }"
+
+    @Test fun aProjectTestGetterIsNotAnOverrideOfTheTagGenerator() {
+        val other = witness(independentWitness)
+        moveFluid(typedFluid)
+        assertEquals(independentWitness, other.readText())
+        assertTrue(Forge1192DatagenOutputBinding.outputConflict(root) != null)
+    }
+
+    private fun independentTypedClient(sound: Boolean) {
+        val other = witness(independentWitness)
+        val (writer, source) = if (sound) chimes() to soundLauncher else nativeClientProvider(true)
+        val pass = if (sound) Forge1192SoundDefinitionsDatagen else Forge1192ModelProvidersDatagen
+        val file = java("Register", source)
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val dry = pass.analyze(root)
+        assertEquals(0, dry.errorCount, dry.toString())
+        assertEquals(2, dry.changeCount)
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(dry, pass.apply(root))
+        assertEquals(before.getValue(writer).replace("PackOutput", "DataGenerator"), writer.readText())
+        val expected = source.replace("import net.minecraft.data.PackOutput;", "")
+            .replace("PackOutput pack = producer.getPackOutput();", "")
+            .replace("Chimes(pack,", "Chimes(producer,").replace("Labels(pack)", "Labels(producer)")
+        assertEquals(expected, file.readText())
+        assertEquals(independentWitness, other.readText())
+    }
+
+    @Test fun aSoundWriterMayKeepAnUnrelatedJavaTest() = independentTypedClient(true)
+
+    @Test fun aLanguageWriterMayKeepAnUnrelatedJavaTest() = independentTypedClient(false)
+
+    @Test fun aTagGeneratorCanStillBeOverriddenInTestSources() {
+        val other = witness(nullableGenerator, "src/test/java/sample/MeasuredEvent.java")
+        protectedTagOutput(typedFluid)
+        assertEquals(nullableGenerator, other.readText())
+    }
+
+    @Test fun theClientDispatchProofReadsTheWitnessGraphToo() {
+        val other = witness(measuredClientEvent, "src/test/java/sample/MeasuredEvent.java")
+        chimes()
+        clientSelectionHeld(soundLauncher, Forge1192SoundDefinitionsDatagen)
+        assertEquals(measuredClientEvent, other.readText())
+    }
+
+    @Test fun aTestConstructorReferenceHoldsTheSourceContract() {
+        val use = """
+            package sample;
+            class Fixture {
+                java.util.function.BiFunction<net.minecraft.data.PackOutput,
+                    net.minecraftforge.common.data.ExistingFileHelper, Chimes> provider = Chimes::new;
+            }
+        """.trimIndent()
+        val other = witness(use)
+        chimes()
+        clientSelectionHeld(soundLauncher, Forge1192SoundDefinitionsDatagen, "changed provider contract")
+        assertEquals(use, other.readText())
+    }
+
+    @Test fun evenAnUnrelatedUnparsedTestCannotCertifyTheClosure() {
+        witness("package sample; class Broken {")
+        protectedTagOutput(typedFluid, "unparsed Java witness")
+    }
+
+    @Test fun aMixedOrUnknownRootDoesNotAuthorizeTheTypedClient() {
+        witness(independentWitness)
+        val other = witness("package sample; class Other {}", "src/custom/java/sample/Other.java")
+        chimes()
+        clientSelectionHeld(soundLauncher, Forge1192SoundDefinitionsDatagen, "open source root")
+        witness("package sample; class Foreign", "src/test/kotlin/sample/Foreign.kt")
+        clientSelectionHeld(soundLauncher, Forge1192SoundDefinitionsDatagen, "open source root")
+        assertEquals("package sample; class Other {}", other.readText())
+    }
+
+    private fun externalGenerator(tag: Boolean, withTest: Boolean) {
+        val source = if (tag) {
+            defaultBuild()
+            fluidWriter()
+            typedFluid
+        } else {
+            chimes()
+            soundLauncher
+        }
+        val pass = if (tag) Forge1192BuiltinTagsDatagen else Forge1192SoundDefinitionsDatagen
+        val extra = witness(nullableGenerator, "fixtures/java/sample/MeasuredEvent.java")
+        val tests = if (withTest) witness(independentWitness) else null
+        val build = root.resolve("build.gradle")
+        val custom = build.readText() + "sourceSets.main.java.srcDir 'fixtures/java'\n"
+        build.writeText(custom)
+        clientSelectionHeld(source, pass, "unproved Java source roots")
+        assertEquals(custom, build.readText())
+        assertEquals(nullableGenerator, extra.readText())
+        if (tests != null) assertEquals(independentWitness, tests.readText())
+    }
+
+    @Test fun aTagOverrideCanLiveInAnExtraGradleSourceRoot() = externalGenerator(true, false)
+
+    @Test fun aClientOverrideCanLiveInAnExtraGradleSourceRoot() = externalGenerator(false, false)
+
+    @Test fun anOrdinaryTestCannotCloseACustomTagRoot() = externalGenerator(true, true)
+
+    @Test fun anOrdinaryTestCannotCloseACustomClientRoot() = externalGenerator(false, true)
+
+    @Test fun theMinecraftBlockCannotChangeTheDispatchRoots() {
+        val (_, source) = nativeClientProvider(false)
+        val build = root.resolve("build.gradle")
+        build.writeText(build.readText().replace("minecraft {",
+            "minecraft {\n    project.sourceSets.main.java.srcDir 'extras'"))
+        clientSelectionHeld(source, Forge1192ModelProvidersDatagen, "unproved Java source roots")
+    }
+
+    @Test fun aNewSourceCannotHideInAResourceDeclaration() {
+        chimes()
+        val build = root.resolve("build.gradle")
+        build.writeText(build.readText() +
+            "sourceSets.main.resources {\n    project.sourceSets.main.java.srcDir 'other'\n}\n")
+        clientSelectionHeld(soundLauncher, Forge1192SoundDefinitionsDatagen, "unproved Java source roots")
+    }
+
+    @Test fun aSecondBuildScriptOrProjectLogicLeavesTheTypedWriterAlone() {
+        val (_, source) = nativeClientProvider(true)
+        root.resolve("settings.gradle.kts").writeText("include(\":extra\")")
+        clientSelectionHeld(source, Forge1192ModelProvidersDatagen, "unproved Java source roots")
+    }
+
+    @Test fun aBareJavaTreeStillHasADirectlyInspectableRoot() {
+        model()
+        val source = java("Register", launcher)
+        val pass = Forge1192ModelProvidersDatagen
+        val dry = pass.analyze(root)
+        assertEquals(0, dry.errorCount, dry.toString())
+        assertEquals(2, dry.changeCount)
+        assertEquals(dry, pass.apply(root))
+        assertTrue("new NativeModel(gen, files)" in source.readText())
+    }
+
+    @Test fun knownRunsAndAResourceOnlySourceSetAreNotCustomJava() {
+        chimes()
+        val build = root.resolve("build.gradle")
+        val script = build.readText().replace("minecraft {", """
+            minecraft {
+                runs {
+                    client {
+                        workingDirectory project.file('run')
+                    }
+                }
+        """.trimIndent()) + "sourceSets.main.resources {\n    srcDir 'src/generated/resources'\n}\n"
+        build.writeText(script)
+        val file = java("Register", soundLauncher)
+        val pass = Forge1192SoundDefinitionsDatagen
+        val dry = pass.analyze(root)
+        assertEquals(0, dry.errorCount, dry.toString())
+        assertEquals(2, dry.changeCount)
+        assertEquals(dry, pass.apply(root))
+        assertEquals(script, build.readText())
+        assertTrue("new Chimes(producer, assets)" in file.readText())
+    }
+
+    @Test fun theAdditionalMappingSpellingIsLocalToJavaRootProofs() {
+        defaultBuild()
+        val script = root.resolve("build.gradle").readText()
+        assertTrue(Forge1192GroovyLayout.standardJavaRoots(script))
+        assertTrue(Forge1192GroovyLayout.standardJavaRoots(script.replace("channel: mapping_channel, version: mapping_version",
+            "channel: project.mapping_channel, version: project.mapping_version")))
+        kotlin.test.assertFailsWith<IllegalArgumentException> { Forge1192GroovyLayout.dependencyLines(script, 0) }
+        assertTrue(!Forge1192GroovyLayout.standardJavaRoots(script + "apply from: 'more.gradle'\n"))
+    }
 }
