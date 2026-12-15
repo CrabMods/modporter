@@ -1,7 +1,10 @@
 """Run a child process on a private, never-switched-to Win32 desktop with no window or focus."""
 import ctypes
 from ctypes import wintypes
-import msvcrt
+try:
+    import msvcrt
+except ImportError:  # Non-Windows imports (e.g. unit test discovery on Linux)
+    msvcrt = None
 import os
 import subprocess
 

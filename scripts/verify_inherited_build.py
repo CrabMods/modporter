@@ -36,15 +36,17 @@ def failure_evidence(log, path, test=False, project=None):
             # Compare only the independently known root prefix. Keep the file,
             # exception, assertion site, stack and every other character literal.
             if project is not None:
-                root = str(project.resolve())
+                candidates = tuple(dict.fromkeys((str(project.resolve()), str(project))))
                 for cause in failure["causes"]:
                     message = cause["message"] or ""
-                    suffix = f" (cwd={root})"
-                    prefix = message.removesuffix(suffix)
-                    source = str(project.resolve() / "src" / "main") + os.sep
-                    if prefix != message and prefix.count(root) == 1 and source in prefix:
-                        cause["message"] = prefix.replace(root, "<project>") + " (cwd=<project>)"
-                        cause["relativeToTestProject"] = True
+                    for root in candidates:
+                        suffix = f" (cwd={root})"
+                        prefix = message.removesuffix(suffix)
+                        source = os.path.join(root, "src", "main") + os.sep
+                        if prefix != message and prefix.count(root) == 1 and source in prefix:
+                            cause["message"] = prefix.replace(root, "<project>") + " (cwd=<project>)"
+                            cause["relativeToTestProject"] = True
+                            break
         return Counter(json.dumps(event, sort_keys=True) for event in records)
     # An external command can exit with the same status for many unrelated reasons.
     # Only accept it if its task-local diagnostic output also matches.

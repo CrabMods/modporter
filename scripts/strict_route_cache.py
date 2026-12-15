@@ -50,7 +50,8 @@ def effective_scope(scope):
 
 def bound_source_sdk(project):
     """Validate the raw inventory, retaining ordered artifacts and every resolver setting."""
-    project = Path(project).resolve(strict=True)
+    raw_project = Path(project)
+    project = raw_project.resolve(strict=True)
     proof = project / "MODPORTER-PROVENANCE.json"
     inventory = project / ".modporter/source-sdk/inventory-current.json"
     provenance = read(proof)
@@ -79,8 +80,12 @@ def bound_source_sdk(project):
             path = Path(entry[key])
             if not path.is_absolute() or ".." in path.parts:
                 raise ValueError("Unbound SDK artifact location")
-            if path.is_relative_to(project):
-                entry[key] = {"projectRelative": path.relative_to(project).as_posix()}
+            if path.is_relative_to(raw_project):
+                entry[key] = {"projectRelative": path.relative_to(raw_project).as_posix()}
+            else:
+                resolved = path.resolve()
+                if resolved.is_relative_to(project):
+                    entry[key] = {"projectRelative": resolved.relative_to(project).as_posix()}
     return provenance, digest(sdk)
 
 
