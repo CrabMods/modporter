@@ -1715,4 +1715,74 @@ class Forge1192DatagenOutputBindingTest {
         root.resolve("build.gradle").writeText("sourceSets.main.java.srcDir 'build/generated'\n")
         inferredBlocked(text, pass)
     }
+
+    private val serverCall = "        producer.addProvider(request.includeServer(), new Ledger(pack));"
+    private val typedGroup = soundLauncher.replace(soundCall, "$serverCall\n$soundCall\n$labelCall")
+        .replace("    static void gather",
+            "    static Object getPackOutput() { return \"own\"; }\n    static void gather")
+
+    private fun checkTypedGetter(text: String, blocked: Boolean) {
+        val file = pairedProject(text)
+        ledger()
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val passes = listOf(Forge1192ModelProvidersDatagen, Forge1192SoundDefinitionsDatagen,
+            Forge1192LootModifierDatagen, Forge1192DataProviders)
+        val dry = Pipeline(passes, dryRun = true).run(root)
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(dry.passResults, Pipeline(passes).run(root).passResults)
+        if (blocked) {
+            assertEquals(listOf(0, 0, 0, 0), dry.passResults.map { it.changeCount })
+            for (owner in dry.passResults.take(3))
+                assertTrue(owner.errors.single().endsWith("(unmigrated getPackOutput invocation): $file"))
+            assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        } else {
+            assertEquals(0, dry.totalErrors, dry.toString())
+            assertEquals(0, dry.totalSkipped)
+            assertEquals(listOf(2, 2, 2, 0), dry.passResults.map { it.changeCount })
+            val expected = before.mapValues { (path, code) ->
+                if (path != file) code.replace("PackOutput", "DataGenerator")
+                else inferredClient(code).replace("var pack = producer.getPackOutput();", "")
+                    .replace("Labels(pack)", "Labels(producer)").replace("Chimes(pack, assets)", "Chimes(producer, assets)")
+                    .replace("Ledger(pack)", "Ledger(producer)")
+            }
+            assertEquals(expected, Forge1192DatagenSourcePass.readSources(root))
+        }
+    }
+
+    @Test fun identicalSecondInvocationCannotRetireWithTheInitializer() {
+        checkTypedGetter(withReference(typedGroup, "Object snapshot = producer.getPackOutput();"), true)
+        checkTypedGetter(typedGroup.replace(serverCall, "$serverCall\n        ((producer)).getPackOutput();"), true)
+    }
+
+    @Test fun generatorCastsHoldEveryTypedWriterBeforeEdits() {
+        for (type in listOf("DataGenerator", nativeGenerator))
+            checkTypedGetter(withReference(typedGroup, "Object snapshot = (($type) producer).getPackOutput();"), true)
+    }
+
+    @Test fun deferredOrConditionalOutputCallsAreNotDiscarded() {
+        checkTypedGetter(withReference(typedGroup, "if (request.includeClient()) producer.getPackOutput();"), true)
+        checkTypedGetter(withReference(typedGroup,
+            "java.util.function.Supplier<?> read = () -> producer.getPackOutput();"), true)
+    }
+
+    @Test fun primaryOutputAndProjectGetterRetainTheOriginalRegistrationOrder() {
+        checkTypedGetter(typedGroup, false)
+        checkTypedGetter(withReference(typedGroup, "Object snapshot = Register.getPackOutput();"), false)
+    }
+
+    @Test fun aFieldBeforeTheLocalAndAnotherMethodDoNotBindToTheGenerator() {
+        val text = typedGroup.replace("    static Object getPackOutput()",
+            "    static Register producer = new Register();\n" +
+                "    static Object read(Register producer) { return producer.getPackOutput(); }\n" +
+                "    Object getPackOutput()")
+            .replace("        DataGenerator producer =",
+                "        Object previous = producer.getPackOutput();\n        DataGenerator producer =")
+        checkTypedGetter(text, false)
+    }
+
+    @Test fun aCastToAPeerAndOtherGeneratorCallsStayInPlace() {
+        val text = typedGroup.replace("    static Object getPackOutput()", "    Object getPackOutput()")
+        checkTypedGetter(withReference(text,
+            "Object peer = ((Register) new Register()).getPackOutput();\n        producer.toString();"), false)
+    }
 }

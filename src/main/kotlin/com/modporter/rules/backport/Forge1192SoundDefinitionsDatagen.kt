@@ -174,6 +174,9 @@ internal object Forge1192SoundDefinitionsDatagen : Forge1192DatagenSourcePass, P
                     if (!stable) return Forge1192DatagenOutputBinding.refuse(name, "forge1192-sound-definitions-provider", file, creation)
                     if (Forge1192DatagenOutputBinding.referencesOutputGetter(contained, gen, u.import(generator) != null))
                         return reject(file, "unmigrated getPackOutput method reference")
+                    if (!inferred && Forge1192DatagenOutputBinding.extraOutputInvocation(
+                            contained, requireNotNull(generatorDecl), requireNotNull(output)))
+                        return reject(file, "unmigrated getPackOutput invocation")
                     if (inferred) {
                         val sdk = setOf(generator, pack, event, helper, provider)
                         if (!Forge1192DatagenOutputBinding.closedInferredLauncher(root, p.ast, u.ast, creation, sdk) ||

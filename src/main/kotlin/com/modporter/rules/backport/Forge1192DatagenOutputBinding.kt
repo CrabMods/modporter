@@ -13,6 +13,7 @@ import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AnnotationExpr
 import com.github.javaparser.ast.expr.AssignExpr
+import com.github.javaparser.ast.expr.CastExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.LambdaExpr
@@ -163,6 +164,40 @@ internal object Forge1192DatagenOutputBinding {
                 else -> null
             }
             name == generator.nameAsString || nativeOwner(name)
+        }
+    }
+
+    // The typed launcher may use PackOutput exactly once and still read the
+    // source-only getter elsewhere. Exempt the initializer by node identity,
+    // never a second, structurally equal call. The caller has proved the
+    // generator's single SDK import and its stable top-level declaration.
+    fun extraOutputInvocation(
+        method: MethodDeclaration, generator: VariableDeclarator, output: VariableDeclarator
+    ): Boolean {
+        val init = output.initializer.orElse(null) ?: return true
+        val body = method.body.orElse(null) ?: return true
+        val declaration = generator.findAncestor(ExpressionStmt::class.java).orElse(null)
+        val start = body.statements.indexOfFirst { it === declaration }
+        if (start < 0) return true
+        return method.findAll(MethodCallExpr::class.java).any { call ->
+            if (call === init || call.nameAsString != "getPackOutput" || call.arguments.isNotEmpty()) return@any false
+            var receiver = call.scope.orElse(null) ?: return@any false
+            while (receiver.isEnclosedExpr) receiver = receiver.asEnclosedExpr().inner
+            val cast = (receiver as? CastExpr)?.type as? ClassOrInterfaceType
+            val sdkCast = cast?.nameWithScope == "DataGenerator" || cast?.nameWithScope == "net.minecraft.data.DataGenerator"
+            if (!sdkCast && (receiver !is NameExpr || receiver.nameAsString != generator.nameAsString)) return@any false
+
+            var child: Node = call
+            while (true) {
+                val parent = child.parentNode.orElse(null) ?: return@any false
+                if (parent === body) break
+                if (parent is MethodDeclaration || parent is TypeDeclaration<*> ||
+                    (parent is ObjectCreationExpr && parent.anonymousClassBody.orElse(null)?.any { it === child } == true))
+                    return@any false
+                child = parent
+            }
+            // A plain name before this local can denote a field instead.
+            sdkCast || body.statements.indexOfFirst { it === child } > start
         }
     }
 
