@@ -29,22 +29,29 @@ import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 
-/** Rename the typed entity read in the same stock player-logout observation. */
-internal class ForgePlayerLogoutObserverReads private constructor(private val output: ForwardOutput) : Pass {
+/** Rename the typed entity read in the same stock player login or logout observation. */
+internal class ForgePlayerLogoutObserverReads private constructor(private val output: ForwardOutput, private val login: Boolean) : Pass {
     companion object {
-        fun select(context: MigrationContext, output: ForwardOutput, claimed: Boolean): ForgePlayerLogoutObserverReads? {
+        fun select(context: MigrationContext, output: ForwardOutput, claimed: Boolean): ForgePlayerLogoutObserverReads? =
+            choose(context, output, claimed, login = false)
+
+        fun selectLogin(context: MigrationContext, output: ForwardOutput, claimed: Boolean): ForgePlayerLogoutObserverReads? =
+            choose(context, output, claimed, login = true)
+
+        private fun choose(context: MigrationContext, output: ForwardOutput, claimed: Boolean, login: Boolean): ForgePlayerLogoutObserverReads? {
             if (claimed || !context.allowExperimental || context.route.id != "forge-1.18.2-to-forge-1.19.2" ||
                 "forge1182-forge1192" !in context.route.rulePacks || context.source.platform != "forge@1.18.2" ||
                 context.target.platform != "forge@1.19.2") return null
-            return ForgePlayerLogoutObserverReads(output)
+            return ForgePlayerLogoutObserverReads(output, login)
         }
     }
 
-    override val name = "Forge stock player logout observer callbacks"
+    private val action = if (login) "login" else "logout"
+    override val name = "Forge stock player $action observer callbacks"
     override val order = 15
-    private val rule = "forge-native-player-logout-observer"
+    private val rule = "forge-native-player-$action-observer"
     override val registeredRuleIds = setOf(rule)
-    private val leaf = "PlayerLoggedOutEvent"
+    private val leaf = if (login) "PlayerLoggedInEvent" else "PlayerLoggedOutEvent"
     private val sourceType = "net.minecraftforge.event.entity.player.PlayerEvent.$leaf"
     private val subscribe = "net.minecraftforge.eventbus.api.SubscribeEvent"
     private val mod = "net.minecraftforge.fml.common.Mod"
@@ -53,7 +60,8 @@ internal class ForgePlayerLogoutObserverReads private constructor(private val ou
         "net.minecraftforge.event.entity.living.LivingEvent", subscribe, "net.minecraftforge.eventbus.api.Event",
         "$mod.EventBusSubscriber",
         "net.minecraftforge.common.MinecraftForge", "net.minecraft.world.level.Level",
-        "net.minecraft.world.entity.player.Player", "net.minecraft.world.entity.LivingEntity", "net.minecraft.world.entity.Entity")
+        "net.minecraft.world.entity.player.Player", "net.minecraft.world.entity.LivingEntity", "net.minecraft.world.entity.Entity") +
+        if (login) setOf("net.minecraft.server.players.PlayerList") else emptySet()
     private val renames = mapOf("getPlayer" to "getEntity")
     private val reads = emptySet<String>()
     private val controls = emptySet<String>()
@@ -89,6 +97,7 @@ internal class ForgePlayerLogoutObserverReads private constructor(private val ou
                     continue
                 }
                 val unit = parsed.result.orElseThrow()
+                if (login && unit.imports.none { !it.isStatic && !it.isAsterisk && it.nameAsString == sourceType }) continue
                 if (!hasStockSpelling(unit)) continue
                 candidates.add(file)
                 try {
@@ -101,7 +110,7 @@ internal class ForgePlayerLogoutObserverReads private constructor(private val ou
         }
         if (candidates.isEmpty()) return PassResult(name, emptyList())
         fun hold() = PassResult(name, emptyList(), skipped = candidates.map {
-            "${project.relativize(it)}: unproved stock player logout observer subscriber; source retained"
+            "${project.relativize(it)}: unproved stock player $action observer subscriber; source retained"
         })
         val c = scope ?: return hold()
         if (plans.size != candidates.size) return hold()
