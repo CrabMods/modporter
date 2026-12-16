@@ -373,4 +373,115 @@ class Forge1192NativeTagKeyOwnersTest {
         preserved(input.replace("$factory.create", "Tags.create"), false)
         preserved(input.replace("$factory.create", "provider.lookup"), false)
     }
+
+    private fun imported(slot: String): String = content(slot)
+        .replace("import $factory;", "import static $factory.create;\nimport $factory;")
+        .replace("return TagKey.create(", "return create(")
+
+    private fun importedTarget(text: String): String = text.replace(sourceKeys, target)
+        .replace("Registries.BLOCK", "Registry.BLOCK_REGISTRY")
+        .replace("Registries.ITEM", "Registry.ITEM_REGISTRY")
+
+    @Test fun aSingleImportedFactoryAcceptsBothNativeContentKeys() {
+        for (slot in listOf("BLOCK", "ITEM")) {
+            val input = imported(slot)
+            assertContains(input, "import static $factory.create;")
+            assertContains(input, "return create(Registries.$slot, id);")
+            moved(input, importedTarget(input))
+        }
+    }
+
+    @Test fun aStaticFactoryDoesNotRequireAShortTypeBinding() {
+        val input = imported("ITEM").replace("import $factory;\n", "")
+            .replace("TagKey<Item>", "$factory<Item>")
+            .replace("import $sourceKeys;\n", "")
+            .replace("Registries.ITEM", "$sourceKeys.ITEM")
+        moved(input, input.replace("$sourceKeys.ITEM", "$target.ITEM_REGISTRY"))
+    }
+
+    @Test fun singlyImportedKeyAndFactoryHaveDistinctProvenOwners() {
+        val input = imported("BLOCK").replace("Registries.BLOCK", "BLOCK")
+            .replace("import $sourceKeys;", "import static $sourceKeys.BLOCK;")
+        assertContains(input, "return create(BLOCK, id);")
+        moved(input, input.replace("$sourceKeys.BLOCK", "$target.BLOCK_REGISTRY")
+            .replace("create(BLOCK,", "create(BLOCK_REGISTRY,"))
+        preserved(input.replace("static $factory.create;", "static $factory.*;"), true)
+        preserved(input.replace("ResourceLocation id)", "ResourceLocation id, Object BLOCK_REGISTRY)"), true)
+        preserved(input.replace("class Content {", "class Content extends Base {"), true)
+    }
+
+    @Test fun anImportedAndAScopedCallCanShareOnePlan() {
+        val input = imported("ITEM").replace("return create(", "TagKey.create(Registries.BLOCK, id); return create(")
+        moved(input, importedTarget(input), 2)
+        preserved(input.replace("class Content {", "class Content { static TagKey<Item> create(Object a, Object b) { return null; }"), true)
+    }
+
+    @Test fun anImportedFactoryPreservesAddressEffectsAndMethodSpelling() {
+        val input = imported("BLOCK").replace("class Content {", "class Content { static int reads; " +
+            "static ResourceLocation next(ResourceLocation id) { reads++; return id; }")
+            .replace("BLOCK, id)", "BLOCK, next(id))")
+        assertContains(input, "return create(Registries.BLOCK, next(id));")
+        moved(input, importedTarget(input))
+    }
+
+    @Test fun theMethodNamespaceIsIndependentOfAValueNamedCreate() {
+        val input = imported("ITEM").replace("ResourceLocation id)", "ResourceLocation create)")
+            .replace("ITEM, id)", "ITEM, create)")
+        assertContains(input, "return create(Registries.ITEM, create);")
+        moved(input, importedTarget(input))
+    }
+
+    @Test fun aDeclaredMethodTakesPriorityOverTheImportedFactory() {
+        val method = "static int reads; static TagKey<Item> create(Object value, ResourceLocation id) " +
+            "{ reads++; return null; }"
+        val input = imported("ITEM").replace("class Content {", "class Content { $method")
+        preserved(input, true)
+        preserved(input.replace("Registries.ITEM", "ITEM")
+            .replace("import $sourceKeys;", "import static $sourceKeys.ITEM;"), true)
+        preserved(imported("ITEM").replace("final class Content {", "class Outer { $method static class Content {") + "\n}", true)
+        val sibling = imported("ITEM") + "\nclass Sibling { $method }"
+        moved(sibling, importedTarget(sibling))
+    }
+
+    @Test fun anOpenMethodHierarchyIsNotProofOfAnImportedCall() {
+        val input = imported("BLOCK")
+        preserved(input.replace("class Content {", "class Content extends Parent {"), true)
+        preserved(input.replace("class Content {", "class Content implements Custom {"), true)
+        preserved(input.replace("final class Content", "@Mixin final class Content"), true)
+    }
+
+    @Test fun unprovedStaticOverloadsAndWildcardsAreNotSelected() {
+        val input = imported("ITEM")
+        preserved(input.replace("static $factory.create;", "static $factory.*;"), true)
+        preserved(input.replace("package example;", "package example; import static other.Helpers.create;"), true)
+        preserved(input.replace("package example;", "package example; import static other.Helpers.*;"), true)
+        preserved(input.replace("static $factory.create;", "static other.Helpers.create;"), false)
+    }
+
+    @Test fun anImportedCreationDoesNotCoverAMixedReadOrAnotherRegistry() {
+        val input = imported("BLOCK")
+        preserved(input.replace("return create(", "use(Registries.BLOCK); return create("), true)
+        preserved(input.replace("return create(", "use(Registries.ITEM); return create("), true)
+        preserved(input.replace("import $sourceKeys;", "import project.registries.Registries;"), false)
+        preserved(input.replace("create(Registries.", "provider.create(Registries."), false)
+    }
+
+    @Test fun aSpareStaticFactoryImportStillBlocksAnUnrelatedScopedPlan() {
+        val input = imported("BLOCK").replace("return create(", "return TagKey.create(")
+        preserved(input, true)
+    }
+
+    @Test fun anImportedFactoryRetainsTheAnnotationOwner() {
+        add("Registry", "package example; @interface Registry { @interface Kind {} }")
+        val input = imported("ITEM").replace("final class Content", "@Registry.Kind final class Content")
+        moved(input, input.replace("import $sourceKeys;\n", "")
+            .replace("Registries.ITEM", "$target.ITEM_REGISTRY"))
+    }
+
+    @Test fun aProjectReplacingTheNativeFactoryInvalidatesAStaticBinding() {
+        val names = project.resolve("src/main/java/net/minecraft/tags/TagKey.java")
+        names.parent.createDirectories()
+        names.writeText("package net.minecraft.tags; public class TagKey<T> {}")
+        preserved(imported("BLOCK"), true)
+    }
 }
