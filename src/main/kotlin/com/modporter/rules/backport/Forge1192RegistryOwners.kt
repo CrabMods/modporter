@@ -467,9 +467,9 @@ internal object Forge1192RegistryOwners : Pass {
         val owners = linkedSetOf<String>()
         val graph = linkedMapOf<Path, String>()
         val scopedOwners = linkedSetOf<String>()
-        var inventoryPeers: Map<Path, String>? = null
-        var inventoryBuilds: Forge1192JavaSources.CoordinateWitness? = null
-        val nestedMenus = mutableSetOf<Path>()
+        var scopedPeers: Map<Path, String>? = null
+        var scopedBuilds: Forge1192JavaSources.CoordinateWitness? = null
+        val nestedProofs = mutableSetOf<Path>()
         val worldHolds = mutableListOf<RuleRefusal>()
         fun complete(): PassResult {
             if (worldHolds.isEmpty()) preview?.putAll(outputs)
@@ -594,28 +594,31 @@ internal object Forge1192RegistryOwners : Pass {
                         val spelling = it.tokenRange.orElse(null)?.toString() ?: return@any true
                         it.comment.isPresent || "/*" in spelling || "//" in spelling
                     })) return refuse(file, line, "Cannot qualify the registry owner without a closed root and intact comments")
-                var inventoryProof: Set<String>? = null
+                var graphProof: Set<String>? = null
                 for (access in scoped) {
-                    // An on-demand record import needs a project-wide type proof.
-                    // Bind the whole unit, never just the first familiar spelling.
-                    if (inventoryProof == null && access.nameAsString == "BLOCK" && unit.imports.any { it.isAsterisk }) {
-                        val standard = inventoryPeers ?: replay?.input ?: Forge1192JavaSources.snapshotWithPeers(projectDir)
-                        // A nested Java build can supply shadows but never the record or a rewrite root.
-                        // Keep its build and wrapper identities only after this entire menu was proved.
+                    // A sibling record or an implemented interface needs a project-wide
+                    // type proof. Bind the entire unit, never just the first spelling.
+                    val fluid = access.nameAsString == "FLUID"
+                    if (graphProof == null && (fluid || access.nameAsString == "BLOCK" && unit.imports.any { it.isAsterisk })) {
+                        val standard = scopedPeers ?: replay?.input ?: Forge1192JavaSources.snapshotWithPeers(projectDir)
+                        // Nested Java builds can supply shadows but not declarations used
+                        // to prove the operation. They are never rewrite targets.
                         val nested = if (standard == null) Forge1192JavaSources.coordinateWitness(projectDir) else null
                         val snapshot = standard ?: nested?.java
                         if (snapshot != null) {
-                            inventoryProof = Forge1192RegistryReadContext.inventory(unit, oldAccesses, file, source, snapshot)
-                            if (inventoryProof != null) {
-                                if (inventoryPeers == null) {
-                                    inventoryPeers = snapshot
-                                    inventoryBuilds = nested
+                            graphProof = if (fluid)
+                                Forge1192RegistryReadContext.fluidKey(unit, oldAccesses, file, source, snapshot)
+                            else Forge1192RegistryReadContext.inventory(unit, oldAccesses, file, source, snapshot)
+                            if (graphProof != null) {
+                                if (scopedPeers == null) {
+                                    scopedPeers = snapshot
+                                    scopedBuilds = nested
                                 }
-                                if (inventoryBuilds != null) nestedMenus.add(file)
+                                if (scopedBuilds != null) nestedProofs.add(file)
                             }
                         }
                     }
-                    val verified = inventoryProof ?: Forge1192RegistryReadContext.prove(unit, access)
+                    val verified = graphProof ?: Forge1192RegistryReadContext.prove(unit, access)
                         ?: return refuse(file, access.begin.map { it.line }.orElse(line),
                             "An inherited member or anonymous receiver can hide the source or target registry owner")
                     scopedOwners += verified
@@ -667,7 +670,7 @@ internal object Forge1192RegistryOwners : Pass {
         val identityFailure = Forge1192RegistryIdentifiers.stage(source, originals, outputs, changes)
         if (identityFailure != null) return PassResult(name, emptyList(), refusals = listOf(identityFailure))
         if (changes.any { it.ruleId == Forge1192RegistryIdentifiers.ID }) owners += Forge1192RegistryIdentifiers.OWNER
-        val builds = inventoryBuilds
+        val builds = scopedBuilds
         val peers = when {
             scopedOwners.isEmpty() -> null
             builds != null -> Forge1192JavaSources.coordinateWitness(projectDir)?.takeIf { it == builds }?.java
@@ -684,12 +687,12 @@ internal object Forge1192RegistryOwners : Pass {
         if (scoped != null) {
             fun hold(reason: String) = refuse(scoped.file, scoped.line, reason, scoped.ruleId)
             val all = peers ?: return hold("Registry reads require an unlinked Java-only source graph")
-            // A verified menu must not lend its nested-build proof to an unrelated read.
+            // Neither proof may lend a nested-build witness to an unrelated read.
             if (builds != null && (worldHolds.isNotEmpty() ||
-                    changes.any { it.ruleId != SCOPED_READ || it.file !in nestedMenus }))
-                return hold("A nested Java witness only proves a complete inventory transaction")
-            if (inventoryPeers != null && all != inventoryPeers)
-                return hold("Registry menu record graph changed before publication")
+                    changes.any { it.ruleId != SCOPED_READ || it.file !in nestedProofs }))
+                return hold("A nested Java witness requires a complete set of proved registry reads")
+            if (scopedPeers != null && all != scopedPeers)
+                return hold("Registry read graph changed before publication")
             if (all.filterKeys { it.startsWith(source) } != graph || originals.any { (file, text) -> graph[file] != text })
                 return hold("Registry subject changed before publication")
             if (lookup != null && !Forge1192JavaSources.closedRoot(projectDir))

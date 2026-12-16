@@ -657,6 +657,167 @@ class Forge1192RegistryReadContextTest {
         input.unchanged()
     }
 
+    private val carrierSource = """
+        package example.machine;
+        import net.minecraftforge.fluids.FluidStack;
+        public interface Supply {
+            FluidStack take();
+            default boolean full() { return !take().isEmpty(); }
+        }
+    """.trimIndent()
+    private val holderSource = """
+        package example.machine;
+        import net.minecraft.core.*;
+        import $name;
+        import net.minecraft.world.level.block.entity.BlockEntity;
+        import net.minecraft.resources.ResourceLocation;
+        import net.minecraftforge.fluids.FluidStack;
+        import java.util.*;
+        public final class Tank extends BlockEntity implements Supply {
+            private int visits;
+            Tank() { super(null, BlockPos.ZERO, null); }
+            public FluidStack take() { visits++; return FluidStack.EMPTY; }
+            public ResourceLocation read() {
+                if (visits < 0) return null;
+                var key = BuiltInRegistries.FLUID.getKey(take().getFluid());
+                return key;
+            }
+        }
+    """.trimIndent()
+    private val fluidAccess = "BuiltInRegistries.FLUID.getKey(take().getFluid())"
+
+    private fun fluidTrial(
+        code: String = holderSource, role: String? = carrierSource,
+        extras: Map<Path, String> = emptyMap(), accepted: Int = 0,
+    ) {
+        val file = main.resolve("machine/Tank.java")
+        val input = linkedMapOf(file to code)
+        if (role != null) input[main.resolve("machine/Supply.java")] = role
+        input.putAll(extras)
+        put(input)
+        val plan = Forge1192RegistryOwners.analyze(root)
+        input.unchanged()
+        assertEquals(plan, Forge1192RegistryOwners.apply(root))
+        if (accepted == 0) {
+            assertTrue(plan.changes.isEmpty() && (plan.errors.isNotEmpty() || plan.refusals.isNotEmpty()), plan.toString())
+            input.unchanged()
+            return
+        }
+        assertTrue(plan.refusals.isEmpty() && plan.errors.isEmpty(), plan.toString())
+        assertEquals(accepted, plan.changes.size)
+        assertTrue(plan.changes.all { it.ruleId == scoped && it.file == file })
+        input[file] = code.replace("import $name;", "import net.minecraft.core.Registry;")
+            .replace("BuiltInRegistries.FLUID", "Registry.FLUID")
+        input.unchanged()
+        val again = Forge1192RegistryOwners.apply(root)
+        assertTrue(again.changes.isEmpty() && again.errors.isEmpty() && again.refusals.isEmpty())
+        input.unchanged()
+    }
+
+    @Test fun fluidKeyEvaluationRetainsTheOriginalStackGetter() = fluidTrial(accepted = 1)
+
+    @Test fun fluidReadWithoutAnInterfaceKeepsDirectThisAndReturn() {
+        val code = holderSource.replace(" implements Supply", "")
+            .replace("var key = $fluidAccess;\n        return key;", "return BuiltInRegistries.FLUID.getKey(this.take().getFluid());")
+        assertTrue("this.take()" in code)
+        fluidTrial(code, null, accepted = 1)
+    }
+
+    @Test fun twoKeyReadsDoNotFoldRepeatedStackEvaluation() {
+        val code = holderSource.replace("return key;", "ResourceLocation second = $fluidAccess; return second;")
+        fluidTrial(code, accepted = 2)
+    }
+
+    @Test fun unrelatedDefaultMethodImportsCannotOverrideASingleTypeImport() {
+        val api = carrierSource.replace("public interface", "import symbols.*;\npublic interface")
+        fluidTrial(role = api, accepted = 1)
+    }
+
+    @Test fun aNestedWitnessCannotSupplyTheImplementedInterface() {
+        val shadow = module.resolve("src/main/java/example/machine/Supply.java")
+        fluidTrial(role = null, extras = witness() + (shadow to carrierSource))
+    }
+
+    @Test fun nestedSourceCanWitnessButCannotCompeteWithTheCarrier() {
+        fluidTrial(extras = witness(java = "package remote; interface Supply {}"), accepted = 1)
+        fluidTrial(extras = witness(java = "package example.machine; interface Supply {}"))
+    }
+
+    @Test fun unrelatedRecordReadDoesNotBorrowNestedFluidEvidence() {
+        fluidTrial(extras = witness() + (main.resolve("Status.java") to status))
+    }
+
+    @Test fun inheritedRegistryVariablesOrTypesDenyFluidBinding() {
+        for (member in listOf("Object Registry = null;", "class Registry {}", "class BuiltInRegistries {}")) {
+            fluidTrial(role = carrierSource.replace("FluidStack take();", "$member FluidStack take();"))
+        }
+    }
+
+    @Test fun inheritedOrGenericCarrierStaysUnknown() {
+        fluidTrial(role = carrierSource.replace("interface Supply", "interface Supply extends Other"))
+        fluidTrial(role = carrierSource.replace("interface Supply", "interface Supply<T>"))
+        fluidTrial(role = carrierSource.replace("FluidStack take();", "Object take();"))
+        fluidTrial(role = carrierSource.replace("net.minecraftforge.fluids", "example.values"))
+    }
+
+    @Test fun noImplicitCarrierWithoutDefinition() = fluidTrial(role = null)
+
+    @Test fun inheritedFluidOwnerAndStackCannotBeProjectReplacements() {
+        for (owner in listOf(
+            "net.minecraft.world.level.block.entity.BlockEntity", "net.minecraft.world.level.material.Fluid",
+            "net.minecraftforge.common.capabilities.ICapabilityProvider", "net.minecraftforge.common.extensions.IForgeBlockEntity",
+            "net.minecraftforge.common.util.INBTSerializable", "net.minecraftforge.fluids.FluidStack",
+        )) fluidTrial(extras = mapOf(peer to "package " + owner.substringBeforeLast('.') + "; class " + owner.substringAfterLast('.') + " {}"))
+    }
+
+    @Test fun nestedPackageMaskAndSameHomeTypeAreRejected() {
+        for (declaration in listOf(
+            "package example; class machine {}", "package example.machine; class Registry {}",
+            "package java.util; class Added {}", "package net.minecraft.core; class Added {}",
+        )) fluidTrial(extras = mapOf(peer to declaration))
+    }
+
+    @Test fun foreignOrTransformedHostCannotProveStackRead() {
+        fluidTrial(holderSource.replace("net.minecraft.world.level.block.entity", "rival"))
+        fluidTrial(holderSource.replace("public final class", "@Mixin public final class"))
+        fluidTrial(holderSource.replace("public final class", "public class"))
+        fluidTrial(holderSource.replace("implements Supply", "implements Supply, Extra"))
+        fluidTrial(holderSource.replace("import java.util.*;", "import other.*;"))
+    }
+
+    @Test fun ambiguousOrUnownedFluidGetterIsNotRebound() {
+        fluidTrial(holderSource.replace("net.minecraftforge.fluids", "example.values"))
+        fluidTrial(holderSource.replace("private int visits;", "private int visits; FluidStack take(int... a) { return null; }"))
+        fluidTrial(holderSource.replace("public FluidStack take", "public static FluidStack take"))
+        fluidTrial(holderSource.replace("public FluidStack take", "public <T> FluidStack take"))
+        fluidTrial(holderSource.replace("public FluidStack take", "public Object take"))
+    }
+
+    @Test fun fluidKeyDoesNotRewriteAliasesOrOtherOverloads() {
+        for (arg in listOf("this.field.getFluid()", "other.take().getFluid()", "take(1).getFluid()",
+            "take().getFluid(3)", "take().getRawFluid()", "take().getFluid(), null")) {
+            fluidTrial(holderSource.replace("take().getFluid()", arg))
+        }
+    }
+
+    @Test fun fluidKeyCannotUnlockAnUnprovedSecondRead() {
+        fluidTrial(holderSource.replace("return key;", "return BuiltInRegistries.FLUID.get(key) == null ? key : null;"))
+        fluidTrial(holderSource.replace("return key;", "return BuiltInRegistries.BLOCK.getKey(null);"))
+    }
+
+    @Test fun deferredOrWrappedStackReadRemainsClosed() {
+        fluidTrial(holderSource.replace("var key =", "java.util.function.Supplier<ResourceLocation> key = () ->")
+            .replace("return key;", "return key.get();"))
+        fluidTrial(holderSource.replace(fluidAccess, "wrap($fluidAccess)"))
+        fluidTrial(holderSource.replace("var key = $fluidAccess;", "ResourceLocation key = $fluidAccess, another = key;"))
+    }
+
+    @Test fun fluidNamesAndExactImportCommentsMustRemainUnambiguous() {
+        fluidTrial(holderSource.replace("private int visits;", "private Object Registry; private int visits;"))
+        fluidTrial(holderSource.replace("import $name;", "import $name; // keep this owner"))
+        fluidTrial(holderSource.replace("import java.util.*;", "import static other.Names.*;"))
+    }
+
     private fun mixedMenu(pkg: String) {
         val other = main.parent.resolve("$pkg/Status.java")
         val input = witness() + (main.resolve("cards/Ticket.java") to bagRecord) +
@@ -665,7 +826,7 @@ class Forge1192RegistryReadContextTest {
         put(input)
         val result = Forge1192RegistryOwners.analyze(root)
         assertTrue(result.errors.isEmpty() && result.changes.isEmpty(), result.toString())
-        assertEquals("A nested Java witness only proves a complete inventory transaction",
+        assertEquals("A nested Java witness requires a complete set of proved registry reads",
             result.refusals.single().reason)
         input.unchanged()
         assertEquals(result, Forge1192RegistryOwners.apply(root))

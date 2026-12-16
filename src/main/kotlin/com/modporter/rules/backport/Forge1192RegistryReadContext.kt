@@ -420,6 +420,125 @@ internal object Forge1192RegistryReadContext {
         return candidate
     }
 
+    private const val ENTITY = "net.minecraft.world.level.block.entity.BlockEntity"
+    private const val FLUID_STACK = "net.minecraftforge.fluids.FluidStack"
+    private val vesselFamilies = setOf(
+        ENTITY, FLUID_STACK, LOCATION, BUILT_INS, "net.minecraft.core.Registry", "net.minecraft.core.DefaultedRegistry",
+        "net.minecraft.world.level.material.Fluid", "net.minecraft.world.level.material.Fluids", "java.lang.Object",
+        "net.minecraftforge.common.extensions.IForgeBlockEntity", "net.minecraftforge.common.util.INBTSerializable",
+        "net.minecraftforge.common.capabilities.CapabilityProvider", "net.minecraftforge.common.capabilities.ICapabilityProvider",
+        "net.minecraftforge.common.capabilities.ICapabilityProviderImpl", "net.minecraftforge.common.capabilities.ICapabilitySerializable",
+    )
+    private val vesselNames = setOf("net", "Registry", "BuiltInRegistries", "BlockEntity", "FluidStack", "ResourceLocation")
+    private val vesselStars = setOf("net.minecraft.core", "java.util")
+
+    private fun CompilationUnit.importsExactly(owner: String): Boolean = imports.singleOrNull {
+        !it.isAsterisk && it.name.identifier == owner.substringAfterLast('.')
+    }?.let { !it.isStatic && it.nameAsString == owner } == true
+
+    // A single, direct, same-package interface is allowed only if it introduces
+    // methods, never fields, member types, or another inheritance edge. On-demand
+    // imports in its unrelated method bodies cannot override its explicit stack import.
+    private fun carrier(
+        graph: Map<Path, String>, source: Path, home: String, role: String?, reads: Set<String>,
+    ): Boolean {
+        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17)
+            .setPreprocessUnicodeEscapes(true))
+        val selectors = vesselStars + home
+        val names = mutableSetOf<String>()
+        for ((path, text) in graph) {
+            val parsed = parser.parse(text)
+            if (!parsed.isSuccessful) return false
+            val unit = parsed.result.orElse(null) ?: return false
+            val pkg = unit.packageDeclaration.orElse(null)?.nameAsString ?: ""
+            for (peer in unit.types) {
+                val name = peer.nameAsString
+                val full = if (pkg.isEmpty()) name else "$pkg.$name"
+                if (selectors.any { it == full || it.startsWith("$full.") }) return false
+                if (pkg in vesselStars) return false
+                if (pkg != home) continue
+                if (name in vesselNames || !names.add(name)) return false
+                if (name != role) continue
+                val type = peer as? ClassOrInterfaceDeclaration ?: return false
+                if (!type.isInterface || !type.isPublic || type.typeParameters.isNotEmpty() ||
+                    type.extendedTypes.isNotEmpty() || type.members.any { it !is MethodDeclaration } ||
+                    unit.types.size != 1 || path != source.resolve(home.replace('.', '/')).resolve("$role.java") ||
+                    "\\u" in text || unit.imports.any { it.isStatic || !it.isAsterisk && it.name.identifier == role } ||
+                    !unit.importsExactly(FLUID_STACK) || unit.declaresAny(vesselNames) ||
+                    unit.findAll(AnnotationExpr::class.java).any { it.name.identifier == "Mixin" }) return false
+                for (read in reads) {
+                    val contract = type.methods.singleOrNull { it.nameAsString == read } ?: return false
+                    if (contract.body.isPresent || contract.isPrivate || !stackGetter(contract)) return false
+                }
+            }
+        }
+        return role == null || role in names
+    }
+
+    private fun stackGetter(method: MethodDeclaration): Boolean =
+        !method.isStatic && method.parameters.isEmpty() && method.typeParameters.isEmpty() &&
+            plainType(method.type, "FluidStack")
+
+    // Preserve receiver + stack getter + getFluid() + key lookup in place and
+    // in that order. In particular, neither memoize the stack nor inline EMPTY.
+    private fun fluidSite(host: ClassOrInterfaceDeclaration, field: FieldAccessExpr): String? {
+        val key = field.parentNode.orElse(null) as? MethodCallExpr ?: return null
+        if (key.scope.orElse(null) !== field || key.nameAsString != "getKey" || key.typeArguments.isPresent)
+            return null
+        val fluid = key.arguments.singleOrNull() as? MethodCallExpr ?: return null
+        if (fluid.nameAsString != "getFluid" || fluid.arguments.isNotEmpty() || fluid.typeArguments.isPresent)
+            return null
+        val read = fluid.scope.orElse(null) as? MethodCallExpr ?: return null
+        if (read.arguments.isNotEmpty() || read.typeArguments.isPresent) return null
+        val receiver = read.scope.orElse(null)
+        if (receiver != null && (!receiver.isThisExpr || receiver.asThisExpr().typeName.isPresent)) return null
+        val getter = host.methods.singleOrNull { it.nameAsString == read.nameAsString } ?: return null
+        if (!stackGetter(getter) || !getter.isPublic || getter.body.isEmpty) return null
+        val method = key.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return null
+        if (method.parentNode.orElse(null) !== host || method.isStatic || method.typeParameters.isNotEmpty())
+            return null
+        val body = method.body.orElse(null) ?: return null
+        when (val result = key.parentNode.orElse(null)) {
+            is ReturnStmt -> if (result.parentNode.orElse(null) !== body || !plainType(method.type, "ResourceLocation"))
+                return null
+            is VariableDeclarator -> {
+                if (result.initializer.orElse(null) !== key ||
+                    !result.type.isVarType && !plainType(result.type, "ResourceLocation")) return null
+                val group = result.parentNode.orElse(null) as? VariableDeclarationExpr ?: return null
+                val statement = group.parentNode.orElse(null) as? ExpressionStmt ?: return null
+                if (group.variables.size != 1 || statement.parentNode.orElse(null) !== body) return null
+            }
+            else -> return null
+        }
+        return read.nameAsString
+    }
+
+    fun fluidKey(
+        unit: CompilationUnit, fields: List<FieldAccessExpr>, file: Path, source: Path, graph: Map<Path, String>,
+    ): Set<String>? {
+        val host = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
+        val base = host.extendedTypes.singleOrNull() ?: return null
+        val home = unit.packageDeclaration.orElse(null)?.nameAsString ?: return null
+        if (!concrete(host) || !host.isPublic || !host.isFinal || !plainType(base, "BlockEntity") || '.' !in home ||
+            file != source.resolve(home.replace('.', '/')).resolve(host.nameAsString + ".java") ||
+            host.implementedTypes.size > 1 || fields.isEmpty() || unit.declaresAny(vesselNames) ||
+            unit.findAll(AnnotationExpr::class.java).any { it.name.identifier == "Mixin" } ||
+            fields.any { it.nameAsString != "FLUID" || (it.scope as? NameExpr)?.nameAsString != "BuiltInRegistries" })
+            return null
+        val role = host.implementedTypes.singleOrNull()?.let {
+            if (!plainType(it, it.nameAsString) || it.nameAsString in vesselNames) return null
+            it.nameAsString
+        }
+        if (listOf(BUILT_INS, ENTITY, FLUID_STACK, LOCATION).any { !unit.importsExactly(it) } ||
+            unit.imports.any { it.isStatic || if (it.isAsterisk) it.nameAsString !in vesselStars
+                else it.name.identifier in setOf("Registry", "net", role) }) return null
+        val direct = unit.imports.single { it.nameAsString == BUILT_INS }
+        val spelling = direct.tokenRange.orElse(null)?.toString() ?: return null
+        if (direct.comment.isPresent || "/*" in spelling || "//" in spelling) return null
+        val reads = fields.map { fluidSite(host, it) ?: return null }.toSet()
+        return if (carrier(graph, source, home, role, reads)) vesselFamilies else null
+    }
+
     fun inventory(
         unit: CompilationUnit, fields: List<FieldAccessExpr>, file: Path, source: Path, graph: Map<Path, String>,
     ): Set<String>? {
