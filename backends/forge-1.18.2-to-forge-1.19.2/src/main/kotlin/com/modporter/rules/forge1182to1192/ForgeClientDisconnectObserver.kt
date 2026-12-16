@@ -48,6 +48,8 @@ internal class ForgeClientDisconnectObserver private constructor(private val out
 
     private data class Edit(val from: Int, val until: Int, val change: Change)
     private data class Plan(val path: Path, val before: String, val callback: String, val edits: List<Edit>)
+    private enum class NamespaceProof { LEGACY, SYMBOLIC_MANIFEST }
+    private data class ResolvedCensus(val census: ForgeStockObserverCensus.Census, val proof: NamespaceProof)
 
     override fun analyze(projectDir: Path) = migrate(projectDir, false)
     override fun apply(projectDir: Path) = migrate(projectDir, true)
@@ -59,7 +61,11 @@ internal class ForgeClientDisconnectObserver private constructor(private val out
             return PassResult(name, emptyList(), skipped = listOf("Java source root is a symbolic link"))
         if (!Files.isDirectory(main, NOFOLLOW_LINKS)) return PassResult(name, emptyList())
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17).setTabSize(1))
-        val census by lazy { ForgeStockObserverCensus.inspect(project, src, main, parser, roles) }
+        val census by lazy {
+            ForgeStockObserverCensus.inspect(project, src, main, parser, roles)?.let { ResolvedCensus(it, NamespaceProof.LEGACY) } ?:
+                ForgeStockObserverCensus.inspectImportedNamespace(project, src, main, parser, roles)
+                    ?.let { ResolvedCensus(it, NamespaceProof.SYMBOLIC_MANIFEST) }
+        }
         val candidates = mutableListOf<Path>()
         val plans = mutableListOf<Plan>()
         Files.walk(main).use { paths ->
@@ -84,14 +90,15 @@ internal class ForgeClientDisconnectObserver private constructor(private val out
             "${project.relativize(it)}: unproved stock client disconnect subscriber; source retained"
         })
         val scope = census ?: return hold()
+        val projectUnits = scope.census.units
         if (plans.size != candidates.size ||
-            scope.units.sumOf { u -> u.findAll(SimpleName::class.java).count { it.identifier.javaLookupKey() == old } } != plans.size ||
-            scope.units.sumOf { u -> u.imports.count { !it.isStatic && !it.isAsterisk && it.nameAsString == "$outer.$old" } } != plans.size ||
-            scope.units.any { u -> u.imports.any { i -> i.isAsterisk && i.nameAsString == outer } }) return hold()
+            projectUnits.sumOf { u -> u.findAll(SimpleName::class.java).count { it.identifier.javaLookupKey() == old } } != plans.size ||
+            projectUnits.sumOf { u -> u.imports.count { !it.isStatic && !it.isAsterisk && it.nameAsString == "$outer.$old" } } != plans.size ||
+            projectUnits.any { u -> u.imports.any { i -> i.isAsterisk && i.nameAsString == outer } }) return hold()
         for (callback in plans.map(Plan::callback)) {
-            if (scope.units.sumOf { u -> u.findAll(MethodDeclaration::class.java).count {
+            if (projectUnits.sumOf { u -> u.findAll(MethodDeclaration::class.java).count {
                     it.nameAsString.javaLookupKey() == callback
-                } } != 1 || scope.units.any { u ->
+                } } != 1 || projectUnits.any { u ->
                     u.findAll(MethodReferenceExpr::class.java).any { it.identifier.javaLookupKey() == callback } ||
                         u.findAll(MethodCallExpr::class.java).any { it.nameAsString.javaLookupKey() == callback }
                 }) return hold()
@@ -106,8 +113,12 @@ internal class ForgeClientDisconnectObserver private constructor(private val out
         return PassResult(name, edits, acceptedMatches = edits.map { it.ruleId })
     }
 
-    private fun prove(file: Path, source: String, unit: CompilationUnit, c: ForgeStockObserverCensus.Census): Plan? {
-        if (!ForgeJavaLexicalLayout.stableEscapeLayout(source, unit) || unit.imports.any { it.isStatic || it.isAsterisk } ||
+    private fun prove(file: Path, source: String, unit: CompilationUnit, resolved: ResolvedCensus): Plan? {
+        val c = resolved.census
+        val importedMarker = unit.types.singleOrNull()?.annotations?.singleOrNull()?.nameAsString == "EventBusSubscriber"
+        if (importedMarker && resolved.proof != NamespaceProof.SYMBOLIC_MANIFEST) return null
+        if (!ForgeJavaLexicalLayout.stableEscapeLayout(source, unit) ||
+            unit.imports.any { it.isAsterisk || (it.isStatic && !importedMarker) } ||
             unit.findAll(TypeDeclaration::class.java).size != 1) return null
         val owner = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
         if (!owner.isPublic || owner.isInterface || owner.extendedTypes.isNotEmpty() ||
@@ -117,16 +128,30 @@ internal class ForgeClientDisconnectObserver private constructor(private val out
             return unit.imports.singleOrNull { it.name.identifier.javaLookupKey() == simple }?.nameAsString == fqn &&
                 unambiguousRoot(unit, source, c.owners, simple, false)
         }
-        if (!listOf("$outer.$old", mod, dist, subscribe).all(::explicit) ||
+        if (!listOf("$outer.$old", subscribe).all(::explicit) ||
             !unambiguousRoot(unit, source, c.owners, target, true) ||
             unit.findAll(SimpleName::class.java).any { it.identifier.javaLookupKey() == target }) return null
-        val marker = owner.annotations.singleOrNull()?.takeIf { it.nameAsString == "Mod.EventBusSubscriber" &&
-            it.isNormalAnnotationExpr }?.asNormalAnnotationExpr() ?: return null
+        val marker = owner.annotations.singleOrNull()?.takeIf { it.isNormalAnnotationExpr }
+            ?.asNormalAnnotationExpr() ?: return null
         val values = marker.pairs.associate { it.nameAsString to it.value }
-        val id = values["modid"] as? StringLiteralExpr ?: return null
-        if (marker.pairs.size != 3 || values.size != 3 || id.asString() != c.namespace ||
-            values["bus"]?.toString() != "Mod.EventBusSubscriber.Bus.FORGE" ||
-            values["value"]?.toString() != "Dist.CLIENT") return null
+        if (importedMarker) {
+            if (marker.nameAsString != "EventBusSubscriber" || !explicit("$mod.EventBusSubscriber") ||
+                marker.pairs.size != 2 || values.keys != setOf("modid", "value")) return null
+            val id = values["modid"] as? NameExpr ?: return null
+            val side = values["value"] as? NameExpr ?: return null
+            if (id.nameAsString != c.namespaceField || side.nameAsString != "CLIENT" ||
+                ForgeStockObserverCensus.shadowsQualifier(unit, id.nameAsString) ||
+                ForgeStockObserverCensus.shadowsQualifier(unit, side.nameAsString)) return null
+            val normalized = unit.imports.filter { it.isStatic }.map { it.nameAsString }
+            if (normalized.size != 2 || normalized.toSet() != setOf("${c.modOwner}.${c.namespaceField}", "$dist.CLIENT")) return null
+            // Both released stock nested annotations default to the FORGE bus.
+        } else {
+            if (!listOf(mod, dist).all(::explicit) || marker.nameAsString != "Mod.EventBusSubscriber") return null
+            val id = values["modid"] as? StringLiteralExpr ?: return null
+            if (marker.pairs.size != 3 || values.size != 3 || id.asString() != c.namespace ||
+                values["bus"]?.toString() != "Mod.EventBusSubscriber.Bus.FORGE" ||
+                values["value"]?.toString() != "Dist.CLIENT") return null
+        }
         val types = unit.findAll(ClassOrInterfaceType::class.java).filter { it.nameAsString.javaLookupKey() == old }
         val leaf = types.singleOrNull() ?: return null
         val method = owner.methods.singleOrNull { m -> m.parameters.any { it.type === leaf } } ?: return null

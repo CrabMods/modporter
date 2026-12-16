@@ -3,6 +3,7 @@ package com.modporter.rules.forge1182to1192
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.body.TypeDeclaration
+import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.VariableDeclarator
@@ -30,8 +31,22 @@ internal object ForgeStockObserverCensus {
     data class Census(val units: List<CompilationUnit>, val owners: Set<String>, val namespace: String,
         val modOwner: String? = null, val namespaceField: String? = null)
 
-    fun inspect(project: Path, src: Path, main: Path, parser: JavaParser, roles: Set<String>, highlight: Boolean = false): Census? {
+    fun inspect(project: Path, src: Path, main: Path, parser: JavaParser, roles: Set<String>, highlight: Boolean = false): Census? =
+        inspectBound(project, src, main, parser, roles, highlight, false)
+
+    // The original census and its defaults retain their prior ABI and behavior.
+    fun inspectImportedNamespace(project: Path, src: Path, main: Path, parser: JavaParser, roles: Set<String>): Census? =
+        inspectBound(project, src, main, parser, roles, false, true)
+
+    private fun inspectBound(project: Path, src: Path, main: Path, parser: JavaParser, roles: Set<String>,
+        highlight: Boolean, importedNamespace: Boolean): Census? {
         if (Files.exists(project.resolve("src/main/resources/META-INF/coremods.json"), NOFOLLOW_LINKS)) return null
+        // This additional marker form is initially a stock source-layout contract,
+        // not an assertion about arbitrary build plugins or custom Gradle tasks.
+        if (importedNamespace && listOf("settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts",
+                "buildSrc", "build-logic", "pom.xml").any {
+                Files.exists(project.resolve(it), NOFOLLOW_LINKS)
+            }) return null
         val generated = src.resolve("generated/java")
         val extras = try {
             Files.walk(src).use { paths -> paths.anyMatch {
@@ -73,7 +88,7 @@ internal object ForgeStockObserverCensus {
         val full = fqn(u, t)
         val segments = full.split('.')
         if (segments.size < 2 || !segments.all(ident::matches) ||
-            !annotation.isSingleMemberAnnotationExpr || annotation.nameAsString != "Mod" ||
+            (!importedNamespace && !annotation.isSingleMemberAnnotationExpr) || annotation.nameAsString != "Mod" ||
             u.imports.count { !it.isStatic && !it.isAsterisk && it.nameAsString == mod } != 1 ||
             u.imports.count { it.name.identifier.javaLookupKey() == "Mod" } != 1 ||
             u.findAll(TypeDeclaration::class.java).any { it.nameAsString.javaLookupKey() == "Mod" } ||
@@ -86,7 +101,14 @@ internal object ForgeStockObserverCensus {
         if (!Files.isRegularFile(physical, NOFOLLOW_LINKS)) return null
         val same = parser.parse(Files.readString(physical))
         if (!same.isSuccessful || same.result.orElse(null)?.toString() != u.toString()) return null
-        val value = annotation.asSingleMemberAnnotationExpr().memberValue
+        val value = when {
+            annotation.isSingleMemberAnnotationExpr -> annotation.asSingleMemberAnnotationExpr().memberValue
+            importedNamespace && annotation.isNormalAnnotationExpr -> annotation.asNormalAnnotationExpr().pairs
+                .singleOrNull()?.takeIf { it.nameAsString == "value" }?.value ?: return null
+            else -> return null
+        }
+        if (importedNamespace)
+            return importedModNamespace(project, main, parser, u, t, value, units, owners)
         val literal = value.takeIf { it.isStringLiteralExpr }?.asStringLiteralExpr()?.asString()
         if (literal != null) {
             if (!modId.matches(literal) || value.toString() != "\"$literal\"") return null
@@ -111,6 +133,96 @@ internal object ForgeStockObserverCensus {
         val namespace = variable.initializer.orElse(null)?.toStringLiteralExpr()?.orElse(null)?.asString() ?: return null
         if (!modId.matches(namespace) || init != "\"$namespace\"") return null
         return Census(units, owners, namespace, full, name)
+    }
+
+    private fun importedModNamespace(project: Path, main: Path, parser: JavaParser, unit: CompilationUnit,
+        modOwner: TypeDeclaration<*>, value: com.github.javaparser.ast.expr.Expression, units: List<CompilationUnit>, owners: Set<String>): Census? {
+        val entry = modOwner as? ClassOrInterfaceDeclaration ?: return null
+        if (!entry.isPublic || entry.isInterface || entry.extendedTypes.isNotEmpty() || entry.implementedTypes.isNotEmpty() ||
+            unit.imports.any { it.isAsterisk }) return null
+        val field: String
+        val constantOwner: String
+        when (value) {
+            is NameExpr -> {
+                field = value.nameAsString
+                val link = unit.imports.singleOrNull { it.name.identifier.javaLookupKey() == field }
+                    ?.takeIf { it.isStatic && !it.isAsterisk } ?: return null
+                constantOwner = link.nameAsString.substringBeforeLast('.')
+            }
+            is FieldAccessExpr -> {
+                field = value.nameAsString
+                val qualifier = value.scope as? NameExpr ?: return null
+                if (qualifier.nameAsString != entry.nameAsString || shadowsQualifier(unit, qualifier.nameAsString) ||
+                    unit.imports.any { it.name.identifier.javaLookupKey() == qualifier.nameAsString }) return null
+                constantOwner = fqn(unit, entry)
+            }
+            else -> return null
+        }
+        if (!ident.matches(field) || value is NameExpr && shadowsQualifier(unit, field)) return null
+        if (!constantOwner.split('.').all(ident::matches)) return null
+        val (cu, site) = units.flatMap { u -> u.types.mapNotNull { t ->
+            (t as? ClassOrInterfaceDeclaration)?.takeIf { fqn(u, it) == constantOwner }?.let { u to it }
+        } }.singleOrNull() ?: return null
+        if (!site.isPublic || site.isInterface || site.extendedTypes.isNotEmpty() ||
+            site.implementedTypes.isNotEmpty() || cu.imports.any { it.isAsterisk || it.name.identifier == "String" } ||
+            units.any { u -> u.findAll(TypeDeclaration::class.java).any { t -> t.nameAsString.javaLookupKey() == "String" } } ||
+            sourceOwnsQualifiedType(owners, "java.lang.String")) return null
+        val physical = constantOwner.split('.').dropLast(1).fold(main) { p, part -> p.resolve(part) }
+            .resolve(site.nameAsString + ".java")
+        if (!Files.isRegularFile(physical, NOFOLLOW_LINKS) || Files.isSymbolicLink(physical)) return null
+        val actual = parser.parse(Files.readString(physical))
+        if (!actual.isSuccessful || actual.result.orElse(null)?.toString() != cu.toString()) return null
+        val declaration = site.fields.singleOrNull { it.variables.size == 1 &&
+            it.variables.single().nameAsString.javaLookupKey() == field } ?: return null
+        val varDecl = declaration.variables.single()
+        if (!declaration.isPublic || !declaration.isStatic || !declaration.isFinal || varDecl.type.toString() != "String") return null
+        val init = varDecl.initializer.orElse(null) as? StringLiteralExpr ?: return null
+        val ns = init.asString()
+        if (!modId.matches(ns) || init.toString() != "\"$ns\"") return null
+        val meta = project.resolve("src/main/resources/META-INF/mods.toml")
+        if (listOf(meta.parent.parent, meta.parent, meta).any(Files::isSymbolicLink) ||
+            !Files.isRegularFile(meta, NOFOLLOW_LINKS) || Files.size(meta) > 65536) return null
+        val manifestId = plainManifestId(Files.readAllLines(meta))
+        return if (manifestId == ns) Census(units, owners, ns, constantOwner, field) else null
+    }
+
+    // Positive, deliberately small TOML grammar. No multiline value, escapes,
+    // dotted or quoted keys, continuations or arbitrary table/block spelling.
+    // This avoids discovering an apparent [[mods]] header in a string body.
+    private fun plainManifestId(lines: List<String>): String? {
+        val scalar = Regex("""([A-Za-z][A-Za-z0-9_-]*)[ \t]*=[ \t]*("[^"\\\r\n]*"|'[^'\r\n]*'|true|false|[0-9]+)[ \t]*(?:#[^\r\n]*)?""")
+        val dependency = Regex("""\[\[dependencies\.[a-z][a-z0-9_]{1,63}]]""")
+        val seen = mutableSetOf<String>()
+        var modTable = false
+        var hasModTable = false
+        var identity: String? = null
+        for (line in lines) {
+            val part = line.trim(' ', '\t')
+            if (part.isEmpty() || part.startsWith('#')) continue
+            if (part == "[[mods]]") {
+                if (hasModTable) return null
+                hasModTable = true
+                modTable = true
+                seen.clear()
+                continue
+            }
+            if (dependency.matches(part)) {
+                if (!hasModTable) return null
+                modTable = false
+                seen.clear()
+                continue
+            }
+            val binding = scalar.matchEntire(part) ?: return null
+            val key = binding.groupValues[1]
+            if (!seen.add(key)) return null
+            if (modTable && key == "modId") {
+                val raw = binding.groupValues[2]
+                val value = raw.removeSurrounding("\"")
+                if (raw != "\"$value\"" || !modId.matches(value)) return null
+                identity = value
+            }
+        }
+        return identity
     }
 
     // The symbolic @Mod constant may coexist with a wildcard for an authored,
