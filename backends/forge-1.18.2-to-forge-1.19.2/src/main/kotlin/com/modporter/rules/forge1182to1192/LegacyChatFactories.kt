@@ -125,7 +125,9 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
                 try {
                     val widgetLabels = if (supported == null && noticeAuthority == null)
                         emptyWidgetLabels(file, source, parser) { declarations.value } else null
-                    val migration = widgetLabels ?: plan(file, source, sourceRoot, parser, sourceAncestry) ?: continue
+                    val migration = widgetLabels ?: plan(file, source, sourceRoot, parser, sourceAncestry) {
+                        declarations.value
+                    } ?: continue
                     // A wildcard can hide either project owner just as an explicit import can.
                     if (migration.importsTranslationTarget) {
                         val owners = declarations.value
@@ -246,8 +248,50 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
         return Result(result, receipts, false, null, null)
     }
 
+    /**
+     * Flatten only a fresh stock translation directly into a Java String local.
+     * Keep the zero-argument Component.getString read at its original position.
+     */
+    private fun freshTranslationString(
+        unit: CompilationUnit, source: String, api: Api, created: ObjectCreationExpr,
+        read: MethodCallExpr, declaredOwners: () -> Set<String>?,
+    ): Boolean {
+        if (supported != null || noticeAuthority != null || api.simpleName != "TranslatableComponent" ||
+            created.arguments.size != 1 || created.anonymousClassBody.isPresent ||
+            read.nameAsString != "getString" || read.arguments.isNotEmpty() || read.typeArguments.isPresent) return false
+        var result: Node = read
+        while (result.parentNode.orElse(null) is EnclosedExpr) result = result.parentNode.get()
+        val binding = result.parentNode.orElse(null) as? VariableDeclarator ?: return false
+        val type = binding.type as? com.github.javaparser.ast.type.ClassOrInterfaceType ?: return false
+        if (binding.initializer.orElse(null) !== result || type.typeArguments.isPresent ||
+            type.annotations.isNotEmpty() || type.nameAsString != "String" || type.scope.isPresent) return false
+        val decl = binding.parentNode.orElse(null) as? VariableDeclarationExpr ?: return false
+        val stmt = decl.parentNode.orElse(null) as? ExpressionStmt ?: return false
+        if (decl.variables.singleOrNull() !== binding || stmt.parentNode.orElse(null) !is BlockStmt ||
+            unit.imports.any { it.isAsterisk || it.name.identifier.javaLookupKey() == "String" }) return false
+        val roles = setOf("java.lang.String", "$chatPackage.TranslatableComponent", "$chatPackage.Component",
+            "$chatPackage.BaseComponent", "$chatPackage.MutableComponent", "$chatPackage.FormattedText",
+            "$chatPackage.contents.TranslatableContents")
+        val owners = declaredOwners()?.mapTo(mutableSetOf()) { it.javaLookupKey() } ?: return false
+        if (roles.any { sourceOwnsQualifiedType(owners, it) } ||
+            !unambiguousRoot(unit, source, owners, "String", true)) return false
+        var parent: Node? = stmt
+        while (parent != null) {
+            when (parent) {
+                is ClassOrInterfaceDeclaration ->
+                    if (parent.extendedTypes.isNotEmpty() || parent.implementedTypes.isNotEmpty()) return false
+                is ObjectCreationExpr -> if (parent.anonymousClassBody.isPresent) return false
+                is com.github.javaparser.ast.body.EnumDeclaration -> return false
+                is com.github.javaparser.ast.body.RecordDeclaration -> return false
+            }
+            parent = parent.parentNode.orElse(null)
+        }
+        return true
+    }
+
     private fun plan(
         file: Path, source: String, sourceRoot: Path, parser: JavaParser, ancestry: SourceClassAncestry?,
+        declaredOwners: () -> Set<String>?,
     ): Result? {
         if (Regex("\r(?!\n)").containsMatchIn(source)) refuse("unsupported line ending")
         val parsed = parser.parse(source)
@@ -303,7 +347,8 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
                 var expression: Node = call
                 while (expression.parentNode.orElse(null) is EnclosedExpr) expression = expression.parentNode.get()
                 val parent = expression.parentNode.orElse(null)
-                if (parent is MethodCallExpr && parent.scope.orElse(null) === expression && parent.nameAsString !in stableReceivers)
+                if (parent is MethodCallExpr && parent.scope.orElse(null) === expression && parent.nameAsString !in stableReceivers &&
+                    !freshTranslationString(unit, source, api, call, parent, declaredOwners))
                     refuse("constructor chains into an unverified concrete member")
                 if (supported == null && parent is MethodCallExpr &&
                     parent.arguments.any { it === expression } && opaqueParameterReceiver(parent))
