@@ -559,7 +559,19 @@ internal object Forge1192RegistryOwners : Pass {
                             originals[file] = initial
                             before = updated
                             outputs[file] = updated
-                            changes += changesForTags
+                            val verified = if (changesForTags.isNotEmpty() && changesForTags.all {
+                                    (it.before == "Registries.ITEM" && it.after == "Registry.ITEM_REGISTRY") ||
+                                        (it.before == "Registries.BLOCK" && it.after == "Registry.BLOCK_REGISTRY")
+                                } && !oldPattern.containsMatchIn(updated)) {
+                                bind(file, true) { snapshot ->
+                                    Forge1192RegistryReadContext.contentTags(file, source, snapshot, changesForTags.size)
+                                }
+                            } else null
+                            if (verified == null) changes += changesForTags
+                            else {
+                                scopedOwners += verified
+                                changes += changesForTags.map { it.copy(ruleId = SCOPED_READ) }
+                            }
                         } else {
                             val needsPath = Forge1192WorldRegistryKeys.annotationUsesRegistry(unit)
                             val nativeKeys = unit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == sourceKeys }

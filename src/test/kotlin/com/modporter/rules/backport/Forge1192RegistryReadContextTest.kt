@@ -1348,6 +1348,105 @@ class Forge1192RegistryReadContextTest {
             .replace("BuiltInRegistries.ITEM.getId", "catalog.getId"),
     )
 
+    private val ribbons get() = main.resolve("badges/Ribbons.java")
+    private val pigments get() = main.resolve("inks/Pigments.java")
+    private val shade = """
+        package example.inks;
+        public class Pigments {
+            public static final String GROUP = "colors";
+        }
+    """.trimIndent()
+    private val idFactory = "TagKey.create(Registries.ITEM, new ResourceLocation(space, path))"
+    private val ribbon = "static TagKey<Item> label(String path) { return $idFactory; }"
+    private val single = ribbon.replace("space, ", "")
+    private val paired = ribbon.replace("space", "\"colors\"")
+    private val catalogEntry = ribbon.replace("space", "Pigments.GROUP")
+    private val fixedEntry = "static final TagKey<Item> WINTER = " +
+        "TagKey.create(Registries.ITEM, new ResourceLocation(\"weather\", \"snow\"));"
+    private fun tiles(text: String) = text.replace("Registries.ITEM", "Registries.BLOCK")
+        .replace("TagKey<Item>", "TagKey<Block>").replace("label(", "tile(").replace("WINTER", "FROST")
+
+    private fun badgeFiles(decl: String): Map<Path, String> {
+        val include = if ("Pigments." in decl) "import example.inks.Pigments;" else ""
+        return mapOf(ribbons to """
+            package example.badges;
+            import net.minecraft.core.registries.Registries;
+            import net.minecraft.tags.TagKey;
+            import net.minecraft.world.item.Item;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.resources.ResourceLocation;
+            $include
+            public final class Ribbons {
+                $decl
+            }
+        """.trimIndent())
+    }
+
+    private fun tagTrial(
+        decl: String, count: Int = 0, source: String? = null, extra: Map<Path, String> = witness(),
+    ) {
+        val untouched = extra + (source?.let { mapOf(pigments to it) } ?: emptyMap())
+        val changes = badgeFiles(decl) + screenView()
+        if (count == 0) return blockedView(changes, untouched)
+        val input = changes + untouched
+        put(input)
+        val plan = Forge1192RegistryOwners.analyze(root)
+        input.unchanged()
+        assertTrue(plan.errors.isEmpty() && plan.refusals.isEmpty(), plan.toString())
+        assertEquals(count + 1, plan.changes.size)
+        assertTrue(plan.changes.all { it.ruleId == scoped && it.file in changes })
+        assertEquals(plan, Forge1192RegistryOwners.apply(root))
+        assertEquals(changes.getValue(picture).replace(name, "net.minecraft.core.Registry"), picture.readText())
+        assertEquals(changes.getValue(ribbons)
+            .replace("net.minecraft.core.registries.Registries", "net.minecraft.core.Registry")
+            .replace("Registries.ITEM", "Registry.ITEM_REGISTRY")
+            .replace("Registries.BLOCK", "Registry.BLOCK_REGISTRY"), ribbons.readText())
+        untouched.unchanged()
+    }
+
+    @Test fun staticItemFactoryBindsItsResourceKey() = tagTrial(single, 1)
+    @Test fun blockFactoryBindsOnlyTheBlockKey() = tagTrial(tiles(paired), 1)
+    @Test fun importedConstantMustComeFromTheMainRoot() = tagTrial(catalogEntry, 1, shade)
+    @Test fun renamedLiteralNamespaceHasTheSameProof() =
+        tagTrial(tiles(catalogEntry.replace("GROUP", "HUE")), 1, shade.replace("GROUP", "HUE"))
+    @Test fun aStaticFieldHasAnExplicitTagElement() = tagTrial(fixedEntry, 1)
+    @Test fun oneWitnessMayProveEachOfTwoKeys() = tagTrial(fixedEntry + tiles(single), 2)
+    @Test fun anAlreadyTypedLocationNeedsNoConstruction() = tagTrial(
+        single.replace("String path", "ResourceLocation path").replace("new ResourceLocation(path)", "path"), 1,
+    )
+    @Test fun anotherPackageCannotReplaceTheNamespace() = tagTrial(
+        catalogEntry, 1, shade, witness(java = "package other; class Pigments {}"),
+    )
+
+    @Test fun noDynamicNamespaceWithoutANonemptyProof() =
+        tagTrial(ribbon.replace("String path", "String space, String path"))
+    @Test fun theEmptyNamespaceDefaultsDifferently() = tagTrial(ribbon.replace("space", "\"\""))
+    @Test fun emptyThroughAnImportedFinalIsStillEmpty() =
+        tagTrial(catalogEntry, source = shade.replace("\"colors\"", "\"\""))
+    @Test fun neverAcceptAMutableNamespaceByName() =
+        tagTrial(catalogEntry, source = shade.replace(" final String", " String"))
+    @Test fun noSiblingMaySupplyAProjectConstant() = tagTrial(catalogEntry, extra = witness(java = shade))
+    @Test fun duplicateNamespaceOwnersBlockEvenWhenTheLiteralsMatch() =
+        tagTrial(catalogEntry, source = shade, extra = witness(java = shade))
+    @Test fun noNamespaceFromAPackageNamedLikeAType() =
+        tagTrial(catalogEntry, source = shade, extra = witness(java = "package example; class inks {}"))
+    @Test fun aHomeTypeMayShadowTheStringParameter() =
+        tagTrial(single, extra = witness(java = "package example.badges; class String {}"))
+    @Test fun shadowedCarrierStringCannotEstablishTheConstant() =
+        tagTrial(catalogEntry, source = shade, extra = witness(java = "package example.inks; class String {}"))
+    @Test fun noAmbientRegistryTypeInAFactory() =
+        tagTrial(single, extra = witness(java = "package example.badges; class Registry {}"))
+    @Test fun theWholeKeyFileRequiresAProof() =
+        tagTrial(single + tiles(paired).replace(", path)", ", path.trim())"))
+    @Test fun noInstanceKeyMethodAssumption() = tagTrial(single.removePrefix("static "))
+    @Test fun aMutableTagFieldNeedsASeparateProof() = tagTrial(fixedEntry.replace("final ", ""))
+    @Test fun aBroadReturnCannotReplaceTheTagType() = tagTrial(single.replace("TagKey<Item>", "Object"))
+    @Test fun theLookupIsNotPermittedToEscapeIntoALocal() =
+        tagTrial(single.replace("return ", "var raw = ").replace("; }", "; return raw; }"))
+    @Test fun anImportedHelperCallIsNotALiteral() = tagTrial(
+        catalogEntry, source = shade.replace("\"colors\";", "text(); static String text() { return \"colors\"; }"),
+    )
+
     private fun mixedMenu(pkg: String) {
         val other = main.parent.resolve("$pkg/Status.java")
         val input = witness() + (main.resolve("cards/Ticket.java") to bagRecord) +

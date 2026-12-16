@@ -6,6 +6,7 @@ import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.ConstructorDeclaration
+import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.RecordDeclaration
@@ -691,6 +692,128 @@ internal object Forge1192RegistryReadContext {
         val invoke = lambda.parentNode.orElse(null) as? MethodCallExpr ?: return false
         val top = invoke.parentNode.orElse(null) as? ExpressionStmt ?: return false
         return invoke.arguments.singleOrNull() === lambda && top.parentNode.orElse(null) === body
+    }
+
+    // A tag constructor may accompany other reads in a nested graph only
+    // when both its native factory and its content type are determined in
+    // the main unit. Neither a sibling project nor a bare field name is a
+    // source of values: an imported namespace must have one true main owner.
+    fun contentTags(
+        file: Path, source: Path, graph: Map<Path, String>, count: Int,
+    ): Set<String>? {
+        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17)
+            .setPreprocessUnicodeEscapes(true))
+        val unit = parseTagUnit(parser, graph[file] ?: return null) ?: return null
+        val owner = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
+        val tag = "net.minecraft.tags.TagKey"
+        val keys = "net.minecraft.core.registries.Registries"
+        val block = "net.minecraft.world.level.block.Block"
+        val names = setOf("net", "Registry", "Registries", "String", "ResourceLocation", "TagKey", "Block", "Item")
+        if (!unit.importsExactly(keys) || !unit.importsExactly(tag) || !unit.importsExactly(LOCATION) ||
+            unit.imports.any { it.name.identifier in setOf("Registry", "net") } ||
+            !isolatedHome(unit, file, source, graph, names)) return null
+        val fields = unit.findAll(FieldAccessExpr::class.java).filter {
+            (it.scope as? NameExpr)?.nameAsString == "Registries"
+        }
+        if (count != fields.size || fields.isEmpty()) return null
+        val owners = linkedSetOf("java.lang.Object", "java.lang.String", LOCATION, "net.minecraft.resources.ResourceKey")
+        for (field in fields) {
+            val expected = when (field.nameAsString) {
+                "ITEM" -> ITEM
+                "BLOCK" -> block
+                else -> return null
+            }
+            val call = field.parentNode.orElse(null) as? MethodCallExpr ?: return null
+            if ((call.scope.orElse(null) as? NameExpr)?.nameAsString != "TagKey" || call.nameAsString != "create" ||
+                call.typeArguments.isPresent || call.arguments.size != 2 || call.arguments.first() !== field ||
+                !unit.importsExactly(expected)) return null
+
+            val site = call.parentNode.orElse(null)
+            val method: MethodDeclaration?
+            val type: Type
+            when (site) {
+                is ReturnStmt -> {
+                    val body = site.parentNode.orElse(null) as? BlockStmt ?: return null
+                    method = body.parentNode.orElse(null) as? MethodDeclaration ?: return null
+                    if (method.parentNode.orElse(null) !== owner || !method.isStatic ||
+                        method.typeParameters.isNotEmpty() || body.statements.singleOrNull() !== site) return null
+                    type = method.type
+                }
+                is VariableDeclarator -> {
+                    val member = site.parentNode.orElse(null) as? FieldDeclaration ?: return null
+                    if (member.parentNode.orElse(null) !== owner || !member.isStatic || !member.isFinal ||
+                        member.variables.singleOrNull() !== site || site.initializer.orElse(null) !== call) return null
+                    method = null
+                    type = site.type
+                }
+                else -> return null
+            }
+            val result = type as? ClassOrInterfaceType ?: return null
+            val entry = result.typeArguments.orElse(null)?.singleOrNull() ?: return null
+            if (result.nameWithScope != "TagKey" || result.annotations.isNotEmpty() ||
+                !plainType(entry, expected.substringAfterLast('.'))) return null
+
+            fun parameter(value: Expression, simple: String): Boolean {
+                val name = (value as? NameExpr)?.nameAsString ?: return false
+                val param = method?.parameters?.singleOrNull { it.nameAsString == name } ?: return false
+                return param.annotations.isEmpty() && !param.isVarArgs && plainType(param.type, simple)
+            }
+            val value = call.arguments.last()
+            if (!parameter(value, "ResourceLocation")) {
+                val constructed = value as? ObjectCreationExpr ?: return null
+                if (constructed.scope.isPresent || constructed.anonymousClassBody.isPresent ||
+                    constructed.typeArguments.isPresent || !plainType(constructed.type, "ResourceLocation")) return null
+                val args = constructed.arguments
+                if (args.size !in 1..2) return null
+                if (args.size == 2) {
+                    val namespace = args.first()
+                    if (!validNamespace(namespace)) {
+                        val key = namespace as? FieldAccessExpr ?: return null
+                        val simple = (key.scope as? NameExpr)?.nameAsString ?: return null
+                        val imported = unit.imports.singleOrNull { it.name.identifier == simple } ?: return null
+                        if (!isolatedHome(unit, file, source, graph, names + simple) ||
+                            !mainNamespace(parser, imported.nameAsString, key.nameAsString, source, graph)) return null
+                    }
+                }
+                val path = args.last()
+                if (!parameter(path, "String") && !(path.isStringLiteralExpr &&
+                        path.asStringLiteralExpr().value.matches(Regex("[a-z0-9_./-]+")))) return null
+            }
+            owners.add(expected)
+        }
+        return owners
+    }
+
+    private fun parseTagUnit(parser: JavaParser, text: String): CompilationUnit? {
+        if ("\\u" in text) return null
+        val parsed = parser.parse(text)
+        if (!parsed.isSuccessful) return null
+        val unit = parsed.result.orElse(null) ?: return null
+        val owner = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
+        if (!owner.isPublic || !concrete(owner) || owner.extendedTypes.isNotEmpty() ||
+            owner.implementedTypes.isNotEmpty() || unit.imports.any { it.isStatic || it.isAsterisk ||
+                it.name.identifier == "String" && it.nameAsString != "java.lang.String"
+            } || unit.findAll(SimpleName::class.java).any { it.identifier.any(Character::isIdentifierIgnorable) })
+            return null
+        return unit
+    }
+
+    // In particular, the two-String constructor does not treat an empty
+    // namespace identically on the two versions. Keep this domain nonempty.
+    private fun validNamespace(value: Expression?): Boolean =
+        value != null && value.isStringLiteralExpr && value.asStringLiteralExpr().value.matches(Regex("[a-z0-9_.-]+"))
+
+    private fun mainNamespace(
+        parser: JavaParser, identity: String, key: String, source: Path, graph: Map<Path, String>,
+    ): Boolean {
+        val file = source.resolve(identity.replace('.', '/') + ".java")
+        val unit = parseTagUnit(parser, graph[file] ?: return false) ?: return false
+        if (!isolatedHome(unit, file, source, graph, setOf("String"))) return false
+        val type = unit.types.single()
+        val slot = type.fields.singleOrNull { member -> member.variables.any { it.nameAsString == key } } ?: return false
+        val decl = slot.variables.singleOrNull() ?: return false
+        return slot.isPublic && slot.isStatic && slot.isFinal && plainType(decl.type, "String") &&
+            validNamespace(decl.initializer.orElse(null))
     }
 
     fun unusedTypeOwner(
