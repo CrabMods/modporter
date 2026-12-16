@@ -159,6 +159,14 @@ internal class ForgeRegistryFieldRenames private constructor(
                 // A single declaration group may span both families. Claim it before
                 // the general entity path can leave the other active handles unchanged.
                 val both = qualifiedRegisters && handles && registerFields.keys.any { it in text }
+                if (both && sink != null) {
+                    val nested = owners?.let { nestedMenuAndBlockEntityRegisters(unit, it, ownerCounts, java, file, text, parser) }
+                    if (nested != null) {
+                        if (apply) sink.writeString(file, nested.first)
+                        edits += nested.second
+                        continue
+                    }
+                }
                 val mixed = both && mixedRegisterDeclarations(unit)
                 val mixedReaders = both && mixedRegistryReaders(unit)
                 if (registers || readers || mixed || mixedReaders) {
@@ -636,6 +644,137 @@ internal class ForgeRegistryFieldRenames private constructor(
             else -> registerFields
         }
         return renameTokens(handles.map { it to it.identifier }, moves, file, text)
+    }
+
+    /**
+     * Keep mixed nested registration atomic, including the original namespace
+     * expression and every lazy factory. The first-argument descriptor alone
+     * selects create(IForgeRegistry, String) at both ends of this stock pair.
+     */
+    private fun nestedMenuAndBlockEntityRegisters(
+        unit: CompilationUnit, owners: Set<String>, ownerCounts: Map<String, Int>,
+        java: Path, file: Path, text: String, parser: JavaParser,
+    ): Pair<String, List<Change>>? {
+        val moves = mapOf("CONTAINERS" to "MENU_TYPES", "BLOCK_ENTITIES" to "BLOCK_ENTITY_TYPES")
+        val site = unit.findAll(FieldAccessExpr::class.java).filter {
+            (it.scope as? NameExpr)?.nameAsString == "ForgeRegistries" && it.nameAsString in moves
+        }
+        if (site.size != moves.size || site.map { it.nameAsString }.toSet() != moves.keys ||
+            unit.findAll(SimpleName::class.java).any { it.identifier.javaLookupKey() in moves.values } ||
+            moves.keys.any { name ->
+                unit.findAll(SimpleName::class.java).count { it.identifier.javaLookupKey() == name } != 1
+            }) return null
+        val outer = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
+        if (outer.isInterface || outer.extendedTypes.isNotEmpty() || outer.implementedTypes.isNotEmpty()) return null
+        val star = unit.imports.singleOrNull { it.isAsterisk && it.isStatic } ?: return null
+        if (unit.imports.any { it.isAsterisk && it !== star }) return null
+        val stockRoles = listOf(registry, registryObject, "net.minecraftforge.registries.DeferredRegister",
+            "net.minecraft.world.inventory.MenuType", "net.minecraft.world.level.block.entity.BlockEntityType",
+            "net.minecraftforge.common.extensions.IForgeMenuType", "net.minecraftforge.network.IContainerFactory")
+        val roots = stockRoles.mapTo(mutableSetOf()) { it.substringAfterLast('.') }.apply {
+            addAll(moves.keys)
+            addAll(moves.values)
+            site.mapNotNullTo(this) { use ->
+                val call = use.parentNode.orElse(null) as? MethodCallExpr
+                (call?.arguments?.getOrNull(1) as? NameExpr)?.nameAsString?.javaLookupKey()
+            }
+        }
+        if (listOf("RegistryManager", "IForgeRegistry", "ForgeRegistry", "IForgeRegistryEntry").any {
+                sourceOwnsQualifiedType(owners, "net.minecraftforge.registries.$it")
+            } || !constantEnumImport(star, java, parser, ownerCounts, roots)) return null
+        for (fqn in stockRoles) {
+            val root = fqn.substringAfterLast('.')
+            if (sourceOwnsQualifiedType(owners, fqn) ||
+                unit.imports.singleOrNull { !it.isStatic && !it.isAsterisk && it.name.identifier == root }
+                    ?.nameAsString != fqn || !checkedRoot(unit, text, owners, root, false, star)) return null
+        }
+
+        val holders = mutableSetOf<ClassOrInterfaceDeclaration>()
+        var namespace: String? = null
+        for (use in site) {
+            if (use.typeArguments.isPresent || hasUnprovedInheritedQualifier(use)) return null
+            val create = use.parentNode.orElse(null) as? MethodCallExpr ?: return null
+            if ((create.scope.orElse(null) as? NameExpr)?.nameAsString != "DeferredRegister" ||
+                create.nameAsString != "create" || create.typeArguments.isPresent ||
+                create.arguments.size != 2 || create.arguments[0] !== use) return null
+            val name = (create.arguments[1] as? NameExpr)?.nameAsString ?: return null
+            if (!checkedRoot(unit, text, owners, name.javaLookupKey(), false, star, allowNamedImport = true))
+                return null
+            if (unit.imports.singleOrNull { it.isStatic && !it.isAsterisk && it.name.identifier == name } == null ||
+                namespace != null && namespace != name) return null
+            namespace = name
+            val binding = create.parentNode.orElse(null) as? VariableDeclarator ?: return null
+            if (binding.initializer.orElse(null) !== create) return null
+            val field = binding.parentNode.orElse(null) as? FieldDeclaration ?: return null
+            val type = if (use.nameAsString == "CONTAINERS") "MenuType" else "BlockEntityType"
+            if (!field.isStatic || !field.isFinal || field.isVolatile || field.annotations.isNotEmpty() ||
+                field.variables.size != 1 || binding.type.toString() != "DeferredRegister<$type<?>>") return null
+            val holder = field.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return null
+            if (!holder.isStatic || !holder.isFinal || holder.isInterface ||
+                holder.parentNode.orElse(null) !== outer || holder.typeParameters.isNotEmpty() ||
+                !holders.add(holder)) return null
+            if (use.nameAsString == "CONTAINERS" && !nativeExtraMenuFactory(holder, binding.nameAsString)) return null
+        }
+        return renameTokens(site.map { it.name to it.nameAsString }, moves, file, text)
+    }
+
+    private fun nativeExtraMenuFactory(holder: ClassOrInterfaceDeclaration, registryField: String): Boolean {
+        val method = holder.methods.singleOrNull() ?: return false
+        val t = method.typeParameters.singleOrNull()?.nameAsString ?: return false
+        val key = method.parameters.getOrNull(0) ?: return false
+        val factory = method.parameters.getOrNull(1) ?: return false
+        if (!method.isPrivate || !method.isStatic || method.isNative || method.receiverParameter.isPresent ||
+            method.parameters.size != 2 || method.parameters.any { it.isVarArgs || it.annotations.isNotEmpty() } ||
+            method.type.toString() != "RegistryObject<MenuType<$t>>" || key.type.toString() != "String" ||
+            factory.type.toString() != "IContainerFactory<$t>" ||
+            registryField in listOf(key.nameAsString, factory.nameAsString)) return false
+        val ret = method.body.orElse(null)?.statements?.singleOrNull() as? ReturnStmt ?: return false
+        val call = ret.expression.orElse(null) as? MethodCallExpr ?: return false
+        if ((call.scope.orElse(null) as? NameExpr)?.nameAsString != registryField ||
+            call.nameAsString != "register" || call.typeArguments.isPresent || call.arguments.size != 2 ||
+            (call.arguments[0] as? NameExpr)?.nameAsString != key.nameAsString) return false
+        val lazyFactory = call.arguments[1] as? com.github.javaparser.ast.expr.LambdaExpr ?: return false
+        val next = lazyFactory.expressionBody.orElse(null) as? MethodCallExpr ?: return false
+        return lazyFactory.parameters.isEmpty() && (next.scope.orElse(null) as? NameExpr)?.nameAsString == "IForgeMenuType" &&
+            next.nameAsString == "create" && !next.typeArguments.isPresent &&
+            (next.arguments.singleOrNull() as? NameExpr)?.nameAsString == factory.nameAsString
+    }
+
+    private fun constantEnumImport(
+        star: ImportDeclaration, java: Path, parser: JavaParser, ownerCounts: Map<String, Int>, roots: Set<String>,
+    ): Boolean {
+        val name = star.nameAsString.split('.')
+        if (name.size < 3 || name.any { !Regex("[A-Za-z_$][A-Za-z0-9_$]*").matches(it) }) return false
+        val owner = name.dropLast(1).joinToString(".")
+        if (ownerCounts[owner.javaLookupKey()] != 1) return false
+        val pkg = name.dropLast(2)
+        var source = java
+        for (part in pkg + (name[name.lastIndex - 1] + ".java")) {
+            source = source.resolve(part)
+            if (Files.isSymbolicLink(source)) return false
+        }
+        if (!Files.isRegularFile(source, NOFOLLOW_LINKS) || Files.size(source) > 65536) return false
+        val raw = Files.readString(source)
+        if (Regex("""\\u+[a-fA-F0-9]{4}""").containsMatchIn(raw)) return false
+        val parsed = parser.parse(raw)
+        if (!parsed.isSuccessful) return false
+        val peer = parsed.result.orElse(null) ?: return false
+        if (peer.packageDeclaration.orElse(null)?.nameAsString != pkg.joinToString(".") ||
+            peer.imports.isNotEmpty()) return false
+        val outer = peer.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
+        if (!outer.isPublic || !outer.isFinal || outer.isInterface || outer.nameAsString != name[name.lastIndex - 1] ||
+            outer.extendedTypes.isNotEmpty() || outer.implementedTypes.isNotEmpty()) return false
+        val constants = outer.members.filterIsInstance<EnumDeclaration>()
+            .singleOrNull { it.nameAsString == name.last() } ?: return false
+        if (!constants.isPublic || constants.entries.isNotEmpty() || constants.implementedTypes.isNotEmpty() ||
+            constants.members.isEmpty()) return false
+        return constants.members.all { member ->
+            val slot = member as? FieldDeclaration ?: return@all false
+            val value = slot.variables.singleOrNull() ?: return@all false
+            slot.isPublic && slot.isStatic && slot.isFinal && !slot.isVolatile && slot.annotations.isEmpty() &&
+                value.nameAsString.javaLookupKey() !in roots && value.type.toString() == "String" &&
+                value.initializer.orElse(null) is StringLiteralExpr
+        }
     }
 
     /**
@@ -1179,10 +1318,11 @@ internal fun unambiguousRoot(unit: CompilationUnit, text: String, owners: Set<St
     checkedRoot(unit, text, owners, root, qualified, null)
 
 private fun checkedRoot(unit: CompilationUnit, text: String, owners: Set<String>,
-                        root: String, qualified: Boolean, star: ImportDeclaration?): Boolean {
+                        root: String, qualified: Boolean, star: ImportDeclaration?,
+                        allowNamedImport: Boolean = false): Boolean {
     if (Regex("""\\u+[a-fA-F0-9]{4}""").containsMatchIn(text)) return false
     if (unit.imports.any { (it.isAsterisk && it !== star && (qualified || it.isStatic)) ||
-            (!it.isAsterisk && it.name.identifier.javaLookupKey() == root && (qualified || it.isStatic)) }) return false
+            (!it.isAsterisk && it.name.identifier.javaLookupKey() == root && (qualified || it.isStatic && !allowNamedImport)) }) return false
     if (qualified) {
         val namespace = unit.packageDeclaration.orElse(null)?.nameAsString
         val local = if (namespace == null) root else "$namespace.$root"
