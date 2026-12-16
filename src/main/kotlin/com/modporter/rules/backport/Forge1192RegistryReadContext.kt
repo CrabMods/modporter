@@ -11,6 +11,9 @@ import com.github.javaparser.ast.body.RecordDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AnnotationExpr
+import com.github.javaparser.ast.expr.BinaryExpr
+import com.github.javaparser.ast.expr.CastExpr
+import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.InstanceOfExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
@@ -55,6 +58,14 @@ internal object Forge1192RegistryReadContext {
         "$GUI.components.events.GuiEventListener", "$GUI.components.TabOrderedElement",
         "$GUI.components.Renderable", "$GUI.GuiComponent", "$GUI.components.Widget", "java.lang.Object",
         BLOCK_ITEM, "net.minecraft.world.level.block.Block", "net.minecraft.core.DefaultedRegistry", LOCATION,
+    )
+
+    private const val MENU = "net.minecraft.world.inventory.AbstractContainerMenu"
+    private const val STACK = "net.minecraft.world.item.ItemStack"
+    private const val BUILT_INS = "net.minecraft.core.registries.BuiltInRegistries"
+    private val menuFamilies = setOf(
+        MENU, STACK, ITEM, BLOCK_ITEM, "net.minecraft.world.level.block.Block", LOCATION,
+        "net.minecraft.core.DefaultedRegistry", "java.lang.Object",
     )
 
     private val scopes = setOf(LISTENER, RECIPE, SERIALIZER, BUF)
@@ -192,8 +203,97 @@ internal object Forge1192RegistryReadContext {
         return screenFamilies
     }
 
+    // Both SDK menu bases extend Object directly. Neither base contributes
+    // a BuiltInRegistries or Registry member. Other bases and extra
+    // interfaces can capture the new short name and must stay open.
+    private fun menuKey(unit: CompilationUnit, field: FieldAccessExpr): Set<String>? {
+        if ((field.scope as? NameExpr)?.nameAsString != "BuiltInRegistries" ||
+            unit.imports.any { it.isStatic || it.isAsterisk || it.name.identifier in setOf("Registry", "net") } ||
+            unit.findAll(AnnotationExpr::class.java).any { it.name.identifier == "Mixin" }) return null
+        val direct = unit.imports.singleOrNull { it.name.identifier == "BuiltInRegistries" } ?: return null
+        val spelling = direct.tokenRange.orElse(null)?.toString() ?: return null
+        if (direct.nameAsString != BUILT_INS || direct.comment.isPresent ||
+            "/*" in spelling || "//" in spelling) return null
+
+        val method = field.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return null
+        val body = method.body.orElse(null) ?: return null
+        val host = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return null
+        if (method.isStatic || method.typeParameters.isNotEmpty() || !concrete(host) ||
+            host.parentNode.orElse(null) !== unit || host.implementedTypes.isNotEmpty()) return null
+        fun exact(type: Type, owner: String): Boolean {
+            val id = type as? ClassOrInterfaceType ?: return false
+            return id.annotations.isEmpty() && id.typeArguments.isEmpty &&
+                (id.nameWithScope == owner || nativeType(unit, id, owner))
+        }
+        val base = host.extendedTypes.singleOrNull() ?: return null
+        if (!exact(base, MENU)) return null
+        val names = setOf("net", "AbstractContainerMenu", "ItemStack", "BlockItem", "ResourceLocation")
+        if (unit.findAll(TypeDeclaration::class.java).any { it.nameAsString in names } ||
+            unit.findAll(TypeParameter::class.java).any { it.nameAsString in names }) return null
+
+        // Match the precise checkcast and both virtual calls. Leave them
+        // where they are: neither a successful cast nor a pure getter is assumed.
+        val call = field.parentNode.orElse(null) as? MethodCallExpr ?: return null
+        if (call.scope.orElse(null) !== field || call.nameAsString != "getKey" || call.typeArguments.isPresent)
+            return null
+        val block = call.arguments.singleOrNull() as? MethodCallExpr ?: return null
+        if (block.nameAsString != "getBlock" || block.arguments.isNotEmpty() || block.typeArguments.isPresent)
+            return null
+        val enclosed = block.scope.orElse(null) as? EnclosedExpr ?: return null
+        val cast = enclosed.inner as? CastExpr ?: return null
+        if (!exact(cast.type, BLOCK_ITEM)) return null
+        val getter = cast.expression as? MethodCallExpr ?: return null
+        if (getter.nameAsString != "getItem" || getter.arguments.isNotEmpty() || getter.typeArguments.isPresent)
+            return null
+        val stack = (getter.scope.orElse(null) as? NameExpr)?.nameAsString ?: return null
+        if (stack in names || method.findAll(TypePatternExpr::class.java).any { it.nameAsString == stack })
+            return null
+
+        val statement = when (val result = call.parentNode.orElse(null)) {
+            is ReturnStmt -> {
+                if (!exact(method.type, LOCATION)) return null
+                result
+            }
+            is VariableDeclarator -> {
+                if (result.initializer.orElse(null) !== call ||
+                    !result.type.isVarType && !exact(result.type, LOCATION)) return null
+                val decl = result.parentNode.orElse(null) as? VariableDeclarationExpr ?: return null
+                if (decl.variables.singleOrNull() !== result) return null
+                decl.parentNode.orElse(null) as? ExpressionStmt ?: return null
+            }
+            is MethodCallExpr -> {
+                if (result.scope.orElse(null) !== call || result.nameAsString != "equals" ||
+                    result.arguments.size != 1 || result.typeArguments.isPresent) return null
+                val condition = result.parentNode.orElse(null) as? BinaryExpr ?: return null
+                if (condition.right !== result || condition.operator != BinaryExpr.Operator.AND) return null
+                val guard = condition.parentNode.orElse(null) as? IfStmt ?: return null
+                if (guard.condition !== condition) return null
+                guard
+            }
+            else -> return null
+        }
+        if (statement.parentNode.orElse(null) !== body) return null
+        val parameters = method.findAll(Parameter::class.java).filter { it.nameAsString == stack }
+        val locals = method.findAll(VariableDeclarator::class.java).filter { it.nameAsString == stack }
+        if (locals.isEmpty()) {
+            val arg = parameters.singleOrNull() ?: return null
+            if (arg.parentNode.orElse(null) !== method || arg.isVarArgs || !exact(arg.type, STACK)) return null
+        } else {
+            val local = locals.singleOrNull() ?: return null
+            if (parameters.isNotEmpty() || local.initializer.isEmpty || !exact(local.type, STACK)) return null
+            val decl = local.parentNode.orElse(null) as? VariableDeclarationExpr ?: return null
+            if (decl.variables.singleOrNull() !== local) return null
+            val init = decl.parentNode.orElse(null) as? ExpressionStmt ?: return null
+            val index = body.statements.indexOfFirst { it === init }
+            if (index < 0 || index >= body.statements.indexOfFirst { it === statement }) return null
+        }
+        return menuFamilies
+    }
+
     fun prove(unit: CompilationUnit, field: FieldAccessExpr): Set<String>? {
-        if (field.nameAsString == "BLOCK") return screenKey(unit, field)
+        if (field.nameAsString == "BLOCK") {
+            return if (field.scope is NameExpr) menuKey(unit, field) else screenKey(unit, field)
+        }
         if ((field.scope as? NameExpr)?.nameAsString != "BuiltInRegistries" ||
             unit.imports.any { it.isStatic } || unit.findAll(TypeParameter::class.java).any { it.nameAsString in aliases } ||
             unit.findAll(AnnotationExpr::class.java).any { it.name.identifier == "Mixin" }) return null

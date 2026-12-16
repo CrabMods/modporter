@@ -280,4 +280,121 @@ class Forge1192RegistryReadContextTest {
         assertEquals(direct.replace(name, "net.minecraft.core.Registry"), panel.readText())
         assertEquals(other, peer.readText())
     }
+
+    private val menuType = "net.minecraft.world.inventory.AbstractContainerMenu"
+    private val stackType = "net.minecraft.world.item.ItemStack"
+    private val menuRead = "BuiltInRegistries.BLOCK.getKey(((BlockItem) choice.getItem()).getBlock())"
+    private val menu = """
+        package example;
+        import $name;
+        import $menuType;
+        import $keyType;
+        import $blockType;
+        import $stackType;
+        public abstract class Palette extends AbstractContainerMenu {
+            protected Palette() { super(null, 0); }
+            ResourceLocation key(ItemStack choice) {
+                return $menuRead;
+            }
+        }
+    """.trimIndent()
+
+    private fun migrateMenu(source: String, count: Int = 1) {
+        val input = linkedMapOf(panel to source, peer to "package example; final class Peer {}")
+        put(input)
+        val original = Forge1192RegistryOwners.analyze(root)
+        input.unchanged()
+        assertTrue(original.errors.isEmpty() && original.refusals.isEmpty(), original.toString())
+        assertEquals(count, original.changes.size)
+        assertTrue(original.changes.all { it.ruleId == scoped })
+        assertEquals(original, Forge1192RegistryOwners.apply(root))
+        val target = source.replace("import $name;", "import net.minecraft.core.Registry;")
+            .replace("BuiltInRegistries.BLOCK", "Registry.BLOCK")
+        assertEquals(target, panel.readText())
+        assertEquals(input.getValue(peer), peer.readText())
+        val again = Forge1192RegistryOwners.apply(root)
+        assertTrue(again.changes.isEmpty() && again.errors.isEmpty() && again.refusals.isEmpty())
+        assertEquals(target, panel.readText())
+    }
+
+    @Test fun plainMenuGetsOnlyTheOwnerAndImportReplaced() = migrateMenu(menu)
+    @Test fun preserveQualifiedCastAndOriginalMethodCall() {
+        migrateMenu(menu.replace("import $stackType;", "").replace("import $blockType;", "")
+            .replace("ItemStack choice", "final $stackType choice").replace("(BlockItem)", "($blockType)"))
+    }
+    @Test fun aMenuCanReadTheSameStackTwiceWithoutHoistingACheckcast() {
+        migrateMenu(menu.replace("return $menuRead;", "var first = $menuRead; return $menuRead;"), 2)
+    }
+    @Test fun localReadDoesNotDuplicateTheStackInitializerOrLoseItsComment() {
+        migrateMenu(menu.replace("ItemStack choice", "ItemStack value").replace("return $menuRead;",
+            "ItemStack choice = source(value); /* keep */ var id = $menuRead; return id;")
+            .replace("protected Palette", "abstract ItemStack source(ItemStack stack); protected Palette"))
+    }
+    private val gate = menu.replace("ItemStack choice", "ItemStack choice, boolean active, ResourceLocation other")
+        .replace("return $menuRead;", "if (active && $menuRead.equals(other)) return other; return null;")
+    @Test fun keepTheLookupOnTheRightOfTheShortCircuitGuard() = migrateMenu(gate)
+    @Test fun aDifferentExpressionOrDelayedReadDoesNotQualify() {
+        rejectScreen(gate.replace("&&", "||"))
+        rejectScreen(gate.replace("equals(other)", "hashCode() == 0"))
+        rejectScreen(menu.replace("return $menuRead;",
+            "java.util.function.Supplier<ResourceLocation> later = () -> $menuRead; return later.get();"))
+        rejectScreen(menu.replace("return $menuRead;", "return wrap($menuRead);"))
+    }
+    @Test fun noCastOrGetterInferenceOnAnonymousMenuValues() {
+        rejectScreen(menu.replace("getItem()", "getItem(1)"))
+        rejectScreen(menu.replace("getBlock()", "getBlock(1)"))
+        rejectScreen(menu.replace("choice.getItem()", "choice.copy().getItem()"))
+        rejectScreen(menu.replace("(BlockItem)", "(UnprovedBlockItem)"))
+        rejectScreen(menu.replace("ItemStack choice", "OtherStack choice"))
+    }
+    @Test fun localStackMustBeDeclaredBeforeTheReadInTheSameBlock() {
+        rejectScreen(menu.replace("ItemStack choice", "ItemStack value").replace("return $menuRead;",
+            "var id = $menuRead; ItemStack choice = value; return id;"))
+        rejectScreen(menu.replace("ItemStack choice", "ItemStack value").replace("return $menuRead;",
+            "if (ok()) { ItemStack choice = value; } return $menuRead;"))
+    }
+    @Test fun inheritedAndLocallyShadowedNamesDoNotBindToTheRegistry() {
+        rejectScreen(menu.replace("extends AbstractContainerMenu", "extends OtherMenu"))
+        rejectScreen(menu.replace("extends AbstractContainerMenu", "extends AbstractContainerMenu implements Hidden") +
+            "\ninterface Hidden { Object Registry = new Object(); }")
+        rejectScreen(menu.replace("protected Palette", "Object Registry; protected Palette"))
+        rejectScreen(menu.replace("abstract class", "@test.Mixin abstract class"))
+        rejectScreen(menu.replace("import $menuType;", "import net.minecraft.world.inventory.*;"))
+        rejectScreen(menu.replace("import $stackType;", "import other.net;")
+            .replace("ItemStack choice", "$stackType choice"))
+    }
+    @Test fun mixedReadMustNotExposeAPartialMenuEdit() {
+        rejectScreen(menu.replace("return $menuRead;", "var id = $menuRead; return " +
+            menuRead.replace("choice.", "alternate().") + ";"))
+    }
+    @Test fun declarationCensusCoversTheMenuStackAndBothRegistryTypes() {
+        for (owner in listOf(menuType, stackType, blockType, "net.minecraft.world.item.Item",
+            "net.minecraft.world.level.block.Block", "net.minecraft.core.DefaultedRegistry",
+            name, "net.minecraft.core.Registry", keyType)
+        ) {
+            rejectScreen(menu, "package ${owner.substringBeforeLast('.')}; class ${owner.substringAfterLast('.')} {}")
+        }
+    }
+    @Test fun doNotRewriteACommentedImportToShortenTheOwner() {
+        rejectScreen(menu.replace("import $name;", "import net.minecraft.core./* key */registries.BuiltInRegistries;"))
+    }
+
+    @Test fun independentGuardAndInitializerInOneMenuKeepAllReadsInPlace() {
+        val guardAndLookup = gate.replace("import $keyType;", "")
+            .replace("ResourceLocation key(ItemStack choice, boolean active, ResourceLocation other)",
+                "int count(ItemStack from, boolean active)")
+            .replace("if (active &&", "ItemStack choice = next(from); if (active &&")
+            .replace("equals(other)) return other; return null;", "equals(value(from))) return 1; return 0;")
+            .replace("protected Palette", """
+                abstract ItemStack next(ItemStack seed);
+                abstract Object value(ItemStack seed);
+                Object use(ItemStack seed) {
+                    ItemStack choice = next(seed);
+                    var found = $menuRead;
+                    return found;
+                }
+                protected Palette
+            """.trimIndent())
+        migrateMenu(guardAndLookup, 2)
+    }
 }
