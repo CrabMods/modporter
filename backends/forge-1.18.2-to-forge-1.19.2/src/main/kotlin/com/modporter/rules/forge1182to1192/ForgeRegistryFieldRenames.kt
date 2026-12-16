@@ -1093,10 +1093,56 @@ internal class ForgeRegistryFieldRenames private constructor(
             val id = initializer.arguments[0] as? StringLiteralExpr ?: return null
             if (!ids.add(id.asString())) return null
             val ref = initializer.arguments[1] as? com.github.javaparser.ast.expr.MethodReferenceExpr ?: return null
-            if (ref.identifier == "new" || ref.typeArguments.isPresent || ref.scope.toString() != item.nameAsString)
+            if (ref.typeArguments.isPresent || ref.scope.toString() != item.nameAsString) return null
+            if (ref.identifier == "new" && !menuConstructor(unit, text, owners, java, parser, ownerCounts, item.nameAsString))
                 return null
         }
         return listOf(old.name)
+    }
+
+    /** The stock MenuSupplier accepts (int, Inventory) on both sides. Keep the
+     * actual constructor reference unchanged; do not infer it from the simple class name. */
+    private fun menuConstructor(unit: CompilationUnit, source: String, owners: Set<String>, java: Path,
+        parser: JavaParser, ownerCounts: Map<String, Int>, type: String): Boolean {
+        val inventory = "net.minecraft.world.entity.player.Inventory"
+        if (!Regex("[A-Za-z_$][A-Za-z0-9_$]*").matches(type) ||
+            sourceOwnsQualifiedType(owners, inventory) || !unambiguousRoot(unit, source, owners, type, false))
+            return false
+        val imports = unit.imports.filter { it.name.identifier.javaLookupKey() == type.javaLookupKey() }
+        if (imports.size > 1 || imports.any { it.isStatic || it.isAsterisk }) return false
+        val samePackage = unit.packageDeclaration.orElse(null)?.nameAsString ?: return false
+        val qualified = imports.singleOrNull()?.nameAsString ?: "$samePackage.$type"
+        if (ownerCounts[qualified.javaLookupKey()] != 1) return false
+        val segments = qualified.split('.')
+        if (segments.size < 2 || segments.last() != type ||
+            segments.any { !Regex("[A-Za-z_$][A-Za-z0-9_$]*").matches(it) }) return false
+        var path = java
+        for (segment in segments.dropLast(1) + "$type.java") {
+            path = path.resolve(segment)
+            if (Files.isSymbolicLink(path)) return false
+        }
+        if (!Files.isRegularFile(path, NOFOLLOW_LINKS) || Files.size(path) > 65536) return false
+        val raw = Files.readString(path)
+        val parsed = parser.parse(raw)
+        if (!parsed.isSuccessful) return false
+        val peer = parsed.result.orElse(null) ?: return false
+        if (!ForgeJavaLexicalLayout.stableEscapeLayout(raw, peer) ||
+            peer.packageDeclaration.orElse(null)?.nameAsString != segments.dropLast(1).joinToString(".") ||
+            peer.imports.any { it.isAsterisk } ||
+            peer.imports.singleOrNull { it.name.identifier.javaLookupKey() == "Inventory" }
+                ?.let { !it.isStatic && it.nameAsString == inventory } != true ||
+            !unambiguousRoot(peer, raw, owners, "Inventory", false)) return false
+        val ctorOwner = peer.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
+        if (!ctorOwner.isPublic || ctorOwner.isAbstract || ctorOwner.isInterface || ctorOwner.nameAsString != type ||
+            ctorOwner.typeParameters.isNotEmpty() || ctorOwner.extendedTypes.size != 1 ||
+            ctorOwner.constructors.any { c -> c.parameters.any { it.isVarArgs } }) return false
+        val ctor = ctorOwner.constructors.singleOrNull { it.parameters.size == 2 } ?: return false
+        if (!ctor.isPublic || ctor.typeParameters.isNotEmpty() || ctor.thrownExceptions.isNotEmpty() ||
+            ctor.receiverParameter.isPresent || ctor.parameters.any { it.annotations.isNotEmpty() }) return false
+        val first = ctor.parameters[0].type as? PrimitiveType ?: return false
+        val second = ctor.parameters[1].type as? ClassOrInterfaceType ?: return false
+        return first.toString() == "int" && first.annotations.isEmpty() && second.nameWithScope == "Inventory" &&
+            second.typeArguments.isEmpty && second.annotations.isEmpty()
     }
 
     private fun menuNamespace(
