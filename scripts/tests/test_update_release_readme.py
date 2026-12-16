@@ -1,5 +1,7 @@
 import contextlib
 import io
+import hashlib
+import zipfile
 import json
 from pathlib import Path
 import re
@@ -102,11 +104,52 @@ class UpdateReleaseReadmeTests(unittest.TestCase):
         self.assertIn("java -jar modporter-0.5.10-all.jar", active)
         self.assertIn("the v0.5.4 benchmark and modporter-0.5.4-all.jar", historical)
 
+    def test_tag_only_update_replaces_component_links_without_rewriting_evidence(self):
+        original = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        updated = readme_for_release(original, "v99.1.0")
+        self.assertIn("/download/v99.1.0/modporter-99.1.0-components.zip.sha256", updated)
+        self.assertIn("$zip = 'modporter-99.1.0-components.zip'", updated)
+        self.assertEqual(updated.split("## Tested Mods")[1], original.split("## Tested Mods")[1])
+
     def test_replays_and_older_releases_do_not_rewrite_the_file(self):
         self.assertEqual(readme_for_release(LEGACY_README, "v0.5.4"), LEGACY_README)
         self.assertEqual(readme_for_release(LEGACY_README, "v0.5.3"), LEGACY_README)
         with self.assertRaises(ValueError):
             readme_for_release(LEGACY_README, "v0.6.0-draft")
+
+    def test_verified_release_manifest_does_not_inherit_new_source_pipelines(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_fixture_repo(Path(tmp))
+            ctx = load_context(root, "v0.6.0")
+            available = next(r for r in ctx.routes if r["from"] == "forge@1.20.1")
+            archive = root / ctx.archive
+            files = {"modporter": b"sh", "modporter.cmd": b"cmd", "components/test.jar": b"component"}
+            lock = {
+                "format": 1, "version": ctx.version,
+                "files": {key: hashlib.sha256(value).hexdigest() for key, value in files.items()},
+                "components": {"test": {"jar": "components/test.jar", "routes": [available["id"]]}},
+            }
+            with zipfile.ZipFile(archive, "w") as z:
+                for name, payload in files.items():
+                    z.writestr(name, payload)
+                z.writestr("components.lock.json", json.dumps(lock))
+            checksum = Path(str(archive) + ".sha256")
+            checksum.write_text("0" * 64 + "  " + archive.name)
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                sync_repository_docs(root, ctx.tag, published_zip=archive)
+            self.assertFalse((root / "docs/distribution.json").exists())
+            checksum.write_text(hashlib.sha256(archive.read_bytes()).hexdigest() + "  " + archive.name)
+            sync_repository_docs(root, ctx.tag, published_zip=archive)
+            record = json.loads((root / "docs/distribution.json").read_bytes())
+            self.assertEqual(record["pipelines"], {available["id"]: "test"})
+            self.assertEqual(sync_repository_docs(root, check=True), [])
+            readme = (root / "README.md").read_text(encoding="utf-8")
+            self.assertIn("Experimental (source only)", readme)
+            self.assertNotIn("--from forge@1.7.10", readme)
+            self.assertNotIn("--from forge@1.7.10", (root / "skills/modporter/SKILL.md").read_text(encoding="utf-8"))
+            self.assertIn("./modporter-cli/modporter port", readme)
+            with self.assertRaisesRegex(ValueError, "published-zip"):
+                sync_repository_docs(root, "v0.7.0")
 
     def test_readme_order_is_independent_of_download_count(self):
         catalog = {
@@ -141,9 +184,9 @@ class UpdateReleaseReadmeTests(unittest.TestCase):
             skill = (root / "skills/modporter/SKILL.md").read_text(encoding="utf-8")
             workflow = (root / "examples/github-workflows/modporter-port.yml").read_text(encoding="utf-8")
             self.assertIn("[Download v0.6.0](https://github.com/CrabMods/modporter/releases/tag/v0.6.0)", readme)
-            self.assertIn("modporter-0.6.0-all.jar", readme)
-            self.assertIn("modporter-0.6.0-all.jar", skill)
-            self.assertIn("modporter-0.6.0-all.jar", workflow)
+            self.assertIn("modporter-0.6.0-components.zip", readme)
+            self.assertIn("modporter-0.6.0-components.zip", skill)
+            self.assertIn("modporter-0.6.0-components.zip", workflow)
 
             # Older release tag never downgrades or rewrites.
             self.assertEqual(sync_repository_docs(root, "v0.5.5"), [])
@@ -310,11 +353,16 @@ class UpdateReleaseReadmeTests(unittest.TestCase):
         self.assertIn("`forge@1.7.10` | `forge@1.8.9`", rendered_skill)
         self.assertIn("`forge@1.8.9` | `forge@1.12.2`", rendered_skill)
         self.assertIn("MODPORTER_JAVA_25_HOME", rendered_skill)
-        self.assertIn("./mod-build.ps1 gradle shadowJar", rendered_skill)
+        self.assertIn("./mod-build.ps1 gradle :componentZip", rendered_skill)
         self.assertNotIn("./mod-build.ps1 shadowJar", rendered_skill)
         self.assertNotIn("--add-tool-credit", rendered_skill)
         self.assertNotIn("plan --src ./input-mod --from forge@1.7.10 --to forge@1.8.9 --sdk-lock", rendered_skill)
-        self.assertIn("modporter-0.5.8-all.jar", rendered_workflow)
+        self.assertIn("modporter-0.5.8-components.zip", rendered_workflow)
+        for guide in (rendered_readme, rendered_skill, rendered_workflow):
+            self.assertIn("components.zip.sha256", guide)
+            self.assertIn("modporter-cli/modporter", guide)
+            self.assertNotIn("java -jar", guide)
+            self.assertNotIn("SHA256SUMS", guide)
         self.assertIn("MODPORTER_JAVA_25_HOME", rendered_workflow)
         self.assertIn('"$RUNNER_TEMP/ported-output"', rendered_workflow)
         self.assertNotIn("--add-tool-credit", rendered_workflow)

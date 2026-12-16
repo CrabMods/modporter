@@ -1,16 +1,15 @@
 # Versioned migration paths: target research and architecture proposal
 
-Status: architecture foundation and `neoforge@1.21.1 -> neoforge@26.1.2` backend
-implemented and landed on `main` for `0.5.0`, 2026-12-06. See
-[ARCHITECTURE.md](ARCHITECTURE.md) for implemented boundaries. Both active single-edge
-routes (`forge@1.20.1 -> neoforge@1.21.1` and `neoforge@1.21.1 -> neoforge@26.1.2`)
-pass all 11 strict benchmark targets, and sequential two-hop chaining passed on
-ConstructionWand. Automatic multi-edge composition inside a single `port`
-invocation remains future work.
+This proposal records the original design for 0.5.0. The current
+[route table](../README.md#supported-migration-routes) is generated from all
+registered components. See [the architecture guide](ARCHITECTURE.md) for the
+implementation and run `./modporter-cli/modporter routes` to inspect the
+pipelines installed from a release ZIP. Run each hop separately.
+
 Generated ModPorter ports supply source fixtures and explicit dependency candidates
 when original-author target artifacts are absent; see [PORT_CANDIDATES.md](PORT_CANDIDATES.md).
 
-## Recommended next target
+## Original target selection (0.5.0)
 
 Implement **NeoForge 1.21.1 -> NeoForge 26.1.2** first. Retain the existing
 Forge 1.20.1 -> NeoForge 1.21.1 path, then add a separately validated

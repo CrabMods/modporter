@@ -13,12 +13,14 @@ use Gradle 4.9, ForgeGradle 3.0.197, Forge 14.23.5.2860 and snapshot
 20171003-1.12. Use the mapped development JARs. Keep them and all libraries
 under the directory containing `sdk.json`. Use Python 3.11+ to pin them.
 
+Extract the [component ZIP](../README.md#quick-start) into `./modporter-cli` first.
+
 ~~~sh
 python scripts/prepare_legacy_sdk.py --route forge-1.8.9-to-forge-1.12.2 \
   --source "$SDK/source/forgeBin.jar" --target "$SDK/target/forge-mapped.jar" \
   --source-classpath "$SDK/source-libs/library.jar" --target-classpath "$SDK/target-libs/library.jar" \
   --output "$SDK/sdk.json"
-java -jar "$MODPORTER" port --experimental --offline --sdk-lock "$SDK/sdk.json" \
+./modporter-cli/modporter port --experimental --offline --sdk-lock "$SDK/sdk.json" \
   --from forge@1.8.9 --to forge@1.12.2 --src "$ORIGINAL" --out "$OUTPUT" \
   --rule-report "$REPORT"
 ~~~

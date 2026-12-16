@@ -29,16 +29,20 @@ the runner downloads both development classpaths, writes
 that variable to an existing lock skips SDK preparation. The first build
 needs network access. Project dependencies may require additional entries.
 
+The verification runner requires the standalone producer JAR, supplied here
+as `$MODPORTER_JAR`. For ordinary migration, extract the [component ZIP](../README.md#quick-start)
+into `./modporter-cli` and use its launcher.
+
 ~~~sh
 python -B backends/forge-1.16.5-to-forge-1.18.2/validation/smoke_runner.py \
-  --route forge-1.16.5-to-forge-1.18.2 --jar ./modporter-0.5.8-all.jar \
+  --route forge-1.16.5-to-forge-1.18.2 --jar "$MODPORTER_JAR" \
   --work ./smoke --result ./smoke/result.json
 ~~~
 
 ## Migrate a project
 
 ~~~sh
-java -jar modporter-0.5.8-all.jar port --experimental --offline \
+./modporter-cli/modporter port --experimental --offline \
   --from forge@1.16.5 --to forge@1.18.2 --sdk-lock ./sdk/sdk.json \
   --src ./original --out ./converted --report ./report.md
 ~~~

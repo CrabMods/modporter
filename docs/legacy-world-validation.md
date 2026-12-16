@@ -8,11 +8,13 @@ The experimental route uses a pair of named Forge development SDKs and ordered l
 
 The following commands use Python 3.11 or newer and a JDK 17 or newer for the migration. Use Java 8 for the resulting legacy Gradle project. Repeat the classpath flags for each dependency in resolution order. Omit them when the project needs no external libraries.
 
+Extract the [component ZIP](../README.md#quick-start) into `./modporter-cli` first.
+
 ~~~sh
 python scripts/prepare_legacy_sdk.py --output "$SDK/sdk.json" \
   --source "$SDK/source/forgeBin.jar" --target "$SDK/target/forgeBin.jar" \
   --source-classpath "$SDK/source/library.jar" --target-classpath "$SDK/target/library.jar"
-java -jar "$MODPORTER" port --experimental --offline \
+./modporter-cli/modporter port --experimental --offline \
   --from forge@1.7.10 --to forge@1.8.9 --sdk-lock "$SDK/sdk.json" \
   --src "$ORIGINAL" --out "$OUTPUT" --rule-report "$REPORT"
 ~~~

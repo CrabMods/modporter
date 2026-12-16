@@ -12,6 +12,10 @@ on:
       - src/test/resources/benchmarks/real-mods.tsv
       - settings.gradle.kts
       - scripts/update_release_readme.py
+      - scripts/component_distribution.py
+      - .github/workflows/sync-docs.yml
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       release-tag:
@@ -43,11 +47,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          REQUESTED_TAG: ${{ inputs.release-tag }}
+          REQUESTED_TAG: ${{ github.event.release.tag_name || inputs.release-tag }}
         run: |
           set -euo pipefail
           synced_files=(
             README.md
+            docs/distribution.json
             docs/migrations.json
             docs/profiles.json
             docs/packs.json
@@ -58,16 +63,17 @@ jobs:
           )
           if [[ -n "$REQUESTED_TAG" ]]; then
             [[ "$REQUESTED_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-            jar="modporter-${REQUESTED_TAG#v}-all.jar"
-            gh release view "$REQUESTED_TAG" --json isDraft,assets --jq \
-              ".isDraft == false and ([.assets[].name] | contains([\"$jar\",\"SHA256SUMS\"]))" | grep -qx true
+            zip="modporter-${REQUESTED_TAG#v}-components.zip"
+            gh release view "$REQUESTED_TAG" --json isDraft,assets |
+              jq -e --arg zip "$zip" '(.isDraft == false) and ([.assets[].name] | contains([$zip, ($zip + ".sha256")]))' >/dev/null
+            gh release download "$REQUESTED_TAG" --pattern "$zip" --pattern "$zip.sha256" --dir "$RUNNER_TEMP"
             commit_msg="Update README and docs for $REQUESTED_TAG"
           else
             commit_msg="Sync README and docs with catalog and route metadata"
           fi
           for attempt in 1 2; do
             if [[ -n "$REQUESTED_TAG" ]]; then
-              python -B scripts/update_release_readme.py "$REQUESTED_TAG"
+              python -B scripts/update_release_readme.py "$REQUESTED_TAG" --published-zip "$RUNNER_TEMP/$zip"
             else
               python -B scripts/update_release_readme.py
             fi

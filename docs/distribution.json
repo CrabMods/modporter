@@ -1,0 +1,12 @@
+{
+  "tag": "v0.5.8",
+  "archive": "modporter-0.5.8-components.zip",
+  "sha256": "ac652abaa05c4d8d72e7676cbfdf3e9ff0631eaebaa111be3b62199148a3a221",
+  "pipelines": {
+    "forge-1.16.5-to-forge-1.18.2": "backend-forge-1165",
+    "forge-1.20.1-to-neoforge-1.21.1": "backend-forge-1201",
+    "forge-1.7.10-to-forge-1.8.9": "backend-forge-1710",
+    "forge-1.8.9-to-forge-1.12.2": "backend-forge-189",
+    "neoforge-1.21.1-to-neoforge-26.1.2": "backend-neoforge-2612"
+  }
+}

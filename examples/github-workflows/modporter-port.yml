@@ -7,10 +7,10 @@ on:
   workflow_dispatch:
     inputs:
       target_route:
-        description: Target Minecraft/NeoForge route
+        description: Target pipeline without an SDK lock
         required: true
         type: choice
-        default: neoforge@26.1.2
+        default: neoforge@1.21.1
         options:
           - neoforge@1.21.1
           - neoforge@26.1.2
@@ -53,24 +53,25 @@ jobs:
 
       - name: Download and verify ModPorter v0.5.8
         run: |
-          mkdir -p "$RUNNER_TEMP/modporter-ci"
-          curl -fsSL https://github.com/CrabMods/modporter/releases/download/v0.5.8/modporter-0.5.8-all.jar \
-            -o "$RUNNER_TEMP/modporter-ci/modporter-0.5.8-all.jar"
-          curl -fsSL https://github.com/CrabMods/modporter/releases/download/v0.5.8/SHA256SUMS \
-            -o "$RUNNER_TEMP/modporter-ci/SHA256SUMS"
-          (cd "$RUNNER_TEMP/modporter-ci" && sha256sum -c SHA256SUMS)
+          cd "$RUNNER_TEMP"
+          curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.8/modporter-0.5.8-components.zip &&
+          curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.8/modporter-0.5.8-components.zip.sha256 &&
+          sha256sum -c modporter-0.5.8-components.zip.sha256 &&
+          test ! -e ./modporter-cli &&
+          unzip -q modporter-0.5.8-components.zip -d ./modporter-cli &&
+          ./modporter-cli/modporter routes
 
       - name: Inspect and port mod source
         env:
           TARGET_ROUTE: ${{ inputs.target_route }}
           SOURCE_DIR: ${{ inputs.source_subdir }}
         run: |
-          java -jar "$RUNNER_TEMP/modporter-ci/modporter-0.5.8-all.jar" inspect --src "$SOURCE_DIR"
+          "$RUNNER_TEMP/modporter-cli/modporter" inspect --src "$SOURCE_DIR"
           EXTRA_ARGS=""
           case "$TARGET_ROUTE" in
             neoforge@26.1.2) EXTRA_ARGS="--experimental" ;;
           esac
-          java -jar "$RUNNER_TEMP/modporter-ci/modporter-0.5.8-all.jar" port \
+          "$RUNNER_TEMP/modporter-cli/modporter" port \
             --src "$SOURCE_DIR" \
             --out "$RUNNER_TEMP/ported-output" \
             --from auto \

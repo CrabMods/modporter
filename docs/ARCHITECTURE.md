@@ -10,11 +10,11 @@ no language-model service participates in the registered execution path.
 ```text
 src/                                     CLI, route registry, planner, executor and provider API
 backends/
-  forge-1.20.1-to-neoforge-1.21.1/       forge@1.20.1 -> neoforge@1.21.1 (AVAILABLE; Gradle subproject :backend-forge-1201)
-  neoforge-1.21.1-to-neoforge-26.1.2/    neoforge@1.21.1 -> neoforge@26.1.2 (EXPERIMENTAL; Gradle subproject :backend-neoforge-2612)
   forge-1.7.10-to-forge-1.8.9/           forge@1.7.10 -> forge@1.8.9 (EXPERIMENTAL; Gradle subproject :backend-forge-1710, requires --sdk-lock)
   forge-1.8.9-to-forge-1.12.2/           forge@1.8.9 -> forge@1.12.2 (EXPERIMENTAL; Gradle subproject :backend-forge-189, requires --sdk-lock)
   forge-1.16.5-to-forge-1.18.2/          forge@1.16.5 -> forge@1.18.2 (EXPERIMENTAL; Gradle subproject :backend-forge-1165, requires --sdk-lock)
+  forge-1.20.1-to-neoforge-1.21.1/       forge@1.20.1 -> neoforge@1.21.1 (AVAILABLE; Gradle subproject :backend-forge-1201)
+  neoforge-1.21.1-to-neoforge-26.1.2/    neoforge@1.21.1 -> neoforge@26.1.2 (EXPERIMENTAL; Gradle subproject :backend-neoforge-2612)
 ```
 <!-- modporter:auto:arch-layout:end -->
 
@@ -56,14 +56,14 @@ components. Registered profiles (synced from `platforms/profiles.json`):
 <!-- modporter:auto:arch-profiles:start -->
 | Platform | Java | Mapping Mode | Loader | Gradle / Build Plugin | Pack Formats |
 | --- | --- | --- | --- | --- | --- |
-| `forge@1.20.1` | Java `17` | `mojang-mapped` | — | — | — |
-| `neoforge@1.21.1` | Java `21` | `mojang-mapped` | `21.1.230` | Gradle `8.14.4`, ModDevGradle `2.0.140` | data `48`, res `34` |
-| `neoforge@26.1.2` | Java `25` | `unobfuscated` | `26.1.2.126` | Gradle `9.2.1`, ModDevGradle `2.0.148` | data `101.1`, res `84.0` |
 | `forge@1.7.10` | Java `8` | `mcp-srg` | — | ForgeGradle `1.2-SNAPSHOT` | — |
 | `forge@1.8.9` | Java `8` | `mcp-srg` | `11.15.1.2318-1.8.9` | Gradle `2.14`, ForgeGradle `2.1-SNAPSHOT` | — |
 | `forge@1.12.2` | Java `8` | `mcp-srg` | `14.23.5.2860` | Gradle `4.9`, ForgeGradle `3.0.197` | res `3` |
 | `forge@1.16.5` | Java `8` | `mcp-srg` | `36.2.42` | Gradle `6.8.3`, ForgeGradle `4.1.+` | data `6`, res `6` |
 | `forge@1.18.2` | Java `17` | `mojang-mapped` | `40.3.0` | Gradle `8.8`, ForgeGradle `[6.0,6.2)` | data `9`, res `8` |
+| `forge@1.20.1` | Java `17` | `mojang-mapped` | — | — | — |
+| `neoforge@1.21.1` | Java `21` | `mojang-mapped` | `21.1.230` | Gradle `8.14.4`, ModDevGradle `2.0.140` | data `48`, res `34` |
+| `neoforge@26.1.2` | Java `25` | `unobfuscated` | `26.1.2.126` | Gradle `9.2.1`, ModDevGradle `2.0.148` | data `101.1`, res `84.0` |
 <!-- modporter:auto:arch-profiles:end -->
 
 `ProjectInspector` reads static build/property/import evidence without evaluating
@@ -81,11 +81,11 @@ The current registered routes (synced from `routes/migrations.json` and `rules/p
 <!-- modporter:auto:arch-routes:start -->
 | Source | Target | Status | Rule Packs | Validation Profile | CLI Flags |
 | --- | --- | --- | --- | --- | --- |
+| `forge@1.7.10` | `forge@1.8.9` | `EXPERIMENTAL` | `forge1710-forge189` | `forge-1.8.9-legacy-strict7` | `--experimental --offline --sdk-lock ./sdk.json` |
+| `forge@1.8.9` | `forge@1.12.2` | `EXPERIMENTAL` | `forge189-forge1122` | `forge-1.12.2-strict10` | `--experimental --offline --sdk-lock ./sdk.json` |
+| `forge@1.16.5` | `forge@1.18.2` | `EXPERIMENTAL` | `forge1165-forge1182` | `forge-1.18.2-strict10` | `--experimental --offline --sdk-lock ./sdk.json` |
 | `forge@1.20.1` | `neoforge@1.21.1` | `AVAILABLE` | `forge1201-neoforge1211` | `neoforge-1.21.1-strict11` | *(default)* |
 | `neoforge@1.21.1` | `neoforge@26.1.2` | `EXPERIMENTAL` | `neoforge1211-neoforge2612` | `neoforge-26.1.2` | `--experimental` |
-| `forge@1.7.10` | `forge@1.8.9` | `EXPERIMENTAL` | `forge1710-forge189` | `forge-1.8.9-legacy-strict7` | `--experimental --sdk-lock ./sdk.json` |
-| `forge@1.8.9` | `forge@1.12.2` | `EXPERIMENTAL` | `forge189-forge1122` | `forge-1.12.2-strict10` | `--experimental --sdk-lock ./sdk.json` |
-| `forge@1.16.5` | `forge@1.18.2` | `EXPERIMENTAL` | `forge1165-forge1182` | `forge-1.18.2-strict10` | `--experimental --sdk-lock ./sdk.json` |
 <!-- modporter:auto:arch-routes:end -->
 
 `plan` can show planned or experimental edges, without modifying a project.
@@ -132,9 +132,16 @@ acceptance still checks unresolved contracts and the resulting artifact.
    claiming support. Refresh the generated docs with
    `python -B scripts/update_release_readme.py`.
 
+The [release manifest](distribution.json) records the verified component ZIP,
+its SHA-256 and the pipeline IDs from its own `components.lock.json`. Sync Docs
+refreshes the main-branch route tables on component changes. Publishing a
+release also refreshes the manifest, README, skill and workflow from the ZIP
+and its adjacent `.sha256` file. A pipeline on main can precede its first
+release. Only bundled routes get installation examples for the published ZIP.
+
 For a local component distribution run `./mod-build.ps1 gradle :componentZip`.
 It produces the existing all-in-one JAR and a ZIP under `build/distributions/`.
-Use `modporter.cmd routes` on Windows or `./modporter routes` on Unix after
+Use `.\modporter.cmd routes` on Windows or `./modporter routes` on Unix after
 extracting the archive. Use Java 17 or newer. The lock records the producer
 hash, API level, component versions, route owners and per-file hashes. Only
 assemble the set verified together. The ZIP and JAR use the same catalogs.
@@ -268,11 +275,11 @@ historical evidence for its exact tool bytes; architecture tests do not refresh 
 <!-- modporter:auto:arch-validation:start -->
 Current strict coverage across **5** registered routes (**41** mods in [tested-mods.json](tested-mods.json), milestone `v0.5.8`):
 
-- `forge@1.20.1 -> neoforge@1.21.1` (`AVAILABLE`): **11** mods ([v0.5.1](strict-0.5.1.json): `11/11`, `274` GameTests)
-- `neoforge@1.21.1 -> neoforge@26.1.2` (`EXPERIMENTAL`): **11** mods (2 two-hop, 9 prepared; [v0.5.1](strict-0.5.1.json): `33` lanes)
 - `forge@1.7.10 -> forge@1.8.9` (`EXPERIMENTAL`): **7** mods ([v0.5.5](strict-0.5.5.json): `7/7`, `46` blocks, `114` items, `2` creatures)
 - `forge@1.8.9 -> forge@1.12.2` (`EXPERIMENTAL`): **13** mods ([v0.5.8](strict-0.5.8.json): `13/13`, `230` blocks, `385` items, `75` creatures)
 - `forge@1.16.5 -> forge@1.18.2` (`EXPERIMENTAL`): **10** mods ([v0.5.8](strict-0.5.8-forge1182.json): `10/10`, `624` blocks, `1057` items, `68` creatures)
+- `forge@1.20.1 -> neoforge@1.21.1` (`AVAILABLE`): **11** mods ([v0.5.1](strict-0.5.1.json): `11/11`, `274` GameTests)
+- `neoforge@1.21.1 -> neoforge@26.1.2` (`EXPERIMENTAL`): **11** mods (2 two-hop, 9 prepared; [v0.5.1](strict-0.5.1.json): `33` lanes)
 - Sequential multi-hop `1.20.1 -> 26.1.2`: verified end-to-end on Construction Wand, InstantWorldMirror.
 <!-- modporter:auto:arch-validation:end -->
 

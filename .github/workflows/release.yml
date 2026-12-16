@@ -497,15 +497,17 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$MODPORTER_RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          jar="modporter-${MODPORTER_RELEASE_TAG#v}-all.jar"
-          gh release view "$MODPORTER_RELEASE_TAG" --json isDraft,assets --jq \
-            ".isDraft == false and ([.assets[].name] | contains([\"$jar\",\"SHA256SUMS\"]))" | grep -qx true
+          zip="modporter-${MODPORTER_RELEASE_TAG#v}-components.zip"
+          gh release view "$MODPORTER_RELEASE_TAG" --json isDraft,assets |
+            jq -e --arg zip "$zip" '(.isDraft == false) and ([.assets[].name] | contains([$zip, ($zip + ".sha256")]))' >/dev/null
+          gh release download "$MODPORTER_RELEASE_TAG" --pattern "$zip" --pattern "$zip.sha256" --dir "$RUNNER_TEMP"
           [[ "$RELEASE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
           git fetch --no-tags origin "$RELEASE_COMMIT"
           author_name=$(git show -s --format=%an "$RELEASE_COMMIT")
           author_email=$(git show -s --format=%ae "$RELEASE_COMMIT")
           synced_files=(
             README.md
+            docs/distribution.json
             docs/migrations.json
             docs/profiles.json
             docs/packs.json
@@ -515,7 +517,7 @@ jobs:
             examples/github-workflows/modporter-port.yml
           )
           for attempt in 1 2; do
-            python -B scripts/update_release_readme.py "$MODPORTER_RELEASE_TAG"
+            python -B scripts/update_release_readme.py "$MODPORTER_RELEASE_TAG" --published-zip "$RUNNER_TEMP/$zip"
             if git diff --quiet -- "${synced_files[@]}"; then exit 0; fi
             git add -- "${synced_files[@]}"
             git -c user.name="$author_name" -c user.email="$author_email" \
