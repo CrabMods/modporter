@@ -80,7 +80,8 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
             // Keep this optional proof local to the immutable-list path.
             // An ambiguous List must not disable unrelated direct members.
             val listOwner = sources.any { src ->
-                src.path in candidates && src.body.imports.any { it.nameAsString == JDK_LIST }
+                src.path in candidates && (src.body.imports.any { it.nameAsString == JDK_LIST } ||
+                    src.body.findAll(ClassOrInterfaceType::class.java).any { it.nameWithScope == JDK_LIST })
             } && Forge1192NativeOwnerCensus.conflict(root, setOf(JDK_LIST)) == null &&
                 sources.none { src -> src.body.types.any { ownerFqn(src.body, it.nameAsString) == JDK_LIST } }
             // A plan removes its subscriber from the parsed unit. Capture references
@@ -221,6 +222,17 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
         val forward = ctor.body.statements.firstOrNull() as? ExplicitConstructorInvocationStmt
         require(forward != null && !forward.isThis && forward.arguments.isNotEmpty() &&
             allowedForward(forward.arguments[0], param.nameAsString)) { "Item.Properties not forwarded to the direct parent unchanged in category" }
+        // allowedForward proves one read at the base of the fluent receiver.
+        // A second read in another super argument or a setter argument can
+        // hand the very same tagged object to an unlisted registration.
+        // JavaParser can also represent a bound reference such as p::method
+        // with a TypeExpr scope, so a NameExpr census alone is insufficient.
+        val parameter = param.nameAsString
+        require(forward.findAll(NameExpr::class.java).count { it.nameAsString == parameter } == 1 &&
+            ctor.body.findAll(MethodReferenceExpr::class.java).none { reference ->
+                val receiverType = (reference.scope as? TypeExpr)?.type as? ClassOrInterfaceType
+                receiverType?.nameWithScope?.substringBefore('.') == parameter
+            }) { "Item.Properties may escape its direct forwarding chain" }
         require(ctor.body.statements.drop(1).none { statement ->
             statement.findAll(NameExpr::class.java).any { it.nameAsString == param.nameAsString }
         }) { "Item.Properties may be used again after construction" }
@@ -315,23 +327,44 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
         return ids
     }
 
+    // A fully qualified factory is still an expression: java.util.List
+    // can start with a project field or a member type named java. Check
+    // the declaration and the factory independently, including mixed forms.
+    private fun jdkListFactory(cls: ClassOrInterfaceDeclaration, group: VariableDeclarator, scope: Expression?): Boolean {
+        val unit = cls.findCompilationUnit().orElseThrow()
+        val selected = scope as? FieldAccessExpr
+        val util = selected?.scope as? FieldAccessExpr
+        val qualified = selected?.nameAsString == "List" && selected.typeArguments.isEmpty &&
+            util?.nameAsString == "util" && util.typeArguments.isEmpty &&
+            (util.scope as? NameExpr)?.nameAsString == "java"
+        val simple = (scope as? NameExpr)?.nameAsString == "List"
+        if (!qualified && !simple) return false
+
+        fun visibleType(root: String) = unit.types.none { it.nameAsString == root } &&
+            cls.members.none { it.isTypeDeclaration && it.asTypeDeclaration().nameAsString == root } &&
+            cls.typeParameters.none { it.nameAsString == root }
+        if (simple || group.typeAsString == "List<RegistryObject<Item>>") {
+            if (!visibleType("List") || fqn(unit, "List") != JDK_LIST ||
+                unit.imports.none { !it.isStatic && !it.isAsterisk && it.nameAsString == JDK_LIST } ||
+                unit.imports.any { it.isStatic && (it.isAsterisk || it.name.identifier == "List") }) return false
+        }
+        if (qualified || group.typeAsString == "$JDK_LIST<RegistryObject<Item>>") {
+            if (!visibleType("java") || unit.imports.any { it.isAsterisk || it.name.identifier == "java" }) return false
+        }
+        val root = if (simple) "List" else "java"
+        return cls.fields.none { field -> field.variables.any { it.nameAsString == root } }
+    }
+
     // List.of fixes membership and encounter order. Leave the field and
     // initializer in place, including all original evaluation and null checks.
     // Only accept prior local registrations; the caller also verifies their
     // exact field types, constructor suppliers, register identity and order.
     private fun listMembers(cls: ClassOrInterfaceDeclaration, field: FieldDeclaration,
                             group: VariableDeclarator): List<String> {
-        val unit = cls.findCompilationUnit().orElseThrow()
         val factory = group.initializer.orElse(null) as? MethodCallExpr
-        require(unit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == JDK_LIST } &&
-            fqn(unit, "List") == JDK_LIST && unit.types.none { it.nameAsString == "List" } &&
-            unit.imports.none { it.isStatic && (it.isAsterisk || it.name.identifier == "List") } &&
-            cls.members.none { it.isTypeDeclaration && it.asTypeDeclaration().nameAsString == "List" } &&
-            cls.typeParameters.none { it.nameAsString == "List" } &&
-            cls.fields.none { declaration -> declaration.variables.any { it.nameAsString == "List" } } &&
-            field.variables.singleOrNull() === group && field.annotations.isEmpty() &&
+        require(field.variables.singleOrNull() === group && field.annotations.isEmpty() &&
             factory != null && factory.nameAsString == "of" && factory.typeArguments.isEmpty &&
-            (factory.scope.orElse(null) as? NameExpr)?.nameAsString == "List" && factory.arguments.isNotEmpty()) {
+            jdkListFactory(cls, group, factory.scope.orElse(null)) && factory.arguments.isNotEmpty()) {
             "Unproved immutable registry list in creative loop"
         }
         val prior = cls.fields.takeWhile { it !== field }.flatMap { it.variables }
@@ -389,7 +422,8 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
             val field = group?.parentNode?.orElse(null) as? FieldDeclaration
             val loopBody = (loop.body as? BlockStmt)?.statements?.singleOrNull() ?: loop.body
             val variable = loop.variable.variables.singleOrNull()
-            if (group != null && group.typeAsString == "List<RegistryObject<Item>>") {
+            if (group != null && (group.typeAsString == "List<RegistryObject<Item>>" ||
+                    group.typeAsString == "$JDK_LIST<RegistryObject<Item>>")) {
                 require(listOwner && field != null && field.isStatic && field.isFinal && group.nameAsString != event &&
                     variable != null && (variable.type.isVarType || variable.typeAsString == "RegistryObject<Item>") &&
                     loop.variable.annotations.isEmpty()) { "Unproved immutable registry list in creative loop" }

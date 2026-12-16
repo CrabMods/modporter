@@ -1234,4 +1234,165 @@ class Forge1192CreativeTabMembershipTest {
         val peer = "class Peer extends Item { Peer(Properties p, Object... args) { super(new Item.Properties()); } }"
         acceptsTabPeer(listShape() + "\n" + peer, peer)
     }
+
+    private fun qualifiedList(factory: String = "java.util.List.of(ONE, TWO)") =
+        listShape(factory).replace("import java.util.List;\n", "")
+            .replace("static final List<", "static final java.util.List<")
+
+    @Test fun theFullyQualifiedListNeedsNoImportAndKeepsItsInitializer() {
+        val text = qualifiedList()
+        val direct = text.replace("for (RegistryObject<Item> item : MEMBERS) { event.accept(item); }",
+            "event.accept(ONE); event.accept(TWO);")
+        val field = "private static final java.util.List<RegistryObject<Item>> MEMBERS = java.util.List.of(ONE, TWO);"
+        acceptsTabPeer(direct, field)
+        val expected = source.readText()
+        acceptsTabPeer(text, field)
+        assertEquals(expected, source.readText())
+        assertTrue("import java.util.List;" !in expected && "stacksTo(1).tab(CreativeModeTab.TAB_TOOLS)" in expected)
+    }
+
+    @Test fun theDeclaredListCanBeQualifiedWithAnImportedFactory() =
+        acceptsTabPeer(listShape().replace("static final List<", "static final java.util.List<"),
+            "java.util.List<RegistryObject<Item>> MEMBERS = List.of(ONE, TWO);")
+
+    @Test fun theQualifiedFactoryCanProduceAnImportedFieldType() =
+        acceptsTabPeer(listShape("java.util.List.of(ONE, TWO)"), "MEMBERS = java.util.List.of(ONE, TWO);")
+
+    @Test fun theQualifiedListStillAcceptsAGroupedStaticFieldRead() =
+        acceptsTabPeer(qualifiedList().replace("item : MEMBERS", "item : (Collection.MEMBERS)"),
+            "java.util.List.of(ONE, TWO)")
+
+    @Test fun aPackageLikeFieldInAnotherTypeDoesNotOwnTheFactory() =
+        acceptsTabPeer(qualifiedList() + "\nclass Other { static int java; }", "static int java;")
+
+    @Test fun aValueNamedListDoesNotShadowAQualifiedFactoryExpression() =
+        acceptsTabPeer(listDeclaration(listShape("java.util.List.of(ONE, TWO)"), "static int List;"), "static int List;")
+
+    private val listPath =
+        "\nclass OwnPath { final OwnPath util = this, List = this; " +
+        "java.util.List<RegistryObject<Item>> of(RegistryObject<Item> a, RegistryObject<Item> b) " +
+        "{ return java.util.List.of(b, a); } }"
+
+    @Test fun aProjectFieldCanRebindAQualifiedFactoryExpression() =
+        rejects(listDeclaration(listShape("java.util.List.of(ONE, TWO)"),
+            "static final OwnPath java = new OwnPath();") + listPath)
+
+    @Test fun aSubscriberMemberTypeCanOwnTheApparentPackage() =
+        rejects(listDeclaration(listShape("java.util.List.of(ONE, TWO)"),
+            "static class java { static final OwnPath util = new OwnPath(); }") + listPath)
+
+    @Test fun aComputedQualifierCannotBeErasedFromTheFactoryProof() =
+        rejects(listDeclaration(listShape("path().util.List.of(ONE, TWO)"),
+            "static int reads; static OwnPath path() { reads++; return new OwnPath(); }") + listPath)
+
+    @Test fun aSamePackageTypeCanHideThePackageAtAFullyQualifiedCall() {
+        subscriberPeer("demo", "java", "class java { static final OwnPath util = new OwnPath(); }")
+        rejects(listShape("java.util.List.of(ONE, TWO)") + listPath.replace("java.util.List", "List"))
+    }
+
+    @Test fun anImportCanBindTheFirstSegmentOfTheFactoryPath() =
+        rejects(listShape("java.util.List.of(ONE, TWO)").replace("package demo;",
+            "package demo;\nimport vendor.java;"))
+
+    @Test fun aStarImportLeavesTheFirstSegmentUnproved() =
+        rejects(qualifiedList().replace("package demo;", "package demo;\nimport vendor.*;"))
+
+    @Test fun qualifiedListConstructionDoesNotRelaxEncounterOrder() =
+        rejects(qualifiedList("java.util.List.of(TWO, ONE)"))
+
+    @Test fun qualifiedListConstructionCannotEraseNullChecks() =
+        rejects(qualifiedList("java.util.List.of(ONE, null)"))
+
+    private fun secondUse(
+        superCall: String,
+        parentFormal: String = "",
+        parentTail: String = "",
+        leafTail: String = "",
+        sourceText: String = listShape(),
+        extra: String = "Other.held"
+    ): String {
+        val additional = "static final RegistryObject<Item> EXTRA = ITEMS.register(\"extra\", () -> new Item($extra));"
+        val text = sourceText.replace("    static Item.Properties props()", "    $additional\n    static Item.Properties props()")
+            .replace("class Ours extends Item", "class Ours extends Earlier")
+            .replace("super(init.durability(32));", "super($superCall);$leafTail")
+        return text + """
+            |
+            |class Earlier extends Item {
+            |    Earlier(Item.Properties first$parentFormal) { super(first);$parentTail }
+            |}
+            |class Other {
+            |    static final Item.Properties init = new Item.Properties();
+            |    static Item.Properties held;
+            |    static java.util.function.Supplier<Item.Properties> supplier;
+            |    static int capture(Item.Properties extra) { held = extra; return 1; }
+            |}
+        """.trimMargin()
+    }
+
+    private fun trailingArgument(value: String, text: String = listShape()) =
+        secondUse("init, $value", ", Item.Properties other", " Other.held = other;", sourceText = text)
+
+    private fun trailingSupplier(value: String) =
+        secondUse("init, $value", ", java.util.function.Supplier<Item.Properties> other",
+            " Other.supplier = other;", extra = "Other.supplier.get()")
+
+    private fun afterSuper(receiver: String) =
+        secondUse("init", leafTail = " Other.supplier = $receiver::fireResistant;", extra = "Other.supplier.get()")
+
+    private fun rejectsSecondUse(text: String) {
+        rejects(text)
+        val detail = Forge1192CreativeTabMembership.analyze(project)
+        assertEquals(listOf("Item.Properties may escape its direct forwarding chain"), detail.errors)
+    }
+
+    @Test fun theDirectParentCannotReceiveTheTaggedObjectTwice() =
+        rejectsSecondUse(trailingArgument("init"))
+
+    @Test fun anUnrelatedFieldOfTheSameNameIsNotTheConstructorInput() {
+        acceptsTabPeer(trailingArgument("Other.init"), "super(init, Other.init);")
+        assertTrue("() -> new Item(Other.held)" in source.readText())
+    }
+
+    @Test fun theAliasCanBeGroupedInTheExtraParentArgument() =
+        rejectsSecondUse(trailingArgument("((init))"))
+
+    @Test fun qualifiedGroupsAlsoNeedOneForwardingPath() =
+        rejectsSecondUse(trailingArgument("init", qualifiedList()))
+
+    @Test fun theEarlierArrayProofCannotAllowAnEscapingParameter() =
+        rejectsSecondUse(trailingArgument("init", observedShape))
+
+    @Test fun aFluentArgumentCannotAlsoPublishItsReceiver() =
+        rejectsSecondUse(secondUse("init.stacksTo(Other.capture(init))"))
+
+    @Test fun aFluentArgumentCanReadADifferentObject() =
+        acceptsTabPeer(secondUse("init.stacksTo(Other.capture(Other.init))"), "Other.capture(Other.init)")
+
+    @Test fun aNestedSetterMustNotLeakTheTaggedReceiver() =
+        rejectsSecondUse(secondUse("init.stacksTo(Other.capture(init)).fireResistant()"))
+
+    @Test fun anExtraLambdaMayCaptureTheConstructorInput() =
+        rejectsSecondUse(trailingSupplier("() -> init"))
+
+    @Test fun anExtraLambdaMayReadAnIndependentQualifiedField() =
+        acceptsTabPeer(trailingSupplier("() -> Other.init"), "() -> Other.init")
+
+    @Test fun aBoundMethodReferenceInAnExtraArgumentCapturesItsReceiver() =
+        rejectsSecondUse(trailingSupplier("init::fireResistant"))
+
+    @Test fun aMethodReferenceInAnExtraArgumentCanBindADifferentReceiver() =
+        acceptsTabPeer(trailingSupplier("Other.init::fireResistant"), "Other.init::fireResistant")
+
+    @Test fun aBoundReferenceInTheRemainingBodyStillCapturesTheInput() =
+        rejectsSecondUse(afterSuper("init"))
+
+    @Test fun aReferenceToAnUnrelatedFieldCanRemainInTheBody() =
+        acceptsTabPeer(afterSuper("Other.init"), "Other.init::fireResistant")
+
+    @Test fun theExistingPostConstructionValueReadStillBlocksMigration() =
+        rejects(secondUse("init", leafTail = " Other.held = init;"))
+
+    @Test fun independentFluentReceiversKeepTheirEvaluationOrder() =
+        acceptsTabPeer(secondUse("init.stacksTo(1), Other.init.fireResistant()",
+            ", Item.Properties next", " Other.held = next;"), "super(init.stacksTo(1), Other.init.fireResistant());")
 }
