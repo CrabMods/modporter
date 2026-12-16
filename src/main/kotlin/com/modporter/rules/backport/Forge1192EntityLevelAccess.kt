@@ -315,17 +315,59 @@ internal object Forge1192EntityLevelAccess : Pass {
         "net.minecraftforge.common.extensions.IForgeLivingEntity",
         "net.minecraftforge.common.extensions.IForgePlayer", "java.lang.Override")
 
+    private val menuShortNames = setOf("Player", "AbstractContainerMenu", "Slot", "Override", "ItemStack", "Container")
+    private val menuPackages = setOf(PLAYER, MENU, CONTAINER, ITEM_STACK).map { it.substringBeforeLast('.') }.toSet()
+
+    private fun menuType(unit: CompilationUnit, qualified: String, demand: Boolean): Boolean {
+        if (singleType(unit, qualified)) return true
+        if (!demand) return false
+        val short = qualified.substringAfterLast('.')
+        return unit.imports.none { !it.isAsterisk && it.name.identifier == short } &&
+            unit.imports.any { it.isAsterisk && !it.isStatic && it.nameAsString == qualified.substringBeforeLast('.') }
+    }
+
+    // Player is the only source and target declaration of that name in
+    // these SDK packages. An on-demand import has lower priority than
+    // members, single imports and same-package types. Do not infer a type
+    // merely from a wildcard, or from absence in a partial class path.
+    private fun menuDemand(
+        unit: CompilationUnit, graph: Map<Path, String>, main: Path, parser: JavaParser,
+    ): Set<String>? {
+        val pkg = unit.packageDeclaration.orElse(null)?.nameAsString ?: return null
+        if (unit.imports.any { it.isStatic || !it.isAsterisk && it.name.identifier == "Player" }) return null
+        val stars = unit.imports.filter { it.isAsterisk }.map { it.nameAsString }.toSet()
+        if (PLAYER.substringBeforeLast('.') !in stars || !menuType(unit, MENU, true)) return null
+        // Each additional package must have a concrete production witness.
+        // All graph roots, including tests, provide negative evidence.
+        val missing = (stars - menuPackages).toMutableSet()
+        val visible = stars + pkg + "java.lang"
+        for ((file, text) in graph) {
+            val parsed = parser.parse(text)
+            if (!parsed.isSuccessful || parsed.result.isEmpty) return null
+            val peer = parsed.result.get()
+            val owner = peer.packageDeclaration.orElse(null)?.nameAsString ?: return null
+            if (owner !in visible) continue
+            if (peer.types.any { it.nameAsString in menuShortNames }) return null
+            if (main.resolve(owner.replace('.', '/')) == file.parent && peer.types.isNotEmpty()) missing.remove(owner)
+        }
+        if (missing.isNotEmpty()) return null
+        // Census also rejects a type masking any prefix of these packages.
+        val scopes = linkedSetOf<String>()
+        for (owner in visible) for (name in menuShortNames) scopes += "$owner.$name"
+        return scopes
+    }
+
     // Neither native lexical parent supplies a nested Player. Check the
     // imported declarations, not the spelling of the class or the variable.
-    private fun menuHost(unit: CompilationUnit, shadows: Set<String>): ClassOrInterfaceDeclaration? {
+    private fun menuHost(unit: CompilationUnit, shadows: Set<String>, demand: Boolean): ClassOrInterfaceDeclaration? {
         val host = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
         if (!host.isPublic || host.isInterface || host.annotations.isNotEmpty() ||
             host.implementedTypes.isNotEmpty() || host.extendedTypes.singleOrNull()?.asString() != "AbstractContainerMenu" ||
             unit.packageDeclaration.isEmpty || unit.findAll(TypeDeclaration::class.java).size != 1 ||
             unit.findAll(TypeParameter::class.java).isNotEmpty() || hasMixin(unit) ||
-            unit.imports.any { it.isAsterisk || it.isStatic || it.name.identifier == "Override" } ||
-            shadows.any { it in setOf("Player", "AbstractContainerMenu", "Slot", "Override", "ItemStack", "Container") } ||
-            !singleType(unit, MENU) || !singleType(unit, PLAYER)) return null
+            unit.imports.any { it.isAsterisk && !demand || it.isStatic || it.name.identifier == "Override" } ||
+            shadows.any { it in menuShortNames } ||
+            !menuType(unit, MENU, demand) || !menuType(unit, PLAYER, demand)) return null
         return host
     }
 
@@ -348,6 +390,7 @@ internal object Forge1192EntityLevelAccess : Pass {
 
     private fun menuRead(
         call: MethodCallExpr, host: ClassOrInterfaceDeclaration, unit: CompilationUnit, shadows: Set<String>,
+        demand: Boolean,
     ): Boolean {
         val receiver = call.scope.orElse(null) as? NameExpr ?: return false
         val method = lexicalCallable(call) as? MethodDeclaration ?: return false
@@ -359,10 +402,13 @@ internal object Forge1192EntityLevelAccess : Pass {
         val types = method.parameters.map { it.type.asString() }
         val result = method.type.asString()
         val scope = method.parentNode.orElse(null)
+        if (demand && (scope !== host || method.nameAsString !in setOf("slotsChanged", "removed", "broadcastChanges")))
+            return false
         if (scope === host) {
             val signature = when (method.nameAsString) {
+                "broadcastChanges" -> result == "void" && types.isEmpty()
                 "removed" -> result == "void" && types == listOf("Player")
-                "slotsChanged" -> result == "void" && types == listOf("Container") && singleType(unit, CONTAINER)
+                "slotsChanged" -> result == "void" && types == listOf("Container") && menuType(unit, CONTAINER, demand)
                 "stillValid" -> result == "boolean" && types == listOf("Player")
                 "clickMenuButton" -> result == "boolean" && types == listOf("Player", "int")
                 "quickMoveStack" -> result == "ItemStack" && types == listOf("Player", "int") && singleType(unit, ITEM_STACK)
@@ -383,6 +429,10 @@ internal object Forge1192EntityLevelAccess : Pass {
                 "mayPickup" -> if (result != "boolean" || types != listOf("Player")) return false
                 else -> return false
             }
+        }
+        if (demand) {
+            val binding = method.parameters.singleOrNull { it.nameAsString == receiver.nameAsString } ?: return false
+            return binding.type.asString() == "Player" && lexicalType(receiver.nameAsString, call) === binding.type
         }
         return directPlayerParameter(receiver.nameAsString, call, method, unit, shadows)
     }
@@ -1027,7 +1077,8 @@ internal object Forge1192EntityLevelAccess : Pass {
         val menuScopes = linkedSetOf<String>()
         val handlerObjects = linkedSetOf<String>()
         candidate@ for ((path, before) in sources) {
-            if ("level" !in before || (owners.none { it in before } &&
+            val maybeMenu = "AbstractContainerMenu" in before && PLAYER.substringBeforeLast('.') in before
+            if ("level" !in before || (!maybeMenu && owners.none { it in before } &&
                     eventTypes.none { it.substringBeforeLast('.') in before } && children.none { it in before })) continue
             val parsed = parser.parse(before)
             fun fail(line: Int = 1) = PassResult(name, emptyList(),
@@ -1047,13 +1098,15 @@ internal object Forge1192EntityLevelAccess : Pass {
             val handler = if (mixin && !closedHelper) closedHeadReceiver(unit, shadows) else null
             val edits = mutableListOf<Edit>()
             val calls = unit.findAll(MethodCallExpr::class.java)
-            val menu = if (graph != null) menuHost(unit, shadows) else null
+            val demand = if (maybeMenu && graph != null && calls.any { it.nameAsString == "level" })
+                menuDemand(unit, graph, main, parser) else null
+            val menu = if (graph != null) menuHost(unit, shadows, demand != null) else null
             // A receiver may look like a field in one callback and be a
             // parameter in another. Do not publish a subset of this plan.
             val closedMenu = menu != null &&
                 unit.findAll(MethodReferenceExpr::class.java).none { it.identifier == "level" } &&
                 calls.all { it.nameAsString != "level" || it.arguments.isEmpty() && !it.typeArguments.isPresent &&
-                    menuRead(it, menu, unit, shadows) }
+                    menuRead(it, menu, unit, shadows, demand != null) }
             val container = graph?.let { containerHost(unit, it, main, parser) }
             val closedContainer = container != null &&
                 unit.findAll(MethodReferenceExpr::class.java).none { it.identifier == "level" } &&
@@ -1094,7 +1147,7 @@ internal object Forge1192EntityLevelAccess : Pass {
                 val owner = when {
                     child != null -> ENTITY
                     receiver == null -> continue
-                    field -> PLAYER
+                    field || (closedMenu && demand != null) -> PLAYER
                     else -> nativeOwner(receiverType(receiver, call), unit, shadows)
                         ?: flowingType(receiver, call)?.let { candidate ->
                             val bindingOwner = nativeOwner(candidate.type, unit, shadows)
@@ -1126,7 +1179,10 @@ internal object Forge1192EntityLevelAccess : Pass {
                         "Nested world access requires a direct native Entity or ServerPlayer binding")
                     continue@candidate
                 }
-                if (menuPlayer) menuScopes += unit.packageDeclaration.get().nameAsString + ".Override"
+                if (menuPlayer) {
+                    menuScopes += unit.packageDeclaration.get().nameAsString + ".Override"
+                    if (demand != null) menuScopes.addAll(demand)
+                }
                 liquidScope = liquidScope || liquid
                 blockScope = blockScope || block || containerLiving
                 val offset = (starts.getOrNull(at.begin.line - 1) ?: return fail(at.begin.line)) + at.begin.column - 1

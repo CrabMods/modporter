@@ -1822,4 +1822,147 @@ class Forge1192EntityLevelAccessTest {
             "static long sample(Other beacon) { return beacon.level().getGameTime(); } public static long")
         checkChild(source("Monitor", mixed), mixed, hold = true)
     }
+
+    private val notifyMenu = """
+        package example;
+        import net.minecraft.world.*;
+        import net.minecraft.world.entity.player.*;
+        import net.minecraft.world.inventory.*;
+        public abstract class NoticeBoard extends AbstractContainerMenu {
+            private final Player observer;
+            public NoticeBoard(Player player) {
+                super(null, 5);
+                observer = player;
+            }
+            @Override public void slotsChanged(Container container) {
+                if (observer.level().isClientSide) return;
+                super.slotsChanged(container);
+            }
+            @Override public void broadcastChanges() {
+                if (!observer.level().isClientSide) super.broadcastChanges();
+            }
+            @Override public void removed(Player visitor) {
+                if (!visitor.level().isClientSide) super.removed(visitor);
+            }
+        }
+    """.trimIndent()
+
+    private fun checkNotify(text: String, changes: Int = 0, hold: Boolean = false) {
+        checkChild(source("NoticeBoard", text), text, changes, hold)
+    }
+
+    @Test fun nativeMenuPackagesSupplyDirectFieldAndParameterBindings() {
+        checkNotify(notifyMenu.replace("\n", "\r\n").replace(".level()", " /* side */ .level()"), 3)
+    }
+
+    @Test fun menuPackageProofCanCoexistWithExplicitParentAndContainer() {
+        checkNotify(notifyMenu.replace("inventory.*", "inventory.AbstractContainerMenu")
+            .replace("world.*", "world.Container"), 3)
+    }
+
+    @Test fun broadcastWithExplicitImportsUsesTheSameFieldObligation() {
+        checkNotify(notifyMenu.replace("inventory.*", "inventory.AbstractContainerMenu")
+            .replace("world.*", "world.Container").replace("player.*", "player.Player"), 3)
+    }
+
+    @Test fun onDemandProjectPackagesMustBeWitnessedInTheMainRoot() {
+        val input = notifyMenu.replace("package example;", "package example;\nimport widgets.*;")
+        checkNotify(input)
+        val test = dir.resolve("src/test/java/widgets").createDirectories().resolve("Panel.java")
+        test.writeText("package widgets; class Panel {}")
+        checkNotify(input)
+        val tile = dir.resolve("src/main/java/widgets").createDirectories().resolve("Tile.java")
+        tile.writeText("package widgets; class Tile {}")
+        checkNotify(input, 3)
+        assertEquals("package widgets; class Panel {}", test.readText())
+        assertEquals("package widgets; class Tile {}", tile.readText())
+    }
+
+    @Test fun evenAnAuxiliaryPackageTypeCanInvalidateTheImportProof() {
+        val input = notifyMenu.replace("package example;", "package example;\nimport parts.*;")
+        dir.resolve("src/main/java/parts").createDirectories().resolve("Index.java")
+            .writeText("package parts; class Index {}")
+        val test = dir.resolve("src/test/java/parts").createDirectories().resolve("Peer.java")
+        for (name in listOf("Player", "AbstractContainerMenu", "Override", "Container")) {
+            val shadow = "package parts; class " + name + " {}"
+            test.writeText(shadow)
+            checkNotify(input)
+            assertEquals(shadow, test.readText())
+        }
+    }
+
+    @Test fun aSamePackageDeclarationOutranksAnOnDemandPlayer() {
+        val peer = source("Player", "package example; class Player {}")
+        checkNotify(notifyMenu)
+        assertEquals("package example; class Player {}", peer.readText())
+    }
+
+    @Test fun aForeignSingleImportDoesNotResolveToTheOnDemandNativeType() {
+        for (other in listOf("Player", "AbstractContainerMenu", "Override")) {
+            checkNotify(notifyMenu.replace("package example;", "package example; import lib." + other + ";"))
+        }
+    }
+
+    @Test fun menuMemberDeclarationsAndTypeVariablesAreNotStarImports() {
+        checkNotify(notifyMenu.replace("private final", "static class Player {} private final"))
+        checkNotify(notifyMenu.replace("class NoticeBoard", "class NoticeBoard<Player>"))
+        checkNotify(notifyMenu.replace("class NoticeBoard", "class NoticeBoard<Container>"))
+    }
+
+    @Test fun unresolvedParentsMixinsAndStaticImportsCannotSupplyTheMenu() {
+        checkNotify(notifyMenu.replace("extends AbstractContainerMenu", "extends UnverifiedMenu"))
+        checkNotify(notifyMenu.replace("extends AbstractContainerMenu", "extends AbstractContainerMenu implements Other"))
+        checkNotify(notifyMenu.replace("package example;", "package example; import static lib.Unverified.*;"))
+        checkNotify(notifyMenu.replace("public abstract", "@Generated public abstract"))
+        checkNotify(notifyMenu.replace("import net.minecraft.world.entity.player.*;", ""))
+    }
+
+    @Test fun anAuxiliaryWorldAccessorStillBlocksPublication() {
+        val witness = witnessedPeer()
+        val replacement = "package aux; class Other { Object getLevel() { return null; } }"
+        witness.writeText(replacement)
+        checkNotify(notifyMenu, hold = true)
+        assertEquals(replacement, witness.readText())
+    }
+
+    @Test fun theDirectFieldIsRequiredToBePrivateFinalAndUnannotated() {
+        for (bad in listOf("private", "public final", "@Label private final", "final"))
+            checkNotify(notifyMenu.replace("private final", bad), hold = true)
+    }
+
+    @Test fun broadcastRequiresAnExactVoidNoArgumentMethod() {
+        for (bad in listOf("int broadcastChanges()", "void broadcastChanges(int extra)", "void notifyAllSlots()"))
+            checkNotify(notifyMenu.replace("void broadcastChanges()", bad), hold = true)
+        checkNotify(notifyMenu.replace("@Override public void broadcastChanges", "public void broadcastChanges"),
+            hold = true)
+    }
+
+    @Test fun unknownContainerAndCallbackSignaturesStopTheWholeMenu() {
+        checkNotify(notifyMenu.replace("world.*", "world.InteractionResult"), hold = true)
+        checkNotify(notifyMenu.replace("slotsChanged(Container", "slotsChanged(ItemStack"), hold = true)
+        checkNotify(notifyMenu.replace("removed(Player", "removed(Entity"), hold = true)
+    }
+
+    @Test fun directMenuOwnershipDoesNotProveAnAnonymousSlotBinding() {
+        val input = notifyMenu.replace("observer = player;", """
+            observer = player;
+            addSlot(new Slot(null, 0, 1, 2) {
+                @Override public boolean mayPickup(Player viewer) { return viewer.level().isClientSide; }
+            });
+        """.trimIndent())
+        checkNotify(input, hold = true)
+    }
+
+    @Test fun aDeferredReadPreventsAnyOfTheImmediateOnDemandChanges() {
+        for (statement in listOf("consume(() -> observer.level());", "consume(observer::level);",
+            "consume(other.level());", "consume(observer.level(1));"))
+            checkNotify(notifyMenu.replace("super.slotsChanged", statement + " super.slotsChanged"), hold = true)
+    }
+
+    @Test fun receiverNameCollisionsDoNotEscapeTheOrdinaryLexicalChecks() {
+        checkNotify(notifyMenu.replace("slotsChanged(Container container)", "slotsChanged(Container observer)"),
+            hold = true)
+        checkNotify(notifyMenu.replace("!observer.level()", "!(observer).level()"), hold = true)
+        checkNotify(notifyMenu.replace("visitor.level()", "observerCopy.level()"), hold = true)
+    }
 }
