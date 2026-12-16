@@ -10,12 +10,15 @@ import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AssignExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.LambdaExpr
+import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.IfStmt
+import com.github.javaparser.ast.stmt.ForEachStmt
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
@@ -37,7 +40,8 @@ internal class ForgeReloadResourcePresence(private val output: ForwardOutput = F
     override val name = "Forge datapack reload resource presence"
     override val order = 15
     private val rule = "forge-reload-resource-presence"
-    override val registeredRuleIds = setOf(rule)
+    private val listRule = "forge-reload-ordered-resource-keys"
+    override val registeredRuleIds = setOf(rule, listRule)
 
     private val pkg = "net.minecraft.server.packs.resources"
     private val manager = "$pkg.ResourceManager"
@@ -68,33 +72,46 @@ internal class ForgeReloadResourcePresence(private val output: ForwardOutput = F
             for (file in walk.sorted().toList()) {
                 if (!file.toString().endsWith(".java") || !Files.isRegularFile(file, NOFOLLOW_LINKS)) continue
                 val text = Files.readString(file)
-                if (manager !in text || "hasResource" !in text) continue
+                if (manager !in text || ("hasResource" !in text && "listResources" !in text)) continue
                 val parsed = parser.parse(text)
                 val unit = parsed.result.orElse(null)
-                val names = unit?.findAll(MethodCallExpr::class.java)?.filter { it.nameAsString == "hasResource" }.orEmpty()
-                if (parsed.isSuccessful && names.isEmpty()) continue
+                val calls = unit?.findAll(MethodCallExpr::class.java).orEmpty()
+                val presence = calls.filter { it.nameAsString == "hasResource" }
+                val listing = calls.filter { call -> call.nameAsString == "listResources" &&
+                    (call.parentNode.orElse(null) as? ForEachStmt)?.iterable === call }
                 val qualified = owners
-                val plan = if (!parsed.isSuccessful || unit == null || qualified == null ||
-                    roles.any { sourceOwnsQualifiedType(qualified, it) } ||
-                    !ForgeJavaLexicalLayout.stableEscapeLayout(text, unit)
-                ) null else plan(file, text, unit, qualified, units, names)
-                if (plan == null || apply && (Files.isSymbolicLink(file) || Files.readString(file) != text)) {
-                    holds += "${project.relativize(file)}: unproved native reload resource presence; source retained"
-                    continue
+                val admissible = parsed.isSuccessful && unit != null && qualified != null &&
+                    roles.none { sourceOwnsQualifiedType(qualified, it) } &&
+                    ForgeJavaLexicalLayout.stableEscapeLayout(text, unit)
+                val combined = mutableListOf<Edit>()
+                fun consider(names: List<MethodCallExpr>, ordered: Boolean, candidate: Boolean) {
+                    if (names.isEmpty() && (parsed.isSuccessful || !candidate)) return
+                    val plan = if (!admissible || unit == null || qualified == null) null
+                        else plan(file, text, unit, qualified, units, names, ordered)
+                    if (plan == null) {
+                        val role = if (ordered) "ordered native reload resource keys" else "native reload resource presence"
+                        holds += "${project.relativize(file)}: unproved $role; source retained"
+                    } else combined += plan
                 }
-                if (apply) {
+                consider(presence, false, "hasResource" in text)
+                consider(listing, true, "listResources" in text)
+                if (apply && combined.isNotEmpty()) {
+                    if (Files.isSymbolicLink(file) || Files.readString(file) != text) {
+                        holds += "${project.relativize(file)}: reload resource input changed; source retained"
+                        continue
+                    }
                     val after = StringBuilder(text)
-                    plan.sortedByDescending(Edit::start).forEach { after.replace(it.start, it.end, it.change.after) }
+                    combined.sortedByDescending(Edit::start).forEach { after.replace(it.start, it.end, it.change.after) }
                     output.writeString(file, after.toString())
                 }
-                changes += plan.map(Edit::change)
+                changes += combined.map(Edit::change)
             }
         }
         return PassResult(name, changes, skipped = holds, acceptedMatches = changes.map { it.ruleId })
     }
 
     private fun plan(file: Path, text: String, u: CompilationUnit, owners: Set<String>, units: List<CompilationUnit>,
-        names: List<MethodCallExpr>): List<Edit>? {
+        names: List<MethodCallExpr>, ordered: Boolean): List<Edit>? {
         if ('\r' in text || u.imports.any { it.isAsterisk } || u.findAll(TypeDeclaration::class.java).size != 1) return null
         fun explicit(qualified: String): Boolean {
             val simple = qualified.substringAfterLast('.')
@@ -137,6 +154,10 @@ internal class ForgeReloadResourcePresence(private val output: ForwardOutput = F
                     }
             }) return null
         if (!stockRegistration(owner, u, owners, units)) return null
+        if (ordered) {
+            val edits = names.map { orderEdit(file, text, receiver, apply, body, it) ?: return null }
+            return edits.takeIf { it.isNotEmpty() }
+        }
         val out = mutableListOf<Edit>()
         for (call in names) {
             if (call.findAncestor(MethodDeclaration::class.java).orElse(null) !== apply ||
@@ -178,6 +199,55 @@ internal class ForgeReloadResourcePresence(private val output: ForwardOutput = F
                 previous, next, Confidence.HIGH, rule))
         }
         return out.takeIf { it.isNotEmpty() }
+    }
+
+    private fun orderEdit(file: Path, text: String, receiver: String, apply: MethodDeclaration,
+        body: BlockStmt, call: MethodCallExpr): Edit? {
+        if (call.findAncestor(MethodDeclaration::class.java).orElse(null) !== apply ||
+            (call.scope.orElse(null) as? NameExpr)?.nameAsString != receiver ||
+            call.arguments.size != 2 || call.typeArguments.isPresent || call.allContainedComments.isNotEmpty()) return null
+        val each = call.parentNode.orElse(null) as? ForEachStmt ?: return null
+        val loopKey = each.variable.variables.singleOrNull() ?: return null
+        if (each.iterable !== call || loopKey.type.toString() != "ResourceLocation" || loopKey.initializer.isPresent)
+            return null
+        val prefix = call.arguments[0] as? StringLiteralExpr ?: return null
+        val prefixText = prefix.asString()
+        // Simple directory segment, no normalization or broader path rewrite.
+        if (!Regex("[a-z0-9_-]+").matches(prefixText) || prefix.toString() != "\"$prefixText\"") return null
+        val lambda = call.arguments[1] as? LambdaExpr ?: return null
+        val formal = lambda.parameters.singleOrNull() ?: return null
+        if (!formal.type.isUnknownType || formal.annotations.isNotEmpty() || formal.isVarArgs) return null
+        val suffixCheck = lambda.expressionBody.orElse(null) as? MethodCallExpr ?: return null
+        val ref = suffixCheck.scope.orElse(null) as? NameExpr ?: return null
+        val suffix = suffixCheck.arguments.singleOrNull() as? StringLiteralExpr ?: return null
+        val ending = suffix.asString()
+        // No path separator: a pure suffix check cannot distinguish basename from
+        // relative path. The stock map keeps one visible location in natural order.
+        if (suffixCheck.nameAsString != "endsWith" || suffixCheck.typeArguments.isPresent ||
+            ref.nameAsString != formal.nameAsString || !Regex("[a-z0-9._-]+").matches(ending) ||
+            suffix.toString() != "\"$ending\"") return null
+        var node = each.parentNode.orElse(null)
+        while (node != null && node !== body) {
+            if (node is LambdaExpr || node is TypeDeclaration<*> ||
+                node is ObjectCreationExpr && node.anonymousClassBody.isPresent) return null
+            node = node.parentNode.orElse(null)
+        }
+        val span = call.range.orElse(null) ?: return null
+        val nameEnd = ref.range.orElse(null)?.end ?: return null
+        fun offset(line: Int, column: Int): Int {
+            var pos = 0
+            repeat(line - 1) { pos = text.indexOf('\n', pos) + 1 }
+            return pos + column - 1
+        }
+        val begin = offset(span.begin.line, span.begin.column)
+        val end = offset(span.end.line, span.end.column) + 1
+        val insertion = offset(nameEnd.line, nameEnd.column) + 1
+        if (insertion !in begin..end) return null
+        val old = text.substring(begin, end)
+        val middle = insertion - begin
+        val next = old.substring(0, middle) + ".getPath()" + old.substring(middle) + ".keySet()"
+        return Edit(begin, end, Change(file, span.begin.line, "Iterate the visible resource keys in the same natural order",
+            old, next, Confidence.HIGH, listRule))
     }
 
     private fun stockRegistration(owner: ClassOrInterfaceDeclaration, input: CompilationUnit, owners: Set<String>,

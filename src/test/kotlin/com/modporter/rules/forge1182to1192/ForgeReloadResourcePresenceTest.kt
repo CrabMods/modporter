@@ -120,4 +120,79 @@ class ForgeReloadResourcePresenceTest {
         "import net.minecraft.server.packs.resources.SimplePreparableReloadListener;", "import custom.SimplePreparableReloadListener;"))
     @Test fun conditionUsingCallbackFromLambdaStaysWhole() = check(source.replace(
         "if (manager.hasResource(key)) found();", "Runnable pending = () -> { ResourceLocation key2 = key; if (manager.hasResource(key2)) found(); };"))
+
+    private fun orderInput(predicate: String, keyType: String = "ResourceLocation"): String =
+        source.replace("if (manager.hasResource(key)) found();",
+            "for ($keyType item : manager.listResources(\"factions\", $predicate)) found();")
+
+    private fun orderCase(body: String, expected: String?, extra: Pair<String, String>? = null) {
+        val f = put(local, body)
+        put(registry, stock)
+        extra?.let { put(it.first, it.second) }
+        val pass = ForgeReloadResourcePresence()
+        val first = pass.analyze(project)
+        assertEquals(body, Files.readString(f))
+        assertEquals(first, pass.apply(project))
+        if (expected == null) {
+            assertTrue(first.changes.isEmpty())
+            assertEquals(listOf("$local: unproved ordered native reload resource keys; source retained"), first.skipped)
+        } else {
+            assertTrue(first.skipped.isEmpty())
+            assertTrue(first.changes.isNotEmpty())
+            assertEquals(List(first.changes.size) { "forge-reload-ordered-resource-keys" }, first.acceptedMatches)
+        }
+        assertEquals(expected ?: body, Files.readString(f))
+        assertEquals(stock, Files.readString(project.resolve(registry)))
+        extra?.let { assertEquals(it.second, Files.readString(project.resolve(it.first))) }
+    }
+
+    @Test fun stockOrderedKeysUsePureSuffixAndNeverOpenTheResource() {
+        val old = orderInput("path -> path.endsWith(\"json\")")
+        orderCase(old, old.replace("path -> path.endsWith(\"json\"))", "path -> path.getPath().endsWith(\"json\")).keySet()"))
+    }
+    @Test fun stockBothOrderedPrefixesKeepTheirOwnLoops() {
+        val old = orderInput("path -> path.endsWith(\".json\")").replace(
+            "for (ResourceLocation item : manager.listResources(\"factions\", path -> path.endsWith(\".json\"))) found();",
+            "for (ResourceLocation a : manager.listResources(\"factions\", p -> p.endsWith(\".json\"))) found();\n" +
+                "        for (ResourceLocation b : manager.listResources(\"chat\", p -> p.endsWith(\"json\"))) found();")
+        orderCase(old, old.replace("p -> p.endsWith(\".json\"))", "p -> p.getPath().endsWith(\".json\")).keySet()")
+            .replace("p -> p.endsWith(\"json\"))", "p -> p.getPath().endsWith(\"json\")).keySet()"))
+    }
+    @Test fun pathSeparatorCouldDistinguishTheOldCallbackSubject() =
+        orderCase(orderInput("path -> path.endsWith(\"sub/file.json\")"), null)
+    @Test fun sourcePredicateMayBeEffectful() =
+        orderCase(orderInput("path -> use(path)").replace("private void found() {}", "private void found() {} private boolean use(String p) { return true; }"), null)
+    @Test fun literalSuffixMustNotBeComputed() =
+        orderCase(orderInput("path -> path.endsWith(key.toString())"), null)
+    @Test fun typedDifferentElementAndCustomPrefixStayWhole() =
+        orderCase(orderInput("path -> path.endsWith(\"json\")", "Object").replace("\"factions\"", "\"factions/sub\""), null)
+    @Test fun orderedListingDoesNotBorrowAnAlternateReloadManager() =
+        orderCase(orderInput("path -> path.endsWith(\"json\")"), null,
+            "src/main/java/orchard/Outside.java" to """
+                package orchard;
+                import java.util.concurrent.Executor;
+                import net.minecraft.server.packs.resources.PreparableReloadListener.PreparationBarrier;
+                import net.minecraft.server.packs.resources.ResourceManager;
+                import net.minecraft.util.profiling.ProfilerFiller;
+                class Outside {
+                    void run(OrchardReload listener, PreparationBarrier barrier, ResourceManager other,
+                        ProfilerFiller a, ProfilerFiller b, Executor bg, Executor game) {
+                        listener.reload(barrier, other, a, b, bg, game);
+                    }
+                }
+            """.trimIndent())
+    @Test fun incomparableListDoesNotUndoPreviouslySupportedPresence() {
+        val body = source.replace("if (manager.hasResource(key)) found();",
+            "if (manager.hasResource(key)) found();\n        " +
+                "for (ResourceLocation item : manager.listResources(\"factions\", p -> p.endsWith(\"sub/file.json\"))) found();")
+        val file = put(local, body)
+        put(registry, stock)
+        val pass = ForgeReloadResourcePresence()
+        val result = pass.analyze(project)
+        assertEquals(result, pass.apply(project))
+        assertEquals(listOf("forge-reload-resource-presence"), result.acceptedMatches)
+        assertEquals(listOf("$local: unproved ordered native reload resource keys; source retained"), result.skipped)
+        assertEquals(body.replace("manager.hasResource(key)", "manager.getResource(key).isPresent()"), Files.readString(file))
+    }
+
 }
