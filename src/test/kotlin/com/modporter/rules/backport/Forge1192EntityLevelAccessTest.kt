@@ -1500,4 +1500,149 @@ class Forge1192EntityLevelAccessTest {
     @Test fun exactMenuBindingsPreserveLineEndingsAndSpacing() {
         inspectMenu(menu.replace("\n", "\r\n").replace(".level()", " /* side */ .level()"), 3)
     }
+
+    private val shelves = """
+        package example;
+        import net.minecraft.world.level.block.entity.BaseContainerBlockEntity;
+        public abstract class Shelves extends BaseContainerBlockEntity {
+            private static class Display {}
+        }
+    """.trimIndent()
+
+    private val inventory = """
+        package example;
+        import net.minecraft.world.entity.LivingEntity;
+        public abstract class Inventory extends Shelves {
+            public record Marker(double position) {}
+            private static long read(LivingEntity holder, int delta) {
+                return holder.level().getGameTime() + delta;
+            }
+            static boolean sample(long time, LivingEntity visitor) {
+                long start = visitor.level().getGameTime();
+                return start == time;
+            }
+        }
+    """.trimIndent()
+
+    private fun checkContainer(
+        text: String = inventory, base: String = shelves, changes: Int = 0,
+    ) {
+        val origin = source("Shelves", base)
+        val path = source("Inventory", text).also { it.writeText(text) }
+        val before = path.readText()
+        val originalParent = origin.readText()
+        val analysis = pass.analyze(dir)
+        assertEquals(before, path.readText())
+        assertEquals(originalParent, origin.readText())
+        assertEquals(analysis, pass.apply(dir))
+        assertTrue(analysis.errors.isEmpty() && analysis.skipped.isEmpty())
+        assertEquals(changes, analysis.changes.size, before)
+        if (changes == 0) assertEquals(pass.registeredRuleIds.single(), analysis.refusals.single().ruleId)
+        else assertTrue(analysis.refusals.isEmpty(), analysis.refusals.toString())
+        val expected = if (changes == 0) before else before.replace(".level()", ".getLevel()")
+        assertEquals(expected, path.readText())
+        assertEquals(originalParent, origin.readText())
+        if (changes > 0) {
+            assertTrue(pass.apply(dir).changes.isEmpty())
+            assertEquals(expected, path.readText())
+        }
+    }
+
+    @Test fun staticReadersInSourceContainerCanUseDistinctParameterPositions() {
+        checkContainer(changes = 2)
+    }
+
+    @Test fun explicitSingleParentIsResolvedByItsSourcePackage() {
+        val remote = shelves.replace("package example;", "package storage;")
+        val root = dir.resolve("src/main/java/storage").createDirectories()
+        root.resolve("Shelves.java").writeText(remote)
+        checkContainer(inventory.replace("package example;", "package example; import storage.Shelves;"),
+            shelves.replace("Display", "LivingEntity"), 2)
+        assertEquals(remote, root.resolve("Shelves.java").readText())
+    }
+
+    @Test fun directContainerNameAlsoRequiresItsExactImport() {
+        val name = "net.minecraft.world.level.block.entity.BaseContainerBlockEntity"
+        val direct = inventory.replace("package example;", "package example; import $name;")
+            .replace("extends Shelves", "extends BaseContainerBlockEntity")
+        checkContainer(direct, changes = 2)
+        checkContainer(direct.replace(name, "other.BaseContainerBlockEntity"))
+    }
+
+    @Test fun parentMemberTypeOutranksAChildImport() {
+        checkContainer(base = shelves.replace("private static class Display", "protected static class LivingEntity"))
+    }
+
+    @Test fun nestedTypesWithUnrelatedNamesAreAllowedButCannotHostTheRead() {
+        checkContainer(inventory.replace("static boolean sample", "static class Nested { static boolean sample")
+            .replace("return start == time;", "return start == time; }"))
+    }
+
+    @Test fun parentMustBeTheUniqueProductionDeclaration() {
+        val peer = dir.resolve("src/test/java/example").createDirectories().resolve("Shelves.java")
+        peer.writeText(shelves.replace("Display", "LivingEntity"))
+        checkContainer()
+        assertEquals(shelves.replace("Display", "LivingEntity"), peer.readText())
+    }
+
+    @Test fun peerOnlyParentDoesNotAuthorizeMain() {
+        val peer = dir.resolve("src/test/java/storage").createDirectories().resolve("Shelves.java")
+        peer.writeText(shelves.replace("package example;", "package storage;"))
+        checkContainer(inventory.replace("package example;", "package example; import storage.Shelves;"))
+    }
+
+    @Test fun containerParentMayNotOpenAnotherTypeScope() {
+        for (suffix in listOf(" implements Access", " implements Comparable<Shelves>")) {
+            checkContainer(base = shelves.replace("Entity {", "Entity$suffix {"))
+            checkContainer(inventory.replace("extends Shelves", "extends Shelves$suffix"))
+        }
+    }
+
+    @Test fun inheritedContainerIsNotAStringSuffixOrAnOpenGrandparent() {
+        checkContainer(base = shelves.replace("extends BaseContainerBlockEntity", "extends MoreShelves"))
+        checkContainer(base = shelves.replace("net.minecraft.world.level.block.entity", "similar"))
+        checkContainer(base = shelves.replace("extends BaseContainerBlockEntity", "extends BlockEntity"))
+    }
+
+    @Test fun rejectWrongPackageAndStaticOrWildcardImports() {
+        checkContainer(base = shelves.replace("package example;", "package storage;"))
+        checkContainer(base = shelves.replace("package example;", "package example; import static other.A.*;"))
+        checkContainer(inventory.replace("package example;", "package example; import other.*;"))
+    }
+
+    @Test fun requireEveryReadToUseTheDirectStaticParameter() {
+        checkContainer(inventory.replace("static boolean sample", "boolean sample"))
+        checkContainer(inventory.replace("long start = visitor.", "LivingEntity copy = visitor; long start = copy."))
+        checkContainer(inventory.replace("LivingEntity visitor", "LivingEntity... visitor"))
+    }
+
+    @Test fun containerReaderMayNotAuthorizeADelayedAccessOrUnprovedSibling() {
+        for (added in listOf("use(holder::level);", "use(() -> holder.level());", "other.level();", "holder.level(0);")) {
+            checkContainer(inventory.replace("return holder.", "$added return holder."))
+        }
+    }
+
+    @Test fun aStaticReaderDoesNotCertifyAParentGenericOrTransform() {
+        checkContainer(base = shelves.replace("class Shelves", "class Shelves<T>"))
+        checkContainer(base = shelves.replace("public abstract", "@Extension public abstract"))
+        checkContainer(inventory.replace("static boolean sample", "static <K> boolean sample"))
+    }
+
+    @Test fun replacedNativeContainerOrInterfacePreventsPublication() {
+        val root = dir.resolve("src/test/java/net/minecraft/world").createDirectories()
+        for (type in listOf("Nameable", "Clearable", "MenuProvider", "Container")) {
+            root.resolve("Alternate.java").writeText("package net.minecraft.world; interface $type {}")
+            checkContainer()
+        }
+    }
+
+    @Test fun unrelatedPeerDeclarationCannotAuthorizeAnOverride() {
+        val peer = dir.resolve("src/test/java/other").createDirectories().resolve("Family.java")
+        peer.writeText("package other; class Family extends Unknown { Object getLevel() { return null; } }")
+        checkContainer()
+    }
+
+    @Test fun staticContainerKeepsLineEndingsCommentsAndOrder() {
+        checkContainer(inventory.replace("\n", "\r\n").replace(".level()", " /* direct */ .level()"), changes = 2)
+    }
 }
