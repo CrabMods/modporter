@@ -64,6 +64,7 @@ internal object Forge1192DropParameters : Pass {
     private const val BINDING = "Cannot prove the block, callback or loot parameter owner"
     private const val OWNER = "A project declaration or mixin can replace the block drop contract"
     private const val FAMILY = "A direct stock block with one exact public drop override is required"
+    private const val BASE = "The drop callback needs a closed project superclass chain to a stock block"
     private const val USE = "Unsupported selector, alias or forwarding of the loot builder"
     private const val NAME = "The legacy LootContext name or another loot use is already in scope"
     private const val GRAPH = "A complete Java witness is required for block drop callbacks"
@@ -93,7 +94,13 @@ internal object Forge1192DropParameters : Pass {
     )
     private val reserved = owners.mapTo(mutableSetOf()) { it.substringAfterLast('.') }
     private const val HORIZONTAL = "$BLOCK.HorizontalDirectionalBlock"
-    private val inherited = reserved + setOf("Entity", "HorizontalDirectionalBlock", "Builder")
+    private val stock = setOf("Block", "BaseEntityBlock", "HorizontalDirectionalBlock")
+    private const val WATER = "$BLOCK.SimpleWaterloggedBlock"
+    private val waterOwners = setOf(
+        WATER, "$BLOCK.BucketPickup", "$BLOCK.LiquidBlockContainer",
+        "net.minecraftforge.common.extensions.IForgeBucketPickup"
+    )
+    private val inherited = reserved + setOf("Entity", "HorizontalDirectionalBlock", "Builder", "SimpleWaterloggedBlock")
     private val mixinNames = reserved + setOf("Builder", "BlockStateBase")
 
     private data class Site(val unit: CompilationUnit, val line: Int, val owner: String?)
@@ -145,7 +152,8 @@ internal object Forge1192DropParameters : Pass {
     // An interface can contribute a type called LootContext, which wins over
     // a single-type import in the class body. Do not infer its members from
     // the spelling of the implements clause or from the declaration filename.
-    private class Interfaces(main: Path, units: Map<Path, CompilationUnit>) {
+    private class Declarations(main: Path, units: Map<Path, CompilationUnit>, source: Map<Path, String>) {
+        private val parents = mutableMapOf<String, Parent>()
         private val names = mutableSetOf<String>()
         private val types = mutableSetOf<String>()
         private val safe = mutableSetOf<String>()
@@ -160,13 +168,72 @@ internal object Forge1192DropParameters : Pass {
                     val owner = prefix + name
                     if (!types.add(owner)) {
                         safe -= owner
+                        parents -= owner
                         continue
                     }
-                    if (file == main.resolve(owner.replace('.', '/') + ".java") && unit.types.size == 1 &&
-                        type is ClassOrInterfaceDeclaration && directInterface(type))
-                        safe += owner
+                    if (file != main.resolve(owner.replace('.', '/') + ".java") || unit.types.size != 1 ||
+                        type !is ClassOrInterfaceDeclaration) continue
+                    val text = source.getValue(file)
+                    if ("\\u" in text || text.any(Character::isIdentifierIgnorable)) continue
+                    if (directInterface(type)) safe += owner
+                    parent(type)?.let { parents[owner] = Parent(unit, it) }
                 }
             }
+        }
+
+        // No erased-signature guessing. A project declaration that used to
+        // overload getDrops with LootContext.Builder becomes the selected
+        // override after migration, even when both versions compile.
+        private data class Parent(val unit: CompilationUnit, val name: String)
+
+        private fun parent(type: ClassOrInterfaceDeclaration): String? {
+            if (type.isInterface || !type.isPublic ||
+                type.modifiers.any { it.keyword != Modifier.Keyword.PUBLIC && it.keyword != Modifier.Keyword.ABSTRACT } ||
+                type.annotations.isNotEmpty() || type.typeParameters.isNotEmpty() ||
+                type.implementedTypes.isNotEmpty() || type.members.any { it is TypeDeclaration<*> } ||
+                type.fields.any { field -> field.variables.any { it.nameAsString in inherited } } ||
+                type.getMethodsByName("getDrops").isNotEmpty()) return null
+            val edge = type.extendedTypes.singleOrNull() ?: return null
+            return edge.nameAsString.takeIf {
+                edge.scope.isEmpty && edge.typeArguments.isEmpty && edge.annotations.isEmpty()
+            }
+        }
+
+        private fun project(owner: String): Boolean {
+            if ('.' !in owner || owner.split('.').any { !identifier.matches(it) }) return false
+            var prefix = owner
+            while ('.' in prefix) {
+                prefix = prefix.substringBeforeLast('.')
+                if (prefix in types) return false
+            }
+            return true
+        }
+
+        private fun direct(unit: CompilationUnit, name: String): String? {
+            if (unit.imports.any { it.isAsterisk || it.isStatic }) return null
+            val imports = unit.imports.filter { it.name.identifier == name }
+            val owner = if (imports.isEmpty()) {
+                val pkg = unit.packageDeclaration.orElse(null) ?: return null
+                pkg.nameAsString + "." + name
+            } else imports.singleOrNull()?.nameAsString ?: return null
+            return owner.takeIf { project(it) }
+        }
+
+        fun ancestry(start: CompilationUnit, first: String): Set<String>? {
+            val chain = mutableSetOf<String>()
+            var unit = start
+            var name = first
+            while (name !in stock) {
+                if (name in inherited) return null
+                val owner = direct(unit, name) ?: return null
+                if (!chain.add(owner)) return null
+                val parent = parents[owner] ?: return null
+                unit = parent.unit
+                name = parent.name
+            }
+            val root = "$BLOCK.$name"
+            if (unit.imports.any { it.isStatic || it.isAsterisk } || !explicit(unit, root)) return null
+            return chain + root
         }
 
         private fun directInterface(type: ClassOrInterfaceDeclaration): Boolean {
@@ -182,6 +249,8 @@ internal object Forge1192DropParameters : Pass {
                     it.typeArguments.isPresent || it.annotations.isNotEmpty()
                 }) return null
             val name = edge.nameAsString
+            if (name == "SimpleWaterloggedBlock")
+                return WATER.takeIf { edge.scope.isEmpty && explicit(unit, it) }
             if (name == "EntityBlock")
                 return if (edge.scope.isEmpty && explicit(unit, "$BLOCK.EntityBlock"))
                     "$BLOCK.EntityBlock" else null
@@ -196,13 +265,7 @@ internal object Forge1192DropParameters : Pass {
                     unit.findAll(TypeDeclaration::class.java).any { it.nameAsString == root }) return null
                 edge.nameWithScope
             }
-            if (owner !in safe || '.' !in owner || owner.split('.').any { !identifier.matches(it) }) return null
-            var prefix = owner
-            while ('.' in prefix) {
-                prefix = prefix.substringBeforeLast('.')
-                if (prefix in types) return null
-            }
-            return owner
+            return owner.takeIf { it in safe && project(it) }
         }
     }
 
@@ -397,7 +460,7 @@ internal object Forge1192DropParameters : Pass {
     }
 
     private fun plan(
-        file: Path, text: String, site: Site, parser: JavaParser, interfaces: Interfaces, reject: (String) -> Nothing?
+        file: Path, text: String, site: Site, parser: JavaParser, declarations: Declarations, reject: (String) -> Nothing?
     ): Plan? {
         val unit = site.unit
         if (site.owner == LOOT) return reject(BINDING)
@@ -412,7 +475,7 @@ internal object Forge1192DropParameters : Pass {
         val method = drops.singleOrNull() ?: return reject(FAMILY)
         val base = top.extendedTypes.singleOrNull() ?: return reject(FAMILY)
         val host = base.nameWithScope
-        if (host !in setOf("Block", "BaseEntityBlock", "HorizontalDirectionalBlock") ||
+        if (base.scope.isPresent ||
             base.typeArguments.isPresent || base.annotations.isNotEmpty() ||
             top.isInterface || top.typeParameters.isNotEmpty() || !directShell(top) ||
             unit.findAll(ObjectCreationExpr::class.java).any { it.anonymousClassBody.isPresent } ||
@@ -424,15 +487,19 @@ internal object Forge1192DropParameters : Pass {
             return reject(FAMILY)
         val witnesses = mutableSetOf<String>()
         for (edge in top.implementedTypes) {
-            val owner = interfaces.resolve(unit, edge) ?: return reject(FAMILY)
+            val owner = declarations.resolve(unit, edge) ?: return reject(FAMILY)
             if (!witnesses.add(owner)) return reject(FAMILY)
         }
-        if (host == "HorizontalDirectionalBlock") witnesses += HORIZONTAL
+        if (host !in stock) {
+            val chain = declarations.ancestry(unit, host) ?: return reject(BASE)
+            witnesses += chain
+        } else if (host == "HorizontalDirectionalBlock") witnesses += HORIZONTAL
         val qualifierName = qualifier(method.parameters[1].type) ?: return reject(FAMILY)
         val names = unit.findAll(SimpleName::class.java)
         if (unit.findAll(Name::class.java).any { it.identifier == "LootContext" } ||
             names.any { it.identifier == "LootContext" }) return reject(NAME)
-        if (masks(unit, reserved + host) || listOf(SOURCE, LIST, ITEM, STATE, "$BLOCK.$host").any { !explicit(unit, it) })
+        if (masks(unit, reserved + host) || listOf(SOURCE, LIST, ITEM, STATE).any { !explicit(unit, it) } ||
+            host in stock && !explicit(unit, "$BLOCK.$host"))
             return reject(BINDING)
         if (names.any { it.identifier == "LootParams" && it !== qualifierName } ||
             unit.imports.count { it.nameAsString == SOURCE || it.nameAsString.startsWith("$SOURCE.") } != 1)
@@ -534,7 +601,7 @@ internal object Forge1192DropParameters : Pass {
                 if (parsed.isSuccessful) parsed.result.orElse(null) else null
             } ?: continue
         }
-        val interfaces = Interfaces(main, units)
+        val declarations = Declarations(main, units, graph)
         val watched = mutableSetOf<String>()
         val after = linkedMapOf<Path, String>()
         val changes = mutableListOf<Change>()
@@ -543,7 +610,7 @@ internal object Forge1192DropParameters : Pass {
         val native = owners.toMutableSet()
         var local = false
         for ((file, site) in sites) {
-            val plan = plan(file, input.getValue(file), site, parser, interfaces) { why ->
+            val plan = plan(file, input.getValue(file), site, parser, declarations) { why ->
                 refusals += RuleRefusal(ID, file, site.line, why)
                 null
             } ?: continue
@@ -553,6 +620,10 @@ internal object Forge1192DropParameters : Pass {
             }
             for (owner in plan.witnesses) {
                 if (owner == HORIZONTAL || owner == ACTOR) native += owner
+                if (owner == WATER) {
+                    native += waterOwners
+                    waterOwners.mapTo(watched) { it.substringAfterLast('.') }
+                }
                 // Entity is only a value type, never the receiver of a rewritten call.
                 if (owner != ACTOR) watched += owner.substringAfterLast('.')
             }

@@ -589,4 +589,198 @@ class Forge1192DropParametersTest {
     @Test fun aBuilderCannotBeSharedEvenAfterAProvenRead() {
         holds(horizontal.replace(actorRead, "$actorRead Object extra = request;"))
     }
+
+    private val pathBase = "src/main/java/buildings/"
+    private val lower = """
+        package buildings;
+        import net.minecraft.world.level.block.Block;
+        public abstract class Frame extends Block {
+            protected Frame(Properties data) { super(data); }
+            protected abstract boolean isLight();
+        }
+    """.trimIndent()
+    private val upper = """
+        package buildings;
+        public class Sill extends Frame {
+            public Sill(Properties settings) { super(settings); }
+            protected boolean isLight() { return false; }
+        }
+    """.trimIndent()
+    private val builtinWater = "net.minecraft.world.level.block.SimpleWaterloggedBlock"
+    private val projectImport = "import buildings.Sill;"
+    private val bridge = text.replace("import net.minecraft.world.level.block.BaseEntityBlock;",
+        "$projectImport\nimport $builtinWater;").replace(
+        "extends BaseEntityBlock", "extends Sill implements SimpleWaterloggedBlock")
+    private val oldOverload = """
+        public java.util.List<net.minecraft.world.item.ItemStack> getDrops(
+            net.minecraft.world.level.block.state.BlockState state, $loot.LootContext.Builder previous) {
+            return java.util.List.of();
+        }
+    """.trimIndent()
+    private fun bases(middle: String = upper, parentText: String = lower): List<Path> =
+        listOf(put(pathBase + "Sill.java", middle), put(pathBase + "Frame.java", parentText))
+
+    private fun inject(base: String, fragment: String) = base.dropLast(1) + "\n$fragment\n}"
+    private fun inheritsTrap(fragment: String) {
+        bases(inject(upper, fragment))
+        holds(bridge)
+    }
+
+    @Test fun importAndPackageEdgesAreTracedToTheStockBlock() {
+        val parents = bases()
+        assertEquals(expected(bridge), planned(bridge, 2))
+        assertEquals(listOf(upper, lower), parents.map { it.readText() })
+    }
+
+    @Test fun stockSupportForWaterDoesNotDependOnAProjectIntermediate() {
+        val host = text.replace("BaseEntityBlock", "Block").replace(api, "$api\nimport $builtinWater;")
+            .replace("extends Block", "extends Block implements SimpleWaterloggedBlock")
+        assertEquals(expected(host), planned(host, 2))
+    }
+
+    @Test fun samePackageSuperclassResolutionStillNeedsItsOwnNamedDeclaration() {
+        val host = bridge.replace(projectImport, "")
+        put("src/main/java/sample/Sill.java", upper.replace("package buildings;", "package sample;"))
+        put("src/main/java/sample/Frame.java", lower.replace("package buildings;", "package sample;"))
+        assertEquals(expected(host), planned(host, 2))
+    }
+
+    @Test fun aPlainProjectSuperclassUsesTheSameProofAsAWaterloggedClass() {
+        val host = bridge.replace(" implements SimpleWaterloggedBlock", "")
+        bases()
+        assertEquals(expected(host), planned(host, 2))
+    }
+
+    @Test fun aConstructorParameterNameDoesNotSupplyAnInheritedType() {
+        bases(upper.replace("settings", "LootContext"))
+        assertEquals(expected(bridge), planned(bridge, 2))
+    }
+
+    @Test fun targetOverloadWouldCaptureSuperAfterDescriptorMigration() {
+        inheritsTrap(oldOverload)
+    }
+
+    @Test fun aGrandparentTargetOverloadCapturesTheSameSuperCall() {
+        bases(parentText = inject(lower, oldOverload))
+        holds(bridge)
+    }
+
+    @Test fun aDistinctOwnerOverloadRemainsOutsideTheDescriptorProof() {
+        inheritsTrap("public int getDrops(int n) { return n; }")
+    }
+
+    @Test fun aUnicodeEscapedGetDropsInAParentIsNotIgnored() {
+        inheritsTrap(oldOverload.replace("getDrops", "getDro\\u0070s"))
+    }
+
+    @Test fun parentMemberTypeWinsOverAnAddedImport() {
+        inheritsTrap("public static class LootContext { public static class Builder {} }")
+    }
+
+    @Test fun anInheritedSourceMemberMayAlreadyHaveCapturedTheUse() {
+        inheritsTrap("public interface LootParams { interface Builder {} }")
+    }
+
+    @Test fun keyOwnerIsNotAssumedDespiteAnInheritedValue() {
+        inheritsTrap("protected Object LootContextParams;")
+    }
+
+    @Test fun aSelfEdgeCannotCertifyItsOwnBase() {
+        bases(upper.replace("extends Frame", "extends Sill"))
+        holds(bridge)
+    }
+
+    @Test fun aLongerCycleIsNotAnOwnershipProof() {
+        bases(parentText = lower.replace("extends Block", "extends Sill"))
+        holds(bridge)
+    }
+
+    @Test fun unresolvedMiddleLinkCannotBeFilledInByItsSpelling() {
+        put(pathBase + "Sill.java", upper)
+        holds(bridge)
+    }
+
+    @Test fun testTreesDoNotProveTheProductionSuperclassShape() {
+        put("src/test/java/buildings/Sill.java", upper)
+        put("src/test/java/buildings/Frame.java", lower)
+        holds(bridge)
+    }
+
+    @Test fun aMatchingImportRequiresAnExactSourcePath() {
+        put(pathBase + "alias/Sill.java", upper)
+        put(pathBase + "Frame.java", lower)
+        holds(bridge)
+    }
+
+    @Test fun conflictingClassDefinitionsAcrossPeersCannotBeCollapsed() {
+        bases()
+        put("src/test/java/buildings/Frame.java", lower)
+        holds(bridge)
+    }
+
+    @Test fun anIntermediateClassWithAnotherInterfaceNeedsItsOwnProof() {
+        bases(upper.replace("extends Frame", "extends Frame implements Runnable"))
+        holds(bridge)
+    }
+
+    @Test fun genericAncestorsAreNotAssumedToKeepTheSlot() {
+        bases(parentText = lower.replace("class Frame", "class Frame<X>"))
+        holds(bridge)
+    }
+
+    @Test fun directImportCannotPointAtAnExternalBlock() {
+        bases(parentText = lower.replace("net.minecraft.world.level.block.Block;", "other.Block;"))
+        holds(bridge)
+    }
+
+    @Test fun onDemandImportsDoNotResolveIntermediateClasses() {
+        bases()
+        holds(bridge.replace(projectImport, "import buildings.*;"))
+    }
+
+    @Test fun anImplicitNativeImportIsNotACertificateForTheRoot() {
+        bases(parentText = lower.replace(".Block;", ".*;"))
+        holds(bridge)
+    }
+
+    @Test fun targetNameInAnUnrelatedImportCannotSupplyTheContract() {
+        bases()
+        holds(bridge.replace(builtinWater, "other.SimpleWaterloggedBlock"))
+    }
+
+    @Test fun aMixinOnTheAncestorCanChangeDispatchBeforeItsConsumer() {
+        bases()
+        put("src/main/java/other/Hook.java", "package other; @Mixin(buildings.Frame.class) class Hook {}")
+        holds(bridge)
+    }
+
+    @Test fun waterInterfacesRequireTheirForgeExtensionOwner() {
+        bases()
+        put("src/main/java/other/Mask.java",
+            "package net.minecraftforge.common.extensions; interface IForgeBucketPickup {}")
+        holds(bridge)
+    }
+
+    @Test fun aWaterPickupMixinCanIntroduceANewInheritedType() {
+        bases()
+        put("src/main/java/other/Hook.java", "package other; @Mixin(BucketPickup.class) class Hook {}")
+        holds(bridge)
+    }
+
+    @Test fun aProjectLiquidInterfaceIsNotAssumedToHaveStockMembers() {
+        bases()
+        put("src/test/java/other/Supply.java", "package net.minecraft.world.level.block; interface LiquidBlockContainer {}")
+        holds(bridge)
+    }
+
+    @Test fun compositionDoesNotLicenseARequiredGetter() {
+        bases()
+        holds(bridge.replace("getOptionalParameter", "getParameter"))
+    }
+
+    @Test fun callerAndDescendantScansRemainInEffectForTransitiveOwners() {
+        bases()
+        put("src/main/java/sample/More.java", "package sample; abstract class More extends Warehouse {}")
+        holds(bridge)
+    }
 }
