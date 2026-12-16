@@ -678,6 +678,60 @@ internal object Forge1192EntityLevelAccess : Pass {
             param.annotations.isEmpty() && !param.isVarArgs && lexicalType(param.nameAsString, call) === param.type
     }
 
+    // A source type is evidence only at its exact main-source declaration.
+    // The inherited Entity accessor is virtual: eligible reads still require
+    // the graph-wide slot and descendant checks before any file is written.
+    private fun entityChildren(
+        sources: Map<Path, String>, main: Path, parser: JavaParser,
+    ): Set<String> {
+        val children = linkedSetOf<String>()
+        for ((path, source) in sources) {
+            if (ENTITY !in source || "extends" !in source) continue
+            val parsed = parser.parse(source)
+            if (!parsed.isSuccessful) continue
+            val unit = parsed.result.orElse(null) ?: continue
+            val pkg = unit.packageDeclaration.orElse(null)?.nameAsString ?: continue
+            val type = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: continue
+            val name = type.nameAsString
+            if (!type.isPublic || type.isInterface || type.annotations.isNotEmpty() ||
+                type.typeParameters.isNotEmpty() || type.implementedTypes.isNotEmpty() ||
+                type.extendedTypes.singleOrNull()?.asString() != "Entity" ||
+                path != main.resolve(pkg.replace('.', '/')).resolve("$name.java") ||
+                unit.imports.any { it.isStatic || it.isAsterisk || it.name.identifier == "net" } ||
+                !singleType(unit, ENTITY) || hasMixin(unit)) continue
+            if (unit.findAll(TypeDeclaration::class.java).any { it.nameAsString == "Entity" } ||
+                type.methods.any { it.nameAsString == "level" && it.parameters.isEmpty() }) continue
+            children += "$pkg.$name"
+        }
+        return children
+    }
+
+    private fun childReceiver(
+        call: MethodCallExpr, unit: CompilationUnit, children: Set<String>, shadows: Set<String>,
+    ): String? {
+        val type = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
+        val method = lexicalCallable(call) as? MethodDeclaration ?: return null
+        if (type.isInterface || type.typeParameters.isNotEmpty() || type.implementedTypes.isNotEmpty() ||
+            method.parentNode.orElse(null) !== type || method.typeParameters.isNotEmpty() ||
+            method.receiverParameter.isPresent || !method.body.isPresent) return null
+        val receiver = call.scope.orElse(null)
+        if (receiver == null) {
+            val pkg = unit.packageDeclaration.orElse(null)?.nameAsString ?: return null
+            return type.nameAsString.takeIf { !method.isStatic && "$pkg.$it" in children }
+        }
+
+        // An unrelated package import on demand cannot displace a single
+        // explicit import. A lexical type or an inherited member type can.
+        if (receiver !is NameExpr || !method.isStatic || type.extendedTypes.isNotEmpty()) return null
+        val parameter = method.parameters.singleOrNull { it.nameAsString == receiver.nameAsString } ?: return null
+        val binding = parameter.type as? ClassOrInterfaceType ?: return null
+        val simple = binding.nameAsString
+        if (parameter.isVarArgs || parameter.annotations.isNotEmpty() || binding.asString() != simple ||
+            simple in shadows || lexicalType(receiver.nameAsString, call) !== binding) return null
+        val imported = unit.imports.singleOrNull { !it.isAsterisk && it.name.identifier == simple } ?: return null
+        return simple.takeIf { !imported.isStatic && imported.nameAsString in children }
+    }
+
     private const val BASE_CONTAINER = "net.minecraft.world.level.block.entity.BaseContainerBlockEntity"
     private val containerScopes = blockScopes + setOf(
         BASE_CONTAINER, CONTAINER, "net.minecraft.world.Clearable", "net.minecraft.world.MenuProvider",
@@ -967,12 +1021,14 @@ internal object Forge1192EntityLevelAccess : Pass {
         var checkLiquidHierarchy = false
         var checkBlockScopes = false
         var checkContainerScopes = false
+        var checkChildren = false
+        val children = if (graph == null) emptySet() else entityChildren(sources, main, parser)
         var checkHelperTypes = false
         val menuScopes = linkedSetOf<String>()
         val handlerObjects = linkedSetOf<String>()
         candidate@ for ((path, before) in sources) {
             if ("level" !in before || (owners.none { it in before } &&
-                    eventTypes.none { it.substringBeforeLast('.') in before })) continue
+                    eventTypes.none { it.substringBeforeLast('.') in before } && children.none { it in before })) continue
             val parsed = parser.parse(before)
             fun fail(line: Int = 1) = PassResult(name, emptyList(),
                 errors = listOf("Unproved native Entity world-access token at $path:$line"))
@@ -1003,23 +1059,56 @@ internal object Forge1192EntityLevelAccess : Pass {
                 unit.findAll(MethodReferenceExpr::class.java).none { it.identifier == "level" } &&
                 calls.all { it.nameAsString != "level" || it.arguments.isEmpty() && !it.typeArguments.isPresent &&
                     staticLivingRead(it, container) }
+            // Equal-looking calls in distinct lexical scopes can have different
+            // bindings. Match the actual parsed nodes, not structural equality.
+            val childReads = java.util.IdentityHashMap<MethodCallExpr, String>()
+            if (children.isNotEmpty() && !mixin && unit.imports.none { it.isStatic }) {
+                for (call in calls) {
+                    if (call.nameAsString != "level" || call.arguments.isNotEmpty() || call.typeArguments.isPresent) continue
+                    childReceiver(call, unit, children, shadows)?.let { childReads[call] = it }
+                }
+            }
+            if (childReads.isNotEmpty()) {
+                val unclosed = unit.findAll(MethodReferenceExpr::class.java).any { it.identifier == "level" } ||
+                    calls.any { call ->
+                        if (call.nameAsString != "level") return@any false
+                        val self = call.scope.orElse(null) as? ThisExpr
+                        call.arguments.isNotEmpty() || call.typeArguments.isPresent ||
+                            call.findAncestor(LambdaExpr::class.java).isPresent ||
+                            (call !in childReads && (self == null || self.typeName.isPresent ||
+                                lexicalCallable(call)?.parentNode?.orElse(null) !== unit.types.singleOrNull() ||
+                                nativeOwner(receiverType(self, call), unit, shadows) != ENTITY))
+                    }
+                if (unclosed) {
+                    val line = calls.first { it in childReads }.name.begin.orElse(null)?.line ?: return fail()
+                    refusals += RuleRefusal(ID, path, line,
+                        "A project Entity receiver requires direct reads without deferred calls or method references")
+                    continue@candidate
+                }
+            }
             for (call in calls) {
                 if (call.nameAsString != "level" || call.arguments.isNotEmpty() || call.typeArguments.isPresent) continue
-                val receiver = call.scope.orElse(null) ?: continue
+                val receiver = call.scope.orElse(null)
+                val child = childReads[call]
                 val field = menu != null && menuField(call, menu) != null
-                val owner = (if (field) PLAYER else nativeOwner(receiverType(receiver, call), unit, shadows))
-                    ?: flowingType(receiver, call)?.let { candidate ->
-                        val bindingOwner = nativeOwner(candidate.type, unit, shadows)
-                        bindingOwner?.takeIf { it == SERVER_PLAYER || (candidate.pattern && it in provedPatternOwners) }
-                    }
-                    ?: forgeEventMemberOwner(receiver, call, unit, shadows)
-                    ?: continue
+                val owner = when {
+                    child != null -> ENTITY
+                    receiver == null -> continue
+                    field -> PLAYER
+                    else -> nativeOwner(receiverType(receiver, call), unit, shadows)
+                        ?: flowingType(receiver, call)?.let { candidate ->
+                            val bindingOwner = nativeOwner(candidate.type, unit, shadows)
+                            bindingOwner?.takeIf { it == SERVER_PLAYER || (candidate.pattern && it in provedPatternOwners) }
+                        }
+                        ?: forgeEventMemberOwner(receiver, call, unit, shadows)
+                        ?: continue
+                }
                 if (owner == SERVER_PLAYER && !nativePackageRootIsClear(unit, shadows)) continue
                 val at = call.name.range.orElse(null) ?: return fail()
                 // Lexical ambiguity is local to this unit: discard its full
                 // edit plan. Dispatch ambiguity still rejects the entire graph.
-                val liquid = owner == PLAYER && directLiquidPlayer(receiver, call, unit, shadows)
-                val block = graph != null && owner == SERVER_PLAYER &&
+                val liquid = receiver != null && owner == PLAYER && directLiquidPlayer(receiver, call, unit, shadows)
+                val block = graph != null && receiver != null && owner == SERVER_PLAYER &&
                     staticBlockParameter(receiver, call, unit, shadows)
                 val ownCall = (closedHelper && owner == PLAYER) || handler?.owner == owner
                 val menuPlayer = owner == PLAYER && closedMenu
@@ -1031,8 +1120,8 @@ internal object Forge1192EntityLevelAccess : Pass {
                         else "An inherited type may shadow the native world-access owner")
                     continue@candidate
                 }
-                if (nested != null && !block && !menuPlayer && !containerLiving &&
-                    !simpleNestedReceiver(receiver, call, unit, owner, nested.java, main, parser)) {
+                if (nested != null && child == null && !block && !menuPlayer && !containerLiving &&
+                    (receiver == null || !simpleNestedReceiver(receiver, call, unit, owner, nested.java, main, parser))) {
                     refusals += RuleRefusal(ID, path, at.begin.line,
                         "Nested world access requires a direct native Entity or ServerPlayer binding")
                     continue@candidate
@@ -1045,7 +1134,9 @@ internal object Forge1192EntityLevelAccess : Pass {
                 // A call on this can only dispatch to the declaring class or
                 // its own subclasses, never to another sibling of its parent.
                 // Broad receivers can dispatch through an unlisted SDK base.
-                if (unwrap(receiver) is ThisExpr) {
+                if (child != null) {
+                    roots += child
+                } else if (receiver != null && unwrap(receiver) is ThisExpr) {
                     val enclosing = call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
                         ?: return fail(at.begin.line)
                     roots += enclosing.nameAsString
@@ -1057,7 +1148,7 @@ internal object Forge1192EntityLevelAccess : Pass {
                 }
                 edits += Edit(offset, offset + 5, "getLevel")
                 if (owner == SERVER_PLAYER) {
-                    val scope = receiver.range.orElse(null) ?: return fail(at.begin.line)
+                    val scope = receiver?.range?.orElse(null) ?: return fail(at.begin.line)
                     val tokens = receiver.tokenRange.orElse(null) ?: return fail(at.begin.line)
                     val first = (starts.getOrNull(scope.begin.line - 1) ?: return fail(at.begin.line)) + scope.begin.column - 1
                     val last = (starts.getOrNull(scope.end.line - 1) ?: return fail(at.begin.line)) + scope.end.column
@@ -1086,6 +1177,7 @@ internal object Forge1192EntityLevelAccess : Pass {
             checkLiquidHierarchy = checkLiquidHierarchy || liquidScope
             checkBlockScopes = checkBlockScopes || blockScope
             checkContainerScopes = checkContainerScopes || closedContainer
+            checkChildren = checkChildren || childReads.isNotEmpty()
             checkHelperTypes = checkHelperTypes || closedHelper
             if (handler != null) handlerObjects += handler.packageObject
         }
@@ -1102,7 +1194,7 @@ internal object Forge1192EntityLevelAccess : Pass {
             // the same path. Both conditions still hold the entire graph.
             else Forge1192NativeOwnerCensus.conflict(projectDir, checkedParents + eventTypes + "java.lang.Record",
                 dispatchRoots, setOf("level", "getLevel"), closedJavaTree = false, openNativeFamily = openNativeFamily)
-                ?: graphConflict(graph, main, parser, nested, checkBlockScopes || menuScopes.isNotEmpty())
+                ?: graphConflict(graph, main, parser, nested, checkBlockScopes || menuScopes.isNotEmpty() || checkChildren)
             if (conflict != null) {
                 val first = changes.first()
                 return PassResult(name, emptyList(), refusals = listOf(RuleRefusal(ID, first.file, first.line,

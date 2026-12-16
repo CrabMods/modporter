@@ -1645,4 +1645,181 @@ class Forge1192EntityLevelAccessTest {
     @Test fun staticContainerKeepsLineEndingsCommentsAndOrder() {
         checkContainer(inventory.replace("\n", "\r\n").replace(".level()", " /* direct */ .level()"), changes = 2)
     }
+
+    private val beacon = """
+        package example;
+        import net.minecraft.world.entity.Entity;
+        import net.minecraft.world.entity.EntityType;
+        import net.minecraft.world.level.Level;
+        public abstract class Beacon extends Entity {
+            protected Beacon(EntityType<?> type, Level world) { super(type, world); }
+            @Override public void tick() {
+                super.tick();
+                if (level().isClientSide) return;
+                recordTick(level().getGameTime());
+            }
+            abstract void recordTick(long tick);
+        }
+    """.trimIndent()
+
+    private val beaconReader = """
+        package example;
+        import signals.Beacon;
+        public final class Monitor {
+            public static long read(Beacon beacon) {
+                return beacon.level().getGameTime();
+            }
+        }
+    """.trimIndent()
+
+    private fun checkChild(
+        path: Path, text: String, expected: Int = 0, hold: Boolean = false,
+    ) {
+        path.writeText(text)
+        val analysis = pass.analyze(dir)
+        assertEquals(text, path.readText())
+        assertEquals(analysis, pass.apply(dir))
+        assertTrue(analysis.errors.isEmpty() && analysis.skipped.isEmpty())
+        assertEquals(expected, analysis.changes.size, text)
+        if (hold) assertEquals(pass.registeredRuleIds.single(), analysis.refusals.single().ruleId)
+        else assertTrue(analysis.refusals.isEmpty(), analysis.refusals.toString())
+        val goal = if (expected == 0) text else text.replace("level()", "getLevel()")
+        assertEquals(goal, path.readText())
+        if (expected > 0) {
+            assertTrue(pass.apply(dir).changes.isEmpty())
+            assertEquals(goal, path.readText())
+        }
+    }
+
+    private val signal = """
+        package signals;
+        import net.minecraft.world.entity.Entity;
+        import net.minecraft.world.entity.EntityType;
+        import net.minecraft.world.level.Level;
+        public abstract class Beacon extends Entity {
+            protected Beacon(EntityType<?> type, Level world) { super(type, world); }
+        }
+    """.trimIndent()
+
+    private fun installSignal(
+        text: String = signal, root: String = "src/main/java",
+    ) = dir.resolve(root).resolve("signals").createDirectories().resolve("Beacon.java").also { it.writeText(text) }
+
+    @Test fun implicitEntityReadsKeepTheirOwnOrderAndSourceColumns() {
+        val original = beacon.replace("\n", "\r\n").replace("if (level()", "if (/* check */ level()")
+        checkChild(source("Beacon", original), original, 2)
+    }
+
+    @Test fun supportExplicitAndImplicitThisInOneMethod() {
+        val text = beacon.replace("recordTick(level()", "recordTick(this.level()")
+        checkChild(source("Beacon", text), text, 2)
+    }
+
+    @Test fun directParameterMayFollowAnotherArgument() {
+        val owner = installSignal()
+        val text = beaconReader.replace("read(Beacon", "read(int slot, Beacon")
+        checkChild(source("Monitor", text), text, 1)
+        assertEquals(signal, owner.readText())
+    }
+
+    @Test fun exactImportOutranksUnrelatedPackageOnDemand() {
+        installSignal()
+        val text = beaconReader.replace("import signals.Beacon;", "import signals.Beacon; import java.util.*;")
+        checkChild(source("Monitor", text), text, 1)
+    }
+
+    @Test fun childWitnessIncludesNestedNegativeRootsButOnlyWritesMain() {
+        installSignal()
+        val peer = witnessedPeer()
+        val initial = peer.readText()
+        checkChild(source("Monitor", beaconReader), beaconReader, 1)
+        assertEquals(initial, peer.readText())
+    }
+
+    @Test fun explicitDescendantGetterOrLegacyOverrideCancelsAllChildReads() {
+        installSignal()
+        val other = witnessedPeer(pkg = "signals")
+        for (slot in listOf("level", "getLevel", "m_9236_")) {
+            other.writeText("package signals; abstract class Sibling extends Beacon { Object $slot() { return null; } }")
+            checkChild(source("Monitor", beaconReader), beaconReader, hold = true)
+        }
+    }
+
+    @Test fun declarationOfTheOriginalGetterIsNotAnInheritedEntityRead() {
+        val text = beacon.replace("@Override", "public Level level() { return null; } @Override")
+        checkChild(source("Beacon", text), text)
+        installSignal(signal.replace("extends Entity {", "extends Entity { public Level level() { return null; }"))
+        checkChild(source("Monitor", beaconReader), beaconReader)
+    }
+
+    @Test fun declarationOfTheTargetGetterPreventsRebinding() {
+        val text = beacon.replace("@Override", "public Level getLevel() { return null; } @Override")
+        checkChild(source("Beacon", text), text, hold = true)
+    }
+
+    @Test fun namedParameterRequiresActualProductionEvidence() {
+        val p = source("Monitor", beaconReader)
+        checkChild(p, beaconReader)
+        installSignal(root = "src/test/java")
+        checkChild(p, beaconReader)
+    }
+
+    @Test fun wrongPackageForeignParentAndDuplicatePeerCannotSupplyTheChildType() {
+        val owner = installSignal()
+        val p = source("Monitor", beaconReader)
+        owner.writeText(signal.replace("package signals;", "package other;"))
+        checkChild(p, beaconReader)
+        owner.writeText(signal.replace("net.minecraft.world.entity.Entity;", "other.Entity;"))
+        checkChild(p, beaconReader)
+        owner.writeText(signal)
+        installSignal(root = "src/test/java")
+        checkChild(p, beaconReader, hold = true)
+    }
+
+    @Test fun doNotTreatAParameterAsAnInheritedOrLocallyShadowedType() {
+        installSignal()
+        val p = source("Monitor", beaconReader)
+        checkChild(p, beaconReader.replace("class Monitor", "class Monitor extends Holder"))
+        checkChild(p, beaconReader.replace("class Monitor {", "class Monitor { static class Beacon {}"))
+        checkChild(p, beaconReader.replace("static long", "static <Beacon> long"))
+        checkChild(p, beaconReader.replace("import signals.Beacon;", "import signals.*;"))
+    }
+
+    @Test fun childProofDoesNotFollowAliasesFieldsOrConstructorArguments() {
+        installSignal()
+        val p = source("Monitor", beaconReader)
+        checkChild(p, beaconReader.replace("return beacon.", "Beacon copy = beacon; return copy."))
+        checkChild(p, beaconReader.replace("public static long read(Beacon beacon)",
+            "private static Beacon beacon; public static long read()"))
+        checkChild(p, beaconReader.replace("public static long read", "Monitor").replace("return beacon.", "beacon."))
+    }
+
+    @Test fun noImplicitLookupThroughAnAnonymousObjectOrAStaticMethod() {
+        val p = source("Beacon", beacon)
+        checkChild(p, beacon.replace("@Override public", "public static"))
+        checkChild(p, beacon.replace("@Override", "Object inner = new Object() {")
+            .replace("abstract void", "}; abstract void"))
+    }
+
+    @Test fun implicitCallsRequireOneKnownDirectParentWithoutOtherTypeSources() {
+        val p = source("Beacon", beacon)
+        checkChild(p, beacon.replace("extends Entity", "extends Unchecked"))
+        checkChild(p, beacon.replace("extends Entity", "extends Entity implements Runnable"))
+        checkChild(p, beacon.replace("public abstract", "@Wrapper public abstract"))
+        checkChild(p, beacon.replace("package example;", "package example; import static another.Helpers.*;"))
+    }
+
+    @Test fun directAndDeferredAccessCannotBePartiallyPublished() {
+        val p = source("Beacon", beacon)
+        for (statement in listOf("consume(this::level);", "consume(() -> level());", "consume(unknown.level());")) {
+            checkChild(p, beacon.replace("super.tick();", "super.tick(); $statement"), hold = true)
+        }
+    }
+
+    @Test fun identicalReceiverTextDoesNotEqualIdenticalDeclaration() {
+        installSignal()
+        val mixed = beaconReader.replace("public static long",
+            "static long sample(Other beacon) { return beacon.level().getGameTime(); } public static long")
+        checkChild(source("Monitor", mixed), mixed, hold = true)
+    }
 }
