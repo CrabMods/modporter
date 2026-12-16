@@ -487,4 +487,47 @@ class Forge1192CreativeTabMembershipTest {
         val markers = "interface Left extends Shared {} interface Right extends Shared {} interface Shared {}"
         acceptsTabPeer(implementsTab("Left, Right", markers), "implements Left, Right")
     }
+
+    private fun markerImport(declaration: String, keep: Boolean) {
+        val text = observedShape.replace("public class Collection {", "public class Collection {\n    $declaration")
+        setup(text)
+        val dry = Forge1192CreativeTabMembership.analyze(project)
+        assertTrue(dry.errors.isEmpty(), dry.toString())
+        assertEquals(3, dry.changes.size)
+        assertEquals(text, source.readText())
+        assertEquals(dry, Forge1192CreativeTabMembership.apply(project))
+        val output = source.readText()
+        assertTrue(declaration in output, output)
+        assertTrue("BuildCreativeModeTabContentsEvent" !in output, output)
+        assertTrue("new Ours(props().tab(CreativeModeTab.TAB_TOOLS))" in output, output)
+        val marker = "import net.minecraftforge.eventbus.api.SubscribeEvent;"
+        assertEquals(if (keep) 1 else 0, output.lineSequence().count { it.trim() == marker }, output)
+    }
+
+    @Test fun retainsTheMarkerImportForClassLiterals() =
+        markerImport("static final Class<?> TOKEN = SubscribeEvent.class;", true)
+
+    @Test fun retainsTheMarkerImportForParameterTypes() =
+        markerImport("static boolean present(SubscribeEvent marker) { return marker != null; }", true)
+
+    @Test fun retainsTheMarkerImportForTypeArguments() =
+        markerImport("static final java.util.List<SubscribeEvent> HANDLERS = java.util.List.of();", true)
+
+    @Test fun retainsTheMarkerImportForAnnotationArrays() =
+        markerImport("static SubscribeEvent[] markers;", true)
+
+    @Test fun retainsTheMarkerImportForBounds() =
+        markerImport("static <T extends SubscribeEvent> T keep(T arg) { return arg; }", true)
+
+    @Test fun retainsTheMarkerImportForAnotherEventHandler() =
+        markerImport("@SubscribeEvent public static void register(net.minecraftforge.registries.RegisterEvent event) {}", true)
+
+    @Test fun dropsTheMarkerImportForAQualifiedReferenceAlone() =
+        markerImport("static final Class<?> TOKEN = net.minecraftforge.eventbus.api.SubscribeEvent.class;", false)
+
+    @Test fun dropsTheMarkerImportForAnUnrelatedLiteral() =
+        markerImport("static final String TOKEN = \"SubscribeEvent\";", false)
+
+    @Test fun dropsTheMarkerImportForAnUnrelatedValue() =
+        markerImport("static final int SubscribeEvent = 1;", false)
 }

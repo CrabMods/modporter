@@ -10,6 +10,7 @@ import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.*
 import com.github.javaparser.ast.stmt.*
+import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
@@ -446,7 +447,11 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
         require(unit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == OLD_TAB }) {
             "Unproved creative tab qualifier after adding the native import"
         }
-        if (unit.findAll(AnnotationExpr::class.java).none { it.nameAsString == "SubscribeEvent" }) {
+        // SubscribeEvent is also an annotation interface. Its simple name may
+        // still be used as a Java type after the subscriber has been removed.
+        val usesMarker = unit.findAll(AnnotationExpr::class.java).any { it.nameAsString == "SubscribeEvent" } ||
+            unit.findAll(ClassOrInterfaceType::class.java).any { it.scope.isEmpty && it.nameAsString == "SubscribeEvent" }
+        if (!usesMarker) {
             unit.imports.filter { it.nameAsString == "net.minecraftforge.eventbus.api.SubscribeEvent" }.forEach { it.remove() }
         }
         val output = LexicalPreservingPrinter.print(unit)
