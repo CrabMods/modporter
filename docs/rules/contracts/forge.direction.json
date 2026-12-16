@@ -1,0 +1,20 @@
+{
+  "id": "forge.direction",
+  "route": "forge-1.7.10-to-forge-1.8.9",
+  "table": "forge1710-189-api.rules",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraftforge.common.util.ForgeDirection",
+  "to": "net.minecraft.util.EnumFacing",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only",
+    "shared-enum-domain"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

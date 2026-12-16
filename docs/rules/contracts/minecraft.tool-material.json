@@ -1,0 +1,21 @@
+{
+  "id": "minecraft.tool-material",
+  "route": "neoforge-1.21.1-to-neoforge-26.1.2",
+  "table": "api-types.json",
+  "kind": "ONE_WAY",
+  "operation": "merge-types",
+  "from": [
+    "net.minecraft.world.item.Tier",
+    "net.minecraft.world.item.Tiers"
+  ],
+  "to": "net.minecraft.world.item.ToolMaterial",
+  "requires": [
+    "resolved-owner",
+    "target-sdk"
+  ],
+  "reject": [
+    "ambiguous-target",
+    "missing-target",
+    "shadowed-owner"
+  ]
+}

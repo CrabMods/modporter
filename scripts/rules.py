@@ -1,0 +1,222 @@
+"""Manage rule inventories and bidirectional review contracts outside the migration runtime."""
+import argparse
+from collections import Counter
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+import components
+from components import require
+from rule_contracts import Relations, project
+from rule_inventory import (backend_files, declarations, fields, inventory, read_json,
+                            snapshot_files)
+
+ROOT = Path(__file__).resolve().parents[1]
+ROLES = {"type-pairs", "class-names", "mapping", "index", "dsl", "api", "text"}
+# Existing reporting call. This is a debt baseline, not permission to emit a new fallback.
+LEGACY = ("backends/forge-1.20.1-to-neoforge-1.21.1/src/main/kotlin/com/modporter/core/"
+          "transforms/text/TextReplacementPass.kt",
+          "if (fallback == null) postHurt.second.accept() else postHurt.second.acceptFallback(fallback)")
+
+
+def indexed(root, folder):
+    return {spec["id"]: spec for spec in declarations(root, folder)}
+
+
+def validate_layout(catalog, live, dev):
+    require(live.keys() == catalog.routes.keys(),
+            f"Missing or obsolete pipeline inventories: {sorted(live.keys() ^ catalog.routes.keys())}")
+    endpoints = {(r["from"], r["to"]) for r in catalog.routes.values()}
+    for key, edge in dev.items():
+        fields(edge, {"id", "commit", "from", "to", "status", "packs", "roots", "entry"})
+        pair = edge["from"], edge["to"]
+        require(key not in live and pair not in endpoints and pair[0] != pair[1],
+                f"{key}: promote the existing inventory instead of duplicating an edge")
+        require(key == "-to-".join(x.replace("@", "-") for x in pair)
+                and re.fullmatch("[0-9a-f]{40}", edge["commit"])
+                and edge["status"] in {"EXPERIMENTAL", "PLANNED"}, f"Invalid development edge {key}")
+        require((edge["entry"] and edge["roots"]) or
+                (edge["status"] == "PLANNED" and not edge["roots"] and not edge["packs"]),
+                f"{key}: missing or inconsistent entry")
+        endpoints.add(pair)
+
+
+def check_descriptor(spec):
+    fields(spec, {"id", "packs", "tables", "directionSpecific"})
+    require(isinstance(spec["tables"], dict) and set(spec["tables"].values()) <= ROLES,
+            f"Unknown table role on {spec['id']}")
+    for values in (spec["packs"], spec["directionSpecific"]):
+        require(isinstance(values, list) and len(set(values)) == len(values)
+                and all(isinstance(v, str) and v for v in values), f"Invalid inventory {spec['id']}")
+
+
+def check_backend(root, catalog, spec, visit=None, *, include_members=False):
+    check_descriptor(spec)
+    key = spec["id"]
+    edge = catalog.routes[key]
+    folder = catalog.owners[key]
+    require(spec["packs"] == edge["rulePacks"], f"Pack mismatch for {key}")
+    providers = [catalog.providers[p] for p in spec["packs"]]
+    files = {}
+    debt = []
+    counts = Counter()
+    relations = Relations(include_members)
+
+    def sources():
+        for path, data in backend_files(root, folder):
+            name = Path(path).name
+            files.setdefault(name, []).append(path)
+            if name.endswith((".tsv", ".tsv.gz", ".rules")):
+                require(name in spec["tables"], f"Classify table {path}")
+                role = spec["tables"][name]
+                allowed = {"dsl"} if name.endswith(".rules") else {"mapping", "index", "type-pairs"}
+                require(role in allowed, f"Wrong adapter for {path}")
+            if name.endswith((".kt", ".java", ".ktfrag")):
+                source = data.decode("utf-8-sig")
+                for match in re.finditer(r"\b(?:acceptFallback|RuleFallback)\s*\(", source):
+                    line = source[source.rfind("\n", 0, match.start()) + 1:].splitlines()[0].strip()
+                    require((path, line) == LEGACY and not debt, f"New fallback is forbidden: {path}")
+                    debt.append("legacy-enchantment-post-hurt")
+            yield path, data
+
+    for item in inventory(sources(), key, spec["tables"]):
+        counts[item["kind"]] += 1
+        relations.observe(item)
+        if visit:
+            visit(item)
+    for provider in providers:
+        prefix = folder + "/src/main/"
+        stem = provider.replace(".", "/")
+        require(any((root / prefix / lang / (stem + "." + ext)).is_file()
+                    for lang, ext in (("kotlin", "kt"), ("java", "java"))), f"Missing provider {provider}")
+    for name in spec["directionSpecific"]:
+        require(len(files.get(name, [])) == 1, f"Missing or ambiguous directional source {key}/{name}")
+    return relations, {"id": key, "status": edge["status"], "from": edge["from"], "to": edge["to"],
+                       "providers": providers, "packs": {p: catalog.packs[p]["revision"] for p in spec["packs"]},
+                       "files": sum(map(len, files.values())), "entries": dict(sorted(counts.items())),
+                       "existingFallback": debt, **relations.summary()}
+
+
+def check_snapshot(root, edge, bindings, visit=None):
+    route, rev = edge["id"], edge["commit"]
+    raw = subprocess.check_output(["git", "-C", str(root), "show", rev + ":" + components.ROUTES])
+    rows = [r for r in read_json(raw) if r["id"] == route]
+    require(len(rows) == 1 and all(rows[0][k] == edge[k] for k in ("from", "to", "status"))
+            and rows[0]["rulePacks"] == edge["packs"], f"Snapshot drift: {route}")
+    if not edge["roots"]:
+        require(not bindings, f"{route}: no reverse provider")
+        return 0
+    sources = dict(snapshot_files(root, rev, edge["roots"]))
+    require(sum(Path(p).name == edge["entry"] for p in sources) == 1, f"Missing entry for {route}")
+    for binding in bindings:
+        hits = [data for path, data in sources.items() if Path(path).name == binding["source"]]
+        require(len(hits) == 1 and all(s.encode() in hits[0] for s in binding["evidence"]),
+                f"Unverified reverse reference {binding['source']}")
+    for item in inventory(sources.items(), route, {}, rev):
+        if visit:
+            visit(item)
+    return len(sources)
+
+
+def review(root, *, snapshots=False, route=None, emit=None, action="check"):
+    catalog = components.load(root)
+    live, dev = indexed(root, "pipelines"), indexed(root, "development")
+    validate_layout(catalog, live, dev)
+    intake = indexed(root, "intake")
+    for key, pending in intake.items():
+        require(key not in live and key not in dev, f"Remove the superseded intake record for {key}")
+        check_descriptor(pending)
+    edges = {**catalog.routes, **dev}
+    require(not route or route in edges, f"Unknown route {route}")
+    specs = list(declarations(root, "contracts"))
+    owners = set()
+    for spec in specs:
+        require(spec["route"] in live, f"Unregistered forward route {spec['id']}")
+        directions = project(spec, edges)
+        for row in directions:
+            matches = row["match"] if isinstance(row["match"], list) else [row["match"]]
+            for match in matches:
+                signature = (row["from"], row["to"], row.get("owner"), match, tuple(row.get("parameters", [])))
+                require(signature not in owners, f"Competing contract for {signature}")
+                owners.add(signature)
+    results = []
+    for key, spec in live.items():
+        binding = [c for c in specs if c["route"] == key]
+        if route and route != key and not any(c.get("reverse", {}).get("route") == route for c in binding):
+            continue
+        selected = not route or route == key
+        relations, summary = check_backend(root, catalog, spec, emit if selected and action == "index" else None,
+                                           include_members=action == "candidates" and selected)
+        require(binding or spec["directionSpecific"], f"{key}: no reviewed contract or directional decision")
+        if action == "candidates" and selected:
+            for candidate in relations.candidates():
+                emit(candidate)
+        for contract in binding:
+            origin = relations.bind(contract)
+            if action == "contracts" and (selected or contract.get("reverse", {}).get("route") == route):
+                for row in project(contract, edges):
+                    if selected or row["from"] == edges[route]["from"]:
+                        emit({**row, "sources": origin, "reverseReference": contract.get("reverse")})
+        summary["contracts"] = [c["id"] for c in binding]
+        if selected:
+            results.append(summary)
+    for key, edge in dev.items():
+        if route and route != key:
+            continue
+        refs = [c["reverse"] for c in specs if c.get("reverse", {}).get("route") == key]
+        row = {"id": key, "development": True, "status": edge["status"], "commit": edge["commit"]}
+        if snapshots:
+            row["files"] = check_snapshot(root, edge, refs, emit if action == "index" else None)
+        elif action == "index" and route:
+            raise ValueError("Development source indexing requires --snapshots")
+        if action == "candidates" and route:
+            raise ValueError("Type candidate extraction requires a registered backend")
+        results.append(row)
+    if action == "list" and not route:
+        results.extend({"id": key, "intakeOnly": True, "packs": spec["packs"]} for key, spec in intake.items())
+    return results
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("check", "list", "index", "contracts", "candidates", "intake"))
+    parser.add_argument("--route", help="Exact route id")
+    parser.add_argument("--find", help="Case-insensitive substring in the emitted record")
+    parser.add_argument("--snapshots", action="store_true", help="Also inspect pinned local Git objects")
+    parser.add_argument("--checkout", type=Path, help="Read a pending component without activating it")
+    args = parser.parse_args()
+
+    def emit(row):
+        line = json.dumps(row, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        if not args.find or args.find.casefold() in line.casefold():
+            print(line)
+
+    if args.action == "intake":
+        require(args.checkout and args.route, "Supply --checkout and --route for intake")
+        root = args.checkout.resolve()
+        catalog = components.load(root)
+        spec = indexed(ROOT, "intake")[args.route]
+        _, summary = check_backend(root, catalog, spec)
+        emit({**summary, "intakeOnly": True})
+        return
+    require(not args.checkout, "--checkout only applies to intake")
+    require(not args.find or args.action != "check", "Checks cannot be filtered by text")
+    result = review(ROOT, route=args.route, snapshots=args.snapshots, emit=emit, action=args.action)
+    if args.action == "list":
+        for row in result:
+            emit(row)
+    if args.action == "check":
+        print(json.dumps({"registered": sum("providers" in x for x in result),
+                          "development": sum("development" in x for x in result),
+                          "contracts": sum(len(x.get("contracts", [])) for x in result),
+                          "snapshotSourcesChecked": args.snapshots,
+                          "existingFallback": [v for x in result for v in x.get("existingFallback", [])]}))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (KeyError, ValueError, TypeError, OSError, subprocess.CalledProcessError) as exc:
+        sys.exit(f"Rule inventory check failed: {exc}")

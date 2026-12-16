@@ -15,6 +15,21 @@
   between cases.
 <!-- modporter-public-testing:end -->
 
+## Rule management
+
+- Start each route from the current component API. Check `python -B scripts/rules.py list`
+  and look up both directions before adding a new transformation. Keep ownership,
+  tests and version-specific behavior in the backend.
+- Follow [the rule contract guide](docs/rules/README.md). Register each component
+  route in `docs/rules/pipelines/` and record reviewed relationships in
+  `docs/rules/contracts/`. Keep development snapshots out of executable registries.
+- Require explicit preconditions. Leave unrelated symbols alone. Reject relevant
+  inputs with missing proof, ambiguous ownership or conflicting rules. Never guess
+  a default, retry with a weaker rule or introduce a fallback.
+- Run `python -B scripts/rules.py check` and the component checks. Inspect both
+  source snapshots when changing a cross-branch binding. Catalog review alone
+  never qualifies a runtime or reverse route.
+
 ## Build dependencies
 
 - Reuse the [shared dependency setup](https://github.com/CrabMods/modporter-dependencies/blob/3fcbb70b66a41482cbea13729066f19a61fad0a4/README.md) at the SHA pinned by CI. Set the build's isolated `GRADLE_USER_HOME` to the same home passed to `prepare`.

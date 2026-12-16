@@ -1,0 +1,42 @@
+{
+  "id": "minecraft.nbt.compound.read-string",
+  "route": "neoforge-1.21.1-to-neoforge-26.1.2",
+  "table": "api-types.json",
+  "kind": "GUARDED",
+  "operation": "append-literal",
+  "owner": "net.minecraft.nbt.CompoundTag",
+  "from": "getString",
+  "parameters": [
+    "java.lang.String"
+  ],
+  "to": "getStringOr",
+  "literal": {
+    "type": "java.lang.String",
+    "value": ""
+  },
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "exact-overload",
+    "ordinary-parameter",
+    "preserve-evaluation",
+    "preserve-comments"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "nonempty-default",
+    "side-effect",
+    "method-reference"
+  ],
+  "reverse": {
+    "route": "neoforge-26.1.2-to-neoforge-1.21.1",
+    "source": "NeoBackportCompoundString.java",
+    "evidence": [
+      "\"net.minecraft.nbt.CompoundTag\"",
+      "asString().isEmpty()",
+      "\"getStringOr\",\"getString\"",
+      "\"Cannot discard CompoundTag lexemes or comments\""
+    ]
+  }
+}

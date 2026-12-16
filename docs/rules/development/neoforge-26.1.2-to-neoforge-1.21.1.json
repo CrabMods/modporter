@@ -1,0 +1,16 @@
+{
+  "id": "neoforge-26.1.2-to-neoforge-1.21.1",
+  "commit": "5bea25bb8f57d2d1c0be58addb28aa4397a8df1d",
+  "from": "neoforge@26.1.2",
+  "to": "neoforge@1.21.1",
+  "status": "PLANNED",
+  "packs": [
+    "neoforge2612-neoforge1211"
+  ],
+  "roots": [
+    "src/main/java/com/modporter/rules/backport",
+    "src/main/kotlin/com/modporter/rules/backport",
+    "src/main/resources/rules/backport"
+  ],
+  "entry": "NeoBackportDeveloper.kt"
+}

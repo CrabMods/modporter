@@ -6,6 +6,12 @@ registered components. See [the architecture guide](ARCHITECTURE.md) for the
 implementation and run `./modporter-cli/modporter routes` to inspect the
 pipelines installed from a release ZIP. Run each hop separately.
 
+The [rule management guide](rules/README.md) and
+[bidirectional design](RFC_BIDIRECTIONAL_RULES.zh-CN.md) describe the next
+layer. A shared relation can describe both directions while each executable
+edge keeps its own provider, preconditions and acceptance evidence.
+Ambiguity requires an explicit refusal. The inventory cannot enable a route.
+
 Generated ModPorter ports supply source fixtures and explicit dependency candidates
 when original-author target artifacts are absent; see [PORT_CANDIDATES.md](PORT_CANDIDATES.md).
 

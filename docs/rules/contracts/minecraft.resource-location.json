@@ -1,0 +1,28 @@
+{
+  "id": "minecraft.resource-location",
+  "route": "neoforge-1.21.1-to-neoforge-26.1.2",
+  "table": "api-types.json",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.resources.ResourceLocation",
+  "to": "net.minecraft.resources.Identifier",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ],
+  "reverse": {
+    "route": "neoforge-26.1.2-to-neoforge-1.21.1",
+    "source": "BackportIdentifierPass.kt",
+    "evidence": [
+      "private val old = \"$pkg.Identifier\"",
+      "private val replacement = \"$pkg.ResourceLocation\"",
+      "\"backport-identifier\""
+    ]
+  }
+}

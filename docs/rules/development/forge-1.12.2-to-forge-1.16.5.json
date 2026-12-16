@@ -1,0 +1,14 @@
+{
+  "id": "forge-1.12.2-to-forge-1.16.5",
+  "commit": "ae219db29ea1f80c0f02e4a84fb554dc05439a7e",
+  "from": "forge@1.12.2",
+  "to": "forge@1.16.5",
+  "status": "EXPERIMENTAL",
+  "packs": [
+    "forge1122-forge1165"
+  ],
+  "roots": [
+    "backends/forge-1.12.2-to-forge-1.16.5/src/main"
+  ],
+  "entry": "Forge1122To1165RulePackProvider.kt"
+}

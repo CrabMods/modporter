@@ -104,9 +104,25 @@ Reports record the route, profile, rule-pack revisions, and source evidence.
 A named validation profile describes a separate native gate, not a passing test.
 
 `port` and `analyze` accept `--rule-report <file.json>` for per-rule changes,
-accepted matches, fallbacks, and unresolved source contracts. A defined
-fallback is selected during analysis and applied during conversion. Strict
-acceptance still checks unresolved contracts and the resulting artifact.
+accepted matches, historical fallback events and unresolved source contracts.
+Strict acceptance still checks unresolved contracts and the resulting artifact.
+
+## Rule ownership across directions
+
+Use the [rule inventory](rules/README.md) to find the owner, source location,
+version pair and evidence for an existing change. Every registered route has a
+management descriptor. Shared contracts describe relationships between specific
+source and target expressions. The original provider, pass order, parser,
+writer and runtime gates stay with each backend.
+
+Treat a unique type mapping as a review candidate. A reverse reference requires
+its own proof of ownership and behavior. An unrelated symbol is left alone.
+Missing evidence for a relevant input or competing meanings require rejection.
+New rules may not retry with a weaker transformation or assume a default.
+The catalog reports the existing post-hurt fallback separately for review.
+
+See the [bidirectional design](RFC_BIDIRECTIONAL_RULES.zh-CN.md) for the
+boundary between shared semantics and direction-specific implementation.
 
 ## Adding a migration route
 
@@ -115,7 +131,8 @@ acceptance still checks unresolved contracts and the resulting artifact.
    in `component.json`. Identical profiles may be shared. Conflicting definitions
    stop the build. Declare shared library names under `shared` and any extra
    packaged files under `resources` as source-to-destination paths.
-2. Implement the `RulePackProvider` in `src/main/kotlin` and put JUnit tests
+2. Register the route's [inventory and contracts](rules/README.md).
+   Implement the `RulePackProvider` in `src/main/kotlin` and put JUnit tests
    under `src/test/kotlin`. The convention in `gradle/backend.gradle` supplies
    the toolchain, parser, tests and service entry. A backend using a different
    parser declares `isolated` and supplies its own relocated Shadow configuration.

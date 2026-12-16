@@ -1,0 +1,17 @@
+{
+  "id": "forge-1.7.10-to-forge-1.8.9",
+  "packs": [
+    "forge1710-forge189"
+  ],
+  "tables": {
+    "forge1710-189-api.rules": "dsl",
+    "forge1710-189-renames.tsv": "mapping",
+    "forge1710-mcp-names.tsv": "index",
+    "forge189-hidden-fields.tsv": "index"
+  },
+  "directionSpecific": [
+    "Forge1710To189BlockMetadataPass.kt",
+    "Forge1710To189WorldPositionsPass.kt",
+    "Forge1710To189FmlPass.kt"
+  ]
+}

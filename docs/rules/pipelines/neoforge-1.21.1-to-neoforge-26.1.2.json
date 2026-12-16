@@ -1,0 +1,16 @@
+{
+  "id": "neoforge-1.21.1-to-neoforge-26.1.2",
+  "packs": [
+    "neoforge1211-neoforge2612"
+  ],
+  "tables": {
+    "api-types.json": "api",
+    "narrowed-members-26.1.2.tsv": "index",
+    "target-members-26.1.2.tsv.gz": "index"
+  },
+  "directionSpecific": [
+    "Neo2612BuildPass.kt",
+    "Neo2612ResourcesPass.kt",
+    "Neo2612ProvenancePass.kt"
+  ]
+}

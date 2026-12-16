@@ -67,6 +67,9 @@ def plan(changes, catalog, previous=None):
             if path.endswith(("/component.json", "/build.gradle.kts")):
                 package = True
                 scripts.add("test_components.py")
+        elif path.startswith("docs/rules/") or path in {
+                "scripts/rules.py", "scripts/rule_inventory.py", "scripts/rule_contracts.py"}:
+            scripts.add("test_rule_catalog.py")
         elif path.startswith("scripts/tests/test_") and path.endswith(".py"):
             scripts.add(Path(path).name)
         elif validation_owners(path) & catalog.smoke.keys():
@@ -171,6 +174,8 @@ def main():
     print(json.dumps(selected, indent=2), flush=True)
     if not args.run:
         return
+    # Keep management checks independent of Gradle, producer bytes and native case selection.
+    subprocess.run([sys.executable, "-B", "scripts/rules.py", "check"], check=True)
     for pattern in selected["python"]:
         subprocess.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "scripts/tests", "-p", pattern], check=True)
     if selected["tasks"]:

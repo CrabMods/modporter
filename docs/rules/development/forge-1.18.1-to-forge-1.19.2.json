@@ -1,0 +1,14 @@
+{
+  "id": "forge-1.18.1-to-forge-1.19.2",
+  "commit": "475f52841f651d2ec71c6e278a1b8073fb3be4c0",
+  "from": "forge@1.18.1",
+  "to": "forge@1.19.2",
+  "status": "EXPERIMENTAL",
+  "packs": [
+    "forge1181-forge1192-common"
+  ],
+  "roots": [
+    "backends/forge-1.18.2-to-forge-1.19.2/src/main"
+  ],
+  "entry": "Forge1181ToForge1192CommonRulePackProvider.kt"
+}

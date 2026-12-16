@@ -1,0 +1,21 @@
+{
+  "id": "forge-1.8.9-to-forge-1.12.2",
+  "packs": [
+    "forge189-forge1122"
+  ],
+  "tables": {
+    "forge189-1122-api.rules": "dsl",
+    "forge189-1122-auto-events.rules": "dsl",
+    "forge189-1122-class-moves.tsv": "type-pairs",
+    "forge189-1122-hidden-fields.tsv": "index",
+    "forge189-1122-hidden-methods.tsv": "index",
+    "forge189-1122-notch-remap.tsv": "index",
+    "forge189-1122-renames.tsv": "mapping",
+    "forge189-mcp-names.tsv": "index"
+  },
+  "directionSpecific": [
+    "Forge189To1122AsmRemapPass.kt",
+    "Forge189To1122ResourcePass.kt",
+    "Forge189To1122FmlPass.kt"
+  ]
+}

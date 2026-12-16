@@ -1,0 +1,20 @@
+{
+  "id": "forge-1.20.1-to-neoforge-1.21.1",
+  "packs": [
+    "forge1201-neoforge1211"
+  ],
+  "tables": {
+    "class-renames.json": "class-names",
+    "method-renames.json": "mapping",
+    "text-replacements.json": "text",
+    "resource-renames.json": "mapping",
+    "srg-mojang-1.20.1.tsv.gz": "index",
+    "target-members-1.21.1.tsv.gz": "index"
+  },
+  "directionSpecific": [
+    "LegacySourceContractsPass.kt",
+    "BuildSystemPass.kt",
+    "StructuralRefactorPass.kt",
+    "TextReplacementPass.kt"
+  ]
+}
