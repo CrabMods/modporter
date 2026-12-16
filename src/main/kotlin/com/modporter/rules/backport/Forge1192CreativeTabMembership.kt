@@ -3,12 +3,16 @@ package com.modporter.rules.backport
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.NodeList
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.EnumConstantDeclaration
 import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.*
+import com.github.javaparser.ast.nodeTypes.NodeWithTypeParameters
 import com.github.javaparser.ast.stmt.*
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter
@@ -441,6 +445,12 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
         val removal = Change(src.path, method.begin.orElseThrow().line, "Consume migrated static creative subscriber", method.toString(), "",
             Confidence.HIGH, "forge1192-native-creative-subscriber")
         method.remove()
+        // A type use need not contain a dot (for instance a field or a type
+        // argument). Never drop the source import or leave a fully qualified
+        // use of a class that the target does not provide.
+        require(unit.findAll(ClassOrInterfaceType::class.java).none { needsModernTabType(it) }) {
+            "Residual source creative tab type"
+        }
         val imports = unit.imports.filter { it.nameAsString == EVENT_FQN || it.nameAsString == MODERN_TAB }
         imports.forEach { it.remove() }
         if (unit.imports.none { it.nameAsString == OLD_TAB }) unit.addImport(OLD_TAB)
@@ -458,5 +468,38 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
         parse(output)
         require(!output.contains(EVENT) && !output.contains("CreativeModeTabs.")) { "Residual unported creative event" }
         return Plan(src, actions.map { it.third } + removal, output)
+    }
+
+    // The explicit CreativeModeTabs import was proved before planning. Keep
+    // unrelated qualified types and names bound by a lexical declaration.
+    private fun needsModernTabType(type: ClassOrInterfaceType): Boolean {
+        val name = type.nameAsString
+        if (name != "CreativeModeTabs") return false
+        if (type.scope.isPresent) return type.nameWithScope == MODERN_TAB
+
+        var child: Node = type
+        while (true) {
+            val parent = child.parentNode.orElse(null) ?: return true
+            if (parent is NodeWithTypeParameters<*> && child !is AnnotationExpr &&
+                parent.typeParameters.any { it.nameAsString == name }) return false
+            // A member type shadows an import inside the body, not in the
+            // enclosing class's own extends/implements clauses.
+            val members = when (parent) {
+                is TypeDeclaration<*> -> parent.members
+                is ObjectCreationExpr -> parent.anonymousClassBody.orElse(null)
+                is EnumConstantDeclaration -> parent.classBody
+                else -> null
+            }
+            if (members != null && members.any { it === child } &&
+                members.any { it.isTypeDeclaration && it.asTypeDeclaration().nameAsString == name }) return false
+            if (parent is BlockStmt) {
+                for (statement in parent.statements) {
+                    if (statement === child) break
+                    if (statement is LocalClassDeclarationStmt && statement.classDeclaration.nameAsString == name) return false
+                    if (statement is LocalRecordDeclarationStmt && statement.recordDeclaration.nameAsString == name) return false
+                }
+            }
+            child = parent
+        }
     }
 }

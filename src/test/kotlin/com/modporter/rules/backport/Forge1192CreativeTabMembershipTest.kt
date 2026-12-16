@@ -530,4 +530,54 @@ class Forge1192CreativeTabMembershipTest {
 
     @Test fun dropsTheMarkerImportForAnUnrelatedValue() =
         markerImport("static final int SubscribeEvent = 1;", false)
+
+    private fun retainedTabType(declaration: String) {
+        val text = observedShape + "\n" + declaration
+        acceptsTabPeer(text, declaration)
+    }
+
+    @Test fun aSimpleSourceTabFieldRequiresTheRemovedType() =
+        rejects(observedShape + "\nclass Other { CreativeModeTabs marker; }")
+
+    @Test fun aSourceTabTypeArgumentRequiresTheRemovedType() =
+        rejects(observedShape + "\nclass Other { java.util.List<CreativeModeTabs> entries; }")
+
+    @Test fun aSourceTabArrayRequiresTheRemovedType() =
+        rejects(observedShape + "\nclass Other { CreativeModeTabs[] entries; }")
+
+    @Test fun aFullyQualifiedTabTypeStillNeedsTheMissingApi() =
+        rejects(observedShape + "\nclass Other { net.minecraft.world.item.CreativeModeTabs marker; }")
+
+    @Test fun aNestedNameDoesNotShadowTheTypeInTheEnclosingHeader() =
+        rejects(observedShape + "\nclass Other extends java.util.ArrayList<CreativeModeTabs> { class CreativeModeTabs {} }")
+
+    @Test fun aLaterLocalTypeCannotBindAnEarlierReference() =
+        rejects(observedShape + "\nclass Other { void f() { CreativeModeTabs first; class CreativeModeTabs {} } }")
+
+    @Test fun aQualifiedNestedProjectTabTypeIsUnrelated() =
+        retainedTabType("class Other { static class CreativeModeTabs {} Other.CreativeModeTabs field; }")
+
+    @Test fun aMemberTypeShadowsTheImportInItsClassBody() =
+        retainedTabType("class Other { CreativeModeTabs field; static class CreativeModeTabs {} }")
+
+    @Test fun aMethodTypeParameterIsNotTheTabRegistry() =
+        retainedTabType("class Other { <CreativeModeTabs> CreativeModeTabs keep(CreativeModeTabs value) { return value; } }")
+
+    @Test fun aClassTypeParameterIsNotTheTabRegistry() =
+        retainedTabType("class Other<CreativeModeTabs> { CreativeModeTabs field; }")
+
+    @Test fun anEarlierLocalTypeDoesBindAFollowingReference() =
+        retainedTabType("class Other { void f() { class CreativeModeTabs {} CreativeModeTabs local; } }")
+
+    @Test fun aLocalRecordWithTheSameNameIsAProjectType() =
+        retainedTabType("class Other { void f() { record CreativeModeTabs(int key) {} CreativeModeTabs local; } }")
+
+    @Test fun anonymousMembersAreInScopeInTheAnonymousBody() =
+        retainedTabType("class Other { Object info = new Object() { class CreativeModeTabs {} CreativeModeTabs field; }; }")
+
+    @Test fun enumConstantMembersAreInScopeInTheConstantBody() =
+        retainedTabType("enum Other { FIRST { class CreativeModeTabs {} CreativeModeTabs field; } }")
+
+    @Test fun noTypeDependencyIsInferredFromAString() =
+        retainedTabType("class Other { String label = \"CreativeModeTabs\"; }")
 }
