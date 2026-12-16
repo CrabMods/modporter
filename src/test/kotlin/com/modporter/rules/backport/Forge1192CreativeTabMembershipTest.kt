@@ -1395,4 +1395,184 @@ class Forge1192CreativeTabMembershipTest {
     @Test fun independentFluentReceiversKeepTheirEvaluationOrder() =
         acceptsTabPeer(secondUse("init.stacksTo(1), Other.init.fireResistant()",
             ", Item.Properties next", " Other.held = next;"), "super(init.stacksTo(1), Other.init.fireResistant());")
+
+    @Test fun theInitializerCanUseItsExactDeclaringTypeForPriorStaticMembers() {
+        val sourceText = listShape("List.of(Collection.ONE, Collection.TWO)")
+        acceptsTabPeer(sourceText, "List.of(Collection.ONE, Collection.TWO)")
+        val qualified = source.readText()
+        acceptsTabPeer(listShape(), "List.of(ONE, TWO)")
+        assertEquals(source.readText(), qualified.replace("List.of(Collection.ONE, Collection.TWO)", "List.of(ONE, TWO)"))
+    }
+
+    @Test fun groupedListArgumentsRemainInTheOriginalField() =
+        acceptsTabPeer(listShape("List.of(((ONE)), (TWO))"), "List.of(((ONE)), (TWO))")
+
+    @Test fun theFactoryAndAnArgumentCanBeQualifiedIndependently() =
+        acceptsTabPeer(qualifiedList("java.util.List.of((Collection.ONE), TWO)"),
+            "java.util.List.of((Collection.ONE), TWO)")
+
+    @Test fun aSiblingFieldDoesNotShadowTheDeclaringClassOfTheGroup() =
+        acceptsTabPeer(listShape("List.of(Collection.ONE, TWO)") + "\nclass Other { int Collection; }", "int Collection;")
+
+    private val otherMember = "\nclass Other { final RegistryObject<Item> ONE; Other(RegistryObject<Item> one) { ONE = one; } }"
+
+    @Test fun aValueWithTheSameNameCanSelectADifferentRegistration() =
+        rejects(listDeclaration(listShape("List.of(Collection.ONE, TWO)"),
+            "static final Other Collection = new Other(TWO);") + otherMember)
+
+    @Test fun aPrimaryWithTheCorrectFieldNameIsNotATypeQualifier() =
+        rejects(listDeclaration(listShape("List.of(select().ONE, TWO)"),
+            "static int reads; static Other select() { reads++; return new Other(TWO); }") + otherMember)
+
+    @Test fun aForeignStaticFieldDoesNotBelongToTheSubscriber() =
+        rejects(listShape("List.of(Other.ONE, TWO)") +
+            "\nclass Other { static final RegistryObject<Item> ONE = Collection.TWO; }")
+
+    @Test fun declaringTypeQualificationDoesNotProveTheFieldWasInitialized() {
+        val lines = listShape("List.of(Collection.ONE, Collection.TWO)").lines().toMutableList()
+        val group = lines.single { " MEMBERS = " in it }
+        lines.remove(group)
+        lines.add(lines.indexOfFirst { " TWO = ITEMS." in it }, group)
+        rejects(lines.joinToString("\n"))
+    }
+
+    @Test fun explicitQualifiedFieldsDoNotFixInvertedOrder() =
+        rejects(listShape("List.of(Collection.TWO, Collection.ONE)"))
+
+    @Test fun aQualifiedFieldAndItsSimpleSpellingAreOneRegistration() =
+        rejects(listShape("List.of(Collection.ONE, ONE)"))
+
+    @Test fun anAliasDoesNotBecomeARegistrationWhenQualified() =
+        rejects(listDeclaration(listShape("List.of(Collection.ALIAS, TWO)"),
+            "static final RegistryObject<Item> ALIAS = ONE;"))
+
+    @Test fun groupingDoesNotProveANullListElement() =
+        rejects(listShape("List.of((ONE), (null))"))
+
+    @Test fun oneGroupedArrayArgumentIsNotOneScalarRegistration() =
+        rejects(listDeclaration(listShape("List.of((Collection.ARRAY))"),
+            "static final RegistryObject<Item>[] ARRAY = new RegistryObject[] { ONE, TWO };"))
+
+    @Test fun explicitlySelectingTheElementTypeDoesNotProveAVarargsArray() =
+        rejects(listDeclaration(listShape("List.<RegistryObject<Item>>of(Collection.ARRAY)"),
+            "static final RegistryObject<Item>[] ARRAY = new RegistryObject[] { ONE, TWO };"))
+
+    private val nestedBase =
+        "static class Earlier extends Item { Earlier(Properties ignored) { super(new Item.Properties()); } }"
+
+    private fun throughEarlier(text: String = listShape(), base: String = "demo.Earlier") =
+        text.replace("class Ours extends Item", "class Ours extends $base") +
+            "\nclass Earlier extends Item { Earlier(Properties p) { super(p); } }"
+
+    @Test fun theParentTypeIsResolvedEvenWhenConstructionIsUnqualified() =
+        rejects(throughEarlier(directMember("event.accept(ONE)")) + "\nclass demo { $nestedBase }")
+
+    @Test fun listMembershipCannotUseAnUnrelatedConstructorWithTheSameSpelling() =
+        rejects(throughEarlier() + "\nclass demo { $nestedBase }")
+
+    @Test fun qualifyingARegistrationDoesNotProveItsSuperclass() =
+        rejects(throughEarlier(listShape("List.of(Collection.ONE, TWO)")) + "\nclass demo { $nestedBase }")
+
+    @Test fun followEveryParentEdgeNotJustTheFirstOne() =
+        rejects(throughEarlier(base = "Intermediate") +
+            "\nclass Intermediate extends demo.Earlier { Intermediate(Properties p) { super(p); } }" +
+            "\nclass demo { $nestedBase }")
+
+    @Test fun theHeaderOfASiblingIsNotInsideTheNestedOwner() =
+        acceptsTabPeer(throughEarlier() + "\nclass Unrelated { static class demo { $nestedBase } }",
+            "class Ours extends demo.Earlier")
+
+    @Test fun theClassBodyDoesNotMaskItsOwnSuperclassQualifier() =
+        acceptsTabPeer(throughEarlier().replace("extends demo.Earlier {",
+            "extends demo.Earlier { static class demo { $nestedBase }"), "extends demo.Earlier")
+
+    @Test fun aValueDoesNotRenameATypeInAnExtendsClause() =
+        acceptsTabPeer(throughEarlier().replace("extends demo.Earlier {",
+            "extends demo.Earlier { static Object demo;"), "static Object demo;")
+
+    @Test fun aSamePackageMaskCanLiveInAnotherUnit() {
+        subscriberPeer("demo", "demo", "import net.minecraft.world.item.Item; class demo { $nestedBase }")
+        rejects(throughEarlier())
+    }
+
+    @Test fun aSameSimpleNameInAnotherPackageIsNotAVisibleType() {
+        subscriberPeer("elsewhere", "demo", "import net.minecraft.world.item.Item; class demo { $nestedBase }")
+        acceptsTabPeer(throughEarlier(), "class Ours extends demo.Earlier")
+    }
+
+    @Test fun aPeerCanSupplyABindingWitnessWithoutBeingEdited() {
+        val witness = project.resolve("src/generated/java/demo/demo.java")
+        val body = "package demo; import net.minecraft.world.item.Item; class demo { $nestedBase }"
+        witness.parent.createDirectories()
+        witness.writeText(body)
+        rejects(throughEarlier())
+        assertEquals(body, witness.readText())
+    }
+
+    @Test fun anUnrelatedGeneratedSimpleNameDoesNotChangeTheChosenType() {
+        val witness = project.resolve("src/generated/java/elsewhere/demo.java")
+        val body = "package elsewhere; import net.minecraft.world.item.Item; class demo { $nestedBase }"
+        witness.parent.createDirectories()
+        witness.writeText(body)
+        acceptsTabPeer(throughEarlier(), "class Ours extends demo.Earlier")
+        assertEquals(body, witness.readText())
+    }
+
+    @Test fun anImportedPrefixIsCheckedInTheUnitThatContainsTheHeader() {
+        subscriberPeer("other", "demo", "import net.minecraft.world.item.Item; public class demo { " +
+            "public static class Earlier extends Item { protected Earlier(Properties p) { super(new Item.Properties()); } } }")
+        val child = throughEarlier().replace("import java.util.List;", "import java.util.List;\nimport other.demo;")
+        rejects(child)
+    }
+
+    @Test fun aPackagePrefixIsIrrelevantForAnUnqualifiedLocalParent() =
+        acceptsTabPeer(throughEarlier(base = "Earlier") + "\nclass demo { $nestedBase }", "class Ours extends Earlier")
+
+    private val maskedContract = "class demo { interface TabHook { $tabContract } }"
+
+    @Test fun aNestedDefaultCanHideBehindAPackageQualifiedInterface() =
+        rejects(implementsTab("demo.TabHook", "interface TabHook {} $maskedContract"))
+
+    @Test fun anInterfaceParentAlsoResolvesInItsOwnDeclaration() =
+        rejects(implementsTab("Marker", "interface Marker extends demo.TabHook {} interface TabHook {} $maskedContract"))
+
+    @Test fun aNestedInterfaceInAnUnrelatedBodyDoesNotBlockTheProvedContract() =
+        acceptsTabPeer(implementsTab("demo.TabHook", "interface TabHook {} class Other { static $maskedContract }"),
+            "implements demo.TabHook")
+
+    @Test fun checkEachContractBeforeDeduplicatingItsSpelling() {
+        subscriberPeer("other", "Leaf", "public interface Leaf extends demo.TabHook {}")
+        subscriberPeer("other", "demo", "import net.minecraft.world.item.CreativeModeTab; $maskedContract")
+        rejects(implementsTab("demo.TabHook, other.Leaf", "interface TabHook {}"))
+    }
+
+    @Test fun theRecipeResultProofCannotFollowAHiddenParent() {
+        val parser = com.github.javaparser.JavaParser()
+        val registry = parser.parse("""
+            package demo;
+            import net.minecraft.world.item.Item;
+            import net.minecraft.world.item.CreativeModeTab;
+            import net.minecraftforge.registries.DeferredRegister;
+            import net.minecraftforge.registries.ForgeRegistries;
+            import net.minecraftforge.registries.RegistryObject;
+            class Catalog {
+                static final DeferredRegister<Item> ITEMS = DeferredRegister.create(ForgeRegistries.ITEMS, "demo");
+                static final RegistryObject<Item> PAPER = ITEMS.register("paper",
+                    () -> new Ours(new Item.Properties().tab(CreativeModeTab.TAB_MATERIALS)));
+            }
+        """.trimIndent()).result.orElseThrow()
+        val item = parser.parse("package demo; import net.minecraft.world.item.Item; " +
+            "class Earlier extends Item { Earlier(Properties init) { super(init); } } " +
+            "class Ours extends demo.Earlier { Ours(Properties init) { super(init); } }").result.orElseThrow()
+        val mask = parser.parse("package demo; import net.minecraft.world.item.Item; " +
+            "class demo { $nestedBase }").result.orElseThrow()
+        val units = listOf(registry, item)
+        val names = setOf("PAPER")
+        assertEquals(mapOf("PAPER" to "paper"),
+            Forge1192CreativeTabMembership.nativeResults(units, registry, names, "\"demo\""))
+        val failure = kotlin.test.assertFailsWith<IllegalArgumentException> {
+            Forge1192CreativeTabMembership.nativeResults(units + mask, registry, names, "\"demo\"")
+        }
+        assertEquals("Unproved item superclass owner for demo.Ours", failure.message)
+    }
 }

@@ -74,8 +74,10 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
             val classes = sources.flatMap { src ->
                 src.body.types.filterIsInstance<ClassOrInterfaceDeclaration>().map { OwnedClass(src.body, it) }
             }.groupBy { ownerFqn(it.unit, it.node.nameAsString) }
+            val units = sources.map { it.body }
+            val peerText = graph.filterKeys { it !in content }.values
             fun owned(fqn: String) = classes[fqn]?.singleOrNull()?.also { item ->
-                checkCreativeTabDispatch(item, classes)
+                checkCreativeTabDispatch(item, classes, units, peerText)
             }
             // Keep this optional proof local to the immutable-list path.
             // An ambiguous List must not disable unrelated direct members.
@@ -100,7 +102,7 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
             // Use the same name check on re-entry. A preserved peer type
             // or comment is not an unconverted event on the next pass.
             val plans = sources.filter { it.path in candidates && hasEventUse(it.body) }.map { src ->
-                plan(src, sources, ::owned, arrays, registerByTab, listOwner)
+                plan(src, sources, ::owned, arrays, registerByTab, listOwner, peerText)
             }
             if (arrays.isNotEmpty()) {
                 // The projected text can include earlier passes. Require a complete,
@@ -144,7 +146,8 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
     // Item.allowedIn. A covariant getter can still intercept the call, and a
     // second interface default conflicts even without a class override.
     // The separate recipe-category proof doesn't transfer a subscriber.
-    private fun checkCreativeTabDispatch(item: OwnedClass, classes: Map<String, List<OwnedClass>>) {
+    private fun checkCreativeTabDispatch(item: OwnedClass, classes: Map<String, List<OwnedClass>>,
+                                         units: Collection<CompilationUnit>, peerText: Collection<String>) {
         val pending = ArrayDeque<OwnedClass>()
         val seen = mutableSetOf<String>()
         pending.add(item)
@@ -159,6 +162,10 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
             val contracts = if (type.isInterface) type.extendedTypes else type.implementedTypes
             for (contract in contracts) {
                 val name = fqn(owner.unit, contract.nameWithScope)
+                // A spelling already seen in another file is not a binding proof here.
+                require(bindsDeclaredType(owner.unit, type, contract.nameWithScope, units, peerText)) {
+                    "Unproved creative item interface owner $name"
+                }
                 if (!seen.add(name)) continue
                 val parent = classes[name]?.singleOrNull()
                 require(parent != null && parent.node.isInterface) { "Unproved creative item interface $name" }
@@ -180,22 +187,40 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
     // type in the registering class can hide that declaration even before the
     // member is declared. A qualified outer.new also selects an inner class.
     private fun bindsTopLevel(unit: CompilationUnit, owner: ClassOrInterfaceDeclaration,
-                              creation: ObjectCreationExpr, units: Collection<CompilationUnit>): Boolean {
+                              creation: ObjectCreationExpr, units: Collection<CompilationUnit>,
+                              peerText: Collection<String> = emptyList()): Boolean {
         if (creation.scope.isPresent) return false
         val name = creation.type.nameWithScope
         val root = name.substringBefore('.')
-        if (owner.members.any { it.isTypeDeclaration && it.asTypeDeclaration().nameAsString == root } ||
-            owner.typeParameters.any { it.nameAsString == root } ||
-            unit.imports.any { it.isStatic && (it.isAsterisk || it.name.identifier == root) }) return false
+        return owner.members.none { it.isTypeDeclaration && it.asTypeDeclaration().nameAsString == root } &&
+            unit.imports.none { it.isStatic && it.isAsterisk } &&
+            bindsDeclaredType(unit, owner, name, units, peerText)
+    }
+
+    // Follow each extends/implements edge in its own unit. A local type
+    // named like a package can select a nested parent instead of the
+    // top-level class in the index. The declaring class's own members
+    // are visible in its body, not in the header that chooses its bases.
+    private fun bindsDeclaredType(unit: CompilationUnit, owner: ClassOrInterfaceDeclaration, name: String,
+                                  units: Collection<CompilationUnit>, peerText: Collection<String>): Boolean {
+        val root = name.substringBefore('.')
+        if (owner.typeParameters.any { it.nameAsString == root } ||
+            unit.imports.any { it.isStatic && !it.isAsterisk && it.name.identifier == root }) return false
         if ('.' !in name) return true
         // Explicit demo.Paper can still denote the top-level Paper despite
         // a member Paper. Prove demo itself is not a visible type first.
         if (unit.imports.any { it.isAsterisk || it.name.identifier == root }) return false
         val local = ownerFqn(unit, root)
-        return units.none { src -> src.types.any { ownerFqn(src, it.nameAsString) == local } }
+        fun masks(src: CompilationUnit) = src.types.any { ownerFqn(src, it.nameAsString) == local }
+        // Peers are witnesses only. Never admit their constructors or rewrite them.
+        return units.none { masks(it) } && peerText.none { text ->
+            "\\u" in text || text.any(Character::isIdentifierIgnorable) || (root in text && masks(parse(text)))
+        }
     }
 
-    private fun checkConstructor(unit: CompilationUnit, type: String, arity: Int, owned: (String) -> OwnedClass?, seen: Set<String> = emptySet()) {
+    private fun checkConstructor(unit: CompilationUnit, type: String, arity: Int, owned: (String) -> OwnedClass?,
+                                 units: Collection<CompilationUnit>, peerText: Collection<String> = emptyList(),
+                                 seen: Set<String> = emptySet()) {
         val qualified = fqn(unit, type)
         if (qualified == ITEM) {
             require(arity == 1) { "Unexpected native Item constructor arity" }
@@ -239,7 +264,11 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
         require(cls.node.methods.none { it.nameAsString in setOf("fillItemCategory", "allowedIn", "getItemCategory") }) {
             "Item overrides native tab behavior"
         }
-        checkConstructor(cls.unit, cls.node.extendedTypes.single().nameWithScope, forward.arguments.size, owned, seen + qualified)
+        val parent = cls.node.extendedTypes.single().nameWithScope
+        require(bindsDeclaredType(cls.unit, cls.node, parent, units, peerText)) {
+            "Unproved item superclass owner for $qualified"
+        }
+        checkConstructor(cls.unit, parent, forward.arguments.size, owned, units, peerText, seen + qualified)
     }
 
     private fun knownFresh(expr: Expression, cls: ClassOrInterfaceDeclaration): Boolean =
@@ -321,7 +350,7 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
                 creation.anonymousClassBody.isPresent ||
                 tab.nameAsString != "tab" || !knownFresh(fresh, owner) || target.scope.toString() != "CreativeModeTab" ||
                 target.nameAsString !in targets.values) return null
-            checkConstructor(registry, creation.type.nameWithScope, creation.arguments.size, ::owned)
+            checkConstructor(registry, creation.type.nameWithScope, creation.arguments.size, ::owned, units)
             ids[member] = id
         }
         return ids
@@ -355,12 +384,21 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
         return cls.fields.none { field -> field.variables.any { it.nameAsString == root } }
     }
 
+    // An owner-qualified field is passive only when the qualifier is
+    // the proved declaring type, never a primary that must be evaluated.
+    private fun registryRead(value: Expression, ownerName: String?): String? = when {
+        value is NameExpr -> value.nameAsString
+        value is FieldAccessExpr && ownerName != null &&
+            (value.scope as? NameExpr)?.nameAsString == ownerName -> value.nameAsString
+        else -> null
+    }
+
     // List.of fixes membership and encounter order. Leave the field and
     // initializer in place, including all original evaluation and null checks.
     // Only accept prior local registrations; the caller also verifies their
     // exact field types, constructor suppliers, register identity and order.
     private fun listMembers(cls: ClassOrInterfaceDeclaration, field: FieldDeclaration,
-                            group: VariableDeclarator): List<String> {
+                            group: VariableDeclarator, ownerName: String?): List<String> {
         val factory = group.initializer.orElse(null) as? MethodCallExpr
         require(field.variables.singleOrNull() === group && field.annotations.isEmpty() &&
             factory != null && factory.nameAsString == "of" && factory.typeArguments.isEmpty &&
@@ -369,7 +407,9 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
         }
         val prior = cls.fields.takeWhile { it !== field }.flatMap { it.variables }
         return factory.arguments.map { argument ->
-            val id = (argument as? NameExpr)?.nameAsString
+            // A qualified read can legally name a later static field.
+            // Still require a prior registration here, not just anywhere.
+            val id = registryRead(argument.ungrouped(), ownerName)
             val index = prior.indexOfFirst { it.nameAsString == id }
             val register = prior.getOrNull(index)?.initializer?.orElse(null) as? MethodCallExpr
             val source = register?.scope?.orElse(null) as? NameExpr
@@ -387,12 +427,8 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
         // Qualify only by the subscriber type already proved free of
         // shadowing. A value or invocation could observe a different list
         // or perform work even when the selected member is static.
-        fun member(value: Expression): String? = when {
-            value is NameExpr && value.nameAsString != event -> value.nameAsString
-            value is FieldAccessExpr && ownerName != null &&
-                (value.scope as? NameExpr)?.nameAsString == ownerName -> value.nameAsString
-            else -> null
-        }
+        fun member(value: Expression): String? =
+            if (value is NameExpr && value.nameAsString == event) null else registryRead(value, ownerName)
         fun add(callStmt: Statement, symbol: String? = null, immutable: Boolean = false): String {
             val call = (callStmt as? ExpressionStmt)?.expression as? MethodCallExpr
             require(call != null && call.nameAsString == "accept" && call.arguments.size == 1) {
@@ -428,7 +464,7 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
                     variable != null && (variable.type.isVarType || variable.typeAsString == "RegistryObject<Item>") &&
                     loop.variable.annotations.isEmpty()) { "Unproved immutable registry list in creative loop" }
                 add(loopBody, variable.nameAsString, immutable = true)
-                return@flatMap listMembers(cls, field, group)
+                return@flatMap listMembers(cls, field, group, ownerName)
             }
             // An array still needs the original single, bare graph read.
             val iterable = requireNotNull(loop.iterable as? NameExpr) { "Non-local creative iteration source" }
@@ -456,7 +492,7 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
 
     private fun plan(src: Source, all: List<Source>, owned: (String) -> OwnedClass?,
                      arrays: MutableList<NameExpr>, registerByTab: MutableMap<String, VariableDeclarator>,
-                     listOwner: Boolean): Plan {
+                     listOwner: Boolean, peerText: Collection<String>): Plan {
         val unit = src.body
         require(unit.imports.any { it.nameAsString == EVENT_FQN && !it.isStatic && !it.isAsterisk } &&
             unit.imports.any { it.nameAsString == MODERN_TAB && !it.isStatic && !it.isAsterisk }) {
@@ -603,8 +639,8 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
                 !creation.anonymousClassBody.isPresent && argument != null && knownFresh(argument, owner)) {
                 "Unproved fresh item properties for $name"
             }
-            require(bindsTopLevel(unit, owner, creation, units)) { "Unproved creative item constructor owner" }
-            checkConstructor(unit, creation.type.nameWithScope, creation.arguments.size, owned)
+            require(bindsTopLevel(unit, owner, creation, units, peerText)) { "Unproved creative item constructor owner" }
+            checkConstructor(unit, creation.type.nameWithScope, creation.arguments.size, owned, units, peerText)
             val line = argument.begin.orElseThrow().line
             Triple(creation, tab, Change(src.path, line, "Preserve $name in its native creative category",
                 argument.toString(), "$argument.tab(CreativeModeTab.$tab)", Confidence.HIGH, "forge1192-native-creative-member"))
