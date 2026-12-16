@@ -14,6 +14,7 @@ import com.github.javaparser.ast.expr.BinaryExpr
 import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.TypePatternExpr
 import com.github.javaparser.ast.expr.UnaryExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
@@ -22,6 +23,7 @@ import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.stmt.IfStmt
 import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.stmt.Statement
+import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.TypeParameter
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
@@ -41,6 +43,9 @@ internal object Forge1192WorldCallDiagnostics : Pass {
     private const val PACKET = "forge1192-entity-spawn-packet"
     private const val ENTITY = "net.minecraft.world.entity.Entity"
     private val packetNames = setOf("net", "Entity")
+    private const val MODEL_RESULT = "forge1192-modify-baking-result"
+    private const val MODEL_EVENT = "net.minecraftforge.client.event.ModelEvent"
+    private const val MODEL_MEMBER = "ModifyBakingResult"
     private const val DECORATOR = "forge1192-item-decorator-render"
     private val decoratorTypes = setOf(
         "net.minecraftforge.client.IItemDecorator",
@@ -74,7 +79,7 @@ internal object Forge1192WorldCallDiagnostics : Pass {
     private val originNames = setOf("net", "EnderDragon", "BlockPos")
     override val registeredRuleIds = setOf(
         SOLID, LIGHT, PACKET, DECORATOR, REPLACE, BUTTON_FACTORY, FIGHT_WRITE, ARENA_CHECK,
-        ORIGIN_READ, ORIGIN_WRITE, TELEPORT, FEATURES, SEQUENCES,
+        ORIGIN_READ, ORIGIN_WRITE, TELEPORT, FEATURES, SEQUENCES, MODEL_RESULT,
     )
     private val owners = setOf(STATE, CHUNK)
     private val reserved = setOf("net", "BlockState", "LevelChunk")
@@ -136,6 +141,7 @@ internal object Forge1192WorldCallDiagnostics : Pass {
         }
         refusals += packetRefusals(root, main, sources, parser)
         refusals += decoratorRefusals(root, main, sources, parser)
+        refusals += modelRefusals(root, main, sources, parser)
         refusals += buttonRefusals(root, main, sources, parser)
         refusals += fightRefusals(root, main, sources, parser)
         refusals += serverRefusals(root, main, sources, parser)
@@ -144,6 +150,78 @@ internal object Forge1192WorldCallDiagnostics : Pass {
             else witness == Forge1192JavaSources.coordinateWitness(root)
         if (!stable) return none
         return PassResult(name, emptyList(), refusals = refusals)
+    }
+
+    // The earlier event exposes the mutable map before the missing-model lookup.
+    // Forge 1.19.2 has already selected that model when it posts BakingCompleted.
+    // Even identical getModels signatures cannot justify renaming the event.
+    private fun modelRefusals(
+        root: Path, main: Path, sources: Map<Path, String>, parser: JavaParser,
+    ): List<RuleRefusal> {
+        val candidates = sources.filter { (file, text) ->
+            file.startsWith(main) && MODEL_MEMBER in text &&
+                "\\u" !in text && text.none(Character::isIdentifierIgnorable)
+        }
+        if (candidates.isEmpty()) return emptyList()
+        val owners = setOf("$MODEL_EVENT.$MODEL_MEMBER", "$MODEL_EVENT\$$MODEL_MEMBER")
+        if (Forge1192NativeOwnerCensus.conflict(root, owners) != null) return emptyList()
+        val missing = mutableListOf<RuleRefusal>()
+        for ((file, text) in candidates) {
+            val parsed = parser.parse(text)
+            if (!parsed.isSuccessful) continue
+            val unit = parsed.result.orElse(null) ?: continue
+            val line = modelLine(root, unit) ?: continue
+            missing += RuleRefusal(MODEL_RESULT, file, line,
+                "ModelEvent.ModifyBakingResult is unavailable on Forge 1.19.2; " +
+                    "BakingCompleted fires at a different point in the model reload. No event substituted.")
+        }
+        return missing
+    }
+
+    private fun modelLine(root: Path, unit: CompilationUnit): Int? {
+        val member = "$MODEL_EVENT.$MODEL_MEMBER"
+        // Even an unused single-type import must resolve. Report that dependency,
+        // not an invented binding for a same-named member in the class body.
+        val direct = unit.imports.firstOrNull { !it.isAsterisk && it.nameAsString == member }
+        if (direct != null) return direct.name.begin.orElse(null)?.line
+        val host = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
+        if (host.extendedTypes.isNotEmpty() || host.implementedTypes.isNotEmpty()) return null
+        val wildcards = unit.imports.filter { it.isAsterisk }
+        val explicit = unit.imports.filterNot { it.isAsterisk }
+        val imported = explicit.filter { it.name.identifier == "ModelEvent" }
+        val outer = imported.singleOrNull()?.let { !it.isStatic && it.nameAsString == MODEL_EVENT } == true
+        fun byDemand(name: String, owner: String): Boolean {
+            val star = wildcards.singleOrNull() ?: return false
+            if (star.nameAsString != owner || (star.isStatic && owner != MODEL_EVENT) ||
+                explicit.any { it.name.identifier == name }) return false
+            val pkg = unit.packageDeclaration.orElse(null)?.nameAsString ?: return false
+            return Forge1192NativeOwnerCensus.conflict(root, setOf("$pkg.$name")) == null
+        }
+        for (type in host.findAll(ClassOrInterfaceType::class.java)) {
+            if (type.nameAsString != MODEL_MEMBER) continue
+            val rootName = when (type.nameWithScope) {
+                member -> if (wildcards.isEmpty() && explicit.none { it.name.identifier == "net" }) "net" else continue
+                "ModelEvent.$MODEL_MEMBER" ->
+                    if (outer || byDemand("ModelEvent", MODEL_EVENT.substringBeforeLast('.'))) "ModelEvent" else continue
+                MODEL_MEMBER -> if (byDemand(MODEL_MEMBER, MODEL_EVENT)) MODEL_MEMBER else continue
+                else -> continue
+            }
+            if (unit.findAll(TypeDeclaration::class.java).any { it.nameAsString == rootName } ||
+                unit.findAll(TypeParameter::class.java).any { it.nameAsString == rootName }) continue
+            // A nested or anonymous class may inherit a different type of that name.
+            if (!inModelHost(type, host)) continue
+            return type.name.begin.orElse(null)?.line
+        }
+        return null
+    }
+
+    private fun inModelHost(type: ClassOrInterfaceType, host: ClassOrInterfaceDeclaration): Boolean {
+        var node: Node? = type.parentNode.orElse(null)
+        while (node != null && node !== host) {
+            if (node is TypeDeclaration<*> || node is ObjectCreationExpr && node.anonymousClassBody.isPresent) return false
+            node = node.parentNode.orElse(null)
+        }
+        return node === host
     }
 
     // Both contracts require ServerLevel. An unrelated shadow of ServerPlayer

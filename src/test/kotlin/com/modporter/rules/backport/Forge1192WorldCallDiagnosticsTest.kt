@@ -68,6 +68,10 @@ class Forge1192WorldCallDiagnosticsTest {
             } else if (it.ruleId == buttonFactory) {
                 assertTrue("Button.builder(Component, Button.OnPress) is unavailable" in it.reason)
                 assertTrue("No constructor inferred." in it.reason)
+            } else if (it.ruleId == modelResult) {
+                assertTrue("ModelEvent.ModifyBakingResult is unavailable" in it.reason)
+                assertTrue("BakingCompleted fires at a different point" in it.reason)
+                assertTrue("No event substituted." in it.reason)
             } else if (it.ruleId == decorator) {
                 assertTrue("IItemDecorator.render(Font, ItemStack, int, int, float)" in it.reason)
                 assertTrue("GuiGraphics overload does not implement it" in it.reason)
@@ -182,6 +186,132 @@ class Forge1192WorldCallDiagnosticsTest {
         check(sample)
         peer.writeText("package example; class Peer {}")
         check(sample, 7 to light, 8 to solid)
+    }
+
+    private val modelResult = "forge1192-modify-baking-result"
+    private val eventPackage = "net.minecraftforge.client.event"
+    private val eventOwner = "$eventPackage.ModelEvent"
+    private val eventImport = "import $eventOwner;"
+    private val phase = "ModelEvent.ModifyBakingResult"
+    private val eventMember = "import $eventOwner.ModifyBakingResult;"
+
+    private fun listener(
+        imports: String = eventImport, type: String = phase, extra: String = "", body: String = "",
+    ) = "package example;\n$imports\npublic final class Query {\n$extra\n" +
+        "    public static void onBake($type event) { $body }\n}"
+
+    @Test fun changingModelsIsNotACompletedBake() =
+        check(listener(body = "event.getModels().replaceAll((key, value) -> value);"), 5 to modelResult)
+
+    @Test fun aParameterAloneNeedsTheMissingNativeType() = check(listener(), 5 to modelResult)
+
+    @Test fun qualifiedMemberNeedsNoOuterImport() =
+        check(listener("", "$eventPackage.$phase"), 5 to modelResult)
+
+    @Test fun reportDirectMemberAtItsImportOnce() =
+        check(listener(eventMember, "ModifyBakingResult"), 2 to modelResult)
+
+    @Test fun aSingleImportedTypeEvenWhenUnusedMustResolve() =
+        check(listener(eventMember, "Object"), 2 to modelResult)
+
+    @Test fun staticNestedTypeImportIsStillARealDependency() =
+        check(listener(eventMember.replace("import ", "import static "), "ModifyBakingResult"), 2 to modelResult)
+
+    @Test fun doNotConfuseShadowedUseWithMissingImport() =
+        check(listener(eventMember, "ModifyBakingResult", "static class ModifyBakingResult {}"), 2 to modelResult)
+
+    @Test fun nestedMemberMayBeSeparatedByTrivia() =
+        check(listener(type = "ModelEvent /* type */ .\n        ModifyBakingResult"), 6 to modelResult)
+
+    @Test fun resolveSoleOuterOnDemandImport() =
+        check(listener("import $eventPackage.*;"), 5 to modelResult)
+
+    @Test fun resolveSoleMemberOnDemandImport() =
+        check(listener("import $eventOwner.*;", "ModifyBakingResult"), 5 to modelResult)
+
+    @Test fun resolveSoleStaticOnDemandImport() =
+        check(listener("import static $eventOwner.*;", "ModifyBakingResult"), 5 to modelResult)
+
+    @Test fun genericTypeAndLiteralCountOncePerCompilationUnit() =
+        check(listener(extra = "java.util.List<$phase> queue;", body = "Class<?> kind = $phase.class;"), 4 to modelResult)
+
+    @Test fun directCreationAlsoNeedsTheNativeType() =
+        check(listener(type = "Object", body = "new $phase(null, null);"), 5 to modelResult)
+
+    @Test fun aDifferentMemberNameDoesNotMaskTheOuterType() =
+        check(listener(extra = "static class ModifyBakingResult {}"), 5 to modelResult)
+
+    @Test fun eventBusAnnotationIsNotPartOfTypeIdentity() =
+        check(listener().replace("public static", "@net.minecraftforge.eventbus.api.SubscribeEvent public static"), 5 to modelResult)
+
+    @Test fun existingModelEventsDoNotNeedThisRefusal() {
+        check(listener(type = "ModelEvent.BakingCompleted", body = "event.getModels();"))
+        check(listener(type = "ModelEvent.RegisterAdditional"))
+    }
+
+    @Test fun commentsStringsAndSimilarNamesAreNotNativeBindings() =
+        check(listener(type = "Object", extra = "String text = \"$phase\"; // $phase"))
+
+    @Test fun preserveOtherOuterImports() = check(listener("import example.other.ModelEvent;"))
+
+    @Test fun preserveOtherMemberImports() =
+        check(listener("import example.other.ModelEvent.ModifyBakingResult;", "ModifyBakingResult"))
+
+    @Test fun preserveMemberOuterTypes() =
+        check(listener(extra = "static class ModelEvent { static class ModifyBakingResult {} }"))
+
+    @Test fun unresolvedInheritanceDoesNotProveAType() =
+        check(listener().replace("class Query", "class Query extends Foreign"))
+
+    @Test fun aMethodTypeVariableCanHideAnImportedOwner() =
+        check(listener().replace("static void", "static <ModelEvent> void"))
+
+    @Test fun aNestedInheritedNameIsNotProvedByTheOuterImport() =
+        check(listener(type = "Object", extra = "static class Inner extends Base { $phase field; }"))
+
+    @Test fun anAnonymousBodyCanInheritTheSameName() =
+        check(listener(type = "Object", body = "Object obj = new Base() { $phase field; };"))
+
+    @Test fun doNotResolveAnAmbiguousTypeOnDemand() =
+        check(listener("import $eventPackage.*;\nimport external.*;"))
+
+    @Test fun anExplicitForeignTypeBeatsTheNativeWildcard() =
+        check(listener("import $eventPackage.*;\nimport custom.ModelEvent;"))
+
+    private fun modelPeer(path: String, source: String) {
+        val peer = root.resolve(path)
+        peer.parent.createDirectories()
+        peer.writeText(source)
+        check(listener())
+        assertEquals(source, peer.readText())
+    }
+
+    @Test fun actualNativeOwnerShadowsRegardlessOfTheFilename() =
+        modelPeer("src/main/java/other/Hiding.java", "package $eventPackage; class ModelEvent {}")
+
+    @Test fun nestedOwnerWithTheBinaryNameIsNotTrusted() =
+        modelPeer("src/test/java/other/Alt.java", "package $eventPackage; class ModelEvent\$ModifyBakingResult {}")
+
+    @Test fun anyNativePrefixCanBeOwnedByTheProject() =
+        modelPeer("src/generated/java/other/Hiding.java", "package net.minecraftforge; class client {}")
+
+    @Test fun siblingCanDisproveButCannotSupplyAnEventDependency() {
+        val peer = nestedUnit().resolve("src/main/java/example/Peer.java")
+        peer.writeText(listener().replace("Query", "Peer"))
+        check(listener(type = "Object"))
+        check(listener(), 5 to modelResult)
+        peer.writeText("package $eventPackage; class ModelEvent {}")
+        check(listener())
+    }
+
+    @Test fun samePackageTypeWinsOverAStar() {
+        val peer = root.resolve("src/main/java/example/Peer.java")
+        peer.parent.createDirectories()
+        peer.writeText("package example; class ModelEvent { static class ModifyBakingResult {} }")
+        check(listener("import $eventPackage.*;"))
+        check(listener(), 5 to modelResult)
+        peer.writeText("package example; class ModifyBakingResult {}")
+        check(listener("import $eventOwner.*;", "ModifyBakingResult"))
     }
 
     private fun nestedUnit(): Path {
