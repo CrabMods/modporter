@@ -572,6 +572,25 @@ internal object Forge1192RegistryReadContext {
         return owner.nameAsString in seen
     }
 
+    // A sibling build can disprove a type spelling; it cannot supply
+    // one. Reuse the exact per-site checks and bind every read in this
+    // declaration to that same owner before accepting a nested witness.
+    fun blockView(
+        unit: CompilationUnit, fields: List<FieldAccessExpr>, file: Path, source: Path, graph: Map<Path, String>,
+    ): Set<String>? {
+        val host = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
+        if (!host.isPublic || !concrete(host) || fields.isEmpty() || fields.any { it.nameAsString != "BLOCK" })
+            return null
+        val names = setOf(
+            "BuiltInRegistries", "Registry", "net", "AbstractContainerMenu", "AbstractContainerScreen",
+            "ResourceLocation", "ItemStack", "BlockItem",
+        )
+        if (!isolatedHome(unit, file, source, graph, names)) return null
+        val families = prove(unit, fields.first()) ?: return null
+        for (field in fields.drop(1)) if (prove(unit, field) != families) return null
+        return families
+    }
+
     fun unusedTypeOwner(
         unit: CompilationUnit, file: Path, source: Path, graph: Map<Path, String>,
     ): Set<String>? {

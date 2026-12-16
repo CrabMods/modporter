@@ -1140,6 +1140,120 @@ class Forge1192RegistryReadContextTest {
         holders(read, qualified = true)
     }
 
+    private val picture get() = main.resolve("window/Palette.java")
+    private val selector get() = main.resolve("panel/Palette.java")
+
+    private fun screenView(text: String = palette) = mapOf(
+        picture to text.replace("package example;", "package example.window;"),
+    )
+
+    private fun menuView(text: String = menu) = mapOf(
+        selector to text.replace("package example;", "package example.panel;"),
+    )
+
+    private fun publishViews(views: Map<Path, String>, files: Map<Path, String> = witness(), count: Int = 1) {
+        val input = files + views
+        put(input)
+        val plan = Forge1192RegistryOwners.analyze(root)
+        input.unchanged()
+        assertTrue(plan.errors.isEmpty() && plan.refusals.isEmpty(), plan.toString())
+        assertEquals(count, plan.changes.size)
+        assertTrue(plan.changes.all { it.ruleId == scoped && it.file in views })
+        assertEquals(plan, Forge1192RegistryOwners.apply(root))
+        for ((file, code) in views) {
+            val expected = code.replace(name, "net.minecraft.core.Registry")
+                .replace("BuiltInRegistries.BLOCK", "Registry.BLOCK")
+            assertNotEquals(code, expected)
+            assertEquals(expected, file.readText())
+        }
+        files.unchanged()
+    }
+
+    private fun blockedView(views: Map<Path, String>, files: Map<Path, String> = witness()) {
+        val input = files + views
+        put(input)
+        val plan = Forge1192RegistryOwners.analyze(root)
+        input.unchanged()
+        assertTrue(plan.refusals.isNotEmpty() && plan.changes.isEmpty() && plan.errors.isEmpty(), plan.toString())
+        assertEquals(plan, Forge1192RegistryOwners.apply(root))
+        input.unchanged()
+    }
+
+    @Test fun nestedProjectMayObserveThePatternNotSupplyIt() = publishViews(screenView())
+    @Test fun directScreenStillUsesTheQualifiedRoot() = publishViews(screenView(direct))
+    @Test fun explicitStackCastCanPublishWithAPassiveSibling() = publishViews(menuView())
+    @Test fun aViewAndAShortCircuitCanShareTheSameWitness() =
+        publishViews(screenView() + menuView(gate), count = 2)
+
+    @Test fun evenAnEligibleViewInsideTheWitnessStaysUnchanged() =
+        publishViews(menuView(), witness(java = screenView().getValue(picture)))
+
+    @Test fun anotherPackageMayReuseTheClassName() =
+        publishViews(screenView(), witness(java = "package elsewhere; class Palette {}"))
+
+    @Test fun aNestedDeclarationInTheSamePackageIsAmbiguous() =
+        blockedView(menuView(), witness(java = "package example.panel; class Palette {}"))
+
+    @Test fun aPackagePrefixCannotBeAProjectType() =
+        blockedView(screenView(), witness(java = "package example; class window {}"))
+
+    @Test fun aSecondTopLevelDeclarationLacksAWholeUnitProof() =
+        blockedView(screenView(palette + "\nclass Other {}"))
+
+    @Test fun unrelatedPackagePrivateViewsRemainOutsideTheWitness() =
+        blockedView(menuView(menu.replace("public abstract", "abstract")))
+
+    @Test fun aSiblingCannotSupplyTheNewRegistryOwner() =
+        blockedView(menuView(), witness(java = "package example.panel; class Registry {}"))
+
+    @Test fun aSiblingDoesNotSupplyAnAlternateBase() =
+        blockedView(menuView(), witness(java = "package net.minecraft.world.inventory; class AbstractContainerMenu {}"))
+
+    @Test fun aSecondUnprovedLookupBlocksTheViewEvenAfterOneGoodRead() {
+        val mixed = menu.replace("return $menuRead;", "var prior = $menuRead; return BuiltInRegistries.BLOCK.getKey(other);")
+        blockedView(screenView() + menuView(mixed))
+    }
+
+    @Test fun aSecondConcreteMenuSiteNeedsItsOwnProof() {
+        val twice = menu.replace("return $menuRead;", "var first = $menuRead; return $menuRead;")
+        publishViews(menuView(twice), count = 2)
+    }
+
+    private fun verifyReadGap(pkg: String, code: String, subject: String, rule: String) {
+        val file = main.parent.resolve(pkg).resolve("$subject.java")
+        val other = code.replace("package example;", "package $pkg;")
+        val all = witness() + screenView() + menuView() + (file to other)
+        put(all)
+        val result = Forge1192RegistryOwners.analyze(root)
+        all.unchanged()
+        assertTrue(result.changes.isEmpty() && result.errors.isEmpty(), result.toString())
+        val gap = result.refusals.single()
+        assertEquals("A nested Java witness requires a complete set of proved registry reads", gap.reason)
+        assertEquals(file, gap.file)
+        assertEquals(rule, gap.ruleId)
+        assertEquals(other.lines().indexOfFirst { "BuiltInRegistries." in it } + 1, gap.line)
+        assertEquals(result, Forge1192RegistryOwners.apply(root))
+        all.unchanged()
+    }
+
+    private val looseRead = """
+        package example;
+        import $name;
+        import net.minecraft.world.item.Item;
+        public class Sample {
+            static int number(Item item) { return BuiltInRegistries.ITEM.getId(item); }
+        }
+    """.trimIndent()
+
+    @Test fun aLaterUnprovedRecordIsReportedInsteadOfTheView() =
+        verifyReadGap("late", status, "Status", scoped)
+
+    @Test fun anEarlierOrdinaryReadCannotBorrowProofFromTheMenu() =
+        verifyReadGap("early", looseRead, "Sample", "forge1192-registry-owner")
+
+    @Test fun aLaterOrdinaryReadGetsItsOwnLocationAndRule() =
+        verifyReadGap("later", looseRead, "Sample", "forge1192-registry-owner")
+
     private fun mixedMenu(pkg: String) {
         val other = main.parent.resolve("$pkg/Status.java")
         val input = witness() + (main.resolve("cards/Ticket.java") to bagRecord) +

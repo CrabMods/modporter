@@ -645,13 +645,14 @@ internal object Forge1192RegistryOwners : Pass {
                 for (access in scoped) {
                     val fluid = access.nameAsString == "FLUID"
                     val record = unit.types.singleOrNull() is RecordDeclaration
-                    if (graphProof == null && (fluid || access.nameAsString == "BLOCK" &&
-                            (record || unit.imports.any { it.isAsterisk }))) {
+                    if (graphProof == null && (fluid || access.nameAsString == "BLOCK")) {
                         graphProof = bind(file) { snapshot ->
                             when {
                                 fluid -> Forge1192RegistryReadContext.fluidKey(unit, oldAccesses, file, source, snapshot)
                                 record -> Forge1192RegistryReadContext.optionalBlock(unit, oldAccesses, file, source, snapshot)
-                                else -> Forge1192RegistryReadContext.inventory(unit, oldAccesses, file, source, snapshot)
+                                unit.imports.any { it.isAsterisk } ->
+                                    Forge1192RegistryReadContext.inventory(unit, oldAccesses, file, source, snapshot)
+                                else -> Forge1192RegistryReadContext.blockView(unit, oldAccesses, file, source, snapshot)
                             }
                         }
                     }
@@ -725,9 +726,15 @@ internal object Forge1192RegistryOwners : Pass {
             fun hold(reason: String) = refuse(scoped.file, scoped.line, reason, scoped.ruleId)
             val all = peers ?: return hold("Registry reads require an unlinked Java-only source graph")
             // No proof may lend a nested-build witness to an unrelated read.
-            if (builds != null && (worldHolds.isNotEmpty() ||
-                    changes.any { it.ruleId != SCOPED_READ || it.file !in nestedProofs }))
-                return hold("A nested Java witness requires a complete set of proved registry reads")
+            if (builds != null) {
+                val reason = "A nested Java witness requires a complete set of proved registry reads"
+                // Do not blame an earlier proved read for a different unit
+                // that prevents publication of the whole transaction.
+                val gap = changes.firstOrNull { it.ruleId != SCOPED_READ || it.file !in nestedProofs }
+                if (gap != null) return refuse(gap.file, gap.line, reason, gap.ruleId)
+                val pending = worldHolds.firstOrNull()
+                if (pending != null) return refuse(pending.file, pending.line, reason, pending.ruleId)
+            }
             if (scopedPeers != null && all != scopedPeers)
                 return hold("Registry read graph changed before publication")
             if (all.filterKeys { it.startsWith(source) } != graph || originals.any { (file, text) -> graph[file] != text })
