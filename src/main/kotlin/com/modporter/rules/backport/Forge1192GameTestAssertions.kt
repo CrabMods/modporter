@@ -221,7 +221,7 @@ internal object Forge1192GameTestAssertions : Pass {
         if (HELPER.substringBeforeLast('.') !in stars || HOLDER.substringBeforeLast('.') !in stars)
             return false
         val host = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
-        if (host.typeParameters.isNotEmpty() || unit.findAll(TypeDeclaration::class.java).size != 1 ||
+        if (host.typeParameters.isNotEmpty() ||
             host.annotations.any { it.nameAsString !in setOf("GameTestHolder", "PrefixGameTestTemplate") } ||
             host.methods.any { method -> method.annotations.any { it.nameAsString != "GameTest" } })
             return false
@@ -230,6 +230,42 @@ internal object Forge1192GameTestAssertions : Pass {
             for (name in reserved) owners.add("$area.$name")
         }
         return Forge1192NativeOwnerCensus.conflict(project, owners) == null
+    }
+
+    // These member declarations have their own static scope. Their methods
+    // are never new test entries or helper consumers. The enclosing graph
+    // still inspects all their calls and method references.
+    private fun isolatedMember(t: TypeDeclaration<*>, host: ClassOrInterfaceDeclaration): Boolean {
+        if (t !is ClassOrInterfaceDeclaration || t.parentNode.orElse(null) !== host ||
+            t.annotations.isNotEmpty() || t.typeParameters.isNotEmpty() ||
+            t.implementedTypes.isNotEmpty() || t.findAll(TypeDeclaration::class.java).size != 1) return false
+        val roles = setOf("GameTest", "GameTestHelper", "GameTestHolder", "GameTestGenerator",
+            "GameTestAssertException", "PrefixGameTestTemplate")
+        if (t.findAll(SimpleName::class.java).any { it.identifier in roles } ||
+            t.findAll(AnnotationExpr::class.java).any { it.nameAsString !in setOf("Override", "java.lang.Override") } ||
+            t.findAll(MethodCallExpr::class.java).any { it.nameAsString in names }) return false
+        if (!t.isInterface) return t.isPrivate && t.isStatic && t.isFinal
+        return t.extendedTypes.isEmpty() && t.members.all { member ->
+            member is MethodDeclaration && member.body.isEmpty && !member.isStatic &&
+                member.typeParameters.isEmpty()
+        }
+    }
+
+    // A qualified call cannot target a fixed-arity private helper with a
+    // different number of arguments. Keep every unqualified edge, every
+    // vararg, all entry names and every method reference in the proof.
+    // verifyFlow still requires one declaration per helper name.
+    private fun possibleTransfers(
+        host: ClassOrInterfaceDeclaration, calls: List<MethodCallExpr>,
+    ): List<MethodCallExpr> {
+        val fixed = host.methods.filter { method ->
+            method.isPrivate && method.isStatic && method.parameters.none { it.isVarArgs } &&
+                method.parameters.firstOrNull()?.type?.toString() == "GameTestHelper"
+        }.associateBy { it.nameAsString }
+        return calls.filterNot { call ->
+            val target = fixed[call.nameAsString] ?: return@filterNot false
+            call.scope.isPresent && call.arguments.size != target.parameters.size
+        }
     }
 
     private fun plan(
@@ -257,6 +293,10 @@ internal object Forge1192GameTestAssertions : Pass {
         // rewrite it, use it as an entry, or accept an assertion from within it.
         for (t in unit.findAll(TypeDeclaration::class.java)) {
             if (t === type) continue
+            if (onDemand) {
+                require(isolatedMember(t, type))
+                continue
+            }
             require(witnessed && t is RecordDeclaration && t.parentNode.orElse(null) === type && t.isPrivate)
             require(t.implementedTypes.isEmpty() && t.typeParameters.isEmpty())
             require(t.findAll(AnnotationExpr::class.java).none { it.name.identifier in protectedNames })
@@ -264,7 +304,8 @@ internal object Forge1192GameTestAssertions : Pass {
         }
         require(unit.findAll(ObjectCreationExpr::class.java).none { it.anonymousClassBody.isPresent })
         require(unit.findAll(TypeParameter::class.java).none { it.nameAsString in protectedNames })
-        val roots = verifyFlow(type, calls, if (qualified) TEST else "GameTest")
+        val edges = if (onDemand) possibleTransfers(type, calls) else calls
+        val roots = verifyFlow(type, edges, if (qualified) TEST else "GameTest")
         require(assertions.isNotEmpty())
         val starts = listOf(0) + source.indices.filter { source[it] == '\n' }.map { it + 1 }
         fun offset(line: Int, column: Int) = requireNotNull(starts.getOrNull(line - 1)) + column - 1

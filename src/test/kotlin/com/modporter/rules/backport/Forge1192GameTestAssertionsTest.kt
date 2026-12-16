@@ -510,4 +510,122 @@ class Forge1192GameTestAssertionsTest {
         assertTrue(answer.refusals.isEmpty() && answer.changes.isEmpty())
         assertEquals(stars, file.readText())
     }
+
+    private val monitor = """
+        private static final class Gauge extends sample.Observer {
+            int pulses;
+            Gauge() { super(7); }
+            @Override public void update() { pulses++; super.update(); }
+        }
+    """.trimIndent()
+
+    private fun siblingObserver() {
+        witness()
+        put(source.resolve("sample/Observer.java"), """
+            package sample;
+            public class Observer {
+                private int index;
+                public Observer(int value) { index = value; }
+                public void update() { index++; }
+                public int relay(int a, int b) { return a + b + index++; }
+                public static int relay() { return 5; }
+            }
+        """.trimIndent())
+    }
+
+    private fun includeMember(member: String) =
+        stars.replace("class Checks {", "class Checks {\n$member")
+
+    @Test fun differentArityCallsCannotSupplyThePrivateHelper() {
+        siblingObserver()
+        val condition = "new Observer(3).relay(4, 5) == Observer.relay()"
+        val input = stars.replace(call, "context.assertTrue($condition, describe());")
+        val result = migrateStars(input)
+        assertTrue("$checkName(context, true, $condition, describe());" in result)
+        assertTrue("relay(context);" in result)
+    }
+
+    @Test fun aPrivateStaticObserverIsNotAHelperConsumer() {
+        siblingObserver()
+        val input = includeMember(monitor).replace(call, "Gauge gauge = new Gauge(); gauge.update(); $call")
+        val result = migrateStars(input)
+        assertTrue(monitor in result)
+        assertTrue("gauge.update(); $checkName(context, true," in result)
+    }
+
+    @Test fun anOverriddenObserverAndUnrelatedOverloadLeaveTheCallInItsOriginalBranch() {
+        siblingObserver()
+        val body = "context.assertTrue(new Gauge().relay(8, 9) < 16, describe());"
+        val result = migrateStars(includeMember(monitor).replace(call, "if (condition()) $body"))
+        assertTrue("if (condition()) $checkName(context, true, new Gauge().relay(8, 9) < 16, describe());" in result)
+        assertTrue(monitor in result)
+    }
+
+    @Test fun abstractSiblingSignaturesDoNotBreakVerifiedLambdaCaptures() {
+        witness()
+        val declaration = "public interface Decision { void store(boolean condition); }"
+        val statement = "Decision run = ok -> { context.assertTrue(ok, describe()); }; run.store(condition());"
+        val result = migrateStars(includeMember(declaration).replace(call, statement))
+        assertTrue(declaration in result)
+        assertTrue("ok -> { $checkName(context, true, ok, describe()); }" in result)
+    }
+
+    @Test fun inertSignaturesDoNotIncludeDefaultsFieldsOrInheritedOwners() {
+        witness()
+        for (member in listOf(
+            "public interface Side { int VALUE = 2; }",
+            "public interface Side { default boolean test() { return true; } }",
+            "public interface Side { static void invoke() {} }",
+            "public interface Side { void read(GameTestHelper value); }",
+            "public interface Side<T> { T get(); }",
+            "public interface Side extends Other { void store(boolean v); }",
+            "public interface Side { interface Nested {} }"
+        )) reject(includeMember(member))
+    }
+
+    @Test fun helperSignaturesCannotHideInAnyObserverScope() {
+        siblingObserver()
+        for (extra in listOf(
+            "GameTestHelper context;",
+            "void test(GameTestHelper h) { h.assertFalse(false, \"message\"); }",
+            "void test() { Checks.relay(null); }",
+            "void test() { Object usage = Checks::relay; }",
+            "void test() { Checks.runCheck(null); }",
+            "@GameTest void test() {}",
+            "private static class More {}"
+        )) reject(includeMember(monitor.replace("int pulses;", "int pulses; $extra")))
+    }
+
+    @Test fun visibilityAndOwnershipArePartOfTheMemberProof() {
+        siblingObserver()
+        for (scope in listOf(
+            monitor.replace("private ", "public "),
+            monitor.replace("static ", ""),
+            monitor.replace("final ", ""),
+            monitor.replace("Gauge extends", "Gauge<T> extends"),
+            monitor.replace("sample.Observer", "sample.Observer implements Comparable<Gauge>"),
+            "@GameTestHolder(\"other\") $monitor",
+            monitor.replace("@Override", "@Custom")
+        )) reject(includeMember(scope))
+    }
+
+    @Test fun matchingArityAndUnscopedEdgesNeverBypassTheOriginalFlowCheck() {
+        siblingObserver()
+        for (use in listOf("Checks.relay(null);", "relay(null);", "relay();",
+            "Checks.runCheck(null);", "Object c = Observer::relay;"
+        )) reject(stars.replace(call, "$use $call"))
+    }
+
+    @Test fun aVarargCanStillReceiveTheCallerSelectedReceiver() {
+        witness()
+        val variable = stars.replace("relay(GameTestHelper resource)", "relay(GameTestHelper resource, int... flags)")
+            .replace("relay(context);", "relay(context, 1); Checks.relay(null, 2, 3);")
+        reject(variable)
+    }
+
+    @Test fun explicitImportsKeepTheirExistingProofBoundary() {
+        siblingObserver()
+        reject(code.replace(call, "Observer.relay(); $call"))
+        reject(code.replace("class Checks {", "class Checks {\n$monitor"))
+    }
 }
