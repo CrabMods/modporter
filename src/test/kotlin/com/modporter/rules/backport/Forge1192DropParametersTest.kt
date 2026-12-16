@@ -967,4 +967,110 @@ class Forge1192DropParametersTest {
     @Test fun fieldWithTheLegacyOwnerNameIsNotIgnored() {
         holds(demand.replace("public Warehouse(", "int LootContext; public Warehouse("))
     }
+
+    private val globalOwner = "A project declaration or mixin can replace the block drop contract"
+    private val unclosedCall = "A project caller or subtype can change block drop dispatch"
+    private val badLink = "The drop callback needs a closed project superclass chain to a stock block"
+    private val incomplete = "A complete Java witness is required for block drop callbacks"
+    private val invocation = "class Relay { Object copy() { return origin.getDrops(left, right); } }"
+    private val opaque = "@Mixin(targets = slot) class Redirect {}"
+    private val replaced = "@Mixin(sample.Warehouse.class) class Redirect {}"
+
+    private fun orderedFailure(reason: String, code: String = text) {
+        val main = put("src/main/java/sample/Warehouse.java", code)
+        val result = pass.analyze(root)
+        assertTrue(result.changes.isEmpty() && result.errors.isEmpty() && result.skipped.isEmpty() &&
+            result.fallbacks.isEmpty(), result.toString())
+        assertEquals(reason, result.refusals.single().reason)
+        assertEquals(main, result.refusals.single().file)
+        assertEquals(code, main.readText())
+        assertEquals(result, pass.apply(root))
+        assertEquals(code, main.readText())
+    }
+
+    @Test fun firstCallerInFileOrderWinsOverLaterOpaqueMixin() {
+        put("src/test/java/late/Redirect.java", opaque)
+        put("src/test/java/early/Relay.java", invocation)
+        orderedFailure(unclosedCall)
+    }
+
+    @Test fun firstMixinInFileOrderWinsOverLaterCaller() {
+        put("src/test/java/late/Relay.java", invocation)
+        put("src/test/java/early/Redirect.java", replaced)
+        orderedFailure(globalOwner)
+    }
+
+    @Test fun mixinPriorityWithinOneFileDoesNotDependOnEncounterOrder() {
+        put("src/generated/java/Relay.java", "$invocation $replaced")
+        orderedFailure(globalOwner)
+    }
+
+    @Test fun anOpaqueMixinAfterAReferenceStillWinsInOneFile() {
+        put("src/test/java/Relay.java", "class Relay { Object read = relay::getDrops; } $opaque")
+        orderedFailure(globalOwner)
+    }
+
+    @Test fun anUnrelatedMixinDoesNotSuppressASubtypeFinding() {
+        put("src/test/java/Relay.java", "@Mixin(Neighbor.class) class Relay extends Warehouse {}")
+        orderedFailure(unclosedCall)
+    }
+
+    @Test fun aLateBrokenUnitOutranksAlreadyCollectedCalls() {
+        put("src/main/java/other/Relay.java", invocation)
+        put("src/test/java/z/Broken.java", "class Broken {")
+        orderedFailure(incomplete)
+    }
+
+    @Test fun anExactDeclarationOwnerOutranksAnEarlierCaller() {
+        put("src/main/java/other/Relay.java", invocation)
+        put("src/test/java/z/Mask.java", "package net.minecraft.world.level.storage.loot; class LootContext {}")
+        orderedFailure(globalOwner)
+    }
+
+    @Test fun noSuccessfulPlanMeansNoUnrelatedLinkageDiagnostic() {
+        put("src/test/java/Relay.java", "$invocation $opaque")
+        orderedFailure(badLink, bridge)
+    }
+
+    @Test fun laterDuplicateParentInvalidatesTheWholeChain() {
+        bases()
+        put("src/test/java/buildings/Frame.java", lower)
+        orderedFailure(badLink, bridge)
+    }
+
+    @Test fun earlierPeerCannotBeReplacedByTheProductionParent() {
+        put("src/generated/java/buildings/Frame.java", lower)
+        bases()
+        orderedFailure(badLink, bridge)
+    }
+
+    @Test fun samePackageFallbackCannotStandInForAnExplicitStockImport() {
+        bases(parentText = lower.replace("import net.minecraft.world.level.block.Block;", ""))
+        orderedFailure(badLink, bridge)
+    }
+
+    @Test fun anExplicitEdgeCanPointToALaterPackage() {
+        put(pathBase + "Sill.java", upper.replace("package buildings;", "package buildings; import later.Frame;"))
+        put("src/main/java/later/Frame.java", lower.replace("package buildings;", "package later;"))
+        assertEquals(expected(bridge), planned(bridge, 2))
+    }
+
+    @Test fun laterPrefixDeclarationCannotBeOverlookedByAnEarlierEdge() {
+        put(pathBase + "Sill.java", upper.replace("package buildings;", "package buildings; import other.base.Frame;"))
+        put("src/main/java/other/base/Frame.java", lower.replace("package buildings;", "package other.base;"))
+        put("src/test/java/z/base.java", "package other; class base {}")
+        orderedFailure(badLink, bridge)
+    }
+
+    @Test fun aNestedClassTargetContributesEverySegmentToTheWitness() {
+        put("src/test/java/Relay.java", "@Mixin(sample.Warehouse\$Nested.class) class Relay {}")
+        orderedFailure(globalOwner)
+    }
+
+    @Test fun cleanCallersInManySourceUnitsRemainInert() {
+        repeat(48) { n ->
+            put("src/test/java/worker/Step$n.java", "package worker; class Step$n { Object item = holder.getDrops(arg); }")
+        }
+        assertEquals(expected(text), planned(text, 2))
+    }
 }

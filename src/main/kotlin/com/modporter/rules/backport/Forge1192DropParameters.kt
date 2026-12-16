@@ -167,7 +167,7 @@ internal object Forge1192DropParameters : Pass {
     // An interface can contribute a type called LootContext, which wins over
     // a single-type import in the class body. Do not infer its members from
     // the spelling of the implements clause or from the declaration filename.
-    private class Declarations(main: Path, units: Map<Path, CompilationUnit>, source: Map<Path, String>) {
+    private class Declarations(private val main: Path) {
         private val parents = mutableMapOf<String, Parent>()
         private val names = mutableSetOf<String>()
         private val types = mutableSetOf<String>()
@@ -176,35 +176,32 @@ internal object Forge1192DropParameters : Pass {
         private val safe = mutableSetOf<String>()
         private val identifier = Regex("[A-Za-z_][A-Za-z0-9_]*")
 
-        init {
-            for ((file, unit) in units) {
-                val prefix = unit.packageDeclaration.map { it.nameAsString + "." }.orElse("")
-                for (type in unit.types) {
-                    val name = type.nameAsString
-                    names += name
-                    val owner = prefix + name
-                    if (file.startsWith(main)) production += owner
-                    if (!types.add(owner)) {
-                        publicTypes -= owner
-                        safe -= owner
-                        parents -= owner
-                        continue
-                    }
-                    if (file != main.resolve(owner.replace('.', '/') + ".java") || unit.types.size != 1 ||
-                        type !is ClassOrInterfaceDeclaration) continue
-                    val text = source.getValue(file)
-                    if ("\\u" in text || text.any(Character::isIdentifierIgnorable)) continue
-                    if (type.isPublic) publicTypes += owner
-                    if (directInterface(type)) safe += owner
-                    parent(type)?.let { parents[owner] = Parent(unit, it) }
+        fun include(file: Path, text: String, unit: CompilationUnit) {
+            val prefix = unit.packageDeclaration.map { it.nameAsString + "." }.orElse("")
+            for (type in unit.types) {
+                val name = type.nameAsString
+                names += name
+                val owner = prefix + name
+                if (file.startsWith(main)) production += owner
+                if (!types.add(owner)) {
+                    publicTypes -= owner
+                    safe -= owner
+                    parents -= owner
+                    continue
                 }
+                if (file != main.resolve(owner.replace('.', '/') + ".java") || unit.types.size != 1 ||
+                    type !is ClassOrInterfaceDeclaration) continue
+                if ("\\u" in text || text.any(Character::isIdentifierIgnorable)) continue
+                if (type.isPublic) publicTypes += owner
+                if (directInterface(type)) safe += owner
+                parent(type)?.let { edge(unit, it) }?.let { parents[owner] = it }
             }
         }
 
         // No erased-signature guessing. A project declaration that used to
         // overload getDrops with LootContext.Builder becomes the selected
         // override after migration, even when both versions compile.
-        private data class Parent(val unit: CompilationUnit, val name: String)
+        private data class Parent(val name: String, val owner: String)
 
         private fun parent(type: ClassOrInterfaceDeclaration): String? {
             if (type.isInterface || !type.isPublic ||
@@ -311,31 +308,28 @@ internal object Forge1192DropParameters : Pass {
         }
 
 
-        private fun direct(unit: CompilationUnit, name: String): String? {
+        // Keep just the name and its import/package choice. Choosing a project
+        // owner still requires all declarations, including later duplicates.
+        private fun edge(unit: CompilationUnit, name: String): Parent? {
             if (unit.imports.any { it.isAsterisk || it.isStatic }) return null
             val imports = unit.imports.filter { it.name.identifier == name }
             val owner = if (imports.isEmpty()) {
+                if (name in stock) return null // The stock root needs an explicit import.
                 val pkg = unit.packageDeclaration.orElse(null) ?: return null
                 pkg.nameAsString + "." + name
             } else imports.singleOrNull()?.nameAsString ?: return null
-            return owner.takeIf { project(it) }
+            return Parent(name, owner)
         }
 
         fun ancestry(start: CompilationUnit, first: String): Set<String>? {
             val chain = mutableSetOf<String>()
-            var unit = start
-            var name = first
-            while (name !in stock) {
-                if (name in inherited) return null
-                val owner = direct(unit, name) ?: return null
-                if (!chain.add(owner)) return null
-                val parent = parents[owner] ?: return null
-                unit = parent.unit
-                name = parent.name
+            var edge = edge(start, first) ?: return null
+            while (edge.name !in stock) {
+                if (edge.name in inherited || !project(edge.owner) || !chain.add(edge.owner)) return null
+                edge = parents[edge.owner] ?: return null
             }
-            val root = "$BLOCK.$name"
-            if (unit.imports.any { it.isStatic || it.isAsterisk } || !explicit(unit, root)) return null
-            return chain + root
+            if (edge.owner != "$BLOCK.${edge.name}") return null
+            return chain + edge.owner
         }
 
         private fun directInterface(type: ClassOrInterfaceDeclaration): Boolean {
@@ -646,34 +640,47 @@ internal object Forge1192DropParameters : Pass {
         return Plan(top.nameAsString, output, rewrites.asReversed(), local, witnesses)
     }
 
+    // No AST node escapes the scan of a peer. Retain one record per parsed
+    // file, in graph order: a mixin blocks before a caller in the same file,
+    // but not before an earlier file's caller.
+    private class Linkage(unit: CompilationUnit) {
+        private val targets = mutableSetOf<String>()
+        private val bases = mutableSetOf<String>()
+        private var opaqueTarget = false
+        private var caller = false
+
+        init {
+            unit.walk { node ->
+                when (node) {
+                    is AnnotationExpr -> if (node.name.identifier == "Mixin") {
+                        val target = if (node.isSingleMemberAnnotationExpr)
+                            node.asSingleMemberAnnotationExpr().memberValue as? ClassExpr else null
+                        if (target == null) opaqueTarget = true
+                        else targets += target.type.asString().split('.', '$')
+                    }
+                    is ClassOrInterfaceDeclaration -> node.extendedTypes.mapTo(bases) { it.nameAsString }
+                    is ObjectCreationExpr -> if (node.anonymousClassBody.isPresent) bases += node.type.nameAsString
+                    is MethodReferenceExpr -> if (node.identifier == "getDrops") caller = true
+                    // Another direct block's super call cannot select our override.
+                    is MethodCallExpr -> if (node.nameAsString == "getDrops" && node.arguments.size == 2 &&
+                        (node.scope.orElse(null) as? SuperExpr)?.typeName?.isEmpty != true) caller = true
+                }
+            }
+        }
+
+        fun conflict(blocked: Set<String>, names: Set<String>): String? = when {
+            opaqueTarget || targets.any { it in names } -> OWNER
+            caller || bases.any { it in blocked } -> LINKAGE
+            else -> null
+        }
+    }
+
     private fun linked(
-        units: Collection<CompilationUnit>, changed: Set<String>, local: Boolean, interfaces: Set<String>
+        files: List<Linkage>, changed: Set<String>, local: Boolean, interfaces: Set<String>
     ): String? {
         val blocked = changed + "Builder" + if (local) localDispatch else emptySet()
         val names = blocked + mixinNames + interfaces
-        for (unit in units) {
-            for (annotation in unit.findAll(AnnotationExpr::class.java)) {
-                if (annotation.name.identifier != "Mixin") continue
-                if (!annotation.isSingleMemberAnnotationExpr) return OWNER
-                val target = annotation.asSingleMemberAnnotationExpr().memberValue as? ClassExpr ?: return OWNER
-                if (target.type.asString().split('.', '$').any { it in names }) return OWNER
-            }
-            for (type in unit.findAll(ClassOrInterfaceDeclaration::class.java))
-                if (type.extendedTypes.any { it.nameAsString in blocked })
-                    return LINKAGE
-            for (creation in unit.findAll(ObjectCreationExpr::class.java))
-                if (creation.anonymousClassBody.isPresent &&
-                    creation.type.nameAsString in blocked)
-                    return LINKAGE
-            if (unit.findAll(MethodReferenceExpr::class.java).any { it.identifier == "getDrops" }) return LINKAGE
-            // Another direct block's super call cannot select our override.
-            // Do not change the contract out from under an unproven caller.
-            if (unit.findAll(MethodCallExpr::class.java).any { call ->
-                    call.nameAsString == "getDrops" && call.arguments.size == 2 &&
-                        (call.scope.orElse(null) as? SuperExpr)?.typeName?.isEmpty != true
-                }) return LINKAGE
-        }
-        return null
+        return files.firstNotNullOfOrNull { it.conflict(blocked, names) }
     }
 
     private fun run(root: Path, write: Boolean): PassResult {
@@ -702,14 +709,16 @@ internal object Forge1192DropParameters : Pass {
         val graph = conventional ?: nested?.java ?: return block(GRAPH)
         val main = root.resolve("src/main/java")
         if (graph.filterKeys { it.startsWith(main) } != input) return block(GRAPH)
-        val units = linkedMapOf<Path, CompilationUnit>()
+        val declarations = Declarations(main)
+        val links = mutableListOf<Linkage>()
         for ((file, text) in graph) {
-            units[file] = sites[file]?.unit ?: run {
+            val unit = sites[file]?.unit ?: run {
                 val parsed = parser.parse(text)
                 if (parsed.isSuccessful) parsed.result.orElse(null) else null
             } ?: continue
+            declarations.include(file, text, unit)
+            links += Linkage(unit)
         }
-        val declarations = Declarations(main, units, graph)
         val watched = mutableSetOf<String>()
         val after = linkedMapOf<Path, String>()
         val changes = mutableListOf<Change>()
@@ -742,9 +751,9 @@ internal object Forge1192DropParameters : Pass {
             changed += plan.type
         }
         if (changes.isEmpty()) return PassResult(name, emptyList(), refusals = refusals)
-        if (units.size != graph.size) return block(GRAPH)
+        if (links.size != graph.size) return block(GRAPH)
         if (Forge1192NativeOwnerCensus.conflict(root, native) != null) return block(OWNER)
-        linked(units.values, changed, local, watched)?.let { return block(it) }
+        linked(links, changed, local, watched)?.let { return block(it) }
         if (write) {
             val published = if (nested == null) Forge1192JavaSources.publishMainWithPeers(root, graph, after)
                 else Forge1192JavaSources.publishCoordinates(root, nested, after)
