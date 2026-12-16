@@ -337,4 +337,124 @@ class Forge1192GameTestPlayersTest {
             assertEquals(bad, path.readText())
         }
     }
+
+    private val itemSuite = """
+        package verify;
+        import net.minecraft.gametest.framework.GameTest;
+        import net.minecraft.gametest.framework.GameTestHelper;
+        import net.minecraft.world.entity.player.Player;
+        import net.minecraft.world.item.ItemStack;
+        import net.minecraftforge.gametest.GameTestHolder;
+        @GameTestHolder("reader")
+        public final class ActorTests {
+            @GameTest(template = "empty")
+            public static void carrying(GameTestHelper helper) {
+                Player actor = helper.makeMockSurvivalPlayer();
+                ItemStack held = Ledger.sample(actor);
+                helper.succeed();
+            }
+        }
+    """.trimIndent()
+
+    private val itemReader = """
+        package verify;
+        import net.minecraft.world.entity.player.Player;
+        import net.minecraft.world.item.ItemStack;
+        import net.minecraft.world.item.Item;
+        public class Ledger extends Item {
+            public Ledger() { super(new Item.Properties()); }
+            public static ItemStack sample(Player actor) { return actor.getUseItem(); }
+        }
+    """.trimIndent()
+
+    private fun checkReader(
+        text: String, accepted: Boolean, suite: String = itemSuite,
+        peer: Pair<String, String>? = null,
+    ) {
+        put(suite)
+        val reader = path.resolveSibling("Ledger.java")
+        reader.writeText(text)
+        peer?.let { (file, code) -> path.resolveSibling(file).writeText(code) }
+        val preview = gate.analyze(root)
+        assertEquals(suite, path.readText())
+        val actual = gate.apply(root)
+        assertEquals(preview.changes, actual.changes)
+        assertEquals(preview.refusals, actual.refusals)
+        if (accepted) {
+            assertTrue(actual.refusals.isEmpty())
+            assertEquals(2, actual.changes.size)
+            assertTrue("helper.makeMockSurvivalPlayer()" !in path.readText())
+            assertEquals(suite.lines().filter { "Ledger.sample" in it }, path.readText().lines().filter { "Ledger.sample" in it })
+        } else {
+            assertTrue(actual.refusals.isNotEmpty())
+            assertTrue(actual.changes.isEmpty())
+            assertEquals(suite, path.readText())
+        }
+        assertEquals(text, reader.readText())
+        peer?.let { (file, code) -> assertEquals(code, path.resolveSibling(file).readText()) }
+    }
+
+    @Test fun acceptTheImportedItemAsDirectInventoryReaderBase() =
+        checkReader(itemReader, true)
+
+    @Test fun preserveTheHandLoopAndEveryReadInOrder() {
+        val loop = """
+            ItemStack used = actor.getUseItem();
+            if (!used.isEmpty()) return used;
+            for (net.minecraft.world.InteractionHand side : net.minecraft.world.InteractionHand.values()) {
+                ItemStack held = actor.getItemInHand(side);
+                if (!held.isEmpty()) return held;
+            }
+            return ItemStack.EMPTY;
+        """.trimIndent()
+        checkReader(itemReader.replace("return actor.getUseItem();", loop), true)
+    }
+
+    @Test fun permitTwoCallsToTheSameDeclaredReader() =
+        checkReader(itemReader, true, itemSuite.replace("helper.succeed();", "Ledger.sample(actor); helper.succeed();"))
+
+    @Test fun unrelatedItemAndPlayerNamesStayIrrelevant() =
+        checkReader(itemReader, true, peer = "Item.java" to
+            "package other; public class Item { public static class Player {} }")
+
+    @Test fun rejectTheProjectDeclaredItemEvenInAnUnexpectedFolder() =
+        checkReader(itemReader, false, peer = "Item.java" to
+            "package net.minecraft.world.item; public class Item { public static class Player {} }")
+
+    @Test fun checkBothSdkItemAncestriesForProjectReplacement() {
+        for (base in listOf("net.minecraft.world.flag.FeatureElement", "net.minecraft.world.level.ItemLike",
+            "net.minecraftforge.common.extensions.IForgeItem")) {
+            checkReader(itemReader, false, peer = "Parent.java" to
+                "package " + base.substringBeforeLast('.') + "; interface " + base.substringAfterLast('.') + " {}")
+        }
+    }
+
+    @Test fun unrelatedReaderDoesNotRequireTheItemAncestry() =
+        checkReader(itemReader.replace(" extends Item", "").replace("public Ledger() { super(new Item.Properties()); }", "")
+            .replace("import net.minecraft.world.item.Item;", ""), true, peer = "Item.java" to
+            "package net.minecraft.world.item; public class Item {}")
+
+    @Test fun rejectAnotherLibraryWithTheSameItemShortName() =
+        checkReader(itemReader.replace("net.minecraft.world.item.Item;", "other.Item;"), false)
+
+    @Test fun noGuessingAnItemThroughAStarImportOrNestedQualification() {
+        checkReader(itemReader.replace("net.minecraft.world.item.Item;", "net.minecraft.world.item.*;"), false)
+        checkReader(itemReader.replace("extends Item", "extends Names.Item"), false)
+        checkReader(itemReader.replace("extends Item", "extends Item<String>"), false)
+    }
+
+    @Test fun inheritedInterfaceOrNestedTypeCanStillHideTheSignature() {
+        checkReader(itemReader.replace("extends Item", "extends Item implements Other"), false)
+        checkReader(itemReader.replace("public Ledger()", "static class Player {} public Ledger()"), false)
+    }
+
+    @Test fun overloadedReadersRemainAmbiguous() =
+        checkReader(itemReader.replace("public Ledger()", "public static ItemStack sample(Object o) { return null; } public Ledger()"), false)
+
+    @Test fun referencesAliasesAndUnknownConsumersCannotEscapeTheReader() {
+        for (read in listOf("java.util.function.Supplier<ItemStack> f = actor::getMainHandItem;",
+            "Player copy = actor;", "store(actor);", "Runnable run = () -> actor.getUseItem();")) {
+            checkReader(itemReader.replace("return actor.getUseItem();", "$read return actor.getUseItem();"), false)
+        }
+    }
 }

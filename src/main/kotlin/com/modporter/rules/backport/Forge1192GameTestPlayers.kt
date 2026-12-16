@@ -37,6 +37,9 @@ internal object Forge1192GameTestPlayers : Pass {
     private const val SURVIVAL = "makeMockSurvivalPlayer"
     private const val BRIDGE = "modporter\$survivalActor"
     private const val STACK = "net.minecraft.world.item.ItemStack"
+    private const val ITEM = "net.minecraft.world.item.Item"
+    private val itemAncestry = setOf(ITEM, "java.lang.Object", "net.minecraft.world.level.ItemLike",
+        "net.minecraft.world.flag.FeatureElement", "net.minecraftforge.common.extensions.IForgeItem")
     private val frame = setOf(HELPER, ANNOTATION, SUITE)
     private val connection = setOf(SERVER, PROFILE, "java.util.UUID", "net.minecraft.network.Connection",
         "net.minecraft.network.protocol.PacketFlow", "io.netty.channel.embedded.EmbeddedChannel")
@@ -107,7 +110,7 @@ internal object Forge1192GameTestPlayers : Pass {
         return reads
     }
 
-    private fun verifyReader(unit: CompilationUnit, read: ItemRead) {
+    private fun verifyReader(root: Path, unit: CompilationUnit, read: ItemRead) {
         require(unit.imports.none { it.isAsterisk || it.isStatic })
         for (fqn in listOf(PLAYER, STACK)) {
             val simple = fqn.substringAfterLast('.')
@@ -115,10 +118,18 @@ internal object Forge1192GameTestPlayers : Pass {
         }
         val type = unit.types.single() as ClassOrInterfaceDeclaration
         require(!type.isInterface && type.isPublic && type.typeParameters.isEmpty())
-        // An inherited member type can hide the imported Player. The apparent
-        // reader then has a different signature and a parent overload may win.
-        require(type.extendedTypes.isEmpty() && type.implementedTypes.isEmpty())
         require(unit.findAll(TypeDeclaration::class.java).size == 1)
+        require(type.implementedTypes.isEmpty())
+        // An inherited member type can hide the imported Player and cause
+        // a different overload to win. Only the two SDKs' direct Item parent
+        // is known here: neither ancestry declares a member Player or ItemStack.
+        if (type.extendedTypes.isNotEmpty()) {
+            val parent = type.extendedTypes.single()
+            require(parent.nameAsString == "Item" && parent.scope.isEmpty &&
+                parent.typeArguments.isEmpty && parent.annotations.isEmpty())
+            require(unit.imports.single { it.name.identifier == "Item" }.nameAsString == ITEM)
+            require(Forge1192NativeOwnerCensus.conflict(root, itemAncestry) == null)
+        }
         val method = type.methods.single { it.nameAsString == read.method }
         require(method.isStatic && method.isPublic && method.body.isPresent &&
             method.typeParameters.isEmpty() && method.type.toString() == "ItemStack")
@@ -322,7 +333,7 @@ internal object Forge1192GameTestPlayers : Pass {
                         checkingActorRead = true
                         require(file in main && proved.add(read))
                         require("\\u" !in text && !escape.containsMatchIn(text))
-                        verifyReader(u, read)
+                        verifyReader(root, u, read)
                         checkingActorRead = false
                     }
                 }
