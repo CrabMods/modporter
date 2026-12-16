@@ -285,6 +285,7 @@ internal object Forge1192BlockPosContaining : Pass {
                         val method = directCoordinateMethod(call)
                         if (!directTriple(call, method)) {
                             val host = directBridgeOwner(unit, method, before, helper)
+                                ?: particleAxisOwner(projectDir, unit, method, call, names, before)
                             if (host == null) {
                                 unbound += RuleRefusal(id, file, line,
                                     "Cannot preserve three-double inference and evaluation order in this scope")
@@ -403,6 +404,40 @@ internal object Forge1192BlockPosContaining : Pass {
             }
         }
         return wide
+    }
+
+    // A current particle's coordinates are mutable protected doubles. Keep
+    // their actual encounter order and finish every read before BlockPos is
+    // initialized. The caller has already proved the explicit particle import
+    // and ruled out an authored TextureSheetParticle or shadowed BlockPos.
+    private fun particleAxisOwner(
+        root: Path, unit: CompilationUnit, method: MethodDeclaration?, call: MethodCallExpr,
+        names: Set<String>, before: String,
+    ): ClassOrInterfaceDeclaration? {
+        val host = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
+        if (method == null || method.isStatic || method.parentNode.orElse(null) !== host ||
+            host.isInterface || host.extendedTypes.singleOrNull()?.asString() != "TextureSheetParticle" ||
+            host.implementedTypes.isNotEmpty() || host.typeParameters.isNotEmpty() || helper in before ||
+            unit.imports.any { it.isAsterisk || it.isStatic || it.name.identifier == "Override" } ||
+            "Override" in names || unit.findAll(AnnotationExpr::class.java).any {
+                !it.isMarkerAnnotationExpr || it.nameAsString != "Override" ||
+                    it.parentNode.orElse(null) !is MethodDeclaration
+            }) return null
+        val axes = setOf("x", "y", "z")
+        if (host.fields.any { f -> f.variables.any { it.nameAsString in axes } }) return null
+        for (arg in call.arguments) {
+            if (!arg.isFieldAccessExpr) return null
+            val field = arg.asFieldAccessExpr()
+            val self = field.scope as? ThisExpr ?: return null
+            if (self.typeName.isPresent || field.typeArguments.isPresent || field.nameAsString !in axes) return null
+        }
+        val pkg = unit.packageDeclaration.orElse(null)?.nameAsString ?: return null
+        return host.takeIf {
+            Forge1192NativeOwnerCensus.conflict(root, setOf(
+                "net.minecraft.client.particle.SingleQuadParticle", "net.minecraft.client.particle.Particle",
+                "java.lang.Override", "$pkg.Override",
+            )) == null
+        }
     }
 
     // A direct method's own class is already active. Do not move a

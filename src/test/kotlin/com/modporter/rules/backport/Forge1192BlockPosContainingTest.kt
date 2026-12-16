@@ -704,4 +704,108 @@ class Forge1192BlockPosContainingTest {
         assertEquals(1, dry.changes.size)
         assertEquals(before.replace("BlockPos.containing(x,", "new BlockPos(x,"), f.readText())
     }
+
+    private val dust = """
+        package example;
+        import net.minecraft.client.particle.TextureSheetParticle;
+        import net.minecraft.core.BlockPos;
+        abstract class Dust extends TextureSheetParticle {
+            Dust(net.minecraft.client.multiplayer.ClientLevel scene) { super(scene, 0D, 1D, 2D); }
+            @Override public void tick() {
+                BlockPos mark = BlockPos.containing(this.x, this.y, this.z);
+            }
+        }
+    """.trimIndent()
+
+    private fun particleProbe(source: String, allow: Boolean, expected: Int = 1) {
+        val f = add("Dust", source)
+        val dry = rule.analyze(project)
+        assertEquals(source, f.readText())
+        assertTrue(dry.errors.isEmpty())
+        assertEquals(dry, rule.apply(project))
+        if (allow) {
+            assertTrue(dry.refusals.isEmpty(), dry.toString())
+            assertEquals(expected, dry.changeCount)
+            val out = source.replace("BlockPos.containing(", "modporterFloorCoordinates(").removeSuffix("}") +
+                "\n    private static BlockPos modporterFloorCoordinates(double x, double y, double z) {\n" +
+                "        return new BlockPos(x, y, z);\n    }\n}"
+            assertEquals(out, f.readText())
+            assertEquals(0, rule.apply(project).changeCount)
+        } else {
+            assertEquals(0, dry.changeCount)
+            assertEquals("forge1192-blockpos-containing", dry.refusals.single().ruleId)
+            assertEquals(source, f.readText())
+        }
+    }
+
+    @Test fun mutableParticleReadsStayBeforeAllocation() = particleProbe(dust, true)
+
+    @Test fun preserveRepeatedOrPermutedAxesAndInternalTrivia() {
+        particleProbe(dust.replace("this.x, this.y, this.z", "this.z, this /* x */ .x, this.z"), true)
+    }
+
+    @Test fun axesShareOneHostMethodInSourceOrder() {
+        val next = "BlockPos other = BlockPos.containing(this.y, this.z, this.x);"
+        particleProbe(dust.replace("BlockPos mark", next + "\n        BlockPos mark"), true, 2)
+    }
+
+    @Test fun anExplicitFieldStillWinsOverMethodLocalsAndUnrelatedNestedFields() {
+        val source = dust.replace("BlockPos mark", "int x = 1; BlockPos mark")
+            .replace("    @Override", "    static class Image { double y; }\n    @Override")
+        particleProbe(source, true)
+    }
+
+    @Test fun allowAnInstanceReturnWithoutAnAnnotation() {
+        particleProbe(dust.replace("@Override public void tick()", "BlockPos mark()")
+            .replace("BlockPos mark = ", "return "), true)
+    }
+
+    @Test fun neverGuessAlternateObjectOrCoordinateComputations() {
+        for (slot in listOf("this.x++", "super.x", "Dust.this.x", "this.x + 1", "x", "this.xo", "getX()"))
+            particleProbe(dust.replace("this.x", slot), false)
+    }
+
+    @Test fun requireAnOrdinaryCurrentInstanceMethod() {
+        particleProbe(dust.replace("BlockPos mark = ", "java.util.function.Supplier<BlockPos> s = () -> "), false)
+        particleProbe(dust.replace("@Override public void tick()", "static void tick()"), false)
+        particleProbe(dust.replace("@Override", "@Deprecated"), false)
+        particleProbe(dust.replace("class Dust", "class Dust<T>"), false)
+    }
+
+    @Test fun aHiddenFieldOrExistingOverloadPreventsTheBridge() {
+        for (slot in listOf("double y;", "int w, z;", "void modporterFloorCoordinates() {}"))
+            particleProbe(dust.replace("    @Override", "    $slot\n    @Override"), false)
+    }
+
+    @Test fun refuseImportedLookalikesAndStaticWildcardsForTheNewScope() {
+        for (slot in listOf("import foreign.Override;", "import java.util.*;", "import static java.lang.Math.sin;"))
+            particleProbe(dust.replace("abstract class", "$slot\nabstract class"), false)
+    }
+
+    @Test fun erasedProjectParentsOrLocalMarkerAreNotAnSdkWitness() {
+        for (peer in listOf("package net.minecraft.client.particle; class Particle {}",
+            "package net.minecraft.client.particle; class SingleQuadParticle {}",
+            "package example; @interface Override {}")) {
+            val q = extra(peer)
+            particleProbe(dust, false)
+            assertEquals(peer, q.readText())
+        }
+    }
+
+    @Test fun aPositionReadDoesNotInheritCoordinatePermission() {
+        val source = dust.replace("this.x, this.y, this.z", "point()")
+        particleProbe(source, false)
+    }
+
+    @Test fun keepMixedDirectCoordinatesAndTheRemainingRefusal() {
+        val source = dust.replace("BlockPos mark", "BlockPos open = BlockPos.containing(this.x++, 1, 2);\n        BlockPos mark")
+        val f = add("Dust", source)
+        val dry = rule.analyze(project)
+        assertEquals(source, f.readText())
+        assertEquals(1, dry.changeCount)
+        assertEquals("forge1192-blockpos-containing", dry.refusals.single().ruleId)
+        assertEquals(dry, rule.apply(project))
+        assertContains(f.readText(), "BlockPos open = BlockPos.containing(this.x++, 1, 2);")
+        assertContains(f.readText(), "BlockPos mark = modporterFloorCoordinates(this.x, this.y, this.z);")
+    }
 }
