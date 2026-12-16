@@ -53,6 +53,7 @@ class Forge1201To1192RulePackProvider : RulePackProvider {
         Forge1192WorldCallDiagnostics,
         Forge1192PoseMatrixFlow,
         Forge1192StageMatrixFlow,
-        Forge1192ItemStackCopy
+        Forge1192ItemStackCopy,
+        Forge1192SoundFactories
     )
 }
