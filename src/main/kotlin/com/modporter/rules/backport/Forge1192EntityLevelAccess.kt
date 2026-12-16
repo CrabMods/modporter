@@ -1283,12 +1283,100 @@ internal object Forge1192EntityLevelAccess : Pass {
         return declarations == 1 && implementations > 0
     }
 
+    // A same-spelled declaration need not be a virtual Entity slot. Never
+    // use it to infer a receiver: this only excludes a proven non-override
+    // from the project-wide conflict check. In particular, do not skip
+    // checking the other members of the declaring class or its siblings.
+    private fun disjointGetter(unit: CompilationUnit, slot: MethodDeclaration): Boolean {
+        if (slot.nameAsString != "getLevel" || !slot.isPublic || slot.body.isEmpty || slot.type.isVoidType ||
+            slot.receiverParameter.isPresent || slot.typeParameters.isNotEmpty() ||
+            slot.thrownExceptions.isNotEmpty() || hasMixin(unit)) return false
+        val top = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
+        val host = slot.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return false
+        if (top.isInterface || top.annotations.isNotEmpty() || host.isInterface ||
+            host.extendedTypes.isNotEmpty() || host.typeParameters.isNotEmpty() ||
+            host.annotations.isNotEmpty()) return false
+        // Static methods on a plain top-level holder never override a getter.
+        if (slot.isStatic) return host === top && host.implementedTypes.isEmpty() &&
+            slot.modifiers.size == 2 && slot.annotations.isEmpty()
+        // No superclass, no enclosing instance, and a primitive result.
+        // The identity of the implemented interface is NOT a type witness.
+        return host.parentNode.orElse(null) === top && host.isPrivate && host.isStatic &&
+            host.implementedTypes.size == 1 && host.modifiers.size == 2 &&
+            slot.type.asString() == "int" && slot.modifiers.size == 1 &&
+            slot.annotations.size <= 1 && slot.annotations.all {
+                it is MarkerAnnotationExpr && it.nameAsString in setOf("Override", "java.lang.Override")
+            }
+    }
+
+    private const val MODELS = "net.minecraft.client.model"
+    private val modelTargets = setOf("$MODELS.PlayerModel", "$MODELS.HumanoidModel")
+    private val modelImports = setOf(
+        "$MODELS.AgeableListModel", LIVING_ENTITY, "$MIXIN.Mixin",
+        "$MIXIN.injection.Inject", "$MIXIN.injection.At", CALLBACK,
+    )
+    private val modelOwners = modelTargets + modelImports + setOf(
+        "$MODELS.EntityModel", "$MODELS.Model", "$MODELS.ArmedModel", "$MODELS.HeadedModel",
+        "$MIXIN.Shadow", "java.lang.Object",
+    )
+
+    // REMAP precedes selector parsing: stripping '*' and accepting any
+    // non-world spelling is not proof. A literal model target confines the
+    // lookup to its methods even with a remapped overload selector. Both
+    // named hierarchies terminate at Model -> Object, not Entity. Do not
+    // rewrite this unit or claim its injection is valid at runtime.
+    private fun modelOverload(unit: CompilationUnit): Boolean {
+        val type = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
+        if (type.isInterface || !type.isAbstract || !type.isPublic || type.implementedTypes.isNotEmpty() ||
+            unit.imports.any { it.isStatic || it.isAsterisk } ||
+            unit.findAll(TypeDeclaration::class.java).size != 1 ||
+            unit.findAll(ObjectCreationExpr::class.java).any(::anonymousBoundary)) return false
+        val mixin = type.annotations.singleOrNull() as? SingleMemberAnnotationExpr ?: return false
+        val literal = mixin.memberValue as? ClassExpr ?: return false
+        if (mixin.nameAsString != "Mixin" || modelTargets.none {
+                literal.type.asString() == it.substringAfterLast('.') && singleType(unit, it)
+            } || !modelImports.all { singleType(unit, it) }) return false
+        val param = type.typeParameters.singleOrNull() ?: return false
+        val name = param.nameAsString
+        if (modelOwners.any { it.substringAfterLast('.') in setOf(name, type.nameAsString) } ||
+            param.typeBound.singleOrNull()?.asString() != "LivingEntity" ||
+            type.extendedTypes.singleOrNull()?.asString() != "AgeableListModel<$name>") return false
+        val hook = type.methods.singleOrNull() ?: return false
+        if (!hook.isPrivate || hook.modifiers.size != 1 || hook.body.isEmpty || !hook.type.isVoidType ||
+            hook.receiverParameter.isPresent || hook.typeParameters.isNotEmpty() || hook.thrownExceptions.isNotEmpty() ||
+            hook.nameAsString.substringAfterLast('$') in worldSlots ||
+            hook.parameters.any { it.isVarArgs } ||
+            hook.parameters.map { it.type.asString() } !=
+                listOf(name, "float", "float", "float", "float", "float", "CallbackInfo")) return false
+        val inject = hook.annotations.singleOrNull() as? NormalAnnotationExpr ?: return false
+        if (inject.nameAsString != "Inject" || inject.pairs.size != 2) return false
+        val pairs = inject.pairs.associate { it.nameAsString to it.value }
+        if ((pairs["method"] as? StringLiteralExpr)?.asString() != "setupAnim*") return false
+        val at = pairs["at"] as? SingleMemberAnnotationExpr ?: return false
+        val point = (at.memberValue as? StringLiteralExpr)?.asString()
+        if (at.nameAsString != "At" || point !in setOf("HEAD", "RETURN")) return false
+        if (type.members.size != type.fields.size + 1 ||
+            unit.findAll(AnnotationExpr::class.java).size != type.fields.size + 3) return false
+        for (field in type.fields) {
+            val marker = field.annotations.singleOrNull() as? MarkerAnnotationExpr ?: return false
+            if (!field.isPrivate || field.isStatic || marker.nameAsString != "Shadow" ||
+                !singleType(unit, "$MIXIN.Shadow") ||
+                field.variables.singleOrNull()?.initializer?.isEmpty != true) return false
+        }
+        return unit.findAll(MethodCallExpr::class.java).none { it.nameAsString in worldSlots } &&
+            unit.findAll(MethodReferenceExpr::class.java).none { it.identifier in worldSlots }
+    }
+
     private fun graphConflict(
-        graph: Map<Path, String>, main: Path, parser: JavaParser,
+        graph: Map<Path, String>, root: Path, parser: JavaParser,
         nested: Forge1192JavaSources.CoordinateWitness?, checkBlockScopes: Boolean,
     ): String? {
         // A conventional BlockEntity host needs exactly the same negative
         // declaration and dispatch witness as the nested build before any write.
+        val main = root.resolve("src/main/java")
+        val blockedModelOwner by lazy(LazyThreadSafetyMode.NONE) {
+            Forge1192NativeOwnerCensus.conflict(root, modelOwners) != null
+        }
         val checkAllSlots = nested != null || checkBlockScopes
         val declared = mutableSetOf<String>()
         var contract: String? = null
@@ -1311,6 +1399,7 @@ internal object Forge1192EntityLevelAccess : Pass {
                     }
                     for (method in unit.findAll(MethodDeclaration::class.java)) {
                         if (method.parameters.isNotEmpty() || method.nameAsString !in worldSlots) continue
+                        if (nested == null && disjointGetter(unit, method)) continue
                         val claim = worldContract(unit, method)
                         if (claim == null || contract != null)
                             return "unresolved world accessor declaration in $file"
@@ -1318,7 +1407,9 @@ internal object Forge1192EntityLevelAccess : Pass {
                     }
                 }
             }
-            if (hasMixin(unit) && unprovedSlot(unit)) return "unresolved mixin world accessor in $file"
+            if (hasMixin(unit) && unprovedSlot(unit) &&
+                (nested != null || !modelOverload(unit) || blockedModelOwner))
+                return "unresolved mixin world accessor in $file"
         }
         if (contract != null && !blockOnly(graph, parser, contract))
             return "unproved world accessor implementor for $contract"
@@ -1564,7 +1655,7 @@ internal object Forge1192EntityLevelAccess : Pass {
             // the same path. Both conditions still hold the entire graph.
             else Forge1192NativeOwnerCensus.conflict(projectDir, checkedParents + eventTypes + "java.lang.Record",
                 dispatchRoots, setOf("level", "getLevel"), closedJavaTree = false, openNativeFamily = openNativeFamily)
-                ?: graphConflict(graph, main, parser, nested,
+                ?: graphConflict(graph, projectDir, parser, nested,
                     checkBlockScopes || menuScopes.isNotEmpty() || livingScopes.isNotEmpty() || checkChildren)
             if (conflict != null) {
                 val first = changes.first()

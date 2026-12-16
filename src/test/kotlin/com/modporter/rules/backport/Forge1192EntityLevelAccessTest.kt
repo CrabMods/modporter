@@ -2573,4 +2573,146 @@ class Forge1192EntityLevelAccessTest {
         witnessedPeer()
         unchangedMember(bagRead)
     }
+
+    private val staticLocator = """
+        package example;
+        import net.minecraft.world.level.Level;
+        public class Locator {
+            public static Level getLevel() { return null; }
+        }
+    """.trimIndent()
+
+    private val scaleEntries = """
+        package example;
+        public class Scale {
+            interface Metric { int grade(); }
+            private static class Steps implements Metric {
+                public int getLevel() { return 8; }
+                @Override public int grade() { return getLevel(); }
+            }
+        }
+    """.trimIndent()
+
+    private val modelObserver = """
+        package example;
+        import net.minecraft.client.model.PlayerModel;
+        import net.minecraft.client.model.AgeableListModel;
+        import net.minecraft.world.entity.LivingEntity;
+        import org.spongepowered.asm.mixin.Mixin;
+        import org.spongepowered.asm.mixin.Shadow;
+        import org.spongepowered.asm.mixin.injection.Inject;
+        import org.spongepowered.asm.mixin.injection.At;
+        import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+        @Mixin(PlayerModel.class)
+        public abstract class Observer<T extends LivingEntity> extends AgeableListModel<T> {
+            @Inject(method = "setupAnim*", at = @At("RETURN"))
+            private void track(T actor, float a, float b, float c, float d, float e, CallbackInfo result) {}
+        }
+    """.trimIndent()
+
+    private fun besideMenu(peer: String, text: String, accepted: Boolean) {
+        val file = source(peer, text)
+        val original = file.readText()
+        inspectMenu(bagRead, if (accepted) 1 else 0)
+        assertEquals(original, file.readText())
+    }
+
+    @Test fun aStaticGetterDoesNotOverrideTheWorldSlot() {
+        besideMenu("Locator", staticLocator, true)
+        besideMenu("Locator", staticLocator.replace("Level getLevel", "Object getLevel"), true)
+    }
+
+    @Test fun aMemberClassWithAnIntResultCannotProvideTheWorldGetter() =
+        besideMenu("Scale", scaleEntries, true)
+
+    @Test fun modelInjectionSelectsASeparateClassEvenForOverloads() {
+        besideMenu("Observer", modelObserver, true)
+        besideMenu("Observer", modelObserver.replace("PlayerModel", "HumanoidModel"), true)
+    }
+
+    @Test fun aPrivateShadowFieldDoesNotSelectAVirtualAccessor() =
+        besideMenu("Observer", modelObserver.replace("@Inject", "@Shadow private boolean slim; @Inject"), true)
+
+    @Test fun unrelatedDeclarationsRemainInTheirOwnUnits() {
+        val staticPeer = source("Locator", staticLocator)
+        val member = source("Scale", scaleEntries)
+        besideMenu("Observer", modelObserver, true)
+        assertEquals(staticLocator, staticPeer.readText())
+        assertEquals(scaleEntries, member.readText())
+    }
+
+    @Test fun thisNeverAuthorizesAnOrdinaryInstanceGetter() =
+        besideMenu("Locator", staticLocator.replace("public static", "public"), false)
+
+    @Test fun anUnresolvedSuperclassCannotBorrowTheStaticProof() =
+        besideMenu("Locator", staticLocator.replace("class Locator", "class Locator extends Parent"), false)
+
+    @Test fun anAnnotatedOrInjectedHolderStillNeedsItsOwnProof() {
+        besideMenu("Locator", staticLocator.replace("public static", "@Renamed public static"), false)
+        besideMenu("Locator", staticLocator.replace("public class", "@Mixin(Object.class) public class"), false)
+    }
+
+    @Test fun aMemberClassRequiresBothIsolationAndAPrimitiveSlot() {
+        for (bad in listOf(
+            scaleEntries.replace("private static", "private"),
+            scaleEntries.replace("int getLevel", "Integer getLevel"),
+            scaleEntries.replace("Steps implements", "Steps extends Base implements"),
+            scaleEntries.replace("int getLevel", "int level"),
+        )) besideMenu("Scale", bad, false)
+    }
+
+    @Test fun theModelTargetMustBeOneExactClassLiteral() {
+        for (bad in listOf(
+            modelObserver.replace("PlayerModel.class", "LivingEntity.class"),
+            modelObserver.replace("PlayerModel.class", "{PlayerModel.class, LivingEntity.class}"),
+            modelObserver.replace("PlayerModel.class", "targets = \"some.Model\""),
+            modelObserver.replace("net.minecraft.client.model.PlayerModel;", "other.PlayerModel;"),
+            modelObserver.replace("org.spongepowered.asm.mixin.Mixin;", "other.Mixin;"),
+        )) besideMenu("Observer", bad, false)
+    }
+
+    @Test fun aQuantifierDoesNotAuthorizeAnArbitraryMethodSelector() {
+        for (name in listOf("getLevel*", "level*", "m_9236_*", "*", "other*", "setupAnim**", "@custom*"))
+            besideMenu("Observer", modelObserver.replace("setupAnim*", name), false)
+    }
+
+    @Test fun anArrayOrRemappingOptionStaysClosed() {
+        besideMenu("Observer", modelObserver.replace("\"setupAnim*\"", "{\"setupAnim*\"}"), false)
+        besideMenu("Observer", modelObserver.replace("@Inject(", "@Inject(remap = false, "), false)
+    }
+
+    @Test fun anAliasedShadowIsNotAnOrdinaryMarker() =
+        besideMenu("Observer", modelObserver.replace("@Inject",
+            "@Shadow(aliases = \"getLevel\") private boolean slim; @Inject"), false)
+
+    @Test fun aReceiverInTheHookCannotInheritTheModelOnlyProof() =
+        besideMenu("Observer", modelObserver.replace("result) {}", "result) { actor.level(); }"), false)
+
+    @Test fun aMaskedModelInAnotherSourceSetRejectsTheGraph() {
+        val file = dir.resolve("src/test/java/net/minecraft/client/model/Other.java")
+        file.parent.createDirectories()
+        file.writeText("package net.minecraft.client.model; class PlayerModel {}")
+        besideMenu("Observer", modelObserver, false)
+        assertEquals("package net.minecraft.client.model; class PlayerModel {}", file.readText())
+    }
+
+    @Test fun inheritedTypesAndPartialBindingsDoNotSupplyAModel() {
+        besideMenu("Observer", modelObserver.replace("extends AgeableListModel<T>", "extends Local<T>"), false)
+        besideMenu("Observer", modelObserver.replace("Observer<T extends", "Observer<Mixin, T extends"), false)
+        besideMenu("Observer", modelObserver.replace("CallbackInfo result", "Object result"), false)
+    }
+
+    @Test fun aSecondConflictingDeclarationStillRejectsTheWholePlan() {
+        source("Locator", staticLocator)
+        source("Scale", scaleEntries)
+        source("Collision", "package example; class Collision { Object getLevel() { return null; } }")
+        besideMenu("Observer", modelObserver, false)
+    }
+
+    @Test fun nestedGraphsDoNotInheritTheConventionalHolderException() {
+        val peer = witnessedPeer()
+        val main = source("Reader", plainParameter)
+        val other = source("Locator", staticLocator)
+        heldNested(main, peer, other)
+    }
 }
