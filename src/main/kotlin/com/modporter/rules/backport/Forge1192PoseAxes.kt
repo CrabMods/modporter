@@ -21,6 +21,7 @@ import com.github.javaparser.ast.expr.SimpleName
 import com.github.javaparser.ast.expr.TypePatternExpr
 import com.github.javaparser.ast.expr.UnaryExpr
 import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
@@ -344,9 +345,55 @@ internal object Forge1192PoseAxes : Pass {
 
     private fun errorShape(): Nothing = throw IllegalArgumentException("unsupported pose contract")
 
+    // Discover owners from parsed declarations and uses, not literal spellings in
+    // prose. Discovery is not authorization: a wildcard, static import or fully
+    // qualified use must still pass the same explicit-import plan as every peer.
+    private fun spelling(value: String) = value.filterNot(Character::isIdentifierIgnorable)
+
+    private fun usesOwner(unit: CompilationUnit, owner: String): Boolean {
+        val simple = owner.substringAfterLast('.')
+        val pkg = owner.substringBeforeLast('.')
+        if (unit.imports.any {
+                val imported = spelling(it.nameAsString)
+                imported == owner || it.isStatic && imported.startsWith("$owner.")
+            }) return true
+        if (unit.findAll(ClassOrInterfaceType::class.java).any { spelling(it.nameWithScope) == owner }) return true
+        for (access in unit.findAll(FieldAccessExpr::class.java)) {
+            if (spelling(access.nameAsString) != simple) continue
+            var scope = access.scope
+            var prefix = pkg
+            while (scope.isFieldAccessExpr && '.' in prefix) {
+                val part = scope.asFieldAccessExpr()
+                if (spelling(part.nameAsString) != prefix.substringAfterLast('.')) break
+                prefix = prefix.substringBeforeLast('.')
+                scope = part.scope
+            }
+            if (scope.isNameExpr && spelling(scope.asNameExpr().nameAsString) == prefix) return true
+        }
+        // A single-type import takes precedence over a package on-demand import.
+        if (unit.imports.any { !it.isAsterisk && spelling(it.name.identifier) == simple }) return false
+        val declared = unit.packageDeclaration.orElse(null)?.nameAsString.orEmpty()
+        if (spelling(declared) != pkg &&
+            unit.imports.none { !it.isStatic && it.isAsterisk && spelling(it.nameAsString) == pkg }) return false
+        return unit.findAll(SimpleName::class.java).any { spelling(it.identifier) == simple }
+    }
+
     private fun run(root: Path, write: Boolean): PassResult {
-        val candidates = Forge1192JavaSources.readSources(root).filterValues {
-            AXIS in it && POSE in it && "mulPose" in it
+        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17)
+            .setTabSize(1).setPreprocessUnicodeEscapes(true))
+        val inspected = mutableMapOf<Path, CompilationUnit>()
+        val candidates = Forge1192JavaSources.readSources(root).filter { (file, code) ->
+            val possible = "Axis" in code && "PoseStack" in code && "mulPose" in code
+            if (!possible && "\\u" !in code && code.none(Character::isIdentifierIgnorable)) return@filter false
+            val parsed = parser.parse(code)
+            if (!parsed.isSuccessful || parsed.result.isEmpty) return@filter possible
+            val unit = parsed.result.get()
+            if (!usesOwner(unit, AXIS) || !usesOwner(unit, POSE)) return@filter false
+            if (!possible && unit.findAll(SimpleName::class.java).none { spelling(it.identifier) == "mulPose" } &&
+                unit.findAll(MethodReferenceExpr::class.java).none { spelling(it.identifier) == "mulPose" })
+                return@filter false
+            inspected[file] = unit
+            true
         }
         if (candidates.isEmpty()) return PassResult(name, emptyList())
         var current = candidates.keys.first()
@@ -357,17 +404,17 @@ internal object Forge1192PoseAxes : Pass {
         val nested = if (conventional == null) Forge1192JavaSources.coordinateWitness(root) else null
         val graph = conventional ?: nested?.java ?: return held("Open pose source graph")
         if (candidates.any { (file, code) -> graph[file] != code }) return held("Stale pose input")
-        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17)
-            .setTabSize(1).setPreprocessUnicodeEscapes(true))
         val changes = mutableListOf<Change>()
         val updated = linkedMapOf<Path, String>()
         // A deferred reference can expose the same mutable arithmetic settings as a call.
         val settings = setOf("setProperty", "setProperties", "getProperties")
         for ((file, code) in graph) {
             current = file
-            val parsed = parser.parse(code)
-            if (!parsed.isSuccessful || parsed.result.isEmpty) return held("Unproved pose peer")
-            val unit = parsed.result.get()
+            val unit = inspected[file] ?: run {
+                val parsed = parser.parse(code)
+                if (!parsed.isSuccessful || parsed.result.isEmpty) return held("Unproved pose peer")
+                parsed.result.get()
+            }
             if (unit.findAll(MethodCallExpr::class.java).any { it.nameAsString in settings } ||
                 unit.findAll(MethodReferenceExpr::class.java).any { it.identifier in settings })
                 return held("Non-stock source arithmetic")

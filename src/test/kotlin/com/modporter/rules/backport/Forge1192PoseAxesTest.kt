@@ -426,4 +426,98 @@ class Forge1192PoseAxesTest {
         held(shifted("Math.sin(degrees) + 1D, 0, 0"))
         held(shifted("(drift + 1F) + degrees, 0, 0"))
     }
+
+    private fun spaced(input: String, stackImport: String = "com.mojang.blaze3d.vertex.PoseStack") {
+        val file = write(input)
+        val dry = pass.analyze(root)
+        assertEquals(7, dry.changeCount, dry.toString())
+        assertEquals(input, file.readText())
+        assertEquals(dry, pass.apply(root))
+        val out = file.readText()
+        assertTrue("import $stackImport;" in out)
+        assertFalse("com.mojang.math" in out || "mulPose(" in out)
+        assertEquals(1, out.split("degrees++").size - 1)
+        assertEquals(2, out.split("mpPoseFrame.rotate(").size - 1)
+        assertEquals(0, pass.analyze(root).changeCount)
+    }
+
+    @Test fun whitespaceBetweenAxisNameSegmentsDoesNotHideTheTransform() {
+        spaced(body.replace("com.mojang.math.Axis", "com . mojang.math . Axis"))
+    }
+
+    @Test fun keepsTheActualPoseStackImportSpelling() {
+        val stack = "com.mojang.blaze3d.vertex . PoseStack"
+        spaced(body.replace("com.mojang.blaze3d.vertex.PoseStack", stack), stack)
+    }
+
+    @Test fun foldedImportsDoNotShiftEditsInTheMethod() {
+        val stack = "com.mojang.blaze3d.\r\n    vertex.PoseStack"
+        spaced(body.replace("com.mojang.blaze3d.vertex.PoseStack", stack)
+            .replace("com.mojang.math.Axis", "com.mojang.\r\n    math.Axis"), stack)
+    }
+
+    @Test fun commentsInAnImportThatWouldBeRemovedHoldTheFamily() {
+        held(body.replace("math.Axis", "math./*chosen*/Axis"))
+        held(body.replace("math.Axis", "math.// keep the source\nAxis"))
+    }
+
+    @Test fun wildcardCandidatesCannotBeLeftBehindByASiblingEdit() {
+        held(body.replace("math.Axis;", "math.*;"))
+        held(body.replace("vertex.PoseStack;", "vertex.*;"))
+        held(body.replace("math.Axis;", "math.*;").replace("vertex.PoseStack;", "vertex.*;"))
+    }
+
+    @Test fun observesStaticAxisImportsWithoutTreatingThemAsTypedBindings() {
+        held(body.replace("import com.mojang.math.Axis;", "import static com.mojang.math.Axis.*;")
+            .replace("Axis.ZN", "ZN").replace("Axis.XP", "XP"))
+        held(body.replace("import com.mojang.math.Axis;", "import static com.mojang.math.Axis.XP;")
+            .replace("Axis.ZN", "XP").replace("Axis.XP.rotation(", "XP.rotation("))
+    }
+
+    @Test fun qualifiedAxisAndStackPathsCannotBeSilentlySkipped() {
+        held(body.replace("import com.mojang.math.Axis;", "").replace("Axis.", "com.mojang . math.Axis."))
+        held(body.replace("import com.mojang.blaze3d.vertex.PoseStack;", "")
+            .replace("PoseStack pose", "com.mojang.blaze3d.vertex . PoseStack pose"))
+    }
+
+    @Test fun alreadyUnsupportedOperationsHoldEvenWhenTheImportIsSplit() {
+        held(body.replace("math.Axis", "math . Axis").replace("pose.popPose();", "pose.last(); pose.popPose();"))
+    }
+
+    @Test fun escapedNamesStillRequireTheOriginalSourceRangeProof() {
+        held(body.replace("math.Axis", "math." + "\\" + "u0041xis"))
+        held(body.replace("mulPose", "mul" + "\\" + "u0050ose"))
+    }
+
+    private val prose = "com.mojang.math.Axis and com.mojang.blaze3d.vertex.PoseStack with mulPose"
+    private fun noCandidate(text: String) {
+        val file = write(text)
+        val dry = pass.analyze(root)
+        assertTrue(dry.refusals.isEmpty(), dry.toString())
+        assertEquals(0, dry.changeCount)
+        assertEquals(dry, pass.apply(root))
+        assertEquals(text, file.readText())
+    }
+
+    @Test fun proseDoesNotDeclareEitherNativeOwner() {
+        noCandidate("package proof;\n/** $prose */\npublic final class Orbit {}")
+        noCandidate("package proof;\npublic final class Orbit { static final String NAME = \"$prose\"; }")
+    }
+
+    @Test fun sameNamedProjectCallsAndAClassCommentAreNotNativeImports() {
+        noCandidate("// $prose\n" + body.replace("com.mojang.math.Axis", "local.Axis")
+            .replace("com.mojang.blaze3d.vertex.PoseStack", "local.PoseStack"))
+    }
+
+    @Test fun explicitProjectOwnerWinsOverAnOnDemandPackage() {
+        noCandidate(body.replace("com.mojang.math.Axis;", "com.mojang.math.*;\nimport local.Axis;"))
+        noCandidate(body.replace("vertex.PoseStack;", "vertex.*;\nimport local.PoseStack;"))
+    }
+
+    @Test fun aCommentInAPeerCannotSuppressAnActualCandidate() {
+        val peer = "package proof;\n/** $prose */\npublic class Other {}"
+        val other = write(peer, "Other")
+        spaced(body)
+        assertEquals(peer, other.readText())
+    }
 }
