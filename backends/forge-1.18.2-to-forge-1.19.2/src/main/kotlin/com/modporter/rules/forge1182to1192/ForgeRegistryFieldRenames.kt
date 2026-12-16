@@ -130,8 +130,9 @@ internal class ForgeRegistryFieldRenames private constructor(
         val skipped = mutableListOf<String>()
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17).setTabSize(1))
         // A declared type or package may bind even when its source spelling differs.
+        val ownerCounts = mutableMapOf<String, Int>()
         val owners by lazy {
-            sourceDeclaredOwners(project, java)?.mapTo(mutableSetOf()) { it.javaLookupKey() }
+            sourceDeclaredOwnersWithCounts(project, java, ownerCounts)?.mapTo(mutableSetOf()) { it.javaLookupKey() }
         }
         Files.walk(java).use { files ->
             for (file in files.sorted().toList()) {
@@ -172,7 +173,7 @@ internal class ForgeRegistryFieldRenames private constructor(
                             if (readers) RegisterSource.READER else RegisterSource.FIELD
                         else -> continue
                     }
-                    val plan = qualifiedFields(unit, owners, file, text, source)
+                    val plan = qualifiedFields(unit, owners, file, text, source, java, parser, ownerCounts)
                     if (plan == null) {
                         val reason = if (readers || mixedReaders) "unproved qualified Forge registry reader group"
                             else "unproved qualified DeferredRegister field group"
@@ -611,6 +612,7 @@ internal class ForgeRegistryFieldRenames private constructor(
     /** Prove a complete field group of one kind: active handles or nested registry keys, never both. */
     private fun qualifiedFields(
         unit: CompilationUnit, owners: Set<String>?, file: Path, text: String, source: RegisterSource,
+        java: Path, parser: JavaParser, ownerCounts: Map<String, Int>,
     ): Pair<String, List<Change>>? {
         if (owners == null || sourceOwnsQualifiedType(owners, "$registry.Keys") ||
             unit.imports.any { it.isStatic || it.isAsterisk } ||
@@ -625,13 +627,141 @@ internal class ForgeRegistryFieldRenames private constructor(
                 sourceOwnsQualifiedType(owners, "net.minecraft.resources.ResourceLocation"))) return null
         val handles = if (source == RegisterSource.READER || source == RegisterSource.MIXED_READERS)
             catalogReaders(unit, owner, owners, source == RegisterSource.MIXED_READERS) ?: return null
-        else deferredHandles(unit, owner, owners, source) ?: return null
+        else deferredHandles(unit, owner, owners, source)
+            ?: (if (source == RegisterSource.FIELD) menuRegistrar(unit, owner, owners, java, text, parser, ownerCounts) else null)
+            ?: return null
         val moves = when (source) {
             RegisterSource.KEY -> registerKeys
             RegisterSource.MIXED_FIELDS, RegisterSource.MIXED_READERS -> mixedFields
             else -> registerFields
         }
         return renameTokens(handles.map { it to it.identifier }, moves, file, text)
+    }
+
+    /**
+     * One stock menu registry argument in a typed registrar with a private
+     * forwarding helper. Keep its namespace, generic factory and all callers.
+     */
+    private fun menuRegistrar(
+        unit: CompilationUnit, owner: ClassOrInterfaceDeclaration, owners: Set<String>,
+        java: Path, text: String, parser: JavaParser, ownerCounts: Map<String, Int>,
+    ): List<SimpleName>? {
+        fun stock(name: String): Boolean {
+            val simple = name.substringAfterLast('.')
+            return !sourceOwnsQualifiedType(owners, name) &&
+                unit.imports.singleOrNull { it.name.identifier.javaLookupKey() == simple }?.nameAsString == name &&
+                unambiguousRoot(unit, text, owners, simple, false)
+        }
+        val menu = "net.minecraft.world.inventory.MenuType"
+        val abstractMenu = "net.minecraft.world.inventory.AbstractContainerMenu"
+        val deferred = "net.minecraftforge.registries.DeferredRegister"
+        if (!listOf(registry, registryObject, menu, abstractMenu, deferred).all(::stock) ||
+            owner.typeParameters.isNotEmpty() || owner.members.size != owner.fields.size + 1) return null
+        val method = owner.methods.singleOrNull() ?: return null
+        if (!method.isPrivate || !method.isStatic || method.isNative || method.receiverParameter.isPresent ||
+            method.thrownExceptions.isNotEmpty()) return null
+        val tp = method.typeParameters.singleOrNull() ?: return null
+        val variable = tp.nameAsString
+        if (tp.annotations.isNotEmpty() || tp.typeBound.singleOrNull()?.toString() != "AbstractContainerMenu" ||
+            method.type.toString() != "RegistryObject<MenuType<$variable>>" || method.parameters.size != 2 ||
+            method.parameters.any { it.isVarArgs || it.annotations.isNotEmpty() }) return null
+        val key = method.parameters[0]
+        val factory = method.parameters[1]
+        if (key.type.toString() != "String" || factory.type.toString() != "MenuType.MenuSupplier<$variable>" ||
+            key.nameAsString == factory.nameAsString ||
+            sourceOwnsQualifiedType(owners, "java.lang.String") ||
+            unit.imports.any { it.name.identifier.javaLookupKey() == "String" } ||
+            unit.packageDeclaration.orElse(null)?.nameAsString?.let { "$it.String".javaLookupKey() in owners } == true)
+            return null
+
+        val fields = owner.fields.map { field ->
+            if (!field.isStatic || !field.isFinal || field.isVolatile || field.annotations.isNotEmpty()) return null
+            field.variables.singleOrNull() ?: return null
+        }
+        if (fields.map { it.nameAsString.javaLookupKey() }.toSet().size != fields.size) return null
+        val field = fields.firstOrNull() ?: return null
+        if (field.type.toString() != "DeferredRegister<MenuType<?>>") return null
+        val create = field.initializer.orElse(null) as? MethodCallExpr ?: return null
+        if ((create.scope.orElse(null) as? NameExpr)?.nameAsString != "DeferredRegister" ||
+            create.nameAsString != "create" || create.typeArguments.isPresent || create.arguments.size != 2) return null
+        val old = create.arguments[0] as? FieldAccessExpr ?: return null
+        if ((old.scope as? NameExpr)?.nameAsString != "ForgeRegistries" || old.nameAsString != "CONTAINERS" ||
+            old.typeArguments.isPresent) return null
+        if (unit.findAll(SimpleName::class.java).count { it.identifier.javaLookupKey() == "CONTAINERS" } != 1 ||
+            unit.findAll(SimpleName::class.java).any { it.identifier.javaLookupKey() == "MENU_TYPES" }) return null
+        val ns = create.arguments[1] as? FieldAccessExpr ?: return null
+        if (ns.typeArguments.isPresent) return null
+        val qualifier = (ns.scope as? NameExpr)?.nameAsString ?: return null
+        if (!unambiguousRoot(unit, text, owners, qualifier.javaLookupKey(), false) ||
+            !menuNamespace(unit, owners, java, qualifier, ns.nameAsString, parser, ownerCounts)) return null
+
+        val returns = method.body.orElse(null)?.statements?.singleOrNull() as? ReturnStmt ?: return null
+        val call = returns.expression.orElse(null) as? MethodCallExpr ?: return null
+        if ((call.scope.orElse(null) as? NameExpr)?.nameAsString != field.nameAsString ||
+            key.nameAsString == field.nameAsString || factory.nameAsString == field.nameAsString ||
+            call.nameAsString != "register" || call.typeArguments.isPresent || call.arguments.size != 2 ||
+            (call.arguments[0] as? NameExpr)?.nameAsString != key.nameAsString) return null
+        val lambda = call.arguments[1] as? com.github.javaparser.ast.expr.LambdaExpr ?: return null
+        if (lambda.parameters.isNotEmpty()) return null
+        val ctor = lambda.expressionBody.orElse(null) as? ObjectCreationExpr ?: return null
+        if (ctor.scope.isPresent || ctor.anonymousClassBody.isPresent || ctor.typeArguments.isPresent ||
+            ctor.type.toString() != "MenuType<>" ||
+            (ctor.arguments.singleOrNull() as? NameExpr)?.nameAsString != factory.nameAsString) return null
+        if (fields.size < 2) return null
+        val ids = mutableSetOf<String>()
+        for (slot in fields.drop(1)) {
+            val wrapper = slot.type as? ClassOrInterfaceType ?: return null
+            val payload = wrapper.typeArguments.orElse(null)?.singleOrNull() as? ClassOrInterfaceType ?: return null
+            val item = payload.typeArguments.orElse(null)?.singleOrNull() as? ClassOrInterfaceType ?: return null
+            if (wrapper.nameAsString != "RegistryObject" || payload.nameAsString != "MenuType" ||
+                listOf(wrapper, payload, item).any { it.scope.isPresent || it.annotations.isNotEmpty() } ||
+                item.typeArguments.isPresent) return null
+            val initializer = slot.initializer.orElse(null) as? MethodCallExpr ?: return null
+            if (initializer.scope.isPresent || initializer.typeArguments.isPresent ||
+                initializer.nameAsString != method.nameAsString || initializer.arguments.size != 2) return null
+            val id = initializer.arguments[0] as? StringLiteralExpr ?: return null
+            if (!ids.add(id.asString())) return null
+            val ref = initializer.arguments[1] as? com.github.javaparser.ast.expr.MethodReferenceExpr ?: return null
+            if (ref.identifier == "new" || ref.typeArguments.isPresent || ref.scope.toString() != item.nameAsString)
+                return null
+        }
+        return listOf(old.name)
+    }
+
+    private fun menuNamespace(
+        unit: CompilationUnit, owners: Set<String>, java: Path, qualifier: String, field: String, parser: JavaParser, ownerCounts: Map<String, Int>,
+    ): Boolean {
+        val imp = unit.imports.singleOrNull {
+            !it.isStatic && !it.isAsterisk && it.name.identifier == qualifier
+        } ?: return false
+        val segments = imp.nameAsString.split('.')
+        if (segments.size < 2 || segments.any { !Regex("[A-Za-z_$][A-Za-z0-9_$]*").matches(it) } ||
+            ownerCounts[imp.nameAsString.javaLookupKey()] != 1) return false
+        var path = java
+        for (segment in segments.dropLast(1) + "$qualifier.java") {
+            path = path.resolve(segment)
+            if (Files.isSymbolicLink(path)) return false
+        }
+        if (!Files.isRegularFile(path, NOFOLLOW_LINKS) || Files.size(path) > 65536) return false
+        val raw = Files.readString(path)
+        if (Regex("""\\u+[a-fA-F0-9]{4}""").containsMatchIn(raw)) return false
+        val result = parser.parse(raw)
+        if (!result.isSuccessful) return false
+        val peer = result.result.orElse(null) ?: return false
+        if (peer.packageDeclaration.orElse(null)?.nameAsString != segments.dropLast(1).joinToString(".") ||
+            peer.imports.any { it.name.identifier.javaLookupKey() == "String" }) return false
+        val declaration = peer.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
+        if (declaration.nameAsString != qualifier || !declaration.isPublic || declaration.isInterface ||
+            declaration.extendedTypes.isNotEmpty() || declaration.implementedTypes.isNotEmpty() ||
+            declaration.typeParameters.isNotEmpty() ||
+            peer.findAll(TypeDeclaration::class.java).any { it.nameAsString.javaLookupKey() == "String" } ||
+            sourceOwnsQualifiedType(owners, segments.dropLast(1).joinToString(".") + ".String")) return false
+        val matches = declaration.fields.flatMap { f -> f.variables.filter { it.nameAsString == field }.map { f to it } }
+        val (member, value) = matches.singleOrNull() ?: return false
+        val literal = value.initializer.orElse(null) as? StringLiteralExpr ?: return false
+        return member.isPublic && member.isStatic && member.isFinal && !member.isVolatile &&
+            member.annotations.isEmpty() && value.type.toString() == "String" &&
+            Regex("[a-z][a-z0-9_]{1,63}").matches(literal.asString())
     }
 
     /** The active names, default key and reverse owner map serve different reads.
