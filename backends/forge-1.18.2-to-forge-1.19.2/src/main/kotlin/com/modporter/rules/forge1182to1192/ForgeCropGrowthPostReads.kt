@@ -29,24 +29,32 @@ import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 
-/** Rename the typed entity read in the same stock post-growth observation. */
-internal class ForgeCropGrowthPostReads private constructor(private val output: ForwardOutput) : Pass {
+/** Rename the typed entity read in the same stock crop growth observation. */
+internal class ForgeCropGrowthPostReads private constructor(private val output: ForwardOutput, private val pre: Boolean) : Pass {
     companion object {
-        fun select(context: MigrationContext, output: ForwardOutput, claimed: Boolean): ForgeCropGrowthPostReads? {
+        fun select(context: MigrationContext, output: ForwardOutput, claimed: Boolean): ForgeCropGrowthPostReads? =
+            choose(context, output, claimed, pre = false)
+
+        fun selectPre(context: MigrationContext, output: ForwardOutput, claimed: Boolean): ForgeCropGrowthPostReads? =
+            choose(context, output, claimed, pre = true)
+
+        private fun choose(context: MigrationContext, output: ForwardOutput, claimed: Boolean, pre: Boolean): ForgeCropGrowthPostReads? {
             if (claimed || !context.allowExperimental || context.route.id != "forge-1.18.2-to-forge-1.19.2" ||
                 "forge1182-forge1192" !in context.route.rulePacks || context.source.platform != "forge@1.18.2" ||
                 context.target.platform != "forge@1.19.2") return null
-            return ForgeCropGrowthPostReads(output)
+            return ForgeCropGrowthPostReads(output, pre)
         }
     }
 
-    override val name = "Forge stock crop growth post callbacks"
+    private val phase = if (pre) "pre" else "post"
+    override val name = "Forge stock crop growth $phase callbacks"
     override val order = 15
-    private val rule = "forge-native-crop-growth-post"
+    private val rule = "forge-native-crop-growth-$phase"
     override val registeredRuleIds = setOf(rule)
-    private val leaf = "Post"
-    private val sourceType = "net.minecraftforge.event.world.BlockEvent.CropGrowEvent.Post"
-    private val targetType = "net.minecraftforge.event.level.BlockEvent.CropGrowEvent.Post"
+    private val leaf = if (pre) "Pre" else "Post"
+    private val sibling = if (pre) "Post" else "Pre"
+    private val sourceType = "net.minecraftforge.event.world.BlockEvent.CropGrowEvent.$leaf"
+    private val targetType = "net.minecraftforge.event.level.BlockEvent.CropGrowEvent.$leaf"
     private val subscribe = "net.minecraftforge.eventbus.api.SubscribeEvent"
     private val mod = "net.minecraftforge.fml.common.Mod"
     private val roles = setOf(sourceType, targetType, "net.minecraftforge.event.world.BlockEvent",
@@ -57,7 +65,7 @@ internal class ForgeCropGrowthPostReads private constructor(private val output: 
         subscribe, "$mod.EventBusSubscriber", "net.minecraft.world.level.Level", "net.minecraft.world.level.LevelAccessor",
         "net.minecraft.world.level.block.CropBlock", "net.minecraft.world.level.block.state.BlockState", "net.minecraft.core.BlockPos")
     private val renames = mapOf("getWorld" to "getLevel")
-    private val reads = setOf("getPos", "getOriginalState", "getState")
+    private val reads = if (pre) setOf("getPos", "getState", "getResult") else setOf("getPos", "getOriginalState", "getState")
     private val controls = emptySet<String>()
     private val ident = Regex("[A-Za-z_][A-Za-z_0-9]*")
     private val cr = Regex("\\r(?!\\n)")
@@ -103,7 +111,7 @@ internal class ForgeCropGrowthPostReads private constructor(private val output: 
         }
         if (candidates.isEmpty()) return PassResult(name, emptyList())
         fun hold() = PassResult(name, emptyList(), skipped = candidates.map {
-            "${project.relativize(it)}: unproved stock crop growth post subscriber; source retained"
+            "${project.relativize(it)}: unproved stock crop growth $phase subscriber; source retained"
         })
         val c = scope ?: return hold()
         if (plans.size != candidates.size) return hold()
@@ -171,10 +179,10 @@ internal class ForgeCropGrowthPostReads private constructor(private val output: 
         val postImport = imports[leaf]?.singleOrNull() ?: throw Hold()
         requireProof(postImport.nameAsString == sourceType &&
             u.imports.none { it.nameAsString.javaLookupKey().startsWith("net.minecraftforge.event.world.BlockEvent") && it !== postImport })
-        // Keep a file mixing Post with a legacy family member together.
+        // Keep a file mixing observer phases or legacy family members together.
         requireProof(u.findAll(ClassOrInterfaceType::class.java).none {
-            it.nameWithScope.javaLookupKey() in setOf("Pre", "CropGrowEvent", "BlockEvent") ||
-                it.nameWithScope.javaLookupKey().endsWith(".CropGrowEvent.Pre")
+            it.nameWithScope.javaLookupKey() in setOf(sibling, "CropGrowEvent", "BlockEvent") ||
+                it.nameWithScope.javaLookupKey().endsWith(".CropGrowEvent.$sibling")
         })
         val reserved = setOf("Mod", "SubscribeEvent", leaf)
         requireProof(u.findAll(TypeDeclaration::class.java).none { it.nameAsString.javaLookupKey() in reserved } &&
@@ -259,7 +267,7 @@ internal class ForgeCropGrowthPostReads private constructor(private val output: 
         val end = line + range.end.column
         requireProof(start >= 0 && end in start..input.length && range.begin.line == range.end.line &&
             input.substring(start, end) == before)
-        return Edit(start, end, Change(file, range.begin.line, "Read the same native crop growth post observer",
+        return Edit(start, end, Change(file, range.begin.line, "Read the same native crop growth $phase observer",
             before, after, Confidence.HIGH, rule))
     }
 }
