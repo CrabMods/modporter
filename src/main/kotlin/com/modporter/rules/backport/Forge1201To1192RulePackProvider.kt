@@ -56,6 +56,7 @@ class Forge1201To1192RulePackProvider : RulePackProvider {
         Forge1192ItemStackCopy,
         Forge1192SoundFactories,
         Forge1192DefaultButtons,
-        Forge1192DropParameters
+        Forge1192DropParameters,
+        Forge1192TranslationFallback
     )
 }
