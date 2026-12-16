@@ -281,15 +281,33 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
     }
 
     private fun modsFor(statement: Statement, event: String, cls: ClassOrInterfaceDeclaration,
-                        arrays: MutableList<NameExpr>): List<String> {
+                        arrays: MutableList<NameExpr>, ownerName: String?): List<String> {
         val body = (statement as? BlockStmt)?.statements ?: NodeList(statement)
         fun add(callStmt: Statement, symbol: String? = null): String {
             val call = (callStmt as? ExpressionStmt)?.expression as? MethodCallExpr
-            require(call != null && call.nameAsString == "accept" && call.scope.orElse(null)?.toString() == event &&
-                call.arguments.size == 1 && call.arguments.single() is NameExpr) { "Unproved creative event insertion shape" }
-            val name = call.arguments.single().asNameExpr().nameAsString
-            require(symbol == null || symbol == name) { "Non-local creative iteration value" }
-            return name
+            require(call != null && call.nameAsString == "accept" && call.arguments.size == 1) {
+                "Unproved creative event insertion shape"
+            }
+            val receiver = call.scope.orElse(null)
+            val argument = call.arguments.single()
+            if (symbol != null) {
+                // The loop has a distinct lexical binding. Keep its exact
+                // receiver and element checks; a static field is not that element.
+                require(receiver is NameExpr && receiver.nameAsString == event &&
+                    argument is NameExpr) { "Unproved creative event insertion shape" }
+                require(argument.nameAsString == symbol) { "Non-local creative iteration value" }
+                return symbol
+            }
+            require((receiver?.ungrouped() as? NameExpr)?.nameAsString == event) {
+                "Unproved creative event insertion shape"
+            }
+            val value = argument.ungrouped()
+            if (value is NameExpr && value.nameAsString != event) return value.nameAsString
+            // Only the subscriber's own type may qualify a static registry
+            // field. Never discard a value read, another owner or a call.
+            require(value is FieldAccessExpr && ownerName != null &&
+                (value.scope as? NameExpr)?.nameAsString == ownerName) { "Unproved creative event insertion shape" }
+            return value.nameAsString
         }
         return body.flatMap { task ->
             val loop = task as? ForEachStmt ?: return@flatMap listOf(add(task))
@@ -400,6 +418,16 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
                 s.body.findAll(MethodReferenceExpr::class.java).any { it.identifier == method.nameAsString }
         }) { "A normal method call references the creative subscriber" }
         val event = method.parameters[0].nameAsString
+        // The subscriber is top-level and has no unexamined supertypes.
+        // Its single parameter and any class field can mask a type used
+        // as an expression qualifier, even a field declared later.
+        val ownerName = owner.nameAsString.takeUnless { name ->
+            name == event || method.typeParameters.any { it.nameAsString == name } ||
+                owner.typeParameters.any { it.nameAsString == name } ||
+                owner.members.any { it.isTypeDeclaration && it.asTypeDeclaration().nameAsString == name } ||
+                owner.fields.any { field -> field.variables.any { it.nameAsString == name } } ||
+                unit.imports.any { it.isStatic && (it.isAsterisk || it.name.identifier == name) }
+        }
         val only = method.body.orElse(null)?.statements?.singleOrNull()
         var branch = only as? IfStmt
         require(branch != null) { "Creative subscriber does not consist of static tab branches" }
@@ -420,7 +448,7 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
             val target = requireNotNull(targets[tabName]) { "No reviewed Forge 1.19.2 tab mapping for $tabName" }
             // getTabKey returns the same final key throughout this if/else-if chain.
             require(categories.add(target)) { "Repeated creative tab branch is not a separate membership" }
-            val names = modsFor(branch.thenStmt, event, owner, arrays)
+            val names = modsFor(branch.thenStmt, event, owner, arrays, ownerName)
             require(names.isNotEmpty()) { "Empty creative branch" }
             require(names.all { members.put(it, target) == null }) { "Repeated item/category membership is not one native item tab" }
             val next = branch.elseStmt.orElse(null)
@@ -497,7 +525,7 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
         }
         val output = LexicalPreservingPrinter.print(unit)
         val rewritten = parse(output)
-        require(!hasEventUse(rewritten) && !output.contains("CreativeModeTabs.")) { "Residual unported creative event" }
+        require(!hasEventUse(rewritten) && !hasModernTabAccess(rewritten)) { "Residual unported creative event" }
         return Plan(src, actions.map { it.third } + removal, output)
     }
 
@@ -515,6 +543,25 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
         }
     }
 
+    // The source tab registry has no target class. Look for actual expression
+    // scopes and imports, independent of whitespace, comments and literals.
+    private fun hasModernTabAccess(unit: CompilationUnit): Boolean {
+        val name = MODERN_TAB.substringAfterLast('.')
+        // Static imports and qualified annotation names use Name, while
+        // field and method qualifiers are expressions.
+        if (unit.findAll(Name::class.java).any { it.identifier == name && it.parentNode.orElse(null) is Name }) {
+            return true
+        }
+        fun unproved(scope: Expression?): Boolean = when (val qualifier = scope?.ungrouped()) {
+            is NameExpr -> qualifier.nameAsString == name && needsLexicalType(qualifier, name)
+            is FieldAccessExpr -> qualifier.nameAsString == name
+            else -> false
+        }
+        return unit.findAll(FieldAccessExpr::class.java).any { unproved(it.scope) } ||
+            unit.findAll(MethodCallExpr::class.java).any { unproved(it.scope.orElse(null)) } ||
+            unit.findAll(MethodReferenceExpr::class.java).any { unproved(it.scope) }
+    }
+
     // The explicit import was proved before planning. Keep unrelated
     // qualified types and names bound by a lexical declaration.
     private fun needsImportedType(type: ClassOrInterfaceType, imported: String): Boolean {
@@ -522,7 +569,11 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
         if (name != imported.substringAfterLast('.')) return false
         if (type.scope.isPresent) return type.nameWithScope == imported
 
-        var child: Node = type
+        return needsLexicalType(type, name)
+    }
+
+    private fun needsLexicalType(use: Node, name: String): Boolean {
+        var child: Node = use
         while (true) {
             val parent = child.parentNode.orElse(null) ?: return true
             if (parent is NodeWithTypeParameters<*> && child !is AnnotationExpr &&

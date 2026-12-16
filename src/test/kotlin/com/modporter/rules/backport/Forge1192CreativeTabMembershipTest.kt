@@ -749,4 +749,121 @@ class Forge1192CreativeTabMembershipTest {
 
     @Test fun aLongerIdentifierIsNotAnEventTypeDependency() =
         keepsEventPeer("class Other { static class BuildCreativeModeTabContentsEventView {} }")
+
+    private fun directMember(expression: String) =
+        branches("INGREDIENTS").replace("event.accept(ONE)", expression)
+
+    private fun acceptsDirectMember(expression: String) =
+        acceptsTabPeer(directMember(expression), "stacksTo(1).tab(CreativeModeTab.TAB_MATERIALS)")
+
+    @Test fun aStaticRegistryMemberMayNameItsDeclaringClass() =
+        acceptsDirectMember("event.accept(Collection.ONE)")
+
+    @Test fun groupedRegistryArgumentsStillNameTheSameItem() =
+        acceptsDirectMember("event.accept(((ONE)))")
+
+    @Test fun groupedEventReceiversStillNameTheParameter() =
+        acceptsDirectMember("((event)).accept(ONE)")
+
+    @Test fun groupedStaticMembersUseTheirOwnTabAcrossTwoBranches() =
+        acceptsTabPeer(
+            directMember("(event).accept(((Collection.ONE)))")
+                .replace("event.accept(TWO)", "((event)).accept((Collection.TWO))"),
+            "stacksTo(1).tab(CreativeModeTab.TAB_MATERIALS)"
+        )
+
+    @Test fun aFieldOnAnUnrelatedClassDoesNotCaptureAStaticMember() =
+        acceptsTabPeer(directMember("event.accept(Collection.ONE)") + "\nclass Other { int Collection; }", "int Collection;")
+
+    private val alternateMember = "class Other { final RegistryObject<Item> ONE = Collection.TWO; }"
+
+    @Test fun aValueCanHideTheNameOfTheDeclaringClass() =
+        rejects(directMember("event.accept(Collection.ONE)")
+            .replace("    @SubscribeEvent", "    static final Other Collection = new Other();\n    @SubscribeEvent") +
+            "\n$alternateMember")
+
+    @Test fun aLaterFieldCanAlsoHideTheDeclaringClass() =
+        rejects(directMember("event.accept(Collection.ONE)")
+            .replace("}\nclass Ours", "    static final Other Collection = new Other();\n}\nclass Ours") +
+            "\n$alternateMember")
+
+    @Test fun aStaticImportCanHideTheNameOfTheDeclaringClass() =
+        rejects(directMember("event.accept(Collection.ONE)")
+            .replace("package demo;", "package demo;\nimport static demo.Holder.Collection;") +
+            "\n$alternateMember\nclass Holder { static final Other Collection = new Other(); }")
+
+    @Test fun aSameNamedRegistryObjectOnAnotherTypeIsNotALocalMember() =
+        rejects(directMember("event.accept(Other.ONE)") +
+            "\nclass Other { static final RegistryObject<Item> ONE = Collection.TWO; }")
+
+    @Test fun aFactoryMustNotDisappearFromTheRegistryArgument() =
+        rejects(directMember("event.accept(find().ONE)")
+            .replace("    @SubscribeEvent", "    static int reads; static Other find() { reads++; return new Other(); }\n    @SubscribeEvent") +
+            "\n$alternateMember")
+
+    @Test fun anEvaluatedReceiverIsNotJustEventGrouping() =
+        rejects(directMember("(java.util.Objects.requireNonNull(event)).accept(Collection.ONE)"))
+
+    @Test fun aGroupedConditionalIsNotARegistryMemberReference() =
+        rejects(directMember("event.accept((event != null ? Collection.ONE : TWO))"))
+
+    @Test fun aQualifiedRepeatedMembershipIsStillRejected() =
+        rejects(directMember("event.accept(Collection.ONE)").replace("event.accept(TWO)", "event.accept(ONE)"))
+
+    @Test fun aStaticFieldIsNotTheCurrentLoopElement() =
+        rejects(observedShape.replace("event.accept(item)", "event.accept(Collection.ONE)"))
+
+    private fun keepsTabAccess(declaration: String) {
+        val text = observedShape + "\nclass Other {\n    $declaration\n}"
+        acceptsTabPeer(text, declaration)
+        val output = source.readText()
+        assertTrue("import net.minecraft.world.item.CreativeModeTabs;" !in output, output)
+        val again = Forge1192CreativeTabMembership.analyze(project)
+        assertTrue(again.errors.isEmpty() && again.changes.isEmpty(), again.toString())
+        assertEquals(again, Forge1192CreativeTabMembership.apply(project))
+        assertEquals(output, source.readText())
+    }
+
+    @Test fun aSpaceBeforeTheDotDoesNotRemoveARegistryDependency() =
+        rejects(observedShape + "\nclass Other { Object key = CreativeModeTabs . INGREDIENTS; }")
+
+    @Test fun anInterveningCommentCannotHideTheTabQualifier() =
+        rejects(observedShape + "\nclass Other { Object key = CreativeModeTabs/* key */.INGREDIENTS; }")
+
+    @Test fun aLineBreakInTheRegistryAccessStillRequiresTheType() =
+        rejects(observedShape + "\nclass Other { Object key = CreativeModeTabs\n    .INGREDIENTS; }")
+
+    @Test fun aQualifiedTabAccessStillDependsOnTheSourceApi() =
+        rejects(observedShape + "\nclass Other { Object key = net.minecraft.world.item.CreativeModeTabs .INGREDIENTS; }")
+
+    @Test fun aStaticImportDoesNotMoveWithTheSubscriber() =
+        rejects(observedShape.replace("package demo;", "package demo;\nimport static net.minecraft.world.item.CreativeModeTabs.INGREDIENTS;") +
+            "\nclass Other { Object key = INGREDIENTS; }")
+
+    @Test fun anExplicitConstructorArgumentIsARealRead() =
+        rejects(observedShape + "\nclass Other { Other() { this(CreativeModeTabs .INGREDIENTS); } Other(Object key) {} }")
+
+    @Test fun aRegistryQualifierInAnInitializerBeforeALocalTypeIsStillLive() =
+        rejects(observedShape + "\nclass Other { void f() { Object key = CreativeModeTabs .INGREDIENTS; class CreativeModeTabs {} } }")
+
+    @Test fun anOwnerQualifiedItemDoesNotExcuseAnotherTabRead() =
+        rejects(directMember("event.accept(Collection.ONE)") + "\nclass Other { Object key = CreativeModeTabs .INGREDIENTS; }")
+
+    @Test fun theTabAccessInAStringIsNotARegistryDependency() =
+        keepsTabAccess("String note = \"CreativeModeTabs.INGREDIENTS\";")
+
+    @Test fun theTabAccessInACommentIsNotARegistryDependency() =
+        keepsTabAccess("// CreativeModeTabs.INGREDIENTS is an example.")
+
+    @Test fun theSuffixOfALongerTabNameIsNotTheRegistry() =
+        keepsTabAccess("static class OwnCreativeModeTabs { static int INGREDIENTS; } int key = OwnCreativeModeTabs.INGREDIENTS;")
+
+    @Test fun aMemberTypeCanOwnItsOwnTabField() =
+        keepsTabAccess("static class CreativeModeTabs { static int INGREDIENTS; } int key = CreativeModeTabs.INGREDIENTS;")
+
+    @Test fun aLaterMemberTypeCanOwnAnEarlierFieldRead() =
+        keepsTabAccess("int key = CreativeModeTabs.INGREDIENTS; static class CreativeModeTabs { static int INGREDIENTS; }")
+
+    @Test fun aLocalTypeCanOwnAFollowingTabRead() =
+        keepsTabAccess("int key() { class CreativeModeTabs { static final int INGREDIENTS = 2; } return CreativeModeTabs.INGREDIENTS; }")
 }
