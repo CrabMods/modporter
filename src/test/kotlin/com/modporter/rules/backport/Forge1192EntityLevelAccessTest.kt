@@ -1965,4 +1965,153 @@ class Forge1192EntityLevelAccessTest {
         checkNotify(notifyMenu.replace("!observer.level()", "!(observer).level()"), hold = true)
         checkNotify(notifyMenu.replace("visitor.level()", "observerCopy.level()"), hold = true)
     }
+
+    private val beaconRenderer = """
+        package example;
+        import com.mojang.blaze3d.vertex.PoseStack;
+        import net.minecraft.client.renderer.MultiBufferSource;
+        import net.minecraft.client.renderer.entity.EntityRenderer;
+        import net.minecraft.client.renderer.entity.EntityRendererProvider;
+        import signals.Beacon;
+        public abstract class Lamp extends EntityRenderer<Beacon> {
+            protected Lamp(EntityRendererProvider.Context context) { super(context); }
+            @Override
+            public void render(Beacon beam, float yaw, float time, PoseStack pose, MultiBufferSource buffers, int light) {
+                if (beam.level().isClientSide) return;
+                super.render(beam, yaw, time, pose, buffers, light);
+            }
+        }
+    """.trimIndent()
+
+    private fun checkRenderer(text: String = beaconRenderer, count: Int = 0, hold: Boolean = false) {
+        checkChild(source("Lamp", text), text, count, hold)
+    }
+
+    @Test fun directRendererParameterRestoresOnlyTheGetterName() {
+        val witness = installSignal()
+        checkRenderer(count = 1)
+        assertEquals(signal, witness.readText())
+    }
+
+    @Test fun renderArgumentEvaluationOrderIsNotRebuilt() {
+        installSignal()
+        val text = beaconRenderer.replace("@Override", """
+            abstract void display(int a, net.minecraft.world.level.Level b, int c);
+            @Override
+        """.trimIndent()).replace("if (beam.level().isClientSide) return;",
+            "display(light++, beam./* read */level(), beam.getId());")
+        checkRenderer(text, 1)
+    }
+
+    @Test fun repeatedReadsOnTheRealFirstParameterStayDistinct() {
+        installSignal()
+        val text = beaconRenderer.replace("render(Beacon", "render(final Beacon")
+            .replace("beam.level().isClientSide", "beam.level().isClientSide && beam.level().getGameTime() > 2")
+            .replace("beam", "target").replace("\n", "\r\n")
+        checkRenderer(text, 2)
+    }
+
+    @Test fun fullyQualifiedOverrideMarkerAndUnrelatedPeerAreSafe() {
+        installSignal()
+        witnessedPeer(pkg = "side").writeText("package side; class Beacon { int tint() { return 1; } }")
+        checkRenderer(beaconRenderer.replace("@Override", "@java.lang.Override"), 1)
+    }
+
+    @Test fun aRendererDoesNotProveItsOtherMethods() {
+        installSignal()
+        checkRenderer(beaconRenderer.replace("@Override", "").replace("void render(", "void observe("))
+    }
+
+    @Test fun rendererOwnerRequiresAnExactGenericArgument() {
+        installSignal()
+        for (parent in listOf("EntityRenderer", "EntityRenderer<Other>", "EntityRenderer<signals.Beacon>")) {
+            checkRenderer(beaconRenderer.replace("EntityRenderer<Beacon>", parent))
+        }
+    }
+
+    @Test fun arbitraryParentDoesNotExtendTheLexicalScopeList() {
+        installSignal()
+        checkRenderer(beaconRenderer.replace("entity.EntityRenderer;", "entity.unrelated.EntityRenderer;"))
+    }
+
+    @Test fun requireTheEntireRenderSignatureAndKnownImports() {
+        installSignal()
+        for ((before, after) in listOf(
+            "float time" to "double time",
+            "int light" to "long light",
+            "MultiBufferSource buffers" to "Object buffers",
+            "renderer.MultiBufferSource;" to "renderer.*;",
+            "vertex.PoseStack;" to "draw.PoseStack;",
+            "public void render" to "public static void render",
+            "@Override" to "@Stamp",
+            "@Override" to "",
+        )) checkRenderer(beaconRenderer.replace(before, after))
+    }
+
+    @Test fun rendererDoesNotClaimALocalBindingOfTheSameType() {
+        installSignal()
+        val text = beaconRenderer.replace("if (beam.", "Beacon other = beam; if (other.")
+        checkRenderer(text)
+    }
+
+    @Test fun aProjectLevelDeclarationIsNotTheSdkGetter() {
+        installSignal(signal.dropLast(1) + " public abstract Level level(); }")
+        checkRenderer()
+    }
+
+    @Test fun noCrossingMemberOrGenericShadowsInTheRenderer() {
+        installSignal()
+        checkRenderer(beaconRenderer.dropLast(1) + " static class Beacon {} }")
+        checkRenderer(beaconRenderer.replace("class Lamp", "class Lamp<Beacon>"))
+    }
+
+    @Test fun mixedLambdaOrReferencePreventsPartialRenaming() {
+        installSignal()
+        for (deferred in listOf(
+            "Runnable task = () -> beam.level();",
+            "java.util.function.Supplier<?> task = beam::level;",
+        )) checkRenderer(beaconRenderer.replace("super.render(", "$deferred super.render("), hold = true)
+    }
+
+    @Test fun missingRendererChildWitnessCannotBeRecoveredFromSpelling() {
+        checkRenderer()
+    }
+
+    @Test fun childWitnessInPeerRootIsNotAnEditableMainDefinition() {
+        installSignal(root = "src/test/java")
+        checkRenderer()
+    }
+
+    @Test fun rendererChildSubtypesStillProtectBothGetterNames() {
+        installSignal()
+        val peer = witnessedPeer(pkg = "signals")
+        for (slot in listOf("level", "getLevel", "m_9236_")) {
+            peer.writeText("package signals; abstract class Another extends Beacon { Object $slot() { return null; } }")
+            checkRenderer(hold = true)
+        }
+    }
+
+    @Test fun samePackageOverrideAnnotationInvalidatesTheMarker() {
+        installSignal()
+        source("Override", "package example; @interface Override {}")
+        checkRenderer(hold = true)
+    }
+
+    @Test fun projectOwnedEntityRendererBlocksTheWholePlan() {
+        installSignal()
+        val peer = witnessedPeer(pkg = "net.minecraft.client.renderer.entity")
+        peer.writeText("package net.minecraft.client.renderer.entity; abstract class EntityRenderer<T> {}")
+        checkRenderer(hold = true)
+    }
+
+    @Test fun unrelatedConcreteWorldSlotRetainsTheClosedGraphRestriction() {
+        installSignal()
+        source("Other", "package example; class Other { int level() { return 1; } }")
+        checkRenderer(hold = true)
+    }
+
+    @Test fun actualChildTargetGetterCannotInterceptTheReplacement() {
+        installSignal(signal.dropLast(1) + " public abstract Level getLevel(); }")
+        checkRenderer(hold = true)
+    }
 }

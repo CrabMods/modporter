@@ -756,8 +756,41 @@ internal object Forge1192EntityLevelAccess : Pass {
         return children
     }
 
+    private val rendererImports = setOf(
+        "net.minecraft.client.renderer.entity.EntityRenderer",
+        "com.mojang.blaze3d.vertex.PoseStack",
+        "net.minecraft.client.renderer.MultiBufferSource",
+    )
+
+    // EntityRenderer extends Object and contributes no inherited member types
+    // on either API. Its erased render(Entity, ...) bridge dispatches to the
+    // override below. That proof applies only to its own first parameter:
+    // don't admit arbitrary method receivers or widen lexicalParents.
+    private fun rendererParameter(unit: CompilationUnit, shadows: Set<String>): Parameter? {
+        val type = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
+        if (!type.isPublic || type.isInterface || type.annotations.isNotEmpty() || unit.packageDeclaration.isEmpty ||
+            unit.findAll(TypeDeclaration::class.java).size != 1 || type.implementedTypes.isNotEmpty() ||
+            unit.findAll(TypeParameter::class.java).isNotEmpty() ||
+            shadows.any { it in setOf("java", "Override", "EntityRenderer", "PoseStack", "MultiBufferSource") } ||
+            unit.imports.any { it.isStatic || it.isAsterisk || it.name.identifier in setOf("Override", "java") } ||
+            !rendererImports.all { singleType(unit, it) }) return null
+        val parent = type.extendedTypes.singleOrNull() ?: return null
+        if (parent.scope.isPresent || parent.nameAsString != "EntityRenderer") return null
+        val entity = parent.typeArguments.orElse(null)?.singleOrNull() as? ClassOrInterfaceType ?: return null
+        if (entity.scope.isPresent || entity.typeArguments.isPresent || entity.annotations.isNotEmpty()) return null
+        val slot = type.methods.singleOrNull { it.nameAsString == "render" } ?: return null
+        val marker = slot.annotations.singleOrNull() as? MarkerAnnotationExpr ?: return null
+        if (marker.nameAsString !in setOf("Override", "java.lang.Override") || slot.isStatic ||
+            !slot.isPublic || !slot.type.isVoidType || slot.parameters.any { it.isVarArgs || it.annotations.isNotEmpty() } ||
+            slot.parameters.map { it.type.asString() } != listOf(
+                entity.nameAsString, "float", "float", "PoseStack", "MultiBufferSource", "int",
+            )) return null
+        return slot.parameters.first()
+    }
+
     private fun childReceiver(
         call: MethodCallExpr, unit: CompilationUnit, children: Set<String>, shadows: Set<String>,
+        renderer: Parameter?,
     ): String? {
         val type = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
         val method = lexicalCallable(call) as? MethodDeclaration ?: return null
@@ -772,8 +805,9 @@ internal object Forge1192EntityLevelAccess : Pass {
 
         // An unrelated package import on demand cannot displace a single
         // explicit import. A lexical type or an inherited member type can.
-        if (receiver !is NameExpr || !method.isStatic || type.extendedTypes.isNotEmpty()) return null
+        if (receiver !is NameExpr) return null
         val parameter = method.parameters.singleOrNull { it.nameAsString == receiver.nameAsString } ?: return null
+        if (parameter !== renderer && (!method.isStatic || type.extendedTypes.isNotEmpty())) return null
         val binding = parameter.type as? ClassOrInterfaceType ?: return null
         val simple = binding.nameAsString
         if (parameter.isVarArgs || parameter.annotations.isNotEmpty() || binding.asString() != simple ||
@@ -1075,6 +1109,7 @@ internal object Forge1192EntityLevelAccess : Pass {
         val children = if (graph == null) emptySet() else entityChildren(sources, main, parser)
         var checkHelperTypes = false
         val menuScopes = linkedSetOf<String>()
+        val rendererScopes = linkedSetOf<String>()
         val handlerObjects = linkedSetOf<String>()
         candidate@ for ((path, before) in sources) {
             val maybeMenu = "AbstractContainerMenu" in before && PLAYER.substringBeforeLast('.') in before
@@ -1114,11 +1149,12 @@ internal object Forge1192EntityLevelAccess : Pass {
                     staticLivingRead(it, container) }
             // Equal-looking calls in distinct lexical scopes can have different
             // bindings. Match the actual parsed nodes, not structural equality.
+            val renderer = if (children.isNotEmpty() && !mixin) rendererParameter(unit, shadows) else null
             val childReads = java.util.IdentityHashMap<MethodCallExpr, String>()
             if (children.isNotEmpty() && !mixin && unit.imports.none { it.isStatic }) {
                 for (call in calls) {
                     if (call.nameAsString != "level" || call.arguments.isNotEmpty() || call.typeArguments.isPresent) continue
-                    childReceiver(call, unit, children, shadows)?.let { childReads[call] = it }
+                    childReceiver(call, unit, children, shadows, renderer)?.let { childReads[call] = it }
                 }
             }
             if (childReads.isNotEmpty()) {
@@ -1166,7 +1202,9 @@ internal object Forge1192EntityLevelAccess : Pass {
                 val ownCall = (closedHelper && owner == PLAYER) || handler?.owner == owner
                 val menuPlayer = owner == PLAYER && closedMenu
                 val containerLiving = owner == LIVING_ENTITY && closedContainer
-                if ((mixin && !ownCall) || (!menuPlayer && !liquid && !block &&
+                val rendered = child != null && renderer != null && receiver is NameExpr &&
+                    renderer.nameAsString == receiver.nameAsString && lexicalCallable(call) === renderer.parentNode.orElse(null)
+                if ((mixin && !ownCall) || (!rendered && !menuPlayer && !liquid && !block &&
                         !containerLiving && !clearAncestors(call, unit, shadows))) {
                     refusals += RuleRefusal(ID, path, at.begin.line, if (mixin)
                         "World access inside a mixin requires its own remapping proof"
@@ -1234,13 +1272,18 @@ internal object Forge1192EntityLevelAccess : Pass {
             checkBlockScopes = checkBlockScopes || blockScope
             checkContainerScopes = checkContainerScopes || closedContainer
             checkChildren = checkChildren || childReads.isNotEmpty()
+            if (renderer != null && childReads.isNotEmpty()) {
+                rendererScopes += rendererImports
+                rendererScopes += "java.lang.Override"
+                rendererScopes += unit.packageDeclaration.get().nameAsString + ".Override"
+            }
             checkHelperTypes = checkHelperTypes || closedHelper
             if (handler != null) handlerObjects += handler.packageObject
         }
         if (pending.isNotEmpty()) {
             val checkedParents = (if (checkLiquidHierarchy) lexicalParents + liquidHierarchy else lexicalParents) +
                 (if (checkBlockScopes) blockScopes else emptySet()) +
-                (if (checkContainerScopes) containerScopes else emptySet()) +
+                (if (checkContainerScopes) containerScopes else emptySet()) + rendererScopes +
                 (if (checkHelperTypes) helperTypes else emptySet()) +
                 (if (menuScopes.isNotEmpty()) menuOwners + menuScopes else emptySet()) +
                 (if (handlerObjects.isNotEmpty()) handlerTypes + handlerObjects else emptySet())
