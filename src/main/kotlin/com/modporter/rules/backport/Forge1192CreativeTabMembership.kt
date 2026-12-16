@@ -175,6 +175,25 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
         }
     }
 
+    // The constructor proof below indexes top-level declarations. A member
+    // type in the registering class can hide that declaration even before the
+    // member is declared. A qualified outer.new also selects an inner class.
+    private fun bindsTopLevel(unit: CompilationUnit, owner: ClassOrInterfaceDeclaration,
+                              creation: ObjectCreationExpr, units: Collection<CompilationUnit>): Boolean {
+        if (creation.scope.isPresent) return false
+        val name = creation.type.nameWithScope
+        val root = name.substringBefore('.')
+        if (owner.members.any { it.isTypeDeclaration && it.asTypeDeclaration().nameAsString == root } ||
+            owner.typeParameters.any { it.nameAsString == root } ||
+            unit.imports.any { it.isStatic && (it.isAsterisk || it.name.identifier == root) }) return false
+        if ('.' !in name) return true
+        // Explicit demo.Paper can still denote the top-level Paper despite
+        // a member Paper. Prove demo itself is not a visible type first.
+        if (unit.imports.any { it.isAsterisk || it.name.identifier == root }) return false
+        val local = ownerFqn(unit, root)
+        return units.none { src -> src.types.any { ownerFqn(src, it.nameAsString) == local } }
+    }
+
     private fun checkConstructor(unit: CompilationUnit, type: String, arity: Int, owned: (String) -> OwnedClass?, seen: Set<String> = emptySet()) {
         val qualified = fqn(unit, type)
         if (qualified == ITEM) {
@@ -278,7 +297,8 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
             val tab = creation.arguments.firstOrNull() as? MethodCallExpr ?: return null
             val fresh = tab.scope.orElse(null) ?: return null
             val target = tab.arguments.singleOrNull() as? FieldAccessExpr ?: return null
-            if (supplier.parameters.isNotEmpty() || creation.scope.isPresent || creation.anonymousClassBody.isPresent ||
+            if (supplier.parameters.isNotEmpty() || !bindsTopLevel(registry, owner, creation, units) ||
+                creation.anonymousClassBody.isPresent ||
                 tab.nameAsString != "tab" || !knownFresh(fresh, owner) || target.scope.toString() != "CreativeModeTab" ||
                 target.nameAsString !in targets.values) return null
             checkConstructor(registry, creation.type.nameWithScope, creation.arguments.size, ::owned)
@@ -323,7 +343,16 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
     private fun modsFor(statement: Statement, event: String, cls: ClassOrInterfaceDeclaration,
                         arrays: MutableList<NameExpr>, ownerName: String?, listOwner: Boolean): List<String> {
         val body = (statement as? BlockStmt)?.statements ?: NodeList(statement)
-        fun add(callStmt: Statement, symbol: String? = null): String {
+        // Qualify only by the subscriber type already proved free of
+        // shadowing. A value or invocation could observe a different list
+        // or perform work even when the selected member is static.
+        fun member(value: Expression): String? = when {
+            value is NameExpr && value.nameAsString != event -> value.nameAsString
+            value is FieldAccessExpr && ownerName != null &&
+                (value.scope as? NameExpr)?.nameAsString == ownerName -> value.nameAsString
+            else -> null
+        }
+        fun add(callStmt: Statement, symbol: String? = null, immutable: Boolean = false): String {
             val call = (callStmt as? ExpressionStmt)?.expression as? MethodCallExpr
             require(call != null && call.nameAsString == "accept" && call.arguments.size == 1) {
                 "Unproved creative event insertion shape"
@@ -333,26 +362,22 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
             if (symbol != null) {
                 // The loop has a distinct lexical binding. Keep its exact
                 // receiver and element checks; a static field is not that element.
-                require(receiver is NameExpr && receiver.nameAsString == event &&
-                    argument is NameExpr) { "Unproved creative event insertion shape" }
-                require(argument.nameAsString == symbol) { "Non-local creative iteration value" }
+                val target = if (immutable) receiver?.ungrouped() else receiver
+                val element = if (immutable) argument.ungrouped() else argument
+                require(target is NameExpr && target.nameAsString == event &&
+                    element is NameExpr) { "Unproved creative event insertion shape" }
+                require(element.nameAsString == symbol) { "Non-local creative iteration value" }
                 return symbol
             }
             require((receiver?.ungrouped() as? NameExpr)?.nameAsString == event) {
                 "Unproved creative event insertion shape"
             }
-            val value = argument.ungrouped()
-            if (value is NameExpr && value.nameAsString != event) return value.nameAsString
-            // Only the subscriber's own type may qualify a static registry
-            // field. Never discard a value read, another owner or a call.
-            require(value is FieldAccessExpr && ownerName != null &&
-                (value.scope as? NameExpr)?.nameAsString == ownerName) { "Unproved creative event insertion shape" }
-            return value.nameAsString
+            return requireNotNull(member(argument.ungrouped())) { "Unproved creative event insertion shape" }
         }
         return body.flatMap { task ->
             val loop = task as? ForEachStmt ?: return@flatMap listOf(add(task))
-            val iterable = requireNotNull(loop.iterable as? NameExpr) { "Non-local creative iteration source" }
-            val group = cls.fields.flatMap { it.variables }.singleOrNull { it.nameAsString == iterable.nameAsString }
+            val name = requireNotNull(member(loop.iterable.ungrouped())) { "Non-local creative iteration source" }
+            val group = cls.fields.flatMap { it.variables }.singleOrNull { it.nameAsString == name }
             val field = group?.parentNode?.orElse(null) as? FieldDeclaration
             val loopBody = (loop.body as? BlockStmt)?.statements?.singleOrNull() ?: loop.body
             val variable = loop.variable.variables.singleOrNull()
@@ -360,9 +385,11 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
                 require(listOwner && field != null && field.isStatic && field.isFinal && group.nameAsString != event &&
                     variable != null && (variable.type.isVarType || variable.typeAsString == "RegistryObject<Item>") &&
                     loop.variable.annotations.isEmpty()) { "Unproved immutable registry list in creative loop" }
-                add(loopBody, variable.nameAsString)
+                add(loopBody, variable.nameAsString, immutable = true)
                 return@flatMap listMembers(cls, field, group)
             }
+            // An array still needs the original single, bare graph read.
+            val iterable = requireNotNull(loop.iterable as? NameExpr) { "Non-local creative iteration source" }
             require(group != null && group.typeAsString == "RegistryObject<Item>[]" &&
                 field != null && field.isStatic && field.isFinal && !field.isPublic && !field.isProtected &&
                 !cls.isInterface) { "Unproved or exposed registry collection in creative loop" }
@@ -503,6 +530,7 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
             require(next == null || next is IfStmt) { "Dynamic else branch in Forge creative subscriber" }
             branch = next as? IfStmt
         }
+        val units = all.map { it.body }
         val actions = members.map { (name, tab) ->
             val field = requireNotNull(owner.fields.flatMap { it.variables }.singleOrNull { it.nameAsString == name }) {
                 "Missing local registry field $name"
@@ -533,6 +561,7 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
                 !creation.anonymousClassBody.isPresent && argument != null && knownFresh(argument, owner)) {
                 "Unproved fresh item properties for $name"
             }
+            require(bindsTopLevel(unit, owner, creation, units)) { "Unproved creative item constructor owner" }
             checkConstructor(unit, creation.type.nameWithScope, creation.arguments.size, owned)
             val line = argument.begin.orElseThrow().line
             Triple(creation, tab, Change(src.path, line, "Preserve $name in its native creative category",

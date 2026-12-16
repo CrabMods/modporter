@@ -961,4 +961,192 @@ class Forge1192CreativeTabMembershipTest {
         rejects(listShape())
         acceptsTabPeer(observedShape, "RegistryObject<Item>[] MEMBERS")
     }
+
+    private fun listLoop(read: String, call: String = "event.accept(item);") =
+        listShape().replace("item : MEMBERS) { event.accept(item);", "item : $read) { $call")
+
+    private fun listDeclaration(text: String, extra: String) =
+        text.replace("    private static final List<", "    $extra\n    private static final List<")
+
+    @Test fun aSubscriberQualifiedFixedGroupMatchesTheBareProofByteForByte() {
+        acceptsTabPeer(listShape(), "List.of(ONE, TWO)")
+        val expected = source.readText()
+        acceptsTabPeer(listLoop("Collection.MEMBERS"), "List.of(ONE, TWO)")
+        assertEquals(expected, source.readText())
+    }
+
+    @Test fun groupingTheListDoesNotChangeItsIdentity() =
+        acceptsTabPeer(listLoop("((MEMBERS))"), "List.of(ONE, TWO)")
+
+    @Test fun aGroupedEventAndElementStillUseTheirExactDeclarations() =
+        acceptsTabPeer(listLoop("MEMBERS", "((event)).accept(((item)));"), "List.of(ONE, TWO)")
+
+    @Test fun anInferredGroupedLoopKeepsOutsideReadsAndTheInitializer() {
+        val peer = "class Other { int size() { return Collection.MEMBERS.size(); } }"
+        val text = listLoop("(Collection.MEMBERS)", "(event).accept((item));")
+            .replace("for (RegistryObject<Item> item", "for (final var item")
+            .replace("private static final List<", "public static final List<")
+        acceptsTabPeer(text + "\n$peer", peer)
+        assertTrue("public static final List<RegistryObject<Item>> MEMBERS = List.of(ONE, TWO);" in source.readText())
+    }
+
+    @Test fun anUnusedTypeMaskCannotRebindABareGroup() {
+        val field = "static final Other Collection = new Other();"
+        acceptsTabPeer(listDeclaration(listLoop("(MEMBERS)"), field) + "\nclass Other {}", field)
+    }
+
+    @Test fun aFieldCanMaskTheSubscriberClassInsideAnEnhancedLoop() {
+        val peer = "class Other { final List<RegistryObject<Item>> MEMBERS = List.of(); }"
+        val text = listDeclaration(listLoop("Collection.MEMBERS"), "static final Other Collection = new Other();")
+        rejects(text + "\n$peer")
+    }
+
+    @Test fun aDifferentListOwnerCannotSelectTheSubscriberGroup() =
+        rejects(listLoop("Other.MEMBERS") +
+            "\nclass Other { static final List<RegistryObject<Item>> MEMBERS = List.of(); }")
+
+    @Test fun aStaticReadStillEvaluatesItsPrimary() =
+        rejects(listDeclaration(listLoop("probe().MEMBERS"),
+            "static int reads; static Collection probe() { reads++; return null; }"))
+
+    @Test fun doNotDropAListGetterEvenWhenItReturnsTheSameObject() =
+        rejects(listDeclaration(listLoop("lookup()"),
+            "static int reads; static List<RegistryObject<Item>> lookup() { reads++; return MEMBERS; }"))
+
+    @Test fun aGroupedElementMustNotResolveToAFieldInstead() =
+        rejects(listLoop("Collection.MEMBERS", "(event).accept((ONE));"))
+
+    @Test fun anElementProducingCallIsNotJustGrouping() =
+        rejects(listDeclaration(listLoop("Collection.MEMBERS", "event.accept((wrap(item)));"),
+            "static int reads; static RegistryObject<Item> wrap(RegistryObject<Item> v) { reads++; return v; }"))
+
+    @Test fun aComputedEventReceiverMustStillBeEvaluated() =
+        rejects(listDeclaration(listLoop("Collection.MEMBERS", "receiver(event).accept(item);"),
+            "static int reads; static BuildCreativeModeTabContentsEvent receiver(BuildCreativeModeTabContentsEvent e) " +
+            "{ reads++; return e; }"))
+
+    @Test fun groupingAnArrayDoesNotProveItImmutable() =
+        rejects(observedShape.replace("item : MEMBERS", "item : (MEMBERS)") +
+            "\nclass Other { void mutate() { Collection.MEMBERS[0] = Collection.TWO; } }")
+
+    @Test fun qualifyingAnExposedArrayCannotBypassTheArrayReadGuard() =
+        rejects(observedShape.replace("item : MEMBERS", "item : Collection.MEMBERS")
+            .replace("static final RegistryObject<Item>[]", "public static final RegistryObject<Item>[]"))
+
+    @Test fun theQualifierCannotHideFactoryAmbiguity() =
+        rejects(listDeclaration(listLoop("(Collection.MEMBERS)"), "static final Factory List = new Factory();") +
+            "\nclass Factory { List<RegistryObject<Item>> of(RegistryObject<Item> a, RegistryObject<Item> b) " +
+            "{ return List.of(b, a); } }")
+
+    @Test fun aQualifiedFixedListStillHasAProvenRegistrationOrder() =
+        rejects(listLoop("Collection.MEMBERS").replace("List.of(ONE, TWO)", "List.of(TWO, ONE)"))
+
+    private val discardedConstructor =
+        "static class Ours extends Item { Ours(Item.Properties input) { super(new Item.Properties()); } }"
+
+    private fun constructorMember(text: String, member: String = discardedConstructor) =
+        text.replace("public class Collection {", "public class Collection {\n    $member")
+
+    @Test fun aNestedItemInsteadOfTheProvedTopLevelConstructorBlocksDirectMembers() =
+        rejects(constructorMember(observedShape.replace(
+            "for (RegistryObject<Item> item : MEMBERS) { event.accept(item); }", "event.accept(ONE);")))
+
+    @Test fun aLaterMemberTypeAlsoShadowsTheEarlierRegistration() =
+        rejects(observedShape.replace("}\nclass Ours", "    $discardedConstructor\n}\nclass Ours"))
+
+    @Test fun aFixedListCannotApproveAnUnprovedMemberConstructor() =
+        rejects(constructorMember(listShape()))
+
+    @Test fun aQualifiedLoopStillChecksTheConstructorBinding() =
+        rejects(constructorMember(listLoop("Collection.MEMBERS")))
+
+    @Test fun aMemberThatAppearsToForwardIsNotATopLevelOwnerProof() =
+        rejects(constructorMember(listShape(), discardedConstructor.replace("new Item.Properties()", "input")))
+
+    @Test fun aStaticImportCanSelectAConstructorFromAnotherType() {
+        subscriberPeer("demo", "Ours",
+            "import net.minecraft.world.item.Item; public class Ours extends Item { public Ours(Properties p) { super(p); } }")
+        subscriberPeer("demo", "Factory",
+            "import net.minecraft.world.item.Item; public class Factory { public $discardedConstructor }")
+        rejects(listShape().substringBefore("class Ours extends Item")
+            .replace("package demo;", "package demo;\nimport static demo.Factory.Ours;"))
+    }
+
+    @Test fun anOuterInstanceCreationIsNotTheProvedTopLevelConstructor() {
+        val outer = "class Enclosing { " + discardedConstructor.removePrefix("static ") + " }"
+        rejects(listShape().replace("new Ours(props())", "new Enclosing().new Ours(props())") + "\n$outer")
+    }
+
+    @Test fun aDiscardedOwnerPrimaryCannotHideBehindAConstructor() {
+        val outer = "class Enclosing { " + discardedConstructor.removePrefix("static ") + " }"
+        val text = listDeclaration(listLoop("Collection.MEMBERS"),
+            "static int reads; static Enclosing outer() { reads++; return new Enclosing(); }")
+        rejects(text.replace("new Ours(props())", "outer().new Ours(props())") + "\n$outer")
+    }
+
+    @Test fun anUnrelatedClassMayDeclareItsOwnItemWithTheSameSimpleName() {
+        val peer = "class Other { $discardedConstructor }"
+        acceptsTabPeer(listLoop("Collection.MEMBERS") + "\n$peer", peer)
+    }
+
+    @Test fun anUnrelatedValueDoesNotMaskAConstructorType() =
+        acceptsTabPeer(constructorMember(listShape(), "static int Ours;"), "static int Ours;")
+
+    @Test fun aPackageQualifiedConstructorStillUsesTheRealTopLevelClass() {
+        val text = constructorMember(listShape()).replace("new Ours(props())", "new demo.Ours(props())")
+        setup(text)
+        val dry = Forge1192CreativeTabMembership.analyze(project)
+        assertTrue(dry.errors.isEmpty() && dry.changes.size == 3, dry.toString())
+        assertEquals(text, source.readText())
+        assertEquals(dry, Forge1192CreativeTabMembership.apply(project))
+        val result = source.readText()
+        assertTrue(discardedConstructor in result && "new demo.Ours(props().tab(CreativeModeTab.TAB_TOOLS))" in result)
+        assertTrue("event.accept(" !in result)
+    }
+
+    @Test fun aMemberCanOccupyThePackagePrefixOfAQualifiedConstructor() =
+        rejects(constructorMember(listShape(), "static class demo { $discardedConstructor }")
+            .replace("new Ours(props())", "new demo.Ours(props())"))
+
+    @Test fun aSamePackageTypeCanOccupyAQualifiedConstructorPrefix() {
+        subscriberPeer("demo", "demo", "import net.minecraft.world.item.Item; public class demo { $discardedConstructor }")
+        rejects(listShape().replace("new Ours(props())", "new demo.Ours(props())"))
+    }
+
+    @Test fun aNonSelectedNestedItemDoesNotBlockAnUnrelatedRegistration() {
+        val text = constructorMember(listShape("List.of(TWO)"))
+        setup(text)
+        val dry = Forge1192CreativeTabMembership.analyze(project)
+        assertTrue(dry.errors.isEmpty() && dry.changes.size == 2, dry.toString())
+        assertEquals(text, source.readText())
+        assertEquals(dry, Forge1192CreativeTabMembership.apply(project))
+        assertTrue("new Ours(props())" in source.readText())
+        assertTrue("stacksTo(1).tab(CreativeModeTab.TAB_TOOLS)" in source.readText())
+    }
+
+    @Test fun aRecipeCertificateAlsoChecksTheQualifiedConstructorRoot() {
+        val parser = com.github.javaparser.JavaParser()
+        val registry = parser.parse("""
+            package demo;
+            import net.minecraft.world.item.Item;
+            import net.minecraft.world.item.CreativeModeTab;
+            import net.minecraftforge.registries.DeferredRegister;
+            import net.minecraftforge.registries.ForgeRegistries;
+            import net.minecraftforge.registries.RegistryObject;
+            class Catalog {
+                static final DeferredRegister<Item> ITEMS = DeferredRegister.create(ForgeRegistries.ITEMS, "demo");
+                static final RegistryObject<Item> PAPER = ITEMS.register("paper",
+                    () -> new demo.Ours(new Item.Properties().tab(CreativeModeTab.TAB_MATERIALS)));
+            }
+        """.trimIndent()).result.orElseThrow()
+        val item = parser.parse("package demo; import net.minecraft.world.item.Item; " +
+            "class Ours extends Item { Ours(Properties p) { super(p); } }").result.orElseThrow()
+        val mask = parser.parse("package demo; import net.minecraft.world.item.Item; " +
+            "class demo { $discardedConstructor }").result.orElseThrow()
+        val units = listOf(registry, item)
+        val names = setOf("PAPER")
+        assertEquals(mapOf("PAPER" to "paper"),
+            Forge1192CreativeTabMembership.nativeResults(units, registry, names, "\"demo\""))
+        assertEquals(null, Forge1192CreativeTabMembership.nativeResults(units + mask, registry, names, "\"demo\""))
+    }
 }
