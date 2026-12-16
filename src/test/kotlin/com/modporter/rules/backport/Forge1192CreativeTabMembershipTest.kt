@@ -866,4 +866,99 @@ class Forge1192CreativeTabMembershipTest {
 
     @Test fun aLocalTypeCanOwnAFollowingTabRead() =
         keepsTabAccess("int key() { class CreativeModeTabs { static final int INGREDIENTS = 2; } return CreativeModeTabs.INGREDIENTS; }")
+
+    private fun listShape(factory: String = "List.of(ONE, TWO)", visibility: String = "private ") =
+        observedShape
+            .replace("package demo;", "package demo;\nimport java.util.List;")
+            .replace("static final RegistryObject<Item>[] MEMBERS = new RegistryObject[] { ONE, TWO };",
+                visibility + "static final List<RegistryObject<Item>> MEMBERS = $factory;")
+
+    @Test fun anImmutableGroupMatchesTheSameDirectMembersExactly() {
+        val text = listShape()
+        val direct = text.replace("for (RegistryObject<Item> item : MEMBERS) { event.accept(item); }",
+            "event.accept(ONE); event.accept(TWO);")
+        acceptsTabPeer(direct, "List.of(ONE, TWO)")
+        val expected = source.readText()
+        acceptsTabPeer(text, "List.of(ONE, TWO)")
+        assertEquals(expected, source.readText())
+        assertTrue("stacksTo(1).tab(CreativeModeTab.TAB_TOOLS)" in expected, expected)
+        val again = Forge1192CreativeTabMembership.analyze(project)
+        assertTrue(again.errors.isEmpty() && again.changes.isEmpty(), again.toString())
+        assertEquals(again, Forge1192CreativeTabMembership.apply(project))
+        assertEquals(expected, source.readText())
+    }
+
+    @Test fun keepThePublicImmutableFieldAndItsExternalRead() {
+        val peer = "class Other { int size() { return Collection.MEMBERS.size(); } }"
+        acceptsTabPeer(listShape(visibility = "public ") + "\n$peer", peer)
+        assertTrue("public static final List<RegistryObject<Item>> MEMBERS = List.of(ONE, TWO);" in source.readText())
+    }
+
+    @Test fun aVarLoopStillReadsTheImmutableListElement() =
+        acceptsTabPeer(listShape(visibility = "").replace("for (RegistryObject<Item> item", "for (var item"),
+            "List.of(ONE, TWO)")
+
+    @Test fun doNotGiveAnUnlistedRegistrationANativeTab() {
+        val text = listShape("List.of(ONE)")
+        setup(text)
+        val dry = Forge1192CreativeTabMembership.analyze(project)
+        assertTrue(dry.errors.isEmpty() && dry.changes.size == 2, dry.toString())
+        assertEquals(text, source.readText())
+        assertEquals(dry, Forge1192CreativeTabMembership.apply(project))
+        val out = source.readText()
+        assertTrue("new Ours(props().tab(CreativeModeTab.TAB_TOOLS))" in out, out)
+        assertTrue("new Item(new Item.Properties().stacksTo(1))" in out, out)
+        assertTrue("List.of(ONE)" in out && "event.accept(" !in out, out)
+    }
+
+    @Test fun anUnrelatedValueNamedListDoesNotRebindTheFieldInitializer() =
+        acceptsTabPeer(listShape() + "\nclass Other { int List; }", "int List;")
+
+    @Test fun aMutableCopyOfAnImmutableListIsStillMutable() =
+        rejects(listShape("new java.util.ArrayList<>(List.of(ONE, TWO))"))
+
+    @Test fun aFixedSizeViewStillAllowsReplacement() =
+        rejects(listShape("java.util.Arrays.asList(ONE, TWO)"))
+
+    @Test fun aNonFinalReferenceCanBeReplaced() =
+        rejects(listShape().replace("static final List<", "static List<"))
+
+    @Test fun aFactoryValueCanHideTheJdkListType() {
+        val text = listShape().replace("    private static final List<",
+            "    static final Factory List = new Factory();\n    private static final List<")
+        rejects(text + "\nclass Factory { List<RegistryObject<Item>> of(RegistryObject<Item> one, " +
+            "RegistryObject<Item> two) { return List.of(two, one); } }")
+    }
+
+    @Test fun aListMemberTypeCanDefineItsOwnFactory() =
+        rejects(listShape().replace("public class Collection {", "public class Collection {\n" +
+            "    static class List<E> extends java.util.ArrayList<E> { " +
+            "static <T> List<T> of(T a, T b) { List<T> l = new List<>(); l.add(b); l.add(a); return l; } }"))
+
+    @Test fun aLocalAliasIsNotAFreshRegistryDeclaration() =
+        rejects(listShape("List.of(ALIAS, TWO)").replace("    private static final List<",
+            "    static final RegistryObject<Item> ALIAS = ONE;\n    private static final List<"))
+
+    @Test fun aComputedListElementIsNotAnUnconditionalLocalRegistration() =
+        rejects(listShape("List.of(ONE, choose())").replace("    private static final List<",
+            "    static int reads; static RegistryObject<Item> choose() { reads++; return TWO; }\n    private static final List<"))
+
+    @Test fun doNotEraseANullElementCheck() = rejects(listShape("List.of(ONE, null)"))
+
+    @Test fun anImmutableListStillHasAnEncounterOrder() = rejects(listShape("List.of(TWO, ONE)"))
+
+    @Test fun duplicateMembersDoNotBecomeOneNativeTab() = rejects(listShape("List.of(ONE, ONE)"))
+
+    @Test fun theSubscriberMustAcceptTheCurrentListElement() =
+        rejects(listShape().replace("event.accept(item);", "event.accept(ONE);"))
+
+    @Test fun anExposedArrayStillHasNoImmutableMembershipProof() =
+        rejects(observedShape.replace("static final RegistryObject<Item>[]", "public static final RegistryObject<Item>[]") +
+            "\nclass Other { void mutate() { Collection.MEMBERS[0] = Collection.TWO; } }")
+
+    @Test fun theListProofRequiresTheActualJdkOwner() {
+        subscriberPeer("java.util", "List", "public class List<E> {}")
+        rejects(listShape())
+        acceptsTabPeer(observedShape, "RegistryObject<Item>[] MEMBERS")
+    }
 }

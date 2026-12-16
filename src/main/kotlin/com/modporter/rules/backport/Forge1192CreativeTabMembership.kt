@@ -34,6 +34,7 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
     private const val MODERN_TAB = "net.minecraft.world.item.CreativeModeTabs"
     private const val OLD_TAB = "net.minecraft.world.item.CreativeModeTab"
     private const val ITEM = "net.minecraft.world.item.Item"
+    private const val JDK_LIST = "java.util.List"
     private val targets = mapOf("TOOLS_AND_UTILITIES" to "TAB_TOOLS", "INGREDIENTS" to "TAB_MATERIALS")
     private val allowedPropertyMethods = setOf(
         "food", "durability", "defaultDurability", "stacksTo", "craftRemainder", "rarity", "fireResistant"
@@ -76,6 +77,12 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
             fun owned(fqn: String) = classes[fqn]?.singleOrNull()?.also { item ->
                 checkCreativeTabDispatch(item, classes)
             }
+            // Keep this optional proof local to the immutable-list path.
+            // An ambiguous List must not disable unrelated direct members.
+            val listOwner = sources.any { src ->
+                src.path in candidates && src.body.imports.any { it.nameAsString == JDK_LIST }
+            } && Forge1192NativeOwnerCensus.conflict(root, setOf(JDK_LIST)) == null &&
+                sources.none { src -> src.body.types.any { ownerFqn(src.body, it.nameAsString) == JDK_LIST } }
             // A plan removes its subscriber from the parsed unit. Capture references
             // from the original graph before planning even the first file.
             val arrays = mutableListOf<NameExpr>()
@@ -92,7 +99,7 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
             // Use the same name check on re-entry. A preserved peer type
             // or comment is not an unconverted event on the next pass.
             val plans = sources.filter { it.path in candidates && hasEventUse(it.body) }.map { src ->
-                plan(src, sources, ::owned, arrays, registerByTab)
+                plan(src, sources, ::owned, arrays, registerByTab, listOwner)
             }
             if (arrays.isNotEmpty()) {
                 // The projected text can include earlier passes. Require a complete,
@@ -280,8 +287,41 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
         return ids
     }
 
+    // List.of fixes membership and encounter order. Leave the field and
+    // initializer in place, including all original evaluation and null checks.
+    // Only accept prior local registrations; the caller also verifies their
+    // exact field types, constructor suppliers, register identity and order.
+    private fun listMembers(cls: ClassOrInterfaceDeclaration, field: FieldDeclaration,
+                            group: VariableDeclarator): List<String> {
+        val unit = cls.findCompilationUnit().orElseThrow()
+        val factory = group.initializer.orElse(null) as? MethodCallExpr
+        require(unit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == JDK_LIST } &&
+            fqn(unit, "List") == JDK_LIST && unit.types.none { it.nameAsString == "List" } &&
+            unit.imports.none { it.isStatic && (it.isAsterisk || it.name.identifier == "List") } &&
+            cls.members.none { it.isTypeDeclaration && it.asTypeDeclaration().nameAsString == "List" } &&
+            cls.typeParameters.none { it.nameAsString == "List" } &&
+            cls.fields.none { declaration -> declaration.variables.any { it.nameAsString == "List" } } &&
+            field.variables.singleOrNull() === group && field.annotations.isEmpty() &&
+            factory != null && factory.nameAsString == "of" && factory.typeArguments.isEmpty &&
+            (factory.scope.orElse(null) as? NameExpr)?.nameAsString == "List" && factory.arguments.isNotEmpty()) {
+            "Unproved immutable registry list in creative loop"
+        }
+        val prior = cls.fields.takeWhile { it !== field }.flatMap { it.variables }
+        return factory.arguments.map { argument ->
+            val id = (argument as? NameExpr)?.nameAsString
+            val index = prior.indexOfFirst { it.nameAsString == id }
+            val register = prior.getOrNull(index)?.initializer?.orElse(null) as? MethodCallExpr
+            val source = register?.scope?.orElse(null) as? NameExpr
+            require(id != null && source != null && index > 0 &&
+                prior.take(index).any { it.nameAsString == source.nameAsString }) {
+                "Creative list requires prior local registry fields"
+            }
+            id
+        }
+    }
+
     private fun modsFor(statement: Statement, event: String, cls: ClassOrInterfaceDeclaration,
-                        arrays: MutableList<NameExpr>, ownerName: String?): List<String> {
+                        arrays: MutableList<NameExpr>, ownerName: String?, listOwner: Boolean): List<String> {
         val body = (statement as? BlockStmt)?.statements ?: NodeList(statement)
         fun add(callStmt: Statement, symbol: String? = null): String {
             val call = (callStmt as? ExpressionStmt)?.expression as? MethodCallExpr
@@ -314,6 +354,15 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
             val iterable = requireNotNull(loop.iterable as? NameExpr) { "Non-local creative iteration source" }
             val group = cls.fields.flatMap { it.variables }.singleOrNull { it.nameAsString == iterable.nameAsString }
             val field = group?.parentNode?.orElse(null) as? FieldDeclaration
+            val loopBody = (loop.body as? BlockStmt)?.statements?.singleOrNull() ?: loop.body
+            val variable = loop.variable.variables.singleOrNull()
+            if (group != null && group.typeAsString == "List<RegistryObject<Item>>") {
+                require(listOwner && field != null && field.isStatic && field.isFinal && group.nameAsString != event &&
+                    variable != null && (variable.type.isVarType || variable.typeAsString == "RegistryObject<Item>") &&
+                    loop.variable.annotations.isEmpty()) { "Unproved immutable registry list in creative loop" }
+                add(loopBody, variable.nameAsString)
+                return@flatMap listMembers(cls, field, group)
+            }
             require(group != null && group.typeAsString == "RegistryObject<Item>[]" &&
                 field != null && field.isStatic && field.isFinal && !field.isPublic && !field.isProtected &&
                 !cls.isInterface) { "Unproved or exposed registry collection in creative loop" }
@@ -324,8 +373,6 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
                 is ArrayInitializerExpr -> expression
                 else -> null
             }
-            val loopBody = (loop.body as? BlockStmt)?.statements?.singleOrNull() ?: loop.body
-            val variable = loop.variable.variables.singleOrNull()
             require(array != null && variable != null) { "Unproved static creative registry collection" }
             add(loopBody, variable.nameAsString)
             array.values.map { require(it is NameExpr) { "Creative array does not consist of local registry objects" }; it.nameAsString }
@@ -339,7 +386,8 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
     }
 
     private fun plan(src: Source, all: List<Source>, owned: (String) -> OwnedClass?,
-                     arrays: MutableList<NameExpr>, registerByTab: MutableMap<String, VariableDeclarator>): Plan {
+                     arrays: MutableList<NameExpr>, registerByTab: MutableMap<String, VariableDeclarator>,
+                     listOwner: Boolean): Plan {
         val unit = src.body
         require(unit.imports.any { it.nameAsString == EVENT_FQN && !it.isStatic && !it.isAsterisk } &&
             unit.imports.any { it.nameAsString == MODERN_TAB && !it.isStatic && !it.isAsterisk }) {
@@ -448,7 +496,7 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
             val target = requireNotNull(targets[tabName]) { "No reviewed Forge 1.19.2 tab mapping for $tabName" }
             // getTabKey returns the same final key throughout this if/else-if chain.
             require(categories.add(target)) { "Repeated creative tab branch is not a separate membership" }
-            val names = modsFor(branch.thenStmt, event, owner, arrays, ownerName)
+            val names = modsFor(branch.thenStmt, event, owner, arrays, ownerName, listOwner)
             require(names.isNotEmpty()) { "Empty creative branch" }
             require(names.all { members.put(it, target) == null }) { "Repeated item/category membership is not one native item tab" }
             val next = branch.elseStmt.orElse(null)
