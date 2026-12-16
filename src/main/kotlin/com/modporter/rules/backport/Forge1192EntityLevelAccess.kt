@@ -306,6 +306,87 @@ internal object Forge1192EntityLevelAccess : Pass {
         return directPlayerParameter(name, call, method, unit, shadows)
     }
 
+    private const val MENU = "net.minecraft.world.inventory.AbstractContainerMenu"
+    private const val SLOT = "net.minecraft.world.inventory.Slot"
+    private const val CONTAINER = "net.minecraft.world.Container"
+    private const val ITEM_STACK = "net.minecraft.world.item.ItemStack"
+    private val menuOwners = setOf(MENU, SLOT, CONTAINER, ITEM_STACK,
+        "net.minecraftforge.common.extensions.IForgeEntity",
+        "net.minecraftforge.common.extensions.IForgeLivingEntity",
+        "net.minecraftforge.common.extensions.IForgePlayer", "java.lang.Override")
+
+    // Neither native lexical parent supplies a nested Player. Check the
+    // imported declarations, not the spelling of the class or the variable.
+    private fun menuHost(unit: CompilationUnit, shadows: Set<String>): ClassOrInterfaceDeclaration? {
+        val host = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
+        if (!host.isPublic || host.isInterface || host.annotations.isNotEmpty() ||
+            host.implementedTypes.isNotEmpty() || host.extendedTypes.singleOrNull()?.asString() != "AbstractContainerMenu" ||
+            unit.packageDeclaration.isEmpty || unit.findAll(TypeDeclaration::class.java).size != 1 ||
+            unit.findAll(TypeParameter::class.java).isNotEmpty() || hasMixin(unit) ||
+            unit.imports.any { it.isAsterisk || it.isStatic || it.name.identifier == "Override" } ||
+            shadows.any { it in setOf("Player", "AbstractContainerMenu", "Slot", "Override", "ItemStack", "Container") } ||
+            !singleType(unit, MENU) || !singleType(unit, PLAYER)) return null
+        return host
+    }
+
+    // Limit field lookup to a direct method. In particular an outer field
+    // does not constitute proof of the same name inside an anonymous slot.
+    private fun menuField(
+        call: MethodCallExpr, host: ClassOrInterfaceDeclaration,
+    ): FieldDeclaration? {
+        val method = lexicalCallable(call) as? MethodDeclaration ?: return null
+        if (method.parentNode.orElse(null) !== host || method.isStatic) return null
+        val receiver = call.scope.orElse(null) as? NameExpr ?: return null
+        val name = receiver.nameAsString
+        if (method.findAll(Parameter::class.java).any { it.nameAsString == name } ||
+            method.findAll(VariableDeclarator::class.java).any { it.nameAsString == name } ||
+            method.findAll(TypePatternExpr::class.java).any { it.nameAsString == name }) return null
+        val declaration = host.fields.singleOrNull { f -> f.variables.any { it.nameAsString == name } } ?: return null
+        val binding = declaration.variables.singleOrNull() ?: return null
+        return declaration.takeIf { binding.type.asString() == "Player" && !it.isStatic }
+    }
+
+    private fun menuRead(
+        call: MethodCallExpr, host: ClassOrInterfaceDeclaration, unit: CompilationUnit, shadows: Set<String>,
+    ): Boolean {
+        val receiver = call.scope.orElse(null) as? NameExpr ?: return false
+        val method = lexicalCallable(call) as? MethodDeclaration ?: return false
+        val override = method.annotations.singleOrNull() ?: return false
+        if (override !is MarkerAnnotationExpr || override.nameAsString != "Override" ||
+            !method.isPublic || method.isStatic || method.body.isEmpty || method.receiverParameter.isPresent ||
+            call.findAncestor(LambdaExpr::class.java).isPresent ||
+            method.parameters.any { it.isVarArgs || it.annotations.isNotEmpty() }) return false
+        val types = method.parameters.map { it.type.asString() }
+        val result = method.type.asString()
+        val scope = method.parentNode.orElse(null)
+        if (scope === host) {
+            val signature = when (method.nameAsString) {
+                "removed" -> result == "void" && types == listOf("Player")
+                "slotsChanged" -> result == "void" && types == listOf("Container") && singleType(unit, CONTAINER)
+                "stillValid" -> result == "boolean" && types == listOf("Player")
+                "clickMenuButton" -> result == "boolean" && types == listOf("Player", "int")
+                "quickMoveStack" -> result == "ItemStack" && types == listOf("Player", "int") && singleType(unit, ITEM_STACK)
+                else -> false
+            }
+            if (!signature) return false
+            val field = menuField(call, host)
+            if (field != null) return field.isPrivate && field.isFinal && field.annotations.isEmpty()
+        } else {
+            val slot = scope as? ObjectCreationExpr ?: return false
+            if (slot.scope.isPresent || slot.typeArguments.isPresent || slot.type.asString() != "Slot" ||
+                slot.arguments.size != 4 || !singleType(unit, SLOT) ||
+                slot.anonymousClassBody.orElse(null)?.none { it === method } != false ||
+                slot.findAncestor(ObjectCreationExpr::class.java).isPresent) return false
+            when (method.nameAsString) {
+                "onTake" -> if (result != "void" || types != listOf("Player", "ItemStack") ||
+                    !singleType(unit, ITEM_STACK)) return false
+                "mayPickup" -> if (result != "boolean" || types != listOf("Player")) return false
+                else -> return false
+            }
+        }
+        return directPlayerParameter(receiver.nameAsString, call, method, unit, shadows)
+    }
+
     private fun directPlayerParameter(
         name: String, call: MethodCallExpr, method: MethodDeclaration, unit: CompilationUnit, shadows: Set<String>,
     ): Boolean {
@@ -827,6 +908,7 @@ internal object Forge1192EntityLevelAccess : Pass {
         var checkLiquidHierarchy = false
         var checkBlockScopes = false
         var checkHelperTypes = false
+        val menuScopes = linkedSetOf<String>()
         val handlerObjects = linkedSetOf<String>()
         candidate@ for ((path, before) in sources) {
             if ("level" !in before || (owners.none { it in before } &&
@@ -848,10 +930,19 @@ internal object Forge1192EntityLevelAccess : Pass {
             val closedHelper = mixin && closedHelperMixin(unit, shadows)
             val handler = if (mixin && !closedHelper) closedHeadReceiver(unit, shadows) else null
             val edits = mutableListOf<Edit>()
-            for (call in unit.findAll(MethodCallExpr::class.java)) {
+            val calls = unit.findAll(MethodCallExpr::class.java)
+            val menu = if (graph != null) menuHost(unit, shadows) else null
+            // A receiver may look like a field in one callback and be a
+            // parameter in another. Do not publish a subset of this plan.
+            val closedMenu = menu != null &&
+                unit.findAll(MethodReferenceExpr::class.java).none { it.identifier == "level" } &&
+                calls.all { it.nameAsString != "level" || it.arguments.isEmpty() && !it.typeArguments.isPresent &&
+                    menuRead(it, menu, unit, shadows) }
+            for (call in calls) {
                 if (call.nameAsString != "level" || call.arguments.isNotEmpty() || call.typeArguments.isPresent) continue
                 val receiver = call.scope.orElse(null) ?: continue
-                val owner = nativeOwner(receiverType(receiver, call), unit, shadows)
+                val field = menu != null && menuField(call, menu) != null
+                val owner = (if (field) PLAYER else nativeOwner(receiverType(receiver, call), unit, shadows))
                     ?: flowingType(receiver, call)?.let { candidate ->
                         val bindingOwner = nativeOwner(candidate.type, unit, shadows)
                         bindingOwner?.takeIf { it == SERVER_PLAYER || (candidate.pattern && it in provedPatternOwners) }
@@ -866,17 +957,19 @@ internal object Forge1192EntityLevelAccess : Pass {
                 val block = graph != null && owner == SERVER_PLAYER &&
                     staticBlockParameter(receiver, call, unit, shadows)
                 val ownCall = (closedHelper && owner == PLAYER) || handler?.owner == owner
-                if ((mixin && !ownCall) || (!liquid && !block && !clearAncestors(call, unit, shadows))) {
+                val menuPlayer = owner == PLAYER && closedMenu
+                if ((mixin && !ownCall) || (!menuPlayer && !liquid && !block && !clearAncestors(call, unit, shadows))) {
                     refusals += RuleRefusal(ID, path, at.begin.line, if (mixin)
                         "World access inside a mixin requires its own remapping proof"
                         else "An inherited type may shadow the native world-access owner")
                     continue@candidate
                 }
-                if (nested != null && !block && !simpleNestedReceiver(receiver, call, unit, owner, nested.java, main, parser)) {
+                if (nested != null && !block && !menuPlayer && !simpleNestedReceiver(receiver, call, unit, owner, nested.java, main, parser)) {
                     refusals += RuleRefusal(ID, path, at.begin.line,
                         "Nested world access requires a direct native Entity or ServerPlayer binding")
                     continue@candidate
                 }
+                if (menuPlayer) menuScopes += unit.packageDeclaration.get().nameAsString + ".Override"
                 liquidScope = liquidScope || liquid
                 blockScope = blockScope || block
                 val offset = (starts.getOrNull(at.begin.line - 1) ?: return fail(at.begin.line)) + at.begin.column - 1
@@ -931,6 +1024,7 @@ internal object Forge1192EntityLevelAccess : Pass {
             val checkedParents = (if (checkLiquidHierarchy) lexicalParents + liquidHierarchy else lexicalParents) +
                 (if (checkBlockScopes) blockScopes else emptySet()) +
                 (if (checkHelperTypes) helperTypes else emptySet()) +
+                (if (menuScopes.isNotEmpty()) menuOwners + menuScopes else emptySet()) +
                 (if (handlerObjects.isNotEmpty()) handlerTypes + handlerObjects else emptySet())
             val conflict = if (graph == null || graph.filterKeys { it.startsWith(main) } != sources)
                 "open, linked, or changed Java graph"
@@ -938,7 +1032,7 @@ internal object Forge1192EntityLevelAccess : Pass {
             // the same path. Both conditions still hold the entire graph.
             else Forge1192NativeOwnerCensus.conflict(projectDir, checkedParents + eventTypes + "java.lang.Record",
                 dispatchRoots, setOf("level", "getLevel"), closedJavaTree = false, openNativeFamily = openNativeFamily)
-                ?: graphConflict(graph, main, parser, nested, checkBlockScopes)
+                ?: graphConflict(graph, main, parser, nested, checkBlockScopes || menuScopes.isNotEmpty())
             if (conflict != null) {
                 val first = changes.first()
                 return PassResult(name, emptyList(), refusals = listOf(RuleRefusal(ID, first.file, first.line,

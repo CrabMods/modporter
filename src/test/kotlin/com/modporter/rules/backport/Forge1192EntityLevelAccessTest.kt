@@ -1340,4 +1340,164 @@ class Forge1192EntityLevelAccessTest {
         assertEquals(dry, pass.apply(dir))
         assertEquals(good.replace("target.level()", "target.getLevel()"), file.readText())
     }
+
+    private val menu = """
+        package example;
+        import net.minecraft.world.entity.player.Player;
+        import net.minecraft.world.inventory.AbstractContainerMenu;
+        import net.minecraft.world.inventory.Slot;
+        import net.minecraft.world.Container;
+        import net.minecraft.world.item.ItemStack;
+        public abstract class Pantry extends AbstractContainerMenu {
+            private final Player keeper;
+            protected Pantry(Container input, Player owner) {
+                super(null, 19);
+                keeper = owner;
+                addSlot(new Slot(input, 1, 2, 3) {
+                    @Override public void onTake(Player actor, ItemStack stack) {
+                        if (actor.level().isClientSide) return;
+                    }
+                });
+            }
+            @Override public void slotsChanged(Container input) {
+                if (!keeper.level().isClientSide) return;
+            }
+            @Override public void removed(Player actor) {
+                if (actor.level().isClientSide) return;
+            }
+        }
+    """.trimIndent()
+
+    private fun inspectMenu(text: String = menu, expectedChanges: Int = 0, refused: Boolean = expectedChanges == 0) {
+        val path = source("Pantry", text).also { it.writeText(text) }
+        val initial = path.readText()
+        val preview = pass.analyze(dir)
+        assertEquals(initial, path.readText())
+        assertEquals(preview, pass.apply(dir))
+        assertTrue(preview.errors.isEmpty() && preview.skipped.isEmpty())
+        assertEquals(expectedChanges, preview.changes.size, initial)
+        if (refused) assertEquals(pass.registeredRuleIds.single(), preview.refusals.single().ruleId)
+        else assertTrue(preview.refusals.isEmpty(), preview.refusals.toString())
+        val goal = if (expectedChanges == 0) initial else initial.replace(".level()", ".getLevel()")
+        assertEquals(goal, path.readText())
+        if (expectedChanges > 0) {
+            assertTrue(pass.apply(dir).changes.isEmpty())
+            assertEquals(goal, path.readText())
+        }
+    }
+
+    @Test fun onlyThreeExactNativePlayerReadsChange() = inspectMenu(expectedChanges = 3)
+
+    @Test fun aPrivateFinalMenuFieldDoesNotNeedAnUnrelatedParameterUse() {
+        val input = menu.replace("if (actor.level().isClientSide) return;", "")
+        inspectMenu(input, 1)
+        inspectMenu(input.replace("private final", "private"))
+        inspectMenu(input.replace("private final", "protected final"))
+    }
+
+    @Test fun directPlayerAndSlotParametersDoNotDependOnAField() {
+        val input = menu.replace("if (!keeper.level().isClientSide) return;", "")
+        inspectMenu(input, 2)
+        inspectMenu(input.replace("void onTake(Player actor, ItemStack stack)", "boolean mayPickup(Player actor)")
+            .replaceFirst("if (actor.level().isClientSide) return;", "return actor.level().isClientSide;"), 2)
+    }
+
+    @Test fun otherKnownMenuSignaturesStillUseTheDeclaredPlayer() {
+        for ((signature, output) in listOf("boolean stillValid(Player actor)" to "return actor.level().isClientSide;",
+            "boolean clickMenuButton(Player actor, int index)" to "return actor.level().isClientSide;",
+            "ItemStack quickMoveStack(Player actor, int index)" to "actor.level(); return null;")) {
+            val input = menu.substringBefore("void removed(Player actor)") + signature + " { " + output + " }\n}"
+            inspectMenu(input, 3)
+        }
+    }
+
+    @Test fun readOnlyNestedSourcesMayInvalidateButCannotSupplyTheMenu() {
+        val witness = witnessedPeer()
+        val reference = witness.readText()
+        inspectMenu(expectedChanges = 3)
+        assertEquals(reference, witness.readText())
+        val conflict = "package aux; class Other { Object getLevel() { return null; } }"
+        witness.writeText(conflict)
+        inspectMenu()
+        assertEquals(conflict, witness.readText())
+    }
+
+    @Test fun neitherMutableNorPublicFieldAuthorizesTheOtherReads() {
+        for (bad in listOf("private", "public final", "protected final", "final"))
+            inspectMenu(menu.replace("private final", bad))
+    }
+
+    @Test fun aShadowedFieldReferenceCannotAuthorizeSiblingEdits() {
+        for (binding in listOf("Player keeper = null;", "Object keeper = null;", "Player keeper = this.keeper;"))
+            inspectMenu(menu.replace("if (!keeper", binding + " if (!keeper"))
+        inspectMenu(menu.replace("Container input) {", "Container keeper) {"))
+    }
+
+    @Test fun doNotFollowTheOuterFieldThroughAnAnonymousSlot() {
+        for (access in listOf("keeper.level()", "Pantry.this.keeper.level()", "this.keeper.level()"))
+            inspectMenu(menu.replaceFirst("actor.level()", access))
+        inspectMenu(menu.replace("new Slot(input, 1, 2, 3) {", "new Slot(input, 1, 2, 3) { Player keeper;")
+            .replaceFirst("actor.level()", "keeper.level()"))
+    }
+
+    @Test fun explicitNativeSlotAndMenuParentsAreIndependentObligations() {
+        for (bad in listOf(menu.replace("inventory.Slot", "inventory.*"),
+            menu.replace("world.inventory.Slot", "world.inventory.Peer"),
+            menu.replace("extends AbstractContainerMenu", "extends Parent"),
+            menu.replace("new Slot(", "new Alternate("),
+            menu.replace("extends AbstractContainerMenu", "extends AbstractContainerMenu implements Branch")))
+            inspectMenu(bad)
+    }
+
+    @Test fun requireExactPublicMenuAndSlotOverrides() {
+        for (bad in listOf(menu.replace("onTake", "other"), menu.replace("public void removed", "public static void removed"),
+            menu.replace("void onTake", "boolean onTake"), menu.replace("ItemStack stack", "Object stack"),
+            menu.replace("slotsChanged", "forward"), menu.replace("void removed", "void moved"),
+            menu.replaceFirst("@Override ", ""), menu.replace("new Slot(input, 1, 2, 3)", "new Slot(input, 1, 2)")))
+            inspectMenu(bad)
+    }
+
+    @Test fun oneUnresolvedCallOrReferenceStopsTheEntirePlan() {
+        for (statement in listOf("peer.level();", "use(actor::level);", "use(() -> actor.level());",
+            "Player alias = actor; alias.level();", "actor.level(1);", "((Player) other).level();"))
+            inspectMenu(menu.replaceFirst("if (actor", statement + " if (actor"))
+    }
+
+    @Test fun actualOwnerReplacementsInSecondaryRootsBlockBeforeWriting() {
+        for (fqn in listOf("net.minecraft.world.entity.player.Player", "net.minecraft.world.inventory.Slot",
+            "net.minecraft.world.inventory.AbstractContainerMenu", "net.minecraft.world.Container",
+            "net.minecraft.world.item.ItemStack", "net.minecraftforge.common.extensions.IForgePlayer", "example.Override")) {
+            val pkg = fqn.substringBeforeLast('.')
+            val file = dir.resolve("src/test/java/" + pkg.replace('.', '/') + "/Mask.java")
+            val authored = "package " + pkg + "; class " + fqn.substringAfterLast('.') + " {}"
+            file.parent.createDirectories()
+            file.writeText(authored)
+            inspectMenu()
+            assertEquals(authored, file.readText())
+            file.writeText("package " + pkg + ";")
+        }
+    }
+
+    @Test fun aForeignSlotLeafIsNotAReplacement() {
+        val file = dir.resolve("src/test/java/unrelated/Slot.java")
+        file.parent.createDirectories()
+        file.writeText("package unrelated; public class Slot {}")
+        inspectMenu(expectedChanges = 3)
+        assertEquals("package unrelated; public class Slot {}", file.readText())
+    }
+
+    @Test fun otherPlayerOwnersAreNotPromotedToTheNativeApi() {
+        val other = menu.replace("net.minecraft.world.entity.player.Player", "other.Player")
+        inspectMenu(other, 0, false)
+    }
+
+    @Test fun thisDoesNotOpenLocalOrArbitraryFieldLookups() {
+        val other = menu.replace("extends AbstractContainerMenu", "extends Other")
+            .replace("if (actor.level().isClientSide) return;", "")
+        inspectMenu(other, 0, false)
+    }
+
+    @Test fun exactMenuBindingsPreserveLineEndingsAndSpacing() {
+        inspectMenu(menu.replace("\n", "\r\n").replace(".level()", " /* side */ .level()"), 3)
+    }
 }
