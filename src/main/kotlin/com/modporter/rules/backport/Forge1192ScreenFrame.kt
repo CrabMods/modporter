@@ -55,13 +55,26 @@ internal object Forge1192ScreenFrame : Pass {
         return names + packages.flatMap { pkg -> implicit.map { simple -> "$pkg.$simple" } }
     }
 
-    private fun integer(value: Expression, names: Set<String>): Boolean = when (value) {
+    // A direct Screen frame declares no nested type or extra callback. Only
+    // plain this selects the same retained fields here; do not infer a peer,
+    // an enclosing instance, or the owner of a widget callback.
+    private fun Expression.currentInstance() = this is ThisExpr && typeName.isEmpty
+
+    private fun Expression.frameMember(allowThis: Boolean): String? = when (this) {
+        is NameExpr -> nameAsString
+        is FieldAccessExpr -> if (allowThis && scope.currentInstance() && typeArguments.isEmpty) nameAsString else null
+        else -> null
+    }
+
+    private fun integer(value: Expression, names: Set<String>, allowThis: Boolean = false): Boolean = when (value) {
         is IntegerLiteralExpr -> true
         is NameExpr -> value.nameAsString in names
-        is EnclosedExpr -> integer(value.inner, names)
-        is BinaryExpr -> value.operator in arithmetic && integer(value.left, names) && integer(value.right, names)
+        is FieldAccessExpr -> value.frameMember(allowThis) in setOf("width", "height")
+        is EnclosedExpr -> integer(value.inner, names, allowThis)
+        is BinaryExpr -> value.operator in arithmetic && integer(value.left, names, allowThis) &&
+            integer(value.right, names, allowThis)
         is UnaryExpr -> value.operator in setOf(UnaryExpr.Operator.MINUS, UnaryExpr.Operator.PLUS) &&
-            integer(value.expression, names)
+            integer(value.expression, names, allowThis)
         else -> false
     }
 
@@ -82,7 +95,7 @@ internal object Forge1192ScreenFrame : Pass {
         if (init.isThis || init.expression.isPresent || init.typeArguments.isPresent) return false
         val arg = init.arguments.singleOrNull() ?: return false
         val fields = type.fields.filterNot { it.variables.single().nameAsString in constants }
-        if (label.named("title")) return parameter.type.asString() == "Component" &&
+        if (label.frameMember(!grid) == "title") return parameter.type.asString() == "Component" &&
             arg.named(parameter.nameAsString) && statements.size == 1 && fields.isEmpty()
 
         val field = fields.singleOrNull { it.variables.single().typeAsString == "ItemStack" } ?: return false
@@ -111,7 +124,7 @@ internal object Forge1192ScreenFrame : Pass {
         if (literal.scope.orElse(null)?.named("Component") != true || literal.nameAsString != "literal" ||
             literal.typeArguments.isPresent || literal.arguments.singleOrNull() !is StringLiteralExpr) return false
         val read = label as? MethodCallExpr ?: return false
-        return read.scope.orElse(null)?.named(item.nameAsString) == true && read.nameAsString == "getDisplayName" &&
+        return read.scope.orElse(null)?.frameMember(!grid) == item.nameAsString && read.nameAsString == "getDisplayName" &&
             !read.typeArguments.isPresent && read.arguments.isEmpty()
     }
 
@@ -155,7 +168,8 @@ internal object Forge1192ScreenFrame : Pass {
         if (statements.size == 3) {
             val background = call(statements.first()) ?: return null
             if (background.nameAsString != "renderBackground" || background.typeArguments.isPresent ||
-                background.scope.isPresent || background.arguments.singleOrNull()?.named(names[0]) != true) return null
+                (background.scope.isPresent && (grid != null || !background.scope.get().currentInstance())) ||
+                background.arguments.singleOrNull()?.named(names[0]) != true) return null
         }
         val parent = call(statements.last()) ?: return null
         val scope = parent.scope.orElse(null) as? SuperExpr ?: return null
@@ -165,8 +179,10 @@ internal object Forge1192ScreenFrame : Pass {
         val graphics = draw.scope.orElse(null) as? NameExpr ?: return null
         val args = draw.arguments
         if (!graphics.named(names[0]) || draw.nameAsString != "drawCenteredString" || draw.typeArguments.isPresent ||
-            args.size != 5 || !args[0].named("font") || !matchesLabel(args[1], type, constants, grid != null) ||
-            args.drop(2).any { !integer(it, constants + setOf("width", "height")) }) return null
+            args.size != 5 || args[0].frameMember(grid == null) != "font" ||
+            !matchesLabel(args[1], type, constants, grid != null) ||
+            args.drop(2).any { !integer(it, constants + setOf("width", "height"), grid == null) }) return null
+        val font = args[0].tokenRange.orElse(null)?.toString() ?: return null
 
         val lines = listOf(0) + body.indices.filter { body[it] == '\n' }.map { it + 1 }
         fun edit(node: Node, expected: String, replacement: String): Patch? {
@@ -180,7 +196,7 @@ internal object Forge1192ScreenFrame : Pass {
             edit(unit.imports.single { it.nameAsString == GRAPHICS }.name, GRAPHICS, POSE) ?: return null,
             edit(params[0].type, "GuiGraphics", "PoseStack") ?: return null,
             edit(graphics, names[0], GUI) ?: return null,
-            edit(args[0], "font", names[0] + ", font") ?: return null,
+            edit(args[0], font, names[0] + ", " + font) ?: return null,
         )
         if (grid != null) {
             for ((node, replacement) in grid.changes) {

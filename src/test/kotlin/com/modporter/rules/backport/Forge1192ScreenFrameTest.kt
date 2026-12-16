@@ -145,4 +145,119 @@ class Forge1192ScreenFrameTest {
         assertTrue(pass.apply(dir).refusals.single().reason.contains("consumers"))
         assertEquals(title, foreign.readText())
     }
+
+    private fun frameCase(
+        text: String,
+        accepted: Boolean,
+        peer: String? = null,
+    ) {
+        val file = put(if ("class ItemView" in text) "ItemView" else "View", text)
+        val extra = peer?.let { put("Peer", it) }
+        val dry = pass.analyze(dir)
+        assertEquals(text, file.readText())
+        assertEquals(dry, pass.apply(dir))
+        if (accepted) {
+            assertEquals(1, dry.changeCount)
+            assertTrue(dry.refusals.isEmpty())
+            val graphics = if ("class ItemView" in text) "context" else "canvas"
+            val expected = text.replace("net.minecraft.client.gui.GuiGraphics", "com.mojang.blaze3d.vertex.PoseStack")
+                .replace("GuiGraphics $graphics", "PoseStack $graphics")
+                .replace("$graphics /* keep */ .drawCenteredString(", "net.minecraft.client.gui.GuiComponent /* keep */ .drawCenteredString($graphics, ")
+                .replace("$graphics.drawCenteredString(", "net.minecraft.client.gui.GuiComponent.drawCenteredString($graphics, ")
+            assertEquals(expected, file.readText())
+            assertEquals(0, pass.apply(dir).changeCount)
+        } else {
+            assertEquals(0, dry.changeCount)
+            assertEquals("forge1192-screen-centered-component", dry.refusals.single().ruleId)
+            assertEquals(text, file.readText())
+        }
+        if (extra != null) assertEquals(peer, extra.readText())
+    }
+
+    private fun explicitTitle() = title.replace("font, title", "this.font, this.title")
+        .replace("width / 2", "this.width / 2").replace("height / 2", "this.height / 2")
+
+    @Test fun retainCurrentFontAndTitleAndTheOriginalIntegerOrder() =
+        frameCase(explicitTitle().replace("this.width / 2", "(this.width - 11) / 2 + 1"), true)
+
+    @Test fun retainFontTriviaExactlyAtThePoseInsertionPoint() =
+        frameCase(explicitTitle().replace("this.font", "this /* face */ .font")
+            .replace("    ", "\t").replace("\n", "\r\n"), true)
+
+    @Test fun acceptEachIndependentBareAndCurrentMemberCombination() {
+        for (member in listOf("title", "font", "width", "height")) {
+            frameCase(title.replace(member, "this.$member"), true)
+        }
+    }
+
+    @Test fun retainCurrentStackReadAndBackdropBeforeTheNativeParent() =
+        frameCase(item.replace("renderBackground(", "this.renderBackground(")
+            .replace("font, stack.", "this.font, this.stack.").replace("width / 2", "this.width / 2"), true)
+
+    @Test fun doNotTurnAnEnclosingOrQualifiedReceiverIntoTheCurrentOne() {
+        for (slot in listOf("View.this.font", "super.font", "other.font", "this.parent.font")) {
+            frameCase(explicitTitle().replace("this.font", slot), false)
+        }
+    }
+
+    @Test fun doNotConfuseAStringOrAnUnprovedComputationWithTheTitle() {
+        for (slot in listOf("this.title.getString()", "this.getTitle()", "this.label", "super.title")) {
+            frameCase(explicitTitle().replace("this.title", slot), false)
+        }
+    }
+
+    @Test fun rejectNonFrameDimensionsAndThisInsideStaticConstants() {
+        for (slot in listOf("this.left", "super.width", "this.width++", "size()", "View.this.width")) {
+            frameCase(explicitTitle().replace("this.width", slot), false)
+        }
+        val other = put("View", "package test; class Other {}")
+        frameCase(item.replace("CELL = 9", "CELL = this.width"), false)
+        assertEquals("package test; class Other {}", other.readText())
+    }
+
+    @Test fun retainExactStackConstructorAndFinalFieldProof() {
+        val read = item.replace("font, stack.", "this.font, this.stack.")
+        frameCase(read.replace("private final ItemStack", "private ItemStack"), false)
+        frameCase(read.replace("this.stack = value", "this.stack = ItemStack.EMPTY"), false)
+        frameCase(read.replace("this.stack.getDisplayName()", "this.stack.getHoverName()"), false)
+    }
+
+    @Test fun requireTheExactBackgroundAndParentCallbacks() {
+        for (slot in listOf("View.this.renderBackground(context)", "other.renderBackground(context)",
+            "this.renderBackground(other)", "this.renderBackground(context, 0)")) {
+            frameCase(item.replace("renderBackground(context)", slot), false)
+        }
+        frameCase(item.replace("super.render(", "this.render("), false)
+    }
+
+    @Test fun broaderWidgetAndGraphicsCallsAreNotJustLabels() {
+        val text = explicitTitle()
+        frameCase(text.replace("super.render(", "canvas.fill(0, 0, 5, 5, 3); super.render("), false)
+        frameCase(text.replace("super.render(", "canvas.drawCenteredString(font, title, 4, 6, 1); super.render("), false)
+    }
+
+    @Test fun keepTheClosedScreenConsumerAndSdkChecksOnExplicitMembers() {
+        frameCase(explicitTitle(), false,
+            "package test; class Peer extends View { Peer(net.minecraft.network.chat.Component value) { super(value); } }")
+        frameCase(explicitTitle(), false, """
+            package other;
+            class Peer {
+                interface Sink { void put(net.minecraft.client.gui.GuiGraphics g, int x, int y, float tick); }
+                Sink capture(net.minecraft.client.gui.screens.Screen view) { return view::render; }
+            }
+        """.trimIndent())
+        frameCase(explicitTitle(), false, "package net.minecraft.client.gui; class GuiComponent {}")
+    }
+
+    @Test fun directAndExplicitFramesAreStillAnAtomicCohort() {
+        val first = put("View", explicitTitle())
+        val unsafe = item.replace("stack.getDisplayName()", "this.stack.getHoverName()")
+        val second = put("ItemView", unsafe)
+        val preview = pass.analyze(dir)
+        assertEquals(preview, pass.apply(dir))
+        assertEquals(0, preview.changeCount)
+        assertEquals(1, preview.refusals.size)
+        assertEquals(explicitTitle(), first.readText())
+        assertEquals(unsafe, second.readText())
+    }
 }
