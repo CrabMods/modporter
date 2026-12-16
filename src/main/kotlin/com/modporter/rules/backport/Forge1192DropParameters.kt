@@ -11,6 +11,7 @@ import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AnnotationExpr
 import com.github.javaparser.ast.expr.ClassExpr
+import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.MethodReferenceExpr
@@ -23,7 +24,9 @@ import com.github.javaparser.ast.expr.TypePatternExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.stmt.ReturnStmt
+import com.github.javaparser.ast.stmt.Statement
 import com.github.javaparser.ast.type.ClassOrInterfaceType
+import com.github.javaparser.ast.type.Type
 import com.github.javaparser.ast.type.TypeParameter
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
@@ -37,7 +40,8 @@ import java.nio.file.Path
  * on both versions. Retype only that slot; leave user code and the native
  * super dispatch in place. Optional BLOCK_ENTITY reads are direct map
  * lookups on both versions. Missing required keys throw different exceptions,
- * so getParameter is not interchangeable.
+ * so getParameter is not interchangeable. For direct callers, a fresh local
+ * builder can be retargeted only along the exact, single-consumer flow.
  */
 internal object Forge1192DropParameters : Pass {
     override val name = "Forge 1.19.2 block drop parameters"
@@ -65,6 +69,20 @@ internal object Forge1192DropParameters : Pass {
     private const val LINKAGE = "A project caller or subtype can change block drop dispatch"
     private const val TOKEN = "Cannot preserve exact source spans for block drop parameters"
 
+    private const val LEVEL = "net.minecraft.server.level.ServerLevel"
+    private const val POSITION = "net.minecraft.core.BlockPos"
+    private const val VECTOR = "net.minecraft.world.phys.Vec3"
+    private const val ACTOR = "net.minecraft.world.entity.Entity"
+    private const val PLAYER = "net.minecraft.world.entity.player.Player"
+    private const val LOCAL = "A drop builder must be constructed once from an explicit ServerLevel and consumed by its block state"
+
+    private val localOwners = setOf(
+        LEVEL, POSITION, VECTOR, ACTOR, PLAYER, "net.minecraft.world.level.Level",
+        "net.minecraftforge.common.extensions.IForgeBlockState", "net.minecraftforge.common.extensions.IForgeLevel"
+    )
+    private val localNames = localOwners.mapTo(mutableSetOf()) { it.substringAfterLast('.') }
+    private val localDispatch = setOf("BlockState", "BlockStateBase", "ServerLevel")
+
     private val owners = setOf(
         SOURCE, TARGET, KEYS, "$LOOT.parameters.LootContextParam", STATE, ENTITY, LIST, ITEM, "java.lang.Override",
         "$BLOCK.Block", "$BLOCK.BaseEntityBlock", "$BLOCK.EntityBlock", "$BLOCK.state.BlockBehaviour",
@@ -75,7 +93,7 @@ internal object Forge1192DropParameters : Pass {
     private val mixinNames = reserved + setOf("Builder", "BlockStateBase")
 
     private data class Site(val unit: CompilationUnit, val line: Int, val owner: String?)
-    private data class Plan(val type: String, val rendered: String, val changes: List<Change>)
+    private data class Plan(val type: String, val rendered: String, val changes: List<Change>, val local: Boolean)
 
     override fun analyze(projectDir: Path) = run(projectDir, false)
     override fun apply(projectDir: Path) = run(projectDir, true)
@@ -98,14 +116,14 @@ internal object Forge1192DropParameters : Pass {
         return Site(unit, qualified.begin.get().line, null)
     }
 
-    private fun masks(unit: CompilationUnit): Boolean =
+    private fun masks(unit: CompilationUnit, forbidden: Set<String> = reserved): Boolean =
         unit.imports.any { it.isStatic || it.isAsterisk ||
             it.name.identifier == "Override" && it.nameAsString != "java.lang.Override" } ||
-            unit.findAll(TypeDeclaration::class.java).any { it.nameAsString in reserved } ||
-            unit.findAll(TypeParameter::class.java).any { it.nameAsString in reserved } ||
-            unit.findAll(VariableDeclarator::class.java).any { it.nameAsString in reserved } ||
-            unit.findAll(Parameter::class.java).any { it.nameAsString in reserved } ||
-            unit.findAll(TypePatternExpr::class.java).any { it.nameAsString in reserved }
+            unit.findAll(TypeDeclaration::class.java).any { it.nameAsString in forbidden } ||
+            unit.findAll(TypeParameter::class.java).any { it.nameAsString in forbidden } ||
+            unit.findAll(VariableDeclarator::class.java).any { it.nameAsString in forbidden } ||
+            unit.findAll(Parameter::class.java).any { it.nameAsString in forbidden } ||
+            unit.findAll(TypePatternExpr::class.java).any { it.nameAsString in forbidden }
 
     private fun nameIs(node: Node, expected: String) = node is NameExpr && node.nameAsString == expected
 
@@ -152,6 +170,144 @@ internal object Forge1192DropParameters : Pass {
         return if (uses.size == seen.size && uses.all { use -> seen.any { it === use } }) null else USE
     }
 
+    private fun declaredHere(statement: Statement): VariableDeclarator? {
+        val expression = (statement as? ExpressionStmt)?.expression as? VariableDeclarationExpr ?: return null
+        if (expression.annotations.isNotEmpty()) return null
+        return expression.variables.singleOrNull()?.takeIf { it.initializer.isPresent }
+    }
+
+    private fun qualifier(type: Type): SimpleName? {
+        val builder = type as? ClassOrInterfaceType ?: return null
+        val base = builder.scope.orElse(null) ?: return null
+        if (builder.nameAsString != "Builder" || builder.typeArguments.isPresent ||
+            base.typeArguments.isPresent || base.scope.isPresent ||
+            builder.annotations.isNotEmpty() || base.annotations.isNotEmpty() ||
+            base.nameAsString != "LootParams") return null
+        return base.name
+    }
+
+    // A target builder also has a constructor taking LootContext. An untyped
+    // null or a poly expression is not interchangeable with a ServerLevel.
+    // Restrict the proof to the parameter list and earlier direct locals.
+    private class Bindings(
+        val unit: CompilationUnit, val method: MethodDeclaration, val locals: List<VariableDeclarator>
+    ) {
+        private fun typed(type: Type, owner: String) = type.annotations.isEmpty() &&
+            type.asString() == owner.substringAfterLast('.') && explicit(unit, owner)
+
+        fun has(name: String, owner: String): Boolean {
+            val param = method.parameters.singleOrNull { it.nameAsString == name }
+            val local = locals.singleOrNull { it.nameAsString == name }
+            if (param != null) return local == null && !param.isVarArgs && param.annotations.isEmpty() &&
+                typed(param.type, owner)
+            return local != null && typed(local.type, owner)
+        }
+
+        // Inspect a typed local's producer without moving or inlining it.
+        fun producer(value: Expression, owner: String): Expression? {
+            if (value !is NameExpr) return value
+            if (!has(value.nameAsString, owner)) return null
+            return locals.singleOrNull { it.nameAsString == value.nameAsString }?.initializer?.orElse(null)
+        }
+    }
+
+    private fun selector(value: Expression?, base: String, member: String): Boolean =
+        value is FieldAccessExpr && nameIs(value.scope, base) && value.nameAsString == member &&
+            !value.typeArguments.isPresent
+
+    private fun unary(value: Expression?, base: String, method: String): String? {
+        if (value !is MethodCallExpr || value.nameAsString != method || value.typeArguments.isPresent ||
+            (value.scope.orElse(null) as? NameExpr)?.nameAsString != base) return null
+        return (value.arguments.singleOrNull() as? NameExpr)?.nameAsString
+    }
+
+    // The same Map.put/remove behavior is known for these keys only. Keep
+    // each value, including a nullable argument, at its original call site.
+    private fun registrations(
+        calls: List<MethodCallExpr>, scope: Bindings, level: String, position: String
+    ): Boolean {
+        if (calls.size !in 2..4) return false
+        val keys = mutableListOf<String>()
+        for ((i, call) in calls.withIndex()) {
+            val method = if (i < 2) "withParameter" else "withOptionalParameter"
+            if (call.nameAsString != method || call.arguments.size != 2 || call.typeArguments.isPresent) return false
+            val key = (call.arguments[0] as? FieldAccessExpr)?.nameAsString ?: return false
+            if (!selector(call.arguments[0], "LootContextParams", key)) return false
+            keys += key
+            val value = call.arguments[1]
+            val valid = when (key) {
+                "ORIGIN" -> unary(scope.producer(value, VECTOR), "Vec3", "atCenterOf") == position
+                "TOOL" -> selector(scope.producer(value, ITEM), "ItemStack", "EMPTY")
+                "THIS_ENTITY" -> value is NameExpr && (scope.has(value.nameAsString, PLAYER) ||
+                    scope.has(value.nameAsString, ACTOR))
+                "BLOCK_ENTITY" -> unary(scope.producer(value, ENTITY), level, "getBlockEntity") == position
+                else -> false
+            }
+            if (!valid) return false
+        }
+        return keys.take(2) == listOf("ORIGIN", "TOOL") &&
+            keys.drop(2) == listOf("THIS_ENTITY", "BLOCK_ENTITY").filter { it in keys }
+    }
+
+    private fun consumer(statement: Statement, method: MethodDeclaration): MethodCallExpr? {
+        val value = if (statement is ReturnStmt) {
+            if (method.type.asString() != "List<ItemStack>") return null
+            statement.expression.orElse(null)
+        } else {
+            val local = declaredHere(statement) ?: return null
+            if (local.type.asString() != "List<ItemStack>") return null
+            local.initializer.orElse(null)
+        }
+        val call = value as? MethodCallExpr ?: return null
+        return call.takeIf { it.nameAsString == "getDrops" && !it.typeArguments.isPresent }
+    }
+
+    private fun creation(unit: CompilationUnit, top: ClassOrInterfaceDeclaration): List<SimpleName>? {
+        if (top.isInterface || top.extendedTypes.isNotEmpty() || top.implementedTypes.isNotEmpty() ||
+            top.typeParameters.isNotEmpty() || unit.findAll(TypeDeclaration::class.java).size != 1 ||
+            masks(unit, reserved + localNames) ||
+            listOf(SOURCE, KEYS, LEVEL, POSITION, VECTOR, ITEM, LIST).any { !explicit(unit, it) } ||
+            unit.imports.count { it.nameAsString == SOURCE || it.nameAsString.startsWith("$SOURCE.") } != 1)
+            return null
+        val names = unit.findAll(SimpleName::class.java)
+        if (unit.findAll(Name::class.java).any { it.identifier == "LootContext" } ||
+            names.any { it.identifier == "LootContext" }) return null
+        val binding = unit.findAll(VariableDeclarator::class.java).singleOrNull { qualifier(it.type) != null }
+            ?: return null
+        val typed = qualifier(binding.type) ?: return null
+        val method = top.methods.singleOrNull { candidate ->
+            candidate.body.orElse(null)?.statements?.any { declaredHere(it) === binding } == true
+        } ?: return null
+        if (!method.isStatic || method.typeParameters.isNotEmpty() || method.receiverParameter.isPresent ||
+            method.findAll(ObjectCreationExpr::class.java).any { it.anonymousClassBody.isPresent }) return null
+        val statements = method.body.get().statements
+        val at = statements.indexOfFirst { declaredHere(it) === binding }
+        val scope = Bindings(unit, method, statements.take(at).mapNotNull { declaredHere(it) })
+        val next = statements.getOrNull(at + 1) ?: return null
+        val call = consumer(next, method) ?: return null
+        val arg = call.arguments.singleOrNull() as? NameExpr ?: return null
+        if (arg.nameAsString != binding.nameAsString || method.findAll(SimpleName::class.java).any {
+                it.identifier == binding.nameAsString && it !== binding.name && it !== arg.name
+            }) return null
+
+        val calls = mutableListOf<MethodCallExpr>()
+        var term = binding.initializer.get()
+        while (term is MethodCallExpr) {
+            calls += term
+            term = term.scope.orElse(null) ?: return null
+        }
+        val ctor = term as? ObjectCreationExpr ?: return null
+        if (ctor.scope.isPresent || ctor.typeArguments.isPresent) return null
+        val created = qualifier(ctor.type) ?: return null
+        if (names.any { it.identifier == "LootParams" && it !== typed && it !== created }) return null
+        val level = (ctor.arguments.singleOrNull() as? NameExpr)?.nameAsString ?: return null
+        if (!scope.has(level, LEVEL)) return null
+        val receiver = call.scope.orElse(null) ?: return null
+        val position = unary(scope.producer(receiver, STATE), level, "getBlockState") ?: return null
+        if (!scope.has(position, POSITION) || !registrations(calls.asReversed(), scope, level, position)) return null
+        return listOf(created, typed)
+    }
+
     private fun plan(
         file: Path, text: String, site: Site, parser: JavaParser, reject: (String) -> Nothing?
     ): Plan? {
@@ -161,7 +317,10 @@ internal object Forge1192DropParameters : Pass {
         if ("\\u" in text || text.any(Character::isIdentifierIgnorable)) return reject(TOKEN)
         val top = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return reject(FAMILY)
         val drops = top.getMethodsByName("getDrops")
-        if (drops.isEmpty()) return reject(ARG)
+        if (drops.isEmpty()) {
+            val parts = creation(unit, top) ?: return reject(LOCAL)
+            return render(file, text, unit, top, parts, parser, reject)
+        }
         val method = drops.singleOrNull() ?: return reject(FAMILY)
         val base = top.extendedTypes.singleOrNull() ?: return reject(FAMILY)
         val host = base.nameWithScope
@@ -175,45 +334,51 @@ internal object Forge1192DropParameters : Pass {
             method.annotations.singleOrNull()?.nameAsString != "Override" ||
             method.type.asString() != "List<ItemStack>" || method.parameters[0].type.asString() != "BlockState")
             return reject(FAMILY)
-        val typed = method.parameters[1].type as? ClassOrInterfaceType ?: return reject(FAMILY)
-        val qualifier = typed.scope.orElse(null) ?: return reject(FAMILY)
-        if (typed.nameAsString != "Builder" || typed.typeArguments.isPresent ||
-            qualifier.typeArguments.isPresent || qualifier.scope.isPresent ||
-            typed.annotations.isNotEmpty() || qualifier.annotations.isNotEmpty() ||
-            qualifier.nameAsString != "LootParams") return reject(FAMILY)
+        val qualifierName = qualifier(method.parameters[1].type) ?: return reject(FAMILY)
         val names = unit.findAll(SimpleName::class.java)
         if (unit.findAll(Name::class.java).any { it.identifier == "LootContext" } ||
             names.any { it.identifier == "LootContext" }) return reject(NAME)
         if (masks(unit) || listOf(SOURCE, LIST, ITEM, STATE, "$BLOCK.$host").any { !explicit(unit, it) })
             return reject(BINDING)
-        if (names.any { it.identifier == "LootParams" && it !== qualifier.name } ||
+        if (names.any { it.identifier == "LootParams" && it !== qualifierName } ||
             unit.imports.count { it.nameAsString == SOURCE || it.nameAsString.startsWith("$SOURCE.") } != 1)
             return reject(NAME)
         usage(unit, method)?.let { return reject(it) }
 
-        // Edit just the two verified identifiers. Parser positions count tabs
-        // as one; check both UTF-16 spans against the original source.
+        return render(file, text, unit, top, listOf(qualifierName), parser, reject)
+    }
+
+    // Replace only the proven outer identifiers and their import, right to
+    // left, against the original UTF-16 source. Keep every gap and argument.
+    private fun render(
+        file: Path, text: String, unit: CompilationUnit, top: ClassOrInterfaceDeclaration,
+        qualifiers: List<SimpleName>, parser: JavaParser, reject: (String) -> Nothing?
+    ): Plan? {
+        val local = qualifiers.size == 2
+        val message = if (local) "Use the native drop builder and keep its registrations"
+            else "Use the native drop callback's builder"
         val imported = unit.imports.single { it.nameAsString == SOURCE }.name
         val old = "LootParams"
         val offsets = listOf(0) + text.indices.filter { text[it] == '\n' }.map { it + 1 }
         val rewrites = mutableListOf<Change>()
         var output = text
         var end = text.length
-        for (part in listOf<Node>(qualifier.name, imported)) {
+        for (part in qualifiers + listOf<Node>(imported)) {
             val at = part.end.orElse(null) ?: return reject(TOKEN)
             val start = offsets.getOrNull(at.line - 1)?.plus(at.column - old.length) ?: return reject(TOKEN)
             if (start < 0 || start + old.length > end || !text.startsWith(old, start)) return reject(TOKEN)
             output = output.replaceRange(start, start + old.length, "LootContext")
-            rewrites += Change(file, at.line, "Use the native drop callback's builder", old, "LootContext",
+            rewrites += Change(file, at.line, message, old, "LootContext",
                 Confidence.HIGH, ID)
             end = start
         }
         if (!parser.parse(output).isSuccessful) return reject(TOKEN)
-        return Plan(top.nameAsString, output, rewrites.asReversed())
+        return Plan(top.nameAsString, output, rewrites.asReversed(), local)
     }
 
-    private fun linked(units: Collection<CompilationUnit>, changed: Set<String>): String? {
-        val names = changed + mixinNames
+    private fun linked(units: Collection<CompilationUnit>, changed: Set<String>, local: Boolean): String? {
+        val blocked = changed + "Builder" + if (local) localDispatch else emptySet()
+        val names = blocked + mixinNames
         for (unit in units) {
             for (annotation in unit.findAll(AnnotationExpr::class.java)) {
                 if (annotation.name.identifier != "Mixin") continue
@@ -222,11 +387,11 @@ internal object Forge1192DropParameters : Pass {
                 if (target.type.asString().split('.', '$').any { it in names }) return OWNER
             }
             for (type in unit.findAll(ClassOrInterfaceDeclaration::class.java))
-                if (type.extendedTypes.any { it.nameAsString in changed || it.nameAsString == "Builder" })
+                if (type.extendedTypes.any { it.nameAsString in blocked })
                     return LINKAGE
             for (creation in unit.findAll(ObjectCreationExpr::class.java))
                 if (creation.anonymousClassBody.isPresent &&
-                    (creation.type.nameAsString in changed || creation.type.nameAsString == "Builder"))
+                    creation.type.nameAsString in blocked)
                     return LINKAGE
             if (unit.findAll(MethodReferenceExpr::class.java).any { it.identifier == "getDrops" }) return LINKAGE
             // Another direct block's super call cannot select our override.
@@ -270,11 +435,16 @@ internal object Forge1192DropParameters : Pass {
         val refusals = mutableListOf<RuleRefusal>()
         val changed = mutableSetOf<String>()
         val native = owners.toMutableSet()
+        var local = false
         for ((file, site) in sites) {
             val plan = plan(file, input.getValue(file), site, parser) { why ->
                 refusals += RuleRefusal(ID, file, site.line, why)
                 null
             } ?: continue
+            if (plan.local) {
+                local = true
+                native += localOwners
+            }
             native += site.unit.packageDeclaration.map { it.nameAsString + ".Override" }.orElse("Override")
             after[file] = plan.rendered
             changes += plan.changes
@@ -289,7 +459,7 @@ internal object Forge1192DropParameters : Pass {
             }
         }
         if (Forge1192NativeOwnerCensus.conflict(root, native) != null) return block(OWNER)
-        linked(units, changed)?.let { return block(it) }
+        linked(units, changed, local)?.let { return block(it) }
         if (write) {
             val published = if (nested == null) Forge1192JavaSources.publishMainWithPeers(root, graph, after)
                 else Forge1192JavaSources.publishCoordinates(root, nested, after)

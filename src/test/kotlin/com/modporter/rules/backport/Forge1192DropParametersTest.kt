@@ -259,4 +259,183 @@ class Forge1192DropParametersTest {
         assertEquals(source, other.readText())
         assertTrue(pass.analyze(root).changes.isEmpty())
     }
+
+    private val construct = "LootParams.Builder request = new LootParams.Builder(world)"
+    private val origin = "withParameter(LootContextParams.ORIGIN, Vec3.atCenterOf(pos))"
+    private val tool = "withParameter(LootContextParams.TOOL, ItemStack.EMPTY)"
+    private val actor = "withOptionalParameter(LootContextParams.THIS_ENTITY, actor)"
+    private val entity = "withOptionalParameter(LootContextParams.BLOCK_ENTITY, world.getBlockEntity(pos))"
+    private val consume = "world.getBlockState(pos).getDrops(request)"
+    private val creation = """
+        package sample;
+        $api
+        import $loot.parameters.LootContextParams;
+        import java.util.List;
+        import net.minecraft.server.level.ServerLevel;
+        import net.minecraft.world.phys.Vec3;
+        import net.minecraft.world.entity.Entity;
+        import net.minecraft.world.level.block.state.BlockState;
+        import net.minecraft.world.item.ItemStack;
+        import net.minecraft.core.BlockPos;
+        public final class Warehouse {
+            public static List<ItemStack> collect(ServerLevel world, BlockPos pos, Entity actor) {
+                $construct
+                        .$origin.$tool
+                        .$actor.$entity;
+                List<ItemStack> result = $consume;
+                return result;
+            }
+        }
+    """.trimIndent()
+
+    private fun local(source: String) =
+        assertEquals(source.replace("LootParams", "LootContext"), planned(source, 3))
+
+    @Test fun localConstructionDoesNotReorderTheFourRegistrations() {
+        local(creation)
+    }
+
+    @Test fun bothOptionalsCanBeOmitted() {
+        val minimal = creation.replace(".$actor.$entity", "")
+        assertFalse("withOptionalParameter" in minimal)
+        local(minimal)
+    }
+
+    @Test fun eitherOptionalCanBeOmitted() {
+        local(creation.replace(".$actor", ""))
+        local(creation.replace(".$entity", ""))
+    }
+
+    @Test fun directResultWithEarlierTypedReceiver() {
+        val source = creation.replace(construct, "BlockState state = world.getBlockState(pos);\n        $construct")
+            .replace("List<ItemStack> result = $consume;\n        return result;", "return state.getDrops(request);")
+        assertTrue("return state.getDrops(request);" in source)
+        local(source)
+    }
+
+    @Test fun directLocalDeclarationsAlsoProveTheWorldAndPosition() {
+        local(creation.replace("ServerLevel world, BlockPos pos", "ServerLevel input, BlockPos position")
+            .replace(construct, "ServerLevel world = input; BlockPos pos = position; $construct"))
+    }
+
+    @Test fun preserveEveryTokenGapInTheDeclarationAndConstructor() {
+        local(creation.replace("LootParams.Builder", "LootParams /* owner */ . Builder")
+            .replace(".with", ". /* setup */ with").replace("\n", "\r\n\t"))
+    }
+
+    @Test fun neverRewriteTheWordInsideAnArgumentComment() {
+        val source = creation.replace("Builder(world)", "Builder(/* LootParams */ world)")
+        assertEquals(source.replace("LootParams;", "LootContext;").replace("LootParams.Builder", "LootContext.Builder"),
+            planned(source, 3))
+    }
+
+    @Test fun aNullArgumentCouldSelectEitherTargetConstructor() {
+        holds(creation.replace("Builder(world)", "Builder(null)"))
+    }
+
+    @Test fun noConstructorInferenceFromTheInitializerOfVar() {
+        holds(creation.replace("ServerLevel world,", "ServerLevel input,")
+            .replace(construct, "var world = input; $construct"))
+    }
+
+    @Test fun noInferredOrEscapingBuilder() {
+        holds(creation.replace("LootParams.Builder request", "var request"))
+        holds(creation.replace("return result;", "Object leaked = request; return result;"))
+    }
+
+    @Test fun doNotSkipAnInterveningStatementToFindTheConsumer() {
+        holds(creation.replace("List<ItemStack> result", "actor.toString(); List<ItemStack> result"))
+    }
+
+    @Test fun aSecondConsumerCanObserveBuilderMutation() {
+        holds(creation.replace("return result;", "return $consume;"))
+    }
+
+    @Test fun neverLowerACapturedOrReferencedBuilder() {
+        holds(creation.replace("return result;", "Runnable job = () -> request.getLevel(); return result;"))
+        holds(creation.replace("return result;", "java.util.function.Supplier<?> view = request::getLevel(); return result;"))
+    }
+
+    @Test fun anAnonymousBuilderCanOverrideNativeMethods() {
+        holds(creation.replace("Builder(world)", "Builder(world) {}"))
+    }
+
+    @Test fun resolveOnlyTypedStockBlockStateProducers() {
+        holds(creation.replace("world.getBlockState(pos)", "actor"))
+        holds(creation.replace("List<ItemStack> result", "var result"))
+    }
+
+    @Test fun requireTheSameLevelAndPositionForTheDirectStateChain() {
+        holds(creation.replace("Entity actor)", "Entity actor, ServerLevel second)")
+            .replace("world.getBlockState", "second.getBlockState"))
+        holds(creation.replace("Entity actor)", "Entity actor, BlockPos next)")
+            .replace("atCenterOf(pos)", "atCenterOf(next)"))
+    }
+
+    @Test fun anImportDoesNotProveAnAliasedOriginFactory() {
+        holds(creation.replace(construct, "Object Vec3 = null; $construct"))
+        holds(creation.replace("net.minecraft.world.phys.Vec3", "foreign.Vec3"))
+    }
+
+    @Test fun entityKeyAndNullableWriteAreNotInterchangeable() {
+        holds(creation.replace(actor, actor.replace("withOptionalParameter", "withParameter")))
+        holds(creation.replace("THIS_ENTITY", "KILLER_ENTITY"))
+    }
+
+    @Test fun noAdditionalBuilderStepsOrDuplicateKeys() {
+        holds(creation.replace(".$tool", ".$tool.$tool"))
+        holds(creation.replace(".$entity", ".$entity.withLuck(1.0F)"))
+    }
+
+    @Test fun neverResortTheStagesToRecognizeAChain() {
+        holds(creation.replace(".$origin.$tool", ".$tool.$origin"))
+        holds(creation.replace(".$actor.$entity", ".$entity.$actor"))
+    }
+
+    @Test fun explicitTypeArgumentsAndDifferentOriginsRemainUnproven() {
+        holds(creation.replace(origin, origin.replace("atCenterOf", "atLowerCornerOf")))
+        holds(creation.replace(tool, "<ItemStack>$tool"))
+    }
+
+    @Test fun refuseWhenTheTargetOwnerNameIsInScope() {
+        holds(creation.replace(construct, "Object LootContext = null; $construct"))
+    }
+
+    @Test fun reserveEveryUseOfTheImportedBuilder() {
+        holds(creation.replace("public static", "LootParams.Builder field; public static"))
+    }
+
+    @Test fun generatedStateSubclassCanChangeDispatch() {
+        put("src/generated/java/peer/State.java", "package peer; class State extends net.minecraft.world.level.block.state.BlockState {}")
+        holds(creation)
+    }
+
+    @Test fun sameNamedNativeLevelInADifferentSourceSet() {
+        put("src/generated/java/other/Classes.java", "package net.minecraft.server.level; class ServerLevel {}")
+        holds(creation)
+    }
+
+    @Test fun aMixinForTheReceiverIsNotASafeDefault() {
+        put("src/main/java/sample/State.java",
+            "package sample; @org.spongepowered.asm.mixin.Mixin(net.minecraft.world.level.block.state.BlockState.class) class State {}")
+        holds(creation)
+    }
+
+    @Test fun anUnrelatedEntityMixinDoesNotChangeTheSelectedBuilderMember() {
+        put("src/main/java/sample/Person.java",
+            "package sample; @org.spongepowered.asm.mixin.Mixin(net.minecraft.world.entity.Entity.class) class Person {}")
+        local(creation)
+    }
+
+    @Test fun constructorAndDirectCallbackCanBeChangedTogether() {
+        val first = put("src/main/java/sample/Warehouse.java", text)
+        val second = put("src/main/java/sample/Dropper.java", creation.replace("Warehouse", "Dropper"))
+        val preview = pass.analyze(root)
+        assertTrue(preview.refusals.isEmpty())
+        assertEquals(5, preview.changes.size)
+        assertEquals(text, first.readText())
+        assertEquals(preview, pass.apply(root))
+        assertEquals(expected(text), first.readText())
+        assertEquals(creation.replace("Warehouse", "Dropper").replace("LootParams", "LootContext"), second.readText())
+    }
 }
