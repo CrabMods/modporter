@@ -347,4 +347,167 @@ class Forge1192GameTestAssertionsTest {
             reject(code)
         }
     }
+
+    private val stars = code.replace("import net.minecraft.gametest.framework.GameTest;", "")
+        .replace("import net.minecraft.gametest.framework.GameTestHelper;", "import net.minecraft.gametest.framework.*;")
+        .replace("import net.minecraftforge.gametest.GameTestHolder;", "import net.minecraftforge.gametest.*;")
+    private val checkName = "modporter\$checkGameTest"
+
+    private fun migrateStars(text: String): String {
+        put(file, text)
+        val dry = gate.analyze(root)
+        assertTrue(dry.refusals.isEmpty())
+        assertEquals(3, dry.changes.size)
+        assertEquals(text, file.readText())
+        val actual = gate.apply(root)
+        assertEquals(dry.changes, actual.changes)
+        assertTrue(actual.refusals.isEmpty())
+        val changed = file.readText()
+        assertEquals(1, changed.split("private static void $checkName(").size - 1)
+        assertTrue("if (receiver == null) throw new java.lang.NullPointerException();" in changed)
+        assertTrue("throw new net.minecraft.gametest.framework.GameTestAssertException(message);" in changed)
+        assertFalse("receiver.fail(" in changed)
+        assertTrue(gate.apply(root).changes.isEmpty())
+        return changed
+    }
+
+    @Test fun witnessedDualStarsKeepTheMessageAndForwardedReceiver() {
+        witness()
+        val result = migrateStars(stars)
+        assertTrue("$checkName(context, true, condition(), describe());" in result)
+        assertTrue("if (condition()) $checkName(resource, false, false, \"text\");" in result)
+    }
+
+    @Test fun nativeAndJavaOnDemandImportsPreserveCallbacksAndLineEndings() {
+        witness()
+        val input = stars.replace("package sample;", """
+            package sample;
+            import net.minecraft.core.*;
+            import net.minecraft.world.*;
+            import net.minecraft.world.item.*;
+            import net.minecraft.world.level.*;
+            import net.minecraft.world.level.block.*;
+            import net.minecraft.world.phys.*;
+            import java.util.*;
+        """.trimIndent()).replace("@GameTestHolder", "@PrefixGameTestTemplate(false) @GameTestHolder")
+            .replace(call, "Runnable r = () -> { $call }; r.run();").replace("\n", "\r\n")
+        val result = migrateStars(input)
+        assertFalse("\n" in result.replace("\r\n", ""))
+        assertTrue("() -> { $checkName(context, true, condition(), describe()); }" in result)
+    }
+
+    @Test fun onlySameParentWitnessedPublicPackagesCanExtendTheImportSet() {
+        witness()
+        val leaf = source.resolve("sample/geometry/Shape.java")
+        val input = stars.replace("package sample;", "package sample.tests; import sample.geometry.*;")
+        val suite = source.resolve("sample/tests/Checks.java")
+        put(suite, input)
+        assertEquals(1, gate.apply(root).refusals.size)
+        put(leaf, "package sample.geometry; class Shape {}")
+        assertEquals(1, gate.apply(root).refusals.size)
+        assertEquals(input, suite.readText())
+        put(leaf, "package sample.geometry; public class Shape {}")
+        assertEquals(3, gate.apply(root).changes.size)
+        assertTrue(checkName in suite.readText())
+        assertEquals("package sample.geometry; public class Shape {}", leaf.readText())
+    }
+
+    @Test fun duplicateForeignAndStaticStarsStayUnproved() {
+        witness()
+        for (extra in listOf("other.*", "static other.Table.*",
+            "net.minecraft.gametest.framework.*", "java.util.concurrent.*", "net.minecraft.world.entity.*",
+            "foreign.GameTest", "foreign.GameTestHolder", "foreign.net", "foreign.java", "foreign.PrefixGameTestTemplate"
+        )) reject(stars.replace("package sample;", "package sample; import $extra;"))
+    }
+
+    @Test fun aSourceOwnedConstructorOrPackageCannotBeAStarWitness() {
+        val peer = witness()
+        for (owner in listOf(
+            "package sample; class GameTestHelper {}",
+            "package net.minecraft.gametest.framework; class GameTestAssertException {}",
+            "package net.minecraftforge.gametest; @interface GameTestHolder {}",
+            "package net.minecraft.gametest; class framework {}",
+            "package net.minecraft; class gametest {}",
+            "package java.lang; class String {}",
+            "package java.lang; class NullPointerException {}"
+        )) {
+            put(peer, owner)
+            reject(stars)
+        }
+    }
+
+    @Test fun inheritedOrUnregisteredEntryTypesCannotAcquireNativeDispatch() {
+        witness()
+        for (changed in listOf(
+            stars.replace("class Checks", "class Checks<GameTestHelper>"),
+            stars.replace("class Checks", "class Checks extends Parent"),
+            stars.replace("class Checks", "class Checks implements Other"),
+            stars.replace("@GameTestHolder(", "@external.GameTestHolder("),
+            stars.replace("@GameTest(", "@external.GameTest("),
+            stars.replace("public final class", "@external.Mixin public final class"),
+            stars.replace("public static void", "public void"),
+            stars.replace("public static void", "private static void"),
+            stars.replace("private static void relay", "@Custom private static void relay"),
+            stars.replace("class Checks {", "class Checks { private static class Nested {}")
+        )) reject(changed)
+    }
+
+    @Test fun starsRequireEveryForwardingEdgeAndNoParameterMutation() {
+        witness()
+        for (value in listOf(
+            stars.replace(call, "context = null; $call"),
+            stars.replace(call, "(context) = null; $call"),
+            stars.replace("relay(context)", "relay(null)"),
+            stars.replace("relay(context)", "GameTestHelper alias = context; relay(alias)"),
+            stars.replace("relay(context);", ""),
+            stars.replace("relay(context);", "java.util.function.Consumer<GameTestHelper> c = Checks::relay;"),
+            stars.replace(call, "java.util.function.BiConsumer<Boolean, String> c = context::assertTrue;"),
+            stars.replace("private static void relay", "public static void relay"),
+            stars.replace(call, "Runnable r = () -> { context = null; $call };"),
+            stars.replace(call, "context .assertTrue(condition(), describe());")
+        )) reject(value)
+    }
+
+    @Test fun externalEntryCallsAndReferencesRemainUnresolved() {
+        val peer = witness()
+        for (link in listOf(
+            "void invoke() { sample.Checks.runCheck(null); }", "Object caller = sample.Checks::runCheck;"
+        )) {
+            put(peer, "package peer; class Link { $link }")
+            reject(stars)
+        }
+    }
+
+    @Test fun unknownExternalStarDoesNotConsumeAnIndependentDirectPlan() {
+        witness()
+        val peer = source.resolve("sample/Different.java")
+        val unknown = stars.replace("class Checks", "class Different").replace("runCheck", "other")
+            .replace("package sample;", "package sample; import external.unavailable.*;")
+        put(peer, unknown)
+        put(file, code)
+        val dry = gate.analyze(root)
+        val wet = gate.apply(root)
+        assertEquals(dry.changes, wet.changes)
+        assertEquals(dry.refusals, wet.refusals)
+        assertEquals(3, wet.changes.size)
+        assertEquals(1, wet.refusals.size)
+        assertTrue(checkName in file.readText())
+        assertEquals(unknown, peer.readText())
+    }
+
+    @Test fun anExplicitProjectHelperRemainsAProjectHelper() {
+        witness()
+        val project = stars.replace("package sample;", "package sample; import other.GameTestHelper;")
+        put(file, project)
+        val answer = gate.apply(root)
+        assertTrue(answer.refusals.isEmpty() && answer.changes.isEmpty())
+        assertEquals(project, file.readText())
+    }
+
+    @Test fun noWitnessNoNewStarClaim() {
+        put(file, stars)
+        val answer = gate.apply(root)
+        assertTrue(answer.refusals.isEmpty() && answer.changes.isEmpty())
+        assertEquals(stars, file.readText())
+    }
 }

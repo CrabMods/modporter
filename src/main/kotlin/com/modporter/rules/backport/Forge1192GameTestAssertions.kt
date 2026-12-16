@@ -180,18 +180,74 @@ internal object Forge1192GameTestAssertions : Pass {
         }
     }
 
-    private fun plan(file: Path, source: String, unit: CompilationUnit, witnessed: Boolean): UnitPlan? {
+    // A nested source inventory can prove ownership of both on-demand
+    // imports, but cannot turn every other wildcard into a known SDK package.
+    // Extra project imports need a real public source in a sibling package.
+    private fun nativeStars(
+        project: Path, source: Path, unit: CompilationUnit, graph: Map<Path, String>,
+        parser: JavaParser,
+    ): Boolean {
+        val pkg = unit.packageDeclaration.orElse(null)?.nameAsString ?: return false
+        val parent = pkg.substringBeforeLast('.', "")
+        val reviewed = setOf(
+            "net.minecraft.core", "net.minecraft.world", "net.minecraft.world.item",
+            "net.minecraft.world.level", "net.minecraft.world.level.block", "net.minecraft.world.phys",
+            "net.minecraft.gametest.framework", "net.minecraftforge.gametest", "java.util",
+        )
+        val reserved = protectedNames + "PrefixGameTestTemplate"
+        val stars = mutableSetOf<String>()
+        for (imp in unit.imports) {
+            if (imp.isStatic) return false
+            if (!imp.isAsterisk) {
+                if (imp.name.identifier in reserved) return false
+                continue
+            }
+            val imported = imp.nameAsString
+            if (!stars.add(imported)) return false
+            if (imported in reviewed) continue
+            if (parent.isEmpty() || imported == pkg || imported.substringBeforeLast('.', "") != parent)
+                return false
+            val dir = source.resolve(imported.replace('.', '/'))
+            if (graph.none { (path, text) ->
+                    if (path.parent != dir || "\\u" in text || text.any(Character::isIdentifierIgnorable))
+                        return@none false
+                    val result = parser.parse(text)
+                    if (!result.isSuccessful || result.result.isEmpty) return@none false
+                    val member = result.result.get()
+                    member.packageDeclaration.orElse(null)?.nameAsString == imported &&
+                        member.types.any { it.isPublic && it.nameAsString + ".java" == path.fileName.toString() }
+                }) return false
+        }
+        if (HELPER.substringBeforeLast('.') !in stars || HOLDER.substringBeforeLast('.') !in stars)
+            return false
+        val host = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
+        if (host.typeParameters.isNotEmpty() || unit.findAll(TypeDeclaration::class.java).size != 1 ||
+            host.annotations.any { it.nameAsString !in setOf("GameTestHolder", "PrefixGameTestTemplate") } ||
+            host.methods.any { method -> method.annotations.any { it.nameAsString != "GameTest" } })
+            return false
+        val owners = mutableSetOf("java.lang.String", "java.lang.NullPointerException")
+        for (area in stars + pkg + "java.lang") {
+            for (name in reserved) owners.add("$area.$name")
+        }
+        return Forge1192NativeOwnerCensus.conflict(project, owners) == null
+    }
+
+    private fun plan(
+        file: Path, source: String, unit: CompilationUnit, witnessed: Boolean, onDemand: Boolean,
+    ): UnitPlan? {
         val calls = unit.findAll(MethodCallExpr::class.java)
         val assertions = calls.filter { it.nameAsString in names }
         if (assertions.isEmpty() && unit.findAll(MethodReferenceExpr::class.java).none { it.identifier in names }) return null
         require("\\u" !in source && '\u0000' !in source && CHECK !in source)
-        require(unit.imports.none { it.isAsterisk || it.isStatic })
+        require(unit.imports.none { it.isStatic || (it.isAsterisk && !onDemand) })
         if (witnessed) require(unit.findAll(AnnotationExpr::class.java).none { it.name.identifier == "Mixin" })
         if (witnessed && localChecks(unit, assertions)) return null
-        val qualified = witnessed && unit.imports.none { it.name.identifier == "GameTest" }
-        val required = if (qualified) imports - TEST else imports
-        require(required.all { fqn -> unit.imports.count { it.nameAsString == fqn } == 1 })
-        require(unit.imports.none { it.nameAsString !in required && it.name.identifier in protectedNames })
+        val qualified = !onDemand && witnessed && unit.imports.none { it.name.identifier == "GameTest" }
+        if (!onDemand) {
+            val required = if (qualified) imports - TEST else imports
+            require(required.all { fqn -> unit.imports.count { it.nameAsString == fqn } == 1 })
+            require(unit.imports.none { it.nameAsString !in required && it.name.identifier in protectedNames })
+        }
         if (qualified) require(unit.findAll(AnnotationExpr::class.java)
             .filter { it.name.identifier == "GameTest" }.all { it.nameAsString == TEST })
         val type = requireNotNull(unit.types.singleOrNull() as? ClassOrInterfaceDeclaration)
@@ -264,15 +320,33 @@ internal object Forge1192GameTestAssertions : Pass {
             require(result.isSuccessful && result.result.isPresent)
             result.result.get()
         }
-        val unresolved: Path?
+        var unresolved: Path? = null
         try {
-            unresolved = if (nested == null) null else hints.keys.firstOrNull {
-                current = it
-                unresolvedPeer(parse(it))
+            if (nested != null) for ((file, text) in hints) {
+                current = file
+                val unit = parse(file)
+                if (!unresolvedPeer(unit)) continue
+                val result = if (file in candidates || !nativeStars(root, sourceRoot, unit, graph, parser)) {
+                    null
+                } else try {
+                    plan(file, text, unit, witnessed = true, onDemand = true)
+                } catch (_: IllegalArgumentException) {
+                    null
+                }
+                // An ordinary Java caller can supply a different subclass.
+                // Keep this site unresolved without cancelling a disjoint,
+                // previously proved explicit suite in the same project.
+                if (result == null || graph.keys.any { path ->
+                        val peer = parse(path)
+                        peer.findAll(MethodCallExpr::class.java).any { it.nameAsString in result.entries } ||
+                            peer.findAll(MethodReferenceExpr::class.java).any { it.identifier in result.entries }
+                    }) {
+                    if (unresolved == null) unresolved = file
+                } else plans[file] = result
             }
             for ((file, text) in candidates) {
                 current = file
-                val result = plan(file, text, parse(file), nested != null) ?: continue
+                val result = plan(file, text, parse(file), nested != null, onDemand = false) ?: continue
                 plans[file] = result
             }
             if (plans.isEmpty() && unresolved == null) return PassResult(name, emptyList())
