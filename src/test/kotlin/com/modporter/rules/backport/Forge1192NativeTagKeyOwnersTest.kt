@@ -273,4 +273,104 @@ class Forge1192NativeTagKeyOwnersTest {
         preserved(input.replace("return TagKey.create", "Object BLOCK_REGISTRY = id; return TagKey.create"), true)
         preserved(input.replace("ResourceLocation id)", "ResourceLocation id, Object BLOCK_REGISTRY)"), true)
     }
+
+    private val factory = "net.minecraft.tags.TagKey"
+
+    private fun qualifiedContent(slot: String): String = content(slot)
+        .replace("import $factory;\n", "")
+        .replace("TagKey<", "$factory<")
+        .replace("TagKey.create(", "$factory.create(")
+
+    @Test fun aQualifiedFactoryDoesNotNeedOrIntroduceATagImport() {
+        for (slot in listOf("BLOCK", "ITEM")) {
+            val input = qualifiedContent(slot)
+            assertContains(input, "$factory.create(Registries.$slot, id)")
+            moved(input, input.replace(sourceKeys, target)
+                .replace("Registries.$slot", "Registry.${slot}_REGISTRY"))
+        }
+    }
+
+    @Test fun bothQualifiedOwnersPreserveTheAddressExpressionExactlyOnce() {
+        val input = qualifiedContent("ITEM").replace("import $sourceKeys;\n", "")
+            .replace("Registries.ITEM, id", "$sourceKeys.ITEM, next(id)")
+            .replace("class Content {", "class Content { static int reads; " +
+                "static ResourceLocation next(ResourceLocation id) { reads++; return id; }")
+        assertContains(input, "$factory.create($sourceKeys.ITEM, next(id))")
+        moved(input, input.replace("$sourceKeys.ITEM", "$target.ITEM_REGISTRY"))
+    }
+
+    @Test fun aQualifiedFactoryAlsoAcceptsASingleStaticKey() {
+        val input = qualifiedContent("BLOCK").replace("Registries.BLOCK", "BLOCK")
+            .replace("import $sourceKeys;", "import static $sourceKeys.BLOCK;")
+        moved(input, input.replace("$sourceKeys.BLOCK", "$target.BLOCK_REGISTRY")
+            .replace("create(BLOCK,", "create(BLOCK_REGISTRY,"))
+        preserved(input.replace("ResourceLocation id)", "ResourceLocation id, Object net)"), true)
+        preserved(input.replace("package example;", "package example; import project.net;"), true)
+    }
+
+    @Test fun shortAndLongFactoriesAreProvenPerAccess() {
+        val input = content("BLOCK").replace("return TagKey.create",
+            "$factory.create(Registries.ITEM, id); return TagKey.create")
+        moved(input, input.replace(sourceKeys, target).replace("Registries.BLOCK", "Registry.BLOCK_REGISTRY")
+            .replace("Registries.ITEM", "Registry.ITEM_REGISTRY"), 2)
+        preserved(input.replace("import $factory;\n", "").replace("TagKey<Block>", "$factory<Block>"), true)
+    }
+
+    @Test fun aQualifiedFactoryKeepsItsWhitespaceAndCommentsOutsideTheKey() {
+        val input = qualifiedContent("BLOCK").replace("return $factory.create",
+            "return net . minecraft . tags . TagKey /* factory */ . create")
+        assertContains(input, "/* factory */")
+        moved(input, input.replace(sourceKeys, target).replace("Registries.BLOCK", "Registry.BLOCK_REGISTRY"))
+    }
+
+    @Test fun anAnnotationStillPreventsAnImportedRegistryFromCapturingItsName() {
+        add("Registry", "package example; @interface Registry { @interface Kind {} }")
+        val input = qualifiedContent("ITEM").replace("final class Content", "@Registry.Kind final class Content")
+        moved(input, input.replace("import $sourceKeys;\n", "")
+            .replace("Registries.ITEM", "$target.ITEM_REGISTRY"))
+    }
+
+    @Test fun aPackageLookingValueChainIsNotAnSdkFactory() {
+        val input = qualifiedContent("ITEM")
+        preserved(input.replace("ResourceLocation id)", "ResourceLocation id, Branch net)"), true)
+        preserved(input.replace("return $factory", "Branch net = branch(); return $factory"), true)
+        preserved(input.replace("class Content {", "class Content { static Branch net;"), true)
+        preserved(input.replace("class Content {", "class Content extends Base {"), true)
+    }
+
+    @Test fun qualifiedFactoriesRequireClosedRootImportsAndAClosedKey() {
+        val input = qualifiedContent("BLOCK")
+        preserved(input.replace("package example;", "package example; import project.net;"), true)
+        preserved(input.replace("package example;", "package example; import static project.Values.net;"), true)
+        preserved(input.replace("package example;", "package example; import project.*;"), true)
+        preserved(input.replace("import $sourceKeys;", "import net.minecraft.core.registries.*;"), true)
+        preserved(input.replace("Registries.BLOCK", "Registries./* key */BLOCK"), true)
+        preserved(input.replace("TagKey.create(", "TagKey.<Block>create("), true)
+    }
+
+    @Test fun aProjectRootInAnotherSourceFileBlocksTheQualifiedPlan() {
+        add("Other", "package example; class net { static Object minecraft; }")
+        preserved(qualifiedContent("ITEM"), true)
+    }
+
+    @Test fun aProjectFactoryAtTheExactSdkPathBlocksTheQualifiedPlan() {
+        val names = project.resolve("src/main/java/net/minecraft/tags/TagKey.java")
+        names.parent.createDirectories()
+        names.writeText("package net.minecraft.tags; public class TagKey<T> {}")
+        preserved(qualifiedContent("BLOCK"), true)
+    }
+
+    @Test fun anUnrelatedRegistryWithAQualifiedFactoryIsNotReclassified() {
+        val input = qualifiedContent("ITEM").replace("import $sourceKeys;", "import project.registries.Registries;")
+        preserved(input, false)
+        preserved(input.replace("ResourceLocation id)", "ResourceLocation id, Branch net)"), false)
+    }
+
+    @Test fun aQualifiedTagDoesNotAdmitAnotherUseOrAnUnrelatedLookup() {
+        val input = qualifiedContent("BLOCK")
+        preserved(input.replace("return $factory", "use(Registries.ITEM); return $factory"), true)
+        preserved(input.replace("return $factory", "use(Registries.BLOCK); return $factory"), true)
+        preserved(input.replace("$factory.create", "Tags.create"), false)
+        preserved(input.replace("$factory.create", "provider.lookup"), false)
+    }
 }

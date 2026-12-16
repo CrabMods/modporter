@@ -117,9 +117,14 @@ internal object Forge1192RegistryOwners : Pass {
     private fun keyCandidate(text: String): Boolean =
         "minecraft" in text && "registries" in text && keyName.containsMatchIn(text)
 
-    private fun qualifiedKeys(scope: Expression): Boolean {
+    private fun qualifiedKeys(scope: Expression): Boolean =
+        rooted(scope, listOf("Registries", "registries", "core", "minecraft"))
+
+    // An expression that looks like a package can start with a local value.
+    // Check tokens here; the caller must also prove the root is unshadowed.
+    private fun rooted(scope: Expression, reversed: List<String>): Boolean {
         var node = scope
-        for (name in listOf("Registries", "registries", "core", "minecraft")) {
+        for (name in reversed) {
             if (!node.isFieldAccessExpr) return false
             val part = node.asFieldAccessExpr()
             if (part.nameAsString != name) return false
@@ -132,13 +137,19 @@ internal object Forge1192RegistryOwners : Pass {
     // whole registry, e.g. a holder lookup, just because the name occurs.
     // These are candidates; the all-reads and owner proofs still apply.
     private val contentTagKeys = mapOf("BLOCK" to "BLOCK_REGISTRY", "ITEM" to "ITEM_REGISTRY")
+    private fun qualifiedFactory(call: MethodCallExpr, slot: String): Boolean {
+        val scope = call.scope.orElse(null) ?: return false
+        return slot in contentTagKeys && rooted(scope, listOf("TagKey", "tags", "minecraft"))
+    }
+
+    private fun shortFactory(call: MethodCallExpr, imported: Boolean): Boolean =
+        imported && (call.scope.orElse(null) as? NameExpr)?.nameAsString == "TagKey"
+
     private fun tagCandidates(unit: CompilationUnit): Map<String, String> {
-        if (unit.imports.none { !it.isStatic && !it.isAsterisk && it.nameAsString == nativeTagKey })
-            return tagKeyOwners
+        val imported = unit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == nativeTagKey }
         val slots = mutableMapOf<String, String>()
         for (call in unit.findAll(MethodCallExpr::class.java)) {
-            if (call.nameAsString != "create" || call.arguments.size != 2 ||
-                (call.scope.orElse(null) as? NameExpr)?.nameAsString != "TagKey") continue
+            if (call.nameAsString != "create" || call.arguments.size != 2) continue
             val slot = when (val key = call.arguments[0]) {
                 is NameExpr -> key.nameAsString
                 is FieldAccessExpr -> {
@@ -148,6 +159,7 @@ internal object Forge1192RegistryOwners : Pass {
                 else -> continue
             }
             val targetKey = contentTagKeys[slot] ?: continue
+            if (!shortFactory(call, imported) && !qualifiedFactory(call, slot)) continue
             slots[slot] = targetKey
         }
         return if (slots.isEmpty()) tagKeyOwners else tagKeyOwners + slots
@@ -244,14 +256,15 @@ internal object Forge1192RegistryOwners : Pass {
             names.any { it.identifier == "Registries" ||
                 (it.identifier == destination && (slot !in contentTagKeys || !methodName(it)))
             }) return null
-        if (tag && unit.imports.count { it.name.identifier == "TagKey" } != 1) return null
-        if (tag && unit.imports.none { it.nameAsString == nativeTagKey }) return null
+        val factories = unit.imports.filter { it.name.identifier == "TagKey" }
+        if (tag && (factories.size > 1 || factories.any { it.nameAsString != nativeTagKey })) return null
         for (use in uses) {
             val call = use.parentNode.orElse(null) as? MethodCallExpr ?: return null
             if (tag) {
-                if ((call.scope.orElse(null) as? NameExpr)?.nameAsString != "TagKey" ||
-                    call.nameAsString != "create" || call.typeArguments.isPresent ||
+                if (call.nameAsString != "create" || call.typeArguments.isPresent ||
                     call.arguments.size != 2 || call.arguments.first() !== use) return null
+                if (!shortFactory(call, factories.size == 1) &&
+                    (!qualifiedFactory(call, slot) || unit.imports.any { it.name.identifier == "net" })) return null
             } else if (!Forge1192WorldRegistryKeys.staticCreation(unit, use)) return null
         }
         LexicalPreservingPrinter.setup(unit)
@@ -278,7 +291,10 @@ internal object Forge1192RegistryOwners : Pass {
         val brief = accesses.count { it.scope is NameExpr }
         val targetImported = unit.imports.singleOrNull { !it.isStatic && !it.isAsterisk && it.nameAsString == target }
         val preserveName = brief > 0 && targetImported == null && Forge1192WorldRegistryKeys.annotationUsesRegistry(unit)
-        val qualified = accesses.size != brief || preserveName
+        val qualified = accesses.size != brief || preserveName || accesses.any { field ->
+            val call = field.parentNode.orElse(null) as? MethodCallExpr
+            call != null && qualifiedFactory(call, field.nameAsString)
+        }
         if (qualified && (unit.imports.any { it.isAsterisk || it.name.identifier == "net" } ||
                 unit.findAll(AnnotationExpr::class.java).any { it.name.identifier == "Mixin" })) return null
         val names = if (qualified) setOf("Registry", "Registries", "TagKey", "net")
@@ -286,7 +302,9 @@ internal object Forge1192RegistryOwners : Pass {
         if (unit.imports.any {
                 it.isStatic || (!it.isAsterisk && it.nameAsString.substringAfterLast('.') in names &&
                     it.nameAsString !in setOf(sourceKeys, target, nativeTagKey))
-            } || unit.imports.count { !it.isAsterisk && it.nameAsString == nativeTagKey } != 1) return null
+            }) return null
+        val factories = unit.imports.count { !it.isAsterisk && it.nameAsString == nativeTagKey }
+        if (factories > 1) return null
         if (unit.findAll(TypeDeclaration::class.java).any {
                 it.nameAsString in names || it !is ClassOrInterfaceDeclaration ||
                     it.extendedTypes.isNotEmpty() || it.implementedTypes.isNotEmpty()
@@ -303,8 +321,10 @@ internal object Forge1192RegistryOwners : Pass {
         if (accesses.any { field ->
                 val constructor = field.parentNode.orElse(null) as? MethodCallExpr
                 field.nameAsString !in keyTargets || constructor == null ||
-                    constructor.nameAsString != "create" || (constructor.scope.orElse(null) as? NameExpr)?.nameAsString != "TagKey" ||
-                    constructor.arguments.size != 2 || constructor.arguments.first() !== field
+                    constructor.nameAsString != "create" || constructor.arguments.size != 2 ||
+                    constructor.arguments.first() !== field ||
+                    (!shortFactory(constructor, factories == 1) &&
+                        (!qualifiedFactory(constructor, field.nameAsString) || constructor.typeArguments.isPresent))
             }) return null
 
         LexicalPreservingPrinter.setup(unit)
@@ -448,15 +468,15 @@ internal object Forge1192RegistryOwners : Pass {
                             changes += changesForTags
                         } else {
                             val needsPath = Forge1192WorldRegistryKeys.annotationUsesRegistry(unit)
-                            val nativeImports = unit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == sourceKeys } &&
-                                unit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == nativeTagKey }
+                            val nativeKeys = unit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == sourceKeys }
+                            val nativeFactory = unit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == nativeTagKey }
                             val unresolved = unit.findAll(FieldAccessExpr::class.java).firstOrNull { field ->
                                 val call = field.parentNode.orElse(null) as? MethodCallExpr
                                 field.nameAsString in keyTargets && (qualifiedKeys(field.scope) ||
-                                    (needsPath || field.nameAsString in contentTagKeys) && nativeImports &&
+                                    (needsPath || field.nameAsString in contentTagKeys) && nativeKeys &&
                                     (field.scope as? NameExpr)?.nameAsString == "Registries" &&
                                     call?.nameAsString == "create" && call.arguments.firstOrNull() === field &&
-                                    (call.scope.orElse(null) as? NameExpr)?.nameAsString == "TagKey")
+                                    (shortFactory(call, nativeFactory) || qualifiedFactory(call, field.nameAsString)))
                             }
                             if (unresolved != null) return refuse(file, unresolved.begin.orElseThrow().line,
                                 if (unresolved.nameAsString in contentTagKeys)
