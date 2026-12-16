@@ -29,32 +29,40 @@ import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 
-/** Rename the typed entity read in the same stock item toss observation. */
-internal class ForgeItemTossReads private constructor(private val output: ForwardOutput) : Pass {
+/** Rename the typed entity read in the same stock item entity observation. */
+internal class ForgeItemTossReads private constructor(private val output: ForwardOutput, private val expiry: Boolean) : Pass {
     companion object {
-        fun select(context: MigrationContext, output: ForwardOutput, claimed: Boolean): ForgeItemTossReads? {
+        fun select(context: MigrationContext, output: ForwardOutput, claimed: Boolean): ForgeItemTossReads? =
+            choose(context, output, claimed, expiry = false)
+
+        fun selectExpiry(context: MigrationContext, output: ForwardOutput, claimed: Boolean): ForgeItemTossReads? =
+            choose(context, output, claimed, expiry = true)
+
+        private fun choose(context: MigrationContext, output: ForwardOutput, claimed: Boolean, expiry: Boolean): ForgeItemTossReads? {
             if (claimed || !context.allowExperimental || context.route.id != "forge-1.18.2-to-forge-1.19.2" ||
                 "forge1182-forge1192" !in context.route.rulePacks || context.source.platform != "forge@1.18.2" ||
                 context.target.platform != "forge@1.19.2") return null
-            return ForgeItemTossReads(output)
+            return ForgeItemTossReads(output, expiry)
         }
     }
 
-    override val name = "Forge stock item toss callbacks"
+    private val kind = if (expiry) "expiry" else "toss"
+    override val name = "Forge stock item $kind callbacks"
     override val order = 15
-    private val rule = "forge-native-item-toss"
+    private val rule = "forge-native-item-$kind"
     override val registeredRuleIds = setOf(rule)
-    private val leaf = "ItemTossEvent"
+    private val leaf = if (expiry) "ItemExpireEvent" else "ItemTossEvent"
     private val sourceType = "net.minecraftforge.event.entity.item.$leaf"
     private val subscribe = "net.minecraftforge.eventbus.api.SubscribeEvent"
     private val mod = "net.minecraftforge.fml.common.Mod"
-    private val roles = setOf(sourceType, "net.minecraftforge.common.ForgeHooks", "net.minecraftforge.event.entity.item.ItemEvent",
+    private val roles = setOf(sourceType, if (expiry) "net.minecraftforge.event.ForgeEventFactory" else "net.minecraftforge.common.ForgeHooks",
+        "net.minecraftforge.event.entity.item.ItemEvent",
         "net.minecraftforge.event.entity.EntityEvent", "net.minecraftforge.eventbus.api.Event", "net.minecraftforge.eventbus.api.Cancelable",
         subscribe, "$mod.EventBusSubscriber", "net.minecraftforge.common.MinecraftForge",
         "net.minecraft.world.entity.player.Player", "net.minecraft.world.entity.LivingEntity",
         "net.minecraft.world.entity.Entity", "net.minecraft.world.entity.item.ItemEntity", "net.minecraft.world.item.ItemStack")
     private val renames = mapOf("getEntityItem" to "getEntity")
-    private val reads = setOf("getPlayer")
+    private val reads = if (expiry) setOf("getExtraLife") else setOf("getPlayer")
     private val controls = emptySet<String>()
     private val ident = Regex("[A-Za-z_][A-Za-z_0-9]*")
     private val cr = Regex("\\r(?!\\n)")
@@ -100,7 +108,7 @@ internal class ForgeItemTossReads private constructor(private val output: Forwar
         }
         if (candidates.isEmpty()) return PassResult(name, emptyList())
         fun hold() = PassResult(name, emptyList(), skipped = candidates.map {
-            "${project.relativize(it)}: unproved stock item toss subscriber; source retained"
+            "${project.relativize(it)}: unproved stock item $kind subscriber; source retained"
         })
         val c = scope ?: return hold()
         if (plans.size != candidates.size) return hold()
