@@ -29,6 +29,8 @@ import java.nio.file.Path
 internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
     private const val EVENT = "BuildCreativeModeTabContentsEvent"
     private const val EVENT_FQN = "net.minecraftforge.event.$EVENT"
+    private const val SUBSCRIBE = "net.minecraftforge.eventbus.api.SubscribeEvent"
+    private const val MOD = "net.minecraftforge.fml.common.Mod"
     private const val MODERN_TAB = "net.minecraft.world.item.CreativeModeTabs"
     private const val OLD_TAB = "net.minecraft.world.item.CreativeModeTab"
     private const val ITEM = "net.minecraft.world.item.Item"
@@ -59,7 +61,7 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
             // passes may already have projected the main units in content.
             val graph = Forge1192JavaSources.snapshotWithPeers(root)
             val tabs = setOf(
-                MODERN_TAB, OLD_TAB, "net.minecraftforge.registries.DeferredRegister",
+                EVENT_FQN, SUBSCRIBE, MOD, MODERN_TAB, OLD_TAB, "net.minecraftforge.registries.DeferredRegister",
                 "net.minecraftforge.registries.ForgeRegistries", "net.minecraftforge.registries.RegistryObject"
             )
             require(graph != null && graph.keys.filter { it.startsWith(root.resolve("src/main/java")) }.toSet() == content.keys &&
@@ -325,9 +327,15 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
             "Only a plain static Forge creative event subscriber is recognized"
         }
         val owner = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration
-        require(owner != null && fqn(unit, "Item") == ITEM && unit.imports.any {
-            it.nameAsString == "net.minecraftforge.eventbus.api.SubscribeEvent" && !it.isStatic
-        }) { "Unproved Forge subscriber owner" }
+        require(owner != null && fqn(unit, "Item") == ITEM && fqn(unit, "SubscribeEvent") == SUBSCRIBE &&
+            unit.imports.any { it.nameAsString == SUBSCRIBE && !it.isStatic && !it.isAsterisk }) {
+            "Unproved Forge subscriber owner"
+        }
+        // A member type in the subscriber class takes precedence over the
+        // import throughout its body. A type in an unrelated body does not.
+        require(owner.members.none { it.isTypeDeclaration && it.asTypeDeclaration().nameAsString == "SubscribeEvent" }) {
+            "Project declaration shadows the Forge subscriber annotation"
+        }
         // These are expression qualifiers. A field can mask even an
         // explicitly imported type. Check both the original condition and
         // the new expression in the argument of the parameterless supplier.
@@ -360,7 +368,7 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
         require(subscriber != null &&
             subscriber.pairs.map { it.nameAsString }.toSet() == setOf("modid", "bus") &&
             subscriber.pairs.single { it.nameAsString == "bus" }.value.toString() == "Mod.EventBusSubscriber.Bus.MOD" &&
-            fqn(unit, "Mod") == "net.minecraftforge.fml.common.Mod" &&
+            fqn(unit, "Mod") == MOD &&
             fqn(unit, "DeferredRegister") == "net.minecraftforge.registries.DeferredRegister" &&
             fqn(unit, "ForgeRegistries") == "net.minecraftforge.registries.ForgeRegistries" &&
             fqn(unit, "RegistryObject") == "net.minecraftforge.registries.RegistryObject" &&

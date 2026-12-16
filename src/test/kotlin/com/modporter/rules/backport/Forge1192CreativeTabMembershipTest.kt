@@ -580,4 +580,64 @@ class Forge1192CreativeTabMembershipTest {
 
     @Test fun noTypeDependencyIsInferredFromAString() =
         retainedTabType("class Other { String label = \"CreativeModeTabs\"; }")
+
+    private fun subscriberMember(member: String) =
+        observedShape.replace("public class Collection {", "public class Collection {\n    $member")
+
+    private fun subscriberPeer(pkg: String, name: String, declaration: String) {
+        val other = project.resolve("src/main/java/" + pkg.replace('.', '/') + "/$name.java")
+        other.parent.createDirectories()
+        other.writeText("package $pkg;\n$declaration\n")
+    }
+
+    @Test fun aMemberAnnotationOverridesAnExplicitForgeMarkerImport() =
+        rejects(subscriberMember("@interface SubscribeEvent {}"))
+
+    @Test fun aLaterMemberAnnotationAlsoBindsTheEarlierHandler() =
+        rejects(observedShape.replace("}\nclass Ours", "    @interface SubscribeEvent {}\n}\nclass Ours"))
+
+    @Test fun anIndependentEventAnnotationIsNotAForgeSubscriber() =
+        rejects(observedShape.replace("net.minecraftforge.eventbus.api.SubscribeEvent", "example.SubscribeEvent"))
+
+    @Test fun conflictingExplicitMarkerImportsAreNotAProof() =
+        rejects(observedShape.replace("package demo;", "package demo;\nimport example.SubscribeEvent;"))
+
+    @Test fun aProjectDeclarationCanOccupyTheExactSubscriberOwner() {
+        subscriberPeer("net.minecraftforge.eventbus.api", "SubscribeEvent", "public @interface SubscribeEvent {}")
+        rejects(observedShape)
+    }
+
+    @Test fun aProjectDeclarationCanOccupyTheExactBusOwner() {
+        subscriberPeer("net.minecraftforge.fml.common", "Mod", "public @interface Mod {}")
+        rejects(observedShape)
+    }
+
+    @Test fun aProjectDeclarationCanOccupyTheExactEventOwner() {
+        val name = "BuildCreativeModeTabContentsEvent"
+        subscriberPeer("net.minecraftforge.event", name, "public class $name {}")
+        rejects(observedShape)
+    }
+
+    @Test fun anExplicitMarkerImportWinsOverAnotherUnitInTheSamePackage() {
+        subscriberPeer("demo", "SubscribeEvent", "public @interface SubscribeEvent {}")
+        acceptsTabPeer(observedShape, "public class Collection")
+    }
+
+    @Test fun aMarkerInTheBodyOfANestedClassDoesNotRebindTheOuterHandler() {
+        val other = "static class Helper { @interface SubscribeEvent {} }"
+        acceptsTabPeer(subscriberMember(other), other)
+    }
+
+    @Test fun aSiblingTypeHasItsOwnMarkerScope() =
+        retainedTabType("class Other { @interface SubscribeEvent {} }")
+
+    @Test fun aSameNamedFieldIsNotAnAnnotationType() {
+        val field = "static String SubscribeEvent;"
+        acceptsTabPeer(subscriberMember(field), field)
+    }
+
+    @Test fun anotherPackageCanDeclareAnUnrelatedBusType() {
+        subscriberPeer("addon", "Mod", "public @interface Mod {}")
+        acceptsTabPeer(observedShape, "public class Collection")
+    }
 }
