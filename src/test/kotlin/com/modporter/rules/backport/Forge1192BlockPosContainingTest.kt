@@ -1140,4 +1140,138 @@ class Forge1192BlockPosContainingTest {
     @Test fun anUnrelatedMethodVariableIsNotTreatedAsAFormalParameter() {
         checkBin(withPeer(binText, "void peer(Object value) { Object net = value; }"))
     }
+
+    private val survey = """
+        package example;
+        import net.minecraft.core.*;
+        public interface Survey {
+            record Cell(double x, double y, double z) {
+                public BlockPos key() {
+                    return BlockPos.containing(x, y, z);
+                }
+            }
+        }
+    """.trimIndent()
+
+    private val tripleBridge = """
+        |        private static BlockPos modporterFloorCoordinates(double x, double y, double z) {
+        |            return new BlockPos(x, y, z);
+        |        }
+    """.trimMargin()
+    private val surveyOut = survey.replace("BlockPos.containing", "modporterFloorCoordinates")
+        .replace("\n    }\n}", "\n$tripleBridge\n    }\n}")
+
+    private fun checkSurvey(src: String, expected: String? = null, changes: Int = 1, pending: Boolean = false) {
+        val path = project.resolve("src/main/java/example/Survey.java")
+        path.parent.createDirectories()
+        path.writeText(src)
+        val preview = rule.analyze(project)
+        assertEquals(src, path.readText())
+        assertEquals(preview, rule.apply(project))
+        assertTrue(preview.errors.isEmpty() && preview.skipped.isEmpty())
+        assertEquals(if (expected == null) 0 else changes, preview.changes.size)
+        assertEquals(if (pending) 1 else 0, preview.refusals.size)
+        assertEquals(expected ?: src, path.readText())
+    }
+
+    @Test fun recordLocalBridgeKeepsConversionsOnTheInitializedRecord() {
+        checkSurvey(survey, surveyOut)
+        val already = rule.apply(project)
+        assertTrue(already.changes.isEmpty() && already.refusals.isEmpty())
+    }
+
+    @Test fun explicitNativeOwnerAlsoRetainsThreeDoubleInferenceForInts() {
+        nested()
+        fun ints(s: String) = s.replace("core.*", "core.BlockPos").replace("(x, y, z);", "(1, 2, 3);")
+            .replace("new BlockPos(1, 2, 3)", "new BlockPos(x, y, z)")
+        checkSurvey(ints(survey), ints(surveyOut))
+    }
+
+    @Test fun nestedRecordKeepsNativeWildcardNeighborAndCrLf() {
+        nested()
+        fun axes(s: String) = s.replace("core.*;", "core.*;\nimport net.minecraft.world.phys.*;")
+            .replace("(x, y, z);", "(Math.nextDown(x), /* next */ y, -z);")
+            .replace("new BlockPos(Math.nextDown(x), /* next */ y, -z)", "new BlockPos(x, y, z)")
+            .replace("\n", "\r\n")
+        checkSurvey(axes(survey), axes(surveyOut))
+    }
+
+    @Test fun returnAndVarInitializerShareOnlyTheRecordBridge() {
+        fun twice(s: String, factory: String) = s.replace("public BlockPos key()", """
+            |public int quantize() {
+            |            var key = $factory(-x, y + 1, z);
+            |            return key.getZ();
+            |        }
+            |        public BlockPos key()""".trimMargin())
+        checkSurvey(twice(survey, "BlockPos.containing"), twice(surveyOut, "modporterFloorCoordinates"), 2)
+    }
+
+    @Test fun twoDistinctRecordsGetOneBridgeEach() {
+        fun both(s: String) = s.dropLast(1) + s.substringAfter("interface Survey {\n").replace("record Cell", "record Point")
+        checkSurvey(both(survey), both(surveyOut), 2)
+    }
+
+    @Test fun genericArgumentsStillSeeADoubleContextInOriginalOrder() {
+        fun poly(s: String) = s.replace("public BlockPos key()", """
+            |private static <T> T get(int index) { throw new IllegalStateException(); }
+            |        public BlockPos key()""".trimMargin())
+            .replace("(x, y, z);", "(get(1), get(2), get(3));")
+            .replace("new BlockPos(get(1), get(2), get(3))", "new BlockPos(x, y, z)")
+        checkSurvey(poly(survey), poly(surveyOut))
+    }
+
+    @Test fun anotherFileInThisPackageWinsOverTheStar() {
+        add("Alias", "package example; class BlockPos { static BlockPos containing(double a, double b, double c) { return null; } }")
+        checkSurvey(survey)
+    }
+
+    @Test fun projectTypeInTheOtherStarIsNotProofOfANativeBinding() {
+        extra("package net.minecraft.world.phys; class BlockPos {}")
+        checkSurvey(survey.replace("core.*;", "core.*;\nimport net.minecraft.world.phys.*;"))
+    }
+
+    @Test fun explicitlyImportedProjectOwnerWinsOverNativeStar() {
+        extra("package foreign; public class BlockPos { public static BlockPos containing(double x,double y,double z){return null;} }")
+        checkSurvey(survey.replace("core.*;", "core.*;\nimport foreign.BlockPos;"))
+    }
+
+    @Test fun exactNativeFqnDeclaredByTheProjectIsNotTheSdk() {
+        extra("package net.minecraft.core; class BlockPos {}")
+        checkSurvey(survey)
+    }
+
+    @Test fun recordComponentCanCaptureTheCoordinateReceiver() {
+        checkSurvey(survey.replace("double z)", "double z, Grid BlockPos)")
+            .replace("record Cell", "interface Grid { BlockPos containing(double x,double y,double z); }\n    record Cell"))
+    }
+
+    @Test fun implementedRecordContractMayContributeAForeignMember() {
+        checkSurvey(survey.replace("double z) {", "double z) implements java.io.Serializable {"))
+    }
+
+    @Test fun theEnclosingInterfaceMustNotInheritANamespace() {
+        add("Root", "package example; interface Root {}")
+        checkSurvey(survey.replace("interface Survey", "interface Survey extends Root"))
+    }
+
+    @Test fun existingRecordHelperIsNeverOverloadedOrCalled() {
+        nested()
+        checkSurvey(survey.replace("core.*", "core.BlockPos")
+            .replace("public BlockPos key()", "$tripleBridge\n        public BlockPos key()"), pending = true)
+    }
+
+    @Test fun recordLambdaIsNotATopLevelReturn() {
+        nested()
+        checkSurvey(survey.replace("core.*", "core.BlockPos").replace("public BlockPos key()",
+            "public java.util.function.Supplier<BlockPos> key()").replace("return BlockPos", "return () -> BlockPos"),
+            pending = true)
+    }
+
+    @Test fun unprovedNeighborRetainsTheOpenGraphReason() {
+        nested()
+        fun mixed(s: String) = s.replace("public BlockPos key()", """
+            |public BlockPos other(net.minecraft.core.Position value) { return BlockPos.containing(value); }
+            |        public BlockPos key()""".trimMargin())
+        checkSurvey(mixed(survey), mixed(surveyOut), pending = true)
+    }
 }

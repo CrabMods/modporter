@@ -8,6 +8,7 @@ import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.EnumConstantDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
+import com.github.javaparser.ast.body.RecordDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AnnotationExpr
@@ -25,6 +26,7 @@ import com.github.javaparser.ast.expr.UnaryExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.type.TypeParameter
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
@@ -343,15 +345,67 @@ internal object Forge1192BlockPosContaining : Pass {
         }
     }
 
+    // A wildcard by itself cannot establish an owner. Only consider a plain
+    // record on a top-level interface, with no inherited user members in either
+    // scope. A type in this package wins over the core star; a project peer can
+    // also supply a competing type through the other admitted native package.
+    private fun recordScope(
+        projectDir: Path, unit: CompilationUnit, before: String, exact: Boolean,
+    ): Boolean {
+        val outer = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
+        if (!outer.isInterface || !outer.isPublic || outer.extendedTypes.isNotEmpty() ||
+            outer.typeParameters.isNotEmpty() || outer.annotations.isNotEmpty() ||
+            outer.members.none { it is RecordDeclaration } || helper in before) return false
+        val pkg = unit.packageDeclaration.orElse(null)?.nameAsString ?: return false
+        for (imp in unit.imports) {
+            if (imp.isStatic) return false
+            if (imp.isAsterisk && imp.nameAsString !in setOf("net.minecraft.core", "net.minecraft.world.phys"))
+                return false
+            if (!imp.isAsterisk && imp.nameAsString.endsWith(".BlockPos") && imp.nameAsString != blockPos)
+                return false
+        }
+        if (!exact && unit.imports.count { it.isAsterisk && it.nameAsString == "net.minecraft.core" } != 1)
+            return false
+        return Forge1192NativeOwnerCensus.conflict(projectDir, setOf(
+            blockPos, "$pkg.BlockPos", "net.minecraft.world.phys.BlockPos",
+            "java.lang.BlockPos", "java.lang.Record", "java.lang.Object",
+        )) == null
+    }
+
+    // Keep the (DDD) invocation conversion context, even for all-int or poly
+    // expressions, and the order of exception-producing reads. Put the bridge
+    // on the already initialized record, never on its enclosing interface.
+    private fun recordBridgeOwner(call: MethodCallExpr, unit: CompilationUnit): RecordDeclaration? {
+        if (call.arguments.size != 3) return null
+        val method = directCoordinateMethod(call) ?: return null
+        if (method.isStatic || !method.isPublic || method.typeParameters.isNotEmpty() ||
+            method.annotations.isNotEmpty()) return null
+        val host = method.parentNode.orElse(null) as? RecordDeclaration ?: return null
+        if (host.parentNode.orElse(null) !== unit.types.singleOrNull() || host.implementedTypes.isNotEmpty() ||
+            host.typeParameters.isNotEmpty() || host.annotations.isNotEmpty()) return null
+        val body = method.body.orElse(null) ?: return null
+        when (val site = call.parentNode.orElse(null)) {
+            is ReturnStmt -> if (site.parentNode.orElse(null) !== body || method.type.asString() != "BlockPos") return null
+            is VariableDeclarator -> if (site.initializer.orElse(null) !== call || !site.type.isVarType ||
+                standalone(site, body) == null) return null
+            else -> return null
+        }
+        return host
+    }
+
     private fun run(projectDir: Path, write: Boolean): PassResult {
         val source = projectDir.resolve("src/main/java")
         val none = PassResult(name, emptyList())
         val input = Forge1192JavaSources.readSources(projectDir)
-        val candidates = input.filterValues { blockPos in it && "containing" in it }
+        val explicit = input.filterValues { blockPos in it && "containing" in it }
+        val candidates = input.filter { (file, text) ->
+            file in explicit || ("net.minecraft.core.*" in text && "BlockPos.containing" in text &&
+                "interface" in text && "record" in text)
+        }
         if (candidates.isEmpty()) return none
         fun hold(path: Path, reason: String) =
             PassResult(name, emptyList(), refusals = listOf(RuleRefusal(id, path, 1, reason)))
-        val first = candidates.keys.first()
+        val first = explicit.keys.firstOrNull() ?: candidates.keys.first()
         val standard = Forge1192JavaSources.snapshotWithPeers(projectDir)
         val nested = if (standard == null) Forge1192JavaSources.coordinateWitness(projectDir) else null
         val graph = standard ?: nested?.java
@@ -375,6 +429,7 @@ internal object Forge1192BlockPosContaining : Pass {
         val outputs = linkedMapOf<Path, String>()
         val unbound = mutableListOf<RuleRefusal>()
         var containerRead = false
+        var recordRead = false
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17).setTabSize(1))
         run {
             for ((file, before) in candidates) {
@@ -385,8 +440,10 @@ internal object Forge1192BlockPosContaining : Pass {
                 val names = declaredNames(unit)
                 if (before.any(Character::isIdentifierIgnorable) || "\\u" in before)
                     return hold(file, "Unproved encoded coordinate source")
-                if (!exactlyImported(unit, blockPos) || "BlockPos" in names ||
-                    unit.imports.any { it.isAsterisk && it.isStatic }) continue
+                if ("BlockPos" in names || unit.imports.any { it.isAsterisk && it.isStatic }) continue
+                val exact = exactlyImported(unit, blockPos)
+                val recordEligible = recordScope(projectDir, unit, before, exact)
+                if (!exact && !recordEligible) continue
                 val safeQualifiedImports = unit.imports.none {
                     it.isAsterisk || it.nameAsString.substringAfterLast('.') == "net"
                 }
@@ -404,6 +461,7 @@ internal object Forge1192BlockPosContaining : Pass {
 
                 val type = directEntity(unit, names, before)
                 var bridge: ClassOrInterfaceDeclaration? = null
+                val recordBridges = mutableListOf<RecordDeclaration>()
                 var positionReads = 0
                 var positionOwner: ClassOrInterfaceDeclaration? = null
                 val edits = mutableListOf<Edit>()
@@ -412,12 +470,14 @@ internal object Forge1192BlockPosContaining : Pass {
                         call.arguments.size !in setOf(1, 3)) continue
                     val owner = call.scope.orElse(null) as? NameExpr ?: continue
                     if (owner.nameAsString != "BlockPos") continue
+                    val recordHost = recordBridgeOwner(call, unit)?.takeIf { recordEligible }
+                    if (!exact && recordHost == null) continue
                     val parameter = coordinateParameter(call, unit, names)
                     val statement = if (parameter == null)
                         containerStatement(projectDir, source, graph, parser, unit, call, before) else null
-                    if (nested != null && parameter == null && statement == null) continue
+                    if (nested != null && parameter == null && statement == null && recordHost == null) continue
                     val onEntity = type != null && entityAxes(call, type)
-                    if (!onEntity && statement == null &&
+                    if (!onEntity && statement == null && recordHost == null &&
                         !clearContainingScopes(call, unit, names) { particleConflict == null }) continue
                     val start = offsets(owner)?.first ?: return fail()
                     val end = offsets(call.name)?.second ?: return fail()
@@ -481,8 +541,11 @@ internal object Forge1192BlockPosContaining : Pass {
                             edits += Edit(argEnd, argEnd, ")")
                         }
                     }
-                    var bridged = onEntity
-                    if (onEntity) {
+                    var bridged = onEntity || recordHost != null
+                    if (recordHost != null) {
+                        if (recordBridges.none { it === recordHost }) recordBridges += recordHost
+                        recordRead = true
+                    } else if (onEntity) {
                         entityConflict?.let { return hold(file, it) }
                         bridge = type ?: return fail()
                     } else if (call.arguments.size == 3) {
@@ -529,6 +592,15 @@ internal object Forge1192BlockPosContaining : Pass {
                     }
                     edits += Edit(end - 1, end - 1, eol + helpers.replace("\n", eol) + eol)
                 }
+                for (record in recordBridges) {
+                    val end = offsets(record)?.second ?: return fail()
+                    if (end < 1 || before[end - 1] != '}') return fail()
+                    val eol = if ("\r\n" in before) "\r\n" else "\n"
+                    val prefix = before.substring(before.lastIndexOf('\n', end - 2) + 1, end - 1)
+                    val indent = prefix.takeWhile { it == ' ' || it == '\t' }
+                    val firstLine = if (indent == prefix) "" else eol + indent
+                    edits += Edit(end - 1, end - 1, firstLine + entityBridge.replace("\n", eol + indent) + eol + indent)
+                }
                 val out = StringBuilder(before)
                 var previous = before.length
                 for (edit in edits.sortedWith(compareByDescending<Edit> { it.start }.thenByDescending { it.end })) {
@@ -541,7 +613,8 @@ internal object Forge1192BlockPosContaining : Pass {
                 outputs[file] = post
             }
         }
-        if (outputs.isEmpty()) return if (nested == null) PassResult(name, emptyList(), refusals = unbound) else
+        if (outputs.isEmpty()) return if (nested == null || explicit.isEmpty())
+            PassResult(name, emptyList(), refusals = unbound) else
             hold(first, "No direct native coordinate parameter proved in nested source graph")
         blockConflict?.let { return hold(first, it) }
         if (nested != null) {
@@ -553,7 +626,7 @@ internal object Forge1192BlockPosContaining : Pass {
                 "BlockPos" in text && "containing" in text
             }
             return PassResult(name, changes, refusals = if (pending == null) emptyList() else listOf(
-                RuleRefusal(id, pending, 1, if (containerRead)
+                RuleRefusal(id, pending, 1, if (containerRead || recordRead)
                     "Nested coordinate graph retains a factory outside the proved coordinate roles"
                 else "Nested coordinate proof covers only direct Position or Vec3 parameters")))
         }
