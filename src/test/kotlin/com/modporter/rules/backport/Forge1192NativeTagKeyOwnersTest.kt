@@ -101,4 +101,176 @@ class Forge1192NativeTagKeyOwnersTest {
         assertTrue(result.errors.isEmpty() && result.changes.isEmpty(), result.toString())
         assertEquals(before, all.map { it.readText() })
     }
+
+    private val sourceKeys = "net.minecraft.core.registries.Registries"
+    private val target = "net.minecraft.core.Registry"
+    private val keyRule = "forge1192-native-tag-key-owner"
+
+    private fun content(slot: String): String {
+        val element = if (slot == "BLOCK") "net.minecraft.world.level.block.Block" else "net.minecraft.world.item.Item"
+        return """
+            package example;
+            import $sourceKeys;
+            import net.minecraft.tags.TagKey;
+            import net.minecraft.resources.ResourceLocation;
+            import $element;
+            final class Content {
+                static TagKey<${element.substringAfterLast('.')}> key(ResourceLocation id) {
+                    return TagKey.create(Registries.$slot, id);
+                }
+            }
+        """.trimIndent()
+    }
+
+    private fun moved(before: String, after: String, count: Int = 1) {
+        val file = add("Content", before)
+        val plan = Forge1192RegistryOwners.analyze(project)
+        assertTrue(plan.errors.isEmpty() && plan.refusals.isEmpty(), plan.toString())
+        assertEquals(List(count) { keyRule }, plan.changes.map { it.ruleId })
+        assertEquals(before, file.readText())
+        assertEquals(plan, Forge1192RegistryOwners.apply(project))
+        assertEquals(after, file.readText())
+    }
+
+    private fun preserved(before: String, refuse: Boolean) {
+        val file = add("Content", before)
+        val plan = Forge1192RegistryOwners.analyze(project)
+        assertTrue(plan.errors.isEmpty() && plan.changes.isEmpty(), plan.toString())
+        assertEquals(refuse, plan.refusals.isNotEmpty(), plan.toString())
+        assertEquals(before, file.readText())
+        assertEquals(plan, Forge1192RegistryOwners.apply(project))
+        assertEquals(before, file.readText())
+    }
+
+    @Test fun blockAndItemTagsReadTheirExactNativeKeys() {
+        for (name in listOf("BLOCK", "ITEM")) {
+            val input = content(name)
+            moved(input, input.replace(sourceKeys, target)
+                .replace("Registries.$name", "Registry.${name}_REGISTRY"))
+        }
+    }
+
+    @Test fun aQualifiedKeyDoesNotIntroduceANewSimpleName() {
+        val input = content("ITEM").replace("import $sourceKeys;\n", "")
+            .replace("Registries.ITEM", "$sourceKeys.ITEM")
+        moved(input, input.replace("$sourceKeys.ITEM", "$target.ITEM_REGISTRY"))
+    }
+
+    @Test fun staticBlockTagsRetainTheSingleStaticOwner() {
+        val input = content("BLOCK").replace("Registries.BLOCK", "BLOCK")
+            .replace("import $sourceKeys;", "import static $sourceKeys.BLOCK;")
+        moved(input, input.replace("$sourceKeys.BLOCK", "$target.BLOCK_REGISTRY")
+            .replace("create(BLOCK,", "create(BLOCK_REGISTRY,"))
+    }
+
+    @Test fun aDualTagFilePreservesBothCallsAndTheirOrder() {
+        val input = content("ITEM").replace("return TagKey.create",
+            "TagKey.create(Registries.BLOCK, id); return TagKey.create")
+        moved(input, input.replace(sourceKeys, target).replace("Registries.ITEM", "Registry.ITEM_REGISTRY")
+            .replace("Registries.BLOCK", "Registry.BLOCK_REGISTRY"), 2)
+    }
+
+    @Test fun aComputedLocationRemainsInTheSecondPositionExactlyOnce() {
+        val input = content("BLOCK").replace("class Content {", "class Content { static int calls; " +
+            "static ResourceLocation next(ResourceLocation id) { calls++; return id; }")
+            .replace("BLOCK, id)", "BLOCK, next(id))")
+        moved(input, input.replace(sourceKeys, target).replace("Registries.BLOCK", "Registry.BLOCK_REGISTRY"))
+    }
+
+    @Test fun annotationOwnersRemainLexicallyIndependentOfAContentTag() {
+        add("Registry", "package example; @interface Registry { @interface Kind {} }")
+        val input = content("ITEM").replace("final class Content", "@Registry.Kind final class Content")
+        moved(input, input.replace("import $sourceKeys;\n", "")
+            .replace("Registries.ITEM", "$target.ITEM_REGISTRY"))
+    }
+
+    @Test fun mixedContentReadsNeverRewriteOnlyTheTag() {
+        val input = content("ITEM").replace("class Content {", "class Content { static Object keep = Registries.ITEM;")
+        preserved(input, true)
+        preserved(input.replace("keep = Registries.ITEM;", "keep = Registries.BLOCK;"), true)
+    }
+
+    @Test fun wildcardAndCommentedContentOwnersAreNotRetargeted() {
+        preserved(content("BLOCK").replace(sourceKeys, "net.minecraft.core.registries.*"), true)
+        preserved(content("BLOCK").replace("Registries.BLOCK", "Registries./* keep */BLOCK"), true)
+        preserved(content("ITEM").replace("import $sourceKeys;", "import static $sourceKeys.*;")
+            .replace("Registries.ITEM", "ITEM"), true)
+    }
+
+    @Test fun identicallyNamedProjectMembersDoNotProveAnSdkTag() {
+        preserved(content("BLOCK").replace(sourceKeys, "example.local.Registries"), false)
+        preserved(content("ITEM").replace("net.minecraft.tags.TagKey", "example.local.TagKey"), false)
+    }
+
+    @Test fun aDifferentRegistryConsumerNeverEnlistsTheNewContentKey() {
+        val raw = content("BLOCK").replace("TagKey<Block>", "Object")
+            .replace("TagKey.create(Registries.BLOCK, id)", "Registries.BLOCK")
+        preserved(raw, false)
+        preserved(raw.replace("import $sourceKeys;", "import static $sourceKeys.BLOCK;")
+            .replace("return Registries.BLOCK;", "return BLOCK;"), false)
+        preserved(raw.replace("Registries.BLOCK", "$sourceKeys.BLOCK"), false)
+    }
+
+    @Test fun preserveAnExistingNativeImportWithoutDuplicatingIt() {
+        val input = content("ITEM").replace("import $sourceKeys;", "import $sourceKeys;\nimport $target;")
+        moved(input, input.replace("import $sourceKeys;\n", "")
+            .replace("Registries.ITEM", "Registry.ITEM_REGISTRY"))
+    }
+
+    @Test fun anUnresolvedRootOrAnInheritedNameDoesNotLicenseAContentTag() {
+        val annotated = content("ITEM").replace("final class Content", "@Registry.Kind final class Content")
+        preserved(annotated.replace("ResourceLocation id)", "ResourceLocation id, String net)"), true)
+        preserved(content("BLOCK").replace("class Content {", "class Content extends Base {"), true)
+    }
+
+    @Test fun aStaticTagKeyCannotBindAnExistingValueInTheDestinationScope() {
+        val input = content("ITEM").replace("TagKey.create(Registries.ITEM,", "TagKey.create(ITEM,")
+            .replace("import $sourceKeys;", "import static $sourceKeys.ITEM;")
+            .replace("ResourceLocation id)", "ResourceLocation id, Object ITEM_REGISTRY)")
+        assertContains(input, "import static $sourceKeys.ITEM;")
+        assertContains(input, "return TagKey.create(ITEM, id);")
+        preserved(input, true)
+
+        val distinct = input.replace("Object ITEM_REGISTRY)", "Object customKey)")
+        moved(distinct, distinct.replace("$sourceKeys.ITEM", "$target.ITEM_REGISTRY")
+            .replace("create(ITEM,", "create(ITEM_REGISTRY,"))
+    }
+
+    @Test fun exactProjectSourceOwnerInvalidatesTheStockTagPlan() {
+        val names = project.resolve("src/main/java/net/minecraft/core/registries/Registries.java")
+        names.parent.createDirectories()
+        names.writeText("""
+            package net.minecraft.core.registries;
+            import net.minecraft.core.Registry;
+            import net.minecraft.resources.ResourceKey;
+            import net.minecraft.world.level.block.Block;
+            public class Registries { public static ResourceKey<Registry<Block>> BLOCK; }
+        """.trimIndent())
+        preserved(content("BLOCK"), true)
+    }
+
+    private fun staticKeyAndMethod(slot: String): String {
+        val method = "${slot}_REGISTRY"
+        return content(slot)
+            .replace("TagKey.create(Registries.$slot, id)", "TagKey.create($slot, $method(id))")
+            .replace("import $sourceKeys;", "import static $sourceKeys.$slot;")
+            .replace("class Content {", "class Content { static int reads; " +
+                "static ResourceLocation $method(ResourceLocation key) { reads++; return key; }")
+    }
+
+    @Test fun methodNamesDoNotCompeteWithAStaticallyImportedTagKey() {
+        for (slot in listOf("ITEM", "BLOCK")) {
+            val input = staticKeyAndMethod(slot)
+            assertContains(input, "TagKey.create($slot, ${slot}_REGISTRY(id))")
+            moved(input, input.replace("$sourceKeys.$slot", "$target.${slot}_REGISTRY")
+                .replace("create($slot,", "create(${slot}_REGISTRY,"))
+        }
+    }
+
+    @Test fun aMethodDoesNotExcuseAValueOfTheSameName() {
+        val input = staticKeyAndMethod("BLOCK")
+        preserved(input.replace("static int reads;", "static int reads; static int BLOCK_REGISTRY;"), true)
+        preserved(input.replace("return TagKey.create", "Object BLOCK_REGISTRY = id; return TagKey.create"), true)
+        preserved(input.replace("ResourceLocation id)", "ResourceLocation id, Object BLOCK_REGISTRY)"), true)
+    }
 }

@@ -128,7 +128,32 @@ internal object Forge1192RegistryOwners : Pass {
         return node.isNameExpr && node.asNameExpr().nameAsString == "net"
     }
 
-    private fun unsafeKeySpelling(unit: CompilationUnit): Pair<Node, String>? {
+    // BLOCK and ITEM are also common non-tag inputs. Never enlist the
+    // whole registry, e.g. a holder lookup, just because the name occurs.
+    // These are candidates; the all-reads and owner proofs still apply.
+    private val contentTagKeys = mapOf("BLOCK" to "BLOCK_REGISTRY", "ITEM" to "ITEM_REGISTRY")
+    private fun tagCandidates(unit: CompilationUnit): Map<String, String> {
+        if (unit.imports.none { !it.isStatic && !it.isAsterisk && it.nameAsString == nativeTagKey })
+            return tagKeyOwners
+        val slots = mutableMapOf<String, String>()
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString != "create" || call.arguments.size != 2 ||
+                (call.scope.orElse(null) as? NameExpr)?.nameAsString != "TagKey") continue
+            val slot = when (val key = call.arguments[0]) {
+                is NameExpr -> key.nameAsString
+                is FieldAccessExpr -> {
+                    if ((key.scope as? NameExpr)?.nameAsString != "Registries" && !qualifiedKeys(key.scope)) continue
+                    key.nameAsString
+                }
+                else -> continue
+            }
+            val targetKey = contentTagKeys[slot] ?: continue
+            slots[slot] = targetKey
+        }
+        return if (slots.isEmpty()) tagKeyOwners else tagKeyOwners + slots
+    }
+
+    private fun unsafeKeySpelling(unit: CompilationUnit, keyTargets: Map<String, String>): Pair<Node, String>? {
         val direct = unit.imports.firstOrNull { !it.isAsterisk && !it.isStatic && it.nameAsString == sourceKeys }
         val wildcard = unit.imports.any {
             it.isAsterisk && !it.isStatic && it.nameAsString == sourceKeys.substringBeforeLast('.')
@@ -141,7 +166,7 @@ internal object Forge1192RegistryOwners : Pass {
         var selected: String? = null
         for (field in fields) {
             val rule = when {
-                field.nameAsString in tagKeyOwners -> KEY
+                field.nameAsString in keyTargets -> KEY
                 Forge1192WorldRegistryKeys.handles(field.nameAsString) -> Forge1192WorldRegistryKeys.ID
                 else -> continue
             }
@@ -159,7 +184,7 @@ internal object Forge1192RegistryOwners : Pass {
         if (direct != null && unit.imports.count { !it.isAsterisk && it.name.identifier == "Registries" } != 1)
             return direct to rule
         for (owner in fields) {
-            if (qualifiedKeys(owner.scope) && owner.nameAsString !in tagKeyOwners &&
+            if (qualifiedKeys(owner.scope) && owner.nameAsString !in keyTargets &&
                 !Forge1192WorldRegistryKeys.handles(owner.nameAsString)) return owner to rule
             if (qualifiedKeys(owner) && (owner.parentNode.orElse(null) as? FieldAccessExpr)?.scope !== owner)
                 return owner to rule
@@ -169,8 +194,8 @@ internal object Forge1192RegistryOwners : Pass {
 
     // A sole static key has no expression receiver. Do not infer its owner
     // from a field name, or redirect a whole wildcard import.
-    private fun keyClause(unit: CompilationUnit): Pair<ImportDeclaration, String>? {
-        fun known(name: String) = name in tagKeyOwners || Forge1192WorldRegistryKeys.handles(name)
+    private fun keyClause(unit: CompilationUnit, keyTargets: Map<String, String>): Pair<ImportDeclaration, String>? {
+        fun known(name: String) = name in keyTargets || Forge1192WorldRegistryKeys.handles(name)
         for (entry in unit.imports) {
             if (!entry.isStatic) continue
             val slot = entry.name.identifier
@@ -184,11 +209,20 @@ internal object Forge1192RegistryOwners : Pass {
         return null
     }
 
+    // The destination is a field, not a method. Only the actual name child
+    // is disjoint; a matching receiver, argument or binding is still unsafe.
+    private fun methodName(name: SimpleName): Boolean = when (val parent = name.parentNode.orElse(null)) {
+        is MethodDeclaration -> parent.name === name
+        is MethodCallExpr -> parent.name === name
+        else -> false
+    }
+
     private fun staticKey(
         unit: CompilationUnit, file: Path, source: String, entry: ImportDeclaration, slot: String,
+        keyTargets: Map<String, String>,
     ): Forge1192WorldRegistryKeys.Plan? {
-        val tag = slot in tagKeyOwners
-        val destination = tagKeyOwners[slot] ?: (slot + "_REGISTRY")
+        val tag = slot in keyTargets
+        val destination = keyTargets[slot] ?: (slot + "_REGISTRY")
         val ownerNames = Forge1192WorldRegistryKeys.owners.map { it.substringAfterLast('.') }.toSet() +
             setOf("TagKey", "net", slot, destination)
         val raw = entry.tokenRange.orElse(null)?.toString() ?: return null
@@ -207,7 +241,9 @@ internal object Forge1192RegistryOwners : Pass {
         val uses = unit.findAll(NameExpr::class.java).filter { it.nameAsString == slot }
         val names = unit.findAll(SimpleName::class.java)
         if (uses.isEmpty() || names.count { it.identifier == slot } != uses.size ||
-            names.any { it.identifier == destination || it.identifier == "Registries" }) return null
+            names.any { it.identifier == "Registries" ||
+                (it.identifier == destination && (slot !in contentTagKeys || !methodName(it)))
+            }) return null
         if (tag && unit.imports.count { it.name.identifier == "TagKey" } != 1) return null
         if (tag && unit.imports.none { it.nameAsString == nativeTagKey }) return null
         for (use in uses) {
@@ -229,7 +265,9 @@ internal object Forge1192RegistryOwners : Pass {
         return Forge1192WorldRegistryKeys.Plan(LexicalPreservingPrinter.print(unit), changes)
     }
 
-    private fun adaptTagKeyOwners(unit: CompilationUnit, file: Path): Pair<String, List<Change>>? {
+    private fun adaptTagKeyOwners(
+        unit: CompilationUnit, file: Path, keyTargets: Map<String, String>,
+    ): Pair<String, List<Change>>? {
         val sourceImport = unit.imports.singleOrNull {
             it.nameAsString == sourceKeys && !it.isStatic && !it.isAsterisk
         }
@@ -264,7 +302,7 @@ internal object Forge1192RegistryOwners : Pass {
         if (unit.findAll(NameExpr::class.java).count { it.nameAsString == "Registries" } != brief) return null
         if (accesses.any { field ->
                 val constructor = field.parentNode.orElse(null) as? MethodCallExpr
-                field.nameAsString !in tagKeyOwners || constructor == null ||
+                field.nameAsString !in keyTargets || constructor == null ||
                     constructor.nameAsString != "create" || (constructor.scope.orElse(null) as? NameExpr)?.nameAsString != "TagKey" ||
                     constructor.arguments.size != 2 || constructor.arguments.first() !== field
             }) return null
@@ -273,7 +311,7 @@ internal object Forge1192RegistryOwners : Pass {
         val changes = accesses.map { field ->
             val before = field.toString()
             val line = field.begin.orElse(null)?.line ?: return null
-            val selectedKey = tagKeyOwners.getValue(field.nameAsString)
+            val selectedKey = keyTargets.getValue(field.nameAsString)
             val receiver = if (field.scope is NameExpr && !preserveName) NameExpr(newSimple)
                 else FieldAccessExpr(FieldAccessExpr(NameExpr("net"), "minecraft"), "core").let { FieldAccessExpr(it, newSimple) }
             field.setScope(receiver)
@@ -368,14 +406,15 @@ internal object Forge1192RegistryOwners : Pass {
                     if (!p.isSuccessful || p.result.isEmpty) {
                         return PassResult(name, emptyList(), errors = listOf("Cannot safely parse native tag keys in $file"))
                     }
-                    val spelling = unsafeKeySpelling(p.result.get())
+                    val unit = p.result.get()
+                    val keyTargets = tagCandidates(unit)
+                    val spelling = unsafeKeySpelling(unit, keyTargets)
                     if (spelling != null) return refuse(file, spelling.first.begin.orElseThrow().line,
                         "Unresolved registry import or a comment inside the owner edit", spelling.second)
-                    val unit = p.result.get()
-                    val clause = keyClause(unit)
-                    val staticTag = clause != null && clause.second in tagKeyOwners
+                    val clause = keyClause(unit, keyTargets)
+                    val staticTag = clause != null && clause.second in keyTargets
                     val world = if (clause == null) Forge1192WorldRegistryKeys.stage(unit, file, initial)
-                        else staticKey(unit, file, initial, clause.first, clause.second)
+                        else staticKey(unit, file, initial, clause.first, clause.second, keyTargets)
                             ?: return refuse(file, clause.first.begin.orElseThrow().line,
                                 "Static key requires a single proven import, destination and creation context",
                                 if (staticTag) KEY else Forge1192WorldRegistryKeys.ID)
@@ -397,7 +436,7 @@ internal object Forge1192RegistryOwners : Pass {
                         outputs[file] = before
                         changes += world.changes
                     } else {
-                        val adapted = adaptTagKeyOwners(p.result.get(), file)
+                        val adapted = adaptTagKeyOwners(unit, file, keyTargets)
                         if (adapted != null) {
                             val (updated, changesForTags) = adapted
                             if ("\\u" in initial) return refuse(file, changesForTags.first().line,
@@ -408,18 +447,21 @@ internal object Forge1192RegistryOwners : Pass {
                             outputs[file] = updated
                             changes += changesForTags
                         } else {
-                            val needsPath = Forge1192WorldRegistryKeys.annotationUsesRegistry(unit) &&
-                                unit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == sourceKeys } &&
+                            val needsPath = Forge1192WorldRegistryKeys.annotationUsesRegistry(unit)
+                            val nativeImports = unit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == sourceKeys } &&
                                 unit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == nativeTagKey }
                             val unresolved = unit.findAll(FieldAccessExpr::class.java).firstOrNull { field ->
                                 val call = field.parentNode.orElse(null) as? MethodCallExpr
-                                field.nameAsString in tagKeyOwners && (qualifiedKeys(field.scope) ||
-                                    needsPath && (field.scope as? NameExpr)?.nameAsString == "Registries" &&
+                                field.nameAsString in keyTargets && (qualifiedKeys(field.scope) ||
+                                    (needsPath || field.nameAsString in contentTagKeys) && nativeImports &&
+                                    (field.scope as? NameExpr)?.nameAsString == "Registries" &&
                                     call?.nameAsString == "create" && call.arguments.firstOrNull() === field &&
                                     (call.scope.orElse(null) as? NameExpr)?.nameAsString == "TagKey")
                             }
                             if (unresolved != null) return refuse(file, unresolved.begin.orElseThrow().line,
-                                "Qualified tag key requires one proven native owner for all uses", KEY)
+                                if (unresolved.nameAsString in contentTagKeys)
+                                    "Block or item tag key needs an exact native constructor and every use closed"
+                                else "Qualified tag key requires one proven native owner for all uses", KEY)
                         }
                     }
                 }
