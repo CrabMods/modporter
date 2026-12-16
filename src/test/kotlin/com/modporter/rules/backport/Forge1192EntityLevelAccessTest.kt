@@ -2416,4 +2416,161 @@ class Forge1192EntityLevelAccessTest {
         installSignal(signal.dropLast(1) + " public abstract Level getLevel(); }")
         checkRenderer(hold = true)
     }
+
+    private val bagRead = """
+        package example;
+        import net.minecraft.world.entity.player.Inventory;
+        import net.minecraft.world.inventory.AbstractContainerMenu;
+        public abstract class Pantry extends AbstractContainerMenu {
+            protected Pantry(int id) { super(null, id); }
+            private static Object current(final Inventory input) {
+                return input.player.level();
+            }
+        }
+    """.trimIndent()
+
+    private val rewardRead = """
+        package example;
+        import net.minecraft.world.entity.player.Player;
+        import net.minecraftforge.items.IItemHandler;
+        import net.minecraftforge.items.SlotItemHandler;
+        import net.minecraft.world.item.ItemStack;
+        public abstract class Pantry extends SlotItemHandler {
+            private final Player actor;
+            protected Pantry(IItemHandler bag, Player owner) {
+                super(bag, 0, 1, 2);
+                actor = owner;
+            }
+            @Override protected void checkTakeAchievements(ItemStack given) {
+                Object first = this.actor.level();
+                if (given != null) first = this.actor.level();
+            }
+        }
+    """.trimIndent()
+
+    private fun unchangedMember(input: String) = inspectMenu(input, expectedChanges = 0, refused = false)
+
+    @Test fun nativeInventoryPlayerFieldSelectsThePlayerGetter() = inspectMenu(bagRead, 1)
+
+    @Test fun receiverTriviaAndLineEndingsSurvive() = inspectMenu(
+        bagRead.replace("input.player", "input /* source */ . player").replace("\n", "\r\n"), 1
+    )
+
+    @Test fun anIndependentBlockGetterIsNotAnEntityReceiver() = inspectMenu(
+        bagRead.replace("private static Object", "Object location(net.minecraft.world.level.block.entity.BlockEntity tile) " +
+                "{ return tile.getLevel(); }\n    private static Object"), 1
+    )
+
+    @Test fun fieldOfAnAliasedInventoryIsNotAPrimaryBinding() = unchangedMember(
+        bagRead.replace("return input", "Inventory alias = input; return alias")
+    )
+
+    @Test fun mutableInventoryParametersStayClosed() = unchangedMember(
+        bagRead.replace("final Inventory", "Inventory")
+    )
+
+    @Test fun inheritedInventoryMemberCanHideTheNativeField() = unchangedMember(
+        bagRead.replace("final Inventory", "final Storage") +
+            "\nclass Storage extends Inventory {\n" +
+            "    Storage(net.minecraft.world.entity.player.Player owner) { super(owner); }\n" +
+            "    Actor player; static class Actor { int level() { return 5; } }\n}"
+    )
+
+    @Test fun shadowedInventoryCanDesignateAnUnrelatedActor() = unchangedMember(
+        bagRead.replace("    protected Pantry", """
+                static class Inventory { Actor player; }
+                static class Actor { int level() { return 7; } }
+                protected Pantry
+        """.trimIndent())
+    )
+
+    @Test fun arbitraryFactoryCannotStandInForTheInventoryParameter() = unchangedMember(
+        bagRead.replace("return input.player", "return pick(input).player")
+            .replace("    protected Pantry", "    static Inventory pick(Inventory x) { return x; }\n    protected Pantry")
+    )
+
+    @Test fun unrelatedParentIsNotAProofOfTheInventoryType() = unchangedMember(
+        bagRead.replace("extends AbstractContainerMenu", "extends LocalMenu") +
+            "\nabstract class LocalMenu extends AbstractContainerMenu {\n" +
+            "    LocalMenu(Object ignored, int id) { super(null, id); }\n}"
+    )
+
+    @Test fun noPartialMenuEditBesideAnUnverifiedRead() = unchangedMember(
+        bagRead.replace("return input.player.level();", "return new Object[]{input.player.level(), (input).player.level()};")
+    )
+
+    @Test fun explicitSlotPlayerKeepsBothReads() = inspectMenu(rewardRead, 2)
+
+    @Test fun callbackParameterSharingTheFieldNameDoesNotChangeThisLookup() = inspectMenu(
+        rewardRead.replace("ItemStack given", "ItemStack actor").replace("given != null", "actor != null"), 2
+    )
+
+    @Test fun directVanillaSlotHasTheSameFieldProof() = inspectMenu(
+        rewardRead.replace("net.minecraftforge.items.SlotItemHandler", "net.minecraft.world.inventory.Slot")
+            .replace("IItemHandler bag", "net.minecraft.world.Container bag")
+            .replace("extends SlotItemHandler", "extends Slot"), 2
+    )
+
+    @Test fun isolatedDefaultParameterAnnotationDoesNotRewriteTheDeclaration() = inspectMenu(
+        rewardRead.replace("public abstract class", "import javax.annotation.ParametersAreNonnullByDefault;\n" +
+            "@ParametersAreNonnullByDefault\npublic abstract class"), 2
+    )
+
+    @Test fun anImplicitSlotReferenceIsNotAnExplicitThisField() = unchangedMember(
+        rewardRead.replace("this.actor", "actor")
+    )
+
+    @Test fun aReassignableSlotFieldStaysClosed() = unchangedMember(
+        rewardRead.replace("private final Player", "private Player")
+    )
+
+    @Test fun aNonPrivateFieldStaysClosed() = unchangedMember(
+        rewardRead.replace("private final Player", "protected final Player")
+    )
+
+    @Test fun onlyTheExactProtectedSlotCallbackIsAdmitted() = unchangedMember(
+        rewardRead.replace("@Override protected void checkTakeAchievements", "protected void inspect")
+    )
+
+    @Test fun noSlotEditWhenADifferentHandlerTypeIsImported() = unchangedMember(
+        rewardRead.replace("net.minecraftforge.items.SlotItemHandler", "other.SlotItemHandler")
+    )
+
+    @Test fun noTranslationInsideDeferredSlotCode() = unchangedMember(
+        rewardRead.replace("Object first = this.actor.level();",
+            "Object first = (java.util.function.Supplier<Object>) () -> this.actor.level();")
+    )
+
+    @Test fun slotMethodReferenceKeepsTheWholeUnitUnmodified() = unchangedMember(
+        rewardRead.replace("Object first = this.actor.level();",
+            "Object first = (java.util.function.Supplier<Object>) this.actor::level;")
+    )
+
+    @Test fun extraInterfacesCanContributeTheirOwnPlayerType() = unchangedMember(
+        rewardRead.replace("extends SlotItemHandler", "extends SlotItemHandler implements java.io.Serializable")
+    )
+
+    @Test fun projectInventoryDeclarationBlocksTheCompleteRead() {
+        val peer = dir.resolve("src/test/java/net/minecraft/world/entity/player/Inventory.java")
+        peer.parent.createDirectories()
+        peer.writeText("package net.minecraft.world.entity.player; class Inventory {}")
+        inspectMenu(bagRead, 0, refused = true)
+    }
+
+    @Test fun projectCallbackOwnerBlocksTheCompleteRead() {
+        val peer = dir.resolve("src/test/java/net/minecraftforge/items/SlotItemHandler.java")
+        peer.parent.createDirectories()
+        peer.writeText("package net.minecraftforge.items; class SlotItemHandler {}")
+        inspectMenu(rewardRead, 0, refused = true)
+    }
+
+    @Test fun independentWorldAccessorDeclarationPreservesTheClosedDispatchCheck() {
+        source("Read", "package example; class Read { Object getLevel() { return null; } }")
+        inspectMenu(bagRead, 0, refused = true)
+    }
+
+    @Test fun auxiliaryDeclarationsDoNotAuthorizeNestedProjectMemberLookups() {
+        witnessedPeer()
+        unchangedMember(bagRead)
+    }
 }

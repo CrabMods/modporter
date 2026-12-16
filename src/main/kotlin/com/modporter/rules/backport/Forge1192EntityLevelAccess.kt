@@ -478,6 +478,82 @@ internal object Forge1192EntityLevelAccess : Pass {
     private val menuShortNames = setOf("Player", "AbstractContainerMenu", "Slot", "Override", "ItemStack", "Container")
     private val menuPackages = setOf(PLAYER, MENU, CONTAINER, ITEM_STACK).map { it.substringBeforeLast('.') }.toSet()
 
+    private const val INVENTORY = "net.minecraft.world.entity.player.Inventory"
+    private const val HANDLER_SLOT = "net.minecraftforge.items.SlotItemHandler"
+    private const val NONNULL_PARAMETERS = "javax.annotation.ParametersAreNonnullByDefault"
+
+    // A field expression is not a lexical Player variable. In particular a
+    // subtype may hide Inventory.player, even if it inherits the other slots.
+    // Only a parameter declared as the native Inventory selects this field.
+    private fun inventoryPlayerRead(field: FieldAccessExpr, method: MethodDeclaration, call: MethodCallExpr): Boolean {
+        val variable = field.scope as? NameExpr ?: return false
+        if (!method.isPrivate || !method.isStatic || method.annotations.isNotEmpty() ||
+            field.nameAsString != "player") return false
+        val parameter = method.parameters.singleOrNull { it.nameAsString == variable.nameAsString } ?: return false
+        return parameter.isFinal && !parameter.isVarArgs && parameter.annotations.isEmpty() &&
+            parameter.type.asString() == "Inventory" && lexicalType(variable.nameAsString, call) === parameter.type
+    }
+
+    // Here the only lookup is this.<field>. Neither an inherited field nor
+    // a field on an arbitrary slot expression is a binding witness.
+    private fun slotPlayerRead(
+        field: FieldAccessExpr, method: MethodDeclaration, host: ClassOrInterfaceDeclaration,
+    ): Boolean {
+        val self = field.scope as? ThisExpr ?: return false
+        val marker = method.annotations.singleOrNull() as? MarkerAnnotationExpr ?: return false
+        if (self.typeName.isPresent || method.isStatic || !method.isProtected ||
+            marker.nameAsString != "Override" ||
+            method.nameAsString != "checkTakeAchievements" || !method.type.isVoidType) return false
+        val argument = method.parameters.singleOrNull() ?: return false
+        if (argument.isVarArgs || argument.annotations.isNotEmpty() || argument.type.asString() != "ItemStack") return false
+        val member = host.fields.singleOrNull { d -> d.variables.any { it.nameAsString == field.nameAsString } }
+            ?: return false
+        return member.isPrivate && member.isFinal && !member.isStatic && member.annotations.isEmpty() &&
+            member.variables.singleOrNull()?.type?.asString() == "Player"
+    }
+
+    private fun memberPlayerScopes(
+        unit: CompilationUnit, shadows: Set<String>, calls: List<MethodCallExpr>,
+    ): Set<String>? {
+        val host = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
+        val parent = host.extendedTypes.singleOrNull()?.asString() ?: return null
+        if (unit.packageDeclaration.isEmpty || host.isInterface || !host.isPublic || host.implementedTypes.isNotEmpty() ||
+            unit.findAll(TypeDeclaration::class.java).size != 1 || unit.findAll(TypeParameter::class.java).isNotEmpty() ||
+            unit.imports.any { it.isStatic || it.isAsterisk || it.name.identifier == "Override" } ||
+            unit.findAll(MethodReferenceExpr::class.java).any { it.identifier in worldSlots } ||
+            calls.any { it.nameAsString == "m_9236_" }) return null
+        val proof = when (parent) {
+            "AbstractContainerMenu" -> setOf(MENU, INVENTORY)
+            "SlotItemHandler", "Slot" -> setOf(if (parent == "Slot") SLOT else HANDLER_SLOT, PLAYER, ITEM_STACK)
+            else -> return null
+        }
+        if (proof.any { it.substringAfterLast('.') in shadows || !singleType(unit, it) }) return null
+        val census = proof.toMutableSet()
+        if (host.annotations.isNotEmpty()) {
+            val tag = host.annotations.singleOrNull() as? MarkerAnnotationExpr ?: return null
+            if (tag.nameAsString != "ParametersAreNonnullByDefault" ||
+                !singleType(unit, NONNULL_PARAMETERS)) return null
+            census += NONNULL_PARAMETERS
+        }
+        val reads = calls.filter { it.nameAsString == "level" }
+        if (reads.isEmpty()) return null
+        for (call in reads) {
+            if (call.arguments.isNotEmpty() || call.typeArguments.isPresent ||
+                call.findAncestor(LambdaExpr::class.java).isPresent) return null
+            val field = call.scope.orElse(null) as? FieldAccessExpr ?: return null
+            val method = lexicalCallable(call) as? MethodDeclaration ?: return null
+            if (field.typeArguments.isPresent || method.parentNode.orElse(null) !== host ||
+                method.receiverParameter.isPresent) return null
+            if (parent == "AbstractContainerMenu") {
+                if (!inventoryPlayerRead(field, method, call)) return null
+            } else if (!slotPlayerRead(field, method, host)) return null
+        }
+        // Direct menu and slot bases have no inherited type hiding these
+        // names. Keep the existing full source census and Player dispatch
+        // checks, including auxiliary source sets, before publishing any edit.
+        return census
+    }
+
     private fun menuType(unit: CompilationUnit, qualified: String, demand: Boolean): Boolean {
         if (singleType(unit, qualified)) return true
         if (!demand) return false
@@ -1322,6 +1398,9 @@ internal object Forge1192EntityLevelAccess : Pass {
             val living = if (conventional != null && !mixin && "LivingEntity" in before &&
                 "\\u" !in before && before.none(Character::isIdentifierIgnorable))
                 guardedLivingScopes(projectDir, unit, shadows, calls) else null
+            val memberPlayers = if (conventional != null && !mixin && "\\u" !in before &&
+                before.none(Character::isIdentifierIgnorable) && calls.any { it.nameAsString == "level" })
+                memberPlayerScopes(unit, shadows, calls) else null
             val demand = if (maybeMenu && graph != null && calls.any { it.nameAsString == "level" })
                 menuDemand(unit, graph, main, parser) else null
             val menu = if (graph != null) menuHost(unit, shadows, demand != null) else null
@@ -1373,7 +1452,7 @@ internal object Forge1192EntityLevelAccess : Pass {
                     child != null -> ENTITY
                     receiver == null -> continue
                     living != null -> LIVING_ENTITY
-                    field || (closedMenu && demand != null) -> PLAYER
+                    memberPlayers != null || field || (closedMenu && demand != null) -> PLAYER
                     else -> nativeOwner(receiverType(receiver, call), unit, shadows)
                         ?: flowingType(receiver, call)?.let { candidate ->
                             val bindingOwner = nativeOwner(candidate.type, unit, shadows)
@@ -1390,7 +1469,7 @@ internal object Forge1192EntityLevelAccess : Pass {
                 val block = graph != null && receiver != null && owner == SERVER_PLAYER &&
                     staticBlockParameter(receiver, call, unit, shadows)
                 val ownCall = (closedHelper && owner == PLAYER) || handler?.owner == owner
-                val menuPlayer = owner == PLAYER && closedMenu
+                val menuPlayer = owner == PLAYER && (closedMenu || memberPlayers != null)
                 val containerLiving = owner == LIVING_ENTITY && closedContainer
                 val rendered = child != null && renderer != null && receiver is NameExpr &&
                     renderer.nameAsString == receiver.nameAsString && lexicalCallable(call) === renderer.parentNode.orElse(null)
@@ -1411,6 +1490,7 @@ internal object Forge1192EntityLevelAccess : Pass {
                 if (menuPlayer) {
                     menuScopes += unit.packageDeclaration.get().nameAsString + ".Override"
                     if (demand != null) menuScopes.addAll(demand)
+                    if (memberPlayers != null) menuScopes.addAll(memberPlayers)
                 }
                 liquidScope = liquidScope || liquid
                 blockScope = blockScope || block || containerLiving
