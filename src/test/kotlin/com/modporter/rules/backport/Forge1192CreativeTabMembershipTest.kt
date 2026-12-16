@@ -690,4 +690,63 @@ class Forge1192CreativeTabMembershipTest {
         val text = branches("INGREDIENTS").replace("CreativeModeTabs.INGREDIENTS", "((CreativeModeTabs.INGREDIENTS))")
         acceptsTabPeer(text, "stacksTo(1).tab(CreativeModeTab.TAB_MATERIALS)")
     }
+
+    private val eventPeer = "static class BuildCreativeModeTabContentsEvent { " +
+        "Object getTabKey() { return null; } void accept(Object value) {} }"
+
+    private fun keepsEventPeer(peer: String) {
+        val text = observedShape + "\n" + peer
+        setup(text)
+        val dry = Forge1192CreativeTabMembership.analyze(project)
+        assertTrue(dry.errors.isEmpty() && dry.changes.size == 3, dry.toString())
+        assertEquals(text, source.readText())
+        assertEquals(dry, Forge1192CreativeTabMembership.apply(project))
+        val out = source.readText()
+        assertTrue(peer in out && "import net.minecraftforge.event.BuildCreativeModeTabContentsEvent;" !in out, out)
+        assertTrue("event.accept(" !in out && "@SubscribeEvent" !in out, out)
+        assertTrue("new Ours(props().tab(CreativeModeTab.TAB_TOOLS))" in out, out)
+        assertTrue("stacksTo(1).tab(CreativeModeTab.TAB_TOOLS)" in out, out)
+        val again = Forge1192CreativeTabMembership.analyze(project)
+        assertTrue(again.errors.isEmpty() && again.changes.isEmpty(), again.toString())
+        assertEquals(again, Forge1192CreativeTabMembership.apply(project))
+        assertEquals(out, source.readText())
+    }
+
+    @Test fun aMemberCanShadowTheImportedEventParameter() =
+        rejects(subscriberMember(eventPeer))
+
+    @Test fun aLaterMemberTypeCanAlsoBindTheEventParameter() =
+        rejects(observedShape.replace("}\nclass Ours", "    $eventPeer\n}\nclass Ours"))
+
+    @Test fun aFieldInAnotherClassCanStillNeedTheEventImport() =
+        rejects(observedShape + "\nclass Other { BuildCreativeModeTabContentsEvent pending; }")
+
+    @Test fun aFullyQualifiedForgeEventCannotSurviveTransfer() =
+        rejects(observedShape + "\nclass Other { net.minecraftforge.event.BuildCreativeModeTabContentsEvent pending; }")
+
+    @Test fun aClassLiteralCanStillNeedTheSourceEventType() =
+        rejects(observedShape + "\nclass Other { Class<?> key = BuildCreativeModeTabContentsEvent.class; }")
+
+    @Test fun aTypeArgumentCanStillNeedTheSourceEventType() =
+        rejects(observedShape + "\nclass Other { java.util.List<BuildCreativeModeTabContentsEvent> events; }")
+
+    @Test fun aMethodReferenceIsNotInertEventText() =
+        rejects(observedShape + "\nclass Other { String probe(BuildCreativeModeTabContentsEvent event) { " +
+            "java.util.function.Function<BuildCreativeModeTabContentsEvent, ?> key = BuildCreativeModeTabContentsEvent::getTabKey; " +
+            "return key.apply(event).toString(); } }")
+
+    @Test fun anotherOwnerCanHaveItsOwnEventClass() =
+        keepsEventPeer("class Other { $eventPeer BuildCreativeModeTabContentsEvent local; }")
+
+    @Test fun aNestedHelperCanUseItsOwnEventType() =
+        keepsEventPeer("class Other { static class Helper { $eventPeer BuildCreativeModeTabContentsEvent local; } }")
+
+    @Test fun eventTextDoesNotRequireAnEventClass() =
+        keepsEventPeer("class Other { String label = \"BuildCreativeModeTabContentsEvent\"; }")
+
+    @Test fun anEventCommentIsNotATargetTypeDependency() =
+        keepsEventPeer("class Other {\n    // BuildCreativeModeTabContentsEvent\n}")
+
+    @Test fun aLongerIdentifierIsNotAnEventTypeDependency() =
+        keepsEventPeer("class Other { static class BuildCreativeModeTabContentsEventView {} }")
 }

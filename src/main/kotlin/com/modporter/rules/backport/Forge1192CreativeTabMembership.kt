@@ -89,7 +89,9 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
             // namespace nor field order determines dispatcher order.
             // Keep the actual declaration, not its spelling or structural equality.
             val registerByTab = mutableMapOf<String, VariableDeclarator>()
-            val plans = sources.filter { it.path in candidates }.map { src ->
+            // Use the same name check on re-entry. A preserved peer type
+            // or comment is not an unconverted event on the next pass.
+            val plans = sources.filter { it.path in candidates && hasEventUse(it.body) }.map { src ->
                 plan(src, sources, ::owned, arrays, registerByTab)
             }
             if (arrays.isNotEmpty()) {
@@ -347,6 +349,13 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
         require(owner.members.none { it.isTypeDeclaration && it.asTypeDeclaration().nameAsString == "SubscribeEvent" }) {
             "Project declaration shadows the Forge subscriber annotation"
         }
+        // A member declaration is visible throughout the class body, even
+        // if it comes after this method. Do not consume a project event.
+        require(fqn(unit, EVENT) == EVENT_FQN && unit.types.none { it.nameAsString == EVENT } &&
+            owner.members.none { it.isTypeDeclaration && it.asTypeDeclaration().nameAsString == EVENT } &&
+            owner.typeParameters.none { it.nameAsString == EVENT } && method.typeParameters.none { it.nameAsString == EVENT }) {
+            "Unproved creative subscriber parameter owner"
+        }
         // These are expression qualifiers. A field can mask even an
         // explicitly imported type. Check both the original condition and
         // the new expression in the argument of the parameterless supplier.
@@ -470,7 +479,7 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
         // A type use need not contain a dot (for instance a field or a type
         // argument). Never drop the source import or leave a fully qualified
         // use of a class that the target does not provide.
-        require(unit.findAll(ClassOrInterfaceType::class.java).none { needsModernTabType(it) }) {
+        require(unit.findAll(ClassOrInterfaceType::class.java).none { needsImportedType(it, MODERN_TAB) }) {
             "Residual source creative tab type"
         }
         val imports = unit.imports.filter { it.nameAsString == EVENT_FQN || it.nameAsString == MODERN_TAB }
@@ -487,17 +496,31 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
             unit.imports.filter { it.nameAsString == "net.minecraftforge.eventbus.api.SubscribeEvent" }.forEach { it.remove() }
         }
         val output = LexicalPreservingPrinter.print(unit)
-        parse(output)
-        require(!output.contains(EVENT) && !output.contains("CreativeModeTabs.")) { "Residual unported creative event" }
+        val rewritten = parse(output)
+        require(!hasEventUse(rewritten) && !output.contains("CreativeModeTabs.")) { "Residual unported creative event" }
         return Plan(src, actions.map { it.third } + removal, output)
     }
 
-    // The explicit CreativeModeTabs import was proved before planning. Keep
-    // unrelated qualified types and names bound by a lexical declaration.
-    private fun needsModernTabType(type: ClassOrInterfaceType): Boolean {
+    // Check identifiers in the actual output, not comments, text literals
+    // or longer names. Retain the refusal for unproved expression owners.
+    private fun hasEventUse(unit: CompilationUnit): Boolean {
+        if (unit.findAll(Name::class.java).any { it.identifier == EVENT }) return true
+        return unit.findAll(SimpleName::class.java).any { name ->
+            if (name.identifier != EVENT) return@any false
+            when (val owner = name.parentNode.orElse(null)) {
+                is TypeDeclaration<*> -> owner.name !== name
+                is ClassOrInterfaceType -> needsImportedType(owner, EVENT_FQN)
+                else -> true
+            }
+        }
+    }
+
+    // The explicit import was proved before planning. Keep unrelated
+    // qualified types and names bound by a lexical declaration.
+    private fun needsImportedType(type: ClassOrInterfaceType, imported: String): Boolean {
         val name = type.nameAsString
-        if (name != "CreativeModeTabs") return false
-        if (type.scope.isPresent) return type.nameWithScope == MODERN_TAB
+        if (name != imported.substringAfterLast('.')) return false
+        if (type.scope.isPresent) return type.nameWithScope == imported
 
         var child: Node = type
         while (true) {
