@@ -20,8 +20,10 @@ python -B scripts/prepare_forge1182_sdk.py \
 ~~~
 
 To create a baseline lock from a clean checkout, set `MODPORTER_JAVA_17_HOME`
-and `MODPORTER_JAVA_21_HOME` to your JDK directories and run the example
-below in a new work directory. With `MODPORTER_FORGE1182_SDK_LOCK` unset,
+and `MODPORTER_JAVA_21_HOME` to your JDK directories. Make JDK 8 available
+to Gradle for the 1.16.5 SDK merge step. If toolchain discovery is disabled,
+include its directory in `org.gradle.java.installations.paths`.
+Run the example below in a new work directory. With `MODPORTER_FORGE1182_SDK_LOCK` unset,
 the runner downloads both development classpaths, writes
 `./smoke/sdk/sdk.json`, converts a small fixture and builds it. Setting
 that variable to an existing lock skips SDK preparation. The first build

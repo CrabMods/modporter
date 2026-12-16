@@ -69,7 +69,7 @@ def java(home, major):
     release = (home / "release").read_text(encoding="utf-8").splitlines()
     version = next(line.split("=", 1)[1].strip('"') for line in release
                    if line.startswith("JAVA_VERSION="))
-    require(version.split(".", 1)[0] == major, f"Expected Java {major} at {home}, found {version}")
+    require(version.removeprefix("1.").split(".", 1)[0] == major, f"Expected Java {major} at {home}, found {version}")
     return (home / "bin" / ("java.exe" if os.name == "nt" else "java")).resolve(strict=True)
 
 
@@ -90,6 +90,15 @@ def extract_fixture(work, archive):
     fixture = work / f"ConstructionWand-{FIXTURE_REVISION}"
     require((fixture / "gradle.properties").is_file(), "Expected pinned ConstructionWand build input")
     return fixture
+
+
+def selected_toolchains(selected, homes, java8):
+    # A component can need a different JDK for source SDK generation than for the target build.
+    profiles = components.load(Path(__file__).resolve().parents[1]).profiles
+    if any(profiles[platform]["javaRelease"] == 8 for pair in selected for platform in pair):
+        require(java8, "Selected source or target SDK requires --java-8")
+        return {**homes, "8": java8.resolve()}
+    return homes
 
 
 def cold_environment(work, homes):
@@ -157,12 +166,11 @@ def main():
     require(selected <= enabled, "Release scope names an unavailable route")
     legacy_enabled = legacy.ROUTE in selected
     forge1122_enabled = forge1122.ROUTE in selected
-    if legacy_enabled or forge1122_enabled:
-        require(args.java_8, "The selected Forge routes require --java-8")
     consumer=work/"consumer"
     consumer.mkdir()
     jar=shutil.copy2(published,consumer/published.name)
     homes={"17":args.java_17.resolve(),"21":args.java_21.resolve(),"25":args.java_25.resolve()}
+    homes = selected_toolchains(selected, homes, args.java_8)
     hosts={major:java(home,major) for major,home in homes.items()}
     env=cold_environment(work,homes)
     gradle_home = Path(env["GRADLE_USER_HOME"])
@@ -224,18 +232,16 @@ def main():
             source=out
         legacy_sdk = graph["platformIdentity"]["resolvedLoaderCoordinate"]
     if legacy_enabled or forge1122_enabled:
-        java8 = args.java_8.resolve() / "bin" / ("java.exe" if os.name == "nt" else "java")
         cache = args.legacy_cache or work / "raw-legacy-inputs"
         export_189_dir = (work / "forge189-sdk-export") if forge1122_enabled else None
-        legacy_result = legacy.run_legacy(work / "legacy", cache, Path(jar), java8, hosts["17"], env,
+        legacy_result = legacy.run_legacy(work / "legacy", cache, Path(jar), hosts["8"], hosts["17"], env,
                                           export_189_sdk_dir=export_189_dir, sdk_only=not legacy_enabled)
         if legacy_enabled:
             results.append(legacy_result)
     if forge1122_enabled:
-        java8 = args.java_8.resolve() / "bin" / ("java.exe" if os.name == "nt" else "java")
         inputs_root = args.inputs_dir or (work / "forge1122-inputs")
         results.append(forge1122.run_forge1122(work / "forge1122", work / "forge189-sdk-export",
-                                               inputs_root, Path(jar), java8, hosts["17"], env))
+                                               inputs_root, Path(jar), hosts["8"], hosts["17"], env))
     if runners:
         catalog = components.load(Path(__file__).resolve().parents[1])
         for pair, (route_id, runner) in runners.items():

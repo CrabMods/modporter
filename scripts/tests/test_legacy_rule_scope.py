@@ -1,16 +1,42 @@
 from pathlib import Path
 import json
+import os
 import sys
 import tempfile
 import unittest
 from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import standalone_release_gate as gate
 from standalone_release_gate import ROUTES, component_runners, verify_release_route_coverage
 from verify_legacy_rule_scope import BACKEND, findings, packaged_findings
 
 
 class LegacyRuleScopeTest(unittest.TestCase):
+    def test_java_8_source_exposed_to_isolated_gradle_for_java_17_target(self):
+        selected = {("forge@1.16.5", "forge@1.18.2")}
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            homes = {"17": root / "jdk17", "21": root / "jdk21", "25": root / "jdk25"}
+            with self.assertRaisesRegex(RuntimeError, "--java-8"):
+                gate.selected_toolchains(selected, homes, None)
+            jdk = root / "jdk8"
+            (jdk / "bin").mkdir(parents=True)
+            exe = jdk / "bin" / ("java.exe" if os.name == "nt" else "java")
+            exe.touch()
+            (jdk / "release").write_text('JAVA_VERSION="1.8.0_472"\n', encoding="utf8")
+            configured = gate.selected_toolchains(selected, homes, jdk)
+            self.assertEqual(gate.java(configured["8"], "8"), exe.resolve())
+            env = gate.cold_environment(root, configured)
+            gate.configure_java_toolchains(root, env, configured)
+            props = (root / "gradle.properties").read_text(encoding="ascii")
+            self.assertIn("MODPORTER_GATE_JAVA_8_HOME", props.splitlines()[0])
+            self.assertEqual(env["MODPORTER_GATE_JAVA_8_HOME"], str(jdk.resolve()))
+            self.assertIn("org.gradle.java.installations.auto-detect=false", props)
+            self.assertNotIn("8", gate.selected_toolchains(
+                {("forge@1.20.1", "neoforge@1.21.1")}, homes, None))
+
+
     def test_detects_project_identity_and_replay_without_rejecting_api_contract(self):
         with tempfile.TemporaryDirectory() as scratch:
             repo = Path(scratch)
