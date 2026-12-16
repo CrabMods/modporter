@@ -236,7 +236,8 @@ internal class ForgeRegistryFieldRenames private constructor(
                     if (selected.isNotEmpty() || star != null) {
                         val plan = importedValues(unit, selected, owners, file, text, star)
                             ?: (if (ordinaryImports && qualifiedRegisters && star == null)
-                                importedGuardedEntityLookup(unit, selected, owners, file, text) else null)
+                                importedGuardedEntityLookup(unit, selected, owners, file, text)
+                                    ?: importedEntityValueSlots(unit, selected, owners, file, text) else null)
                         if (plan == null) {
                             val reason = if (star == null) "unproved explicit Forge registry import or value binding"
                                 else "unproved on-demand Forge registry receiver group"
@@ -662,6 +663,139 @@ internal class ForgeRegistryFieldRenames private constructor(
         }
 
         return renameTokens(listOf(imported.name to "ENTITIES") + reads.map { it to "ENTITIES" }, renames, file, text)
+    }
+
+    /**
+     * Keep getValue's native alias/default behavior in a typed local slot.
+     * Only the explicit import and original registry receiver tokens move.
+     */
+    private fun importedEntityValueSlots(
+        unit: CompilationUnit, selected: List<ImportDeclaration>, owners: Set<String>?, file: Path, text: String,
+    ): Pair<String, List<Change>>? {
+        if (owners == null || selected.singleOrNull()?.nameAsString != "$registry.ENTITIES") return null
+        val imported = selected.single()
+        val util = unit.imports.singleOrNull { it.isAsterisk && !it.isStatic && it.nameAsString == "java.util" }
+        if (unit.imports.any { it.isAsterisk && it !== util } || !checkedRoot(unit, text, owners, "net", true, util) ||
+            listOf(registry, "net.minecraftforge.registries.RegistryManager", "net.minecraftforge.registries.ForgeRegistry",
+                "net.minecraftforge.registries.IForgeRegistry", "net.minecraftforge.registries.IForgeRegistryEntry"
+            ).any { sourceOwnsQualifiedType(owners, it) }) return null
+        val owner = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
+        if (owner.isInterface || owner.extendedTypes.isNotEmpty() || owner.implementedTypes.isNotEmpty() ||
+            owner.typeParameters.isNotEmpty()) return null
+        val related = setOf("ENTITIES", "ENTITY_TYPES", "ForgeRegistries")
+        val stableImports = unit.imports.filter {
+            it.isStatic && !it.isAsterisk && it.name.identifier in stablePayloads &&
+                it.name.qualifier.orElse(null)?.asString() == registry
+        }
+        for (part in unit.findAll(Name::class.java)) {
+            if (part.identifier.javaLookupKey() in related && part !== imported.name &&
+                part !== imported.name.qualifier.orElse(null) &&
+                stableImports.none { it.name.qualifier.orElse(null) === part }) return null
+        }
+        val reads = unit.findAll(SimpleName::class.java).filter { it.identifier.javaLookupKey() in related }
+        if (reads.isEmpty() || reads.any { it.identifier != "ENTITIES" }) return null
+        fun stock(name: String): Boolean {
+            val simple = name.substringAfterLast('.')
+            return !sourceOwnsQualifiedType(owners, name) &&
+                unit.imports.singleOrNull { !it.isAsterisk && it.name.identifier.javaLookupKey() == simple }
+                    ?.let { !it.isStatic && it.nameAsString == name } == true &&
+                checkedRoot(unit, text, owners, simple, false, util)
+        }
+        if (!stock("net.minecraft.resources.ResourceLocation") || !stock("net.minecraft.world.entity.EntityType"))
+            return null
+        fun typedEntity(type: Type): Boolean {
+            val t = type as? ClassOrInterfaceType ?: return false
+            val wildcard = t.typeArguments.orElse(null)?.singleOrNull() as? WildcardType ?: return false
+            return t.nameAsString == "EntityType" && t.scope.isEmpty && t.annotations.isEmpty() &&
+                wildcard.extendedType.isEmpty && wildcard.superType.isEmpty && wildcard.annotations.isEmpty()
+        }
+        for (token in reads) {
+            val receiver = token.parentNode.orElse(null) as? NameExpr ?: return null
+            val call = receiver.parentNode.orElse(null) as? MethodCallExpr ?: return null
+            if (call.scope.orElse(null) !== receiver || call.typeArguments.isPresent ||
+                call.nameAsString != "getValue") return null
+            val input = call.arguments.singleOrNull() ?: return null
+            val method = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return null
+            if (method.parentNode.orElse(null) !== owner || method.typeParameters.isNotEmpty() ||
+                method.receiverParameter.isPresent) return null
+            var ancestor = call.parentNode.orElse(null)
+            while (ancestor != null && ancestor !== method) {
+                if (ancestor is com.github.javaparser.ast.expr.LambdaExpr ||
+                    ancestor is ObjectCreationExpr || ancestor is TypeDeclaration<*>) return null
+                ancestor = ancestor.parentNode.orElse(null)
+            }
+            val write = call.parentNode.orElse(null)
+            if (write is VariableDeclarator) {
+                if (write.initializer.orElse(null) !== call || !typedEntity(write.type)) return null
+                val declared = write.parentNode.orElse(null) as? com.github.javaparser.ast.expr.VariableDeclarationExpr ?: return null
+                val stmt = declared.parentNode.orElse(null) as? com.github.javaparser.ast.stmt.ExpressionStmt ?: return null
+                if (declared.variables.singleOrNull() !== write || stmt.parentNode.orElse(null) !is BlockStmt) return null
+                val resource = input as? NameExpr ?: return null
+                val loop = stmt.findAncestor(com.github.javaparser.ast.stmt.ForEachStmt::class.java).orElse(null) ?: return null
+                val variable = loop.variable.variables.singleOrNull() ?: return null
+                val key = resource.nameAsString.javaLookupKey()
+                if (variable.nameAsString != resource.nameAsString || variable.type.toString() != "ResourceLocation" ||
+                    method.findAll(VariableDeclarator::class.java).count { it.nameAsString.javaLookupKey() == key } != 1 ||
+                    method.parameters.any { it.nameAsString.javaLookupKey() == key } ||
+                    method.findAll(TypePatternExpr::class.java).any { it.nameAsString.javaLookupKey() == key }) return null
+                var inner: Node? = stmt
+                while (inner != null && inner !== loop.body) inner = inner.parentNode.orElse(null)
+                if (inner !== loop.body) return null
+            } else {
+                val assignment = write as? com.github.javaparser.ast.expr.AssignExpr ?: return null
+                val lhs = (assignment.target as? NameExpr)?.nameAsString ?: return null
+                val stmt = assignment.parentNode.orElse(null) as? com.github.javaparser.ast.stmt.ExpressionStmt ?: return null
+                if (assignment.operator != com.github.javaparser.ast.expr.AssignExpr.Operator.ASSIGN ||
+                    assignment.value !== call || stmt.expression !== assignment) return null
+                val local = priorBranchLocal(stmt, method, lhs) ?: return null
+                if (!typedEntity(local.type)) return null
+                val ctor = input as? ObjectCreationExpr ?: return null
+                if (ctor.scope.isPresent || ctor.anonymousClassBody.isPresent || ctor.typeArguments.isPresent ||
+                    ctor.type.toString() != "ResourceLocation" || ctor.arguments.size !in 1..2) return null
+                val arrays = ctor.arguments.map { arg ->
+                    val index = arg as? com.github.javaparser.ast.expr.ArrayAccessExpr ?: return null
+                    if (!index.index.isIntegerLiteralExpr) return null
+                    (index.name as? NameExpr)?.nameAsString ?: return null
+                }
+                val array = arrays.distinct().singleOrNull() ?: return null
+                val names = priorBranchLocal(stmt, method, array) ?: return null
+                if (names.type.toString() != "String[]" ||
+                    sourceOwnsQualifiedType(owners, "java.lang.String") ||
+                    unit.imports.any { it.name.identifier.javaLookupKey() == "String" } ||
+                    !checkedRoot(unit, text, owners, "String", true, util)) return null
+            }
+        }
+        return renameTokens(listOf(imported.name to "ENTITIES") + reads.map { it to "ENTITIES" }, renames, file, text)
+    }
+
+    /** A plain block/if chain, not a field, capture, method argument or sibling declaration. */
+    private fun priorBranchLocal(
+        statement: com.github.javaparser.ast.stmt.Statement, method: MethodDeclaration, name: String,
+    ): VariableDeclarator? {
+        val key = name.javaLookupKey()
+        if (method.findAll(VariableDeclarator::class.java).count { it.nameAsString.javaLookupKey() == key } != 1 ||
+            method.parameters.any { it.nameAsString.javaLookupKey() == key } ||
+            method.findAll(TypePatternExpr::class.java).any { it.nameAsString.javaLookupKey() == key }) return null
+        var child: Node = statement
+        while (true) {
+            val parent = child.parentNode.orElse(null) ?: return null
+            when (parent) {
+                is BlockStmt -> {
+                    val index = parent.statements.indexOfFirst { it === child }
+                    if (index < 0) return null
+                    val declarations = parent.statements.take(index).flatMap { before ->
+                        val expr = (before as? com.github.javaparser.ast.stmt.ExpressionStmt)?.expression
+                            as? com.github.javaparser.ast.expr.VariableDeclarationExpr
+                        expr?.variables?.filter { it.nameAsString == name } ?: emptyList()
+                    }
+                    if (declarations.isNotEmpty()) return declarations.singleOrNull()
+                }
+                is com.github.javaparser.ast.stmt.IfStmt -> if (parent.thenStmt !== child &&
+                    parent.elseStmt.orElse(null) !== child) return null
+                else -> return null
+            }
+            child = parent
+        }
     }
 
     private fun nativeKeys(read: FieldAccessExpr): Boolean {
