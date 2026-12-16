@@ -527,11 +527,24 @@ internal object Forge1192RegistryOwners : Pass {
                         "Unresolved registry import or a comment inside the owner edit", spelling.second)
                     val clause = keyClause(unit, keyTargets)
                     val staticTag = clause != null && clause.second in keyTargets
-                    val world = if (clause == null) Forge1192WorldRegistryKeys.stage(unit, file, initial)
-                        else staticKey(unit, file, initial, clause.first, clause.second, keyTargets)
-                            ?: return refuse(file, clause.first.begin.orElseThrow().line,
-                                "Static key requires a single proven import, destination and creation context",
-                                if (staticTag) KEY else Forge1192WorldRegistryKeys.ID)
+                    val world = if (clause == null) {
+                        Forge1192WorldRegistryKeys.stage(unit, file, initial) { count ->
+                            // A constant namespace must come from this main root. Never
+                            // borrow the nested-build witness used by other content tags.
+                            val snapshot = conventional ?: return@stage false
+                            if (snapshot[file] != initial || scopedPeers != null && scopedPeers != snapshot)
+                                return@stage false
+                            val verified = Forge1192RegistryReadContext.contentTags(
+                                file, source, snapshot, count, biomeFields = true,
+                            ) ?: return@stage false
+                            scopedPeers = snapshot
+                            scopedOwners += verified
+                            true
+                        }
+                    } else staticKey(unit, file, initial, clause.first, clause.second, keyTargets)
+                        ?: return refuse(file, clause.first.begin.orElseThrow().line,
+                            "Static key requires a single proven import, destination and creation context",
+                            if (staticTag) KEY else Forge1192WorldRegistryKeys.ID)
                     if (world != null) {
                         val issue = world.reason
                         if (issue != null) {

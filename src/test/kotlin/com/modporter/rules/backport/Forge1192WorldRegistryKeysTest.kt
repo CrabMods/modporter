@@ -782,4 +782,187 @@ class Forge1192WorldRegistryKeysTest {
             .replace("($registry.SOUND_EVENT", "($target.SOUND_EVENT_REGISTRY")
             .replace("(Registries.SOUND_EVENT", "($target.SOUND_EVENT_REGISTRY"), keyFile.readText())
     }
+
+    private val tagPath = "src/main/java/land/keys/Regions.java"
+    private val domainPath = "src/main/java/land/values/Domain.java"
+    private val domainCode = """
+        package land.values;
+        public final class Domain { public static final String ID = "folded_hills"; }
+    """.trimIndent()
+    private val alpine = """
+        package land.keys;
+        import $registry;
+        import net.minecraft.resources.ResourceLocation;
+        import net.minecraft.tags.TagKey;
+        import net.minecraft.world.level.biome.Biome;
+        public class Regions {
+            public static final TagKey<Biome> ROCK = TagKey.create(Registries.BIOME, new ResourceLocation("north", "hill/stone"));
+        }
+    """.trimIndent()
+    private val regional = alpine.replace("import $registry;", "import land.values.Domain;\nimport $registry;")
+        .replace("\"north\"", "Domain.ID")
+
+    private var tagCase = 0
+    private fun checkTags(
+        declaration: String, edits: Int = 0, others: Map<String, String> = emptyMap(),
+    ) {
+        val dir = root.resolve("biome-case-${tagCase++}")
+        val path = dir.resolve(tagPath)
+        val all = others.mapKeys { dir.resolve(it.key) } + (path to declaration)
+        put(all)
+        val (dry, planned) = Forge1192RegistryOwners.preview(dir)
+        all.unchanged()
+        assertTrue(dry.errors.isEmpty(), dry.toString())
+        assertEquals(dry, Forge1192RegistryOwners.analyze(dir))
+        assertEquals(dry, Forge1192RegistryOwners.apply(dir))
+        if (edits == 0) {
+            assertTrue(dry.changes.isEmpty() && planned.isEmpty(), "partial plan: $dry")
+            assertEquals(id, dry.refusals.single().ruleId, "missing proof: $declaration")
+            all.unchanged()
+        } else {
+            assertTrue(dry.refusals.isEmpty(), dry.toString())
+            assertEquals(List(edits) { id }, dry.changes.map { it.ruleId })
+            val expected = declaration.replace("import $registry;", "import $target;")
+                .replace("Registries.BIOME,", "Registry.BIOME_REGISTRY,")
+            assertEquals(mapOf(path to expected), planned)
+            assertEquals(expected, path.readText())
+            all.filterKeys { it != path }.unchanged()
+            val again = Forge1192RegistryOwners.apply(dir)
+            assertTrue(again.changes.isEmpty() && again.refusals.isEmpty() && again.errors.isEmpty(), again.toString())
+            assertEquals(expected, path.readText())
+        }
+    }
+
+    @Test fun biomeTagFieldKeepsBothNativeArguments() {
+        checkTags(alpine, 1)
+        checkTags(alpine.replace("\"north\"", "\"a-1.b_c\"").replace("hill/stone", "z_y/01.a-2"), 1)
+        checkTags(alpine.replace("public static final", "private static final"), 1)
+    }
+
+    @Test fun biomeTagNamespaceCanBeAnExplicitPublicStringConstant() {
+        checkTags(regional, 1, mapOf(domainPath to domainCode))
+        checkTags(regional.replace("Domain.ID", "Domain.TERRAIN"), 1,
+            mapOf(domainPath to domainCode.replace(" ID =", " TERRAIN =")))
+    }
+
+    @Test fun biomeTagKeepsTriviaAndInertStrings() {
+        val text = alpine.replace("new ResourceLocation", "/* preserve */ new ResourceLocation")
+            .replace("class Regions {", "class Regions {\n    static final String NOTE = \"Registries.BIOME\";")
+        checkTags(text.replace("\n", "\r\n"), 1)
+    }
+
+    @Test fun biomeTagFieldsShareOneImportAndOneNamespaceWitness() {
+        val line = regional.lineSequence().single { "TagKey.create" in it }
+        checkTags(regional.replace(line, line + "\n" + line.replace("ROCK", "SAND").replace("stone", "sand")),
+            2, mapOf(domainPath to domainCode))
+    }
+
+    @Test fun biomeTagDeclinesEmptyOrUnvalidatedIdentifiers() {
+        for (value in listOf("\"\"", "\"North\"", "\"x:y\"", "null", "\"no\" + \"rth\"", "id()")) {
+            checkTags(alpine.replace("\"north\"", value))
+            checkTags(alpine.replace("\"hill/stone\"", value))
+        }
+        checkTags(alpine.replace("\"north\"", "\"north/east\""))
+    }
+
+    @Test fun biomeTagCannotTakeAnUnknownLocationOrAFactoryOverload() {
+        checkTags(alpine.replace("\"north\", \"hill/stone\"", "\"north:hill/stone\""))
+        checkTags(alpine.replace("new ResourceLocation(\"north\", \"hill/stone\")", "stored"))
+        checkTags(alpine.replace("new ResourceLocation", "new alias.ResourceLocation"))
+        checkTags(alpine.replace("TagKey.create", "TagKey.<Biome>create"))
+        checkTags(alpine.replace("TagKey.create", "Factory.create"))
+    }
+
+    @Test fun biomeTagRequiresOneDirectStaticFinalDeclaration() {
+        for (shape in listOf("static", "final", "", "static volatile")) {
+            checkTags(alpine.replace("static final", shape))
+        }
+        checkTags(alpine.replace("));", ")), OTHER = ROCK;"))
+        checkTags(alpine.replace("= TagKey.", "= (TagKey.").replace("));", ")));"))
+        checkTags(alpine.replace("public static final TagKey<Biome> ROCK =", "static TagKey<Biome> get() { return")
+            .replace("));", ")); }"))
+    }
+
+    @Test fun biomeTagCannotBorrowTheGenericResultOfAnotherWorldKey() {
+        for (type in listOf("Object", "TagKey<?>", "TagKey<? extends Biome>", "TagKey<Object>", "ResourceKey<Biome>")) {
+            checkTags(alpine.replace("TagKey<Biome>", type))
+        }
+        checkTags(alpine.replace("Registries.BIOME", "Registries.DIMENSION_TYPE"))
+    }
+
+    @Test fun biomeTagRequiresAllFourNativeImports() {
+        for (owner in listOf("tags.TagKey", "world.level.biome.Biome", "resources.ResourceLocation")) {
+            checkTags(alpine.replace("net.minecraft.$owner", "local.${owner.substringAfterLast('.')}"))
+        }
+        checkTags(alpine.replace("class Regions", "class Regions<T>"))
+        checkTags(alpine.replace("class Regions", "class Regions extends Parent"))
+        checkTags(alpine.replace("class Regions", "class Regions implements Marker"))
+        checkTags(alpine.replace("public class Regions", "@Mixin public class Regions"))
+    }
+
+    @Test fun biomeTagDeclinesNamesWithValueOrTypeCapture() {
+        for (name in listOf("TagKey", "ResourceLocation", "Biome", "Registries", "Registry", "net")) {
+            checkTags(alpine.replace("class Regions {", "class Regions { static Object $name;"))
+            checkTags(alpine.replace("class Regions {", "class Regions { static class $name {}"))
+        }
+        checkTags(regional.replace("class Regions {", "class Regions { static Domain Domain;"),
+            others = mapOf(domainPath to domainCode))
+    }
+
+    @Test fun biomeTagPreservesPotentialAnnotationResolution() {
+        checkTags(alpine.replace("public class Regions", "@Registry public class Regions"))
+        checkTags(alpine.replace("public class Regions", "@Registry.Marker public class Regions"))
+        checkTags(alpine.replace("Registries.BIOME", "Registries./* keep */BIOME"))
+    }
+
+    @Test fun biomeTagRejectsNonliteralMutableOrPrivateNamespaceSources() {
+        for (other in listOf(
+            domainCode.replace("\"folded_hills\"", "\"\""),
+            domainCode.replace("\"folded_hills\"", "\"UPPER\""),
+            domainCode.replace("\"folded_hills\"", "System.getProperty(\"owner\")"),
+            domainCode.replace("public static", "private static"),
+            domainCode.replace("static final String", "static String"),
+            domainCode.replace("static final String", "final String"),
+            domainCode.replace("String ID", "Object ID"),
+            domainCode.replace("class Domain", "class Domain extends Base"),
+        )) checkTags(regional, others = mapOf(domainPath to other))
+    }
+
+    @Test fun biomeTagCannotResolveAConstantFromAnotherSourceSet() {
+        val testCopy = domainPath.replace("/main/", "/test/")
+        checkTags(regional)
+        checkTags(regional, others = mapOf(testCopy to domainCode))
+        checkTags(regional, others = mapOf(domainPath to domainCode, testCopy to domainCode))
+        checkTags(regional, others = mapOf(domainPath.replace("Domain.java", "Alias.java") to domainCode))
+    }
+
+    @Test fun biomeTagClosesProjectOwnersAndPackageSegments() {
+        val peerPath = "src/other/java/elsewhere/Peer.java"
+        for (alias in listOf(
+            "package land.keys; class Registry {}",
+            "package net.minecraft.tags; class TagKey {}",
+            "package land; class keys {}",
+            "package land.values; class String {}",
+            "package land; class values {}",
+        )) checkTags(regional, others = mapOf(domainPath to domainCode, peerPath to alias))
+        checkTags(regional, 1, mapOf(domainPath to domainCode, peerPath to "package elsewhere; class Peer {}"))
+    }
+
+    @Test fun biomeTagDoesNotBorrowAnotherNestedRootOrATypeFromANonJavaPeer() {
+        checkTags(alpine, others = mapOf("src/main/kotlin/Peer.kt" to "class Peer"))
+        checkTags(alpine, others = mapOf(
+            "src/other/settings.gradle" to "",
+            "src/other/build.gradle" to "",
+            "src/other/src/main/java/elsewhere/Peer.java" to "package elsewhere; class Peer {}",
+        ))
+    }
+
+    @Test fun oneInvalidTagRetainsTheWholeUnitAndAnyEarlierUnit() {
+        val second = alpine.lineSequence().single { "TagKey.create" in it }.replace("ROCK", "OTHER")
+        checkTags(alpine.replace("class Regions {", "class Regions {\n" + second.replace("\"north\"", "\"\"")))
+        checkTags(alpine.replace("class Regions {", "class Regions {\n" + second.replace("TagKey.create", "Custom.create")))
+        checkTags(alpine.replace("\"north\"", "\"\""), others = mapOf(
+            "src/main/java/example/KeyPair.java" to keys,
+        ))
+    }
 }

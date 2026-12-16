@@ -371,7 +371,10 @@ internal object Forge1192WorldRegistryKeys {
         }
     }
 
-    fun stage(unit: CompilationUnit, file: Path, before: String): Plan? {
+    fun stage(
+        unit: CompilationUnit, file: Path, before: String,
+        proveBiomeFields: (Int) -> Boolean = { false },
+    ): Plan? {
         val scope = Scope(unit)
         val simple = scope.imported(MODERN)
         val fields = unit.findAll(FieldAccessExpr::class.java).filter {
@@ -399,8 +402,17 @@ internal object Forge1192WorldRegistryKeys {
             return hold("Unaccounted registry binding in a world-key consumer")
         val other = fields.firstOrNull { it.nameAsString !in elements }
         if (other != null) return hold("Other registry consumers share this world-key unit; keep the file intact", other, true)
+        // TagKey.create has a different result contract from ResourceKey.create.
+        // Only a complete, independently bound set of biome tag fields can
+        // use it; it cannot excuse an unrelated lookup in the same unit.
+        val biomeFields = !preserveName && brief == fields.size && fields.all { field ->
+            val call = field.parentNode.orElse(null) as? MethodCallExpr
+            field.nameAsString == "BIOME" && scope.enclosed(field) && call?.nameAsString == "create" &&
+                (call.scope.orElse(null) as? NameExpr)?.nameAsString == "TagKey" &&
+                call.arguments.firstOrNull() === field
+        } && proveBiomeFields(fields.size)
         val holders = scope.holderLocals(fields)
-        for (field in fields) if (!scope.prove(field) && scope.paletteKeys.none { it === field })
+        for (field in fields) if (!biomeFields && !scope.prove(field) && scope.paletteKeys.none { it === field })
             return hold("World key requires its exact typed create or native registry lookup context", field)
         if (holders == null)
             return hold("World holder result requires a closed native lookup and a proven base Holder consumer")

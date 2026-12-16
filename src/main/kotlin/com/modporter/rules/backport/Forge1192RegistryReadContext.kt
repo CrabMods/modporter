@@ -700,6 +700,7 @@ internal object Forge1192RegistryReadContext {
     // source of values: an imported namespace must have one true main owner.
     fun contentTags(
         file: Path, source: Path, graph: Map<Path, String>, count: Int,
+        biomeFields: Boolean = false,
     ): Set<String>? {
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17)
             .setPreprocessUnicodeEscapes(true))
@@ -708,7 +709,8 @@ internal object Forge1192RegistryReadContext {
         val tag = "net.minecraft.tags.TagKey"
         val keys = "net.minecraft.core.registries.Registries"
         val block = "net.minecraft.world.level.block.Block"
-        val names = setOf("net", "Registry", "Registries", "String", "ResourceLocation", "TagKey", "Block", "Item")
+        val names = setOf("net", "Registry", "Registries", "String", "ResourceLocation", "TagKey") +
+            if (biomeFields) setOf("Biome") else setOf("Block", "Item")
         if (!unit.importsExactly(keys) || !unit.importsExactly(tag) || !unit.importsExactly(LOCATION) ||
             unit.imports.any { it.name.identifier in setOf("Registry", "net") } ||
             !isolatedHome(unit, file, source, graph, names)) return null
@@ -717,8 +719,12 @@ internal object Forge1192RegistryReadContext {
         }
         if (count != fields.size || fields.isEmpty()) return null
         val owners = linkedSetOf("java.lang.Object", "java.lang.String", LOCATION, "net.minecraft.resources.ResourceKey")
+        if (biomeFields) owners.add(tag)
         for (field in fields) {
-            val expected = when (field.nameAsString) {
+            val expected = if (biomeFields) {
+                if (field.nameAsString != "BIOME") return null
+                "net.minecraft.world.level.biome.Biome"
+            } else when (field.nameAsString) {
                 "ITEM" -> ITEM
                 "BLOCK" -> block
                 else -> return null
@@ -729,6 +735,7 @@ internal object Forge1192RegistryReadContext {
                 !unit.importsExactly(expected)) return null
 
             val site = call.parentNode.orElse(null)
+            if (biomeFields && site !is VariableDeclarator) return null
             val method: MethodDeclaration?
             val type: Type
             when (site) {
@@ -764,7 +771,7 @@ internal object Forge1192RegistryReadContext {
                 if (constructed.scope.isPresent || constructed.anonymousClassBody.isPresent ||
                     constructed.typeArguments.isPresent || !plainType(constructed.type, "ResourceLocation")) return null
                 val args = constructed.arguments
-                if (args.size !in 1..2) return null
+                if (args.size !in 1..2 || biomeFields && args.size != 2) return null
                 if (args.size == 2) {
                     val namespace = args.first()
                     if (!validNamespace(namespace)) {
