@@ -117,6 +117,23 @@ internal object Forge1192RegistryOwners : Pass {
     private fun keyCandidate(text: String): Boolean =
         "minecraft" in text && "registries" in text && keyName.containsMatchIn(text)
 
+    // A comment between identifiers changes the printer's spelling but not
+    // the Java owner. Find such reads structurally before deciding there
+    // are no uses or planning edits to other occurrences in the same file.
+    private fun commentedBuiltIn(
+        fields: List<FieldAccessExpr>, imported: Boolean
+    ): FieldAccessExpr? {
+        for (field in fields) {
+            val scope = field.scope
+            val candidate = if (scope is NameExpr) imported && scope.nameAsString == oldSimple
+                else rooted(scope, listOf(oldSimple, "registries", "core", "minecraft"))
+            if (!candidate) continue
+            val text = field.tokenRange.orElse(null)?.toString() ?: return field
+            if ("/*" in text || "//" in text) return field
+        }
+        return null
+    }
+
     private fun qualifiedKeys(scope: Expression): Boolean =
         rooted(scope, listOf("Registries", "registries", "core", "minecraft"))
 
@@ -532,7 +549,11 @@ internal object Forge1192RegistryOwners : Pass {
                 if (!parsed.isSuccessful || parsed.result.isEmpty) return PassResult(name, emptyList(), errors = listOf("Cannot safely parse $file"))
                 val unit = parsed.result.get()
                 val imported = unit.imports.filter { !it.isStatic && !it.isAsterisk && it.nameAsString == old }
-                val oldAccesses = unit.findAll(FieldAccessExpr::class.java).filter {
+                val fields = unit.findAll(FieldAccessExpr::class.java)
+                val commented = commentedBuiltIn(fields, imported.isNotEmpty())
+                if (commented != null) return refuse(file, commented.begin.orElseThrow().line,
+                    "A comment within the built-in registry access must be preserved")
+                val oldAccesses = fields.filter {
                     it.scope.toString() == oldSimple || it.scope.toString() == old
                 }
                 if (imported.isEmpty() && oldAccesses.isEmpty() && unit.imports.none { it.nameAsString.startsWith("$old.") }) continue

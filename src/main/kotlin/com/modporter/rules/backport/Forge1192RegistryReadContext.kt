@@ -12,11 +12,18 @@ import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AnnotationExpr
 import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.InstanceOfExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.TypePatternExpr
+import com.github.javaparser.ast.expr.VariableDeclarationExpr
+import com.github.javaparser.ast.stmt.BlockStmt
+import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.stmt.IfStmt
+import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
+import com.github.javaparser.ast.type.Type
 import com.github.javaparser.ast.type.TypeParameter
 import java.nio.file.Path
 
@@ -33,6 +40,22 @@ internal object Forge1192RegistryReadContext {
     private const val BUF = "net.minecraft.network.FriendlyByteBuf"
     private const val MOB = "net.minecraft.world.effect.MobEffect"
     private const val ITEM = "net.minecraft.world.item.Item"
+
+    private const val GUI = "net.minecraft.client.gui"
+    private const val SCREEN = "$GUI.screens.inventory.AbstractContainerScreen"
+    private const val BLOCK_ITEM = "net.minecraft.world.item.BlockItem"
+    private const val LOCATION = "net.minecraft.resources.ResourceLocation"
+
+    // Concrete class and interface paths on both SDKs. The 1.19.2 listener
+    // graph includes GuiComponent/Widget; 1.20.1 exposes TabOrderedElement
+    // and Renderable. None declares a field or member type called net.
+    private val screenFamilies = setOf(
+        SCREEN, "$GUI.screens.Screen", "$GUI.screens.inventory.MenuAccess",
+        "$GUI.components.events.AbstractContainerEventHandler", "$GUI.components.events.ContainerEventHandler",
+        "$GUI.components.events.GuiEventListener", "$GUI.components.TabOrderedElement",
+        "$GUI.components.Renderable", "$GUI.GuiComponent", "$GUI.components.Widget", "java.lang.Object",
+        BLOCK_ITEM, "net.minecraft.world.level.block.Block", "net.minecraft.core.DefaultedRegistry", LOCATION,
+    )
 
     private val scopes = setOf(LISTENER, RECIPE, SERIALIZER, BUF)
     private val aliases = scopes.map { it.substringAfterLast('.') }.toSet()
@@ -98,7 +121,79 @@ internal object Forge1192RegistryReadContext {
             nativeType(unit, recipe, RECIPE)
     }
 
+    /** Keep the precise registry read, including its position before the
+     * (possibly virtual) getBlock invocation. No conversion of the getter,
+     * no substitute lookup and no assumption that its result is non-null. */
+    private fun screenKey(unit: CompilationUnit, field: FieldAccessExpr): Set<String>? {
+        if (field.nameAsString != "BLOCK" ||
+            field.scope.tokenRange.orElse(null)?.toString() != "net.minecraft.core.registries.BuiltInRegistries" ||
+            unit.imports.any { it.isStatic || it.isAsterisk || it.name.identifier == "net" } ||
+            unit.findAll(AnnotationExpr::class.java).any { it.name.identifier == "Mixin" }) return null
+        val call = field.parentNode.orElse(null) as? MethodCallExpr ?: return null
+        if (call.scope.orElse(null) !== field || call.nameAsString != "getKey" || call.typeArguments.isPresent)
+            return null
+        val getter = call.arguments.singleOrNull() as? MethodCallExpr ?: return null
+        if (getter.nameAsString != "getBlock" || getter.typeArguments.isPresent || getter.arguments.isNotEmpty())
+            return null
+        val item = (getter.scope.orElse(null) as? NameExpr)?.nameAsString ?: return null
+        val method = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return null
+        val host = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return null
+        if (method.isStatic || method.typeParameters.isNotEmpty() || !concrete(host) ||
+            host.parentNode.orElse(null) !== unit || host.implementedTypes.isNotEmpty()) return null
+        val base = host.extendedTypes.singleOrNull() ?: return null
+        val menu = base.typeArguments.orElse(null)?.singleOrNull() as? ClassOrInterfaceType ?: return null
+        if (menu.typeArguments.isPresent || base.annotations.isNotEmpty() ||
+            base.nameWithScope != SCREEN && !nativeType(unit, base, SCREEN)) return null
+
+        val names = setOf("net", "AbstractContainerScreen", "ResourceLocation", "BlockItem")
+        if (item in names || unit.findAll(TypeDeclaration::class.java).any { it.nameAsString in names } ||
+            unit.findAll(TypeParameter::class.java).any { it.nameAsString in names } ||
+            unit.findAll(Parameter::class.java).any { it.nameAsString == "net" } ||
+            unit.findAll(VariableDeclarator::class.java).any { it.nameAsString == "net" } ||
+            unit.findAll(TypePatternExpr::class.java).any { it.nameAsString == "net" }) return null
+
+        fun exact(type: Type, owner: String): Boolean {
+            val id = type as? ClassOrInterfaceType ?: return false
+            return id.annotations.isEmpty() && id.typeArguments.isEmpty &&
+                (id.nameWithScope == owner || nativeType(unit, id, owner))
+        }
+        val statement = when (val result = call.parentNode.orElse(null)) {
+            is ReturnStmt -> {
+                if (!exact(method.type, LOCATION)) return null
+                result
+            }
+            is VariableDeclarator -> {
+                if (result.initializer.orElse(null) !== call ||
+                    !result.type.isVarType && !exact(result.type, LOCATION)) return null
+                val declaration = result.parentNode.orElse(null) as? VariableDeclarationExpr ?: return null
+                if (declaration.variables.singleOrNull() !== result) return null
+                declaration.parentNode.orElse(null) as? ExpressionStmt ?: return null
+            }
+            else -> return null
+        }
+        val block = statement.parentNode.orElse(null) as? BlockStmt ?: return null
+        val body = method.body.orElse(null) ?: return null
+        if (method.findAll(VariableDeclarator::class.java).any { it.nameAsString == item }) return null
+        val parameters = method.findAll(Parameter::class.java).filter { it.nameAsString == item }
+        val patterns = method.findAll(TypePatternExpr::class.java).filter { it.nameAsString == item }
+        if (block === body) {
+            val parameter = parameters.singleOrNull() ?: return null
+            if (parameter.parentNode.orElse(null) !== method || parameter.isVarArgs ||
+                !exact(parameter.type, BLOCK_ITEM) || patterns.isNotEmpty()) return null
+        } else {
+            // Require the exact positive binding, not merely a pattern
+            // elsewhere in this method or on one branch of an expression.
+            val test = block.parentNode.orElse(null) as? IfStmt ?: return null
+            if (test.parentNode.orElse(null) !== body || test.thenStmt !== block || parameters.isNotEmpty()) return null
+            val match = test.condition as? InstanceOfExpr ?: return null
+            val pattern = match.pattern.orElse(null) as? TypePatternExpr ?: return null
+            if (pattern !== patterns.singleOrNull() || !exact(pattern.type, BLOCK_ITEM)) return null
+        }
+        return screenFamilies
+    }
+
     fun prove(unit: CompilationUnit, field: FieldAccessExpr): Set<String>? {
+        if (field.nameAsString == "BLOCK") return screenKey(unit, field)
         if ((field.scope as? NameExpr)?.nameAsString != "BuiltInRegistries" ||
             unit.imports.any { it.isStatic } || unit.findAll(TypeParameter::class.java).any { it.nameAsString in aliases } ||
             unit.findAll(AnnotationExpr::class.java).any { it.name.identifier == "Mixin" }) return null

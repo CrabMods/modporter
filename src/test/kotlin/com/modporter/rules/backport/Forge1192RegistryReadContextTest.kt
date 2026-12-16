@@ -150,4 +150,134 @@ class Forge1192RegistryReadContextTest {
         hold(root.resolve("src/check/other/Foreign.java"), "class Foreign {}")
         hold(root.resolve("src/check/java/Alien.kt"), "class Alien")
     }
+
+    private val panel get() = main.resolve("Palette.java")
+    private val screenType = "net.minecraft.client.gui.screens.inventory.AbstractContainerScreen"
+    private val blockType = "net.minecraft.world.item.BlockItem"
+    private val keyType = "net.minecraft.resources.ResourceLocation"
+    private val read = "$name.BLOCK.getKey(pick.getBlock())"
+    private val palette = """
+        package example;
+        import $screenType;
+        import net.minecraft.world.inventory.ChestMenu;
+        import net.minecraft.world.entity.player.Inventory;
+        import net.minecraft.network.chat.Component;
+        import $keyType;
+        public abstract class Palette extends AbstractContainerScreen<ChestMenu> {
+            Palette(ChestMenu menu, Inventory inv, Component title) { super(menu, inv, title); }
+            ResourceLocation id(Object value) {
+                if (value instanceof $blockType pick) {
+                    var id = $read;
+                    return id;
+                }
+                return null;
+            }
+        }
+    """.trimIndent()
+
+    private val direct = palette.substringBefore("ResourceLocation id") +
+        "ResourceLocation id($blockType pick) { return $read; }\n}"
+
+    private fun migrateScreen(input: String, expected: Int = 1) {
+        val all = linkedMapOf(panel to input, peer to "package example; final class Peer {}")
+        put(all)
+        val dry = Forge1192RegistryOwners.analyze(root)
+        all.unchanged()
+        assertTrue(dry.errors.isEmpty() && dry.refusals.isEmpty(), dry.toString())
+        assertEquals(expected, dry.changes.size)
+        assertTrue(dry.changes.all { it.ruleId == scoped })
+        assertEquals(dry, Forge1192RegistryOwners.apply(root))
+        assertEquals(input.replace(name, "net.minecraft.core.Registry"), panel.readText())
+        assertEquals(all.getValue(peer), peer.readText())
+        val repeated = Forge1192RegistryOwners.apply(root)
+        assertTrue(repeated.changes.isEmpty() && repeated.errors.isEmpty() && repeated.refusals.isEmpty())
+    }
+
+    private fun rejectScreen(input: String, other: String? = null) {
+        val all = seed()
+        all[panel] = input
+        if (other != null) all[peer] = other
+        put(all)
+        val dry = Forge1192RegistryOwners.analyze(root)
+        assertTrue(dry.errors.isNotEmpty() || dry.refusals.isNotEmpty(), input)
+        assertTrue(dry.changes.isEmpty(), dry.toString())
+        all.unchanged()
+        assertEquals(dry, Forge1192RegistryOwners.apply(root))
+        all.unchanged()
+    }
+
+    @Test fun directScreenPreservesAnInstancePatternAndItsBlockRead() = migrateScreen(palette)
+    @Test fun importedBlockAndQualifiedParentRetainTheCallChain() {
+        migrateScreen(palette.replace("import $screenType;", "import $blockType;")
+            .replace("extends AbstractContainerScreen", "extends $screenType")
+            .replace("instanceof $blockType", "instanceof BlockItem").replace("var id", "ResourceLocation id"))
+    }
+    @Test fun typedParameterMayBeReadTwiceWithoutHoistingEitherGetter() {
+        migrateScreen(direct.replace("return $read;", "var earlier = $read; return $read;"), 2)
+    }
+    @Test fun screenPatternKeepsTheOriginalScrutineeAndLocalComments() {
+        migrateScreen(palette.replace("if (value", "if (java.util.Objects.requireNonNull(value)")
+            .replace("var id =", "/* local */ var id =").replace("getBlock()", "getBlock(/* keep */)"))
+    }
+    @Test fun alternateParentsAndExtraInterfacesRemainOpen() {
+        rejectScreen(palette.replace(screenType, "unknown.AbstractContainerScreen"))
+        rejectScreen(palette.replace("<ChestMenu> {", "<ChestMenu> implements Extra {"))
+        rejectScreen(palette.replace("extends AbstractContainerScreen", "extends ProjectScreen"))
+        rejectScreen(palette.replace("abstract class", "@other.Mixin abstract class"))
+    }
+    @Test fun rejectAPatternOutsideTheDirectPositiveBlock() {
+        rejectScreen(palette.replace("if (value", "if (value != null && value"))
+        rejectScreen(palette.replace("if (value", "if (!(value").replace(" pick) {", " pick)) {} else {"))
+        rejectScreen(palette.replace("var id = $read;", "if (value != null) { var inner = $read; } var id = (ResourceLocation) null;"))
+    }
+    @Test fun getterMustBeTheOriginalArgumentOfARegistryRead() {
+        rejectScreen(direct.replace("getKey(", "containsKey("))
+        rejectScreen(direct.replace("pick.getBlock()", "work(pick)"))
+        rejectScreen(direct.replace("pick.getBlock()", "pick.getBlock(0)"))
+        rejectScreen(direct.replace("getKey(", "<Object>getKey("))
+        rejectScreen(direct.replace("getBlock()", "<Object>getBlock()"))
+    }
+    @Test fun preserveExpressionCommentsOrRejectBeforeEditing() {
+        rejectScreen(palette.replace("registries.BuiltInRegistries", "registries./* owner */BuiltInRegistries"))
+    }
+    @Test fun otherReceiverTypesAndUnprovedResultTypesAreNotEnough() {
+        rejectScreen(direct.replace(blockType, "sample.BlockItem"))
+        rejectScreen(palette.replace(blockType, "sample.BlockItem"))
+        rejectScreen(direct.replace("ResourceLocation id", "Object id"))
+        rejectScreen(palette.replace("var id", "Object id"))
+    }
+    @Test fun aHiddenPackageRootIsNotAPackageAccess() {
+        rejectScreen(palette.replace("Palette(ChestMenu", "static class net {} Palette(ChestMenu"))
+        rejectScreen(direct.replace("return ", "var net = holder(); return "))
+        rejectScreen(palette.replace("Object value", "Object value, Object net"))
+        rejectScreen(direct.replace("ResourceLocation id", "<net> ResourceLocation id"))
+    }
+    @Test fun noNestedOrDeferredContainerLookups() {
+        rejectScreen(direct.replace("return $read;", "java.util.function.Supplier<ResourceLocation> later = () -> $read; return later.get();"))
+        rejectScreen(direct.replace("return $read;", "return new Object() { ResourceLocation nested() { return $read; } }.nested();"))
+    }
+    @Test fun noEraseOfProjectParentsOrTheirNativeAncestors() {
+        for (owner in listOf(
+            screenType, "net.minecraft.client.gui.screens.Screen", "net.minecraft.client.gui.GuiComponent",
+            "net.minecraft.client.gui.components.Renderable", "net.minecraft.client.gui.components.Widget",
+            "net.minecraft.client.gui.components.TabOrderedElement",
+            "net.minecraft.client.gui.components.events.ContainerEventHandler",
+            "net.minecraft.client.gui.components.events.AbstractContainerEventHandler",
+            "net.minecraft.client.gui.components.events.GuiEventListener",
+            "net.minecraft.client.gui.screens.inventory.MenuAccess", blockType, keyType,
+            "net.minecraft.core.DefaultedRegistry", "net.minecraft.world.level.block.Block",
+        )) {
+            val pkg = owner.substringBeforeLast('.')
+            val simple = owner.substringAfterLast('.')
+            rejectScreen(direct, "package $pkg; class $simple {}")
+        }
+    }
+    @Test fun aForeignNamesakeDoesNotMaskTheExplicitScreenImport() {
+        val other = "package foreign; class AbstractContainerScreen { static int net; }"
+        put(mapOf(panel to direct, peer to other))
+        val result = Forge1192RegistryOwners.apply(root)
+        assertEquals(1, result.changes.size, result.toString())
+        assertEquals(direct.replace(name, "net.minecraft.core.Registry"), panel.readText())
+        assertEquals(other, peer.readText())
+    }
 }
