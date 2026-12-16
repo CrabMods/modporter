@@ -5,17 +5,21 @@ import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.ConstructorDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.RecordDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AnnotationExpr
+import com.github.javaparser.ast.expr.AssignExpr
 import com.github.javaparser.ast.expr.BinaryExpr
 import com.github.javaparser.ast.expr.CastExpr
+import com.github.javaparser.ast.expr.ConditionalExpr
 import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.InstanceOfExpr
+import com.github.javaparser.ast.expr.IntegerLiteralExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
@@ -288,6 +292,288 @@ internal object Forge1192RegistryReadContext {
             if (index < 0 || index >= body.statements.indexOfFirst { it === statement }) return null
         }
         return menuFamilies
+    }
+
+    // Unqualified project record names must be unique even after the move.
+    // Reserve both official SDKs' top-level names in the four packages below,
+    // java.lang (JDK 17), and inherited menu fields. In particular Wearable
+    // is an extra possible binding on 1.19.2. No class loading or resolution
+    // against the process class path is appropriate for project sources.
+    private val menuCollisions = """
+        AbstractMethodError AbstractStringBuilder Appendable ApplicationShutdownHooks ArithmeticException
+        ArrayIndexOutOfBoundsException ArrayStoreException AssertionError AssertionStatusDirectives
+        AutoCloseable Boolean BootstrapMethodError Byte CharSequence Character CharacterData CharacterData00
+        CharacterData01 CharacterData02 CharacterData03 CharacterData0E CharacterDataLatin1
+        CharacterDataPrivateUse CharacterDataUndefined CharacterName Class ClassCastException
+        ClassCircularityError ClassFormatError ClassLoader ClassNotFoundException ClassValue
+        CloneNotSupportedException Cloneable Comparable Compiler CompoundEnumeration ConditionalSpecialCasing
+        Deprecated Double Enum EnumConstantNotPresentException Error Exception ExceptionInInitializerError
+        FdLibm Float FunctionalInterface IllegalAccessError IllegalAccessException IllegalArgumentException
+        IllegalCallerException IllegalMonitorStateException IllegalStateException IllegalThreadStateException
+        IncompatibleClassChangeError IndexOutOfBoundsException InheritableThreadLocal InstantiationError
+        InstantiationException Integer InternalError InterruptedException Iterable LayerInstantiationException
+        LinkageError LiveStackFrame LiveStackFrameInfo Long Math Module ModuleLayer NamedPackage
+        NegativeArraySizeException NoClassDefFoundError NoSuchFieldError NoSuchFieldException NoSuchMethodError
+        NoSuchMethodException NullPointerException Number NumberFormatException Object OutOfMemoryError Override
+        Package Process ProcessBuilder ProcessEnvironment ProcessHandle ProcessHandleImpl ProcessImpl
+        PublicMethods Readable Record ReflectiveOperationException Runnable Runtime RuntimeException
+        RuntimePermission SafeVarargs SecurityException SecurityManager Short Shutdown StackFrameInfo
+        StackOverflowError StackStreamFactory StackTraceElement StackWalker StrictMath String StringBuffer
+        StringBuilder StringCoding StringConcatHelper StringIndexOutOfBoundsException StringLatin1 StringUTF16
+        SuppressWarnings System Terminator Thread ThreadDeath ThreadGroup ThreadLocal Throwable
+        TypeNotPresentException UnknownError UnsatisfiedLinkError UnsupportedClassVersionError
+        UnsupportedOperationException VerifyError VersionProps VirtualMachineError Void WeakPairMap BossEvent
+        Clearable CompoundContainer Container ContainerHelper ContainerListener Containers Difficulty
+        DifficultyInstance InteractionHand InteractionResult InteractionResultHolder LockCode MenuProvider
+        Nameable RandomSequence RandomSequences SimpleContainer SimpleMenuProvider WorldlyContainer
+        WorldlyContainerHolder Abilities ChatVisiblity Inventory Player PlayerModelPart ProfileKeyPair
+        ProfilePublicKey StackedContents AbstractContainerMenu AbstractFurnaceMenu AnvilMenu BeaconMenu
+        BlastFurnaceMenu BrewingStandMenu CartographyTableMenu ChestMenu ClickAction ClickType ContainerData
+        ContainerLevelAccess ContainerSynchronizer CraftingContainer CraftingMenu DataSlot DispenserMenu
+        EnchantmentMenu FurnaceFuelSlot FurnaceMenu FurnaceResultSlot GrindstoneMenu HopperMenu
+        HorseInventoryMenu InventoryMenu ItemCombinerMenu ItemCombinerMenuSlotDefinition LecternMenu LoomMenu
+        MenuConstructor MenuType MerchantContainer MerchantMenu MerchantResultSlot PlayerEnderChestContainer
+        RecipeBookMenu RecipeBookType RecipeHolder ResultContainer ResultSlot ShulkerBoxMenu ShulkerBoxSlot
+        SimpleContainerData Slot SmithingMenu SmokerMenu StackedContentsCompatible StonecutterMenu
+        TransientCraftingContainer AdventureModeCheck AirItem ArmorItem ArmorMaterial ArmorMaterials
+        ArmorStandItem ArrowItem AxeItem BannerItem BannerPatternItem BedItem BlockItem BoatItem BoneMealItem
+        BookItem BottleItem BowItem BowlFoodItem BrushItem BucketItem BundleItem ChorusFruitItem CompassItem
+        ComplexItem CreativeModeTab CreativeModeTabs CrossbowItem DebugStickItem DiggerItem DiscFragmentItem
+        DispensibleContainerItem DoubleHighBlockItem DyeColor DyeItem DyeableArmorItem DyeableHorseArmorItem
+        DyeableLeatherItem EggItem ElytraItem EmptyMapItem EnchantedBookItem EnchantedGoldenAppleItem
+        EndCrystalItem EnderEyeItem EnderpearlItem Equipable ExperienceBottleItem FireChargeItem
+        FireworkRocketItem FireworkStarItem FishingRodItem FlintAndSteelItem FoodOnAStickItem
+        GameMasterBlockItem GlowInkSacItem HangingEntityItem HangingSignItem HoeItem HoneyBottleItem
+        HoneycombItem HorseArmorItem InkSacItem Instrument InstrumentItem Instruments Item ItemCooldowns
+        ItemDisplayContext ItemFrameItem ItemNameBlockItem ItemStack ItemStackLinkedSet ItemUtils Items
+        KnowledgeBookItem LeadItem LingeringPotionItem MapItem MilkBucketItem MinecartItem MobBucketItem
+        NameTagItem PickaxeItem PlaceOnWaterBlockItem PlayerHeadItem PotionItem ProjectileWeaponItem Rarity
+        RecordItem SaddleItem ScaffoldingBlockItem ServerItemCooldowns ShearsItem ShieldItem ShovelItem
+        SignApplicator SignItem SimpleFoiledItem SmithingTemplateItem SnowballItem SolidBucketItem SpawnEggItem
+        SpectralArrowItem SplashPotionItem SpyglassItem StandingAndWallBlockItem SuspiciousStewItem SwordItem
+        ThrowablePotionItem Tier TieredItem Tiers TippedArrowItem TooltipFlag TridentItem UseAnim Vanishable
+        Wearable WritableBookItem WrittenBookItem CARRIED_SLOT_SIZE LOGGER QUICKCRAFT_HEADER_CONTINUE
+        QUICKCRAFT_HEADER_END QUICKCRAFT_HEADER_START QUICKCRAFT_TYPE_CHARITABLE QUICKCRAFT_TYPE_CLONE
+        QUICKCRAFT_TYPE_GREEDY SLOT_CLICKED_OUTSIDE carried containerId containerListeners dataSlots lastSlots
+        menuType quickcraftSlots quickcraftStatus quickcraftType remoteCarried remoteDataSlots remoteSlots slots
+        stateId suppressRemoteUpdates synchronizer
+    """.split(' ', '\n').toSet()
+
+    private val inventoryStars = setOf(
+        "net.minecraft.world", "net.minecraft.world.item", "net.minecraft.world.inventory",
+        "net.minecraft.world.entity.player",
+    )
+    private val inventoryNames = setOf(
+        "Registry", "BuiltInRegistries", "net", "AbstractContainerMenu", "Container",
+        "SimpleContainer", "ItemStack", "BlockItem", "ResourceLocation",
+    )
+
+    private fun plainType(type: Type, name: String): Boolean =
+        type is ClassOrInterfaceType && type.nameWithScope == name &&
+            type.annotations.isEmpty() && type.typeArguments.isEmpty
+
+    private fun CompilationUnit.declaresAny(names: Set<String>): Boolean =
+        findAll(TypeDeclaration::class.java).any { it.nameAsString in names } ||
+            findAll(TypeParameter::class.java).any { it.nameAsString in names } ||
+            findAll(VariableDeclarator::class.java).any { it.nameAsString in names } ||
+            findAll(Parameter::class.java).any { it.nameAsString in names } ||
+            findAll(TypePatternExpr::class.java).any { it.nameAsString in names }
+
+    // Only a direct public sibling record can give an inferred local its
+    // ResourceLocation accessor. Reject imports of nested types as packages,
+    // including across other source roots, and reject duplicate definitions.
+    private fun menuRecord(
+        source: Path, graph: Map<Path, String>, home: String, sibling: String,
+    ): RecordDeclaration? {
+        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17)
+            .setPreprocessUnicodeEscapes(true))
+        val selectors = inventoryStars + sibling + home
+        val packageMembers = mutableSetOf<String>()
+        var candidate: RecordDeclaration? = null
+        for ((path, text) in graph) {
+            val parsed = parser.parse(text)
+            if (!parsed.isSuccessful) return null
+            val peer = parsed.result.orElse(null) ?: return null
+            val pkg = peer.packageDeclaration.orElse(null)?.nameAsString ?: ""
+            for (type in peer.types) {
+                val name = type.nameAsString
+                val full = if (pkg.isEmpty()) name else "$pkg.$name"
+                if (selectors.any { it == full || it.startsWith("$full.") }) return null
+                if (pkg !in selectors) continue
+                if (pkg in inventoryStars || name in inventoryNames || !packageMembers.add(name)) return null
+                if (pkg != sibling || type !is RecordDeclaration || !type.isPublic ||
+                    type.parameters.none { plainType(it.type, "ResourceLocation") }) continue
+                if (candidate != null || name in menuCollisions || peer.types.size != 1 ||
+                    path != source.resolve(sibling.replace('.', '/')).resolve("$name.java") ||
+                    "\\u" in text || type.typeParameters.isNotEmpty() || type.implementedTypes.isNotEmpty() ||
+                    type.members.any { it is ConstructorDeclaration } ||
+                    peer.imports.any { it.isStatic || it.isAsterisk || it.name.identifier == name } ||
+                    peer.findAll(AnnotationExpr::class.java).any { it.name.identifier == "Mixin" } ||
+                    peer.declaresAny(setOf("ItemStack", "ResourceLocation", "net"))) return null
+                for (owner in listOf(STACK, LOCATION)) {
+                    val direct = peer.imports.singleOrNull { it.name.identifier == owner.substringAfterLast('.') }
+                    if (direct?.nameAsString != owner) return null
+                }
+                candidate = type
+            }
+        }
+        return candidate
+    }
+
+    fun inventory(
+        unit: CompilationUnit, fields: List<FieldAccessExpr>, file: Path, source: Path, graph: Map<Path, String>,
+    ): Set<String>? {
+        val host = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
+        val base = host.extendedTypes.singleOrNull() ?: return null
+        if (!concrete(host) || !plainType(base, "AbstractContainerMenu") ||
+            host.implementedTypes.isNotEmpty() || fields.isEmpty() ||
+            unit.findAll(AnnotationExpr::class.java).any { it.name.identifier == "Mixin" } ||
+            fields.any { it.nameAsString != "BLOCK" || (it.scope as? NameExpr)?.nameAsString != "BuiltInRegistries" })
+            return null
+        val home = unit.packageDeclaration.orElse(null)?.nameAsString ?: return null
+        if ('.' !in home || file != source.resolve(home.replace('.', '/')).resolve(host.nameAsString + ".java"))
+            return null
+        val imports = unit.imports
+        val direct = imports.singleOrNull { !it.isAsterisk && it.name.identifier == "BuiltInRegistries" } ?: return null
+        val spelling = direct.tokenRange.orElse(null)?.toString() ?: return null
+        if (direct.nameAsString != BUILT_INS || direct.comment.isPresent ||
+            "/*" in spelling || "//" in spelling || imports.any { it.isStatic }) return null
+        val stars = imports.filter { it.isAsterisk }.map { it.nameAsString }
+        val sibling = stars.singleOrNull { it !in inventoryStars } ?: return null
+        if (sibling == home || sibling.substringBeforeLast('.') != home.substringBeforeLast('.') ||
+            stars.size != stars.toSet().size || !stars.containsAll(inventoryStars - "net.minecraft.world.entity.player"))
+            return null
+        val card = menuRecord(source, graph, home, sibling) ?: return null
+        val names = inventoryNames + card.nameAsString
+        if (unit.declaresAny(names) || imports.any { !it.isAsterisk && it !== direct && it.name.identifier in names })
+            return null
+        val key = card.parameters.singleOrNull { !it.isVarArgs && plainType(it.type, "ResourceLocation") } ?: return null
+        if (card.methods.any { it.nameAsString == key.nameAsString }) return null
+        val bag = host.fields.singleOrNull {
+            it.isPrivate && it.isFinal && !it.isStatic &&
+                it.variables.singleOrNull()?.let { v -> plainType(v.type, "Container") } == true
+        }?.variables?.singleOrNull() ?: return null
+        val create = bag.initializer.orElse(null) as? ObjectCreationExpr ?: return null
+        if (!plainType(create.type, "SimpleContainer") || create.scope.isPresent || create.typeArguments.isPresent ||
+            create.arguments.singleOrNull() !is IntegerLiteralExpr) return null
+        for (field in fields) {
+            if (!inventorySite(host, bag, card, key, field)) return null
+        }
+        return menuFamilies + recordFamilies + setOf(
+            "net.minecraft.world.Container", "net.minecraft.world.SimpleContainer",
+            "net.minecraft.world.level.ItemLike", "net.minecraft.core.Registry",
+        )
+    }
+
+    private fun inventorySite(
+        host: ClassOrInterfaceDeclaration, bag: VariableDeclarator, card: RecordDeclaration, key: Parameter,
+        field: FieldAccessExpr,
+    ): Boolean {
+        val method = field.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
+        if (method.parentNode.orElse(null) !== host || method.isStatic || method.typeParameters.isNotEmpty())
+            return false
+        val body = method.body.orElse(null) ?: return false
+        var statement: Node = field
+        while (statement.parentNode.orElse(null) !is BlockStmt) {
+            statement = statement.parentNode.orElse(null) ?: return false
+        }
+        val block = statement.parentNode.orElse(null) as? BlockStmt ?: return false
+        if (block !== body) {
+            val guard = block.parentNode.orElse(null) as? IfStmt ?: return false
+            if (guard.thenStmt !== block || guard.parentNode.orElse(null) !== body) return false
+        }
+
+        val variables = method.findAll(VariableDeclarator::class.java)
+        fun hidden(name: String) = method.findAll(Parameter::class.java).any { it.nameAsString == name } ||
+            method.findAll(TypePatternExpr::class.java).any { it.nameAsString == name }
+        if (hidden(bag.nameAsString) || variables.any { it.nameAsString == bag.nameAsString }) return false
+        fun local(name: String, before: Node = statement): VariableDeclarator? {
+            val variable = variables.singleOrNull { it.nameAsString == name } ?: return null
+            if (!variable.type.isVarType || hidden(name)) return null
+            val decl = variable.parentNode.orElse(null) as? VariableDeclarationExpr ?: return null
+            if (decl.variables.singleOrNull() !== variable) return null
+            val init = decl.parentNode.orElse(null) as? ExpressionStmt ?: return null
+            val index = block.statements.indexOfFirst { it === init }
+            val limit = block.statements.indexOfFirst { it === before }
+            return variable.takeIf { index >= 0 && index < limit }
+        }
+        fun called(call: MethodCallExpr, name: String, arity: Int) =
+            call.nameAsString == name && call.arguments.size == arity && call.typeArguments.isEmpty
+        fun slot(node: Node?): Boolean {
+            val call = node as? MethodCallExpr ?: return false
+            return called(call, "getItem", 1) && call.arguments[0] is IntegerLiteralExpr &&
+                (call.scope.orElse(null) as? NameExpr)?.nameAsString == bag.nameAsString
+        }
+        fun stack(node: Node?): Boolean {
+            val name = (node as? NameExpr)?.nameAsString ?: return false
+            return slot(local(name)?.initializer?.orElse(null))
+        }
+        fun fromRecord(node: Node?): Boolean {
+            val name = (node as? NameExpr)?.nameAsString ?: return false
+            val value = local(name) ?: return false
+            val read = value.initializer.orElse(null) as? MethodCallExpr ?: return false
+            if (read.typeArguments.isPresent ||
+                (read.scope.orElse(null) as? NameExpr)?.nameAsString != card.nameAsString) return false
+            val factory = card.methods.singleOrNull { it.nameAsString == read.nameAsString } ?: return false
+            val param = factory.parameters.singleOrNull() ?: return false
+            if (!factory.isStatic || !factory.isPublic || factory.typeParameters.isNotEmpty() ||
+                !plainType(factory.type, card.nameAsString) || !plainType(param.type, "ItemStack") || param.isVarArgs)
+                return false
+            val argument = read.arguments.singleOrNull() ?: return false
+            if (slot(argument)) return true
+            if (argument !is NameExpr) return false
+            val init = value.parentNode.orElse(null)?.parentNode?.orElse(null) ?: return false
+            return slot(local(argument.nameAsString, init)?.initializer?.orElse(null))
+        }
+
+        val call = field.parentNode.orElse(null) as? MethodCallExpr ?: return false
+        if (call.scope.orElse(null) !== field || call.typeArguments.isPresent) return false
+        val arg = call.arguments.singleOrNull() as? MethodCallExpr ?: return false
+        if (call.nameAsString == "getKey") {
+            // This is the original eager argument, not a copy or a lookup
+            // hoisted outside the condition that allowed the checkcast.
+            if (!called(arg, "getBlock", 0)) return false
+            val cast = (arg.scope.orElse(null) as? EnclosedExpr)?.inner as? CastExpr ?: return false
+            val getter = cast.expression as? MethodCallExpr ?: return false
+            if (!plainType(cast.type, "BlockItem") || !called(getter, "getItem", 0) ||
+                !stack(getter.scope.orElse(null))) return false
+            val create = call.parentNode.orElse(null) as? ObjectCreationExpr ?: return false
+            if (create.typeArguments.isPresent || create.scope.isPresent || create.anonymousClassBody.isPresent ||
+                !plainType(create.type, card.nameAsString) || create.arguments.size != card.parameters.size ||
+                create.arguments.indexOfFirst { it === call } != card.parameters.indexOfFirst { it === key })
+                return false
+            val write = create.parentNode.orElse(null) as? AssignExpr ?: return false
+            val guard = statement as? IfStmt ?: return false
+            return write.operator == AssignExpr.Operator.ASSIGN && write.value === create && fromRecord(write.target) &&
+                (guard.thenStmt as? ExpressionStmt)?.expression === write
+        }
+
+        // The ResourceLocation overload keeps the default-entry contract;
+        // a ResourceKey, Optional or direct Forge map lookup is not equivalent.
+        if (call.nameAsString != "get" || !called(arg, key.nameAsString, 0)) return false
+        val record = arg.scope.orElse(null) as? NameExpr ?: return false
+        if (!fromRecord(record)) return false
+        val asItem = call.parentNode.orElse(null) as? MethodCallExpr ?: return false
+        if (asItem.scope.orElse(null) !== call || !called(asItem, "asItem", 0)) return false
+        val use = asItem.parentNode.orElse(null) as? MethodCallExpr ?: return false
+        if (use.typeArguments.isPresent || use.arguments.lastOrNull() !== asItem) return false
+        fun nullCheck(node: Node, operator: BinaryExpr.Operator): Boolean {
+            val condition = node as? BinaryExpr ?: return false
+            return condition.operator == operator && condition.right.isNullLiteralExpr &&
+                (condition.left as? NameExpr)?.nameAsString == record.nameAsString
+        }
+        return when (val parent = use.parentNode.orElse(null)) {
+            is ConditionalExpr -> {
+                if (parent.elseExpr !== use || !nullCheck(parent.condition, BinaryExpr.Operator.EQUALS)) return false
+                val count = parent.parentNode.orElse(null) as? VariableDeclarator ?: return false
+                val decl = (statement as? ExpressionStmt)?.expression as? VariableDeclarationExpr ?: return false
+                count.initializer.orElse(null) === parent && decl.variables.singleOrNull() === count
+            }
+            is BinaryExpr -> called(use, "is", 1) && stack(use.scope.orElse(null)) &&
+                parent.operator == BinaryExpr.Operator.AND && parent.right === use &&
+                nullCheck(parent.left, BinaryExpr.Operator.NOT_EQUALS) && (statement as? IfStmt)?.condition === parent
+            else -> false
+        }
     }
 
     fun prove(unit: CompilationUnit, field: FieldAccessExpr): Set<String>? {

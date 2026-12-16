@@ -397,4 +397,281 @@ class Forge1192RegistryReadContextTest {
             """.trimIndent())
         migrateMenu(guardAndLookup, 2)
     }
+
+    private val bagRecord = """
+        package example.cards;
+        import net.minecraft.resources.ResourceLocation;
+        import net.minecraft.world.item.ItemStack;
+        public record Ticket(int amount, ResourceLocation entry) {
+            public Ticket { if (entry == null) throw new IllegalArgumentException(); }
+            public static Ticket from(ItemStack stack) { return null; }
+        }
+    """.trimIndent()
+    private val inventoryMenu = """
+        package example.inventory;
+        import example.cards.*;
+        import $name;
+        import net.minecraft.world.*;
+        import net.minecraft.world.inventory.*;
+        import net.minecraft.world.item.*;
+        public abstract class Rack extends AbstractContainerMenu {
+            private final Container slotsView = new SimpleContainer(4);
+            Rack() { super(null, 0); }
+            abstract int count(Item item);
+            int update(boolean canEdit) {
+                var entry = slotsView.getItem(2);
+                var ticket = Ticket.from(entry);
+                var cell = slotsView.getItem(3);
+                if (canEdit) ticket = new Ticket(0, BuiltInRegistries.BLOCK.getKey(((BlockItem) cell.getItem()).getBlock()));
+                int total = ticket == null ? 0 : count(BuiltInRegistries.BLOCK.get(ticket.entry()).asItem());
+                if (ticket != null && cell.is(BuiltInRegistries.BLOCK.get(ticket.entry()).asItem())) total += cell.getCount();
+                return total;
+            }
+        }
+    """.trimIndent()
+
+    private fun inventoryTrial(
+        code: String = inventoryMenu, record: String? = bagRecord, other: String? = null, migrate: Boolean = false,
+    ) {
+        val file = main.resolve("inventory/Rack.java")
+        val ticket = main.resolve("cards/Ticket.java")
+        val input = linkedMapOf(file to code)
+        if (record != null) input[ticket] = record
+        if (other != null) input[peer] = other
+        put(input)
+        val plan = Forge1192RegistryOwners.analyze(root)
+        input.unchanged()
+        assertEquals(plan, Forge1192RegistryOwners.apply(root))
+        if (!migrate) {
+            assertTrue(plan.refusals.isNotEmpty() || plan.errors.isNotEmpty(), plan.toString())
+            assertTrue(plan.changes.isEmpty())
+            input.unchanged()
+            return
+        }
+        assertTrue(plan.refusals.isEmpty() && plan.errors.isEmpty(), plan.toString())
+        assertEquals(3, plan.changes.size)
+        assertTrue(plan.changes.all { it.ruleId == scoped })
+        val expected = code.replace("import $name;", "import net.minecraft.core.Registry;")
+            .replace("BuiltInRegistries.BLOCK", "Registry.BLOCK")
+        input[file] = expected
+        input.unchanged()
+        val again = Forge1192RegistryOwners.apply(root)
+        assertTrue(again.changes.isEmpty() && again.errors.isEmpty() && again.refusals.isEmpty())
+        input.unchanged()
+    }
+
+    @Test fun inventoryKeysRetainCastSlotReadAndBothShortCircuits() = inventoryTrial(migrate = true)
+
+    @Test fun nestedConditionalUsesInlineInputAndKeepsComments() {
+        val nested = inventoryMenu.replace("Ticket.from(entry)", "Ticket.from(slotsView.getItem(2))")
+            .replace("var entry", "if (canEdit) { var entry")
+            .replace("return total;", "return total; } return -1;")
+            .replace("count(BuiltIn", "count(/* after guard */ BuiltIn")
+            .replace("\n", "\r\n")
+        inventoryTrial(nested, migrate = true)
+    }
+
+    @Test fun dispatchOnAnAnonymousStorageImplementationStaysInPlace() {
+        val nested = inventoryMenu.replace("new SimpleContainer(4);",
+            "new SimpleContainer(4) { @Override public void setChanged() { super.setChanged(); } };")
+        inventoryTrial(nested, other = "package different; class Ticket {}", migrate = true)
+    }
+
+    @Test fun missingRecordDoesNotPermitPartialKeyRebinding() = inventoryTrial(record = null)
+
+    @Test fun overloadedFactoryOrConstructorCannotSelectTheRecordComponent() {
+        inventoryTrial(record = bagRecord.replace("public Ticket {", "public static Ticket from(Object value) { return null; } public Ticket {"))
+        inventoryTrial(record = bagRecord.replace("public Ticket {", "public Ticket(long n, ResourceLocation id) { this(0, id); } public Ticket {"))
+    }
+
+    @Test fun onlyAnExplicitNativeResourceLocationAccessorSelectsTheDefaultRegistry() {
+        inventoryTrial(record = bagRecord.replace("ResourceLocation entry", "net.minecraft.resources.ResourceKey<?> entry"))
+        inventoryTrial(record = bagRecord.replace("ResourceLocation entry", "Object entry"))
+        inventoryTrial(record = bagRecord.replace("public Ticket {", "public ResourceLocation entry() { return entry; } public Ticket {"))
+        inventoryTrial(record = bagRecord.replace("import $keyType;", "import other.ResourceLocation;"))
+    }
+
+    @Test fun noMethodNameGuessingForAChangedLookupOrForAnAlternateCast() {
+        inventoryTrial(inventoryMenu.replaceFirst("ticket.entry()", "ticket.other()"))
+        inventoryTrial(inventoryMenu.replaceFirst("cell.getItem()", "cell.copy().getItem()"))
+        inventoryTrial(inventoryMenu.replaceFirst("ticket.entry()", "null"))
+        inventoryTrial(inventoryMenu.replace("getKey(", "getKeyOrThrow("))
+    }
+
+    @Test fun everyReaderMustUseAnEarlierLocalFromTheSameDirectBlock() {
+        inventoryTrial(inventoryMenu.replace("var cell = slotsView.getItem(3);", "var cell = entry.copy();"))
+        inventoryTrial(inventoryMenu.replace("Ticket.from(entry)", "Ticket.from(elsewhere())"))
+        inventoryTrial(inventoryMenu.replace("var entry", "var key = entry; var entry").replace("Ticket.from(entry)", "Ticket.from(key)"))
+        inventoryTrial(inventoryMenu.replace("var cell = slotsView.getItem(3);", "if (canEdit) { var cell = slotsView.getItem(3); }"))
+    }
+
+    @Test fun rejectShadowedSlotsAndStaticTypeDisguises() {
+        inventoryTrial(inventoryMenu.replace("boolean canEdit", "boolean canEdit, Container slotsView"))
+        inventoryTrial(inventoryMenu.replace("boolean canEdit", "boolean canEdit, Object Ticket"))
+        inventoryTrial(inventoryMenu.replace("Container slotsView", "Other slotsView"))
+        inventoryTrial(inventoryMenu.replace("final Container", "Container"))
+    }
+
+    @Test fun notAnOpenWorldWildcardProof() {
+        inventoryTrial(inventoryMenu.replace("import example.cards.*;", "import example.cards.*; import alternate.*;"))
+        inventoryTrial(inventoryMenu.replace("import example.cards.*;", "import example.cards.*; import other.BlockItem;"))
+        inventoryTrial(inventoryMenu.replace("import example.cards.*;", "import example.cards.*; import static other.Values.*;"))
+    }
+
+    @Test fun packageSelectorsAndNativeNamesCannotBeReplacedByPeers() {
+        for (src in listOf(
+            "package example; class cards {}", "package example.inventory; class Registry {}",
+            "package example.cards; class BlockItem {}", "package example.inventory; class AbstractContainerMenu {}",
+            "package net.minecraft.world; class Container {}", "package net.minecraft.world.item; class Ticket {}",
+            "package net.minecraft.resources; class ResourceLocation {}", "package example.cards; class Ticket {}",
+        )) inventoryTrial(other = src)
+    }
+
+    @Test fun sameNameCandidatesInImplicitAndTargetOnlyNamespacesStayHeld() {
+        for (name in listOf("Wearable", "Item", "Thread", "LOGGER")) {
+            inventoryTrial(inventoryMenu.replace("Ticket", name), bagRecord.replace("Ticket", name))
+        }
+    }
+
+    @Test fun refuseDeferredReadersAndAlternateOperators() {
+        inventoryTrial(inventoryMenu.replace("int total = ", "java.util.function.IntSupplier later = () -> ")
+            .replace("if (ticket !=", "int total = later.getAsInt(); if (ticket !="))
+        inventoryTrial(inventoryMenu.replace("ticket != null &&", "ticket == null ||"))
+        inventoryTrial(inventoryMenu.replace("ticket == null ?", "ticket != null ?"))
+    }
+
+    @Test fun genericAndMixinMenuOwnersStayOut() {
+        inventoryTrial(inventoryMenu.replace("class Rack", "class Rack<T>"))
+        inventoryTrial(inventoryMenu.replace("public abstract", "@Mixin public abstract"))
+        inventoryTrial(inventoryMenu.replace("extends AbstractContainerMenu", "extends AbstractContainerMenu implements Alias"))
+    }
+
+    @Test fun editingTheRecordCallDoesNotMakeAnUnrelatedBlockReadSafe() {
+        inventoryTrial(inventoryMenu.replace("return total;", "return BuiltInRegistries.BLOCK.size() + total;"))
+        inventoryTrial(inventoryMenu.replace("ticket = new Ticket(0,", "ticket = new Ticket(0, other(")
+            .replace("getBlock()));", "getBlock())));"))
+    }
+
+    @Test fun directRecordArgumentNeedsTheRightComponentAndSingleEvaluation() {
+        inventoryTrial(record = bagRecord.replace("int amount, ResourceLocation entry", "ResourceLocation entry, int amount"))
+        inventoryTrial(record = bagRecord.replace("int amount", "ResourceLocation amount"))
+        inventoryTrial(inventoryMenu.replace("getItem(2)", "getItem(nextSlot())"))
+    }
+
+    private val module get() = root.resolve("src/companions/separate-build")
+
+    private fun witness(
+        at: Path = module,
+        java: String = "package unrelated; class Token {}",
+    ) = linkedMapOf(
+        at.resolve("settings.gradle") to "rootProject.name = 'independent'\n",
+        at.resolve("build.gradle") to "// This build must never run.\n",
+        at.resolve("src/main/java/other/Token.java") to java,
+    )
+
+    private fun withWitness(
+        input: Map<Path, String>, record: String? = bagRecord, accept: Boolean = false,
+    ) {
+        put(input)
+        inventoryTrial(record = record, migrate = accept)
+        input.unchanged()
+    }
+
+    @Test fun nestedSourcesCanWitnessButAreNeverRewriteTargets() {
+        val subject = "package other; import $name; class Token { Object get() { return BuiltInRegistries.BLOCK; } }"
+        withWitness(witness(java = subject), accept = true)
+    }
+
+    @Test fun disjointBuildRootsAndExtraTestSourcesAreBothChecked() {
+        val sources = witness() + witness(root.resolve("src/aux"), "package another; class Ticket {}") +
+            (module.resolve("src/check/java/support/Also.java") to "package example.cards; class Also {}")
+        withWitness(sources, accept = true)
+    }
+
+    @Test fun nestedDuplicateRecordAndSiblingImportPrefixAreAmbiguous() {
+        withWitness(witness(java = bagRecord))
+        withWitness(witness(java = "package example; class cards {}"))
+    }
+
+    @Test fun nestedSDKShadowCountsEvenAtAnUnrelatedJavaPath() {
+        withWitness(witness(java = "package net.minecraft.resources; class ResourceLocation {}"))
+        withWitness(witness(java = "package net.minecraft.world.inventory; class AbstractContainerMenu {}"))
+    }
+
+    @Test fun nestedModuleCannotSupplyTheMissingMainRecord() {
+        withWitness(witness(java = bagRecord), record = null)
+    }
+
+    @Test fun settingsWithoutTheSiblingBuildStayClosed() {
+        val build = module.resolve("build.gradle")
+        val sources = witness()
+        // Path is Iterable<Path>; subtracting it from a map can remove components instead of this key.
+        assertNotNull(sources.remove(build))
+        assertEquals(2, sources.size)
+        assertFalse(build.exists())
+        withWitness(sources)
+        assertTrue(module.resolve("settings.gradle").isRegularFile())
+        assertFalse(build.exists())
+    }
+
+    @Test fun overlappingBuildsStayClosed() {
+        val inner = module.resolve("nested")
+        val sources = witness() + witness(inner)
+        assertEquals(6, sources.size)
+        withWitness(sources)
+        for (base in listOf(module, inner)) {
+            assertTrue(base.resolve("settings.gradle").isRegularFile())
+            assertTrue(base.resolve("build.gradle").isRegularFile())
+        }
+    }
+
+    @Test fun externalClassesAndUnverifiedWrappersRemainOutOfScope() {
+        val jar = module.resolve("gradle/wrapper/gradle-wrapper.jar")
+        withWitness(witness() + (jar to "not an authenticated wrapper"))
+        jar.deleteExisting()
+        withWitness(witness() + (module.resolve("src/main/java/other/Token.class") to "binary"))
+    }
+
+    @Test fun malformedNestedJavaAndNonJavaInputsStayOut() {
+        withWitness(witness(java = "package other; class Token {"))
+        withWitness(witness() + (module.resolve("src/other/kotlin/code/Other.kt") to "package code\nclass Other"))
+    }
+
+    @Test fun failedMenuProofCannotCommitOtherPlannedUnits() {
+        val input = witness(java = "package example.cards; class BlockItem {}") +
+            (main.resolve("cards/Ticket.java") to bagRecord) +
+            (main.resolve("inventory/Rack.java") to inventoryMenu) + (main.resolve("A.java") to status)
+        put(input)
+        val plan = Forge1192RegistryOwners.analyze(root)
+        assertTrue(plan.refusals.isNotEmpty() && plan.changes.isEmpty(), plan.toString())
+        assertEquals(plan, Forge1192RegistryOwners.apply(root))
+        input.unchanged()
+    }
+
+    @Test fun unrelatedReadersCannotOptIntoNestedBuildsOnTheirOwn() {
+        val input = witness() + (main.resolve("Status.java") to status)
+        put(input)
+        val plan = Forge1192RegistryOwners.analyze(root)
+        assertTrue(plan.refusals.isNotEmpty() && plan.changes.isEmpty(), plan.toString())
+        assertEquals(plan, Forge1192RegistryOwners.apply(root))
+        input.unchanged()
+    }
+
+    private fun mixedMenu(pkg: String) {
+        val other = main.parent.resolve("$pkg/Status.java")
+        val input = witness() + (main.resolve("cards/Ticket.java") to bagRecord) +
+            (main.resolve("inventory/Rack.java") to inventoryMenu) +
+            (other to status.replace("package example;", "package $pkg;"))
+        put(input)
+        val result = Forge1192RegistryOwners.analyze(root)
+        assertTrue(result.errors.isEmpty() && result.changes.isEmpty(), result.toString())
+        assertEquals("A nested Java witness only proves a complete inventory transaction",
+            result.refusals.single().reason)
+        input.unchanged()
+        assertEquals(result, Forge1192RegistryOwners.apply(root))
+        input.unchanged()
+    }
+
+    @Test fun nestedMenuCannotUnlockAnEarlierUnrelatedRead() = mixedMenu("audit")
+    @Test fun nestedMenuCannotUnlockALaterUnrelatedRead() = mixedMenu("unrelated")
 }
