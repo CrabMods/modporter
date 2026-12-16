@@ -8,6 +8,8 @@ import com.github.javaparser.ast.ImportDeclaration
 import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.body.CallableDeclaration
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.FieldDeclaration
+import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
@@ -22,6 +24,7 @@ import com.github.javaparser.ast.expr.SimpleName
 import com.github.javaparser.ast.expr.TypePatternExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.BlockStmt
+import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.stmt.IfStmt
 import com.github.javaparser.ast.type.TypeParameter
@@ -289,6 +292,67 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
         return true
     }
 
+    /**
+     * Retain a single shared private title and the exact stock provider slot.
+     * Nothing about event delivery, networking, or constructor/lambda order changes.
+     */
+    private fun privateMenuTitle(
+        unit: CompilationUnit, source: String, api: Api, created: ObjectCreationExpr,
+        declaredOwners: () -> Set<String>?,
+    ): ClassOrInterfaceType? {
+        if (supported != null || noticeAuthority != null || api.simpleName != "TranslatableComponent" ||
+            created.arguments.size != 1 || created.anonymousClassBody.isPresent || created.scope.isPresent ||
+            created.typeArguments.isPresent || created.type.typeArguments.isPresent ||
+            unit.imports.any { it.isAsterisk } ||
+            unit.findAll(TypeDeclaration::class.java).size != 1 ||
+            !ForgeJavaLexicalLayout.stableEscapeLayout(source, unit)) return null
+        val roles = declaredOwners()?.mapTo(mutableSetOf()) { it.javaLookupKey() } ?: return null
+        val provider = "net.minecraft.world.SimpleMenuProvider"
+        val player = "net.minecraft.world.entity.player.Player"
+        val stock = setOf(api.sourceType, component, "$chatPackage.MutableComponent", "$chatPackage.contents.TranslatableContents",
+            provider, player, "net.minecraft.world.MenuProvider", "net.minecraft.world.inventory.MenuConstructor")
+        if (stock.any { sourceOwnsQualifiedType(roles, it) }) return null
+        for (qualified in listOf(api.sourceType, provider, player)) {
+            val root = qualified.substringAfterLast('.')
+            val imp = unit.imports.singleOrNull { it.name.identifier.javaLookupKey() == root } ?: return null
+            if (imp.isStatic || imp.nameAsString != qualified || !unambiguousRoot(unit, source, roles, root, false)) return null
+        }
+        val owner = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
+        if (owner.isInterface || owner.extendedTypes.isNotEmpty() || owner.implementedTypes.isNotEmpty()) return null
+        val variable = created.parentNode.orElse(null) as? VariableDeclarator ?: return null
+        val field = variable.parentNode.orElse(null) as? FieldDeclaration ?: return null
+        val type = variable.type as? ClassOrInterfaceType ?: return null
+        if (!field.isPrivate || !field.isStatic || !field.isFinal || field.isVolatile ||
+            field.annotations.isNotEmpty() || field.variables.singleOrNull() !== variable ||
+            field.parentNode.orElse(null) !== owner || variable.initializer.orElse(null) !== created ||
+            type.nameWithScope != api.simpleName || type.typeArguments.isPresent || type.annotations.isNotEmpty()) return null
+        val name = variable.nameAsString.javaLookupKey()
+        val references = unit.findAll(SimpleName::class.java).filter { it.identifier.javaLookupKey() == name }
+        if (references.size != 2) return null
+        val ref = references.singleOrNull { it !== variable.name }?.parentNode?.orElse(null) as? NameExpr ?: return null
+        val make = ref.parentNode.orElse(null) as? ObjectCreationExpr ?: return null
+        if (make.scope.isPresent || make.anonymousClassBody.isPresent || make.typeArguments.isPresent ||
+            make.type.nameWithScope != "SimpleMenuProvider" || make.type.typeArguments.isPresent ||
+            make.arguments.size != 2 || make.arguments[0] !is LambdaExpr || make.arguments[1] !== ref) return null
+        val open = make.parentNode.orElse(null) as? MethodCallExpr ?: return null
+        if (open.nameAsString != "openMenu" || open.arguments.singleOrNull() !== make || open.typeArguments.isPresent) return null
+        val receiver = open.scope.orElse(null) as? NameExpr ?: return null
+        val method = open.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return null
+        if (method.parentNode.orElse(null) !== owner ||
+            method.parameters.singleOrNull { it.nameAsString == receiver.nameAsString }?.takeIf { !it.isVarArgs }
+                ?.type?.toString() != "Player" || method.body.isEmpty) return null
+        val body = method.body.orElseThrow()
+        var ancestor = open.parentNode.orElse(null)
+        while (ancestor != null && ancestor !== body) {
+            if (ancestor is LambdaExpr || ancestor is TypeDeclaration<*> ||
+                ancestor is ObjectCreationExpr && ancestor.anonymousClassBody.isPresent) return null
+            ancestor = ancestor.parentNode.orElse(null)
+        }
+        if (ancestor !== body || body.findAll(VariableDeclarator::class.java).any { it.nameAsString == receiver.nameAsString } ||
+            body.findAll(Parameter::class.java).any { it.nameAsString == receiver.nameAsString }) return null
+        return type
+    }
+
     private fun plan(
         file: Path, source: String, sourceRoot: Path, parser: JavaParser, ancestry: SourceClassAncestry?,
         declaredOwners: () -> Set<String>?,
@@ -334,7 +398,18 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
         var wildcardSites = emptyList<ObjectCreationExpr>()
         for (api in active) {
             val calls = unit.findAll(ObjectCreationExpr::class.java).filter { it.type.nameAsString == api.simpleName }
-            val acceptedNames = calls.map { it.type.name }
+            val privateTitle = calls.singleOrNull()?.let { privateMenuTitle(unit, source, api, it, declaredOwners) }
+            val acceptedNames = calls.map { it.type.name } + listOfNotNull(privateTitle?.name)
+            if (privateTitle != null) {
+                val range = privateTitle.range.orElseThrow()
+                val start = source.offset(range.begin)
+                val end = source.offset(range.end) + 1
+                val before = source.substring(start, end)
+                if (before != api.simpleName) refuse("unsupported private title type spelling")
+                factories += Edit(start, end, "Component")
+                receipts += Change(file, range.begin.line, "Preserve the private shared menu title", before, "Component",
+                    Confidence.HIGH, api.rule)
+            }
             if (calls.isEmpty() || allNames.any { n ->
                     n.identifier == api.simpleName && acceptedNames.none { it === n }
                 }) refuse("legacy chat concrete type is used outside a constructor")
