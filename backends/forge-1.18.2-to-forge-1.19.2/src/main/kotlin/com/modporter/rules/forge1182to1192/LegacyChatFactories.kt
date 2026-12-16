@@ -298,7 +298,7 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
      */
     private fun privateMenuTitle(
         unit: CompilationUnit, source: String, api: Api, created: ObjectCreationExpr,
-        declaredOwners: () -> Set<String>?,
+        declaredOwners: () -> Set<String>?, sourceRoot: Path, parser: JavaParser,
     ): ClassOrInterfaceType? {
         if (supported != null || noticeAuthority != null || api.simpleName != "TranslatableComponent" ||
             created.arguments.size != 1 || created.anonymousClassBody.isPresent || created.scope.isPresent ||
@@ -318,7 +318,10 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
             if (imp.isStatic || imp.nameAsString != qualified || !unambiguousRoot(unit, source, roles, root, false)) return null
         }
         val owner = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
-        if (owner.isInterface || owner.extendedTypes.isNotEmpty() || owner.implementedTypes.isNotEmpty()) return null
+        if (owner.isInterface || owner.implementedTypes.isNotEmpty()) return null
+        if (owner.extendedTypes.isNotEmpty() && !closedMenuTitleAncestors(
+                unit, owner, sourceRoot, parser, setOf("Component", api.simpleName, "SimpleMenuProvider", "Player")
+            )) return null
         val variable = created.parentNode.orElse(null) as? VariableDeclarator ?: return null
         val field = variable.parentNode.orElse(null) as? FieldDeclaration ?: return null
         val type = variable.type as? ClassOrInterfaceType ?: return null
@@ -351,6 +354,55 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
         if (ancestor !== body || body.findAll(VariableDeclarator::class.java).any { it.nameAsString == receiver.nameAsString } ||
             body.findAll(Parameter::class.java).any { it.nameAsString == receiver.nameAsString }) return null
         return type
+    }
+
+    /**
+     * Resolve only an authored class chain in the canonical main Java tree.
+     * Explicit SDK or dependency ancestors intentionally do not terminate it.
+     */
+    private fun closedMenuTitleAncestors(
+        start: CompilationUnit, leaf: ClassOrInterfaceDeclaration, root: Path, parser: JavaParser,
+        blockedNames: Set<String>,
+    ): Boolean {
+        val project = root.parent?.parent?.parent ?: return false
+        val counts = mutableMapOf<String, Int>()
+        if (sourceDeclaredOwnersWithCounts(project, root, counts) == null) return false
+        val seen = mutableSetOf<String>()
+        var unit = start
+        var current = leaf
+        while (true) {
+            if (current.isInterface || current.implementedTypes.isNotEmpty() || current.annotations.isNotEmpty() ||
+                unit.imports.any { it.isAsterisk }) return false
+            if (current.extendedTypes.isEmpty()) return true
+            val parent = current.extendedTypes.singleOrNull() ?: return false
+            if (parent.scope.isPresent || parent.annotations.isNotEmpty()) return false
+            val simple = parent.nameAsString
+            if (!Regex("[A-Za-z_$][A-Za-z0-9_$]*").matches(simple)) return false
+            val imports = unit.imports.filter { it.name.identifier.javaLookupKey() == simple.javaLookupKey() }
+            if (imports.size > 1 || imports.any { it.isStatic || it.isAsterisk }) return false
+            val pkg = unit.packageDeclaration.orElse(null)?.nameAsString ?: return false
+            val qualified = imports.singleOrNull()?.nameAsString ?: "$pkg.$simple"
+            if (counts[qualified.javaLookupKey()] != 1 || !seen.add(qualified) || seen.size > 32) return false
+            val parts = qualified.split('.')
+            if (parts.size < 2 || parts.last() != simple ||
+                parts.any { !Regex("[A-Za-z_$][A-Za-z0-9_$]*").matches(it) }) return false
+            var file = root
+            for (part in parts.dropLast(1) + "$simple.java") {
+                file = file.resolve(part)
+                if (Files.isSymbolicLink(file)) return false
+            }
+            if (!Files.isRegularFile(file, NOFOLLOW_LINKS) || Files.size(file) > 262_144) return false
+            val bytes = Files.readString(file)
+            val result = parser.parse(bytes)
+            unit = result.result.orElse(null) ?: return false
+            if (!result.isSuccessful || !ForgeJavaLexicalLayout.stableEscapeLayout(bytes, unit) ||
+                unit.packageDeclaration.orElse(null)?.nameAsString != parts.dropLast(1).joinToString(".")) return false
+            current = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
+            if (current.nameAsString != simple || current.members.any { it is TypeDeclaration<*> &&
+                    it.nameAsString.javaLookupKey() in blockedNames } ||
+                current.fields.any { field -> field.variables.any { it.nameAsString.javaLookupKey() in blockedNames } })
+                return false
+        }
     }
 
     private fun plan(
@@ -398,7 +450,7 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
         var wildcardSites = emptyList<ObjectCreationExpr>()
         for (api in active) {
             val calls = unit.findAll(ObjectCreationExpr::class.java).filter { it.type.nameAsString == api.simpleName }
-            val privateTitle = calls.singleOrNull()?.let { privateMenuTitle(unit, source, api, it, declaredOwners) }
+            val privateTitle = calls.singleOrNull()?.let { privateMenuTitle(unit, source, api, it, declaredOwners, sourceRoot, parser) }
             val acceptedNames = calls.map { it.type.name } + listOfNotNull(privateTitle?.name)
             if (privateTitle != null) {
                 val range = privateTitle.range.orElseThrow()

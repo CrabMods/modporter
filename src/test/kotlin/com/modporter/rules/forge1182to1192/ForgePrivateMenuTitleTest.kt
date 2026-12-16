@@ -72,4 +72,35 @@ class ForgePrivateMenuTitleTest {
             "package net.minecraft.world; public class SimpleMenuProvider {}")
     @Test fun observedStyleOrArgsAreOutsideThisSlice() = check(false, original.replace(
         "\"container.orchard.panel\")", "\"container.orchard.panel\", 17)"))
+
+    private val inherited = original.replace("public class Panel", "public class Panel extends Base")
+    private val base = "src/main/java/orchard/Base.java"
+
+    @Test fun ownedPlainParentKeepsOnePrivateTitle() =
+        check(true, inherited, extra = base to "package orchard; public class Base { protected Object unrelated; }")
+
+    @Test fun ownedMultiHopChainExcludesAnInheritedComponentValue() {
+        put("src/main/java/orchard/root/Grand.java", "package orchard.root; public class Grand { protected int count; }")
+        check(true, inherited, extra = base to "package orchard; import orchard.root.Grand; public class Base extends Grand {}")
+    }
+
+    @Test fun inheritedFactoryFieldCannotShadowTheNewFactoryQualifier() =
+        check(false, inherited, extra = base to "package orchard; public class Base { protected static Object Component; }")
+
+    @Test fun inheritedOldMemberTypeAlsoBlocksLegacyConstructorResolution() =
+        check(false, inherited, extra = base to "package orchard; public class Base { public static class TranslatableComponent {} }")
+
+    @Test fun unmanagedAncestorDoesNotBecomeAnAssumedRoot() =
+        check(false, inherited, extra = base to "package orchard; import external.Third; public class Base extends Third {}")
+
+    @Test fun generatedDuplicateAncestorStaysHeld() {
+        put("src/generated/java/orchard/Base.java", "package orchard; public class Base {}")
+        check(false, inherited, extra = base to "package orchard; public class Base {}")
+    }
+
+    @Test fun inheritedInterfaceCannotHideAFieldOrMemberType() {
+        put("src/main/java/orchard/Side.java", "package orchard; public interface Side {}")
+        check(false, inherited, extra = base to "package orchard; public class Base implements Side {}")
+    }
+
 }
