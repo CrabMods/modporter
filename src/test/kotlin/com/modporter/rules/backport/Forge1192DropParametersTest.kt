@@ -438,4 +438,155 @@ class Forge1192DropParametersTest {
         assertEquals(expected(text), first.readText())
         assertEquals(creation.replace("Warehouse", "Dropper").replace("LootParams", "LootContext"), second.readText())
     }
+
+    private val actorRead = "Entity source = request.getOptionalParameter(LootContextParams.THIS_ENTITY);"
+    private val entityImport = "import net.minecraft.world.entity.Entity;"
+    private val stockImport = "import net.minecraft.world.level.block.EntityBlock;"
+    private val horizontal = text.replace("BaseEntityBlock", "HorizontalDirectionalBlock")
+        .replace(api, "$stockImport\n$entityImport\n$api")
+        .replace(read, "$actorRead\n        if (source != null) return List.of();\n        $read")
+    private val parent = "extends HorizontalDirectionalBlock"
+    private val installed = horizontal.replace(parent, "$parent implements EntityBlock, example.trait.Nameplate")
+    private val module = "src/main/java/example/trait/Nameplate.java"
+
+    private fun contract(body: String, suffix: String = "") =
+        "package example.trait; public interface Nameplate$suffix { $body }"
+
+    @Test fun preserveBothOptionalLookupsAndNativeSuperOnDirectHorizontalBlock() {
+        assertEquals(expected(horizontal), planned(horizontal, 2))
+    }
+
+    @Test fun actorReadHasItsOwnValueTypeOnLegacyHosts() {
+        val code = text.replace(api, "$entityImport\n$api").replace(read, "$actorRead\n$read")
+        assertEquals(expected(code), planned(code, 2))
+    }
+
+    @Test fun twoDistinctReadsOfTheActorStayDistinct() {
+        val code = horizontal.replace(actorRead, actorRead + "\n" + actorRead.replace("source", "second"))
+        assertEquals(expected(code), planned(code, 2))
+    }
+
+    @Test fun aDirectStockInterfaceDoesNotMaskTheBuilder() {
+        val code = horizontal.replace(parent, "$parent implements EntityBlock")
+        assertEquals(expected(code), planned(code, 2))
+    }
+
+    @Test fun unrelatedNestedRecordsInAProjectInterfaceDoNotRebindTheLegacyType() {
+        val member = contract("record Location(int x, int z) {} Location origin(); static int size(){ return 1; }")
+        val file = put(module, member)
+        assertEquals(expected(installed), planned(installed, 2))
+        assertEquals(member, file.readText())
+    }
+
+    @Test fun explicitInterfaceImportsUseTheSameClosedProjectWitness() {
+        put(module, contract("int channel();"))
+        val code = installed.replace("example.trait.Nameplate", "Nameplate")
+            .replace(api, "import example.trait.Nameplate;\n$api")
+        assertEquals(expected(code), planned(code, 2))
+    }
+
+    @Test fun preserveAnUnrelatedMemberEnumWithoutReformatting() {
+        put(module, contract("int channel();"))
+        val code = installed.replace("@Override public", "public enum Kind { FIRST, SECOND }\n    @Override public")
+        assertEquals(expected(code), planned(code, 2))
+    }
+
+    @Test fun anInheritedNestedTypeBeatsTheNewImport() {
+        put(module, contract("class LootContext { public static class Builder {} }"))
+        holds(installed)
+    }
+
+    @Test fun anInterfaceCanReplaceTheOriginalQualifierToo() {
+        put(module, contract("class LootParams { public static class Builder {} }"))
+        holds(installed)
+    }
+
+    @Test fun inheritedKeyFieldsDoNotBecomeSdkReads() {
+        put(module, contract("int LootContextParams = 2;"))
+        holds(installed)
+    }
+
+    @Test fun inheritedRecordNamesCannotReplaceTheActor() {
+        put(module, contract("record Entity(int value) {}"))
+        holds(installed)
+    }
+
+    @Test fun unknownContractsAreNotInferredFromTheirPackage() {
+        holds(installed)
+    }
+
+    @Test fun doNotAssumeTheMembersOfAnExtendedInterface() {
+        put(module, contract("int channel();", " extends java.lang.Runnable"))
+        holds(installed)
+    }
+
+    @Test fun projectDefaultOverloadIsNotAClosedCallbackFamily() {
+        put(module, contract("default int getDrops(int level) { return level; }"))
+        holds(installed)
+    }
+
+    @Test fun genericInterfaceInstantiationNeedsAnotherProof() {
+        put(module, contract("T id();", "<T>"))
+        holds(installed.replace("trait.Nameplate", "trait.Nameplate<Integer>"))
+    }
+
+    @Test fun testOnlyDeclarationsCannotProveAMainInterface() {
+        put(module.replace("/main/", "/test/"), contract("int channel();"))
+        holds(installed)
+    }
+
+    @Test fun duplicateInterfaceEvenWithAnotherFilenameIsNotUnique() {
+        put(module, contract("int channel();"))
+        put("src/generated/java/other/Hidden.java", contract("class LootContext {}"))
+        holds(installed)
+    }
+
+    @Test fun aTypeCanShadowTheFirstSegmentOfAQualifiedInterface() {
+        put(module, contract("int channel();"))
+        put("src/main/java/sample/example.java", "package sample; class example {}")
+        holds(installed)
+    }
+
+    @Test fun anInterfaceMixinCanChangeTheContract() {
+        put(module, contract("int channel();"))
+        put("src/test/java/other/Config.java", "package other; @Mixin(example.trait.Nameplate.class) class Config {}")
+        holds(installed)
+    }
+
+    @Test fun aProjectHorizontalBlockWithTheNativePackageIsNotNative() {
+        put("src/test/java/peer/Redirect.java", "package net.minecraft.world.level.block; class HorizontalDirectionalBlock {}")
+        holds(horizontal)
+    }
+
+    @Test fun anEnumOfTheLegacyNameCannotBeIgnored() {
+        holds(horizontal.replace("@Override public", "enum LootContext { OTHER } @Override public"))
+    }
+
+    @Test fun anEnumConstantWithItsOwnClassIsOutsideTheShell() {
+        holds(horizontal.replace("@Override public", "enum Kind { OTHER { int code(){return 1;} } } @Override public"))
+    }
+
+    @Test fun doNotUseARequiredActorReadInPlaceOfTheNullableRead() {
+        holds(horizontal.replace(actorRead, actorRead.replace("getOptionalParameter", "getParameter")))
+    }
+
+    @Test fun inferredActorTypesAreOutsideTheProof() {
+        holds(horizontal.replace(actorRead, actorRead.replace("Entity source", "var source")))
+    }
+
+    @Test fun aProjectEntityIsNotTheNativeActor() {
+        holds(horizontal.replace(entityImport, "import example.actor.Entity;"))
+    }
+
+    @Test fun doNotRouteOtherEntityKeysBySharedErasure() {
+        holds(horizontal.replace("THIS_ENTITY", "KILLER_ENTITY"))
+    }
+
+    @Test fun explicitActorGetterTypeArgumentsNeedASeparateProof() {
+        holds(horizontal.replace(actorRead, actorRead.replace("request.", "request.<Entity>")))
+    }
+
+    @Test fun aBuilderCannotBeSharedEvenAfterAProvenRead() {
+        holds(horizontal.replace(actorRead, "$actorRead Object extra = request;"))
+    }
 }
