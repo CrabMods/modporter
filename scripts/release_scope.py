@@ -35,6 +35,13 @@ def key(edge):
     return edge["from"], edge["to"]
 
 
+def version_only(before, after):
+    """A root version bump changes archive names, not migration semantics."""
+    version = re.compile(r'^version = "[0-9]+[.][0-9]+[.][0-9]+"$', re.MULTILINE)
+    return (before != after and len(version.findall(before)) == len(version.findall(after)) == 1
+            and version.sub("", before) == version.sub("", after))
+
+
 def select(base, head, reviewed=None, *, catalog=None, previous=None):
     """Unknown shared production changes invalidate all active routes."""
     for commit in (base, head):
@@ -59,6 +66,9 @@ def select(base, head, reviewed=None, *, catalog=None, previous=None):
                 or any(profiles[p] != old_profiles.get(p) for p in key(edge))}
     shared = paths - {ROUTES, PACKS, PROFILES}
     for path in sorted(shared):
+        if path == "build.gradle.kts" and version_only(
+                git("show", f"{base}:{path}"), git("show", f"{head}:{path}")):
+            continue
         if path.startswith(("backends/", "shared/")):
             bits = path.split("/")
             owners = catalog.routes_for(path) if catalog else set()

@@ -1,0 +1,127 @@
+import io
+import json
+import sys
+import unittest
+import zipfile
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+import check_components as checks
+import ci_scope as ci
+import components
+import release_scope as release
+
+
+class ScopeTest(unittest.TestCase):
+    def test_validation_and_smoke_do_not_launch_unrelated_games(self):
+        catalog = components.load(ROOT)
+        route = "forge-1.16.5-to-forge-1.18.2"
+        for path in ["scripts/run_forge1182_world.py", "scripts/verify_forge1182_world.py",
+                     "scripts/forge1182_probe/mod/Probe.java", "scripts/forge1182_case_stage.py"]:
+            plan = checks.plan([path], catalog)
+            self.assertEqual(checks.native_routes(plan), [route])
+            self.assertEqual(plan["scans"], ["forge1182"])
+            self.assertEqual(plan["tasks"], [])
+            self.assertIn("test_forge1182_world.py", plan["python"])
+            self.assertTrue(ci.unchanged_package([path]))
+        downstream = "neoforge-1.21.1-to-neoforge-26.1.2"
+        plan = checks.plan([f"backends/{downstream}/src/main/kotlin/Change.kt"], catalog)
+        self.assertEqual(len(plan["smoke"]), 2)
+        self.assertEqual(checks.native_routes(plan), [downstream])
+        gate = checks.plan(["scripts/standalone_release_gate.py"], catalog)
+        self.assertEqual(gate["tasks"], [])
+        self.assertEqual(checks.native_routes(gate), [])
+        self.assertIn("test_legacy_rule_scope.py", gate["python"])
+
+    def test_only_a_version_bump_skips_migration(self):
+        old = 'version = "0.5.8"\nplugins {}\n'
+        new = old.replace("0.5.8", "0.5.9")
+        self.assertTrue(release.version_only(old, new))
+        self.assertFalse(release.version_only(old, new + "apply(plugin)\n"))
+        self.assertFalse(release.version_only(old, 'plugins {}\n'))
+        self.assertFalse(release.version_only(old, old))
+        self.assertFalse(ci.unchanged_package(["build.gradle.kts"]))
+
+    def test_package_requires_explicitly_non_production_changes(self):
+        self.assertTrue(ci.unchanged_package(["README.md", "docs/tested-mods.json",
+                                              "backends/demo/src/test/Test.kt",
+                                              "scripts/standalone_release_gate.py"]))
+        for path in ["scripts/components.py", "scripts/component_distribution.py", "LICENSE",
+                     "shared/compat/src/main/Template.kt", "backends/demo/component.json",
+                     "backends/demo/validation/embedded.ps1", "engine/src/main/Service.kt", "unknown"]:
+            self.assertFalse(ci.unchanged_package(["README.md", path]))
+
+    def test_only_a_passed_dispatch_on_this_branch_and_ancestry_qualifies(self):
+        sha = "a" * 40
+        row = dict(id=3, head_sha=sha, path=".github/workflows/ci.yml", event="workflow_dispatch",
+                   head_branch="feature", conclusion="success", head_repository={"full_name": "org/repo"})
+        with patch.object(ci.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            for key, value in [("head_sha", "bad"), ("head_branch", "other"), ("conclusion", "failure"),
+                               ("path", "wrong.yml"), ("event", "pull_request"), ("head_repository", None)]:
+                self.assertIsNone(ci.successful_ancestor([dict(row, **{key: value})], "org/repo", "feature", "HEAD"))
+            run.assert_not_called()
+            self.assertEqual(ci.successful_ancestor([row], "org/repo", "feature", "HEAD"), row)
+            run.return_value.returncode = 1
+            self.assertIsNone(ci.successful_ancestor([row], "org/repo", "feature", "HEAD"))
+
+    def test_new_dispatch_uses_last_success_and_respects_checks_only(self):
+        prior = {"id": 99, "head_sha": "a" * 40}
+        with patch.object(ci, "git", return_value="b" * 40), \
+                patch.object(ci, "gh", return_value=b'{"workflow_runs":[]}'), \
+                patch.object(ci, "successful_ancestor", return_value=prior), \
+                patch.object(ci.subprocess, "check_output", return_value=b"docs/file.md\0") as diff, \
+                patch.object(ci, "restore") as restore:
+            args = ("ubuntu", "", "org/repo", "feature", True)
+            self.assertEqual(ci.select(*args, checks_only=True), (prior["head_sha"], False))
+            restore.assert_not_called()
+            self.assertEqual(ci.select(*args), (prior["head_sha"], False))
+            restore.assert_called_once_with("org/repo", 99, "ubuntu")
+            restore.side_effect = FileNotFoundError()
+            self.assertEqual(ci.select(*args), (prior["head_sha"], True))
+            diff.return_value = b"backends/example/src/main/Service.kt\0"
+            restore.reset_mock()
+            self.assertEqual(ci.select(*args), (prior["head_sha"], True))
+            restore.assert_not_called()
+
+    def test_pull_request_uses_merge_base_without_reading_artifacts(self):
+        with patch.object(ci, "git", side_effect=["new", "base"]) as git, patch.object(ci, "gh") as gh:
+            self.assertEqual(ci.select("ubuntu", "dest", "repo", "branch", False), ("base", False))
+            git.assert_called_with("merge-base", "dest", "new")
+            gh.assert_not_called()
+
+    def test_restored_archive_checks_workflow_digest_and_embedded_producer(self):
+        def pack(files):
+            stream = io.BytesIO()
+            with zipfile.ZipFile(stream, "w") as target:
+                for name, value in files.items():
+                    target.writestr(name, value)
+            return stream.getvalue()
+        digest = sha256(b"cli").hexdigest()
+        name = "modporter-1.2.3-all.jar"
+        binary = pack({name: b"cli", "SHA256SUMS": f"{digest}  {name}"})
+        def attempt(root, producer=digest, corrupt=False, expired=False):
+            lock = json.dumps(dict(version="1.2.3", producerSha256=producer))
+            bundle = pack({"modporter-1.2.3-components.zip": pack({"components.lock.json": lock})})
+            artifacts = [dict(id=i, name=f"modporter-{kind}-ubuntu", expired=expired,
+                              digest="sha256:" + sha256(blob).hexdigest())
+                         for i, (kind, blob) in enumerate([("package", binary), ("components", bundle)])]
+            responses = [json.dumps(dict(artifacts=artifacts)), b"wrong" if corrupt else binary, bundle]
+            with patch.object(ci, "gh", side_effect=responses):
+                ci.restore("owner/repo", 1, "ubuntu", root)
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "build.gradle.kts").write_text('version = "1.2.3"\n')
+            with self.assertRaises(FileNotFoundError):
+                attempt(root, expired=True)
+            with self.assertRaisesRegex(ValueError, "digest"):
+                attempt(root, corrupt=True)
+            with self.assertRaisesRegex(ValueError, "producer"):
+                attempt(root, producer="invalid")
+            self.assertFalse((root / "build").exists())
+            attempt(root)
+            self.assertEqual((root / "build/libs" / name).read_bytes(), b"cli")

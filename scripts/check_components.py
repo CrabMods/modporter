@@ -8,7 +8,29 @@ import subprocess
 import sys
 
 import components
-from release_scope import git
+from release_scope import git, version_only
+
+
+# Only these routes currently ship a production-scope scanner. Shared changes run all of them.
+SCANS = {
+    "forge-1.7.10-to-forge-1.8.9": "legacy",
+    "forge-1.8.9-to-forge-1.12.2": "forge1122",
+    "forge-1.16.5-to-forge-1.18.2": "forge1182",
+}
+
+
+def validation_owners(path):
+    return {route for route, name in SCANS.items()
+            if path in {f"scripts/{prefix}_{name}_world.py" for prefix in ("run", "verify")}
+            or path in {f"scripts/verify_{name}_rule_scope.py", f"scripts/build_{name}_world_probe.py",
+                        f"scripts/{name}_case_stage.py"}
+            or path.startswith(f"scripts/{name}_probe/")}
+
+
+def native_routes(selected):
+    # Cold smoke may consume an intermediate project. That does not require the
+    # prerequisite backend's full native case list.
+    return sorted(set(selected["routes"]) | set(selected["revalidate"]))
 
 
 def plan(changes, catalog, previous=None):
@@ -47,6 +69,20 @@ def plan(changes, catalog, previous=None):
                 scripts.add("test_components.py")
         elif path.startswith("scripts/tests/test_") and path.endswith(".py"):
             scripts.add(Path(path).name)
+        elif validation_owners(path) & catalog.smoke.keys():
+            affected = validation_owners(path) & catalog.smoke.keys()
+            evidence.update(affected)
+            for directory, spec in catalog.modules.values():
+                if catalog.routes_for(directory + "/") & affected:
+                    scripts.update(spec.get("pythonTests", []))
+        elif path in {".github/workflows/ci.yml", "scripts/case_graph.py"}:
+            scripts.update(("test_ci_scope.py", "test_components.py", "test_case_graph.py"))
+        elif path == "scripts/standalone_release_gate.py":
+            scripts.update(("test_legacy_rule_scope.py", "test_strict_artifacts.py", "test_components.py"))
+        elif path == "scripts/update_release_readme.py":
+            scripts.add("test_update_release_readme.py")
+        elif path in {"scripts/check_components.py", "scripts/ci_scope.py", "scripts/release_scope.py"}:
+            scripts.update(("test_ci_scope.py", "test_strict_artifacts.py", "test_components.py", "test_case_graph.py"))
         elif path.startswith("scripts/"):
             tools = True
             if path == "scripts/components.py":
@@ -66,6 +102,9 @@ def plan(changes, catalog, previous=None):
                           "LegacyPlantResolverTaskDependencyTest"} else ":test")
             else:
                 tasks.update({":test", ":testKitTest"})
+        elif path == "docs/tested-mods.json" or re.fullmatch("docs/strict-.*[.]json", path):
+            scripts.update(("test_tested_mods_catalog.py", "test_update_release_readme.py",
+                            "test_strict_artifacts.py"))
         elif path.startswith(("docs/", "examples/", "skills/")) or path.endswith(".md"):
             scripts.add("test_update_release_readme.py")
         else:
@@ -86,7 +125,8 @@ def plan(changes, catalog, previous=None):
             and re.search(r"(?m)^class " + re.escape(Path(p).stem) + r"\b", Path(p).read_text(encoding="utf8"))
             for p in changes):
         check = sorted("*." + Path(p).stem for p in changes)
-    return dict(full=full, tasks=sorted(tasks), tests=check, modules=sorted(modules),
+    scans = sorted(SCANS[key] for key in (routes | evidence) if key in SCANS)
+    return dict(scans=scans, full=full, tasks=sorted(tasks), tests=check, modules=sorted(modules),
                 routes=sorted(routes), smoke=catalog.closure(sorted(routes)), revalidate=sorted(evidence),
                 python=["test_*.py"] if tools else sorted(scripts), reasons=reasons)
 
@@ -102,7 +142,16 @@ def compute(base=None, head=None):
     paths = set(git(*diff).split("\0")) - {""}
     if not head:
         paths.update(set(git("ls-files", "-z", "--others", "--exclude-standard").split("\0")) - {""})
-    return plan(paths, catalog, components.at(git, rev))
+    build = "build.gradle.kts"
+    version_bump = build in paths and version_only(
+        git("show", f"{rev}:{build}"),
+        git("show", f"{head}:{build}") if head else Path(build).read_text(encoding="utf8").strip())
+    if version_bump:
+        paths.remove(build)
+    result = plan(paths, catalog, components.at(git, rev))
+    if version_bump:
+        result["tasks"] = sorted(set(result["tasks"]) | {":shadowJar", ":componentZip"})
+    return result
 
 
 def main():
@@ -137,7 +186,7 @@ def main():
     if args.cases and (selected["routes"] or selected["revalidate"]):
         components.require(args.cache is not None, "--cache required for cases")
         cmd = [sys.executable, "-B", "scripts/case_graph.py", str(args.cases), "--cache", str(args.cache)]
-        for route in components.load().closure(sorted(set(selected["routes"] + selected["revalidate"]))):
+        for route in native_routes(selected):
             cmd.extend(["--route", route])
         subprocess.run(cmd, check=True)
 

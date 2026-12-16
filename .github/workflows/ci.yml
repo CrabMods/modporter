@@ -6,6 +6,10 @@ on:
       - main
   workflow_dispatch:
     inputs:
+      checks-only:
+        description: Run affected checks without requesting release archives
+        type: boolean
+        default: false
       use-central-mirror:
         description: Use the public Maven Central mirror for a release candidate build
         type: boolean
@@ -27,6 +31,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   build:
@@ -62,10 +67,20 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Select affected checks and verify any reusable packages
+        id: scope
+        env:
+          CHECKS_ONLY: ${{ inputs.checks-only || false }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: python -B scripts/ci_scope.py --host ${{ matrix.id }}
+
       - name: Set up Gradle
+        if: steps.scope.outputs.gradle == 'true'
         uses: gradle/actions/setup-gradle@v6
 
       - name: Prepare verified build dependencies
+        if: steps.scope.outputs.gradle == 'true'
         uses: CrabMods/modporter-dependencies@3fcbb70b66a41482cbea13729066f19a61fad0a4
         with:
           pipeline: forge-1.16.5-to-1.18.2
@@ -91,39 +106,34 @@ jobs:
           Write-Host $javaVersion
 
       - name: Check Forge 1.8.9 production rule scope
+        if: contains(fromJSON(steps.scope.outputs.scans), 'legacy')
         run: python -B scripts/verify_legacy_rule_scope.py
 
       - name: Check Forge 1.12.2 production rule scope
+        if: contains(fromJSON(steps.scope.outputs.scans), 'forge1122')
         run: python -B scripts/verify_forge1122_rule_scope.py
 
       - name: Check Forge 1.16.5->1.18.2 production rule scope
+        if: contains(fromJSON(steps.scope.outputs.scans), 'forge1182')
         run: python -B scripts/verify_forge1182_rule_scope.py
 
       - name: Test affected components and assemble requested packages
         shell: pwsh
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          GH_TOKEN: ${{ github.token }}
+          CHECK_BASE: ${{ steps.scope.outputs.base }}
+          ASSEMBLE: ${{ steps.scope.outputs.package }}
         run: |
           $ErrorActionPreference = "Stop"
           $env:MODPORTER_BENCHMARK_JAVA21_HOME = $env:JAVA_HOME_21_X64
           $toolchainPaths = @($env:JAVA_HOME_17_X64, $env:JAVA_HOME_21_X64) -join ","
           $env:GRADLE_OPTS = "$($env:GRADLE_OPTS) -Dorg.gradle.java.installations.paths=$toolchainPaths".Trim()
-          if ($env:BASE_SHA) {
-            $base = git merge-base $env:BASE_SHA HEAD
-            if ($LASTEXITCODE -ne 0 -or !$base) { throw "Missing PR merge base" }
-            python -B scripts/check_components.py --base $base --head HEAD --run
-          } else {
-            $base = gh release list --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName'
-            if ($LASTEXITCODE -ne 0 -or !$base -or (git rev-parse "$base^{commit}") -eq (git rev-parse HEAD)) {
-              $base = "all"
-            }
-            python -B scripts/check_components.py --base $base --head HEAD --package --run
-          }
+          $options = @("--base", $env:CHECK_BASE, "--head", "HEAD", "--run")
+          if ($env:ASSEMBLE -eq "true") { $options += "--package" }
+          python -B scripts/check_components.py @options
           if ($LASTEXITCODE -ne 0) { throw "Component checks failed" }
 
       - name: Create artifact checksum
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && !inputs.checks-only
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -137,12 +147,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Forge 1.12.2 backend archive scope failed" }
           python -B scripts/verify_forge1182_rule_scope.py --jar $jars[0].FullName
           if ($LASTEXITCODE -ne 0) { throw "Forge 1.16.5->1.18.2 backend archive scope failed" }
+          if ("${{ steps.scope.outputs.package }}" -eq "false") {
+            $version = $jars[0].Name -replace '^modporter-', '' -replace '-all.jar$', ''
+            python -B scripts/component_distribution.py --out "build/distributions/modporter-$version-components.zip" --producer $jars[0].FullName --version $version
+            if ($LASTEXITCODE -ne 0) { throw "Restored component verification failed" }
+          }
           $hash = (Get-FileHash $jars[0] -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $($jars[0].Name)" |
             Set-Content "build/libs/SHA256SUMS" -Encoding ascii
 
       - name: Upload package
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && !inputs.checks-only
         uses: actions/upload-artifact@v7
         with:
           name: modporter-package-${{ matrix.id }}
@@ -154,7 +169,7 @@ jobs:
           overwrite: true
 
       - name: Upload component distribution
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && !inputs.checks-only
         uses: actions/upload-artifact@v7
         with:
           name: modporter-components-${{ matrix.id }}

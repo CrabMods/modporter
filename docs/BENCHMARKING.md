@@ -12,6 +12,19 @@ with HEAD. For committed work specify `--base <commit> --head HEAD`. Use
 shared code. It distinguishes test, verification and production inputs.
 Use `--package` to include the two distribution checks.
 
+Pull requests use the merge base. A workflow dispatch compares its commit
+with a successful ancestor from the same repository, branch and CI workflow.
+Without a suitable run, CI compares against the latest release tag or runs a
+full build if the published tag is unavailable or unrelated. Choose
+`checks-only` to run the selected checks without requesting release packages.
+
+For changes limited to documentation, tests and the [eligible verification
+scripts](../scripts/ci_scope.py), CI can reuse the two archives from a previous successful run on
+the same host. It verifies both artifact digests, the JAR checksum, the
+component lock and the packaged implementation. Expired archives require
+a new assembly. A digest mismatch stops the job. A version-only change
+rebuilds archives without selecting migration suites.
+
 For pinned local workloads add `--cases <trusted-file> --cache <private-dir>`.
 The case file runs local commands with the current user's privileges. Keep
 it outside downloaded sources. Supply a JSON array with one object per case.
@@ -42,7 +55,10 @@ select the affected routes. Unknown shared build or runtime changes select
 all enabled routes. A narrower review of a shared file must identify the base
 commit, candidate blob, affected routes and reason in `docs/releases/impact.json`.
 A changed blob invalidates the review. A downstream fixture may require an
-upstream conversion or SDK bootstrap. This confers no additional Strict result.
+upstream conversion or SDK bootstrap. This prerequisite does not select the
+upstream native suite. A route-specific verifier change rechecks its evidence.
+Hosted CI uses public fixtures. Private native runs use the trusted local case
+manifest and the cache rules below.
 
 1. Keep the last accepted receipt for each unaffected route, including its
    original release and producer. Do not relabel it as a new test.
