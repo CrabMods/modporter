@@ -46,6 +46,12 @@ internal object Forge1192WorldCallDiagnostics : Pass {
     private const val MODEL_RESULT = "forge1192-modify-baking-result"
     private const val MODEL_EVENT = "net.minecraftforge.client.event.ModelEvent"
     private const val MODEL_MEMBER = "ModifyBakingResult"
+    private const val TOOLTIP_IMAGE = "forge1192-tooltip-image"
+    private const val TOOLTIP = "net.minecraft.client.gui.screens.inventory.tooltip.ClientTooltipComponent"
+    private const val TOOLTIP_FONT = "net.minecraft.client.gui.Font"
+    private const val TOOLTIP_GUI = "net.minecraft.client.gui.GuiGraphics"
+    private val tooltipTypes = setOf(TOOLTIP, TOOLTIP_FONT, TOOLTIP_GUI)
+    private val tooltipNames = tooltipTypes.map { it.substringAfterLast('.') }.toSet() + "net"
     private const val DECORATOR = "forge1192-item-decorator-render"
     private val decoratorTypes = setOf(
         "net.minecraftforge.client.IItemDecorator",
@@ -79,7 +85,7 @@ internal object Forge1192WorldCallDiagnostics : Pass {
     private val originNames = setOf("net", "EnderDragon", "BlockPos")
     override val registeredRuleIds = setOf(
         SOLID, LIGHT, PACKET, DECORATOR, REPLACE, BUTTON_FACTORY, FIGHT_WRITE, ARENA_CHECK,
-        ORIGIN_READ, ORIGIN_WRITE, TELEPORT, FEATURES, SEQUENCES, MODEL_RESULT,
+        ORIGIN_READ, ORIGIN_WRITE, TELEPORT, FEATURES, SEQUENCES, MODEL_RESULT, TOOLTIP_IMAGE,
     )
     private val owners = setOf(STATE, CHUNK)
     private val reserved = setOf("net", "BlockState", "LevelChunk")
@@ -142,6 +148,7 @@ internal object Forge1192WorldCallDiagnostics : Pass {
         refusals += packetRefusals(root, main, sources, parser)
         refusals += decoratorRefusals(root, main, sources, parser)
         refusals += modelRefusals(root, main, sources, parser)
+        refusals += tooltipRefusals(root, main, sources, parser)
         refusals += buttonRefusals(root, main, sources, parser)
         refusals += fightRefusals(root, main, sources, parser)
         refusals += serverRefusals(root, main, sources, parser)
@@ -449,6 +456,64 @@ internal object Forge1192WorldCallDiagnostics : Pass {
             if (types[name.nameAsString] != "int") return null
         }
         return builder
+    }
+
+    // Both versions have a default renderImage, but only the six-parameter
+    // method is dispatched on 1.19.2. Replacing virtual GuiGraphics operations
+    // with static helpers, or simply dropping the old override, loses behavior.
+    private fun tooltipRefusals(
+        root: Path, main: Path, sources: Map<Path, String>, parser: JavaParser,
+    ): List<RuleRefusal> {
+        val candidates = sources.filter { (file, text) ->
+            file.startsWith(main) && "ClientTooltipComponent" in text && "GuiGraphics" in text &&
+                "renderImage" in text && "\\u" !in text && text.none(Character::isIdentifierIgnorable)
+        }
+        if (candidates.isEmpty() || Forge1192NativeOwnerCensus.conflict(root, tooltipTypes) != null)
+            return emptyList()
+
+        val missing = mutableListOf<RuleRefusal>()
+        for ((file, text) in candidates) {
+            val parsed = parser.parse(text)
+            if (!parsed.isSuccessful) continue
+            val unit = parsed.result.orElse(null) ?: continue
+            if (!closedNames(unit, tooltipNames)) continue
+            fun matchesType(spelling: String, owner: String): Boolean {
+                if (spelling == owner) return true
+                return spelling == owner.substringAfterLast('.') &&
+                    unit.imports.singleOrNull { it.name.identifier == spelling }?.nameAsString == owner
+            }
+            for (host in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                if (host.isInterface || host.extendedTypes.isNotEmpty() || !plainEnclosingTypes(host, unit)) continue
+                val base = host.implementedTypes.singleOrNull() ?: continue
+                if (!matchesType(base.asString(), TOOLTIP)) continue
+                for (method in host.methods) {
+                    if (method.nameAsString != "renderImage" || !method.isPublic || method.isStatic ||
+                        !method.type.isVoidType || !method.body.isPresent || method.typeParameters.isNotEmpty() ||
+                        method.receiverParameter.isPresent) continue
+                    val params = method.parameters
+                    if (params.size != 4 || params.any { it.isVarArgs } ||
+                        !matchesType(params[0].typeAsString, TOOLTIP_FONT) || params[1].typeAsString != "int" ||
+                        params[2].typeAsString != "int" || !matchesType(params[3].typeAsString, TOOLTIP_GUI)) continue
+                    val line = method.name.begin.orElse(null)?.line ?: continue
+                    missing += RuleRefusal(TOOLTIP_IMAGE, file, line,
+                        "ClientTooltipComponent.renderImage(Font, int, int, GuiGraphics) does not override " +
+                            "the Forge 1.19.2 callback. The six-argument default draws nothing. " +
+                            "Review the rendering code; no replacement inferred.")
+                }
+            }
+        }
+        return missing
+    }
+
+    // A lexical outer class can contribute inherited types which shadow imports.
+    // Do not infer the contract through anonymous classes, local types or bases.
+    private fun plainEnclosingTypes(host: ClassOrInterfaceDeclaration, unit: CompilationUnit): Boolean {
+        var parent = host.parentNode.orElse(null)
+        while (parent is ClassOrInterfaceDeclaration) {
+            if (parent.extendedTypes.isNotEmpty() || parent.implementedTypes.isNotEmpty()) return false
+            parent = parent.parentNode.orElse(null)
+        }
+        return parent === unit
     }
 
     // Removing GuiGraphics would discard the rendering context. Report the

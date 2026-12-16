@@ -68,6 +68,10 @@ class Forge1192WorldCallDiagnosticsTest {
             } else if (it.ruleId == buttonFactory) {
                 assertTrue("Button.builder(Component, Button.OnPress) is unavailable" in it.reason)
                 assertTrue("No constructor inferred." in it.reason)
+            } else if (it.ruleId == imageRule) {
+                assertTrue("does not override" in it.reason)
+                assertTrue("six-argument default draws nothing" in it.reason)
+                assertTrue("no replacement inferred" in it.reason)
             } else if (it.ruleId == modelResult) {
                 assertTrue("ModelEvent.ModifyBakingResult is unavailable" in it.reason)
                 assertTrue("BakingCompleted fires at a different point" in it.reason)
@@ -187,6 +191,119 @@ class Forge1192WorldCallDiagnosticsTest {
         peer.writeText("package example; class Peer {}")
         check(sample, 7 to light, 8 to solid)
     }
+
+    private val imageRule = "forge1192-tooltip-image"
+    private val component = "net.minecraft.client.gui.screens.inventory.tooltip.ClientTooltipComponent"
+    private val panel = "net.minecraft.client.gui.GuiGraphics"
+    private val textFont = "net.minecraft.client.gui.Font"
+    private val drawing = "public void renderImage(Font f, int x, int y, GuiGraphics g) { g.pose(); }"
+    private val picture = """
+        package example;
+        import $component;
+        import $textFont;
+        import $panel;
+        public final class Query implements ClientTooltipComponent {
+            public int getHeight() { return 8; }
+            public int getWidth(Font f) { return 9; }
+            @Override $drawing
+        }
+    """.trimIndent()
+
+    private fun wrapImage(source: String) = picture.substringBefore("public final class") +
+        "public class Query {\nprivate static final class Image" +
+        source.substringAfter("public final class Query") + "\n}"
+
+    @Test fun fourParameterImageCannotOverrideTheEarlierDefault() = check(picture, 8 to imageRule)
+
+    @Test fun imageDispatchDoesNotDependOnOverrideAnnotation() =
+        check(picture.replace("@Override ", ""), 8 to imageRule)
+
+    @Test fun reportTheMethodNameInsteadOfTheDrawingOrAnnotation() =
+        check(picture.replace("void renderImage", "void /* draw */\n        renderImage"), 9 to imageRule)
+
+    @Test fun tooltipMayBelongToAPrivateMember() = check(wrapImage(picture), 9 to imageRule)
+
+    @Test fun unrelatedOverloadDoesNotConcealTheCallback() = check(
+        picture.replace("@Override ", "public void renderImage(Object value) {}\n    @Override "), 9 to imageRule,
+    )
+
+    @Test fun qualifiedImageTypesNeedNoImports() {
+        val host = picture.substringAfter("public final class ")
+        check("package example;\npublic final class " + host.replace("ClientTooltipComponent", component)
+            .replace("Font", textFont).replace("GuiGraphics", panel), 5 to imageRule)
+    }
+
+    @Test fun preserveBothNestedTooltipDrawings() {
+        val wrapped = wrapImage(picture)
+        val peer = wrapped.substringAfter("public class Query {\n").substringBeforeLast("\n}")
+        check(wrapped.dropLast(1) + peer.replace("class Image ", "class Other ") + "\n}", 9 to imageRule, 14 to imageRule)
+    }
+
+    @Test fun currentSixArgumentSlotIsNotTheMissingCallback() = check(
+        picture.replace("import $panel;", "").replace(drawing, "public void renderImage(Font f, int x, int y, " +
+            "com.mojang.blaze3d.vertex.PoseStack p, net.minecraft.client.renderer.entity.ItemRenderer r, int z) {}"),
+    )
+
+    @Test fun ignoreWrongImageDescriptor() {
+        check(picture.replace("int x", "long x"))
+        check(picture.replace("int y, ", ""))
+        check(picture.replace("GuiGraphics g", "GuiGraphics[] g"))
+        check(picture.replace("GuiGraphics g", "GuiGraphics... g"))
+        check(picture.replace("public void renderImage", "public static void renderImage"))
+        check(picture.replace("public void renderImage", "public int renderImage"))
+    }
+
+    @Test fun unrelatedImageContractIsNotAnSdkOverride() {
+        check(picture.replace(component, "project.ClientTooltipComponent"))
+        check(picture.replace(textFont, "project.Font"))
+        check(picture.replace(panel, "project.GuiGraphics"))
+        check(picture.replace(" implements ClientTooltipComponent", ""))
+    }
+
+    @Test fun parameterTypeCanBeShadowedByAMember() =
+        check(picture.replace("@Override ", "static class GuiGraphics {}\n    "))
+
+    @Test fun typeVariablesCanMaskImageParameters() {
+        check(picture.replace("class Query ", "class Query<Font> "))
+        check(picture.replace("public void renderImage", "public <GuiGraphics> void renderImage"))
+    }
+
+    @Test fun inheritedNamesMustNotBeAssumedToBeNative() {
+        check(picture.replace("implements ", "extends Parent implements "))
+        check(picture.replace("implements ", "implements Extra, "))
+        check(wrapImage(picture).replace("class Query {", "class Query extends Base {"))
+    }
+
+    @Test fun aLocalTooltipMayInheritDifferentNames() {
+        val wrapped = wrapImage(picture)
+        check(wrapped.replace("private static final class", "void draw() { final class") + "}")
+    }
+
+    @Test fun importByDemandDoesNotProveAnImageParameter() =
+        check(picture.replace("import $panel;", "import net.minecraft.client.gui.*;"))
+
+    @Test fun declaredSdkInterfacesOverrideImportEvidence() {
+        val peer = root.resolve("src/generated/java/probe/Peer.java")
+        peer.parent.createDirectories()
+        peer.writeText("package net.minecraft.client.gui.screens.inventory.tooltip; interface ClientTooltipComponent {}")
+        check(picture)
+        peer.writeText("package net.minecraft.client.gui; class GuiGraphics {}")
+        check(picture)
+        peer.writeText("package another; class GuiGraphics {}")
+        check(picture, 8 to imageRule)
+    }
+
+    @Test fun supportBuildIsAWitnessNotADrawingSource() {
+        val peer = nestedUnit().resolve("src/main/java/example/Peer.java")
+        peer.writeText(picture.replace("class Query", "class Peer"))
+        check(sample, 7 to light, 8 to solid)
+        check(picture, 8 to imageRule)
+        peer.writeText("package net.minecraft.client.gui; class Font {}")
+        check(picture)
+    }
+
+    @Test fun textAboutAnImageIsNotAnOverride() =
+        check(picture.replace("@Override $drawing", "// $drawing"))
 
     private val modelResult = "forge1192-modify-baking-result"
     private val eventPackage = "net.minecraftforge.client.event"
