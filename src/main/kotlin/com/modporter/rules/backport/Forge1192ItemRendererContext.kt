@@ -18,7 +18,12 @@ import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.SimpleName
 import com.github.javaparser.ast.expr.TypePatternExpr
+import com.github.javaparser.ast.expr.ThisExpr
+import com.github.javaparser.ast.expr.VariableDeclarationExpr
+import com.github.javaparser.ast.stmt.BlockStmt
+import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
+import com.github.javaparser.ast.type.Type
 import com.github.javaparser.ast.type.TypeParameter
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
@@ -142,15 +147,90 @@ internal object Forge1192ItemRendererContext : Pass {
             (types.map { it.name } + scopes.map { it.name }).map { replace(it, "ItemDisplayContext", "TransformType") }
     }
 
+    private const val ITEM_RENDERER = "net.minecraft.client.renderer.entity.ItemRenderer"
+    private const val ENTITY_RENDERER = "net.minecraft.client.renderer.entity.EntityRenderer"
+    private const val DISPATCH = "The native eight-argument ItemRenderer.renderStatic dispatch is not final; " +
+        "the legacy shorter overload would discard Level"
+
+    private fun rendererType(unit: CompilationUnit, type: Type, qualified: String): Boolean {
+        val ref = type as? ClassOrInterfaceType ?: return false
+        if (ref.nameWithScope == qualified) return true
+        val name = qualified.substringAfterLast('.')
+        if (ref.scope.isPresent || ref.nameAsString != name) return false
+        val binding = unit.imports.singleOrNull { !it.isAsterisk && it.name.identifier == name }
+        return binding != null && !binding.isStatic && binding.nameAsString == qualified
+    }
+
+    private fun receiverType(host: ClassOrInterfaceDeclaration, method: MethodDeclaration, call: MethodCallExpr): Type? {
+        var receiver = call.scope.orElse(null) ?: return null
+        while (receiver.isEnclosedExpr) receiver = receiver.asEnclosedExpr().inner
+        fun field(name: String) = host.fields.flatMap { it.variables }.singleOrNull { it.nameAsString == name }?.type
+        if (receiver is FieldAccessExpr) {
+            val self = receiver.scope as? ThisExpr ?: return null
+            return if (self.typeName.isEmpty) field(receiver.nameAsString) else null
+        }
+        val name = (receiver as? NameExpr)?.nameAsString ?: return null
+        if (method.findAll(TypePatternExpr::class.java).any { it.nameAsString == name }) return null
+        val parameters = method.findAll(Parameter::class.java).filter { it.nameAsString == name }
+        val locals = method.findAll(VariableDeclarator::class.java).filter { it.nameAsString == name }
+        if (parameters.isEmpty() && locals.isEmpty()) return field(name)
+        if (parameters.size + locals.size != 1) return null
+        parameters.singleOrNull()?.let { p ->
+            return p.type.takeIf { p.parentNode.orElse(null) === method && !p.isVarArgs }
+        }
+        val local = locals.single()
+        val declaration = local.parentNode.orElse(null) as? VariableDeclarationExpr ?: return null
+        val statement = declaration.parentNode.orElse(null) as? ExpressionStmt ?: return null
+        val block = statement.parentNode.orElse(null) as? BlockStmt ?: return null
+        val declarationIndex = block.statements.indexOfFirst { it === statement }
+        val usageIndex = block.statements.indexOfFirst { it.isAncestorOf(call) }
+        return local.type.takeIf { declarationIndex in 0 until usageIndex }
+    }
+
+    // The source eight-argument instance method normally delegates to ten arguments,
+    // but an override need not delegate. Even a final field initialized by the provider
+    // context proves only the declared receiver type. Never skip that virtual dispatch,
+    // substitute null for the caller's Level or change the argument evaluation order.
+    private fun unresolvedDispatch(root: Path, files: Map<Path, String>, parser: JavaParser): List<RuleRefusal> {
+        val candidates = files.filterValues {
+            ("ItemRenderer" in it && "renderStatic" in it) || "\\u" in it
+        }
+        if (candidates.isEmpty() || Forge1192NativeOwnerCensus.conflict(root, setOf(ITEM_RENDERER, ENTITY_RENDERER)) != null)
+            return emptyList()
+        val refusals = mutableListOf<RuleRefusal>()
+        val reservedTypes = setOf("ItemRenderer", "EntityRenderer", "net")
+        for ((file, code) in candidates) {
+            val result = parser.parse(code)
+            val unit = result.result.orElse(null) ?: continue
+            if (!result.isSuccessful || unit.findAll(TypeDeclaration::class.java).any { it.nameAsString in reservedTypes } ||
+                unit.findAll(TypeParameter::class.java).any { it.nameAsString in reservedTypes }) continue
+            for (call in unit.findAll(MethodCallExpr::class.java)) {
+                if (call.nameAsString != "renderStatic" || call.arguments.size != 8) continue
+                val method = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: continue
+                val host = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: continue
+                if (host.parentNode.orElse(null) !== unit || host.isInterface || host.implementedTypes.isNotEmpty() ||
+                    host.extendedTypes.any { !rendererType(unit, it, ENTITY_RENDERER) }) continue
+                if (method.findAll(ObjectCreationExpr::class.java).any { it.anonymousClassBody.isPresent && it.isAncestorOf(call) } ||
+                    method.findAll(TypeDeclaration::class.java).any { it.isAncestorOf(call) }) continue
+                val receiver = receiverType(host, method, call) ?: continue
+                if (!rendererType(unit, receiver, ITEM_RENDERER)) continue
+                val line = call.name.begin.orElse(null)?.line ?: continue
+                refusals.add(RuleRefusal(ID, file, line, DISPATCH))
+            }
+        }
+        return refusals
+    }
+
     private fun run(root: Path, write: Boolean): PassResult {
         val files = Forge1192JavaSources.readSources(root)
         val candidates = files.filterValues { SOURCE in it && RENDERER in it && METHOD in it }
-        if (candidates.isEmpty()) return PassResult(name, emptyList())
-        var current = candidates.keys.first()
-        fun held(why: String) = PassResult(name, emptyList(), refusals = listOf(RuleRefusal(ID, current, 1, why)))
-        if (!Forge1192JavaSources.closedRoot(root)) return held("Renderer requires an unlinked, closed Java source graph")
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17)
             .setTabSize(1).setPreprocessUnicodeEscapes(true))
+        val unresolved = unresolvedDispatch(root, files, parser)
+        if (candidates.isEmpty()) return PassResult(name, emptyList(), refusals = unresolved)
+        var current = candidates.keys.first()
+        fun held(why: String) = PassResult(name, emptyList(), refusals = unresolved + RuleRefusal(ID, current, 1, why))
+        if (!Forge1192JavaSources.closedRoot(root)) return held("Renderer requires an unlinked, closed Java source graph")
         val updated = linkedMapOf<Path, String>()
         val changes = mutableListOf<Change>()
         for ((file, code) in files) {
@@ -177,6 +257,6 @@ internal object Forge1192ItemRendererContext : Pass {
         Forge1192NativeOwnerCensus.conflict(root, owners, closedJavaTree = true)?.let { return held(it) }
         if (write && !Forge1192JavaSources.publish(root, files, updated))
             return held("Item renderer graph changed before publication")
-        return PassResult(name, changes)
+        return PassResult(name, changes, refusals = unresolved)
     }
 }

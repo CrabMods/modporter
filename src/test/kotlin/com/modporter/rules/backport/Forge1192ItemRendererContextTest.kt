@@ -151,4 +151,116 @@ class Forge1192ItemRendererContextTest {
         assertTrue(result.refusals.isEmpty())
         assertEquals(d, p.readText())
     }
+
+    private val itemOwner = "net.minecraft.client.renderer.entity.ItemRenderer"
+    private val eight = "this.items.renderStatic(stack, ItemDisplayContext.GROUND, light, 0, pose, buffers, view, seed);"
+    private val scene = """
+        package palette;
+        import com.mojang.blaze3d.vertex.PoseStack;
+        import net.minecraft.client.renderer.MultiBufferSource;
+        import net.minecraft.client.renderer.entity.EntityRendererProvider;
+        import net.minecraft.client.renderer.entity.ItemRenderer;
+        import net.minecraft.world.item.ItemDisplayContext;
+        import net.minecraft.world.item.ItemStack;
+        import net.minecraft.world.level.Level;
+        final class Scene {
+            private final ItemRenderer items;
+            Scene(EntityRendererProvider.Context context) { this.items = context.getItemRenderer(); }
+            void draw(ItemStack stack, int light, PoseStack pose, MultiBufferSource buffers, Level view, int seed) {
+                $eight
+            }
+        }
+    """.trimIndent()
+
+    private fun dispatch(source: String, count: Int = 1) {
+        val p = file("Scene", source)
+        val dry = rule.analyze(root)
+        assertEquals(source, p.readText())
+        assertEquals(dry, rule.apply(root))
+        assertEquals(0, dry.changeCount)
+        assertEquals(count, dry.refusals.size, dry.toString())
+        for (refusal in dry.refusals) {
+            assertEquals(p, refusal.file)
+            assertEquals("forge1192-item-renderer-context", refusal.ruleId)
+            assertTrue("renderStatic" in source.lines()[refusal.line - 1])
+            assertTrue("dispatch" in refusal.reason && "Level" in refusal.reason)
+        }
+        assertEquals(source, p.readText())
+    }
+
+    @Test fun finalProviderFieldDoesNotEstablishFinalDispatch() {
+        dispatch(scene)
+        dispatch(scene.replace("buffers, view", "buffers, null"))
+        dispatch(scene.replace("final ItemRenderer", "ItemRenderer"))
+        dispatch(scene.replace("light, 0,", "light++, ++light,"))
+    }
+
+    @Test fun neitherParenthesesNorTheOldDisplayTypeEstablishAnEightArgumentTarget() {
+        dispatch(scene.replace("this.items.renderStatic", "(this.items).renderStatic"))
+        dispatch(scene.replace("net.minecraft.world.item.ItemDisplayContext", target)
+            .replace("ItemDisplayContext", "TransformType"))
+        dispatch(scene.replace("import $itemOwner;", "").replace("ItemRenderer items;", "$itemOwner items;"))
+    }
+
+    @Test fun reportsBothDirectUsesAndLexicalThisInALambda() {
+        dispatch(scene.replace(eight, eight + "\n        Runnable later = () -> " + eight), 2)
+    }
+
+    @Test fun distinguishesBareFieldFromParameterAndLocalOfTheSameName() {
+        dispatch(scene.replace(eight, eight.removePrefix("this.")))
+        for (type in listOf("ItemRenderer", "Paint")) {
+            val count = if (type == "ItemRenderer") 1 else 0
+            val bare = scene.replace(eight, eight.removePrefix("this."))
+            dispatch(bare.replace("void draw(", "void draw($type items, "), count)
+            dispatch(bare.replace("        items.render", "        $type items = null;\n        items.render"), count)
+            dispatch(scene.replace("void draw(", "void draw($type items, "))
+        }
+    }
+
+    @Test fun ignoresLocalsOutsideTheCallScopeAndImplicitAnonymousThis() {
+        val bare = scene.replace("private final ItemRenderer items", "private final Paint items")
+            .replace(eight, "{ ItemRenderer items = null; }\n        " + eight.removePrefix("this."))
+        dispatch(bare, 0)
+        dispatch(scene.replace(eight, "Runnable r = new Runnable() { Paint items; public void run() { $eight } };"), 0)
+    }
+
+    @Test fun excludesForeignAndLexicallyShadowedReceivers() {
+        dispatch(scene.replace("import $itemOwner;", "import palette.ItemRenderer;"), 0)
+        dispatch(scene.replace("class Scene {", "class Scene<ItemRenderer> {"), 0)
+        dispatch(scene.replace("class Scene {", "class Scene { static class ItemRenderer {}"), 0)
+        dispatch(scene.replace("class Scene {", "class Scene extends ProviderBase {"), 0)
+        dispatch(scene.replace("class Scene {", "class Scene implements PaintStyles {"), 0)
+    }
+
+    @Test fun projectDeclarationIsNotAnSdkReceiverEvenOutsideTheMainSet() {
+        val witness = root.resolve("src/test/java/example/Definitions.java")
+        witness.parent.createDirectories()
+        val other = "package tools; class ItemRenderer {}"
+        witness.writeText(other)
+        dispatch(scene)
+        witness.writeText(other.replace("tools", "net.minecraft.client.renderer.entity"))
+        dispatch(scene, 0)
+    }
+
+    @Test fun leavesBothLegacyOverloadsAndLiteralTextAlone() {
+        val legacy = scene.replace("net.minecraft.world.item.ItemDisplayContext", target)
+            .replace("ItemDisplayContext", "TransformType")
+        dispatch(legacy.replace("buffers, view, seed", "buffers, seed"), 0)
+        dispatch(legacy.replace("renderStatic(stack", "renderStatic(null, stack")
+            .replace("light, 0, pose, buffers, view, seed", "false, pose, buffers, view, light, 0, seed"), 0)
+        dispatch(scene.replace(eight, "String note = \"$eight\";"), 0)
+    }
+
+    @Test fun aBlockedDispatchDoesNotSuppressASeparateSupportedCallback() {
+        val p = file("Scene", scene)
+        val q = file("Icon", body)
+        val dry = rule.analyze(root)
+        assertEquals(body, q.readText())
+        assertEquals(dry, rule.apply(root))
+        assertEquals(p, dry.refusals.single().file)
+        assertTrue(dry.changes.isNotEmpty() && dry.changes.all { it.file == q })
+        assertEquals(scene, p.readText())
+        assertEquals(body.replace("net.minecraft.world.item.ItemDisplayContext", target)
+            .replace("ItemDisplayContext", "TransformType"), q.readText())
+    }
 }
