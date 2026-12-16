@@ -123,7 +123,9 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
                 if (apis.none { it.sourceType in source } && (supported != null ||
                     "$chatPackage.*" !in source || apis.none { it.simpleName in source })) continue
                 try {
-                    val migration = plan(file, source, sourceRoot, parser, sourceAncestry) ?: continue
+                    val widgetLabels = if (supported == null && noticeAuthority == null)
+                        emptyWidgetLabels(file, source, parser) { declarations.value } else null
+                    val migration = widgetLabels ?: plan(file, source, sourceRoot, parser, sourceAncestry) ?: continue
                     // A wildcard can hide either project owner just as an explicit import can.
                     if (migration.importsTranslationTarget) {
                         val owners = declarations.value
@@ -160,6 +162,88 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
             }
         }
         return PassResult(name, changes, skipped = skipped)
+    }
+
+    /**
+     * The read-only message slots of the stock widget constructors take
+     * Component on both versions. Keep a shared empty value, not a fresh one.
+     */
+    private fun emptyWidgetLabels(
+        file: Path, source: String, parser: JavaParser, owners: () -> Set<String>?,
+    ): Result? {
+        val from = "$chatPackage.TextComponent"
+        val to = "$chatPackage.CommonComponents"
+        if (from !in source || "EMPTY" !in source || Regex("\\r(?!\\n)").containsMatchIn(source)) return null
+        val parsed = parser.parse(source)
+        if (!parsed.isSuccessful) return null
+        val unit = parsed.result.orElse(null) ?: return null
+        if (unit.imports.any { it.isAsterisk }) return null
+        val legacyImport = unit.imports.singleOrNull { it.name.identifier == "TextComponent" } ?: return null
+        if (legacyImport.isStatic || legacyImport.nameAsString != from ||
+            unit.imports.any { it.name.identifier.javaLookupKey() == "CommonComponents" }) return null
+        val sites = unit.findAll(com.github.javaparser.ast.expr.FieldAccessExpr::class.java).filter {
+            (it.scope as? NameExpr)?.nameAsString == "TextComponent" && it.nameAsString == "EMPTY"
+        }
+        if (sites.isEmpty() || Regex("""\bTextComponent\b""").findAll(source).count() != sites.size + 1 ||
+            Regex("""\bCommonComponents\b""").containsMatchIn(source)) return null
+        val book = owners()?.mapTo(mutableSetOf()) { it.javaLookupKey() } ?: return null
+        if (listOf(from, to, component).any { sourceOwnsQualifiedType(book, it) } ||
+            !unambiguousRoot(unit, source, book, "TextComponent", false) ||
+            !unambiguousRoot(unit, source, book, "CommonComponents", true)) return null
+
+        val importRange = legacyImport.name.range.orElse(null) ?: return null
+        val importStart = source.offset(importRange.begin)
+        val importEnd = source.offset(importRange.end) + 1
+        if (source.substring(importStart, importEnd) != from) return null
+        val replacements = mutableListOf(Edit(importStart, importEnd, to))
+        val receipts = mutableListOf<Change>()
+        for (site in sites) {
+            if (site.typeArguments.isPresent) return null
+            var arg: Node = site
+            while (arg.parentNode.orElse(null) is EnclosedExpr) arg = arg.parentNode.get()
+            val superCall = arg.parentNode.orElse(null) as? com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt ?: return null
+            if (superCall.isThis || superCall.expression.isPresent || superCall.typeArguments.isPresent) return null
+            val block = superCall.parentNode.orElse(null) as? BlockStmt ?: return null
+            if (block.statements.firstOrNull() !== superCall) return null
+            val ctor = block.parentNode.orElse(null) as? com.github.javaparser.ast.body.ConstructorDeclaration ?: return null
+            val owner = ctor.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return null
+            val base = owner.extendedTypes.singleOrNull() ?: return null
+            if (owner.isInterface || owner.implementedTypes.isNotEmpty() || base.scope.isPresent ||
+                base.typeArguments.isPresent || base.annotations.isNotEmpty())
+                return null
+            val parentName = base.nameAsString
+            val (arity, position) = when (parentName) {
+                "AbstractWidget" -> 5 to 4
+                "Button" -> 6 to 4
+                "EditBox" -> 6 to 5
+                else -> return null
+            }
+            val widget = "net.minecraft.client.gui.components.$parentName"
+            if (sourceOwnsQualifiedType(book, widget) ||
+                unit.imports.singleOrNull { it.name.identifier.javaLookupKey() == parentName }
+                    ?.let { !it.isStatic && it.nameAsString == widget } != true ||
+                !unambiguousRoot(unit, source, book, parentName, false) ||
+                superCall.arguments.size != arity || superCall.arguments[position] !== arg) return null
+            // A nested widget is supported only through its actual plain member-class chain.
+            var outside = owner.parentNode.orElse(null)
+            while (outside is ClassOrInterfaceDeclaration) {
+                if (outside.extendedTypes.isNotEmpty() || outside.implementedTypes.isNotEmpty()) return null
+                outside = outside.parentNode.orElse(null)
+            }
+            if (outside !== unit) return null
+
+            val range = site.scope.range.orElse(null) ?: return null
+            val start = source.offset(range.begin)
+            val end = source.offset(range.end) + 1
+            if (source.substring(start, end) != "TextComponent") return null
+            replacements += Edit(start, end, "CommonComponents")
+            receipts += Change(file, range.begin.line, "Use the target shared empty widget message",
+                "TextComponent", "CommonComponents", Confidence.HIGH, "forge-chat-widget-empty-message")
+        }
+        val result = replacements.sortedByDescending(Edit::start).fold(source) {
+            body, edit -> body.replaceRange(edit.start, edit.end, edit.text)
+        }
+        return Result(result, receipts, false, null, null)
     }
 
     private fun plan(
