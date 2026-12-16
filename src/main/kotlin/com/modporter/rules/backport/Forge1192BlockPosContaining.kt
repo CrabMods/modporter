@@ -12,6 +12,8 @@ import com.github.javaparser.ast.body.RecordDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AnnotationExpr
+import com.github.javaparser.ast.expr.AssignExpr
+import com.github.javaparser.ast.expr.BinaryExpr
 import com.github.javaparser.ast.expr.DoubleLiteralExpr
 import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.IntegerLiteralExpr
@@ -440,6 +442,96 @@ internal object Forge1192BlockPosContaining : Pass {
         return host
     }
 
+    // A single star import is not an ownership proof. Limit the SDK set to
+    // namespaces with a known direct type inventory; any additional star
+    // must be a real sibling package represented in this same source graph.
+    private fun comparisonScope(
+        project: Path, source: Path, graph: Map<Path, String>, parser: JavaParser,
+        unit: CompilationUnit, names: Set<String>, before: String,
+    ): Boolean {
+        val host = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
+        val reserved = setOf("net", "BlockPos", "GameTest", "GameTestHolder", "PrefixGameTestTemplate")
+        if (host.isInterface || !host.isPublic || !host.isFinal || host.typeParameters.isNotEmpty() ||
+            host.extendedTypes.isNotEmpty() || host.implementedTypes.isNotEmpty() ||
+            reserved.any { it in names } || "modporterPositionValue" in before ||
+            unit.findAll(AnnotationExpr::class.java).any { it.name.identifier == "Mixin" }) return false
+        val pkg = unit.packageDeclaration.orElse(null)?.nameAsString ?: return false
+        val parent = pkg.substringBeforeLast('.', "")
+        val nativeStars = setOf(
+            "net.minecraft.core", "net.minecraft.world.phys", "net.minecraft.world",
+            "net.minecraft.world.item", "net.minecraft.world.level.block", "java.util",
+            "net.minecraft.gametest.framework", "net.minecraftforge.gametest",
+        )
+        val stars = mutableSetOf<String>()
+        for (imp in unit.imports) {
+            if (imp.isStatic) return false
+            if (!imp.isAsterisk) {
+                if (imp.name.identifier in reserved) return false
+                continue
+            }
+            val imported = imp.nameAsString
+            if (!stars.add(imported)) return false
+            if (imported in nativeStars) continue
+            if (parent.isEmpty() || imported == pkg || imported.substringBeforeLast('.', "") != parent)
+                return false
+            val dir = source.resolve(imported.replace('.', '/'))
+            if (graph.none { (path, text) ->
+                if (path.parent != dir || !path.fileName.toString().endsWith(".java") ||
+                    "\\u" in text || text.any(Character::isIdentifierIgnorable)) return@none false
+                val result = parser.parse(text)
+                if (!result.isSuccessful || result.result.isEmpty) return@none false
+                val member = result.result.get()
+                member.packageDeclaration.orElse(null)?.nameAsString == imported &&
+                    member.types.any { it.isPublic && it.nameAsString + ".java" == path.fileName.toString() }
+            }) return false
+        }
+        if ("net.minecraft.core" !in stars) return false
+        if (host.annotations.any { "net.minecraftforge.gametest" !in stars ||
+                it.nameAsString !in setOf("GameTestHolder", "PrefixGameTestTemplate") }) return false
+        val owners = mutableSetOf(blockPos, position, vector, "java.lang.Object")
+        for (area in stars + pkg + "java.lang") {
+            for (name in reserved) owners.add("$area.$name")
+        }
+        return Forge1192NativeOwnerCensus.conflict(project, owners) == null
+    }
+
+    // Only the read of a simple, initialized local may precede the call.
+    // Preserve the constructor and the virtual Position getter reads inside
+    // equals, on the original side of every receiver and short circuit.
+    private fun comparisonStatement(call: MethodCallExpr, unit: CompilationUnit): ExpressionStmt? {
+        val value = call.arguments.singleOrNull() as? NameExpr ?: return null
+        val method = directCoordinateMethod(call) ?: return null
+        if (method.parentNode.orElse(null) !== unit.types.singleOrNull() || !method.isStatic ||
+            (!method.isPublic && !method.isPrivate) || !method.type.isVoidType ||
+            method.typeParameters.isNotEmpty() || method.annotations.any { it.nameAsString != "GameTest" ||
+                unit.imports.none { imp -> imp.isAsterisk && imp.nameAsString == "net.minecraft.gametest.framework" }
+            }) return null
+        val equality = call.parentNode.orElse(null) as? MethodCallExpr ?: return null
+        if (equality.nameAsString != "equals" || equality.typeArguments.isPresent || !equality.scope.isPresent ||
+            equality.arguments.size != 1 || (equality.scope.get() !== call && equality.arguments.single() !== call))
+            return null
+        val binary = equality.parentNode.orElse(null) as? BinaryExpr
+        if (binary != null && (binary.operator != BinaryExpr.Operator.AND || binary.left !== equality)) return null
+        val test: Node = binary ?: equality
+        val sink = test.parentNode.orElse(null) as? MethodCallExpr ?: return null
+        if (sink.scope.orElse(null) !is NameExpr || sink.arguments.firstOrNull() !== test ||
+            sink.typeArguments.isPresent) return null
+        val statement = sink.parentNode.orElse(null) as? ExpressionStmt ?: return null
+        val body = statement.parentNode.orElse(null) as? BlockStmt ?: return null
+        if (statement.expression !== sink || statement.findAll(AssignExpr::class.java).isNotEmpty() ||
+            statement.findAll(MethodCallExpr::class.java).count { it.nameAsString == "containing" } != 1)
+            return null
+        val name = value.nameAsString
+        if (method.findAll(Parameter::class.java).any { it.nameAsString == name } ||
+            method.findAll(TypePatternExpr::class.java).any { it.nameAsString == name }) return null
+        val local = method.findAll(VariableDeclarator::class.java).singleOrNull { it.nameAsString == name }
+            ?: return null
+        if (!local.type.isVarType || local.initializer.orElse(null) !is MethodCallExpr) return null
+        val declaration = standalone(local, body) ?: return null
+        val start = body.statements.indexOfFirst { it === declaration }
+        return statement.takeIf { start >= 0 && start < body.statements.indexOfFirst { it === statement } }
+    }
+
     private fun run(projectDir: Path, write: Boolean): PassResult {
         val source = projectDir.resolve("src/main/java")
         val none = PassResult(name, emptyList())
@@ -447,7 +539,8 @@ internal object Forge1192BlockPosContaining : Pass {
         val explicit = input.filterValues { blockPos in it && "containing" in it }
         val candidates = input.filter { (file, text) ->
             file in explicit || ("net.minecraft.core.*" in text && "BlockPos.containing" in text &&
-                (blockItem in text || ("interface" in text && "record" in text)))
+                (blockItem in text || ("interface" in text && "record" in text) ||
+                    ("static" in text && "equals" in text)))
         }
         if (candidates.isEmpty()) return none
         fun hold(path: Path, reason: String) =
@@ -475,7 +568,7 @@ internal object Forge1192BlockPosContaining : Pass {
         val changes = mutableListOf<Change>()
         val outputs = linkedMapOf<Path, String>()
         val unbound = mutableListOf<RuleRefusal>()
-        var containerRead = false
+        var localValueRead = false
         var localBridgeRead = false
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17).setTabSize(1))
         run {
@@ -491,7 +584,9 @@ internal object Forge1192BlockPosContaining : Pass {
                 val exact = exactlyImported(unit, blockPos)
                 val recordEligible = recordScope(projectDir, unit, before, exact)
                 val itemEligible = blockItemScope(projectDir, unit, before, names, exact)
-                if (!exact && !recordEligible && !itemEligible) continue
+                val comparisonEligible = !exact && !recordEligible && !itemEligible &&
+                    comparisonScope(projectDir, source, graph, parser, unit, names, before)
+                if (!exact && !recordEligible && !itemEligible && !comparisonEligible) continue
                 val safeQualifiedImports = unit.imports.none {
                     it.isAsterisk || it.nameAsString.substringAfterLast('.') == "net"
                 }
@@ -523,9 +618,10 @@ internal object Forge1192BlockPosContaining : Pass {
                         recordEligible -> recordBridgeOwner(call, unit)
                         else -> null
                     }
-                    if (!exact && localHost == null) continue
+                    val comparison = if (comparisonEligible) comparisonStatement(call, unit) else null
+                    if (!exact && localHost == null && comparison == null) continue
                     val parameter = coordinateParameter(call, unit, names)
-                    val statement = if (parameter == null)
+                    val statement = comparison ?: if (parameter == null)
                         containerStatement(projectDir, source, graph, parser, unit, call, before) else null
                     if (nested != null && parameter == null && statement == null && localHost == null) continue
                     val onEntity = type != null && entityAxes(call, type)
@@ -539,7 +635,7 @@ internal object Forge1192BlockPosContaining : Pass {
                     var viaPosition = false
                     var captured: String? = null
                     if (call.arguments.size == 1) {
-                        if (!safeQualifiedImports || (statement == null && "net" in names)) continue
+                        if ((!safeQualifiedImports && comparison == null) || (statement == null && "net" in names)) continue
                         val conflict = positionConflict
                         if (conflict != null) {
                             // We know the requested factory, but not the owner of
@@ -582,7 +678,7 @@ internal object Forge1192BlockPosContaining : Pass {
                                 val read = before.substring(argStart, argEnd)
                                 val slot = "modporterPositionValue${++positionReads}"
                                 val modifier = if (statement == null) "" else "final "
-                                if (statement != null) containerRead = true
+                                if (statement != null) localValueRead = true
                                 edits += Edit(at, at, "$modifier$position $slot = $read;$eol$indent")
                                 edits += Edit(argStart, argEnd, slot)
                                 captured = slot
@@ -678,7 +774,7 @@ internal object Forge1192BlockPosContaining : Pass {
                 "BlockPos" in text && "containing" in text
             }
             return PassResult(name, changes, refusals = if (pending == null) emptyList() else listOf(
-                RuleRefusal(id, pending, 1, if (containerRead || localBridgeRead)
+                RuleRefusal(id, pending, 1, if (localValueRead || localBridgeRead)
                     "Nested coordinate graph retains a factory outside the proved coordinate roles"
                 else "Nested coordinate proof covers only direct Position or Vec3 parameters")))
         }

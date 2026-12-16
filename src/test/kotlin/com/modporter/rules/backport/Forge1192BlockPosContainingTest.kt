@@ -1435,4 +1435,148 @@ class Forge1192BlockPosContainingTest {
         fun mixed(s: String) = s.replace("return cell.getY();", "$other\n        return cell.getY();")
         checkItem(mixed(itemSource), mixed(convertedItem(itemSource)), refusals = 1)
     }
+
+    private val matchCall = "BlockPos.containing(point)"
+    private val matchSource = """
+        package example.queries;
+        import net.minecraft.core.*;
+        import net.minecraft.world.phys.*;
+        public final class Queries {
+            interface Source { Vec3 read(); Object key(); boolean live(); }
+            interface Sink { void test(boolean predicate, String context); }
+            public static void check(Source source, Sink sink) {
+                var point = source.read();
+                sink.test(source.key().equals($matchCall) && source.live(), "in range");
+            }
+        }
+    """.trimIndent()
+
+    private fun matched(text: String): String {
+        val local = "modporterPositionValue1"
+        return text.replace("        sink.test(", "        final net.minecraft.core.Position $local = point;\n        sink.test(")
+            .replace(matchCall, "new BlockPos($local)")
+    }
+
+    private fun matchCheck(source: String, expected: String? = null, refusals: Int = 0) {
+        val input = project.resolve("src/main/java/example/queries/Queries.java")
+        input.parent.createDirectories()
+        input.writeText(source)
+        val dry = rule.analyze(project)
+        assertEquals(source, input.readText())
+        assertEquals(dry, rule.apply(project))
+        assertTrue(dry.errors.isEmpty() && dry.skipped.isEmpty())
+        assertEquals(refusals, dry.refusals.size)
+        assertEquals(if (expected == null) 0 else 1, dry.changes.size)
+        assertEquals(expected ?: source, input.readText())
+    }
+
+    @Test fun equalityOperandLeavesReceiverAndShortCircuitInPlace() {
+        matchCheck(matchSource, matched(matchSource))
+        assertTrue(rule.apply(project).changes.isEmpty())
+    }
+
+    @Test fun typedSlotIsFinalEvenWhenTheFactoryIsTheReceiver() {
+        nested()
+        val text = matchSource.replace("source.key().equals($matchCall) && source.live()", "$matchCall.equals(source.key())")
+            .replace("public static void", "private static void")
+        matchCheck(text, matched(text))
+    }
+
+    @Test fun directLocalOfAnInnerLoopIsCapturedInThatIteration() {
+        val text = matchSource.replace("var point", "for (int i=0; i<2; ++i) {\n        var point")
+            .replace("\"in range\");", "\"in range\");\n        }")
+        matchCheck(text, matched(text))
+    }
+
+    @Test fun annotatedScannerGetsNoExtraCallableMember() {
+        nested()
+        val text = matchSource.replace("public final class", """
+            |import net.minecraftforge.gametest.*;
+            |import net.minecraft.gametest.framework.*;
+            |@GameTestHolder("sample") @PrefixGameTestTemplate(false)
+            |public final class
+        """.trimMargin()).replace("public static void", "@GameTest(template=\"sample\") public static void")
+        matchCheck(text, matched(text))
+    }
+
+    private fun matchSibling(declaration: String) {
+        val file = project.resolve("src/main/java/example/meta/Info.java")
+        file.parent.createDirectories()
+        file.writeText("package example.meta; public class Info {} $declaration")
+    }
+
+    private val matchWithSibling = matchSource.replace("core.*;", "core.*;\nimport example.meta.*;")
+
+    @Test fun actualSiblingPackageHasAClosedTypeInventory() {
+        matchSibling("")
+        matchCheck(matchWithSibling, matched(matchWithSibling))
+    }
+
+    @Test fun aSiblingPackageSpellingAloneProvesNothing() {
+        matchCheck(matchWithSibling)
+    }
+
+    @Test fun competingStarTypeInASecondaryDeclarationBlocksConversion() {
+        matchSibling("class BlockPos {}")
+        matchCheck(matchWithSibling)
+    }
+
+    @Test fun displacedSamePackageTypeWinsOverCoreStar() {
+        extra("package example.queries; class BlockPos {}")
+        matchCheck(matchSource)
+    }
+
+    @Test fun displacedTypeCannotCaptureTheQualifiedPositionRoot() {
+        extra("package example.queries; class net {}")
+        matchCheck(matchSource)
+    }
+
+    @Test fun positionFromAnotherJavaSourceSetIsNotTheNativeContract() {
+        extra("package net.minecraft.core; public interface Position {}")
+        matchCheck(matchSource)
+    }
+
+    @Test fun selectorThatCanBeANestedTypeIsNotAStarPackage() {
+        extra("package net.minecraft; class core { public static class BlockPos {} }")
+        matchCheck(matchSource)
+    }
+
+    @Test fun noPositionCaptureAtAnInheritedFieldAccess() {
+        matchCheck(matchSource.replace("Queries {", "Queries extends Registry {"))
+    }
+
+    @Test fun otherStaticValueIsNotANativeClass() {
+        matchCheck(matchSource.replace("core.*;", "core.*;\nimport static registry.Keys.BlockPos;"))
+    }
+
+    @Test fun localNameCannotMaskAnyUseLaterInTheBlock() {
+        matchCheck(matchSource.replace("var point", "int modporterPositionValue1 = 0;\n        var point"))
+    }
+
+    @Test fun equalityAfterAnAssignmentDoesNotReadItsOldOperand() {
+        matchCheck(matchSource.replace("source.key().equals", "(point = source.read()).equals"))
+    }
+
+    @Test fun enclosingCallbackDoesNotUseTheStaticMethodProof() {
+        matchCheck(matchSource.replace("sink.test(", "Runnable r = () -> sink.test("))
+    }
+
+    @Test fun argumentProducerIsNeverHoistedAcrossEqualityReceiver() {
+        matchCheck(matchSource.replace(matchCall, "BlockPos.containing(source.read())"))
+    }
+
+    @Test fun earlierBranchIsNotAnUnconditionalPositionBoundary() {
+        matchCheck(matchSource.replace("source.key().equals($matchCall) && source.live()",
+            "source.live() && source.key().equals($matchCall)"))
+    }
+
+    @Test fun twoFactoriesDoNotShareOrReorderASlot() {
+        matchCheck(matchSource.replace("source.key().equals", "$matchCall.equals"))
+    }
+
+    @Test fun partialComparisonInNestedGraphPreservesTheOpenDiagnostic() {
+        nested()
+        fun extraCall(text: String) = text.replace("var point", "var side = BlockPos.containing(source.read());\n        var point")
+        matchCheck(extraCall(matchSource), extraCall(matched(matchSource)), refusals = 1)
+    }
 }
