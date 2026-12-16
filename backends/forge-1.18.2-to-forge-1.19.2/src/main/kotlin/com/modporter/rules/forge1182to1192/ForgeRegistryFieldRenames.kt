@@ -235,6 +235,8 @@ internal class ForgeRegistryFieldRenames private constructor(
                     } else null
                     if (selected.isNotEmpty() || star != null) {
                         val plan = importedValues(unit, selected, owners, file, text, star)
+                            ?: (if (ordinaryImports && qualifiedRegisters && star == null)
+                                importedGuardedEntityLookup(unit, selected, owners, file, text) else null)
                         if (plan == null) {
                             val reason = if (star == null) "unproved explicit Forge registry import or value binding"
                                 else "unproved on-demand Forge registry receiver group"
@@ -564,6 +566,102 @@ internal class ForgeRegistryFieldRenames private constructor(
         val sites: List<Pair<Node, String>> = selected.map { it.name to it.name.identifier } +
             uses.map { it to it.identifier }
         return renameTokens(sites, renames, file, text)
+    }
+
+    /**
+     * Move one explicit stock entity registry in a guarded lookup. The branch,
+     * ResourceLocation binding and not-found behavior remain exactly as written.
+     */
+    private fun importedGuardedEntityLookup(
+        unit: CompilationUnit, selected: List<ImportDeclaration>, owners: Set<String>?, file: Path, text: String,
+    ): Pair<String, List<Change>>? {
+        if (owners == null || selected.singleOrNull()?.nameAsString != "$registry.ENTITIES") return null
+        val imported = selected.single()
+        val util = unit.imports.singleOrNull { it.isAsterisk && !it.isStatic && it.nameAsString == "java.util" }
+        if (unit.imports.any { it.isAsterisk && it !== util } ||
+            !checkedRoot(unit, text, owners, "net", true, util) ||
+            listOf(registry, "net.minecraftforge.registries.RegistryManager", "net.minecraftforge.registries.ForgeRegistry",
+                "net.minecraftforge.registries.IForgeRegistry", "net.minecraftforge.registries.IForgeRegistryEntry"
+            ).any { sourceOwnsQualifiedType(owners, it) }) return null
+        val owner = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
+        if (owner.isInterface || owner.extendedTypes.isNotEmpty() || owner.implementedTypes.isNotEmpty() ||
+            owner.typeParameters.isNotEmpty()) return null
+        val related = setOf("ENTITIES", "ENTITY_TYPES", "ForgeRegistries")
+        for (part in unit.findAll(Name::class.java)) {
+            if (part.identifier.javaLookupKey() in related && part !== imported.name &&
+                part !== imported.name.qualifier.orElse(null)) return null
+        }
+        val reads = unit.findAll(SimpleName::class.java).filter { it.identifier.javaLookupKey() in related }
+        if (reads.size != 2 || reads.any { it.identifier != "ENTITIES" }) return null
+        val calls = reads.map { token ->
+            val source = token.parentNode.orElse(null) as? NameExpr ?: return null
+            val call = source.parentNode.orElse(null) as? MethodCallExpr ?: return null
+            if (call.scope.orElse(null) !== source || call.typeArguments.isPresent) return null
+            call
+        }
+        val test = calls.singleOrNull { it.nameAsString == "containsKey" } ?: return null
+        val read = calls.singleOrNull { it.nameAsString == "getValue" } ?: return null
+        val key = (test.arguments.singleOrNull() as? NameExpr)?.nameAsString ?: return null
+        if ((read.arguments.singleOrNull() as? NameExpr)?.nameAsString != key) return null
+        val ternary = test.parentNode.orElse(null) as? com.github.javaparser.ast.expr.ConditionalExpr ?: return null
+        if (ternary.condition !== test) return null
+        val ret = ternary.parentNode.orElse(null) as? ReturnStmt ?: return null
+        val block = ret.parentNode.orElse(null) as? BlockStmt ?: return null
+        if (ret.expression.orElse(null) !== ternary) return null
+        val position = block.statements.indexOfFirst { it === ret }
+        val local = (block.statements.getOrNull(position - 1) as? com.github.javaparser.ast.stmt.ExpressionStmt)
+            ?.expression as? com.github.javaparser.ast.expr.VariableDeclarationExpr ?: return null
+        val slot = local.variables.singleOrNull() ?: return null
+        if (slot.nameAsString != key || slot.initializer.isEmpty || slot.type.toString() != "ResourceLocation") return null
+
+        fun stock(name: String): Boolean {
+            val simple = name.substringAfterLast('.')
+            return !sourceOwnsQualifiedType(owners, name) &&
+                unit.imports.singleOrNull { !it.isAsterisk && it.name.identifier.javaLookupKey() == simple }
+                    ?.let { !it.isStatic && it.nameAsString == name } == true &&
+                checkedRoot(unit, text, owners, simple, false, util)
+        }
+        if (!stock("net.minecraft.resources.ResourceLocation") || !stock("net.minecraft.world.entity.EntityType")) return null
+        var enclosing: Node? = block
+        while (enclosing != null && enclosing !is MethodDeclaration) {
+            if (enclosing is TypeDeclaration<*> || enclosing is ObjectCreationExpr ||
+                enclosing is com.github.javaparser.ast.expr.LambdaExpr) return null
+            enclosing = enclosing.parentNode.orElse(null)
+        }
+        val method = enclosing as? MethodDeclaration ?: return null
+        if (method.parentNode.orElse(null) !== owner || !method.isStatic || method.receiverParameter.isPresent ||
+            method.typeParameters.isNotEmpty()) return null
+        fun entityType(type: Type): Boolean {
+            val named = type as? ClassOrInterfaceType ?: return false
+            val wildcard = named.typeArguments.orElse(null)?.singleOrNull() as? WildcardType ?: return false
+            return named.nameAsString == "EntityType" && named.scope.isEmpty &&
+                wildcard.extendedType.isEmpty && wildcard.superType.isEmpty && wildcard.annotations.isEmpty()
+        }
+
+        if (ternary.thenExpr === read) {
+            if (!ternary.elseExpr.isNullLiteralExpr || !entityType(method.type)) return null
+        } else {
+            val wrapped = ternary.thenExpr as? MethodCallExpr ?: return null
+            val absent = ternary.elseExpr as? MethodCallExpr ?: return null
+            val returned = method.type as? ClassOrInterfaceType ?: return null
+            val payload = returned.typeArguments.orElse(null)?.singleOrNull() ?: return null
+            if (returned.nameAsString != "Optional" || returned.scope.isPresent || !entityType(payload) ||
+                (wrapped.scope.orElse(null) as? NameExpr)?.nameAsString != "Optional" ||
+                (absent.scope.orElse(null) as? NameExpr)?.nameAsString != "Optional" ||
+                wrapped.nameAsString != "ofNullable" || wrapped.arguments.singleOrNull() !== read ||
+                absent.nameAsString != "empty" || absent.arguments.isNotEmpty() ||
+                wrapped.typeArguments.isPresent || absent.typeArguments.isPresent) return null
+            val optional = "java.util.Optional"
+            if (!stock(optional)) {
+                val pkg = unit.packageDeclaration.orElse(null)?.nameAsString
+                if (util == null || sourceOwnsQualifiedType(owners, optional) ||
+                    pkg != null && sourceOwnsQualifiedType(owners, "$pkg.Optional") ||
+                    unit.imports.any { !it.isAsterisk && it.name.identifier.javaLookupKey() == "Optional" } ||
+                    !checkedRoot(unit, text, owners, "Optional", false, util)) return null
+            }
+        }
+
+        return renameTokens(listOf(imported.name to "ENTITIES") + reads.map { it to "ENTITIES" }, renames, file, text)
     }
 
     private fun nativeKeys(read: FieldAccessExpr): Boolean {
