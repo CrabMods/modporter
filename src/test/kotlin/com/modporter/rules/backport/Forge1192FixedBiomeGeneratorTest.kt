@@ -604,4 +604,146 @@ class Forge1192FixedBiomeGeneratorTest {
         assertEquals(dry.passResults, Pipeline(predecessors + pass, dryRun = false).run(root).passResults)
         assertEquals(before, Forge1192JavaSources.snapshotWithPeers(root))
     }
+
+    private val ordered = listOf(
+        Forge1192HistoricalBuildDispatch, Forge1192VersionProperties, Forge1192GradlePins,
+        Forge1192DeferredGeneratorKey, Forge1192WorldGenScalars, Forge1192RegistryOwners,
+        Forge1192DragonFightReads
+    )
+
+    private fun handoff(nonempty: Boolean = false): List<PassResult> {
+        val sameUnit = modernCaller.replace("public final class HabitatFactory {", """
+            import net.minecraft.server.level.ServerLevel;
+            import net.minecraft.world.level.storage.WorldData;
+            import net.minecraft.world.level.dimension.end.EndDragonFight;
+
+            public final class HabitatFactory {
+                public static long sampleSeed(WorldData world) {
+                    if (world == null) throw new IllegalArgumentException("missing world");
+                    return world.worldGenOptions().seed();
+                }
+                public static EndDragonFight query(ServerLevel level) {
+                    if (level == null) throw new IllegalArgumentException("level");
+                    return level.getDragonFight();
+                }
+        """.trimIndent())
+        setup(if (nonempty) source.replace("// Keep", "state.toString(); // Keep") else source, sameUnit)
+        modernRegistration()
+        extraReads().writeText("""
+            package reference;
+            import net.minecraft.core.registries.Registries;
+            public class Types {
+                public static Object biome() { return Registries.BIOME; }
+                public static Object tile() { return Registries.BLOCK; }
+            }
+        """.trimIndent())
+        val rows = Pipeline(ordered, dryRun = true).run(root).passResults
+        assertEquals(ordered.map { it.name }, rows.map { it.passName })
+        assertEquals(listOf(0, 1, 1, 0, 0, 0, 0), rows.map { it.errors.size })
+        assertEquals(listOf(0, 0, 0, 0, 0, 1, 0), rows.map { it.refusals.size })
+        assertEquals(listOf(use, use, use), rows.takeLast(3).map { it.changes.single().file })
+        return rows
+    }
+
+    private fun refusesHandoff(rows: List<PassResult>) {
+        val before = Forge1192JavaSources.snapshotWithPeers(root)
+        val result = pass.analyze(root, rows)
+        assertTrue(result.changes.isEmpty())
+        assertTrue(result.refusals.single().reason.startsWith("Cannot verify fixed-biome input"))
+        assertEquals(before, Forge1192JavaSources.snapshotWithPeers(root))
+    }
+
+    @Test fun sameCallerIsReplayedInOrderWithoutPublishingDuringAnalysis() {
+        val rows = handoff()
+        val before = requireNotNull(Forge1192JavaSources.snapshotWithPeers(root))
+        val attributes = before.keys.associateWith { Files.readAttributes(it, "basic:size,lastModifiedTime,fileKey") }
+        val dry = pass.analyze(root, rows)
+        assertEquals(9, dry.changes.size, dry.toString())
+        assertTrue(dry.refusals.isEmpty())
+        assertEquals(before, Forge1192JavaSources.snapshotWithPeers(root))
+        assertEquals(attributes, before.keys.associateWith { Files.readAttributes(it, "basic:size,lastModifiedTime,fileKey") })
+        val wet = Pipeline(ordered + pass, dryRun = false).run(root).passResults
+        assertEquals(rows, wet.dropLast(1))
+        assertEquals(dry.copy(registeredRuleIds = pass.registeredRuleIds), wet.last())
+        val callerOutput = use.readText()
+        assertTrue(callerOutput.contains("world.worldGenSettings().seed()"))
+        assertTrue(callerOutput.contains("level.dragonFight()"))
+        assertTrue(callerOutput.contains("mpAccess.registryOrThrow(Registry.STRUCTURE_SET_REGISTRY)"))
+        val held = rows[5].refusals.single().file
+        assertEquals(before.getValue(held), held.readText())
+    }
+
+    @Test fun standaloneOwnerPreviewStillWithholdsFilesBesideARefusal() {
+        val rows = handoff()
+        val (report, files) = Forge1192RegistryOwners.preview(root)
+        assertEquals(rows[5], report.copy(registeredRuleIds = Forge1192RegistryOwners.registeredRuleIds))
+        assertTrue(files.isEmpty())
+        assertEquals(9, pass.analyze(root, rows).changes.size)
+    }
+
+    @Test fun anEarlierBuildErrorMustBeReproducedByTheNamedPlanner() {
+        val rows = handoff()
+        for (index in 1..2) {
+            refusesHandoff(rows.toMutableList().also {
+                it[index] = it[index].copy(errors = listOf("different build diagnostic"))
+            })
+            refusesHandoff(rows + rows[index])
+        }
+        root.resolve("gradle.properties").writeText("minecraft_version=1.20.1\n")
+        refusesHandoff(rows)
+    }
+
+    @Test fun doNotHideOrRetargetTheHeldRegistryUnit() {
+        val rows = handoff()
+        val old = rows[5]
+        val issue = old.refusals.single()
+        val rewrites = listOf(emptyList(), listOf(issue.copy(file = use)), listOf(issue.copy(line = issue.line + 1)))
+        for (other in rewrites) refusesHandoff(rows.toMutableList().also {
+            it[5] = old.copy(refusals = other)
+        })
+    }
+
+    @Test fun everyProjectedEditRequiresTheExactVisiblePlan() {
+        val rows = handoff()
+        for (index in 3..6) {
+            val old = rows[index]
+            val edit = old.changes.single()
+            for (other in listOf(
+                old.copy(changes = emptyList()),
+                old.copy(changes = listOf(edit.copy(after = "unverified"))),
+                old.copy(changes = listOf(edit.copy(line = edit.line + 1))),
+                old.copy(hiddenRuleChanges = mapOf(edit.ruleId to 1))
+            )) refusesHandoff(rows.toMutableList().also { it[index] = other })
+        }
+    }
+
+    @Test fun doNotReorderOrDuplicateTheScalarOrLevelPlan() {
+        val rows = handoff()
+        for (index in listOf(4, 6)) {
+            refusesHandoff(rows.toMutableList().also { it.add(index, rows[index]) })
+            refusesHandoff(rows.toMutableList().also { it[5] = rows[index]; it[index] = rows[5] })
+        }
+    }
+
+    @Test fun unprovedStructureBodyStillGetsTheRealCodecRefusal() {
+        val rows = handoff(nonempty = true)
+        val dry = pass.analyze(root, rows)
+        assertTrue(dry.changes.isEmpty())
+        assertTrue(dry.refusals.single().reason.startsWith("Unverified fixed-biome codec"))
+        val wet = Pipeline(ordered + pass, dryRun = false).run(root).passResults.last()
+        assertEquals(dry.refusals, wet.refusals)
+        assertTrue(file.readText().contains("state.toString()"))
+    }
+
+    @Test fun staleWorldViewCannotUseAnOldLevelOrRegistryVerdict() {
+        val rows = handoff()
+        val body = use.readText()
+        use.writeText(body.replace("world.worldGenOptions().seed()", "91L"))
+        refusesHandoff(rows)
+        use.writeText(body.replace("level.getDragonFight()", "null"))
+        refusesHandoff(rows)
+        use.writeText(body)
+        rows[5].refusals.single().file.writeText("package reference; public class Types {}")
+        refusesHandoff(rows)
+    }
 }

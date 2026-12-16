@@ -184,8 +184,32 @@ internal object Forge1192RegistryOwners : Pass {
         return result to staged.toMap()
     }
 
-    private fun run(projectDir: Path, write: Boolean, preview: MutableMap<Path, String>? = null): PassResult {
-        require(!write || preview == null)
+    private class Replay(val input: Map<Path, String>) {
+        var completed: Map<Path, String>? = null
+    }
+
+    /**
+     * Only a complete, rederived result may project the files that ordinary apply
+     * would write beside held world-key units. The ordinary preview above stays
+     * all-or-nothing. Early refusals never reach complete(), even with zero edits.
+     */
+    internal fun replay(
+        root: Path, view: Map<Path, String>, approved: PassResult
+    ): Map<Path, String> {
+        val frame = Replay(view)
+        val observed = run(root, false, replay = frame)
+        require(approved == observed.copy(registeredRuleIds = registeredRuleIds))
+        val outputs = requireNotNull(frame.completed)
+        require(observed.refusals.all {
+            it.ruleId == Forge1192WorldRegistryKeys.ID && it.file in view && it.file !in outputs
+        })
+        return outputs
+    }
+
+    private fun run(
+        projectDir: Path, write: Boolean, preview: MutableMap<Path, String>? = null, replay: Replay? = null
+    ): PassResult {
+        require(!write || (preview == null && replay == null))
         val source = projectDir.resolve("src/main/java")
         if (!Files.isDirectory(source)) return PassResult(name, emptyList())
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17))
@@ -198,11 +222,12 @@ internal object Forge1192RegistryOwners : Pass {
         val worldHolds = mutableListOf<RuleRefusal>()
         fun complete(): PassResult {
             if (worldHolds.isEmpty()) preview?.putAll(outputs)
+            replay?.completed = outputs.toMap()
             return PassResult(name, changes, refusals = worldHolds)
         }
         Files.walk(source).use { paths ->
             for (file in paths.filter { Files.isRegularFile(it, java.nio.file.LinkOption.NOFOLLOW_LINKS) && it.toString().endsWith(".java") }.sorted().toList()) {
-                val initial = file.readText()
+                val initial = replay?.input?.getValue(file) ?: file.readText()
                 graph[file] = initial
                 var before = initial
                 if (sourceKeys in before) {
@@ -320,11 +345,15 @@ internal object Forge1192RegistryOwners : Pass {
                 outputs[file] = LexicalPreservingPrinter.print(unit)
             }
         }
-        if (outputs.isEmpty()) return PassResult(name, emptyList(), refusals = worldHolds)
+        if (outputs.isEmpty()) {
+            replay?.completed = emptyMap()
+            return PassResult(name, emptyList(), refusals = worldHolds)
+        }
         val identityFailure = Forge1192RegistryIdentifiers.stage(source, originals, outputs, changes)
         if (identityFailure != null) return PassResult(name, emptyList(), refusals = listOf(identityFailure))
         if (changes.any { it.ruleId == Forge1192RegistryIdentifiers.ID }) owners += Forge1192RegistryIdentifiers.OWNER
-        val peers = if (scopedOwners.isEmpty()) null else Forge1192JavaSources.snapshotWithPeers(projectDir)
+        val peers = if (scopedOwners.isEmpty()) null
+            else replay?.input ?: Forge1192JavaSources.snapshotWithPeers(projectDir)
         val conflict = Forge1192NativeOwnerCensus.conflict(projectDir, owners + scopedOwners)
         if (conflict != null) {
             val first = changes.first()

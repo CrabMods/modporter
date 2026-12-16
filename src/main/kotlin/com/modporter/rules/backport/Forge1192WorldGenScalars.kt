@@ -173,12 +173,25 @@ internal object Forge1192WorldGenScalars : Pass {
         return Plan(edits.map { it.second }.asReversed(), output)
     }
 
-    private fun run(root: Path, write: Boolean): PassResult {
-        val candidates = Forge1192JavaSources.readSources(root).filterValues(::candidate)
+    /** Reuse the actual planner on a preceding, in-memory Java view. No publication here. */
+    internal fun preview(root: Path, view: Map<Path, String>): Pair<PassResult, Map<Path, String>> {
+        val outputs = linkedMapOf<Path, String>()
+        val result = run(root, false, view, outputs)
+        return result to outputs.toMap()
+    }
+
+    private fun run(
+        root: Path, write: Boolean, view: Map<Path, String>? = null,
+        outputs: MutableMap<Path, String>? = null
+    ): PassResult {
+        require(!write || (view == null && outputs == null))
+        val main = root.resolve("src/main/java")
+        val sources = view?.filterKeys { it.startsWith(main) } ?: Forge1192JavaSources.readSources(root)
+        val candidates = sources.filterValues(::candidate)
         if (candidates.isEmpty()) return PassResult(name, emptyList())
         val first = candidates.keys.first()
         fun hold(reason: String) = PassResult(name, emptyList(), refusals = listOf(RuleRefusal(ID, first, 1, reason)))
-        val graph = Forge1192JavaSources.snapshotWithPeers(root) ?: return hold("Need a closed Java world data graph")
+        val graph = view ?: Forge1192JavaSources.snapshotWithPeers(root) ?: return hold("Need a closed Java world data graph")
         if (candidates.any { (path, text) -> graph[path] != text } ||
             Forge1192NativeOwnerCensus.conflict(root, owners) != null)
             return hold("Unstable source or replaced world data owner")
@@ -200,6 +213,7 @@ internal object Forge1192WorldGenScalars : Pass {
         }.getOrElse { return hold("Unproved WorldData receiver, virtual dispatch or escaping generator settings") }
         if (write && !Forge1192JavaSources.publishMainWithPeers(root, graph, plans.mapValues { it.value.output }))
             return hold("World data sources changed before publication")
+        outputs?.putAll(plans.mapValues { it.value.output })
         return PassResult(name, plans.values.flatMap { it.edits })
     }
 

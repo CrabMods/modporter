@@ -468,53 +468,82 @@ internal object Forge1192FixedBiomeGenerator : PlannedChangesAwarePass {
     }
 
     /**
-     * Ordinary apply reads its two predecessor writes. A dry run has neither.
-     * Revalidate the two complete, visible plans against the same source graph,
-     * projecting only their proven names in memory. This is not an apply path:
-     * no pass writes a file, and no reviewed or hidden decision is simulated.
+     * Validate only diagnostics rederived by these non-Java planners. In particular,
+     * neither a pass name nor a matching error count exempts an arbitrary handoff.
+     */
+    private fun verifyDiagnostics(root: Path, prior: List<PassResult>, registration: Int) {
+        val build = listOf(Forge1192VersionProperties, Forge1192GradlePins)
+        prior.forEachIndexed { index, row ->
+            require(row.skipped.isEmpty() && row.fallbacks.isEmpty() && row.hiddenRuleChanges.isEmpty())
+            if (row.passName != Forge1192RegistryOwners.name) require(row.refusals.isEmpty())
+            if (row.errors.isNotEmpty()) {
+                val planner = build.single { it.name == row.passName }
+                require(index < registration && row.changes.isEmpty() &&
+                    prior.count { it.passName == row.passName } == 1)
+                val observed = planner.analyze(root, prior.take(index))
+                require(row == observed.copy(registeredRuleIds = planner.registeredRuleIds))
+            }
+        }
+    }
+
+    /**
+     * Ordinary apply sees the preceding writes in order. Recompute each visible
+     * Java plan on exactly that view, not as disjoint afterimages of the same
+     * file. No Java byte from an unverified change record enters this graph.
      */
     private fun preview(root: Path, before: Map<Path, String>, prior: List<PassResult>): Map<Path, String> {
         val deferred = Forge1192DeferredGeneratorKey
+        val scalars = Forge1192WorldGenScalars
         val owners = Forge1192RegistryOwners
-        val key = Forge1192WorldRegistryKeys.ID
-        val ids = setOf(deferred.ID, key)
+        val levels = Forge1192DragonFightReads
+        val ids = setOf(deferred.ID, Forge1192WorldRegistryKeys.ID)
         if (prior.none { result -> result.changes.any { it.ruleId in ids } }) return before
         require(prior.first().passName == Forge1192HistoricalBuildDispatch.name)
-        require(prior.all {
-            it.errors.isEmpty() && it.skipped.isEmpty() && it.fallbacks.isEmpty() &&
-                it.refusals.isEmpty() && it.hiddenRuleChanges.isEmpty()
-        })
         val registration = prior.single { it.passName == deferred.name }
         val registries = prior.single { it.passName == owners.name }
-        require(prior.indexOf(registration) < prior.indexOf(registries))
+        verifyDiagnostics(root, prior, prior.indexOf(registration))
+
+        val order = listOf(deferred.name, scalars.name, owners.name, levels.name)
+        val steps = prior.filter { it.passName in order }
+        val sequence = steps.map { it.passName }
+        require(sequence == order.filter { it in sequence })
         val java = prior.flatMap { it.changes }.filter { it.file.toString().endsWith(".java") }
-        require(java == registration.changes + registries.changes)
+        require(java == steps.flatMap { it.changes })
         val main = root.resolve("src/main/java")
         require(java.isNotEmpty() && java.all { change ->
             change.confidence == Confidence.HIGH && change.file in before &&
                 change.file.normalize() == change.file && change.file.startsWith(main)
         })
-        val projected = before.toMutableMap()
 
+        val projected = before.toMutableMap()
+        fun merge(row: PassResult, files: Map<Path, String>) {
+            require(files.keys == row.changes.map { it.file }.toSet())
+            projected.putAll(files)
+        }
         val (observed, files) = deferred.preview(root)
         require(registration == observed.copy(registeredRuleIds = deferred.registeredRuleIds))
-        require(files.keys == registration.changes.map { it.file }.toSet())
-        for (change in registration.changes) {
-            require(change.ruleId == deferred.ID && change.before == "Registries.CHUNK_GENERATOR" &&
-                change.after == "Registry.CHUNK_GENERATOR_REGISTRY")
-            projected[change.file] = files.getValue(change.file)
+        require(registration.changes.all {
+            it.ruleId == deferred.ID && it.before == "Registries.CHUNK_GENERATOR" &&
+                it.after == "Registry.CHUNK_GENERATOR_REGISTRY"
+        })
+        merge(registration, files)
+
+        steps.singleOrNull { it.passName == scalars.name }?.let { row ->
+            val (plan, edits) = scalars.preview(root, projected)
+            require(row == plan.copy(registeredRuleIds = scalars.registeredRuleIds))
+            merge(row, edits)
         }
-        // Revalidate the complete registry pass. A report describes spans,
-        // not whole files: several spans can share a rewritten import.
-        val (proven, staged) = owners.preview(root)
-        require(registries == proven.copy(registeredRuleIds = owners.registeredRuleIds))
+        val staged = owners.replay(root, projected, registries)
         require(registries.changes.all { it.ruleId in owners.registeredRuleIds })
-        require(staged.keys == registries.changes.map { it.file }.toSet())
         require(staged.keys.none { it in files })
-        // The earlier registration edit is restricted to one disjoint file:
-        // its key and import cannot introduce any other registry reference.
         require(Forge1192RegistryReadContext.conflict(projected, Forge1192WorldRegistryKeys.owners) == null)
-        projected.putAll(staged)
+        merge(registries, staged)
+
+        steps.singleOrNull { it.passName == levels.name }?.let { row ->
+            val (plan, edits) = levels.preview(root, projected)
+            require(row == plan.copy(registeredRuleIds = levels.registeredRuleIds))
+            merge(row, edits)
+        }
         require(Forge1192JavaSources.snapshotWithPeers(root) == before)
         return projected
     }
