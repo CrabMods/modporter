@@ -1149,4 +1149,89 @@ class Forge1192CreativeTabMembershipTest {
             Forge1192CreativeTabMembership.nativeResults(units, registry, names, "\"demo\""))
         assertEquals(null, Forge1192CreativeTabMembership.nativeResults(units + mask, registry, names, "\"demo\""))
     }
+
+    private fun variableConstructor(
+        text: String = listShape(),
+        primary: String = "Object... notes",
+        alternative: String? = "String title, Object... rest",
+        arguments: String = "\"title\"",
+        parent: Boolean = false
+    ): String {
+        val owner = if (parent) "Earlier" else "Ours"
+        val extra = if (alternative == null) "" else
+            "\n    $owner(Properties ignored, $alternative) { super(new Item.Properties()); }"
+        val constructors = "$owner(Properties init, $primary) { super(init.durability(32)); }$extra"
+        if (parent) {
+            return text.replace("class Ours extends Item", "class Ours extends Earlier")
+                .replace("super(init.durability(32));", "super(init, $arguments);") +
+                "\nclass Earlier extends Item {\n    $constructors\n}"
+        }
+        return text.replace("new Ours(props())", "new Ours(props(), $arguments)")
+            .replace("Ours(Properties init) { super(init.durability(32)); }", constructors)
+    }
+
+    private fun rejectsCompetingConstructor(text: String, owner: String = "Ours") {
+        setup(text)
+        val dry = Forge1192CreativeTabMembership.analyze(project)
+        assertEquals(listOf("Competing variable-arity item constructor for demo.$owner"), dry.errors)
+        assertTrue(dry.changes.isEmpty())
+        assertEquals(text, source.readText())
+        assertEquals(dry, Forge1192CreativeTabMembership.apply(project))
+        assertEquals(text, source.readText())
+    }
+
+    private fun acceptsConstructor(text: String, call: String, retained: String) {
+        setup(text)
+        val dry = Forge1192CreativeTabMembership.analyze(project)
+        assertTrue(dry.errors.isEmpty() && dry.changes.size == 3, dry.toString())
+        assertEquals(text, source.readText())
+        assertEquals(dry, Forge1192CreativeTabMembership.apply(project))
+        val actual = source.readText()
+        assertTrue(call in actual && retained in actual, actual)
+        assertTrue("BuildCreativeModeTabContentsEvent" !in actual && "event.accept(" !in actual, actual)
+    }
+
+    @Test fun anEmptyVarargsTailCanSelectAnotherConstructor() =
+        rejectsCompetingConstructor(variableConstructor())
+
+    @Test fun aDirectMemberAlsoNeedsAUniqueConstructor() =
+        rejectsCompetingConstructor(variableConstructor(listShape().replace(
+            "for (RegistryObject<Item> item : MEMBERS) { event.accept(item); }", "event.accept(ONE);")))
+
+    @Test fun aVariableTailIsNotExcludedByAnInapplicableExactFormalCount() =
+        rejectsCompetingConstructor(variableConstructor(primary = "long index"))
+
+    @Test fun aCompetingVariableTailAtTheParentAlsoBlocksTransfer() =
+        rejectsCompetingConstructor(variableConstructor(parent = true), "Earlier")
+
+    @Test fun aShorterVarargsSignatureCanConsumeMultipleArguments() =
+        rejectsCompetingConstructor(variableConstructor(primary = "long index, long scale",
+            alternative = "String... labels", arguments = "\"title\", \"description\""))
+
+    @Test fun aVariableArityConflictInAQualifiedGroupIsNotIgnored() =
+        rejectsCompetingConstructor(variableConstructor(listLoop("Collection.MEMBERS")))
+
+    @Test fun aSameLengthOverloadRemainsUnproved() =
+        rejects(variableConstructor(alternative = "String... labels"))
+
+    @Test fun anOnlyVarargsConstructorRetainsItsForwardingProof() =
+        acceptsConstructor(variableConstructor(alternative = null),
+            "new Ours(props().tab(CreativeModeTab.TAB_TOOLS), \"title\")", "super(init.durability(32));")
+
+    @Test fun aLargerRequiredPrefixCannotConsumeThisRegistration() =
+        acceptsConstructor(variableConstructor(alternative = "String title, String subtitle, Object... rest"),
+            "new Ours(props().tab(CreativeModeTab.TAB_TOOLS), \"title\")", "super(new Item.Properties());")
+
+    @Test fun aLargerRequiredPrefixCannotConsumeThisParentInvocation() =
+        acceptsConstructor(variableConstructor(alternative = "String title, String subtitle, Object... rest", parent = true),
+            "super(init, \"title\");", "new Ours(props().tab(CreativeModeTab.TAB_TOOLS))")
+
+    @Test fun aNonVarargsConstructorOfAnotherLengthDoesNotCompete() =
+        acceptsConstructor(variableConstructor(alternative = "String title, String subtitle"),
+            "new Ours(props().tab(CreativeModeTab.TAB_TOOLS), \"title\")", "super(new Item.Properties());")
+
+    @Test fun aDifferentOwnerWithVarargsDoesNotBlockThisMember() {
+        val peer = "class Peer extends Item { Peer(Properties p, Object... args) { super(new Item.Properties()); } }"
+        acceptsTabPeer(listShape() + "\n" + peer, peer)
+    }
 }

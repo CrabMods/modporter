@@ -206,6 +206,14 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
         val ctor = requireNotNull(cls.node.constructors.singleOrNull { it.parameters.size == arity }) {
             "Missing or overloaded per-arity item constructor for $qualified"
         }
+        // Formal count alone is not a binding proof: another overload
+        // may consume zero or more of these arguments through its varargs.
+        // Keep the existing exact-count proof, but never pick a winner
+        // between potential candidates. This also applies to super(...).
+        require(cls.node.constructors.none { other ->
+            other !== ctor && other.parameters.lastOrNull()?.isVarArgs == true &&
+                other.parameters.size - 1 <= arity
+        }) { "Competing variable-arity item constructor for $qualified" }
         val param = ctor.parameters.firstOrNull()
         require(param != null && param.type.asString().let { it == "Properties" || it == "Item.Properties" }) {
             "First constructor argument of $qualified is not the recognized Item.Properties"
