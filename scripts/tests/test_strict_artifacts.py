@@ -56,6 +56,25 @@ class ArtifactReuseTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             item_counts(pair)
 
+    def test_paired_world_gate_rejects_changed_outputs_and_incomplete_runs(self):
+        import json
+        import release_scope as rs
+        path = Path(__file__).resolve().parents[2] / "docs/strict-0.5.8-forge1182.json"
+        proof = json.loads(path.read_bytes())
+        def verify(value):
+            rs.verify_paired_suite(value, proof["producerSha256"], "v0.5.8")
+        verify(proof)
+        rows = proof["cases"]
+        for mutation in (dict(testedPayload="0" * 64), dict(testedUserdevPayload="0" * 64),
+                         dict(reopenedBlocks=-1), dict(inputs=-1), dict(clientJoined=False),
+                         dict(isolated=False), dict(screenshotSha256=""), dict(serverReopened=False)):
+            with self.subTest(mutation=mutation), self.assertRaises(ValueError):
+                verify(dict(proof, cases=[dict(rows[0], **mutation), *rows[1:]]))
+        for invalid in (dict(proof, producerSha256="0" * 64), dict(proof, cases=rows[:-1]),
+                        dict(proof, totals=dict(proof["totals"], reused=99))):
+            with self.assertRaises(ValueError):
+                verify(invalid)
+
     def test_standalone_coverage_matches_release_scope(self):
         digest = hashlib.sha256(b"jar").hexdigest()
         plan = {"smoke": [list(FORGE1122)]}

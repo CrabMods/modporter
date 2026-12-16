@@ -92,8 +92,8 @@ class TestedModsCatalogTest(unittest.TestCase):
 
     def test_forge_1122_acceptance_uses_the_shared_mod_catalog(self):
         catalog = json.loads(CATALOG.read_text(encoding="utf-8"))
-        path = "docs/strict-0.5.7.json"
-        receipt = json.loads((CATALOG.parent / "strict-0.5.7.json").read_text(encoding="utf-8"))
+        path = "docs/strict-0.5.8.json"
+        receipt = json.loads((CATALOG.parent / "strict-0.5.8.json").read_text(encoding="utf-8"))
         self.assertEqual((receipt["from"], receipt["to"]), ("forge@1.8.9", "forge@1.12.2"))
         self.assertEqual(receipt["routeStatus"], "EXPERIMENTAL")
         self.assertEqual(receipt["status"], "strict")
@@ -127,6 +127,32 @@ class TestedModsCatalogTest(unittest.TestCase):
                     self.assertEqual(row["windowsJar"], row["testedJar"])
                 self.assertTrue(row["windowsDedicated"] and row["windowsNative"])
         self.assertEqual(seen, set(by_input))
+
+
+    def test_forge_1182_catalog_matches_paired_evidence(self):
+        catalog = json.loads(CATALOG.read_bytes())
+        path = "docs/strict-0.5.8-forge1182.json"
+        receipt = json.loads((ROOT / path).read_bytes())
+        self.assertEqual((receipt["from"], receipt["to"]), ("forge@1.16.5", "forge@1.18.2"))
+        self.assertEqual(receipt["producerSha256"], json.loads(
+            (ROOT / "docs/strict-0.5.8.json").read_bytes())["producerSha256"])
+        rows = {row["id"]: row for row in receipt["cases"]}
+        seen = set()
+        for mod in catalog["mods"]:
+            for route in mod["routes"]:
+                if (route["from"], route["to"]) != ("1.16.5", "1.18.2"):
+                    continue
+                row = rows[mod["slug"]]
+                self.assertNotIn(row["id"], seen)
+                seen.add(row["id"])
+                self.assertEqual(mod["name"]["en"], row["name"])
+                self.assertIn(row["source"], mod["upstreamUrl"])
+                self.assertEqual(route["inputEvidence"], dict(
+                    origin="upstream", revision=row["source"], inventorySha256=row["inventorySha256"],
+                    receiptPath=path))
+                self.assertEqual((route["loaderFrom"], route["loaderTo"]), ("Forge", "Forge"))
+        self.assertEqual(seen, set(rows))
+        self.assertEqual(len(seen), 10)
 
 
 if __name__ == "__main__":

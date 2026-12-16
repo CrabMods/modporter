@@ -24,11 +24,11 @@ For `forge@1.20.1` -> `neoforge@26.1.2`, run the two single-edge hops sequential
 <!-- modporter:auto:skill-workflow:start -->
 ## 1. Acquire and Verify the Release JAR
 
-Download `modporter-0.5.7-all.jar` and `SHA256SUMS` from https://github.com/CrabMods/modporter/releases/tag/v0.5.7 and verify the checksum before executing:
+Download `modporter-0.5.8-all.jar` and `SHA256SUMS` from https://github.com/CrabMods/modporter/releases/tag/v0.5.8 and verify the checksum before executing:
 
 ```sh
-curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.7/modporter-0.5.7-all.jar
-curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.7/SHA256SUMS
+curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.8/modporter-0.5.8-all.jar
+curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.8/SHA256SUMS
 sha256sum -c SHA256SUMS
 ```
 
@@ -41,39 +41,39 @@ Or build from a local checkout (JDK 17 & 21, Python): `./mod-build.ps1 gradle sh
 - **`neoforge@1.21.1` -> `neoforge@26.1.2`**: Set `MODPORTER_JAVA_21_HOME` and `MODPORTER_JAVA_25_HOME` (source Java 21 classpath resolution and target Java 25 / Gradle 9.2.1 compile gate).
 - **`forge@1.7.10` -> `forge@1.8.9`**: Java 8 to compile/test the generated legacy Gradle project; prepare verified source and target Forge development SDKs in `sdk.json` (see `docs/legacy-world-validation.md`).
 - **`forge@1.8.9` -> `forge@1.12.2`**: Java 8 to compile/test the generated legacy Gradle project; prepare verified source and target Forge development SDKs in `sdk.json` (see `docs/forge1122-world-validation.md`).
-- **`forge@1.16.5` -> `forge@1.18.2`**: Java 17 to compile/test the generated legacy Gradle project; prepare verified source and target Forge development SDKs in `sdk.json` (see `docs/legacy-world-validation.md`).
+- **`forge@1.16.5` -> `forge@1.18.2`**: Java 17 to compile/test the generated legacy Gradle project; prepare verified source and target Forge development SDKs in `sdk.json` (see `docs/forge1182-world-validation.md`).
 
 ## 3. Standard Migration Workflow
 
 1. **Inspect source facts and available routes** (read-only):
 
 ```sh
-java -jar modporter-0.5.7-all.jar inspect --src ./input-mod
-java -jar modporter-0.5.7-all.jar routes
+java -jar modporter-0.5.8-all.jar inspect --src ./input-mod
+java -jar modporter-0.5.8-all.jar routes
 ```
 
 2. **Preview migration plan** (no writes):
 
 ```sh
-java -jar modporter-0.5.7-all.jar plan --src ./input-mod --from forge@1.20.1 --to neoforge@1.21.1
-java -jar modporter-0.5.7-all.jar plan --src ./input-mod --from neoforge@1.21.1 --to neoforge@26.1.2
-java -jar modporter-0.5.7-all.jar plan --src ./input-mod --from forge@1.7.10 --to forge@1.8.9
-java -jar modporter-0.5.7-all.jar plan --src ./input-mod --from forge@1.8.9 --to forge@1.12.2
-java -jar modporter-0.5.7-all.jar plan --src ./input-mod --from forge@1.16.5 --to forge@1.18.2
+java -jar modporter-0.5.8-all.jar plan --src ./input-mod --from forge@1.20.1 --to neoforge@1.21.1
+java -jar modporter-0.5.8-all.jar plan --src ./input-mod --from neoforge@1.21.1 --to neoforge@26.1.2
+java -jar modporter-0.5.8-all.jar plan --src ./input-mod --from forge@1.7.10 --to forge@1.8.9
+java -jar modporter-0.5.8-all.jar plan --src ./input-mod --from forge@1.8.9 --to forge@1.12.2
+java -jar modporter-0.5.8-all.jar plan --src ./input-mod --from forge@1.16.5 --to forge@1.18.2
 ```
 
 3. **Run migration into a fresh output directory** (never overwrite the original source tree):
 
 ```sh
 # Route: Forge 1.20.1 -> NeoForge 1.21.1
-java -jar modporter-0.5.7-all.jar port \
+java -jar modporter-0.5.8-all.jar port \
   --src ./input-mod \
   --out ./out-neoforge-1.21.1 \
   --from forge@1.20.1 \
   --to neoforge@1.21.1
 
 # Route: NeoForge 1.21.1 -> NeoForge 26.1.2 (Experimental)
-java -jar modporter-0.5.7-all.jar port \
+java -jar modporter-0.5.8-all.jar port \
   --src ./input-mod \
   --out ./out-neoforge-26.1.2 \
   --from neoforge@1.21.1 \
@@ -81,7 +81,7 @@ java -jar modporter-0.5.7-all.jar port \
   --experimental
 
 # Route: Forge 1.7.10 -> Forge 1.8.9 (Experimental)
-java -jar modporter-0.5.7-all.jar port \
+java -jar modporter-0.5.8-all.jar port \
   --src ./input-mod \
   --out ./out-forge-1.8.9 \
   --from forge@1.7.10 \
@@ -92,7 +92,7 @@ java -jar modporter-0.5.7-all.jar port \
   --rule-report ./rules.json
 
 # Route: Forge 1.8.9 -> Forge 1.12.2 (Experimental)
-java -jar modporter-0.5.7-all.jar port \
+java -jar modporter-0.5.8-all.jar port \
   --src ./input-mod \
   --out ./out-forge-1.12.2 \
   --from forge@1.8.9 \
@@ -103,7 +103,7 @@ java -jar modporter-0.5.7-all.jar port \
   --rule-report ./rules.json
 
 # Route: Forge 1.16.5 -> Forge 1.18.2 (Experimental)
-java -jar modporter-0.5.7-all.jar port \
+java -jar modporter-0.5.8-all.jar port \
   --src ./input-mod \
   --out ./out-forge-1.18.2 \
   --from forge@1.16.5 \

@@ -16,6 +16,7 @@ from strict_artifacts import runtime_payload
 from forge1182_case_stage import verify_build_dir, verify_convert_dir
 from run_forge1182_world import (
     BOOTSTRAP_MODULES,
+    _stage_dev_icons,
     _build_bootstrap_cmd,
     _build_userdev_jar,
     _filter_jarjar_duplicates,
@@ -104,6 +105,17 @@ def _make_valid_bundle(root: Path) -> Path:
 
 
 class Forge1182WorldVerifierTest(unittest.TestCase):
+    def test_dev_icon_requires_a_real_packaged_resource_and_reference(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with zipfile.ZipFile(root / "example.jar", "w") as archive:
+                archive.writestr("icon.png", PNG_MAGIC + b"example")
+                archive.writestr("unused.png", PNG_MAGIC)
+                archive.writestr("sample/Test.class", b"../src/main/resources/icon.png")
+            self.assertEqual(_stage_dev_icons(root / "example.jar", root), ["icon.png"])
+            self.assertEqual((root / "src/main/resources/icon.png").read_bytes(), PNG_MAGIC + b"example")
+            self.assertFalse((root / "src/main/resources/unused.png").exists())
+
     def test_valid_bundle_passes(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             run_dir = _make_valid_bundle(Path(td))

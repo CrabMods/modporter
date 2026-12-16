@@ -1,6 +1,6 @@
-# Synced by scripts/update_release_readme.py for ModPorter v0.5.7.
+# Synced by scripts/update_release_readme.py for ModPorter v0.5.8.
 # Zero-install cloud routes: forge@1.20.1 -> neoforge@1.21.1, neoforge@1.21.1 -> neoforge@26.1.2.
-# SDK-locked experimental routes (forge@1.7.10 -> forge@1.8.9, forge@1.8.9 -> forge@1.12.2, forge@1.16.5 -> forge@1.18.2) require prepared Forge development SDKs; see docs/legacy-world-validation.md.
+# SDK-locked experimental routes (forge@1.7.10 -> forge@1.8.9, forge@1.8.9 -> forge@1.12.2, forge@1.16.5 -> forge@1.18.2) require prepared Forge development SDKs; see the SDK guides in README.md.
 name: ModPorter Source Migration
 
 on:
@@ -51,12 +51,12 @@ jobs:
         if: inputs.target_route == 'neoforge@26.1.2'
         run: echo "MODPORTER_JAVA_25_HOME=${JAVA_HOME}" >> "$GITHUB_ENV"
 
-      - name: Download and verify ModPorter v0.5.7
+      - name: Download and verify ModPorter v0.5.8
         run: |
           mkdir -p "$RUNNER_TEMP/modporter-ci"
-          curl -fsSL https://github.com/CrabMods/modporter/releases/download/v0.5.7/modporter-0.5.7-all.jar \
-            -o "$RUNNER_TEMP/modporter-ci/modporter-0.5.7-all.jar"
-          curl -fsSL https://github.com/CrabMods/modporter/releases/download/v0.5.7/SHA256SUMS \
+          curl -fsSL https://github.com/CrabMods/modporter/releases/download/v0.5.8/modporter-0.5.8-all.jar \
+            -o "$RUNNER_TEMP/modporter-ci/modporter-0.5.8-all.jar"
+          curl -fsSL https://github.com/CrabMods/modporter/releases/download/v0.5.8/SHA256SUMS \
             -o "$RUNNER_TEMP/modporter-ci/SHA256SUMS"
           (cd "$RUNNER_TEMP/modporter-ci" && sha256sum -c SHA256SUMS)
 
@@ -65,12 +65,12 @@ jobs:
           TARGET_ROUTE: ${{ inputs.target_route }}
           SOURCE_DIR: ${{ inputs.source_subdir }}
         run: |
-          java -jar "$RUNNER_TEMP/modporter-ci/modporter-0.5.7-all.jar" inspect --src "$SOURCE_DIR"
+          java -jar "$RUNNER_TEMP/modporter-ci/modporter-0.5.8-all.jar" inspect --src "$SOURCE_DIR"
           EXTRA_ARGS=""
           case "$TARGET_ROUTE" in
             neoforge@26.1.2) EXTRA_ARGS="--experimental" ;;
           esac
-          java -jar "$RUNNER_TEMP/modporter-ci/modporter-0.5.7-all.jar" port \
+          java -jar "$RUNNER_TEMP/modporter-ci/modporter-0.5.8-all.jar" port \
             --src "$SOURCE_DIR" \
             --out "$RUNNER_TEMP/ported-output" \
             --from auto \

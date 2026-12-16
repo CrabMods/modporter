@@ -269,7 +269,7 @@ class UpdateReleaseReadmeTests(unittest.TestCase):
             self.assertNotIn("- forge@1.16.5", synced_workflow)
 
     def test_rendered_live_docs_cover_all_routes_and_respect_doc_wording_policy(self):
-        ctx = load_context(REPO_ROOT, "v0.5.7")
+        ctx = load_context(REPO_ROOT, "v0.5.8")
         readme_text = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
         arch_text = (REPO_ROOT / "docs/ARCHITECTURE.md").read_text(encoding="utf-8")
         bench_text = (REPO_ROOT / "docs/BENCHMARKING.md").read_text(encoding="utf-8")
@@ -293,7 +293,9 @@ class UpdateReleaseReadmeTests(unittest.TestCase):
         self.assertIn("--sdk-lock ./sdk.json", rendered_readme)
         self.assertIn("MODPORTER_JAVA_25_HOME", rendered_readme)
         self.assertIn("docs/strict-0.5.5.json", rendered_readme)
-        self.assertIn("docs/strict-0.5.7.json", rendered_readme)
+        self.assertIn("docs/strict-0.5.8.json", rendered_readme)
+        self.assertIn("docs/strict-0.5.8-forge1182.json", rendered_readme)
+        self.assertIn("docs/forge1182-world-validation.md", rendered_readme)
         self.assertNotIn("Local benchmark only", rendered_readme)
         self.assertNotIn("| Downloads |", rendered_readme)
         self.assertNotIn("--add-tool-credit", rendered_readme)
@@ -312,7 +314,7 @@ class UpdateReleaseReadmeTests(unittest.TestCase):
         self.assertNotIn("./mod-build.ps1 shadowJar", rendered_skill)
         self.assertNotIn("--add-tool-credit", rendered_skill)
         self.assertNotIn("plan --src ./input-mod --from forge@1.7.10 --to forge@1.8.9 --sdk-lock", rendered_skill)
-        self.assertIn("modporter-0.5.7-all.jar", rendered_workflow)
+        self.assertIn("modporter-0.5.8-all.jar", rendered_workflow)
         self.assertIn("MODPORTER_JAVA_25_HOME", rendered_workflow)
         self.assertIn('"$RUNNER_TEMP/ported-output"', rendered_workflow)
         self.assertNotIn("--add-tool-credit", rendered_workflow)

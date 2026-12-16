@@ -24,7 +24,7 @@ TAG_RE = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
 DOWNLOAD_RE = re.compile(
     r"\*\*\[Download (v\d+\.\d+\.\d+)\]\(https://github\.com/CrabMods/modporter/releases/tag/\1\)\*\*"
 )
-STRICT_FILE_RE = re.compile(r"^strict-(\d+)\.(\d+)\.(\d+)\.json$")
+STRICT_FILE_RE = re.compile(r"^strict-(\d+)\.(\d+)\.(\d+)(?:-forge1182)?\.json$")
 GITHUB_REPO_RE = re.compile(r"^https://github\.com/([\w.-]+/[\w.-]+?)(?:\.git)?/?$")
 SETTINGS_PROJECT_DIR_RE = re.compile(
     r'project\("(:[^"]+)"\)\.projectDir\s*=\s*file\("([^"]+)"\)'
@@ -98,7 +98,7 @@ def route_requires_sdk_lock(route: dict, packs: dict[str, dict] | None = None) -
                 return True
         return False
     return (route.get("from"), route.get("to")) in {
-        ("forge@1.7.10", "forge@1.8.9"), ("forge@1.8.9", "forge@1.12.2"),
+        ("forge@1.7.10", "forge@1.8.9"), ("forge@1.8.9", "forge@1.12.2"), ("forge@1.16.5", "forge@1.18.2"),
     }
 
 
@@ -175,6 +175,14 @@ def load_strict_receipts(docs_dir: Path) -> dict[tuple[str, str], dict]:
                 "otherItems": totals.get("otherItems", 0),
                 "creatures": totals.get("creatures", 0),
                 "inputs": totals.get("inputs", 0),
+            }
+        elif data.get("schema") == "modporter.forge-paired-suite.v1" and data.get("status") == "strict":
+            totals = data["totals"]
+            count = len(data["cases"])
+            by_route[(data["from"], data["to"])] = {
+                "kind": "legacy-world", "tag": ver_tag, "path": rel_path,
+                "passed": count, "total": count, "blocks": totals["blocks"],
+                "otherItems": totals["items"], "creatures": totals["creatures"], "inputs": totals["inputs"],
             }
         elif isinstance(data.get("routes"), dict):
             for route_key, summary in data["routes"].items():
@@ -609,6 +617,7 @@ def render_quickstart_section(ctx: SyncContext) -> str:
     sdk_note = (
         f" For {', '.join(sdk_routes)}, prepare `sdk.json` first ([1.8.9 SDK guide](docs/legacy-world-validation.md)"
         + (", [1.12.2 SDK guide](docs/forge1122-world-validation.md)" if "`1.8.9 -> 1.12.2`" in sdk_routes else "")
+        + (", [1.18.2 SDK guide](docs/forge1182-world-validation.md)" if "`1.16.5 -> 1.18.2`" in sdk_routes else "")
         + ")."
         if sdk_routes
         else ""
@@ -832,6 +841,7 @@ def render_skill_workflow(ctx: SyncContext) -> str:
         exports = route_jdk_exports(route, ctx)
         if route_requires_sdk_lock(route, ctx.packs):
             guide = (
+                "docs/forge1182-world-validation.md" if route["to"] == "forge@1.18.2" else
                 "docs/forge1122-world-validation.md"
                 if route["from"] == "forge@1.8.9" and route["to"] == "forge@1.12.2"
                 else "docs/legacy-world-validation.md"
@@ -976,7 +986,7 @@ def render_example_workflow(ctx: SyncContext) -> str:
         sdk_list = ", ".join(f"{r['from']} -> {r['to']}" for r in sdk_routes)
         header_lines.append(
             f"# SDK-locked experimental routes ({sdk_list}) require prepared Forge development SDKs; "
-            "see docs/legacy-world-validation.md."
+            "see the SDK guides in README.md."
         )
 
     option_lines = [f"          - {opt}" for opt in target_options]

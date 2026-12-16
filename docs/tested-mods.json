@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "updatedOn": "2026-12-15",
-  "milestone": "0.5.7",
+  "updatedOn": "2026-12-16",
+  "milestone": "0.5.8",
   "sort": {
     "field": "downloads",
     "direction": "desc",
@@ -1905,7 +1905,7 @@
           "inputEvidence": {
             "origin": "upstream",
             "inventorySha256": "2c448789075c69f15c243427f68a845dd750e47d3a4381338dab3e930f5e8bf0",
-            "receiptPath": "docs/strict-0.5.7.json",
+            "receiptPath": "docs/strict-0.5.8.json",
             "revision": "75170fcd05caa49296f7e2f4a99d352813070277"
           }
         }
@@ -1985,7 +1985,7 @@
           "inputEvidence": {
             "origin": "upstream",
             "inventorySha256": "1cadd655e254ed5e1f18267dcf16cb816c2318dcbbe245aca0fe458fd31e24ad",
-            "receiptPath": "docs/strict-0.5.7.json",
+            "receiptPath": "docs/strict-0.5.8.json",
             "revision": "e1213efe9ab90134bd1a007b3ffd4552cf6e6236"
           }
         }
@@ -2065,7 +2065,7 @@
           "inputEvidence": {
             "origin": "upstream",
             "inventorySha256": "2724c197d51c97ba2431c8743b4bc7b087facd86bcbd3bf1fae032b4b65982a6",
-            "receiptPath": "docs/strict-0.5.7.json",
+            "receiptPath": "docs/strict-0.5.8.json",
             "revision": "7a776eb4fa4eba423fdc509cccba2703dd2161a6"
           }
         }
@@ -2145,7 +2145,7 @@
           "inputEvidence": {
             "origin": "upstream",
             "inventorySha256": "35000c1450f858a2dc2f7da2b5794cc4fee16f0b6e180fbb7b970c9eb236c4cd",
-            "receiptPath": "docs/strict-0.5.7.json",
+            "receiptPath": "docs/strict-0.5.8.json",
             "revision": "49f755f86088d43d45f29d2cad11a53c53fa3754"
           }
         }
@@ -2225,7 +2225,7 @@
           "inputEvidence": {
             "origin": "upstream",
             "inventorySha256": "5dd27250268fca42c8ee0b84a09a86f820cdc2d908324dfb4bbf60bd8e36427d",
-            "receiptPath": "docs/strict-0.5.7.json",
+            "receiptPath": "docs/strict-0.5.8.json",
             "revision": "8789c1da0e02321c00b54d2a1838ec9002f45b56"
           }
         }
@@ -2261,8 +2261,8 @@
       ],
       "communityLinks": [],
       "detailNote": {
-        "en": "Verified startup, placement and item inputs. Some legacy class patches and model lookups reported warnings. Combat, rendering and networking need further testing.",
-        "zh": "完成加载、放置与物品操作检查。部分旧版类补丁和模型查找存在警告，战斗、渲染及联网行为仍需验证。"
+        "en": "All seven previously failing class patches completed. The client loaded models and ran 198 item inputs. Full multiplayer behavior remains untested.",
+        "zh": "此前失败的 7 个类补丁均已生效。客户端完成模型加载和 198 次物品操作，多人玩法仍需单独验证。"
       }
     },
     {
@@ -2305,7 +2305,7 @@
           "inputEvidence": {
             "origin": "upstream",
             "inventorySha256": "425af9e922ea05789e857e7711157d4811a4e16b4bb08716dd5c697facbc6ff2",
-            "receiptPath": "docs/strict-0.5.7.json",
+            "receiptPath": "docs/strict-0.5.8.json",
             "revision": "7cb8b870b42d4f1a87eba4c49a818486ec748f3b"
           }
         }
@@ -2341,8 +2341,8 @@
       ],
       "communityLinks": [],
       "detailNote": {
-        "en": "Loaded with Battlegear 2 and Antique Atlas. Battlegear 2 hook limitations apply. The checks covered 23 blocks, 117 items and 18 creature types.",
-        "zh": "与 Battlegear 2 和 Antique Atlas 一同加载，检查了 23 个方块、117 件物品和 18 种生物。"
+        "en": "Loaded with the updated Battlegear 2 and Antique Atlas. The checks covered 23 blocks, 117 items and 18 creature types.",
+        "zh": "与更新后的 Battlegear 2 和 Antique Atlas 一同加载，检查了 23 个方块、117 件物品和 18 种生物。"
       }
     },
     {
@@ -2386,7 +2386,7 @@
           "inputEvidence": {
             "origin": "upstream",
             "inventorySha256": "627a2b5391635a5161a635ab1bc21b9c2aa2c80392733ef29446ea7172008c68",
-            "receiptPath": "docs/strict-0.5.7.json",
+            "receiptPath": "docs/strict-0.5.8.json",
             "revision": "6f40112f62d597ffb8d6b76845a8e6d9ad8565cc"
           }
         }
@@ -2467,7 +2467,7 @@
           "inputEvidence": {
             "origin": "upstream",
             "inventorySha256": "e91284db7703807f933704f4d68c617dad876c11991c5632f5c4a649dcc375c8",
-            "receiptPath": "docs/strict-0.5.7.json",
+            "receiptPath": "docs/strict-0.5.8.json",
             "revision": "10d8b589a1e06956b1b36175dfc048d58d23a979"
           }
         }
@@ -2547,7 +2547,7 @@
           "inputEvidence": {
             "origin": "upstream",
             "inventorySha256": "e14060ac6ca55efcafef9cb28cc6d59c4f08e7730bf9b749a4e844fc9d1b9310",
-            "receiptPath": "docs/strict-0.5.7.json",
+            "receiptPath": "docs/strict-0.5.8.json",
             "revision": "45d6e77c3b35920c82e3c05364897128f58f72b6"
           }
         }
@@ -2627,7 +2627,7 @@
           "inputEvidence": {
             "origin": "reconstructed",
             "inventorySha256": "4106163b715fcb1c377d9cb5773f9091afbcbb89eedbfbf18ed4b06d223de9e2",
-            "receiptPath": "docs/strict-0.5.7.json",
+            "receiptPath": "docs/strict-0.5.8.json",
             "binarySha256": "a2bce7874c9b99302fe4dac239f95a6b5e1eeb536ac2cdc2480df12640beb84a"
           }
         }
@@ -2707,7 +2707,7 @@
           "inputEvidence": {
             "origin": "reconstructed",
             "inventorySha256": "6b6786e2649e779bdd2ba176e2d8165b1b8687a8faf2637ffc7a9b2645090d6e",
-            "receiptPath": "docs/strict-0.5.7.json",
+            "receiptPath": "docs/strict-0.5.8.json",
             "binarySha256": "f30ad1fd922391931a9ffc64a3a73e00157b84cfa1504785b3b64722a5910c3e"
           }
         }
@@ -2788,7 +2788,7 @@
           "inputEvidence": {
             "origin": "reconstructed",
             "inventorySha256": "fb74225fe788d68dd57e8cda39d64c06b31e8537da82398431eba24b9559407f",
-            "receiptPath": "docs/strict-0.5.7.json",
+            "receiptPath": "docs/strict-0.5.8.json",
             "binarySha256": "c45f53a971ae23beda5d02d811a82d9061699fd5443eb1740ac95ecf2aa17688"
           }
         }
@@ -2868,7 +2868,7 @@
           "inputEvidence": {
             "origin": "reconstructed",
             "inventorySha256": "e57d08a542ab3ca7264b20675b76dbb423397ac8366131a76104f3d0b5ba07fc",
-            "receiptPath": "docs/strict-0.5.7.json",
+            "receiptPath": "docs/strict-0.5.8.json",
             "binarySha256": "0ce3fb0dcbc0e29a7616570b364b04ccf75241169cd5200690549dd67f761d82"
           }
         }
@@ -2906,6 +2906,736 @@
       "detailNote": {
         "en": "The test used ported Thaumcraft 5.2.4, Botania r1.10-354 and Baubles. It covered loading, placement and item actions.",
         "zh": "与移植版 Thaumcraft 5.2.4、Botania r1.10-354 和 Baubles 一同加载，验证方块放置和物品操作。"
+      }
+    },
+    {
+      "slug": "chineseworkshop",
+      "name": {
+        "en": "Chinese Workshop",
+        "zh": "中式工坊"
+      },
+      "category": "unconfirmed",
+      "firstParty": false,
+      "author": "CityOfSkyTCD, Snownee",
+      "commit": "4688446c",
+      "upstreamUrl": "https://github.com/574448121/ChineseWorkshop/tree/4688446c3bf5a604911a3230f57162533cf76d15",
+      "downloads": 11773932,
+      "downloadsUrl": "https://www.curseforge.com/minecraft/mc-mods/chineseworkshop",
+      "officialVersions": [
+        {
+          "label": {
+            "en": "Upstream 1.16.5 (3.2.1)",
+            "zh": "上游 1.16.5（3.2.1）"
+          },
+          "tone": "gap",
+          "href": "https://www.curseforge.com/minecraft/mc-mods/chineseworkshop/files/3238380"
+        }
+      ],
+      "routes": [
+        {
+          "from": "1.16.5",
+          "to": "1.18.2",
+          "loaderFrom": "Forge",
+          "loaderTo": "Forge",
+          "dir": "forward",
+          "inputEvidence": {
+            "origin": "upstream",
+            "inventorySha256": "c80b15c798793620badbb3958fc7ccf8868f3967dd099eb1543c0f694670e029",
+            "receiptPath": "docs/strict-0.5.8-forge1182.json",
+            "revision": "4688446c3bf5a604911a3230f57162533cf76d15"
+          }
+        }
+      ],
+      "chain": null,
+      "backportTested": false,
+      "minVersion": ">= v0.5.8",
+      "codeLicense": "MIT (repository), ARR (mod metadata)",
+      "codeLicenseUrl": "https://github.com/574448121/ChineseWorkshop/blob/4688446c3bf5a604911a3230f57162533cf76d15/LICENSE",
+      "assetLicense": {
+        "en": "See upstream terms",
+        "zh": "请参阅上游条款"
+      },
+      "assetLicenseUrl": "https://www.curseforge.com/minecraft/mc-mods/chineseworkshop",
+      "assetRestricted": true,
+      "publicRepo": null,
+      "publicRepoNote": {
+        "en": "Local verification only",
+        "zh": "仅本地验证"
+      },
+      "playerNote": {
+        "en": "The download links to the upstream 1.16.5 release. The 1.18.2 test build stays local.",
+        "zh": "下载链接指向上游的 1.16.5 版本，1.18.2 测试构建仅用于本地验证。"
+      },
+      "playerAccess": [
+        {
+          "label": {
+            "en": "Upstream on CurseForge",
+            "zh": "上游 CurseForge"
+          },
+          "href": "https://www.curseforge.com/minecraft/mc-mods/chineseworkshop/files/3238380"
+        }
+      ],
+      "communityLinks": [],
+      "detailNote": {
+        "en": "The Forge 1.18.2 client and server checks covered 65 blocks, 70 items and 0 entity types. The server reopened the same world. The 1.16.5-compatible source pins Minecraft 1.16.3.",
+        "zh": "Forge 1.18.2 客户端与服务端核对了 65 个方块、70 件物品和 0 种实体，并重开同一世界。 兼容 1.16.5 的源码使用 Minecraft 1.16.3 构建。"
+      }
+    },
+    {
+      "slug": "randompatches",
+      "name": {
+        "en": "RandomPatches",
+        "zh": "RandomPatches"
+      },
+      "category": "unconfirmed",
+      "firstParty": false,
+      "author": "TheRandomLabs",
+      "commit": "acec31ba",
+      "upstreamUrl": "https://github.com/TheRandomLabs/RandomPatches/tree/acec31ba25abd8d288d9103c6dd650de9ae6cbd2",
+      "downloads": 80357924,
+      "downloadsUrl": "https://www.curseforge.com/minecraft/mc-mods/randompatches-forge",
+      "officialVersions": [
+        {
+          "label": {
+            "en": "Upstream 1.16.5 (2.4.4)",
+            "zh": "上游 1.16.5（2.4.4）"
+          },
+          "tone": "gap",
+          "href": "https://www.curseforge.com/minecraft/mc-mods/randompatches-forge/files/3211323"
+        }
+      ],
+      "routes": [
+        {
+          "from": "1.16.5",
+          "to": "1.18.2",
+          "loaderFrom": "Forge",
+          "loaderTo": "Forge",
+          "dir": "forward",
+          "inputEvidence": {
+            "origin": "upstream",
+            "inventorySha256": "ada15f39232fd962103b342a7befdfb836b686f86bb50dec3571dfb01304d468",
+            "receiptPath": "docs/strict-0.5.8-forge1182.json",
+            "revision": "acec31ba25abd8d288d9103c6dd650de9ae6cbd2"
+          }
+        }
+      ],
+      "chain": null,
+      "backportTested": false,
+      "minVersion": ">= v0.5.8",
+      "codeLicense": "MIT",
+      "codeLicenseUrl": "https://github.com/TheRandomLabs/RandomPatches/blob/acec31ba25abd8d288d9103c6dd650de9ae6cbd2/LICENSE",
+      "assetLicense": {
+        "en": "See upstream terms",
+        "zh": "请参阅上游条款"
+      },
+      "assetLicenseUrl": "https://www.curseforge.com/minecraft/mc-mods/randompatches-forge",
+      "assetRestricted": true,
+      "publicRepo": null,
+      "publicRepoNote": {
+        "en": "Local verification only",
+        "zh": "仅本地验证"
+      },
+      "playerNote": {
+        "en": "The download links to the upstream 1.16.5 release. The 1.18.2 test build stays local.",
+        "zh": "下载链接指向上游的 1.16.5 版本，1.18.2 测试构建仅用于本地验证。"
+      },
+      "playerAccess": [
+        {
+          "label": {
+            "en": "Upstream on CurseForge",
+            "zh": "上游 CurseForge"
+          },
+          "href": "https://www.curseforge.com/minecraft/mc-mods/randompatches-forge/files/3211323"
+        }
+      ],
+      "communityLinks": [],
+      "detailNote": {
+        "en": "Verified mod loading, client connection and server restart on Forge 1.18.2. Individual patches require separate checks.",
+        "zh": "已在 Forge 1.18.2 验证模组加载、客户端连接和服务器重启。各项补丁效果需单独验证。"
+      }
+    },
+    {
+      "slug": "betterdiving",
+      "name": {
+        "en": "Better Diving",
+        "zh": "更好的潜水"
+      },
+      "category": "unconfirmed",
+      "firstParty": false,
+      "author": "Meldexun",
+      "commit": "ba922987",
+      "upstreamUrl": "https://github.com/Meldexun/BetterDiving/tree/ba922987e656b21c455f3ba5ad504f39c7554b70",
+      "downloads": 6750727,
+      "downloadsUrl": "https://www.curseforge.com/minecraft/mc-mods/better-diving",
+      "officialVersions": [
+        {
+          "label": {
+            "en": "Upstream 1.16.5 (1.3.5)",
+            "zh": "上游 1.16.5（1.3.5）"
+          },
+          "tone": "gap",
+          "href": "https://www.curseforge.com/minecraft/mc-mods/better-diving/files/3710363"
+        }
+      ],
+      "routes": [
+        {
+          "from": "1.16.5",
+          "to": "1.18.2",
+          "loaderFrom": "Forge",
+          "loaderTo": "Forge",
+          "dir": "forward",
+          "inputEvidence": {
+            "origin": "upstream",
+            "inventorySha256": "f30f6a90da45142deab74da0ae078383caa1c83d9e21850bbe954455a361545c",
+            "receiptPath": "docs/strict-0.5.8-forge1182.json",
+            "revision": "ba922987e656b21c455f3ba5ad504f39c7554b70"
+          }
+        }
+      ],
+      "chain": null,
+      "backportTested": false,
+      "minVersion": ">= v0.5.8",
+      "codeLicense": "All rights reserved",
+      "codeLicenseUrl": "https://github.com/Meldexun/BetterDiving/tree/ba922987e656b21c455f3ba5ad504f39c7554b70",
+      "assetLicense": {
+        "en": "See upstream terms",
+        "zh": "请参阅上游条款"
+      },
+      "assetLicenseUrl": "https://www.curseforge.com/minecraft/mc-mods/better-diving",
+      "assetRestricted": true,
+      "publicRepo": null,
+      "publicRepoNote": {
+        "en": "Local verification only",
+        "zh": "仅本地验证"
+      },
+      "playerNote": {
+        "en": "The download links to the upstream 1.16.5 release. The 1.18.2 test build stays local.",
+        "zh": "下载链接指向上游的 1.16.5 版本，1.18.2 测试构建仅用于本地验证。"
+      },
+      "playerAccess": [
+        {
+          "label": {
+            "en": "Upstream on CurseForge",
+            "zh": "上游 CurseForge"
+          },
+          "href": "https://www.curseforge.com/minecraft/mc-mods/better-diving/files/3710363"
+        }
+      ],
+      "communityLinks": [],
+      "detailNote": {
+        "en": "The Forge 1.18.2 client and server checks covered 8 blocks, 40 items and 0 entity types. The server reopened the same world.",
+        "zh": "Forge 1.18.2 客户端与服务端核对了 8 个方块、40 件物品和 0 种实体，并重开同一世界。"
+      }
+    },
+    {
+      "slug": "lootgames",
+      "name": {
+        "en": "Loot Games",
+        "zh": "战利品小游戏"
+      },
+      "category": "unconfirmed",
+      "firstParty": false,
+      "author": "Time_Conqueror, Namikon",
+      "commit": "076767b7",
+      "upstreamUrl": "https://github.com/TimeConqueror/LootGames/tree/076767b751c8cc38205df917058f31893b9767c7",
+      "downloads": 6409131,
+      "downloadsUrl": "https://www.curseforge.com/minecraft/mc-mods/loot-games",
+      "officialVersions": [
+        {
+          "label": {
+            "en": "Upstream 1.16.5 (2.0.0.5)",
+            "zh": "上游 1.16.5（2.0.0.5）"
+          },
+          "tone": "gap",
+          "href": "https://www.curseforge.com/minecraft/mc-mods/loot-games/files/3852807"
+        }
+      ],
+      "routes": [
+        {
+          "from": "1.16.5",
+          "to": "1.18.2",
+          "loaderFrom": "Forge",
+          "loaderTo": "Forge",
+          "dir": "forward",
+          "inputEvidence": {
+            "origin": "upstream",
+            "inventorySha256": "e26d6f87fbbe5c4721c0a44882187928e36733cf424372a86f784b03a0a008b7",
+            "receiptPath": "docs/strict-0.5.8-forge1182.json",
+            "revision": "076767b751c8cc38205df917058f31893b9767c7"
+          }
+        }
+      ],
+      "chain": null,
+      "backportTested": false,
+      "minVersion": ">= v0.5.8",
+      "codeLicense": "All rights reserved",
+      "codeLicenseUrl": "https://github.com/TimeConqueror/LootGames/tree/076767b751c8cc38205df917058f31893b9767c7",
+      "assetLicense": {
+        "en": "See upstream terms",
+        "zh": "请参阅上游条款"
+      },
+      "assetLicenseUrl": "https://www.curseforge.com/minecraft/mc-mods/loot-games",
+      "assetRestricted": true,
+      "publicRepo": null,
+      "publicRepoNote": {
+        "en": "Local verification only",
+        "zh": "仅本地验证"
+      },
+      "playerNote": {
+        "en": "The download links to the upstream 1.16.5 release. The 1.18.2 test build stays local.",
+        "zh": "下载链接指向上游的 1.16.5 版本，1.18.2 测试构建仅用于本地验证。"
+      },
+      "playerAccess": [
+        {
+          "label": {
+            "en": "Upstream on CurseForge",
+            "zh": "上游 CurseForge"
+          },
+          "href": "https://www.curseforge.com/minecraft/mc-mods/loot-games/files/3852807"
+        }
+      ],
+      "communityLinks": [],
+      "detailNote": {
+        "en": "The Forge 1.18.2 client and server checks covered 18 blocks, 13 items and 0 entity types. The server reopened the same world.",
+        "zh": "Forge 1.18.2 客户端与服务端核对了 18 个方块、13 件物品和 0 种实体，并重开同一世界。"
+      }
+    },
+    {
+      "slug": "fishsundead",
+      "name": {
+        "en": "Fish's Undead Rising",
+        "zh": "鱼的不死崛起"
+      },
+      "category": "unconfirmed",
+      "firstParty": false,
+      "author": "PufferFish",
+      "commit": "22e08f0a",
+      "upstreamUrl": "https://github.com/FuGu0416/Fishs_Undead_Rising/tree/22e08f0a03a65c1dcdc1f5ef06b4728597d12251",
+      "downloads": 10589450,
+      "downloadsUrl": "https://www.curseforge.com/minecraft/mc-mods/fishs-undead-rising",
+      "officialVersions": [
+        {
+          "label": {
+            "en": "Upstream 1.16.5 (2.4.1)",
+            "zh": "上游 1.16.5（2.4.1）"
+          },
+          "tone": "gap",
+          "href": "https://www.curseforge.com/minecraft/mc-mods/fishs-undead-rising/files/7327600"
+        }
+      ],
+      "routes": [
+        {
+          "from": "1.16.5",
+          "to": "1.18.2",
+          "loaderFrom": "Forge",
+          "loaderTo": "Forge",
+          "dir": "forward",
+          "inputEvidence": {
+            "origin": "upstream",
+            "inventorySha256": "09bf117d151600c908794dca58edd6987cb900d7f67b456ab0c8ce4c50746c8f",
+            "receiptPath": "docs/strict-0.5.8-forge1182.json",
+            "revision": "22e08f0a03a65c1dcdc1f5ef06b4728597d12251"
+          }
+        }
+      ],
+      "chain": null,
+      "backportTested": false,
+      "minVersion": ">= v0.5.8",
+      "codeLicense": "LGPL (mod metadata)",
+      "codeLicenseUrl": "https://github.com/FuGu0416/Fishs_Undead_Rising/tree/22e08f0a03a65c1dcdc1f5ef06b4728597d12251",
+      "assetLicense": {
+        "en": "See upstream terms",
+        "zh": "请参阅上游条款"
+      },
+      "assetLicenseUrl": "https://www.curseforge.com/minecraft/mc-mods/fishs-undead-rising",
+      "assetRestricted": true,
+      "publicRepo": null,
+      "publicRepoNote": {
+        "en": "Local verification only",
+        "zh": "仅本地验证"
+      },
+      "playerNote": {
+        "en": "The download links to the upstream 1.16.5 release. The 1.18.2 test build stays local.",
+        "zh": "下载链接指向上游的 1.16.5 版本，1.18.2 测试构建仅用于本地验证。"
+      },
+      "playerAccess": [
+        {
+          "label": {
+            "en": "Upstream on CurseForge",
+            "zh": "上游 CurseForge"
+          },
+          "href": "https://www.curseforge.com/minecraft/mc-mods/fishs-undead-rising/files/7327600"
+        }
+      ],
+      "communityLinks": [],
+      "detailNote": {
+        "en": "The Forge 1.18.2 client and server checks covered 15 blocks, 212 items and 48 entity types. The server reopened the same world.",
+        "zh": "Forge 1.18.2 客户端与服务端核对了 15 个方块、212 件物品和 48 种实体，并重开同一世界。"
+      }
+    },
+    {
+      "slug": "betterportals",
+      "name": {
+        "en": "YUNG's Better Portals",
+        "zh": "YUNG 的更好的传送门"
+      },
+      "category": "unconfirmed",
+      "firstParty": false,
+      "author": "YUNGNICKYOUNG",
+      "commit": "c08eb5f0",
+      "upstreamUrl": "https://github.com/YUNG-GANG/YUNGs-Better-Portals/tree/c08eb5f06d5ec90a8d19b3cd06dc1d82283031c3",
+      "downloads": null,
+      "downloadsUrl": "https://www.curseforge.com/minecraft/mc-mods/yungs-better-portals",
+      "officialVersions": [
+        {
+          "label": {
+            "en": "Upstream 1.16.5 (0.3.9)",
+            "zh": "上游 1.16.5（0.3.9）"
+          },
+          "tone": "gap",
+          "href": "https://www.curseforge.com/minecraft/mc-mods/yungs-better-portals/files/3537560"
+        }
+      ],
+      "routes": [
+        {
+          "from": "1.16.5",
+          "to": "1.18.2",
+          "loaderFrom": "Forge",
+          "loaderTo": "Forge",
+          "dir": "forward",
+          "inputEvidence": {
+            "origin": "upstream",
+            "inventorySha256": "390074c485a0a2b0d953c1ccd8f8e0dd5ab9601db905f49b5a728fcc19728310",
+            "receiptPath": "docs/strict-0.5.8-forge1182.json",
+            "revision": "c08eb5f06d5ec90a8d19b3cd06dc1d82283031c3"
+          }
+        }
+      ],
+      "chain": null,
+      "backportTested": false,
+      "minVersion": ">= v0.5.8",
+      "codeLicense": "LGPL-3.0",
+      "codeLicenseUrl": "https://github.com/YUNG-GANG/YUNGs-Better-Portals/blob/c08eb5f06d5ec90a8d19b3cd06dc1d82283031c3/LICENSE",
+      "assetLicense": {
+        "en": "See upstream terms",
+        "zh": "请参阅上游条款"
+      },
+      "assetLicenseUrl": "https://www.curseforge.com/minecraft/mc-mods/yungs-better-portals",
+      "assetRestricted": true,
+      "publicRepo": null,
+      "publicRepoNote": {
+        "en": "Local verification only",
+        "zh": "仅本地验证"
+      },
+      "playerNote": {
+        "en": "The download links to the upstream 1.16.5 release. The 1.18.2 test build stays local.",
+        "zh": "下载链接指向上游的 1.16.5 版本，1.18.2 测试构建仅用于本地验证。"
+      },
+      "playerAccess": [
+        {
+          "label": {
+            "en": "Upstream on CurseForge",
+            "zh": "上游 CurseForge"
+          },
+          "href": "https://www.curseforge.com/minecraft/mc-mods/yungs-better-portals/files/3537560"
+        }
+      ],
+      "communityLinks": [],
+      "detailNote": {
+        "en": "The Forge 1.18.2 client and server checks covered 2 blocks, 2 items and 0 entity types. The server reopened the same world. The 1.16.5-compatible source pins Minecraft 1.16.4.",
+        "zh": "Forge 1.18.2 客户端与服务端核对了 2 个方块、2 件物品和 0 种实体，并重开同一世界。 兼容 1.16.5 的源码使用 Minecraft 1.16.4 构建。"
+      }
+    },
+    {
+      "slug": "atum2",
+      "name": {
+        "en": "Atum 2",
+        "zh": "亚图姆 2"
+      },
+      "category": "unconfirmed",
+      "firstParty": false,
+      "author": "Shadowclaimer, Girafi",
+      "commit": "a0258c23",
+      "upstreamUrl": "https://github.com/TeamMetallurgy/Atum2/tree/a0258c23061f59192367d61e5885b49b26960fe2",
+      "downloads": 25757498,
+      "downloadsUrl": "https://www.curseforge.com/minecraft/mc-mods/atum",
+      "officialVersions": [
+        {
+          "label": {
+            "en": "Upstream 1.16.5 (2.2.12)",
+            "zh": "上游 1.16.5（2.2.12）"
+          },
+          "tone": "gap",
+          "href": "https://www.curseforge.com/minecraft/mc-mods/atum/files/3990329"
+        }
+      ],
+      "routes": [
+        {
+          "from": "1.16.5",
+          "to": "1.18.2",
+          "loaderFrom": "Forge",
+          "loaderTo": "Forge",
+          "dir": "forward",
+          "inputEvidence": {
+            "origin": "upstream",
+            "inventorySha256": "c241ae413c8472f95b0f4580310d827c36d399f2a6cf4f27d8d487ba24653dc7",
+            "receiptPath": "docs/strict-0.5.8-forge1182.json",
+            "revision": "a0258c23061f59192367d61e5885b49b26960fe2"
+          }
+        }
+      ],
+      "chain": null,
+      "backportTested": false,
+      "minVersion": ">= v0.5.8",
+      "codeLicense": "All rights reserved",
+      "codeLicenseUrl": "https://github.com/TeamMetallurgy/Atum2/tree/a0258c23061f59192367d61e5885b49b26960fe2",
+      "assetLicense": {
+        "en": "See upstream terms",
+        "zh": "请参阅上游条款"
+      },
+      "assetLicenseUrl": "https://www.curseforge.com/minecraft/mc-mods/atum",
+      "assetRestricted": true,
+      "publicRepo": null,
+      "publicRepoNote": {
+        "en": "Local verification only",
+        "zh": "仅本地验证"
+      },
+      "playerNote": {
+        "en": "The download links to the upstream 1.16.5 release. The 1.18.2 test build stays local.",
+        "zh": "下载链接指向上游的 1.16.5 版本，1.18.2 测试构建仅用于本地验证。"
+      },
+      "playerAccess": [
+        {
+          "label": {
+            "en": "Upstream on CurseForge",
+            "zh": "上游 CurseForge"
+          },
+          "href": "https://www.curseforge.com/minecraft/mc-mods/atum/files/3990329"
+        }
+      ],
+      "communityLinks": [],
+      "detailNote": {
+        "en": "The Forge 1.18.2 client and server checks covered 478 blocks, 668 items and 20 entity types. The server reopened the same world.",
+        "zh": "Forge 1.18.2 客户端与服务端核对了 478 个方块、668 件物品和 20 种实体，并重开同一世界。"
+      }
+    },
+    {
+      "slug": "constructsarmory",
+      "name": {
+        "en": "Construct's Armory",
+        "zh": "匠魂盔甲"
+      },
+      "category": "unconfirmed",
+      "firstParty": false,
+      "author": "C4",
+      "commit": "509d429f",
+      "upstreamUrl": "https://github.com/illusivesoulworks/constructsarmory/tree/509d429fa367eee2bdcf288cf68e6f4726dfde31",
+      "downloads": 42284804,
+      "downloadsUrl": "https://www.curseforge.com/minecraft/mc-mods/constructs-armory",
+      "officialVersions": [
+        {
+          "label": {
+            "en": "Upstream 1.16.5 (2.0.0-alpha.2)",
+            "zh": "上游 1.16.5（2.0.0-alpha.2）"
+          },
+          "tone": "gap",
+          "href": "https://www.curseforge.com/minecraft/mc-mods/constructs-armory/files/3861380"
+        }
+      ],
+      "routes": [
+        {
+          "from": "1.16.5",
+          "to": "1.18.2",
+          "loaderFrom": "Forge",
+          "loaderTo": "Forge",
+          "dir": "forward",
+          "inputEvidence": {
+            "origin": "upstream",
+            "inventorySha256": "0b6bfa99547ded9d29dc24e05b14e36754f26cb7b025caa30e2c16a550cdd1fc",
+            "receiptPath": "docs/strict-0.5.8-forge1182.json",
+            "revision": "509d429fa367eee2bdcf288cf68e6f4726dfde31"
+          }
+        }
+      ],
+      "chain": null,
+      "backportTested": false,
+      "minVersion": ">= v0.5.8",
+      "codeLicense": "LGPL-3.0-or-later",
+      "codeLicenseUrl": "https://github.com/illusivesoulworks/constructsarmory/blob/509d429fa367eee2bdcf288cf68e6f4726dfde31/LICENSE",
+      "assetLicense": {
+        "en": "See upstream terms",
+        "zh": "请参阅上游条款"
+      },
+      "assetLicenseUrl": "https://www.curseforge.com/minecraft/mc-mods/constructs-armory",
+      "assetRestricted": true,
+      "publicRepo": null,
+      "publicRepoNote": {
+        "en": "Local verification only",
+        "zh": "仅本地验证"
+      },
+      "playerNote": {
+        "en": "The download links to the upstream 1.16.5 release. The 1.18.2 test build stays local.",
+        "zh": "下载链接指向上游的 1.16.5 版本，1.18.2 测试构建仅用于本地验证。"
+      },
+      "playerAccess": [
+        {
+          "label": {
+            "en": "Upstream on CurseForge",
+            "zh": "上游 CurseForge"
+          },
+          "href": "https://www.curseforge.com/minecraft/mc-mods/constructs-armory/files/3861380"
+        }
+      ],
+      "communityLinks": [],
+      "detailNote": {
+        "en": "The Forge 1.18.2 client and server checks covered 0 blocks, 24 items and 0 entity types. The server reopened the same world.",
+        "zh": "Forge 1.18.2 客户端与服务端核对了 0 个方块、24 件物品和 0 种实体，并重开同一世界。"
+      }
+    },
+    {
+      "slug": "transport",
+      "name": {
+        "en": "Transport",
+        "zh": "Transport"
+      },
+      "category": "unconfirmed",
+      "firstParty": false,
+      "author": "SkySom",
+      "commit": "4cb94901",
+      "upstreamUrl": "https://github.com/BrassGoggledCoders/Transport/tree/4cb94901f4ae1ca6964162963588cd45be2228d1",
+      "downloads": 6099060,
+      "downloadsUrl": "https://www.curseforge.com/minecraft/mc-mods/transport",
+      "officialVersions": [
+        {
+          "label": {
+            "en": "Upstream 1.16.5 (3.7.0)",
+            "zh": "上游 1.16.5（3.7.0）"
+          },
+          "tone": "gap",
+          "href": "https://www.curseforge.com/minecraft/mc-mods/transport/files/3386772"
+        }
+      ],
+      "routes": [
+        {
+          "from": "1.16.5",
+          "to": "1.18.2",
+          "loaderFrom": "Forge",
+          "loaderTo": "Forge",
+          "dir": "forward",
+          "inputEvidence": {
+            "origin": "upstream",
+            "inventorySha256": "1a1bdbb96cf78a77a491f9cccc29b73692a32358be6ebb2c0ce128d0ea7cf2dd",
+            "receiptPath": "docs/strict-0.5.8-forge1182.json",
+            "revision": "4cb94901f4ae1ca6964162963588cd45be2228d1"
+          }
+        }
+      ],
+      "chain": null,
+      "backportTested": false,
+      "minVersion": ">= v0.5.8",
+      "codeLicense": "MIT",
+      "codeLicenseUrl": "https://github.com/BrassGoggledCoders/Transport/blob/4cb94901f4ae1ca6964162963588cd45be2228d1/LICENSE.md",
+      "assetLicense": {
+        "en": "See upstream terms",
+        "zh": "请参阅上游条款"
+      },
+      "assetLicenseUrl": "https://www.curseforge.com/minecraft/mc-mods/transport",
+      "assetRestricted": true,
+      "publicRepo": null,
+      "publicRepoNote": {
+        "en": "Local verification only",
+        "zh": "仅本地验证"
+      },
+      "playerNote": {
+        "en": "The download links to the upstream 1.16.5 release. The 1.18.2 test build stays local.",
+        "zh": "下载链接指向上游的 1.16.5 版本，1.18.2 测试构建仅用于本地验证。"
+      },
+      "playerAccess": [
+        {
+          "label": {
+            "en": "Upstream on CurseForge",
+            "zh": "上游 CurseForge"
+          },
+          "href": "https://www.curseforge.com/minecraft/mc-mods/transport/files/3386772"
+        }
+      ],
+      "communityLinks": [],
+      "detailNote": {
+        "en": "The Forge 1.18.2 client and server checks covered 18 blocks, 28 items and 0 entity types. The server reopened the same world.",
+        "zh": "Forge 1.18.2 客户端与服务端核对了 18 个方块、28 件物品和 0 种实体，并重开同一世界。"
+      }
+    },
+    {
+      "slug": "otg",
+      "name": {
+        "en": "Open Terrain Generator",
+        "zh": "开放式地形生成器"
+      },
+      "category": "unconfirmed",
+      "firstParty": false,
+      "author": "Team OTG",
+      "commit": "f63635d6",
+      "upstreamUrl": "https://github.com/PG85/OpenTerrainGenerator/tree/f63635d61a9aaba894275d47e4f58da39d7e8b05",
+      "downloads": 12787772,
+      "downloadsUrl": "https://www.curseforge.com/minecraft/mc-mods/open-terrain-generator",
+      "officialVersions": [
+        {
+          "label": {
+            "en": "Upstream 1.16.5 (0.1.10)",
+            "zh": "上游 1.16.5（0.1.10）"
+          },
+          "tone": "gap",
+          "href": "https://www.curseforge.com/minecraft/mc-mods/open-terrain-generator/files/3570875"
+        }
+      ],
+      "routes": [
+        {
+          "from": "1.16.5",
+          "to": "1.18.2",
+          "loaderFrom": "Forge",
+          "loaderTo": "Forge",
+          "dir": "forward",
+          "inputEvidence": {
+            "origin": "upstream",
+            "inventorySha256": "3d5d9c79e4c60ac97c9d2f8a710971e72cf89ce327a7b9f8358b7dcde906f61d",
+            "receiptPath": "docs/strict-0.5.8-forge1182.json",
+            "revision": "f63635d61a9aaba894275d47e4f58da39d7e8b05"
+          }
+        }
+      ],
+      "chain": null,
+      "backportTested": false,
+      "minVersion": ">= v0.5.8",
+      "codeLicense": "MIT",
+      "codeLicenseUrl": "https://github.com/PG85/OpenTerrainGenerator/blob/f63635d61a9aaba894275d47e4f58da39d7e8b05/LICENCE.txt",
+      "assetLicense": {
+        "en": "See upstream terms",
+        "zh": "请参阅上游条款"
+      },
+      "assetLicenseUrl": "https://www.curseforge.com/minecraft/mc-mods/open-terrain-generator",
+      "assetRestricted": true,
+      "publicRepo": null,
+      "publicRepoNote": {
+        "en": "Local verification only",
+        "zh": "仅本地验证"
+      },
+      "playerNote": {
+        "en": "The download links to the upstream 1.16.5 release. The 1.18.2 test build stays local.",
+        "zh": "下载链接指向上游的 1.16.5 版本，1.18.2 测试构建仅用于本地验证。"
+      },
+      "playerAccess": [
+        {
+          "label": {
+            "en": "Upstream on CurseForge",
+            "zh": "上游 CurseForge"
+          },
+          "href": "https://www.curseforge.com/minecraft/mc-mods/open-terrain-generator/files/3570875"
+        }
+      ],
+      "communityLinks": [],
+      "detailNote": {
+        "en": "The Forge 1.18.2 client and server checks covered 20 blocks, 0 items and 0 entity types. The server reopened the same world.",
+        "zh": "Forge 1.18.2 客户端与服务端核对了 20 个方块、0 件物品和 0 种实体，并重开同一世界。"
       }
     }
   ]

@@ -18,6 +18,7 @@ PROVIDERS = "src/main/resources/rules/com.modporter.rules.RulePackProvider"
 MODERN = ("forge@1.20.1", "neoforge@1.21.1")
 NEXT = ("neoforge@1.21.1", "neoforge@26.1.2")
 LEGACY = ("forge@1.7.10", "forge@1.8.9")
+FORGE1182 = ("forge@1.16.5", "forge@1.18.2")
 FORGE1122 = ("forge@1.8.9", "forge@1.12.2")
 
 
@@ -168,6 +169,41 @@ def verify_world_suite(suite, producer, endpoints, release):
         check(suite["totals"][mode] == sum(row["verification"] == mode for row in cases), "Incorrect run count")
 
 
+def verify_paired_suite(suite, producer, release):
+    """Check the conversion, deployed payloads, client run and reopened server for each case."""
+    check(suite.get("schema") == "modporter.forge-paired-suite.v1" and key(suite) == FORGE1182
+          and suite["release"] == release and suite["status"] == "strict"
+          and suite["routeStatus"] == "EXPERIMENTAL" and re.fullmatch("[a-f0-9]{64}", producer)
+          and suite["producerSha256"] == producer, "Unbound paired-world result")
+    rows = suite["cases"]
+    check(len(rows) == len({row["id"] for row in rows}) == len({row["inventorySha256"] for row in rows})
+          == 10, "Incomplete 1.18.2 suite")
+    for row in rows:
+        check(all(re.fullmatch("[a-f0-9]{64}", row[k]) for k in
+                  ("inventorySha256", "sdkLockSha256", "reportSha256", "generatedTreeSha256",
+                   "jarSha256", "userdevSha256", "testedJar", "testedUserdev", "catalogSha256",
+                   "runtimeKey", "nativeEvidenceSha256",
+                   "serverInitialSha256", "clientSha256", "serverReopenSha256", "screenshotSha256")),
+              "Missing paired-world evidence")
+        check(row["loaded"] is True and row["clientJoined"] is True and row["serverReopened"] is True
+              and row["clientModelCheck"] is True and row["isolated"] is True
+              and row["verification"] in {"fresh", "reused"}
+              and (row["verification"] == "reused" or
+                   (row["jarSha256"] == row["testedJar"] and row["userdevSha256"] == row["testedUserdev"]))
+              and row["builtPayload"] == row["testedPayload"]
+              and row["builtUserdevPayload"] == row["testedUserdevPayload"]
+              and all(re.fullmatch("[a-f0-9]{64}", row[k]) for k in ("builtPayload", "builtUserdevPayload"))
+              and row["blocks"] == row["reopenedBlocks"] == row["checkedBlocks"]
+              and row["items"] == row["checkedItems"] and row["creatures"] == row["checkedEntities"]
+              and row["inputs"] == 6 * row["items"]
+              and all(row[k] >= 0 for k in ("blocks", "items", "creatures")),
+              "Mismatched client or server results")
+    for field in ("blocks", "items", "creatures", "inputs"):
+        check(suite["totals"][field] == sum(row[field] for row in rows), "Incorrect paired-world total")
+    for mode in ("fresh", "reused"):
+        check(suite["totals"][mode] == sum(row["verification"] == mode for row in rows), "Incorrect run count")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline")
@@ -192,6 +228,10 @@ def main():
         check(args.tag and re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Missing version tag")
         suite = json.loads(Path(f"docs/strict-{args.tag[1:]}.json").read_bytes())
         verify_world_suite(suite, digest, FORGE1122, args.tag)
+    if list(FORGE1182) in scope["affected"]:
+        check(args.tag and re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Missing version tag")
+        suite = json.loads(Path(f"docs/strict-{args.tag[1:]}-forge1182.json").read_bytes())
+        verify_paired_suite(suite, digest, args.tag)
     for host in ("ubuntu", "windows"):
         verify_receipt(json.loads((args.receipts / f"{host}.json").read_bytes()), scope, digest)
 

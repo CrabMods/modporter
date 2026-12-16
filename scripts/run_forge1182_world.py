@@ -25,6 +25,34 @@ from strict_artifacts import runtime_key, runtime_payload, sha256
 DEFAULT_GRADLE_HOME = Path(os.getenv("MODPORTER_FORGE1182_ROOT", ".modporter")) / "sdk/gradle-home-1182"
 
 
+def _stage_dev_icons(mod: Path, runtime: Path) -> list[str]:
+    """Recreate source-relative development icons only when shipped and explicitly requested."""
+    with zipfile.ZipFile(mod) as archive:
+        prefix = "../src/main/resources/"
+        pngs = {i.filename for i in archive.infolist()
+                if i.filename.endswith(".png") and "/" not in i.filename and "\\" not in i.filename
+                and ":" not in i.filename and i.file_size <= 1024 * 1024}
+        if not pngs:
+            return []
+        references = set()
+        for info in archive.infolist():
+            if not info.filename.endswith(".class"):
+                continue
+            data = archive.read(info)
+            references.update(name for name in pngs if (prefix + name).encode() in data)
+        for name in sorted(references):
+            target = runtime / "src/main/resources" / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if not target.resolve().is_relative_to(runtime.resolve()):
+                raise ValueError("Icon outside disposable game layout")
+            data = archive.read(name)
+            if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+                raise ValueError("Invalid development icon")
+            with target.open("xb") as stream:
+                stream.write(data)
+    return sorted(references)
+
+
 def _filter_jarjar_duplicates(jars: list[Path]) -> list[Path]:
     embedded_stems: set[str] = set()
     for jar in jars:
@@ -490,6 +518,7 @@ def run_world_probe(
     runtime_root = output_dir / "runtime"
     server_dir = _write_clean_dir(runtime_root / "server")
     client_dir = _write_clean_dir(runtime_root / "client")
+    staged_icons = _stage_dev_icons(production_jar, runtime_root)
     state_path = output_dir / "placed-state.json"
     ready_flag = output_dir / "server-initial.ready"
     client_done_flag = output_dir / "client.done"
@@ -673,6 +702,7 @@ def run_world_probe(
         scenario="paired-silent-world-v1",
     )
     manifest = {
+        "stagedDevIcons": staged_icons,
         "targetProject": str(target_project) if target_project else None,
         "productionJar": str(production_jar),
         "targetJarSha256": target_jar_sha256,
