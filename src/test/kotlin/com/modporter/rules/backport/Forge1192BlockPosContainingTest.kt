@@ -956,4 +956,188 @@ class Forge1192BlockPosContainingTest {
         assertEquals(dry, rule.apply(project))
         assertEquals(sampleOut.replace("return mark;", other), file.readText())
     }
+
+    private val shelfText = """
+        package storage;
+        import net.minecraft.world.level.block.entity.BaseContainerBlockEntity;
+        import net.minecraft.core.BlockPos;
+        import net.minecraft.world.level.block.entity.BlockEntityType;
+        import net.minecraft.world.level.block.state.BlockState;
+        public abstract class Shelf extends BaseContainerBlockEntity {
+            protected Shelf(BlockEntityType<?> type, BlockPos pos, BlockState state) { super(type, pos, state); }
+        }
+    """.trimIndent()
+
+    private val binLine = "var mark = BlockPos.containing(site).mutable();"
+    private val binText = """
+        package example;
+        import storage.Shelf;
+        import net.minecraft.core.BlockPos;
+        import net.minecraft.core.Position;
+        import net.minecraft.world.phys.Vec3;
+        import net.minecraft.world.level.block.entity.BlockEntityType;
+        import net.minecraft.world.level.block.state.BlockState;
+        public abstract class Bin extends Shelf {
+            protected Bin(BlockEntityType<?> type, BlockPos pos, BlockState state) { super(type, pos, state); }
+            public BlockPos mark(Vec3 input) {
+                var site = input;
+                inspect(site);
+                $binLine
+                return mark;
+            }
+            protected abstract void inspect(Position p);
+        }
+    """.trimIndent()
+    private val bound = "final net.minecraft.core.Position modporterPositionValue1 = site;"
+    private val moved = "var mark = new BlockPos(modporterPositionValue1).mutable();"
+    private val binOut = binText.replace(binLine, "$bound\n        $moved")
+
+    private fun checkBin(
+        before: String, after: String? = null, base: String = shelfText, changes: Int = 1,
+        pending: Boolean = false, sibling: String = "package remote; class Other {}",
+    ) {
+        val file = project.resolve("src/main/java/example/Bin.java")
+        file.parent.createDirectories()
+        file.writeText(before)
+        val shelf = project.resolve("src/main/java/storage/Shelf.java")
+        shelf.parent.createDirectories()
+        shelf.writeText(base)
+        val peer = nested()
+        peer.writeText(sibling)
+        val preview = rule.analyze(project)
+        assertEquals(before, file.readText())
+        assertEquals(preview, rule.apply(project))
+        assertTrue(preview.errors.isEmpty() && preview.skipped.isEmpty())
+        assertEquals(if (after == null) 0 else changes, preview.changeCount)
+        if (after == null || pending) {
+            assertEquals("forge1192-blockpos-containing", preview.refusals.single().ruleId)
+        } else {
+            assertTrue(preview.refusals.isEmpty())
+        }
+        assertEquals(after ?: before, file.readText())
+        assertEquals(base, shelf.readText())
+        assertEquals(sibling, peer.readText())
+        assertEquals(0, rule.apply(project).changeCount)
+        assertEquals(after ?: before, file.readText())
+    }
+
+    @Test fun aContainerLocalIsReadAfterTheInterveningStatementAndBeforeAllocation() {
+        checkBin(binText, binOut)
+    }
+
+    @Test fun explicitPositionLocalStaysOnTheInterfaceConstructor() {
+        fun plain(s: String) = s.replace("var site", "Position site")
+            .replace("var mark", "BlockPos mark").replace(".mutable()", "")
+        checkBin(plain(binText), plain(binOut))
+    }
+
+    @Test fun aDirectNativeContainerCanKeepItsSingleProducerEvaluation() {
+        fun direct(s: String) = s.replace("storage.Shelf", "net.minecraft.world.level.block.entity.BaseContainerBlockEntity")
+            .replace("extends Shelf", "extends BaseContainerBlockEntity")
+            .replace("var site = input", "var site = next(input)")
+            .replace("void inspect(Position p);", "void inspect(Position p);\n    protected abstract Vec3 next(Vec3 p);")
+        checkBin(direct(binText), direct(binOut))
+    }
+
+    @Test fun distinctCoordinateStatementsKeepIndependentSlotsAndLineEndings() {
+        val extra = "BlockPos end = BlockPos.containing(site);"
+        val out = bound.replace("Value1", "Value2") + "\n        BlockPos end = new BlockPos(modporterPositionValue2);"
+        fun pair(s: String, line: String) = s.replace("return mark;", "$line\n        return end;").replace("\n", "\r\n")
+        checkBin(pair(binText, extra), pair(binOut, out), changes = 2)
+    }
+
+    @Test fun aSeparateUnresolvedReadStillLeavesItsOwnNestedRefusal() {
+        fun extra(s: String) = s.replace("return mark;", "return BlockPos.containing(input);")
+        checkBin(extra(binText), extra(binOut), pending = true)
+    }
+
+    @Test fun inheritedSameNamedValueIsNotTheImportedFactory() {
+        checkBin(binText, base = shelfText.replace("protected Shelf(",
+            "protected static Resolver BlockPos;\n    protected static class Resolver { public BlockPos containing(net.minecraft.core.Position value) { return null; } }\n    protected Shelf("))
+    }
+
+    @Test fun duplicateProjectParentUnderAnotherFileNameIsNotEvidence() {
+        checkBin(binText, sibling = "package storage; class Shelf {}")
+    }
+
+    @Test fun foreignSameSpellingOfTheProjectParentDoesNotBlockConversion() {
+        checkBin(binText, binOut, sibling = "package remote; class Shelf {}")
+    }
+
+    @Test fun projectOwnedContainerFamilyStopsTheNativeAncestryProof() {
+        checkBin(binText, sibling = "package net.minecraft.world.level.block.entity; class BlockEntity {}")
+    }
+
+    @Test fun nestedMemberReplacingTheNativePackageRootIsNotUsedForASlot() {
+        checkBin(binText, base = shelfText.replace("protected Shelf(", "protected static class net {}\n    protected Shelf("))
+    }
+
+    @Test fun generatedCoordinateNamesCannotShadowAnExistingBinding() {
+        checkBin(binText.replace("inspect(site);", "int modporterPositionValue1 = 0;"))
+    }
+
+    @Test fun anExpressionInsteadOfAStableLocalStaysUntouched() {
+        checkBin(binText.replace("containing(site)", "containing(site == null ? input : site)"))
+    }
+
+    @Test fun doNotLiftPositionReadsAboveAnotherDeclarator() {
+        checkBin(binText.replace("var mark", "BlockPos first = BlockPos.ZERO, mark"))
+    }
+
+    @Test fun doNotLiftPositionReadsOutOfADeferredBody() {
+        checkBin(binText.replace(binLine,
+            "java.util.function.Supplier<BlockPos> next = () -> BlockPos.containing(site);\n        var mark = next.get();"))
+    }
+
+    @Test fun aFieldIsNotAnAlreadyEvaluatedLocalArgument() {
+        checkBin(binText.replace("var site = input;", "site = input;").replace("public BlockPos mark", "Vec3 site;\n    public BlockPos mark"))
+    }
+
+    @Test fun doNotGuessAnUnresolvedSuperclass() {
+        checkBin(binText, base = shelfText.replace("extends BaseContainerBlockEntity", "extends MissingAncestor"))
+    }
+
+    private fun withPeer(s: String, member: String) =
+        s.replace("public BlockPos mark(", "$member\n    public BlockPos mark(")
+
+    @Test fun parameterOfAnUnrelatedOverrideDoesNotCaptureThePositionPackage() {
+        val peer = "@Override public boolean equals(Object net) { return this == net; }"
+        checkBin(withPeer(binText, peer), withPeer(binOut, peer))
+    }
+
+    @Test fun directContainerMethodWithASiblingParameterStillCapturesThePositionRead() {
+        fun direct(s: String) = withPeer(s, "protected abstract void notifyPeer(Object net);")
+            .replace("storage.Shelf", "net.minecraft.world.level.block.entity.BaseContainerBlockEntity")
+            .replace("extends Shelf", "extends BaseContainerBlockEntity")
+        checkBin(direct(binText), direct(binOut))
+    }
+
+    @Test fun packageRootInTheActiveMethodDoesNotBorrowASiblingExemption() {
+        checkBin(withPeer(binText.replace("input", "net"), "void peer(int net) {}"))
+    }
+
+    @Test fun aMemberSurvivesTheDisjointParameterFilter() {
+        checkBin(withPeer(binText, "private Object net;\n    void peer(Object net) {}"))
+    }
+
+    @Test fun aNestedLambdaIsNotADirectSiblingParameter() {
+        checkBin(withPeer(binText, "java.util.function.Function<Object,Object> f() { return net -> net; }"))
+    }
+
+    @Test fun anInheritedTypeIsNotASiblingParameter() {
+        checkBin(withPeer(binText, "void peer(Object net) {}"), base =
+            shelfText.replace("protected Shelf(", "protected static class net {}\n    protected Shelf("))
+    }
+
+    @Test fun aSingleTypeImportIsNotRemovedByTheParameterProof() {
+        val peer = project.resolve("src/main/java/peer/net.java")
+        peer.parent.createDirectories()
+        peer.writeText("package peer; public class net {}")
+        checkBin(withPeer(binText, "void peer(int net) {}").replace("package example;",
+            "package example;\nimport peer.net;"))
+    }
+
+    @Test fun anUnrelatedMethodVariableIsNotTreatedAsAFormalParameter() {
+        checkBin(withPeer(binText, "void peer(Object value) { Object net = value; }"))
+    }
 }
