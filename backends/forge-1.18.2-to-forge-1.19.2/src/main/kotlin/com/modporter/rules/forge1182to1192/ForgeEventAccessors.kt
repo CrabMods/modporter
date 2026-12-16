@@ -82,6 +82,7 @@ internal class ForgeEventAccessors private constructor(
         val source: String, val target: String, val parameterTypes: Set<String>, val accessors: Map<String, String>,
         val withholdUnverifiedDispatch: Boolean = false,
         val directMemberImport: Boolean = false,
+        val directPlacePayload: Boolean = false,
     ) {
         val old get() = source.substringAfterLast('.')
         val next get() = target.substringAfterLast('.')
@@ -189,7 +190,8 @@ internal class ForgeEventAccessors private constructor(
             else listOf(api) + api.parameterTypes.map { qualified ->
                 val member = qualified.substringAfterLast('.')
                 api.copy(source = "${api.source}.$member", target = "${api.target}.$member",
-                    parameterTypes = setOf(member), directMemberImport = true)
+                    parameterTypes = setOf(member), directMemberImport = true,
+                    directPlacePayload = member == "EntityPlaceEvent")
             }
         }
 
@@ -203,6 +205,8 @@ internal class ForgeEventAccessors private constructor(
         fun createsNotification(leaves: Set<String>) = leaves.any { it in constructed }
 
         var createsDeparture = false
+            private set
+        var createsPlacement = false
             private set
 
         private fun departureType(simple: String): Boolean =
@@ -218,14 +222,16 @@ internal class ForgeEventAccessors private constructor(
                 val name = creation.type.nameAsString.javaLookupKey()
                 if (creation.anonymousClassBody.isPresent) parents += name
                 if (departureType(name)) createsDeparture = true
+                if (name in setOf("EntityPlaceEvent", "EntityMultiPlaceEvent")) createsPlacement = true
                 if (name in notifications) constructed += name
             }
-            if (notifications.isNotEmpty() || departure != null && !createsDeparture) {
+            if (notifications.isNotEmpty() || departure != null && !createsDeparture || !createsPlacement) {
                 for (ref in unit.findAll(MethodReferenceExpr::class.java)) {
                     if (ref.identifier != "new") continue
                     for (part in ref.scope.findAll(SimpleName::class.java)) {
                         val name = part.identifier.javaLookupKey()
                         if (departureType(name)) createsDeparture = true
+                        if (name in setOf("EntityPlaceEvent", "EntityMultiPlaceEvent")) createsPlacement = true
                         if (name in notifications) constructed += name
                     }
                 }
@@ -252,6 +258,63 @@ internal class ForgeEventAccessors private constructor(
             child = parent
         }
         return true
+    }
+
+    /** The two unchanged reads do not give general authority over the placement event. */
+    private fun stockPlaceLevelUse(
+        unit: CompilationUnit, text: String, owners: Set<String>?, method: MethodDeclaration,
+        param: Parameter, reads: List<MethodCallExpr>,
+    ): Boolean {
+        if (owners == null || unit.imports.any { it.isAsterisk } ||
+            !method.isPublic || !method.isStatic || !method.type.isVoidType || method.parameters.size != 1 ||
+            method.typeParameters.isNotEmpty() || method.receiverParameter.isPresent ||
+            method.annotations.singleOrNull()?.let { it.isMarkerAnnotationExpr && it.nameAsString == "SubscribeEvent" } != true)
+            return false
+        val holder = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return false
+        if (holder.parentNode.orElse(null) !== unit || holder.isInterface || holder.extendedTypes.isNotEmpty() ||
+            holder.implementedTypes.isNotEmpty() || method.parameters[0] !== param) return false
+        val busMarker = holder.annotations.singleOrNull()
+            ?.takeIf { it.nameAsString == "EventBusSubscriber" && it.isNormalAnnotationExpr }?.asNormalAnnotationExpr()
+            ?: return false
+        val busNamespace = busMarker.pairs.singleOrNull() ?: return false
+        if (busNamespace.nameAsString != "modid" || !(busNamespace.value.isStringLiteralExpr || busNamespace.value.isNameExpr))
+            return false
+        if (listOf("net.minecraftforge.eventbus.api.SubscribeEvent", "net.minecraftforge.fml.common.Mod.EventBusSubscriber",
+                "net.minecraft.world.entity.player.Player",
+                "net.minecraft.world.level.LevelAccessor").any { fqn ->
+                val simple = fqn.substringAfterLast('.')
+                sourceOwnsQualifiedType(owners, fqn) || unit.imports.singleOrNull {
+                    it.name.identifier.javaLookupKey() == simple
+                }?.let { !it.isStatic && !it.isAsterisk && it.nameAsString == fqn } != true ||
+                    !unambiguousRoot(unit, text, owners, simple, false)
+            } || listOf("net.minecraftforge.event.world.BlockEvent", "net.minecraftforge.event.level.BlockEvent",
+                "net.minecraft.core.BlockPos", "net.minecraft.world.entity.Entity")
+                .any { sourceOwnsQualifiedType(owners, it) }) return false
+        val level = reads.singleOrNull { it.nameAsString == "getWorld" } ?: return false
+        val entity = reads.singleOrNull { it.nameAsString == "getEntity" } ?: return false
+        val pos = reads.singleOrNull { it.nameAsString == "getPos" } ?: return false
+        val body = method.body.orElse(null) ?: return false
+        if (reads.size != 3 || reads.any { !sameReceiverScope(it, method, immediate = true) }) return false
+        val local = level.parentNode.orElse(null) as? VariableDeclarator ?: return false
+        val decl = local.parentNode.orElse(null) as? com.github.javaparser.ast.expr.VariableDeclarationExpr ?: return false
+        val stmt = decl.parentNode.orElse(null) as? com.github.javaparser.ast.stmt.ExpressionStmt ?: return false
+        if (decl.variables.singleOrNull() !== local || local.initializer.orElse(null) !== level ||
+            local.type.toString() != "LevelAccessor" || body.statements.firstOrNull() !== stmt) return false
+        val key = local.nameAsString.javaLookupKey()
+        val test = entity.parentNode.orElse(null) as? com.github.javaparser.ast.expr.InstanceOfExpr ?: return false
+        if (test.expression !== entity || test.type.toString() != "Player") return false
+        val condition = test.parentNode.orElse(null) as? com.github.javaparser.ast.stmt.IfStmt ?: return false
+        if (body.statements.getOrNull(1) !== condition || condition.condition !== test) return false
+        val lookup = pos.parentNode.orElse(null) as? MethodCallExpr ?: return false
+        val receiver = lookup.scope.orElse(null) as? NameExpr ?: return false
+        if (receiver.nameAsString != local.nameAsString || lookup.nameAsString != "getBlockEntity" ||
+            lookup.typeArguments.isPresent || lookup.arguments.singleOrNull() !== pos ||
+            body.findAll(NameExpr::class.java).filter { it.nameAsString.javaLookupKey() == key }.singleOrNull() !== receiver ||
+            body.findAll(VariableDeclarator::class.java).count { it.nameAsString.javaLookupKey() == key } != 1) return false
+        var parent: Node? = lookup
+        while (parent != null && parent !== condition.thenStmt && parent !== condition)
+            parent = parent.parentNode.orElse(null)
+        return parent === condition.thenStmt
     }
 
     private class Refusal(val reason: String? = null) : IllegalArgumentException(reason)
@@ -407,10 +470,19 @@ internal class ForgeEventAccessors private constructor(
                                 val receiver = param.nameAsString
                                 ensure(receiver == receiver.javaLookupKey())
                                 ensure(receiver !in alternateNames && alternateNames.none { it in api.accessors })
-                                val replacements = body.findAll(MethodCallExpr::class.java).filter {
-                                    (it.scope.orElse(null) as? NameExpr)?.nameAsString == receiver &&
-                                        it.nameAsString in api.accessors
+                                val readCalls = body.findAll(MethodCallExpr::class.java).filter {
+                                    (it.scope.orElse(null) as? NameExpr)?.nameAsString == receiver
                                 }
+                                val placePayload = api.directPlacePayload && readCalls.any { it.nameAsString in setOf("getEntity", "getPos") }
+                                val accessors = if (placePayload) {
+                                    val allowed = api.accessors + mapOf("getEntity" to "getEntity", "getPos" to "getPos")
+                                    ensure(stockPlaceLevelUse(unit, text, ownerCensus, method, param,
+                                        readCalls.filter { it.nameAsString in allowed }))
+                                    ensure(!receivers.createsPlacement && !receivers.mayDispatch(setOf("EntityMultiPlaceEvent", "BlockEvent")))
+                                    guardedListeners += method.nameAsString.javaLookupKey()
+                                    allowed
+                                } else api.accessors
+                                val replacements = readCalls.filter { it.nameAsString in accessors }
                                 if (api.directMemberImport || immediate) {
                                     // Never move just the import if this event can also escape to an alias,
                                     // a method reference or a consumer outside the proven getter sites.
@@ -418,7 +490,7 @@ internal class ForgeEventAccessors private constructor(
                                     for (use in body.findAll(NameExpr::class.java)) {
                                         if (use.nameAsString != receiver) continue
                                         val read = use.parentNode.orElse(null) as? MethodCallExpr
-                                        ensure(read != null && read.scope.orElse(null) === use && read.nameAsString in api.accessors)
+                                        ensure(read != null && read.scope.orElse(null) === use && read.nameAsString in accessors)
                                     }
                                 }
                                 if (replacements.isNotEmpty()) {
@@ -434,7 +506,7 @@ internal class ForgeEventAccessors private constructor(
                                     ensure(call.arguments.isEmpty() && call.typeArguments.isEmpty &&
                                         sameReceiverScope(call, method, immediate))
                                     // Unchanged payload getters prove the allowed use; they are not edits.
-                                    val next = api.accessors.getValue(call.nameAsString)
+                                    val next = accessors.getValue(call.nameAsString)
                                     if (next == call.nameAsString) continue
                                     boundEdits += change(call.name, next)
                                     boundChanges += Change(file, call.name.begin.orElseThrow().line, "Read the same native event payload",
