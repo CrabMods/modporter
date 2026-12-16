@@ -1,7 +1,7 @@
 {
   "module": "backend-forge-189",
   "api": 1,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "order": 3,
   "routes": [
     {
@@ -19,7 +19,7 @@
   "packs": [
     {
       "id": "forge189-forge1122",
-      "revision": 2,
+      "revision": 3,
       "requiresSdkPair": true,
       "from": "forge@1.8.9",
       "to": "forge@1.12.2",

@@ -68,7 +68,7 @@ jobs:
       - name: Prepare verified build dependencies
         uses: CrabMods/modporter-dependencies@3fcbb70b66a41482cbea13729066f19a61fad0a4
         with:
-          pipeline: forge-1.7.10-to-1.8.9
+          pipeline: forge-1.16.5-to-1.18.2
           wrapper: gradle/wrapper/gradle-wrapper.properties
           central: ${{ inputs.use-central-mirror && 'google' || 'auto' }}
 
@@ -95,6 +95,9 @@ jobs:
 
       - name: Check Forge 1.12.2 production rule scope
         run: python -B scripts/verify_forge1122_rule_scope.py
+
+      - name: Check Forge 1.16.5->1.18.2 production rule scope
+        run: python -B scripts/verify_forge1182_rule_scope.py
 
       - name: Test affected components and assemble requested packages
         shell: pwsh
@@ -132,6 +135,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Legacy backend archive scope failed" }
           python -B scripts/verify_forge1122_rule_scope.py --jar $jars[0].FullName
           if ($LASTEXITCODE -ne 0) { throw "Forge 1.12.2 backend archive scope failed" }
+          python -B scripts/verify_forge1182_rule_scope.py --jar $jars[0].FullName
+          if ($LASTEXITCODE -ne 0) { throw "Forge 1.16.5->1.18.2 backend archive scope failed" }
           $hash = (Get-FileHash $jars[0] -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $($jars[0].Name)" |
             Set-Content "build/libs/SHA256SUMS" -Encoding ascii

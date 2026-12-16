@@ -19,7 +19,7 @@
 
 - Reuse the [shared dependency setup](https://github.com/CrabMods/modporter-dependencies/blob/3fcbb70b66a41482cbea13729066f19a61fad0a4/README.md) at the SHA pinned by CI. Set the build's isolated `GRADLE_USER_HOME` to the same home passed to `prepare`.
 - For a real source or generated mod project, pass its exact `gradle/wrapper/gradle-wrapper.properties` as `--wrapper` to the shared bootstrap. Keep the project's Gradle and Java versions and record any unresolved coordinate or URL.
-- This branch uses the [dependency profile for this branch](https://github.com/CrabMods/modporter-dependencies/tree/3fcbb70b66a41482cbea13729066f19a61fad0a4/pipelines/forge-1.7.10-to-1.8.9). Add `--pipeline forge-1.7.10-to-1.8.9` when preparing the wrapper. Use the same profile with `fetch` to obtain its pinned archives.
+- This branch uses the [dependency profile for this branch](https://github.com/CrabMods/modporter-dependencies/tree/3fcbb70b66a41482cbea13729066f19a61fad0a4/pipelines/forge-1.16.5-to-1.18.2). Add `--pipeline forge-1.16.5-to-1.18.2` when preparing the wrapper. Use the same profile with `fetch` to obtain its pinned archives.
 
 ## Release verification across all routes
 

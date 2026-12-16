@@ -1,0 +1,114 @@
+package @ASM@;
+
+import java.util.List;
+import org.objectweb.asm.Opcodes;
+import org.objectweb.asm.tree.*;
+
+/** Target signatures and stack layouts for the 1.12.2 hand and inventory APIs. */
+final class LegacyHandTargets implements Opcodes {
+    private static final String COMMON = "@OWNER@/LegacyHandDispatch";
+    private static final String CLIENT = "@OWNER@/LegacyModelDispatch";
+    private static final String PLAYER = "Lnet/minecraft/entity/player/EntityPlayer;";
+    private static final String STACK = "Lnet/minecraft/item/ItemStack;";
+    private static final String HAND = "Lnet/minecraft/util/EnumHand;";
+    private static final String RESULT = "Lnet/minecraft/util/EnumActionResult;";
+    private static final String SLOT = "Lnet/minecraft/inventory/EntityEquipmentSlot;";
+    private static final String ENTITY = "Lnet/minecraft/entity/Entity;";
+    private static final String WORLD = "Lnet/minecraft/world/World;";
+
+    private static boolean matches(MethodNode method, String dev, String srg, String desc) {
+        return (dev.equals(method.name) || srg.equals(method.name)) && desc.equals(method.desc);
+    }
+    private static MethodInsnNode call(String owner, String name, String desc) {
+        return new MethodInsnNode(INVOKESTATIC, owner, name, desc, false);
+    }
+    private static boolean redirect(MethodNode method, int opcode, String owner, String dev, String srg,
+                                    String desc, String target, String handler) {
+        int count = 0;
+        for (AbstractInsnNode instruction : method.instructions.toArray()) {
+            if (instruction.getOpcode() != opcode || !(instruction instanceof MethodInsnNode)) continue;
+            MethodInsnNode invoke = (MethodInsnNode) instruction;
+            if (invoke.owner.equals(owner) && (invoke.name.equals(dev) || invoke.name.equals(srg)) && invoke.desc.equals(desc)) {
+                String signature = opcode == INVOKESTATIC ? desc : "(L" + invoke.owner + ";" + desc.substring(1);
+                method.instructions.set(invoke, call(target, handler, signature));
+                count++;
+            }
+        }
+        return count > 0;
+    }
+    static boolean render(MethodNode method) {
+        return redirect(method, INVOKEVIRTUAL, "net/minecraft/client/renderer/RenderItem",
+            "getItemModelWithOverrides", "func_184393_a", "(" + STACK + WORLD +
+            "Lnet/minecraft/entity/EntityLivingBase;)Lnet/minecraft/client/renderer/block/model/IBakedModel;",
+            CLIENT, "lookup");
+    }
+    static boolean store(MethodNode method) {
+        return redirect(method, INVOKEVIRTUAL, "net/minecraft/entity/player/EntityPlayer",
+            "setHeldItem", "func_184611_a", "(" + HAND + STACK + ")V", COMMON, "store");
+    }
+    static boolean useBlock(MethodNode method) {
+        return redirect(method, INVOKEVIRTUAL, "net/minecraft/server/management/PlayerInteractionManager",
+            "processRightClickBlock", "func_187251_a", "(" + PLAYER + WORLD + STACK + HAND +
+            "Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/util/EnumFacing;FFF)" + RESULT, COMMON, "useBlock");
+    }
+    static boolean hotbar(MethodNode method, String owner, String callback) {
+        return redirect(method, INVOKESTATIC, "net/minecraft/entity/player/InventoryPlayer",
+            "isHotbar", "func_184435_e", "(I)Z", owner, callback);
+    }
+    static boolean tick(MethodNode method) {
+        return redirect(method, INVOKEVIRTUAL, "net/minecraft/entity/player/EntityPlayer",
+            "getHeldItemMainhand", "func_184614_ca", "()" + STACK, COMMON, "selected");
+    }
+    static boolean remoteTick(MethodNode method) {
+        boolean added = false;
+        for (AbstractInsnNode ret : method.instructions.toArray()) {
+            if (ret.getOpcode() != RETURN) continue;
+            InsnList hook = new InsnList();
+            hook.add(new VarInsnNode(ALOAD, 0));
+            hook.add(call(CLIENT, "update", "(Lnet/minecraft/client/entity/EntityOtherPlayerMP;)V"));
+            method.instructions.insertBefore(ret, hook);
+            added = true;
+        }
+        return added;
+    }
+    static boolean interaction(MethodNode method) {
+        if (!matches(method, "interactOn", "func_190775_a", "(" + ENTITY + HAND + ")" + RESULT)) return false;
+        InsnList hook = new InsnList();
+        for (int slot = 0; slot <= 2; slot++) hook.add(new VarInsnNode(ALOAD, slot));
+        hook.add(call(COMMON, "interact", "(" + PLAYER + ENTITY + HAND + ")" + RESULT));
+        hook.add(new InsnNode(DUP));
+        LabelNode vanilla = new LabelNode();
+        hook.add(new JumpInsnNode(IFNULL, vanilla));
+        hook.add(new InsnNode(ARETURN));
+        hook.add(vanilla);
+        hook.add(new InsnNode(POP));
+        method.instructions.insert(hook);
+        return true;
+    }
+    // Both of these methods moved up the class hierarchy. When inherited,
+    // dispatch the unhandled branch through the real superclass implementation.
+    static boolean install(List<MethodNode> methods, boolean finish, String parent, String methodName) {
+        String desc = finish ? "()V" : "(" + SLOT + STACK + ")V";
+        MethodNode method = null;
+        for (MethodNode candidate : methods) {
+            if (candidate.name.equals(methodName) && candidate.desc.equals(desc)) method = candidate;
+        }
+        if (method == null) {
+            method = new MethodNode(finish ? ACC_PROTECTED : ACC_PUBLIC, methodName, desc, null, null);
+            for (int i = 0; i <= (finish ? 0 : 2); i++) method.instructions.add(new VarInsnNode(ALOAD, i));
+            method.instructions.add(new MethodInsnNode(INVOKESPECIAL, parent, methodName, desc, false));
+            method.instructions.add(new InsnNode(RETURN));
+            methods.add(method);
+        }
+        if ((method.access & (ACC_STATIC | ACC_ABSTRACT)) != 0) return false;
+        InsnList hook = new InsnList();
+        for (int i = 0; i <= (finish ? 0 : 2); i++) hook.add(new VarInsnNode(ALOAD, i));
+        hook.add(call(COMMON, finish ? "finish" : "equip", "(" + PLAYER + (finish ? "" : SLOT + STACK) + ")Z"));
+        LabelNode vanilla = new LabelNode();
+        hook.add(new JumpInsnNode(IFEQ, vanilla));
+        hook.add(new InsnNode(RETURN));
+        hook.add(vanilla);
+        method.instructions.insert(hook);
+        return true;
+    }
+}

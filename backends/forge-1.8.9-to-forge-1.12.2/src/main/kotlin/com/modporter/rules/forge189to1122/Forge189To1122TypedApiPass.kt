@@ -204,7 +204,7 @@ internal class Forge189To1122TypedApiPass(private val sdkPair: SdkPair? = null) 
         return entries
     }
 
-    private fun wireAccessTransformerInBuild(buildFile: Path, atRel: String) {
+    internal fun wireAccessTransformerInBuild(buildFile: Path, atRel: String) {
         if (!Files.isRegularFile(buildFile)) return
         var text = Files.readString(buildFile)
         val nl = if ("\r\n" in text) "\r\n" else "\n"

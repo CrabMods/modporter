@@ -26,6 +26,17 @@ class PlacementReaderTest(unittest.TestCase):
                                dispatch="KeyBinding.rightClickMouse", hit="BLOCK", clientLoaded=True,
                                clientBefore="minecraft:air", clientState=self.payload["serverState"])
 
+    def test_failed_class_patches_and_model_lookup_are_fatal_even_when_logged_at_warn(self):
+        for message in ("Patching Class EntityPlayer FAILED!",
+                        "java.lang.NoSuchMethodException: net.minecraftforge.client.model.ModelLoader$VanillaModelWrapper.<init>()",
+                        "Encountered issue while trying to load model, trying fallback."):
+            warning = "[08:00:01] [Client thread/WARN] [example]: " + message
+            with self.assertRaises(ValueError):
+                reader.verify_client_log_alarms(warning + "\nMODPORTER1122_CLIENT_TARGET_OK example", "example", "candidate.jar")
+        self.assertIsNone(reader.verify_client_log_alarms(
+            "[main/INFO] [sample]: Patching Class EntityPlayer done\nMODPORTER1122_CLIENT_TARGET_OK example",
+            "example", "candidate.jar"))
+
     def test_cannot_substitute_the_lanes(self):
         reader.validate(self.id, self.server, False)
         reader.validate(self.id, self.integrated, True)

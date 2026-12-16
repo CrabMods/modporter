@@ -1295,6 +1295,7 @@ class Forge189To1122TypedApiPassTest {
             val unimportedPorted = Files.readString(pkg.resolve("UnimportedWildcardSample.java"))
             assertFalse("other.dep.modporter1122" in ported, ported)
             assertTrue("SmartBlockModel" in ported, ported)
+            assertTrue("ItemCameraTransforms.DEFAULT" in ported, ported)
             assertTrue("ItemOverrideList getOverrides()" in ported, ported)
             assertTrue("ItemOverrideList.NONE" in ported, ported)
             assertTrue(Regex("""\bgetOverrides\s*\(""").findAll(ported).count() == 1, ported)

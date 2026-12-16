@@ -9,7 +9,11 @@ import zipfile
 
 ACTION = "[ModPorterServerPlacement] "
 ID = re.compile(r"[a-z0-9_.-]+:[a-z0-9_./-]+")
-ALARM = re.compile(r"(?:/(?:ERROR|FATAL|SEVERE)\]|Exception in thread|Caused by:|Ticking entity|Encountered an unexpected exception)")
+ALARM = re.compile(
+    r"(?:/(?:ERROR|FATAL|SEVERE)\]|Exception in thread|Caused by:|Ticking entity|Encountered an unexpected exception"
+    r"|/WARN\][^\n]*(?:Patching Class [\w.$/]+ FAILED\b|java\.lang\.NoSuchMethodException: "
+    r"net\.minecraftforge\.client\.model\.ModelLoader\$VanillaModelWrapper\b|Encountered issue while trying (?:model loading fallback|to load model)))"
+)
 TEXTURE_REL_RE = re.compile(r"textures/[a-z0-9_./-]+\.png")
 LOG_TIMESTAMP_RE = re.compile(r"^\[\d{2}:\d{2}:\d{2}\]\s+")
 def require(yes, why):

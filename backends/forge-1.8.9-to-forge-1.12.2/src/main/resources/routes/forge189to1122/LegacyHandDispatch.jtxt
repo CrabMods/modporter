@@ -1,0 +1,66 @@
+package @PKG@;
+
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.inventory.EntityEquipmentSlot;
+import net.minecraft.item.ItemStack;
+import net.minecraft.server.management.PlayerInteractionManager;
+import net.minecraft.util.EnumActionResult;
+import net.minecraft.util.EnumFacing;
+import net.minecraft.util.EnumHand;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.world.World;
+
+/** Only the legacy selected slot uses the old callbacks. Native offhand behavior stays in Forge. */
+public final class LegacyHandDispatch {
+    private LegacyHandDispatch() {}
+
+    public static void store(EntityPlayer player, EnumHand hand, ItemStack stack) {
+        if (hand == EnumHand.MAIN_HAND) {
+            @WRITE@(player, stack == null ? ItemStack.EMPTY : stack);
+        } else {
+            player.setHeldItem(hand, stack);
+        }
+    }
+
+    public static boolean equip(EntityPlayer player, EntityEquipmentSlot slot, ItemStack stack) {
+        if (slot != EntityEquipmentSlot.MAINHAND) return false;
+        player.playEquipSound(stack);
+        store(player, EnumHand.MAIN_HAND, stack);
+        return true;
+    }
+
+    public static ItemStack selected(EntityPlayer player) {
+        ItemStack stack = @TICK@(player, player.getActiveItemStack());
+        return stack == null ? ItemStack.EMPTY : stack;
+    }
+
+    public static boolean finish(EntityPlayer player) {
+        if (!player.isHandActive() || player.getActiveHand() != EnumHand.MAIN_HAND) return false;
+        ItemStack used = player.getActiveItemStack();
+        if (used.isEmpty()) return false;
+        player.updateItemUse(used, 16);
+        int count = used.getCount();
+        ItemStack result = used.onItemUseFinish(player.world, player);
+        // The source callback posts the Forge event itself. A null result means
+        // that the callback has already committed the replacement.
+        result = @FINISH@(player, used, player.getItemInUseCount(), result, count);
+        if (result != null) player.setHeldItem(EnumHand.MAIN_HAND, result);
+        if (player.isHandActive()) player.resetActiveHand();
+        return true;
+    }
+
+    public static EnumActionResult interact(EntityPlayer player, Entity other, EnumHand hand) {
+        if (hand != EnumHand.MAIN_HAND) return null;
+        return @INTERACT@(player, other) ? EnumActionResult.SUCCESS : EnumActionResult.PASS;
+    }
+
+    public static EnumActionResult useBlock(PlayerInteractionManager manager, EntityPlayer player, World world,
+            ItemStack stack, EnumHand hand, BlockPos pos, EnumFacing face, float x, float y, float z) {
+        EnumActionResult result = manager.processRightClickBlock(player, world, stack, hand, pos, face, x, y, z);
+        if (hand == EnumHand.MAIN_HAND && player.getHeldItem(hand) == stack && stack.isEmpty() && stack != ItemStack.EMPTY) {
+            store(player, hand, ItemStack.EMPTY);
+        }
+        return result;
+    }
+}

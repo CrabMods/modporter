@@ -20,6 +20,7 @@ and test the converted copy before deciding what to release.
 | --- | --- | --- | --- | --- |
 | **Forge `1.7.10` -> Forge `1.8.9`** | Experimental | Forge `11.15.1.2318-1.8.9`, Java `8`, Gradle `2.14`, ForgeGradle `2.1-SNAPSHOT` | `--experimental --sdk-lock ./sdk.json` | **7** mods ([v0.5.5](docs/strict-0.5.5.json): `7/7`, `46` blocks, `114` items, `2` creatures) |
 | **Forge `1.8.9` -> Forge `1.12.2`** | Experimental | Forge `14.23.5.2860`, Java `8`, Gradle `4.9`, ForgeGradle `3.0.197` | `--experimental --sdk-lock ./sdk.json` | **13** mods ([v0.5.7](docs/strict-0.5.7.json): `13/13`, `230` blocks, `385` items, `75` creatures) |
+| **Forge `1.16.5` -> Forge `1.18.2`** | Experimental | Forge `40.3.0`, Java `17`, Gradle `8.8`, ForgeGradle `[6.0,6.2)` | `--experimental --sdk-lock ./sdk.json` | Pending strict suite |
 | **Forge `1.20.1` -> NeoForge `1.21.1`** | Available | NeoForge `21.1.230`, Java `21`, Gradle `8.14.4`, ModDevGradle `2.0.140` | *(default)* | **11** mods ([v0.5.1](docs/strict-0.5.1.json): `11/11`, `274` GameTests) |
 | **NeoForge `1.21.1` -> NeoForge `26.1.2`** | Experimental | NeoForge `26.1.2.126`, Java `25`, unobfuscated, Gradle `9.2.1`, ModDevGradle `2.0.148` | `--experimental` | **11** mods (2 two-hop, 9 prepared; [v0.5.1](docs/strict-0.5.1.json): `33` lanes) |
 
@@ -49,18 +50,22 @@ java -jar modporter-0.5.7-all.jar port --src ./my-mod --out ./out-1.8.9 \
 java -jar modporter-0.5.7-all.jar port --src ./my-mod --out ./out-1.12.2 \
   --from forge@1.8.9 --to forge@1.12.2 --experimental --offline --sdk-lock ./sdk.json
 
-# 3c. Forge 1.20.1 -> NeoForge 1.21.1 (Java 21; auto-resolves SDKs)
+# 3c. Forge 1.16.5 -> Forge 1.18.2 (Experimental; Java 17 target; requires sdk.json)
+java -jar modporter-0.5.7-all.jar port --src ./my-mod --out ./out-1.18.2 \
+  --from forge@1.16.5 --to forge@1.18.2 --experimental --offline --sdk-lock ./sdk.json
+
+# 3d. Forge 1.20.1 -> NeoForge 1.21.1 (Java 21; auto-resolves SDKs)
 java -jar modporter-0.5.7-all.jar port --src ./my-mod --out ./out-1.21.1 \
   --from forge@1.20.1 --to neoforge@1.21.1
 
-# 3d. NeoForge 1.21.1 -> NeoForge 26.1.2 (Experimental; JDK 21 source -> Java 25 / Gradle 9.2.1)
+# 3e. NeoForge 1.21.1 -> NeoForge 26.1.2 (Experimental; JDK 21 source -> Java 25 / Gradle 9.2.1)
 export MODPORTER_JAVA_21_HOME=/path/to/jdk-21
 export MODPORTER_JAVA_25_HOME=/path/to/jdk-25
 java -jar modporter-0.5.7-all.jar port --src ./my-mod --out ./out-26.1.2 \
   --from neoforge@1.21.1 --to neoforge@26.1.2 --experimental
 ```
 
-- Set `MODPORTER_JAVA_21_HOME` / `MODPORTER_JAVA_25_HOME` when those JDKs are not your active `JAVA_HOME`. Keep `--out` outside `--src`. For `1.7.10 -> 1.8.9`, `1.8.9 -> 1.12.2`, prepare `sdk.json` first ([1.8.9 SDK guide](docs/legacy-world-validation.md), [1.12.2 SDK guide](docs/forge1122-world-validation.md)).
+- Set `MODPORTER_JAVA_21_HOME` / `MODPORTER_JAVA_25_HOME` when those JDKs are not your active `JAVA_HOME`. Keep `--out` outside `--src`. For `1.7.10 -> 1.8.9`, `1.8.9 -> 1.12.2`, `1.16.5 -> 1.18.2`, prepare `sdk.json` first ([1.8.9 SDK guide](docs/legacy-world-validation.md), [1.12.2 SDK guide](docs/forge1122-world-validation.md)).
 - Install the agent skill (`npx skills add CrabMods/modporter`, [SKILL.md](skills/modporter/SKILL.md)) or copy [modporter-port.yml](examples/github-workflows/modporter-port.yml) into `.github/workflows/`.
 <!-- modporter:auto:quickstart:end -->
 

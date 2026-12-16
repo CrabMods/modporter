@@ -8,7 +8,7 @@ import org.junit.jupiter.api.Test
 
 class Forge189To1122AsmRemapPassTest {
     @Test
-    fun `remaps transitive asm subclasses, relative class suffixes, descriptors, field guard, and asm error log level`() {
+    fun `remaps transitive asm subclasses, relative class suffixes, descriptors, field guard, and preserves the original ASM error level`() {
         val dir = createTempDirectory("fg189-asm")
         try {
             val pkg = dir.resolve("src/main/java/com/example/asm")
@@ -59,8 +59,8 @@ class Forge189To1122AsmRemapPassTest {
             assertTrue(result.errors.isEmpty(), result.errors.toString())
 
             val baseOut = Files.readString(pkg.resolve("BaseTransformer.java"))
-            assertTrue("Level.WARN" in baseOut, baseOut)
-            assertFalse("Level.ERROR" in baseOut, baseOut)
+            assertFalse("Level.WARN" in baseOut, baseOut)
+            assertTrue("Level.ERROR" in baseOut, baseOut)
             assertTrue("ClassWriter.COMPUTE_FRAMES" in baseOut, baseOut)
             assertTrue("__origBytes" in baseOut && "__hasMinecraftField" in baseOut, baseOut)
             assertTrue("ClassReader.SKIP_FRAMES" in baseOut, baseOut)

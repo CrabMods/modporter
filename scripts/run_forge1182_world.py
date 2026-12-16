@@ -1,0 +1,743 @@
+"""Universal Forge 1.18.2 silent paired Strict world runner."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+import zipfile
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+
+from build_forge1182_world_probe import DEFAULT_JDK17, DEFAULT_OUT as DEFAULT_PROBE_DIR, DEFAULT_SDK_WS, build_probe
+from hidden_desktop import run_hidden_desktop
+from strict_artifacts import runtime_key, runtime_payload, sha256
+
+DEFAULT_GRADLE_HOME = Path(os.getenv("MODPORTER_FORGE1182_ROOT", ".modporter")) / "sdk/gradle-home-1182"
+
+
+def _filter_jarjar_duplicates(jars: list[Path]) -> list[Path]:
+    embedded_stems: set[str] = set()
+    for jar in jars:
+        if not jar.is_file():
+            continue
+        with zipfile.ZipFile(jar, "r") as zf:
+            for name in zf.namelist():
+                if name.startswith("META-INF/jarjar/") and name.lower().endswith(".jar"):
+                    embedded_stems.add(Path(name).stem.lower())
+    if not embedded_stems:
+        return list(jars)
+    kept: list[Path] = []
+    for jar in jars:
+        raw_stem = jar.stem.lower()
+        base_stem = raw_stem.split("_mapped_", 1)[0]
+        if raw_stem in embedded_stems or base_stem in embedded_stems:
+            continue
+        kept.append(jar)
+    return kept
+
+
+BOOTSTRAP_MODULES = (
+    "bootstraplauncher-1.0.0.jar",
+    "securejarhandler-1.0.8.jar",
+    "asm-commons-9.7.1.jar",
+    "asm-util-9.7.1.jar",
+    "asm-analysis-9.7.1.jar",
+    "asm-tree-9.7.1.jar",
+    "asm-9.7.1.jar",
+    "JarJarFileSystems-0.3.19.jar",
+)
+IGNORE_LIST = (
+    "bootstraplauncher,securejarhandler,asm-commons,asm-util,asm-analysis,asm-tree,"
+    "asm,JarJarFileSystems,client-extra,fmlcore,javafmllanguage,lowcodelanguage,mclanguage,forge-"
+)
+MERGE_MODULES = "jna-5.12.1.jar,jna-platform-5.12.1.jar,java-objc-bridge-1.0.0.jar"
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def _write_clean_dir(path: Path) -> Path:
+    if path.exists():
+        shutil.rmtree(path)
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _java_exe(jdk_home: Path) -> str:
+    exe = "java.exe" if os.name == "nt" else "java"
+    cand = jdk_home / "bin" / exe
+    if not cand.is_file():
+        raise FileNotFoundError(f"Missing java binary at {cand}")
+    return str(cand)
+
+
+def _jar_has_mods_toml(jar_path: Path) -> bool:
+    try:
+        with zipfile.ZipFile(jar_path, "r") as zf:
+            return "META-INF/mods.toml" in zf.namelist()
+    except zipfile.BadZipFile:
+        return False
+
+
+def _mod_root_from_jar(project_dir: Path, production_jar: Path) -> Path:
+    parent = production_jar.parent
+    if parent.name in ("libs", "distributions") and parent.parent.name == "build":
+        return parent.parent.parent
+    return project_dir
+
+
+def _collect_libs_jars(project_dir: Path, mod_root: Path | None = None) -> list[Path]:
+    dirs: list[Path] = []
+    for base in (project_dir, mod_root):
+        if base is not None:
+            d = (base / "libs").resolve()
+            if d.is_dir() and d not in dirs:
+                dirs.append(d)
+    jars: list[Path] = []
+    seen_files: set[Path] = set()
+    for d in dirs:
+        for jar in sorted(d.glob("*.jar")):
+            rp = jar.resolve()
+            if rp not in seen_files:
+                seen_files.add(rp)
+                jars.append(jar)
+    return jars
+
+
+def _find_at_forge_jar(project_dir: Path, mod_root: Path | None = None) -> Path | None:
+    for base in (mod_root, project_dir):
+        if base is None:
+            continue
+        fg_cache = base / "build" / "fg_cache"
+        at_jars = sorted(fg_cache.rglob("forge-*_mapped_official_1.18.2.jar")) if fg_cache.is_dir() else []
+        if at_jars:
+            return at_jars[0]
+    return None
+
+
+def _find_production_jar(project_dir: Path) -> Path:
+    jar_dirs: list[Path] = []
+    for rel in (
+        Path("build/libs"),
+        Path("build/distributions"),
+        *([p / "build" / "libs" for p in sorted(project_dir.glob("*")) if p.is_dir()]),
+        *([p / "build" / "distributions" for p in sorted(project_dir.glob("*")) if p.is_dir()]),
+        *([p / "build" / "libs" for p in sorted(project_dir.glob("*/*")) if p.is_dir()]),
+        *([p / "build" / "distributions" for p in sorted(project_dir.glob("*/*")) if p.is_dir()]),
+    ):
+        cand_dir = project_dir / rel
+        if cand_dir.is_dir() and cand_dir not in jar_dirs:
+            jar_dirs.append(cand_dir)
+    candidates = [
+        p
+        for d in jar_dirs
+        for p in sorted(d.glob("*.jar"))
+        if not p.name.endswith("-sources.jar")
+        and not p.name.endswith("-javadoc.jar")
+        and not p.name.endswith("-dev.jar")
+        and not p.name.endswith("-api.jar")
+        and not p.name.endswith("-nodep.jar")
+    ]
+    if not candidates:
+        raise FileNotFoundError(f"No built production JAR found in {project_dir / 'build' / 'libs'}")
+    candidates.sort(key=lambda p: (0 if _jar_has_mods_toml(p) else 1, len(p.name), p.name))
+    return candidates[0]
+
+
+def _build_userdev_jar(project_dir: Path, production_jar: Path, out_jar: Path) -> Path:
+    mod_root = _mod_root_from_jar(project_dir, production_jar)
+    classes_dir = mod_root / "build" / "classes" / "java" / "main"
+    resources_dir = mod_root / "build" / "resources" / "main"
+    if not classes_dir.is_dir():
+        raise FileNotFoundError(f"Missing compiled classes at {classes_dir}")
+
+    manifest_bytes: bytes | None = None
+    refmap_entries: dict[str, bytes] = {}
+    bundled_entries: list[tuple[str, bytes]] = []
+    with zipfile.ZipFile(production_jar, "r") as prod_zf:
+        for info in prod_zf.infolist():
+            if info.is_dir():
+                continue
+            name = info.filename
+            if name == "META-INF/MANIFEST.MF":
+                manifest_bytes = prod_zf.read(name)
+            elif name.endswith(".refmap.json"):
+                refmap_entries[name] = prod_zf.read(name)
+            elif not (name.startswith("META-INF/") and name.upper().endswith((".SF", ".RSA", ".DSA", ".EC"))):
+                bundled_entries.append((name, prod_zf.read(name)))
+
+    out_jar.parent.mkdir(parents=True, exist_ok=True)
+    written: set[str] = set()
+    with zipfile.ZipFile(out_jar, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        if manifest_bytes is not None:
+            zf.writestr("META-INF/MANIFEST.MF", manifest_bytes)
+            written.add("META-INF/MANIFEST.MF")
+        for ref_name, ref_bytes in sorted(refmap_entries.items()):
+            zf.writestr(ref_name, ref_bytes)
+            written.add(ref_name)
+        for src_root in (classes_dir, resources_dir):
+            if not src_root.is_dir():
+                continue
+            for f in sorted(src_root.rglob("*")):
+                if not f.is_file():
+                    continue
+                rel = f.relative_to(src_root).as_posix()
+                if rel in written:
+                    continue
+                zf.write(f, rel)
+                written.add(rel)
+        for rel, data in bundled_entries:
+            if rel in written:
+                continue
+            zf.writestr(rel, data)
+            written.add(rel)
+    return out_jar
+
+
+def _resolve_bootstrap_spec(
+    sdk_ws: Path,
+    is_client: bool,
+    target_project: Path | None = None,
+    output_dir: Path | None = None,
+    at_forge_jar: Path | None = None,
+) -> dict:
+    spec = json.loads((sdk_ws / "launch-spec.json").read_text(encoding="utf-8"))
+    runtime_cp = [Path(p) for p in spec["runtimeClasspath"]]
+    by_name = {p.name: str(p) for p in runtime_cp}
+    module_jars = []
+    for mod_jar in BOOTSTRAP_MODULES:
+        if mod_jar not in by_name:
+            raise FileNotFoundError(f"Missing BootstrapLauncher module JAR {mod_jar} in launch-spec.json")
+        module_jars.append(by_name[mod_jar])
+
+    kind = "runClient" if is_client else "runServer"
+    cp_file = sdk_ws / "build" / "classpath" / f"{kind}_minecraftClasspath.txt"
+    if not cp_file.is_file():
+        raise FileNotFoundError(f"Missing ForgeGradle classpath file {cp_file}")
+
+    resolved_at_jar: str | None = None
+    if at_forge_jar is not None and at_forge_jar.is_file():
+        resolved_at_jar = str(at_forge_jar.resolve())
+    elif target_project is not None:
+        found_at = _find_at_forge_jar(target_project)
+        if found_at is not None:
+            resolved_at_jar = str(found_at)
+
+    if resolved_at_jar is not None and output_dir is not None:
+        patched_cp = output_dir / f"{kind}_minecraftClasspath.txt"
+        lines = cp_file.read_text(encoding="utf-8").splitlines()
+        rewritten = [
+            resolved_at_jar if (Path(line).name.startswith("forge-") and Path(line).name.endswith("_mapped_official_1.18.2.jar")) else line
+            for line in lines
+        ]
+        patched_cp.write_text("\n".join(rewritten) + "\n", encoding="utf-8")
+        cp_file = patched_cp
+
+    mapping_zip = next(
+        (p for p in runtime_cp if p.name.startswith("mapping-") and p.name.endswith("-mapping.zip")),
+        None,
+    )
+    if mapping_zip is None:
+        cp_lines = cp_file.read_text(encoding="utf-8").splitlines()
+        mapping_zip = next(
+            (
+                Path(line)
+                for line in cp_lines
+                if Path(line).name.startswith("mapping-") and Path(line).name.endswith("-mapping.zip")
+            ),
+            None,
+        )
+    if mapping_zip is None or not mapping_zip.is_file():
+        raise FileNotFoundError(
+            "Missing mapping-*-mapping.zip in launch-spec runtimeClasspath and classpath file for MCPNamingService"
+        )
+
+    assets_dir = Path(spec["gradleUserHome"]) / "caches" / "forge_gradle" / "assets"
+    natives_dir = sdk_ws / "build" / "natives"
+    return {
+        "modulePath": os.pathsep.join(module_jars),
+        "mappingZip": str(mapping_zip),
+        "classpathFile": str(cp_file),
+        "assetsDir": str(assets_dir),
+        "nativesDir": str(natives_dir),
+    }
+
+
+def _write_common_configs(game_dir: Path) -> None:
+    cfg = game_dir / "config"
+    cfg.mkdir(parents=True, exist_ok=True)
+    (cfg / "fml.toml").write_text(
+        "versionCheck = false\n"
+        "defaultConfigPath = \"defaultconfigs\"\n"
+        "disableConfigWatcher = false\n"
+        "earlyWindowControl = false\n"
+        "maxThreads = -1\n"
+        "splashscreen = false\n",
+        encoding="utf-8",
+    )
+
+
+def _write_server_configs(server_dir: Path, port: int) -> None:
+    _write_common_configs(server_dir)
+    (server_dir / "eula.txt").write_text("eula=true\n", encoding="utf-8")
+    (server_dir / "server.properties").write_text(
+        f"server-ip=127.0.0.1\n"
+        f"server-port={port}\n"
+        "online-mode=false\n"
+        "enable-command-block=true\n"
+        "spawn-protection=0\n"
+        "max-tick-time=120000\n"
+        "level-name=world\n"
+        "level-type=default\n"
+        "gamemode=creative\n"
+        "difficulty=peaceful\n"
+        "allow-flight=true\n"
+        "view-distance=6\n",
+        encoding="utf-8",
+    )
+
+
+def _write_client_configs(client_dir: Path) -> None:
+    _write_common_configs(client_dir)
+    (client_dir / "options.txt").write_text(
+        "version:2975\n"
+        "soundCategory_master:0.0\n"
+        "pauseOnLostFocus:false\n"
+        "fullscreen:false\n"
+        "overrideWidth:854\n"
+        "overrideHeight:480\n"
+        "guiScale:2\n"
+        "renderDistance:4\n"
+        "skipMultiplayerWarning:true\n"
+        "joinedFirstServer:true\n"
+        "tutorialStep:none\n",
+        encoding="utf-8",
+    )
+
+
+def _build_bootstrap_cmd(
+    java_exe: str,
+    boot_spec: dict,
+    is_client: bool,
+    extra_jvm_args: list[str],
+    game_dir: Path,
+    probe_classes: Path,
+) -> tuple[list[str], dict[str, str]]:
+    jvm_args = [
+        java_exe,
+        "-Xmx2G",
+        "-XX:+IgnoreUnrecognizedVMOptions",
+        f"-DlegacyClassPath.file={boot_spec['classpathFile']}",
+        f"-DignoreList={IGNORE_LIST}",
+        f"-DmergeModules={MERGE_MODULES}",
+        "-Dforge.logging.console.level=info",
+        "-Dforge.logging.markers=REGISTRIES",
+        "-Djava.net.preferIPv6Addresses=system",
+        *extra_jvm_args,
+        "-cp",
+        boot_spec["mappingZip"],
+        "-p",
+        boot_spec["modulePath"],
+        "--add-modules",
+        "ALL-MODULE-PATH",
+        "--add-opens",
+        "java.base/java.util.jar=cpw.mods.securejarhandler",
+        "--add-opens",
+        "java.base/java.lang.invoke=cpw.mods.securejarhandler",
+        "--add-exports",
+        "java.base/sun.security.util=cpw.mods.securejarhandler",
+        "--add-exports",
+        "jdk.naming.dns/com.sun.jndi.dns=java.naming",
+    ]
+    if is_client:
+        jvm_args.extend([
+            f"-DnativesDirectory={boot_spec['nativesDir']}",
+            "-Dos.name=Windows 10",
+            "-Dos.version=10.0",
+        ])
+
+    jvm_args.append("cpw.mods.bootstraplauncher.BootstrapLauncher")
+    if is_client:
+        prog_args = [
+            "--launchTarget",
+            "forgeclientuserdev",
+            "--version",
+            "MOD_DEV",
+            "--assetIndex",
+            "1.18",
+            "--assetsDir",
+            boot_spec["assetsDir"],
+            "--gameDir",
+            ".",
+            "--username",
+            "ModPorterProbe",
+            "--fml.forgeVersion",
+            "40.3.0",
+            "--fml.mcVersion",
+            "1.18.2",
+            "--fml.forgeGroup",
+            "net.minecraftforge",
+            "--fml.mcpVersion",
+            "20220404.173914",
+        ]
+    else:
+        prog_args = [
+            "--launchTarget",
+            "forgeserveruserdev",
+            "--gameDir",
+            ".",
+            "--fml.forgeVersion",
+            "40.3.0",
+            "--fml.mcVersion",
+            "1.18.2",
+            "--fml.forgeGroup",
+            "net.minecraftforge",
+            "--fml.mcpVersion",
+            "20220404.173914",
+            "--nogui",
+        ]
+    env = os.environ.copy()
+    env["MCP_MAPPINGS"] = "official_1.18.2"
+    env["MOD_CLASSES"] = f"modporterprobe%%{probe_classes}"
+    return jvm_args + prog_args, env
+
+
+def run_world_probe(
+    target_project: Path | None,
+    output_dir: Path,
+    sdk_ws: Path,
+    gradle_home: Path,
+    jdk_home: Path,
+    modporter_jar: Path | None = None,
+    extra_mods: list[Path] | None = None,
+    target_mod_ids: str = "",
+    timeout_sec: int = 240,
+    skip_build: bool = False,
+    prebuilt_jar: Path | None = None,
+    prebuilt_userdev_jar: Path | None = None,
+    at_forge_jar: Path | None = None,
+) -> dict:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    probe_dir = DEFAULT_PROBE_DIR
+    probe_manifest = build_probe(sdk_ws, probe_dir, jdk_home)
+    probe_classes = Path(probe_manifest["probeClasses"])
+    agent_jar = Path(probe_manifest["agentJar"])
+
+    build_log = output_dir / "gradle-build.log"
+    build_exit = 0
+    production_jar: Path | None = None
+    if prebuilt_jar is not None:
+        if prebuilt_userdev_jar is None or not prebuilt_userdev_jar.is_file():
+            raise FileNotFoundError("--prebuilt-userdev-jar is required with --prebuilt-jar")
+        production_jar = prebuilt_jar.resolve(strict=True)
+        target_jar_sha256 = _sha256(production_jar)
+        userdev_jar = shutil.copy2(prebuilt_userdev_jar.resolve(strict=True), output_dir / "target-userdev.jar")
+    else:
+        if target_project is None:
+            raise ValueError("Either --target-project or --prebuilt-jar must be supplied")
+        # 1. Build target project with JDK 17 + isolated GRADLE_USER_HOME
+        gradlew = target_project / ("gradlew.bat" if os.name == "nt" else "gradlew")
+        if not gradlew.is_file():
+            raise FileNotFoundError(f"Missing Gradle wrapper in target project: {gradlew}")
+
+        if not skip_build:
+            gradle_env = os.environ.copy()
+            gradle_env["JAVA_HOME"] = str(jdk_home)
+            gradle_env["GRADLE_USER_HOME"] = str(gradle_home)
+            gradle_env["PATH"] = f"{jdk_home / 'bin'}{os.pathsep}{gradle_env.get('PATH', '')}"
+            with build_log.open("w", encoding="utf-8") as lf:
+                proc = subprocess.run(
+                    [str(gradlew), "build", "--no-daemon", "--offline"],
+                    cwd=str(target_project),
+                    env=gradle_env,
+                    stdout=lf,
+                    stderr=subprocess.STDOUT,
+                    timeout=max(timeout_sec, 300),
+                )
+                build_exit = proc.returncode
+            if build_exit != 0:
+                raise RuntimeError(f"Target mod ./gradlew build failed (exit {build_exit}); see {build_log}")
+
+        production_jar = _find_production_jar(target_project)
+        target_jar_sha256 = _sha256(production_jar)
+        userdev_jar = _build_userdev_jar(target_project, production_jar, output_dir / "target-userdev.jar")
+
+    mod_root = _mod_root_from_jar(target_project, production_jar) if target_project is not None and production_jar is not None else None
+    if at_forge_jar is None and target_project is not None:
+        at_forge_jar = _find_at_forge_jar(target_project, mod_root)
+
+    runtime_root = output_dir / "runtime"
+    server_dir = _write_clean_dir(runtime_root / "server")
+    client_dir = _write_clean_dir(runtime_root / "client")
+    state_path = output_dir / "placed-state.json"
+    ready_flag = output_dir / "server-initial.ready"
+    client_done_flag = output_dir / "client.done"
+    server_initial_receipt = output_dir / "server-initial-receipt.json"
+    server_reopen_receipt = output_dir / "server-reopen-receipt.json"
+    client_receipt = output_dir / "client-receipt.json"
+    isolation_receipt = output_dir / "desktop-isolation.json"
+    screenshot_path = output_dir / "client-screenshot.png"
+    for stale in (
+        state_path,
+        ready_flag,
+        client_done_flag,
+        server_initial_receipt,
+        server_reopen_receipt,
+        client_receipt,
+        isolation_receipt,
+        screenshot_path,
+    ):
+        if stale.is_file():
+            stale.unlink()
+
+    resolved_extra_mods = list(extra_mods or [])
+    libs_jars = _collect_libs_jars(target_project, mod_root) if target_project is not None else []
+    if libs_jars:
+        deobf_cache = gradle_home / "caches" / "forge_gradle"
+        for lib_jar in libs_jars:
+            stem = lib_jar.stem.lower()
+            matches = (
+                sorted(
+                    p for p in deobf_cache.rglob("*.jar")
+                    if p.name.lower().startswith(stem) and "mapped_official_1.18.2" in p.name.lower()
+                )
+                if deobf_cache.is_dir()
+                else []
+            )
+            resolved_extra_mods.append(matches[0] if matches else lib_jar)
+
+    resolved_extra_mods = _filter_jarjar_duplicates(resolved_extra_mods)
+
+    for dir_mods in (server_dir / "mods", client_dir / "mods"):
+        dir_mods.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(userdev_jar, dir_mods / userdev_jar.name)
+        for em in resolved_extra_mods:
+            shutil.copy2(em, dir_mods / em.name)
+
+    port = _free_port()
+    _write_server_configs(server_dir, port)
+    _write_client_configs(client_dir)
+
+    java_exe = _java_exe(jdk_home)
+    server_spec = _resolve_bootstrap_spec(sdk_ws, is_client=False, target_project=target_project, output_dir=output_dir, at_forge_jar=at_forge_jar)
+    client_spec = _resolve_bootstrap_spec(sdk_ws, is_client=True, target_project=target_project, output_dir=output_dir, at_forge_jar=at_forge_jar)
+
+    srg_to_mcp = sdk_ws / "build" / "createSrgToMcp" / "output.srg"
+    mixin_args = (
+        ["-Dmixin.env.remapRefMap=true", f"-Dmixin.env.refMapRemappingFile={srg_to_mcp}"]
+        if srg_to_mcp.is_file()
+        else []
+    )
+    target_id_props = [f"-Dmodporter.probe.targetModIds={target_mod_ids}"] if target_mod_ids else []
+    server_initial_cmd, server_env = _build_bootstrap_cmd(
+        java_exe,
+        server_spec,
+        is_client=False,
+        extra_jvm_args=[
+            *mixin_args,
+            "-Dmodporter.probe.mode=server-initial",
+            "-Dmodporter.probe.waitForClient=true",
+            f"-Dmodporter.probe.statePath={state_path}",
+            f"-Dmodporter.probe.readyFlag={ready_flag}",
+            f"-Dmodporter.probe.clientDoneFlag={client_done_flag}",
+            f"-Dmodporter.probe.receiptPath={server_initial_receipt}",
+            *target_id_props,
+        ],
+        game_dir=server_dir,
+        probe_classes=probe_classes,
+    )
+    server_initial_log = output_dir / "server-initial.log"
+    client_log = output_dir / "client.log"
+
+    # 2. Run server-initial + hidden-desktop client in paired session
+    client_cmd, client_env = _build_bootstrap_cmd(
+        java_exe,
+        client_spec,
+        is_client=True,
+        extra_jvm_args=[
+            *mixin_args,
+            f"-XX:ErrorFile={output_dir / 'client-hs_err.log'}",
+            f"-javaagent:{agent_jar}",
+            f"-Dmodporter.isolation.receipt={isolation_receipt}",
+            "-Dmodporter.probe.mode=client",
+            f"-Dmodporter.probe.serverPort={port}",
+            f"-Dmodporter.probe.statePath={state_path}",
+            f"-Dmodporter.probe.clientDoneFlag={client_done_flag}",
+            f"-Dmodporter.probe.screenshot={screenshot_path}",
+            f"-Dmodporter.probe.receiptPath={client_receipt}",
+            *target_id_props,
+        ],
+        game_dir=client_dir,
+        probe_classes=probe_classes,
+    )
+
+    server_rc: dict[str, int] = {"code": -1}
+    server_log_f = server_initial_log.open("w", encoding="utf-8")
+    server_proc = subprocess.Popen(
+        server_initial_cmd,
+        cwd=str(server_dir),
+        env=server_env,
+        stdout=server_log_f,
+        stderr=subprocess.STDOUT,
+        stdin=subprocess.DEVNULL,
+    )
+
+    client_exit = -1
+    try:
+        deadline = time.monotonic() + timeout_sec
+        while not ready_flag.is_file():
+            if server_proc.poll() is not None:
+                raise RuntimeError(f"server-initial exited early with code {server_proc.returncode}; see {server_initial_log}")
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"Timed out waiting for server-initial ready flag; see {server_initial_log}")
+            time.sleep(0.5)
+
+        client_timer_done = threading.Event()
+        with client_log.open("w", encoding="utf-8") as cf:
+            if os.name == "nt":
+                client_exit = run_hidden_desktop(client_cmd, client_dir, cf, env=client_env)
+            else:
+                cp = subprocess.run(client_cmd, cwd=str(client_dir), env=client_env, stdout=cf, stderr=subprocess.STDOUT, timeout=timeout_sec)
+                client_exit = cp.returncode
+        latest_client_log = client_dir / "logs" / "latest.log"
+        if latest_client_log.is_file():
+            shutil.copy2(latest_client_log, output_dir / "client-latest.log")
+        client_done_flag.write_text("done\n", encoding="utf-8")
+
+        remaining = max(10.0, deadline - time.monotonic())
+        server_rc["code"] = server_proc.wait(timeout=remaining)
+    except BaseException:
+        if server_proc.poll() is None:
+            server_proc.kill()
+        raise
+    finally:
+        server_log_f.close()
+
+    # 3. Run server-reopen persistence verification against the saved world
+    server_reopen_cmd, _ = _build_bootstrap_cmd(
+        java_exe,
+        server_spec,
+        is_client=False,
+        extra_jvm_args=[
+            *mixin_args,
+            "-Dmodporter.probe.mode=server-reopen",
+            f"-Dmodporter.probe.statePath={state_path}",
+            f"-Dmodporter.probe.receiptPath={server_reopen_receipt}",
+            *target_id_props,
+        ],
+        game_dir=server_dir,
+        probe_classes=probe_classes,
+    )
+    server_reopen_log = output_dir / "server-reopen.log"
+    with server_reopen_log.open("w", encoding="utf-8") as rf:
+        reopen_proc = subprocess.run(
+            server_reopen_cmd,
+            cwd=str(server_dir),
+            env=server_env,
+            stdout=rf,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            timeout=timeout_sec,
+        )
+    server_reopen_exit = reopen_proc.returncode
+
+    target_runtime_payload = runtime_payload(production_jar)
+    case_label = target_mod_ids or production_jar.stem
+    rkey = runtime_key(
+        "forge-1.16.5-to-forge-1.18.2",
+        case_label,
+        production_jar,
+        resolved_extra_mods,
+        environment="forge-1.18.2-40.3.0-jdk17",
+        scenario="paired-silent-world-v1",
+    )
+    manifest = {
+        "targetProject": str(target_project) if target_project else None,
+        "productionJar": str(production_jar),
+        "targetJarSha256": target_jar_sha256,
+        "targetJarRuntimePayloadSha256": target_runtime_payload,
+        "runtimeKey": rkey,
+        "extraModPayloads": [
+            {"name": p.name, "sha256": sha256(p), "runtimePayloadSha256": runtime_payload(p)}
+            for p in resolved_extra_mods
+        ],
+        "modporterJar": str(modporter_jar) if modporter_jar else None,
+        "modporterJarSha256": _sha256(modporter_jar) if modporter_jar and modporter_jar.is_file() else None,
+        "probeJarSha256": probe_manifest["probeJarSha256"],
+        "agentJarSha256": probe_manifest["agentJarSha256"],
+        "port": port,
+        "buildExit": build_exit,
+        "serverInitialExit": server_rc["code"],
+        "clientExit": client_exit,
+        "serverReopenExit": server_reopen_exit,
+        "serverInitialReceipt": str(server_initial_receipt),
+        "clientReceipt": str(client_receipt),
+        "serverReopenReceipt": str(server_reopen_receipt),
+        "isolationReceipt": str(isolation_receipt),
+        "screenshotPath": str(screenshot_path),
+        "serverInitialLog": str(server_initial_log),
+        "clientLog": str(client_log),
+        "serverReopenLog": str(server_reopen_log),
+    }
+    (output_dir / "run-manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    return manifest
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Run paired silent Forge 1.18.2 strict world verification.")
+    parser.add_argument("--target-project", type=Path, default=None)
+    parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--sdk-ws", type=Path, default=DEFAULT_SDK_WS)
+    parser.add_argument("--gradle-home", type=Path, default=DEFAULT_GRADLE_HOME)
+    parser.add_argument("--jdk-home", type=Path, default=DEFAULT_JDK17)
+    parser.add_argument("--modporter-jar", type=Path, default=None)
+    parser.add_argument("--extra-mod", type=Path, action="append", default=[])
+    parser.add_argument("--prebuilt-jar", type=Path, default=None)
+    parser.add_argument("--prebuilt-userdev-jar", type=Path, default=None)
+    parser.add_argument("--at-forge-jar", type=Path, default=None)
+    parser.add_argument("--target-mod-ids", default="")
+    parser.add_argument("--timeout", type=int, default=240)
+    parser.add_argument("--skip-build", action="store_true")
+    args = parser.parse_args(argv)
+    manifest = run_world_probe(
+        target_project=args.target_project,
+        output_dir=args.output_dir,
+        sdk_ws=args.sdk_ws,
+        gradle_home=args.gradle_home,
+        jdk_home=args.jdk_home,
+        modporter_jar=args.modporter_jar,
+        extra_mods=args.extra_mod,
+        target_mod_ids=args.target_mod_ids,
+        timeout_sec=args.timeout,
+        skip_build=args.skip_build,
+        prebuilt_jar=args.prebuilt_jar,
+        prebuilt_userdev_jar=args.prebuilt_userdev_jar,
+        at_forge_jar=args.at_forge_jar,
+    )
+    print(json.dumps(manifest, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

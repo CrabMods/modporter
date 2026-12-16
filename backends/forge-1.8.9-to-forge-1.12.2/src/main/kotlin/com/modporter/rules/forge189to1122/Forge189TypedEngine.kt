@@ -2266,6 +2266,17 @@ internal class Forge189TypedEngine(
             else modTypes[baseBinary]?.sdkAncestors?.toList() ?: return
         }
 
+        if (name == "getItemCameraTransforms" && params == "()" &&
+            "net.minecraft.client.resources.model.IBakedModel" in sdkAncestors &&
+            method.typeAsString.substringAfterLast('.') == "ItemCameraTransforms") {
+            val only = method.body.orElse(null)?.statements?.singleOrNull()
+            if (only is com.github.javaparser.ast.stmt.ReturnStmt && only.expression.orElse(null) is NullLiteralExpr) {
+                val fallback = "net.minecraft.client.renderer.block.model.ItemCameraTransforms.DEFAULT"
+                unit.declPlans += { only.setExpression(StaticJavaParser.parseExpression<Expression>(fallback)) }
+                edits += Edit(unit.file, line(method), "forge189-1122-camera-transforms", "null", fallback)
+            }
+        }
+
         val addMember: (com.github.javaparser.ast.body.BodyDeclaration<*>) -> kotlin.Unit = { member ->
             if (enclosingType != null) {
                 if (enclosingType is com.github.javaparser.ast.body.EnumDeclaration) {

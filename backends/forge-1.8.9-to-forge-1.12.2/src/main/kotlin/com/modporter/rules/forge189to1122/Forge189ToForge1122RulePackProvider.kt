@@ -15,6 +15,7 @@ class Forge189ToForge1122RulePackProvider : RulePackProvider {
         Forge189To1122AsmRemapPass(),
         Forge189To1122SrgNamesPass(),
         Forge189To1122TypedApiPass(options.sdkPair),
-        Forge189To1122FmlPass()
+        Forge189To1122FmlPass(),
+        Forge189HookContracts()
     )
 }

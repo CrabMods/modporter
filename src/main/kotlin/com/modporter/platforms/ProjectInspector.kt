@@ -27,13 +27,21 @@ data class ProjectInspection(val root: Path, val modules: List<ModuleFacts>) {
         require(loaders.size <= 1 && versions.size <= 1) { "Conflicting source platform evidence: loaders=$loaders, versions=$versions" }
         if (explicit != null) {
             require(loaders.isEmpty() || explicit.loader in loaders) { "--from $explicit conflicts with detected loaders $loaders" }
-            require(versions.isEmpty() || explicit.minecraft in versions) { "--from $explicit conflicts with detected Minecraft versions $versions" }
+            require(versions.isEmpty() || versions.all { versionMatches(explicit, it) }) {
+                "--from $explicit conflicts with detected Minecraft versions $versions"
+            }
             return explicit
         }
         return PlatformCoordinate(
             loaders.singleOrNull() ?: throw IllegalArgumentException("Cannot detect source loader; specify --from"),
             versions.singleOrNull() ?: throw IllegalArgumentException("Cannot detect exact source Minecraft version; specify --from")
         )
+    }
+
+    private fun versionMatches(explicit: PlatformCoordinate, detected: String): Boolean {
+        if (detected == explicit.minecraft) return true
+        return explicit == PlatformCoordinate("forge", "1.16.5") &&
+            detected in setOf("1.16.3", "1.16.4", "1.16.5")
     }
 }
 

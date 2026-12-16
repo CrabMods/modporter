@@ -43,7 +43,7 @@
   },
   {
     "id": "forge189-forge1122",
-    "revision": 2,
+    "revision": 3,
     "requiresSdkPair": true,
     "from": "forge@1.8.9",
     "to": "forge@1.12.2",
@@ -52,6 +52,22 @@
       "net.minecraft.util.BlockPos",
       "net.minecraft.world.biome.BiomeGenBase",
       "net.minecraftforge.common.IExtendedEntityProperties"
+    ]
+  },
+  {
+    "id": "forge1165-forge1182",
+    "revision": 2,
+    "requiresSdkPair": true,
+    "from": "forge@1.16.5",
+    "to": "forge@1.18.2",
+    "previewOnProjectCopy": true,
+    "validationPatterns": [
+      "net.minecraft.util.math.BlockPos",
+      "net.minecraft.tileentity.",
+      "net.minecraft.world.World",
+      "net.minecraft.inventory.container.",
+      "net.minecraft.nbt.CompoundNBT",
+      "net.minecraft.util.text.ITextComponent"
     ]
   }
 ]

@@ -6,7 +6,7 @@ import unittest
 from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from standalone_release_gate import ROUTES, verify_release_route_coverage
+from standalone_release_gate import ROUTES, component_runners, verify_release_route_coverage
 from verify_legacy_rule_scope import BACKEND, findings, packaged_findings
 
 
@@ -77,7 +77,13 @@ class LegacyRuleScopeTest(unittest.TestCase):
 class StandaloneRouteCoverageTest(unittest.TestCase):
     def test_gate_rejects_enabled_route_without_cold_verification(self):
         with tempfile.TemporaryDirectory() as scratch:
-            plan = [{"from": source, "to": target, "status": "AVAILABLE"} for source, target, _, _ in ROUTES]
+            plan = [
+                {"from": source, "to": target, "status": "AVAILABLE"}
+                for source, target, _, _ in ROUTES
+            ] + [
+                {"from": source, "to": target, "status": "EXPERIMENTAL"}
+                for source, target in component_runners()
+            ]
             extra = {"from": "forge@1.7.10", "to": "forge@1.8.9", "status": "PLANNED"}
             jar = Path(scratch) / "candidate.jar"
             with ZipFile(jar, "w") as candidate:

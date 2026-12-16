@@ -1,0 +1,78 @@
+{
+  "module": "backend-forge-1165",
+  "api": 1,
+  "version": "1.0.0",
+  "order": 4,
+  "routes": [
+    {
+      "id": "forge-1.16.5-to-forge-1.18.2",
+      "from": "forge@1.16.5",
+      "to": "forge@1.18.2",
+      "rulePacks": [
+        "forge1165-forge1182"
+      ],
+      "validationProfile": "forge-1.18.2-strict10",
+      "status": "EXPERIMENTAL",
+      "note": "Use --experimental and --sdk-lock with named 1.16.5 and 1.18.2 Forge development SDKs."
+    }
+  ],
+  "packs": [
+    {
+      "id": "forge1165-forge1182",
+      "revision": 2,
+      "requiresSdkPair": true,
+      "from": "forge@1.16.5",
+      "to": "forge@1.18.2",
+      "previewOnProjectCopy": true,
+      "validationPatterns": [
+        "net.minecraft.util.math.BlockPos",
+        "net.minecraft.tileentity.",
+        "net.minecraft.world.World",
+        "net.minecraft.inventory.container.",
+        "net.minecraft.nbt.CompoundNBT",
+        "net.minecraft.util.text.ITextComponent"
+      ]
+    }
+  ],
+  "profiles": [
+    {
+      "platform": "forge@1.16.5",
+      "javaRelease": 8,
+      "mappingMode": "mcp-srg",
+      "loaderVersion": "36.2.42",
+      "gradleVersion": "6.8.3",
+      "buildPlugin": "net.minecraftforge.gradle",
+      "buildPluginVersion": "4.1.+",
+      "minecraftRange": "[1.16.5]",
+      "dataPackFormat": 6,
+      "resourcePackFormat": 6
+    },
+    {
+      "platform": "forge@1.18.2",
+      "javaRelease": 17,
+      "mappingMode": "mojang-mapped",
+      "loaderVersion": "40.3.0",
+      "gradleVersion": "8.8",
+      "buildPlugin": "net.minecraftforge.gradle",
+      "buildPluginVersion": "[6.0,6.2)",
+      "minecraftRange": "[1.18.2,1.19)",
+      "loaderRange": "[40,)",
+      "dataPackFormat": 9,
+      "resourcePackFormat": 8,
+      "gradleDistributionSha256": "a4b4158601f8636cdeeab09bd76afb640030bb5b144aafe261a5e8af027dc612"
+    }
+  ],
+  "providers": {
+    "forge1165-forge1182": "com.modporter.rules.forge1165to1182.Forge1165ToForge1182RulePackProvider"
+  },
+  "smoke": {
+    "forge-1.16.5-to-forge-1.18.2": {
+      "adapter": "component",
+      "runner": "validation/smoke_runner.py"
+    }
+  },
+  "pythonTests": [
+    "test_forge1182_rule_scope.py",
+    "test_forge1182_world.py"
+  ]
+}

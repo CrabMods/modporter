@@ -437,15 +437,6 @@ internal class Forge189To1122AsmRemapPass : ProjectScopedPass {
                         prevText, "ClassWriter(COMPUTE_FRAMES)", Confidence.HIGH, "forge189-1122-asm-frames")
                     modified = true
                 }
-                // 5. Downgrade non-fatal Level.ERROR -> Level.WARN inside ASM transformer files so graceful patch fallbacks do not fail verification
-                for (fa in cu.findAll(FieldAccessExpr::class.java)) {
-                    if (fa.nameAsString == "ERROR" && fa.scope.toString() in setOf("Level", "org.apache.logging.log4j.Level")) {
-                        fa.setName("WARN")
-                        changes += Change(relative, fa.begin.map { it.line }.orElse(1),
-                            "Downgrade ASM transformer Level.ERROR log to Level.WARN", "ERROR", "WARN", Confidence.HIGH, "forge189-1122-asm-log-level")
-                        modified = true
-                    }
-                }
             }
 
             if (hasObsoleteSrg) {
