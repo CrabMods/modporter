@@ -420,10 +420,12 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
             matching.singleOrNull()?.let { api to it }
         }.toMap()
         val admittedBases = mutableListOf<Pair<ClassOrInterfaceDeclaration, String?>>()
-        val wildcard = supported == null && imports.count { !it.isStatic && it.isAsterisk } == 1 &&
+        val wildcardProof = if (supported == null && imports.count { !it.isStatic && it.isAsterisk } == 1 &&
             imports.any { !it.isStatic && it.isAsterisk && it.nameAsString == chatPackage } &&
-            imports.none { it.isStatic && it.isAsterisk } &&
-            canResolveNativeWildcard(file, sourceRoot, unit, parser, ancestry, admittedBases)
+            imports.none { it.isStatic && it.isAsterisk })
+            nativeWildcardProof(file, sourceRoot, unit, parser, ancestry, admittedBases)
+        else SourceClassAncestry.ExpressionOwner.UNVERIFIED
+        val wildcard = wildcardProof != SourceClassAncestry.ExpressionOwner.UNVERIFIED
         val inferred = if (!wildcard) emptyList() else apis.filter { api ->
             api !in byImport && imports.none { !it.isAsterisk && it.name.identifier == api.simpleName } &&
                 unit.findAll(ObjectCreationExpr::class.java).any { it.type.nameWithScope == api.simpleName }
@@ -496,6 +498,16 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
                     Confidence.MEDIUM, api.rule)
             }
             if (wildcard && active.size == 1) wildcardSites = calls
+        }
+        if (factories.isNotEmpty() && wildcardProof == SourceClassAncestry.ExpressionOwner.VALUE_SHADOW) {
+            val projectTypes = declaredOwners()?.mapTo(mutableSetOf()) { it.javaLookupKey() }
+                ?: refuse("cannot establish project chat owners; chat import left unchanged")
+            val currentPackage = unit.packageDeclaration.orElseThrow().nameAsString
+            val stockRoles = setOf(component) + active.map { it.sourceType }
+            val lexicalTypes = setOf("$currentPackage.Component") + active.map { "$currentPackage.${it.simpleName}" }
+            if ((stockRoles + lexicalTypes).any { sourceOwnsQualifiedType(projectTypes, it) })
+                refuse("project chat owner prevents native factory binding; source retained")
+            refuse("inherited Component value shadows the target chat factory; source retained")
         }
         val importEdits = byImport.values.sortedBy { it.range.orElseThrow().begin }.mapIndexed { i, node ->
             val range = node.range.orElseThrow()
@@ -610,22 +622,24 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
      * symbol and no unknown enclosing ancestry. Item and its two interfaces
      * have none of the three relevant nested names on these exact profiles.
      */
-    private fun canResolveNativeWildcard(
+    private fun nativeWildcardProof(
         file: Path, root: Path, unit: CompilationUnit, parser: JavaParser, ancestry: SourceClassAncestry?,
         admittedBases: MutableList<Pair<ClassOrInterfaceDeclaration, String?>>,
-    ): Boolean {
-        val from = unit.packageDeclaration.orElse(null)?.nameAsString ?: return false
+    ): SourceClassAncestry.ExpressionOwner {
+        val unknown = SourceClassAncestry.ExpressionOwner.UNVERIFIED
+        var inheritedValue = false
+        val from = unit.packageDeclaration.orElse(null)?.nameAsString ?: return unknown
         if (from == chatPackage || from == "java.lang" || root.resolve(from.replace('.', '/')) != file.parent)
-            return false
+            return unknown
         val dangerous = apis.map { it.simpleName }.toSet() + "Component"
         val possibleShadows = dangerous + "Item"
         if (unit.findAll(TypeDeclaration::class.java).any {
                 it.nameAsString in possibleShadows || it !is ClassOrInterfaceDeclaration
-            } || unit.findAll(TypeParameter::class.java).any { it.nameAsString in possibleShadows }) return false
+            } || unit.findAll(TypeParameter::class.java).any { it.nameAsString in possibleShadows }) return unknown
         val nativeItem = "net.minecraft.world.item.Item"
         val parents = unit.findAll(ClassOrInterfaceDeclaration::class.java)
         if (parents.any { it.implementedTypes.isNotEmpty() } ||
-            unit.findAll(ObjectCreationExpr::class.java).any { it.anonymousClassBody.isPresent }) return false
+            unit.findAll(ObjectCreationExpr::class.java).any { it.anonymousClassBody.isPresent }) return unknown
         for (type in parents) for (base in type.extendedTypes) {
             val name = base.nameWithScope
             if (name == nativeItem || name == "Item" && unit.imports.any {
@@ -644,23 +658,27 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
                 admittedBases.add(type to owner)
                 continue
             }
-            if (ancestry == null || parents.size != 1 || !type.isTopLevelType) return false
+            if (ancestry == null || parents.size != 1 || !type.isTopLevelType) return unknown
             val first = name.substringBefore('.')
             if (unit.findAll(TypeDeclaration::class.java).any { it.nameAsString == first } ||
-                unit.findAll(TypeParameter::class.java).any { it.nameAsString == first }) return false
+                unit.findAll(TypeParameter::class.java).any { it.nameAsString == first }) return unknown
             val imp = unit.imports.singleOrNull {
                 !it.isAsterisk && !it.isStatic && it.name.identifier == first
-            } ?: return false
-            if (!ancestry.hasNoMemberTypeShadow(
-                    imp.nameAsString + name.removePrefix(first), dangerous,
-                    setOf(nativeItem, "java.lang.Object"),
-                    { pkg ->
-                        val dir = root.resolve(pkg.replace('.', '/'))
-                        Files.isDirectory(dir, NOFOLLOW_LINKS) || Files.isSymbolicLink(dir)
-                    },
-                )) return false
+            } ?: return unknown
+            when (ancestry.expressionOwner(
+                imp.nameAsString + name.removePrefix(first), dangerous, setOf("Component"),
+                setOf(nativeItem, "java.lang.Object"),
+                { pkg ->
+                    val dir = root.resolve(pkg.replace('.', '/'))
+                    Files.isDirectory(dir, NOFOLLOW_LINKS) || Files.isSymbolicLink(dir)
+                },
+            )) {
+                SourceClassAncestry.ExpressionOwner.UNVERIFIED -> return unknown
+                SourceClassAncestry.ExpressionOwner.VALUE_SHADOW -> inheritedValue = true
+                SourceClassAncestry.ExpressionOwner.CLEAR -> Unit
+            }
         }
-        return Files.list(file.parent).use { candidates ->
+        val cleanPeers = Files.list(file.parent).use { candidates ->
             candidates.filter { it.fileName.toString().endsWith(".java") }.allMatch { peer ->
                 if (!Files.isRegularFile(peer, NOFOLLOW_LINKS)) return@allMatch false
                 val parsed = parser.parse(Files.readString(peer))
@@ -670,6 +688,9 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
                 }
             }
         }
+        return if (!cleanPeers) unknown
+            else if (inheritedValue) SourceClassAncestry.ExpressionOwner.VALUE_SHADOW
+            else SourceClassAncestry.ExpressionOwner.CLEAR
     }
 
     private fun String.offset(position: Position): Int {

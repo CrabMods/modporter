@@ -15,11 +15,21 @@ import java.util.jar.JarFile
  * are never loaded or executed. The manifest binds each path to the actual bytes.
  */
 internal class SourceClassAncestry private constructor(private val jars: List<Path>) {
+    internal enum class ExpressionOwner { CLEAR, VALUE_SHADOW, UNVERIFIED }
+
     fun hasNoMemberTypeShadow(
         sourceName: String, forbidden: Set<String>, nativeLeaves: Set<String>, authorSourceInPackage: (String) -> Boolean,
-    ): Boolean = try {
+    ): Boolean =
+        expressionOwner(sourceName, forbidden, emptySet(), nativeLeaves, authorSourceInPackage) == ExpressionOwner.CLEAR
+
+    /** Fully verify the same class graph before treating a field as an explicit hold witness. */
+    fun expressionOwner(
+        sourceName: String, forbiddenTypes: Set<String>, forbiddenValues: Set<String>, nativeLeaves: Set<String>,
+        authorSourceInPackage: (String) -> Boolean,
+    ): ExpressionOwner = try {
         val seen = mutableSetOf<String>()
         val open = mutableSetOf<String>()
+        var inheritedValue = false
         fun walk(name: String): Boolean {
             if (authorSourceInPackage(name.substringBeforeLast('.'))) return false
             if (name in open || seen.size >= 128) return false
@@ -33,8 +43,10 @@ internal class SourceClassAncestry private constructor(private val jars: List<Pa
                 val type = entry ?: return false
                 val inner = type.getAttribute(InnerClassesAttribute.tag) as? InnerClassesAttribute
                 if (inner != null && (0 until inner.tableLength()).any {
-                    inner.outerClass(it) == name && inner.innerName(it) in forbidden
+                    inner.outerClass(it) == name && inner.innerName(it) in forbiddenTypes
                 }) return false
+                if (forbiddenValues.isNotEmpty() && type.fields.any { it.name.javaLookupKey() in forbiddenValues })
+                    inheritedValue = true
                 if (!listOfNotNull(type.superclass, *type.interfaces).all(::walk)) return false
             }
             open -= name
@@ -43,9 +55,13 @@ internal class SourceClassAncestry private constructor(private val jars: List<Pa
         }
 
         val selected = resolve(sourceName)
-        selected != null && walk(selected)
+        when {
+            selected == null || !walk(selected) -> ExpressionOwner.UNVERIFIED
+            inheritedValue -> ExpressionOwner.VALUE_SHADOW
+            else -> ExpressionOwner.CLEAR
+        }
     } catch (_: Exception) {
-        false
+        ExpressionOwner.UNVERIFIED
     }
 
     /**
