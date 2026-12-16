@@ -67,6 +67,19 @@ internal object Forge1192WorldRegistryKeys {
     data class Plan(val text: String, val changes: List<Change>, val reason: String? = null, val line: Int = 1,
                     val mixed: Boolean = false, val palette: Boolean = false)
 
+    fun handles(field: String) = field in elements
+
+    // Annotation names are JavaParser Names, not type or expression nodes.
+    // A single-type Registry import also captures @Registry.Nested.
+    fun annotationUsesRegistry(unit: CompilationUnit): Boolean =
+        unit.findAll(AnnotationExpr::class.java).any { it.nameAsString.substringBefore('.') == "Registry" }
+
+    fun staticCreation(unit: CompilationUnit, field: NameExpr): Boolean {
+        val role = elements[field.nameAsString] ?: return false
+        val call = field.parentNode.orElse(null) as? MethodCallExpr ?: return false
+        return call.arguments.firstOrNull() === field && Scope(unit).creates(call, role)
+    }
+
     private class Scope(val unit: CompilationUnit) {
         fun imported(fqn: String): Boolean {
             val decl = unit.imports.singleOrNull { !it.isAsterisk && it.name.identifier == fqn.substringAfterLast('.') }
@@ -325,13 +338,27 @@ internal object Forge1192WorldRegistryKeys {
             return edits
         }
 
+        // Only a direct method-body return can use the enclosing method's
+        // declared result. A nested lambda can have a different target type.
+        private fun createResult(call: MethodCallExpr): Type? {
+            val statement = call.parentNode.orElse(null) as? ReturnStmt ?: return resultType(call)
+            if (statement.expression.orElse(null) !== call) return null
+            val block = statement.parentNode.orElse(null) as? BlockStmt ?: return null
+            val method = block.parentNode.orElse(null) as? MethodDeclaration ?: return null
+            if (method.body.orElse(null) !== block || method.typeParameters.isNotEmpty()) return null
+            return method.type
+        }
+
+        fun creates(call: MethodCallExpr, role: String): Boolean =
+            simpleCall(call, "create", 2) && (call.scope.orElse(null) as? NameExpr)?.nameAsString == "ResourceKey" &&
+                imported(KEY) && exact(createResult(call), KEY, role) && location(call.arguments[1])
+
         fun prove(field: FieldAccessExpr): Boolean {
             val role = elements[field.nameAsString] ?: return false
             val call = field.parentNode.orElse(null) as? MethodCallExpr ?: return false
             if (!enclosed(field) || call.arguments.firstOrNull() !== field) return false
             val scope = call.scope.orElse(null) ?: return false
-            if (simpleCall(call, "create", 2)) return scope is NameExpr && scope.nameAsString == "ResourceKey" &&
-                imported(KEY) && exact(resultType(call), KEY, role) && location(call.arguments[1])
+            if (call.nameAsString == "create") return creates(call, role)
             if (field.nameAsString == "DIMENSION" || !simpleCall(call, "registryOrThrow", 1) ||
                 !nativeRegistry(scope)) return false
             if (field.nameAsString == "LEVEL_STEM" && liveStem(call) == null) return false
@@ -364,6 +391,7 @@ internal object Forge1192WorldRegistryKeys {
             unit.findAll(TypePatternExpr::class.java).any { it.nameAsString in names })
             return hold("World key owner is shadowed, mixed into, escaped or ambiguously imported")
         val brief = fields.count { it.scope is NameExpr }
+        val preserveName = brief != 0 && !scope.imported(TARGET) && annotationUsesRegistry(unit)
         if (unit.findAll(NameExpr::class.java).count { it.nameAsString == "Registries" } != brief ||
             unit.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == "Registries" } ||
             !scope.imported(TARGET) && brief != 0 && (unit.findAll(NameExpr::class.java).any { it.nameAsString == "Registry" } ||
@@ -398,15 +426,15 @@ internal object Forge1192WorldRegistryKeys {
             }
             val old = field.toString()
             val line = field.begin.orElseThrow().line
-            val targetScope: Expression = if (field.scope is NameExpr) NameExpr("Registry")
+            val targetScope: Expression = if (field.scope is NameExpr && !preserveName) NameExpr("Registry")
                 else FieldAccessExpr(FieldAccessExpr(NameExpr("net"), "minecraft"), "core").let { FieldAccessExpr(it, "Registry") }
             field.setScope(targetScope)
             field.setName(field.nameAsString + "_REGISTRY")
             Change(file, line, "Preserve the typed native world registry key", old, field.toString(), Confidence.HIGH, ID)
         }
-        if (simple && brief != 0) {
+        if (simple) {
             val old = unit.imports.single { it.nameAsString == MODERN }
-            if (scope.imported(TARGET) || changes.none { it.ruleId == ID && it.before.startsWith("Registries.") })
+            if (brief == 0 || preserveName || scope.imported(TARGET) || changes.none { it.ruleId == ID && it.before.startsWith("Registries.") })
                 old.remove() else old.setName(TARGET)
         }
         val output = LexicalPreservingPrinter.print(unit)

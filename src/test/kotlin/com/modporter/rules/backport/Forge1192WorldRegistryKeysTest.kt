@@ -377,4 +377,409 @@ class Forge1192WorldRegistryKeysTest {
         assertTrue(applied.refusals.isEmpty() && applied.errors.isEmpty())
         assertContains(keyFile.readText(), "final Holder<Biome> entry = registry.getHolderOrThrow(key);")
     }
+
+    private val returned = keys.substringBefore("final class KeyPair") + """
+        final class KeyPair {
+            static ResourceKey<Biome> at(ResourceLocation id) {
+                return ResourceKey.create(Registries.BIOME, id);
+            }
+        }
+    """.trimIndent()
+    private val sound = """
+        package example;
+        import net.minecraft.core.registries.Registries;
+        import net.minecraft.resources.ResourceLocation;
+        import net.minecraft.sounds.SoundEvent;
+        import net.minecraft.tags.TagKey;
+        final class KeyPair {
+            static TagKey<SoundEvent> at(ResourceLocation id) {
+                return TagKey.create(Registries.SOUND_EVENT, id);
+            }
+        }
+    """.trimIndent()
+
+    private fun singleEdit(input: String, expected: String, rule: String = id) {
+        put(mapOf(keyFile to input))
+        val dry = Forge1192RegistryOwners.analyze(root)
+        assertTrue(dry.errors.isEmpty() && dry.refusals.isEmpty(), dry.toString())
+        assertEquals(listOf(rule), dry.changes.map { it.ruleId })
+        assertEquals(input, keyFile.readText())
+        assertEquals(dry, Forge1192RegistryOwners.apply(root))
+        assertEquals(expected, keyFile.readText())
+        assertEquals(0, Forge1192RegistryOwners.analyze(root).changeCount)
+    }
+
+    @Test fun directReturnRequiresTheMatchingResourceElement() {
+        val expected = returned.replace(registry, target).replace("Registries.BIOME", "Registry.BIOME_REGISTRY")
+        singleEdit(returned, expected)
+        singleEdit(returned.replace("Biome>", "Level>").replace("BIOME,", "DIMENSION,"),
+            expected.replace("Biome>", "Level>").replace("BIOME_REGISTRY,", "DIMENSION_REGISTRY,"))
+    }
+
+    @Test fun foldedKeyImportsStillHaveTheIdenticalOwnerAndResult() {
+        val expected = returned.replace(registry, target).replace("Registries.BIOME", "Registry.BIOME_REGISTRY")
+        for (shape in listOf("net.minecraft.core . registries.Registries", "net.minecraft.core.\n    registries.Registries"))
+            singleEdit(returned.replace(registry, shape), expected)
+    }
+
+    @Test fun qualifiedWorldKeyMayContainWhitespaceWithoutAddingAnImport() {
+        val source = returned.replace("import $registry;\n", "")
+        singleEdit(source.replace("Registries.BIOME", "net.minecraft . core.registries.Registries.BIOME"),
+            source.replace("Registries.BIOME", "$target.BIOME_REGISTRY"))
+    }
+
+    @Test fun preservedTheOriginalContractForAnExplicitLocal() {
+        val code = returned.replace("return ResourceKey.create", "ResourceKey<Biome> key = ResourceKey.create")
+            .replace("BIOME, id);", "BIOME, id); return key;")
+        singleEdit(code.replace(registry, "net.minecraft.core. registries .Registries"),
+            code.replace(registry, target).replace("Registries.BIOME", "Registry.BIOME_REGISTRY"))
+    }
+
+    @Test fun noFallThroughForTagKeysWithSpacedImports() {
+        val expected = sound.replace(registry, target).replace("Registries.SOUND_EVENT", "Registry.SOUND_EVENT_REGISTRY")
+        singleEdit(sound.replace(registry, "net.minecraft .core.registries . Registries"),
+            expected, "forge1192-native-tag-key-owner")
+        singleEdit(sound.replace(registry, "net.minecraft.core.\r\n  registries.Registries"),
+            expected, "forge1192-native-tag-key-owner")
+    }
+
+    @Test fun wildcardDoesNotProveTheRegistryOwner() {
+        for (input in listOf(returned, sound))
+            hold(keyFile, input.replace(registry, "net.minecraft.core.registries.*"))
+    }
+
+    @Test fun holdsCommentsWithinNamesInsteadOfDroppingThem() {
+        for (input in listOf(returned, sound)) {
+            hold(keyFile, input.replace(registry, "net.minecraft.core./*keep*/registries.Registries"))
+            hold(keyFile, input.replace("Registries.", "Registries./*retain*/"))
+        }
+        hold(keyFile, returned.replace("import $registry;\n", "")
+            .replace("Registries.BIOME", "net.minecraft./*here*/core.registries.Registries.BIOME"))
+    }
+
+    @Test fun returnInsideALambdaIsNotTheEnclosingMethodResult() {
+        hold(keyFile, returned.replace("return ResourceKey.create", "java.util.function.Supplier<Object> next = () -> { return ResourceKey.create")
+            .replace("BIOME, id);", "BIOME, id); }; return null;"))
+        hold(keyFile, returned.replace("return ResourceKey.create", "if (id != null) { return ResourceKey.create")
+            .replace("BIOME, id);", "BIOME, id); } return null;"))
+    }
+
+    @Test fun wrongOrErasedReturnAndUnknownLocationAreNotEvidence() {
+        for (type in listOf("ResourceKey<Level>", "ResourceKey", "Object", "ResourceKey<?>"))
+            hold(keyFile, returned.replace("ResourceKey<Biome>", type))
+        hold(keyFile, returned.replace("ResourceLocation id", "Object id"))
+        hold(keyFile, returned.replace("ResourceLocation id", "ResourceLocation... id"))
+        hold(keyFile, returned.replace("return ResourceKey.create", "return (ResourceKey.create")
+            .replace("BIOME, id);", "BIOME, id));"))
+    }
+
+    @Test fun directReturnNeverSubstitutesAnUnprovedRegistryLookup() {
+        hold(keyFile, returned.replace("return ResourceKey.create", "var key = ResourceKey.create")
+            .replace("BIOME, id);", "BIOME, id); return key;"))
+        hold(keyFile, returned.replace("at(ResourceLocation id)", "at(ResourceLocation id, Object Registries)"))
+        hold(keyFile, returned.replace("class KeyPair", "class KeyPair extends Other"))
+        hold(keyFile, returned.replace("ResourceKey.create", "Other.create"))
+    }
+
+    @Test fun projectOwnerDoesNotBecomeNativeFromProse() {
+        val project = returned.replace(registry, "owned.Registries") + "\n// $registry.BIOME"
+        put(mapOf(keyFile to project))
+        val dry = Forge1192RegistryOwners.analyze(root)
+        assertTrue(dry.refusals.isEmpty() && dry.errors.isEmpty() && dry.changes.isEmpty())
+        assertEquals(dry, Forge1192RegistryOwners.apply(root))
+        assertEquals(project, keyFile.readText())
+    }
+
+    @Test fun sameQualifiedOwnerElsewhereStillInvalidatesTheProof() {
+        val local = root.resolve("src/test/java/net/minecraft/core/registries/Registries.java")
+        val input = mapOf(keyFile to returned.replace(registry, "net.minecraft.core . registries.Registries"),
+            local to "package net.minecraft.core.registries; public class Registries {}")
+        put(input)
+        val dry = Forge1192RegistryOwners.analyze(root)
+        assertTrue(dry.refusals.isNotEmpty() && dry.changes.isEmpty(), dry.toString())
+        assertEquals(dry, Forge1192RegistryOwners.apply(root))
+        input.unchanged()
+    }
+
+    private val directFq = returned.replace("Registries.BIOME", "$registry.BIOME")
+    private val soundFq = sound.replace("Registries.SOUND_EVENT", "$registry.SOUND_EVENT")
+    private val tagRule = "forge1192-native-tag-key-owner"
+
+    @Test fun dropOnlyTheRedundantSourceImportOnQualifiedWorldReads() {
+        val expected = returned.replace("import $registry;\n", "")
+            .replace("Registries.BIOME", "$target.BIOME_REGISTRY")
+        singleEdit(directFq, expected)
+    }
+
+    @Test fun qualifiedWorldLocalKeepsItsOwnTargetImport() {
+        fun local(s: String) = s.replace("return ResourceKey.create", "ResourceKey<Biome> value = ResourceKey.create")
+            .replace(", id);", ", id); return value;")
+        val input = directFq.replace("import $registry;", "import $registry;\nimport $target;")
+        singleEdit(local(input), local(input.replace("import $registry;\n", "")
+            .replace("$registry.BIOME", "$target.BIOME_REGISTRY")))
+    }
+
+    @Test fun removingASourceOnlyImportDoesNotConsumeAnOwnerComment() {
+        hold(keyFile, directFq.replace("import $registry;", "import net.minecraft.core./*retain*/registries.Registries;"))
+        hold(keyFile, soundFq.replace("import $registry;", "import net.minecraft.core./*retain*/registries.Registries;"))
+    }
+
+    @Test fun qualifiedTagOwnerDoesNotRequireOrAddAShortImport() {
+        val expected = soundFq.replace("import $registry;\n", "").replace("$registry.SOUND_EVENT", "$target.SOUND_EVENT_REGISTRY")
+        singleEdit(soundFq, expected, tagRule)
+        singleEdit(soundFq.replace("import $registry;\n", ""), expected, tagRule)
+        singleEdit(soundFq.replace("$registry.SOUND_EVENT", "net.minecraft.core.registries . Registries.SOUND_EVENT"),
+            expected, tagRule)
+    }
+
+    private val pair = soundFq.replace("return TagKey.create",
+        "TagKey<SoundEvent> other = TagKey.create(Registries.SOUND_EVENT, id);\n        return TagKey.create")
+
+    @Test fun shortAndQualifiedTagConsumersArePlannedTogether() {
+        put(mapOf(keyFile to pair))
+        val dry = Forge1192RegistryOwners.analyze(root)
+        assertTrue(dry.errors.isEmpty() && dry.refusals.isEmpty(), dry.toString())
+        assertEquals(listOf(tagRule, tagRule), dry.changes.map { it.ruleId })
+        assertEquals(pair, keyFile.readText())
+        assertEquals(dry, Forge1192RegistryOwners.apply(root))
+        val expected = pair.replace("import $registry;", "import $target;")
+            .replace("($registry.SOUND_EVENT", "($target.SOUND_EVENT_REGISTRY")
+            .replace("(Registries.SOUND_EVENT", "(Registry.SOUND_EVENT_REGISTRY")
+        assertEquals(expected, keyFile.readText())
+        assertEquals(0, Forge1192RegistryOwners.analyze(root).changeCount)
+    }
+
+    @Test fun noPartialRewriteWhenTheDestinationNameIsCaptured() {
+        hold(keyFile, pair.replace("class KeyPair {", "class KeyPair { static final class Registry {}"))
+        hold(keyFile, pair.replace("class KeyPair {", "class KeyPair { static Object Registry;"))
+    }
+
+    @Test fun qualifiedTagOwnerCannotAssumeAnOpenRootOrAProjectCall() {
+        hold(keyFile, soundFq.replace("class KeyPair {", "class KeyPair { static Object net;"))
+        hold(keyFile, soundFq.replace("import $registry;", "import other.*;"))
+        hold(keyFile, soundFq.replace("TagKey.create", "Other.create"))
+        hold(keyFile, soundFq.replace("class KeyPair {", "class KeyPair extends Parent {"))
+    }
+
+    @Test fun extraClassOrMethodUseCannotBeLeftBehind() {
+        hold(keyFile, pair.replace("class KeyPair {", "class KeyPair { Class<?> old = Registries.class;"))
+        hold(keyFile, directFq.replace("class KeyPair {", "class KeyPair { Class<?> old = Registries.class;"))
+        hold(keyFile, directFq.replace("return ResourceKey.create", "$registry.tagsDirPath(null); return ResourceKey.create"))
+    }
+
+    @Test fun unknownFieldOrConstructorCannotSplitTheTagUnit() {
+        hold(keyFile, pair.replace("$registry.SOUND_EVENT", "$registry.UNKNOWN"))
+        hold(keyFile, pair.replace("return TagKey.create", "return Other.create"))
+    }
+
+    @Test fun projectTypeAtTheExactQualifiedTagOwnerIsNotTheSdk() {
+        val peerFile = root.resolve("src/main/java/net/minecraft/core/registries/Alias.java")
+        val input = mapOf(keyFile to soundFq, peerFile to "package net.minecraft.core.registries; class Registries {}")
+        put(input)
+        val dry = Forge1192RegistryOwners.analyze(root)
+        assertTrue(dry.refusals.isNotEmpty() && dry.changes.isEmpty(), dry.toString())
+        assertEquals(dry, Forge1192RegistryOwners.apply(root))
+        input.unchanged()
+    }
+
+    private fun staticForm(template: String, field: String) =
+        template.replace("import $registry;", "import static $registry.$field;")
+            .replace("Registries.$field,", "$field,")
+
+    private fun staticTarget(text: String, field: String) =
+        text.replace("import static $registry.$field;", "import static $target." + field + "_REGISTRY;")
+            .replace("($field,", "(" + field + "_REGISTRY,")
+
+    private val staticWorld = staticForm(returned, "BIOME")
+    private val staticTag = staticForm(sound, "SOUND_EVENT")
+
+    @Test fun directStaticKeySharesTheTypedCreationProof() {
+        singleEdit(staticWorld, staticTarget(staticWorld, "BIOME"))
+        val local = staticWorld.replace("return ResourceKey.create", "ResourceKey<Biome> value = ResourceKey.create")
+            .replace("BIOME, id);", "BIOME, id); return value;")
+        singleEdit(local, staticTarget(local, "BIOME"))
+    }
+
+    @Test fun directStaticTagKeyKeepsTheNativeCall() {
+        singleEdit(staticTag, staticTarget(staticTag, "SOUND_EVENT"), tagRule)
+        val folded = staticTag.replace("registries.Registries.", "registries . Registries.")
+        singleEdit(folded, staticTarget(staticTag, "SOUND_EVENT"), tagRule)
+    }
+
+    @Test fun everyStaticReadRetainsItsArgumentAndOrder() {
+        val code = staticTag.replace("return TagKey.create",
+            "TagKey.create(SOUND_EVENT, first()); return TagKey.create")
+            .replace("class KeyPair {", "class KeyPair { static ResourceLocation first() { return null; }")
+        put(mapOf(keyFile to code))
+        val dry = Forge1192RegistryOwners.analyze(root)
+        assertEquals(listOf(tagRule, tagRule), dry.changes.map { it.ruleId })
+        assertEquals(code, keyFile.readText())
+        assertEquals(dry, Forge1192RegistryOwners.apply(root))
+        assertEquals(staticTarget(code, "SOUND_EVENT"), keyFile.readText())
+    }
+
+    @Test fun wildcardImportsCannotBeRetargetedWholesale() {
+        hold(keyFile, staticWorld.replace("$registry.BIOME;", "$registry.*;"))
+        hold(keyFile, staticTag.replace("$registry.SOUND_EVENT;", "$registry.*;"))
+        hold(keyFile, sound.replace("import $registry;", "import net.minecraft.core.registries.*;\nimport $registry;"))
+    }
+
+    @Test fun anUnrelatedPackageStarDoesNotMaskTheExplicitTagOwner() {
+        val code = sound.replace("import $registry;", "import other.*;\nimport $registry;")
+        singleEdit(code, code.replace(registry, target).replace("Registries.SOUND_EVENT", "Registry.SOUND_EVENT_REGISTRY"), tagRule)
+    }
+
+    @Test fun staticFieldNamesMustNotBindAParameterMemberOrLocal() {
+        hold(keyFile, staticWorld.replace("ResourceLocation id)", "ResourceLocation id, Object BIOME)"))
+        hold(keyFile, staticWorld.replace("class KeyPair {", "class KeyPair { static Object BIOME_REGISTRY;"))
+        hold(keyFile, staticTag.replace("return TagKey.create", "Object SOUND_EVENT_REGISTRY = null; return TagKey.create"))
+        hold(keyFile, staticTag.replace("class KeyPair {", "class KeyPair { static Object SOUND_EVENT;"))
+    }
+
+    @Test fun staticKeysCannotAssumeAnInheritedOwnerOrReceiver() {
+        hold(keyFile, staticWorld.replace("class KeyPair {", "class KeyPair extends Other {"))
+        hold(keyFile, staticTag.replace("class KeyPair {", "class KeyPair implements Other {"))
+        hold(keyFile, staticTag.replace("TagKey.create", "Other.create"))
+        hold(keyFile, staticWorld.replace("import net.minecraft.resources.ResourceKey", "import other.ResourceKey"))
+    }
+
+    @Test fun staticKeysCannotRetypeAnErasedOrMismatchedSink() {
+        hold(keyFile, staticWorld.replace("ResourceKey<Biome>", "ResourceKey<Level>"))
+        hold(keyFile, staticWorld.replace("ResourceKey<Biome>", "Object"))
+        hold(keyFile, staticWorld.replace("ResourceLocation id", "Object id"))
+        hold(keyFile, staticWorld.replace("ResourceLocation id", "ResourceLocation... id"))
+    }
+
+    @Test fun anotherImportOrReadBlocksTheWholeStaticPlan() {
+        hold(keyFile, staticTag.replace("return TagKey.create", "inspect(SOUND_EVENT); return TagKey.create"))
+        hold(keyFile, staticWorld.replace("class KeyPair {", "class KeyPair { Object other = BIOME;"))
+        hold(keyFile, staticWorld.replace("import static", "import static other.Keys.BIOME_REGISTRY;\nimport static"))
+        hold(keyFile, staticTag.replace("import static", "import static other.Keys.*;\nimport static"))
+    }
+
+    @Test fun staticImportCommentIsNotDiscarded() {
+        hold(keyFile, staticWorld.replace("registries.Registries", "registries./*owner*/Registries"))
+    }
+
+    @Test fun foreignStaticOwnerIsNotInferredFromItsConstant() {
+        val other = staticTag.replace(registry, "studio.lookup.Keys") + "\n// $registry.SOUND_EVENT"
+        put(mapOf(keyFile to other))
+        val dry = Forge1192RegistryOwners.analyze(root)
+        assertTrue(dry.errors.isEmpty() && dry.refusals.isEmpty() && dry.changes.isEmpty())
+        assertEquals(dry, Forge1192RegistryOwners.apply(root))
+        assertEquals(other, keyFile.readText())
+    }
+
+    @Test fun sameQualifiedStaticOwnerStillInvalidatesTheSdkProof() {
+        val local = root.resolve("src/test/java/net/minecraft/core/registries/Registries.java")
+        val input = mapOf(keyFile to staticWorld, local to "package net.minecraft.core.registries; public class Registries {}")
+        put(input)
+        val dry = Forge1192RegistryOwners.analyze(root)
+        assertTrue(dry.refusals.isNotEmpty() && dry.changes.isEmpty(), dry.toString())
+        assertEquals(dry, Forge1192RegistryOwners.apply(root))
+        input.unchanged()
+    }
+
+    private val builtins = "net.minecraft.core.registries.BuiltInRegistries"
+    private val simpleBuiltin = """
+        package example;
+        import $builtins;
+        import java.lang.Object;
+        final class KeyPair {
+            static Object at() { return BuiltInRegistries.SOUND_EVENT; }
+        }
+    """.trimIndent()
+
+    private fun annotated(body: String, name: String) =
+        body.replace("final class KeyPair", "@$name\nfinal class KeyPair")
+
+    private fun projectMarker() = put(mapOf(main.resolve("Registry.java") to
+        "package example; public @interface Registry { @interface Note { String value() default \"\"; } }"))
+
+    @Test fun typedKeyDoesNotCaptureASamePackageMarker() {
+        projectMarker()
+        val code = annotated(returned, "Registry")
+        singleEdit(code, code.replace("import $registry;\n", "")
+            .replace("Registries.BIOME", "$target.BIOME_REGISTRY"))
+    }
+
+    @Test fun nestedTagMarkerKeepsTheOriginalLexicalReceiver() {
+        projectMarker()
+        val code = annotated(sound, "Registry.Note(\"echo\")")
+        singleEdit(code, code.replace("import $registry;\n", "")
+            .replace("Registries.SOUND_EVENT", "$target.SOUND_EVENT_REGISTRY"), tagRule)
+    }
+
+    @Test fun rawBuiltinReadKeepsBothNestedAnnotationAndArguments() {
+        projectMarker()
+        val code = annotated(simpleBuiltin, "Registry.Note(value = \"wind\")")
+        singleEdit(code, code.replace("import $builtins;\n", "")
+            .replace("BuiltInRegistries.SOUND_EVENT", "$target.SOUND_EVENT"), "forge1192-registry-owner")
+    }
+
+    @Test fun typeUseAnnotationIsNotAClassOrInterfaceNode() {
+        put(mapOf(main.resolve("Registry.java") to
+            "package example; @java.lang.annotation.Target(java.lang.annotation.ElementType.TYPE_USE) public @interface Registry {}"))
+        val code = returned.replace("ResourceKey<Biome>", "ResourceKey<@Registry Biome>")
+        singleEdit(code, code.replace("import $registry;\n", "")
+            .replace("Registries.BIOME", "$target.BIOME_REGISTRY"))
+    }
+
+    @Test fun unrelatedQualifierDoesNotCauseAQualificationChange() {
+        projectMarker()
+        val code = annotated(sound, "example.Registry.Note")
+        singleEdit(code, code.replace(registry, target)
+            .replace("Registries.SOUND_EVENT", "Registry.SOUND_EVENT_REGISTRY"), tagRule)
+    }
+
+    @Test fun aLongerAnnotationNameDoesNotCaptureTheImport() {
+        put(mapOf(main.resolve("RegistryNote.java") to "package example; public @interface RegistryNote {}"))
+        val code = annotated(returned, "RegistryNote")
+        singleEdit(code, code.replace(registry, target).replace("Registries.BIOME", "Registry.BIOME_REGISTRY"))
+    }
+
+    @Test fun directStaticKeyImportDoesNotIntroduceARegistryType() {
+        projectMarker()
+        val code = annotated(staticWorld, "Registry.Note")
+        singleEdit(code, staticTarget(code, "BIOME"))
+    }
+
+    @Test fun anExpressionNamedNetCannotBecomeThePackageRoot() {
+        projectMarker()
+        hold(keyFile, annotated(returned, "Registry").replace("ResourceLocation id)", "ResourceLocation id, String net)"))
+        hold(keyFile, annotated(sound, "Registry.Note").replace("ResourceLocation id)", "ResourceLocation id, String net)"))
+        hold(keyFile, annotated(simpleBuiltin, "Registry").replace("at()", "at(String net)"))
+    }
+
+    @Test fun aWildcardOrStaticRootCannotJustifyQualification() {
+        projectMarker()
+        hold(keyFile, annotated(sound, "Registry").replace("import $registry;", "import $registry;\nimport other.*;"))
+        hold(keyFile, annotated(simpleBuiltin, "Registry").replace("import $builtins;",
+            "import $builtins;\nimport static other.Names.net;"))
+    }
+
+    @Test fun commentsInAnImportAreNotRemovedToPreserveAnAnnotation() {
+        projectMarker()
+        hold(keyFile, annotated(simpleBuiltin, "Registry.Note").replace("registries.BuiltInRegistries",
+            "registries./* kept */BuiltInRegistries"))
+    }
+
+    @Test fun annotationNamesDoNotLicenseAnUnresolvedParent() {
+        projectMarker()
+        hold(keyFile, annotated(simpleBuiltin, "Registry").replace("class KeyPair", "class KeyPair extends Other"))
+        hold(keyFile, annotated(sound, "Registry").replace("class KeyPair", "class KeyPair implements Other"))
+    }
+
+    @Test fun bothFormsOfTheSameFieldKeepOneExplicitOwner() {
+        projectMarker()
+        val code = annotated(pair, "Registry.Note")
+        put(mapOf(keyFile to code))
+        val dry = Forge1192RegistryOwners.analyze(root)
+        assertEquals(listOf(tagRule, tagRule), dry.changes.map { it.ruleId })
+        assertEquals(code, keyFile.readText())
+        assertEquals(dry, Forge1192RegistryOwners.apply(root))
+        assertEquals(code.replace("import $registry;\n", "")
+            .replace("($registry.SOUND_EVENT", "($target.SOUND_EVENT_REGISTRY")
+            .replace("(Registries.SOUND_EVENT", "($target.SOUND_EVENT_REGISTRY"), keyFile.readText())
+    }
 }
