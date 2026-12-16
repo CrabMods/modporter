@@ -14,6 +14,7 @@ import com.github.javaparser.ast.body.RecordDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AnnotationExpr
+import com.github.javaparser.ast.expr.AssignExpr
 import com.github.javaparser.ast.expr.BinaryExpr
 import com.github.javaparser.ast.expr.BooleanLiteralExpr
 import com.github.javaparser.ast.expr.CastExpr
@@ -240,6 +241,93 @@ internal object Forge1192EntityLevelAccess : Pass {
         }
         val direct = locals.map { it to (localStatement(it) ?: return null) }
         return direct.singleOrNull { (_, stmt) -> precedesInBlock(stmt, call) }?.first?.let { Binding(it.type, false) }
+    }
+
+    // Java 17 makes the pattern visible in a short-circuited condition
+    // and, for a negative guard with an early return, after the guard.
+    // A Player is not an eligible witness: the 1.19.2 ServerPlayer bridge
+    // dispatches to a covariant getter with an extra checkcast.
+    private fun guardedLivingRead(call: MethodCallExpr, host: ClassOrInterfaceDeclaration): Boolean {
+        if (call.arguments.isNotEmpty() || call.typeArguments.isPresent ||
+            call.findAncestor(LambdaExpr::class.java).isPresent) return false
+        val receiver = unwrap(call.scope.orElse(null) ?: return false) as? NameExpr ?: return false
+        val method = lexicalCallable(call) as? MethodDeclaration ?: return false
+        if (method.parentNode.orElse(null) !== host || !method.isStatic || method.typeParameters.isNotEmpty()) return false
+        val flow = flowingType(receiver, call) ?: return false
+        if (!flow.pattern || flow.type.asString() != "LivingEntity") return false
+        val variable = receiver.nameAsString
+        if (method.findAll(AssignExpr::class.java).any {
+                (unwrap(it.target) as? NameExpr)?.nameAsString == variable
+            }) return false
+
+        // Match the same binding twice, not merely two equal spellings
+        // somewhere in a boolean expression. Keep the two tests adjacent.
+        fun prefix(expression: BinaryExpr): Boolean {
+            val negative = expression.operator == BinaryExpr.Operator.OR
+            if (!negative && expression.operator != BinaryExpr.Operator.AND) return false
+            fun tested(part: Expression, inverted: Boolean): Expression? {
+                val node = unwrap(part)
+                if (!inverted) return node
+                if (node !is UnaryExpr || node.operator != UnaryExpr.Operator.LOGICAL_COMPLEMENT) return null
+                return unwrap(node.expression)
+            }
+            val pattern = binding(tested(expression.left, negative) ?: return false)
+            if (pattern?.type !== flow.type) return false
+            val exclude = tested(expression.right, !negative) as? InstanceOfExpr ?: return false
+            return !exclude.pattern.isPresent && exclude.type.asString() == "Player" &&
+                (unwrap(exclude.expression) as? NameExpr)?.nameAsString == variable
+        }
+        fun startsWithTests(expression: Expression, operator: BinaryExpr.Operator): Boolean {
+            var top = unwrap(expression)
+            while (top is BinaryExpr && top.operator == operator) {
+                if (prefix(top)) return true
+                top = unwrap(top.left)
+            }
+            return false
+        }
+
+        var current = call.parentNode.orElse(null)
+        while (current != null && current !== method) {
+            when (current) {
+                is BinaryExpr -> if (isWithin(call, current.right) &&
+                    startsWithTests(current.left, current.operator)) return true
+                is IfStmt -> if (isWithin(call, current.thenStmt) &&
+                    startsWithTests(current.condition, BinaryExpr.Operator.AND)) return true
+                is BlockStmt -> if (current.statements.any { guard ->
+                        guard is IfStmt && precedesInBlock(guard, call) && guard.elseStmt.isEmpty &&
+                            exitsWithReturn(guard.thenStmt) && startsWithTests(guard.condition, BinaryExpr.Operator.OR)
+                    }) return true
+            }
+            current = current.parentNode.orElse(null)
+        }
+        return false
+    }
+
+    // These SDK packages and java.base contribute exactly one LivingEntity.
+    // Reject a replacement in any source set or package prefix before using
+    // that fact. Other wildcard owners are not evidence of SDK identity.
+    private val livingPackage = LIVING_ENTITY.substringBeforeLast('.')
+    private val livingImports = setOf(livingPackage, "$livingPackage.ai.attributes", "java.util")
+
+    private fun guardedLivingScopes(
+        root: Path, unit: CompilationUnit, shadows: Set<String>, calls: List<MethodCallExpr>,
+    ): Set<String>? {
+        val host = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
+        if (host.isInterface || host.extendedTypes.isNotEmpty() || host.implementedTypes.isNotEmpty() ||
+            host.typeParameters.isNotEmpty() || "LivingEntity" in shadows || "Player" in shadows ||
+            !singleType(unit, PLAYER) || unit.imports.any {
+                it.isStatic || !it.isAsterisk && it.name.identifier == "LivingEntity"
+            })
+            return null
+        val stars = unit.imports.filter { it.isAsterisk }.map { it.nameAsString }.toSet()
+        if (livingPackage !in stars || !livingImports.containsAll(stars)) return null
+        val pkg = unit.packageDeclaration.orElse(null)?.nameAsString ?: return null
+        val reads = calls.filter { it.nameAsString == "level" }
+        if (reads.isEmpty() || reads.any { !guardedLivingRead(it, host) } ||
+            unit.findAll(MethodReferenceExpr::class.java).any { it.identifier in worldSlots }) return null
+        val scopes = (stars + pkg + "java.lang").mapTo(linkedSetOf()) { "$it.LivingEntity" } + PLAYER
+        if (Forge1192NativeOwnerCensus.conflict(root, scopes) != null) return null
+        return scopes
     }
 
     private fun nativePackageRootIsClear(unit: CompilationUnit, shadows: Set<String>): Boolean =
@@ -1109,6 +1197,7 @@ internal object Forge1192EntityLevelAccess : Pass {
         val children = if (graph == null) emptySet() else entityChildren(sources, main, parser)
         var checkHelperTypes = false
         val menuScopes = linkedSetOf<String>()
+        val livingScopes = linkedSetOf<String>()
         val rendererScopes = linkedSetOf<String>()
         val handlerObjects = linkedSetOf<String>()
         candidate@ for ((path, before) in sources) {
@@ -1133,6 +1222,9 @@ internal object Forge1192EntityLevelAccess : Pass {
             val handler = if (mixin && !closedHelper) closedHeadReceiver(unit, shadows) else null
             val edits = mutableListOf<Edit>()
             val calls = unit.findAll(MethodCallExpr::class.java)
+            val living = if (conventional != null && !mixin && "LivingEntity" in before &&
+                "\\u" !in before && before.none(Character::isIdentifierIgnorable))
+                guardedLivingScopes(projectDir, unit, shadows, calls) else null
             val demand = if (maybeMenu && graph != null && calls.any { it.nameAsString == "level" })
                 menuDemand(unit, graph, main, parser) else null
             val menu = if (graph != null) menuHost(unit, shadows, demand != null) else null
@@ -1183,6 +1275,7 @@ internal object Forge1192EntityLevelAccess : Pass {
                 val owner = when {
                     child != null -> ENTITY
                     receiver == null -> continue
+                    living != null -> LIVING_ENTITY
                     field || (closedMenu && demand != null) -> PLAYER
                     else -> nativeOwner(receiverType(receiver, call), unit, shadows)
                         ?: flowingType(receiver, call)?.let { candidate ->
@@ -1217,6 +1310,7 @@ internal object Forge1192EntityLevelAccess : Pass {
                         "Nested world access requires a direct native Entity or ServerPlayer binding")
                     continue@candidate
                 }
+                if (living != null) livingScopes.addAll(living)
                 if (menuPlayer) {
                     menuScopes += unit.packageDeclaration.get().nameAsString + ".Override"
                     if (demand != null) menuScopes.addAll(demand)
@@ -1283,7 +1377,7 @@ internal object Forge1192EntityLevelAccess : Pass {
         if (pending.isNotEmpty()) {
             val checkedParents = (if (checkLiquidHierarchy) lexicalParents + liquidHierarchy else lexicalParents) +
                 (if (checkBlockScopes) blockScopes else emptySet()) +
-                (if (checkContainerScopes) containerScopes else emptySet()) + rendererScopes +
+                (if (checkContainerScopes) containerScopes else emptySet()) + rendererScopes + livingScopes +
                 (if (checkHelperTypes) helperTypes else emptySet()) +
                 (if (menuScopes.isNotEmpty()) menuOwners + menuScopes else emptySet()) +
                 (if (handlerObjects.isNotEmpty()) handlerTypes + handlerObjects else emptySet())
@@ -1293,7 +1387,8 @@ internal object Forge1192EntityLevelAccess : Pass {
             // the same path. Both conditions still hold the entire graph.
             else Forge1192NativeOwnerCensus.conflict(projectDir, checkedParents + eventTypes + "java.lang.Record",
                 dispatchRoots, setOf("level", "getLevel"), closedJavaTree = false, openNativeFamily = openNativeFamily)
-                ?: graphConflict(graph, main, parser, nested, checkBlockScopes || menuScopes.isNotEmpty() || checkChildren)
+                ?: graphConflict(graph, main, parser, nested,
+                    checkBlockScopes || menuScopes.isNotEmpty() || livingScopes.isNotEmpty() || checkChildren)
             if (conflict != null) {
                 val first = changes.first()
                 return PassResult(name, emptyList(), refusals = listOf(RuleRefusal(ID, first.file, first.line,

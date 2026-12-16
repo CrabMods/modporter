@@ -343,6 +343,152 @@ class Forge1192EntityLevelAccessTest {
         assertTrue(pass.apply(dir).changes.isEmpty())
     }
 
+    private val livingGuard = """
+        package example;
+        import net.minecraft.world.entity.*;
+        import net.minecraft.world.entity.player.Player;
+
+        public final class Guard {
+            public static Object inspect(Object input) {
+                if (!(input instanceof LivingEntity subject) || subject instanceof Player) return null;
+                return subject.level();
+            }
+        }
+    """.trimIndent()
+
+    private fun guardProof(text: String, count: Int = 0, hold: Boolean = false) {
+        val file = source("Guard", text)
+        val original = file.readText()
+        val dry = pass.analyze(dir)
+        assertTrue(dry.errors.isEmpty() && dry.skipped.isEmpty(), dry.toString())
+        assertEquals(if (hold) 1 else 0, dry.refusals.size, dry.toString())
+        assertEquals(count, dry.changes.size, dry.toString())
+        assertEquals(original, file.readText())
+        assertEquals(dry, pass.apply(dir))
+        val result = if (count == 0) original else original.replace("level(", "getLevel(")
+        assertEquals(result, file.readText())
+        if (count > 0) assertTrue(pass.apply(dir).changes.isEmpty())
+    }
+
+    @Test fun guardedLivingWorldUsesTheSameReceiverOnlyOnce() {
+        guardProof(livingGuard, 1)
+        guardProof(livingGuard.replace("subject.level()", "((subject)).level()"), 1)
+    }
+
+    @Test fun earlierGuardOperandsDominateTheNextShortCircuitRead() {
+        guardProof(livingGuard.replace("instanceof Player)", "instanceof Player || subject.level() == null)"), 2)
+    }
+
+    @Test fun positivePlayerExclusionMustDominateBothUses() {
+        val branch = livingGuard.replace("return subject.level();", "return null;").replace(
+            "if (!(input instanceof LivingEntity subject) || subject instanceof Player) return null;",
+            "if (input instanceof LivingEntity subject && !(subject instanceof Player) && " +
+                "subject.level() != null) return subject.level();",
+        )
+        guardProof(branch, 2)
+        guardProof(branch.replace("!(subject instanceof Player)", "subject instanceof Player"))
+    }
+
+    @Test fun explicitReturnBlockAlsoTerminatesTheNegativeBranch() =
+        guardProof(livingGuard.replace(") return null;", ") { return null; }"), 1)
+
+    @Test fun anAdditionalKnownImportDoesNotIntroduceAnotherLivingEntity() {
+        guardProof(livingGuard.replace("public final class", "import java.util.*;\n" +
+            "import net.minecraft.world.entity.ai.attributes.*;\npublic final class"), 1)
+    }
+
+    @Test fun implicitPlayerPresenceIsNotEnough() {
+        guardProof(livingGuard.replace(" || subject instanceof Player", ""))
+        guardProof(livingGuard.replace("subject instanceof Player", "!(subject instanceof Player)"))
+        guardProof(livingGuard.replace("subject instanceof Player", "input instanceof Player"))
+    }
+
+    @Test fun aLateOrConditionalExclusionDoesNotProveTheReceiver() {
+        guardProof(livingGuard.replace("subject instanceof Player", "subject.level() == null || subject instanceof Player"))
+        guardProof(livingGuard.replace("subject instanceof Player", "(subject instanceof Player && input == subject)"))
+    }
+
+    @Test fun noRewriteAfterRebindingThePattern() {
+        guardProof(livingGuard.replace("return subject", "subject = (LivingEntity) other(); return subject"))
+        guardProof(livingGuard.replace("return subject", "(subject) = candidate; return subject"))
+    }
+
+    @Test fun aDeferredReadOrAnUnresolvedSecondUseKeepsAllReads() {
+        guardProof(livingGuard.replace("return subject", "return (java.util.function.Supplier<Object>) () -> subject"))
+        guardProof(livingGuard.replace("return subject", "observe(subject::level); return subject"))
+        guardProof(livingGuard.replace("return subject", "other.level(); return subject"))
+        guardProof(livingGuard.replace("return subject", "subject.level(7); return subject"))
+    }
+
+    @Test fun newFlowRequiresAnUnshadowedStaticScope() {
+        guardProof(livingGuard.replace("class Guard {", "class Guard { interface LivingEntity { Object level(); }"))
+        guardProof(livingGuard.replace("class Guard", "class Guard<LivingEntity>"))
+        guardProof(livingGuard.replace("static Object", "static <Player> Object"))
+        guardProof(livingGuard.replace("static Object", "Object"))
+    }
+
+    @Test fun anEnclosingBaseCanSupplyThePatternType() {
+        guardProof(livingGuard.replace("class Guard", "class Guard extends Base"))
+        guardProof(livingGuard.replace("class Guard", "class Guard implements Mixin"))
+    }
+
+    @Test fun unrelatedImportsAndStaticTypesAreNotNativeProof() {
+        for (extra in listOf("other.*", "other.LivingEntity", "static other.Base.*", "static other.Base.LivingEntity"))
+            guardProof(livingGuard.replace("public final class", "import $extra;\npublic final class"))
+        guardProof(livingGuard.replace(playerType, "elsewhere.Player"))
+    }
+
+    @Test fun samePackageOwnerOutranksTheOnDemandImport() {
+        val mask = source("Mask", "package example; interface LivingEntity { Object level(); }")
+        val before = mask.readText()
+        guardProof(livingGuard)
+        assertEquals(before, mask.readText())
+    }
+
+    @Test fun otherSourceSetsCanProvideAReplacementOrPackagePrefix() {
+        val peer = dir.resolve("src/test/java/witness/Mask.java")
+        peer.parent.createDirectories()
+        for (text in listOf(
+            "package net.minecraft.world.entity; class LivingEntity {}",
+            "package net.minecraft.world.entity.player; class Player {}",
+            "package net.minecraft.world; class entity {}",
+            "package example; interface LivingEntity {}",
+        )) {
+            peer.writeText(text)
+            guardProof(livingGuard)
+            assertEquals(text, peer.readText())
+        }
+    }
+
+    @Test fun aPeerInAnotherPackageDoesNotHideTheType() {
+        val peer = dir.resolve("src/test/java/witness/Mask.java")
+        peer.parent.createDirectories()
+        peer.writeText("package witness; class LivingEntity {}")
+        guardProof(livingGuard, 1)
+    }
+
+    @Test fun dispatchAndRemappingSlotsKeepTheWholeGuardUnpublished() {
+        val mask = source("Mask", "")
+        for (slot in listOf("level", "getLevel", "m_9236_")) {
+            val text = "package example; abstract class Mask extends Animal { public abstract Object $slot(); }"
+            mask.writeText(text)
+            guardProof(livingGuard, hold = true)
+            assertEquals(text, mask.readText())
+        }
+    }
+
+    @Test fun aSupportBuildCannotProvidePositiveFlowEvidence() {
+        val peer = witnessedPeer()
+        val before = peer.readText()
+        guardProof(livingGuard)
+        assertEquals(before, peer.readText())
+    }
+
+    @Test fun aMixedMenuOrMixinDoesNotInheritTheGuard() {
+        guardProof(livingGuard.replace("public final class", "@Mixin(Target.class) public final class"))
+        guardProof(livingGuard.replace("class Guard", "class Guard extends AbstractContainerMenu"))
+    }
+
     @Test fun unrelatedWildcardFlowDoesNotProveTheNativeOwner() {
         val body = source("UnprovedWildcard", """
             package example;
