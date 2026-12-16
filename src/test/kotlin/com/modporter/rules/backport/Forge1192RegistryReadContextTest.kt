@@ -977,6 +977,169 @@ class Forge1192RegistryReadContextTest {
         keyTrial(note = idleOwner.replace("public final", "class Registry {}\npublic final"))
     }
 
+    private val holderOwner = "BuiltInRegistries.ITEM"
+    private val holderLookup = "$holderOwner.getHolder(id)"
+
+    private fun holders(
+        body: String, permit: Boolean = false, result: String = "int", param: String = "int id",
+        extra: String = "", qualified: Boolean = false,
+    ) {
+        val file = main.resolve("Selection.java")
+        val header = if (qualified) "" else "import $name;"
+        val code = if (qualified) body.replace(holderOwner, "$name.ITEM") else body
+        val source = """
+            package example;
+            $header
+            import net.minecraft.core.Holder;
+            import net.minecraft.resources.ResourceKey;
+            import net.minecraft.util.RandomSource;
+            import net.minecraft.world.item.Item;
+            import java.util.Optional;
+            public final class Selection {
+                static int select(Holder<Item> value) { return 1; }
+                static int select(Holder.Reference<Item> value) { return 2; }
+                static $result read($param) { $code }
+                $extra
+            }
+        """.trimIndent()
+        val first = source.substringBefore("public final class") + """
+            final class Earlier { int count() { return $holderOwner.size(); } }
+        """.trimIndent()
+        val earlier = if (qualified) first.replace(holderOwner, "$name.ITEM") else first
+        val input = linkedMapOf(main.resolve("Earlier.java") to earlier, file to source)
+        put(input)
+        val dry = Forge1192RegistryOwners.analyze(root)
+        input.unchanged()
+        assertEquals(dry, Forge1192RegistryOwners.apply(root))
+        assertTrue(dry.errors.isEmpty(), dry.toString())
+        if (!permit) {
+            val reason = dry.refusals.single()
+            assertEquals("forge1192-registry-owner", reason.ruleId)
+            assertEquals(file, reason.file)
+            assertContains(reason.reason, "overload selection")
+            assertTrue(dry.changes.isEmpty())
+            input.unchanged()
+            return
+        }
+        assertTrue(dry.refusals.isEmpty() && dry.changes.isNotEmpty(), dry.toString())
+        for ((path, text) in input) assertEquals(
+            text.replace(name, "net.minecraft.core.Registry").replace(holderOwner, "Registry.ITEM"),
+            path.readText(),
+        )
+        val repeated = Forge1192RegistryOwners.apply(root)
+        assertTrue(repeated.changes.isEmpty() && repeated.refusals.isEmpty() && repeated.errors.isEmpty())
+    }
+
+    @Test fun holderOverloadIsNotStableEvenWhenBothVersionsCompile() {
+        holders("return select($holderLookup.orElseThrow());")
+        holders("return select($holderLookup.get());", param = "ResourceKey<Item> id")
+        holders("return select($holderOwner.getRandom(id).get());", param = "RandomSource id")
+    }
+
+    @Test fun requiredHolderAndTypedOptionalBothExposeReference() {
+        holders("return select($holderOwner.getHolderOrThrow(id));", param = "ResourceKey<Item> id")
+        holders("return $holderLookup;", result = "Optional<Holder.Reference<Item>>")
+        holders("return $holderLookup.get().key();", result = "ResourceKey<Item>")
+    }
+
+    @Test fun parenthesizedOrQualifiedReadStillChecksItsResult() {
+        holders("return select((($holderOwner).getHolder(id)).get());")
+        holders("return select($holderLookup.get());", qualified = true)
+        holders("return select((id < 0 ? $holderOwner : $holderOwner).getHolder(id).get());")
+    }
+
+    @Test fun simpleAndAssignedAliasesAreNotAlternateProofs() {
+        holders("var r = $holderOwner; var alias = r; return select(alias.getHolder(id).get());")
+        holders("var r = $holderOwner; return select(r.getHolder(id).get());")
+        holders("net.minecraft.core.Registry<Item> r; r = $holderOwner; return select(r.getHolder(id).get());")
+        holders("return select(java.util.Objects.requireNonNull($holderOwner).getHolder(id).get());")
+    }
+
+    @Test fun unresolvedGetterReferencesAreNotPlainReads() {
+        holders("java.util.function.IntFunction<Optional<Holder.Reference<Item>>> pick = " +
+            "($holderOwner)::getHolder; return select(pick.apply(id).get());")
+        holders("$holderLookup.ifPresent(Selection::select);", result = "void")
+    }
+
+    @Test fun lambdaResultCannotEscapeAfterAValidTagProjection() {
+        holders("$holderLookup.ifPresent(h -> { h.tags().count(); select(h); });", result = "void")
+        holders("$holderLookup.ifPresent(h -> select(h));", result = "void")
+        holders("$holderLookup.ifPresent((Holder.Reference<Item> h) -> h.tags().count());", result = "void")
+    }
+
+    @Test fun deferredLookupInAnExpressionLambdaIsNotDiscarded() {
+        holders("java.util.function.Supplier<Holder.Reference<Item>> job = () -> " +
+            "$holderOwner.getHolderOrThrow(id); return select(job.get());", param = "ResourceKey<Item> id")
+    }
+
+    @Test fun failBeforeWritingOnUnprovedOptionalAndSupplierForms() {
+        holders("return $holderLookup.map(Selection::select).orElse(0);")
+        holders("var picked = $holderLookup; return select(picked.orElseThrow());")
+        holders("return select($holderLookup.orElseGet(() -> null));")
+    }
+
+    @Test fun opaqueNameTokensCannotChangeResultSelection() {
+        val hidden = "getHo" + 0x200c.toChar() + "lder"
+        holders("return select($holderOwner.$hidden(id).orElseThrow());")
+    }
+
+    @Test fun callbacksKeepTheFullTagChainAndTheirComments() {
+        holders("$holderOwner.getHolder($holderOwner.getId(id)).ifPresent(h -> " +
+            "h.tags().forEach(tag -> { /* preserve */ tag.toString(); }));", true, "void", "Item id")
+        holders("$holderLookup.ifPresent(h -> { h.tags().count(); h.value().toString(); });", true, "void")
+    }
+
+    @Test fun bothPresencePredicatesRemainPrimitiveBoolean() {
+        holders("return $holderLookup.isPresent();", true, "boolean")
+        holders("return $holderLookup.isEmpty();", true, "boolean", "ResourceKey<Item> id", qualified = true)
+    }
+
+    @Test fun preserveMemberDispatchOnImmediatelyProjectedHolders() {
+        holders("return $holderLookup.orElseThrow().tags().count();", true, "long")
+        holders("return $holderOwner.getHolderOrThrow(id).value();", true, "Item", "ResourceKey<Item> id")
+        holders("return $holderOwner.getRandom(id).get().value();", true, "Item", "RandomSource id")
+    }
+
+    @Test fun ignoredResultAndRealOptionalConsumerAreNotValueCallbacks() {
+        holders("$holderOwner.getHolderOrThrow(id);", true, "void", "ResourceKey<Item> id")
+        holders("$holderOwner.getResourceKey(id).ifPresent(key -> $holderOwner.getHolderOrThrow(key));",
+            true, "void", "Item id")
+    }
+
+    @Test fun independentProjectHolderOwnerIsNotARegistryRead() {
+        holders("return select(new Other().getHolder(id).get()) + $holderOwner.size();", true,
+            extra = "static class Other { Optional<Holder.Reference<Item>> getHolder(int id) { return Optional.empty(); } }")
+    }
+
+    @Test fun plainFieldReferenceWithNoImportStillHasAReceiver() {
+        val read = "java.util.function.IntFunction<Optional<Holder.Reference<Item>>> op = " +
+            "$holderOwner::getHolder; return select(op.apply(id).get());"
+        holders(read)
+        holders(read, qualified = true)
+    }
+
+    @Test fun bareAliasReferenceCannotLoseItsHolderType() {
+        val read = "var index = $holderOwner; java.util.function.IntFunction<Optional<Holder.Reference<Item>>> " +
+            "op = index::getHolder; return select(op.apply(id).get());"
+        holders(read)
+        holders(read, qualified = true)
+    }
+
+    @Test fun independentProjectReferencesAreNotSuppressed() {
+        val read = "java.util.function.IntFunction<Optional<Holder.Reference<Item>>> op = " +
+            "new Other()::getHolder; return select(op.apply(id).get()) + $holderOwner.size();"
+        val type = "static class Other { Optional<Holder.Reference<Item>> getHolder(int id) { return Optional.empty(); } }"
+        holders(read, true, extra = type)
+        holders(read, true, extra = type, qualified = true)
+    }
+
+    @Test fun checkEveryReferenceBeforeCommittingOtherLookupsInTheFile() {
+        val read = "java.util.function.IntFunction<Optional<Holder.Reference<Item>>> op = " +
+            "$holderOwner::getHolder; return select(op.apply(id).get()) + $holderOwner.size();"
+        holders(read)
+        holders(read, qualified = true)
+    }
+
     private fun mixedMenu(pkg: String) {
         val other = main.parent.resolve("$pkg/Status.java")
         val input = witness() + (main.resolve("cards/Ticket.java") to bagRecord) +

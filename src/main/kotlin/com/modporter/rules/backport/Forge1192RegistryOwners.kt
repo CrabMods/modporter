@@ -589,6 +589,10 @@ internal object Forge1192RegistryOwners : Pass {
                 val oldAccesses = fields.filter {
                     it.scope.toString() == oldSimple || it.scope.toString() == old
                 }
+                Forge1192RegistryReadContext.holderConflict(unit, oldAccesses, imported.isNotEmpty())?.let { origin ->
+                    return refuse(file, origin.begin.orElseThrow().line,
+                        "A built-in lookup must not expose a reference-only holder or change overload selection")
+                }
                 if (imported.isEmpty() && oldAccesses.isEmpty() && unit.imports.none { it.nameAsString.startsWith("$old.") }) continue
                 fun fail() = PassResult(name, emptyList(), errors = listOf("Unproved built-in registry owner in $file"))
                 if (oldAccesses.isEmpty() && imported.size == 1 && before == initial) {

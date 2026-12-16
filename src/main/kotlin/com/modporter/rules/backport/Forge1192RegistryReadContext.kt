@@ -17,12 +17,17 @@ import com.github.javaparser.ast.expr.BinaryExpr
 import com.github.javaparser.ast.expr.CastExpr
 import com.github.javaparser.ast.expr.ConditionalExpr
 import com.github.javaparser.ast.expr.EnclosedExpr
+import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.InstanceOfExpr
 import com.github.javaparser.ast.expr.IntegerLiteralExpr
+import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.TypeExpr
+import com.github.javaparser.ast.expr.SimpleName
 import com.github.javaparser.ast.expr.TypePatternExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.BlockStmt
@@ -783,6 +788,125 @@ internal object Forge1192RegistryReadContext {
                 nullCheck(parent.left, BinaryExpr.Operator.NOT_EQUALS) && (statement as? IfStmt)?.condition === parent
             else -> false
         }
+    }
+
+    // Registry#getHolder and #getRandom now return Optional<Holder<T>>,
+    // not Optional<Holder.Reference<T>>. getHolderOrThrow changes in the
+    // same way. A successful compile need not preserve overload selection.
+    private val holderLookups = setOf("getHolder", "getRandom", "getHolderOrThrow")
+
+    private fun outer(node: Expression): Expression {
+        var current = node
+        while (true) current = current.parentNode.orElse(null) as? EnclosedExpr ?: return current
+    }
+
+    private fun nextCall(node: Expression): MethodCallExpr? {
+        val receiver = outer(node)
+        val call = receiver.parentNode.orElse(null) as? MethodCallExpr ?: return null
+        return call.takeIf { it.scope.orElse(null) === receiver && it.typeArguments.isEmpty }
+    }
+
+    // These two projections have identical result types on both owners.
+    // Never cast the holder or infer that a project callback is type-blind.
+    private fun projection(node: Expression): Boolean {
+        val call = nextCall(node) ?: return false
+        return call.arguments.isEmpty() && (call.nameAsString == "tags" || call.nameAsString == "value")
+    }
+
+    private fun projectedCallback(call: MethodCallExpr): Boolean {
+        val consumer = call.arguments.singleOrNull() as? LambdaExpr ?: return false
+        val arg = consumer.parameters.singleOrNull() ?: return false
+        if (!arg.type.isUnknownType || arg.isVarArgs || arg.annotations.isNotEmpty()) return false
+        val uses = consumer.body.findAll(SimpleName::class.java).filter { it.identifier == arg.nameAsString }
+        return uses.isNotEmpty() && uses.all {
+            val ref = it.parentNode.orElse(null) as? NameExpr
+            ref != null && projection(ref)
+        }
+    }
+
+    private fun discarded(call: MethodCallExpr, fields: List<FieldAccessExpr>): Boolean {
+        val stmt = call.parentNode.orElse(null) as? ExpressionStmt ?: return false
+        // An expression lambda is also represented by ExpressionStmt. Its
+        // result is discarded only for a proven void callback such as
+        // registry.getResourceKey(value).ifPresent(key -> ...).
+        val lambda = stmt.parentNode.orElse(null) as? LambdaExpr ?: return true
+        val accept = lambda.parentNode.orElse(null) as? MethodCallExpr ?: return false
+        val optional = accept.scope.orElse(null) as? MethodCallExpr ?: return false
+        return accept.nameAsString == "ifPresent" && accept.typeArguments.isEmpty &&
+            accept.arguments.singleOrNull() === lambda && optional.nameAsString == "getResourceKey" &&
+            optional.arguments.size == 1 && optional.typeArguments.isEmpty &&
+            fields.any { optional.scope.orElse(null) === it }
+    }
+
+    private fun stableResult(call: MethodCallExpr, fields: List<FieldAccessExpr>): Boolean {
+        if (call.arguments.size != 1 || call.typeArguments.isPresent) return false
+        if (discarded(call, fields)) return true
+        if (call.nameAsString == "getHolderOrThrow") return projection(call)
+        val use = nextCall(call) ?: return false
+        return when (use.nameAsString) {
+            "isPresent", "isEmpty" -> use.arguments.isEmpty()
+            "ifPresent" -> projectedCallback(use)
+            "get", "orElseThrow" -> use.arguments.isEmpty() && projection(use)
+            else -> false
+        }
+    }
+
+    // Track possible carriers within this unit. Aliases, wrappers and
+    // conditional receivers are reasons to stop, never additional proof.
+    // A same-spelled method on a separate project receiver is not a read.
+    fun holderConflict(unit: CompilationUnit, fields: List<FieldAccessExpr>, imported: Boolean): Node? {
+        val calls = unit.findAll(MethodCallExpr::class.java).filter {
+            it.nameAsString.filterNot(Character::isIdentifierIgnorable) in holderLookups
+        }
+        val refs = unit.findAll(MethodReferenceExpr::class.java).filter {
+            it.identifier.filterNot(Character::isIdentifierIgnorable) in holderLookups
+        }
+        if (calls.isEmpty() && refs.isEmpty()) return null
+        // JavaParser also represents the *value* receiver of FIELD::method
+        // as a TypeExpr. A qualified spelling may have no import and no
+        // FieldAccessExpr anywhere in the file.
+        for (ref in refs) {
+            val parsed = (ref.scope as? TypeExpr)?.type as? ClassOrInterfaceType ?: continue
+            val owner = parsed.scope.orElse(null)?.nameWithScope ?: continue
+            if (owner == BUILT_INS || imported && owner == "BuiltInRegistries") return ref
+        }
+        if (fields.isEmpty()) return null
+        if (unit.findAll(SimpleName::class.java).any { it.identifier.any(Character::isIdentifierIgnorable) })
+            return fields.firstOrNull()
+        val aliases = mutableMapOf<String, FieldAccessExpr>()
+        fun carrier(expr: Expression): FieldAccessExpr? = when (expr) {
+            is NameExpr -> aliases[expr.nameAsString]
+            is TypeExpr -> (expr.type as? ClassOrInterfaceType)?.let { aliases[it.nameAsString] }
+            is FieldAccessExpr -> fields.firstOrNull { it === expr } ?: aliases[expr.nameAsString]
+            is EnclosedExpr -> carrier(expr.inner)
+            is CastExpr -> carrier(expr.expression)
+            is ConditionalExpr -> carrier(expr.thenExpr) ?: carrier(expr.elseExpr)
+            is AssignExpr -> carrier(expr.value)
+            is MethodCallExpr -> expr.arguments.firstNotNullOfOrNull { carrier(it) }
+            else -> null
+        }
+        val definitions = unit.findAll(VariableDeclarator::class.java).mapNotNull { variable ->
+            variable.initializer.orElse(null)?.let { variable.nameAsString to it }
+        } + unit.findAll(AssignExpr::class.java).mapNotNull { assignment ->
+            when (val target = assignment.target) {
+                is NameExpr -> target.nameAsString
+                is FieldAccessExpr -> target.nameAsString
+                else -> null
+            }?.let { it to assignment.value }
+        }
+        do {
+            val previous = aliases.size
+            for ((name, value) in definitions) {
+                if (name !in aliases) aliases[name] = carrier(value) ?: continue
+            }
+        } while (aliases.size != previous)
+        for (ref in refs) carrier(ref.scope)?.let { return it }
+        for (call in calls) {
+            val receiver = call.scope.orElse(null) ?: continue
+            val field = carrier(receiver) ?: continue
+            if (outer(field) !== receiver || !stableResult(call, fields)) return field
+        }
+        return null
     }
 
     fun prove(unit: CompilationUnit, field: FieldAccessExpr): Set<String>? {
