@@ -1274,4 +1274,165 @@ class Forge1192BlockPosContainingTest {
             |        public BlockPos key()""".trimMargin())
         checkSurvey(mixed(survey), mixed(surveyOut), pending = true)
     }
+
+    private val itemSource = """
+        package example;
+        import net.minecraft.core.*;
+        import net.minecraft.world.item.BlockItem;
+        import net.minecraft.world.level.block.Block;
+        public final class Guide extends BlockItem {
+            public Guide(Block block, Properties properties) { super(block, properties); }
+            public int sample(double a, double b, double c) {
+                var cell = BlockPos.containing(a, b, c);
+                return cell.getY();
+            }
+        }
+    """.trimIndent()
+
+    private val itemHelper = """
+        |    private static BlockPos modporterFloorCoordinates(double x, double y, double z) {
+        |        return new BlockPos(x, y, z);
+        |    }
+    """.trimMargin()
+
+    private fun convertedItem(source: String) =
+        source.dropLast(1).replace("BlockPos.containing", "modporterFloorCoordinates") + itemHelper + "\n}"
+
+    private fun checkItem(source: String, target: String? = null, count: Int = 1, refusals: Int = 0) {
+        val file = project.resolve("src/main/java/example/Guide.java")
+        file.parent.createDirectories()
+        file.writeText(source)
+        val preview = rule.analyze(project)
+        assertEquals(source, file.readText())
+        assertEquals(preview, rule.apply(project))
+        assertTrue(preview.errors.isEmpty() && preview.skipped.isEmpty())
+        assertEquals(refusals, preview.refusals.size)
+        assertEquals(if (target == null) 0 else count, preview.changes.size)
+        assertEquals(target ?: source, file.readText())
+    }
+
+    @Test fun instanceLocalKeepsTheFactoryDoubleContextAndIsIdempotent() {
+        checkItem(itemSource, convertedItem(itemSource))
+        val repeat = rule.apply(project)
+        assertTrue(repeat.changes.isEmpty() && repeat.refusals.isEmpty())
+    }
+
+    @Test fun neighboringContextAndPhysicsStarsKeepOneClassLocalBridge() {
+        nested()
+        val text = itemSource.replace("core.*;", """
+            |core.*;
+            |import net.minecraft.world.item.context.*;
+            |import net.minecraft.world.phys.*;
+        """.trimMargin()).replace("return cell.getY();", """
+            |var upper = BlockPos.containing(Math.nextDown(a), b + 1, c);
+            |        return upper.getY() - cell.getY();
+        """.trimMargin())
+        checkItem(text, convertedItem(text), count = 2)
+    }
+
+    @Test fun itemOverrideMayUseLocalsWithoutEnteringItsSiblingClass() {
+        nested()
+        val text = itemSource.substringBefore("    public int sample") + """
+            |    @Override public net.minecraft.world.InteractionResult useOn(net.minecraft.world.item.context.UseOnContext ctx) {
+            |        var p = ctx.getClickLocation();
+            |        var cell = BlockPos.containing(p.x, p.y, p.z);
+            |        return net.minecraft.world.InteractionResult.PASS;
+            |    }
+            |    private static final class Other extends java.util.ArrayList<String> {}
+            |}
+        """.trimMargin()
+        checkItem(text, convertedItem(text))
+    }
+
+    @Test fun itemMixedAndBoxedArgumentsDoNotResolveAnIntegerOverload() {
+        val text = itemSource.replace("double a, double b, double c", "Integer a, Byte b, Short c")
+        checkItem(text, convertedItem(text))
+    }
+
+    @Test fun itemExplicitIntegerLiteralsAndCommentsKeepTheirExactLineEndings() {
+        nested()
+        val text = itemSource.replace("core.*", "core.BlockPos").replace("(a, b, c)", "(1, /* axis */ 2, -3)")
+        checkItem(text.replace("\n", "\r\n"), convertedItem(text).replace("\n", "\r\n"))
+    }
+
+    @Test fun itemArgumentReadsAreNotCopiedOrMovedIntoTheConstructor() {
+        val text = itemSource.replace("public int sample", "private double read(int i) { return i; }\n    public int sample")
+            .replace("(a, b, c)", "(read(1), read(2), read(3))")
+        checkItem(text, convertedItem(text))
+    }
+
+    @Test fun itemConstructorAndDeferredSupplierAreOutsideTheInstanceLocalProof() {
+        checkItem(itemSource.replace("super(block, properties);",
+            "super(block, properties); var p = BlockPos.containing(1, 2, 3);")
+            .replace("var cell =", "java.util.function.Supplier<BlockPos> cell = () ->")
+            .replace("cell.getY()", "cell.get().getY()"))
+    }
+
+    @Test fun extraItemContractMayIntroduceAnInheritedValue() {
+        checkItem(itemSource.replace("extends BlockItem", "extends BlockItem implements java.io.Serializable"))
+    }
+
+    @Test fun itemClassMustNotStandForAnUnknownIndirectOwner() {
+        checkItem(itemSource.replace("net.minecraft.world.item.BlockItem", "other.BlockItem"))
+    }
+
+    @Test fun itemMemberCanRebindTheCoordinateReceiver() {
+        checkItem(itemSource.replace("public int sample", """
+            |interface Points { BlockPos containing(double a, double b, double c); }
+            |    private Points BlockPos;
+            |    public int sample
+        """.trimMargin()))
+    }
+
+    @Test fun itemOwnerCensusRejectsSameFqnParentInAnExtraRoot() {
+        extra("package net.minecraft.world.item; class Item {}")
+        checkItem(itemSource)
+    }
+
+    @Test fun itemOwnerCensusIncludesForgeInjectedContracts() {
+        extra("package net.minecraftforge.common.extensions; interface IForgeItem {}")
+        checkItem(itemSource)
+    }
+
+    @Test fun itemOwnerCensusIncludesVersionSpecificContracts() {
+        extra("package net.minecraft.world.flag; interface FeatureElement {}")
+        checkItem(itemSource)
+    }
+
+    @Test fun itemContextStarCanHaveACompetingTypeInAnotherSourceRoot() {
+        extra("package net.minecraft.world.item.context; class BlockPos {}")
+        checkItem(itemSource.replace("core.*;", "core.*;\nimport net.minecraft.world.item.context.*;"))
+    }
+
+    @Test fun staticItemUseDoesNotInheritTheInstanceProof() {
+        checkItem(itemSource.replace("public int sample", "public static int sample"))
+    }
+
+    @Test fun nestedClassDoesNotBorrowItsOuterItemBinding() {
+        checkItem(itemSource.replace("public int sample", "static class Scope {\n    public int sample") + "\n}")
+    }
+
+    @Test fun unverifiedStarCannotResolveItemCoordinateType() {
+        checkItem(itemSource.replace("core.*;", "core.*;\nimport other.*;"))
+    }
+
+    @Test fun itemHelperCollisionKeepsTheNestedGraphRefusal() {
+        nested()
+        val text = itemSource.replace("core.*", "core.BlockPos").dropLast(1) + itemHelper + "\n}"
+        checkItem(text, refusals = 1)
+    }
+
+    @Test fun conditionalLocalInItemKeepsTheOriginalDiagnostic() {
+        nested()
+        val text = itemSource.replace("core.*", "core.BlockPos").replace("var cell", "if (a > b) { var cell")
+            .replace("return cell.getY();", "return cell.getY(); } return -1;")
+        checkItem(text, refusals = 1)
+    }
+
+    @Test fun itemProofNeverConsumesUnrelatedPositionCallsInTheSameMethod() {
+        nested()
+        val other = "var other = BlockPos.containing(new net.minecraft.world.phys.Vec3(a, b, c));"
+        fun mixed(s: String) = s.replace("return cell.getY();", "$other\n        return cell.getY();")
+        checkItem(mixed(itemSource), mixed(convertedItem(itemSource)), refusals = 1)
+    }
 }
