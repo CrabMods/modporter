@@ -22,6 +22,9 @@ import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.expr.TypePatternExpr
 import com.github.javaparser.ast.expr.UnaryExpr
+import com.github.javaparser.ast.expr.VariableDeclarationExpr
+import com.github.javaparser.ast.stmt.BlockStmt
+import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.type.TypeParameter
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
@@ -160,6 +163,58 @@ internal object Forge1192BlockPosContaining : Pass {
         }
     }
 
+    // In a Forge subscriber, do not add methods to an event handler's
+    // declaring class. A stand-alone local is its own evaluation boundary:
+    // complete this one native read in place before the constructor's NEW.
+    private fun subscriberEyeStatement(
+        root: Path, unit: CompilationUnit, method: MethodDeclaration?, call: MethodCallExpr,
+        names: Set<String>, before: String,
+    ): ExpressionStmt? {
+        val host = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
+        if (method == null || method.parentNode.orElse(null) !== host || !method.isStatic ||
+            method.annotations.isNotEmpty() || method.typeParameters.isNotEmpty() ||
+            host.isInterface || host.extendedTypes.isNotEmpty() || host.implementedTypes.isNotEmpty() ||
+            host.typeParameters.isNotEmpty() || unit.imports.any { it.isAsterisk || it.isStatic } ||
+            "modporterPositionValue" in before) return null
+        val mod = "net.minecraftforge.fml.common.Mod"
+        val subscribe = "net.minecraftforge.eventbus.api.SubscribeEvent"
+        val marker = host.annotations.singleOrNull() ?: return null
+        if (marker.nameAsString != "Mod.EventBusSubscriber" || "Mod" in names ||
+            !exactlyImported(unit, mod)) return null
+        for (annotation in unit.findAll(AnnotationExpr::class.java)) {
+            if (annotation === marker) continue
+            val listener = annotation.parentNode.orElse(null) as? MethodDeclaration ?: return null
+            if (listener.parentNode.orElse(null) !== host || !listener.isStatic ||
+                annotation.nameAsString != "SubscribeEvent" || !annotation.isMarkerAnnotationExpr ||
+                "SubscribeEvent" in names || !exactlyImported(unit, subscribe)) return null
+        }
+
+        // Only an unshadowed exact Entity-family parameter and the zero-arg
+        // final getter. Do not infer an overload, an alias or a field receiver.
+        val get = call.arguments.singleOrNull() as? MethodCallExpr ?: return null
+        if (get.nameAsString != "getEyePosition" || get.typeArguments.isPresent ||
+            get.arguments.isNotEmpty()) return null
+        val receiver = get.scope.orElse(null) as? NameExpr ?: return null
+        val value = method.parameters.singleOrNull { it.nameAsString == receiver.nameAsString } ?: return null
+        if (value.isVarArgs || !value.type.isClassOrInterfaceType) return null
+        val type = value.type.asClassOrInterfaceType()
+        val receivers = setOf(entity, "net.minecraft.world.entity.LivingEntity",
+            "net.minecraft.world.entity.player.Player", "net.minecraft.server.level.ServerPlayer")
+        if (type.typeArguments.isPresent || type.nameAsString in names ||
+            receivers.none { it == type.nameWithScope ||
+                (it.substringAfterLast('.') == type.nameWithScope && exactlyImported(unit, it)) }) return null
+
+        val local = call.parentNode.orElse(null) as? VariableDeclarator ?: return null
+        val declaration = local.parentNode.orElse(null) as? VariableDeclarationExpr ?: return null
+        val statement = declaration.parentNode.orElse(null) as? ExpressionStmt ?: return null
+        if (local.initializer.orElse(null) !== call || local.type.asString() != "BlockPos" ||
+            declaration.variables.size != 1 || declaration.annotations.isNotEmpty() ||
+            statement.parentNode.orElse(null) !is BlockStmt) return null
+        return statement.takeIf {
+            Forge1192NativeOwnerCensus.conflict(root, receivers + setOf(vector, mod, subscribe)) == null
+        }
+    }
+
     private fun run(projectDir: Path, write: Boolean): PassResult {
         val source = projectDir.resolve("src/main/java")
         val none = PassResult(name, emptyList())
@@ -220,6 +275,7 @@ internal object Forge1192BlockPosContaining : Pass {
 
                 val type = directEntity(unit, names, before)
                 var bridge: ClassOrInterfaceDeclaration? = null
+                var positionReads = 0
                 var positionOwner: ClassOrInterfaceDeclaration? = null
                 val edits = mutableListOf<Edit>()
                 for (call in unit.findAll(MethodCallExpr::class.java)) {
@@ -237,6 +293,7 @@ internal object Forge1192BlockPosContaining : Pass {
                     if (start >= end || before.substring(start, end) != "BlockPos.containing") continue
                     val line = call.name.begin.orElse(null)?.line ?: return fail()
                     var viaPosition = false
+                    var captured: String? = null
                     if (call.arguments.size == 1) {
                         if (!safeQualifiedName) continue
                         val conflict = positionConflict
@@ -264,13 +321,25 @@ internal object Forge1192BlockPosContaining : Pass {
                             }
                             val host = directBridgeOwner(unit, method, before, positionHelper,
                                 allowParticleGetter = particleGetter && particleParentsClear == true)
-                            if (host == null) {
-                                unbound += RuleRefusal(id, file, line,
-                                    "Cannot preserve Position invocation context in this scope")
-                                continue
+                            if (host != null) {
+                                positionOwner = host
+                                viaPosition = true
+                            } else {
+                                val statement = subscriberEyeStatement(projectDir, unit, method, call, names, before)
+                                val at = statement?.let { offsets(it)?.first }
+                                val indent = at?.let { before.substring(before.lastIndexOf('\n', it - 1) + 1, it) }
+                                if (at == null || indent == null || indent.any { it != ' ' && it != '\t' }) {
+                                    unbound += RuleRefusal(id, file, line,
+                                        "Cannot preserve Position invocation context in this scope")
+                                    continue
+                                }
+                                val eol = if ("\r\n" in before) "\r\n" else "\n"
+                                val read = before.substring(argStart, argEnd)
+                                val slot = "modporterPositionValue${++positionReads}"
+                                edits += Edit(at, at, "$position $slot = $read;$eol$indent")
+                                edits += Edit(argStart, argEnd, slot)
+                                captured = slot
                             }
-                            positionOwner = host
-                            viaPosition = true
                         } else if (parameter != position) {
                             // Select Position, never the overload reading Vec3 fields.
                             edits += Edit(argStart, argStart, "($position) (")
@@ -304,6 +373,7 @@ internal object Forge1192BlockPosContaining : Pass {
                         if (call.arguments.size == 1) "BlockPos.containing(Position)" else "BlockPos.containing(x, y, z)",
                         when {
                             viaPosition -> "$positionHelper(value)"
+                            captured != null -> "new BlockPos($captured)"
                             bridged -> "$helper(x, y, z)"
                             parameter == position -> "new BlockPos(value)"
                             call.arguments.size == 1 -> "new BlockPos((Position) value)"

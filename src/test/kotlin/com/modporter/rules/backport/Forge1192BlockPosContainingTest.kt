@@ -808,4 +808,152 @@ class Forge1192BlockPosContainingTest {
         assertContains(f.readText(), "BlockPos open = BlockPos.containing(this.x++, 1, 2);")
         assertContains(f.readText(), "BlockPos mark = modporterFloorCoordinates(this.x, this.y, this.z);")
     }
+
+    private val listener = """
+        package example;
+        import net.minecraft.server.level.ServerPlayer;
+        import net.minecraft.core.BlockPos;
+        import net.minecraftforge.fml.common.Mod;
+        import net.minecraftforge.eventbus.api.SubscribeEvent;
+        import net.minecraftforge.eventbus.api.Event;
+        @Mod.EventBusSubscriber(modid = Ledger.ID)
+        class Ledger {
+            static final String ID = "ledger";
+            @SubscribeEvent public static void handle(Event event) {}
+            private static BlockPos sample(ServerPlayer player) {
+                BlockPos mark = BlockPos.containing(player.getEyePosition());
+                return mark;
+            }
+        }
+    """.trimIndent()
+
+    private val pointRead = "player.getEyePosition()"
+    private val cellRead = "BlockPos.containing($pointRead)"
+    private val sampleLine = "BlockPos mark = $cellRead;"
+    private val saved = "net.minecraft.core.Position modporterPositionValue1 = $pointRead;"
+    private val rebuilt = "BlockPos mark = new BlockPos(modporterPositionValue1);"
+    private val sampleOut = listener.replace(sampleLine, "$saved\n        $rebuilt")
+
+    private fun eyeCheck(before: String, after: String? = null, expected: Int = 1) {
+        val path = add("Ledger", before)
+        val preview = rule.analyze(project)
+        assertEquals(before, path.readText())
+        assertEquals(preview, rule.apply(project))
+        assertTrue(preview.errors.isEmpty() && preview.skipped.isEmpty())
+        if (after == null) {
+            assertTrue(preview.changes.isEmpty(), before)
+            assertEquals("forge1192-blockpos-containing", preview.refusals.single().ruleId)
+            assertEquals(before, path.readText())
+        } else {
+            assertEquals(expected, preview.changeCount)
+            assertTrue(preview.refusals.isEmpty())
+            assertEquals(after, path.readText())
+            assertEquals(0, rule.apply(project).changeCount)
+            assertEquals(after, path.readText())
+        }
+    }
+
+    @Test fun completeCurrentEyeReadBeforeFirstBlockPosUseWithoutAddingListenerMethods() =
+        eyeCheck(listener, sampleOut)
+
+    @Test fun preserveScopeOfAnEarlyReturnAndAnInnerBlock() {
+        val prefix = "if (player == null) return null;\n        {\n            "
+        val before = listener.replace(sampleLine, prefix + sampleLine)
+            .replace("return mark;", "    return mark;\n        }")
+        eyeCheck(before, before.replace(sampleLine, "$saved\n            $rebuilt"))
+    }
+
+    @Test fun preserveDeclarationAndSpacingWithoutMovingTheOuterComments() {
+        val get = "player /* eyes */ .getEyePosition()"
+        val before = listener.replace(sampleLine, "final BlockPos mark = BlockPos.containing(/* pos */ $get /* once */);")
+        val replacement = saved.replace(pointRead, get) +
+            "\n        final BlockPos mark = new BlockPos(/* pos */ modporterPositionValue1 /* once */);"
+        eyeCheck(before, listener.replace(sampleLine, replacement))
+    }
+
+    @Test fun multipleEyeReadsStayOnSeparateStatements() {
+        val second = sampleLine.replace("mark", "next")
+        val before = listener.replace(sampleLine, "$sampleLine\n        $second")
+        val index = "modporterPositionValue1"
+        val next = "$saved\n        $rebuilt".replace(index, "modporterPositionValue2").replace("mark", "next")
+        eyeCheck(before, sampleOut.replace(rebuilt, "$rebuilt\n        $next"), 2)
+    }
+
+    @Test fun supportTheClosedNativeEyeReceiverChainOnly() {
+        for (owner in listOf("net.minecraft.world.entity.Entity", "net.minecraft.world.entity.LivingEntity",
+            "net.minecraft.world.entity.player.Player")) {
+            fun update(value: String) = value.replace("net.minecraft.server.level.ServerPlayer", owner)
+                .replace("ServerPlayer player", owner.substringAfterLast('.') + " player")
+            eyeCheck(update(listener), update(sampleOut))
+        }
+    }
+
+    @Test fun noRebindingOrBroaderPermissionForOtherArguments() {
+        for (bad in listOf("other.getEyePosition()", "player.getEyePosition(1F)", "player.position()",
+            "player.<Object>getEyePosition()", "pick(player)", "(player.getEyePosition())", "this.player.getEyePosition()"))
+            eyeCheck(listener.replace(pointRead, bad))
+        eyeCheck(listener.replace("ServerPlayer player", "ServerPlayer... player"))
+    }
+
+    @Test fun doNotCrossConditionalOrDeclaratorBoundaries() {
+        for (bad in listOf("BlockPos a = null, mark = $cellRead;", "var mark = $cellRead;",
+            "BlockPos mark = player == null ? null : $cellRead;",
+            "BlockPos mark = null; mark = $cellRead;",
+            "java.util.function.Supplier<BlockPos> p = () -> $cellRead; BlockPos mark = p.get();",
+            "for (BlockPos mark = $cellRead; player != null;) break;"))
+            eyeCheck(listener.replace(sampleLine, bad))
+    }
+
+    @Test fun noInsertionOverAnEarlierTokenOnTheSameLine() {
+        eyeCheck(listener.replace(sampleLine, "int a = 1; $sampleLine"))
+        eyeCheck(listener.replace(sampleLine, "/* guard */ $sampleLine"))
+    }
+
+    @Test fun generatedLocalMustBeFreshEvenAgainstASeparateBranch() {
+        eyeCheck(listener.replace(sampleLine, "$sampleLine\n        if (player != null) { int modporterPositionValue1 = 1; }"))
+        eyeCheck(listener.replace("class Ledger {", "class Ledger { int modporterPositionValue2;"))
+    }
+
+    @Test fun requireTheExactNativeSubscriptionOwnerAndNoOtherAnnotation() {
+        for (bad in listOf(listener.replace("fml.common.Mod", "fml.common.Other"),
+            listener.replace("eventbus.api.SubscribeEvent", "eventbus.api.Peer"),
+            listener.replace("public static void handle", "public void handle"),
+            listener.replace("@SubscribeEvent", "@Deprecated"),
+            listener.replace("class Ledger {", "@Deprecated class Ledger {"),
+            listener.replace("class Ledger {", "class Ledger<T> {"),
+            listener.replace("private static BlockPos sample", "private BlockPos sample")))
+            eyeCheck(bad)
+    }
+
+    @Test fun aSecondaryRootCannotRedefineTheGetterChainOrMarker() {
+        for (owner in listOf("net.minecraft.world.entity.Entity", "net.minecraft.world.entity.LivingEntity",
+            "net.minecraft.world.entity.player.Player", "net.minecraft.server.level.ServerPlayer", "net.minecraft.world.phys.Vec3",
+            "net.minecraftforge.fml.common.Mod", "net.minecraftforge.eventbus.api.SubscribeEvent")) {
+            val peer = "package " + owner.substringBeforeLast('.') + "; class " + owner.substringAfterLast('.') + " {}"
+            val f = extra(peer)
+            eyeCheck(listener)
+            assertEquals(peer, f.readText())
+        }
+    }
+
+    @Test fun unrelatedPackageSpellingStillAllowsTheNativeReceiver() {
+        val f = extra("package nearby; class ServerPlayer {}")
+        eyeCheck(listener, sampleOut)
+        assertEquals("package nearby; class ServerPlayer {}", f.readText())
+    }
+
+    @Test fun noExtraApprovalForADifferentPositionReadOrForTriples() {
+        eyeCheck(listener.replace(pointRead, "player.getX(), player.getY(), player.getZ()"))
+        eyeCheck(listener.replace(pointRead, "other()"))
+    }
+
+    @Test fun preserveTheUnclaimedPositionWhileReportingOneDirectProjection() {
+        val other = "return BlockPos.containing(player.getEyePosition(0.5F));"
+        val file = add("Ledger", listener.replace("return mark;", other))
+        val dry = rule.analyze(project)
+        assertEquals(1, dry.changeCount)
+        assertEquals("forge1192-blockpos-containing", dry.refusals.single().ruleId)
+        assertEquals(dry, rule.apply(project))
+        assertEquals(sampleOut.replace("return mark;", other), file.readText())
+    }
 }
