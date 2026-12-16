@@ -34,6 +34,7 @@ import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.ThisExpr
+import com.github.javaparser.ast.expr.TypeExpr
 import com.github.javaparser.ast.expr.TypePatternExpr
 import com.github.javaparser.ast.expr.UnaryExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
@@ -123,7 +124,7 @@ internal object Forge1192EntityLevelAccess : Pass {
     private fun anonymousBoundary(node: Node): Boolean =
         node is EnumConstantDeclaration || node is ObjectCreationExpr && node.anonymousClassBody.isPresent
 
-    private fun lexicalCallable(call: MethodCallExpr): CallableDeclaration<*>? {
+    private fun lexicalCallable(call: Node): CallableDeclaration<*>? {
         var node = call.parentNode.orElse(null)
         while (node != null && node !is CallableDeclaration<*>) {
             if (node is TypeDeclaration<*> || anonymousBoundary(node)) return null
@@ -132,7 +133,7 @@ internal object Forge1192EntityLevelAccess : Pass {
         return node as? CallableDeclaration<*>
     }
 
-    private fun lexicalType(name: String, call: MethodCallExpr): Type? {
+    private fun lexicalType(name: String, call: Node): Type? {
         val method = lexicalCallable(call) ?: return null
         // Owner and lexical scope are not guessed. Narrow ServerPlayer flow is proved separately.
         if (method.findAll(TypePatternExpr::class.java).any { it.nameAsString == name }) return null
@@ -328,6 +329,77 @@ internal object Forge1192EntityLevelAccess : Pass {
         val scopes = (stars + pkg + "java.lang").mapTo(linkedSetOf()) { "$it.LivingEntity" } + PLAYER
         if (Forge1192NativeOwnerCensus.conflict(root, scopes) != null) return null
         return scopes
+    }
+
+    private const val INFERRED_READ =
+        "An inferred Entity world read needs a direct, player-excluding guard outside mixins"
+    private const val INFERRED_REFERENCE =
+        "An inferred Entity method reference cannot prove the world accessor dispatch"
+
+    // An explicit cast gives a var local its exact compile-time type. Do
+    // not extend that to a method result, a field, a conditional or an
+    // arbitrary expression on the right-hand side of the declaration.
+    private fun castAlias(
+        site: Node, receiver: Expression, unit: CompilationUnit, shadows: Set<String>,
+    ): String? {
+        // JavaParser can attach a functional-interface cast to the
+        // scope of "(Fn) (alias)::level". In contrast the scope of
+        // "((Other) (alias))::level" is itself enclosed: that cast
+        // really changes the receiver type and must stay opaque.
+        val value = if (site is MethodReferenceExpr && receiver is CastExpr &&
+            receiver.expression is EnclosedExpr) receiver.expression else receiver
+        val name = when (val scope = unwrap(value)) {
+            is NameExpr -> scope.nameAsString
+            // JavaParser also uses TypeExpr for a simple bound reference.
+            is TypeExpr -> (scope.type as? ClassOrInterfaceType)?.takeIf {
+                site is MethodReferenceExpr && it.scope.isEmpty && it.typeArguments.isEmpty && it.annotations.isEmpty()
+            }?.nameAsString
+            else -> null
+        } ?: return null
+        val binding = lexicalType(name, site)?.takeIf { it.isVarType } ?: return null
+        val local = binding.parentNode.orElse(null) as? VariableDeclarator ?: return null
+        val cast = unwrap(local.initializer.orElse(null) ?: return null) as? CastExpr ?: return null
+        return nativeOwner(cast.type, unit, shadows, setOf(ENTITY, LIVING_ENTITY))
+    }
+
+    // An Entity can be a ServerPlayer. Its old getter has an extra bridge
+    // and a narrowing cast. Require the *same local* to exclude every
+    // Player on this path. Keep all calls virtual, replacing only the
+    // member token. An earlier check of a same-named field is no proof.
+    private fun guardedAlias(
+        call: MethodCallExpr, unit: CompilationUnit, shadows: Set<String>,
+    ): Boolean {
+        if ("Player" in shadows || !singleType(unit, PLAYER) ||
+            unit.imports.any { it.isStatic || it.isAsterisk } ||
+            call.findAncestor(LambdaExpr::class.java).isPresent) return false
+        val host = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
+        if (host.isInterface || host.extendedTypes.isNotEmpty() || host.implementedTypes.isNotEmpty() ||
+            host.typeParameters.isNotEmpty() || unit.findAll(TypeDeclaration::class.java).size != 1) return false
+        val method = lexicalCallable(call) as? MethodDeclaration ?: return false
+        if (method.parentNode.orElse(null) !== host || !method.isStatic || method.typeParameters.isNotEmpty()) return false
+        val name = (unwrap(call.scope.orElse(null) ?: return false) as? NameExpr)?.nameAsString ?: return false
+        val local = lexicalType(name, call)?.parentNode?.orElse(null) as? VariableDeclarator ?: return false
+        val declaration = localStatement(local) ?: return false
+        val body = method.body.orElse(null) ?: return false
+        if (declaration.parentNode.orElse(null) !== body ||
+            method.findAll(AssignExpr::class.java).any {
+                (unwrap(it.target) as? NameExpr)?.nameAsString == name
+            }) return false
+
+        val index = body.statements.indexOfFirst { it === declaration }
+        if (index < 0) return false
+        for (i in index + 1 until body.statements.size) {
+            val guard = body.statements[i] as? IfStmt ?: continue
+            if (guard.elseStmt.isPresent) continue
+            val condition = unwrap(guard.condition)
+            val inverted = condition is UnaryExpr && condition.operator == UnaryExpr.Operator.LOGICAL_COMPLEMENT
+            val test = if (inverted) unwrap((condition as UnaryExpr).expression) else condition
+            if (test !is InstanceOfExpr || test.pattern.isPresent || test.type.asString() != "Player" ||
+                (unwrap(test.expression) as? NameExpr)?.nameAsString != name) continue
+            if (inverted && isWithin(call, guard.thenStmt)) return true
+            if (!inverted && exitsWithReturn(guard.thenStmt) && precedesInBlock(guard, call)) return true
+        }
+        return false
     }
 
     private fun nativePackageRootIsClear(unit: CompilationUnit, shadows: Set<String>): Boolean =
@@ -1222,6 +1294,31 @@ internal object Forge1192EntityLevelAccess : Pass {
             val handler = if (mixin && !closedHelper) closedHeadReceiver(unit, shadows) else null
             val edits = mutableListOf<Edit>()
             val calls = unit.findAll(MethodCallExpr::class.java)
+            // Reject a deferred read before planning any edits in this
+            // unit. A Mixin cast through Object is a lexical type witness,
+            // never a proof that a virtual accessor or remap is safe.
+            val aliases = java.util.IdentityHashMap<MethodCallExpr, String>()
+            if ("var" in before) {
+                for (ref in unit.findAll(MethodReferenceExpr::class.java)) {
+                    if (ref.identifier != "level" || castAlias(ref, ref.scope, unit, shadows) == null) continue
+                    val line = ref.begin.orElse(null)?.line ?: return fail()
+                    refusals += RuleRefusal(ID, path, line, INFERRED_REFERENCE)
+                    continue@candidate
+                }
+                for (call in calls) {
+                    if (call.nameAsString != "level" || call.arguments.isNotEmpty() || call.typeArguments.isPresent) continue
+                    val receiver = call.scope.orElse(null) ?: continue
+                    val cast = castAlias(call, receiver, unit, shadows) ?: continue
+                    if (mixin || conventional == null || "\\u" in before || before.any(Character::isIdentifierIgnorable) ||
+                        !guardedAlias(call, unit, shadows)) {
+                        val line = call.name.begin.orElse(null)?.line ?: return fail()
+                        refusals += RuleRefusal(ID, path, line, if (mixin)
+                            "World access inside a mixin requires its own remapping proof" else INFERRED_READ)
+                        continue@candidate
+                    }
+                    aliases[call] = cast
+                }
+            }
             val living = if (conventional != null && !mixin && "LivingEntity" in before &&
                 "\\u" !in before && before.none(Character::isIdentifierIgnorable))
                 guardedLivingScopes(projectDir, unit, shadows, calls) else null
@@ -1272,7 +1369,7 @@ internal object Forge1192EntityLevelAccess : Pass {
                 val receiver = call.scope.orElse(null)
                 val child = childReads[call]
                 val field = menu != null && menuField(call, menu) != null
-                val owner = when {
+                val owner = aliases[call] ?: when {
                     child != null -> ENTITY
                     receiver == null -> continue
                     living != null -> LIVING_ENTITY

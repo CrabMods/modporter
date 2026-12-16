@@ -14,6 +14,162 @@ class Forge1192EntityLevelAccessTest {
     @TempDir lateinit var dir: Path
     private val pass = Forge1192EntityLevelAccess
     private val entity = "net.minecraft.world.entity.Entity"
+    private val castLocal = """
+        package example;
+        import net.minecraft.world.entity.Entity;
+        import net.minecraft.world.entity.player.Player;
+        public final class Observation {
+            public static Object examine(Object incoming) {
+                var actor = (Entity) incoming;
+                if (actor instanceof Player) return null;
+                return actor.level();
+            }
+        }
+    """.trimIndent()
+
+    private fun checkLocal(text: String, changes: Int = 0, holds: Int = 0) {
+        val file = source("Observation", text)
+        val before = file.readText()
+        val dry = pass.analyze(dir)
+        assertTrue(dry.errors.isEmpty() && dry.skipped.isEmpty() && dry.fallbacks.isEmpty(), dry.toString())
+        assertEquals(changes, dry.changes.size, dry.toString())
+        assertEquals(holds, dry.refusals.size, dry.toString())
+        assertEquals(before, file.readText())
+        assertEquals(dry, pass.apply(dir))
+        assertEquals(if (changes > 0) before.replace("level()", "getLevel()") else before, file.readText())
+        if (changes > 0) assertTrue(pass.analyze(dir).changes.isEmpty())
+    }
+
+    @Test fun supportsDirectCastWithAnEarlyPlayerExit() = checkLocal(castLocal, changes = 1)
+
+    @Test fun supportsAnExplicitLivingCastAndGuard() =
+        checkLocal(castLocal.replace("Entity", "LivingEntity"), changes = 1)
+
+    @Test fun guardMayUseAStatementBlock() =
+        checkLocal(castLocal.replace("return null;", "{ return null; }"), changes = 1)
+
+    @Test fun qualifiedCastHasTheSameStaticReceiver() =
+        checkLocal(castLocal.replace("import $entity;", "").replace("(Entity)", "($entity)"), changes = 1)
+
+    @Test fun onlyAnExactNegativeBranchQualifies() {
+        val branch = castLocal.replace("if (actor instanceof Player) return null;", "")
+            .replace("return actor.level();", "if (!(actor instanceof Player)) return actor.level(); return null;")
+        checkLocal(branch, changes = 1)
+        checkLocal(branch.replace("!(actor", "(actor"), holds = 1)
+    }
+
+    @Test fun inferredReadKeepsTriviaAndOrder() = checkLocal(
+        castLocal.replace("var actor", "final var actor").replace("actor.level()", "(actor) /* world */ . level()")
+            .replace("\n", "\r\n"), changes = 1,
+    )
+
+    @Test fun guardDominatesRepeatedCalls() = checkLocal(
+        castLocal.replace("return actor.level();", "if (actor.level() != null) return actor.level(); return null;"),
+        changes = 2,
+    )
+
+    @Test fun noTestOrWrongTestCannotExcludeAPlayer() {
+        for (bad in listOf("", "if (incoming instanceof Player) return null;",
+            "if (!(actor instanceof Player)) return null;", "if (actor == null) return null;",
+            "if (actor instanceof Player) incoming = null;",
+            "if (actor instanceof Player && incoming != null) return null;"))
+            checkLocal(castLocal.replace("if (actor instanceof Player) return null;", bad), holds = 1)
+    }
+
+    @Test fun sameNamedFieldBeforeTheDeclarationIsNotTheCastAlias() {
+        val before = castLocal.replace("public static Object", "private static Object actor; public static Object")
+            .replace("var actor = (Entity) incoming;", "")
+            .replace("return actor.level();", "var actor = (Entity) incoming; return actor.level();")
+        checkLocal(before, holds = 1)
+    }
+
+    @Test fun anyAssignmentToTheAliasRejectsTheProof() {
+        checkLocal(castLocal.replace("return actor.level();", "(actor) = null; return actor.level();"), holds = 1)
+        checkLocal(castLocal.replace("return actor.level();", "actor = (Entity) other(); return actor.level();"), holds = 1)
+    }
+
+    @Test fun rejectDeferredAccessAndEveryBoundReferenceShape() {
+        for (bad in listOf("() -> actor.level()", "actor::level", "(actor)::level"))
+            checkLocal(castLocal.replace("actor.level()", "(java.util.function.Supplier<Object>) $bad"), holds = 1)
+    }
+
+    @Test fun anUnresolvedReferenceRetainsEvenEarlierAcceptedCalls() {
+        val ref = "java.util.function.Supplier<Object> deferred = actor::level;"
+        checkLocal(castLocal.replace("return actor.level();", "if (actor.level() == null) return null; $ref return null;"),
+            holds = 1)
+    }
+
+    @Test fun rejectAnEscapingOrRemappedMixinAlias() {
+        val mixin = castLocal.replace("public final class", "import org.spongepowered.asm.mixin.Mixin; " +
+            "@Mixin(Entity.class) public abstract class")
+            .replace("public static Object examine(Object incoming)", "private Object examine()")
+            .replace("(Entity) incoming", "(Entity) (Object) this")
+        checkLocal(mixin, holds = 1)
+        checkLocal(mixin.replace("if (actor instanceof Player) return null;", ""), holds = 1)
+    }
+
+    @Test fun leaveForeignAndShadowedCastsAlone() {
+        checkLocal(castLocal.replace("import $entity;", "import other.Entity;"))
+        checkLocal(castLocal.replace("class Observation {", "class Observation { interface Entity { Object level(); }"))
+        checkLocal(castLocal.replace("static Object", "static <Entity extends Mirror> Object"))
+    }
+
+    @Test fun doNotInferTypesFromReceiverSpellingOrFactoryCalls() {
+        checkLocal(castLocal.replace("(Entity) incoming", "resolve(incoming)"))
+        checkLocal(castLocal.replace("(Entity) incoming", "(Other) incoming").replace("actor", "Entity"))
+        checkLocal(castLocal.replace("actor.level()", "actor.level(1)"))
+    }
+
+    @Test fun localMustStillBeVisibleAtItsUse() {
+        checkLocal(castLocal.replace("public static Object", "private static Other actor; public static Object")
+            .replace("var actor = (Entity) incoming;", "{ var actor = (Entity) incoming; }"))
+    }
+
+    @Test fun theGuardMustUseTheNativePlayerType() {
+        checkLocal(castLocal.replace("player.Player", "player.Other"), holds = 1)
+        checkLocal(castLocal.replace("class Observation {", "class Observation { interface Player {}"), holds = 1)
+        checkLocal(castLocal.replace("public final class", "import java.util.*; public final class"), holds = 1)
+    }
+
+    @Test fun inheritedOrNonStaticContextsRemainHeld() {
+        checkLocal(castLocal.replace("public static Object", "public Object"), holds = 1)
+        checkLocal(castLocal.replace("class Observation", "class Observation extends Parent"), holds = 1)
+        checkLocal(castLocal.replace("class Observation", "class Observation implements Marker"), holds = 1)
+    }
+
+    @Test fun anAuthoredClassMaskingTheGuardInvalidatesTheWholeGraph() {
+        val peer = dir.resolve("src/generated/java/net/minecraft/world/entity/player/Player.java")
+        peer.parent.createDirectories()
+        peer.writeText("package net.minecraft.world.entity.player; class Player {}")
+        checkLocal(castLocal, holds = 1)
+    }
+
+    @Test fun anOverrideInAnUnlistedEntityBranchStillStopsPublication() {
+        source("Override", "package example; class Override extends Cow { Object getLevel() { return null; } }")
+        checkLocal(castLocal, holds = 1)
+    }
+
+    @Test fun anOuterFunctionalCastDoesNotChangeTheBoundValue() {
+        for (ref in listOf("((actor))::level", "((actor)::level)", "(actor::level)"))
+            checkLocal(castLocal.replace("actor.level()", "(java.util.function.Supplier<Object>) $ref"), holds = 1)
+    }
+
+    @Test fun aCastInsideTheReceiverCanBindAnIndependentContract() {
+        for (ref in listOf("((Other) actor)::level", "((Other)(actor))::level", "((Other)(Object)(actor))::level")) {
+            val text = castLocal.replace("actor.level()", "(java.util.function.Supplier<Object>) $ref")
+            checkLocal(text + "\ninterface Other { Object level(); }")
+        }
+    }
+
+    @Test fun aProjectInferredLocalIsNotAnEntityThroughSpellingAlone() {
+        val text = castLocal.replace("var actor = (Entity)", "var actor = (Other)")
+            .replace("actor.level()", "(java.util.function.Supplier<Object>) (actor)::level")
+        checkLocal(text + "\ninterface Other { Object level(); }")
+    }
+
+    @Test fun aDifferentBoundMemberIsNotADeferredWorldRead() =
+        checkLocal(castLocal.replace("actor.level()", "(java.util.function.Supplier<Object>) (actor)::toString"))
+
     private val exact = """
         package example;
         import $entity;
