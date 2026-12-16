@@ -312,6 +312,12 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
         }
     }
 
+    private fun Expression.ungrouped(): Expression {
+        var node = this
+        while (node is EnclosedExpr) node = node.inner
+        return node
+    }
+
     private fun plan(src: Source, all: List<Source>, owned: (String) -> OwnedClass?,
                      arrays: MutableList<NameExpr>, registerByTab: MutableMap<String, VariableDeclarator>): Plan {
         val unit = src.body
@@ -325,6 +331,11 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
         require(method != null && method.isStatic && method.type.isVoidType &&
             method.annotations.size == 1 && method.annotations.single().nameAsString == "SubscribeEvent") {
             "Only a plain static Forge creative event subscriber is recognized"
+        }
+        // Item.Properties.tab has no equivalent subscription settings.
+        val marker = method.annotations.single()
+        require(marker is MarkerAnnotationExpr || (marker is NormalAnnotationExpr && marker.pairs.isEmpty())) {
+            "Cannot transfer explicit Forge subscriber options to a static item tab"
         }
         val owner = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration
         require(owner != null && fqn(unit, "Item") == ITEM && fqn(unit, "SubscribeEvent") == SUBSCRIBE &&
@@ -386,11 +397,14 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
         val members = linkedMapOf<String, String>()
         val categories = mutableSetOf<String>()
         while (branch != null) {
-            val cond = branch.condition as? BinaryExpr
-            val tab = cond?.right as? FieldAccessExpr
-            val lookup = cond?.left as? MethodCallExpr
+            // Ignore grouping only. Keep the original evaluation direction
+            // and require both a direct event receiver and the exact tab key.
+            val cond = branch.condition.ungrouped() as? BinaryExpr
+            val tab = cond?.right?.ungrouped() as? FieldAccessExpr
+            val lookup = cond?.left?.ungrouped() as? MethodCallExpr
+            val receiver = lookup?.scope?.orElse(null)?.ungrouped() as? NameExpr
             require(cond?.operator == BinaryExpr.Operator.EQUALS && (tab?.scope as? NameExpr)?.nameAsString == "CreativeModeTabs" &&
-                lookup?.nameAsString == "getTabKey" && lookup.scope.orElse(null)?.toString() == event && lookup.arguments.isEmpty()) {
+                lookup?.nameAsString == "getTabKey" && receiver?.nameAsString == event && lookup.arguments.isEmpty()) {
                 "Dynamic or unsupported Forge creative branch"
             }
             val tabName = requireNotNull(tab).nameAsString

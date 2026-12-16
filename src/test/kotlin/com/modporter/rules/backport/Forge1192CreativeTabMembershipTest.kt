@@ -640,4 +640,54 @@ class Forge1192CreativeTabMembershipTest {
         subscriberPeer("addon", "Mod", "public @interface Mod {}")
         acceptsTabPeer(observedShape, "public class Collection")
     }
+
+    private fun tabCondition(expression: String) =
+        observedShape.replace("event.getTabKey() == CreativeModeTabs.TOOLS_AND_UTILITIES", expression)
+
+    private fun acceptsGrouped(expression: String) =
+        acceptsTabPeer(tabCondition(expression), "stacksTo(1).tab(CreativeModeTab.TAB_TOOLS)")
+
+    @Test fun theEntireNativeKeyPredicateMayBeGrouped() =
+        acceptsGrouped("(event.getTabKey() == CreativeModeTabs.TOOLS_AND_UTILITIES)")
+
+    @Test fun aGroupedKeyLookupStillReadsFromTheEvent() =
+        acceptsGrouped("(event.getTabKey()) == CreativeModeTabs.TOOLS_AND_UTILITIES")
+
+    @Test fun aGroupedEventReceiverRetainsItsBinding() =
+        acceptsGrouped("(event).getTabKey() == CreativeModeTabs.TOOLS_AND_UTILITIES")
+
+    @Test fun theNativeTabKeyMayBeGrouped() =
+        acceptsGrouped("event.getTabKey() == (CreativeModeTabs.TOOLS_AND_UTILITIES)")
+
+    @Test fun repeatedGroupingDoesNotChangeEitherNativeMembership() =
+        acceptsGrouped("((((event)).getTabKey()) == ((CreativeModeTabs.TOOLS_AND_UTILITIES)))")
+
+    @Test fun aSubscriberWithEmptyParenthesesHasNoExplicitSettings() =
+        acceptsTabPeer(observedShape.replace("@SubscribeEvent", "@SubscribeEvent()"), "public class Collection")
+
+    @Test fun staticMembershipCannotRetainExplicitEventPriority() =
+        rejects(observedShape.replace("@SubscribeEvent", "@SubscribeEvent(priority = net.minecraftforge.eventbus.api.EventPriority.HIGHEST)"))
+
+    @Test fun doNotDiscardExplicitCancellationSettings() =
+        rejects(observedShape.replace("@SubscribeEvent", "@SubscribeEvent(receiveCanceled = true)"))
+
+    @Test fun aGroupedComparisonCannotInvertTheSelectedCategory() =
+        rejects(tabCondition("(event.getTabKey() != CreativeModeTabs.TOOLS_AND_UTILITIES)"))
+
+    @Test fun aGroupedPredicateCannotIncludeAnExtraEvaluation() =
+        rejects(tabCondition("(event.getTabKey() == CreativeModeTabs.TOOLS_AND_UTILITIES && event != null)"))
+
+    @Test fun groupingDoesNotJustifyAReorderedComparison() =
+        rejects(tabCondition("((CreativeModeTabs.TOOLS_AND_UTILITIES) == event.getTabKey())"))
+
+    @Test fun aGroupedHelperCallIsNotTheEventParameter() =
+        rejects(tabCondition("(java.util.Objects.requireNonNull(event)).getTabKey() == CreativeModeTabs.TOOLS_AND_UTILITIES"))
+
+    @Test fun groupingCannotHideDuplicateKeysInAnElseChain() =
+        rejects(branches("TOOLS_AND_UTILITIES").replace("else if (event.getTabKey()", "else if ((event).getTabKey()"))
+
+    @Test fun aSecondGroupedNativeBranchKeepsItsOwnKey() {
+        val text = branches("INGREDIENTS").replace("CreativeModeTabs.INGREDIENTS", "((CreativeModeTabs.INGREDIENTS))")
+        acceptsTabPeer(text, "stacksTo(1).tab(CreativeModeTab.TAB_MATERIALS)")
+    }
 }
