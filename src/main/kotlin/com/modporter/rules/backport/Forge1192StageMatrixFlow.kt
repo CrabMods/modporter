@@ -9,17 +9,22 @@ import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AnnotationExpr
 import com.github.javaparser.ast.expr.BinaryExpr
+import com.github.javaparser.ast.expr.ClassExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.NormalAnnotationExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.SimpleName
+import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr
+import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.stmt.IfStmt
+import com.github.javaparser.ast.type.TypeParameter
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
@@ -81,6 +86,7 @@ internal object Forge1192StageMatrixFlow : Pass {
         val wild = routes.values.flatMap { unit -> unit.imports.filter { it.isAsterisk }.map { it.nameAsString } }
         val declared = mutableSetOf<String>()
         val packages = mutableSetOf<String>()
+        val sideOwners = mutableSetOf<String>()
         for ((file, text) in graph) {
             if ("\\u" in text || text.any(Character::isIdentifierIgnorable)) return hold("Encoded stage source graph")
             val unit = routes[file] ?: parse(text) ?: return hold("Unparsed stage source")
@@ -89,8 +95,11 @@ internal object Forge1192StageMatrixFlow : Pass {
             if (pkg in wild && unit.types.any { it.nameAsString in protectedNames })
                 return hold("Ambiguous stage wildcard")
             if (unit.types.isNotEmpty() && file.startsWith(main)) packages += pkg
-            if (!closedDispatch(unit)) return hold("Open native stage dispatch")
+            if (!closedDispatch(unit, sideOwners)) return hold("Open native stage dispatch")
         }
+
+        if (sideOwners.isNotEmpty() && Forge1192NativeOwnerCensus.conflict(root, sideOwners) != null)
+            return hold("Open native stage dispatch")
 
         val changed = linkedMapOf<Path, String>()
         val edits = mutableListOf<Change>()
@@ -118,7 +127,7 @@ internal object Forge1192StageMatrixFlow : Pass {
         !it.isAsterisk && it.name.identifier == owner.substringAfterLast('.')
     }?.let { !it.isStatic && it.nameAsString == owner } == true
 
-    private fun closedDispatch(unit: CompilationUnit): Boolean {
+    private fun closedDispatch(unit: CompilationUnit, sideOwners: MutableSet<String>): Boolean {
         if (unit.findAll(ClassOrInterfaceDeclaration::class.java).any { type ->
                 (type.extendedTypes + type.implementedTypes).any { it.nameAsString in protectedNames }
             } || unit.findAll(ObjectCreationExpr::class.java).any {
@@ -132,9 +141,142 @@ internal object Forge1192StageMatrixFlow : Pass {
                     else -> false
                 }
             }) return false
-        // A class name distinct from the native interfaces is not evidence
-        // that an injected target cannot implement one of their dispatch slots.
-        return unit.findAll(AnnotationExpr::class.java).none { it.name.identifier == "Mixin" }
+        val markers = unit.findAll(AnnotationExpr::class.java).filter { it.name.identifier == "Mixin" }
+        if (markers.isEmpty()) return true
+        return markers.size == 1 && separateTarget(unit, markers.single(), sideOwners)
+    }
+
+    // The entity and model families do not inherit the stage, pose stack,
+    // buffers or vertex consumers. Pin the actual SDK ancestry as well as
+    // the class literal: another source root can replace a native owner.
+    private const val ENTITY = "net.minecraft.world.entity.Entity"
+    private const val LIVING = "net.minecraft.world.entity.LivingEntity"
+    private const val MODEL = "net.minecraft.client.model.HumanoidModel"
+    private const val MIXIN = "org.spongepowered.asm.mixin"
+    private val entityFamily = setOf(
+        ENTITY, "net.minecraft.world.Nameable", "net.minecraft.world.level.entity.EntityAccess",
+        "net.minecraft.commands.CommandSource", "net.minecraftforge.common.extensions.IForgeEntity",
+        "net.minecraftforge.common.capabilities.CapabilityProvider",
+        "net.minecraftforge.common.capabilities.ICapabilityProviderImpl",
+        "net.minecraftforge.common.capabilities.ICapabilityProvider",
+        "net.minecraftforge.common.capabilities.ICapabilitySerializable",
+        "net.minecraftforge.common.util.INBTSerializable",
+    )
+    private val sideFamilies = mapOf(
+        ENTITY to entityFamily,
+        LIVING to entityFamily + setOf(LIVING, "net.minecraftforge.common.extensions.IForgeLivingEntity"),
+        MODEL to setOf(MODEL, "net.minecraft.client.model.AgeableListModel",
+            "net.minecraft.client.model.EntityModel", "net.minecraft.client.model.Model",
+            "net.minecraft.client.model.ArmedModel", "net.minecraft.client.model.HeadedModel"),
+    )
+    private val markerOwners = setOf("Mixin", "Shadow", "Final").associateWith { "$MIXIN.$it" } +
+        setOf("Inject", "Redirect", "At").associateWith { "$MIXIN.injection.$it" }
+    private val dispatch = setOf("getPoseStack", "last", "pose", "getStage", "renderBuffers",
+        "bufferSource", "getBuffer", "vertex")
+    private val methodName = Regex("[A-Za-z_][A-Za-z_0-9]*")
+    private val internalName = Regex("[A-Za-z_][A-Za-z_0-9]*(?:/[A-Za-z_][A-Za-z_0-9]*)+")
+
+    // This is a non-intersection check, not a validation of a mixin's
+    // effectiveness. Only literal, single method selectors are closed here.
+    private fun separateSelector(text: String, invocation: Boolean): Boolean {
+        val selector = if (invocation) {
+            val owner = text.substringBefore(';').removePrefix("L")
+            if (!text.startsWith("L") || !internalName.matches(owner) ||
+                owner.substringAfterLast('/') in protectedNames) return false
+            text.substringAfter(';', "")
+        } else text
+        val method = selector.substringBefore('(')
+        if (!methodName.matches(method) || method in dispatch) return false
+        if (selector == method) return !invocation
+        var index = method.length + 1
+        fun field(): Boolean {
+            val next = selector.getOrNull(index++) ?: return false
+            if (next != 'L') return next in "BCDFIJSZ"
+            val end = selector.indexOf(';', index)
+            if (end < 0) return false
+            val type = selector.substring(index, end)
+            index = end + 1
+            return internalName.matches(type) && type.substringAfterLast('/') !in protectedNames
+        }
+        while (selector.getOrNull(index) != ')') if (!field()) return false
+        index++
+        return if (selector.getOrNull(index) == 'V') index + 1 == selector.length
+        else field() && index == selector.length
+    }
+
+    private fun plainShadow(annotation: AnnotationExpr): Boolean {
+        if (annotation.nameAsString != "Shadow") return false
+        if (annotation.isMarkerAnnotationExpr) return true
+        val pair = (annotation as? NormalAnnotationExpr)?.pairs?.singleOrNull() ?: return false
+        return pair.nameAsString == "remap" && pair.value.isBooleanLiteralExpr
+    }
+
+    private fun injection(annotation: NormalAnnotationExpr): Boolean {
+        val options = annotation.pairs.associate { it.nameAsString to it.value }
+        if (options.size != annotation.pairs.size || options.keys.any { it !in setOf("method", "at", "remap") } ||
+            options["remap"]?.isBooleanLiteralExpr == false) return false
+        val method = options["method"] as? StringLiteralExpr ?: return false
+        if (!separateSelector(method.value, false)) return false
+        val at = options["at"] as? AnnotationExpr ?: return false
+        if (at.nameAsString != "At") return false
+        if (annotation.nameAsString == "Inject") {
+            val where = (at as? SingleMemberAnnotationExpr)?.memberValue as? StringLiteralExpr ?: return false
+            return where.value in setOf("HEAD", "RETURN", "TAIL")
+        }
+        if (annotation.nameAsString != "Redirect" || at !is NormalAnnotationExpr || at.pairs.size != 2) return false
+        val location = at.pairs.associate { it.nameAsString to it.value }
+        val target = location["target"] as? StringLiteralExpr ?: return false
+        return (location["value"] as? StringLiteralExpr)?.value == "INVOKE" && separateSelector(target.value, true)
+    }
+
+    private fun separateTarget(
+        unit: CompilationUnit, marker: AnnotationExpr, sideOwners: MutableSet<String>,
+    ): Boolean {
+        val host = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
+        if (!host.isPublic || host.isInterface || !host.isAbstract || host.isFinal ||
+            host.extendedTypes.isNotEmpty() || host.implementedTypes.isNotEmpty() ||
+            host.annotations.singleOrNull() !== marker ||
+            unit.findAll(TypeDeclaration::class.java).size != 1 || unit.findAll(TypeParameter::class.java).isNotEmpty() ||
+            unit.findAll(ObjectCreationExpr::class.java).any { it.anonymousClassBody.isPresent } ||
+            unit.imports.any { it.isAsterisk || it.isStatic } ||
+            host.members.size != host.methods.size + host.fields.size) return false
+
+        val literal = (marker as? SingleMemberAnnotationExpr)?.memberValue as? ClassExpr ?: return false
+        val native = sideFamilies.keys.singleOrNull { owner ->
+            literal.type.asString() == owner.substringAfterLast('.') && explicit(unit, owner)
+        } ?: return false
+        if (host.nameAsString == literal.type.asString() || host.nameAsString in markerOwners) return false
+        sideOwners += sideFamilies.getValue(native)
+        val annotations = unit.findAll(AnnotationExpr::class.java)
+        for (annotation in annotations) {
+            val owner = markerOwners[annotation.nameAsString] ?: return false
+            if (!explicit(unit, owner)) return false
+            sideOwners += owner
+        }
+        var count = 1
+        for (field in host.fields) {
+            val variable = field.variables.singleOrNull() ?: return false
+            if (field.isStatic || variable.initializer.isPresent || variable.nameAsString in dispatch ||
+                field.annotations.count(::plainShadow) != 1 ||
+                field.annotations.count { it.isMarkerAnnotationExpr && it.nameAsString == "Final" } !=
+                field.annotations.size - 1 || field.annotations.size > 2) return false
+            count += field.annotations.size
+        }
+        var hooks = 0
+        for (method in host.methods) {
+            if (method.isStatic || method.nameAsString in dispatch) return false
+            val annotation = method.annotations.singleOrNull() ?: return false
+            if (plainShadow(annotation)) {
+                if (!method.isAbstract || method.body.isPresent) return false
+            } else {
+                if (!method.isPrivate || !method.body.isPresent || annotation !is NormalAnnotationExpr ||
+                    !injection(annotation)) return false
+                count++ // the nested @At
+                hooks++
+            }
+            count++
+        }
+        return hooks > 0 && count == annotations.size
     }
 
     private fun closedFlow(unit: CompilationUnit, packages: Set<String>): Boolean {
