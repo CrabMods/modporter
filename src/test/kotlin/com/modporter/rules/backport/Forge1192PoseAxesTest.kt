@@ -275,4 +275,117 @@ class Forge1192PoseAxesTest {
         held(input.replace("transform(p);", "for (int k = 0; k < 2; k++) transform(p);"))
         held(input.replace("private static", "public static"))
     }
+
+    private fun shifted(args: String = "0, RISE + drift, 0"): String =
+        body.replace("public static void turn", """
+            private static final double RISE = .875D;
+            public static void turn
+        """.trimIndent()).replace("pose.pushPose();", """
+            pose.pushPose();
+            float drift = (float) Math.sin(degrees) * .125F;
+        """.trimIndent()).replace("1.25D, 2, 3", args)
+
+    private fun migratedCoordinate(input: String, args: String) {
+        val file = write(input)
+        val dry = pass.analyze(root)
+        assertEquals(7, dry.changeCount, dry.toString())
+        assertTrue(dry.refusals.isEmpty())
+        assertEquals(input, file.readText())
+        assertEquals(dry, pass.apply(root))
+        val out = file.readText()
+        val call = "mpPoseFrame.translate(pose, $args);"
+        assertEquals(1, out.split(call).size - 1)
+        assertTrue(out.indexOf("pose.pushPose()") < out.indexOf(call))
+        assertTrue(out.indexOf(call) < out.indexOf("degrees++"))
+        assertEquals(1, out.split("degrees++").size - 1)
+        assertFalse("import com.mojang.math.Axis;" in out)
+    }
+
+    @Test fun directFloatingLocalWithAnOwnerConstantKeepsItsOriginalSum() {
+        val args = "0, RISE + drift, 0"
+        migratedCoordinate(shifted(args), args)
+        val out = root.resolve("src/main/java/proof/Orbit.java").readText()
+        assertEquals(1, out.split("Math.sin(degrees)").size - 1)
+        assertTrue(out.indexOf("Math.sin(degrees)") < out.indexOf("RISE + drift"))
+    }
+
+    @Test fun retainsParameterLocalSubtractionAndUnaryGrouping() {
+        val args = "drift - degrees, 0, -((RISE) - drift)"
+        migratedCoordinate(shifted(args), args)
+    }
+
+    @Test fun integerAdditionKeepsOverflowBeforeAnyWidening() {
+        val args = "0, left + right, 0"
+        migratedCoordinate(shifted(args).replace("float degrees)", "float degrees, int left, int right)"), args)
+    }
+
+    @Test fun addingTwoLongOperandsIsNotAnExactFloatWidening() {
+        held(shifted("0, dx + offset, 0").replace("float degrees)", "float degrees, long dx, long offset)"))
+        held(shifted("0, dx + offset, 0").replace("float degrees)", "float degrees, long dx, int offset)"))
+    }
+
+    @Test fun aCloserLongVariableMustNotBeCertifiedFromAnOwnerField() {
+        held(shifted("0, RISE + delta, 0").replace("float degrees)", "float degrees, int delta)")
+            .replace("pose.pushPose();", "long RISE = 9007199791611905L; pose.pushPose();"))
+    }
+
+    @Test fun aNonDominatingLocalIsNotTheFieldAtTheCall() {
+        held(shifted("0, RISE + delta, 0").replace("float degrees)", "float degrees, int delta)")
+            .replace("double RISE = .875D;", "long RISE = 9007199791611905L;")
+            .replace("pose.pushPose();", "{ float RISE = 1F; } pose.pushPose();"))
+        held(shifted("0, RISE + delta, 0").replace("float degrees)", "float degrees, int delta)")
+            .replace("double RISE = .875D;", "long RISE = 9007199791611905L;")
+            .replace("pose.popPose();", "float RISE = 1F; pose.popPose();"))
+    }
+
+    @Test fun arithmeticRequiresTwoResolvedPrimitiveScalars() {
+        held(shifted().replace("float drift =", "Float drift ="))
+        held(shifted().replace("float drift =", "var drift ="))
+        held(shifted().replace("float drift =", "float axis = 0F, drift ="))
+        held(shifted().replace("static final double", "static double"))
+        held(shifted().replace("RISE + drift", "RISE + ((Number) drift).floatValue()"))
+        held(shifted().replace("RISE + drift", "RISE + drift++"))
+    }
+
+    @Test fun anExplicitPrimitiveCastDoesNotNeedAnAdditiveProof() {
+        val args = "(double) (steps + tick), 0, 0"
+        val input = shifted(args).replace("float degrees)", "float degrees, int tick)")
+            .replace("pose.pushPose();", "long steps = 9007199791611905L; pose.pushPose();")
+        migratedCoordinate(input, args)
+        // The helper stages an extra unmodified peer, so the single-file check must run first.
+        held(input.replace(args, "steps + tick, 0, 0"))
+        held(shifted(args).replace("float degrees)", "float degrees, long steps, int tick)"))
+    }
+
+    @Test fun parentCallbackAndModelSinkRemainInOrderAroundATranslatedFrame() {
+        val source = """
+            package proof;
+            import com.mojang.blaze3d.vertex.PoseStack;
+            import com.mojang.math.Axis;
+            import net.minecraft.client.renderer.entity.EntityRenderer;
+            import net.minecraft.client.renderer.MultiBufferSource;
+            import net.minecraft.client.model.EntityModel;
+            public class Orbit extends EntityRenderer<Orb> {
+                private static final double HEIGHT = .75D;
+                @Override public void render(Orb orb, float yaw, float dt, PoseStack p, MultiBufferSource b, int light) {
+                    p.pushPose();
+                    float sway = yaw * dt;
+                    p.translate(0, HEIGHT + sway, 0);
+                    p.mulPose(Axis.YP.rotationDegrees(yaw));
+                    EntityModel<Orb> mesh = lookup(orb);
+                    mesh.renderToBuffer(p, layer(b), light, 0, 1F, 1F, 1F, 1F);
+                    p.popPose();
+                    super.render(orb, yaw, dt, p, b, light);
+                }
+            }
+        """.trimIndent()
+        val file = write(source)
+        val a = pass.analyze(root)
+        assertEquals(5, a.changeCount, a.toString())
+        assertEquals(a, pass.apply(root))
+        val target = file.readText()
+        val positions = listOf("p.pushPose()", "float sway = yaw * dt", "translate(p, 0, HEIGHT + sway, 0)",
+            "rotate(p,", "mesh.renderToBuffer(", "p.popPose()", "super.render(").map { target.indexOf(it) }
+        assertTrue(positions.all { it >= 0 } && positions.zipWithNext().all { it.first < it.second })
+    }
 }

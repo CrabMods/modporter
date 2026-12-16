@@ -9,6 +9,7 @@ import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.expr.BinaryExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.LambdaExpr
@@ -107,6 +108,7 @@ internal object Forge1192PoseAxes : Pass {
             } else break
         }
         if (value.isIntegerLiteralExpr || value.isDoubleLiteralExpr) return true
+        if (value.isBinaryExpr) return additiveCoordinate(method, value.asBinaryExpr())
         val primitive = setOf("int", "float", "double")
         if (value.isCastExpr) return value.asCastExpr().type.toString() in primitive
         // The closed family already excludes nested types, anonymous
@@ -118,6 +120,56 @@ internal object Forge1192PoseAxes : Pass {
             ?: return false
         if (indexed) return binding.type.isArrayType && binding.type.asArrayType().componentType.toString() in primitive
         return binding.type.toString() in primitive
+    }
+
+    /**
+     * Only the result of the addition/subtraction is converted at the call.
+     * Two independently bound primitive operands give int, float or double
+     * under binary numeric promotion. Keeping the original expression intact
+     * preserves int overflow and float rounding before the adapter's widening.
+     * A long result would permit a different second rounding; do not admit it.
+     */
+    private fun additiveCoordinate(method: MethodDeclaration, sum: BinaryExpr): Boolean {
+        if (sum.operator != BinaryExpr.Operator.PLUS && sum.operator != BinaryExpr.Operator.MINUS)
+            return false
+        val owner = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return false
+        val body = method.body.orElseThrow()
+        val use = sum.findAncestor(ExpressionStmt::class.java).orElse(null) ?: return false
+        val position = body.statements.indexOfFirst { it === use }
+        if (position < 0) return false
+        val numeric = setOf("int", "float", "double")
+        fun bound(term: Expression): Boolean {
+            var value = term
+            while (value.isEnclosedExpr) value = value.asEnclosedExpr().inner
+            if (!value.isNameExpr) return false
+            val name = value.asNameExpr().nameAsString
+            if (method.findAll(TypePatternExpr::class.java).any { it.nameAsString == name }) return false
+            val parameters = method.findAll(Parameter::class.java).filter { it.nameAsString == name }
+            val locals = method.findAll(VariableDeclarator::class.java).filter { it.nameAsString == name }
+            val fields = owner.fields.flatMap { it.variables }.filter { it.nameAsString == name }
+            if (parameters.size + locals.size + fields.size != 1) return false
+            val parameter = parameters.singleOrNull()
+            if (parameter != null) {
+                return method.parameters.any { it === parameter } && !parameter.isVarArgs &&
+                    parameter.type.isPrimitiveType && parameter.type.toString() in numeric
+            }
+            val variable = (locals + fields).single()
+            if (!variable.type.isPrimitiveType || variable.type.toString() !in numeric) return false
+            val init = variable.initializer.orElse(null) ?: return false
+            if (locals.isEmpty()) {
+                val field = owner.fields.singleOrNull { it.variables.singleOrNull() === variable } ?: return false
+                return field.isPrivate && field.isStatic && field.isFinal &&
+                    (init.isDoubleLiteralExpr || init.isIntegerLiteralExpr)
+            }
+            return body.statements.take(position).any { statement ->
+                if (!statement.isExpressionStmt) false else {
+                    val declaration = statement.asExpressionStmt().expression
+                    declaration.isVariableDeclarationExpr &&
+                        declaration.asVariableDeclarationExpr().variables.singleOrNull() === variable
+                }
+            }
+        }
+        return bound(sum.left) && bound(sum.right)
     }
 
     private fun plan(file: Path, code: String, unit: CompilationUnit): List<Edit> {
