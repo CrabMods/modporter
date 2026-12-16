@@ -141,6 +141,17 @@ internal object Forge1192PoseAxes : Pass {
         fun bound(term: Expression): Boolean {
             var value = term
             while (value.isEnclosedExpr) value = value.asEnclosedExpr().inner
+            if (value.isIntegerLiteralExpr || value.isDoubleLiteralExpr) return true
+            if (value.isUnaryExpr) {
+                val sign = value.asUnaryExpr()
+                if (sign.operator != UnaryExpr.Operator.PLUS && sign.operator != UnaryExpr.Operator.MINUS)
+                    return false
+                var operand = sign.expression
+                while (operand.isEnclosedExpr) operand = operand.asEnclosedExpr().inner
+                // Preserve the Java literal and its sign, including -0.0F and -2147483648.
+                // Never admit a long operand, an update or an inferred expression here.
+                return operand.isIntegerLiteralExpr || operand.isDoubleLiteralExpr
+            }
             if (!value.isNameExpr) return false
             val name = value.asNameExpr().nameAsString
             if (method.findAll(TypePatternExpr::class.java).any { it.nameAsString == name }) return false

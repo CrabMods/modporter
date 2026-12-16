@@ -388,4 +388,42 @@ class Forge1192PoseAxesTest {
             "rotate(p,", "mesh.renderToBuffer(", "p.popPose()", "super.render(").map { target.indexOf(it) }
         assertTrue(positions.all { it >= 0 } && positions.zipWithNext().all { it.first < it.second })
     }
+
+    @Test fun retainsDecimalAndHexadecimalFloatingLiteralOperands() {
+        val args = "drift + 0.375D, 0x1.0p-5F - degrees, degrees + 0.5F"
+        migratedCoordinate(shifted(args), args)
+    }
+
+    @Test fun keepsTheSignOfZeroAndAnExplicitPositiveLiteral() {
+        val args = "(-0.0F) - (drift), +(0x1.0p-4D) + degrees, degrees - (-.25F)"
+        migratedCoordinate(shifted(args), args)
+    }
+
+    @Test fun keepsTheIntegerSubexpressionBeforeInvocationConversion() {
+        val args = "tick + 0x7fff_ffff, -2147483648 - tick, 2147483647 + 1"
+        val input = shifted(args).replace("float degrees)", "float degrees, int tick)")
+        migratedCoordinate(input, args)
+    }
+
+    @Test fun doesNotPromoteLiteralLongResultsThroughDouble() {
+        fun withTick(args: String) = shifted(args).replace("float degrees)", "float degrees, int tick)")
+        held(withTick("9007199791611905L + tick, 0, 0"))
+        held(withTick("tick - (-9007199791611905L), 0, 0"))
+        held(withTick("tick + (long) 1, 0, 0"))
+    }
+
+    @Test fun aLiteralIsNotEvidenceForTheOtherBinding() {
+        held(shifted("drift + 0.25F, 0, 0").replace("float drift =", "Float drift ="))
+        held(shifted("drift + 1, 0, 0").replace("float drift =", "var drift ="))
+        held(shifted("drift + 1, 0, 0").replace("float drift = (float) Math.sin(degrees) * .125F;",
+            "long drift = 9007199791611905L;"))
+        held(shifted("RISE + 0.5, 0, 0").replace("static final double", "static double"))
+    }
+
+    @Test fun rejectsMutatingAndUnresolvedOperandsRatherThanFolding() {
+        held(shifted("1F + drift++, 0, 0"))
+        held(shifted("++drift - 0.5F, 0, 0"))
+        held(shifted("Math.sin(degrees) + 1D, 0, 0"))
+        held(shifted("(drift + 1F) + degrees, 0, 0"))
+    }
 }
