@@ -104,9 +104,22 @@ internal object Forge1192DropParameters : Pass {
     private val mixinNames = reserved + setOf("Builder", "BlockStateBase")
 
     private data class Site(val unit: CompilationUnit, val line: Int, val owner: String?)
+    private const val DEMAND = "Unproven on-demand owner or callback shape for a legacy drop override"
+    // The SDKs share these direct package owners for the four signature
+    // types below. Importing a package never imports a subpackage.
+    private val knownPackages = setOf(
+        "net.minecraft.core", "net.minecraft.world", "net.minecraft.world.item", "net.minecraft.world.level",
+        BLOCK, "$BLOCK.entity", "$BLOCK.state", "$BLOCK.state.properties",
+        "net.minecraft.world.phys", "net.minecraft.world.phys.shapes"
+    )
+    private val signatureTypes = setOf("$BLOCK.Block", "$BLOCK.EntityBlock", STATE, ITEM)
+    private val roleNames = (signatureTypes + setOf(SOURCE, TARGET, LIST, "java.lang.Override"))
+        .mapTo(mutableSetOf()) { it.substringAfterLast('.') }
+    private data class OpenScope(val interfaces: Set<String>, val guards: Set<String>)
+
     private data class Plan(
         val type: String, val rendered: String, val changes: List<Change>, val local: Boolean,
-        val witnesses: Set<String>
+        val witnesses: Set<String>, val guards: Set<String> = emptySet()
     )
 
     override fun analyze(projectDir: Path) = run(projectDir, false)
@@ -130,8 +143,10 @@ internal object Forge1192DropParameters : Pass {
         return Site(unit, qualified.begin.get().line, null)
     }
 
-    private fun masks(unit: CompilationUnit, forbidden: Set<String> = reserved): Boolean =
-        unit.imports.any { it.isStatic || it.isAsterisk ||
+    private fun masks(
+        unit: CompilationUnit, forbidden: Set<String> = reserved, allowStars: Boolean = false
+    ): Boolean =
+        unit.imports.any { it.isStatic || it.isAsterisk && !allowStars ||
             it.name.identifier == "Override" && it.nameAsString != "java.lang.Override" } ||
             unit.findAll(TypeDeclaration::class.java).any { it.nameAsString in forbidden } ||
             unit.findAll(TypeParameter::class.java).any { it.nameAsString in forbidden } ||
@@ -156,6 +171,8 @@ internal object Forge1192DropParameters : Pass {
         private val parents = mutableMapOf<String, Parent>()
         private val names = mutableSetOf<String>()
         private val types = mutableSetOf<String>()
+        private val production = mutableSetOf<String>()
+        private val publicTypes = mutableSetOf<String>()
         private val safe = mutableSetOf<String>()
         private val identifier = Regex("[A-Za-z_][A-Za-z0-9_]*")
 
@@ -166,7 +183,9 @@ internal object Forge1192DropParameters : Pass {
                     val name = type.nameAsString
                     names += name
                     val owner = prefix + name
+                    if (file.startsWith(main)) production += owner
                     if (!types.add(owner)) {
+                        publicTypes -= owner
                         safe -= owner
                         parents -= owner
                         continue
@@ -175,6 +194,7 @@ internal object Forge1192DropParameters : Pass {
                         type !is ClassOrInterfaceDeclaration) continue
                     val text = source.getValue(file)
                     if ("\\u" in text || text.any(Character::isIdentifierIgnorable)) continue
+                    if (type.isPublic) publicTypes += owner
                     if (directInterface(type)) safe += owner
                     parent(type)?.let { parents[owner] = Parent(unit, it) }
                 }
@@ -208,6 +228,88 @@ internal object Forge1192DropParameters : Pass {
             }
             return true
         }
+
+        private fun literalEmptyList(method: MethodDeclaration): Boolean {
+            val ret = method.body.get().statements.singleOrNull() as? ReturnStmt ?: return false
+            val call = ret.expression.orElse(null) as? MethodCallExpr ?: return false
+            return call.nameAsString == "of" && call.arguments.isEmpty() && call.typeArguments.isEmpty &&
+                nameIs(call.scope.orElse(null) ?: return false, "List")
+        }
+
+        private fun packageName(area: String): Boolean {
+            if (area.split('.').any { !identifier.matches(it) }) return false
+            var node = area
+            while (true) {
+                if (node in types) return false
+                if ('.' !in node) return true
+                node = node.substringBeforeLast('.')
+            }
+        }
+
+        // Only the four signature types are admitted through SDK stars.
+        // In particular, the inserted LootContext and the empty factory
+        // are not inferred from a wildcard.
+        //
+        // A sibling package needs a top-level declaration in the same
+        // production tree, not a coincidental path under a test directory.
+        private fun demandPackages(unit: CompilationUnit, pkg: String): Set<String>? {
+            val parent = pkg.substringBeforeLast('.', "")
+            val stars = mutableSetOf<String>()
+            for (edge in unit.imports) {
+                if (edge.isStatic) return null
+                if (!edge.isAsterisk) continue
+                val area = edge.nameAsString
+                if (!stars.add(area) || !packageName(area)) return null
+                if (area in knownPackages) continue
+                if (parent.isEmpty() || area == pkg || area.substringBeforeLast('.', "") != parent ||
+                    publicTypes.none { it.substringBeforeLast('.', "") == area }) return null
+            }
+            return stars
+        }
+
+        fun onDemand(unit: CompilationUnit, top: ClassOrInterfaceDeclaration, method: MethodDeclaration): OpenScope? {
+            if (!top.isPublic || !top.isFinal || top.annotations.isNotEmpty() ||
+                top.members.any { it is TypeDeclaration<*> } || !literalEmptyList(method) ||
+                masks(unit, allowStars = true) || !explicit(unit, SOURCE) || !explicit(unit, LIST)) return null
+            val pkg = unit.packageDeclaration.orElse(null)?.nameAsString ?: return null
+            if (!packageName(pkg) || pkg + "." + top.nameAsString !in publicTypes) return null
+            val stars = demandPackages(unit, pkg) ?: return null
+            if (unit.imports.any { !it.isAsterisk && (it.name.identifier == "LootContext" ||
+                    it.name.identifier in roleNames && !project(it.nameAsString)) }) return null
+            for (owner in signatureTypes) {
+                val name = owner.substringAfterLast('.')
+                if (unit.imports.any { !it.isAsterisk && it.name.identifier == name }) {
+                    if (!explicit(unit, owner)) return null
+                } else if (owner.substringBeforeLast('.') !in stars) return null
+            }
+            val guards = mutableSetOf<String>()
+            for (area in stars + pkg + "java.lang") {
+                for (name in roleNames) {
+                    val q = "$area.$name"
+                    if (q in production) return null
+                    guards += q
+                }
+            }
+            val interfaces = mutableSetOf<String>()
+            for (edge in top.implementedTypes) {
+                if (edge.typeArguments.isPresent || edge.annotations.isNotEmpty()) return null
+                val name = edge.nameAsString
+                val owner = when {
+                    name == "EntityBlock" && edge.scope.isEmpty -> "$BLOCK.EntityBlock"
+                    name in inherited -> return null
+                    edge.scope.isEmpty && unit.imports.none { !it.isAsterisk && it.name.identifier == name } -> {
+                        val local = "$pkg.$name"
+                        if (local !in safe || !project(local)) return null
+                        local
+                    }
+                    else -> resolve(unit, edge) ?: return null
+                }
+                if (!interfaces.add(owner)) return null
+            }
+            if ("$BLOCK.EntityBlock" !in interfaces) return null
+            return OpenScope(interfaces, guards)
+        }
+
 
         private fun direct(unit: CompilationUnit, name: String): String? {
             if (unit.imports.any { it.isAsterisk || it.isStatic }) return null
@@ -485,8 +587,12 @@ internal object Forge1192DropParameters : Pass {
             method.annotations.singleOrNull()?.nameAsString != "Override" ||
             method.type.asString() != "List<ItemStack>" || method.parameters[0].type.asString() != "BlockState")
             return reject(FAMILY)
+        val bound = if (host == "Block" && unit.imports.any {
+                !it.isStatic && it.isAsterisk && it.nameAsString == BLOCK
+            }) declarations.onDemand(unit, top, method) ?: return reject(DEMAND)
+            else null
         val witnesses = mutableSetOf<String>()
-        for (edge in top.implementedTypes) {
+        if (bound != null) witnesses += bound.interfaces else for (edge in top.implementedTypes) {
             val owner = declarations.resolve(unit, edge) ?: return reject(FAMILY)
             if (!witnesses.add(owner)) return reject(FAMILY)
         }
@@ -498,15 +604,17 @@ internal object Forge1192DropParameters : Pass {
         val names = unit.findAll(SimpleName::class.java)
         if (unit.findAll(Name::class.java).any { it.identifier == "LootContext" } ||
             names.any { it.identifier == "LootContext" }) return reject(NAME)
-        if (masks(unit, reserved + host) || listOf(SOURCE, LIST, ITEM, STATE).any { !explicit(unit, it) } ||
-            host in stock && !explicit(unit, "$BLOCK.$host"))
+        if (bound == null && (masks(unit, reserved + host) ||
+            listOf(SOURCE, LIST, ITEM, STATE).any { !explicit(unit, it) } ||
+            host in stock && !explicit(unit, "$BLOCK.$host")))
             return reject(BINDING)
         if (names.any { it.identifier == "LootParams" && it !== qualifierName } ||
             unit.imports.count { it.nameAsString == SOURCE || it.nameAsString.startsWith("$SOURCE.") } != 1)
             return reject(NAME)
         usage(unit, method, witnesses)?.let { return reject(it) }
 
-        return render(file, text, unit, top, listOf(qualifierName), parser, reject, witnesses)
+        val plan = render(file, text, unit, top, listOf(qualifierName), parser, reject, witnesses)
+        return if (bound == null) plan else plan?.copy(guards = bound.guards)
     }
 
     // Replace only the proven outer identifiers and their import, right to
@@ -618,6 +726,7 @@ internal object Forge1192DropParameters : Pass {
                 local = true
                 native += localOwners
             }
+            native += plan.guards
             for (owner in plan.witnesses) {
                 if (owner == HORIZONTAL || owner == ACTOR) native += owner
                 if (owner == WATER) {

@@ -783,4 +783,188 @@ class Forge1192DropParametersTest {
         put("src/main/java/sample/More.java", "package sample; abstract class More extends Warehouse {}")
         holds(bridge)
     }
+
+    private val demand = """
+        package sample;
+        import java.util.List;
+        import net.minecraft.world.item.*;
+        import net.minecraft.world.level.block.*;
+        import net.minecraft.world.level.block.state.*;
+        import net.minecraft.world.level.block.entity.*;
+        import net.minecraft.core.*;
+        $api
+        public final class Warehouse extends Block implements EntityBlock {
+            public Warehouse(Properties p) { super(p); }
+            public BlockEntity newBlockEntity(BlockPos pos, BlockState state) { return null; }
+            @Override public List<ItemStack> getDrops($state, $param) {
+                return List.of();
+            }
+        }
+    """.trimIndent()
+
+    private fun moreImports(extra: String) = demand.replace(api, extra + "\n" + api)
+    private val extraDuty = demand.replace("implements EntityBlock", "implements EntityBlock, Duty")
+    private val duty = "package sample; public interface Duty { int estimate(); }"
+
+    @Test fun singleDirectStockStarBlock() {
+        assertEquals(expected(demand), planned(demand, edits = 2))
+    }
+
+    @Test fun knownSdkStarsDoNotImportSubpackages() {
+        val code = moreImports("import net.minecraft.world.*; import net.minecraft.world.level.*;")
+        assertEquals(expected(code), planned(code, edits = 2))
+    }
+
+    @Test fun bothStateAndBlockCanRetainTheirDirectImports() {
+        val code = moreImports("import net.minecraft.world.level.block.Block;")
+            .replace("block.state.*;", "block.state.BlockState;")
+        assertEquals(expected(code), planned(code, edits = 2))
+    }
+
+    @Test fun projectContractInSamePackageCanBeProvenIndependentlyOfStars() {
+        put("src/main/java/sample/Duty.java", duty.replace("int estimate();", "default int estimate() { return 2; }"))
+        assertEquals(expected(extraDuty), planned(extraDuty, edits = 2))
+    }
+
+    @Test fun stockStarWithQualifiedProjectContract() {
+        put("src/main/java/parts/Duty.java", "package parts; public interface Duty {}")
+        val code = extraDuty.replace(", Duty", ", parts.Duty")
+        assertEquals(expected(code), planned(code, edits = 2))
+    }
+
+    @Test fun siblingStarRequiresACanonicalPublicDeclaration() {
+        put("src/main/java/work/orders/Note.java", "package work.orders; public class Note {}")
+        val code = moreImports("import work.orders.*;").replace("package sample;", "package work.sample;")
+        val file = put("src/main/java/work/sample/Warehouse.java", code)
+        val result = pass.analyze(root)
+        assertEquals(2, result.changes.size, result.toString())
+        assertTrue(result.refusals.isEmpty(), result.toString())
+        assertEquals(code, file.readText())
+        assertEquals(result, pass.apply(root))
+        assertEquals(expected(code), file.readText())
+    }
+
+    @Test fun siblingNameInATestTreeIsNotAnImportWitness() {
+        put("src/test/java/work/orders/Note.java", "package work.orders; public class Note {}")
+        val code = moreImports("import work.orders.*;").replace("package sample;", "package work.sample;")
+        val file = put("src/main/java/work/sample/Warehouse.java", code)
+        val result = pass.analyze(root)
+        assertTrue(result.changes.isEmpty(), result.toString())
+        assertEquals(1, result.refusals.size, result.toString())
+        assertEquals(result, pass.apply(root))
+        assertEquals(code, file.readText())
+    }
+
+    @Test fun projectDeclarationCanSupersedeStockBlockOnDemand() {
+        put("src/main/java/sample/Block.java", "package sample; class Block extends net.minecraft.world.level.block.Block {" +
+            " Block(Properties p) { super(p); } }")
+        holds(demand)
+    }
+
+    @Test fun markerNamedLikeEntityBlockIsNotAStockInterface() {
+        put("src/main/java/sample/EntityBlock.java", "package sample; public interface EntityBlock {}")
+        holds(demand)
+    }
+
+    @Test fun inheritedBuilderOwnerCapturesTheInsertedSignature() {
+        put("src/main/java/sample/Duty.java", duty.replace("int estimate();", "class LootContext { public static class Builder {} }"))
+        holds(extraDuty)
+    }
+
+    @Test fun inheritedListValueMaySelectADifferentEmptyFactory() {
+        put("src/main/java/sample/Duty.java", duty.replace("int estimate();", "Object List = null;"))
+        holds(extraDuty)
+    }
+
+    @Test fun inheritedItemStackNameCannotCaptureTheReturnArgument() {
+        put("src/main/java/sample/Duty.java", duty.replace("int estimate();", "interface ItemStack {}"))
+        holds(extraDuty)
+    }
+
+    @Test fun explicitProjectOwnerBeatsAnOnDemandImport() {
+        holds(moreImports("import storage.Block;"))
+    }
+
+    @Test fun ownerOfTheImportCannotBeAnActualType() {
+        put("src/main/java/net/minecraft/world/level/block.java",
+            "package net.minecraft.world.level; public class block {}")
+        holds(demand)
+    }
+
+    @Test fun importedSdkPackageMustNotBeAugmentedInAnotherSourceRoot() {
+        put("src/test/java/stubs/View.java", "package net.minecraft.world.phys; class Block {}")
+        holds(moreImports("import net.minecraft.world.phys.*;"))
+    }
+
+    @Test fun duplicateWildcardOwnersAreNotResolvedByImportOrder() {
+        holds(moreImports("import net.minecraft.core.*;"))
+    }
+
+    @Test fun unknownDependencyStarRemainsOpen() {
+        holds(moreImports("import extension.world.*;"))
+    }
+
+    @Test fun aFamiliarButUnauditedSdkPackageIsNotEnough() {
+        holds(moreImports("import net.minecraft.world.inventory.*;"))
+    }
+
+    @Test fun aStaticStarCanIntroduceMembersAndTypes() {
+        holds(moreImports("import static java.util.Map.*;"))
+    }
+
+    @Test fun javaUtilStarDoesNotSupplyTheRequiredDirectListOwner() {
+        holds(demand.replace("java.util.List;", "java.util.*;"))
+    }
+
+    @Test fun missingStateStarDoesNotFallThroughToTheBlockPackage() {
+        holds(demand.replace("import net.minecraft.world.level.block.state.*;", ""))
+    }
+
+    @Test fun targetImportNeedNotBeUnusedBeforeTheChange() {
+        holds(moreImports(oldApi))
+    }
+
+    @Test fun markerMustResolveInTheProductionTree() {
+        put("src/test/java/sample/Duty.java", duty)
+        holds(extraDuty)
+    }
+
+    @Test fun commonNameOfProjectInterfaceCannotJustifyItsOwnParents() {
+        put("src/main/java/sample/Duty.java", "package sample; public interface Duty extends Runnable {}")
+        holds(extraDuty)
+    }
+
+    @Test fun markerMixinsAlsoGuardOnDemandOverrides() {
+        put("src/main/java/sample/Duty.java", "package sample; public interface Duty {}")
+        put("src/test/java/caller/View.java", "package caller; @Mixin(sample.Duty.class) class View {}")
+        holds(extraDuty)
+    }
+
+    @Test fun noUnsealedDynamicSubclassClosureForTheStarCase() {
+        holds(demand.replace("public final class", "public class"))
+    }
+
+    @Test fun doNotIncludeAdditionalCallbackEffectsInTheStarProof() {
+        holds(demand.replace("return List.of();", "notify(); return List.of();"))
+    }
+
+    @Test fun aGenericEmptyFactoryNeedsADistinctProof() {
+        holds(demand.replace("List.of()", "List.<ItemStack>of()"))
+    }
+
+    @Test fun aSingleElementIsNotAnEmptyFactory() {
+        holds(demand.replace("List.of()", "List.of(new ItemStack(this))"))
+    }
+
+    @Test fun noStarRuleForAPassthroughOrAnAliasedParameter() {
+        holds(demand.replace("return List.of();", "Object capture = request; return List.of();"))
+    }
+
+    @Test fun noStarRuleForADispatchToAnotherDeclaration() {
+        holds(demand.replace("return List.of();", "return super.getDrops(state, request);"))
+    }
+
+    @Test fun fieldWithTheLegacyOwnerNameIsNotIgnored() {
+        holds(demand.replace("public Warehouse(", "int LootContext; public Warehouse("))
+    }
 }
