@@ -29,22 +29,29 @@ import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 
-/** Rename the typed entity read in the same stock stop-tracking observation. */
-internal class ForgePlayerStopTrackingReads private constructor(private val output: ForwardOutput) : Pass {
+/** Rename the typed entity read in the same stock tracking observation. */
+internal class ForgePlayerStopTrackingReads private constructor(private val output: ForwardOutput, private val starts: Boolean) : Pass {
     companion object {
-        fun select(context: MigrationContext, output: ForwardOutput, claimed: Boolean): ForgePlayerStopTrackingReads? {
+        fun select(context: MigrationContext, output: ForwardOutput, claimed: Boolean): ForgePlayerStopTrackingReads? =
+            choose(context, output, claimed, starts = false)
+
+        fun selectStart(context: MigrationContext, output: ForwardOutput, claimed: Boolean): ForgePlayerStopTrackingReads? =
+            choose(context, output, claimed, starts = true)
+
+        private fun choose(context: MigrationContext, output: ForwardOutput, claimed: Boolean, starts: Boolean): ForgePlayerStopTrackingReads? {
             if (claimed || !context.allowExperimental || context.route.id != "forge-1.18.2-to-forge-1.19.2" ||
                 "forge1182-forge1192" !in context.route.rulePacks || context.source.platform != "forge@1.18.2" ||
                 context.target.platform != "forge@1.19.2") return null
-            return ForgePlayerStopTrackingReads(output)
+            return ForgePlayerStopTrackingReads(output, starts)
         }
     }
 
-    override val name = "Forge stock player stop tracking callbacks"
+    private val action = if (starts) "start" else "stop"
+    override val name = "Forge stock player $action tracking callbacks"
     override val order = 15
-    private val rule = "forge-native-player-stop-tracking"
+    private val rule = "forge-native-player-$action-tracking"
     override val registeredRuleIds = setOf(rule)
-    private val leaf = "StopTracking"
+    private val leaf = if (starts) "StartTracking" else "StopTracking"
     private val sourceType = "net.minecraftforge.event.entity.player.PlayerEvent.$leaf"
     private val subscribe = "net.minecraftforge.eventbus.api.SubscribeEvent"
     private val mod = "net.minecraftforge.fml.common.Mod"
@@ -53,7 +60,8 @@ internal class ForgePlayerStopTrackingReads private constructor(private val outp
         "net.minecraftforge.event.entity.living.LivingEvent", subscribe, "net.minecraftforge.eventbus.api.Event",
         "$mod.EventBusSubscriber",
         "net.minecraftforge.common.MinecraftForge", "net.minecraft.world.level.Level",
-        "net.minecraft.world.entity.player.Player", "net.minecraft.world.entity.LivingEntity", "net.minecraft.world.entity.Entity")
+        "net.minecraft.world.entity.player.Player", "net.minecraft.world.entity.LivingEntity", "net.minecraft.world.entity.Entity") +
+        if (starts) setOf("net.minecraft.server.level.ServerEntity") else emptySet()
     private val renames = mapOf("getPlayer" to "getEntity")
     private val reads = setOf("getTarget")
     private val controls = emptySet<String>()
@@ -101,7 +109,7 @@ internal class ForgePlayerStopTrackingReads private constructor(private val outp
         }
         if (candidates.isEmpty()) return PassResult(name, emptyList())
         fun hold() = PassResult(name, emptyList(), skipped = candidates.map {
-            "${project.relativize(it)}: unproved stock player stop tracking subscriber; source retained"
+            "${project.relativize(it)}: unproved stock player $action tracking subscriber; source retained"
         })
         val c = scope ?: return hold()
         if (plans.size != candidates.size) return hold()
