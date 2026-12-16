@@ -12,6 +12,7 @@ import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.body.Parameter
+import com.github.javaparser.ast.body.RecordDeclaration
 import com.github.javaparser.ast.expr.AnnotationExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
@@ -405,6 +406,21 @@ internal object Forge1192RegistryOwners : Pass {
     // A single-type import establishes neither side of an expression-name lookup.
     // Inherited members and anonymous receiver bodies can hide an SDK type just
     // as a local variable can. Inspect enclosing scopes, not unrelated siblings.
+    // An unused explicit import still has to resolve at compile time. Keep its
+    // position and line ending. Reject attached comments, escaped spellings,
+    // textual links, type uses and every possible use of the destination name.
+    private fun unusedImport(text: String, entry: ImportDeclaration): String? {
+        if (entry.comment.isPresent || "\\u" in text ||
+            text.any(Character::isIdentifierIgnorable)) return null
+        val line = entry.begin.orElse(null)?.line ?: return null
+        val directive = "import $old;"
+        if (entry.tokenRange.orElse(null)?.toString() != directive ||
+            text.split('\n').getOrNull(line - 1)?.removeSuffix("\r") != directive) return null
+        val other = text.replaceFirst(directive, "")
+        if (oldSimple in other || newSimple in other) return null
+        return text.replaceFirst(directive, "import $target;")
+    }
+
     private fun openReceiver(field: FieldAccessExpr): Boolean {
         var scope: Node? = field.parentNode.orElse(null)
         while (scope != null) {
@@ -470,6 +486,20 @@ internal object Forge1192RegistryOwners : Pass {
         var scopedPeers: Map<Path, String>? = null
         var scopedBuilds: Forge1192JavaSources.CoordinateWitness? = null
         val nestedProofs = mutableSetOf<Path>()
+        // Bind the whole unit, not just one familiar spelling. Nested builds
+        // can disclose shadows but cannot supply our inputs or receive edits.
+        fun bind(file: Path, proof: (Map<Path, String>) -> Set<String>?): Set<String>? {
+            val standard = scopedPeers ?: replay?.input ?: Forge1192JavaSources.snapshotWithPeers(projectDir)
+            val nested = if (standard == null) Forge1192JavaSources.coordinateWitness(projectDir) else null
+            val snapshot = standard ?: nested?.java ?: return null
+            val verified = proof(snapshot) ?: return null
+            if (scopedPeers == null) {
+                scopedPeers = snapshot
+                scopedBuilds = nested
+            }
+            if (scopedBuilds != null) nestedProofs.add(file)
+            return verified
+        }
         val worldHolds = mutableListOf<RuleRefusal>()
         fun complete(): PassResult {
             if (worldHolds.isEmpty()) preview?.putAll(outputs)
@@ -561,6 +591,19 @@ internal object Forge1192RegistryOwners : Pass {
                 }
                 if (imported.isEmpty() && oldAccesses.isEmpty() && unit.imports.none { it.nameAsString.startsWith("$old.") }) continue
                 fun fail() = PassResult(name, emptyList(), errors = listOf("Unproved built-in registry owner in $file"))
+                if (oldAccesses.isEmpty() && imported.size == 1 && before == initial) {
+                    val entry = imported.single()
+                    val updated = unusedImport(before, entry) ?: return fail()
+                    val verified = bind(file) { Forge1192RegistryReadContext.unusedTypeOwner(unit, file, source, it) }
+                        ?: return fail()
+                    scopedOwners += verified
+                    owners += setOf(old, target)
+                    originals[file] = initial
+                    outputs[file] = updated
+                    changes += Change(file, entry.begin.orElseThrow().line,
+                        "Retarget a proven unused built-in type import", old, target, Confidence.HIGH, SCOPED_READ)
+                    continue
+                }
                 // Equal root registry descriptors do not imply equal members. In particular the
                 // native 1.20.1 root includes creative, decorated-pot and rule-modifier keys absent in 1.19.2.
                 val usesWholeRoot = oldAccesses.any {
@@ -596,25 +639,15 @@ internal object Forge1192RegistryOwners : Pass {
                     })) return refuse(file, line, "Cannot qualify the registry owner without a closed root and intact comments")
                 var graphProof: Set<String>? = null
                 for (access in scoped) {
-                    // A sibling record or an implemented interface needs a project-wide
-                    // type proof. Bind the entire unit, never just the first spelling.
                     val fluid = access.nameAsString == "FLUID"
-                    if (graphProof == null && (fluid || access.nameAsString == "BLOCK" && unit.imports.any { it.isAsterisk })) {
-                        val standard = scopedPeers ?: replay?.input ?: Forge1192JavaSources.snapshotWithPeers(projectDir)
-                        // Nested Java builds can supply shadows but not declarations used
-                        // to prove the operation. They are never rewrite targets.
-                        val nested = if (standard == null) Forge1192JavaSources.coordinateWitness(projectDir) else null
-                        val snapshot = standard ?: nested?.java
-                        if (snapshot != null) {
-                            graphProof = if (fluid)
-                                Forge1192RegistryReadContext.fluidKey(unit, oldAccesses, file, source, snapshot)
-                            else Forge1192RegistryReadContext.inventory(unit, oldAccesses, file, source, snapshot)
-                            if (graphProof != null) {
-                                if (scopedPeers == null) {
-                                    scopedPeers = snapshot
-                                    scopedBuilds = nested
-                                }
-                                if (scopedBuilds != null) nestedProofs.add(file)
+                    val record = unit.types.singleOrNull() is RecordDeclaration
+                    if (graphProof == null && (fluid || access.nameAsString == "BLOCK" &&
+                            (record || unit.imports.any { it.isAsterisk }))) {
+                        graphProof = bind(file) { snapshot ->
+                            when {
+                                fluid -> Forge1192RegistryReadContext.fluidKey(unit, oldAccesses, file, source, snapshot)
+                                record -> Forge1192RegistryReadContext.optionalBlock(unit, oldAccesses, file, source, snapshot)
+                                else -> Forge1192RegistryReadContext.inventory(unit, oldAccesses, file, source, snapshot)
                             }
                         }
                     }
@@ -687,7 +720,7 @@ internal object Forge1192RegistryOwners : Pass {
         if (scoped != null) {
             fun hold(reason: String) = refuse(scoped.file, scoped.line, reason, scoped.ruleId)
             val all = peers ?: return hold("Registry reads require an unlinked Java-only source graph")
-            // Neither proof may lend a nested-build witness to an unrelated read.
+            // No proof may lend a nested-build witness to an unrelated read.
             if (builds != null && (worldHolds.isNotEmpty() ||
                     changes.any { it.ruleId != SCOPED_READ || it.file !in nestedProofs }))
                 return hold("A nested Java witness requires a complete set of proved registry reads")

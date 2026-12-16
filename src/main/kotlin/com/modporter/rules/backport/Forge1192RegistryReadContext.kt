@@ -539,6 +539,96 @@ internal object Forge1192RegistryReadContext {
         return if (carrier(graph, source, home, role, reads)) vesselFamilies else null
     }
 
+    // A nested source set may hide an imported name, but cannot supply a
+    // declaration or receive edits. Inspect packages, not just filenames.
+    private fun isolatedHome(
+        unit: CompilationUnit, file: Path, source: Path, graph: Map<Path, String>, reserved: Set<String>,
+    ): Boolean {
+        val owner = unit.types.singleOrNull() ?: return false
+        val home = unit.packageDeclaration.orElse(null)?.nameAsString ?: return false
+        if ('.' !in home || file != source.resolve(home.replace('.', '/')).resolve(owner.nameAsString + ".java") ||
+            unit.declaresAny(reserved) || unit.findAll(AnnotationExpr::class.java).any { it.name.identifier == "Mixin" })
+            return false
+        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17)
+            .setPreprocessUnicodeEscapes(true))
+        val seen = mutableSetOf<String>()
+        for (text in graph.values) {
+            val parsed = parser.parse(text)
+            if (!parsed.isSuccessful) return false
+            val peer = parsed.result.orElse(null) ?: return false
+            val pkg = peer.packageDeclaration.orElse(null)?.nameAsString ?: ""
+            for (type in peer.types) {
+                val name = type.nameAsString
+                val full = if (pkg.isEmpty()) name else "$pkg.$name"
+                if (home == full || home.startsWith("$full.")) return false
+                if (pkg == home && (name in reserved || !seen.add(name))) return false
+            }
+        }
+        return owner.nameAsString in seen
+    }
+
+    fun unusedTypeOwner(
+        unit: CompilationUnit, file: Path, source: Path, graph: Map<Path, String>,
+    ): Set<String>? {
+        val host = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
+        if (!concrete(host) || !host.isPublic || host.extendedTypes.isNotEmpty() || host.implementedTypes.isNotEmpty() ||
+            unit.imports.any { it.isStatic } || !unit.importsExactly(BUILT_INS) ||
+            !isolatedHome(unit, file, source, graph, setOf("net", "Registry", "BuiltInRegistries"))) return null
+        return setOf(BUILT_INS, "net.minecraft.core.Registry", "java.lang.Object")
+    }
+
+    // getOptional(ResourceLocation) is a raw lookup, not a lookup of the
+    // default block. Keep the call, descriptor and Optional unchanged.
+    fun optionalBlock(
+        unit: CompilationUnit, fields: List<FieldAccessExpr>, file: Path, source: Path, graph: Map<Path, String>,
+    ): Set<String>? {
+        val host = unit.types.singleOrNull() as? RecordDeclaration ?: return null
+        val reserved = setOf("net", "Registry", "BuiltInRegistries", "ResourceLocation", "Optional", "Block")
+        if (!host.isPublic || host.typeParameters.isNotEmpty() || host.implementedTypes.isNotEmpty() ||
+            fields.isEmpty() || unit.imports.any { it.isStatic || it.isAsterisk || it.name.identifier in setOf("net", "Registry") } ||
+            !unit.importsExactly(BUILT_INS) || !unit.importsExactly(LOCATION) ||
+            !isolatedHome(unit, file, source, graph, reserved)) return null
+        val direct = unit.imports.single { it.nameAsString == BUILT_INS }
+        val spelling = direct.tokenRange.orElse(null)?.toString() ?: return null
+        if (direct.comment.isPresent || "/*" in spelling || "//" in spelling) return null
+        val block = "net.minecraft.world.level.block.Block"
+        val optional = "java.util.Optional"
+        fun typed(result: Type): Boolean {
+            val raw = result as? ClassOrInterfaceType ?: return false
+            val element = raw.typeArguments.orElse(null)?.singleOrNull() ?: return false
+            return raw.nameWithScope == "Optional" && raw.annotations.isEmpty() && plainType(element, "Block") &&
+                unit.importsExactly(optional) && unit.importsExactly(block)
+        }
+        for (field in fields) {
+            if (field.nameAsString != "BLOCK" || (field.scope as? NameExpr)?.nameAsString != "BuiltInRegistries")
+                return null
+            val call = field.parentNode.orElse(null) as? MethodCallExpr ?: return null
+            if (call.scope.orElse(null) !== field || call.nameAsString != "getOptional" || call.typeArguments.isPresent)
+                return null
+            val argument = call.arguments.singleOrNull() as? NameExpr ?: return null
+            val method = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return null
+            val body = method.body.orElse(null) ?: return null
+            val key = method.parameters.singleOrNull() ?: return null
+            if (method.parentNode.orElse(null) !== host || !method.isStatic || method.typeParameters.isNotEmpty() ||
+                key.isVarArgs || !plainType(key.type, "ResourceLocation") || argument.nameAsString != key.nameAsString ||
+                method.findAll(VariableDeclarator::class.java).any { it.nameAsString == key.nameAsString } ||
+                method.findAll(TypePatternExpr::class.java).any { it.nameAsString == key.nameAsString }) return null
+            when (val result = call.parentNode.orElse(null)) {
+                is ReturnStmt -> if (result.parentNode.orElse(null) !== body || !typed(method.type)) return null
+                is VariableDeclarator -> {
+                    if (result.initializer.orElse(null) !== call || !result.type.isVarType && !typed(result.type))
+                        return null
+                    val group = result.parentNode.orElse(null) as? VariableDeclarationExpr ?: return null
+                    val statement = group.parentNode.orElse(null) as? ExpressionStmt ?: return null
+                    if (group.variables.size != 1 || statement.parentNode.orElse(null) !== body) return null
+                }
+                else -> return null
+            }
+        }
+        return recordFamilies + setOf(BUILT_INS, "net.minecraft.core.Registry", "net.minecraft.core.DefaultedRegistry",
+            LOCATION, optional, block)
+    }
+
     fun inventory(
         unit: CompilationUnit, fields: List<FieldAccessExpr>, file: Path, source: Path, graph: Map<Path, String>,
     ): Set<String>? {

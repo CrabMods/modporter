@@ -818,6 +818,165 @@ class Forge1192RegistryReadContextTest {
         fluidTrial(holderSource.replace("import java.util.*;", "import static other.Names.*;"))
     }
 
+    private val recordSlot = """
+        package example.cards;
+        import $name;
+        import net.minecraft.resources.ResourceLocation;
+        public record Shade(ResourceLocation key, int index) {
+            public Shade { if (key == null) throw new IllegalArgumentException(); }
+            public static boolean known(ResourceLocation key) {
+                var value = BuiltInRegistries.BLOCK.getOptional(key);
+                return value.isPresent();
+            }
+        }
+    """.trimIndent()
+    private val idleOwner = """
+        package example.cards;
+        import java.util.*;
+        import $name;
+        public final class CatalogNote {
+            public static int length(String text) { return text.length(); }
+        }
+    """.trimIndent()
+    private val recordCall = "BuiltInRegistries.BLOCK.getOptional(key)"
+    private val typedSlot = recordSlot.replace("public record",
+        "import net.minecraft.world.level.block.Block;\nimport java.util.Optional;\npublic record")
+        .replace("var value", "Optional<Block> value")
+
+    private fun keyTrial(
+        slot: String? = recordSlot, note: String? = null, other: Map<Path, String> = emptyMap(), accepted: Int = 0,
+    ) {
+        val input = linkedMapOf<Path, String>()
+        if (slot != null) input[main.resolve("cards/Shade.java")] = slot
+        if (note != null) input[main.resolve("cards/CatalogNote.java")] = note
+        val all = input + other
+        put(all)
+        val plan = Forge1192RegistryOwners.analyze(root)
+        all.unchanged()
+        assertEquals(plan, Forge1192RegistryOwners.apply(root))
+        if (accepted == 0) {
+            assertTrue(plan.changes.isEmpty() && (plan.errors.isNotEmpty() || plan.refusals.isNotEmpty()), plan.toString())
+            all.unchanged()
+            return
+        }
+        assertTrue(plan.errors.isEmpty() && plan.refusals.isEmpty(), plan.toString())
+        assertEquals(accepted, plan.changes.size)
+        assertTrue(plan.changes.all { it.ruleId == scoped && it.file in input })
+        val migrated = input.mapValues { (_, code) ->
+            code.replace("import $name;", "import net.minecraft.core.Registry;")
+                .replace("BuiltInRegistries.BLOCK", "Registry.BLOCK")
+        } + other
+        migrated.unchanged()
+        val second = Forge1192RegistryOwners.apply(root)
+        assertTrue(second.changes.isEmpty() && second.errors.isEmpty() && second.refusals.isEmpty())
+        migrated.unchanged()
+    }
+
+    @Test fun recordKeyMethodParameterCanShareItsComponentName() = keyTrial(accepted = 1)
+
+    @Test fun optionalResultKeepsBothTypeArgumentsAndTheOriginalOperation() {
+        keyTrial(typedSlot, accepted = 1)
+        val direct = typedSlot.replace("static boolean", "static Optional<Block>")
+            .replace("Optional<Block> value = $recordCall;\n        return value.isPresent();", "return $recordCall;")
+        assertTrue("return $recordCall;" in direct)
+        keyTrial(direct, accepted = 1)
+    }
+
+    @Test fun independentOptionalReadsKeepTheirOrder() {
+        val second = "var other = $recordCall; return other.isPresent() && value.isPresent();"
+        keyTrial(recordSlot.replace("return value.isPresent();", second), accepted = 2)
+    }
+
+    @Test fun optionalAndUnusedOwnerCanStageTogetherWithAWitness() {
+        keyTrial(note = idleOwner, other = witness(), accepted = 2)
+    }
+
+    @Test fun incompleteOrInvalidWitnessDoesNotUnlockTheRecord() {
+        val data = witness().toMutableMap()
+        assertNotNull(data.remove(module.resolve("build.gradle")))
+        keyTrial(other = data)
+    }
+
+    @Test fun optionalReadCannotBorrowAnUnrelatedRoot() {
+        keyTrial(other = witness() + (main.resolve("Status.java") to status))
+    }
+
+    @Test fun sameHomeReplacementAndOtherRecordImplementationsStayClosed() {
+        keyTrial(recordSlot.replace("int index)", "int index) implements Mask"))
+        keyTrial(recordSlot.replace("int index)", "int Registry)"))
+        keyTrial(recordSlot.replace("record Shade", "record Shade<T>"))
+        keyTrial(other = witness(java = "package example.cards; class Registry {}"))
+    }
+
+    @Test fun optionalNeedsAnExactScalarResourceLocationParameter() {
+        for (type in listOf("Object", "ResourceLocation...", "net.minecraft.resources.ResourceKey<?>")) {
+            keyTrial(recordSlot.replace("known(ResourceLocation key)", "known($type key)"))
+        }
+        keyTrial(recordSlot.replace("static boolean known(ResourceLocation key)", "boolean known()"))
+        keyTrial(recordSlot.replace("static boolean known", "static <T> boolean known"))
+    }
+
+    @Test fun defaultingAndComputedArgumentsDoNotMasqueradeAsOptional() {
+        keyTrial(recordSlot.replace("getOptional", "get"))
+        for (key in listOf("null", "select()", "this.key", "(ResourceLocation) key", "key, key")) {
+            keyTrial(recordSlot.replace("getOptional(key)", "getOptional($key)"))
+        }
+    }
+
+    @Test fun optionalCannotChangeItsResultOrImportOwner() {
+        keyTrial(typedSlot.replace("net.minecraft.resources", "other"))
+        keyTrial(typedSlot.replace("java.util.Optional", "alternate.Optional"))
+        keyTrial(typedSlot.replace("net.minecraft.world.level.block.Block", "alternate.Block"))
+        keyTrial(typedSlot.replace("Optional<Block>", "Optional<Object>"))
+        keyTrial(recordSlot.replace("var value", "Object value"))
+    }
+
+    @Test fun optionalRecordRequiresTheExactMainPathAndNoOtherInputs() {
+        keyTrial(recordSlot.replace("package example.cards;", "package wrong.cards;"))
+        keyTrial(recordSlot.replace("public record", "import example.more.*;\npublic record"))
+        keyTrial(recordSlot.replace("public record", "import static other.T.*;\npublic record"))
+        keyTrial(recordSlot.replace("public record", "@Mixin public record"))
+    }
+
+    @Test fun optionalMixedFileOrLateLambdaDoesNotPartiallyMigrate() {
+        keyTrial(recordSlot.replace("return value.isPresent();", "return BuiltInRegistries.BLOCK.size() > 0;"))
+        keyTrial(recordSlot.replace("var value", "java.util.function.Supplier<?> value")
+            .replace(recordCall, "() -> $recordCall"))
+        keyTrial(recordSlot.replace(recordCall, "$recordCall.orElse(null)"))
+    }
+
+    @Test fun unusedTypeImportRetainsTheLineAndAllOtherBytes() {
+        keyTrial(null, idleOwner, accepted = 1)
+        keyTrial(null, idleOwner.replace("\n", "\r\n"), accepted = 1)
+    }
+
+    @Test fun anotherUseOfTheImportIsNotIdle() {
+        for (field in listOf("BuiltInRegistries field;", "List<BuiltInRegistries> items;", "int Registry;")) {
+            keyTrial(null, idleOwner.replace("public static int", "$field public static int"))
+        }
+    }
+
+    @Test fun ownerMentionsInCommentsAndDocumentationStayAttached() {
+        keyTrial(null, idleOwner.replace("import $name;", "import $name; // keep"))
+        keyTrial(null, idleOwner.replace("public final", "/** See {@link BuiltInRegistries} */\npublic final"))
+        keyTrial(null, idleOwner.replace("import $name;", "// retain\nimport $name;"))
+    }
+
+    @Test fun idleOwnerCannotResolveAgainstAnUnprovedHostOrOtherOwner() {
+        keyTrial(null, idleOwner.replace("class CatalogNote", "class CatalogNote extends Other"))
+        keyTrial(null, idleOwner.replace("public final", "import other.Registry;\npublic final"))
+        keyTrial(null, idleOwner, witness(java = "package example.cards; class CatalogNote {}"))
+    }
+
+    @Test fun unknownEscapeOrInvisibleCharactersBlockAnIdleOwner() {
+        keyTrial(null, idleOwner.replace("text.length()", "text.\\u006cength()"))
+        keyTrial(null, idleOwner.replace("length", "len" + 0x200c.toChar() + "gth"))
+    }
+
+    @Test fun failedImportBindingCancelsAnEarlierValidRecordRead() {
+        keyTrial(note = idleOwner.replace("public final", "class Registry {}\npublic final"))
+    }
+
     private fun mixedMenu(pkg: String) {
         val other = main.parent.resolve("$pkg/Status.java")
         val input = witness() + (main.resolve("cards/Ticket.java") to bagRecord) +
