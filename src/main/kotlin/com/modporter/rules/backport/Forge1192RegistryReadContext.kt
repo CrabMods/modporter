@@ -591,6 +591,108 @@ internal object Forge1192RegistryReadContext {
         return families
     }
 
+    // Rebinding the owner of a nested-project read must not depend on the
+    // type of a project-defined producer. Both ITEM declarations constrain
+    // getId and getKey to the same Item and their results to int and
+    // ResourceLocation respectively. Keep the argument expression intact.
+    // For a holder the element type *does* change: expose only tags(), not
+    // the holder or its Optional, to any subsequent overload selection.
+    fun itemViews(
+        unit: CompilationUnit, fields: List<FieldAccessExpr>, file: Path, source: Path, graph: Map<Path, String>,
+    ): Set<String>? {
+        val host = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
+        val reserved = setOf("net", "Registry", "BuiltInRegistries", "Item", "ItemStack", "ResourceLocation")
+        if (fields.isEmpty() || !host.isPublic || !concrete(host) ||
+            host.extendedTypes.isNotEmpty() || host.implementedTypes.isNotEmpty() ||
+            unit.imports.any { it.isStatic || it.isAsterisk || it.name.identifier in setOf("net", "Registry") } ||
+            !unit.importsExactly(BUILT_INS) || unit.findAll(SimpleName::class.java).any {
+                it.identifier.any(Character::isIdentifierIgnorable)
+            } || !isolatedHome(unit, file, source, graph, reserved)) return null
+        val owner = unit.imports.single { it.nameAsString == BUILT_INS }
+        val printed = owner.tokenRange.orElse(null)?.toString() ?: return null
+        if (owner.comment.isPresent || "/*" in printed || "//" in printed) return null
+        for (field in fields) {
+            if (field.nameAsString != "ITEM" || (field.scope as? NameExpr)?.nameAsString != "BuiltInRegistries")
+                return null
+            val call = field.parentNode.orElse(null) as? MethodCallExpr ?: return null
+            if (call.scope.orElse(null) !== field || call.typeArguments.isPresent || call.arguments.size != 1) return null
+            when (call.nameAsString) {
+                "getKey" -> {
+                    val local = call.parentNode.orElse(null) as? VariableDeclarator ?: return null
+                    val declaration = local.parentNode.orElse(null) as? VariableDeclarationExpr ?: return null
+                    val statement = declaration.parentNode.orElse(null) as? ExpressionStmt ?: return null
+                    if (local.initializer.orElse(null) !== call || !plainType(local.type, "ResourceLocation") ||
+                        !unit.importsExactly(LOCATION) || declaration.variables.singleOrNull() !== local ||
+                        !itemArgument(unit, host, statement, call.arguments.single())) return null
+                }
+                "getId" -> {
+                    val lookup = call.parentNode.orElse(null) as? MethodCallExpr ?: return null
+                    if (lookup.nameAsString != "getHolder" || lookup.arguments.singleOrNull() !== call ||
+                        fields.none { lookup.scope.orElse(null) === it }) return null
+                }
+                "getHolder" -> {
+                    val id = call.arguments.single() as? MethodCallExpr ?: return null
+                    if (id.nameAsString != "getId" || fields.none { id.scope.orElse(null) === it }) return null
+                    val accept = nextCall(call) ?: return null
+                    val statement = accept.parentNode.orElse(null) as? ExpressionStmt ?: return null
+                    if (accept.nameAsString != "ifPresent" || !projectedCallback(accept) ||
+                        !onlyTags(accept) || !itemArgument(unit, host, statement, id.arguments.singleOrNull())) return null
+                }
+                else -> return null
+            }
+        }
+        return setOf(
+            ITEM, STACK, LOCATION, "java.lang.Object", "net.minecraft.core.DefaultedRegistry",
+            "net.minecraft.core.Holder", "net.minecraft.tags.TagKey", "java.util.Optional",
+            "java.util.stream.Stream", "java.util.function.Consumer",
+        )
+    }
+
+    private fun onlyTags(accept: MethodCallExpr): Boolean {
+        val lambda = accept.arguments.singleOrNull() as? LambdaExpr ?: return false
+        val holder = lambda.parameters.singleOrNull() ?: return false
+        val use = (lambda.body as? ExpressionStmt)?.expression as? MethodCallExpr ?: return false
+        if (use.nameAsString != "forEach" || use.typeArguments.isPresent ||
+            use.arguments.singleOrNull() !is LambdaExpr) return false
+        val tags = use.scope.orElse(null) as? MethodCallExpr ?: return false
+        return tags.nameAsString == "tags" && tags.typeArguments.isEmpty && tags.arguments.isEmpty() &&
+            (tags.scope.orElse(null) as? NameExpr)?.nameAsString == holder.nameAsString &&
+            use.findAll(SimpleName::class.java).count { it.identifier == holder.nameAsString } == 1
+    }
+
+    private fun itemArgument(
+        unit: CompilationUnit, host: ClassOrInterfaceDeclaration, statement: ExpressionStmt, argument: Expression?,
+    ): Boolean {
+        val method = statement.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
+        val body = method.body.orElse(null) ?: return false
+        if (method.parentNode.orElse(null) !== host || method.typeParameters.isNotEmpty()) return false
+        val getter = argument as? MethodCallExpr
+        val name = if (getter == null) (argument as? NameExpr)?.nameAsString else {
+            if (getter.nameAsString != "getItem" || getter.typeArguments.isPresent || getter.arguments.isNotEmpty())
+                return false
+            (getter.scope.orElse(null) as? NameExpr)?.nameAsString
+        } ?: return false
+        val parameter = method.findAll(Parameter::class.java).singleOrNull { it.nameAsString == name } ?: return false
+        if (parameter.isVarArgs || parameter.annotations.isNotEmpty() ||
+            method.findAll(VariableDeclarator::class.java).any { it.nameAsString == name } ||
+            method.findAll(TypePatternExpr::class.java).any { it.nameAsString == name }) return false
+        val block = statement.parentNode.orElse(null)
+        if (block === body) {
+            val expected = if (getter == null) ITEM else STACK
+            return method.parameters.any { it === parameter } && unit.importsExactly(expected) &&
+                plainType(parameter.type, expected.substringAfterLast('.'))
+        }
+        // A direct, inferred argument can be relayed without resolving its
+        // supplier. Do not infer members on it or extend this to captures.
+        if (getter != null || !parameter.type.isUnknownType) return false
+        val lambda = parameter.parentNode.orElse(null) as? LambdaExpr ?: return false
+        if (lambda.parameters.singleOrNull() !== parameter ||
+            !(lambda.body === statement || block is BlockStmt && lambda.body === block)) return false
+        val invoke = lambda.parentNode.orElse(null) as? MethodCallExpr ?: return false
+        val top = invoke.parentNode.orElse(null) as? ExpressionStmt ?: return false
+        return invoke.arguments.singleOrNull() === lambda && top.parentNode.orElse(null) === body
+    }
+
     fun unusedTypeOwner(
         unit: CompilationUnit, file: Path, source: Path, graph: Map<Path, String>,
     ): Set<String>? {

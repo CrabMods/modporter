@@ -488,8 +488,12 @@ internal object Forge1192RegistryOwners : Pass {
         val nestedProofs = mutableSetOf<Path>()
         // Bind the whole unit, not just one familiar spelling. Nested builds
         // can disclose shadows but cannot supply our inputs or receive edits.
-        fun bind(file: Path, proof: (Map<Path, String>) -> Set<String>?): Set<String>? {
-            val standard = scopedPeers ?: replay?.input ?: Forge1192JavaSources.snapshotWithPeers(projectDir)
+        val conventional by lazy(LazyThreadSafetyMode.NONE) {
+            replay?.input ?: Forge1192JavaSources.snapshotWithPeers(projectDir)
+        }
+        fun bind(file: Path, nestedOnly: Boolean, proof: (Map<Path, String>) -> Set<String>?): Set<String>? {
+            val standard = scopedPeers ?: conventional
+            if (nestedOnly && standard != null && scopedBuilds == null) return null
             val nested = if (standard == null) Forge1192JavaSources.coordinateWitness(projectDir) else null
             val snapshot = standard ?: nested?.java ?: return null
             val verified = proof(snapshot) ?: return null
@@ -598,7 +602,7 @@ internal object Forge1192RegistryOwners : Pass {
                 if (oldAccesses.isEmpty() && imported.size == 1 && before == initial) {
                     val entry = imported.single()
                     val updated = unusedImport(before, entry) ?: return fail()
-                    val verified = bind(file) { Forge1192RegistryReadContext.unusedTypeOwner(unit, file, source, it) }
+                    val verified = bind(file, false) { Forge1192RegistryReadContext.unusedTypeOwner(unit, file, source, it) }
                         ?: return fail()
                     scopedOwners += verified
                     owners += setOf(old, target)
@@ -641,12 +645,19 @@ internal object Forge1192RegistryOwners : Pass {
                         val spelling = it.tokenRange.orElse(null)?.toString() ?: return@any true
                         it.comment.isPresent || "/*" in spelling || "//" in spelling
                     })) return refuse(file, line, "Cannot qualify the registry owner without a closed root and intact comments")
+                val itemReads = if (scoped.isEmpty() && before == initial && !preserveName &&
+                    simpleAccesses.size == oldAccesses.size && oldAccesses.all { it.nameAsString == "ITEM" }) {
+                    bind(file, true) { snapshot ->
+                        Forge1192RegistryReadContext.itemViews(unit, oldAccesses, file, source, snapshot)
+                    }
+                } else null
+                if (itemReads != null) scopedOwners += itemReads
                 var graphProof: Set<String>? = null
                 for (access in scoped) {
                     val fluid = access.nameAsString == "FLUID"
                     val record = unit.types.singleOrNull() is RecordDeclaration
                     if (graphProof == null && (fluid || access.nameAsString == "BLOCK")) {
-                        graphProof = bind(file) { snapshot ->
+                        graphProof = bind(file, false) { snapshot ->
                             when {
                                 fluid -> Forge1192RegistryReadContext.fluidKey(unit, oldAccesses, file, source, snapshot)
                                 record -> Forge1192RegistryReadContext.optionalBlock(unit, oldAccesses, file, source, snapshot)
@@ -688,7 +699,7 @@ internal object Forge1192RegistryOwners : Pass {
                         if (lookup) "Preserve native entity type key lookup and default" else "Retarget an actual 1.19.2 built-in registry field",
                         src, field.toString(), Confidence.HIGH, when {
                             lookup -> TYPE_KEY
-                            scoped.any { it === field } -> SCOPED_READ
+                            itemReads != null || scoped.any { it === field } -> SCOPED_READ
                             else -> FIELD
                         })
                 }

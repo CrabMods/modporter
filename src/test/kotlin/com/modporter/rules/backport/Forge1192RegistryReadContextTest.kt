@@ -1254,6 +1254,100 @@ class Forge1192RegistryReadContextTest {
     @Test fun aLaterOrdinaryReadGetsItsOwnLocationAndRule() =
         verifyReadGap("later", looseRead, "Sample", "forge1192-registry-owner")
 
+    private val items get() = main.resolve("dye/Tints.java")
+    private val keyRead = "ResourceLocation key = BuiltInRegistries.ITEM.getKey(ink);"
+    private val visitTags = "BuiltInRegistries.ITEM.getHolder(BuiltInRegistries.ITEM.getId(ink))" +
+        ".ifPresent(h -> h.tags().forEach(label -> emit(label)))"
+    private val itemParam = "void key(Item ink) { $keyRead emit(key); }"
+    private val stackParam = itemParam.replace("Item ink", "ItemStack piece").replace("(ink)", "(piece.getItem())")
+    private val callback = "void key(Stream<Item> values) { values.forEach(ink -> { $keyRead emit(key); }); }"
+    private val tagged = "void tags(Stream<Item> values) { values.forEach(ink -> $visitTags); }"
+
+    private fun itemView(body: String) = mapOf(items to """
+        package example.dye;
+        import $name;
+        import net.minecraft.resources.ResourceLocation;
+        import net.minecraft.world.item.Item;
+        import net.minecraft.world.item.ItemStack;
+        import net.minecraft.tags.TagKey;
+        import java.util.stream.Stream;
+        public class Tints {
+            void emit(Object o) {}
+            void emit(TagKey<Item> tag) {}
+            $body
+        }
+    """.trimIndent())
+
+    private fun relay(body: String, count: Int, files: Map<Path, String> = witness()) {
+        val changes = itemView(body) + screenView()
+        val input = files + changes
+        put(input)
+        val plan = Forge1192RegistryOwners.analyze(root)
+        input.unchanged()
+        assertTrue(plan.errors.isEmpty() && plan.refusals.isEmpty(), plan.toString())
+        assertEquals(count + 1, plan.changes.size)
+        assertTrue(plan.changes.all { it.ruleId == scoped && it.file in changes })
+        assertEquals(plan, Forge1192RegistryOwners.apply(root))
+        for ((file, code) in changes) {
+            val expected = code.replace(name, "net.minecraft.core.Registry")
+                .replace("BuiltInRegistries.ITEM", "Registry.ITEM")
+                .replace("BuiltInRegistries.BLOCK", "Registry.BLOCK")
+            assertEquals(expected, file.readText())
+        }
+        files.unchanged()
+    }
+
+    @Test fun itemKeyConsumesTheSameNamedItemParameter() = relay(itemParam, 1)
+    @Test fun itemKeyPreservesTheStackRead() = relay(stackParam, 1)
+    @Test fun directImplicitValueNeedsNoProducerName() = relay(callback, 1)
+    @Test fun theOnlyHolderObservationIsItsTagStream() = relay(tagged, 2)
+    @Test fun itemAndStackQueriesCanShareAnOwner() = relay(itemParam + stackParam, 2)
+    @Test fun callbackMayUseTheSameTagAndKeyView() =
+        relay(callback.replace("emit(key);", "emit(key); $visitTags;"), 3)
+    @Test fun itemMethodsInAnotherPackageCannotSupplyOrBlockAValue() =
+        relay(tagged, 2, witness(java = "package diverse; class Item {} class Registry {}"))
+    @Test fun projectionMayPassThroughAnOverloadedConsumer() = relay(
+        "static class Sheet { void add(java.util.function.Consumer<Item> f) {} void add(Runnable f) {} } " +
+            tagged.replace("Stream<Item>", "Sheet").replace("values.forEach", "values.add"), 2,
+    )
+
+    private fun unboundItem(body: String, files: Map<Path, String> = witness()) =
+        blockedView(screenView() + itemView(body), files)
+
+    @Test fun theItemIdIsNotAnIndependentResult() =
+        unboundItem("int index(Item ink) { return BuiltInRegistries.ITEM.getId(ink); }")
+    @Test fun cannotBindTheHolderOfAnUnrelatedIndex() =
+        unboundItem(tagged.replace("BuiltInRegistries.ITEM.getId(ink)", "0"))
+    @Test fun theHolderCannotReachAnOverload() =
+        unboundItem(tagged.replace("h.tags().forEach(label -> emit(label))", "emit(h)"))
+    @Test fun evenAnotherHolderProjectionNeedsItsOwnProof() =
+        unboundItem(tagged.replace("h.tags().forEach(label -> emit(label))", "emit(h.value())"))
+    @Test fun noHolderCaptureInsideTheTagConsumer() =
+        unboundItem(tagged.replace("emit(label)", "emit(h.tags())"))
+    @Test fun aRegistryNameOutsideTheReadIsNotAProof() =
+        unboundItem(itemParam + "Object any() { return BuiltInRegistries.ITEM; }")
+    @Test fun unprovedSiblingItemReadHoldsTheCompleteFile() =
+        unboundItem(itemParam + "int total() { return BuiltInRegistries.ITEM.size(); }")
+    @Test fun getItemAloneDoesNotIdentifyAnItemStack() = unboundItem(
+        "static class Piece { Item getItem() { return null; } } " + stackParam.replace("ItemStack piece", "Piece piece"),
+    )
+    @Test fun noInferredArgumentMemberSelection() =
+        unboundItem(callback.replace("Stream<Item>", "Stream<ItemStack>").replace("getKey(ink)", "getKey(ink.getItem())"))
+    @Test fun anOuterItemIsNotTheCallbackParameter() =
+        unboundItem(callback.replace("values)", "values, Item own)").replace("getKey(ink)", "getKey(own)"))
+    @Test fun noTypedCallbackInferenceShortcut() = unboundItem(callback.replace("ink ->", "(Item ink) ->"))
+    @Test fun noUnprovedCollectorResultType() = unboundItem(itemParam.replace("ResourceLocation key", "var key"))
+    @Test fun aSourcePeerCanOnlyDisproveAnItemOwner() =
+        unboundItem(itemParam, witness(java = "package example.dye; class Item {}"))
+    @Test fun aPackagePrefixCannotSupplyTheHost() =
+        unboundItem(callback, witness(java = "package example; class dye {}"))
+    @Test fun aNestedCallerDoesNotInheritTheHostsProof() =
+        unboundItem("static class Nested { void emit(Object value) {} $itemParam }")
+    @Test fun anAliasDoesNotProveTheInnerLookup() = unboundItem(
+        tagged.replace("values.forEach", "var catalog = BuiltInRegistries.ITEM; values.forEach")
+            .replace("BuiltInRegistries.ITEM.getId", "catalog.getId"),
+    )
+
     private fun mixedMenu(pkg: String) {
         val other = main.parent.resolve("$pkg/Status.java")
         val input = witness() + (main.resolve("cards/Ticket.java") to bagRecord) +
