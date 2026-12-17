@@ -3270,4 +3270,147 @@ class Forge1192EntityLevelAccessTest {
                 "java.util.function.Supplier<Object> saved = actor::level; return saved != null;"),
         refusals = 0,
     )
+
+    private val blockVisit = """
+        package example;
+        import net.minecraft.world.level.block.entity.BlockEntity;
+        import net.minecraft.world.entity.player.Player;
+        public class Station extends BlockEntity {
+            public Station() { super(null, null, null); }
+            public Object observe(Object marker, Player actor, int phase) { return actor.level(); }
+        }
+    """.trimIndent()
+
+    private fun checkStation(
+        text: String = blockVisit, opens: Int = 0, refusals: Int = if (opens == 0) 1 else 0,
+    ) = checkNativeCallback("Station", text, opens, refusals)
+
+    @Test fun aBlockEntityCanReadTheDirectPlayerArgument() = checkStation(opens = 1)
+
+    @Test fun aBlockEntityCanReadTheDirectLivingArgument() = checkStation(
+        blockVisit.replace("entity.player.Player", "entity.LivingEntity").replace("Player", "LivingEntity"), 1,
+    )
+
+    @Test fun blockEntityBranchReadsDoNotShareEvaluation() =
+        checkStation(blockVisit.replace("return actor.", "if (phase < 0) return actor.level(); return actor."), 2)
+
+    @Test fun blockEntityUsesOnlyTheCallNameSpan() =
+        checkStation(blockVisit.replace("actor.level()", "actor /* note */ .level(/* world */)"), 1)
+
+    @Test fun aBlockEntityWithAnotherInterfaceIsNotAClosedHost() =
+        checkStation(blockVisit.replace("extends BlockEntity", "extends BlockEntity implements Peer"))
+
+    @Test fun anAnnotatedEntryNeedsItsOwnProof() =
+        checkStation(blockVisit.replace("public Object observe", "@Deprecated public Object observe"))
+
+    @Test fun staticHelpersDoNotInheritTheInstanceMethodProof() =
+        checkStation(blockVisit.replace("public Object observe", "public static Object observe"))
+
+    @Test fun aBlockEntityParentMustBeExplicitlyImported() =
+        checkStation(blockVisit.replace("import net.minecraft.world.level.block.entity.BlockEntity;",
+            "import net.minecraft.world.level.block.entity.*;"))
+
+    @Test fun anUnprovedBlockEntityParentPackageIsNotNative() =
+        checkStation(blockVisit.replace("net.minecraft.world.level.block.entity.BlockEntity", "app.BlockEntity"))
+
+    @Test fun aPeerBlockEntityCanInheritItsOwnPlayer() {
+        source("Parent", "package example; class Parent { static class Player { Object level() { return null; } } }")
+        source("Base", "package example; class BlockEntity extends Parent { BlockEntity(Object a, Object b, Object c) {} }")
+        checkStation(blockVisit.replace("import net.minecraft.world.level.block.entity.BlockEntity;\n", ""))
+    }
+
+    @Test fun anOwnPlayerMemberStillWinsAgainstTheImport() =
+        checkStation(blockVisit.replace("public Station()", "static class Player { Object level(){return null;} } public Station()"),
+            refusals = 0)
+
+    @Test fun aDeferredBlockEntityCallStaysAtTheCaller() =
+        checkStation(blockVisit.replace("return actor.", "return (java.util.function.Supplier<Object>) () -> actor."))
+
+    @Test fun anUnverifiedReadCancelsTheWholeBlockEntityPlan() =
+        checkStation(blockVisit.replace("return actor.", "Player alias = actor; Object first = actor.level(); return alias."))
+
+    @Test fun aBlockEntityMethodReferenceCancelsTheSiblingEdit() =
+        checkStation(blockVisit.replace("return actor.", "java.util.function.Supplier<Object> f = actor::level; return actor."))
+
+    @Test fun aReplacedCapabilityProviderBlocksAnOtherwiseNativeRead() {
+        val path = dir.resolve("src/test/java/net/minecraftforge/common/capabilities/Mask.java")
+        path.parent.createDirectories()
+        path.writeText("package net.minecraftforge.common.capabilities; class CapabilityProvider {}")
+        checkStation()
+    }
+
+    @Test fun aReplacedBlockEntityExtensionAlsoBlocksTheRead() {
+        val path = dir.resolve("src/test/java/net/minecraftforge/common/extensions/Mask.java")
+        path.parent.createDirectories()
+        path.writeText("package net.minecraftforge.common.extensions; interface IForgeBlockEntity {}")
+        checkStation()
+    }
+
+    @Test fun aProjectGetterStillBlocksTheBlockEntityWorldRead() {
+        source("Proxy", "package example; class Proxy extends LivingEntity { Object getLevel() { return null; } }")
+        checkStation()
+    }
+
+    private fun stationField(expression: String) = blockVisit
+        .replace("public Station()", "private Player guest; public Station()")
+        .replace("actor.level()", expression)
+
+    @Test fun aBlockEntityFieldIsNotAPlayerParameter() =
+        checkStation(stationField("guest.level()"))
+
+    @Test fun aQualifiedBlockEntityFieldReadIsReported() =
+        checkStation(stationField("this.guest.level()"))
+
+    @Test fun blockFieldsMustNotLeaveASecondPartialParameterEdit() =
+        checkStation(stationField("phase > 0 ? guest.level() : actor.level()"))
+
+    @Test fun aDeferredBlockEntityPlayerArgumentIsNotAnImmediateRead() =
+        checkStation(blockVisit.replace("return actor.level();",
+            "java.util.function.Supplier<Object> later = actor::level; return later;"))
+
+    @Test fun aBoundLivingFieldInABlockEntityIsDiagnosed() =
+        checkStation(stationField("(java.util.function.Supplier<Object>) this.guest::level")
+            .replace("entity.player.Player", "entity.LivingEntity").replace("Player", "LivingEntity"))
+
+    @Test fun aDeferredWorldReferencePreventsPartialBlockMigration() =
+        checkStation(blockVisit.replace("return actor.",
+            "java.util.function.Supplier<Object> later = actor::level; return actor."))
+
+    @Test fun aMethodArgumentHidingAFieldIsStillAnArgument() =
+        checkStation(stationField("actor.level()").replace("guest;", "actor;"), 1)
+
+    @Test fun aProjectFieldCalledPlayerIsNotAssignedNativeSemantics() =
+        checkStation(stationField("guest.level()").replace("net.minecraft.world.entity.player.Player", "local.Player"), 0, 0)
+
+    @Test fun aReferenceCastMaySurroundTheEntireBlockFieldReference() =
+        checkStation(stationField("(java.util.function.Supplier<Object>) (this.guest::level)"))
+
+    @Test fun parenthesesAroundTheOperandDoNotChangeTheTargetOfAReferenceCast() =
+        checkStation(stationField("(java.util.function.Supplier<Object>) (this.guest)::level"))
+
+    @Test fun aReferenceCastMayApplyToAnUnqualifiedBlockField() =
+        checkStation(stationField("(java.util.function.Supplier<Object>) guest::level"))
+
+    @Test fun aDeferredBlockArgumentRemainsDeferredAfterAReferenceCast() =
+        checkStation(blockVisit.replace("actor.level()", "(java.util.function.Supplier<Object>) actor::level"))
+
+    @Test fun anExplicitProjectReceiverCastDoesNotBorrowTheBlockFieldType() =
+        checkStation(stationField("(java.util.function.Supplier<Object>) ((View) this.guest)::level")
+            .replace("private Player guest;", "interface View { Object level(); } private Player guest;"), 0, 0)
+
+    @Test fun aProjectWorldFieldIsNotPromotedByATargetType() =
+        checkStation(stationField("(java.util.function.Supplier<Object>) this.guest::level")
+            .replace("private Player guest;", "interface View { Object level(); } private View guest;"), 0, 0)
+
+    private fun enumReference(value: String) = enumMember.replace(
+        "return actor.level() != null;",
+        "Object supplier = (java.util.function.Supplier<Object>) $value::level; return supplier != null;",
+    )
+
+    @Test fun aReferenceCastOnAnEnumFieldNeedsTheSameDiagnostic() =
+        checkMode(enumReference("this.holder"))
+
+    @Test fun anExplicitEnumReceiverCastKeepsTheProjectMethod() =
+        checkMode(enumReference("((local.View) this.holder)"), 0, 0)
+
 }

@@ -753,15 +753,34 @@ internal object Forge1192EntityLevelAccess : Pass {
         }
     }
 
+    private fun blockArgumentHost(
+        unit: CompilationUnit, path: Path, main: Path, shadows: Set<String>,
+    ): ClassOrInterfaceDeclaration? {
+        if (!singleType(unit, BLOCK_ENTITY)) return null
+        val host = namedClass(unit) ?: return null
+        val parent = host.extendedTypes.singleOrNull() ?: return null
+        if (parent.nameAsString != "BlockEntity" || parent.scope.isPresent ||
+            parent.typeArguments.isPresent || parent.annotations.isNotEmpty() ||
+            unit.imports.any { it.isStatic || it.isAsterisk } ||
+            shadows.any { it in implicitNames || it == "BlockEntity" }) return null
+        val pkg = unit.packageDeclaration.get().nameAsString
+        return host.takeIf { main.resolve(pkg.replace('.', '/')).resolve(host.nameAsString + ".java") == path }
+    }
+
     // A field name is not a method parameter, and a bound reference can
-    // escape. Surface either before publishing a partial plan for this enum.
-    private fun unprovedEnumRead(
-        host: EnumDeclaration, unit: CompilationUnit, shadows: Set<String>, calls: List<MethodCallExpr>,
+    // escape. Surface either before publishing a partial plan for this host.
+    private fun unprovedParameterRead(
+        host: TypeDeclaration<*>, unit: CompilationUnit, shadows: Set<String>, calls: List<MethodCallExpr>,
     ): Node? {
         fun witness(site: Node, receiver: Expression): Boolean {
             val method = lexicalCallable(site) as? MethodDeclaration ?: return false
             if (method.parentNode.orElse(null) !== host || method.typeParameters.isNotEmpty()) return false
-            val expr = unwrap(receiver)
+            // In (Supplier<...>) this.field::level the cast targets the
+            // method reference, even when JavaParser places it on the scope.
+            // A cast of the receiver itself, ((View) this.field)::level,
+            // is parenthesized; do not infer its type from the operand.
+            val expr = if (site is MethodReferenceExpr && receiver is CastExpr)
+                unwrap(receiver.expression) else unwrap(receiver)
             val name = when (expr) {
                 is NameExpr -> expr.nameAsString
                 is FieldAccessExpr -> expr.nameAsString.takeIf {
@@ -844,6 +863,19 @@ internal object Forge1192EntityLevelAccess : Pass {
         for (read in reads) owners[read] = parameterOwner(read, host, unit, shadows) ?: return null
         if (name in toolBases && pkg == ITEMS)
             return toolPlayer(host, unit, local, shadows, name, reads, owners)
+        // A BlockEntity is also a capability provider, not an Entity. The
+        // world's owner here is the imported type of a method parameter;
+        // never rename the container's own method or a similarly named field.
+        if (name == "BlockEntity" && singleType(unit, BLOCK_ENTITY)) {
+            if (blockArgumentHost(unit, path, main, shadows) !== host ||
+                owners.values.any { it != PLAYER && it != LIVING_ENTITY })
+                return null
+            for (read in reads) {
+                val method = lexicalCallable(read) as? MethodDeclaration ?: return null
+                if (!method.isPublic || method.annotations.isNotEmpty()) return null
+            }
+            return ArgumentScope(pkg, owners, blockScopes)
+        }
         if (name == "MobEffect" && singleType(unit, MOB_EFFECT))
             return effectTick(host, unit, local, shadows, reads, owners)
         if (pkg.split('.').any { !packageWord.matches(it) } ||
@@ -1722,10 +1754,21 @@ internal object Forge1192EntityLevelAccess : Pass {
             val handler = if (mixin && !closedHelper) closedHeadReceiver(unit, shadows) else null
             val edits = mutableListOf<Edit>()
             val calls = unit.findAll(MethodCallExpr::class.java)
+            if (conventional != null && !mixin && "\\u" !in before && before.none(Character::isIdentifierIgnorable)) {
+                val blockHost = blockArgumentHost(unit, path, main, shadows)
+                if (blockHost != null) {
+                    val outside = unprovedParameterRead(blockHost, unit, shadows, calls)
+                    if (outside != null) {
+                        refusals += RuleRefusal(ID, path, outside.begin.orElse(null)?.line ?: return fail(),
+                            "A block entity field or bound world reference is not a direct Entity parameter read")
+                        continue@candidate
+                    }
+                }
+            }
             val enumHost = unit.types.singleOrNull() as? EnumDeclaration
             if (enumHost != null && conventional != null && !mixin && "\\u" !in before &&
                 before.none(Character::isIdentifierIgnorable) && plainEnum(enumHost, unit, path, main, shadows)) {
-                val outside = unprovedEnumRead(enumHost, unit, shadows, calls)
+                val outside = unprovedParameterRead(enumHost, unit, shadows, calls)
                 if (outside != null) {
                     refusals += RuleRefusal(ID, path, outside.begin.orElse(null)?.line ?: return fail(),
                         "An enum field or bound world reference is not a direct Entity parameter read")
