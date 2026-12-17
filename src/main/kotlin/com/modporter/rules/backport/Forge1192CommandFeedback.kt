@@ -9,6 +9,7 @@ import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AssignExpr
+import com.github.javaparser.ast.expr.BooleanLiteralExpr
 import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.BlockStmt
@@ -50,6 +51,11 @@ internal object Forge1192CommandFeedback : Pass {
         "net.minecraft.commands.CommandSource", "net.minecraft.network.chat.Component",
         "net.minecraft.server.level.ServerPlayer", "net.minecraft.server.MinecraftServer",
         "net.minecraft.world.level.GameRules", "net.minecraft.ChatFormatting", "java.util.function.Supplier",
+    )
+    private val argumentPackages = setOf("com.mojang.brigadier.arguments", "net.minecraft.commands.arguments")
+    private val argumentOwners = owners + argumentPackages + setOf(
+        "net.minecraft.commands.SharedSuggestionProvider",
+        "net.minecraftforge.common.extensions.IForgeCommandSourceStack",
     )
     private val virtualSlots = mapOf("sendSuccess" to 2, "withSource" to 1, "withSuppressedOutput" to 0, "getServer" to 0)
     private val protectedNames = setOf("CommandSourceStack", "CommandContext", "net", "java")
@@ -166,17 +172,24 @@ internal object Forge1192CommandFeedback : Pass {
             !assigned(method, name)
     }
 
-    private fun plan(file: Path, source: String, unit: CompilationUnit): List<Edit> {
+    private fun plan(main: Path, file: Path, source: String, unit: CompilationUnit): List<Edit> {
         val calls = unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "sendSuccess" }
         require(unit.findAll(MethodReferenceExpr::class.java).none { it.identifier == "sendSuccess" })
         if (calls.isEmpty()) return emptyList()
         require("\\u" !in source && '\u0000' !in source && ENTRY !in source)
-        require(unit.imports.none { it.isAsterisk || it.isStatic })
+        require(unit.imports.none { it.isStatic })
+        val demand = unit.imports.filter { it.isAsterisk }.map { it.nameAsString }
         val stackImports = unit.imports.count { it.nameAsString == STACK }
         require(stackImports <= 1)
         require(unit.imports.none { it.nameAsString !in imports && it.name.identifier in protectedNames })
         val type = requireNotNull(unit.types.singleOrNull() as? ClassOrInterfaceDeclaration)
         require(type.isPublic && !type.isInterface && type.extendedTypes.isEmpty() && type.implementedTypes.isEmpty())
+        if (demand.isNotEmpty()) {
+            require(demand.all { it in argumentPackages } && demand.size == demand.distinct().size)
+            require(stackImports == 1 && type.annotations.isEmpty() && type.typeParameters.isEmpty())
+            val pkg = requireNotNull(unit.packageDeclaration.orElse(null)).nameAsString
+            require(file == main.resolve(pkg.replace('.', '/')).resolve(type.nameAsString + ".java"))
+        }
         require(unit.findAll(TypeDeclaration::class.java).size == 1 && type.nameAsString !in protectedNames)
         require(unit.findAll(ObjectCreationExpr::class.java).none { it.anonymousClassBody.isPresent })
         require(unit.findAll(TypeParameter::class.java).none { it.nameAsString in protectedNames })
@@ -194,9 +207,15 @@ internal object Forge1192CommandFeedback : Pass {
             val receiver = requireNotNull(call.scope.orElse(null))
             // A fully qualified parameter identifies its owner without a simple import.
             // Keep every context/local inference behind the original direct import gate.
-            val direct = receiver is NameExpr && (parameter(method, receiver.nameAsString, STACK) ||
-                stackImports == 1 && parameter(method, receiver.nameAsString, "CommandSourceStack"))
-            if (!direct) {
+            val simple = receiver is NameExpr && stackImports == 1 &&
+                parameter(method, receiver.nameAsString, "CommandSourceStack")
+            if (demand.isNotEmpty()) {
+                // Argument packages never establish ownership. Keep the
+                // direct import and the parameter declaration as witnesses;
+                // no builder inference or admin route is opened by a star.
+                require(simple)
+                require((call.getArgument(1) as? BooleanLiteralExpr)?.value == false)
+            } else if (!simple && (receiver !is NameExpr || !parameter(method, receiver.nameAsString, STACK))) {
                 require(stackImports == 1)
                 require(when (receiver) {
                     is NameExpr -> localStack(receiver.nameAsString, method, call)
@@ -249,11 +268,14 @@ internal object Forge1192CommandFeedback : Pass {
         try {
             for ((file, text) in candidates) {
                 current = file
-                val edits = plan(file, text, parse(file))
+                val edits = plan(root.resolve("src/main/java"), file, text, parse(file))
                 if (edits.isNotEmpty()) plans[file] = edits
             }
             if (plans.isEmpty()) return PassResult(name, emptyList())
-            Forge1192NativeOwnerCensus.conflict(root, owners, closedJavaTree = false)?.let { return held(it) }
+            val argumentScope = plans.keys.any { file -> parse(file).imports.any { it.isAsterisk } }
+            if (argumentScope) require(conventional != null)
+            val checked = if (argumentScope) argumentOwners else owners
+            Forge1192NativeOwnerCensus.conflict(root, checked, closedJavaTree = false)?.let { return held(it) }
             for ((file, text) in graph) {
                 if ("CommandSourceStack" !in text && "\\u" !in text && virtualSlots.keys.none { it in text }) continue
                 current = file

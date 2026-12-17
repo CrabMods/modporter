@@ -308,4 +308,108 @@ class Forge1192CommandFeedbackTest {
         unknown.writeText("class Loose {}")
         assertEquals(1, rule.apply(dir).refusals.size)
     }
+
+    private val argumentUse = """
+        package sample;
+        import com.mojang.brigadier.arguments.*;
+        import net.minecraft.commands.arguments.*;
+        import net.minecraft.commands.CommandSourceStack;
+        import net.minecraft.network.chat.Component;
+        public class Calls {
+            static void run(CommandSourceStack sender, Component text) {
+                sender.sendSuccess(() -> text, false);
+            }
+        }
+    """.trimIndent()
+
+    private fun demand(body: String, sites: Int = 1): String {
+        val file = source("Calls", body)
+        val first = rule.analyze(dir)
+        assertEquals(body, file.readText())
+        assertEquals(sites + 1, first.changeCount, first.toString())
+        assertEquals(first, rule.apply(dir))
+        val output = file.readText()
+        assertEquals(1, "private static void modporter\$sendSuccess(".toRegex(RegexOption.LITERAL).findAll(output).count())
+        assertEquals(1, "message.get()".toRegex(RegexOption.LITERAL).findAll(output).count())
+        assertTrue(output.indexOf("source.acceptsSuccess()") < output.indexOf("if (!deliver && !inform) return;"))
+        assertTrue(output.indexOf("if (!deliver && !inform) return;") < output.indexOf("message.get()"))
+        assertTrue(output.indexOf("probe.withSuppressedOutput() == probe") < output.indexOf("message.get()"))
+        assertTrue(output.indexOf("message.get()") < output.indexOf("source.sendSystemMessage(value)"))
+        assertTrue(rule.apply(dir).changes.isEmpty())
+        assertEquals(output, file.readText())
+        return output
+    }
+
+    @Test fun twoArgumentPackagesDoNotChangeTheExplicitParameter() {
+        assertTrue("modporter\$sendSuccess(sender, () -> text, false);" in demand(argumentUse))
+    }
+
+    @Test fun keepsBrigadierArgumentsAndFinalParameter() {
+        demand(argumentUse.replace("import net.minecraft.commands.arguments.*;", "")
+            .replace("run(CommandSourceStack", "run(final CommandSourceStack"))
+    }
+
+    @Test fun keepsGameArgumentsAndCrLfBytes() {
+        val out = demand(argumentUse.replace("import com.mojang.brigadier.arguments.*;", "")
+            .replace("\n", "\r\n").replace("sender.", "sender /* keep */ ."))
+        assertTrue("modporter\$sendSuccess(sender /* keep */ , " in out)
+        assertFalse("\n" in out.replace("\r\n", ""))
+    }
+
+    @Test fun keepsPotentiallyThrowingSuppliersInTheLambda() {
+        val out = demand(argumentUse.replace("() -> text", "() -> { if (bad()) throw crash(); return text; }"))
+        assertTrue("() -> { if (bad()) throw crash(); return text; }, false" in out)
+    }
+
+    @Test fun sharesOneBridgeWithoutMergingDeliverySites() {
+        val out = demand(argumentUse.replace(", false);", ", false); sender.sendSuccess(() -> later(), false);"), 2)
+        assertTrue(out.indexOf("() -> text") < out.indexOf("() -> later()"))
+    }
+
+    @Test fun argumentStarsRequireAnExplicitStackImport() =
+        held(argumentUse.replace("import net.minecraft.commands.CommandSourceStack;", "")
+            .replace("run(CommandSourceStack", "run(net.minecraft.commands.CommandSourceStack"))
+
+    @Test fun argumentStarsDoNotSupplyContextOwnership() =
+        held(original.replace("package sample;", "package sample; import net.minecraft.commands.arguments.*;"))
+
+    @Test fun directOnlyPathDoesNotInferALocal() =
+        held(argumentUse.replace("sender.send", "CommandSourceStack copy = sender; copy.send"))
+
+    @Test fun argumentStarsDoNotOpenAdminDelivery() =
+        held(argumentUse.replace(", false);", ", true);"))
+
+    @Test fun argumentStarsDoNotAcceptAnExpressionForTheChannel() =
+        held(argumentUse.replace(", false);", ", decide());"))
+
+    @Test fun unfamiliarOrRepeatedDemandPackagesRemainHeld() {
+        for (name in listOf("foreign.arguments", "com.mojang.brigadier.arguments", "java.util")) {
+            held(argumentUse.replace("net.minecraft.commands.arguments.*", "$name.*"))
+        }
+    }
+
+    @Test fun staticStarsStillHoldTheCompletePlan() =
+        held(argumentUse.replace("import net.minecraft.commands.arguments.*;", "import static sample.Other.*;"))
+
+    @Test fun aSingleMixedChannelPreventsEveryEdit() =
+        held(argumentUse.replace(", false);", ", false); sender.sendSuccess(() -> text, true);"))
+
+    @Test fun anArgumentPackageCannotSilentlyTurnIntoAType() {
+        source("Owner", "package net.minecraft.commands; class arguments { public static class net {} }")
+        held(argumentUse)
+    }
+
+    @Test fun theInjectedInterfaceIsAlsoAnOwner() {
+        source("Owner", "package net.minecraftforge.common.extensions; interface IForgeCommandSourceStack {}")
+        held(argumentUse)
+    }
+
+    @Test fun argumentCasesStillExcludeUnknownVirtualDispatch() {
+        source("Owner", "package helper; class Other extends Foreign { Object withSource(Object data){return null;} }")
+        held(argumentUse)
+    }
+
+    @Test fun argumentImportsNeedTheDeclaredSourceLocation() =
+        held(argumentUse.replace("package sample;", "package other;"))
+
 }
