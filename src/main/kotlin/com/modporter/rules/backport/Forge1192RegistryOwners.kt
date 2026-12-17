@@ -116,22 +116,32 @@ internal object Forge1192RegistryOwners : Pass {
         "STRUCTURE_PROCESSOR" to "net.minecraft.world.level.levelgen.structure.templatesystem.StructureProcessorType",
         "STRUCTURE_TYPE" to "net.minecraft.world.level.levelgen.structure.StructureType",
     )
-    private val bootstrapTypes = mapOf(
-        "BLOCKS" to "net.minecraft.world.level.block.Block",
-        "ITEMS" to "net.minecraft.world.item.Item",
-    )
-
-    private val genericBootstrapTypes = mapOf(
-        "MENU_TYPES" to "net.minecraft.world.inventory.MenuType",
-        "FEATURES" to "net.minecraft.world.level.levelgen.feature.Feature",
+    // Only native registry fields present with the same IForgeRegistry<T>
+    // on both versions. A name ending in S is not evidence of a binding.
+    // Use the vanilla element type, but leave this live overload untouched.
+    private val bootstrapKeys = mapOf(
+        "BLOCKS" to "BLOCK",
+        "ITEMS" to "ITEM",
+        "MENU_TYPES" to "MENU",
+        "FEATURES" to "FEATURE",
+        "FLUIDS" to "FLUID",
+        "MOB_EFFECTS" to "MOB_EFFECT",
+        "SOUND_EVENTS" to "SOUND_EVENT",
+        "ENCHANTMENTS" to "ENCHANTMENT",
+        "PAINTING_VARIANTS" to "PAINTING_VARIANT",
+        "BLOCK_ENTITY_TYPES" to "BLOCK_ENTITY_TYPE",
+        "ENTITY_TYPES" to "ENTITY_TYPE",
+        "PARTICLE_TYPES" to "PARTICLE_TYPE",
+        "RECIPE_TYPES" to "RECIPE_TYPE",
+        "RECIPE_SERIALIZERS" to "RECIPE_SERIALIZER",
     )
 
     // These vanilla keys can also name entries in ForgeRegistries. The
     // initializer still takes the ResourceKey overload. Use the element
     // of the corresponding Registry<T>, not the type of a live registry.
     private val concreteKeys = mapOf(
-        "BLOCK" to bootstrapTypes.getValue("BLOCKS"),
-        "ITEM" to bootstrapTypes.getValue("ITEMS"),
+        "BLOCK" to "net.minecraft.world.level.block.Block",
+        "ITEM" to "net.minecraft.world.item.Item",
         "FLUID" to "net.minecraft.world.level.material.Fluid",
         "SOUND_EVENT" to "net.minecraft.sounds.SoundEvent",
         "MOB_EFFECT" to "net.minecraft.world.effect.MobEffect",
@@ -139,8 +149,8 @@ internal object Forge1192RegistryOwners : Pass {
         "PAINTING_VARIANT" to "net.minecraft.world.entity.decoration.PaintingVariant",
     )
     private val wildcardKeys = mapOf(
-        "MENU" to genericBootstrapTypes.getValue("MENU_TYPES"),
-        "FEATURE" to genericBootstrapTypes.getValue("FEATURES"),
+        "MENU" to "net.minecraft.world.inventory.MenuType",
+        "FEATURE" to "net.minecraft.world.level.levelgen.feature.Feature",
         "ENTITY_TYPE" to "net.minecraft.world.entity.EntityType",
         "BLOCK_ENTITY_TYPE" to "net.minecraft.world.level.block.entity.BlockEntityType",
         "PARTICLE_TYPE" to "net.minecraft.core.particles.ParticleType",
@@ -206,7 +216,8 @@ internal object Forge1192RegistryOwners : Pass {
         if (qualified != (clause == null)) return null
         val required = mutableSetOf(deferredRegister, forgeRegistries, sourceKeys)
         if (relay != null) required += eventBus
-        val reserved = (required + target + bootstrapTypes.values + deferredTypes.values + "java.lang.String")
+        val reserved = (required + target + concreteKeys.getValue("BLOCK") + concreteKeys.getValue("ITEM") +
+            deferredTypes.values + "java.lang.String")
             .mapTo(mutableSetOf()) { it.substringAfterLast('.') } + setOf("java", "net")
         if (holder.nameAsString in reserved) return null
         // Only reserve a short name such as Fluid if the SDK element is
@@ -267,21 +278,19 @@ internal object Forge1192RegistryOwners : Pass {
                 else -> return null
             }
             val slot = key.nameAsString
-            val family: String
-            val argument: String
             if (namespace != null && namespace != mod) return null
-            if (base == "ForgeRegistries") {
+            val entry = if (base == "ForgeRegistries") {
                 if (selected.isNotEmpty()) return null
-                family = bootstrapTypes[slot] ?: genericBootstrapTypes[slot] ?: return null
                 namespace = mod
-                argument = family.substringAfterLast('.') + if (slot in genericBootstrapTypes) "<?>" else ""
+                bootstrapKeys[slot] ?: return null
             } else {
                 if (namespace == null || base != (if (qualified) sourceKeys else "Registries")) return null
-                family = deferredElements[slot] ?: return null
-                val scalar = slot == "STRUCTURE_PIECE" || slot in concreteKeys
-                argument = family.substringAfterLast('.') + if (scalar) "" else "<?>"
                 selected += key
+                slot
             }
+            val family = deferredElements[entry] ?: return null
+            val scalar = entry == "STRUCTURE_PIECE" || entry in concreteKeys
+            val argument = family.substringAfterLast('.') + if (scalar) "" else "<?>"
             if (type != "DeferredRegister<$argument>") return null
             required += family
         }

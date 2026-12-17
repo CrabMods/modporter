@@ -963,4 +963,135 @@ class Forge1192RegistryOwnersTest {
         binding(absolute().replace("package example.tables;",
             "package example.tables;\nimport net.minecraft.core.registries.Registries;"))
     }
+
+    private fun primed(
+        slot: String, element: String, text: String = imported("STRUCTURE_PIECE", "StructurePieceType"),
+    ): String {
+        val type = element.substringAfterLast('.')
+        val clause = "import net.minecraft." + element.removeSuffix("<?>") + ";\n"
+        return text.replace("import net.minecraft.world.item.Item;\n", if (clause in text) "" else clause)
+            .replace("DeferredRegister<Item> FIRST", "DeferredRegister<$type> FIRST")
+            .replace("ForgeRegistries.ITEMS,", "ForgeRegistries.$slot,")
+    }
+
+    private fun checkedPrefix(slot: String, element: String) {
+        val text = primed(slot, element)
+        binding(text, output = preserved(text, "STRUCTURE_PIECE"))
+    }
+
+    @Test fun `an earlier fluids registration keeps its live overload`() {
+        checkedPrefix("FLUIDS", "world.level.material.Fluid")
+    }
+
+    @Test fun `an earlier mob effects registration keeps its live overload`() {
+        checkedPrefix("MOB_EFFECTS", "world.effect.MobEffect")
+    }
+
+    @Test fun `an earlier sound events registration keeps its live overload`() {
+        checkedPrefix("SOUND_EVENTS", "sounds.SoundEvent")
+    }
+
+    @Test fun `an earlier enchantments registration keeps its live overload`() {
+        checkedPrefix("ENCHANTMENTS", "world.item.enchantment.Enchantment")
+    }
+
+    @Test fun `an earlier painting variants registration keeps its live overload`() {
+        checkedPrefix("PAINTING_VARIANTS", "world.entity.decoration.PaintingVariant")
+    }
+
+    @Test fun `an earlier block entity types registration keeps its live overload`() {
+        checkedPrefix("BLOCK_ENTITY_TYPES", "world.level.block.entity.BlockEntityType<?>")
+    }
+
+    @Test fun `an earlier entity types registration keeps its live overload`() {
+        checkedPrefix("ENTITY_TYPES", "world.entity.EntityType<?>")
+    }
+
+    @Test fun `an earlier particle types registration keeps its live overload`() {
+        checkedPrefix("PARTICLE_TYPES", "core.particles.ParticleType<?>")
+    }
+
+    @Test fun `an earlier recipe types registration keeps its live overload`() {
+        checkedPrefix("RECIPE_TYPES", "world.item.crafting.RecipeType<?>")
+    }
+
+    @Test fun `an earlier recipe serializers registration keeps its live overload`() {
+        checkedPrefix("RECIPE_SERIALIZERS", "world.item.crafting.RecipeSerializer<?>")
+    }
+
+    @Test fun `a single imported type may serve both registration overloads`() {
+        val text = primed("RECIPE_TYPES", "world.item.crafting.RecipeType<?>", imported())
+        binding(text, output = preserved(text))
+    }
+
+    @Test fun `an earlier sound registry may precede a qualified key and a distinct relay order`() {
+        val text = absolute(relay(primed("SOUND_EVENTS", "sounds.SoundEvent"),
+            "CONTENT.register(bus); FIRST.register(bus);"))
+        binding(text, output = moved(text, "STRUCTURE_PIECE"))
+    }
+
+    @Test fun `a mixed prefix preserves every original registration in order`() {
+        val text = primed("ENCHANTMENTS", "world.item.enchantment.Enchantment",
+            multiple(imported("STRUCTURE_PIECE", "StructurePieceType")))
+        binding(text, output = preserved(text, "STRUCTURE_PIECE"))
+    }
+
+    @Test fun `a related element class cannot substitute for the declared field type`() {
+        binding(primed("BLOCK_ENTITY_TYPES", "world.entity.EntityType<?>"))
+    }
+
+    @Test fun `a raw particle registration is not proven`() {
+        binding(primed("PARTICLE_TYPES", "core.particles.ParticleType"))
+    }
+
+    @Test fun `a parameterized fluid registration is not a scalar`() {
+        binding(primed("FLUIDS", "world.level.material.Fluid<?>"))
+    }
+
+    @Test fun `a guessed plural is not a registry field`() {
+        binding(primed("EFFECTS", "world.effect.MobEffect"))
+    }
+
+    @Test fun `a registry key on the Forge owner is not a live registry`() {
+        binding(primed("Keys.ENTITY_TYPES", "world.entity.EntityType<?>"))
+    }
+
+    @Test fun `a Forge field on the vanilla owner cannot prime registration`() {
+        binding(primed("ENTITY_TYPES", "world.entity.EntityType<?>")
+            .replace("ForgeRegistries.ENTITY_TYPES,", "Registries.ENTITY_TYPES,"))
+    }
+
+    @Test fun `a live field cannot move past the earlier key read`() {
+        val before = primed("FLUIDS", "world.level.material.Fluid")
+        val lines = before.lines().toMutableList()
+        val first = lines.indexOfFirst { " FIRST =" in it }
+        val second = lines.indexOfFirst { " CONTENT =" in it }
+        val tmp = lines[first]
+        lines[first] = lines[second]
+        lines[second] = tmp
+        binding(lines.joinToString("\n"))
+    }
+
+    @Test fun `a priming event relay cannot resolve to the bus receiver`() {
+        binding(relay(primed("ENCHANTMENTS", "world.item.enchantment.Enchantment"),
+            "FIRST.register(FIRST); CONTENT.register(FIRST);", "public static void install(IEventBus FIRST)"))
+    }
+
+    @Test fun `a recipe serializer prefix cannot mix namespaces`() {
+        binding(primed("RECIPE_SERIALIZERS", "world.item.crafting.RecipeSerializer<?>")
+            .replace("RECIPE_SERIALIZERS, Constants.DOMAIN", "RECIPE_SERIALIZERS, \"other\""))
+    }
+
+    @Test fun `a shadow of the prefix element cannot be ignored`() {
+        binding(primed("PAINTING_VARIANTS", "world.entity.decoration.PaintingVariant"),
+            peer = "net/minecraft/world/entity/decoration/PaintingVariant.java" to
+                "package net.minecraft.world.entity.decoration; public class PaintingVariant {}")
+    }
+
+    @Test fun `old short names remain usable as namespace owners when not imported`() {
+        val text = primed("SOUND_EVENTS", "sounds.SoundEvent")
+            .replace("Constants", "Fluid")
+        binding(text, provider = null, output = preserved(text, "STRUCTURE_PIECE"),
+            peer = "example/naming/Fluid.java" to symbols.replace("Constants", "Fluid"))
+    }
 }
