@@ -728,4 +728,119 @@ class Forge1192RegistryOwnersTest {
         """.trimMargin())
         binding(text)
     }
+
+    private fun relay(
+        text: String = imported(),
+        calls: String = "FIRST.register(bus); CONTENT.register(bus);",
+        header: String = "public static void install(IEventBus bus)",
+    ): String = text.replace("package example.tables;", "package example.tables;\nimport net.minecraftforge.eventbus.api.IEventBus;")
+        .removeSuffix("}") + "    $header { $calls }\n}"
+
+    @Test fun `preserves a direct event bus relay`() {
+        val text = relay()
+        binding(text, output = preserved(text))
+    }
+
+    @Test fun `the call order need not be the field order`() {
+        val text = relay(multiple(), "TERRAIN.register(bus); FIRST.register(bus); CONTENT.register(bus); UI.register(bus);")
+        binding(text, output = preserved(text))
+    }
+
+    @Test fun `an event bus relay may precede the declarations`() {
+        val text = relay().replace("    public static void install(IEventBus bus) { FIRST.register(bus); CONTENT.register(bus); }\n", "")
+            .replace("class Statistics {", "class Statistics {\n    public static void attach(IEventBus b) { CONTENT.register(b); FIRST.register(b); }")
+        binding(text, output = preserved(text))
+    }
+
+    @Test fun `preserves a final argument and its comments`() {
+        val text = relay(withKey("FLUID", "world.level.material.Fluid"),
+            "CONTENT.register(/* remap nothing */ wire); FIRST.register(wire);",
+            "public static void register(final IEventBus wire)")
+        binding(text, output = preserved(text, "FLUID"))
+    }
+
+    @Test fun `a different bus type is not the Forge method parameter`() {
+        binding(relay().replace("net.minecraftforge.eventbus.api.IEventBus", "other.IEventBus"),
+            peer = "other/IEventBus.java" to "package other; public interface IEventBus {}")
+    }
+
+    @Test fun `an exact project declaration cannot stand in for the event bus`() {
+        binding(relay(), peer = "net/minecraftforge/eventbus/api/IEventBus.java" to
+            "package net.minecraftforge.eventbus.api; public interface IEventBus {}")
+    }
+
+    @Test fun `a parameter may name the registration and dispatch on the event bus instead`() {
+        binding(relay(calls = "FIRST.register(CONTENT); CONTENT.register(CONTENT);",
+            header = "public static void attach(IEventBus CONTENT)"))
+    }
+
+    @Test fun `the bootstrap receiver may be hidden as well`() {
+        binding(relay(calls = "FIRST.register(FIRST); CONTENT.register(FIRST);",
+            header = "public static void attach(IEventBus FIRST)"))
+    }
+
+    @Test fun `a method cannot replace the omitted native bootstrap`() {
+        binding(relay().lineSequence().filterNot { " FIRST = " in it }.joinToString("\n")
+            .replace("FIRST.register(bus); ", ""))
+    }
+
+    @Test fun `requires each declared slot once`() {
+        binding(relay(calls = "CONTENT.register(bus); CONTENT.register(bus);"))
+    }
+
+    @Test fun `partial registration remains out of scope`() {
+        binding(relay(calls = "FIRST.register(bus);"))
+    }
+
+    @Test fun `a duplicate at the end is not a relay`() {
+        binding(relay(calls = "CONTENT.register(bus); FIRST.register(bus); CONTENT.register(bus);"))
+    }
+
+    @Test fun `the argument cannot be synthesized`() {
+        binding(relay(calls = "FIRST.register(bus); CONTENT.register(next());"))
+    }
+
+    @Test fun `a supplier registration is a different method`() {
+        binding(relay(calls = "FIRST.register(bus); CONTENT.register(\"feature\", () -> null);"))
+    }
+
+    @Test fun `do not infer an event bus from an array`() {
+        binding(relay(header = "public static void attach(IEventBus... bus)"))
+    }
+
+    @Test fun `a mixed receiver is not a deferred field`() {
+        binding(relay(calls = "bus.register(FIRST); CONTENT.register(bus);"))
+    }
+
+    @Test fun `conditional side effects stay closed`() {
+        binding(relay(calls = "FIRST.register(bus); if (bus != null) CONTENT.register(bus);"))
+    }
+
+    @Test fun `extra initialization remains out of scope`() {
+        binding(relay().replace("class Statistics {", "class Statistics { static { audit(); }"))
+    }
+
+    @Test fun `do not admit another method in the holder`() {
+        binding(relay().replace("class Statistics {", "class Statistics { static void audit() {}"))
+    }
+
+    @Test fun `a parameter annotation is not discarded`() {
+        binding(relay(header = "public static void install(@Deprecated IEventBus bus)"))
+    }
+
+    @Test fun `a different argument type cannot be proven`() {
+        binding(relay(header = "public static void install(Object bus)"))
+    }
+
+    @Test fun `an instance callback is not a static handoff`() {
+        binding(relay(header = "public void register(IEventBus bus)"))
+    }
+
+    @Test fun `an alias to the bus is not the original argument`() {
+        binding(relay(calls = "IEventBus another = bus; FIRST.register(another); CONTENT.register(another);"))
+    }
+
+    @Test fun `never drop the generic check when a relay exists`() {
+        binding(relay().replace("DeferredRegister<RecipeType<?>>", "DeferredRegister<RecipeType>"))
+    }
 }

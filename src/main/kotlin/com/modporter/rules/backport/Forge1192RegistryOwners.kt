@@ -160,6 +160,31 @@ internal object Forge1192RegistryOwners : Pass {
         return null
     }
 
+    private const val eventBus = "net.minecraftforge.eventbus.api.IEventBus"
+
+    // A holder may also expose a straight registration relay. Only the
+    // registry keys in field initializers move. Keep every call, receiver,
+    // argument and the original order, even if unlike declaration order.
+    private fun registrationRelay(method: MethodDeclaration, slots: Set<String>, reserved: Set<String>): Boolean {
+        if (!method.isPublic || !method.isStatic || method.modifiers.size != 2 || !method.type.isVoidType ||
+            method.typeParameters.isNotEmpty() || method.receiverParameter.isPresent ||
+            method.thrownExceptions.isNotEmpty()) return false
+        val bus = method.parameters.singleOrNull() ?: return false
+        if (bus.isVarArgs || bus.type.toString() != "IEventBus" || bus.nameAsString in reserved ||
+            bus.nameAsString in slots) return false
+        val pending = slots.toMutableSet()
+        val body = method.body.orElse(null) ?: return false
+        for (statement in body.statements) {
+            if (!statement.isExpressionStmt) return false
+            val call = statement.asExpressionStmt().expression as? MethodCallExpr ?: return false
+            val owner = call.scope.orElse(null) as? NameExpr ?: return false
+            val argument = call.arguments.singleOrNull() as? NameExpr ?: return false
+            if (call.nameAsString != "register" || call.typeArguments.isPresent ||
+                argument.nameAsString != bus.nameAsString || !pending.remove(owner.nameAsString)) return false
+        }
+        return pending.isEmpty()
+    }
+
     private data class DeferredPlan(val text: String, val changes: List<Change>, val dependencies: Set<String>)
 
     private fun deferredPlan(
@@ -170,9 +195,14 @@ internal object Forge1192RegistryOwners : Pass {
             unit.imports.any { it.isStatic || it.isAsterisk }) return null
         val holder = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
         if (holder.isInterface || holder.typeParameters.isNotEmpty() || holder.extendedTypes.isNotEmpty() ||
-            holder.implementedTypes.isNotEmpty() || holder.members.any { !it.isFieldDeclaration }) return null
+            holder.implementedTypes.isNotEmpty() ||
+            holder.members.any { !it.isFieldDeclaration && !it.isMethodDeclaration }) return null
+        val methods = holder.methods
+        if (methods.size > 1) return null
+        val relay = methods.singleOrNull()
         val clause = unit.imports.singleOrNull { it.nameAsString == sourceKeys } ?: return null
         val required = mutableSetOf(deferredRegister, forgeRegistries, sourceKeys)
+        if (relay != null) required += eventBus
         val reserved = (required + target + bootstrapTypes.values + deferredTypes.values + "java.lang.String")
             .mapTo(mutableSetOf()) { it.substringAfterLast('.') } + setOf("java", "net")
         if (holder.nameAsString in reserved) return null
@@ -250,6 +280,10 @@ internal object Forge1192RegistryOwners : Pass {
             }
             if (type != "DeferredRegister<$argument>") return null
             required += family
+        }
+        if (relay != null) {
+            val slots = constant?.let { seen - it } ?: seen
+            if (!registrationRelay(relay, slots, reserved + importedElements)) return null
         }
         // The external constant belongs to the verified project, not the SDK.
         val imports = required + listOfNotNull(importedOwner)
