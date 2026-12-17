@@ -3753,4 +3753,120 @@ class Forge1192EntityLevelAccessTest {
         peer.writeText("package net.minecraft.world.inventory; public class MenuType {}")
         checkKiosk()
     }
+
+    private val encounter = """
+        package example;
+        import net.minecraft.world.InteractionHand;
+        import net.minecraft.world.InteractionResult;
+        import net.minecraft.world.entity.PathfinderMob;
+        import net.minecraft.world.entity.player.Player;
+        import net.minecraft.world.entity.EntityType;
+        import net.minecraft.world.level.Level;
+        public abstract class Greeter extends PathfinderMob {
+            protected Greeter(EntityType<? extends PathfinderMob> kind, Level level) { super(kind, level); }
+            @Override protected InteractionResult mobInteract(Player guest, InteractionHand hand) {
+                observe(guest.level(), this.level());
+                return InteractionResult.PASS;
+            }
+            private void observe(Object a, Object b) {}
+        }
+    """.trimIndent()
+
+    private fun checkEncounter(input: String = encounter, changes: Int = 0, refusals: Int = if (changes == 0) 1 else 0) =
+        checkNativeCallback("Greeter", input, changes, refusals)
+
+    @Test fun interactionParameterAndSelfKeepDifferentReceivers() = checkEncounter(changes = 2)
+
+    @Test fun selfReadNeedsNoInventedParameterUse() =
+        checkEncounter(encounter.replace("guest.level()", "null"), 1)
+
+    @Test fun parameterReadNeedsNoInventedSelfUse() =
+        checkEncounter(encounter.replace("this.level()", "null"), 1)
+
+    @Test fun identicalSelfExpressionsRemainSeparateSites() =
+        checkEncounter(encounter.replace("this.level()", "guest != null ? this.level() : this.level()"), 3)
+
+    @Test fun interactionConditionKeepsThePlayerReadOnItsOwnPath() =
+        checkEncounter(encounter.replace("observe(guest.", "if (guest == null) observe(guest."), 2)
+
+    @Test fun parameterNameAndHandNameDoNotCertifyTheTypes() =
+        checkEncounter(encounter.replace("guest", "actor").replace("hand", "side"), 2)
+
+    @Test fun theInteractionVisibilityCanBeWidened() =
+        checkEncounter(encounter.replace("protected InteractionResult", "public InteractionResult"), 2)
+
+    @Test fun interactionReadTriviaIsKept() =
+        checkEncounter(encounter.replace("guest.level()", "guest /* user */ .level(/* old */)"), 2)
+
+    @Test fun aProductionInterfaceWithNoParentDoesNotMaskTheParameter() {
+        source("Side", "package example; public interface Side { default int color() { return 0; } }")
+        source("Tone", "package example; public interface Tone { boolean loud(); }")
+        checkEncounter(encounter.replace("extends PathfinderMob {", "extends PathfinderMob implements Side, Tone {"), 2)
+    }
+
+    private val encounterEdge get() =
+        encounter.replace("extends PathfinderMob {", "extends PathfinderMob implements Side {")
+
+    @Test fun aMissingInteractionInterfaceIsNotAssumedEmpty() = checkEncounter(encounterEdge)
+
+    @Test fun inheritedMemberClassBeatsPlayerImportAtTheInteraction() {
+        source("Side", "package example; public interface Side { class Player { Object level() { return null; } } }")
+        checkEncounter(encounterEdge)
+    }
+
+    @Test fun aSecondInterfaceEdgeRequiresItsOwnProof() {
+        source("Side", "package example; public interface Side extends Peer {}")
+        checkEncounter(encounterEdge)
+    }
+
+    @Test fun interactionInterfaceMayNotSupplyAnotherGetter() {
+        source("Side", "package example; public interface Side { Object getLevel(); }")
+        checkEncounter(encounterEdge)
+    }
+
+    @Test fun interactionRequiresTheNativeDescriptor() =
+        checkEncounter(encounter.replace("InteractionHand hand", "Object hand"))
+
+    @Test fun interactionDoesNotGuessTheOverrideByName() =
+        checkEncounter(encounter.replace("@Override ", ""))
+
+    @Test fun interactionRequiresOneConcreteSlot() =
+        checkEncounter(encounter.replace("@Override", "void mobInteract() {} @Override"))
+
+    @Test fun anInteractionAssignmentCannotChangeTheArgumentBinding() =
+        checkEncounter(encounter.replace("observe(guest.", "guest = null; observe(guest."))
+
+    @Test fun interactionKeepsBoundReferencesOutOfThePlan() =
+        checkEncounter(encounter.replace("guest.level()", "(java.util.function.Supplier<Object>) guest::level"))
+
+    @Test fun interactionDoesNotGuessAnInstanceFieldFromItsName() =
+        checkEncounter(encounter.replace("@Override", "Player visitor; @Override").replace("guest.level()", "visitor.level()"))
+
+    @Test fun aDeferredSelfReadCannotBeLeftBehind() =
+        checkEncounter(encounter.replace("observe(guest.level(), this.level());", "Runnable later = () -> this.level();"))
+
+    @Test fun selfReferenceDoesNotSelectAnInteractionCall() =
+        checkEncounter(encounter.replace("observe(guest.level(), this.level());",
+            "java.util.function.Supplier<Object> observer = this::level;"))
+
+    @Test fun aMixedInteractionNeverPublishesHalfTheFile() =
+        checkEncounter(encounter.replace("guest.level()", "super.level()"))
+
+    @Test fun interactionRetainsTheWholeTreeGetterCheck() {
+        source("Guest", "package example; public class Guest extends Greeter { Object getLevel() { return null; } }")
+        checkEncounter()
+    }
+
+    @Test fun aTestOwnerCanMaskTheNativeInteractionHand() {
+        val peer = dir.resolve("src/test/java/net/minecraft/world/InteractionHand.java")
+        peer.parent.createDirectories()
+        peer.writeText("package net.minecraft.world; public class InteractionHand {}")
+        checkEncounter()
+    }
+
+    @Test fun anUnrelatedInteractionWithAProjectPlayerIsNotATarget() {
+        val local = encounter.replace("import net.minecraft.world.entity.player.Player;", "import local.Player;")
+            .replace("this.level()", "null")
+        checkEncounter(local, 0, 0)
+    }
 }

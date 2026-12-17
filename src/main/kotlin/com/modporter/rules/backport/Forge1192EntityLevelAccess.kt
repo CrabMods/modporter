@@ -1061,6 +1061,117 @@ internal object Forge1192EntityLevelAccess : Pass {
         return ArgumentScope(pkg, owners, menuOwners + scope + MENU_TYPE)
     }
 
+    // PathfinderMob is not a generally allowed receiver. In particular a
+    // project interface can shadow the imported Player with a member type or
+    // introduce another getter. Close each such edge before considering a
+    // read on the interaction parameter or on this exact instance.
+    private const val PATH_MOB = "net.minecraft.world.entity.PathfinderMob"
+    private const val INTERACTION_HAND = "net.minecraft.world.InteractionHand"
+    private const val INTERACTION_RESULT = "net.minecraft.world.InteractionResult"
+    private val interactionTypes = setOf(PATH_MOB, PLAYER, INTERACTION_HAND, INTERACTION_RESULT)
+    private val interactionParents = interactionTypes + setOf(
+        LIVING_ENTITY, ENTITY, "net.minecraft.world.entity.Mob",
+        "net.minecraft.world.entity.Targeting", "net.minecraft.world.entity.Attackable",
+        "net.minecraft.world.Nameable", "net.minecraft.world.level.entity.EntityAccess",
+        "net.minecraft.commands.CommandSource", "java.lang.Override",
+        "net.minecraftforge.common.extensions.IForgeLivingEntity",
+        "net.minecraftforge.common.extensions.IForgeEntity",
+        "net.minecraftforge.common.extensions.IForgePlayer",
+        "net.minecraftforge.common.capabilities.CapabilityProvider",
+        "net.minecraftforge.common.capabilities.ICapabilityProviderImpl",
+        "net.minecraftforge.common.capabilities.ICapabilityProvider",
+        "net.minecraftforge.common.capabilities.ICapabilitySerializable",
+        "net.minecraftforge.common.util.INBTSerializable",
+    )
+
+    private fun interactionInterface(
+        source: String, parser: JavaParser, pkg: String, name: String,
+    ): Boolean {
+        if ("\\u" in source || source.any(Character::isIdentifierIgnorable)) return false
+        val result = parser.parse(source)
+        if (!result.isSuccessful || result.result.isEmpty) return false
+        val unit = result.result.get()
+        val type = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
+        return type.isInterface && type.isPublic && type.nameAsString == name && type.annotations.isEmpty() &&
+            type.extendedTypes.isEmpty() && type.typeParameters.isEmpty() && !hasMixin(unit) &&
+            unit.packageDeclaration.orElse(null)?.nameAsString == pkg &&
+            unit.imports.none { it.isStatic || it.isAsterisk } &&
+            unit.findAll(TypeDeclaration::class.java).size == 1 &&
+            type.methods.none { it.nameAsString in worldSlots || it.nameAsString == "mobInteract" }
+    }
+
+    private fun interactionScope(
+        unit: CompilationUnit, path: Path, main: Path, graph: Map<Path, String>, parser: JavaParser,
+        shadows: Set<String>, calls: List<MethodCallExpr>,
+    ): ArgumentScope? {
+        if (!interactionTypes.all { singleType(unit, it) } || unit.imports.any {
+                it.isStatic || it.isAsterisk || it.name.identifier == "Override"
+            }) return null
+        val host = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
+        val pkg = unit.packageDeclaration.orElse(null)?.nameAsString ?: return null
+        val folder = main.resolve(pkg.replace('.', '/'))
+        if (host.isInterface || !host.isPublic || host.annotations.isNotEmpty() ||
+            host.extendedTypes.singleOrNull()?.toString() != "PathfinderMob" ||
+            folder.resolve(host.nameAsString + ".java") != path ||
+            unit.findAll(TypeDeclaration::class.java).size != 1 || unit.findAll(TypeParameter::class.java).isNotEmpty() ||
+            unit.findAll(ObjectCreationExpr::class.java).any(::anonymousBoundary) ||
+            interactionTypes.any { it.substringAfterLast('.') in shadows } || "net" in shadows || "Override" in shadows ||
+            host.methods.any { it.nameAsString in worldSlots }) return null
+        val method = host.methods.singleOrNull { it.nameAsString == "mobInteract" } ?: return null
+        val marker = method.annotations.singleOrNull() as? MarkerAnnotationExpr ?: return null
+        val args = method.parameters
+        if (marker.nameAsString != "Override" || method.isStatic || !(method.isProtected || method.isPublic) ||
+            method.receiverParameter.isPresent || method.body.isEmpty || method.type.toString() != "InteractionResult" ||
+            args.size != 2 || args[0].type.toString() != "Player" || args[1].type.toString() != "InteractionHand" ||
+            args.any { it.isVarArgs || it.annotations.isNotEmpty() || it.type.annotations.isNotEmpty() }) return null
+        val param = args[0]
+        if (method.findAll(AssignExpr::class.java).any {
+                (unwrap(it.target) as? NameExpr)?.nameAsString == param.nameAsString
+            }) return null
+        val local = mutableSetOf<String>()
+        for (face in host.implementedTypes) {
+            val name = face.nameAsString
+            if (face.toString() != name || !packageWord.matches(name) || !local.add(name) ||
+                unit.imports.any { it.name.identifier == name }) return null
+            val source = graph[folder.resolve("$name.java")] ?: return null
+            if (!interactionInterface(source, parser, pkg, name)) return null
+        }
+        val activeCalls = calls.filter { it.nameAsString == "level" }
+        val references = unit.findAll(MethodReferenceExpr::class.java).filter { it.identifier == "level" }
+        if (activeCalls.none { lexicalCallable(it) === method } && references.none { lexicalCallable(it) === method })
+            return null
+        val other = unprovedParameterRead(host, unit, shadows, calls, includeLocalReferences = true)
+        if (other != null) return ArgumentScope(pkg, emptyMap(), outside = other,
+            reason = "A field or bound world reference is not a direct interaction receiver")
+        // A direct read on this has no Player type to trigger the ordinary
+        // unresolved-parent diagnostic. Never silently leave a partial plan.
+        fun unclosed(): ArgumentScope? {
+            val direct = activeCalls.firstOrNull {
+                it.arguments.isEmpty() && lexicalCallable(it) === method &&
+                    (it.scope.orElse(null) as? ThisExpr)?.typeName?.isEmpty == true
+            } ?: references.firstOrNull {
+                lexicalCallable(it) === method && (it.scope as? ThisExpr)?.typeName?.isEmpty == true
+            } ?: return null
+            return ArgumentScope(pkg, emptyMap(), outside = direct,
+                reason = "World reads on this interaction require direct, non-deferred receivers")
+        }
+        if (references.isNotEmpty()) return unclosed()
+        val owners = java.util.IdentityHashMap<MethodCallExpr, String>()
+        for (call in activeCalls) {
+            if (call.arguments.isNotEmpty() || call.typeArguments.isPresent || lexicalCallable(call) !== method ||
+                call.findAncestor(LambdaExpr::class.java).isPresent) return unclosed()
+            val receiver = call.scope.orElse(null)
+            owners[call] = when {
+                receiver is NameExpr && receiver.nameAsString == param.nameAsString &&
+                    lexicalType(receiver.nameAsString, call) === param.type -> PLAYER
+                receiver is ThisExpr && receiver.typeName.isEmpty -> ENTITY
+                else -> return unclosed()
+            }
+        }
+        if (owners.isEmpty()) return null
+        return ArgumentScope(pkg, owners, interactionParents + "$pkg.Override")
+    }
+
     private fun argumentParent(
         unit: CompilationUnit, path: Path, main: Path, graph: Map<Path, String>, parser: JavaParser,
         shadows: Set<String>, calls: List<MethodCallExpr>,
@@ -1069,6 +1180,7 @@ internal object Forge1192EntityLevelAccess : Pass {
         if (directEnum != null) return enumParameters(directEnum, unit, path, main, shadows, calls)
         viewPlayer(unit, path, main, shadows, calls)?.let { return it }
         menuConstructor(unit, path, main, graph, parser, shadows, calls)?.let { return it }
+        interactionScope(unit, path, main, graph, parser, shadows, calls)?.let { return it }
         val host = namedClass(unit) ?: return null
         if (host.extendedTypes.isEmpty())
             return anonymousArgument(unit, host, path, main, graph, parser, shadows, calls)
@@ -2100,6 +2212,7 @@ internal object Forge1192EntityLevelAccess : Pass {
                 val field = menu != null && menuField(call, menu) != null
                 val owner = aliases[call] ?: when {
                     child != null -> ENTITY
+                    receiver is ThisExpr && argumentScope?.owners?.get(call) == ENTITY -> ENTITY
                     receiver == null -> continue
                     living != null -> LIVING_ENTITY
                     memberPlayers != null || field || (closedMenu && demand != null) -> PLAYER
