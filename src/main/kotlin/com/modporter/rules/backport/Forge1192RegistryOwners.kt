@@ -147,15 +147,16 @@ internal object Forge1192RegistryOwners : Pass {
     )
     private val deferredElements = deferredTypes + concreteKeys + wildcardKeys
 
-    private fun deferredCandidate(unit: CompilationUnit): FieldAccessExpr? {
+    private fun deferredCandidate(unit: CompilationUnit, qualified: Boolean = false): FieldAccessExpr? {
         if (unit.imports.none { !it.isStatic && !it.isAsterisk && it.nameAsString == deferredRegister }) return null
         for (decl in unit.types) for (field in decl.fields) for (part in field.variables) {
             val call = part.initializer.orElse(null) as? MethodCallExpr ?: continue
             if ((call.scope.orElse(null) as? NameExpr)?.nameAsString != "DeferredRegister" ||
                 call.nameAsString != "create") continue
             val key = call.arguments.firstOrNull() as? FieldAccessExpr ?: continue
-            if ((key.scope as? NameExpr)?.nameAsString == "Registries" &&
-                (key.nameAsString in deferredElements || key.nameAsString == "CREATIVE_MODE_TAB")) return key
+            val matches = if (qualified) qualifiedKeys(key.scope)
+                else (key.scope as? NameExpr)?.nameAsString == "Registries"
+            if (matches && (key.nameAsString in deferredElements || key.nameAsString == "CREATIVE_MODE_TAB")) return key
         }
         return null
     }
@@ -189,6 +190,7 @@ internal object Forge1192RegistryOwners : Pass {
 
     private fun deferredPlan(
         unit: CompilationUnit, file: Path, text: String, source: Path, graph: Map<Path, String>,
+        qualified: Boolean = false,
     ): DeferredPlan? {
         if ("\\u" in text || text.any(Character::isIdentifierIgnorable) ||
             unit.findAll(AnnotationExpr::class.java).isNotEmpty() || unit.packageDeclaration.isEmpty ||
@@ -200,7 +202,8 @@ internal object Forge1192RegistryOwners : Pass {
         val methods = holder.methods
         if (methods.size > 1) return null
         val relay = methods.singleOrNull()
-        val clause = unit.imports.singleOrNull { it.nameAsString == sourceKeys } ?: return null
+        val clause = unit.imports.singleOrNull { it.nameAsString == sourceKeys }
+        if (qualified != (clause == null)) return null
         val required = mutableSetOf(deferredRegister, forgeRegistries, sourceKeys)
         if (relay != null) required += eventBus
         val reserved = (required + target + bootstrapTypes.values + deferredTypes.values + "java.lang.String")
@@ -238,7 +241,8 @@ internal object Forge1192RegistryOwners : Pass {
             if (call.nameAsString != "create" || call.arguments.size != 2 || call.typeArguments.isPresent ||
                 (call.scope.orElse(null) as? NameExpr)?.nameAsString != "DeferredRegister") return null
             val key = call.arguments.first() as? FieldAccessExpr ?: return null
-            val base = (key.scope as? NameExpr)?.nameAsString ?: return null
+            val base = (key.scope as? NameExpr)?.nameAsString
+                ?: if (qualified && qualifiedKeys(key.scope)) sourceKeys else return null
             val value = call.arguments.last()
             // A qualified constant must be bound at the first registration.
             // Never mix a token such as a.b with a literal spelling "a.b".
@@ -272,7 +276,7 @@ internal object Forge1192RegistryOwners : Pass {
                 namespace = mod
                 argument = family.substringAfterLast('.') + if (slot in genericBootstrapTypes) "<?>" else ""
             } else {
-                if (namespace == null || base != "Registries") return null
+                if (namespace == null || base != (if (qualified) sourceKeys else "Registries")) return null
                 family = deferredElements[slot] ?: return null
                 val scalar = slot == "STRUCTURE_PIECE" || slot in concreteKeys
                 argument = family.substringAfterLast('.') + if (scalar) "" else "<?>"
@@ -286,7 +290,7 @@ internal object Forge1192RegistryOwners : Pass {
             if (!registrationRelay(relay, slots, reserved + importedElements)) return null
         }
         // The external constant belongs to the verified project, not the SDK.
-        val imports = required + listOfNotNull(importedOwner)
+        val imports = (if (qualified) required - sourceKeys else required) + listOfNotNull(importedOwner)
         if (selected.isEmpty() || unit.imports.size != imports.size ||
             unit.imports.map { it.nameAsString }.toSet() != imports) return null
 
@@ -309,11 +313,13 @@ internal object Forge1192RegistryOwners : Pass {
             edits += Triple(at, old, replacement)
             return true
         }
-        if (!edit(clause.name, sourceKeys, target)) return null
+        if (clause != null && !edit(clause.name, sourceKeys, target)) return null
+        val from = if (qualified) sourceKeys else "Registries"
+        val to = if (qualified) target else "Registry"
         val changes = mutableListOf<Change>()
         for (key in selected) {
-            val earlier = "Registries." + key.nameAsString
-            val later = "Registry." + key.nameAsString + "_REGISTRY"
+            val earlier = from + "." + key.nameAsString
+            val later = to + "." + key.nameAsString + "_REGISTRY"
             if (!edit(key, earlier, later)) return null
             changes += Change(file, key.begin.orElseThrow().line,
                 "Preserve the deferred registry key, element and create overload", earlier, later,
@@ -732,6 +738,17 @@ internal object Forge1192RegistryOwners : Pass {
             if (scopedBuilds != null) nestedProofs.add(file)
             return verified
         }
+        fun acceptHolder(file: Path, original: String, plan: DeferredPlan): Boolean {
+            val all = conventional ?: return false
+            if (all[file] != original || scopedBuilds != null || scopedPeers != null && scopedPeers != all)
+                return false
+            scopedPeers = all
+            scopedOwners += plan.dependencies
+            originals[file] = original
+            outputs[file] = plan.text
+            changes += plan.changes
+            return true
+        }
         val worldHolds = mutableListOf<RuleRefusal>()
         fun complete(): PassResult {
             if (worldHolds.isEmpty()) preview?.putAll(outputs)
@@ -749,6 +766,14 @@ internal object Forge1192RegistryOwners : Pass {
                         return PassResult(name, emptyList(), errors = listOf("Cannot safely parse native tag keys in $file"))
                     }
                     val unit = p.result.get()
+                    // A wholly qualified key is also a possible tag or world key.
+                    // Only a closed holder can own this unit before those checks.
+                    // Its exact token spans never introduce a new simple import.
+                    val qualified = deferredCandidate(unit, qualified = true)
+                    if (qualified != null) {
+                        val plan = conventional?.let { deferredPlan(unit, file, initial, source, it, qualified = true) }
+                        if (plan != null && acceptHolder(file, initial, plan)) continue
+                    }
                     val keyTargets = tagCandidates(unit)
                     val spelling = unsafeKeySpelling(unit, keyTargets)
                     if (spelling != null) return refuse(file, spelling.first.begin.orElseThrow().line,
@@ -831,19 +856,12 @@ internal object Forge1192RegistryOwners : Pass {
                                 if (unresolved.nameAsString in contentTagKeys)
                                     "Block or item tag key needs an exact native constructor and every use closed"
                                 else "Qualified tag key requires one proven native owner for all uses", KEY)
-                            val deferred = if (nativeKeys) deferredCandidate(unit) else null
+                            val deferred = (if (nativeKeys) deferredCandidate(unit) else null) ?: qualified
                             if (deferred != null) {
-                                val all = conventional
-                                val plan = all?.let { deferredPlan(unit, file, initial, source, it) }
-                                if (all == null || plan == null || all[file] != initial ||
-                                    scopedBuilds != null || scopedPeers != null && scopedPeers != all)
+                                val plan = conventional?.let { deferredPlan(unit, file, initial, source, it) }
+                                if (plan == null || !acceptHolder(file, initial, plan))
                                     return refuse(file, deferred.begin.orElseThrow().line,
                                         "Deferred native keys require ordered, unshadowed, exact registration fields", SCOPED_READ)
-                                scopedPeers = all
-                                scopedOwners += plan.dependencies
-                                originals[file] = initial
-                                outputs[file] = plan.text
-                                changes += plan.changes
                                 continue
                             }
                         }

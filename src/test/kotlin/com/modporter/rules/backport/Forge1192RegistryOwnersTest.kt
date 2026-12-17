@@ -843,4 +843,124 @@ class Forge1192RegistryOwnersTest {
     @Test fun `never drop the generic check when a relay exists`() {
         binding(relay().replace("DeferredRegister<RecipeType<?>>", "DeferredRegister<RecipeType>"))
     }
+
+    private fun absolute(input: String = imported()) = input
+        .replace("import net.minecraft.core.registries.Registries;\n", "")
+        .replace("create(Registries.", "create(net.minecraft.core.registries.Registries.")
+
+    private fun moved(input: String, key: String = "RECIPE_TYPE") = input.replace(
+        "net.minecraft.core.registries.Registries.$key,", "net.minecraft.core.Registry.${key}_REGISTRY,")
+
+    @Test fun `a fully qualified field does not need a new import`() {
+        val text = absolute()
+        binding(text, output = moved(text))
+    }
+
+    @Test fun `a fully qualified item key is not a tag factory`() {
+        val text = absolute(withKey("ITEM", "world.item.Item"))
+        binding(text, output = moved(text, "ITEM"))
+    }
+
+    @Test fun `a qualified block key retains the same bootstrap`() {
+        val text = absolute(withKey("BLOCK", "world.level.block.Block"))
+        binding(text, output = moved(text, "BLOCK"))
+    }
+
+    @Test fun `a qualified sound event register is not a tag`() {
+        val text = absolute(withKey("SOUND_EVENT", "sounds.SoundEvent"))
+        binding(text, output = moved(text, "SOUND_EVENT"))
+    }
+
+    @Test fun `the fluid registrar still uses the key overload`() {
+        val text = absolute(withKey("FLUID", "world.level.material.Fluid"))
+        binding(text, output = moved(text, "FLUID"))
+    }
+
+    @Test fun `entity register keeps all its qualification and event routing`() {
+        val text = absolute(relay(withKey("ENTITY_TYPE", "world.entity.EntityType<?>")))
+        binding(text, output = moved(text, "ENTITY_TYPE"))
+    }
+
+    @Test fun `qualified keys may follow an ordered multi-field bootstrap`() {
+        val text = absolute(multiple())
+        binding(text, output = moved(text))
+    }
+
+    @Test fun `each qualified read is moved at its own token span`() {
+        val text = absolute().replace("\n}", "\n" + absolute().lines().first { " CONTENT " in it }
+            .replace("CONTENT", "MORE") + "\n}")
+        binding(text, output = moved(text), count = 2)
+    }
+
+    @Test fun `preserve comments and carriage returns outside qualified names`() {
+        val text = absolute().replace("CONTENT =", "CONTENT = /* Registries.RECIPE_TYPE */")
+            .replace("\n", "\r\n")
+        binding(text, output = moved(text))
+    }
+
+    @Test fun `a direct project type named net is not a package root`() {
+        binding(absolute(), peer = "example/tables/net.java" to "package example.tables; final class net {}")
+    }
+
+    @Test fun `a project declaration can own the fully qualified source`() {
+        binding(absolute(), peer = "net/minecraft/core/registries/Registries.java" to
+            "package net.minecraft.core.registries; public class Registries {}")
+    }
+
+    @Test fun `a project declaration can own the fully qualified target`() {
+        binding(absolute(), peer = "net/minecraft/core/Registry.java" to
+            "package net.minecraft.core; public interface Registry<T> {}")
+    }
+
+    @Test fun `do not borrow a registry from an inherited member named net`() {
+        binding(absolute().replace("class Statistics {", "class Statistics extends Base {"),
+            peer = "example/tables/Base.java" to "package example.tables; class Base { static Object net; }")
+    }
+
+    @Test fun `a field named net does not prove a package root`() {
+        binding(absolute().replace(" FIRST = ", " net = "))
+    }
+
+    @Test fun `do not repurpose a qualified key class parameter`() {
+        binding(absolute().replace("class Statistics {", "class Statistics<net> {"))
+    }
+
+    @Test fun `do not drop comments inside the fully qualified expression`() {
+        binding(absolute().replace("core.registries.", "core./* registry package */registries."))
+    }
+
+    @Test fun `the exact edit must preserve even whitespace between tokens`() {
+        binding(absolute().replace("registries.Registries.", "registries. Registries."))
+    }
+
+    @Test fun `a qualified key still needs the eager bootstrap`() {
+        binding(absolute().lineSequence().filterNot { " FIRST = " in it }.joinToString("\n"))
+    }
+
+    @Test fun `do not mix the imported and qualified owner in a single plan`() {
+        binding(imported().replace("\n}", "\n" + absolute().lines().first { " CONTENT " in it }
+            .replace("CONTENT", "MORE") + "\n}"))
+    }
+
+    @Test fun `a fully qualified key does not make namespace evaluation inert`() {
+        binding(absolute().replace("Constants.DOMAIN", "Constants.DOMAIN.toString()"))
+    }
+
+    @Test fun `a qualified register cannot hide a bus receiver`() {
+        binding(absolute(relay(calls = "FIRST.register(CONTENT); CONTENT.register(CONTENT);",
+            header = "public static void attach(IEventBus CONTENT)")))
+    }
+
+    @Test fun `a qualified register keeps its generic contract`() {
+        binding(absolute().replace("DeferredRegister<RecipeType<?>>", "DeferredRegister<RecipeType>"))
+    }
+
+    @Test fun `never create a live registry for an unavailable creative tab`() {
+        binding(absolute(imported("CREATIVE_MODE_TAB", "CreativeModeTab")))
+    }
+
+    @Test fun `an unused source import must not slip into the target`() {
+        binding(absolute().replace("package example.tables;",
+            "package example.tables;\nimport net.minecraft.core.registries.Registries;"))
+    }
 }
