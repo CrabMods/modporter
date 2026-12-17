@@ -649,6 +649,7 @@ internal object Forge1192EntityLevelAccess : Pass {
         val owners: Map<MethodCallExpr, String>,
         val nativeParents: Set<String> = emptySet(),
         val outside: Node? = null,
+        val reason: String? = null,
     )
 
     private const val MOB_EFFECT = "net.minecraft.world.effect.MobEffect"
@@ -772,6 +773,7 @@ internal object Forge1192EntityLevelAccess : Pass {
     // escape. Surface either before publishing a partial plan for this host.
     private fun unprovedParameterRead(
         host: Node, unit: CompilationUnit, shadows: Set<String>, calls: List<MethodCallExpr>,
+        includeLocalReferences: Boolean = false,
     ): Node? {
         fun witness(site: Node, receiver: Expression): Boolean {
             val method = lexicalCallable(site) as? MethodDeclaration ?: return false
@@ -795,7 +797,8 @@ internal object Forge1192EntityLevelAccess : Pass {
             } ?: return false
             val local = if (expr is FieldAccessExpr) null else lexicalType(name, site)
             val type = if (local != null) {
-                if (site !is MethodReferenceExpr || method.parameters.none { it.type === local }) return false
+                if (site !is MethodReferenceExpr || !includeLocalReferences &&
+                    method.parameters.none { it.type === local }) return false
                 local
             } else {
                 if (expr !is FieldAccessExpr && (method.findAll(Parameter::class.java).any { it.nameAsString == name } ||
@@ -916,12 +919,88 @@ internal object Forge1192EntityLevelAccess : Pass {
         return ArgumentScope(local, owners, setOf("java.lang.Override", "$local.Override"))
     }
 
+    // Both named SDKs expose this interface directly, with no inherited
+    // member types. Only trust an explicitly imported Player local in the
+    // exact render slot. Its initializer and every use stay where they were:
+    // in particular do not duplicate the singleton lookup or add a null check.
+    private const val BLOCK_VIEW = "net.minecraft.client.renderer.blockentity.BlockEntityRenderer"
+    private const val CLIENT_OWNER = "net.minecraft.client.Minecraft"
+    private const val POSE_OWNER = "com.mojang.blaze3d.vertex.PoseStack"
+    private const val BUFFER_OWNER = "net.minecraft.client.renderer.MultiBufferSource"
+    private val viewOwners = setOf(BLOCK_VIEW, CLIENT_OWNER, POSE_OWNER, BUFFER_OWNER, PLAYER)
+    private val viewSlots = viewOwners.mapTo(mutableSetOf("net", "com", "Override")) { it.substringAfterLast('.') }
+
+    private fun viewPlayer(
+        unit: CompilationUnit, path: Path, main: Path, shadows: Set<String>, calls: List<MethodCallExpr>,
+    ): ArgumentScope? {
+        val site = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
+        val api = site.implementedTypes.singleOrNull() ?: return null
+        if (api.nameAsString != "BlockEntityRenderer" || api.scope.isPresent || api.annotations.isNotEmpty() ||
+            !site.isPublic || site.isInterface || site.extendedTypes.isNotEmpty() || site.typeParameters.isNotEmpty() ||
+            site.annotations.isNotEmpty() || unit.imports.any { it.isAsterisk || it.isStatic } ||
+            !viewOwners.all { singleType(unit, it) } || shadows.any { it in viewSlots } ||
+            unit.findAll(TypeDeclaration::class.java).size != 1 ||
+            unit.findAll(ObjectCreationExpr::class.java).any(::anonymousBoundary)) return null
+        val pkg = unit.packageDeclaration.orElse(null)?.nameAsString ?: return null
+        if (main.resolve(pkg.replace('.', '/')).resolve(site.nameAsString + ".java") != path) return null
+        val tile = api.typeArguments.orElse(null)?.singleOrNull() as? ClassOrInterfaceType ?: return null
+        if (tile.scope.isPresent || tile.typeArguments.isPresent || tile.annotations.isNotEmpty()) return null
+        val render = site.getMethodsByName("render").singleOrNull() ?: return null
+        val signature = listOf(tile.nameAsString, "float", "PoseStack", "MultiBufferSource", "int", "int")
+        if (!render.isPublic || render.isStatic || !render.type.isVoidType || render.body.isEmpty ||
+            render.receiverParameter.isPresent || render.typeParameters.isNotEmpty() ||
+            render.parameters.map { it.type.toString() } != signature ||
+            render.parameters.any { it.annotations.isNotEmpty() || it.isVarArgs } ||
+            render.annotations.singleOrNull()?.toString() != "@Override" ||
+            unit.imports.any { it.name.identifier == "Override" && it.nameAsString != "java.lang.Override" }) return null
+        // A field or parameter named Minecraft can silently turn a type
+        // qualifier into a value access even with a single-type import.
+        if (unit.findAll(VariableDeclarator::class.java).any { it.nameAsString in viewSlots } ||
+            unit.findAll(Parameter::class.java).any { it.nameAsString in viewSlots } ||
+            unit.findAll(TypePatternExpr::class.java).any { it.nameAsString in viewSlots }) return null
+        val other = unprovedParameterRead(site, unit, shadows, calls, includeLocalReferences = true)
+        if (other != null) return ArgumentScope(pkg, emptyMap(), outside = other,
+            reason = "A field or bound world reference is not a direct renderer local read")
+        if (unit.findAll(MethodReferenceExpr::class.java).any { it.identifier == "level" }) return null
+        val reads = calls.filter { it.nameAsString == "level" }
+        if (reads.isEmpty()) return null
+        val locals = render.findAll(VariableDeclarator::class.java)
+        val value = locals.singleOrNull { it.type.toString() == "Player" } ?: return null
+        val statement = localStatement(value) ?: return null
+        val declaration = statement.expression as? VariableDeclarationExpr ?: return null
+        if (declaration.variables.size != 1 || declaration.annotations.isNotEmpty() ||
+            statement.parentNode.orElse(null) !== render.body.get() ||
+            site.fields.any { f -> f.variables.any { it.nameAsString == value.nameAsString } } ||
+            render.findAll(AssignExpr::class.java).any {
+                (unwrap(it.target) as? NameExpr)?.nameAsString == value.nameAsString
+            }) return null
+        val access = value.initializer.orElse(null) as? FieldAccessExpr ?: return null
+        val lookup = access.scope as? MethodCallExpr ?: return null
+        if (access.nameAsString != "player" || access.typeArguments.isPresent ||
+            lookup.nameAsString != "getInstance" || lookup.typeArguments.isPresent || lookup.arguments.isNotEmpty() ||
+            (lookup.scope.orElse(null) as? NameExpr)?.nameAsString != "Minecraft") return null
+        val owners = java.util.IdentityHashMap<MethodCallExpr, String>()
+        for (call in reads) {
+            val receiver = call.scope.orElse(null) as? NameExpr ?: return null
+            if (call.arguments.isNotEmpty() || call.typeArguments.isPresent ||
+                receiver.nameAsString != value.nameAsString || lexicalCallable(call) !== render ||
+                lexicalType(receiver.nameAsString, call) !== value.type || !precedesInBlock(statement, call) ||
+                call.findAncestor(LambdaExpr::class.java).isPresent) return null
+            owners[call] = PLAYER
+        }
+        return ArgumentScope(pkg, owners, viewOwners + setOf(
+            BLOCK_ENTITY, "java.lang.Override", "$pkg.Override", "net.minecraft.client.player.LocalPlayer",
+            "net.minecraft.client.player.AbstractClientPlayer",
+        ))
+    }
+
     private fun argumentParent(
         unit: CompilationUnit, path: Path, main: Path, graph: Map<Path, String>, parser: JavaParser,
         shadows: Set<String>, calls: List<MethodCallExpr>,
     ): ArgumentScope? {
         val directEnum = unit.types.singleOrNull() as? EnumDeclaration
         if (directEnum != null) return enumParameters(directEnum, unit, path, main, shadows, calls)
+        viewPlayer(unit, path, main, shadows, calls)?.let { return it }
         val host = namedClass(unit) ?: return null
         if (host.extendedTypes.isEmpty())
             return anonymousArgument(unit, host, path, main, graph, parser, shadows, calls)
@@ -1910,7 +1989,8 @@ internal object Forge1192EntityLevelAccess : Pass {
             val outside = argumentScope?.outside
             if (outside != null) {
                 refusals += RuleRefusal(ID, path, outside.begin.orElse(null)?.line ?: return fail(),
-                    "A field or bound world reference is not a direct anonymous callback parameter read")
+                    requireNotNull(argumentScope).reason
+                        ?: "A field or bound world reference is not a direct anonymous callback parameter read")
                 continue@candidate
             }
             val closedContainer = container != null &&

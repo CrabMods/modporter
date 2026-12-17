@@ -3537,4 +3537,111 @@ class Forge1192EntityLevelAccessTest {
     @Test fun aProjectOwnedActorFieldDoesNotReceiveTheWorldDiagnostic() =
         checkChoice(storedGuest("guest.level()").replace("LivingEntity guest;", "local.Actor guest;"), refusals = 0)
 
+
+    private val viewSource = """
+        package example;
+        import net.minecraft.client.renderer.blockentity.BlockEntityRenderer;
+        import net.minecraft.world.level.block.entity.BlockEntity;
+        import net.minecraft.client.Minecraft;
+        import net.minecraft.world.entity.player.Player;
+        import com.mojang.blaze3d.vertex.PoseStack;
+        import net.minecraft.client.renderer.MultiBufferSource;
+        public class View implements BlockEntityRenderer<BlockEntity> {
+            @Override public void render(BlockEntity tile, float partial, PoseStack pose,
+                                         MultiBufferSource buffers, int light, int tint) {
+                Player viewer = Minecraft.getInstance().player;
+                sink(viewer.level());
+            }
+            void sink(Object value) {}
+        }
+    """.trimIndent()
+
+    private fun checkView(input: String = viewSource, count: Int = 0, refused: Int = if (count == 0) 1 else 0) =
+        checkNativeCallback("View", input, count, refused)
+
+    @Test fun rendersWithTheOneClientPlayerLocal() = checkView(count = 1)
+
+    @Test fun doesNotHoistPlayerReadsAcrossTheNullGuard() = checkView(
+        viewSource.replace("sink(viewer.level());",
+            "if (viewer != null) { sink(viewer.level()); run(); sink(viewer.level()); }"), 2,
+    )
+
+    @Test fun doesNotInsertANullCheckOnTheFailingBranch() = checkView(
+        viewSource.replace("sink(viewer.level());", "if (viewer == null) sink(viewer.level());"), 1,
+    )
+
+    @Test fun receiverInATernaryRemainsInTheSameArm() = checkView(
+        viewSource.replace("sink(viewer.level());", "sink(light > 0 ? viewer.level() : null);"), 1,
+    )
+
+    @Test fun supportsDifferentLocalNamesAndLineEndingsInTheRenderer() {
+        // The shared fixture normalizes indentation and newlines before
+        // writing. Write the original CRLF text for this byte-level check.
+        val text = viewSource.replace("Player viewer", "final Player viewer")
+            .replace("viewer", "target").replace("\n", "\r\n")
+        val file = dir.resolve("src/main/java/example/View.java")
+        file.parent.createDirectories()
+        file.writeText(text)
+        val plan = pass.analyze(dir)
+        assertEquals(text, file.readText())
+        assertTrue(plan.errors.isEmpty() && plan.refusals.isEmpty() &&
+            plan.fallbacks.isEmpty() && plan.skipped.isEmpty(), plan.toString())
+        assertEquals(1, plan.changes.size)
+        assertEquals(plan, pass.apply(dir))
+        assertEquals(text.replace(".level(", ".getLevel("), file.readText())
+        assertTrue(pass.analyze(dir).changes.isEmpty())
+    }
+
+    @Test fun receiverMustComeFromTheExactClientRead() =
+        checkView(viewSource.replace("Minecraft.getInstance()", "client()"))
+
+    @Test fun noLocalReplacementForValueQualifiedLookups() = checkView(
+        viewSource.replace("@Override", "ClientProvider Minecraft; @Override"),
+    )
+
+    @Test fun theBindingIsNeitherAnAliasNorAField() =
+        checkView(viewSource.replace("sink(viewer.level());", "Player other = viewer; sink(other.level());"))
+
+    @Test fun receiverCannotHaveBeenReassigned() =
+        checkView(viewSource.replace("sink(viewer", "viewer = other(); sink(viewer"))
+
+    @Test fun aDeferredRendererReadStillNeedsItsOwnProof() =
+        checkView(viewSource.replace("sink(viewer.level());", "Runnable work = () -> sink(viewer.level());"))
+
+    @Test fun rejectEvenAnUnusedLocalBoundReference() =
+        checkView(viewSource.replace("sink(viewer.level());", "java.util.function.Supplier<Object> work = viewer::level;"))
+
+    @Test fun aBoundReferencePreventsAnOtherwiseEligiblePartialEdit() = checkView(
+        viewSource.replace("sink(viewer.level());", "sink(viewer.level()); sink((java.util.function.Supplier<Object>) viewer::level);"),
+    )
+
+    @Test fun aPlayerFieldIsNotTheRendererLocal() = checkView(
+        viewSource.replace("@Override", "Player current; @Override").replace("sink(viewer.level());", "sink(this.current.level());"),
+    )
+
+    @Test fun aForeignRendererHasNoTrustedHierarchy() =
+        checkView(viewSource.replace("net.minecraft.client.renderer.blockentity.", "privateapi."))
+
+    @Test fun theRendererSlotMustBeUnambiguous() = checkView(
+        viewSource.replace("@Override", "void render() {} @Override"),
+    )
+
+    @Test fun anotherInterfaceMayContributeItsOwnPlayer() = checkView(
+        viewSource.replace("Renderer<BlockEntity> {", "Renderer<BlockEntity>, Tagged {"),
+    )
+
+    @Test fun theExactRenderSignatureIsPartOfTheWitness() =
+        checkView(viewSource.replace("float partial", "double partial"))
+
+    @Test fun aStarImportDoesNotProveAnExplicitRendererHost() =
+        checkView(viewSource.replace("package example;", "package example; import extra.*;"))
+
+    @Test fun aSameNamedPlayerFromAProjectIsNotTheClient() =
+        checkView(viewSource.replace("net.minecraft.world.entity.player.Player;", "example.Player;"), refused = 0)
+
+    @Test fun replacingTheClientOwnerClosesThePlan() {
+        source("Other", "package net.minecraft.client; class Minecraft {}")
+        checkView()
+    }
+
 }
