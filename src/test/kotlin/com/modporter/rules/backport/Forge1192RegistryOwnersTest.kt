@@ -285,4 +285,137 @@ class Forge1192RegistryOwnersTest {
         assertEquals(dry, Forge1192RegistryOwners.apply(dir))
         assertEquals(typed, java.readText())
     }
+
+    private fun declarations(key: String = "RECIPE_TYPE", kind: String = "RecipeType<?>"): String {
+        val owner = when (key) {
+            "STRUCTURE_PIECE" -> "world.level.levelgen.structure.pieces.StructurePieceType"
+            "STRUCTURE_PROCESSOR" -> "world.level.levelgen.structure.templatesystem.StructureProcessorType"
+            "STRUCTURE_TYPE" -> "world.level.levelgen.structure.StructureType"
+            "RECIPE_SERIALIZER" -> "world.item.crafting.RecipeSerializer"
+            "CREATIVE_MODE_TAB" -> "world.item.CreativeModeTab"
+            else -> "world.item.crafting.RecipeType"
+        }
+        return """
+            package example;
+            import net.minecraftforge.registries.DeferredRegister;
+            import net.minecraftforge.registries.ForgeRegistries;
+            import net.minecraft.core.registries.Registries;
+            import net.minecraft.world.item.Item;
+            import net.minecraft.$owner;
+            public final class Statistics {
+                private static final DeferredRegister<Item> FIRST = DeferredRegister.create(ForgeRegistries.ITEMS, "native_table");
+                public static final DeferredRegister<$kind> CONTENT = DeferredRegister.create(Registries.$key, "native_table");
+            }
+        """.trimIndent()
+    }
+
+    private fun preserved(input: String, key: String = "RECIPE_TYPE") =
+        input.replace("import net.minecraft.core.registries.Registries;", "import net.minecraft.core.Registry;")
+            .replace("create(Registries.$key,", "create(Registry.${key}_REGISTRY,")
+
+    private fun verifyKeys(input: String, expected: String? = null, changes: Int = 0, untouched: Boolean = false) {
+        java.parent.createDirectories()
+        java.writeText(input)
+        val pass = Forge1192RegistryOwners
+        val dry = pass.analyze(dir)
+        assertEquals(input, java.readText())
+        assertTrue(dry.errors.isEmpty() && dry.skipped.isEmpty() && dry.fallbacks.isEmpty(), dry.toString())
+        assertEquals(changes, dry.changes.size, dry.toString())
+        val count = if (expected == null && !untouched) 1 else 0
+        assertEquals(count, dry.refusals.size, dry.toString())
+        for (row in dry.changes) assertEquals("forge1192-lexical-registry-read", row.ruleId)
+        for (row in dry.refusals) assertEquals("forge1192-lexical-registry-read", row.ruleId)
+        assertEquals(dry, pass.apply(dir))
+        assertEquals(expected ?: input, java.readText())
+        if (expected != null) {
+            val replay = pass.apply(dir)
+            assertTrue(replay.errors.isEmpty() && replay.changes.isEmpty() && replay.refusals.isEmpty())
+            assertEquals(expected, java.readText())
+        }
+    }
+
+    private fun checkFamily(key: String, type: String) {
+        val fixture = declarations(key, type)
+        verifyKeys(fixture, preserved(fixture, key), 1)
+    }
+
+    @Test fun scopedRecipeType() = checkFamily("RECIPE_TYPE", "RecipeType<?>")
+    @Test fun scopedSerializer() = checkFamily("RECIPE_SERIALIZER", "RecipeSerializer<?>")
+    @Test fun scopedStructureType() = checkFamily("STRUCTURE_TYPE", "StructureType<?>")
+    @Test fun scopedStructureProcessor() = checkFamily("STRUCTURE_PROCESSOR", "StructureProcessorType<?>")
+    @Test fun nongenericPiece() = checkFamily("STRUCTURE_PIECE", "StructurePieceType")
+    @Test fun sharedPrivateConstant() {
+        val data = declarations().replace("\"native_table\"", "NAME")
+            .replace("Statistics {", "Statistics {\n    private static final String NAME = \"table\";")
+        verifyKeys(data, preserved(data), 1)
+    }
+    @Test fun blockBootstrapAndRepeatedKeysKeepLayout() {
+        val one = declarations().replace("world.item.Item;", "world.level.block.Block;")
+            .replace("<Item>", "<Block>").replace("ForgeRegistries.ITEMS", "ForgeRegistries.BLOCKS")
+        val data = (one.dropLast(2) + " // Registries.RECIPE_TYPE\n" +
+            one.lines().first { " CONTENT " in it }.replace(" CONTENT ", " SECOND ") + "\n}\n").replace("\n", "\r\n")
+        verifyKeys(data, preserved(data), 2)
+    }
+    @Test fun cannotMoveBootstrapEarlier() =
+        verifyKeys(declarations().lines().filterNot { " FIRST " in it }.joinToString("\n"))
+    @Test fun cannotUseAnInstanceFieldAsBootstrap() = verifyKeys(declarations().replace("private static", "private"))
+    @Test fun mutableNamespaceIsNotConstant() = verifyKeys(declarations()
+        .replace("\"native_table\"", "NAME").replace("Statistics {", "Statistics { private static String NAME = \"x\";"))
+    @Test fun mutableKeyField() = verifyKeys(declarations().replace("public static final", "public static"))
+    @Test fun orderCannotBeInverted() {
+        val lines = declarations().lines().toMutableList()
+        val keys = lines.indexOfFirst { " CONTENT " in it }
+        lines.add(keys - 1, lines.removeAt(keys))
+        verifyKeys(lines.joinToString("\n"))
+    }
+    @Test fun noOtherFactoryForBootstrap() = verifyKeys(declarations().replace("create(Forge", "from(Forge"))
+    @Test fun noMixedDomain() = verifyKeys(declarations().replace("TYPE, \"native_table\"", "TYPE, \"different\""))
+    @Test fun noDelayedDomain() = verifyKeys(declarations().replace("TYPE, \"native_table\"", "TYPE, createDomain()"))
+    @Test fun bareWildcardsMatter() = verifyKeys(declarations().replace("RecipeType<?>", "RecipeType"))
+    @Test fun cannotBorrowTheNeighborType() =
+        verifyKeys(declarations().replace("Registries.RECIPE_TYPE,", "Registries.RECIPE_SERIALIZER,"))
+    @Test fun creativeTabsAreNotANativeKey() = verifyKeys(declarations("CREATIVE_MODE_TAB", "CreativeModeTab"))
+    @Test fun oneUnsupportedSlotHoldsTheUnit() = verifyKeys(declarations().replace(
+        "\n}", "\n    static final Object EXTRA = Registries.CREATIVE_MODE_TAB;\n}"))
+    @Test fun inlineCommentsAreNotLost() =
+        verifyKeys(declarations().replace("Registries.RECIPE_TYPE,", "Registries./* keep */RECIPE_TYPE,"))
+    @Test fun importedIdentifierCannotHideANestedType() = verifyKeys(declarations().replace(
+        "Statistics {", "Statistics { static class Registry {}"))
+    @Test fun noValueCalledRegistry() = verifyKeys(declarations().replace("FIRST =", "Registry ="))
+    @Test fun noTypeParameterCalledRegistries() = verifyKeys(declarations().replace("Statistics {", "Statistics<Registries> {"))
+    @Test fun inheritedMembersAreNotAssumedAbsent() = verifyKeys(declarations().replace("Statistics {", "Statistics extends Parent {"))
+    @Test fun otherStaticInitializerCanChangeBootstrap() =
+        verifyKeys(declarations().replace("\n}", "\n    static { inspect(); }\n}"))
+    @Test fun unknownImportsCannotSupplyCoreTypes() =
+        verifyKeys(declarations().replace("import net.minecraft.world.item.Item;", "import example.Item;"))
+    @Test fun projectFactoryIsNotSelectedByItsSpelling() = verifyKeys(
+        declarations().replace("net.minecraftforge.registries.DeferredRegister;", "project.DeferredRegister;"), untouched = true)
+    @Test fun projectKeyIsNotSelectedByItsSpelling() = verifyKeys(
+        declarations().replace("net.minecraft.core.registries.Registries;", "project.Registries;"), untouched = true)
+    @Test fun extraMethodCannotBorrowThisProof() = verifyKeys(declarations().replace(
+        "\n}", "\n    static void publish() { OTHER.consume(Registries.RECIPE_TYPE); }\n}"))
+    @Test fun exactCorePeerHoldsAllFields() {
+        val graph = dir.resolve("src/main/java/extra/Side.java")
+        graph.parent.createDirectories()
+        val original = "package net.minecraft.core; class Registry {}"
+        graph.writeText(original)
+        verifyKeys(declarations())
+        assertEquals(original, graph.readText())
+    }
+    @Test fun exactForgePeerOutsideThePackageTreeHolds() {
+        val peer = dir.resolve("src/main/java/extra/Foreign.java")
+        peer.parent.createDirectories()
+        val original = "package net.minecraftforge.registries; class DeferredRegister {}"
+        peer.writeText(original)
+        verifyKeys(declarations())
+        assertEquals(original, peer.readText())
+    }
+    @Test fun laterUnsafeUnitCannotPublishEarlierChanges() {
+        val second = java.resolveSibling("Accounts.java")
+        second.parent.createDirectories()
+        val original = declarations().replace("Statistics", "Accounts")
+        second.writeText(original)
+        verifyKeys(declarations("CREATIVE_MODE_TAB", "CreativeModeTab"))
+        assertEquals(original, second.readText())
+    }
 }

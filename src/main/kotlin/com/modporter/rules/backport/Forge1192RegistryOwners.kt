@@ -104,6 +104,147 @@ internal object Forge1192RegistryOwners : Pass {
         return if (arg is NameExpr) exact(type, family.entry, "<?>") else exact(type, family.receiver)
     }
 
+    private const val deferredRegister = "net.minecraftforge.registries.DeferredRegister"
+    private const val forgeRegistries = "net.minecraftforge.registries.ForgeRegistries"
+
+    // ResourceKey<Registry<T>> and T must agree on both sides. This table
+    // names keys (not live entries); do not select the IForgeRegistry overload.
+    private val deferredTypes = mapOf(
+        "RECIPE_TYPE" to "net.minecraft.world.item.crafting.RecipeType",
+        "RECIPE_SERIALIZER" to "net.minecraft.world.item.crafting.RecipeSerializer",
+        "STRUCTURE_PIECE" to "net.minecraft.world.level.levelgen.structure.pieces.StructurePieceType",
+        "STRUCTURE_PROCESSOR" to "net.minecraft.world.level.levelgen.structure.templatesystem.StructureProcessorType",
+        "STRUCTURE_TYPE" to "net.minecraft.world.level.levelgen.structure.StructureType",
+    )
+    private val bootstrapTypes = mapOf(
+        "BLOCKS" to "net.minecraft.world.level.block.Block",
+        "ITEMS" to "net.minecraft.world.item.Item",
+    )
+
+    private fun deferredCandidate(unit: CompilationUnit): FieldAccessExpr? {
+        if (unit.imports.none { !it.isStatic && !it.isAsterisk && it.nameAsString == deferredRegister }) return null
+        for (decl in unit.types) for (field in decl.fields) for (part in field.variables) {
+            val call = part.initializer.orElse(null) as? MethodCallExpr ?: continue
+            if ((call.scope.orElse(null) as? NameExpr)?.nameAsString != "DeferredRegister" ||
+                call.nameAsString != "create") continue
+            val key = call.arguments.firstOrNull() as? FieldAccessExpr ?: continue
+            if ((key.scope as? NameExpr)?.nameAsString == "Registries" &&
+                (key.nameAsString in deferredTypes || key.nameAsString == "CREATIVE_MODE_TAB")) return key
+        }
+        return null
+    }
+
+    private data class DeferredPlan(val text: String, val changes: List<Change>, val dependencies: Set<String>)
+
+    private fun deferredPlan(unit: CompilationUnit, file: Path, text: String): DeferredPlan? {
+        if ("\\u" in text || text.any(Character::isIdentifierIgnorable) ||
+            unit.findAll(AnnotationExpr::class.java).isNotEmpty() || unit.packageDeclaration.isEmpty ||
+            unit.imports.any { it.isStatic || it.isAsterisk }) return null
+        val holder = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
+        if (holder.isInterface || holder.typeParameters.isNotEmpty() || holder.extendedTypes.isNotEmpty() ||
+            holder.implementedTypes.isNotEmpty() || holder.members.any { !it.isFieldDeclaration }) return null
+        val clause = unit.imports.singleOrNull { it.nameAsString == sourceKeys } ?: return null
+        val required = mutableSetOf(deferredRegister, forgeRegistries, sourceKeys)
+        val reserved = (required + target + bootstrapTypes.values + deferredTypes.values + "java.lang.String")
+            .mapTo(mutableSetOf()) { it.substringAfterLast('.') } + setOf("java", "net")
+        if (holder.nameAsString in reserved) return null
+        val seen = mutableSetOf<String>()
+        val selected = mutableListOf<FieldAccessExpr>()
+        var constant: String? = null
+        var namespace: String? = null
+        val id = Regex("[a-z][a-z0-9_.-]*")
+        // Reading Registry for the first time inside an otherwise pure
+        // key declaration could bring bootstrap forward on the old SDK.
+        // Keep an earlier direct ForgeRegistries bootstrap in the same
+        // initialized class; do not substitute a caller's runtime order.
+        for (field in holder.fields) {
+            val variable = field.variables.singleOrNull() ?: return null
+            if (!field.isStatic || !field.isFinal || variable.nameAsString in reserved ||
+                !seen.add(variable.nameAsString)) return null
+            val start = variable.initializer.orElse(null) ?: return null
+            val type = variable.type.toString()
+            if (type == "String") {
+                if (namespace != null || constant != null || !field.isPrivate ||
+                    !start.isStringLiteralExpr || !id.matches(start.asStringLiteralExpr().value)) return null
+                constant = variable.nameAsString
+                continue
+            }
+            val call = start as? MethodCallExpr ?: return null
+            if (call.nameAsString != "create" || call.arguments.size != 2 || call.typeArguments.isPresent ||
+                (call.scope.orElse(null) as? NameExpr)?.nameAsString != "DeferredRegister") return null
+            val key = call.arguments.first() as? FieldAccessExpr ?: return null
+            val base = (key.scope as? NameExpr)?.nameAsString ?: return null
+            val value = call.arguments.last()
+            val mod = if (constant != null) {
+                val name = (value as? NameExpr)?.nameAsString ?: return null
+                if (name != constant) return null
+                name
+            } else {
+                if (!value.isStringLiteralExpr) return null
+                value.asStringLiteralExpr().value.takeIf(id::matches) ?: return null
+            }
+            val slot = key.nameAsString
+            val family: String
+            val argument: String
+            if (namespace == null) {
+                if (base != "ForgeRegistries") return null
+                family = bootstrapTypes[slot] ?: return null
+                namespace = mod
+                argument = family.substringAfterLast('.')
+            } else {
+                if (base != "Registries" || mod != namespace) return null
+                family = deferredTypes[slot] ?: return null
+                argument = family.substringAfterLast('.') + if (slot == "STRUCTURE_PIECE") "" else "<?>"
+                selected += key
+            }
+            if (type != "DeferredRegister<$argument>") return null
+            required += family
+        }
+        if (selected.isEmpty() || unit.imports.size != required.size ||
+            unit.imports.map { it.nameAsString }.toSet() != required) return null
+
+        // Token offsets, not replace-all or pretty printing. A detached
+        // comment, repeated spelling or CRLF outside a span stays intact.
+        val tokens = unit.tokenRange.orElse(null) ?: return null
+        val positions = java.util.IdentityHashMap<com.github.javaparser.JavaToken, Int>()
+        var offset = 0
+        for (token in tokens) {
+            positions[token] = offset
+            if (!text.startsWith(token.text, offset)) return null
+            offset += token.text.length
+        }
+        if (offset != text.length) return null
+        val edits = mutableListOf<Triple<Int, String, String>>()
+        fun edit(node: Node, old: String, replacement: String): Boolean {
+            val range = node.tokenRange.orElse(null) ?: return false
+            val at = positions[range.begin] ?: return false
+            if (range.toString() != old || !text.startsWith(old, at)) return false
+            edits += Triple(at, old, replacement)
+            return true
+        }
+        if (!edit(clause.name, sourceKeys, target)) return null
+        val changes = mutableListOf<Change>()
+        for (key in selected) {
+            val earlier = "Registries." + key.nameAsString
+            val later = "Registry." + key.nameAsString + "_REGISTRY"
+            if (!edit(key, earlier, later)) return null
+            changes += Change(file, key.begin.orElseThrow().line,
+                "Preserve the deferred registry key, element and create overload", earlier, later,
+                Confidence.HIGH, SCOPED_READ)
+        }
+        val result = StringBuilder(text)
+        var limit = text.length
+        for ((at, old, replacement) in edits.asReversed()) {
+            if (at + old.length > limit) return null
+            result.replace(at, at + old.length, replacement)
+            limit = at
+        }
+        return DeferredPlan(result.toString(), changes, required + target + setOf(
+            "net.minecraft.resources.ResourceKey", location, "java.lang.String",
+            "net.minecraftforge.registries.IForgeRegistry",
+        ))
+    }
+
     private const val sourceKeys = "net.minecraft.core.registries.Registries"
     private const val nativeTagKey = "net.minecraft.tags.TagKey"
     // The old and modern registries have the identical ResourceKey IDs and
@@ -603,6 +744,21 @@ internal object Forge1192RegistryOwners : Pass {
                                 if (unresolved.nameAsString in contentTagKeys)
                                     "Block or item tag key needs an exact native constructor and every use closed"
                                 else "Qualified tag key requires one proven native owner for all uses", KEY)
+                            val deferred = if (nativeKeys) deferredCandidate(unit) else null
+                            if (deferred != null) {
+                                val plan = deferredPlan(unit, file, initial)
+                                val all = conventional
+                                if (plan == null || all == null || all[file] != initial ||
+                                    scopedBuilds != null || scopedPeers != null && scopedPeers != all)
+                                    return refuse(file, deferred.begin.orElseThrow().line,
+                                        "Deferred native keys require ordered, unshadowed, exact registration fields", SCOPED_READ)
+                                scopedPeers = all
+                                scopedOwners += plan.dependencies
+                                originals[file] = initial
+                                outputs[file] = plan.text
+                                changes += plan.changes
+                                continue
+                            }
                         }
                     }
                 }
