@@ -680,6 +680,58 @@ internal object Forge1192EntityLevelAccess : Pass {
             setOf(MOB_EFFECT, EFFECT_EXTENSION, "java.lang.Override", "$local.Override"))
     }
 
+    private const val ITEMS = "net.minecraft.world.item"
+    private val toolBases = setOf("TieredItem", "DiggerItem", "PickaxeItem")
+    private val toolAncestors = toolBases.mapTo(linkedSetOf()) { "$ITEMS.$it" } + setOf(
+        ITEM, ITEM_STACK, "$ITEMS.Vanishable", "net.minecraft.world.level.ItemLike",
+        "net.minecraft.world.flag.FeatureElement", "net.minecraftforge.common.extensions.IForgeItem",
+        "java.lang.Override",
+    )
+
+    // In these Forge callbacks the receiver must be the Player parameter
+    // itself. A verified tool superclass proves no other player-valued read.
+    private fun toolPlayer(
+        host: ClassOrInterfaceDeclaration, unit: CompilationUnit, local: String, shadows: Set<String>,
+        parentName: String, reads: List<MethodCallExpr>, owners: Map<MethodCallExpr, String>,
+    ): ArgumentScope? {
+        val onDemand = unit.imports.filter { it.isAsterisk }
+        if (onDemand.size > 1 || onDemand.any { it.nameAsString != ITEMS } ||
+            unit.imports.any { !it.isAsterisk && it.name.identifier == "Override" &&
+                it.nameAsString != "java.lang.Override" } ||
+            shadows.any { it in setOf("Override", "ItemStack", "BlockPos") }) return null
+        val reserved = toolAncestors.toMutableSet()
+        reserved += BLOCK_POS
+        reserved += "$local.Override"
+        if (onDemand.isNotEmpty()) reserved += "$ITEMS.Override"
+        for (type in listOf(parentName, "ItemStack")) {
+            if (singleType(unit, "$ITEMS.$type")) continue
+            if (onDemand.isEmpty() || unit.imports.any { !it.isAsterisk && it.name.identifier == type }) return null
+            // An on-demand import does not override a type from this package.
+            reserved += "$local.$type"
+            reserved += "java.lang.$type"
+        }
+        for (read in reads) {
+            val method = lexicalCallable(read) as? MethodDeclaration ?: return null
+            val annotation = method.annotations.singleOrNull() as? MarkerAnnotationExpr ?: return null
+            if (annotation.nameAsString != "Override" || !method.isPublic ||
+                method.type.asString() != "boolean" || method.type.annotations.isNotEmpty() ||
+                host.methods.count { it.nameAsString == method.nameAsString } != 1 ||
+                method.parameters.any { it.isVarArgs || it.annotations.isNotEmpty() ||
+                    it.type.annotations.isNotEmpty() }) return null
+            val expected = when (method.nameAsString) {
+                "onBlockStartBreak" -> listOf(ITEM_STACK, BLOCK_POS, PLAYER)
+                "onLeftClickEntity" -> listOf(ITEM_STACK, PLAYER, ENTITY)
+                else -> return null
+            }
+            if (method.parameters.map { it.type.asString() } != expected.map { it.substringAfterLast('.') } ||
+                expected.drop(1).any { !singleType(unit, it) }) return null
+            val player = method.parameters[expected.indexOf(PLAYER)]
+            if (owners[read] != PLAYER ||
+                (read.scope.orElse(null) as? NameExpr)?.nameAsString != player.nameAsString) return null
+        }
+        return ArgumentScope(ITEMS, owners, reserved)
+    }
+
     private fun argumentParent(
         unit: CompilationUnit, path: Path, main: Path, graph: Map<Path, String>, parser: JavaParser,
         shadows: Set<String>, calls: List<MethodCallExpr>,
@@ -691,16 +743,25 @@ internal object Forge1192EntityLevelAccess : Pass {
             name in shadows || name in implicitNames || !packageWord.matches(name)) return null
         val local = unit.packageDeclaration.get().nameAsString
         if (main.resolve(local.replace('.', '/')).resolve(host.nameAsString + ".java") != path) return null
-        if (unit.imports.any { it.isStatic || it.isAsterisk && it.nameAsString != "java.util" }) return null
+        if (unit.imports.any { it.isStatic }) return null
+        val itemStar = unit.imports.any { it.isAsterisk && it.nameAsString == ITEMS }
+        if (itemStar && name !in toolBases) return null
+        if (unit.imports.any { it.isAsterisk && it.nameAsString != "java.util" && it.nameAsString != ITEMS })
+            return null
         val single = unit.imports.filter { !it.isAsterisk && it.name.identifier == name }
-        val pkg = if (single.isEmpty()) {
-            if (unit.imports.any { it.isAsterisk }) return null
-            local
-        } else single.singleOrNull()?.name?.qualifier?.orElse(null)?.asString() ?: return null
+        val pkg = when {
+            single.isNotEmpty() -> single.singleOrNull()?.name?.qualifier?.orElse(null)?.asString() ?: return null
+            itemStar -> ITEMS
+            unit.imports.any { it.isAsterisk } -> return null
+            else -> local
+        }
+        if (itemStar && pkg != ITEMS) return null
         val reads = calls.filter { it.nameAsString == "level" }
         if (reads.isEmpty() || unit.findAll(MethodReferenceExpr::class.java).any { it.identifier == "level" }) return null
         val owners = java.util.IdentityHashMap<MethodCallExpr, String>()
         for (read in reads) owners[read] = parameterOwner(read, host, unit, shadows) ?: return null
+        if (name in toolBases && pkg == ITEMS)
+            return toolPlayer(host, unit, local, shadows, name, reads, owners)
         if (name == "MobEffect" && singleType(unit, MOB_EFFECT))
             return effectTick(host, unit, local, shadows, reads, owners)
         if (pkg.split('.').any { !packageWord.matches(it) } ||

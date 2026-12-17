@@ -2893,8 +2893,10 @@ class Forge1192EntityLevelAccessTest {
 
     private fun checkEffect(
         text: String = effectCallback, opens: Int = 0, refusals: Int = if (opens == 0) 1 else 0,
-    ) {
-        val file = source("Aura", text)
+    ) = checkNativeCallback("Aura", text, opens, refusals)
+
+    private fun checkNativeCallback(name: String, text: String, opens: Int, refusals: Int) {
+        val file = source(name, text)
         val expected = if (opens > 0) text.replace(".level(", ".getLevel(") else text
         val plan = pass.analyze(dir)
         assertEquals(text, file.readText())
@@ -3019,5 +3021,129 @@ class Forge1192EntityLevelAccessTest {
         path.parent.createDirectories()
         path.writeText("package local; public class MobEffect { public static class LivingEntity {} }")
         checkEffect(effectCallback.replace("net.minecraft.world.effect.MobEffect;", "local.MobEffect;"))
+    }
+
+    private val toolCallback = """
+        package example;
+        import net.minecraft.world.item.PickaxeItem;
+        import net.minecraft.world.item.ItemStack;
+        import net.minecraft.core.BlockPos;
+        import net.minecraft.world.entity.player.Player;
+        public class SurveyTool extends PickaxeItem {
+            public SurveyTool() { super(null, 1, 1.0F, null); }
+            @Override public boolean onBlockStartBreak(ItemStack tool, BlockPos at, Player user) {
+                return available(user.level());
+            }
+            private boolean available(Object world) { return true; }
+        }
+    """.trimIndent()
+
+    private val toolStar = toolCallback
+        .replace("net.minecraft.world.item.PickaxeItem;", "net.minecraft.world.item.*;")
+        .replace("import net.minecraft.world.item.ItemStack;", "")
+
+    private val itemClick = toolStar
+        .replace("PickaxeItem", "TieredItem")
+        .replace("super(null, 1, 1.0F, null)", "super(null, null)")
+        .replace("net.minecraft.core.BlockPos", "net.minecraft.world.entity.Entity")
+        .replace("onBlockStartBreak(ItemStack tool, BlockPos at, Player user)",
+            "onLeftClickEntity(ItemStack tool, Player user, Entity other)")
+
+    private fun checkTool(
+        text: String = toolCallback, opens: Int = 0, refusals: Int = if (opens == 0) 1 else 0,
+    ) = checkNativeCallback("SurveyTool", text, opens, refusals)
+
+    @Test fun exactDiggingCallbackKeepsTheBlockStartHook() = checkTool(opens = 1)
+
+    @Test fun controlledItemStarResolvesTheDiggingParentAndStack() = checkTool(toolStar, 1)
+
+    @Test fun exactTieredItemClickKeepsTheEntityParameterAndReturn() = checkTool(itemClick, 1)
+
+    @Test fun diggerParentsAreCheckedThroughTheFullNativeChain() = checkTool(
+        toolCallback.replace("PickaxeItem", "DiggerItem")
+            .replace("super(null, 1, 1.0F, null)", "super(1.0F, 1.0F, null, null, null)"), 1,
+    )
+
+    @Test fun toolPlayerReadsAreNotSharedOrMovedOutOfShortCircuitArms() = checkTool(
+        toolCallback.replace("return available", "return user.level() != null && available"), 2,
+    )
+
+    @Test fun unrelatedToolCallbackNameCannotProveAnOverride() =
+        checkTool(toolCallback.replace("onBlockStartBreak", "manual"))
+
+    @Test fun toolPlayerMustBeInTheCorrectSlot() =
+        checkTool(toolCallback.replace("BlockPos at, Player user", "Player user, BlockPos at"))
+
+    @Test fun toolCallbackDoesNotCoverAChangedParameterType() =
+        checkTool(itemClick.replace("Entity other", "Entity[] other"))
+
+    @Test fun toolStackMustResolveToTheNativeDeclaration() =
+        checkTool(toolCallback.replace("net.minecraft.world.item.ItemStack", "local.ItemStack"))
+
+    @Test fun explicitPeerWinsOverItemStar() =
+        checkTool(toolStar.replace("package example;", "package example; import other.PickaxeItem;"))
+
+    @Test fun twoDemandImportsDoNotProveAToolBase() =
+        checkTool(toolStar.replace("package example;", "package example; import elsewhere.*;"))
+
+    @Test fun additionalToolInterfaceMayOwnThePlayerName() =
+        checkTool(toolCallback.replace("extends PickaxeItem", "extends PickaxeItem implements Reader"))
+
+    @Test fun anOverloadedToolCallbackRemainsUnresolved() =
+        checkTool(toolCallback.replace("private boolean available", "void onBlockStartBreak() {} private boolean available"))
+
+    @Test fun playerLocalAliasIsNotTheCallbackSubject() =
+        checkTool(toolCallback.replace("return available(user.level())", "Player alias = user; return available(alias.level())"))
+
+    @Test fun toolCallbackRequiresItsMarker() = checkTool(itemClick.replace("@Override ", ""))
+
+    @Test fun toolMarkingCannotComeFromTheSamePackage() {
+        source("Override", "package example; @interface Override {}")
+        checkTool()
+    }
+
+    @Test fun packageLocalItemStackCompetesWithAnItemStar() {
+        source("ItemStack", "package example; public class ItemStack {}")
+        checkTool(itemClick)
+    }
+
+    @Test fun packageLocalToolCanInstallAnInheritedPlayerDespiteAnExplicitPlayerImport() {
+        source("PickaxeItem", """
+            package example;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.core.BlockPos;
+            public class PickaxeItem {
+                public PickaxeItem(Object a, int b, float c, Object d) {}
+                public static class Player { public String level() { return "local"; } }
+                public boolean onBlockStartBreak(ItemStack tool, BlockPos pos, Player user) { return false; }
+            }
+        """.trimIndent())
+        checkTool(toolStar)
+    }
+
+    @Test fun projectPlayerIsNotAnImplicitToolRequirement() {
+        val path = dir.resolve("src/main/java/local/Player.java")
+        path.parent.createDirectories()
+        path.writeText("package local; public class Player { public Object level(){ return null; } }")
+        checkTool(toolCallback.replace("net.minecraft.world.entity.player.Player", "local.Player")
+            .replace("@Override ", ""), refusals = 0)
+    }
+
+    @Test fun ownNestedToolPlayerDoesNotBindToTheImportedOwner() = checkTool(
+        toolCallback.replace("@Override ", "")
+            .replace("private boolean available", "static class Player { Object level(){return null;} } private boolean available"),
+        refusals = 0,
+    )
+
+    @Test fun replacingTheForgeToolExtensionBlocksTheProject() {
+        val path = dir.resolve("src/test/java/net/minecraftforge/common/extensions/Other.java")
+        path.parent.createDirectories()
+        path.writeText("package net.minecraftforge.common.extensions; interface IForgeItem {}")
+        checkTool()
+    }
+
+    @Test fun anUnresolvedPeerGetterHoldsToolEdits() {
+        source("Actor", "package example; class Actor extends Player { Object getLevel() { return null; } }")
+        checkTool()
     }
 }
