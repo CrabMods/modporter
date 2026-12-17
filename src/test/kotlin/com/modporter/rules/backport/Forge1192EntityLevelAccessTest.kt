@@ -3644,4 +3644,113 @@ class Forge1192EntityLevelAccessTest {
         checkView()
     }
 
+
+    private val kiosk = """
+        package example;
+        import net.minecraft.world.inventory.AbstractContainerMenu;
+        import net.minecraft.world.inventory.MenuType;
+        import net.minecraft.world.entity.player.Player;
+        public abstract class Station extends AbstractContainerMenu {
+            private final Player carrier;
+            public Station(MenuType<?> kind, int id, Player carrier) {
+                super(kind, id);
+                this.carrier = carrier;
+                take(carrier.level());
+            }
+            private void take(Object value) {}
+        }
+    """.trimIndent()
+
+    private fun checkKiosk(input: String = kiosk, changes: Int = 0, refusals: Int = if (changes == 0) 1 else 0) =
+        checkNativeCallback("Station", input, changes, refusals)
+
+    @Test fun aMenuConstructorParameterHidesItsAssignedField() = checkKiosk(changes = 1)
+
+    @Test fun aMenuConstructorDoesNotNeedToStoreItsParameter() = checkKiosk(
+        kiosk.replace("private final Player carrier;", "").replace("this.carrier = carrier;", ""), 1,
+    )
+
+    @Test fun menuParameterNamesAreNotEvidenceOfType() =
+        checkKiosk(kiosk.replace("carrier", "visitor").replace("kind", "slotType"), 1)
+
+    @Test fun everyMenuConstructorReadStaysInItsOwnBranch() = checkKiosk(
+        kiosk.replace("take(carrier.level());", "take(id < 0 ? carrier.level() : carrier.level());"), 2,
+    )
+
+    @Test fun theConstructorKeepsAReadOnTheNullPath() = checkKiosk(
+        kiosk.replace("take(carrier.level());", "if (carrier == null) take(carrier.level());"), 1,
+    )
+
+    @Test fun otherConstructorSlotsDoNotReplaceThePlayer() = checkKiosk(
+        kiosk.replace("int id, Player", "int id, boolean show, final Player"), 1,
+    )
+
+    @Test fun aProjectWildcardRequiresARealProductionWitness() {
+        val info = dir.resolve("src/main/java/shelf/Entry.java")
+        info.parent.createDirectories()
+        val declaration = "package shelf; public class Entry {}"
+        info.writeText(declaration)
+        checkKiosk(kiosk.replace("package example;", "package example; import shelf.*;")
+            .replace("int id, Player", "int id, Entry note, Player"), 1)
+        assertEquals(declaration, info.readText())
+    }
+
+    @Test fun anUnwitnessedMenuImportIsNotEnough() =
+        checkKiosk(kiosk.replace("package example;", "package example; import shelf.*;"))
+
+    @Test fun aMenuWildcardMustNotHideTheConstructorSignature() {
+        val peer = dir.resolve("src/main/java/shelf/MenuType.java")
+        peer.parent.createDirectories()
+        peer.writeText("package shelf; public class MenuType {}")
+        checkKiosk(kiosk.replace("package example;", "package example; import shelf.*;"))
+    }
+
+    @Test fun aFieldAccessCannotBorrowTheParameterProof() =
+        checkKiosk(kiosk.replace("take(carrier.level());", "take(this.carrier.level());"))
+
+    @Test fun mixingTheFieldAndParameterDoesNotOpenTheLatter() = checkKiosk(
+        kiosk.replace("take(carrier.level());", "take(carrier.level()); take(this.carrier.level());"),
+    )
+
+    @Test fun aBoundConstructorReferenceNeedsItsOwnAdaptation() = checkKiosk(
+        kiosk.replace("take(carrier.level());", "java.util.function.Supplier<Object> read = carrier::level;"),
+    )
+
+    @Test fun rejectDeferredMenuReceiverReads() = checkKiosk(
+        kiosk.replace("take(carrier.level());", "java.util.function.Supplier<Object> read = () -> carrier.level();"),
+    )
+
+    @Test fun aParameterWriteAfterTheCallStillClosesThePlan() =
+        checkKiosk(kiosk.replace("take(carrier.level());", "take(carrier.level()); carrier = null;"))
+
+    @Test fun aSecondPlayerSlotIsNotInTheConstructorProof() =
+        checkKiosk(kiosk.replace("int id, Player", "int id, Player alternate, Player"))
+
+    @Test fun aDifferentSuperArgumentCannotBeAssumedToBeTheMenuId() =
+        checkKiosk(kiosk.replace("super(kind, id);", "super(kind, id + 1);"))
+
+    @Test fun constructorDelegationIsNotADirectMenuBridge() = checkKiosk(
+        kiosk.replace("public Station(",
+            "protected Station(MenuType<?> kind, int id) { super(kind, id); this.carrier = null; } public Station(")
+            .replace("super(kind, id);\n", "this(kind, id);\n"),
+    )
+
+    @Test fun wildcardBoundsInAMenuConstructorMustBeExact() =
+        checkKiosk(kiosk.replace("MenuType<?>", "MenuType<? extends AbstractContainerMenu>"))
+
+    @Test fun aMenuInterfaceMayIntroduceInheritedTypeNames() =
+        checkKiosk(kiosk.replace("extends AbstractContainerMenu", "extends AbstractContainerMenu implements Runnable"))
+
+    @Test fun aProjectMenuDoesNotUseTheNativeSignature() =
+        checkKiosk(kiosk.replace("net.minecraft.world.inventory.AbstractContainerMenu;", "local.AbstractContainerMenu;"))
+
+    @Test fun projectPlayerMethodCallsStayProjectCalls() =
+        checkKiosk(kiosk.replace("net.minecraft.world.entity.player.Player;", "local.Player;"), refusals = 0)
+
+    @Test fun aProjectOwnedMenuTypeCannotSupplyTheConstructor() {
+        val peer = dir.resolve("src/test/java/net/minecraft/world/inventory/MenuType.java")
+        peer.parent.createDirectories()
+        peer.writeText("package net.minecraft.world.inventory; public class MenuType {}")
+        checkKiosk()
+    }
 }

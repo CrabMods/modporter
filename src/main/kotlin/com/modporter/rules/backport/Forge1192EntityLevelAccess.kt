@@ -6,6 +6,7 @@ import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.body.CallableDeclaration
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.ConstructorDeclaration
 import com.github.javaparser.ast.body.EnumConstantDeclaration
 import com.github.javaparser.ast.body.EnumDeclaration
 import com.github.javaparser.ast.body.FieldDeclaration
@@ -41,6 +42,7 @@ import com.github.javaparser.ast.expr.UnaryExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.CatchClause
+import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.stmt.ForEachStmt
 import com.github.javaparser.ast.stmt.IfStmt
@@ -574,6 +576,13 @@ internal object Forge1192EntityLevelAccess : Pass {
         if (unit.imports.any { it.isStatic || !it.isAsterisk && it.name.identifier == "Player" }) return null
         val stars = unit.imports.filter { it.isAsterisk }.map { it.nameAsString }.toSet()
         if (PLAYER.substringBeforeLast('.') !in stars || !menuType(unit, MENU, true)) return null
+        return menuWitness(graph, main, parser, pkg, stars, menuShortNames)
+    }
+
+    private fun menuWitness(
+        graph: Map<Path, String>, main: Path, parser: JavaParser,
+        pkg: String, stars: Set<String>, shortNames: Set<String>,
+    ): Set<String>? {
         // Each additional package must have a concrete production witness.
         // All graph roots, including tests, provide negative evidence.
         val missing = (stars - menuPackages).toMutableSet()
@@ -584,13 +593,13 @@ internal object Forge1192EntityLevelAccess : Pass {
             val peer = parsed.result.get()
             val owner = peer.packageDeclaration.orElse(null)?.nameAsString ?: return null
             if (owner !in visible) continue
-            if (peer.types.any { it.nameAsString in menuShortNames }) return null
+            if (peer.types.any { it.nameAsString in shortNames }) return null
             if (main.resolve(owner.replace('.', '/')) == file.parent && peer.types.isNotEmpty()) missing.remove(owner)
         }
         if (missing.isNotEmpty()) return null
         // Census also rejects a type masking any prefix of these packages.
         val scopes = linkedSetOf<String>()
-        for (owner in visible) for (name in menuShortNames) scopes += "$owner.$name"
+        for (owner in visible) for (name in shortNames) scopes += "$owner.$name"
         return scopes
     }
 
@@ -773,10 +782,11 @@ internal object Forge1192EntityLevelAccess : Pass {
     // escape. Surface either before publishing a partial plan for this host.
     private fun unprovedParameterRead(
         host: Node, unit: CompilationUnit, shadows: Set<String>, calls: List<MethodCallExpr>,
-        includeLocalReferences: Boolean = false,
+        includeLocalReferences: Boolean = false, constructor: ConstructorDeclaration? = null,
     ): Node? {
         fun witness(site: Node, receiver: Expression): Boolean {
-            val method = lexicalCallable(site) as? MethodDeclaration ?: return false
+            val method = lexicalCallable(site) ?: return false
+            if (constructor == null && method !is MethodDeclaration || constructor != null && method !== constructor) return false
             if (method.parentNode.orElse(null) !== host || method.typeParameters.isNotEmpty()) return false
             // In (Supplier<...>) this.field::level the cast targets the
             // method reference, even when JavaParser places it on the scope.
@@ -994,6 +1004,63 @@ internal object Forge1192EntityLevelAccess : Pass {
         ))
     }
 
+    // A constructor parameter shadows a same-named menu field. Its
+    // receiver never becomes the field merely because the constructor also
+    // assigns this.player. Only an immediate access on the actual parameter
+    // qualifies; do not move the read into the super call or a field access.
+    private const val MENU_TYPE = "net.minecraft.world.inventory.MenuType"
+
+    private fun menuConstructor(
+        unit: CompilationUnit, path: Path, main: Path, graph: Map<Path, String>, parser: JavaParser,
+        shadows: Set<String>, calls: List<MethodCallExpr>,
+    ): ArgumentScope? {
+        if (!singleType(unit, MENU) || !singleType(unit, PLAYER) || !singleType(unit, MENU_TYPE)) return null
+        val stars = unit.imports.filter { it.isAsterisk }.map { it.nameAsString }.toSet()
+        if (stars.size > 1 || stars.any { name ->
+                name.split('.').any { !packageWord.matches(it) } ||
+                    listOf("java", "javax", "net.minecraft", "net.minecraftforge").any {
+                        name == it || name.startsWith("$it.")
+                    }
+            }) return null
+        val host = menuHost(unit, shadows, stars.isNotEmpty()) ?: return null
+        val pkg = unit.packageDeclaration.get().nameAsString
+        if (main.resolve(pkg.replace('.', '/')).resolve(host.nameAsString + ".java") != path ||
+            unit.findAll(ObjectCreationExpr::class.java).any(::anonymousBoundary) ||
+            "MenuType" in shadows || "net" in shadows) return null
+        val constructor = host.constructors.singleOrNull() ?: return null
+        val params = constructor.parameters
+        if (!constructor.isPublic || constructor.annotations.isNotEmpty() || constructor.receiverParameter.isPresent ||
+            constructor.nameAsString != host.nameAsString || params.size < 3 ||
+            params.any { it.isVarArgs || it.annotations.isNotEmpty() || it.type.annotations.isNotEmpty() } ||
+            params[0].type.toString() != "MenuType<?>" || params[1].type.toString() != "int") return null
+        val parent = constructor.body.statements.firstOrNull() as? ExplicitConstructorInvocationStmt ?: return null
+        if (parent.isThis || parent.expression.isPresent || parent.typeArguments.isPresent ||
+            parent.arguments.size != 2 ||
+            parent.arguments.indices.any { i -> (parent.arguments[i] as? NameExpr)?.nameAsString != params[i].nameAsString })
+            return null
+        val param = params.singleOrNull { it.type.toString() == "Player" } ?: return null
+        if (constructor.findAll(AssignExpr::class.java).any {
+                (unwrap(it.target) as? NameExpr)?.nameAsString == param.nameAsString
+            }) return null
+        val other = unprovedParameterRead(host, unit, shadows, calls, includeLocalReferences = true, constructor = constructor)
+        if (other != null) return ArgumentScope(pkg, emptyMap(), outside = other,
+            reason = "A field or bound world reference is not a direct menu constructor parameter read")
+        if (unit.findAll(MethodReferenceExpr::class.java).any { it.identifier == "level" }) return null
+        val reads = calls.filter { it.nameAsString == "level" }
+        if (reads.isEmpty()) return null
+        val owners = java.util.IdentityHashMap<MethodCallExpr, String>()
+        for (call in reads) {
+            val receiver = call.scope.orElse(null) as? NameExpr ?: return null
+            if (call.arguments.isNotEmpty() || call.typeArguments.isPresent ||
+                receiver.nameAsString != param.nameAsString || lexicalCallable(call) !== constructor ||
+                lexicalType(receiver.nameAsString, call) !== param.type || isWithin(call, parent) ||
+                call.findAncestor(LambdaExpr::class.java).isPresent) return null
+            owners[call] = PLAYER
+        }
+        val scope = menuWitness(graph, main, parser, pkg, stars, menuShortNames + "MenuType") ?: return null
+        return ArgumentScope(pkg, owners, menuOwners + scope + MENU_TYPE)
+    }
+
     private fun argumentParent(
         unit: CompilationUnit, path: Path, main: Path, graph: Map<Path, String>, parser: JavaParser,
         shadows: Set<String>, calls: List<MethodCallExpr>,
@@ -1001,6 +1068,7 @@ internal object Forge1192EntityLevelAccess : Pass {
         val directEnum = unit.types.singleOrNull() as? EnumDeclaration
         if (directEnum != null) return enumParameters(directEnum, unit, path, main, shadows, calls)
         viewPlayer(unit, path, main, shadows, calls)?.let { return it }
+        menuConstructor(unit, path, main, graph, parser, shadows, calls)?.let { return it }
         val host = namedClass(unit) ?: return null
         if (host.extendedTypes.isEmpty())
             return anonymousArgument(unit, host, path, main, graph, parser, shadows, calls)
