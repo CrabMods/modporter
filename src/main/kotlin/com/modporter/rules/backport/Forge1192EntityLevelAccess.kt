@@ -7,6 +7,7 @@ import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.body.CallableDeclaration
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.EnumConstantDeclaration
+import com.github.javaparser.ast.body.EnumDeclaration
 import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
@@ -626,7 +627,7 @@ internal object Forge1192EntityLevelAccess : Pass {
     }
 
     private fun parameterOwner(
-        call: MethodCallExpr, host: ClassOrInterfaceDeclaration, unit: CompilationUnit, shadows: Set<String>,
+        call: MethodCallExpr, host: TypeDeclaration<*>, unit: CompilationUnit, shadows: Set<String>,
     ): String? {
         val method = lexicalCallable(call) as? MethodDeclaration ?: return null
         val receiver = call.scope.orElse(null) as? NameExpr ?: return null
@@ -732,10 +733,91 @@ internal object Forge1192EntityLevelAccess : Pass {
         return ArgumentScope(ITEMS, owners, reserved)
     }
 
+    private val enumAncestry = setOf(
+        "java.lang.Enum", "java.lang.Comparable", "java.lang.constant.Constable", "java.io.Serializable",
+    )
+
+    // Enum constants can own class bodies and an implemented interface
+    // can supply inherited member types. Only direct instance methods of
+    // a plain enum have the JDK-only ancestry checked here.
+    private fun plainEnum(
+        host: EnumDeclaration, unit: CompilationUnit, path: Path, main: Path, shadows: Set<String>,
+    ): Boolean {
+        val pkg = unit.packageDeclaration.orElse(null)?.nameAsString ?: return false
+        if (!host.isPublic || host.implementedTypes.isNotEmpty() || host.annotations.isNotEmpty() ||
+            host.entries.isEmpty() || main.resolve(pkg.replace('.', '/')).resolve(host.nameAsString + ".java") != path ||
+            unit.imports.any { it.isStatic || it.isAsterisk } || shadows.any { it in implicitNames }) return false
+        return host.entries.none { entry ->
+            entry.classBody.isNotEmpty() || entry.nameAsString in implicitNames ||
+                entry.tokenRange.orElse(null)?.any { it.text == "{" } != false
+        }
+    }
+
+    // A field name is not a method parameter, and a bound reference can
+    // escape. Surface either before publishing a partial plan for this enum.
+    private fun unprovedEnumRead(
+        host: EnumDeclaration, unit: CompilationUnit, shadows: Set<String>, calls: List<MethodCallExpr>,
+    ): Node? {
+        fun witness(site: Node, receiver: Expression): Boolean {
+            val method = lexicalCallable(site) as? MethodDeclaration ?: return false
+            if (method.parentNode.orElse(null) !== host || method.typeParameters.isNotEmpty()) return false
+            val expr = unwrap(receiver)
+            val name = when (expr) {
+                is NameExpr -> expr.nameAsString
+                is FieldAccessExpr -> expr.nameAsString.takeIf {
+                    (expr.scope as? ThisExpr)?.typeName?.isEmpty == true
+                }
+                // A simple bound reference can also parse as a TypeExpr.
+                is TypeExpr -> (expr.type as? ClassOrInterfaceType)?.takeIf {
+                    site is MethodReferenceExpr && it.scope.isEmpty && it.typeArguments.isEmpty && it.annotations.isEmpty()
+                }?.nameAsString
+                else -> null
+            } ?: return false
+            val local = if (expr is FieldAccessExpr) null else lexicalType(name, site)
+            val type = if (local != null) {
+                if (site !is MethodReferenceExpr || method.parameters.none { it.type === local }) return false
+                local
+            } else {
+                if (expr !is FieldAccessExpr && (method.findAll(Parameter::class.java).any { it.nameAsString == name } ||
+                        method.findAll(VariableDeclarator::class.java).any { it.nameAsString == name } ||
+                        method.findAll(TypePatternExpr::class.java).any { it.nameAsString == name })) return false
+                host.fields.flatMap { it.variables }.singleOrNull { it.nameAsString == name }?.type ?: return false
+            }
+            val owner = nativeOwner(type, unit, shadows) ?: return false
+            return owner == LIVING_ENTITY || owner == PLAYER
+        }
+        return unit.findAll(MethodReferenceExpr::class.java).firstOrNull {
+            it.identifier == "level" && witness(it, it.scope)
+        } ?: calls.firstOrNull {
+            it.nameAsString == "level" && it.arguments.isEmpty() && it.typeArguments.isEmpty &&
+                it.scope.isPresent && witness(it, it.scope.get())
+        }
+    }
+
+    private fun enumParameters(
+        host: EnumDeclaration, unit: CompilationUnit, path: Path, main: Path, shadows: Set<String>,
+        calls: List<MethodCallExpr>,
+    ): ArgumentScope? {
+        if (!plainEnum(host, unit, path, main, shadows) ||
+            unit.findAll(MethodReferenceExpr::class.java).any { it.identifier == "level" }) return null
+        val owners = java.util.IdentityHashMap<MethodCallExpr, String>()
+        for (read in calls) {
+            if (read.nameAsString != "level") continue
+            val method = lexicalCallable(read) as? MethodDeclaration ?: return null
+            if (!method.isPublic) return null
+            val owner = parameterOwner(read, host, unit, shadows) ?: return null
+            if (owner != LIVING_ENTITY && owner != PLAYER) return null
+            owners[read] = owner
+        }
+        return if (owners.isEmpty()) null else ArgumentScope("java.lang", owners, enumAncestry)
+    }
+
     private fun argumentParent(
         unit: CompilationUnit, path: Path, main: Path, graph: Map<Path, String>, parser: JavaParser,
         shadows: Set<String>, calls: List<MethodCallExpr>,
     ): ArgumentScope? {
+        val directEnum = unit.types.singleOrNull() as? EnumDeclaration
+        if (directEnum != null) return enumParameters(directEnum, unit, path, main, shadows, calls)
         val host = namedClass(unit) ?: return null
         val parent = host.extendedTypes.singleOrNull() ?: return null
         val name = parent.nameAsString
@@ -1640,6 +1722,16 @@ internal object Forge1192EntityLevelAccess : Pass {
             val handler = if (mixin && !closedHelper) closedHeadReceiver(unit, shadows) else null
             val edits = mutableListOf<Edit>()
             val calls = unit.findAll(MethodCallExpr::class.java)
+            val enumHost = unit.types.singleOrNull() as? EnumDeclaration
+            if (enumHost != null && conventional != null && !mixin && "\\u" !in before &&
+                before.none(Character::isIdentifierIgnorable) && plainEnum(enumHost, unit, path, main, shadows)) {
+                val outside = unprovedEnumRead(enumHost, unit, shadows, calls)
+                if (outside != null) {
+                    refusals += RuleRefusal(ID, path, outside.begin.orElse(null)?.line ?: return fail(),
+                        "An enum field or bound world reference is not a direct Entity parameter read")
+                    continue@candidate
+                }
+            }
             // Reject a deferred read before planning any edits in this
             // unit. A Mixin cast through Object is a lexical type witness,
             // never a proof that a virtual accessor or remap is safe.

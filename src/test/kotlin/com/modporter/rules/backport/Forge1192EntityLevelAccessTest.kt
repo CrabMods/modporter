@@ -3146,4 +3146,128 @@ class Forge1192EntityLevelAccessTest {
         source("Actor", "package example; class Actor extends Player { Object getLevel() { return null; } }")
         checkTool()
     }
+
+    private val enumReader = """
+        package example;
+        import net.minecraft.world.entity.LivingEntity;
+        public enum Mode {
+            FIRST(1), SECOND(2);
+            private final int value;
+            Mode(int code) { value = code; }
+            public boolean enabled(LivingEntity actor) {
+                return actor.level() != null;
+            }
+        }
+    """.trimIndent()
+
+    private fun checkMode(
+        text: String = enumReader, opens: Int = 0, refusals: Int = if (opens == 0) 1 else 0,
+    ) = checkNativeCallback("Mode", text, opens, refusals)
+
+    @Test fun aPlainEnumBindsTheMethodParameter() = checkMode(opens = 1)
+
+    @Test fun aPlainEnumCanReadThePublicPlayerParameter() = checkMode(
+        enumReader.replace("entity.LivingEntity", "entity.player.Player").replace("LivingEntity", "Player"), 1,
+    )
+
+    @Test fun enumBranchesPreserveSeparateCalls() = checkMode(
+        enumReader.replace("return actor", "if (this == FIRST) return actor.level() == null; return actor"), 2,
+    )
+
+    @Test fun enumAccessorTriviaKeepsItsTokenPosition() =
+        checkMode(enumReader.replace("actor.level()", "actor /* subject */ .level(/* level */)"), 1)
+
+    @Test fun siblingLambdaDoesNotDeferTheEnumReceiver() {
+        val text = enumReader.replace("public boolean enabled",
+            "boolean accept(Object world, Runnable later) { return true; } public boolean enabled")
+            .replace("actor.level() != null", "accept(actor.level(), () -> {})")
+        checkMode(text, 1)
+    }
+
+    @Test fun constantClassBodiesAreNotPlainEnums() =
+        checkMode(enumReader.replace("FIRST(1)", "FIRST(1) { public String toString() { return name(); } }"))
+
+    @Test fun evenEmptyConstantBodiesMayGenerateASeparateClass() =
+        checkMode(enumReader.replace("FIRST(1)", "FIRST(1) {}"))
+
+    @Test fun enumInterfaceCanOwnALivingEntityMember() {
+        source("Parent", "package example; interface Parent { class LivingEntity { Object level(){ return null; } } }")
+        checkMode(enumReader.replace("enum Mode", "enum Mode implements Parent"))
+    }
+
+    @Test fun anEnumMethodMustBeADirectInstanceEntryPoint() =
+        checkMode(enumReader.replace("public boolean", "public static boolean"))
+
+    @Test fun enumGetterAliasesRemainUnsupported() =
+        checkMode(enumReader.replace("return actor.", "LivingEntity copy = actor; return copy."))
+
+    @Test fun enumAccessIsNotLiftedFromALambda() = checkMode(
+        enumReader.replace("return actor.level() != null;",
+            "java.util.function.Supplier<Object> lazy = () -> actor.level(); return lazy.get() != null;"),
+    )
+
+    @Test fun anEnumReadAndReferenceAreOneLocalPlan() = checkMode(
+        enumReader.replace("return actor.", "java.util.function.Supplier<Object> lazy = actor::level; return actor."),
+    )
+
+    @Test fun anEnumDoesNotDisambiguateWildcardImports() =
+        checkMode(enumReader.replace("package example;", "package example; import elsewhere.*;"))
+
+    @Test fun enumOwnTypesAreNotNativeNames() = checkMode(
+        enumReader.replace("private final", "static class LivingEntity { Object level() { return null; } } private final"),
+        refusals = 0,
+    )
+
+    @Test fun genericEnumMethodsAreNotClaimed() =
+        checkMode(enumReader.replace("public boolean", "public <T> boolean"))
+
+    @Test fun aReplacedComparablePreventsAnEnumEdit() {
+        val path = dir.resolve("src/test/java/java/lang/Peer.java")
+        path.parent.createDirectories()
+        path.writeText("package java.lang; interface Comparable {}")
+        checkMode()
+    }
+
+    @Test fun aHiddenEnumWorldGetterStillHoldsTheGraph() {
+        source("View", "package example; class View extends LivingEntity { Object getLevel() { return null; } }")
+        checkMode()
+    }
+
+    private val enumMember = enumReader.replace("private final int", "private LivingEntity holder; private final int")
+
+    @Test fun aBareEnumFieldIsNotAnArgument() =
+        checkMode(enumMember.replace("actor.level()", "holder.level()"))
+
+    @Test fun anExplicitSelfFieldHasAnIndependentBinding() =
+        checkMode(enumMember.replace("holder;", "actor;").replace("return actor.", "return this.actor."))
+
+    @Test fun anEnumFieldPreventsAPartialParameterConversion() =
+        checkMode(enumMember.replace("return actor", "if (holder.level() == null) return false; return actor"))
+
+    @Test fun aBoundReferenceAloneIsNotASafeEnumRead() = checkMode(
+        enumReader.replace("return actor.level() != null;",
+            "java.util.function.Supplier<Object> saved = actor::level; return saved != null;"),
+    )
+
+    @Test fun anEnumFieldReferenceIsNotAParameter() = checkMode(
+        enumMember.replace("return actor.level() != null;",
+            "java.util.function.Supplier<Object> saved = this.holder::level; return saved != null;"),
+    )
+
+    @Test fun anEnumFieldHiddenByItsParameterDoesNotBlockTheParameter() =
+        checkMode(enumMember.replace("holder;", "actor;"), 1)
+
+    @Test fun aProjectReceiverFieldIsNotReportedAsAnEntity() = checkMode(
+        enumMember.replace("LivingEntity holder;", "static class Handle { Object level(){ return null; } } Handle holder;")
+            .replace("return actor.", "return holder."),
+        refusals = 0,
+    )
+
+    @Test fun aBoundReferenceOnAnEnumPeerIsNotNative() = checkMode(
+        enumReader.replace("LivingEntity actor", "Handle actor")
+            .replace("private final int", "static class Handle { Object level(){ return null; } } private final int")
+            .replace("return actor.level() != null;",
+                "java.util.function.Supplier<Object> saved = actor::level; return saved != null;"),
+        refusals = 0,
+    )
 }
