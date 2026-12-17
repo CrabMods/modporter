@@ -126,6 +126,27 @@ internal object Forge1192RegistryOwners : Pass {
         "FEATURES" to "net.minecraft.world.level.levelgen.feature.Feature",
     )
 
+    // These vanilla keys can also name entries in ForgeRegistries. The
+    // initializer still takes the ResourceKey overload. Use the element
+    // of the corresponding Registry<T>, not the type of a live registry.
+    private val concreteKeys = mapOf(
+        "BLOCK" to bootstrapTypes.getValue("BLOCKS"),
+        "ITEM" to bootstrapTypes.getValue("ITEMS"),
+        "FLUID" to "net.minecraft.world.level.material.Fluid",
+        "SOUND_EVENT" to "net.minecraft.sounds.SoundEvent",
+        "MOB_EFFECT" to "net.minecraft.world.effect.MobEffect",
+        "ENCHANTMENT" to "net.minecraft.world.item.enchantment.Enchantment",
+        "PAINTING_VARIANT" to "net.minecraft.world.entity.decoration.PaintingVariant",
+    )
+    private val wildcardKeys = mapOf(
+        "MENU" to genericBootstrapTypes.getValue("MENU_TYPES"),
+        "FEATURE" to genericBootstrapTypes.getValue("FEATURES"),
+        "ENTITY_TYPE" to "net.minecraft.world.entity.EntityType",
+        "BLOCK_ENTITY_TYPE" to "net.minecraft.world.level.block.entity.BlockEntityType",
+        "PARTICLE_TYPE" to "net.minecraft.core.particles.ParticleType",
+    )
+    private val deferredElements = deferredTypes + concreteKeys + wildcardKeys
+
     private fun deferredCandidate(unit: CompilationUnit): FieldAccessExpr? {
         if (unit.imports.none { !it.isStatic && !it.isAsterisk && it.nameAsString == deferredRegister }) return null
         for (decl in unit.types) for (field in decl.fields) for (part in field.variables) {
@@ -134,7 +155,7 @@ internal object Forge1192RegistryOwners : Pass {
                 call.nameAsString != "create") continue
             val key = call.arguments.firstOrNull() as? FieldAccessExpr ?: continue
             if ((key.scope as? NameExpr)?.nameAsString == "Registries" &&
-                (key.nameAsString in deferredTypes || key.nameAsString == "CREATIVE_MODE_TAB")) return key
+                (key.nameAsString in deferredElements || key.nameAsString == "CREATIVE_MODE_TAB")) return key
         }
         return null
     }
@@ -155,9 +176,11 @@ internal object Forge1192RegistryOwners : Pass {
         val reserved = (required + target + bootstrapTypes.values + deferredTypes.values + "java.lang.String")
             .mapTo(mutableSetOf()) { it.substringAfterLast('.') } + setOf("java", "net")
         if (holder.nameAsString in reserved) return null
-        val importedBootstraps = unit.imports.filter { it.nameAsString in genericBootstrapTypes.values }
+        // Only reserve a short name such as Fluid if the SDK element is
+        // imported here. An unrelated class may already own a namespace.
+        val importedElements = unit.imports.filter { it.nameAsString in deferredElements.values }
             .map { it.name.identifier }
-        if (holder.nameAsString in importedBootstraps) return null
+        if (holder.nameAsString in importedElements) return null
         val seen = mutableSetOf<String>()
         val selected = mutableListOf<FieldAccessExpr>()
         var constant: String? = null
@@ -171,7 +194,7 @@ internal object Forge1192RegistryOwners : Pass {
         for (field in holder.fields) {
             val variable = field.variables.singleOrNull() ?: return null
             if (!field.isStatic || !field.isFinal || variable.nameAsString in reserved ||
-                variable.nameAsString in importedBootstraps ||
+                variable.nameAsString in importedElements ||
                 !seen.add(variable.nameAsString)) return null
             val start = variable.initializer.orElse(null) ?: return null
             val type = variable.type.toString()
@@ -197,7 +220,7 @@ internal object Forge1192RegistryOwners : Pass {
                 }
                 value is FieldAccessExpr -> {
                     val owner = (value.scope as? NameExpr)?.nameAsString ?: return null
-                    if (owner in reserved || owner in importedBootstraps) return null
+                    if (owner in reserved || owner in importedElements) return null
                     if (namespace == null) {
                         importedOwner = Forge1192RegistryReadContext.deferredNamespace(
                             unit, file, source, graph, owner, value.nameAsString,
@@ -220,8 +243,9 @@ internal object Forge1192RegistryOwners : Pass {
                 argument = family.substringAfterLast('.') + if (slot in genericBootstrapTypes) "<?>" else ""
             } else {
                 if (namespace == null || base != "Registries") return null
-                family = deferredTypes[slot] ?: return null
-                argument = family.substringAfterLast('.') + if (slot == "STRUCTURE_PIECE") "" else "<?>"
+                family = deferredElements[slot] ?: return null
+                val scalar = slot == "STRUCTURE_PIECE" || slot in concreteKeys
+                argument = family.substringAfterLast('.') + if (scalar) "" else "<?>"
                 selected += key
             }
             if (type != "DeferredRegister<$argument>") return null

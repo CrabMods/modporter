@@ -608,4 +608,124 @@ class Forge1192RegistryOwnersTest {
             .replace("Statistics", "Other")
         binding(input, symbols.replace("static final", "static"), peer = "example/tables/Other.java" to peer)
     }
+
+    private fun withKey(key: String, element: String): String {
+        val name = element.substringAfterLast('.')
+        val type = "net.minecraft." + element.removeSuffix("<?>")
+        val clause = if (type == "net.minecraft.world.item.Item") "" else "import $type;\n"
+        return imported().replace("import net.minecraft.world.item.crafting.RecipeType;\n", clause)
+            .replace("DeferredRegister<RecipeType<?>>", "DeferredRegister<$name>")
+            .replace("Registries.RECIPE_TYPE", "Registries.$key")
+    }
+
+    private fun checkedKey(key: String, element: String) {
+        val text = withKey(key, element)
+        binding(text, output = preserved(text, key))
+    }
+
+    @Test fun `an item entry key leaves the initial Forge registry argument alone`() {
+        checkedKey("ITEM", "world.item.Item")
+    }
+
+    @Test fun `the block registry key keeps its precise native element`() {
+        checkedKey("BLOCK", "world.level.block.Block")
+    }
+
+    @Test fun `a fluid entry is not a fluid tag factory`() {
+        checkedKey("FLUID", "world.level.material.Fluid")
+    }
+
+    @Test fun `an entity registry key is parameterized even for a wildcard declaration`() {
+        checkedKey("ENTITY_TYPE", "world.entity.EntityType<?>")
+    }
+
+    @Test fun `the block entity registry keeps the element wildcard`() {
+        checkedKey("BLOCK_ENTITY_TYPE", "world.level.block.entity.BlockEntityType<?>")
+    }
+
+    @Test fun `a sound registry key does not select a live sound entry`() {
+        checkedKey("SOUND_EVENT", "sounds.SoundEvent")
+    }
+
+    @Test fun `a particle type key has the particle element wildcard`() {
+        checkedKey("PARTICLE_TYPE", "core.particles.ParticleType<?>")
+    }
+
+    @Test fun `a menu type is distinct from its Forge bootstrap field`() {
+        checkedKey("MENU", "world.inventory.MenuType<?>")
+    }
+
+    @Test fun `a feature key is not a configured feature key`() {
+        checkedKey("FEATURE", "world.level.levelgen.feature.Feature<?>")
+    }
+
+    @Test fun `a painting variant key uses the concrete entry`() {
+        checkedKey("PAINTING_VARIANT", "world.entity.decoration.PaintingVariant")
+    }
+
+    @Test fun `a mob effect entry is not a potion`() {
+        checkedKey("MOB_EFFECT", "world.effect.MobEffect")
+    }
+
+    @Test fun `a deferred enchantment keeps its key`() {
+        checkedKey("ENCHANTMENT", "world.item.enchantment.Enchantment")
+    }
+
+    @Test fun `mixing deferred keys preserves every field and its declaration order`() {
+        val text = multiple().replace("\n}", """
+            |
+            |    private static final DeferredRegister<Item> BONUS = DeferredRegister.create(Registries.ITEM, Constants.DOMAIN);
+            |}
+        """.trimMargin())
+        binding(text, output = preserved(text).replace("Registries.ITEM,", "Registry.ITEM_REGISTRY,"), count = 2)
+    }
+
+    @Test fun `the same expression in a comment is not another registry read`() {
+        val text = withKey("BLOCK", "world.level.block.Block")
+            .replace("CONTENT =", "CONTENT = /* Registries.BLOCK */")
+        binding(text, output = preserved(text, "BLOCK"))
+    }
+
+    @Test fun `a project supplier can have the name of an unused native element`() {
+        val text = imported().replace("Constants", "Fluid")
+        binding(text, null, preserved(text),
+            peer = "example/naming/Fluid.java" to symbols.replace("Constants", "Fluid"))
+    }
+
+    @Test fun `an entry does not supply the required wildcard`() {
+        binding(withKey("PARTICLE_TYPE", "core.particles.ParticleType"))
+    }
+
+    @Test fun `a project fluid cannot certify the old registry key`() {
+        binding(withKey("FLUID", "world.level.material.Fluid"),
+            peer = "shadow/Fluid.java" to "package net.minecraft.world.level.material; class Fluid {}")
+    }
+
+    @Test fun `the receiver must not be an expression shadow`() {
+        binding(withKey("BLOCK", "world.level.block.Block").replace("FIRST =", "Registry ="))
+    }
+
+    @Test fun `a key read needs a prior native registry bootstrap`() {
+        val text = withKey("MOB_EFFECT", "world.effect.MobEffect")
+        binding(text.replace(text.lines().single { "FIRST =" in it }, ""))
+    }
+
+    @Test fun `do not rewrite a key access that embeds a comment`() {
+        binding(withKey("ENCHANTMENT", "world.item.enchantment.Enchantment")
+            .replace("Registries.ENCHANTMENT", "Registries./* original */ENCHANTMENT"))
+    }
+
+    @Test fun `a runtime namespace on a new element remains a refusal`() {
+        binding(withKey("MENU", "world.inventory.MenuType<?>"),
+            symbols.replace("\"native_table\"", "System.getProperty(\"group\")"))
+    }
+
+    @Test fun `an unsupported creative registry cannot be hidden by a valid item key`() {
+        val text = imported("CREATIVE_MODE_TAB", "CreativeModeTab").replace("\n}", """
+            |
+            |    private static final DeferredRegister<Item> COPY = DeferredRegister.create(Registries.ITEM, Constants.DOMAIN);
+            |}
+        """.trimMargin())
+        binding(text)
+    }
 }
