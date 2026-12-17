@@ -812,15 +812,35 @@ internal object Forge1192RegistryReadContext {
 
     private fun mainNamespace(
         parser: JavaParser, identity: String, key: String, source: Path, graph: Map<Path, String>,
-    ): Boolean {
+    ): Boolean = namespaceLiteral(parser, identity, key, source, graph) != null
+
+    private fun namespaceLiteral(
+        parser: JavaParser, identity: String, key: String, source: Path, graph: Map<Path, String>,
+    ): String? {
         val file = source.resolve(identity.replace('.', '/') + ".java")
-        val unit = parseTagUnit(parser, graph[file] ?: return false) ?: return false
-        if (!isolatedHome(unit, file, source, graph, setOf("String"))) return false
+        val unit = parseTagUnit(parser, graph[file] ?: return null) ?: return null
+        if (!isolatedHome(unit, file, source, graph, setOf("String"))) return null
         val type = unit.types.single()
-        val slot = type.fields.singleOrNull { member -> member.variables.any { it.nameAsString == key } } ?: return false
-        val decl = slot.variables.singleOrNull() ?: return false
-        return slot.isPublic && slot.isStatic && slot.isFinal && plainType(decl.type, "String") &&
-            validNamespace(decl.initializer.orElse(null))
+        val slot = type.fields.singleOrNull { member -> member.variables.any { it.nameAsString == key } } ?: return null
+        val decl = slot.variables.singleOrNull() ?: return null
+        if (!slot.isPublic || !slot.isStatic || !slot.isFinal || !plainType(decl.type, "String") ||
+            !validNamespace(decl.initializer.orElse(null))) return null
+        return decl.initializer.get().asStringLiteralExpr().value
+    }
+
+    // A simple Type.FIELD on an explicitly imported class is inlined only
+    // for a constant variable. A getter, mutable field or runtime initializer
+    // would instead run project code during registry bootstrap.
+    fun deferredNamespace(
+        unit: CompilationUnit, file: Path, source: Path, graph: Map<Path, String>, owner: String, key: String,
+    ): String? {
+        val imported = unit.imports.singleOrNull {
+            !it.isStatic && !it.isAsterisk && it.name.identifier == owner
+        } ?: return null
+        if (!isolatedHome(unit, file, source, graph, setOf(owner))) return null
+        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17))
+        val literal = namespaceLiteral(parser, imported.nameAsString, key, source, graph) ?: return null
+        return imported.nameAsString.takeIf { literal.matches(Regex("[a-z][a-z0-9_.-]*")) }
     }
 
     fun unusedTypeOwner(

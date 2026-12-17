@@ -121,6 +121,11 @@ internal object Forge1192RegistryOwners : Pass {
         "ITEMS" to "net.minecraft.world.item.Item",
     )
 
+    private val genericBootstrapTypes = mapOf(
+        "MENU_TYPES" to "net.minecraft.world.inventory.MenuType",
+        "FEATURES" to "net.minecraft.world.level.levelgen.feature.Feature",
+    )
+
     private fun deferredCandidate(unit: CompilationUnit): FieldAccessExpr? {
         if (unit.imports.none { !it.isStatic && !it.isAsterisk && it.nameAsString == deferredRegister }) return null
         for (decl in unit.types) for (field in decl.fields) for (part in field.variables) {
@@ -136,7 +141,9 @@ internal object Forge1192RegistryOwners : Pass {
 
     private data class DeferredPlan(val text: String, val changes: List<Change>, val dependencies: Set<String>)
 
-    private fun deferredPlan(unit: CompilationUnit, file: Path, text: String): DeferredPlan? {
+    private fun deferredPlan(
+        unit: CompilationUnit, file: Path, text: String, source: Path, graph: Map<Path, String>,
+    ): DeferredPlan? {
         if ("\\u" in text || text.any(Character::isIdentifierIgnorable) ||
             unit.findAll(AnnotationExpr::class.java).isNotEmpty() || unit.packageDeclaration.isEmpty ||
             unit.imports.any { it.isStatic || it.isAsterisk }) return null
@@ -148,10 +155,14 @@ internal object Forge1192RegistryOwners : Pass {
         val reserved = (required + target + bootstrapTypes.values + deferredTypes.values + "java.lang.String")
             .mapTo(mutableSetOf()) { it.substringAfterLast('.') } + setOf("java", "net")
         if (holder.nameAsString in reserved) return null
+        val importedBootstraps = unit.imports.filter { it.nameAsString in genericBootstrapTypes.values }
+            .map { it.name.identifier }
+        if (holder.nameAsString in importedBootstraps) return null
         val seen = mutableSetOf<String>()
         val selected = mutableListOf<FieldAccessExpr>()
         var constant: String? = null
         var namespace: String? = null
+        var importedOwner: String? = null
         val id = Regex("[a-z][a-z0-9_.-]*")
         // Reading Registry for the first time inside an otherwise pure
         // key declaration could bring bootstrap forward on the old SDK.
@@ -160,6 +171,7 @@ internal object Forge1192RegistryOwners : Pass {
         for (field in holder.fields) {
             val variable = field.variables.singleOrNull() ?: return null
             if (!field.isStatic || !field.isFinal || variable.nameAsString in reserved ||
+                variable.nameAsString in importedBootstraps ||
                 !seen.add(variable.nameAsString)) return null
             val start = variable.initializer.orElse(null) ?: return null
             val type = variable.type.toString()
@@ -175,24 +187,39 @@ internal object Forge1192RegistryOwners : Pass {
             val key = call.arguments.first() as? FieldAccessExpr ?: return null
             val base = (key.scope as? NameExpr)?.nameAsString ?: return null
             val value = call.arguments.last()
-            val mod = if (constant != null) {
-                val name = (value as? NameExpr)?.nameAsString ?: return null
-                if (name != constant) return null
-                name
-            } else {
-                if (!value.isStringLiteralExpr) return null
-                value.asStringLiteralExpr().value.takeIf(id::matches) ?: return null
+            // A qualified constant must be bound at the first registration.
+            // Never mix a token such as a.b with a literal spelling "a.b".
+            val mod = when {
+                constant != null -> {
+                    val name = (value as? NameExpr)?.nameAsString ?: return null
+                    if (name != constant) return null
+                    name
+                }
+                value is FieldAccessExpr -> {
+                    val owner = (value.scope as? NameExpr)?.nameAsString ?: return null
+                    if (owner in reserved || owner in importedBootstraps) return null
+                    if (namespace == null) {
+                        importedOwner = Forge1192RegistryReadContext.deferredNamespace(
+                            unit, file, source, graph, owner, value.nameAsString,
+                        ) ?: return null
+                    } else if (importedOwner == null) return null
+                    "$owner.${value.nameAsString}"
+                }
+                value.isStringLiteralExpr && importedOwner == null ->
+                    value.asStringLiteralExpr().value.takeIf(id::matches) ?: return null
+                else -> return null
             }
             val slot = key.nameAsString
             val family: String
             val argument: String
-            if (namespace == null) {
-                if (base != "ForgeRegistries") return null
-                family = bootstrapTypes[slot] ?: return null
+            if (namespace != null && namespace != mod) return null
+            if (base == "ForgeRegistries") {
+                if (selected.isNotEmpty()) return null
+                family = bootstrapTypes[slot] ?: genericBootstrapTypes[slot] ?: return null
                 namespace = mod
-                argument = family.substringAfterLast('.')
+                argument = family.substringAfterLast('.') + if (slot in genericBootstrapTypes) "<?>" else ""
             } else {
-                if (base != "Registries" || mod != namespace) return null
+                if (namespace == null || base != "Registries") return null
                 family = deferredTypes[slot] ?: return null
                 argument = family.substringAfterLast('.') + if (slot == "STRUCTURE_PIECE") "" else "<?>"
                 selected += key
@@ -200,8 +227,10 @@ internal object Forge1192RegistryOwners : Pass {
             if (type != "DeferredRegister<$argument>") return null
             required += family
         }
-        if (selected.isEmpty() || unit.imports.size != required.size ||
-            unit.imports.map { it.nameAsString }.toSet() != required) return null
+        // The external constant belongs to the verified project, not the SDK.
+        val imports = required + listOfNotNull(importedOwner)
+        if (selected.isEmpty() || unit.imports.size != imports.size ||
+            unit.imports.map { it.nameAsString }.toSet() != imports) return null
 
         // Token offsets, not replace-all or pretty printing. A detached
         // comment, repeated spelling or CRLF outside a span stays intact.
@@ -746,9 +775,9 @@ internal object Forge1192RegistryOwners : Pass {
                                 else "Qualified tag key requires one proven native owner for all uses", KEY)
                             val deferred = if (nativeKeys) deferredCandidate(unit) else null
                             if (deferred != null) {
-                                val plan = deferredPlan(unit, file, initial)
                                 val all = conventional
-                                if (plan == null || all == null || all[file] != initial ||
+                                val plan = all?.let { deferredPlan(unit, file, initial, source, it) }
+                                if (all == null || plan == null || all[file] != initial ||
                                     scopedBuilds != null || scopedPeers != null && scopedPeers != all)
                                     return refuse(file, deferred.begin.orElseThrow().line,
                                         "Deferred native keys require ordered, unshadowed, exact registration fields", SCOPED_READ)

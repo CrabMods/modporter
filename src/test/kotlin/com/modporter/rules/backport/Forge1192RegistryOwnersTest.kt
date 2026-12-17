@@ -418,4 +418,194 @@ class Forge1192RegistryOwnersTest {
         verifyKeys(declarations("CREATIVE_MODE_TAB", "CreativeModeTab"))
         assertEquals(original, second.readText())
     }
+
+    private val symbols = """
+        package example.naming;
+        public final class Constants {
+            public static final String DOMAIN = "native_table";
+        }
+    """.trimIndent()
+
+    private fun imported(key: String = "RECIPE_TYPE", kind: String = "RecipeType<?>") =
+        declarations(key, kind).replace("package example;", "package example.tables;\nimport example.naming.Constants;")
+            .replace("\"native_table\"", "Constants.DOMAIN")
+
+    private fun multiple(input: String = imported()): String = input
+        .replace("import net.minecraft.world.item.Item;", """
+            import net.minecraft.world.item.Item;
+            import net.minecraft.world.inventory.MenuType;
+            import net.minecraft.world.level.levelgen.feature.Feature;
+        """.trimIndent())
+        .replace("    public static final DeferredRegister<", """
+            |    private static final DeferredRegister<MenuType<?>> UI = DeferredRegister.create(ForgeRegistries.MENU_TYPES, Constants.DOMAIN);
+            |    private static final DeferredRegister<Feature<?>> TERRAIN = DeferredRegister.create(ForgeRegistries.FEATURES, Constants.DOMAIN);
+            |    public static final DeferredRegister<
+        """.trimMargin())
+
+    private fun binding(
+        input: String = imported(), provider: String? = symbols, output: String? = null, count: Int = 1,
+        peer: Pair<String, String>? = null,
+    ) {
+        val root = dir.resolve("src/main/java")
+        val files = linkedMapOf(root.resolve("example/tables/Statistics.java") to input)
+        if (provider != null) files[root.resolve("example/naming/Constants.java")] = provider
+        if (peer != null) files[root.resolve(peer.first)] = peer.second
+        for ((path, text) in files) { path.parent.createDirectories(); path.writeText(text) }
+        val pass = Forge1192RegistryOwners
+        val dry = pass.analyze(dir)
+        for ((path, text) in files) assertEquals(text, path.readText())
+        assertTrue(dry.errors.isEmpty() && dry.skipped.isEmpty() && dry.fallbacks.isEmpty(), dry.toString())
+        assertEquals(if (output == null) 1 else 0, dry.refusals.size, dry.toString())
+        assertEquals(if (output == null) 0 else count, dry.changes.size, dry.toString())
+        for (row in dry.refusals) assertEquals("forge1192-lexical-registry-read", row.ruleId)
+        for (row in dry.changes) assertEquals("forge1192-lexical-registry-read", row.ruleId)
+        assertEquals(dry, pass.apply(dir))
+        if (output != null) files[root.resolve("example/tables/Statistics.java")] = output
+        for ((path, text) in files) assertEquals(text, path.readText())
+        if (output != null) {
+            val replay = pass.apply(dir)
+            assertTrue(replay.errors.isEmpty() && replay.changes.isEmpty() && replay.refusals.isEmpty())
+            for ((path, text) in files) assertEquals(text, path.readText())
+        }
+    }
+
+    @Test fun `uses an explicitly imported constant in the same Java source graph`() {
+        binding(output = preserved(imported()))
+    }
+
+    @Test fun `keeps constant use inlined even if provider initialization would throw`() {
+        val extra = "static { stop(); } private static void stop() { throw new AssertionError(); }"
+        binding(provider = symbols.replace("}", "$extra }"), output = preserved(imported()))
+    }
+
+    @Test fun `keeps the ordered prefix of block menu and feature registrations`() {
+        val text = multiple().replace("world.item.Item;", "world.level.block.Block;")
+            .replace("<Item>", "<Block>").replace("ForgeRegistries.ITEMS", "ForgeRegistries.BLOCKS")
+        binding(text, output = preserved(text))
+    }
+
+    @Test fun `accepts a sequence of literal registrations without a supplier`() {
+        val text = multiple().replace("import example.naming.Constants;\n", "")
+            .replace("Constants.DOMAIN", "\"library.v2-alpha\"")
+        binding(text, null, preserved(text))
+    }
+
+    @Test fun `keeps the local constant with more than one bootstrap field`() {
+        val text = multiple().replace("import example.naming.Constants;\n", "")
+            .replace("Constants.DOMAIN", "NAME")
+            .replace("Statistics {", "Statistics { private static final String NAME = \"library\";")
+        binding(text, null, preserved(text))
+    }
+
+    @Test fun `keeps all matching deferred keys in order`() {
+        val first = imported("STRUCTURE_PIECE", "StructurePieceType")
+        val text = multiple(first).replace("\n}", "\n    " + first.lines().first { "CONTENT" in it }
+            .trim().replace("CONTENT", "MORE") + "\n}")
+        binding(text, output = preserved(text, "STRUCTURE_PIECE"), count = 2)
+    }
+
+    @Test fun `keeps comments outside the edit spans and cross-file constant names`() {
+        val text = imported().replace("Constants.DOMAIN", "Constants./*keep*/ZONE")
+            .replace("CONTENT =", "CONTENT = /* Registries.RECIPE_TYPE */").replace("\n", "\r\n")
+        binding(text, symbols.replace("DOMAIN", "ZONE"), preserved(text))
+    }
+
+    @Test fun `does not accept a missing supplier or infer it from a filename`() {
+        binding(provider = null)
+    }
+
+    @Test fun `does not read an instance value as a constant`() {
+        binding(provider = symbols.replace("static final", "final"))
+    }
+
+    @Test fun `does not read a package private constant across packages`() {
+        binding(provider = symbols.replace("public static", "static"))
+    }
+
+    @Test fun `does not evaluate a runtime field during bootstrap`() {
+        binding(provider = symbols.replace("\"native_table\"", "String.valueOf(\"native_table\")"))
+    }
+
+    @Test fun `does not equate a mutable field to a literal`() {
+        binding(provider = symbols.replace("static final", "static"))
+    }
+
+    @Test fun `does not evaluate expressions in the provider`() {
+        binding(provider = symbols.replace("\"native_table\"", "\"native_\" + \"table\""))
+    }
+
+    @Test fun `rejects a supplier with a nested String`() {
+        binding(provider = symbols.replace("Constants {", "Constants { static class String {}"))
+    }
+
+    @Test fun `declines a duplicate provider in another compilation unit`() {
+        binding(peer = "other/Duplicate.java" to "package example.naming; class Constants {}")
+    }
+
+    @Test fun `excludes an ambiguous consumer namespace`() {
+        binding(peer = "example/tables/Constants.java" to "package example.tables; class Constants {}")
+    }
+
+    @Test fun `does not equate the supplier to an expression shadow`() {
+        binding(imported().replace("FIRST =", "Constants ="))
+    }
+
+    @Test fun `does not lend a constant from the wrong package`() {
+        binding(provider = symbols.replace("example.naming", "extra.naming"))
+    }
+
+    @Test fun `does not resolve a wildcard supplier import`() {
+        binding(imported().replace("import example.naming.Constants;", "import example.naming.*;"))
+    }
+
+    @Test fun `declines an unreviewed namespace spelling`() {
+        binding(provider = symbols.replace("native_table", "Upper/Case"))
+    }
+
+    @Test fun `declines a new key if its constant differs from the prefix`() {
+        val text = imported().replace("RECIPE_TYPE, Constants.DOMAIN", "RECIPE_TYPE, Constants.SECOND")
+        binding(text, symbols.replace("}", "public static final String SECOND = \"native_table\"; }"))
+    }
+
+    @Test fun `does not infer a constant after a literal prefix`() {
+        binding(imported().replace("ITEMS, Constants.DOMAIN", "ITEMS, \"native_table\""))
+    }
+
+    @Test fun `does not equate a quoted namespace to a dotted operand`() {
+        val text = imported().replace("Constants.DOMAIN", "Constants.name")
+            .replace("RECIPE_TYPE, Constants.name", "RECIPE_TYPE, \"native_table\"")
+        binding(text, symbols.replace("DOMAIN", "name"))
+    }
+
+    @Test fun `rejects a bootstrap field after the first ResourceKey`() {
+        val line = imported().lines().single { "FIRST =" in it }.replace("FIRST", "LAST")
+        binding(imported().replace("\n}", "\n$line\n}"))
+    }
+
+    @Test fun `rejects a different namespace on the second bootstrap`() {
+        binding(multiple().replace("MENU_TYPES, Constants.DOMAIN", "MENU_TYPES, \"native_table\""))
+    }
+
+    @Test fun `a project worldgen type cannot prove a native feature field`() {
+        binding(multiple(), peer = "x/Feature.java" to "package net.minecraft.world.level.levelgen.feature; class Feature<T> {}")
+    }
+
+    @Test fun `a project inventory type cannot prove a native menu field`() {
+        binding(multiple(), peer = "x/MenuType.java" to "package net.minecraft.world.inventory; class MenuType<T> {}")
+    }
+
+    @Test fun `a raw menu is not the menu registry element`() {
+        binding(multiple().replace("MenuType<?>", "MenuType"))
+    }
+
+    @Test fun `a specific feature is not the feature registry element`() {
+        binding(multiple().replace("Feature<?>", "Feature<Configuration>"))
+    }
+
+    @Test fun `another direct field cannot be edited on a failed namespace proof`() {
+        val input = imported()
+        val peer = declarations().replace("package example;", "package example.tables;")
+            .replace("Statistics", "Other")
+        binding(input, symbols.replace("static final", "static"), peer = "example/tables/Other.java" to peer)
+    }
 }
