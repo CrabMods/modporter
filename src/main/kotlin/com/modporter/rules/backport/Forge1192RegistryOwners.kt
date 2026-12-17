@@ -230,6 +230,7 @@ internal object Forge1192RegistryOwners : Pass {
         val seen = mutableSetOf<String>()
         val selected = mutableListOf<Pair<FieldAccessExpr, String>>()
         var constant: String? = null
+        var localOwner: String? = null
         var namespace: String? = null
         var importedOwner: String? = null
         val id = Regex("[a-z][a-z0-9_.-]*")
@@ -245,8 +246,17 @@ internal object Forge1192RegistryOwners : Pass {
             val start = variable.initializer.orElse(null) ?: return null
             val type = variable.type.toString()
             if (type == "String") {
-                if (namespace != null || constant != null || !field.isPrivate ||
+                if (namespace != null || constant != null ||
                     !start.isStringLiteralExpr || !id.matches(start.asStringLiteralExpr().value)) return null
+                if (!field.isPrivate) {
+                    // Exposed names stay constant variables: keep both the declaration
+                    // and its spelling at every call site. No eager member read.
+                    val owner = holder.nameAsString
+                    if (!field.isPublic || field.modifiers.size != 3 || !holder.isPublic ||
+                        holder.fields.any { it.variables.any { v -> v.nameAsString == owner } } ||
+                        !Forge1192RegistryReadContext.localDeferredNamespace(unit, file, source, graph)) return null
+                    localOwner = owner
+                }
                 constant = variable.nameAsString
                 continue
             }
@@ -261,7 +271,15 @@ internal object Forge1192RegistryOwners : Pass {
             // Never mix a token such as a.b with a literal spelling "a.b".
             val mod = when {
                 constant != null -> {
-                    val name = (value as? NameExpr)?.nameAsString ?: return null
+                    val name = when (value) {
+                        is NameExpr -> value.nameAsString
+                        is FieldAccessExpr -> {
+                            val qualifier = (value.scope as? NameExpr)?.nameAsString ?: return null
+                            if (qualifier != localOwner) return null
+                            value.nameAsString
+                        }
+                        else -> return null
+                    }
                     if (name != constant) return null
                     name
                 }

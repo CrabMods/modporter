@@ -1220,4 +1220,115 @@ class Forge1192RegistryOwnersTest {
     @Test fun `a key factory cannot erase an embedded source comment`() {
         binding(optional().replace("Registries.RECIPE_TYPE", "Registries./* retained */ RECIPE_TYPE"))
     }
+
+    private fun publish(
+        input: String = imported(), first: String = "DOMAIN", later: String = first,
+    ): String = input.replace("import example.naming.Constants;\n", "")
+        .replace("Statistics {", "Statistics {\n    public static final String DOMAIN = \"native_table\";")
+        .lines().joinToString("\n") {
+            it.replace("Constants.DOMAIN", if ("ForgeRegistries." in it) first else later)
+        }
+
+    private fun exposed(value: String, output: String? = null, peer: Pair<String, String>? = null) =
+        binding(value, provider = null, output = output, peer = peer)
+
+    @Test fun `preserves a public namespace literal at the head of the holder`() {
+        val input = publish()
+        exposed(input, preserved(input))
+    }
+
+    @Test fun `a self qualified public literal binds to this holder`() {
+        val input = publish(first = "Statistics.DOMAIN")
+        exposed(input, preserved(input))
+    }
+
+    @Test fun `a short prefix and qualified second operand name the same literal`() {
+        val input = publish(later = "Statistics.DOMAIN")
+        exposed(input, preserved(input))
+    }
+
+    @Test fun `a qualified live operand need not requalify the next one`() {
+        val input = publish(first = "Statistics.DOMAIN", later = "DOMAIN")
+        exposed(input, preserved(input))
+    }
+
+    @Test fun `a caller may inline a public literal without a new initialization`() {
+        val input = publish()
+        val use = "package example.use; import example.tables.Statistics; " +
+            "class Reader { String name() { return Statistics.DOMAIN; } }"
+        exposed(input, preserved(input), "example/use/Reader.java" to use)
+    }
+
+    @Test fun `an unrelated package cannot own this String`() {
+        val input = publish()
+        exposed(input, preserved(input), "other/part/String.java" to "package other.part; class String {}")
+    }
+
+    @Test fun `a qualified optional factory keeps an exposed namespace and final bus`() {
+        val input = publish(qualifiedFactories(optional(relay())), "Statistics.DOMAIN")
+        exposed(input, moved(input))
+    }
+
+    @Test fun `multiple live reads keep both public constant spellings`() {
+        val input = publish(multiple(), "Statistics.DOMAIN", "DOMAIN")
+        exposed(input, preserved(input))
+    }
+
+    @Test fun `a sibling may replace java lang String even in a different filename`() {
+        exposed(publish(), peer = "example/tables/Other.java" to "package example.tables; class String {}")
+    }
+
+    @Test fun `a duplicate package owner is not an exposed namespace witness`() {
+        exposed(publish(), peer = "example/tables/Extra.java" to "package example.tables; class Statistics {}")
+    }
+
+    @Test fun `a field named after the holder may intercept the qualification`() {
+        exposed(publish(first = "Statistics.DOMAIN").replace(" FIRST =", " Statistics ="))
+    }
+
+    @Test fun `a same spelled literal in another class is not the same declaration`() {
+        exposed(publish(later = "Other.DOMAIN"),
+            peer = "example/tables/Other.java" to
+                "package example.tables; class Other { public static final String DOMAIN = \"native_table\"; }")
+    }
+
+    @Test fun `a type in a namespace prefix blocks an exposed holder`() {
+        exposed(publish(), peer = "example/tables.java" to "package example; class tables {}")
+    }
+
+    @Test fun `a package private declaration remains outside published names`() {
+        exposed(publish().replace("public static final String", "static final String"))
+    }
+
+    @Test fun `an overridable qualified expression cannot replace a holder literal`() {
+        exposed(publish(later = "owner().DOMAIN"))
+    }
+
+    @Test fun `a field path cannot stand in for the public qualifier`() {
+        exposed(publish(first = "example.tables.Statistics.DOMAIN"))
+    }
+
+    @Test fun `a runtime public namespace expression is still unsafe`() {
+        exposed(publish().replace("\"native_table\"", "new String(\"native_table\")"))
+    }
+
+    @Test fun `a nonfinal public namespace is not a constant`() {
+        exposed(publish().replace("public static final String", "public static String"))
+    }
+
+    @Test fun `a protected namespace is not a published literal`() {
+        exposed(publish().replace("public static final String", "protected static final String"))
+    }
+
+    @Test fun `a class private to its package cannot publish the approved API`() {
+        exposed(publish().replace("public final class Statistics", "final class Statistics"))
+    }
+
+    @Test fun `a different self qualified field stays unresolved`() {
+        exposed(publish(later = "Statistics.SECOND"))
+    }
+
+    @Test fun `a quoted spelling cannot masquerade as a published field`() {
+        exposed(publish(later = "\"native_table\""))
+    }
 }

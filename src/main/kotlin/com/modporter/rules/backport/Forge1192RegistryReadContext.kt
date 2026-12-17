@@ -828,6 +828,13 @@ internal object Forge1192RegistryReadContext {
         return decl.initializer.get().asStringLiteralExpr().value
     }
 
+    // The register holder itself publishes a String literal. Everything in
+    // its initializer is checked by the holder planner; here prove that a
+    // sibling source cannot own String or the short holder qualifier.
+    fun localDeferredNamespace(
+        unit: CompilationUnit, file: Path, source: Path, graph: Map<Path, String>,
+    ): Boolean = isolatedHome(unit, file, source, graph, setOf("String"))
+
     // A simple Type.FIELD on an explicitly imported class is inlined only
     // for a constant variable. A getter, mutable field or runtime initializer
     // would instead run project code during registry bootstrap.
