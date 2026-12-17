@@ -2877,4 +2877,147 @@ class Forge1192EntityLevelAccessTest {
         val own = argumentClass.replace("net.minecraft.world.entity.player.Player", "local.Player")
         inspectArgument(own, refusals = 0)
     }
+
+    private val effectCallback = """
+        package example;
+        import net.minecraft.world.effect.MobEffect;
+        import net.minecraft.world.effect.MobEffectCategory;
+        import net.minecraft.world.entity.LivingEntity;
+        public class Aura extends MobEffect {
+            public Aura(MobEffectCategory kind, int color) { super(kind, color); }
+            @Override public void applyEffectTick(LivingEntity actor, int ticks) {
+                Object at = actor.level();
+            }
+        }
+    """.trimIndent()
+
+    private fun checkEffect(
+        text: String = effectCallback, opens: Int = 0, refusals: Int = if (opens == 0) 1 else 0,
+    ) {
+        val file = source("Aura", text)
+        val expected = if (opens > 0) text.replace(".level(", ".getLevel(") else text
+        val plan = pass.analyze(dir)
+        assertEquals(text, file.readText())
+        assertTrue(plan.errors.isEmpty() && plan.fallbacks.isEmpty() && plan.skipped.isEmpty(), plan.toString())
+        assertEquals(opens, plan.changes.size, plan.toString())
+        assertEquals(refusals, plan.refusals.size, plan.toString())
+        assertEquals(plan, pass.apply(dir))
+        assertEquals(expected, file.readText())
+        if (opens > 0) assertTrue(pass.analyze(dir).changes.isEmpty())
+    }
+
+    @Test fun effectTickHasAnExplicitLivingParameter() = checkEffect(opens = 1)
+
+    @Test fun effectTickPreservesMultipleSitesAndArgumentOrder() {
+        val file = effectCallback.replace("Object at = actor.level();",
+            "if (actor.level() != null) sink(read(), actor.level());")
+            .replace("@Override", "Object read(){ return null; } void sink(Object a, Object b){} @Override")
+        checkEffect(file, 2)
+    }
+
+    @Test fun effectTickPreservesReceiverTriviaAndLineEndings() {
+        val file = effectCallback.replace("actor.level()", "actor /* receiver */ .level(/* keep */)")
+            .replace("\n", "\r\n")
+        // source() applies trimIndent(), which would otherwise normalize this CRLF sample.
+        val sample = source("Aura", file).also { it.writeText(file) }
+        assertEquals(file, sample.readText())
+        val plan = pass.analyze(dir)
+        assertEquals(file, sample.readText())
+        assertTrue(plan.errors.isEmpty() && plan.fallbacks.isEmpty() && plan.skipped.isEmpty(), plan.toString())
+        assertEquals(1, plan.changes.size, plan.toString())
+        assertEquals(0, plan.refusals.size, plan.toString())
+        assertEquals(plan, pass.apply(dir))
+        assertEquals(file.replace(".level(", ".getLevel("), sample.readText())
+        assertTrue(pass.analyze(dir).changes.isEmpty())
+    }
+
+    @Test fun effectTickBindsParameterIdentityNotItsSpelling() {
+        val file = effectCallback.replace("actor", "observer").replace("LivingEntity observer", "final LivingEntity observer")
+        checkEffect(file, 1)
+    }
+
+    @Test fun unrelatedNestedEffectTypesAreNotNativeOwners() {
+        checkEffect(effectCallback.replace("@Override", "class Recorder {} @Override"), 1)
+    }
+
+    @Test fun onlyTheExactCallbackHasADispatchWitness() {
+        checkEffect(effectCallback.replace("applyEffectTick", "event"))
+        checkEffect(effectCallback.replace("public void", "public static void"))
+        checkEffect(effectCallback.replace("public void", "void"))
+        checkEffect(effectCallback.replace("public void", "public <T> void"))
+    }
+
+    @Test fun callbackWidthAndArityBothMatter() {
+        checkEffect(effectCallback.replace("int ticks", "long ticks"))
+        checkEffect(effectCallback.replace("int ticks", "Integer ticks"))
+        checkEffect(effectCallback.replace("int ticks", "int... ticks"))
+        checkEffect(effectCallback.replace("int ticks", "int ticks, int extra"))
+    }
+
+    @Test fun anotherEffectOverloadCannotBorrowTheDispatchWitness() {
+        checkEffect(effectCallback.replace("@Override", "void applyEffectTick(Object x) {} @Override"))
+    }
+
+    @Test fun noEffectProofForExtraAncestryOrOpenImports() {
+        checkEffect(effectCallback.replace("extends MobEffect", "extends MobEffect implements Runnable"))
+        checkEffect(effectCallback.replace("package example;", "package example; import java.util.*;"))
+        checkEffect(effectCallback.replace("import net.minecraft.world.effect.MobEffect;", "import net.minecraft.world.effect.*;"))
+    }
+
+    @Test fun onlyTheDirectFirstParameterIsCoveredByTheEffectProof() {
+        checkEffect(effectCallback.replace("Object at = actor.level();",
+            "LivingEntity other = actor; Object at = other.level();"))
+        checkEffect(effectCallback.replace("LivingEntity actor, int ticks", "int ticks, LivingEntity actor"))
+        checkEffect(effectCallback.replace("Object at = actor.level();",
+            "java.util.function.Supplier<Object> later = () -> actor.level();"))
+    }
+
+    @Test fun anEffectProofCannotMigrateACallFromAnotherMethod() {
+        checkEffect(effectCallback.replace("@Override", "Object inspect(LivingEntity x){return x.level();} @Override"))
+        checkEffect(effectCallback.replace("@Override",
+            "java.util.function.Supplier<Object> defer(LivingEntity x){return x::level;} @Override"))
+    }
+
+    @Test fun projectOverrideAnnotationsDoNotProveAnEffectCallback() {
+        checkEffect(effectCallback.replace("package example;", "package example; import local.Override;"))
+        checkEffect(effectCallback.replace("@Override", "@interface Override {} @Override"))
+        checkEffect(effectCallback.replace("@Override ", ""))
+        checkEffect(effectCallback.replace("@Override", "@Deprecated @Override"))
+    }
+
+    @Test fun peerSourceCanShadowTheOverrideMarker() {
+        source("Mask", "package example; @interface Override {}")
+        checkEffect()
+    }
+
+    @Test fun foreignPeerCannotReplaceTheEffectExtensionInterface() {
+        val path = dir.resolve("src/test/java/net/minecraftforge/common/extensions/Shadow.java")
+        path.parent.createDirectories()
+        path.writeText("package net.minecraftforge.common.extensions; interface IForgeMobEffect {}")
+        checkEffect()
+    }
+
+    @Test fun foreignPeerCannotReplaceTheNativeEffectClass() {
+        val path = dir.resolve("src/test/java/net/minecraft/world/effect/Other.java")
+        path.parent.createDirectories()
+        path.writeText("package net.minecraft.world.effect; class MobEffect {}")
+        checkEffect()
+    }
+
+    @Test fun anEffectUserTypeIsNotALivingEntity() {
+        checkEffect(effectCallback.replace("net.minecraft.world.entity.LivingEntity", "local.LivingEntity"),
+            refusals = 0)
+    }
+
+    @Test fun anEffectReadStillRequiresAllVirtualSlotsToBeOwned() {
+        source("Observer", "package example; class Observer extends LivingEntity { Object getLevel(){ return null; } }")
+        checkEffect()
+    }
+
+    @Test fun aParentHidingTheLivingEntityIsNotAStockEffect() {
+        val path = dir.resolve("src/main/java/local/MobEffect.java")
+        path.parent.createDirectories()
+        path.writeText("package local; public class MobEffect { public static class LivingEntity {} }")
+        checkEffect(effectCallback.replace("net.minecraft.world.effect.MobEffect;", "local.MobEffect;"))
+    }
 }

@@ -646,7 +646,39 @@ internal object Forge1192EntityLevelAccess : Pass {
     private data class ArgumentScope(
         val parentPackage: String,
         val owners: Map<MethodCallExpr, String>,
+        val nativeParents: Set<String> = emptySet(),
     )
+
+    private const val MOB_EFFECT = "net.minecraft.world.effect.MobEffect"
+    private const val EFFECT_EXTENSION = "net.minecraftforge.common.extensions.IForgeMobEffect"
+
+    // This one native edge has its own inherited type surface, including
+    // Forge's extension. Do not treat it as an arbitrary inspected source
+    // parent or as a license to rewrite other callbacks on the same class.
+    private fun effectTick(
+        host: ClassOrInterfaceDeclaration, unit: CompilationUnit, local: String, shadows: Set<String>,
+        reads: List<MethodCallExpr>, owners: Map<MethodCallExpr, String>,
+    ): ArgumentScope? {
+        if ("Override" in shadows || unit.imports.any {
+                it.isAsterisk || it.name.identifier == "Override" && it.nameAsString != "java.lang.Override"
+            }) return null
+        val tick = host.methods.singleOrNull { it.nameAsString == "applyEffectTick" } ?: return null
+        val annotation = tick.annotations.singleOrNull() as? MarkerAnnotationExpr ?: return null
+        if (annotation.nameAsString != "Override" || !tick.isPublic || !tick.type.isVoidType ||
+            tick.type.annotations.isNotEmpty() || tick.parameters.size != 2) return null
+        val subject = tick.parameters[0]
+        val amplifier = tick.parameters[1]
+        if (amplifier.isVarArgs || amplifier.annotations.isNotEmpty() ||
+            amplifier.type.annotations.isNotEmpty() || amplifier.type.asString() != "int") return null
+        // parameterOwner has independently required a unique direct parameter
+        // binding and an explicit single-type import for each read.
+        if (reads.any { read ->
+                lexicalCallable(read) !== tick || owners[read] != LIVING_ENTITY ||
+                    (read.scope.orElse(null) as? NameExpr)?.nameAsString != subject.nameAsString
+            }) return null
+        return ArgumentScope(MOB_EFFECT.substringBeforeLast('.'), owners,
+            setOf(MOB_EFFECT, EFFECT_EXTENSION, "java.lang.Override", "$local.Override"))
+    }
 
     private fun argumentParent(
         unit: CompilationUnit, path: Path, main: Path, graph: Map<Path, String>, parser: JavaParser,
@@ -665,13 +697,15 @@ internal object Forge1192EntityLevelAccess : Pass {
             if (unit.imports.any { it.isAsterisk }) return null
             local
         } else single.singleOrNull()?.name?.qualifier?.orElse(null)?.asString() ?: return null
-        if (pkg.split('.').any { !packageWord.matches(it) } ||
-            listOf("java", "net.minecraft", "net.minecraftforge").any { pkg == it || pkg.startsWith("$it.") }) return null
-
         val reads = calls.filter { it.nameAsString == "level" }
         if (reads.isEmpty() || unit.findAll(MethodReferenceExpr::class.java).any { it.identifier == "level" }) return null
         val owners = java.util.IdentityHashMap<MethodCallExpr, String>()
         for (read in reads) owners[read] = parameterOwner(read, host, unit, shadows) ?: return null
+        if (name == "MobEffect" && singleType(unit, MOB_EFFECT))
+            return effectTick(host, unit, local, shadows, reads, owners)
+        if (pkg.split('.').any { !packageWord.matches(it) } ||
+            listOf("java", "net.minecraft", "net.minecraftforge").any { pkg == it || pkg.startsWith("$it.") }) return null
+
         val text = graph[main.resolve(pkg.replace('.', '/')).resolve("$name.java")] ?: return null
         if ("\\u" in text || text.any(Character::isIdentifierIgnorable)) return null
         val parsed = parser.parse(text)
@@ -1519,6 +1553,7 @@ internal object Forge1192EntityLevelAccess : Pass {
         var checkHelperTypes = false
         val menuScopes = linkedSetOf<String>()
         val parentPackages = linkedSetOf<String>()
+        val nativeParents = linkedSetOf<String>()
         val livingScopes = linkedSetOf<String>()
         val rendererScopes = linkedSetOf<String>()
         val handlerObjects = linkedSetOf<String>()
@@ -1585,7 +1620,7 @@ internal object Forge1192EntityLevelAccess : Pass {
                 calls.all { it.nameAsString != "level" || it.arguments.isEmpty() && !it.typeArguments.isPresent &&
                     menuRead(it, menu, unit, shadows, demand != null) }
             val container = graph?.let { containerHost(unit, it, main, parser) }
-            val projectParent = if (conventional != null && !mixin && "\\u" !in before &&
+            val argumentScope = if (conventional != null && !mixin && "\\u" !in before &&
                 before.none(Character::isIdentifierIgnorable) && calls.any { it.nameAsString == "level" })
                 argumentParent(unit, path, main, conventional, parser, shadows, calls) else null
             val closedContainer = container != null &&
@@ -1648,7 +1683,7 @@ internal object Forge1192EntityLevelAccess : Pass {
                 val ownCall = (closedHelper && owner == PLAYER) || handler?.owner == owner
                 val menuPlayer = owner == PLAYER && (closedMenu || memberPlayers != null)
                 val containerLiving = owner == LIVING_ENTITY && closedContainer
-                val argument = projectParent?.owners?.get(call) == owner
+                val argument = argumentScope?.owners?.get(call) == owner
                 val rendered = child != null && renderer != null && receiver is NameExpr &&
                     renderer.nameAsString == receiver.nameAsString && lexicalCallable(call) === renderer.parentNode.orElse(null)
                 if ((mixin && !ownCall) || (!rendered && !menuPlayer && !liquid && !block &&
@@ -1720,7 +1755,10 @@ internal object Forge1192EntityLevelAccess : Pass {
             checkLiquidHierarchy = checkLiquidHierarchy || liquidScope
             checkBlockScopes = checkBlockScopes || blockScope
             checkContainerScopes = checkContainerScopes || closedContainer
-            if (projectParent != null) parentPackages += projectParent.parentPackage
+            if (argumentScope != null) {
+                parentPackages += argumentScope.parentPackage
+                nativeParents += argumentScope.nativeParents
+            }
             checkChildren = checkChildren || childReads.isNotEmpty()
             if (renderer != null && childReads.isNotEmpty()) {
                 rendererScopes += rendererImports
@@ -1734,7 +1772,7 @@ internal object Forge1192EntityLevelAccess : Pass {
             val checkedParents = (if (checkLiquidHierarchy) lexicalParents + liquidHierarchy else lexicalParents) +
                 (if (checkBlockScopes) blockScopes else emptySet()) +
                 (if (checkContainerScopes) containerScopes else emptySet()) + rendererScopes + livingScopes +
-                (if (parentPackages.isNotEmpty()) setOf("java.lang.Object") else emptySet()) +
+                (if (parentPackages.isNotEmpty()) setOf("java.lang.Object") else emptySet()) + nativeParents +
                 (if (checkHelperTypes) helperTypes else emptySet()) +
                 (if (menuScopes.isNotEmpty()) menuOwners + menuScopes else emptySet()) +
                 (if (handlerObjects.isNotEmpty()) handlerTypes + handlerObjects else emptySet())
