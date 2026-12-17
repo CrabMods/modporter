@@ -479,4 +479,215 @@ class Forge1192ParticleSubscriberTest {
         assertEquals("package other; public final class Catalog {}", peer.readText())
         assertEquals(2, entry.readText().split(cast).size - 1)
     }
+
+    private val constants = """
+        package smoke;
+        public final class Host {
+            public static final String ID = "particleproof";
+        }
+    """.trimIndent()
+
+    private val mod = """
+        package boot;
+        import smoke.Host;
+        import net.minecraftforge.fml.common.Mod;
+        @Mod(Host.ID)
+        public final class Boot {}
+    """.trimIndent()
+
+    private val projected = hook.replace("import smoke.Host;", """import smoke.Host;
+        import smoke.ambient.*;
+        import static smoke.Catalog.WAVE;""").replace(
+        "class ClientHooks {", "class ClientHooks {\n    static Runnable other() { return new Runnable() { public void run() {} }; }"
+    )
+
+    private fun graph(entry: String = mod) {
+        write("main/java/boot/Boot.java", entry)
+        write("main/java/smoke/ambient/Brush.java", "package smoke.ambient; public class Brush {}")
+    }
+
+    private fun converts(body: String = projected) {
+        val path = project(body, constants)
+        val expected = body.replace(".registerSpriteSet(", ".register(")
+            .replace("ObservedProvider::new", cast + "ObservedProvider::new")
+            .replace("set -> new", cast + "set -> new")
+        val dry = pass.analyze(root)
+        assertEquals(2, dry.changeCount, dry.toString())
+        assertTrue(dry.errors.isEmpty())
+        assertEquals(body, path.readText())
+        assertEquals(dry, pass.apply(root))
+        assertEquals(expected, path.readText())
+        assertEquals(0, pass.apply(root).changeCount)
+    }
+
+    private fun posting(body: String, imports: String = "") {
+        write("main/java/smoke/Post.java", "package smoke;\n$imports\npublic final class Post { public void emit() { $body } }")
+    }
+
+    private val publish = "net.minecraftforge.common.MinecraftForge.EVENT_BUS.post"
+    private val renderEvent = "net.minecraftforge.client.event.RenderLivingEvent"
+    private val spawnEvent = "net.minecraftforge.event.entity.living.BabyEntitySpawnEvent"
+    private val preparation = "final $spawnEvent created = new $spawnEvent(a, b, c);"
+    private val broadcast = "final boolean accepted = $publish(created);"
+
+    @Test fun explicitConstantOwnerAndSingleEntryPoint() {
+        graph()
+        converts(hook)
+    }
+
+    @Test fun separateHostRetainsImportsAndUnrelatedAnonymousMembers() {
+        graph()
+        converts()
+    }
+
+    @Test fun nestedModQualifierAndDirectFactory() {
+        graph()
+        converts(projected.replace("Mod.EventBusSubscriber;", "Mod;")
+            .replace("@EventBusSubscriber(", "@Mod.EventBusSubscriber(")
+            .replace("EventBusSubscriber.Bus.MOD", "Mod.EventBusSubscriber.Bus.MOD"))
+    }
+
+    @Test fun anUnownedStringConstantIsNotAMod() {
+        holds(hook, constants)
+    }
+
+    @Test fun theValueAloneDoesNotWitnessTheConstant() {
+        graph(mod.replace("Host.ID", "\"particleproof\""))
+        holds(hook, constants)
+    }
+
+    @Test fun aSecondModBreaksTheProof() {
+        graph()
+        write("main/java/boot/Again.java", mod.replace("Boot", "Again"))
+        holds(projected, constants)
+    }
+
+    @Test fun aSecondKeyWithTheSameTextIsStillAnotherSymbol() {
+        graph(mod.replace("Host.ID", "Host.ALT"))
+        holds(projected, constants.replace("class Host {", "class Host { public static final String ALT = ID;"))
+    }
+
+    @Test fun modOwnerMustUseTheRightImport() {
+        graph(mod.replace("import smoke.Host;", "import other.Host;"))
+        holds(projected, constants)
+    }
+
+    @Test fun entryPointMustNotInheritAnIdOwner() {
+        graph(mod.replace("class Boot {}", "class Boot extends Parent {}"))
+        holds(projected, constants)
+    }
+
+    @Test fun aProjectStringOwnerIsNotThePlatformType() {
+        graph()
+        write("main/java/smoke/String.java", "package smoke; public class String {}")
+        holds(projected, constants)
+    }
+
+    @Test fun aSeparateHolderNeedsLiteralMetadata() {
+        graph()
+        holds(projected, constants.replace("\"particleproof\"", "id()"))
+    }
+
+    @Test fun referencesWithoutProjectPackageWitnessesStayHeld() {
+        graph()
+        holds(projected.replace("ambient.*", "unknown.*"), constants)
+    }
+
+    @Test fun singleStaticImportMustBeUnrelatedAndClosed() {
+        graph()
+        holds(projected.replace("Catalog.WAVE;", "Catalog.*;"), constants)
+    }
+
+    @Test fun anImportedFieldMayNotRebindTheTable() {
+        graph()
+        holds(projected.replace("Catalog.WAVE;", "Catalog.Catalog;"), constants,
+            table.replace("class Catalog {", "class Catalog { public static final Object Catalog = null;"))
+    }
+
+    @Test fun aPackageNetWouldCaptureTheInsertedCast() {
+        graph()
+        write("main/java/smoke/ambient/net.java","package smoke.ambient; public class net {}")
+        holds(projected, constants)
+    }
+
+    @Test fun manualModCallbackInvocationRemainsUnproved() {
+        graph()
+        posting("ClientHooks.palettes(event);")
+        holds(projected, constants)
+    }
+
+    @Test fun freshPreAndPostStayDisjoint() {
+        graph()
+        posting("$publish(new $renderEvent.Pre<>(a,b,c,d,e,f)); $publish(new $renderEvent.Post<>(a,b,c,d,e,f));")
+        converts()
+    }
+
+    @Test fun oneFinalLocalCanHoldADifferentFreshEvent() {
+        graph()
+        posting("$preparation $broadcast", "import java.util.*;")
+        converts()
+    }
+
+    @Test fun aDifferentBusIsNotProofOfTheForgeHook() {
+        graph()
+        posting("$preparation $broadcast".replace("net.minecraftforge.common.MinecraftForge", "Other"))
+        holds(projected, constants)
+    }
+
+    @Test fun noInterveningPostDataflow() {
+        graph()
+        posting("$preparation observe(created); $broadcast")
+        holds(projected, constants)
+    }
+
+    @Test fun noUnknownSenderEvenWithDeclaredType() {
+        graph()
+        posting("final $spawnEvent created = acquire(); $broadcast")
+        holds(projected, constants)
+    }
+
+    @Test fun unboundOrReassignableLocalRemainsHeld() {
+        graph()
+        posting("${preparation.removePrefix("final ")} $broadcast")
+        holds(projected, constants)
+    }
+
+    @Test fun unprovedImportsMustNotCaptureTheBus() {
+        graph()
+        posting("$preparation $broadcast", "import other.*;")
+        holds(projected, constants)
+    }
+
+    @Test fun postMayNotBeAnAnonymousSubtype() {
+        graph()
+        posting("$publish(new $renderEvent.Pre<>(a,b,c,d,e,f) {});")
+        holds(projected, constants)
+    }
+
+    @Test fun aParticlePublicationDoesNotQualifyAsDisjoint() {
+        graph()
+        posting("$publish(new net.minecraftforge.client.event.RegisterParticleProvidersEvent(engine));")
+        holds(projected, constants)
+    }
+
+    @Test fun manualReferenceInUnrelatedBodyHoldsTheAutomaticGroup() {
+        graph()
+        posting("register(ClientHooks::palettes);")
+        holds(projected, constants)
+    }
+
+    @Test fun aBinaryNameCanReplaceTheNativeRegistrationInterface() {
+        graph()
+        write("main/java/net/minecraft/client/particle/ParticleEngine\$SpriteParticleRegistration.java",
+            "package net.minecraft.client.particle; public interface ParticleEngine\$SpriteParticleRegistration {}")
+        holds(projected, constants)
+    }
+
+    @Test fun aBinaryEventBusOwnerIsNotDisjoint() {
+        graph()
+        write("main/java/net/minecraftforge/client/event/RenderLivingEvent\$Pre.java",
+            "package net.minecraftforge.client.event; public class RenderLivingEvent\$Pre {}")
+        posting("$publish(new $renderEvent.Pre<>(a,b,c,d,e,f));")
+        holds(projected, constants)
+    }
 }
