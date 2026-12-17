@@ -1094,4 +1094,130 @@ class Forge1192RegistryOwnersTest {
         binding(text, provider = null, output = preserved(text, "STRUCTURE_PIECE"),
             peer = "example/naming/Fluid.java" to symbols.replace("Constants", "Fluid"))
     }
+
+    private fun optional(input: String = imported(), key: String = "RECIPE_TYPE"): String =
+        input.replace("DeferredRegister.create(Registries.$key,",
+            "DeferredRegister.createOptional(Registries.$key,")
+
+    private fun keepFactory(input: String, key: String = "RECIPE_TYPE") =
+        preserved(input, key).replace("createOptional(Registries.$key,",
+            "createOptional(Registry.${key}_REGISTRY,")
+
+    private fun qualifiedFactories(input: String) =
+        absolute(input).replace("createOptional(Registries.",
+            "createOptional(net.minecraft.core.registries.Registries.")
+
+    private fun checkedOptional(key: String, type: String) {
+        val text = optional(withKey(key, type), key)
+        binding(text, output = keepFactory(text, key))
+    }
+
+    @Test fun `keep the optional recipe type factory`() {
+        checkedOptional("RECIPE_TYPE", "world.item.crafting.RecipeType<?>")
+    }
+
+    @Test fun `keep the optional recipe serializer factory`() {
+        checkedOptional("RECIPE_SERIALIZER", "world.item.crafting.RecipeSerializer<?>")
+    }
+
+    @Test fun `keep the optional block factory`() {
+        checkedOptional("BLOCK", "world.level.block.Block")
+    }
+
+    @Test fun `keep the optional entity type factory`() {
+        checkedOptional("ENTITY_TYPE", "world.entity.EntityType<?>")
+    }
+
+    @Test fun `keep the optional particle type factory`() {
+        checkedOptional("PARTICLE_TYPE", "core.particles.ParticleType<?>")
+    }
+
+    @Test fun `keep the optional menu factory`() {
+        checkedOptional("MENU", "world.inventory.MenuType<?>")
+    }
+
+    @Test fun `keep the optional structure piece factory`() {
+        checkedOptional("STRUCTURE_PIECE", "world.level.levelgen.structure.pieces.StructurePieceType")
+    }
+
+    @Test fun `keep the optional structure type factory`() {
+        checkedOptional("STRUCTURE_TYPE", "world.level.levelgen.structure.StructureType<?>")
+    }
+
+    @Test fun `keep the optional sound event factory`() {
+        checkedOptional("SOUND_EVENT", "sounds.SoundEvent")
+    }
+
+    @Test fun `an earlier live register remains a required overload`() {
+        val text = qualifiedFactories(optional(primed("RECIPE_SERIALIZERS", "world.item.crafting.RecipeSerializer<?>",
+            imported())))
+        binding(text, output = moved(text))
+    }
+
+    @Test fun `an optional key keeps its event handoff`() {
+        val text = optional(relay())
+        binding(text, output = keepFactory(text))
+    }
+
+    @Test fun `a fully qualified optional key is not a fluid tag`() {
+        val text = qualifiedFactories(optional(withKey("FLUID", "world.level.material.Fluid"), "FLUID"))
+        assertTrue("createOptional(net.minecraft.core.registries.Registries.FLUID," in text)
+        binding(text, output = moved(text, "FLUID"))
+    }
+
+    @Test fun `an ordered mix keeps required and optional factories apart`() {
+        val text = optional().replace("    public static final DeferredRegister<",
+            "    private static final DeferredRegister<RecipeType<?>> REQUIRED =" +
+                " DeferredRegister.create(Registries.RECIPE_TYPE, Constants.DOMAIN);\n" +
+                "    public static final DeferredRegister<")
+        binding(text, output = keepFactory(text), count = 2)
+    }
+
+    @Test fun `a qualified mix keeps optional and required call order`() {
+        val text = qualifiedFactories(optional().removeSuffix("}") +
+            "    private static final DeferredRegister<RecipeType<?>> LAST =" +
+            " DeferredRegister.create(Registries.RECIPE_TYPE, Constants.DOMAIN);\n}")
+        binding(text, output = moved(text), count = 2)
+    }
+
+    @Test fun `an optional live prefix cannot prove bootstrap`() {
+        binding(optional().replace("create(ForgeRegistries.", "createOptional(ForgeRegistries."))
+    }
+
+    @Test fun `an optional key still needs an earlier bootstrap`() {
+        binding(optional().lines().filterNot { " FIRST =" in it }.joinToString("\n"))
+    }
+
+    @Test fun `a different name on the optional call remains unresolved`() {
+        binding(optional().replace("RECIPE_TYPE, Constants.DOMAIN", "RECIPE_TYPE, \"alternate\""))
+    }
+
+    @Test fun `unknown factory names cannot borrow a nearby approved call`() {
+        binding(optional().replace("create(ForgeRegistries.", "createEager(ForgeRegistries."))
+    }
+
+    @Test fun `an optional field cannot borrow a different expected type`() {
+        binding(optional().replace("DeferredRegister<RecipeType<?>>", "DeferredRegister<Item>"))
+    }
+
+    @Test fun `an optional key is not a raw registration`() {
+        binding(optional().replace("RecipeType<?>", "RecipeType"))
+    }
+
+    @Test fun `a qualified optional key must retain its package root`() {
+        binding(qualifiedFactories(optional()), peer = "example/tables/net.java" to "package example.tables; class net {}")
+    }
+
+    @Test fun `optional keys also require the actual deferred register type`() {
+        binding(optional(), peer = "net/minecraftforge/registries/DeferredRegister.java" to
+            "package net.minecraftforge.registries; public class DeferredRegister<T> {}")
+    }
+
+    @Test fun `an unavailable optional registry cannot turn into a required one`() {
+        binding(optional(imported("CREATIVE_MODE_TAB", "CreativeModeTab"), "CREATIVE_MODE_TAB"))
+    }
+
+    @Test fun `a key factory cannot erase an embedded source comment`() {
+        binding(optional().replace("Registries.RECIPE_TYPE", "Registries./* retained */ RECIPE_TYPE"))
+    }
 }

@@ -157,12 +157,14 @@ internal object Forge1192RegistryOwners : Pass {
     )
     private val deferredElements = deferredTypes + concreteKeys + wildcardKeys
 
+    private fun keyFactory(name: String) = name == "create" || name == "createOptional"
+
     private fun deferredCandidate(unit: CompilationUnit, qualified: Boolean = false): FieldAccessExpr? {
         if (unit.imports.none { !it.isStatic && !it.isAsterisk && it.nameAsString == deferredRegister }) return null
         for (decl in unit.types) for (field in decl.fields) for (part in field.variables) {
             val call = part.initializer.orElse(null) as? MethodCallExpr ?: continue
             if ((call.scope.orElse(null) as? NameExpr)?.nameAsString != "DeferredRegister" ||
-                call.nameAsString != "create") continue
+                !keyFactory(call.nameAsString)) continue
             val key = call.arguments.firstOrNull() as? FieldAccessExpr ?: continue
             val matches = if (qualified) qualifiedKeys(key.scope)
                 else (key.scope as? NameExpr)?.nameAsString == "Registries"
@@ -226,7 +228,7 @@ internal object Forge1192RegistryOwners : Pass {
             .map { it.name.identifier }
         if (holder.nameAsString in importedElements) return null
         val seen = mutableSetOf<String>()
-        val selected = mutableListOf<FieldAccessExpr>()
+        val selected = mutableListOf<Pair<FieldAccessExpr, String>>()
         var constant: String? = null
         var namespace: String? = null
         var importedOwner: String? = null
@@ -249,7 +251,7 @@ internal object Forge1192RegistryOwners : Pass {
                 continue
             }
             val call = start as? MethodCallExpr ?: return null
-            if (call.nameAsString != "create" || call.arguments.size != 2 || call.typeArguments.isPresent ||
+            if (!keyFactory(call.nameAsString) || call.arguments.size != 2 || call.typeArguments.isPresent ||
                 (call.scope.orElse(null) as? NameExpr)?.nameAsString != "DeferredRegister") return null
             val key = call.arguments.first() as? FieldAccessExpr ?: return null
             val base = (key.scope as? NameExpr)?.nameAsString
@@ -280,12 +282,14 @@ internal object Forge1192RegistryOwners : Pass {
             val slot = key.nameAsString
             if (namespace != null && namespace != mod) return null
             val entry = if (base == "ForgeRegistries") {
-                if (selected.isNotEmpty()) return null
+                // No createOptional(IForgeRegistry, String) overload exists.
+                if (selected.isNotEmpty() || call.nameAsString != "create") return null
                 namespace = mod
                 bootstrapKeys[slot] ?: return null
             } else {
                 if (namespace == null || base != (if (qualified) sourceKeys else "Registries")) return null
-                selected += key
+                // Preserve each call's own optionality, including mixed holders.
+                selected += key to call.nameAsString
                 slot
             }
             val family = deferredElements[entry] ?: return null
@@ -326,12 +330,12 @@ internal object Forge1192RegistryOwners : Pass {
         val from = if (qualified) sourceKeys else "Registries"
         val to = if (qualified) target else "Registry"
         val changes = mutableListOf<Change>()
-        for (key in selected) {
+        for ((key, factory) in selected) {
             val earlier = from + "." + key.nameAsString
             val later = to + "." + key.nameAsString + "_REGISTRY"
             if (!edit(key, earlier, later)) return null
             changes += Change(file, key.begin.orElseThrow().line,
-                "Preserve the deferred registry key, element and create overload", earlier, later,
+                "Preserve the deferred registry key, element and $factory overload", earlier, later,
                 Confidence.HIGH, SCOPED_READ)
         }
         val result = StringBuilder(text)
