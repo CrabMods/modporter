@@ -3413,4 +3413,128 @@ class Forge1192EntityLevelAccessTest {
     @Test fun anExplicitEnumReceiverCastKeepsTheProjectMethod() =
         checkMode(enumReference("((local.View) this.holder)"), 0, 0)
 
+
+    private val actionBase = """
+        package example;
+        import net.minecraft.world.entity.LivingEntity;
+        public abstract class Action {
+            public abstract Object run(LivingEntity entity, int step);
+        }
+    """.trimIndent()
+
+    private val actionHost = """
+        package example;
+        import net.minecraft.world.entity.LivingEntity;
+        public class Options {
+            public static final Action CHOICE = choose(new Action() {
+                @Override public Object run(LivingEntity target, int boost) {
+                    return target.level();
+                }
+            });
+            static Action choose(Action value) { return value; }
+        }
+    """.trimIndent()
+
+    private fun checkChoice(
+        host: String = actionHost, base: String = actionBase,
+        edits: Int = 0, refusals: Int = if (edits == 0) 1 else 0,
+    ) {
+        val original = source("Action", base)
+        checkNativeCallback("Options", host, edits, refusals)
+        assertEquals(base, original.readText())
+    }
+
+    @Test fun bindsTheMethodArgumentInsideTheRegisteredAnonymousOwner() = checkChoice(edits = 1)
+
+    @Test fun aDirectInitializerNeedsNoRegistrationFactory() = checkChoice(
+        actionHost.replace("choose(new", "new").replace("});", "};"), edits = 1,
+    )
+
+    @Test fun thePreviousNameDoesNotDetermineTheBinding() = checkChoice(
+        actionHost.replace("target", "chosen").replace("choose", "install"), edits = 1,
+    )
+
+    @Test fun bothWorldReadsRemainAtTheirOriginalEvaluationSites() = checkChoice(
+        actionHost.replace("return target.level();", "return target.level() == null ? null : target.level();"),
+        edits = 2,
+    )
+
+    @Test fun aSingleEntityArgumentIsSufficient() = checkChoice(
+        actionHost.replace(", int boost", ""), actionBase.replace(", int step", ""), edits = 1,
+    )
+
+    @Test fun aSecondLambdaInAnArgumentDoesNotDeferTheReceiver() = checkChoice(
+        actionHost.replace("return target.level();", "return combine(target.level(), () -> boost);"), edits = 1,
+    )
+
+    @Test fun anArgumentInsideADeferredCallStillNeedsASeparateWitness() =
+        checkChoice(actionHost.replace("return target.level();", "return schedule(() -> target.level());"))
+
+    @Test fun anUnknownAncestorOfTheCallbackMayHideTheEntityType() =
+        checkChoice(base = actionBase.replace("class Action", "class Action extends Parent"))
+
+    @Test fun anInterfaceOnTheCallbackMayIntroduceMemberTypes() =
+        checkChoice(base = actionBase.replace("class Action", "class Action implements Other"))
+
+    @Test fun aSameNameInheritedTypeOutranksASingleTypeImport() = checkChoice(
+        base = actionBase.replace("class Action {",
+            "class Action { public static class LivingEntity { public int level(){ return 2; } }"),
+    )
+
+    @Test fun anArgumentCannotBeTakenFromAnAliasedReceiver() = checkChoice(
+        actionHost.replace("return target.level();", "LivingEntity copy = target; return copy.level();"),
+    )
+
+    @Test fun aChangedParameterShapeDoesNotProveTheOverride() =
+        checkChoice(base = actionBase.replace("int step", "long step"))
+
+    @Test fun anOverloadedBaseCallbackDoesNotSelectAUniqueSlot() =
+        checkChoice(base = actionBase.replace("class Action {", "class Action { public void run(){}"))
+
+    @Test fun aSamePackageOverrideMarkerIsNotTheJdkMarker() {
+        source("Override", "package example; public @interface Override {}")
+        checkChoice()
+    }
+
+    @Test fun anotherProjectCallbackWithTheSameNameIsNotTheBase() =
+        checkChoice(actionHost.replace("package example;", "package example; import other.Action;"))
+
+    @Test fun aWritableAnonymousSlotIsNotPromoted() = checkChoice(actionHost.replace("static final", "static"))
+
+    @Test fun aMixedWorldReferenceKeepsTheCallbackAtomic() = checkChoice(
+        actionHost.replace("return target.level();", "java.util.function.Supplier<Object> thunk = target::level; return target.level();"),
+    )
+
+    @Test fun anUnknownWorldOverrideStillBlocksTheAnonymousArgument() {
+        source("Proxy", "package example; class Proxy extends Parent { Object getLevel(){return null;} }")
+        checkChoice()
+    }
+
+    @Test fun theCallbackCannotBeProvidedByTestSourcesAlone() {
+        val path = dir.resolve("src/test/java/example/Action.java")
+        path.parent.createDirectories()
+        path.writeText(actionBase)
+        checkNativeCallback("Options", actionHost, 0, 1)
+    }
+    private fun storedGuest(value: String) = actionHost
+        .replace("@Override", "private LivingEntity guest; @Override")
+        .replace("target.level()", value)
+
+    @Test fun aStoredAnonymousGuestIsNotAnArgument() = checkChoice(storedGuest("guest.level()"))
+
+    @Test fun anExplicitThisReadInAnAnonymousActionIsNotAnArgument() =
+        checkChoice(storedGuest("this.guest.level()"))
+
+    @Test fun aBoundMethodReferenceCannotEscapeAnOtherwiseValidCallback() =
+        checkChoice(actionHost.replace("target.level()", "(java.util.function.Supplier<Object>) target::level"))
+
+    @Test fun aRecognizedArgumentCannotLeaveACompanionGuestFieldBehind() =
+        checkChoice(storedGuest("boost < 0 ? guest.level() : target.level()"))
+
+    @Test fun theOverriddenArgumentWinsOverAnAnonymousField() =
+        checkChoice(storedGuest("target.level()").replace("guest;", "target;"), edits = 1)
+
+    @Test fun aProjectOwnedActorFieldDoesNotReceiveTheWorldDiagnostic() =
+        checkChoice(storedGuest("guest.level()").replace("LivingEntity guest;", "local.Actor guest;"), refusals = 0)
+
 }

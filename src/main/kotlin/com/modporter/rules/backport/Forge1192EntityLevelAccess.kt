@@ -627,7 +627,7 @@ internal object Forge1192EntityLevelAccess : Pass {
     }
 
     private fun parameterOwner(
-        call: MethodCallExpr, host: TypeDeclaration<*>, unit: CompilationUnit, shadows: Set<String>,
+        call: MethodCallExpr, host: Node, unit: CompilationUnit, shadows: Set<String>,
     ): String? {
         val method = lexicalCallable(call) as? MethodDeclaration ?: return null
         val receiver = call.scope.orElse(null) as? NameExpr ?: return null
@@ -648,6 +648,7 @@ internal object Forge1192EntityLevelAccess : Pass {
         val parentPackage: String,
         val owners: Map<MethodCallExpr, String>,
         val nativeParents: Set<String> = emptySet(),
+        val outside: Node? = null,
     )
 
     private const val MOB_EFFECT = "net.minecraft.world.effect.MobEffect"
@@ -770,7 +771,7 @@ internal object Forge1192EntityLevelAccess : Pass {
     // A field name is not a method parameter, and a bound reference can
     // escape. Surface either before publishing a partial plan for this host.
     private fun unprovedParameterRead(
-        host: TypeDeclaration<*>, unit: CompilationUnit, shadows: Set<String>, calls: List<MethodCallExpr>,
+        host: Node, unit: CompilationUnit, shadows: Set<String>, calls: List<MethodCallExpr>,
     ): Node? {
         fun witness(site: Node, receiver: Expression): Boolean {
             val method = lexicalCallable(site) as? MethodDeclaration ?: return false
@@ -800,7 +801,13 @@ internal object Forge1192EntityLevelAccess : Pass {
                 if (expr !is FieldAccessExpr && (method.findAll(Parameter::class.java).any { it.nameAsString == name } ||
                         method.findAll(VariableDeclarator::class.java).any { it.nameAsString == name } ||
                         method.findAll(TypePatternExpr::class.java).any { it.nameAsString == name })) return false
-                host.fields.flatMap { it.variables }.singleOrNull { it.nameAsString == name }?.type ?: return false
+                val fields = when (host) {
+                    is TypeDeclaration<*> -> host.fields
+                    is ObjectCreationExpr -> host.anonymousClassBody.orElse(null)
+                        ?.filterIsInstance<FieldDeclaration>() ?: return false
+                    else -> return false
+                }
+                fields.flatMap { it.variables }.singleOrNull { it.nameAsString == name }?.type ?: return false
             }
             val owner = nativeOwner(type, unit, shadows) ?: return false
             return owner == LIVING_ENTITY || owner == PLAYER
@@ -831,6 +838,84 @@ internal object Forge1192EntityLevelAccess : Pass {
         return if (owners.isEmpty()) null else ArgumentScope("java.lang", owners, enumAncestry)
     }
 
+    // A callback parameter in an anonymous class is declared by that
+    // class, not by the enclosing registry. Resolve one authored base and
+    // check BOTH lexical scopes before trusting the explicit entity import.
+    private fun anonymousArgument(
+        unit: CompilationUnit, host: ClassOrInterfaceDeclaration,
+        path: Path, main: Path, graph: Map<Path, String>, parser: JavaParser,
+        shadows: Set<String>, calls: List<MethodCallExpr>,
+    ): ArgumentScope? {
+        val receiverCalls = calls.filter { it.nameAsString == "level" }
+        if ("Override" in shadows || unit.findAll(TypeDeclaration::class.java).size != 1) return null
+        val created = unit.findAll(ObjectCreationExpr::class.java)
+            .singleOrNull { it.anonymousClassBody.isPresent } ?: return null
+        val baseName = created.type.nameAsString
+        if (created.scope.isPresent || created.typeArguments.isPresent || created.type.nameWithScope != baseName ||
+            created.type.typeArguments.isPresent || created.type.annotations.isNotEmpty() ||
+            !packageWord.matches(baseName) || baseName in shadows || baseName == "Override" ||
+            baseName in implicitNames) return null
+        val local = unit.packageDeclaration.get().nameAsString
+        if (local.split('.').any { !packageWord.matches(it) } ||
+            listOf("java", "net.minecraft", "net.minecraftforge").any { local == it || local.startsWith("$it.") })
+            return null
+        val where = main.resolve(local.replace('.', '/'))
+        if (where.resolve(host.nameAsString + ".java") != path || !singleType(unit, LIVING_ENTITY) ||
+            unit.imports.any { it.isAsterisk || it.isStatic || it.name.identifier in setOf(baseName, "Override") })
+            return null
+
+        // A direct field initializer or one enclosing registration call.
+        // Neither the wrapper's spelling nor its return type proves a callback.
+        val initializer = created.parentNode.orElse(null)
+        val value = if (initializer is MethodCallExpr && initializer.scope.isEmpty &&
+            initializer.typeArguments.isEmpty && initializer.arguments.singleOrNull() === created) initializer else created
+        val variable = value.parentNode.orElse(null) as? VariableDeclarator ?: return null
+        val field = variable.parentNode.orElse(null) as? FieldDeclaration ?: return null
+        if (variable.initializer.orElse(null) !== value || variable.type.asString() != baseName ||
+            !field.isPublic || !field.isStatic || !field.isFinal || field.annotations.isNotEmpty() ||
+            field.variables.size != 1 || field.parentNode.orElse(null) !== host) return null
+
+        val text = graph[where.resolve("$baseName.java")] ?: return null
+        if ("\\u" in text || text.any(Character::isIdentifierIgnorable)) return null
+        val parsed = parser.parse(text)
+        if (!parsed.isSuccessful) return null
+        val base = parsed.result.orElse(null) ?: return null
+        val parent = namedClass(base) ?: return null
+        if (base.packageDeclaration.get().nameAsString != local || parent.nameAsString != baseName ||
+            !parent.isAbstract || parent.isFinal || parent.extendedTypes.isNotEmpty() ||
+            base.findAll(TypeDeclaration::class.java).size != 1 ||
+            base.imports.any { it.isStatic || it.isAsterisk } || !singleType(base, LIVING_ENTITY)) return null
+
+        val unproved = unprovedParameterRead(created, unit, shadows, calls)
+        val site = unproved ?: receiverCalls.firstOrNull() ?: return null
+        val action = lexicalCallable(site) as? MethodDeclaration ?: return null
+        val marker = action.annotations.singleOrNull() as? MarkerAnnotationExpr ?: return null
+        if (marker.nameAsString != "Override" || action.parentNode.orElse(null) !== created ||
+            created.anonymousClassBody.get().filterIsInstance<MethodDeclaration>()
+                .count { it.nameAsString == action.nameAsString } != 1) return null
+        val signature = parent.methods.singleOrNull { it.nameAsString == action.nameAsString } ?: return null
+        if (!signature.isAbstract || signature.body.isPresent || signature.annotations.isNotEmpty() ||
+            signature.parameters.size != action.parameters.size) return null
+        for (method in listOf(signature, action)) {
+            val params = method.parameters
+            if (!method.isPublic || method.isStatic || method.typeParameters.isNotEmpty() ||
+                method.receiverParameter.isPresent || params.size !in 1..2 ||
+                params.any { it.isVarArgs || it.annotations.isNotEmpty() || it.type.annotations.isNotEmpty() } ||
+                params[0].type.asString() != "LivingEntity" ||
+                params.size == 2 && params[1].type.asString() != "int") return null
+        }
+        if (unproved != null) return ArgumentScope(local, emptyMap(), outside = unproved)
+        if (unit.findAll(MethodReferenceExpr::class.java).any { it.identifier == "level" }) return null
+        val owners = java.util.IdentityHashMap<MethodCallExpr, String>()
+        for (call in receiverCalls) {
+            if (lexicalCallable(call) !== action ||
+                (call.scope.orElse(null) as? NameExpr)?.nameAsString != action.parameters[0].nameAsString ||
+                parameterOwner(call, created, unit, shadows) != LIVING_ENTITY) return null
+            owners[call] = LIVING_ENTITY
+        }
+        return ArgumentScope(local, owners, setOf("java.lang.Override", "$local.Override"))
+    }
+
     private fun argumentParent(
         unit: CompilationUnit, path: Path, main: Path, graph: Map<Path, String>, parser: JavaParser,
         shadows: Set<String>, calls: List<MethodCallExpr>,
@@ -838,6 +923,8 @@ internal object Forge1192EntityLevelAccess : Pass {
         val directEnum = unit.types.singleOrNull() as? EnumDeclaration
         if (directEnum != null) return enumParameters(directEnum, unit, path, main, shadows, calls)
         val host = namedClass(unit) ?: return null
+        if (host.extendedTypes.isEmpty())
+            return anonymousArgument(unit, host, path, main, graph, parser, shadows, calls)
         val parent = host.extendedTypes.singleOrNull() ?: return null
         val name = parent.nameAsString
         if (parent.scope.isPresent || parent.typeArguments.isPresent || parent.annotations.isNotEmpty() ||
@@ -1817,8 +1904,15 @@ internal object Forge1192EntityLevelAccess : Pass {
                     menuRead(it, menu, unit, shadows, demand != null) }
             val container = graph?.let { containerHost(unit, it, main, parser) }
             val argumentScope = if (conventional != null && !mixin && "\\u" !in before &&
-                before.none(Character::isIdentifierIgnorable) && calls.any { it.nameAsString == "level" })
+                before.none(Character::isIdentifierIgnorable) && (calls.any { it.nameAsString == "level" } ||
+                    unit.findAll(MethodReferenceExpr::class.java).any { it.identifier == "level" }))
                 argumentParent(unit, path, main, conventional, parser, shadows, calls) else null
+            val outside = argumentScope?.outside
+            if (outside != null) {
+                refusals += RuleRefusal(ID, path, outside.begin.orElse(null)?.line ?: return fail(),
+                    "A field or bound world reference is not a direct anonymous callback parameter read")
+                continue@candidate
+            }
             val closedContainer = container != null &&
                 unit.findAll(MethodReferenceExpr::class.java).none { it.identifier == "level" } &&
                 calls.all { it.nameAsString != "level" || it.arguments.isEmpty() && !it.typeArguments.isPresent &&
