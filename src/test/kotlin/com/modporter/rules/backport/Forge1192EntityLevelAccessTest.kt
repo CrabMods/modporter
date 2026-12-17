@@ -2715,4 +2715,166 @@ class Forge1192EntityLevelAccessTest {
         val other = source("Locator", staticLocator)
         heldNested(main, peer, other)
     }
+
+    private val argumentFrame = "package example; public class Frame {}"
+    private val argumentClass = """
+        package example;
+        import net.minecraft.world.entity.player.Player;
+        public class Survey extends Frame {
+            public Object sample(Player who) { return who.level(); }
+        }
+    """.trimIndent()
+
+    private fun inspectArgument(
+        body: String = argumentClass,
+        frame: String? = argumentFrame,
+        target: String = body,
+        refusals: Int = if (body == target) 1 else 0,
+    ) {
+        val base = frame?.let { source("Frame", it) }
+        val file = source("Survey", body)
+        val original = file.readText()
+        val dry = pass.analyze(dir)
+        assertTrue(dry.errors.isEmpty() && dry.skipped.isEmpty() && dry.fallbacks.isEmpty(), dry.toString())
+        assertEquals(refusals, dry.refusals.size, dry.toString())
+        val count = if (body == target) 0 else body.split(".level(").size - 1
+        assertEquals(count, dry.changes.size, dry.toString())
+        assertEquals(original, file.readText())
+        assertEquals(dry, pass.apply(dir))
+        assertEquals(target, file.readText())
+        if (base != null) assertEquals(frame, base.readText())
+        if (count > 0) assertTrue(pass.analyze(dir).changes.isEmpty())
+    }
+
+    private fun inheritedServer() = argumentClass
+        .replace("net.minecraft.world.entity.player.Player", "net.minecraft.server.level.ServerPlayer")
+        .replace("sample(Player", "sample(ServerPlayer")
+
+    @Test fun inheritedDirectPlayerUsesTheExplicitSingleImport() =
+        inspectArgument(target = argumentClass.replace("who.level()", "who.getLevel()"))
+
+    @Test fun anAbstractParentMaySupplyOnlyTheMethodContract() {
+        val input = argumentClass.replace("public Object sample", "@Override public Object sample")
+            .replace("entity.player.Player", "entity.LivingEntity").replace("sample(Player", "sample(LivingEntity")
+        val frame = "package example; public abstract class Frame { " +
+            "public abstract Object sample(net.minecraft.world.entity.LivingEntity actor); }"
+        inspectArgument(input, frame, input.replace("who.level()", "who.getLevel()"))
+    }
+
+    @Test fun aSingleImportedProjectParentNeedNotShareTheChildPackage() {
+        val path = dir.resolve("src/main/java/shared/Frame.java")
+        path.parent.createDirectories()
+        val frame = "package shared; public class Frame { protected String who; }"
+        path.writeText(frame)
+        val input = argumentClass.replace("package example;", "package example; import shared.Frame; import java.util.*;")
+        inspectArgument(input, null, input.replace("who.level()", "who.getLevel()"))
+        assertEquals(frame, path.readText())
+    }
+
+    @Test fun theSlotSelectionStillSeesLevelForAServerParameter() {
+        val input = inheritedServer().replace("return who.level();", "return choose(who.level());")
+            .replace("public Object sample", "Object choose(net.minecraft.world.level.Level x) { return x; } " +
+                "Object choose(net.minecraft.server.level.ServerLevel x) { return null; } public Object sample")
+        inspectArgument(input, target = input.replace("who.level()", "(($entity) who).getLevel()"))
+    }
+
+    @Test fun directServerArgumentsPreserveEachReadAndAdjacentComment() {
+        val input = inheritedServer().replace("return who.level();",
+            "if (who.level() == null) return null; return who.level(/* marker */);")
+        inspectArgument(input, target = input.replace("who.level(", "(($entity) who).getLevel("))
+    }
+
+    @Test fun structurallyIdenticalNamesInTwoMethodsKeepTheirOwnTypes() {
+        val input = argumentClass
+            .replace("package example;", "package example; import net.minecraft.server.level.ServerPlayer;")
+            .replace("public Object sample", "Object another(ServerPlayer who) { return who.level(); } public Object sample")
+        inspectArgument(input, target = input.replaceFirst("who.level()", "(($entity) who).getLevel()")
+            .replace("who.level()", "who.getLevel()"))
+    }
+
+    @Test fun aProjectsNestedPlayerCanHideAnImportInTheChild() =
+        inspectArgument(frame = argumentFrame.replace("{}", "{ public static class Player { String level(){return null;} } }"))
+
+    @Test fun anInheritedNetTypeCanHideTheInsertedServerCast() =
+        inspectArgument(inheritedServer(), argumentFrame.replace("{}", "{ protected static class net {} }"))
+
+    @Test fun anInheritedMemberTypeIsNotProvedByTheImportedParentSpelling() {
+        val path = dir.resolve("src/main/java/shared/Frame.java")
+        path.parent.createDirectories()
+        path.writeText("package shared; public class Frame { public static class Player {} }")
+        inspectArgument(argumentClass.replace("package example;", "package example; import shared.Frame;"), null)
+    }
+
+    @Test fun noParentDeclarationMeansNoInheritedLookupEvidence() =
+        inspectArgument(frame = null)
+
+    @Test fun anInterfaceCanAlsoSupplyAnInheritedMask() =
+        inspectArgument(frame = argumentFrame.replace("Frame {}", "Frame implements Flags {} interface Flags {}"))
+
+    @Test fun aSecondAncestryEdgeIsNotAPureRoot() =
+        inspectArgument(frame = argumentFrame.replace("Frame {}", "Frame extends Object {}"))
+
+    @Test fun classOrMethodTypeVariablesAreNotSimpleProofs() {
+        inspectArgument(argumentClass.replace("Survey extends", "Survey<T> extends"))
+        inspectArgument(argumentClass.replace("public Object sample", "public <T> Object sample"))
+        inspectArgument(frame = argumentFrame.replace("Frame {}", "Frame<T> {}"))
+    }
+
+    @Test fun anAnnotatedOrEncodedParentStaysClosed() {
+        inspectArgument(frame = argumentFrame.replace("public class", "@Deprecated public class"))
+        inspectArgument(frame = argumentFrame + " // " + '\\' + "u0061")
+    }
+
+    @Test fun neitherLocalAliasesNorDelayedCapturesInheritTheParameterProof() {
+        inspectArgument(argumentClass.replace("return who.level();", "Player other = who; return other.level();"))
+        inspectArgument(argumentClass.replace("return who.level();",
+            "java.util.function.Supplier<Object> fn = () -> who.level(); return fn;"))
+    }
+
+    @Test fun mixedDeferredAndDirectUsesAreNotPartiallyRewritten() =
+        inspectArgument(argumentClass.replace("return who.level();",
+            "java.util.function.Supplier<Object> fn = who::level; return who.level();"))
+
+    @Test fun aSecondAncestorOrOtherReceiverIsNotInferredFromAPositiveRead() {
+        inspectArgument(argumentClass.replace("extends Frame", "extends Frame implements java.io.Serializable"))
+        inspectArgument(argumentClass.replace("return who.level();",
+            "if (who.level() == null) return null; return other().level();"))
+    }
+
+    @Test fun aStaticOrQualifiedParentNeedsItsOwnBinding() {
+        inspectArgument(argumentClass.replace("public Object sample", "public static Object sample"))
+        inspectArgument(argumentClass.replace("extends Frame", "extends example.Frame"))
+        inspectArgument(argumentClass.replace("package example;", "package example; import static java.lang.Math.*;"))
+    }
+
+    @Test fun testSourceParentsAreNotProductionBases() {
+        val path = dir.resolve("src/test/java/example/Frame.java")
+        path.parent.createDirectories()
+        path.writeText(argumentFrame)
+        inspectArgument(frame = null)
+    }
+
+    @Test fun aSecondDefinitionInAnotherSourceSetCannotValidateTheParent() {
+        val path = dir.resolve("src/test/java/example/Frame.java")
+        path.parent.createDirectories()
+        path.writeText(argumentFrame)
+        inspectArgument()
+    }
+
+    @Test fun aPeerCanStillReplaceTheNativePlayer() {
+        val path = dir.resolve("src/test/java/net/minecraft/world/entity/player/Actor.java")
+        path.parent.createDirectories()
+        path.writeText("package net.minecraft.world.entity.player; class Player {}")
+        inspectArgument()
+    }
+
+    @Test fun virtualGettersInAnotherClassRemainADispatchConflict() {
+        source("Edge", "package example; class Edge extends Player { Object getLevel(){return null;} }")
+        inspectArgument()
+    }
+
+    @Test fun inheritedUserTypesRemainUserTypes() {
+        val own = argumentClass.replace("net.minecraft.world.entity.player.Player", "local.Player")
+        inspectArgument(own, refusals = 0)
+    }
 }
