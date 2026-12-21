@@ -20,6 +20,24 @@ class Forge1165ReleaseChecks(unittest.TestCase):
         self.assertIn("mystcraft", {r["id"] for r in self.data["excluded"]})
         self.assertTrue(any(r["logLines"]["ERROR"] for r in self.data["cases"]))
 
+    def test_prepared_inputs_and_dependency_rechecks_do_not_inflate_coverage(self):
+        rows = {row["id"]: row for row in self.data["cases"]}
+        original = next(row for row in self.data["excluded"] if row["id"] == "mystcraft")
+        prepared = next(row for row in self.data["preparedInputs"] if row["id"] == "mystcraft-prepared")
+        self.assertNotIn(prepared["id"], rows)
+        self.assertEqual(original["source"], prepared["source"])
+        self.assertNotEqual(original["inventorySha256"], prepared["inventorySha256"])
+        self.assertNotEqual(original["conversionKey"], prepared["conversionKey"])
+        self.assertRegex(prepared["patchSha256"], r"^[a-f0-9]{64}$")
+        self.assertEqual([rows["lookingglass"]["testedPayload"]], prepared["dependencyPayloads"])
+        self.assertEqual(len(rows), self.data["totals"]["fresh"] + self.data["totals"]["reused"])
+        for run in self.data["additionalDependencyChecks"]:
+            project = rows[run["id"]]
+            self.assertEqual(project["testedPayload"], run["candidatePayload"])
+            self.assertNotEqual(project["runtimeKey"], run["runtimeKey"])
+            self.assertEqual([rows[dep]["testedPayload"] for dep in run["dependencies"]],
+                             run["dependencyPayloads"])
+
     def test_bad_binding_and_partial_results(self):
         with self.assertRaises(ValueError):
             verify_forge1165_suite(self.data, "0" * 64, "v0.5.9")
