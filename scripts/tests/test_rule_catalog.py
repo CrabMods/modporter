@@ -171,6 +171,26 @@ class RuleCatalogTest(unittest.TestCase):
         self.assertTrue(ci_scope.unchanged_package(paths))
         self.assertFalse(ci_scope.unchanged_package(paths + ["src/main/kotlin/A.kt"]))
 
+    def test_forge1122_to_1165_pipeline_and_contracts_are_registered(self):
+        route_id = "forge-1.12.2-to-forge-1.16.5"
+        self.assertIn(route_id, self.live)
+        self.assertNotIn(route_id, self.dev)
+        rows = []
+        rules.review(ROOT, route=route_id, emit=rows.append, action="contracts")
+        by_contract = {}
+        for row in rows:
+            by_contract.setdefault(row["contract"], []).append(row)
+        for guarded_id in ("minecraft.block-state", "minecraft.nbt-tag-compound"):
+            pair = by_contract[guarded_id]
+            self.assertEqual([r["operation"] for r in pair], ["rename-type", "rename-type"])
+            self.assertTrue(all(r["reviewOnly"] for r in pair))
+            self.assertEqual(pair[0]["match"], pair[1]["result"])
+            self.assertEqual(pair[0]["result"], pair[1]["match"])
+        one_way = by_contract["minecraft.rotated-pillar-block"]
+        self.assertEqual([r["operation"] for r in one_way], ["merge-types", "reject-ambiguous"])
+        self.assertNotIn("result", one_way[1])
+        self.assertEqual(contracts.classify(one_way[1], True, dict.fromkeys(one_way[1]["requires"], True)), "REJECT")
+
 
 if __name__ == "__main__":
     unittest.main()

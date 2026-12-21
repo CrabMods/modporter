@@ -11,7 +11,7 @@ plugins {
 }
 
 group = "com.modporter"
-version = "0.5.8"
+version = "0.5.9"
 
 repositories {
     mavenCentral()
@@ -300,7 +300,10 @@ tasks.named<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>("compileTestKotlin"
         friends.any { file.toPath().startsWith(it.layout.buildDirectory.get().asFile.toPath()) }
     })
 }
-sourceSets.named("main") { resources.include("modporter-version.properties") }
+sourceSets.named("main") {
+    java.include("com/modporter/cli/**")
+    resources.include("modporter-version.properties")
+}
 tasks.processResources {
     val wrapperResourceName = "gradle-wrapper.payload"
     inputs.property("legacyResolverWrapperResourceName", wrapperResourceName)

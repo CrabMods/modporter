@@ -69,5 +69,13 @@
       "net.minecraft.nbt.CompoundNBT",
       "net.minecraft.util.text.ITextComponent"
     ]
+  },
+  {
+    "id": "forge1122-forge1165",
+    "revision": 2,
+    "requiresSdkPair": true,
+    "previewOnProjectCopy": true,
+    "from": "forge@1.12.2",
+    "to": "forge@1.16.5"
   }
 ]

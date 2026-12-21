@@ -15,6 +15,10 @@ ROUTES = {
         {"net/minecraft/world/World.class", "net/minecraftforge/fml/common/Mod.class", "net/minecraft/util/BlockPos.class"},
         {"net/minecraft/world/World.class", "net/minecraftforge/fml/common/Mod.class", "net/minecraft/util/math/BlockPos.class"},
     ),
+    "forge-1.12.2-to-forge-1.16.5": (
+        {"net/minecraft/world/World.class", "net/minecraftforge/fml/common/Mod.class"},
+        {"net/minecraft/world/World.class", "net/minecraftforge/fml/common/Mod.class"},
+    ),
 }
 
 

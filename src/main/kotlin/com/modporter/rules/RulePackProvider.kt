@@ -9,3 +9,13 @@ interface RulePackProvider {
     val id: String
     fun create(context: MigrationContext, options: PipelineOptions): List<Pass>
 }
+
+/** Optional isolated output stage offered by a selected pack, never a default rule. */
+data class OptInPortStage(val id: String, val input: java.nio.file.Path, val output: java.nio.file.Path)
+
+interface OptInPortStageProvider : RulePackProvider {
+    val optInPortStages: Set<String>
+    /** Emits only external stage artifacts; ordinary Port root selection is unchanged. */
+    fun acceptsHomogeneousSourceRoot(stageId: String): Boolean = false
+    fun createOptInPortStage(context: MigrationContext, request: OptInPortStage): List<Pass>
+}

@@ -196,11 +196,11 @@ class UpdateReleaseReadmeTests(unittest.TestCase):
             routes_file = root / "src/main/resources/routes/migrations.json"
             routes = json.loads(routes_file.read_text(encoding="utf-8"))
             routes.append({
-                "id": "forge-1.12.2-to-forge-1.16.5",
-                "from": "forge@1.12.2",
-                "to": "forge@1.16.5",
-                "rulePacks": ["forge1122-forge1165"],
-                "validationProfile": "forge-1.16.5-wip",
+                "id": "forge-1.18.2-to-forge-1.19.2",
+                "from": "forge@1.18.2",
+                "to": "forge@1.19.2",
+                "rulePacks": ["forge1182-forge1192"],
+                "validationProfile": "forge-1.19.2-wip",
                 "status": "EXPERIMENTAL",
             })
             routes_file.write_text(json.dumps(routes, indent=2) + "\n", encoding="utf-8")
@@ -208,24 +208,24 @@ class UpdateReleaseReadmeTests(unittest.TestCase):
             packs_file = root / "src/main/resources/rules/packs.json"
             packs = json.loads(packs_file.read_text(encoding="utf-8"))
             packs.append({
-                "id": "forge1122-forge1165",
+                "id": "forge1182-forge1192",
                 "revision": 1,
                 "requiresSdkPair": True,
-                "from": "forge@1.12.2",
-                "to": "forge@1.16.5",
+                "from": "forge@1.18.2",
+                "to": "forge@1.19.2",
             })
             packs_file.write_text(json.dumps(packs, indent=2) + "\n", encoding="utf-8")
 
             profiles_file = root / "src/main/resources/platforms/profiles.json"
             profiles = json.loads(profiles_file.read_text(encoding="utf-8"))
             profiles.append({
-                "platform": "forge@1.16.5",
-                "javaRelease": 8,
+                "platform": "forge@1.19.2",
+                "javaRelease": 17,
                 "mappingMode": "official",
-                "loaderVersion": "36.2.42",
-                "gradleVersion": "7.6.4",
+                "loaderVersion": "43.4.0",
+                "gradleVersion": "8.8",
                 "buildPlugin": "net.minecraftforge.gradle",
-                "buildPluginVersion": "5.1.+",
+                "buildPluginVersion": "6.0.+",
             })
             profiles_file.write_text(json.dumps(profiles, indent=2) + "\n", encoding="utf-8")
 
@@ -272,7 +272,7 @@ class UpdateReleaseReadmeTests(unittest.TestCase):
             self.assertEqual(sync_main(["--root", str(root), "--check"]), 0)
 
             exported = json.loads((root / "docs/migrations.json").read_bytes())
-            self.assertIn("forge@1.16.5", [r["to"] for r in exported])
+            self.assertIn("forge@1.19.2", [r["to"] for r in exported])
             self.assertEqual(json.loads((root / "docs/profiles.json").read_bytes()), profiles)
             self.assertEqual(json.loads((root / "docs/packs.json").read_bytes()), packs)
             synced_readme = (root / "README.md").read_text(encoding="utf-8")
@@ -285,8 +285,8 @@ class UpdateReleaseReadmeTests(unittest.TestCase):
             expected_count = initial_count + 1
             self.assertIn("[Download v0.6.0]", synced_readme)
             self.assertIn(f"[Tested Mods ({expected_count})](docs/tested-mods.json)", synced_readme)
-            self.assertIn("| **Forge `1.12.2` -> Forge `1.16.5`** | Experimental |", synced_readme)
-            self.assertIn("--from forge@1.12.2 --to forge@1.16.5 --experimental --offline --sdk-lock ./sdk.json", synced_readme)
+            self.assertIn("| **Forge `1.18.2` -> Forge `1.19.2`** | Experimental |", synced_readme)
+            self.assertIn("--from forge@1.18.2 --to forge@1.19.2 --experimental --offline --sdk-lock ./sdk.json", synced_readme)
             self.assertIn("1 upstream, 2 two-hop, 9 prepared", synced_readme)
             self.assertIn(f"View all {expected_count} projects in alphabetical order", synced_readme)
             listing = synced_readme.split("| Original project | Routes tested |", 1)[1].split("</details>", 1)[0]
@@ -300,16 +300,16 @@ class UpdateReleaseReadmeTests(unittest.TestCase):
             self.assertNotIn("| Downloads |", synced_readme)
             # ARCHITECTURE.md picks up new backend, profile, route, and SDK-lock requirement automatically.
             self.assertIn("forge-1.12.2-to-forge-1.16.5/", synced_arch)
-            self.assertIn("| `forge@1.16.5` | Java `8` | `official` | `36.2.42` |", synced_arch)
-            self.assertIn("| `forge@1.12.2` | `forge@1.16.5` | `EXPERIMENTAL` | `forge1122-forge1165` |", synced_arch)
+            self.assertIn("| `forge@1.19.2` | Java `17` | `official` | `43.4.0` |", synced_arch)
+            self.assertIn("| `forge@1.18.2` | `forge@1.19.2` | `EXPERIMENTAL` | `forge1182-forge1192` |", synced_arch)
             # BENCHMARKING.md reflects all targets from real-mods.tsv.
             self.assertIn("| StarMeowCraft | `git` |", synced_bench)
             self.assertIn("| Create | `snapshot` |", synced_bench)
             self.assertIn("| WorldEdit | `prepared-worldedit` |", synced_bench)
             # SDK-locked route appears in SKILL.md and in example workflow comment (not zero-install options).
-            self.assertIn("`forge@1.12.2` | `forge@1.16.5`", synced_skill)
-            self.assertIn("forge@1.12.2 -> forge@1.16.5", synced_workflow)
-            self.assertNotIn("- forge@1.16.5", synced_workflow)
+            self.assertIn("`forge@1.18.2` | `forge@1.19.2`", synced_skill)
+            self.assertIn("forge@1.18.2 -> forge@1.19.2", synced_workflow)
+            self.assertNotIn("- forge@1.19.2", synced_workflow)
 
     def test_rendered_live_docs_cover_all_routes_and_respect_doc_wording_policy(self):
         ctx = load_context(REPO_ROOT, "v0.5.8")

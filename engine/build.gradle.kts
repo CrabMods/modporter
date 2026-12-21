@@ -16,6 +16,9 @@ kotlin {
         kotlin.exclude("com/modporter/cli/**")
     }
 }
+sourceSets.named("main") {
+    java.srcDir(rootProject.file("src/main/java"))
+}
 val registry = layout.buildDirectory.dir("generated/registry")
 val generateRegistry by tasks.registering(Exec::class) {
     workingDir(rootProject.projectDir)

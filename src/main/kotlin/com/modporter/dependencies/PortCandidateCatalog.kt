@@ -21,7 +21,8 @@ data class PortCandidate(
     val validationReceipt: String,
     val validationReceiptSha256: String,
     val producer: String = "ModPorter",
-    val transitive: Boolean = true
+    val transitive: Boolean = true,
+    val mavenRepositories: List<String> = emptyList(),
 )
 
 @Serializable

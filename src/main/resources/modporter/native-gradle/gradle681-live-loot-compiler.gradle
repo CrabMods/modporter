@@ -1,0 +1,75 @@
+import java.security.MessageDigest
+import java.nio.file.Files
+import java.nio.file.StandardOpenOption
+import javax.tools.ToolProvider
+import org.gradle.api.tasks.compile.JavaCompile
+
+// Ran only by the authenticated host; this is not an isolation boundary against project Groovy.
+gradle.projectsEvaluated {
+    def p=gradle.rootProject
+    p.tasks.register('modporterObserveNativeLootCompiler') {
+        doLast {
+            assert p.plugins.hasPlugin('net.minecraftforge.gradle')
+            assert p.plugins.hasPlugin('java')
+            def root=p.rootDir.canonicalFile
+            def run=new File(System.getProperty('modporter.owned.loot.run')).canonicalFile
+            def nonce=System.getProperty('modporter.owned.loot.nonce')
+            assert nonce ==~ /[a-f0-9]{64}/ && run.isDirectory() && p.gradle.gradleVersion=='6.8.1'
+            assert System.getProperty('java.specification.version')=='1.8'
+            def at=p.file('src/main/resources/META-INF/accesstransformer.cfg').canonicalFile
+            def container=p.extensions.getByName('minecraft')
+            assert container.mappings=='snapshot_20210309-1.16.5'
+            assert container.accessTransformers.collect{it.canonicalFile}==[at]
+            assert p.tasks.named('processResources').get().source.files.count{it.canonicalFile==at}==1
+            def packaged=p.file('build/resources/main/META-INF/accesstransformer.cfg').canonicalFile
+            def compile=p.tasks.named('compileJava',JavaCompile).get()
+            def cp=compile.classpath.files.collect{it.canonicalFile}
+            def artifacts=p.configurations.getByName('compileClasspath').resolvedConfiguration.resolvedArtifacts.toList()
+            def selected=artifacts.findAll { a ->
+                a.moduleVersion.id.group=='net.minecraftforge'&&a.moduleVersion.id.name=='forge'&&a.classifier==null
+            }
+            assert selected.size()==1 && cp.count{it==selected[0].file.canonicalFile}==1
+            def digest={ File file ->
+                def md=MessageDigest.getInstance('SHA-256')
+                file.withInputStream { i ->
+                    byte[] b=new byte[32768]
+                    int n
+                    while((n=i.read(b))>0)md.update(b,0,n)
+                }
+                md.digest().encodeHex().toString()
+            }
+            def resolution=selected[0]
+            def tool=p.buildscript.configurations.classpath.resolvedConfiguration.resolvedArtifacts.findAll{
+                it.moduleVersion.id.group=='net.minecraftforge.gradle'&&it.moduleVersion.id.name=='ForgeGradle'
+            }
+            assert tool.size()==1 && tool[0].moduleVersion.id.version=='4.1.7'
+            def targetId=resolution.moduleVersion.id
+            assert targetId.version=='1.16.5-36.2.42_mapped_snapshot_20210309-1.16.5_at_e99c5f01c1a2c272f490e0fefe9e8ecc9958d9f8'
+            def knownResource='79972c32ae8918189ebb1de8684a4eea56e80cecc6b72d5d4d25f6c58ba82917'
+            assert digest(at)==knownResource && digest(packaged)==knownResource
+            def sealedClasspath=cp.collect { f -> [f,digest(f)] }
+            File source=new File(run,'NativeLootScopeWitness.java')
+            File output=new File(run,'compile')
+            assert source.isFile() && !output.exists() && output.mkdir()
+            def compiler=ToolProvider.systemJavaCompiler
+            assert compiler!=null
+            int code=compiler.run(null,System.out,System.err,'-proc:none','-implicit:none','-classpath',
+                resolution.file.canonicalPath,'-d',output.toString(),source.toString())
+            assert code==0 && cp==compile.classpath.files.collect{it.canonicalFile}
+            assert sealedClasspath.every{it[1]==digest(it[0])}
+            println "MP_LOOT_CURRENT_NAMED_PROJECTION ${resolution.file.canonicalPath}"
+            def clazz=new File(output,'com/modporter/witness/NativeLootScopeWitness.class')
+            def enc={ String value -> Base64.encoder.encodeToString(value.getBytes('UTF-8')) }
+            def rows=["MODPORTER_NATIVE_LOOT_1\t${nonce}",
+                "root\t"+enc(root.toString()),
+                "plugin\t"+enc(tool[0].file.canonicalPath)+"\t"+digest(tool[0].file.canonicalFile),
+                "at\t"+enc(at.toString())+"\t"+digest(at),
+                "packaged\t"+enc(packaged.toString())+"\t"+digest(packaged),
+                ["sdk",targetId.group,targetId.name,targetId.version,enc(resolution.file.canonicalPath)].join('\t'),
+                "source\t"+enc(source.toString())+"\t"+digest(source),
+                "class\t"+enc(clazz.toString())+"\t"+digest(clazz)]
+            sealedClasspath.each { x -> rows.add("cp\t"+enc(x[0].toString())+"\t"+x[1]) }
+            Files.write(new File(run,'physical.tsv').toPath(),(rows.join('\n')+'\n').getBytes('UTF-8'),StandardOpenOption.CREATE_NEW)
+        }
+    }
+}

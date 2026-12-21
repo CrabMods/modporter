@@ -15,6 +15,7 @@ from release_scope import git, version_only
 SCANS = {
     "forge-1.7.10-to-forge-1.8.9": "legacy",
     "forge-1.8.9-to-forge-1.12.2": "forge1122",
+    "forge-1.12.2-to-forge-1.16.5": "forge1165",
     "forge-1.16.5-to-forge-1.18.2": "forge1182",
 }
 

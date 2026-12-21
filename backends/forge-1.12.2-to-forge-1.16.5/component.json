@@ -1,0 +1,69 @@
+{
+  "module": "backend-forge-1122",
+  "api": 1,
+  "version": "1.0.0",
+  "order": 5,
+  "routes": [
+    {
+      "id": "forge-1.12.2-to-forge-1.16.5",
+      "from": "forge@1.12.2",
+      "to": "forge@1.16.5",
+      "rulePacks": [
+        "forge1122-forge1165"
+      ],
+      "validationProfile": "forge-1.16.5-experimental-strict",
+      "status": "EXPERIMENTAL",
+      "note": "Use --experimental and --sdk-lock with named Forge 1.12.2 and 1.16.5 development SDKs and classpaths."
+    }
+  ],
+  "packs": [
+    {
+      "id": "forge1122-forge1165",
+      "revision": 2,
+      "requiresSdkPair": true,
+      "previewOnProjectCopy": true,
+      "from": "forge@1.12.2",
+      "to": "forge@1.16.5"
+    }
+  ],
+  "profiles": [
+    {
+      "platform": "forge@1.12.2",
+      "javaRelease": 8,
+      "mappingMode": "mcp-srg",
+      "loaderVersion": "14.23.5.2860",
+      "gradleVersion": "4.9",
+      "buildPlugin": "net.minecraftforge.gradle",
+      "buildPluginVersion": "3.0.197",
+      "minecraftRange": "[1.12.2]",
+      "resourcePackFormat": 3,
+      "gradleDistributionSha256": "e66e69dce8173dd2004b39ba93586a184628bc6c28461bc771d6835f7f9b0d28"
+    },
+    {
+      "platform": "forge@1.16.5",
+      "javaRelease": 8,
+      "mappingMode": "mcp-srg",
+      "loaderVersion": "36.2.42",
+      "gradleVersion": "6.8.3",
+      "buildPlugin": "net.minecraftforge.gradle",
+      "buildPluginVersion": "4.1.+",
+      "minecraftRange": "[1.16.5]",
+      "dataPackFormat": 6,
+      "resourcePackFormat": 6
+    }
+  ],
+  "providers": {
+    "forge1122-forge1165": "com.modporter.rules.forge1122to1165.Forge1122To1165RulePackProvider"
+  },
+  "smoke": {
+    "forge-1.12.2-to-forge-1.16.5": {
+      "adapter": "component",
+      "runner": "validation/smoke_runner.py"
+    }
+  },
+  "pythonTests": [
+    "test_forge1165_rule_scope.py",
+    "test_forge1165_world.py",
+    "test_strict_artifacts.py"
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "id": "minecraft.rotated-pillar-block",
+  "route": "forge-1.12.2-to-forge-1.16.5",
+  "table": "class-renames.tsv",
+  "kind": "ONE_WAY",
+  "operation": "merge-types",
+  "from": [
+    "net.minecraft.block.BlockLog",
+    "net.minecraft.block.BlockOldLog",
+    "net.minecraft.block.BlockRotatedPillar"
+  ],
+  "to": "net.minecraft.block.RotatedPillarBlock",
+  "requires": [
+    "resolved-owner",
+    "target-sdk"
+  ],
+  "reject": [
+    "ambiguous-target",
+    "missing-target",
+    "shadowed-owner"
+  ]
+}

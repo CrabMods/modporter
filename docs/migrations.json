@@ -22,6 +22,17 @@
     "note": "Use --experimental and --sdk-lock with named 1.8.9 and 1.12.2 Forge development SDKs."
   },
   {
+    "id": "forge-1.12.2-to-forge-1.16.5",
+    "from": "forge@1.12.2",
+    "to": "forge@1.16.5",
+    "rulePacks": [
+      "forge1122-forge1165"
+    ],
+    "validationProfile": "forge-1.16.5-experimental-strict",
+    "status": "EXPERIMENTAL",
+    "note": "Use --experimental and --sdk-lock with named Forge 1.12.2 and 1.16.5 development SDKs and classpaths."
+  },
+  {
     "id": "forge-1.16.5-to-forge-1.18.2",
     "from": "forge@1.16.5",
     "to": "forge@1.18.2",
