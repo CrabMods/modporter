@@ -170,7 +170,7 @@ def route_requires_sdk_lock(route: dict, packs: dict[str, dict] | None = None) -
                 return True
         return False
     return (route.get("from"), route.get("to")) in {
-        ("forge@1.7.10", "forge@1.8.9"), ("forge@1.8.9", "forge@1.12.2"), ("forge@1.16.5", "forge@1.18.2"),
+        ("forge@1.7.10", "forge@1.8.9"), ("forge@1.8.9", "forge@1.12.2"), ("forge@1.12.2", "forge@1.16.5"), ("forge@1.16.5", "forge@1.18.2"),
     }
 
 
@@ -188,7 +188,10 @@ def format_cli_flags(route: dict, packs: dict[str, dict] | None = None) -> str:
     return f"`{' '.join(flags)}`" if flags else "*(default)*"
 
 
-def format_target_stack(profile: dict | None) -> str:
+def format_target_stack(profile: dict | None, route: dict | None = None) -> str:
+    # This backend outputs a newer wrapper and plugin than the shared source profile.
+    if route and route["id"] == "forge-1.12.2-to-forge-1.16.5" and profile:
+        profile = {**profile, "gradleVersion": "8.4", "buildPluginVersion": "[6.0,6.2)"}
     if not profile:
         return "*(profile not listed)*"
     _, loader_label, _ = parse_endpoint(profile["platform"])
@@ -454,6 +457,9 @@ def format_route_coverage_cell(route: dict, ctx: SyncContext, *, link_prefix: st
     count_label = f"**{total}** {'mod' if total == 1 else 'mods'}"
 
     if strict is None:
+        if key == ("forge@1.12.2", "forge@1.16.5"):
+            guide = "forge1165-world-validation.md" if link_prefix else "docs/forge1165-world-validation.md"
+            return f"Pending · [Runtime observations and limitations]({guide}#verification-scope)"
         if total == 0:
             return "Pending strict suite"
         breakdown = format_breakdown(stats)
@@ -609,7 +615,7 @@ def render_routes_section(ctx: SyncContext) -> str:
         status = str(route.get("status", "AVAILABLE")).capitalize()
         if ctx.published_routes is not None and route["id"] not in ctx.published_routes:
             status += " (source only)"
-        target_stack = format_target_stack(ctx.profiles.get(route["to"]))
+        target_stack = format_target_stack(ctx.profiles.get(route["to"]), route)
         flags = format_cli_flags(route, ctx.packs)
         coverage = format_route_coverage_cell(route, ctx)
         lines.append(
@@ -632,6 +638,7 @@ def render_routes_section(ctx: SyncContext) -> str:
 SDK_GUIDES = {
     "forge@1.8.9": "docs/legacy-world-validation.md",
     "forge@1.12.2": "docs/forge1122-world-validation.md",
+    "forge@1.16.5": "docs/forge1165-world-validation.md",
     "forge@1.18.2": "docs/forge1182-world-validation.md",
 }
 
@@ -911,7 +918,7 @@ def render_skill_routes(ctx: SyncContext) -> str:
     ]
     for route in bundled_routes(ctx):
         status = "Available" if str(route.get("status", "AVAILABLE")).upper() == "AVAILABLE" else "Experimental"
-        stack = format_target_stack(ctx.profiles.get(route["to"]))
+        stack = format_target_stack(ctx.profiles.get(route["to"]), route)
         flags = format_cli_flags(route, ctx.packs)
         lines.append(f"| `{route['from']}` | `{route['to']}` | {status} | {stack} | {flags} |")
 

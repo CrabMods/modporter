@@ -18,6 +18,7 @@ PROVIDERS = "src/main/resources/rules/com.modporter.rules.RulePackProvider"
 MODERN = ("forge@1.20.1", "neoforge@1.21.1")
 NEXT = ("neoforge@1.21.1", "neoforge@26.1.2")
 LEGACY = ("forge@1.7.10", "forge@1.8.9")
+FORGE1165 = ("forge@1.12.2", "forge@1.16.5")
 FORGE1182 = ("forge@1.16.5", "forge@1.18.2")
 FORGE1122 = ("forge@1.8.9", "forge@1.12.2")
 
@@ -214,6 +215,47 @@ def verify_paired_suite(suite, producer, release):
         check(suite["totals"][mode] == sum(row["verification"] == mode for row in rows), "Incorrect run count")
 
 
+def verify_forge1165_suite(suite, producer, release):
+    """Validate the bounded Windows probes separately from a full gameplay or log-clean claim."""
+    check(suite["schema"] == "modporter.forge1165-observations.v1" and key(suite) == FORGE1165
+          and suite["release"] == release and suite["routeStatus"] == "EXPERIMENTAL"
+          and suite["status"] == "observations-with-limitations"
+          and suite["producerSha256"] == producer and re.fullmatch("[0-9a-f]{64}", producer),
+          "Unbound Forge 1.16.5 observations")
+    rows = suite["cases"]
+    check(suite["environment"]["os"] == "Windows" and suite["environment"]["forge"] == "36.2.42"
+          and suite["environment"]["java"] == 8, "Wrong Forge environment")
+    roster = {"abyssalcraft", "betweenlands", "chocolatequestrepoured", "concrete", "davincisvessels",
+              "familiarfauna", "geckolib", "lookingglass", "movingworld", "openblocks", "openmodslib", "warpdrive"}
+    check(roster <= {row["id"] for row in rows} and len(rows) == len({row["id"] for row in rows})
+          == len({row["inventorySha256"] for row in rows}), "Incomplete or repeated Forge 1.16.5 cases")
+    for row in rows:
+        expected_version = "1.12.1" if row["id"] == "concrete" else "1.12.2"
+        check(row["sourceMinecraft"] == expected_version and row["limitations"]
+              and row["upstreamUrl"].endswith("/tree/" + row["source"]),
+              "Wrong Forge source pin or missing limitations")
+        hashes = [row[k] for k in ("inventorySha256", "sdkLockSha256", "catalogSha256", "reportSha256",
+                                    "generatedTreeSha256", "buildKey", "conversionKey", "runtimeKey",
+                                    "jarSha256", "testedJar", "testedPayload", "builtPayload",
+                                    "nativeEvidenceSha256", "serverInitialSha256", "serverReopenSha256",
+                                    "clientSha256", "screenshotSha256")]
+        check(all(re.fullmatch("[0-9a-f]{64}", h) for h in hashes + row["dependencyPayloads"])
+              and re.fullmatch("[0-9a-f]{40}", row["source"])
+              and row["verification"] in {"fresh", "reused"}
+              and row["builtPayload"] == row["testedPayload"]
+              and (row["verification"] == "reused" or row["jarSha256"] == row["testedJar"])
+              and row["blocks"] == row["reopenedBlocks"]
+              and row["registeredBlocks"] == row["blocks"] + row["selfCleared"]
+              and all(row[k] >= 0 for k in ("blocks", "selfCleared", "registeredItems", "livingEntities"))
+              and row["clientInputs"] == ["forward", "jump", "sneak", "inventory", "attack", "use"]
+              and all(row["logLines"][level] >= 0 for level in ("WARN", "ERROR")),
+              f"Invalid Forge 1.16.5 observation for {row['id']}")
+    for k in ("blocks", "registeredBlocks", "selfCleared", "registeredItems", "livingEntities"):
+        check(suite["totals"][k] == sum(row[k] for row in rows), f"Incorrect {k}")
+    for mode in ("fresh", "reused"):
+        check(suite["totals"][mode] == sum(row["verification"] == mode for row in rows), "Incorrect run count")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline")
@@ -238,6 +280,10 @@ def main():
         check(args.tag and re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Missing version tag")
         suite = json.loads(Path(f"docs/strict-{args.tag[1:]}.json").read_bytes())
         verify_world_suite(suite, digest, FORGE1122, args.tag)
+    if list(FORGE1165) in scope["affected"]:
+        check(args.tag and re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Missing version tag")
+        suite = json.loads(Path(f"docs/verification-{args.tag[1:]}-forge1165.json").read_bytes())
+        verify_forge1165_suite(suite, digest, args.tag)
     if list(FORGE1182) in scope["affected"]:
         check(args.tag and re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Missing version tag")
         suite = json.loads(Path(f"docs/strict-{args.tag[1:]}-forge1182.json").read_bytes())
