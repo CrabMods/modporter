@@ -46,70 +46,83 @@ unused result path. Its first run needs network access.
 
 ## Verification scope
 
-The [Windows observations](verification-0.5.9-forge1165.json) describe the
-source build at [434793408](https://github.com/CrabMods/modporter/commit/4347934085dd8b79ec7e189f4986c824445133a7).
-The downloadable v0.5.8 package does not include this route.
+We used the [0.5.9 component archive](https://github.com/CrabMods/modporter/releases/tag/v0.5.9)
+to convert a synthetic two-world project and verified the generated tree
+against the standalone producer. The [verification record](verification-0.5.9-forge1165.json)
+binds each run to its inputs, output, dependencies and game evidence.
 
-### Custom dimensions
+### World and client checks
 
-Use a disposable world. The bridge maps the three vanilla dimension IDs.
-A nullable lookup of an unloaded world returns `null`. A direct request for
-an unmapped ID fails before accessing a world. Legacy custom providers,
-their chunk generators and separate saves still require native implementations.
-Do not test on a live save.
+We ran twelve unchanged projects on Windows. Eleven use 1.12.2. Concrete,
+a 1.12.1 prerequisite, is included once. We used the converted dependencies
+from the same producer, in their recorded order. Each project received
+a fresh server, a restart from its saved world, and a separate client.
 
-### What was checked
+| Observation | Result |
+| --- | ---: |
+| Registered blocks | 1,198 |
+| Placements observed again after restart | 1,191 |
+| Blocks that cleared themselves | 7 |
+| Registered items | 2,143 |
+| Living entities observed | 148 |
+| Client input actions | 72 |
 
-We tested eleven 1.12.2 inputs and Concrete, a 1.12.1 prerequisite.
-All twelve used fresh game sessions. The dedicated server placed blocks, saved and reopened the same world.
-Of 1,198 registered block IDs, 1,191 placements persisted and 7 cleared
-themselves. The probes recorded 148 living entities and 2,143 item registrations.
-A separate client checked models, dispatched six inputs per project and saved
-a screenshot. When a block item was available, the probe prepared a stone
-support and an empty target, used the item and checked the resulting block.
-Libraries without blocks have loading coverage only.
+The client checked renderer and model availability and dispatched forward,
+jump, sneak, inventory, attack and use. When the project had a block item,
+we used it against a stone support with an empty target. A library with no
+blocks has loading coverage only. Registration counts do not measure behavior.
 
-Each run used isolated game directories and per-input ForgeGradle coordinates.
-The launcher checked the mapped mod descriptors before startup. The checks
-cover selected interactions. They do not establish complete gameplay or full
-Strict acceptance.
+| Earlier defect | Result in the tested scenarios |
+| --- | --- |
+| OpenBlocks | No recipe parsing or block entity load errors |
+| The Betweenlands | 246 generated sprites, no missing texture, recipe or loot table errors |
+| WarpDrive | No invalid item metadata errors |
+| LookingGlass and Davinci’s Vessels | No lifecycle callback failures |
+| Chocolate Quest Repoured | Tracking packets now require a server entity. The sampled client run completed. |
 
-### Log review
+### Custom worlds
 
-The counts below refer to matching error lines across the initial server,
-reopened server and client logs. The initial audit used the logs for the
-linked baseline. A single defect can produce multiple lines.
+Legacy registrations with explicit provider classes now construct native
+server worlds. Unmapped direct access fails before world lookup. A nullable
+lookup of a world that is not loaded returns `null`. The three vanilla IDs
+keep their native meanings.
 
-| Check | [Baseline](https://github.com/CrabMods/modporter/blob/dcda1330db2ed2c5e62e1d27a5be5ae40eebcf84/docs/verification-0.5.9-forge1165.json) | Current source build |
-| --- | ---: | ---: |
-| OpenBlocks recipe parsing | 9 | 0 |
-| The Betweenlands missing textures | 300 | 0 |
-| WarpDrive invalid metadata | 57 | 0 |
-| LookingGlass preinitialization failures | 2 | 0 |
+The [isolation fixture](../backends/forge-1.12.2-to-forge-1.16.5/validation/DimensionProbe.java)
+registers provider type 31 for dimensions 37 and 38. At the same non-zero
+chunk coordinates, one dimension generates gold and the other diamond.
+The test writes distinct blocks above those markers, reopens the save
+and verifies both values and the unchanged overworld control. It checks
+separate region files under `dimensions/migrationprobe/legacy/`.
+Use `--dimension-fixture` on the smoke runner to build this input.
+Run the resulting JAR with the paired world harness and mod ID
+`migrationprobe` to check both launches.
 
-The Betweenlands registered 246 generated sprites. Its custom dimension
-remains unavailable. Recipe and loot table processing still produced errors.
-OpenBlocks also logged block entity and texture errors. Davinci’s Vessels reported a
-configuration initialization error with both the catalog dependencies
-and the newly built dependencies. A prior Chocolate Quest Repoured run
-crashed during client-side entity tracking. The latest runs completed,
-but the crash has no verified fix.
+### Mystcraft
 
-We also reran MovingWorld, Davinci’s Vessels, OpenBlocks and Chocolate
-Quest Repoured with dependencies built by the same tool. Those four
-sessions are recorded separately and do not increase the project count.
+We kept this input outside the twelve-project totals.
 
-### Mystcraft inputs
+- The original source at `9bc8ddc` fails compilation with 24 errors including
+  a duplicate field and undeclared variables. No native run is attributed
+  to that source.
+- A separate input restored the author's earlier enum, state and page-provider
+  definitions and corrected local state references. Seven input files changed.
+  The report includes the source revision, reference commits and patch digest.
+- The prepared build loaded with LookingGlass, created the custom profiling
+  world at ID `-2147483648`, populated 12 chunks on the first run
+  and 22 after reopening. The client rendered 91 banner layers and
+  91 shield layers. This sample does not establish that the full in-game
+  profiling campaign completed.
 
-* **Unchanged source** at `9bc8ddc` failed compilation with 24 errors.
-  The earlier run with 27 errors remains in the evidence history. No game
-  session is attributed to the unchanged input.
-* **Prepared source** restored parts of the author's earlier enum, block state
-  and GUI contracts and corrected local state references in seven files.
-  The build succeeded. The dedicated server stopped when the profiler
-  requested an unmapped dimension (`-2147483648`). There is no reopen or
-  client result for this input.
+### Limits
 
-Neither Mystcraft input contributes to the successful totals. The report
-records source and patch hashes separately. No third-party builds, worlds,
-source archives or SDKs are distributed.
+The route is experimental. Use disposable worlds. Travel between dimensions
+with remote clients, every individual feature, complete rendering parity
+and migration of existing player saves remain unverified.
+
+The report counts log lines separately from test outcomes. The dedicated
+flat-world setup logs a registry-operations diagnostic. Chocolate Quest
+Repoured requests three default directories absent from the original
+resource tree. WarpDrive logs an asteroid structure group and block
+resistance blacklist entries. Review those settings before testing related
+features. The suite does not claim a warning-free game or full Strict
+acceptance. No third-party inputs or outputs are included in the download.

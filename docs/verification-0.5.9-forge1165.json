@@ -5,32 +5,21 @@
   "to": "forge@1.16.5",
   "routeStatus": "EXPERIMENTAL",
   "status": "observations-with-limitations",
-  "producerSha256": "9bfeacc41b2d930f95cb9088ebf90d9da49ef62fc80fbefe3b0861bb2e065094",
+  "producerSha256": "9ea13233f7ae04b29aba940be538e0bcd90e8b829f356ff087f1775b104261ff",
+  "sourceCommit": "5e294882c6c723c2bff2887102c4cbb6b3912e8c",
   "environment": {
     "os": "Windows",
     "forge": "36.2.42",
     "mappings": "snapshot_20210309-1.16.5",
     "java": 8
   },
-  "coverage": "Eleven 1.12.2 projects and one 1.12.1 prerequisite. All twelve used fresh server, reopen and client probes with the catalog runtime dependencies. Diagnostics count log lines across these three runs. Full Strict and gameplay acceptance remain open.",
-  "unresolved": [
-    "Custom dimensions, providers and isolated generation, including the prepared Mystcraft profiler",
-    "The Betweenlands recipe and loot errors",
-    "Block entity, missing texture, loot and rendering diagnostics across other projects",
-    "An initialization failure in Davinci\u2019s Vessels with both catalog and newly built dependencies",
-    "A client-side animation tracking crash on a prior Chocolate Quest Repoured run"
-  ],
-  "excluded": [
-    {
-      "id": "mystcraft",
-      "source": "9bc8ddc061845df0cd5ea47f4fdef773cff786ae",
-      "inputKind": "unchanged-upstream",
-      "inventorySha256": "4c50f07c88c72f1261ad2b412a522f88e82324189fb66ba0f3e218c6ff816226",
-      "conversionKey": "23e85f6dd8ffd228f264ad433d1a9bdd64a2d9d126fe763622016f0ffa73bb72",
-      "reportSha256": "8f8b33e7647ae3ca8fad5de4ba5299fb5795cbb52880c34df0f28f6bfc3d50b2",
-      "buildLogSha256": "29524ab92a5fb73a80bf6357313ddee9b1b36f92a9c3bad0deeca55ddae44ea0",
-      "reason": "The unchanged input failed compileJava with 24 errors, including duplicate declarations and undefined variables. No runtime result."
-    }
+  "coverage": "Eleven unmodified 1.12.2 inputs and one unmodified 1.12.1 prerequisite. The separately prepared input and the synthetic isolation fixture are outside these totals. Windows world and client checks only. Counts represent observed log lines and registrations. Not full Strict acceptance.",
+  "excluded": [],
+  "unresolved": [],
+  "limitations": [
+    "Original Mystcraft source fails compilation. Only the separately prepared input passed.",
+    "Some upstream assets, optional integrations, engine configuration and world-generation diagnostics remain. See individual results.",
+    "No production save, cross-client dimension transfer or full gameplay validation."
   ],
   "totals": {
     "registeredBlocks": 1198,
@@ -49,21 +38,21 @@
       "inventorySha256": "028d391f254466e1213312d5674a9b80fce44cbbb665b5bdb8e66e096791675e",
       "sdkLockSha256": "dcfcc68d7e4cf72e39590cb81a88f79c623fd7754306923fb11de177ab1f233f",
       "catalogSha256": "21dee9099514ba570adad767856516e70dd6e0ea1ee547d2cc0d7498a02c4f5d",
-      "conversionKey": "4939d7ad1ad1b6a32f140625be4962ab08f56c82851ee412d5658c4d175bac2b",
-      "reportSha256": "72d4d41378a72c479eabf1db93570eb432662f83fe6344597421c728c61d8e81",
-      "generatedTreeSha256": "a13edfab2de861990c7b143812176e20adf9ca533363e3df0fa639e30b0c11a2",
-      "buildKey": "7e0232011459ff73e4f191104d9ba9b982ddab022b0929793acfd54b16bf22ab",
-      "jarSha256": "c6d3a2383ebcc9f20add203186a1d4ed714978b733a3b5ea1f5baedbe82e878c",
-      "builtPayload": "57ff792ce11ce8e52935731ec4c73f6f2fa061daf363630ec8025c010c88196f",
-      "testedJar": "c6d3a2383ebcc9f20add203186a1d4ed714978b733a3b5ea1f5baedbe82e878c",
-      "testedPayload": "57ff792ce11ce8e52935731ec4c73f6f2fa061daf363630ec8025c010c88196f",
+      "conversionKey": "dd4eca2353e59368e580a0a6611090cf923f41e113ca22f2c67a7cb68a901b14",
+      "reportSha256": "e8e12587224f0c1b2cb10cea69ea57406c0fa1273bb1c7155444f5af8ab5e79f",
+      "generatedTreeSha256": "b182483d1b01abab8a4514c48ccddda758b2acbe819deb159c6b754159e0db15",
+      "buildKey": "5c5839adabaacd592471d251ea8eead713d9968962b359f79eceaa232c35b970",
+      "jarSha256": "f6bb80b91999a178b19f8e43e8f3b6f294287bc18fcf8098ba19b400a77badf8",
+      "builtPayload": "e4f5a47027cb7080ec315a31e452d0f1defedd8672da84cc3e168371f509963e",
+      "testedJar": "f6bb80b91999a178b19f8e43e8f3b6f294287bc18fcf8098ba19b400a77badf8",
+      "testedPayload": "e4f5a47027cb7080ec315a31e452d0f1defedd8672da84cc3e168371f509963e",
       "dependencyPayloads": [],
-      "runtimeKey": "db459f5364b63b42117b7a1e801983d1f05c0155391f92d599485c79aa4d4f10",
-      "nativeEvidenceSha256": "bca75f53212512bacf8011d7098cbcb6f2fe2dd92a814b2445e0f6696a25f2b5",
-      "clientSha256": "28a98cf236bb975f5fe9defd9a35d06a975af504b42e8964b4be8e5e042049bd",
-      "serverInitialSha256": "e20cb1c519156b7b60eb84b6caefda4008b6319840adcf4d7281a3a9765cc82a",
-      "serverReopenSha256": "286f5d20505049e2035fe02a9e07af05f769eeb88ba1ec4cad1ca6d8540c11c4",
-      "screenshotSha256": "286d09ad14cc3b601e26fc5a9bc15497aa7c5c2ffc97651c2dc4624f9685a8f1",
+      "runtimeKey": "5d13e57a146c2b62da371b601a2b1ce5b3704cdfe0bfa490a20f7f80225f34bd",
+      "nativeEvidenceSha256": "fb96e2d5e1c3b2d58d8a7bb0dea548fc55815de0c186a1641433c95b583858ef",
+      "clientSha256": "22de7b7883bf444e7fade1993b1dd4f03bc7543877b125d8a591e93a0c5e3a37",
+      "serverInitialSha256": "26e09fb0080c2ae6cb9112af0ae79b28a1b789b48c61aa2f9776be299b397f8b",
+      "serverReopenSha256": "13b482e49b6cbb176c0ff3e9dc14ccca7f5af8cd28a91f3c33e4015e2a6eda0b",
+      "screenshotSha256": "c3bc3cf931c819093dea5e41fce0ba239f36d0be4fa84638a245b1dbfab3ae12",
       "blocks": 278,
       "reopenedBlocks": 278,
       "registeredBlocks": 278,
@@ -80,21 +69,23 @@
       ],
       "verification": "fresh",
       "logLines": {
-        "ERROR": 12,
-        "WARN": 2452
+        "ERROR": 2,
+        "WARN": 2478
       },
       "name": "AbyssalCraft",
       "sourceMinecraft": "1.12.2",
-      "limitations": "Texture and class parsing diagnostics.",
+      "limitations": "Loading, block placement and renderer checks. No full dimension or boss behavior test.",
       "upstreamUrl": "https://github.com/Shinoow/AbyssalCraft/tree/8a4b1d22beeba5a3517132b6f3799f00f1914de3",
       "diagnostics": {
         "recipe": 0,
-        "texture": 9,
+        "texture": 0,
         "metadata": 0,
         "loot": 0,
         "lifecycle": 0,
-        "blockEntity": 0
-      }
+        "blockEntity": 0,
+        "fatal": 0
+      },
+      "producerSha256": "9ea13233f7ae04b29aba940be538e0bcd90e8b829f356ff087f1775b104261ff"
     },
     {
       "id": "betweenlands",
@@ -103,21 +94,21 @@
       "inventorySha256": "ac1900935c77e03c01576d70c37cde74794c728be867e2a8dd09b6549c0443f7",
       "sdkLockSha256": "dcfcc68d7e4cf72e39590cb81a88f79c623fd7754306923fb11de177ab1f233f",
       "catalogSha256": "21dee9099514ba570adad767856516e70dd6e0ea1ee547d2cc0d7498a02c4f5d",
-      "conversionKey": "65a86fa5fe45ef357f80d6ba89f41696fab6bb509ad8cfb1114b2f2ab21badfe",
-      "reportSha256": "75a93e43de102069c61105a706ccbedc8851756520ddfe0b448c2280af4d0353",
-      "generatedTreeSha256": "6463572106cbc233f45ee0e0e14fd619ec0d1de303921693a578c5b092d375fd",
-      "buildKey": "a3a4c7fcf4f9e81ba6656185d73d7a8fb4139d454f3afc89fcbbf351a576279f",
-      "jarSha256": "81e47895535a11f653ec51a16dbbe05b80f3a21d07b048531c46cd7373b2397f",
-      "builtPayload": "165afb6b9d2c94f1883d1cdcbf811390f9b83c9f67077976c4c0caf09570d951",
-      "testedJar": "81e47895535a11f653ec51a16dbbe05b80f3a21d07b048531c46cd7373b2397f",
-      "testedPayload": "165afb6b9d2c94f1883d1cdcbf811390f9b83c9f67077976c4c0caf09570d951",
+      "conversionKey": "0adc63fbf81716bf6e4a6687b3b07d3f3629cb48ddb61fa83898ffbca7f50ff3",
+      "reportSha256": "1157903e872e14a6abeb19d884975adf04dd1dc85894523c3f48efc277ef6c34",
+      "generatedTreeSha256": "0f24cd55bbb2993eca44fcfb58a65dc5625b3477be5fc57d7fa6e71b8792eba4",
+      "buildKey": "c398bee65d81f54a401ed5ad993c7aa40096eb0b49e28715390bf9d0c1980996",
+      "jarSha256": "7b9bccf05da61d81623ad9fa3a90abadc45cd40ee8c6a28b0ad86c31eaf10142",
+      "builtPayload": "143130c98c07d158fcf53fe7eab39da8230f3831250309693f7580f69d05441f",
+      "testedJar": "7b9bccf05da61d81623ad9fa3a90abadc45cd40ee8c6a28b0ad86c31eaf10142",
+      "testedPayload": "143130c98c07d158fcf53fe7eab39da8230f3831250309693f7580f69d05441f",
       "dependencyPayloads": [],
-      "runtimeKey": "d86301bd93c7a8c686b5eb456ff0020f1a8139194a2cd2b2935a98782237ccf5",
-      "nativeEvidenceSha256": "fb2f160f09cbca3dbaeb1947fb239308db6a7374a82b15ded08a6919dfd040a7",
-      "clientSha256": "c42e1f0dcc780326577f4c7372090613be92e7225750a92445402f94f4929000",
-      "serverInitialSha256": "566d6f0d22c0ea4671ccc0ccbb4bbbe356f72c2453d24fbbe7ff6e9b40f63d63",
-      "serverReopenSha256": "73a75741a2e4bea2026a680423b167bed47c589bb5cc086f81516468d3b865df",
-      "screenshotSha256": "b156b7435dcb5cdfe4c3502a3b82a75d9458beab52c6ac45d67ee13abba5b209",
+      "runtimeKey": "8195960090183207a602311ad8a2b49a795d090208f670fa49fbe6d075c2232a",
+      "nativeEvidenceSha256": "72afe41bca458acdc0ba0e1593c29a522d1c0ec8981e5ddb2d420e26bfd9392e",
+      "clientSha256": "e1b6176860f3b0fef7dcc9619b566334435a74093a1a4adfe2c2b4da3f5aaf32",
+      "serverInitialSha256": "1b57866e18b2d52087c90d9a05ebdb317031022fdd0a1bcfdeaa144b8782277b",
+      "serverReopenSha256": "499ff968d0bfd330b76a10441f2a97357eb8d63f1dbb3274ab878456708bd6e5",
+      "screenshotSha256": "e0de7063183585fee0469beb3eff4dc2c945460e8043351b73a114d67d219e62",
       "blocks": 575,
       "reopenedBlocks": 575,
       "registeredBlocks": 581,
@@ -134,21 +125,24 @@
       ],
       "verification": "fresh",
       "logLines": {
-        "ERROR": 335,
-        "WARN": 381
+        "ERROR": 2,
+        "WARN": 382
       },
       "name": "The Betweenlands",
       "sourceMinecraft": "1.12.2",
-      "limitations": "Custom dimensions unavailable. Recipe, loot, blockstate and rendering diagnostics remain.",
+      "limitations": "Legacy provider declarations and procedural sprites loaded. Dedicated dimension travel and complete gameplay remain untested.",
       "upstreamUrl": "https://github.com/Angry-Pixel/The-Betweenlands/tree/eafac1c217cdf304d477b025708e0dadf82b6953",
       "diagnostics": {
-        "recipe": 12,
+        "recipe": 0,
         "texture": 0,
         "metadata": 0,
-        "loot": 318,
+        "loot": 0,
         "lifecycle": 0,
-        "blockEntity": 0
-      }
+        "blockEntity": 0,
+        "fatal": 0
+      },
+      "producerSha256": "9ea13233f7ae04b29aba940be538e0bcd90e8b829f356ff087f1775b104261ff",
+      "generatedSprites": 246
     },
     {
       "id": "chocolatequestrepoured",
@@ -157,23 +151,23 @@
       "inventorySha256": "b672a430125275a99ccca45bebc0654bba104f5a8cd459bc54a9c6e976996e9e",
       "sdkLockSha256": "dcfcc68d7e4cf72e39590cb81a88f79c623fd7754306923fb11de177ab1f233f",
       "catalogSha256": "21dee9099514ba570adad767856516e70dd6e0ea1ee547d2cc0d7498a02c4f5d",
-      "conversionKey": "cc7f4a9b6f97e922f9460fd3f5a16e32c192c3e17874a42198955b6d7772e15c",
-      "reportSha256": "68f74ec507ed00e2f428d7f1722a6a37481470940f4c538d09a222d1d9d29649",
-      "generatedTreeSha256": "73b9750df259825bdf2677d61e5dcdd086e885862d6f540b9b3d79f4a802c89a",
-      "buildKey": "033da6ffb332c1aea451708f9fd64f02b5772bacb7e8576b5080ddf0980e6859",
-      "jarSha256": "6d287a633179c3ef7beb839d222e41b253b91a6ceee0c1a6005e18a4e4ce221e",
-      "builtPayload": "53ce1615a25fc10c050c0fb76ac058064300cad382bef694d17fa16ce0279581",
-      "testedJar": "6d287a633179c3ef7beb839d222e41b253b91a6ceee0c1a6005e18a4e4ce221e",
-      "testedPayload": "53ce1615a25fc10c050c0fb76ac058064300cad382bef694d17fa16ce0279581",
+      "conversionKey": "70c6387a38376905ee037f0e27ed1d3424a5546d3bc8669f6903a6f3dc81d8f4",
+      "reportSha256": "c371f5170832772264c11ee6105dceaf022929cf96689813fd285f2ba14c115f",
+      "generatedTreeSha256": "9948739561a7905c55541200336d1b1b63408d3b708ef852a135d1a4ee19ccf4",
+      "buildKey": "a3252dc16ea073a7dc86478fdc7a18edeaa946eb1d1b82bd0c5c9d8b6fae82a2",
+      "jarSha256": "9c7394da265e94cfb21fe2ccf82035c4184ba083a3c1adf9388b04c85f1654e4",
+      "builtPayload": "9a06a00aeec5d4822e08a7592a1b3a33c166466f3e4c335fbd71a77e0b32a01c",
+      "testedJar": "9c7394da265e94cfb21fe2ccf82035c4184ba083a3c1adf9388b04c85f1654e4",
+      "testedPayload": "9a06a00aeec5d4822e08a7592a1b3a33c166466f3e4c335fbd71a77e0b32a01c",
       "dependencyPayloads": [
-        "011e93cf350244db83896e1d5847a67c585a7e7150986b31a780ab56f279fd40"
+        "9ddfb2b81303458443e69094ea28e4e4874a91ba1040ca337a1f6672ed944523"
       ],
-      "runtimeKey": "1b9bb13553249c89c7d2666f1cd5bdfcfb242b5c5451fbe62894657e28cb1daa",
-      "nativeEvidenceSha256": "4b48a6dae4fb88100a4013338b2a7fedf82aca726cfe312564e10c224afc4680",
-      "clientSha256": "8ce151c1c16ca420c9726c1e116acf19ba049853d188beb7f5aec5e649b45d0c",
-      "serverInitialSha256": "0990f49eaac6e9d52ef68d7434c82d00655de0413d407b8e8c10c410c9c4c156",
-      "serverReopenSha256": "b6752a636a506cc390a82f2d03f71afb388eeaf21368085d63633047c56c395b",
-      "screenshotSha256": "a0ff497ef8f1261ef4522ebee24ef9e108a2fbc22ee301dcb8fd9479715ebc97",
+      "runtimeKey": "be8e09a0d862feef8c198aa2e1e4c057ab442aca772cd4b4ede0d14c291c5842",
+      "nativeEvidenceSha256": "fac9afabf63b2e3079bc7ef01c3cb99314d008a42c2eb99cf2da1dcd14dd78d9",
+      "clientSha256": "28d5ffde3f8036937d31c67e15c833aa68c4f73d2aa723fccc53b386f9ba2e2a",
+      "serverInitialSha256": "12592dfb71c1ac3d5725f463b4167e632077ef5437e1baae9b68a92a8e7e174b",
+      "serverReopenSha256": "03fe8540babc0283419162c14d4f2e53617fcbcdfebc176c7c082723586ee440",
+      "screenshotSha256": "6de0f2ed5fb97fdfb44552cd33dfa75b9b208bcb1672a99c88dbfb002493effe",
       "blocks": 85,
       "reopenedBlocks": 85,
       "registeredBlocks": 85,
@@ -190,21 +184,23 @@
       ],
       "verification": "fresh",
       "logLines": {
-        "ERROR": 34,
-        "WARN": 344
+        "ERROR": 11,
+        "WARN": 342
       },
       "name": "Chocolate Quest Repoured",
       "sourceMinecraft": "1.12.2",
-      "limitations": "Missing textures and loot errors. An earlier client run crashed in client-side entity tracking. The completed client probe does not establish stability.",
+      "limitations": "The client tracking crash was addressed. The original default resource tree lacks three directories requested by its config copier.",
       "upstreamUrl": "https://github.com/TeamChocoQuest/ChocolateQuestRepoured/tree/014a90223aae6e3ad0777899a823a7f14b2fe457",
       "diagnostics": {
         "recipe": 0,
-        "texture": 14,
+        "texture": 0,
         "metadata": 0,
-        "loot": 9,
+        "loot": 0,
         "lifecycle": 0,
-        "blockEntity": 0
-      }
+        "blockEntity": 0,
+        "fatal": 0
+      },
+      "producerSha256": "9ea13233f7ae04b29aba940be538e0bcd90e8b829f356ff087f1775b104261ff"
     },
     {
       "id": "concrete",
@@ -213,21 +209,21 @@
       "inventorySha256": "0c6beb7ca30c8cadd27699fd0fb665e5501bc163142f677d3e4ac13378a31cd4",
       "sdkLockSha256": "dcfcc68d7e4cf72e39590cb81a88f79c623fd7754306923fb11de177ab1f233f",
       "catalogSha256": "21dee9099514ba570adad767856516e70dd6e0ea1ee547d2cc0d7498a02c4f5d",
-      "conversionKey": "2c5b0e4b27983780c1ffc2d93bbb1e9a5f6a41f10745205b3fd6b773fb12c1ee",
+      "conversionKey": "4da029b0c57b95f9f64fb8156582980a14bd7f0d19fbe7d3aa70b77cd40a2c64",
       "reportSha256": "f307a25bd2e5678ba31a6913525f0baa4bbdad8cf078b2dde2090e575b42b4cb",
-      "generatedTreeSha256": "669cba34a35c8344abf87baa4e6bb57f4c3624454772796553e5f67e68421195",
-      "buildKey": "70fecb027535af2e0e3238d4937e9c2e41c6d61affe0865080043e740c803fb4",
-      "jarSha256": "8e70fc2b7b8e616af072699328bb1da1a6c197d53fa05e1989ec9d6f33efcdc8",
-      "builtPayload": "7e04d7c6ae1e55d140885ec591f9e65e39ea9e3ea18587b9de4cc66e8f81a50e",
-      "testedJar": "8e70fc2b7b8e616af072699328bb1da1a6c197d53fa05e1989ec9d6f33efcdc8",
-      "testedPayload": "7e04d7c6ae1e55d140885ec591f9e65e39ea9e3ea18587b9de4cc66e8f81a50e",
+      "generatedTreeSha256": "7361467c254588e9e73e00f12513c4fda51b2a491b4242a8080ae19fa87f5552",
+      "buildKey": "4b39e51742793b0dd96de06857ab4f30aa7895c8d40d76ad9a3a68797c165754",
+      "jarSha256": "df85166e228a1587d932678c5f4b0471c66d9a420229e50138ed46775d8257e4",
+      "builtPayload": "b4b26f7ee91b177589b6f8bf8e5ed3a992d3163654612367b5236bdbc43aa303",
+      "testedJar": "df85166e228a1587d932678c5f4b0471c66d9a420229e50138ed46775d8257e4",
+      "testedPayload": "b4b26f7ee91b177589b6f8bf8e5ed3a992d3163654612367b5236bdbc43aa303",
       "dependencyPayloads": [],
-      "runtimeKey": "d192bccb4f889b6b91a771aefc251392c958c49f68701c4f16e279dfda59b70a",
-      "nativeEvidenceSha256": "34bf4499192fbdaeee533b7048422eff932f62f8bf890fce03e855956bfdfc82",
-      "clientSha256": "01b25136d85bd6b1f7c1156270a77a5eb4b9c88f4c90f5363792d05959ff26db",
+      "runtimeKey": "1dcb63eda6d7de0c9c5968aaf5c290baa8acf25ffc0f6d58275d2e587d0ac969",
+      "nativeEvidenceSha256": "b7c71b8bde2f6068d3050a3911899252590323938a3e0e565276f44ce68a7120",
+      "clientSha256": "076290af65e4eeece629db10e3fb18c12e3d32fa600e0fe98754e98ed1073556",
       "serverInitialSha256": "07bd12731209bff5ab27824fade9764964927afe3d52852bd84fdc534ff142d6",
       "serverReopenSha256": "76a255571cffeeba7e10c07ca558d84d4bd6b4dae7be615057d51b4cf99d831f",
-      "screenshotSha256": "6945e58f5fbffff1831c9cf086f6d51dbc19fe1c224ebe7612e850e3d9bb7ed8",
+      "screenshotSha256": "53204dd33f239eee7caa6aef4e883f175dd6086dd57748fcd76cb17de90202ce",
       "blocks": 0,
       "reopenedBlocks": 0,
       "registeredBlocks": 0,
@@ -257,8 +253,10 @@
         "metadata": 0,
         "loot": 0,
         "lifecycle": 0,
-        "blockEntity": 0
-      }
+        "blockEntity": 0,
+        "fatal": 0
+      },
+      "producerSha256": "9ea13233f7ae04b29aba940be538e0bcd90e8b829f356ff087f1775b104261ff"
     },
     {
       "id": "davincisvessels",
@@ -267,24 +265,24 @@
       "inventorySha256": "42ce109045075763d1e66ad7da2740890b6da361b821e7c32a25073cbfed94cd",
       "sdkLockSha256": "dcfcc68d7e4cf72e39590cb81a88f79c623fd7754306923fb11de177ab1f233f",
       "catalogSha256": "21dee9099514ba570adad767856516e70dd6e0ea1ee547d2cc0d7498a02c4f5d",
-      "conversionKey": "bc9a03ceaa2dd8609471ae4357c9268ef62c59c38df53b2f2d615a6eb79e309d",
-      "reportSha256": "d1fa4d28750644870e831b733a8da15bce2cca739451185b56aa8bd24ed942eb",
-      "generatedTreeSha256": "72d4ebe6e7681f655204da2e1fa7f19e718ef80dac0d650e1db6c7b5a681a6bc",
-      "buildKey": "641be09b28218555a5b4fc41642c2e6fee5873d22644741b2439b88cf5c7b9cb",
-      "jarSha256": "0c598116972ccb6157eab4818d96723bf33f2bcf75c489657059200615ce51fb",
-      "builtPayload": "ec5bca0c02ad80a1cfc73a1fb502211f3494e7a6e9b6f2f259063f45199e4756",
-      "testedJar": "0c598116972ccb6157eab4818d96723bf33f2bcf75c489657059200615ce51fb",
-      "testedPayload": "ec5bca0c02ad80a1cfc73a1fb502211f3494e7a6e9b6f2f259063f45199e4756",
+      "conversionKey": "fce804b536d7b8d18eca523c2adeeb41b78fb4834bc094951d0b3783b4139adc",
+      "reportSha256": "d6f4f5fa9ede2116dc18eb9d7c3d65d3f4dda94fad1f5cb3d02a3536a81e4725",
+      "generatedTreeSha256": "9a332e9ea5fa2ece2b0a9f0a382edf4af81c478a6c004bf24334a1ecc094f471",
+      "buildKey": "2057d10571833bee0467f099df3072132e093f4e1c338848bc5d755da336f282",
+      "jarSha256": "5b807eff6cfb0d5ca39aa98c06d5353d5908b86525c594c236e7efb46b4084de",
+      "builtPayload": "95ca7542ab5389f7bfb1961a44e1f6f67f13602f48024b23ad364ebcc72af59e",
+      "testedJar": "5b807eff6cfb0d5ca39aa98c06d5353d5908b86525c594c236e7efb46b4084de",
+      "testedPayload": "95ca7542ab5389f7bfb1961a44e1f6f67f13602f48024b23ad364ebcc72af59e",
       "dependencyPayloads": [
-        "766e17d76ef7a89fe9ba0c68c51be4670a66c65a78a8a0c0e44dac6501950607",
-        "e527b222281b7497c944482358d7757250bc239ccc9a51ab58a3d11ab9d7b6b7"
+        "f4c1771d1137a6af53ec7a72ab05b45f329bcee7aca84ab9e32d0fc9dc0af220",
+        "b4b26f7ee91b177589b6f8bf8e5ed3a992d3163654612367b5236bdbc43aa303"
       ],
-      "runtimeKey": "fd099b1eae33b85ac92b5fce8acf81145260f4529e761ae729a66b204d88c168",
-      "nativeEvidenceSha256": "8eccd4e0fa3be147dfc4087cb29f36d7ce1964eb893b0312fe6c3ce718f44979",
-      "clientSha256": "14c77dbc58d11f76361859364df34178d4e0a5da2f6ca35b71e61618d7b7f12f",
-      "serverInitialSha256": "d09e51755fa22f345dd59a7fa26d5e091327fa334dafeaf1294e8dccea51950b",
-      "serverReopenSha256": "244b995d62bacd6b40a88a3316af40918fc3d841db34d0fabbbd9b0682e73d4d",
-      "screenshotSha256": "51d283999d1e09cc9ed7dd73a7beb2f688f6e05d8d626421ae90754d6ff49537",
+      "runtimeKey": "0916543d5f7892206f51e451598b9e331093aae49da7ad5ea84a6334d3c4e821",
+      "nativeEvidenceSha256": "9329bc7c007dcdb4fc975b0dfa1740c7da368cf106fe93fba4d22f48d907fcb4",
+      "clientSha256": "13cec8ba46889600bc032fd2dd45d051dba3d269d434649255f2bff1b01812dc",
+      "serverInitialSha256": "709eebf4e5607a84a1bf5b1c4e31feab8a57a98572cf86672d2a026d91e7ab67",
+      "serverReopenSha256": "2cc99b43d9bb63a0a810429041e796359e8d8464c962202c6bd1309f8fca8a25",
+      "screenshotSha256": "8495debf53b5496154e32eb3bd54b624e07aa99d318557ecb6379453a99f4be0",
       "blocks": 11,
       "reopenedBlocks": 11,
       "registeredBlocks": 11,
@@ -301,21 +299,23 @@
       ],
       "verification": "fresh",
       "logLines": {
-        "ERROR": 7,
+        "ERROR": 2,
         "WARN": 88
       },
       "name": "Davinci's Vessels",
       "sourceMinecraft": "1.12.2",
-      "limitations": "An initialization callback failed while registering block permissions with the catalog dependency. A missing texture was also logged.",
+      "limitations": "Loading and placement with matching dependencies. Ship assembly and control remain untested.",
       "upstreamUrl": "https://github.com/elytra/DavincisVessels/tree/eeddc32ff3b6195a2077563ef813ae3815c772c6",
       "diagnostics": {
         "recipe": 0,
-        "texture": 1,
+        "texture": 0,
         "metadata": 0,
         "loot": 0,
-        "lifecycle": 1,
-        "blockEntity": 0
-      }
+        "lifecycle": 0,
+        "blockEntity": 0,
+        "fatal": 0
+      },
+      "producerSha256": "9ea13233f7ae04b29aba940be538e0bcd90e8b829f356ff087f1775b104261ff"
     },
     {
       "id": "familiarfauna",
@@ -324,21 +324,21 @@
       "inventorySha256": "7283a683a1ec0fbf2ac9ea1749bb37f67062e7e8607718226d4bf88401c661f6",
       "sdkLockSha256": "dcfcc68d7e4cf72e39590cb81a88f79c623fd7754306923fb11de177ab1f233f",
       "catalogSha256": "21dee9099514ba570adad767856516e70dd6e0ea1ee547d2cc0d7498a02c4f5d",
-      "conversionKey": "140676b173e0542ffe6e76aa9fef62ece3c5351e7ab0e16a64b9dd58abb7f378",
+      "conversionKey": "b987b5d0aba6fe53812b86ae3e36c483f97fc749c70550c632037cefe8517a0d",
       "reportSha256": "8f6eadbd98493b3be88099df4056240af62eba38add435cf4c0d247fe57e46df",
-      "generatedTreeSha256": "451e4e79f31e2abbace4b89f5ad765c3d4cb8abd20b415f20bd02ce37b4ebc70",
-      "buildKey": "b611f50aa67298a4dac6c73f0fc0f373965ae6e42a8caf5830ffbe57252031fc",
-      "jarSha256": "04614ee63dd5d806f4fc2c1c39b07a3c25c3d799bae08eb0587ec035e07be8d6",
-      "builtPayload": "8c09fb3d6af73fd0cbf586dfa280e377971bc3955cae51b2836426ce7cebf4d7",
-      "testedJar": "04614ee63dd5d806f4fc2c1c39b07a3c25c3d799bae08eb0587ec035e07be8d6",
-      "testedPayload": "8c09fb3d6af73fd0cbf586dfa280e377971bc3955cae51b2836426ce7cebf4d7",
+      "generatedTreeSha256": "9401d28c2e25e776b0a5c2f1a5221d614fda0aa2ba14e2c42121643c7527e055",
+      "buildKey": "ebbc84731cb2fa2709a7395d8cdf7206b05905a46c20966c6d570a359c057c40",
+      "jarSha256": "4c7c183346fdcc633fa6594d00bd3faacad4532d8e3ffa4f753b899a2eaac875",
+      "builtPayload": "1753f1c5fbbb50a3e2fa30f0d698649fe1f14d7f6bf12fcf67ecd3a8106fab9a",
+      "testedJar": "4c7c183346fdcc633fa6594d00bd3faacad4532d8e3ffa4f753b899a2eaac875",
+      "testedPayload": "1753f1c5fbbb50a3e2fa30f0d698649fe1f14d7f6bf12fcf67ecd3a8106fab9a",
       "dependencyPayloads": [],
-      "runtimeKey": "6ff4e60c74168139cd4914aae4899f1b93806c8c10e4fdcff96d9657dbc4f4d2",
-      "nativeEvidenceSha256": "ce436fb88022aecf006100edbda84f0cb5aa403c990ffb4ad573dbee5a9328e5",
-      "clientSha256": "14f8c177d14771947e02debc31e209dc2e0221d843281557c166b79ffe12c094",
+      "runtimeKey": "6443aefeb7eb9837e716e163e904da499de1ad9fc158520497a8cb86568dec1f",
+      "nativeEvidenceSha256": "6368f60054c208473fbc7cf59cf45a243f7690eab8739e1887e6eecafca11356",
+      "clientSha256": "953b932ab56c0dc1b0f0abcb4ed5576bffa21ac548e89a31464f2291d8ec1bd9",
       "serverInitialSha256": "f49dc79ecd4c5f588d48cc1d26e03ec3387be7ec797543eedbe42ab7c64d9961",
       "serverReopenSha256": "bec4cce72f09639abebe4043868152cf9cb4854612e8d6bb3999b0485a38f6df",
-      "screenshotSha256": "bac11115089418c4e1c9f8ed7aa6096f5a94deb0102769ab64c0f9349bf3cb6a",
+      "screenshotSha256": "ae934f4ca7d00fbf24fd6755f9b93ffcfe2414a9fa0c9bb9bd9a3edadd495476",
       "blocks": 0,
       "reopenedBlocks": 0,
       "registeredBlocks": 0,
@@ -368,8 +368,10 @@
         "metadata": 0,
         "loot": 0,
         "lifecycle": 0,
-        "blockEntity": 0
-      }
+        "blockEntity": 0,
+        "fatal": 0
+      },
+      "producerSha256": "9ea13233f7ae04b29aba940be538e0bcd90e8b829f356ff087f1775b104261ff"
     },
     {
       "id": "geckolib",
@@ -378,21 +380,21 @@
       "inventorySha256": "4da84fca0c31d612bdf7728f26089f3fda9f59edef26110144b4806d4705da99",
       "sdkLockSha256": "dcfcc68d7e4cf72e39590cb81a88f79c623fd7754306923fb11de177ab1f233f",
       "catalogSha256": "21dee9099514ba570adad767856516e70dd6e0ea1ee547d2cc0d7498a02c4f5d",
-      "conversionKey": "d210e1f32ddfc879756022653f1d86b9aa90b766407298d6f1b30adf26981be6",
-      "reportSha256": "5f0e743c59be9dcd8a72890966e7121d2ea63d4b9fda216d85528c808afce632",
-      "generatedTreeSha256": "39f2e8d998dcab7c03f479aeab89daee4d3d93ee01f4eeda92f96048db02c97b",
-      "buildKey": "b89b869e930a7adb9ca50556300057a63fcb209333c07caf7f11bc5422cfd96f",
-      "jarSha256": "dc9aff33cd2aa9a827f28a2e75372032fb7f08652c14619851b7d5ab183d7b68",
-      "builtPayload": "06f1713cb8ccd1746addf8f40f4d7a9c46461f17aba0e32f6f5d32f9455c1051",
-      "testedJar": "dc9aff33cd2aa9a827f28a2e75372032fb7f08652c14619851b7d5ab183d7b68",
-      "testedPayload": "06f1713cb8ccd1746addf8f40f4d7a9c46461f17aba0e32f6f5d32f9455c1051",
+      "conversionKey": "4057f7334d90563e939e7bb8055afed2035097bb815c39c7b8f47bb95e5a42c1",
+      "reportSha256": "84c7b9db4758f84e9dee8e2f166a88609bd57e27a6c7852652f5bb50ffbad41c",
+      "generatedTreeSha256": "b9f5a1dbb49e88773c1b23ee0a85c9c8af4ee4504095da2f568a8937e315b97e",
+      "buildKey": "913d1717bbd45d4c37f17cb839e1ec3383dba5cacab981f5c87815b032c7568e",
+      "jarSha256": "74e20b85f20141f6053eb6e66cc7cb8291729a184ed686ccdf9b6db233940769",
+      "builtPayload": "9ddfb2b81303458443e69094ea28e4e4874a91ba1040ca337a1f6672ed944523",
+      "testedJar": "74e20b85f20141f6053eb6e66cc7cb8291729a184ed686ccdf9b6db233940769",
+      "testedPayload": "9ddfb2b81303458443e69094ea28e4e4874a91ba1040ca337a1f6672ed944523",
       "dependencyPayloads": [],
-      "runtimeKey": "892d9e01cb21fc7954d94340ad69f1c4e1570d4ffc344edaccf561c3fd1a35c5",
-      "nativeEvidenceSha256": "f39ca9b32ea2a9ff2819257a0dedbc103afd79128a0c1b74df50da2ae22b68b6",
-      "clientSha256": "7f13861289cf33b879ef46245d8506b5c343747e0a61f1529d4a65d8d6bb0662",
-      "serverInitialSha256": "a89252eda3001e9327fa107aa2fba445f302e321ae2a3af352671442c315ac78",
-      "serverReopenSha256": "b771f5a6916a24cdc836c153ca7d6cf7cae788054873409ddf8df9e99bc77402",
-      "screenshotSha256": "58dc460a46185742412be7b728235ae7cc9c85135e250446fc19962319462d64",
+      "runtimeKey": "f305a76b33426d479d408c54c0866f5cf7100bc63e46a74a492967ebca88889b",
+      "nativeEvidenceSha256": "1dac1804188b4fc3b1b1fe4da6d914e50f80378469048a35add12710b80d106b",
+      "clientSha256": "d41b936ae692823bfd89e47c816091b8cbeae8ee8c4acf98b4d363b8d6fd6117",
+      "serverInitialSha256": "b9176a0d06edb0410849639b93c2c2ae1afe8e308c14844b52c55673c0e9ee73",
+      "serverReopenSha256": "9fbcb521ea2486ec685033716417b8fdb5ba98f4c5990d253a13fdff64192263",
+      "screenshotSha256": "d1b784beb9837dcc5d227bf6f9ad0eed06e076782e2803d4181df846d9ae0b25",
       "blocks": 2,
       "reopenedBlocks": 2,
       "registeredBlocks": 2,
@@ -409,21 +411,23 @@
       ],
       "verification": "fresh",
       "logLines": {
-        "ERROR": 8,
+        "ERROR": 2,
         "WARN": 79
       },
       "name": "GeckoLib",
       "sourceMinecraft": "1.12.2",
-      "limitations": "Loot table diagnostics.",
+      "limitations": "Runtime dependency coverage. No animation parity assertion.",
       "upstreamUrl": "https://github.com/bernie-g/geckolib/tree/cc8863cddb77aa0d7e2b1687fe78fc01869fa90f",
       "diagnostics": {
         "recipe": 0,
         "texture": 0,
         "metadata": 0,
-        "loot": 6,
+        "loot": 0,
         "lifecycle": 0,
-        "blockEntity": 0
-      }
+        "blockEntity": 0,
+        "fatal": 0
+      },
+      "producerSha256": "9ea13233f7ae04b29aba940be538e0bcd90e8b829f356ff087f1775b104261ff"
     },
     {
       "id": "lookingglass",
@@ -432,21 +436,21 @@
       "inventorySha256": "8a7dfa85788021be724b70eb4709b847fe80eccbc835eb91f7c760f7f81bd726",
       "sdkLockSha256": "dcfcc68d7e4cf72e39590cb81a88f79c623fd7754306923fb11de177ab1f233f",
       "catalogSha256": "21dee9099514ba570adad767856516e70dd6e0ea1ee547d2cc0d7498a02c4f5d",
-      "conversionKey": "6ed8bf8d865a63a2fc3a7cc9f763b76fb4b524367f58f8d7a15d771e8398fa05",
+      "conversionKey": "fe38fe7bfdd2eb975cccda3636466ef82052bba2a19088666213d3b2e4fc34c0",
       "reportSha256": "06409261e041f3eb9f01af7bf399d111c7b6fc34da5ed5c7acad13c3d9d0b4a0",
-      "generatedTreeSha256": "595be063278ff5f77d04e27bd604bffb5e87914da705e71d498ec3aa308302c8",
-      "buildKey": "a85f92d03010d0f759ebf88e7bea903e4a605d382185e8d82f2432f3aca8ad75",
-      "jarSha256": "4a0b4769283fa0e754339a08170dc150145bb9bfdf120b995830ed15ff2ca1a3",
-      "builtPayload": "74e02b9147b1c6cef02ffcd4959fdb604811076d68f968b91659483bf2f6fd78",
-      "testedJar": "4a0b4769283fa0e754339a08170dc150145bb9bfdf120b995830ed15ff2ca1a3",
-      "testedPayload": "74e02b9147b1c6cef02ffcd4959fdb604811076d68f968b91659483bf2f6fd78",
+      "generatedTreeSha256": "a9f2c0c2cc4a19658afdb97558d106c23009342e88302ac39066fb0eee9e7dda",
+      "buildKey": "3a142a28f75473f71a6c0ada4bb0a281124266b26ed18f1184aa1c1920033f41",
+      "jarSha256": "64d93d9351430f833e487b3b8f33668cccef47852c48c386fa37bb4460fe4a91",
+      "builtPayload": "b62a74983de89dfe0fbabc770249e36e0aa2d4893e6d1be4fe73015913c3e9cd",
+      "testedJar": "64d93d9351430f833e487b3b8f33668cccef47852c48c386fa37bb4460fe4a91",
+      "testedPayload": "b62a74983de89dfe0fbabc770249e36e0aa2d4893e6d1be4fe73015913c3e9cd",
       "dependencyPayloads": [],
-      "runtimeKey": "2cfb008c9441f661f0dbd8157f137f3b6c58331972ca51e6c6895e9757baba76",
-      "nativeEvidenceSha256": "8ade2015c4cdd82ea37060ef301344a0a3207bd6a9d58f2f43c338a818c4b271",
-      "clientSha256": "e20033d6b2531ea1770985008ae93997d6aed7385f42800a7fdca223def4695d",
+      "runtimeKey": "c9f755d07001f63c973638f0ca12e824f3345d38491c379263d55146ab7123ff",
+      "nativeEvidenceSha256": "bc2284d942b33297dbd607155ff52226d42232921e423791f9ca5ed1ba55cdc7",
+      "clientSha256": "654a101c718d057cd4d528fa50b46d76ca5bcfe6f0f59127c5594134f0d227be",
       "serverInitialSha256": "992e4073a66d8a6a13f1c9dd5faaeee2bc0d5bda42df4967c0f722af10a70722",
       "serverReopenSha256": "d1651393b62a7a53411a34ba3bcedb44f647f482626962f95e2c640ad583b093",
-      "screenshotSha256": "d7f8370e03a44b6d299d421af7c1b32f4f2de97651f2ad1c4bfdb6cb56bd6654",
+      "screenshotSha256": "c0dfa5ed11f93f93de128a17c8da628adcbc33d01dd37b90aa5ba230f60195c5",
       "blocks": 0,
       "reopenedBlocks": 0,
       "registeredBlocks": 0,
@@ -468,7 +472,7 @@
       },
       "name": "LookingGlass",
       "sourceMinecraft": "1.12.2",
-      "limitations": "Startup and input dispatch only. No world-view feature test.",
+      "limitations": "Startup and input dispatch. No dedicated world-view feature test.",
       "upstreamUrl": "https://github.com/XCompWiz/LookingGlass/tree/e09889d703c44f1a5615d0b95f9b9c6570ee4a72",
       "diagnostics": {
         "recipe": 0,
@@ -476,8 +480,10 @@
         "metadata": 0,
         "loot": 0,
         "lifecycle": 0,
-        "blockEntity": 0
-      }
+        "blockEntity": 0,
+        "fatal": 0
+      },
+      "producerSha256": "9ea13233f7ae04b29aba940be538e0bcd90e8b829f356ff087f1775b104261ff"
     },
     {
       "id": "movingworld",
@@ -486,23 +492,23 @@
       "inventorySha256": "103e36ae13a599c16f5e418d33c93f84bb31d9aad51e44b7735dc4d5f7dc0ee6",
       "sdkLockSha256": "dcfcc68d7e4cf72e39590cb81a88f79c623fd7754306923fb11de177ab1f233f",
       "catalogSha256": "21dee9099514ba570adad767856516e70dd6e0ea1ee547d2cc0d7498a02c4f5d",
-      "conversionKey": "d7d88c32ae9138ee46350d6182e19dcd5d108e81a9fc7318ad288e188be679c9",
-      "reportSha256": "e64410638ba34a21a2ac767fb2a3721e32897f6d9a4c13d862aab2c70d4353be",
-      "generatedTreeSha256": "7a9a29d73a9a14f2482634cbd35f98e50523d2ced3fa63da1ae6f8fed15e2c7e",
-      "buildKey": "9078288986f1e37b699e5f66a6b8669d319ac0bfe40aeeb063264645e61e9773",
-      "jarSha256": "3e053e0ce048347a055a4518077adcef365b42254614837373d6188021575c08",
-      "builtPayload": "388289773ea590b26a7033df2bd81a690b833c0941e60ec9da7c42871e8d726c",
-      "testedJar": "3e053e0ce048347a055a4518077adcef365b42254614837373d6188021575c08",
-      "testedPayload": "388289773ea590b26a7033df2bd81a690b833c0941e60ec9da7c42871e8d726c",
+      "conversionKey": "5e9353217a075caa282ca651931e33cb8225ba3890d7b5a3deafa40c56f8ec09",
+      "reportSha256": "8613850581ffc56805dd2a2c8e6f556dfc6e4ad569b0c469b423ec0ead5b0d1f",
+      "generatedTreeSha256": "a6db0786ea35283649e14fe9878a16868c5b00c195eb64628805774fc6c76da8",
+      "buildKey": "18c100b92c21d99cd085ccb2c1fe72aeb23cddd5d87ba9f86d0be294eab1b8c0",
+      "jarSha256": "9b489b4f8608e0da9958bb1552e573760d844ed0442fafcdb755987598d92a42",
+      "builtPayload": "f4c1771d1137a6af53ec7a72ab05b45f329bcee7aca84ab9e32d0fc9dc0af220",
+      "testedJar": "9b489b4f8608e0da9958bb1552e573760d844ed0442fafcdb755987598d92a42",
+      "testedPayload": "f4c1771d1137a6af53ec7a72ab05b45f329bcee7aca84ab9e32d0fc9dc0af220",
       "dependencyPayloads": [
-        "e527b222281b7497c944482358d7757250bc239ccc9a51ab58a3d11ab9d7b6b7"
+        "b4b26f7ee91b177589b6f8bf8e5ed3a992d3163654612367b5236bdbc43aa303"
       ],
-      "runtimeKey": "b64c6556473ce0742f86eaabe2798636ab09c9fad81ba4aea27fead83f830c1d",
-      "nativeEvidenceSha256": "556bbe4c74090a0e107ebce04ebd223fa4453d8fdf002208992100c16aad20be",
-      "clientSha256": "1a0b05391c9e91f9aecb89360557a334f5d6571c083fadfeb886f27134cf2cdb",
+      "runtimeKey": "2c4e32b8be2a75794f6b2335a1b38d2e1eeffd9a1808972fe13513c788b1d5b4",
+      "nativeEvidenceSha256": "141a4af6c5c8d9e665d405cfb623fb5c79615734277cc365fd1de3a43db7bb16",
+      "clientSha256": "de48de6ff3c1aa5ee46b63b880baa7b34923334edfe11dcad1382e18791ee59c",
       "serverInitialSha256": "fffc11858ee13a91144071ce3f1dc9dac03484195b7d9dd2eec7f9df33fc4ce8",
       "serverReopenSha256": "2541509f878d792b90d0f5be8a2ffc6cf58f83593be798665313145d0569840e",
-      "screenshotSha256": "8978f63940f947e17b182edb5d204820b4e1247c3680c504d77a0855a2702d41",
+      "screenshotSha256": "c3da57c8bd22dd3ec8406d3c96a033ecb959374f8abf1dce7d69877b54afda80",
       "blocks": 0,
       "reopenedBlocks": 0,
       "registeredBlocks": 0,
@@ -519,12 +525,12 @@
       ],
       "verification": "fresh",
       "logLines": {
-        "ERROR": 5,
+        "ERROR": 2,
         "WARN": 87
       },
       "name": "MovingWorld",
       "sourceMinecraft": "1.12.2",
-      "limitations": "Mixin configuration diagnostics. Loading checks only.",
+      "limitations": "Prerequisite loaded with the matching Concrete build. No vehicle gameplay test.",
       "upstreamUrl": "https://github.com/elytra/MovingWorld/tree/d33003557ce44555dd0832df34828258f7d60567",
       "diagnostics": {
         "recipe": 0,
@@ -532,8 +538,10 @@
         "metadata": 0,
         "loot": 0,
         "lifecycle": 0,
-        "blockEntity": 0
-      }
+        "blockEntity": 0,
+        "fatal": 0
+      },
+      "producerSha256": "9ea13233f7ae04b29aba940be538e0bcd90e8b829f356ff087f1775b104261ff"
     },
     {
       "id": "openblocks",
@@ -542,23 +550,23 @@
       "inventorySha256": "06d39d3120011fc3cbc0549c8837ca24745ddf79d4d79109859ebb25ff828272",
       "sdkLockSha256": "dcfcc68d7e4cf72e39590cb81a88f79c623fd7754306923fb11de177ab1f233f",
       "catalogSha256": "21dee9099514ba570adad767856516e70dd6e0ea1ee547d2cc0d7498a02c4f5d",
-      "conversionKey": "82db4cd3aca2c25f0e8047dbe92f4ea873c006843175562fc6ef1a4a60609935",
-      "reportSha256": "3101ec8b5fa488c4c2315e521101972146526415a28af9a193c36872f73e41dd",
-      "generatedTreeSha256": "a10d4ee034c9431e32c542b8370442cdea1bc033df94d22380b88600a7563308",
-      "buildKey": "d1e6a195fc231dfffb73b22cc213cd30232fdf4d0436e07ded5316dddb972f0b",
-      "jarSha256": "7e8611e4cd8ec2d506ba0ab088a3fefe638eea2dd87fcf6f3eff76ac807dbdf5",
-      "builtPayload": "c9c62bba39513a48ce5e330739d1196d51871b660421e9245cb02a4078f17afb",
-      "testedJar": "7e8611e4cd8ec2d506ba0ab088a3fefe638eea2dd87fcf6f3eff76ac807dbdf5",
-      "testedPayload": "c9c62bba39513a48ce5e330739d1196d51871b660421e9245cb02a4078f17afb",
+      "conversionKey": "196c8431189fbdfa0819fffd61d9d483a2cdacf0a20ff0d4d6e63e78782d8a3c",
+      "reportSha256": "c902e5c6d3460f50503b57c7f6b6d3cec5ad27c3306a80d6143316092ee29230",
+      "generatedTreeSha256": "c817e3dd50feea956f4b5676c547cdcbc8f862221d05e1adfc99c1a0d9a59792",
+      "buildKey": "f0c98eceee87d83fe8537f7e91fe9c7de079bd761089a1546749f41cd749d153",
+      "jarSha256": "bc3578a118e0542497924e4cc8aa08dc85bb68039f2d5eabee166cd0cffb900e",
+      "builtPayload": "821fd8fbed67ba5666f1115c8f40d0dcf29715f484c5036a9760179b1a5a328a",
+      "testedJar": "bc3578a118e0542497924e4cc8aa08dc85bb68039f2d5eabee166cd0cffb900e",
+      "testedPayload": "821fd8fbed67ba5666f1115c8f40d0dcf29715f484c5036a9760179b1a5a328a",
       "dependencyPayloads": [
-        "0e1e4f79f26808fecbba02670c64a910fe4129a71d67fd95acf5ddf2559828df"
+        "a4b8777d7fce713e4ad14e4b664e945dd5b50cc6e9c0076c5634441e135714cb"
       ],
-      "runtimeKey": "dd6ad7a5c07a5fa71af477404a7d2721e485ac9f6cd164ba4a8d61dc42d2a443",
-      "nativeEvidenceSha256": "d164321e2507c8032df8beacd11e703fb7bf4b4cdb970bb2844180f22a3204ef",
-      "clientSha256": "50636835c6e507789acaebeec49d99d847c6473cda51f8685b54a5fa77bed298",
-      "serverInitialSha256": "5063a9964280f4778af8d89cbf3b30aa43e4f1129e04e84783cbe5adbd67cbb2",
-      "serverReopenSha256": "043377a5bfbaec69c531b6ef32981ba3fdfed47e8c1895b979202f26bcd6562d",
-      "screenshotSha256": "2e427a1dda5834525f44ecf5547ed7f1b7db8465e8fbd2a635e4e48eb6c0d11b",
+      "runtimeKey": "48977665975d92d1cefe2c6e6a0d6a8e9c1fec55b27a1b91b68acd229c52e638",
+      "nativeEvidenceSha256": "0fb625d6abc1803fce943e6d17c8a0f2370ea0b64f4a4c55228cdc247cdd4f7a",
+      "clientSha256": "e48eefcfef50e5a693cd609f2ac54487533dece865329da109741f6fb922ac47",
+      "serverInitialSha256": "e2b1082f62d0bc739ee351995d29b7f116d4e6934919287b7118d98895ae2257",
+      "serverReopenSha256": "8bb3af31edeec373e7e75ffd98802347c11fa1d55ca90e9102a3944309fe061e",
+      "screenshotSha256": "e14315831ba5d3b147ec74a405a99a0ab18df566f7f4cc00f3f6214fd665caf5",
       "blocks": 41,
       "reopenedBlocks": 41,
       "registeredBlocks": 41,
@@ -575,21 +583,23 @@
       ],
       "verification": "fresh",
       "logLines": {
-        "ERROR": 38,
-        "WARN": 119
+        "ERROR": 2,
+        "WARN": 88
       },
       "name": "OpenBlocks",
       "sourceMinecraft": "1.12.2",
-      "limitations": "Block entity load failures, missing textures and loot table errors.",
+      "limitations": "Tile data reloaded with the matched dependency. Individual rendering and synchronization behavior require review.",
       "upstreamUrl": "https://github.com/OpenMods/OpenBlocks/tree/09a3675d1ddd96389913d45ee25c777dcbca5114",
       "diagnostics": {
         "recipe": 0,
-        "texture": 2,
+        "texture": 0,
         "metadata": 0,
-        "loot": 3,
+        "loot": 0,
         "lifecycle": 0,
-        "blockEntity": 25
-      }
+        "blockEntity": 0,
+        "fatal": 0
+      },
+      "producerSha256": "9ea13233f7ae04b29aba940be538e0bcd90e8b829f356ff087f1775b104261ff"
     },
     {
       "id": "openmodslib",
@@ -598,21 +608,21 @@
       "inventorySha256": "752e98409281754eb23a2a5e14ac083380065d428425b23aab40e327d5957788",
       "sdkLockSha256": "dcfcc68d7e4cf72e39590cb81a88f79c623fd7754306923fb11de177ab1f233f",
       "catalogSha256": "21dee9099514ba570adad767856516e70dd6e0ea1ee547d2cc0d7498a02c4f5d",
-      "conversionKey": "4608009db394eb8f1867ffb443b5f9dc4091bfb90b5851bae77b909bf9b99d1e",
+      "conversionKey": "9967033604e818d4f3a80cff46ee8a2aff9c114f35e91e61956b1b616f40b64c",
       "reportSha256": "fe69ce3914f38bb7153ddd82941b8a19305d178d34052c4008f407f12d60e4cd",
-      "generatedTreeSha256": "5c8136fa10e8a7056ba3dd5a26857a7c7f92eeb0d492445514e08ec6f4f3b941",
-      "buildKey": "35911336752e0557f241683cb69822e1ed249c8d1dac1543f22d0b5043644999",
-      "jarSha256": "fe4775d1d9847ed637f1e86fa2c782fe648960da87f89a731094b248b4ea6d6e",
-      "builtPayload": "e8b06ff87c3db85be361f7c1e45000da6f2b59724a7d79d81f71c76fbf29f97b",
-      "testedJar": "fe4775d1d9847ed637f1e86fa2c782fe648960da87f89a731094b248b4ea6d6e",
-      "testedPayload": "e8b06ff87c3db85be361f7c1e45000da6f2b59724a7d79d81f71c76fbf29f97b",
+      "generatedTreeSha256": "68e8cabb3c65ae190d8dd0a75c7a57d7dd87c213a36cf41735c646733010511c",
+      "buildKey": "24cdcd46e271bf7318f529392cc97d610b7e61f080d75a9620e4e1a9a299ce72",
+      "jarSha256": "dbfddf999a82f0d8b2b8f7f687003a841dbe3a00ee14d9075fc1c11f6040ee03",
+      "builtPayload": "a4b8777d7fce713e4ad14e4b664e945dd5b50cc6e9c0076c5634441e135714cb",
+      "testedJar": "dbfddf999a82f0d8b2b8f7f687003a841dbe3a00ee14d9075fc1c11f6040ee03",
+      "testedPayload": "a4b8777d7fce713e4ad14e4b664e945dd5b50cc6e9c0076c5634441e135714cb",
       "dependencyPayloads": [],
-      "runtimeKey": "994bcf7a6b98818c6368c4241f3bf5f4857f82fe43acc7cb4d5529d40205f152",
-      "nativeEvidenceSha256": "f658a1002ad8fc0d6f5a9ef36687c8d473bc0be1fa0e4910a454d5025519b33a",
-      "clientSha256": "f41c71850b5636c5366e193aa508d0dec5fc205eea4430569c1f23e25e03f4f7",
+      "runtimeKey": "0d99f36b4745101c7046ed58fc5e1111c4670f8962e459728cf75bcfc26e8948",
+      "nativeEvidenceSha256": "7574b7973c9303ea5d2c48e03a6a199b2bec7047c3d15c160dc21025947898b6",
+      "clientSha256": "ed2338e921720e2b551a740c6770b05fb76fba6303cd0be3c99594861362b39a",
       "serverInitialSha256": "d8b5f2bb816c4b7095e38ec41c5fe68d83da4d03d0dda4fdd8a618018cff47c7",
       "serverReopenSha256": "4e45069cbf854044260553a8dff226d710442d6637d412cc8f1c5e16c8da73c7",
-      "screenshotSha256": "3c2bd93305f341a4ba8d3419329658c539858a2afd59ad8920a3de5a18b01734",
+      "screenshotSha256": "8e6e56da9b65fe07d0f3dbd5ca17253a5af444eb355ae97bb5e337d2949f5f27",
       "blocks": 0,
       "reopenedBlocks": 0,
       "registeredBlocks": 0,
@@ -642,8 +652,10 @@
         "metadata": 0,
         "loot": 0,
         "lifecycle": 0,
-        "blockEntity": 0
-      }
+        "blockEntity": 0,
+        "fatal": 0
+      },
+      "producerSha256": "9ea13233f7ae04b29aba940be538e0bcd90e8b829f356ff087f1775b104261ff"
     },
     {
       "id": "warpdrive",
@@ -652,21 +664,21 @@
       "inventorySha256": "777e8a9e80ce10c7b770d1d41c0dc0ab85d63510d7e722036306de785575d7f0",
       "sdkLockSha256": "dcfcc68d7e4cf72e39590cb81a88f79c623fd7754306923fb11de177ab1f233f",
       "catalogSha256": "21dee9099514ba570adad767856516e70dd6e0ea1ee547d2cc0d7498a02c4f5d",
-      "conversionKey": "615abb2fbb099acd6934fbc99bdceb7fb6c79598aeec5b305e7e0b095a9b80a1",
-      "reportSha256": "76da0028b9dd2f043bc3a281a75de81325407d97744f7be6efa9fec470923d2b",
-      "generatedTreeSha256": "8bf0ab3138c782efc8af1df66c441c088ed5f9019016c108af89d3443f787439",
-      "buildKey": "68a127e00c88f533843b3828c07510a6de3fc670e3946df5238aea7ef72005ff",
-      "jarSha256": "e9eac21a567fc2d10c626766d22b0d896eb37e282222b2ac04af27d21715bb96",
-      "builtPayload": "e9f572b1388385f3a551b8e9d34d1c7422835f218e4be7a0095882a8a548a374",
-      "testedJar": "e9eac21a567fc2d10c626766d22b0d896eb37e282222b2ac04af27d21715bb96",
-      "testedPayload": "e9f572b1388385f3a551b8e9d34d1c7422835f218e4be7a0095882a8a548a374",
+      "conversionKey": "32e24fd0c0f4b59bb10e198f18aee8de97aedc366797efdc2cd5a2aeb2527aa7",
+      "reportSha256": "15af68392efa8de08cba909788a8a72fdb6e9b5d17b46b5ad362997eb335ae88",
+      "generatedTreeSha256": "ef776dc243592e1684fcc9a228bdfebaf6b5cebf033aab286dabc969bd39a737",
+      "buildKey": "c9cc528d55033be06d623966db4e096513c01a1459a9ba1c2d8d59761be2960d",
+      "jarSha256": "2264797ff69616bc3cc09d3f12a904cf11bcd846a2668eab378c2fc116657b09",
+      "builtPayload": "163e7d7baf5485fc73e00eac0d92fe301f4c4e8e99d74f9cda519d19f943e0d7",
+      "testedJar": "2264797ff69616bc3cc09d3f12a904cf11bcd846a2668eab378c2fc116657b09",
+      "testedPayload": "163e7d7baf5485fc73e00eac0d92fe301f4c4e8e99d74f9cda519d19f943e0d7",
       "dependencyPayloads": [],
-      "runtimeKey": "1093d1a9fda117af2c50fdbfea54ad3252de280cea54618e783c5088a4d67ff5",
-      "nativeEvidenceSha256": "19374c010bcbc3e060b5e816a9d3d549730fe61b882172ea4c1eb9f6908762a6",
-      "clientSha256": "d80e8555f32c5145e4e67d0c6b8cd4713893064e33fc5512341758f1521196ec",
-      "serverInitialSha256": "dfc93d4499b86ca1f59e02e9f4cb4a186570b63d81843ff8bbd7977a8f0f5e4c",
-      "serverReopenSha256": "d32c4709810512b7b0e745845da0d690d30fea55b05b479dbb71242fa2b3802f",
-      "screenshotSha256": "2b5977ceb3ee15ff88bf2ac7d867f0c933f18d58ce77027d8caf42946b7cb361",
+      "runtimeKey": "37068f243c5b4b274f724087bc5b4595a738e429840f8164931640d29b6ff88c",
+      "nativeEvidenceSha256": "dbcb27ef73e20b745283ef4245483781aebcd375d2611f54491e87660b29b970",
+      "clientSha256": "91c82f71019db4da4b3c31049d16f45e03b54cea9927a615e5808e8bbeb11f34",
+      "serverInitialSha256": "738d8882f392fbadc4b0fd830309cfb84e5f9d6f9b878641ab61f0913dd12ced",
+      "serverReopenSha256": "742ff8da1544ebc7224ead17bcd88f631e2af5c2cdd1e0114cd11c0834eb0d5e",
+      "screenshotSha256": "bb37e5c1f7ab13296e7afe4ca03668be7c4c83f7d63bfc981bad6442a12fc9d5",
       "blocks": 199,
       "reopenedBlocks": 199,
       "registeredBlocks": 200,
@@ -683,54 +695,122 @@
       ],
       "verification": "fresh",
       "logLines": {
-        "ERROR": 67,
-        "WARN": 1234
+        "ERROR": 46,
+        "WARN": 1235
       },
       "name": "WarpDrive",
       "sourceMinecraft": "1.12.2",
-      "limitations": "Loot table, blockstate and optional integration diagnostics remain.",
+      "limitations": "No invalid item metadata was reported. Structure group and blast-resistance blacklist diagnostics remain.",
       "upstreamUrl": "https://github.com/LemADEC/WarpDrive/tree/7a3f93859f3a9dfa46d638aadfef012a09898b43",
       "diagnostics": {
         "recipe": 0,
         "texture": 0,
         "metadata": 0,
-        "loot": 21,
+        "loot": 0,
         "lifecycle": 0,
-        "blockEntity": 0
-      }
+        "blockEntity": 0,
+        "fatal": 0
+      },
+      "producerSha256": "9ea13233f7ae04b29aba940be538e0bcd90e8b829f356ff087f1775b104261ff"
     }
   ],
-  "sourceCommit": "4347934085dd8b79ec7e189f4986c824445133a7",
   "preparedInputs": [
     {
       "id": "mystcraft-prepared",
-      "source": "9bc8ddc061845df0cd5ea47f4fdef773cff786ae",
+      "modId": "mystcraft",
+      "inventorySha256": "a8ece38ec124d9ff1d366e668ce5f391654dbeb538a806b244f2d0aca4a26bbf",
+      "catalogSha256": "21dee9099514ba570adad767856516e70dd6e0ea1ee547d2cc0d7498a02c4f5d",
+      "sdkLockSha256": "dcfcc68d7e4cf72e39590cb81a88f79c623fd7754306923fb11de177ab1f233f",
+      "producerSha256": "9ea13233f7ae04b29aba940be538e0bcd90e8b829f356ff087f1775b104261ff",
       "inputKind": "prepared-source",
-      "inputRepairs": "Restored the earlier enum and block state handling, corrected local state references, and restored two page-provider declarations. Seven input files changed before conversion. The original checkout stayed unchanged.",
+      "source": "9bc8ddc061845df0cd5ea47f4fdef773cff786ae",
+      "patchSha256": "e00f6c95353b10cb384cde98d98402ed79935145862c391fa117d20ef2590c1f",
       "referenceCommits": [
         "4f02fbf38fa046c9caa57585c0a7a4afe4c1c595",
         "045e975e4565979cdb06cd245cfaa384d0b1aea6",
         "7bf7c1949f3d011268ccc03eff58a1d98f0a876b"
       ],
-      "patchSha256": "e00f6c95353b10cb384cde98d98402ed79935145862c391fa117d20ef2590c1f",
-      "inventorySha256": "a8ece38ec124d9ff1d366e668ce5f391654dbeb538a806b244f2d0aca4a26bbf",
-      "conversionKey": "6d2a5d10eb98c635a81eb3db5103464b10aa60bd9bff18afea5b38478941e128",
-      "reportSha256": "8f8b33e7647ae3ca8fad5de4ba5299fb5795cbb52880c34df0f28f6bfc3d50b2",
-      "buildKey": "eb4a9417f29abdd79668810d18c23b9d0dfe3668cbc6fc97493a9bbb423233f6",
-      "jarSha256": "bd4746fc032a03527e74a1f45a1939beb03a6b13da9b088110fc2799f7d472bd",
-      "testedPayload": "18793577599dc76888bc4c1a779d4a70b17983dbe86fa00795ddd9de7c7b2914",
-      "dependencyPayloads": [
-        "74e02b9147b1c6cef02ffcd4959fdb604811076d68f968b91659483bf2f6fd78"
-      ],
-      "initialLogSha256": "621a2e42cef088675a248985e1d6ae7808b59845cf280b258836f7d6bb701a87",
+      "inputRepairs": "Restored the earlier enum and block state handling, corrected local state references, and restored two page-provider declarations. Seven input files changed before conversion. The original checkout stayed unchanged.",
       "buildStatus": "passed",
-      "serverInitial": "failed",
-      "serverReopen": "not-run",
-      "client": "not-run",
-      "reason": "The profiler requests a custom world and provider at legacy ID -2147483648. The bridge rejects this unbound ID before world lookup. The custom dimension has no native implementation."
+      "serverInitial": "passed",
+      "serverReopen": "passed",
+      "client": "passed",
+      "populatedChunks": {
+        "serverInitial": 12,
+        "serverReopen": 22
+      },
+      "bannerLayers": 91,
+      "shieldLayers": 91,
+      "conversionKey": "1631ce5b4cc7c123c95542f66827533aac904c9a679fb106bfccd47350b654a0",
+      "reportSha256": "91e2c6334873ab2662113dd2f0ad6669acb030c1c08d91d788905640c8dce9eb",
+      "generatedTreeSha256": "549548bb369c7b57ac78d29c8205586165525ef6e51e9033142bb4b1b92374f8",
+      "buildKey": "6a8e91bf617e66a5ae945c3e76fda107a51fea730aace843bb28b69126b4fcef",
+      "jarSha256": "f02ab40b06270c09968701feb19318eaa9bcb7e4eb198288afd40e03e860f6b7",
+      "builtPayload": "ae4418a0cc27e48a29a268e43a63372c920027cbf8d6c2eb5ad27760302cff6f",
+      "testedJar": "f02ab40b06270c09968701feb19318eaa9bcb7e4eb198288afd40e03e860f6b7",
+      "testedPayload": "ae4418a0cc27e48a29a268e43a63372c920027cbf8d6c2eb5ad27760302cff6f",
+      "dependencyPayloads": [
+        "b62a74983de89dfe0fbabc770249e36e0aa2d4893e6d1be4fe73015913c3e9cd"
+      ],
+      "runtimeKey": "e1717fd939e007da2e040a643f18fa980149ef62e71ec8f598a0f046b9c6ceaf",
+      "nativeEvidenceSha256": "4b2c99dda5b22481936be84bd4b82e8c59413992ac54aa4dd502815c3f340671",
+      "clientSha256": "4dd3116ec78eed5226ebdaf8ee64fc297011ee65581e6d74651ca201f18f3d6d",
+      "serverInitialSha256": "b687cee0e79e6b45bc18b533f62888ed018d19825713eb945ebb79fb867d0f02",
+      "serverReopenSha256": "080530312b01b0f12ac148e8b5c7db6173a8d8e4259ef12c632fb0d3d2fac015",
+      "screenshotSha256": "9063257fe0167140d1ad2374df20b6c1318e900f519904cd4b840312f2dca9b6",
+      "blocks": 11,
+      "reopenedBlocks": 11,
+      "registeredBlocks": 12,
+      "selfCleared": 1,
+      "registeredItems": 20,
+      "livingEntities": 0,
+      "clientInputs": [
+        "forward",
+        "jump",
+        "sneak",
+        "inventory",
+        "attack",
+        "use"
+      ],
+      "verification": "fresh",
+      "logLines": {
+        "ERROR": 2,
+        "WARN": 112
+      },
+      "diagnostics": {
+        "recipe": 0,
+        "texture": 0,
+        "metadata": 0,
+        "loot": 0,
+        "lifecycle": 0,
+        "blockEntity": 0,
+        "fatal": 0
+      }
     }
   ],
   "priorFailures": [
+    {
+      "id": "mystcraft",
+      "source": "9bc8ddc061845df0cd5ea47f4fdef773cff786ae",
+      "inputKind": "unchanged-upstream",
+      "inventorySha256": "4c50f07c88c72f1261ad2b412a522f88e82324189fb66ba0f3e218c6ff816226",
+      "conversionKey": "52ee2132e1d7b1f27d3ca5543129d369a78b6ba0807fada2e969879382bfb2ed",
+      "reportSha256": "91e2c6334873ab2662113dd2f0ad6669acb030c1c08d91d788905640c8dce9eb",
+      "buildLogSha256": "715d00071be2c1dbbb94c2daa5a510c3791f1c5fc56f84cebc6144d3d59b31aa",
+      "reason": "The unchanged input failed compileJava with 24 errors, including duplicate declarations and undefined variables. No runtime result.",
+      "producerSha256": "9ea13233f7ae04b29aba940be538e0bcd90e8b829f356ff087f1775b104261ff"
+    },
+    {
+      "id": "mystcraft",
+      "source": "9bc8ddc061845df0cd5ea47f4fdef773cff786ae",
+      "inputKind": "unchanged-upstream",
+      "inventorySha256": "4c50f07c88c72f1261ad2b412a522f88e82324189fb66ba0f3e218c6ff816226",
+      "conversionKey": "23e85f6dd8ffd228f264ad433d1a9bdd64a2d9d126fe763622016f0ffa73bb72",
+      "reportSha256": "8f8b33e7647ae3ca8fad5de4ba5299fb5795cbb52880c34df0f28f6bfc3d50b2",
+      "buildLogSha256": "29524ab92a5fb73a80bf6357313ddee9b1b36f92a9c3bad0deeca55ddae44ea0",
+      "reason": "The unchanged input failed compileJava with 24 errors, including duplicate declarations and undefined variables. No runtime result.",
+      "producerSha256": "9bfeacc41b2d930f95cb9088ebf90d9da49ef62fc80fbefe3b0861bb2e065094"
+    },
     {
       "id": "mystcraft",
       "source": "9bc8ddc061845df0cd5ea47f4fdef773cff786ae",
@@ -741,68 +821,74 @@
       "producerSha256": "14ab247e80ceaa37eeae01b56b931c493dd3293737ab225057539dcaedf302f9"
     }
   ],
-  "additionalDependencyChecks": [
-    {
-      "id": "movingworld",
-      "dependencies": [
-        "concrete"
-      ],
-      "dependencyPayloads": [
-        "7e04d7c6ae1e55d140885ec591f9e65e39ea9e3ea18587b9de4cc66e8f81a50e"
-      ],
-      "runtimeKey": "22d281edb1cbcd2ea4c0fd817d2c3c06e6ac3e9e6897959a3e832b9dea31cf7c",
-      "nativeEvidenceSha256": "c41da9aac22b42d76d2f9e420bbaa4a3b0354b1a5606b9a9b03e8911fa55c746",
-      "candidatePayload": "388289773ea590b26a7033df2bd81a690b833c0941e60ec9da7c42871e8d726c",
-      "status": "probe-passed",
-      "lifecycleErrors": 0,
-      "logErrors": 5
+  "dimensionIsolation": {
+    "id": "dimension-smoke",
+    "modId": "migrationprobe",
+    "inventorySha256": "1c232d0a164fd54aebf93ab6f725ef0418fa8892775602a903e73d4373a94488",
+    "catalogSha256": "21dee9099514ba570adad767856516e70dd6e0ea1ee547d2cc0d7498a02c4f5d",
+    "sdkLockSha256": "dcfcc68d7e4cf72e39590cb81a88f79c623fd7754306923fb11de177ab1f233f",
+    "producerSha256": "9ea13233f7ae04b29aba940be538e0bcd90e8b829f356ff087f1775b104261ff",
+    "dimensions": [
+      37,
+      38
+    ],
+    "created": true,
+    "reopened": true,
+    "overworldUnchanged": true,
+    "regionSha256": [
+      "8a51467ab81cc1a6c5a23830e7e0e8ed95cb2c5c77250942f7f7f3d9e2e4f2dd",
+      "f9936cfc1f56d1d9c0bbce09bd7654e26203f6b7d0bc24c5c03cc0f3a9025538"
+    ],
+    "conversionKey": "e8b9f97dcbc4783e5ebd75d28bcb06b0dfea9d4edbb61be5830fe01705c0b7a9",
+    "reportSha256": "034eee04f53a9f7b6fb8d8547238bcea0520073114e6cb8ce2c6d15dd0cdbd43",
+    "generatedTreeSha256": "80d940a9a5d20d719bd45fa19d07e6baf5bb7c0119bc7f41517b89ac1fb1431f",
+    "buildKey": "289e6ba09a875a16fe91a172da45e5613c8522178ef31a81f23db5f72b73c85e",
+    "jarSha256": "6a2599dce9deb34441ad0fed94964da5761094feb64985b2cc6afdf7046c349c",
+    "builtPayload": "88eb6d1b2b87a7e06b5adccefa979eadf2fdae41e5c9790e5bb4faedaaffa84c",
+    "testedJar": "6a2599dce9deb34441ad0fed94964da5761094feb64985b2cc6afdf7046c349c",
+    "testedPayload": "88eb6d1b2b87a7e06b5adccefa979eadf2fdae41e5c9790e5bb4faedaaffa84c",
+    "dependencyPayloads": [],
+    "runtimeKey": "efa5d479ae1bd07433bdf6fd3b98883d179dfa5fb65bba07816878feafec3984",
+    "nativeEvidenceSha256": "4e14e6bb855446f637ce947487953d6ac71eeb20a2f4719d7611c6a9f1afd262",
+    "clientSha256": "c719df3bc8d586bb9a83fadc670c2c8d3be742c4624763fef06dec1ea28e5f77",
+    "serverInitialSha256": "be1d9d03b8b7b1e00a3c94ca327ac78cca502b91ca0f9e059748d18128b661e4",
+    "serverReopenSha256": "cd001841cab7e1239f498e021f93ba0dba60f70d5b74e1e4fa1d671470e71bb8",
+    "screenshotSha256": "8070e004f4f161a2688c1af25bc5d2b7db95cb5b519ef87e28006c292b66239d",
+    "blocks": 0,
+    "reopenedBlocks": 0,
+    "registeredBlocks": 0,
+    "selfCleared": 0,
+    "registeredItems": 0,
+    "livingEntities": 0,
+    "clientInputs": [
+      "forward",
+      "jump",
+      "sneak",
+      "inventory",
+      "attack",
+      "use"
+    ],
+    "verification": "fresh",
+    "logLines": {
+      "ERROR": 2,
+      "WARN": 78
     },
-    {
-      "id": "davincisvessels",
-      "dependencies": [
-        "movingworld",
-        "concrete"
-      ],
-      "dependencyPayloads": [
-        "388289773ea590b26a7033df2bd81a690b833c0941e60ec9da7c42871e8d726c",
-        "7e04d7c6ae1e55d140885ec591f9e65e39ea9e3ea18587b9de4cc66e8f81a50e"
-      ],
-      "runtimeKey": "c12f4725042c86b9beec17fd3fb88acecd4ec4e91e71b666d42704af945e02f1",
-      "nativeEvidenceSha256": "d44ff2a1a76d77e354c33f1b755ed278953abda8debf98d885f9c7e6f0db3932",
-      "candidatePayload": "ec5bca0c02ad80a1cfc73a1fb502211f3494e7a6e9b6f2f259063f45199e4756",
-      "status": "probe-passed",
-      "lifecycleErrors": 1,
-      "logErrors": 7
-    },
-    {
-      "id": "openblocks",
-      "dependencies": [
-        "openmodslib"
-      ],
-      "dependencyPayloads": [
-        "e8b06ff87c3db85be361f7c1e45000da6f2b59724a7d79d81f71c76fbf29f97b"
-      ],
-      "runtimeKey": "2b9cf6ca0909d57704920fc9d29a05a3811c9dbb8a18bb4aebfbbae4b10acb15",
-      "nativeEvidenceSha256": "a30bded43d34d2865eb5b538c8bcf81c8c89a943fe96dbc30bc8db4b27677a50",
-      "candidatePayload": "c9c62bba39513a48ce5e330739d1196d51871b660421e9245cb02a4078f17afb",
-      "status": "probe-passed",
-      "lifecycleErrors": 0,
-      "logErrors": 37
-    },
-    {
-      "id": "chocolatequestrepoured",
-      "dependencies": [
-        "geckolib"
-      ],
-      "dependencyPayloads": [
-        "06f1713cb8ccd1746addf8f40f4d7a9c46461f17aba0e32f6f5d32f9455c1051"
-      ],
-      "runtimeKey": "945ae5c18c9759c9c84be5bf988ec275e5a1315dcb64770e04e9130bc03cb88a",
-      "nativeEvidenceSha256": "77dd40c9c89652f9d28988af8f19d00011d89c3039f66680efb1b20de4557542",
-      "candidatePayload": "53ce1615a25fc10c050c0fb76ac058064300cad382bef694d17fa16ce0279581",
-      "status": "probe-passed",
-      "lifecycleErrors": 0,
-      "logErrors": 33
+    "diagnostics": {
+      "recipe": 0,
+      "texture": 0,
+      "metadata": 0,
+      "loot": 0,
+      "lifecycle": 0,
+      "blockEntity": 0,
+      "fatal": 0
     }
-  ]
+  },
+  "archiveCheck": {
+    "archiveSha256": "a14ce560122269dff7bd32c87a575e5681406f75a5b3e0994576b0d4c6dea99c",
+    "producerSha256": "9ea13233f7ae04b29aba940be538e0bcd90e8b829f356ff087f1775b104261ff",
+    "convertedTree": "80d940a9a5d20d719bd45fa19d07e6baf5bb7c0119bc7f41517b89ac1fb1431f",
+    "reportSha256": "034eee04f53a9f7b6fb8d8547238bcea0520073114e6cb8ce2c6d15dd0cdbd43",
+    "sourceSha256": "1c232d0a164fd54aebf93ab6f725ef0418fa8892775602a903e73d4373a94488",
+    "route": "forge-1.12.2-to-forge-1.16.5"
+  }
 }

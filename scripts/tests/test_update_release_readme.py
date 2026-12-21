@@ -78,6 +78,7 @@ def _copy_fixture_repo(dest: Path) -> Path:
         "src/main/resources/rules/packs.json",
         "src/test/resources/benchmarks/real-mods.tsv",
         "docs/tested-mods.json",
+        "docs/verification-0.5.9-forge1165.json",
     ):
         src = REPO_ROOT / rel
         target = dest / rel
@@ -339,6 +340,8 @@ class UpdateReleaseReadmeTests(unittest.TestCase):
         self.assertIn("docs/strict-0.5.8.json", rendered_readme)
         self.assertIn("docs/strict-0.5.8-forge1182.json", rendered_readme)
         self.assertIn("docs/forge1182-world-validation.md", rendered_readme)
+        self.assertIn("World checks · 12 upstream + 1 prepared", rendered_readme)
+        self.assertIn("World checks · 12 upstream + 1 prepared", rendered_arch)
         self.assertNotIn("Local benchmark only", rendered_readme)
         self.assertNotIn("| Downloads |", rendered_readme)
         self.assertNotIn("--add-tool-credit", rendered_readme)
