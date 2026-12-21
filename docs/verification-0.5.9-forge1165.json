@@ -13,6 +13,12 @@
     "java": 8
   },
   "coverage": "Eleven 1.12.2 inputs and one 1.12.1 dependency. Dedicated server start and reopen, separate client launch and six inputs per project. Log levels count lines, not distinct defects. Not full Strict or gameplay acceptance.",
+  "unresolved": [
+    "OpenBlocks and The Betweenlands recipe parsing",
+    "Loot tables and missing textures across multiple projects",
+    "WarpDrive metadata conversion",
+    "LookingGlass server preinitialization"
+  ],
   "excluded": [
     {
       "id": "mystcraft",

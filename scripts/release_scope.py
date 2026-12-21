@@ -284,6 +284,8 @@ def main():
         check(args.tag and re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Missing version tag")
         suite = json.loads(Path(f"docs/verification-{args.tag[1:]}-forge1165.json").read_bytes())
         verify_forge1165_suite(suite, digest, args.tag)
+        check(not suite.get("excluded") and not suite.get("unresolved"),
+              "Outstanding Forge 1.16.5 build or runtime failures prevent publishing this candidate")
     if list(FORGE1182) in scope["affected"]:
         check(args.tag and re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Missing version tag")
         suite = json.loads(Path(f"docs/strict-{args.tag[1:]}-forge1182.json").read_bytes())

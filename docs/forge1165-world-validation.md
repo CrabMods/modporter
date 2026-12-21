@@ -27,8 +27,10 @@ python -B scripts/prepare_forge1165_sdk.py \
   --target-classpath ./sdk/target-libs/library.jar --output ./sdk/sdk.json
 ~~~
 
-Use the [component ZIP](../README.md#quick-start). Extract it to a fresh
-`modporter-cli` directory. Use `.\modporter-cli\modporter.cmd` for PowerShell.
+This route is **source only**. The published v0.5.8 ZIP does not include it.
+Build from the repository root with `./mod-build.ps1 build :componentZip`.
+Extract the local `build/distributions/modporter-0.5.9-components.zip` to a
+fresh `modporter-cli` directory. Use `.\modporter-cli\modporter.cmd` for PowerShell.
 
 ~~~sh
 ./modporter-cli/modporter port --experimental --offline \
