@@ -119,6 +119,11 @@
       "routes": [
         "forge-1.12.2-to-forge-1.16.5"
       ]
+    },
+    "gradle/backend.gradle": {
+      "blob": "c4a0c4345050605b6b5efb16917a1675b63797e6",
+      "reason": "The change is confined to the Gradle Test JVM. It canonicalizes the temporary root before JUnit creates fixtures. No packaged file or migration behavior changes.",
+      "routes": []
     }
   }
 }

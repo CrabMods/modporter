@@ -48,6 +48,12 @@ tasks.withType(Test).configureEach {
     dependsOn ':modporterTestingEnsure'
     useJUnitPlatform()
     maxHeapSize = '2g'
+    // Windows runners may export a DOS short name for TEMP. Test fixtures need
+    // canonical paths before the same source-owner checks used in production.
+    doFirst {
+        def parent = systemProperties['java.io.tmpdir'] ?: System.getProperty('java.io.tmpdir')
+        systemProperty 'java.io.tmpdir', new File(parent.toString()).toPath().toRealPath().toString()
+    }
     if (!spec.isolated) workingDir rootProject.projectDir
     testLogging { events 'passed', 'skipped', 'failed' }
 }
