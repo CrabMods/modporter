@@ -188,7 +188,12 @@ internal class Forge1122To1165GradleBuildPass(
             )
         }.toSet()
 
-        val mixinConfigs = discoverMixinConfigs(modDir, changes, apply)
+        val declaredMixin = if (Regex("""(?m)^\s*(?:compile|implementation)\s*\(?\s*['"]org\.spongepowered:mixin:['"]\s*\+\s*project\.mixinVersion\b""").containsMatchIn(beforeBuild)) {
+            val props = buildRoot.resolve("gradle.properties")
+            if (props.isRegularFile()) Regex("""(?m)^mixinVersion\s*=\s*([0-9]+(?:\.[0-9]+){1,2})[ \t]*\r?$""")
+                .findAll(props.readText()).singleOrNull()?.groupValues?.get(1) else null
+        } else null
+        val mixinConfigs = discoverMixinConfigs(modDir, changes, apply, declaredMixin)
 
         val settingsFile = buildRoot.resolve("settings.gradle")
         val desiredSettings = renderSettingsGradle()
@@ -800,6 +805,7 @@ internal class Forge1122To1165GradleBuildPass(
         modDir: Path,
         changes: MutableList<Change>,
         apply: Boolean,
+        declaredMixin: String?,
     ): List<String> {
         val resDir = modDir.resolve("src/main/resources")
         if (!resDir.isDirectory()) return emptyList()
@@ -817,6 +823,11 @@ internal class Forge1122To1165GradleBuildPass(
             if (!hasPackage || !hasMixins) continue
             val cfgName = file.fileName.toString()
             configs += cfgName
+            if ("minVersion" !in obj && declaredMixin != null) {
+                val after = JsonObject(obj + ("minVersion" to kotlinx.serialization.json.JsonPrimitive(declaredMixin))).toString() + "\n"
+                changes += Change(file, 1, "Bind the source Mixin dependency version to its manifest", file.readText(), after, Confidence.HIGH, RULE_BUILD)
+                if (apply) Files.writeString(file, after, UTF_8)
+            }
             val refmap = obj["refmap"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
             if (refmap != null) {
                 val refmapPath = resDir.resolve(refmap)

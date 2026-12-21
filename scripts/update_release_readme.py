@@ -64,6 +64,7 @@ class SyncContext:
     route_directories: dict[str, str] | None = None
 
     published_routes: frozenset[str] | None = None
+    world_observations: dict[tuple[str, str], tuple[int, int]] | None = None
 
     @property
     def version(self) -> str:
@@ -346,6 +347,18 @@ def load_context(root: Path, tag: str) -> SyncContext:
     packs = {entry["id"]: entry for entry in packs_list}
     catalog = json.loads((root / "docs/tested-mods.json").read_text(encoding="utf-8-sig"))
     strict_by_route = load_strict_receipts(root / "docs")
+    observations = {}
+    for path in sorted((root / "docs").glob("verification-*-forge1165.json")):
+        audit = json.loads(path.read_bytes())
+        if (audit.get("schema") != "modporter.forge1165-observations.v1" or audit.get("excluded")
+                or audit.get("unresolved") or not audit.get("cases")):
+            continue
+        ordinary = {row["id"] for row in audit["cases"]}
+        prepared = {row["id"] for row in audit.get("preparedInputs", [])
+                    if all(row.get(k) == "passed" for k in ("buildStatus", "serverInitial", "serverReopen", "client"))}
+        if ordinary & prepared:
+            raise ValueError(f"Duplicate prepared input in {path}")
+        observations[(audit["from"], audit["to"])] = (len(ordinary), len(prepared))
     return SyncContext(
         tag=tag,
         routes=routes,
@@ -354,6 +367,7 @@ def load_context(root: Path, tag: str) -> SyncContext:
         packs=packs,
         catalog=catalog,
         strict_by_route=strict_by_route,
+        world_observations=observations,
         backend_modules=modules,
         route_directories=owners,
         benchmark_targets=load_benchmark_targets(root),
@@ -459,6 +473,10 @@ def format_route_coverage_cell(route: dict, ctx: SyncContext, *, link_prefix: st
     if strict is None:
         if key == ("forge@1.12.2", "forge@1.16.5"):
             guide = "forge1165-world-validation.md" if link_prefix else "docs/forge1165-world-validation.md"
+            checks = (ctx.world_observations or {}).get(key)
+            if checks:
+                count = f"{checks[0]} upstream" + (f" + {checks[1]} prepared" if checks[1] else "")
+                return f"[World checks · {count}]({guide}#verification-scope)"
             return f"Pending · [Runtime observations and limitations]({guide}#verification-scope)"
         if total == 0:
             return "Pending strict suite"

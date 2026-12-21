@@ -13,6 +13,27 @@ import java.nio.file.Path
 
 class Forge1122To1165WholeModPassesTest {
     @TempDir lateinit var temp: Path
+    @Test fun `only the annotated matching null capability injection field becomes writable`() {
+        val src = Files.createDirectories(temp.resolve("src/main/java/example"))
+        val file = src.resolve("Caps.java")
+        Files.writeString(file, """
+            package example;
+            import net.minecraftforge.common.capabilities.Capability;
+            import net.minecraftforge.common.capabilities.CapabilityInject;
+            class Caps {
+                @CapabilityInject(State.class) static final Capability<State> slot = null;
+                static final Capability<State> plain = null;
+                @CapabilityInject(Other.class) static final Capability<State> mismatch = null;
+            }
+        """.trimIndent())
+        val result = Forge1122To1165TypedApiPass(null).apply(temp)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val text = Files.readString(file)
+        assertTrue("static Capability<State> slot = null;" in text, text)
+        assertTrue("static final Capability<State> plain = null;" in text, text)
+        assertTrue("static final Capability<State> mismatch = null;" in text, text)
+    }
+
     @Test fun `unbound keys use GLFW unknown and never change unrelated constructors`() {
         val src = Files.createDirectories(temp.resolve("src/main/java/sample/client"))
         val f = src.resolve("Keys.java")

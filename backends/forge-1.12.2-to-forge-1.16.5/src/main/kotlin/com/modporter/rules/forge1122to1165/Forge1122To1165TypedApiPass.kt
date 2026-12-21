@@ -1353,6 +1353,24 @@ internal class Forge1122To1165TypedApiPass(
             val cuPkg = cuPkgByUnit[file].orEmpty()
 
             var modified = migratedBiome
+            if ("CapabilityInject" in before) {
+                val capability = "net.minecraftforge.common.capabilities.Capability"
+                for (field in parsed.findAll(com.github.javaparser.ast.body.FieldDeclaration::class.java)) {
+                    val slot = field.variables.singleOrNull() ?: continue
+                    if (!field.isStatic || !field.isFinal || slot.initializer.orElse(null)?.isNullLiteralExpr != true ||
+                        Forge1122BlockAndItemRewriter.resolveTypeFqn(parsed, slot.type).substringBefore('<') != capability) continue
+                    val marker = field.annotations.singleOrNull {
+                        it.nameAsString == "${capability}Inject" || (it.nameAsString == "CapabilityInject" &&
+                            parsed.imports.any { imp -> imp.nameAsString == "${capability}Inject" })
+                    } ?: continue
+                    if (!marker.isSingleMemberAnnotationExpr || !marker.asSingleMemberAnnotationExpr().memberValue.isClassExpr) continue
+                    val token = marker.asSingleMemberAnnotationExpr().memberValue.asClassExpr().type
+                    if (slot.type.asClassOrInterfaceType().typeArguments.orElse(null)?.singleOrNull()?.asString() != token.asString()) continue
+                    // The Forge injector writes exactly this annotated null slot after registration.
+                    field.removeModifier(com.github.javaparser.ast.Modifier.Keyword.FINAL)
+                    modified = true
+                }
+            }
             if ("KeyBinding" in before && migrateUnboundKeys(parsed)) modified = true
             if ("getResourceManager" in before && clientResourceMethods.isNotEmpty() &&
                 deferClientResources(parsed, clientResourceMethods)) modified = true

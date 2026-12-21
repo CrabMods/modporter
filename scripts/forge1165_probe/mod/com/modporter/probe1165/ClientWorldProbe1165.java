@@ -240,9 +240,15 @@ public final class ClientWorldProbe1165 {
         }
 
         if (firstAnyItem != null && serverWorld != null) {
-            ItemEntity drop = new ItemEntity(serverWorld, playerPos.getX() + 1.5, playerPos.getY() + 0.5, playerPos.getZ() - 1.5, new ItemStack(firstAnyItem));
-            serverWorld.addEntity(drop);
-            EntityRenderer<?> dropRenderer = mc.getRenderManager().getRenderer(drop);
+            Item itemToDrop = firstAnyItem;
+            java.util.concurrent.atomic.AtomicReference<ItemEntity> placed = new java.util.concurrent.atomic.AtomicReference<>();
+            integrated.runImmediately(() -> {
+                ItemEntity drop = new ItemEntity(serverWorld, playerPos.getX() + 1.5, playerPos.getY() + 0.5,
+                    playerPos.getZ() - 1.5, new ItemStack(itemToDrop));
+                serverWorld.addEntity(drop);
+                placed.set(drop);
+            });
+            EntityRenderer<?> dropRenderer = mc.getRenderManager().getRenderer(placed.get());
             if (dropRenderer == null) {
                 failures.add("Missing ItemEntity renderer");
             }
@@ -262,11 +268,15 @@ public final class ClientWorldProbe1165 {
                 }
             }
             if (serverWorld != null) {
-                Entity serverEnt = et.create(serverWorld);
-                if (serverEnt != null) {
-                    serverEnt.setPosition(playerPos.getX() - 1.5, playerPos.getY(), playerPos.getZ() - 2.5);
-                    serverWorld.addEntity(serverEnt);
-                }
+                // ServerChunkProvider iterates the live entity map while computing mob density.
+                // Never mutate it from the render thread.
+                integrated.runImmediately(() -> {
+                    Entity serverEnt = et.create(serverWorld);
+                    if (serverEnt != null) {
+                        serverEnt.setPosition(playerPos.getX() - 1.5, playerPos.getY(), playerPos.getZ() - 2.5);
+                        serverWorld.addEntity(serverEnt);
+                    }
+                });
             }
         }
     }

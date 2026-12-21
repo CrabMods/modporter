@@ -108,7 +108,13 @@ public final class ServerWorldProbe1165 {
 
         ticks++;
         if ("reopen".equalsIgnoreCase(phase)) {
-            if (ticks == MIN_INITIAL_TICKS) {
+            // A custom provider may read already generated chunks for several ticks
+            // after reopen. Keep the world alive long enough to exercise new generation.
+            boolean hasCustomWorld = false;
+            for (ServerWorld loaded : server.getWorlds()) {
+                if (loaded.getDimensionKey().getLocation().getNamespace().equals(targetModId)) hasCustomWorld = true;
+            }
+            if (ticks >= (hasCustomWorld ? 120 : MIN_INITIAL_TICKS)) {
                 completeAndShutdown(world);
             }
             return;
