@@ -1322,13 +1322,17 @@ internal class Forge1122To1165TypedApiPass(
             }
         }
         for ((file, before, parsed) in parsedUnits) {
+            val migratedBiome = "field_76791_y" in before && migrateBiomeNameReader(parsed) { handle ->
+                parsedUnits.any { (_, source, other) -> other !== parsed && handle in source }
+            }
             val originalImportedBySimple = buildImportedSimpleMap(parsed)
             val resolvedTypeEdits = collectResolvedTypeEdits(parsed, sdkContext)
             val resolvedFieldEdits = collectResolvedFieldEdits(parsed, originalImportedBySimple)
             val resolvedMethodEdits = collectResolvedMethodEdits(parsed, sdkContext, originalImportedBySimple)
             val cuPkg = cuPkgByUnit[file].orEmpty()
 
-            var modified = false
+            var modified = migratedBiome
+            if (("field_192139_s" in before || "field_178811_e" in before) && migrateRegistryAndCameraReads(parsed)) modified = true
 
             // 0. Strip removed FML 1.12.2 @Optional.Interface / @Optional.Method contracts for absent runtime dependencies
             if (stripInactiveOptionalContracts(parsed, sdkContext, cuPkg, projectCallsWithCallerClass, projectMethodsByFqn, projectSuperFqnsByFqn)) modified = true
@@ -7123,6 +7127,48 @@ internal class Forge1122To1165TypedApiPass(
         return changed
     }
 
+    // The old coal item had two subtypes. In a guarded registry lookup, keep the
+    // constructor and the immediately following metadata readback in agreement.
+    private fun preserveCoalVariant(cu: CompilationUnit, creation: ObjectCreationExpr) {
+        if (creation.arguments.size != 3 || !creation.getArgument(0).isNameExpr ||
+            !creation.getArgument(2).isNameExpr ||
+            Forge1122BlockAndItemRewriter.resolveTypeFqn(cu, creation.type) != "net.minecraft.item.ItemStack") return
+        val assignment = creation.parentNode.orElse(null) as? com.github.javaparser.ast.expr.AssignExpr ?: return
+        if (!assignment.target.isNameExpr || assignment.operator != com.github.javaparser.ast.expr.AssignExpr.Operator.ASSIGN) return
+        val stmt = assignment.parentNode.orElse(null) as? com.github.javaparser.ast.stmt.ExpressionStmt ?: return
+        val block = stmt.parentNode.orElse(null) as? com.github.javaparser.ast.stmt.BlockStmt ?: return
+        val i = block.statements.indexOfFirst { it === stmt }
+        if (i < 0 || i + 1 != block.statements.lastIndex) return
+        val guard = block.statements[i + 1] as? com.github.javaparser.ast.stmt.IfStmt ?: return
+        val test = guard.condition as? com.github.javaparser.ast.expr.BinaryExpr ?: return
+        if (test.operator != com.github.javaparser.ast.expr.BinaryExpr.Operator.NOT_EQUALS) return
+        val stack = assignment.target.asNameExpr().nameAsString
+        val item = creation.getArgument(0).asNameExpr().nameAsString
+        val metadata = creation.getArgument(2).asNameExpr().nameAsString
+        fun readsMeta(c: MethodCallExpr) = c.scope.orElse(null)?.toString() == stack &&
+            c.arguments.isEmpty() && c.nameAsString in setOf("getDamage", "getMetadata")
+        if (!test.left.isMethodCallExpr || !readsMeta(test.left.asMethodCallExpr()) ||
+            test.right.toString() != metadata) return
+        val method = creation.findAncestor(com.github.javaparser.ast.body.MethodDeclaration::class.java).orElse(null) ?: return
+        if (method.parameters.none { it.nameAsString == metadata && it.typeAsString == "int" && it.isFinal }) return
+        val variables = method.findAll(com.github.javaparser.ast.body.VariableDeclarator::class.java)
+        fun declared(name: String, type: String): com.github.javaparser.ast.body.VariableDeclarator? {
+            val variable = variables.singleOrNull { it.nameAsString == name } ?: return null
+            val decl = variable.parentNode.orElse(null) as? com.github.javaparser.ast.expr.VariableDeclarationExpr ?: return null
+            return variable.takeIf { decl.isFinal && Forge1122BlockAndItemRewriter.resolveTypeFqn(cu, it.type) == type }
+        }
+        declared(stack, "net.minecraft.item.ItemStack") ?: return
+        val lookup = declared(item, "net.minecraft.item.Item")?.initializer?.orElse(null) as? MethodCallExpr ?: return
+        if (lookup.nameAsString != "getObject" || lookup.arguments.size != 1 ||
+            !lookup.scope.orElse(null).toString().endsWith("ModporterLegacyRegistries.items()")) return
+        val coal = "net.minecraft.item.Items.COAL"
+        val charcoal = "net.minecraft.item.Items.CHARCOAL"
+        creation.setArgument(0, StaticJavaParser.parseExpression("($item == $coal && $metadata == 1 ? $charcoal : $item)"))
+        for (read in guard.findAll(MethodCallExpr::class.java).filter(::readsMeta)) {
+            read.replace(StaticJavaParser.parseExpression("($item == $coal && $stack.getItem() == $charcoal ? 1 : $stack.getDamage())"))
+        }
+    }
+
     private fun rewriteCommonApiTypesAndLoops(env: CommonApiEnv): Boolean {
         val cu = env.cu
         val metadata = env.metadata
@@ -7549,6 +7595,7 @@ internal class Forge1122To1165TypedApiPass(
                 val thirdType = runCatching { third.calculateResolvedType().describe() }.getOrNull()
                 if (thirdType == null || thirdType in setOf("int", "java.lang.Integer", "short", "byte")) {
                     if (thirdType != "net.minecraft.nbt.CompoundNBT" && thirdType?.startsWith("java.util.Optional") != true) {
+                        preserveCoalVariant(cu, oce)
                         oce.arguments.removeAt(2)
                         changed = true
                     }
@@ -8379,7 +8426,8 @@ internal class Forge1122To1165TypedApiPass(
             } else if (call.nameAsString == "getDimension" && call.arguments.isEmpty() && scopeStr?.endsWith(".provider") == true) {
                 val worldExpr = scopeStr.removeSuffix(".provider")
                 if (worldExpr != "this" && worldExpr != "super") {
-                    call.replace(StaticJavaParser.parseExpression("($worldExpr.getDimensionKey().getLocation().toString().equals(\"minecraft:the_nether\") ? -1 : $worldExpr.getDimensionKey().getLocation().toString().equals(\"minecraft:the_end\") ? 1 : 0)"))
+                    env.onNeedsWorldCompat()
+                    call.replace(StaticJavaParser.parseExpression("$compatPkg.ModporterLegacyWorldCompat.dimensionId($worldExpr.getDimensionKey())"))
                     changed = true
                 }
             } else if (call.nameAsString == "setRecordPlayingMessage" && call.arguments.size == 1 && scopeStr != null) {
@@ -9882,6 +9930,24 @@ internal class Forge1122To1165TypedApiPass(
             } else if (call.nameAsString == "breakBlock" && call.arguments.size == 3 && scopeStr != null) {
                 call.replace(StaticJavaParser.parseExpression("(${call.getArgument(2)}).onReplaced(${call.getArgument(0)}, ${call.getArgument(1)}, net.minecraft.block.Blocks.AIR.getDefaultState(), false)"))
                 changed = true
+            } else if (call.nameAsString == "updateTick" && call.arguments.size == 4 &&
+                scopeExpr is MethodCallExpr && scopeExpr.nameAsString == "getBlock" &&
+                scopeExpr.arguments.isEmpty() && call.getArgument(2).isNameExpr &&
+                scopeExpr.scope.orElse(null) == call.getArgument(2) && call.getArgument(0).isNameExpr
+            ) {
+                // The same state supplies both the receiver and the state argument.
+                // The legacy block tick is a server operation, unlike animateTick.
+                val state = call.getArgument(2)
+                val world = call.getArgument(0)
+                val worldType = Forge1122BlockAndItemRewriter.inferExprTypeFqn(cu, world)
+                val stateType = Forge1122BlockAndItemRewriter.inferExprTypeFqn(cu, state)
+                if (stateType in setOf("net.minecraft.block.BlockState", "net.minecraft.block.state.IBlockState") &&
+                    worldType in setOf("net.minecraft.world.World", "net.minecraft.world.server.ServerWorld")
+                ) {
+                    val server = if (worldType == "net.minecraft.world.World") "(net.minecraft.world.server.ServerWorld) $world" else world.toString()
+                    call.replace(StaticJavaParser.parseExpression("$state.tick($server, ${call.getArgument(1)}, ${call.getArgument(3)})"))
+                    changed = true
+                }
             } else if (call.nameAsString == "getTickRandomly" && call.arguments.isEmpty() && scopeStr != null) {
                 call.replace(StaticJavaParser.parseExpression("($scopeStr).getDefaultState().ticksRandomly()"))
                 changed = true
@@ -12854,7 +12920,16 @@ public final class ModporterLegacyDistCompat {
 
             for (method in cls.methods) {
                 if (hasOnlyIn(method)) continue
-                val sigHasClientType = isClientType(method.type) ||
+                // The Forge event itself is present on both distributions, but its
+                // constructor mentions PlayerController. EventBus inspects that constructor.
+                val clientNetworkHandler = method.parameters.size == 1 &&
+                    method.annotations.any { it.name.identifier == "SubscribeEvent" } &&
+                    Forge1122BlockAndItemRewriter.resolveTypeFqn(cu, method.getParameter(0).type)
+                        .replace('$', '.') in setOf(
+                            "net.minecraftforge.client.event.ClientPlayerNetworkEvent.LoggedInEvent",
+                            "net.minecraftforge.client.event.ClientPlayerNetworkEvent.LoggedOutEvent",
+                        )
+                val sigHasClientType = clientNetworkHandler || isClientType(method.type) ||
                     method.parameters.any { isClientType(it.type) } ||
                     method.typeParameters.any { tp -> tp.typeBound.any(::isClientType) }
                 if (sigHasClientType) {
@@ -12904,6 +12979,49 @@ public final class ModporterLegacyDistCompat {
                     body.findAll(ClassOrInterfaceType::class.java).any(::isClientType) ||
                     body.findAll(NameExpr::class.java).any { it.nameAsString in importedClientSimples }
                 if (!bodyRefsClient) continue
+                // A concrete packet may have a common constructor but a client-only payload.
+                // Leave the override in place: stripping it can break a common abstract superclass.
+                if (method.isPublic && !method.isStatic && method.type.isVoidType &&
+                    method.parameters.size == 2 && method.typeParameters.isEmpty() &&
+                    method.parameters.none { it.isVarArgs || it.nameAsString == "net" } &&
+                    cls.methods.count { it.nameAsString == method.nameAsString } == 1 &&
+                    body.statements.any { stmt ->
+                        stmt.isExpressionStmt && stmt.asExpressionStmt().expression.isVariableDeclarationExpr &&
+                            stmt.asExpressionStmt().expression.asVariableDeclarationExpr().variables.any { v ->
+                                v.initializer.isPresent && v.type.isClassOrInterfaceType &&
+                                    Forge1122BlockAndItemRewriter.resolveTypeFqn(cu, v.type) == "net.minecraft.client.world.ClientWorld"
+                            }
+                    }
+                ) {
+                    val types = method.parameters.map { Forge1122BlockAndItemRewriter.resolveTypeFqn(cu, it.type) }
+                    val callback = method.nameAsString == "handle" &&
+                        method.annotations.any { it.nameAsString == "Override" } &&
+                        types == listOf("net.minecraft.network.PacketBuffer", "net.minecraft.entity.player.PlayerEntity")
+                    val chunkCallback = method.getParameter(0).typeAsString == "int" &&
+                        types[1] == "net.minecraft.network.play.server.SChunkDataPacket"
+                    val helper = "modporterClient_" + method.nameAsString
+                    if ((callback || chunkCallback) && cls.members.none { it.isMethodDeclaration && it.asMethodDeclaration().nameAsString == helper }) {
+                        val client = method.clone()
+                        client.setName(helper)
+                        client.annotations.clear()
+                        client.setPublic(false)
+                        client.setPrivate(true)
+                        client.addAnnotation(StaticJavaParser.parseAnnotation(
+                            "@net.minecraftforge.api.distmarker.OnlyIn(net.minecraftforge.api.distmarker.Dist.CLIENT)"))
+                        val args = method.parameters.joinToString(", ") { it.nameAsString }
+                        method.setBody(StaticJavaParser.parseBlock("""
+                            {
+                                if (net.minecraftforge.fml.loading.FMLEnvironment.dist != net.minecraftforge.api.distmarker.Dist.CLIENT) {
+                                    throw new IllegalStateException("Client-bound packet received on a dedicated server");
+                                }
+                                this.$helper($args);
+                            }
+                        """.trimIndent()))
+                        cls.addMember(client)
+                        changed = true
+                        continue
+                    }
+                }
                 if (method.nameAsString == "onDataPacket" && method.parameters.size == 2) {
                     cu.addImport("net.minecraftforge.api.distmarker.Dist")
                     cu.addImport("net.minecraftforge.api.distmarker.OnlyIn")
@@ -13428,6 +13546,133 @@ public final class ModporterLegacyDistCompat {
                     }
                 }
             }
+        }
+        return changed
+    }
+
+    private fun migrateRegistryAndCameraReads(cu: CompilationUnit): Boolean {
+        if (cu.imports.none { it.nameAsString == "net.minecraftforge.fml.relauncher.ReflectionHelper" }) return false
+        var changed = false
+        for (cls in cu.findAll(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration::class.java)) {
+            for (method in cls.methods) {
+                val body = method.body.orElse(null) ?: continue
+                val head = body.statements.firstOrNull()?.takeIf { it.isExpressionStmt }
+                    ?.asExpressionStmt()?.expression ?: continue
+                if (!head.isVariableDeclarationExpr) continue
+                val declaration = head.asVariableDeclarationExpr().variables.singleOrNull() ?: continue
+                val lookup = declaration.initializer.orElse(null) as? MethodCallExpr ?: continue
+                if (lookup.nameAsString != "getPrivateValue" || lookup.scope.orElse(null)?.toString() != "ReflectionHelper" ||
+                    lookup.arguments.size != 4 || !lookup.getArgument(0).isClassExpr ||
+                    !lookup.getArgument(1).isNullLiteralExpr ||
+                    Forge1122BlockAndItemRewriter.resolveTypeFqn(cu, lookup.getArgument(0).asClassExpr().type) !=
+                        "net.minecraft.advancements.CriteriaTriggers" ||
+                    lookup.arguments.drop(2).map { it.toString() } != listOf("\"REGISTRY\"", "\"field_192139_s\"")) continue
+                // Only direct, discarded put(trigger.getId(), trigger) statements. Other map
+                // uses (including inspecting the previous value) need a different migration.
+                val puts = body.statements.drop(1)
+                if (puts.isEmpty()) continue
+                val triggers = puts.mapNotNull { stmt ->
+                    if (!stmt.isExpressionStmt) return@mapNotNull null
+                    val put = stmt.asExpressionStmt().expression as? MethodCallExpr ?: return@mapNotNull null
+                    if (put.nameAsString != "put" || put.arguments.size != 2 ||
+                        put.scope.orElse(null)?.toString() != declaration.nameAsString || !put.getArgument(1).isNameExpr)
+                        return@mapNotNull null
+                    val trigger = put.getArgument(1).asNameExpr().nameAsString
+                    if (put.getArgument(0).toString() != "$trigger.getId()" || trigger == declaration.nameAsString ||
+                        cls.fields.none { f -> f.isStatic && f.variables.any { it.nameAsString == trigger } })
+                        return@mapNotNull null
+                    trigger
+                }
+                if (triggers.size != puts.size || triggers.distinct().size != triggers.size) continue
+                body.statements.removeAt(0)
+                for ((stmt, trigger) in puts.zip(triggers)) {
+                    stmt.asExpressionStmt().setExpression(StaticJavaParser.parseExpression(
+                        "net.minecraft.advancements.CriteriaTriggers.register($trigger)"))
+                }
+                changed = true
+            }
+            if (cu.imports.none { it.nameAsString == "net.minecraft.client.renderer.ActiveRenderInfo" } ||
+                cu.imports.none { it.nameAsString == "net.minecraft.util.math.Vec3d" }) continue
+            for (field in cls.fields.toList()) {
+                if (!field.isStatic || !field.isPrivate || !field.isFinal) continue
+                val variable = field.variables.singleOrNull() ?: continue
+                if (variable.initializer.isPresent ||
+                    Forge1122BlockAndItemRewriter.resolveTypeFqn(cu, variable.type) != "java.lang.reflect.Field") continue
+                val key = variable.nameAsString
+                if (cu.findAll(com.github.javaparser.ast.expr.SimpleName::class.java).count { it.identifier == key } != 4) continue
+                val init = cls.members.filterIsInstance<com.github.javaparser.ast.body.InitializerDeclaration>().singleOrNull {
+                    val stmts = it.body.statements
+                    if (!it.isStatic || stmts.size != 2 || !stmts[1].isExpressionStmt) return@singleOrNull false
+                    val access = stmts[1].asExpressionStmt().expression as? MethodCallExpr ?: return@singleOrNull false
+                    stmts[0].toString() == "$key = ReflectionHelper.findField(ActiveRenderInfo.class, \"position\", \"field_178811_e\");" &&
+                        access.nameAsString == "setAccessible" && access.scope.orElse(null)?.toString() == key &&
+                        access.arguments.singleOrNull()?.toString() == "true"
+                } ?: continue
+                val read = cls.findAll(com.github.javaparser.ast.stmt.TryStmt::class.java).singleOrNull {
+                    it.resources.isEmpty() && it.finallyBlock.isEmpty &&
+                        it.catchClauses.singleOrNull()?.let { c -> c.parameter.typeAsString == "IllegalAccessException" &&
+                            c.body.statements.singleOrNull()?.toString() == "return;" } == true &&
+                        it.tryBlock.statements.singleOrNull()?.toString()?.endsWith(" = (Vec3d) $key.get(null);") == true
+                } ?: continue
+                val assign = read.tryBlock.statements[0].asExpressionStmt().expression as? com.github.javaparser.ast.expr.AssignExpr ?: continue
+                if (!assign.target.isNameExpr) continue
+                read.replace(StaticJavaParser.parseStatement("${assign.target} = net.minecraft.client.Minecraft.getInstance().gameRenderer.getActiveRenderInfo().getProjectedView();"))
+                init.remove()
+                field.remove()
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    // A cached read-only Field referring to the removed biome name has no AT target.
+    // Use the same registry path as the direct field migration. Require a closed set of
+    // references, including every other compilation unit, before changing its type.
+    private fun migrateBiomeNameReader(cu: CompilationUnit, usedElsewhere: (String) -> Boolean): Boolean {
+        val biome = "net.minecraft.world.biome.Biome"
+        var changed = false
+        for (lookup in cu.findAll(MethodCallExpr::class.java)) {
+            if (lookup.nameAsString != "findField" || lookup.arguments.size != 3 ||
+                lookup.scope.orElse(null)?.toString()?.let { owner ->
+                    owner == "net.minecraftforge.fml.relauncher.ReflectionHelper" ||
+                        (owner == "ReflectionHelper" && cu.imports.any {
+                            !it.isStatic && it.nameAsString == "net.minecraftforge.fml.relauncher.ReflectionHelper"
+                        })
+                } != true ||
+                !lookup.getArgument(0).isClassExpr ||
+                Forge1122BlockAndItemRewriter.resolveTypeFqn(cu, lookup.getArgument(0).asClassExpr().type) != biome ||
+                lookup.arguments.drop(1).map { it.toString() } != listOf("\"biomeName\"", "\"field_76791_y\"")) continue
+            val assignment = lookup.parentNode.orElse(null) as? com.github.javaparser.ast.expr.AssignExpr ?: continue
+            if (!assignment.target.isNameExpr || assignment.value !== lookup ||
+                assignment.operator != com.github.javaparser.ast.expr.AssignExpr.Operator.ASSIGN) continue
+            val handle = assignment.target.asNameExpr().nameAsString
+            val cls = lookup.findAncestor(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration::class.java).orElse(null) ?: continue
+            val field = cls.fields.singleOrNull {
+                it.isStatic && it.variables.size == 1 && it.getVariable(0).nameAsString == handle &&
+                    !it.getVariable(0).initializer.isPresent &&
+                    Forge1122BlockAndItemRewriter.resolveTypeFqn(cu, it.getVariable(0).type) == "java.lang.reflect.Field"
+            } ?: continue
+            if (usedElsewhere(handle) || cu.findAll(com.github.javaparser.ast.expr.SimpleName::class.java)
+                    .count { it.identifier == handle } != 4) continue
+            val reads = cu.findAll(NameExpr::class.java).filter { it.nameAsString == handle && it !== assignment.target }
+            if (reads.size != 2 || reads.none { it.parentNode.orElse(null)?.toString() == "$handle == null" }) continue
+            val getter = cls.methods.singleOrNull { m ->
+                m.isStatic && m.typeAsString == "String" && m.parameters.size == 1 &&
+                    Forge1122BlockAndItemRewriter.resolveTypeFqn(cu, m.getParameter(0).type) == biome &&
+                    m.body.orElse(null)?.statements?.singleOrNull()?.let { stmt ->
+                        if (!stmt.isTryStmt) return@let false
+                        val t = stmt.asTryStmt()
+                        t.resources.isEmpty() && t.finallyBlock.isEmpty &&
+                            t.catchClauses.singleOrNull()?.parameter?.typeAsString == "IllegalAccessException" &&
+                            t.tryBlock.statements.singleOrNull()?.toString() ==
+                                "return (String) $handle.get(${m.getParameter(0).nameAsString});"
+                    } == true
+            } ?: continue
+            field.getVariable(0).setType("java.util.function.Function<net.minecraft.world.biome.Biome, String>")
+            assignment.setValue(StaticJavaParser.parseExpression(
+                "modporterBiome -> java.util.Objects.requireNonNull(modporterBiome.getRegistryName(), \"Unregistered biome\").getPath()"))
+            getter.setBody(StaticJavaParser.parseBlock("{ return $handle.apply(${getter.getParameter(0).nameAsString}); }"))
+            changed = true
         }
         return changed
     }

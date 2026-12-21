@@ -89,7 +89,6 @@ internal class Forge1122To1165ResourcesAndDatapackPass(
             "silver" in values && "light_gray" !in values && values.count { it in DYE_COLOR_PEERS } >= 2
 
         private val vanillaTextureRenames = mapOf(
-            "minecraft:blocks/planks_oak" to "minecraft:block/oak_planks",
             "minecraft:blocks/log_oak" to "minecraft:block/oak_log",
             "minecraft:blocks/log_oak_top" to "minecraft:block/oak_log_top",
             "minecraft:blocks/cobblestone" to "minecraft:block/cobblestone",
@@ -100,8 +99,17 @@ internal class Forge1122To1165ResourcesAndDatapackPass(
             "minecraft:blocks/furnace_front_off" to "minecraft:block/furnace_front",
             "minecraft:blocks/furnace_top" to "minecraft:block/furnace_top",
             "minecraft:blocks/furnace_side" to "minecraft:block/furnace_side",
-            "minecraft:blocks/wool_colored_white" to "minecraft:block/white_wool",
-        )
+            "minecraft:blocks/fire_layer_0" to "minecraft:block/fire_0",
+            "minecraft:blocks/fire_layer_1" to "minecraft:block/fire_1",
+            "minecraft:blocks/end_bricks" to "minecraft:block/end_stone_bricks",
+            "minecraft:items/fish_cod_raw" to "minecraft:item/cod",
+        ) + (DYE_COLOR_PEERS + "silver").associate { dye ->
+            val target = if (dye == "silver") "light_gray" else dye
+            "minecraft:blocks/wool_colored_$dye" to "minecraft:block/${target}_wool"
+        } + listOf("oak", "acacia", "birch", "jungle", "spruce", "big_oak").associate { kind ->
+            val tree = if (kind == "big_oak") "dark_oak" else kind
+            "minecraft:blocks/planks_$kind" to "minecraft:block/${tree}_planks"
+        }
 
         val oreDictToTag = mapOf(
             "ingotIron" to "forge:ingots/iron",
@@ -170,6 +178,11 @@ internal class Forge1122To1165ResourcesAndDatapackPass(
         internal fun flattenLegacyVanillaItemId(rawId: String, data: Int? = null): String {
             val norm = if (':' in rawId) rawId.lowercase() else "minecraft:${rawId.lowercase()}"
             val direct = mapOf(
+                "minecraft:wooden_button" to "minecraft:oak_button",
+                "minecraft:fence" to "minecraft:oak_fence",
+                "minecraft:trapdoor" to "minecraft:oak_trapdoor",
+                "minecraft:wooden_pressure_plate" to "minecraft:oak_pressure_plate",
+                "minecraft:fence_gate" to "minecraft:oak_fence_gate",
                 "minecraft:deadbush" to "minecraft:dead_bush",
                 "minecraft:slime" to "minecraft:slime_block",
                 "minecraft:reeds" to "minecraft:sugar_cane",
@@ -1287,7 +1300,15 @@ internal class Forge1122To1165ResourcesAndDatapackPass(
     }
 
     private fun rewriteModelJson(raw: String, assetsRoot: Path, defaultNs: String): String? {
-        val obj = parseJsonObjectLenient(raw) ?: return null
+        // The legacy model reader consumes one JSON object. Accept a single extra
+        // closing brace only when the entire preceding text is one complete model.
+        val obj = parseJsonObjectLenient(raw) ?: run {
+            val trimmed = raw.trimEnd()
+            if (!trimmed.endsWith('}')) return null
+            val model = parseJsonObjectLenient(trimmed.dropLast(1)) ?: return null
+            if (model["textures"] !is JsonObject || model["elements"] !is JsonArray) return null
+            model
+        }
         var changed = false
         val newMap = LinkedHashMap<String, JsonElement>(obj.size)
         for ((k, v) in obj) {

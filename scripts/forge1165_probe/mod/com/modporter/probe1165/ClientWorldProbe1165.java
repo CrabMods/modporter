@@ -205,12 +205,22 @@ public final class ClientWorldProbe1165 {
 
         BlockPos playerPos = mc.player.getPosition();
         BlockPos placePos = playerPos.offset(Direction.NORTH, 2).down();
-        if (serverWorld != null) {
-            serverWorld.setBlockState(placePos, Blocks.STONE.getDefaultState(), 3);
+        if (firstBlockItem != null && (mc.playerController == null || serverWorld == null)) {
+            failures.add("No integrated world or controller for bound placement");
+        } else if (firstBlockItem != null) {
+            // A random spawn can put the clicked face under a hill or inside foliage.
+            // Prepare only the support and one empty destination in this fresh probe world.
+            BlockPos targetPos = placePos.up();
+            net.minecraft.block.BlockState before = mc.world.getBlockState(targetPos);
+            integrated.runImmediately(() -> {
+                serverWorld.setBlockState(placePos, Blocks.STONE.getDefaultState(), 3);
+                serverWorld.setBlockState(targetPos, Blocks.AIR.getDefaultState(), 3);
+            });
             mc.world.setBlockState(placePos, Blocks.STONE.getDefaultState(), 3);
-        }
-
-        if (firstBlockItem != null && mc.playerController != null) {
+            mc.world.setBlockState(targetPos, Blocks.AIR.getDefaultState(), 3);
+            if (!mc.world.isAirBlock(targetPos) || mc.world.getBlockState(placePos).getBlock() != Blocks.STONE) {
+                failures.add("Cannot prepare bound placement at " + targetPos);
+            }
             mc.player.setHeldItem(Hand.MAIN_HAND, new ItemStack(firstBlockItem));
             BlockRayTraceResult hit = new BlockRayTraceResult(
                 new Vector3d(placePos.getX() + 0.5, placePos.getY() + 1.0, placePos.getZ() + 0.5),
@@ -218,8 +228,9 @@ public final class ClientWorldProbe1165 {
                 placePos,
                 false
             );
-            mc.playerController.func_217292_a(mc.player, mc.world, Hand.MAIN_HAND, hit);
-            BlockPos targetPos = placePos.up();
+            net.minecraft.util.ActionResultType action = mc.playerController.func_217292_a(mc.player, mc.world, Hand.MAIN_HAND, hit);
+            ModporterProbe1165Mod.LOGGER.info("MODPORTER1165_PLACEMENT item={} target={} before={} action={} observed={}",
+                firstBlockItem.getRegistryName(), targetPos, before, action, mc.world.getBlockState(targetPos));
             blockPlacedOk = mc.world.getBlockState(targetPos).getBlock() == firstBlockItem.getBlock();
             if (!blockPlacedOk) {
                 failures.add("Client bound placement failed for block item " + firstBlockItem.getRegistryName());

@@ -24,6 +24,13 @@ def find_free_port() -> int:
         return int(s.getsockname()[1])
 
 
+def mapped_coordinate(role: str, source: Path) -> str:
+    # ForgeGradle stores remapped artifacts by Maven coordinate across workspaces.
+    # Bound the path length on Windows, retaining per-input and per-role separation.
+    digest = sha256_file(source)
+    return f"mp{digest[:24]}:{role}{digest[24:36]}:1.0"
+
+
 def prepare_runner_classpath(
     runner_dir: Path,
     template_mdk_dir: Path,
@@ -58,19 +65,18 @@ rootProject.name = 'modporter-runner'
     )
 
     flat_repo = runner_dir / "flatrepo"
-    if flat_repo.exists():
-        shutil.rmtree(flat_repo)
-    flat_repo.mkdir(parents=True)
-    shutil.copy2(candidate_jar, flat_repo / "candidate-1.0.jar")
-    dep_coords: list[str] = []
-    for idx, dep_jar in enumerate(dep_jars):
-        shutil.copy2(dep_jar, flat_repo / f"dep{idx}-1.0.jar")
-        dep_coords.append(f"    implementation fg.deobf('local:dep{idx}:1.0')")
+    flat_repo.mkdir(parents=True, exist_ok=False)
+    sources = [("candidate", candidate_jar), *((f"dep{idx}", dep) for idx, dep in enumerate(dep_jars))]
+    coordinates = []
+    for role, source in sources:
+        coordinate = mapped_coordinate(role, source)
+        _, artifact, version = coordinate.split(":")
+        shutil.copy2(source, flat_repo / f"{artifact}-{version}.jar")
+        coordinates.append(coordinate)
 
     deps_block = "\n".join(
         [
-            "    implementation fg.deobf('local:candidate:1.0')",
-            *dep_coords,
+            *(f"    implementation fg.deobf('{coord}')" for coord in coordinates),
             f"    implementation files('{probe_jar.as_posix()}')",
         ]
     )
@@ -140,6 +146,15 @@ tasks.register('exportLaunchSpec') {{
         errors="replace",
     )
     spec = json.loads(spec_file.read_text(encoding="utf-8"))
+    for (role, source), coordinate in zip(sources, coordinates):
+        group, artifact, version = coordinate.split(":")
+        matches = [Path(p) for p in spec["classpath"] if Path(p).name.startswith(f"{artifact}-{version}_mapped_")]
+        if len(matches) != 1 or group not in matches[0].parts:
+            raise ValueError(f"Missing or ambiguous mapped classpath for {role}: {coordinate}")
+        with zipfile.ZipFile(source) as original, zipfile.ZipFile(matches[0]) as mapped:
+            descriptor = "META-INF/mods.toml"
+            if (role == "candidate" or descriptor in original.namelist()) and original.read(descriptor) != mapped.read(descriptor):
+                raise ValueError(f"Wrong mapped mod descriptor for {role}: {coordinate}")
     # Keep full runtimeClasspath (including deobfuscated flatDir candidate/dep JARs and probe JAR)
     # on -cp and do not set MOD_CLASSES so Forge's ClasspathLocator loads every mods.toml + AT JAR directly.
     return spec
@@ -288,7 +303,8 @@ def run_paired(args: argparse.Namespace) -> dict[str, object]:
 
     candidate_jar = args.candidate_jar.resolve(strict=True)
     dep_jars = [p.resolve(strict=True) for p in args.dep_jar]
-    probe_out = args.probe_cache.resolve()
+    # Parallel cases cannot rebuild an agent or probe that another JVM still uses.
+    probe_out = args.probe_cache.resolve() / hashlib.sha256(str(run_dir).encode("utf-8")).hexdigest()[:20]
     probe_receipt = build_all(args.gradle_java_home.resolve(), args.sdk_json.resolve(), probe_out)
     agent_jar = Path(probe_receipt["agentJar"])
     probe_jar = Path(probe_receipt["probeJar"])

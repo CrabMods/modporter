@@ -38,6 +38,20 @@ def write_png(path: Path, width: int, height: int, uniform: bool) -> None:
 
 
 class Forge1165WorldHarnessTest(unittest.TestCase):
+    def test_mapped_coordinates_separate_roles_and_content_across_runs(self) -> None:
+        from run_forge1165_world import mapped_coordinate
+        with tempfile.TemporaryDirectory() as tmp:
+            jar = Path(tmp) / "mod.jar"
+            jar.write_bytes(b"first mod")
+            first = mapped_coordinate("candidate", jar)
+            same = Path(tmp) / "renamed.jar"
+            same.write_bytes(jar.read_bytes())
+            self.assertEqual(first, mapped_coordinate("candidate", same))
+            self.assertNotEqual(first, mapped_coordinate("dep0", same))
+            jar.write_bytes(b"other mod")
+            self.assertNotEqual(first, mapped_coordinate("candidate", jar))
+            self.assertNotEqual(first.split(":")[1], mapped_coordinate("candidate", jar).split(":")[1])
+
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory(prefix="forge1165-world-test-")
         self.root = Path(self.tmp.name)

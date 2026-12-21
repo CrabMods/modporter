@@ -107,7 +107,7 @@ internal object Forge1122NetworkGuiConfigCommandRewriter {
             }
             for (call in cu.findAll(MethodCallExpr::class.java)) {
                 if (call.nameAsString in setOf("registerServerCommand", "registerCommand")) needsCommands = true
-                if (call.nameAsString in setOf("newChannel", "newEventDrivenChannel", "registerGuiHandler") ||
+                if (call.nameAsString in setOf("newChannel", "newEventDrivenChannel", "registerGuiHandler", "sendToDimension", "sendToAllAround") ||
                     (call.nameAsString == "openGui" && call.arguments.size in setOf(6, 7)) ||
                     (call.nameAsString == "registerMessage" && call.arguments.size == 4 && !call.getArgument(0).toString().endsWith(".class"))
                 ) needsNet = true
@@ -717,7 +717,7 @@ internal object Forge1122NetworkGuiConfigCommandRewriter {
                             "TargetPoint" in target.toString() ||
                             target.toString().substringAfterLast('.').endsWith("Point", ignoreCase = true)
                         val distExpr = if (isTargetPoint) {
-                            "net.minecraftforge.fml.network.PacketDistributor.NEAR.with(net.minecraftforge.fml.network.PacketDistributor.TargetPoint.p(($target).x, ($target).y, ($target).z, ($target).range, net.minecraft.world.World.OVERWORLD))"
+                            "$netPkg.ModporterLegacyNetworkBridge.near($target)"
                         } else {
                             "net.minecraftforge.fml.network.PacketDistributor.TRACKING_ENTITY.with(() -> $target)"
                         }
@@ -762,7 +762,7 @@ internal object Forge1122NetworkGuiConfigCommandRewriter {
                         call.setName("send")
                         call.setArguments(
                             NodeList(
-                                StaticJavaParser.parseExpression("net.minecraftforge.fml.network.PacketDistributor.NEAR.with(net.minecraftforge.fml.network.PacketDistributor.TargetPoint.p(($point).x, ($point).y, ($point).z, ($point).range, net.minecraft.world.World.OVERWORLD))"),
+                                StaticJavaParser.parseExpression("$netPkg.ModporterLegacyNetworkBridge.near($point)"),
                                 msg,
                             )
                         )
@@ -781,7 +781,7 @@ internal object Forge1122NetworkGuiConfigCommandRewriter {
                         call.setName("send")
                         call.setArguments(
                             NodeList(
-                                StaticJavaParser.parseExpression("net.minecraftforge.fml.network.PacketDistributor.DIMENSION.with(() -> ($dimId) == -1 ? net.minecraft.world.World.THE_NETHER : (($dimId) == 1 ? net.minecraft.world.World.THE_END : net.minecraft.world.World.OVERWORLD))"),
+                                StaticJavaParser.parseExpression("net.minecraftforge.fml.network.PacketDistributor.DIMENSION.with(() -> $netPkg.ModporterLegacyNetworkBridge.dimensionKey($dimId))"),
                                 msg,
                             )
                         )
@@ -3376,6 +3376,19 @@ import net.minecraftforge.fml.network.event.EventNetworkChannel;
 public final class ModporterLegacyNetworkBridge {
     private ModporterLegacyNetworkBridge() {}
 
+    public static net.minecraft.util.RegistryKey<net.minecraft.world.World> dimensionKey(int id) {
+        if (id == 0) return net.minecraft.world.World.OVERWORLD;
+        if (id == -1) return net.minecraft.world.World.THE_NETHER;
+        if (id == 1) return net.minecraft.world.World.THE_END;
+        throw new UnsupportedOperationException("Unmapped legacy packet dimension ID " + id);
+    }
+
+    public static net.minecraftforge.fml.network.PacketDistributor.PacketTarget near(TargetPoint point) {
+        return net.minecraftforge.fml.network.PacketDistributor.NEAR.with(
+            net.minecraftforge.fml.network.PacketDistributor.TargetPoint.p(
+                point.x, point.y, point.z, point.range, dimensionKey(point.dimension)));
+    }
+
     public static class FMLEmbeddedChannel extends EmbeddedChannel {
         private final String channelName;
         public FMLEmbeddedChannel(String channelName, Dist side, ChannelHandler... handlers) {
@@ -3587,11 +3600,12 @@ public final class ModporterLegacyNetworkBridge {
         public void sendToAllAround(FMLProxyPacket pkt, TargetPoint point) {
             net.minecraft.server.MinecraftServer srv = net.minecraftforge.fml.server.ServerLifecycleHooks.getCurrentServer();
             if (srv == null || pkt == null || point == null) return;
+            net.minecraft.util.RegistryKey<net.minecraft.world.World> destination = dimensionKey(point.dimension);
             double maxSq = point.range > 0.0D ? point.range * point.range : Double.MAX_VALUE;
             try {
                 for (net.minecraft.network.IPacket<net.minecraft.client.network.play.IClientPlayNetHandler> p : pkt.toS3FPackets()) {
                     for (ServerPlayerEntity sp : srv.getPlayerList().getPlayers()) {
-                        if (sp.getDistanceSq(point.x, point.y, point.z) <= maxSq) sp.connection.sendPacket(p);
+                        if (sp.world.getDimensionKey() == destination && sp.getDistanceSq(point.x, point.y, point.z) <= maxSq) sp.connection.sendPacket(p);
                     }
                 }
             } catch (java.io.IOException ignored) {}
@@ -3605,7 +3619,14 @@ public final class ModporterLegacyNetworkBridge {
                 }
             } catch (java.io.IOException ignored) {}
         }
-        public void sendToDimension(FMLProxyPacket pkt, int dimensionId) { sendToAll(pkt); }
+        public void sendToDimension(FMLProxyPacket pkt, int dimensionId) {
+            net.minecraft.util.RegistryKey<net.minecraft.world.World> destination = dimensionKey(dimensionId);
+            net.minecraft.server.MinecraftServer srv = net.minecraftforge.fml.server.ServerLifecycleHooks.getCurrentServer();
+            if (srv == null || pkt == null) return;
+            for (ServerPlayerEntity player : srv.getPlayerList().getPlayers()) {
+                if (player.world.getDimensionKey() == destination) sendTo(pkt, player);
+            }
+        }
         public void sendToServer(FMLProxyPacket pkt) {
             if (pkt != null && net.minecraftforge.fml.loading.FMLEnvironment.dist == Dist.CLIENT) {
                 net.minecraft.network.play.client.CCustomPayloadPacket c17 = pkt.toC17Packet();

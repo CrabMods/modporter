@@ -2336,10 +2336,9 @@ public final class ModporterLegacyLoader {
             if (dimId == 0) return srv.func_241755_D_();
             if (dimId == -1) return srv.getWorld(net.minecraft.world.World.THE_NETHER);
             if (dimId == 1) return srv.getWorld(net.minecraft.world.World.THE_END);
-            for (net.minecraft.world.server.ServerWorld w : srv.getWorlds()) {
-                if (w.getDimensionKey().getLocation().toString().hashCode() == dimId) return w;
-            }
-            return srv.func_241755_D_();
+            // DimensionManager.getWorld is a nullable lookup. Tick listeners can
+            // legitimately poll for a custom dimension before it has been loaded.
+            return null;
         }
         public static void setDimensionWorld(int dimId, net.minecraft.world.server.ServerWorld world, net.minecraft.server.MinecraftServer srv) {}
     }
@@ -2405,7 +2404,7 @@ public final class ModporterLegacyLoader {
         }
     }
 
-    public static boolean isDimensionRegistered(int dim) { return true; }
+    public static boolean isDimensionRegistered(int dim) { return dim == 0 || dim == -1 || dim == 1; }
 
     public static void registerDimension(int id, @javax.annotation.Nullable net.minecraft.world.DimensionType type) {}
 

@@ -2240,15 +2240,34 @@ internal object Forge1122BlockAndItemRewriter {
                         c.setArguments(NodeList(c.getArgument(2).clone(), c.getArgument(0).clone(), c.getArgument(1).clone(), c.getArgument(3).clone()))
                     }
                 changed = true
-            } else if (method.nameAsString == "onPlayerDestroy" && method.parameters.size == 3 &&
-                method.getParameter(0).typeAsString.substringAfterLast('.') == "World"
+            } else if (method.nameAsString == "getLightValue" && method.parameters.size == 3 &&
+                method.getParameter(0).typeAsString.substringAfterLast('.') in setOf("BlockState", "IBlockState") &&
+                method.getParameter(1).typeAsString.substringAfterLast('.') in setOf("IBlockReader", "IBlockAccess") &&
+                method.getParameter(2).typeAsString.substringAfterLast('.') == "BlockPos" &&
+                method.typeAsString == "int" && !method.isStatic &&
+                method.parameters.none { it.nameAsString == "lightValue" } &&
+                cls.fields.none { f -> f.variables.any { it.nameAsString == "lightValue" } } &&
+                cls.extendedTypes.any { resolveTypeFqn(cu, it) == "net.minecraft.block.Block" } &&
+                method.body.orElse(null)?.statements?.singleOrNull()?.toString() == "return lightValue;"
             ) {
+                val state = method.getParameter(0).nameAsString
+                method.setBody(StaticJavaParser.parseBlock("{ return $state.getLightValue(); }"))
+                changed = true
+            } else if (method.nameAsString in setOf("onPlayerDestroy", "onBlockDestroyedByPlayer") &&
+                method.parameters.size == 3 && method.typeAsString == "void" && !method.isStatic &&
+                method.getParameter(0).typeAsString.substringAfterLast('.') == "World" &&
+                method.getParameter(1).typeAsString.substringAfterLast('.') == "BlockPos" &&
+                method.getParameter(2).typeAsString.substringAfterLast('.') in setOf("IBlockState", "BlockState") &&
+                (method.nameAsString == "onPlayerDestroy" || method.annotations.any { it.nameAsString == "Override" })
+            ) {
+                val legacyName = method.nameAsString == "onBlockDestroyedByPlayer"
+                if (legacyName) method.setName("onPlayerDestroy")
                 val pParam = method.getParameter(0)
                 val pW = pParam.nameAsString
                 val pPos = method.getParameter(1).nameAsString
                 val pSt = method.getParameter(2).nameAsString
                 method.getParameter(2).setType("net.minecraft.block.BlockState")
-                val needsWorldCast = passesParamToWorldCallback(method, pW, cls)
+                val needsWorldCast = legacyName || passesParamToWorldCallback(method, pW, cls)
                 pParam.setType("net.minecraft.world.IWorld")
                 if (needsWorldCast) {
                     pParam.setName("modporterWorld")

@@ -13,6 +13,246 @@ import java.nio.file.Path
 
 class Forge1122To1165WholeModPassesTest {
     @TempDir lateinit var temp: Path
+    @Test fun `registration and active camera reads use public APIs without consuming other maps`() {
+        val folder = Files.createDirectories(temp.resolve("src/main/java/example"))
+        val file = folder.resolve("Triggers.java")
+        Files.writeString(file, """
+            package example;
+            import java.lang.reflect.Field;
+            import java.util.Map;
+            import net.minecraft.advancements.CriteriaTriggers;
+            import net.minecraft.client.renderer.ActiveRenderInfo;
+            import net.minecraft.util.math.Vec3d;
+            import net.minecraftforge.fml.relauncher.ReflectionHelper;
+            class Triggers {
+                static Trigger T;
+                static void init() {
+                    Map map = ReflectionHelper.getPrivateValue(CriteriaTriggers.class, null, "REGISTRY", "field_192139_s");
+                    map.put(T.getId(), T);
+                }
+                static void other() {
+                    Map map = ReflectionHelper.getPrivateValue(CriteriaTriggers.class, null, "REGISTRY", "field_192139_s");
+                    map.put(customId(), T);
+                }
+                private static final Field camera;
+                static {
+                    camera = ReflectionHelper.findField(ActiveRenderInfo.class, "position", "field_178811_e");
+                    camera.setAccessible(true);
+                }
+                void render() {
+                    Vec3d position;
+                    try { position = (Vec3d) camera.get(null); }
+                    catch (IllegalAccessException e) { return; }
+                }
+            }
+        """.trimIndent())
+        val result = Forge1122To1165TypedApiPass(null).apply(temp)
+        val text = Files.readString(file)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        assertTrue("CriteriaTriggers.register(T)" in text, text)
+        assertTrue("map.put(customId(), T)" in text, text)
+        assertTrue("getActiveRenderInfo().getProjectedView()" in text && "camera.get(null)" !in text, text)
+    }
+
+    @Test fun `only closed biome name readers migrate to typed registry paths`() {
+        val folder = Files.createDirectories(temp.resolve("src/main/java/example"))
+        val file = folder.resolve("Names.java")
+        val input = """
+            package example;
+            import java.lang.reflect.Field;
+            import net.minecraft.world.biome.Biome;
+            import net.minecraftforge.fml.relauncher.ReflectionHelper;
+            class Names {
+                public static Field stored;
+                public static String name(Biome b) {
+                    try { return (String) stored.get(b); }
+                    catch (IllegalAccessException e) { throw new IllegalStateException(); }
+                }
+                public static void init() {
+                    stored = ReflectionHelper.findField(Biome.class, "biomeName", "field_76791_y");
+                    if (stored == null) throw new IllegalStateException();
+                }
+            }
+        """.trimIndent()
+        Files.writeString(file, input)
+        val pass = Forge1122To1165TypedApiPass(null)
+        val result = pass.apply(temp)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val text = Files.readString(file)
+        assertTrue("modporterBiome.getRegistryName()" in text && "stored.apply(b)" in text, text)
+        Files.writeString(file, input)
+        Files.writeString(folder.resolve("Consumer.java"), "package example; class Consumer { Object o = Names.stored; }")
+        pass.apply(temp)
+        assertFalse("stored.apply(" in Files.readString(file))
+    }
+
+    @Test fun `one verified inventory atlas slot selects the original standard icon`() {
+        val folder = Files.createDirectories(temp.resolve("src/main/java/example"))
+        val file = folder.resolve("Slow.java")
+        Files.writeString(file, """
+            package example;
+            import net.minecraft.potion.Potion;
+            class Slow extends Potion {
+                Slow() { super(true, 5926017); this.setIconIndex(1, 0); }
+            }
+            class Unrelated {
+                Unrelated() { this.setIconIndex(1, 0); }
+            }
+        """.trimIndent())
+        val result = Forge1122To1165TypedApiPass(null).apply(temp)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val text = Files.readString(file)
+        assertTrue("minecraft:textures/mob_effect/slowness.png" in text.substringBefore("class Unrelated"), text)
+        assertFalse("modporterEffectIcon" in text.substringAfter("class Unrelated"), text)
+    }
+
+    @Test fun `stitch event maps carry real sprite frames into client resources only for the matching event`() {
+        val folder = Files.createDirectories(temp.resolve("src/main/java/example"))
+        val file = folder.resolve("Sprites.java")
+        Files.writeString(file, """
+            package example;
+            import net.minecraftforge.client.event.TextureStitchEvent;
+            import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+            class Sprites extends TextureAtlasSprite {
+                void setup(TextureStitchEvent.Pre e) { Object map = e.getMap().mapRegisteredSprites; }
+            }
+        """.trimIndent())
+        val pass = Forge1122To1165TypedApiPass(null)
+        val result = pass.apply(temp)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val helper = Files.walk(temp).use { paths -> paths.filter { it.fileName.toString() == "ModporterLegacyModels.java" }.findFirst().get() }
+        val text = Files.readString(helper)
+        assertTrue("SpritePack.install()" in text && "sprite.load(manager, id" in text && "image.setRGB(" in text, text)
+        assertFalse("metaItemNamespaces" in text)
+        assertTrue("getMapRegisteredSprites(e.getMap())" in Files.readString(file))
+    }
+
+    @Test fun `client connection subscribers are stripped on dedicated servers while common handlers remain`() {
+        val folder = Files.createDirectories(temp.resolve("src/main/java/example"))
+        val file = folder.resolve("Handlers.java")
+        Files.writeString(file, """
+            package example;
+            import net.minecraftforge.eventbus.api.SubscribeEvent;
+            import net.minecraftforge.client.event.ClientPlayerNetworkEvent.LoggedOutEvent;
+            import net.minecraftforge.event.entity.player.PlayerEvent.PlayerLoggedOutEvent;
+            class Handlers {
+                @SubscribeEvent public void closed(LoggedOutEvent event) {}
+                @SubscribeEvent public void common(PlayerLoggedOutEvent event) {}
+            }
+        """.trimIndent())
+        val result = Forge1122To1165TypedApiPass(null).apply(temp)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val text = Files.readString(file)
+        assertTrue("OnlyIn(" in text.substringBefore("void closed("), text)
+        assertFalse("OnlyIn(" in text.substringAfter("void closed("), text)
+    }
+
+    @Test fun `block update uses the matching state and a server world only for game types`() {
+        val folder = Files.createDirectories(temp.resolve("src/main/java/example"))
+        val file = folder.resolve("BlockTicks.java")
+        Files.writeString(file, """
+            package example;
+            import net.minecraft.world.World;
+            import net.minecraft.block.state.IBlockState;
+            import net.minecraft.util.math.BlockPos;
+            class BlockTicks {
+                void run(World w, BlockPos pos, IBlockState state, IBlockState other, Custom local) {
+                    state.getBlock().updateTick(w, pos, state, w.rand);
+                    state.getBlock().updateTick(w, pos, other, w.rand);
+                    local.getBlock().updateTick(w, pos, local, w.rand);
+                }
+            }
+        """.trimIndent())
+        val result = Forge1122To1165TypedApiPass(null).apply(temp)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val text = Files.readString(file)
+        assertTrue("state.tick((net.minecraft.world.server.ServerWorld) w, pos, w.rand)" in text, text)
+        assertTrue("state.getBlock().updateTick(w, pos, other, w.rand)" in text, text)
+        assertTrue("local.getBlock().updateTick(w, pos, local, w.rand)" in text, text)
+    }
+
+    @Test fun `coal data one selects charcoal in guarded registry lookups only`() {
+        val folder = Files.createDirectories(temp.resolve("src/main/java/example"))
+        val file = folder.resolve("Ingredients.java")
+        Files.writeString(file, """
+            package example;
+            import net.minecraft.item.Item;
+            import net.minecraft.item.ItemStack;
+            import net.minecraft.util.ResourceLocation;
+            class Ingredients {
+                public static ItemStack resolve(final ResourceLocation id, final int damage) {
+                    final Item value = Item.REGISTRY.getObject(id);
+                    if (value == null) return null;
+                    final ItemStack result;
+                    if (damage == -1) {
+                        result = new ItemStack(value);
+                    } else {
+                        result = new ItemStack(value, 1, damage);
+                        if (result.getMetadata() != damage) throw new IllegalStateException();
+                    }
+                    return result;
+                }
+                public static ItemStack other(final Item value, final int damage) {
+                    return new ItemStack(value, 1, damage);
+                }
+            }
+        """.trimIndent())
+        val result = Forge1122To1165TypedApiPass(null).apply(temp)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val text = Files.readString(file)
+        assertTrue("damage == 1 ? net.minecraft.item.Items.CHARCOAL" in text, text)
+        assertTrue("result.getItem() == net.minecraft.item.Items.CHARCOAL ? 1 : result.getDamage()" in text, text)
+        assertFalse("CHARCOAL" in text.substringAfter("ItemStack other("), text)
+    }
+
+
+    @Test fun `legacy wood items and vanilla atlas names retain ownership`() {
+        val ids = mapOf("wooden_button" to "oak_button", "trapdoor" to "oak_trapdoor",
+            "fence" to "oak_fence", "wooden_pressure_plate" to "oak_pressure_plate", "fence_gate" to "oak_fence_gate")
+        for ((old, current) in ids) {
+            assertEquals("minecraft:$current", Forge1122To1165ResourcesAndDatapackPass.flattenLegacyVanillaItemId("minecraft:$old"))
+            assertEquals("sample:$old", Forge1122To1165ResourcesAndDatapackPass.flattenLegacyVanillaItemId("sample:$old"))
+        }
+        val models = Files.createDirectories(temp.resolve("src/main/resources/assets/sample/models/block"))
+        val file = models.resolve("test.json")
+        Files.writeString(file, """{"textures":{"a":"minecraft:blocks/wool_colored_purple","b":"minecraft:blocks/wool_colored_silver","c":"sample:blocks/wool_colored_black","d":"items/fish_cod_raw","e":"blocks/planks_big_oak"}}""")
+        val result = Forge1122To1165ResourcesAndDatapackPass().apply(temp)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val tex = Json.parseToJsonElement(Files.readString(file)).jsonObject.getValue("textures").jsonObject
+        assertEquals("minecraft:block/purple_wool", tex["a"]!!.jsonPrimitive.content)
+        assertEquals("minecraft:block/light_gray_wool", tex["b"]!!.jsonPrimitive.content)
+        assertEquals("sample:block/wool_colored_black", tex["c"]!!.jsonPrimitive.content)
+        assertEquals("minecraft:item/cod", tex["d"]!!.jsonPrimitive.content)
+        assertEquals("minecraft:block/dark_oak_planks", tex["e"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun `packet registration keeps a common entry point and isolates client world code`() {
+        val folder = Files.createDirectories(temp.resolve("src/main/java/example"))
+        val file = folder.resolve("ViewPacket.java")
+        Files.writeString(file, """
+            package example;
+            import net.minecraft.network.PacketBuffer;
+            import net.minecraft.entity.player.PlayerEntity;
+            import net.minecraft.client.world.ClientWorld;
+            class ViewPacket extends Base {
+                @Override public void handle(PacketBuffer buffer, PlayerEntity player) {
+                    ClientWorld view = Views.open(buffer.readInt());
+                    if (view != null) Views.update(view);
+                }
+                public void unrelated(PacketBuffer buffer, PlayerEntity player) {
+                    ClientWorld other = Views.open(0);
+                }
+            }
+        """.trimIndent())
+        val result = Forge1122To1165TypedApiPass(null).apply(temp)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val text = Files.readString(file)
+        assertTrue("private void modporterClient_handle(" in text, text)
+        assertTrue("this.modporterClient_handle(buffer, player)" in text, text)
+        assertTrue("OnlyIn(net.minecraftforge.api.distmarker.Dist.CLIENT)" in text, text)
+        assertFalse("modporterClient_unrelated" in text, text)
+    }
+
 
     @Test
     fun `gradle build pass upgrades wrapper, buildscript, api root, and access transformer`() {
@@ -1525,6 +1765,11 @@ class Forge1122To1165WholeModPassesTest {
 
         val netOut = Files.readString(pkgDir.resolve("ModporterLegacyNetworkBridge.java"))
         assertTrue("TRACKING_POINT" in netOut && "TRACKING_ENTITY" in netOut, netOut)
+        assertTrue("dimensionKey(point.dimension)" in netOut)
+        assertTrue("sp.world.getDimensionKey() == destination" in netOut)
+        assertTrue("player.world.getDimensionKey() == destination" in netOut)
+        assertFalse("sendToDimension(FMLProxyPacket pkt, int dimensionId) { sendToAll(pkt)" in netOut)
+        assertTrue("Unmapped legacy packet dimension ID" in netOut)
 
         val worldOut = Files.readString(pkgDir.resolve("ModporterLegacyWorldCompat.java"))
         assertTrue("getWatchingPlayers()" in worldOut, worldOut)
@@ -5325,6 +5570,11 @@ class Forge1122To1165WholeModPassesTest {
         assertTrue("System.getProperty(\"modporter.1165.loaderState\")" in loaderOut, loaderOut)
         assertTrue("public boolean isInState(LoaderState state)" in loaderOut, loaderOut)
         assertTrue("public boolean hasReachedState(LoaderState state)" in loaderOut, loaderOut)
+        val worldLookup = loaderOut.substringAfter("getDimensionWorld(int dimId) {").substringBefore("}")
+        assertTrue("if (dimId == 0) return srv.func_241755_D_();" in worldLookup, worldLookup)
+        assertTrue(worldLookup.trimEnd().endsWith("return null;"), worldLookup)
+        assertFalse("hashCode()" in worldLookup)
+        assertFalse("isDimensionRegistered(int dim) { return true;" in loaderOut)
 
         val recipesOutDir = project.resolve("src/main/resources/data/statemod/recipes")
         assertFalse(Files.exists(recipesOutDir.resolve("smelting_ingot_out.json")))
@@ -12248,6 +12498,13 @@ class Forge1122To1165WholeModPassesTest {
 
         val worldCompat = Files.readString(src.resolve("ModporterLegacyWorldCompat.java"))
         assertTrue("((net.minecraft.world.storage.MapData) target).dimension = dimensionKey(dim);" in worldCompat, worldCompat)
+        val mapping = worldCompat.substringAfter("dimensionKey(int dim) {").substringBefore("}")
+        assertTrue("if (dim == 0) return World.OVERWORLD;" in mapping, mapping)
+        assertTrue("if (dim == 1) return World.THE_END;" in mapping, mapping)
+        assertTrue("if (dim == -1) return World.THE_NETHER;" in mapping, mapping)
+        assertTrue("throw new UnsupportedOperationException" in mapping, mapping)
+        assertTrue("No legacy ID for world key" in worldCompat)
+        assertFalse("modporter_dim" in worldCompat)
     }
 
     @Test
