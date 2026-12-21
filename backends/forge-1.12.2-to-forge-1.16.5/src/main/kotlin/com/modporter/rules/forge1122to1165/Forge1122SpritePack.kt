@@ -9,6 +9,11 @@ internal fun forge1165SpritePack(namespace: String): String {
         ResourceLocation modporterEffectIcon();
     }
 
+    public static abstract class IndexedEffect extends net.minecraft.potion.Effect implements LegacyEffectIcon {
+        public IndexedEffect(net.minecraft.potion.EffectType type, int color) { super(type, color); }
+        public abstract int modporterEffectSlot();
+    }
+
     private static final class SpritePack implements net.minecraft.resources.IResourcePack {
         private static final String OWNER = "$namespace";
         private static final String NAME = "modporter_sprites_" + OWNER;
@@ -17,6 +22,36 @@ internal fun forge1165SpritePack(namespace: String): String {
         private static final java.util.Map<ResourceLocation, byte[]> DATA = new java.util.concurrent.ConcurrentHashMap<>();
         private static final java.util.Map<ResourceLocation, IModel> MODELS = new java.util.concurrent.ConcurrentHashMap<>();
 
+        private static final java.util.Map<ResourceLocation, java.util.function.Supplier<java.awt.image.BufferedImage>> LAYERS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+        static void registerLayer(ResourceLocation id, java.util.function.Supplier<java.awt.image.BufferedImage> supplier) {
+            String path = id.getPath();
+            if (!id.getNamespace().equals(OWNER) && !id.getNamespace().equals("minecraft")) return;
+            if (!path.startsWith("textures/entity/banner/") && !path.startsWith("textures/entity/shield/")) return;
+            String file = path.substring(path.lastIndexOf('/') + 1);
+            if (id.getNamespace().equals("minecraft") && !file.startsWith(OWNER + "_")) return;
+            LAYERS.put(id, java.util.Objects.requireNonNull(supplier));
+        }
+        static byte[] png(java.awt.image.BufferedImage image) {
+            java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+            try {
+                if (!javax.imageio.ImageIO.write(image, "png", bytes)) throw new java.io.IOException("Missing PNG writer");
+            } catch (java.io.IOException ex) { throw new java.io.UncheckedIOException(ex); }
+            return bytes.toByteArray();
+        }
+        static void renderLayers(String kind) {
+            String prefix = "textures/entity/" + kind + "/";
+            int count = 0;
+            for (ResourceLocation id : LAYERS.keySet()) {
+                if (!id.getPath().startsWith(prefix)) continue;
+                DATA.remove(id);
+                java.awt.image.BufferedImage image = LAYERS.get(id).get();
+                if (image == null) throw new IllegalStateException("Empty registered " + kind + " image " + id);
+                DATA.put(id, png(image));
+                count++;
+            }
+            if (count > 0) org.apache.logging.log4j.LogManager.getLogger().info("Rendered {} {} layers for {}", count, kind, OWNER);
+        }
         static void install() {
             Minecraft.getInstance().getResourcePackList().addPackFinder((consumer, factory) -> {
                 net.minecraft.util.text.StringTextComponent title = new net.minecraft.util.text.StringTextComponent(NAME);
@@ -29,7 +64,7 @@ internal fun forge1165SpritePack(namespace: String): String {
         public String getName() { return NAME; }
         public void close() {}
         public java.util.Set<String> getResourceNamespaces(net.minecraft.resources.ResourcePackType type) {
-            return type == CLIENT ? Collections.singleton(OWNER) : Collections.emptySet();
+            return type == CLIENT ? new java.util.HashSet<>(java.util.Arrays.asList(OWNER, "minecraft")) : Collections.emptySet();
         }
         public <T> T getMetadata(net.minecraft.resources.data.IMetadataSectionSerializer<T> serializer) { return null; }
         public java.io.InputStream getRootResourceStream(String file) throws java.io.IOException {
@@ -46,10 +81,10 @@ internal fun forge1165SpritePack(namespace: String): String {
         public Collection<ResourceLocation> getAllResourceLocations(net.minecraft.resources.ResourcePackType type,
                 String ns, String path, int depth, java.util.function.Predicate<String> filter) {
             java.util.List<ResourceLocation> result = new java.util.ArrayList<>();
-            if (type != CLIENT || !OWNER.equals(ns)) return result;
+            if (type != CLIENT || !(OWNER.equals(ns) || "minecraft".equals(ns))) return result;
             String prefix = path.isEmpty() ? "" : path + "/";
             for (ResourceLocation id : DATA.keySet()) {
-                if (!id.getPath().startsWith(prefix)) continue;
+                if (!id.getNamespace().equals(ns) || !id.getPath().startsWith(prefix)) continue;
                 String rel = id.getPath().substring(prefix.length());
                 if (rel.chars().filter(c -> c == '/').count() < depth &&
                     filter.test(rel.substring(rel.lastIndexOf('/') + 1))) result.add(id);
@@ -70,7 +105,17 @@ internal fun forge1165SpritePack(namespace: String): String {
                     !source.getPath().endsWith(".png") || manager.hasResource(dest)) continue;
                 try (net.minecraft.resources.IResource file = manager.getResource(source);
                      java.io.InputStream in = file.getInputStream()) {
-                    DATA.put(dest, org.apache.commons.io.IOUtils.toByteArray(in));
+                    if (effect instanceof IndexedEffect) {
+                        int slot = ((IndexedEffect)effect).modporterEffectSlot();
+                        java.awt.image.BufferedImage sheet = javax.imageio.ImageIO.read(in);
+                        if (sheet == null || sheet.getWidth() != sheet.getHeight() || sheet.getWidth() % 256 != 0 || slot < 0 || slot >= 24)
+                            throw new IllegalStateException("Invalid inventory status sheet " + source + " at " + slot);
+                        int scale = sheet.getWidth() / 256;
+                        DATA.put(dest, png(sheet.getSubimage(18 * (slot % 8) * scale,
+                            (198 + 18 * (slot / 8)) * scale, 18 * scale, 18 * scale)));
+                    } else {
+                        DATA.put(dest, org.apache.commons.io.IOUtils.toByteArray(in));
+                    }
                 } catch (java.io.IOException error) { throw new java.io.UncheckedIOException(error); }
             }
         }
@@ -160,11 +205,7 @@ internal fun forge1165SpritePack(namespace: String): String {
                 root.add("animation", section);
                 DATA.put(new ResourceLocation(OWNER, path + ".mcmeta"), root.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
             }
-            java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
-            try {
-                if (!javax.imageio.ImageIO.write(image, "png", bytes)) throw new java.io.IOException("Missing PNG writer");
-            } catch (java.io.IOException ex) { throw new java.io.UncheckedIOException(ex); }
-            DATA.put(new ResourceLocation(OWNER, path), bytes.toByteArray());
+            DATA.put(new ResourceLocation(OWNER, path), png(image));
         }
     }
 """

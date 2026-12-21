@@ -265,6 +265,9 @@ def write_server_config(server_dir: Path, port: int) -> None:
                 "spawn-protection=0",
                 "level-name=world",
                 "level-type=flat",
+                # Supply the full 1.16 flat-world codec input instead of an empty object.
+                'generator-settings={"structures":{"structures":{}},"layers":[{"height":1,"block":"minecraft:bedrock"},'
+                '{"height":2,"block":"minecraft:dirt"},{"height":1,"block":"minecraft:grass_block"}],"biome":"minecraft:plains"}',
                 "max-tick-time=120000",
                 "",
             ]

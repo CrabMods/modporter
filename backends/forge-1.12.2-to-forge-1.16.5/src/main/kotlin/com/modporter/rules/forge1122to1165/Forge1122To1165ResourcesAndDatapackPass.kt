@@ -103,6 +103,11 @@ internal class Forge1122To1165ResourcesAndDatapackPass(
             "minecraft:blocks/fire_layer_1" to "minecraft:block/fire_1",
             "minecraft:blocks/end_bricks" to "minecraft:block/end_stone_bricks",
             "minecraft:items/fish_cod_raw" to "minecraft:item/cod",
+            "minecraft:items/paper" to "minecraft:item/paper",
+            "minecraft:items/slimeball" to "minecraft:item/slime_ball",
+            "minecraft:items/brewing_stand" to "minecraft:item/brewing_stand",
+            "minecraft:blocks/gold_block" to "minecraft:block/gold_block",
+            "minecraft:blocks/iron_block" to "minecraft:block/iron_block",
         ) + (DYE_COLOR_PEERS + "silver").associate { dye ->
             val target = if (dye == "silver") "light_gray" else dye
             "minecraft:blocks/wool_colored_$dye" to "minecraft:block/${target}_wool"
@@ -440,6 +445,8 @@ internal class Forge1122To1165ResourcesAndDatapackPass(
                 .anyMatch { p -> tntSubclassRegex.containsMatchIn(p.readText()) }
         }
         val synthesizedFiles = mutableMapOf<Path, String>()
+        val atlasModels = mutableMapOf<String,MutableList<Forge1122AtlasVariants.Models>>()
+        val owner = if (javaSrcRoot.isDirectory()) Forge1122ProjectMetadata.inspect(modDir) else null
         for ((ns, blockId, bsFile) in blockstateEntries) {
             val before = bsFile.readText()
             val expanded = rewriteBlockstateAndSynthesizeModels(
@@ -456,7 +463,20 @@ internal class Forge1122To1165ResourcesAndDatapackPass(
                 changes += Change(bsFile, 1, "Convert 1.12.2 blockstate for 1.16.5", before, expanded.blockstateJson, Confidence.HIGH, RULE_BLOCKSTATE)
                 if (apply) Files.writeString(bsFile, expanded.blockstateJson, UTF_8)
             }
-            for ((genPath, genBody) in expanded.newModelFiles) {
+            val generated = expanded.newModelFiles.toMutableMap()
+            val primary = assetsRoot.resolve("$ns/models/item/$blockId.json")
+            if (owner?.modId == ns && owner.mainModClassFqn != null && primary in generated &&
+                "minecraft:font/ascii" in before) {
+                val spec = firstSpecObject(allParsedBlockstates["$ns:$blockId"]?.inventorySpecs?.get("inventory"))
+                val plan = spec?.let { Forge1122AtlasVariants.plan(ns, blockId, it, assetsRoot, javaSrcRoot) }
+                if (plan != null) {
+                    if (plan.files.keys.any { it != primary && (it.isRegularFile() || it in synthesizedFiles) })
+                        return PassResult(name, changes, listOf("Duplicate font model binding $ns:$blockId"))
+                    generated.putAll(plan.files)
+                    atlasModels.getOrPut(ns) { mutableListOf() }.add(plan)
+                }
+            }
+            for ((genPath, genBody) in generated) {
                 synthesizedFiles[genPath] = genBody
                 val existed = genPath.isRegularFile()
                 val oldBody = if (existed) genPath.readText() else ""
@@ -470,11 +490,52 @@ internal class Forge1122To1165ResourcesAndDatapackPass(
             }
         }
 
+        // A manifest may only construct source-owned classes in this mod. Resource-only
+        // conversions retain ordinary vanilla JSON and cannot install event subscribers.
         // 5-8. Recipes, advancements, loot tables per namespace
         for (ns in namespaces) {
 
             // 6. Move & convert assets/<ns>/recipes/*.json -> data/<ns>/recipes/*.json
             val oldRecipeDir = assetsRoot.resolve(ns).resolve("recipes")
+            val localOwner = owner?.takeIf { it.modId == ns && it.mainModClassFqn != null }
+            if (localOwner != null && ns in atlasModels) {
+                val pkg = Forge1122ConfigAndLegacyFmlRewriter.helperPackage(localOwner)
+                val destination = javaSrcRoot.resolve(pkg.replace('.', '/')).resolve("ModporterAtlasModels.java")
+                if (destination.isRegularFile()) return PassResult(name, changes, listOf("Duplicate atlas helper in $pkg"))
+                val code = Forge1122AtlasVariants.render(pkg, ns, atlasModels.getValue(ns))
+                changes += Change(destination, 1, "Bind indexed font model selection to the source stack accessor", "", code, Confidence.HIGH, RULE_MODEL)
+                if (apply) Files.writeString(destination, code, UTF_8)
+            }
+            val factories = linkedMapOf<String, String>()
+            val manifest = oldRecipeDir.resolve("_factories.json")
+            if (manifest.isRegularFile()) {
+                val spec = parseJsonObjectLenient(manifest.readText())
+                    ?: return PassResult(name, changes, listOf("Malformed recipe factory manifest for $ns"))
+                for ((key, value) in (spec["ingredients"] as? JsonObject).orEmpty()) {
+                    val factory = value.jsonPrimitive.content
+                    if (localOwner == null || factory !in localOwner.projectClassFqns ||
+                        !key.matches(Regex("[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*")) ||
+                        sdkContext?.isProvidedByCatalog("ModporterLegacyWorldCompat") == true)
+                        return PassResult(name, changes, listOf("Unbound ingredient factory $ns:$key ($factory)"))
+                    factories[key] = factory
+                }
+            }
+            val dynamicDrops = localOwner != null && blockNamesByNamespace[ns].orEmpty().isNotEmpty()
+            if (localOwner != null && (dynamicDrops || factories.isNotEmpty())) {
+                val pkg = Forge1122ConfigAndLegacyFmlRewriter.helperPackage(localOwner)
+                val helper = javaSrcRoot.resolve(pkg.replace('.', '/')).resolve("ModporterLegacyData.java")
+                val code = Forge1122DataFactories.render(pkg, ns, dynamicDrops, factories,
+                    helper.resolveSibling("ModporterModBusRegistrations.java").isRegularFile())
+                if (helper.isRegularFile() && helper.readText() != code && manifest.isRegularFile())
+                    return PassResult(name, changes, listOf("Conflicting data helper in $pkg"))
+                if (!helper.isRegularFile()) {
+                    changes += Change(helper, 1, "Bind legacy ingredient factories and contextual block drops", "", code, Confidence.HIGH, RULE_LOOT_TABLE)
+                    if (apply) {
+                        Files.createDirectories(helper.parent)
+                        Files.writeString(helper, code, UTF_8)
+                    }
+                }
+            }
             if (oldRecipeDir.isDirectory()) {
                 val recipeConstants = parseRecipeConstants(oldRecipeDir.resolve("_constants.json"))
                 for (oldFile in walkJson(oldRecipeDir)) {
@@ -490,7 +551,12 @@ internal class Forge1122To1165ResourcesAndDatapackPass(
                     }
                     val newFile = dataRoot.resolve(ns).resolve("recipes").resolve(rel)
                     val before = oldFile.readText()
-                    val after = rewriteRecipeJson(before, recipeConstants)
+                    val after = rewriteRecipeJson(before, recipeConstants) { item ->
+                        if (localOwner != null && item.matches(Regex("[a-z0-9_]+")) &&
+                            assetsRoot.resolve("$ns/models/item/$item.json").isRegularFile() &&
+                            sdkContext != null && "assets/minecraft/models/item/$item.json" !in sdkContext.targetAssets &&
+                            sdkContext.targetAssets.isNotEmpty()) "$ns:$item" else item
+                    }
                     changes += Change(newFile, 1, "Move and upgrade recipe JSON from assets to data/$ns/recipes", before, after, Confidence.HIGH, RULE_RECIPE)
                     if (apply) {
                         Files.createDirectories(newFile.parent)
@@ -536,7 +602,7 @@ internal class Forge1122To1165ResourcesAndDatapackPass(
             for (blockName in blockNamesByNamespace[ns].orEmpty()) {
                 val blockLoot = dataRoot.resolve(ns).resolve("loot_tables/blocks/$blockName.json")
                 if (!blockLoot.isRegularFile()) {
-                    val body = defaultBlockLootTable("$ns:$blockName")
+                    val body = defaultBlockLootTable("$ns:$blockName", dynamicDrops)
                     changes += Change(blockLoot, 1, "Generate default 1.16.5 block drop loot table for $ns:$blockName", "", body, Confidence.HIGH, RULE_LOOT_TABLE)
                     if (apply) {
                         Files.createDirectories(blockLoot.parent)
@@ -738,6 +804,15 @@ internal class Forge1122To1165ResourcesAndDatapackPass(
                         }
                         k == "name" && isItemEntry && v is JsonPrimitive && v.isString -> {
                             put(k, JsonPrimitive(flattenLegacyVanillaItemId(v.content, setDataVal)))
+                        }
+                        k == "functions" && v is JsonArray && elem["type"]?.jsonPrimitive?.contentOrNull in setOf("empty", "minecraft:empty") -> {
+                            // No stack exists on an empty loot entry. Metadata zero was a no-op.
+                            val retained = v.filterNot { fn ->
+                                fn is JsonObject && fn.keys == setOf("function", "data") &&
+                                    fn["function"]?.jsonPrimitive?.contentOrNull in setOf("set_data", "minecraft:set_data") &&
+                                    (fn["data"] as? JsonPrimitive)?.intOrNull == 0
+                            }.map { upgradeElement(it) }
+                            if (retained.isNotEmpty()) put(k, JsonArray(retained))
                         }
                         k == "functions" && isItemEntry && v is JsonArray -> {
                             val filtered = v.mapNotNull { fn ->
@@ -1306,7 +1381,8 @@ internal class Forge1122To1165ResourcesAndDatapackPass(
             val trimmed = raw.trimEnd()
             if (!trimmed.endsWith('}')) return null
             val model = parseJsonObjectLenient(trimmed.dropLast(1)) ?: return null
-            if (model["textures"] !is JsonObject || model["elements"] !is JsonArray) return null
+            if (model["textures"] !is JsonObject ||
+                (model["elements"] !is JsonArray && !(model["display"] is JsonObject && model["parent"] is JsonPrimitive))) return null
             model
         }
         var changed = false
@@ -1420,7 +1496,7 @@ internal class Forge1122To1165ResourcesAndDatapackPass(
         return "${normalized}_spawn_egg"
     }
 
-    private fun rewriteRecipeJson(raw: String, recipeConstants: Map<String, JsonElement> = emptyMap()): String {
+    private fun rewriteRecipeJson(raw: String, recipeConstants: Map<String, JsonElement>, qualify: (String) -> String): String {
         val parsedObj = parseJsonObjectLenient(raw) ?: return raw
         val topType = parsedObj["type"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val unwrapped = if (':' in topType && !topType.startsWith("minecraft:") && !topType.startsWith("forge:") && parsedObj["source"] is JsonObject) {
@@ -1450,7 +1526,7 @@ internal class Forge1122To1165ResourcesAndDatapackPass(
                     } else {
                         val spawnEggItem = extractSpawnEggItemId(elem)
                         val data = elem["data"]?.jsonPrimitive?.intOrNull
-                        val item = spawnEggItem ?: rawItem?.lowercase()?.let { flattenLegacyVanillaItemId(it, data) }
+                        val item = spawnEggItem ?: rawItem?.lowercase()?.let { flattenLegacyVanillaItemId(qualify(it), data) }
                         if (item != null) buildJsonObject { put("item", item) } else elem
                     }
                 }
@@ -1535,7 +1611,7 @@ internal class Forge1122To1165ResourcesAndDatapackPass(
         return prettyJson.encodeToString(JsonObject.serializer(), out) + "\n"
     }
 
-    private fun defaultBlockLootTable(blockId: String): String {
+    private fun defaultBlockLootTable(blockId: String, dynamicDrops: Boolean): String {
         val json = buildJsonObject {
             put("type", "minecraft:block")
             put("pools", buildJsonArray {
@@ -1543,8 +1619,12 @@ internal class Forge1122To1165ResourcesAndDatapackPass(
                     put("rolls", 1)
                     put("entries", buildJsonArray {
                         add(buildJsonObject {
-                            put("type", "minecraft:item")
-                            put("name", blockId)
+                            if (dynamicDrops) {
+                                put("type", blockId.substringBefore(':') + ":modporter/self")
+                            } else {
+                                put("type", "minecraft:item")
+                                put("name", blockId)
+                            }
                         })
                     })
                     put("conditions", buildJsonArray {

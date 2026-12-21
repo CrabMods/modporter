@@ -2134,6 +2134,31 @@ internal object Forge1122BlockAndItemRewriter {
                 changed = true
             }
         }
+        // Lighting workers must not request neighboring chunks through a shape
+        // calculation when the legacy block explicitly has no solid volume.
+        val transparent = listOf("isOpaqueCube", "isFullCube").all { name ->
+            cls.methods.singleOrNull { it.nameAsString == name && it.parameters.size == 1 && !it.isStatic }
+                ?.body?.orElse(null)?.statements?.singleOrNull()?.toString() == "return false;"
+        }
+        val neighborShape = cls.methods.any { m ->
+            m.nameAsString in setOf("getBoundingBox", "getShape") && m.parameters.size >= 3 &&
+                m.findAll(MethodCallExpr::class.java).any { call ->
+                    call.nameAsString == "getBlockState" && call.scope.orElse(null)?.toString() == m.getParameter(1).nameAsString &&
+                        call.arguments.singleOrNull()?.let { it.isMethodCallExpr && it.asMethodCallExpr().nameAsString == "offset" } == true
+                }
+        }
+        if (transparent && neighborShape && cls.methods.none { it.nameAsString in setOf("propagatesSkylightDown", "getLightOpacity", "getOpacity") } &&
+            cls.methods.any { m -> m.nameAsString == "getCollisionBoundingBox" && m.parameters.size == 3 &&
+                m.body.orElse(null)?.statements?.singleOrNull()?.toString() in setOf("return NULL_AABB;", "return null;",
+                    "return ((net.minecraft.util.math.AxisAlignedBB) null);") }) {
+            cls.addMember(StaticJavaParser.parseBodyDeclaration("""
+                @Override public boolean propagatesSkylightDown(net.minecraft.block.BlockState state,
+                        net.minecraft.world.IBlockReader reader, net.minecraft.util.math.BlockPos pos) {
+                    return state.getFluidState().isEmpty();
+                }
+            """.trimIndent()))
+            changed = true
+        }
         val pendingMethods = mutableListOf<MethodDeclaration>()
         for (method in cls.methods.toList()) {
             val isIGrowableGrow = method.nameAsString == "grow" &&
@@ -4649,6 +4674,48 @@ internal object Forge1122BlockAndItemRewriter {
         return changed
     }
 
+    /** The 1.16 chunk reader loads NBT before assigning a world, then calls validate.
+     * Move only the dependent read, leaving the base coordinates and other state alone. */
+    private fun deferWorldBoundTileRead(cls: ClassOrInterfaceDeclaration): Boolean {
+        val create = cls.methods.singleOrNull { it.nameAsString == "setWorldCreate" && it.parameters.size == 1 &&
+            it.getParameter(0).typeAsString.substringAfterLast('.') == "World" && !it.isStatic } ?: return false
+        val bind = create.body.orElse(null)?.statements?.singleOrNull()?.takeIf { it.isExpressionStmt }
+            ?.asExpressionStmt()?.expression as? MethodCallExpr ?: return false
+        if (bind.scope.isPresent || bind.arguments.size != 1 || bind.getArgument(0).toString() != create.getParameter(0).nameAsString) return false
+        val validate = cls.methods.singleOrNull { it.nameAsString == "validate" && it.parameters.isEmpty() && !it.isStatic } ?: return false
+        val setup = validate.body.orElse(null) ?: return false
+        if (setup.statements.map { it.toString() } != listOf("super.validate();", "${bind.nameAsString}(world);")) return false
+        val initialize = cls.methods.singleOrNull { it.nameAsString == bind.nameAsString && it.parameters.size == 1 &&
+            it.isPrivate && !it.isStatic && it.getParameter(0).typeAsString.substringAfterLast('.') == "World" } ?: return false
+        val read = cls.methods.singleOrNull { it.nameAsString == "read" && it.parameters.size == 2 &&
+            it.getParameter(0).typeAsString == "net.minecraft.block.BlockState" && it.getParameter(1).typeAsString == "net.minecraft.nbt.CompoundNBT" } ?: return false
+        val body = read.body.orElse(null) ?: return false
+        val tag = read.getParameter(1).nameAsString
+        if (body.statements.size != 2 || body.statements[0].toString() != "super.read(state, $tag);" ||
+            !body.statements[1].isExpressionStmt) return false
+        val load = body.statements[1].asExpressionStmt().expression as? MethodCallExpr ?: return false
+        val access = load.scope.orElse(null) as? MethodCallExpr ?: return false
+        if (access.scope.isPresent || access.arguments.isNotEmpty() || load.arguments.size != 1 ||
+            load.getArgument(0).toString() != tag) return false
+        val getter = cls.methods.singleOrNull { it.nameAsString == access.nameAsString && it.parameters.isEmpty() } ?: return false
+        val returned = getter.body.orElse(null)?.statements?.lastOrNull()?.takeIf { it.isReturnStmt }
+            ?.asReturnStmt()?.expression?.orElse(null) as? NameExpr ?: return false
+        val field = returned.nameAsString
+        if (cls.fields.none { f -> !f.isStatic && f.variables.any { it.nameAsString == field && !it.initializer.isPresent } } ||
+            initialize.findAll(AssignExpr::class.java).none { it.target.toString() == "this.$field" } ||
+            cls.toString().contains("modporterPendingRead")) return false
+        cls.addMember(StaticJavaParser.parseBodyDeclaration("private net.minecraft.nbt.CompoundNBT modporterPendingRead;"))
+        body.statements[1].replace(StaticJavaParser.parseStatement(
+            "if (this.$field == null && this.world == null) { this.modporterPendingRead = $tag.copy(); } else { $load; }"))
+        setup.addStatement(StaticJavaParser.parseStatement("""
+            if (this.modporterPendingRead != null) {
+                $access.${load.nameAsString}(this.modporterPendingRead);
+                this.modporterPendingRead = null;
+            }
+        """.trimIndent()))
+        return true
+    }
+
     private fun rewriteTileEntityClass(
         cu: CompilationUnit,
         cls: ClassOrInterfaceDeclaration,
@@ -4893,6 +4960,7 @@ internal object Forge1122BlockAndItemRewriter {
                 }
             }
         }
+        if (deferWorldBoundTileRead(cls)) changed = true
         // Rewrite remaining super.readFromNBT(tag) or unqualified readFromNBT(tag) inside any TileEntity method (e.g. handleUpdateTag / onDataPacket)
         for (call in cls.findAll(MethodCallExpr::class.java).toList()) {
             if (call.findCompilationUnit().isEmpty) continue

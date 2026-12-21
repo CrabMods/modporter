@@ -351,7 +351,28 @@ internal class Forge1122To1165ModsTomlAndBootstrapPass(
                         val regPkg = Forge1122ConfigAndLegacyFmlRewriter.helperPackage(metadata)
                         deferRegistryDependentEventBusRegistrations(method, regPkg)
                     }
-                    wrapParallelLifecycleMethodWithEnqueueWork(method, pName, pType)
+                    // Listener priority orders a single mod bus, not different mods' parallel
+                    // setup queues. A required predecessor must finish its pre-init work first.
+                    val requiresOrdering = metadata.dependencies.any { it.mandatory && it.ordering == "AFTER" }
+                    // Item renderers can consume tile renderers during post-init.
+                    // Client setup must have drained its render-thread queue by then.
+                    val usesClientRegistry = "net.minecraftforge.fml.client.registry.clientregistry" in metadata.importedFqns
+                    val barrier = when {
+                        requiresOrdering && pType == "FMLInitializationEvent" -> "InterModEnqueueEvent"
+                        (requiresOrdering || usesClientRegistry) && pType == "FMLPostInitializationEvent" -> "InterModProcessEvent"
+                        else -> null
+                    }
+                    val pending = "modporterPending_" + method.nameAsString + "_" + pType
+                    val defer = barrier != null && !hasOverload && cls.fields.none { it.variables.any { v -> v.nameAsString == pending } }
+                    wrapParallelLifecycleMethodWithEnqueueWork(method, pName, pType, pending.takeIf { defer })
+                    if (defer && method.body.orElse(null)?.toString()?.contains("$pending = modporterLifecycleTask") == true) {
+                        val qualifier = if (method.isStatic) "static " else ""
+                        cls.addMember(StaticJavaParser.parseBodyDeclaration("private ${qualifier}volatile Runnable $pending;"))
+                        val eventType = "net.minecraftforge.fml.event.lifecycle.$barrier"
+                        val later = "($eventType modporterEvent) -> { Runnable task = $targetReceiver.$pending; " +
+                            "$targetReceiver.$pending = null; if (task != null) modporterEvent.enqueueWork(task); }"
+                        commonMethods += Triple(later, distGuard, null)
+                    }
                     val evtFqn = "net.minecraftforge.fml.event.lifecycle.FMLCommonSetupEvent"
                     param.setType(evtFqn)
                     cu.addImport(evtFqn)
@@ -817,6 +838,7 @@ internal class Forge1122To1165ModsTomlAndBootstrapPass(
         method: MethodDeclaration,
         paramName: String,
         legacyEventType: String,
+        pending: String? = null,
     ) {
         if (!method.type.isVoidType) return
         val body = method.body.orElse(null) ?: return
@@ -913,7 +935,8 @@ internal class Forge1122To1165ModsTomlAndBootstrapPass(
         wrapped.addStatement(com.github.javaparser.ast.stmt.ExpressionStmt(taskVar))
         wrapped.addStatement(
             StaticJavaParser.parseStatement(
-                "if ($paramName != null) { $paramName.enqueueWork(modporterLifecycleTask); } else { modporterLifecycleTask.run(); }"
+                if (pending != null) "if ($paramName != null) { $pending = modporterLifecycleTask; } else { modporterLifecycleTask.run(); }"
+                else "if ($paramName != null) { $paramName.enqueueWork(modporterLifecycleTask); } else { modporterLifecycleTask.run(); }"
             )
         )
         method.setBody(wrapped)

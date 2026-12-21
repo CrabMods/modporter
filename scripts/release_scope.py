@@ -256,6 +256,63 @@ def verify_forge1165_suite(suite, producer, release):
         check(suite["totals"][mode] == sum(row["verification"] == mode for row in rows), "Incorrect run count")
 
 
+def verify_forge1165_publication(suite, producer, release):
+    """Keep unmodified sources, explicitly prepared sources and isolated fixtures distinct."""
+    verify_forge1165_suite(suite, producer, release)
+    check(not suite.get("excluded") and not suite.get("unresolved"),
+          "Outstanding Forge 1.16.5 build or runtime failures prevent publishing this candidate")
+
+    def digest(value):
+        return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value)
+
+    def probes(row):
+        check(row.get("producerSha256", producer) == producer and row["testedPayload"] == row["builtPayload"] and
+              row["blocks"] == row["reopenedBlocks"] and row["verification"] in ("fresh", "reused"),
+              "Unverified Forge runtime binding")
+        check(all(digest(row[k]) for k in ("inventorySha256", "conversionKey", "generatedTreeSha256",
+              "reportSha256", "buildKey", "jarSha256", "testedJar", "testedPayload", "runtimeKey",
+              "nativeEvidenceSha256", "serverInitialSha256", "serverReopenSha256", "clientSha256", "screenshotSha256")),
+              "Incomplete Forge runtime evidence")
+        check(row["clientInputs"] == ["forward", "jump", "sneak", "inventory", "attack", "use"],
+              "Missing Forge client action")
+        check(all(row["diagnostics"].get(k) == 0 for k in
+                  ("recipe", "texture", "metadata", "loot", "lifecycle", "blockEntity", "fatal")),
+              "An audited Forge diagnostic remains")
+
+    ordinary = {row["id"]: row for row in suite["cases"]}
+    for row in ordinary.values():
+        probes(row)
+    check("mystcraft-prepared" not in ordinary and "dimension-smoke" not in ordinary,
+          "Prepared or synthetic input counted as unchanged")
+    prepared = suite["preparedInputs"]
+    check(len(prepared) == 1 and prepared[0]["id"] == "mystcraft-prepared",
+          "Missing separately prepared source")
+    row = prepared[0]
+    probes(row)
+    check(row["inputKind"] == "prepared-source" and digest(row["patchSha256"]) and
+          row["dependencyPayloads"] == [ordinary["lookingglass"]["testedPayload"]] and
+          all(row[k] == "passed" for k in ("buildStatus", "serverInitial", "serverReopen", "client")) and
+          all(row["populatedChunks"][phase] > 0 for phase in ("serverInitial", "serverReopen")) and
+          len(row["referenceCommits"]) > 0 and all(re.fullmatch("[0-9a-f]{40}", s) for s in row["referenceCommits"]),
+          "Prepared world or dependency evidence is incomplete")
+    check(any(r["id"] == "mystcraft" and r["source"] == row["source"] and
+              r.get("producerSha256") == producer and digest(r.get("buildLogSha256")) and
+              digest(r.get("inventorySha256")) and r["inventorySha256"] != row["inventorySha256"] and
+              r["conversionKey"] != row["conversionKey"] for r in suite["priorFailures"]),
+          "Missing original-source failure record for this producer")
+    isolation = suite["dimensionIsolation"]
+    probes(isolation)
+    check(isolation["id"] == "dimension-smoke" and isolation["dimensions"] == [37, 38] and
+          isolation["created"] and isolation["reopened"] and isolation["overworldUnchanged"] and
+          len(isolation["regionSha256"]) == len(set(isolation["regionSha256"])) == 2 and
+          all(digest(h) for h in isolation["regionSha256"]),
+          "Incomplete world save isolation evidence")
+    for name, deps in {"movingworld": ["concrete"], "davincisvessels": ["movingworld", "concrete"],
+                       "openblocks": ["openmodslib"], "chocolatequestrepoured": ["geckolib"]}.items():
+        check(ordinary[name]["dependencyPayloads"] == [ordinary[dep]["testedPayload"] for dep in deps],
+              f"Wrong runtime prerequisites for {name}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline")
@@ -283,9 +340,7 @@ def main():
     if list(FORGE1165) in scope["affected"]:
         check(args.tag and re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Missing version tag")
         suite = json.loads(Path(f"docs/verification-{args.tag[1:]}-forge1165.json").read_bytes())
-        verify_forge1165_suite(suite, digest, args.tag)
-        check(not suite.get("excluded") and not suite.get("unresolved"),
-              "Outstanding Forge 1.16.5 build or runtime failures prevent publishing this candidate")
+        verify_forge1165_publication(suite, digest, args.tag)
     if list(FORGE1182) in scope["affected"]:
         check(args.tag and re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Missing version tag")
         suite = json.loads(Path(f"docs/strict-{args.tag[1:]}-forge1182.json").read_bytes())

@@ -92,6 +92,25 @@ public class MigrationProbe {
     return source
 
 
+def dimension_smoke_source(work: Path, repo: Path) -> Path:
+    """Exercise two separately persisted worlds through the legacy provider API."""
+    source = smoke_source(work, repo)
+    entry = source / "src/main/java/example/MigrationProbe.java"
+    header = "public class MigrationProbe {"
+    before = entry.read_text(encoding="utf8")
+    require(before.count(header) == 1, "Expected the smoke mod entry point")
+    entry.write_bytes(before.replace(header, """public class MigrationProbe {
+    @Mod.EventHandler public void setup(net.minecraftforge.fml.common.event.FMLPreInitializationEvent event) {
+        DimensionProbe.register();
+    }
+    @Mod.EventHandler public void started(net.minecraftforge.fml.common.event.FMLServerStartedEvent event) {
+        DimensionProbe.inspect(net.minecraftforge.fml.common.FMLCommonHandler.instance().getMinecraftServerInstance());
+    }
+""").encode("utf8"))
+    shutil.copyfile(Path(__file__).with_name("DimensionProbe.java"), entry.with_name("DimensionProbe.java"))
+    return source
+
+
 def bootstrap(work: Path, repo: Path, java8: Path, java17: Path, env: dict[str, str]) -> Path:
     """Resolve both named classpaths on a clean release runner. No private SDK or source checkout."""
     sys.path.insert(0, str(repo / "scripts"))
@@ -170,6 +189,7 @@ def main() -> int:
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--result", type=Path, required=True)
     parser.add_argument("--source", type=Path, default=None)
+    parser.add_argument("--dimension-fixture", action="store_true", help="Build the two-world isolation fixture for the paired runner")
     parser.add_argument("--sdk-lock", type=Path, default=None)
     parser.add_argument("--java8", type=Path, default=None)
     parser.add_argument("--gradle-user-home", type=Path, default=None)
@@ -197,7 +217,9 @@ def main() -> int:
     env = os.environ.copy()
     if gradle_home_raw:
         env["GRADLE_USER_HOME"] = str(gradle_home_raw.resolve())
-    source = source_raw.resolve(strict=True) if source_raw else smoke_source(work, repo_root)
+    require(not (args.dimension_fixture and source_raw), "Choose a source or the built-in dimension fixture")
+    make_source = dimension_smoke_source if args.dimension_fixture else smoke_source
+    source = source_raw.resolve(strict=True) if source_raw else make_source(work, repo_root)
     sdk_lock = sdk_raw.resolve(strict=True) if sdk_raw else bootstrap(work, repo_root, java8, java17, env)
     scope_script = (repo_root / "scripts/verify_forge1165_rule_scope.py").resolve(strict=True)
 

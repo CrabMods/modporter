@@ -13,6 +13,165 @@ import java.nio.file.Path
 
 class Forge1122To1165WholeModPassesTest {
     @TempDir lateinit var temp: Path
+    @Test fun `unbound keys use GLFW unknown and never change unrelated constructors`() {
+        val src = Files.createDirectories(temp.resolve("src/main/java/sample/client"))
+        val f = src.resolve("Keys.java")
+        Files.writeString(f, """
+            package sample.client;
+            import net.minecraft.client.settings.KeyBinding;
+            import org.lwjgl.input.Keyboard;
+            class Keys extends KeyBinding {
+                Keys(String label, int key, String group) { super(label, key, group); }
+                Object binding = new KeyBinding("key.test", Keyboard.KEY_NONE, "group");
+                Object other = new LocalBinding("label", 0, "group");
+            }
+        """.trimIndent())
+        val result = Forge1122To1165TypedApiPass(null).apply(temp)
+        val code = Files.readString(f)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        assertTrue("key == 0 ? org.lwjgl.glfw.GLFW.GLFW_KEY_UNKNOWN : key" in code, code)
+        assertTrue("new KeyBinding(\"key.test\", org.lwjgl.glfw.GLFW.GLFW_KEY_UNKNOWN" in code, code)
+        assertTrue("new LocalBinding(\"label\", 0" in code, code)
+    }
+
+    @Test fun `armor and shield image layer suppliers participate in atlas reload only under declared ownership`() {
+        val code = forge1165SpritePack("sample")
+        assertTrue("LAYERS.get(id).get()" in code)
+        assertTrue("file.startsWith(OWNER" in code)
+        assertTrue("DATA.put(id, png(image))" in code)
+        assertTrue("sheet.getSubimage" in code && "198 + 18 * (slot / 8)" in code)
+    }
+
+    @Test fun `tracking packets target the server entity even in shared tick methods`() {
+        val src = Files.createDirectories(temp.resolve("src/main/java/sample"))
+        Files.writeString(src.resolve("Channels.java"), """
+            package sample;
+            import net.minecraftforge.fml.common.network.simpleimpl.SimpleNetworkWrapper;
+            public class Channels { public static final SimpleNetworkWrapper BUS = makeChannel(); }
+        """.trimIndent())
+        val f = src.resolve("Sink.java")
+        Files.writeString(f, """
+            package sample;
+            import sample.Channels;
+            import net.minecraft.entity.EntityLivingBase;
+            interface Sink {
+                EntityLivingBase owner();
+                default void update(Object message) { Channels.BUS.sendToAllTracking(message, this.owner()); }
+            }
+        """.trimIndent())
+        val result = Forge1122To1165TypedApiPass(null).apply(temp)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val text = Files.readString(f)
+        assertTrue("modporterTrackedEntity.world instanceof net.minecraft.world.server.ServerWorld" in text, text)
+        assertTrue("TRACKING_ENTITY.with(() -> modporterTrackedEntity)" in text)
+    }
+
+    @Test fun `tile data requiring a world is read after validation without discarding base coordinates`() {
+        val src = Files.createDirectories(temp.resolve("src/main/java/example"))
+        val file = src.resolve("SyncTile.java")
+        Files.writeString(file, """
+            package example;
+            import net.minecraft.tileentity.TileEntity;
+            import net.minecraft.world.World;
+            import net.minecraft.nbt.NBTTagCompound;
+            public abstract class SyncTile extends TileEntity {
+                private Cache cache;
+                private void initialize(World source) { this.cache = new Cache(source); }
+                Cache cache() { return cache; }
+                @Override protected void setWorldCreate(World w) { initialize(w); }
+                @Override public void validate() { super.validate(); initialize(world); }
+                @Override public void readFromNBT(NBTTagCompound data) {
+                    super.readFromNBT(data);
+                    cache().restore(data);
+                }
+            }
+        """.trimIndent())
+        val result = Forge1122To1165TypedApiPass(null).apply(temp)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val out = Files.readString(file)
+        assertTrue("super.read(state, data)" in out && "this.modporterPendingRead = data.copy()" in out, out)
+        assertTrue("cache().restore(this.modporterPendingRead)" in out && "cache().restore(data)" in out, out)
+    }
+
+    @Test fun `required predecessor finishes deferred setup before dependent initialization`() {
+        val src = Files.createDirectories(temp.resolve("src/main/java/example"))
+        val file = src.resolve("Dependent.java")
+        Files.writeString(file, """
+            package example;
+            import net.minecraftforge.fml.common.Mod;
+            import net.minecraftforge.fml.common.event.FMLInitializationEvent;
+            @Mod(modid="dependent", dependencies="required-after:foundation")
+            public class Dependent {
+                @Mod.EventHandler public void load(FMLInitializationEvent e) { configure(e); }
+            }
+        """.trimIndent())
+        val result = Forge1122To1165ModsTomlAndBootstrapPass(null).apply(temp)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val out = Files.readString(file)
+        assertTrue("InterModEnqueueEvent modporterEvent" in out, out)
+        assertTrue("modporterPending_load_FMLInitializationEvent = modporterLifecycleTask" in out, out)
+    }
+
+    @Test fun `self drops bind registered block items and custom factories retain their predicate`() {
+        val src = Files.createDirectories(temp.resolve("src/main/java/example"))
+        val assets = Files.createDirectories(temp.resolve("src/main/resources/assets/demo"))
+        Files.writeString(src.resolve("Demo.java"), """
+            package example;
+            import net.minecraftforge.fml.common.Mod;
+            @Mod(modid="demo") public class Demo {}
+        """.trimIndent())
+        Files.writeString(src.resolve("PredicateFactory.java"), "package example; public class PredicateFactory {}")
+        Files.writeString(Files.createDirectories(assets.resolve("recipes")).resolve("_factories.json"),
+            """{"ingredients":{"held":"example.PredicateFactory"}}""")
+        Files.writeString(Files.createDirectories(assets.resolve("blockstates")).resolve("stool.json"),
+            """{"variants":{"normal":{"model":"demo:stool"}}}""")
+        val result = Forge1122To1165ResourcesAndDatapackPass(null).apply(temp)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val emitted = Files.readString(src.resolve("ModporterLegacyData.java"))
+        assertTrue("new example.PredicateFactory()" in emitted && "delegate.test(stack)" in emitted, emitted)
+        assertTrue("state.getBlock().asItem()" in emitted, emitted)
+        val table = Files.readString(temp.resolve("src/main/resources/data/demo/loot_tables/blocks/stool.json"))
+        assertTrue("demo:modporter/self" in table && "minecraft:survives_explosion" in table, table)
+    }
+
+    @Test fun `legacy dimension registration binds the declared provider and isolates its save`() {
+        val folder = Files.createDirectories(temp.resolve("src/main/java/example"))
+        val file = folder.resolve("Worlds.java")
+        Files.writeString(file, """
+            package example;
+            import net.minecraft.world.WorldProvider;
+            import net.minecraft.world.DimensionType;
+            import net.minecraftforge.common.DimensionManager;
+            public class Worlds {
+                public static class Cavern extends WorldProvider {}
+                static void register() {
+                    DimensionType kind = DimensionType.register("Cavern", "_deep", 23, Cavern.class, false);
+                    DimensionManager.registerDimension(44, kind);
+                }
+            }
+        """.trimIndent())
+        val other = folder.resolve("Other.java")
+        Files.writeString(other, """
+            package example;
+            class Other {
+                static class DimensionType {}
+                void use() { DimensionType.register("external", "_other", 42, Other.class, false); }
+            }
+        """.trimIndent())
+        val result = Forge1122To1165TypedApiPass(null).apply(temp)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val source = Files.readString(file)
+        assertTrue("ModporterDimensions.declare(" in source && "Cavern::new" in source, source)
+        assertFalse("ModporterDimensions" in Files.readString(other))
+        val helper = Files.walk(temp).use { files -> files.filter { it.fileName.toString() == "ModporterDimensions.java" }.findFirst().get() }
+        val runtime = Files.readString(helper)
+        assertTrue("new ServerWorld(" in runtime && "source.generateChunk(x, z)" in runtime)
+        assertTrue("save.getDimensionFolder(key)" in runtime && "world.save(null, true, false)" in runtime)
+        assertTrue("ModporterDimensions.open(server, dim)" in Files.readString(helper.resolveSibling("ModporterLegacyWorldCompat.java")))
+        assertTrue("ModporterDimensions.register(id, type)" in Files.readString(helper.resolveSibling("ModporterLegacyLoader.java")))
+        assertTrue("field_71310_m" in Files.readString(temp.resolve("src/main/resources/META-INF/accesstransformer.cfg")))
+    }
+
     @Test fun `registration and active camera reads use public APIs without consuming other maps`() {
         val folder = Files.createDirectories(temp.resolve("src/main/java/example"))
         val file = folder.resolve("Triggers.java")

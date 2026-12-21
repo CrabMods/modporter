@@ -87,7 +87,28 @@ internal class Forge1122To1165TypedApiPass(
             sdkContext,
         )
         val networkCollected = Forge1122NetworkGuiConfigCommandRewriter.scanProject(parsedUnitsList)
-        val modelFluidCollected = Forge1122LegacyModelAndFluidRewriter.scanProject(parsedUnitsList, sdkContext)
+        val clientResourceMethods = parsedUnits.flatMap { (_, text, unit) ->
+            if ("IResourceManager" !in text || "ResourceReloadListener" !in text) emptyList() else
+                unit.findAll(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration::class.java).flatMap { cls ->
+                    if (cls.implementedTypes.none { it.nameAsString in setOf("ISelectiveResourceReloadListener", "IResourceManagerReloadListener") })
+                        emptyList() else cls.methods.filter { m ->
+                            m.isStatic && m.type.isVoidType && m.parameters.size == 1 &&
+                                Forge1122BlockAndItemRewriter.resolveTypeFqn(unit, m.getParameter(0).type) in setOf(
+                                    "net.minecraft.client.resources.IResourceManager", "net.minecraft.resources.IResourceManager") &&
+                                m.findAll(MethodCallExpr::class.java).any { c ->
+                                    c.nameAsString == "getResource" && c.scope.orElse(null)?.toString() == m.getParameter(0).nameAsString
+                                }
+                        }.map { unit.packageDeclaration.get().nameAsString + "." + cls.nameAsString + "." + it.nameAsString }
+                }
+        }.toSet()
+        val dimensionCalls = Forge1122Dimensions.registrations(parsedUnitsList)
+        val dynamicDimensions = dimensionCalls.isNotEmpty()
+        if (dynamicDimensions && listOf("ModporterLegacyLoader", "ModporterLegacyWorldCompat").any {
+                sdkContext?.isProvidedByCatalog(it) == true
+            }) return PassResult(name, emptyList(), listOf("Dimension registration requires project-owned loader and world bridges"))
+        val modelFluidCollected = Forge1122LegacyModelAndFluidRewriter.scanProject(parsedUnitsList, sdkContext).let {
+            if (dynamicDimensions) it.copy(needsWorldRecipeBridge = true) else it
+        }
         val lwjglCollected = Forge1122LegacyLwjglRewriter.scanProject(parsedUnitsList).let {
             if (modelFluidCollected.hasLwjglBridge) it.copy(needsLwjglBridge = true) else it
         }
@@ -1332,6 +1353,19 @@ internal class Forge1122To1165TypedApiPass(
             val cuPkg = cuPkgByUnit[file].orEmpty()
 
             var modified = migratedBiome
+            if ("KeyBinding" in before && migrateUnboundKeys(parsed)) modified = true
+            if ("getResourceManager" in before && clientResourceMethods.isNotEmpty() &&
+                deferClientResources(parsed, clientResourceMethods)) modified = true
+            if (dynamicDimensions) {
+                for (call in parsed.findAll(MethodCallExpr::class.java).filter { it in dimensionCalls }) {
+                    val provider = call.getArgument(3).asClassExpr().type.asString()
+                    val pkg = Forge1122ConfigAndLegacyFmlRewriter.helperPackage(metadata)
+                    call.setScope(StaticJavaParser.parseExpression("$pkg.ModporterDimensions"))
+                    call.setName("declare")
+                    call.setArgument(3, StaticJavaParser.parseExpression("$provider::new"))
+                    modified = true
+                }
+            }
             if (("field_192139_s" in before || "field_178811_e" in before) && migrateRegistryAndCameraReads(parsed)) modified = true
 
             // 0. Strip removed FML 1.12.2 @Optional.Interface / @Optional.Method contracts for absent runtime dependencies
@@ -1449,6 +1483,9 @@ internal class Forge1122To1165TypedApiPass(
                     sdkContext,
                 ) { needsWorldCompat = true }
             ) modified = true
+
+            if (modelFluidCollected.indexedIcons && sdkContext?.isProvidedByCatalog("ModporterLegacyModels") != true &&
+                migrateIndexedEffect(parsed, Forge1122ConfigAndLegacyFmlRewriter.helperPackage(metadata))) modified = true
 
             // 6a. Ensure overridden fillStateContainer() preserves vanilla superclass properties and deduplicates builder.add(...)
             if (normalizeFillStateContainers(parsed, projectClassSupers)) modified = true
@@ -1662,14 +1699,14 @@ internal class Forge1122To1165TypedApiPass(
         for ((eggModelFile, eggModelBody) in Forge1122RegistryWiringRewriter.emitSpawnEggItemModels(modDir, metadata, registryCollected, apply)) {
             changes += Change(eggModelFile, 1, "Emit 1.16.5 template_spawn_egg item model", "", eggModelBody, Confidence.HIGH, RULE_SUBSYSTEM_CONTRACTS)
         }
-        for ((cfgFile, cfgBody) in Forge1122ConfigAndLegacyFmlRewriter.emitArtifactsIfNeeded(modDir, metadata, configCollected, apply, sdkContext)) {
+        for ((cfgFile, cfgBody) in Forge1122ConfigAndLegacyFmlRewriter.emitArtifactsIfNeeded(modDir, metadata, configCollected, apply, sdkContext, dynamicDimensions)) {
             changes += Change(cfgFile, 1, "Emit 1.16.5 legacy config/loader/ASM/datafixer adapter or datapack", "", cfgBody, Confidence.HIGH, RULE_SUBSYSTEM_CONTRACTS)
         }
-        for ((netFile, netBody) in Forge1122NetworkGuiConfigCommandRewriter.emitArtifactsIfNeeded(modDir, metadata, networkCollected, apply, sdkContext)) {
+        for ((netFile, netBody) in Forge1122NetworkGuiConfigCommandRewriter.emitArtifactsIfNeeded(modDir, metadata, networkCollected, apply, sdkContext, dynamicDimensions)) {
             changes += Change(netFile, 1, "Emit 1.16.5 legacy command or channel bridge", "", netBody, Confidence.HIGH, RULE_SUBSYSTEM_CONTRACTS)
         }
         val effectiveModelFluidCollected = if (needsWorldCompat) modelFluidCollected.copy(needsWorldRecipeBridge = true) else modelFluidCollected
-        for ((mfFile, mfBody) in Forge1122LegacyModelAndFluidRewriter.emitArtifactsIfNeeded(modDir, metadata, effectiveModelFluidCollected, apply, sdkContext)) {
+        for ((mfFile, mfBody) in Forge1122LegacyModelAndFluidRewriter.emitArtifactsIfNeeded(modDir, metadata, effectiveModelFluidCollected, apply, sdkContext, dynamicDimensions)) {
             changes += Change(mfFile, 1, "Emit 1.16.5 legacy model, extended blockstate, or fluid bridge", "", mfBody, Confidence.HIGH, RULE_SUBSYSTEM_CONTRACTS)
         }
         for ((glFile, glBody) in Forge1122LegacyLwjglRewriter.emitArtifactsIfNeeded(modDir, metadata, lwjglCollected, apply, sdkContext)) {
@@ -1752,7 +1789,7 @@ internal class Forge1122To1165TypedApiPass(
                 c.extendedTypes.any { it.nameAsString in setOf("BubbleParticle", "ParticleBubble") }
             }
         }
-        if (needsItemGroupAt || needsMaxStackSizeAt || needsMaxDamageAt || needsFramebufferTexAt || needsWorkbenchCraftMatrixAt || needsProfilerAt || needsFireInfoAt || needsContainerListenersAt || needsTextureHistoryAt || needsIsterAt || needsModelChickenAt || needsQuadrupedModelAt || needsScreenButtonsAt || needsModelRendererAt || needsEntityRandAt || needsCaughtEntityAt || needsCraftResultAt || needsContainerScreenContainerAt || needsSlipperinessAt || needsMouseHelperAt || needsLidAngleAt || needsSignTextAt || needsTeRenderersAt || needsArrowInGroundAt || needsAtlasSpritesAt || needsScreenMcAt || needsMeleeCooldownAt || needsBiomeAt || needsFlameParticleAt || needsMinecraftRenderFieldsAt || needsMainWindowSizeAt || needsParticleAlphaAt || needsFireworkSparkAt || needsTickableSoundDonePlayingAt || needsLootTableCtorAt || needsBossMapAt || needsModelBoxQuadsAt || needsMapDecorationsAt || needsLootFunctionsAt || needsLootTableFieldAt || needsSetCountRangeAt || needsBubbleParticleAt || modelFluidCollected.needsModelBridge || discoveredReflectionAts.isNotEmpty()) {
+        if (dynamicDimensions || needsItemGroupAt || needsMaxStackSizeAt || needsMaxDamageAt || needsFramebufferTexAt || needsWorkbenchCraftMatrixAt || needsProfilerAt || needsFireInfoAt || needsContainerListenersAt || needsTextureHistoryAt || needsIsterAt || needsModelChickenAt || needsQuadrupedModelAt || needsScreenButtonsAt || needsModelRendererAt || needsEntityRandAt || needsCaughtEntityAt || needsCraftResultAt || needsContainerScreenContainerAt || needsSlipperinessAt || needsMouseHelperAt || needsLidAngleAt || needsSignTextAt || needsTeRenderersAt || needsArrowInGroundAt || needsAtlasSpritesAt || needsScreenMcAt || needsMeleeCooldownAt || needsBiomeAt || needsFlameParticleAt || needsMinecraftRenderFieldsAt || needsMainWindowSizeAt || needsParticleAlphaAt || needsFireworkSparkAt || needsTickableSoundDonePlayingAt || needsLootTableCtorAt || needsBossMapAt || needsModelBoxQuadsAt || needsMapDecorationsAt || needsLootFunctionsAt || needsLootTableFieldAt || needsSetCountRangeAt || needsBubbleParticleAt || modelFluidCollected.needsModelBridge || discoveredReflectionAts.isNotEmpty()) {
             val atFile = modDir.resolve("src/main/resources/META-INF/accesstransformer.cfg")
             var updatedAt = if (Files.isRegularFile(atFile)) atFile.readText() else ""
             val beforeAt = updatedAt
@@ -1812,6 +1849,7 @@ internal class Forge1122To1165TypedApiPass(
                 }
             }
             val dynamicSingleAts = listOfNotNull(
+                "public net.minecraft.server.MinecraftServer field_71310_m # anvilConverterForAnvilFile".takeIf { dynamicDimensions },
                 "public net.minecraft.entity.Entity field_70146_Z # rand".takeIf { needsEntityRandAt },
                 "public net.minecraft.entity.projectile.FishingBobberEntity field_146043_c # caughtEntity".takeIf { needsCaughtEntityAt },
                 "public-f net.minecraft.inventory.container.WorkbenchContainer field_75160_f # craftResult".takeIf { needsCraftResultAt },
@@ -7596,7 +7634,35 @@ internal class Forge1122To1165TypedApiPass(
                 if (thirdType == null || thirdType in setOf("int", "java.lang.Integer", "short", "byte")) {
                     if (thirdType != "net.minecraft.nbt.CompoundNBT" && thirdType?.startsWith("java.util.Optional") != true) {
                         preserveCoalVariant(cu, oce)
+                        val savedIndex = third.toString()
                         oce.arguments.removeAt(2)
+                        // An indexed atlas item reads its selector from ItemStack damage.
+                        // Preserve both integer and char-to-index factories, evaluating once.
+                        val ret = oce.parentNode.orElse(null) as? com.github.javaparser.ast.stmt.ReturnStmt
+                        val factory = ret?.findAncestor(com.github.javaparser.ast.body.MethodDeclaration::class.java)?.orElse(null)
+                        val cls = factory?.findAncestor(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration::class.java)?.orElse(null)
+                        if (ret != null && factory != null && factory.isStatic && cls != null &&
+                            cls.extendedTypes.any { Forge1122BlockAndItemRewriter.resolveTypeFqn(cu, it) == "net.minecraft.item.Item" } &&
+                            cls.fields.any { f -> f.isStatic && f.isFinal && f.variables.any { it.typeAsString == "char[]" } } &&
+                            cls.methods.any { m -> m.isStatic && m.typeAsString == "int" &&
+                                m.parameters.size == 1 && m.getParameter(0).typeAsString == "ItemStack" &&
+                                m.body.orElse(null)?.statements?.singleOrNull()?.toString() in listOf(
+                                    "return ${m.getParameter(0).nameAsString}.getDamage();",
+                                    "return ${m.getParameter(0).nameAsString}.getItemDamage();",
+                                    "return ${m.getParameter(0).nameAsString}.getMetadata();") } &&
+                            (factory.parameters.any { it.nameAsString == savedIndex && it.typeAsString == "int" } ||
+                                third.isMethodCallExpr && cls.methods.any { m -> m.isStatic && m.typeAsString == "int" &&
+                                    m.nameAsString == third.asMethodCallExpr().nameAsString && m.parameters.singleOrNull()?.typeAsString == "char" }) &&
+                            !factory.toString().contains("modporterIndexedStack")
+                        ) {
+                            ret.replace(StaticJavaParser.parseStatement("""
+                                {
+                                    net.minecraft.item.ItemStack modporterIndexedStack = $oce;
+                                    modporterIndexedStack.setDamage($savedIndex);
+                                    return modporterIndexedStack;
+                                }
+                            """.trimIndent()))
+                        }
                         changed = true
                     }
                 }
@@ -13546,6 +13612,83 @@ public final class ModporterLegacyDistCompat {
                     }
                 }
             }
+        }
+        return changed
+    }
+
+    private fun deferClientResources(cu: CompilationUnit, methods: Set<String>): Boolean {
+        var changed = false
+        for (m in cu.findAll(com.github.javaparser.ast.body.MethodDeclaration::class.java)) {
+            val event = m.parameters.singleOrNull() ?: continue
+            if (event.typeAsString.substringAfterLast('.') != "FMLPreInitializationEvent") continue
+            val last = m.body.orElse(null)?.statements?.lastOrNull() as? com.github.javaparser.ast.stmt.IfStmt ?: continue
+            if (last.elseStmt.isPresent || last.condition.toString() != "${event.nameAsString}.getSide().isClient()" ||
+                !last.thenStmt.isExpressionStmt) continue
+            val call = last.thenStmt.asExpressionStmt().expression as? MethodCallExpr ?: continue
+            if (call.arguments.singleOrNull()?.toString() != "Minecraft.getMinecraft().getResourceManager()") continue
+            val owner = cu.imports.singleOrNull { it.name.identifier == call.scope.orElse(null)?.toString() }?.nameAsString ?: continue
+            if ("$owner.${call.nameAsString}" !in methods) continue
+            last.setThenStmt(StaticJavaParser.parseStatement("""
+                net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext.get().getModEventBus().addListener(
+                    (net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent modporterSetup) ->
+                        modporterSetup.enqueueWork(() -> { $call; }));
+            """.trimIndent()))
+            changed = true
+        }
+        return changed
+    }
+
+    private fun migrateUnboundKeys(cu: CompilationUnit): Boolean {
+        val target = "net.minecraft.client.settings.KeyBinding"
+        val keyboard = cu.imports.any { !it.isStatic && it.nameAsString == "org.lwjgl.input.Keyboard" }
+        var changed = false
+        for (creation in cu.findAll(ObjectCreationExpr::class.java)) {
+            if (creation.arguments.size != 3 || creation.type.nameAsString != "KeyBinding" ||
+                Forge1122BlockAndItemRewriter.resolveTypeFqn(cu, creation.type) != target) continue
+            val code = creation.getArgument(1).toString()
+            if (code == "0" || (keyboard && code == "Keyboard.KEY_NONE") || code == "org.lwjgl.input.Keyboard.KEY_NONE") {
+                creation.setArgument(1, StaticJavaParser.parseExpression("org.lwjgl.glfw.GLFW.GLFW_KEY_UNKNOWN"))
+                changed = true
+            }
+        }
+        for (cls in cu.findAll(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration::class.java)) {
+            if (cls.extendedTypes.none { it.nameAsString == "KeyBinding" && Forge1122BlockAndItemRewriter.resolveTypeFqn(cu, it) == target }) continue
+            for (ctor in cls.constructors) {
+                val invoke = ctor.body.statements.firstOrNull() as? com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt ?: continue
+                if (invoke.isThis || invoke.arguments.size != 3 || !invoke.getArgument(1).isNameExpr) continue
+                val key = invoke.getArgument(1).asNameExpr().nameAsString
+                if (ctor.parameters.none { it.typeAsString == "int" && it.nameAsString == key }) continue
+                invoke.setArgument(1, StaticJavaParser.parseExpression("$key == 0 ? org.lwjgl.glfw.GLFW.GLFW_KEY_UNKNOWN : $key"))
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    private fun migrateIndexedEffect(cu: CompilationUnit, pkg: String): Boolean {
+        var changed = false
+        for (creation in cu.findAll(ObjectCreationExpr::class.java)) {
+            val members = creation.anonymousClassBody.orElse(null) ?: continue
+            if (creation.arguments.size != 2 || Forge1122BlockAndItemRewriter.resolveTypeFqn(cu, creation.type) != "net.minecraft.potion.Effect") continue
+            val getter = members.filter { it.isMethodDeclaration }.map { it.asMethodDeclaration() }.singleOrNull {
+                it.nameAsString == "getStatusIconIndex" && it.parameters.isEmpty() && it.typeAsString == "int"
+            } ?: continue
+            val body = getter.body.orElse(null)?.statements ?: continue
+            if (body.size != 2 || !body[0].isExpressionStmt || !body[1].isReturnStmt) continue
+            val bind = body[0].asExpressionStmt().expression as? MethodCallExpr ?: continue
+            if (bind.nameAsString != "bindTexture" || bind.arguments.size != 1 || !bind.getArgument(0).isNameExpr) continue
+            val texture = bind.getArgument(0).asNameExpr().nameAsString
+            val slot = body[1].asReturnStmt().expression.orElse(null) as? NameExpr ?: continue
+            val cls = creation.findAncestor(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration::class.java).orElse(null) ?: continue
+            if (cls.fields.none { f -> f.isStatic && f.isFinal && f.variables.any {
+                    it.nameAsString == texture && Forge1122BlockAndItemRewriter.resolveTypeFqn(cu, it.type) == "net.minecraft.util.ResourceLocation"
+                } } || cls.fields.none { f -> !f.isStatic && f.variables.any { it.nameAsString == slot.nameAsString && it.typeAsString == "int" } }) continue
+            creation.setType(StaticJavaParser.parseClassOrInterfaceType("$pkg.ModporterLegacyModels.IndexedEffect"))
+            members.add(StaticJavaParser.parseBodyDeclaration(
+                "@Override public net.minecraft.util.ResourceLocation modporterEffectIcon() { return $texture; }"))
+            members.add(StaticJavaParser.parseBodyDeclaration(
+                "@Override public int modporterEffectSlot() { return $slot; }"))
+            changed = true
         }
         return changed
     }

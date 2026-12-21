@@ -1524,6 +1524,7 @@ internal object Forge1122ConfigAndLegacyFmlRewriter {
         collected: Collected,
         apply: Boolean,
         sdkContext: Forge1122SdkContext? = null,
+        dynamicDimensions: Boolean = false,
     ): List<Pair<Path, String>> {
         val emitted = mutableListOf<Pair<Path, String>>()
 
@@ -1542,7 +1543,7 @@ internal object Forge1122ConfigAndLegacyFmlRewriter {
         if (collected.needsLegacyLoader && sdkContext?.isProvidedByCatalog("ModporterLegacyLoader") != true) {
             val path = pkgDir.resolve("ModporterLegacyLoader.java")
             val asmPkg = sdkContext?.bridgePackage("ModporterLegacyAsmDataTable", pkg) ?: pkg
-            val code = renderLegacyLoaderClass(pkg, collected.needsAsmDataTable, asmPkg)
+            val code = renderLegacyLoaderClass(pkg, collected.needsAsmDataTable, asmPkg, dynamicDimensions)
             if (apply) {
                 Files.createDirectories(path.parent)
                 Files.writeString(path, code, UTF_8)
@@ -2247,7 +2248,7 @@ public class ModporterLegacyConfiguration {
 }
 """
 
-    private fun renderLegacyLoaderClass(pkg: String, includeAsmDataTable: Boolean = false, asmPkg: String = pkg): String = """package $pkg;
+    private fun renderLegacyLoaderClass(pkg: String, includeAsmDataTable: Boolean = false, asmPkg: String = pkg, dynamicDimensions: Boolean = false): String = """package $pkg;
 
 import com.google.common.eventbus.EventBus;
 import java.lang.annotation.ElementType;
@@ -2338,7 +2339,7 @@ public final class ModporterLegacyLoader {
             if (dimId == 1) return srv.getWorld(net.minecraft.world.World.THE_END);
             // DimensionManager.getWorld is a nullable lookup. Tick listeners can
             // legitimately poll for a custom dimension before it has been loaded.
-            return null;
+            ${if (dynamicDimensions) "return ModporterDimensions.loaded(srv, dimId);" else "return null;"}
         }
         public static void setDimensionWorld(int dimId, net.minecraft.world.server.ServerWorld world, net.minecraft.server.MinecraftServer srv) {}
     }
@@ -2404,24 +2405,28 @@ public final class ModporterLegacyLoader {
         }
     }
 
-    public static boolean isDimensionRegistered(int dim) { return dim == 0 || dim == -1 || dim == 1; }
+    public static boolean isDimensionRegistered(int dim) { return ${if (dynamicDimensions) "ModporterDimensions.registered(dim)" else "dim == 0 || dim == -1 || dim == 1"}; }
 
-    public static void registerDimension(int id, @javax.annotation.Nullable net.minecraft.world.DimensionType type) {}
+    public static void registerDimension(int id, @javax.annotation.Nullable net.minecraft.world.DimensionType type) {${if (dynamicDimensions) " ModporterDimensions.register(id, type); " else ""}}
 
-    public static void unloadWorld(int id) {}
+    public static void unloadWorld(int id) {${if (dynamicDimensions) " ModporterDimensions.unload(id); " else ""}}
 
-    public static void unregisterDimension(int id) {}
+    public static void unregisterDimension(int id) {${if (dynamicDimensions) " ModporterDimensions.unregister(id); " else ""}}
 
-    public static void unregisterProviderType(int id) {}
+    public static void unregisterProviderType(int id) {${if (dynamicDimensions) " ModporterDimensions.forgetType(id); " else ""}}
 
     @javax.annotation.Nullable
-    public static net.minecraft.world.DimensionType getProviderType(int id) { return null; }
+    public static net.minecraft.world.DimensionType getProviderType(int id) { return ${if (dynamicDimensions) "ModporterDimensions.type(id)" else "null"}; }
 
     private static final java.util.concurrent.atomic.AtomicInteger NEXT_FREE_DIM_ID = new java.util.concurrent.atomic.AtomicInteger(2);
-    public static int getNextFreeDimId() { return NEXT_FREE_DIM_ID.getAndIncrement(); }
+    public static int getNextFreeDimId() {
+        int id;
+        do { id = NEXT_FREE_DIM_ID.getAndIncrement(); } while (isDimensionRegistered(id));
+        return id;
+    }
 
     public static java.util.Map<net.minecraft.world.DimensionType, java.util.BitSet> getRegisteredDimensions() {
-        return java.util.Collections.emptyMap();
+        return ${if (dynamicDimensions) "ModporterDimensions.registeredIds()" else "java.util.Collections.emptyMap()"};
     }
 
     public static ModMetadata currentModMetadata() {

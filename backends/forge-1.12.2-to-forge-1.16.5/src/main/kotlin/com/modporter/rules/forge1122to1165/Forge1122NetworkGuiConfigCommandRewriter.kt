@@ -29,6 +29,7 @@ internal object Forge1122NetworkGuiConfigCommandRewriter {
         val commandSenderMethodParams: Map<Pair<String, Int>, Set<Int>> = emptyMap(),
         val inheritedMessageFqns: Set<String> = emptySet(),
         val inheritedHandlerFqns: Set<String> = emptySet(),
+        val legacyChannels: Set<String> = emptySet(),
     )
 
     private val commandBridgeTypes = mapOf(
@@ -68,6 +69,7 @@ internal object Forge1122NetworkGuiConfigCommandRewriter {
         var needsCommands = false
         var needsNet = false
         val packetWrapperNames = LinkedHashSet<String>()
+        val legacyChannels = LinkedHashSet<String>()
         val buttonsOwners = LinkedHashSet<String>()
         val messageOwners = LinkedHashSet<String>()
         val handlerOwners = LinkedHashSet<String>()
@@ -91,6 +93,12 @@ internal object Forge1122NetworkGuiConfigCommandRewriter {
                     val supFqn = Forge1122BlockAndItemRewriter.resolveTypeFqn(cu, ext).substringBefore('<')
                     superMap.getOrPut(supFqn) { mutableListOf() }.add(clsFqn)
                     superMap.getOrPut(ext.nameAsString) { mutableListOf() }.add(clsFqn)
+                }
+                for (field in cls.fields.filter { it.isStatic && it.isFinal }) {
+                    if (field.elementType.asString().substringAfterLast('.') == "SimpleNetworkWrapper" &&
+                        Forge1122BlockAndItemRewriter.resolveTypeFqn(cu, field.elementType) ==
+                            "net.minecraftforge.fml.common.network.simpleimpl.SimpleNetworkWrapper")
+                        for (v in field.variables) legacyChannels += "$clsFqn.${v.nameAsString}"
                 }
                 val hasOwnSend = cls.methods.any { m ->
                     m.nameAsString in setOf("sendTo", "sendToAll", "sendToAllTracking", "sendToAllTrackingAndSelf", "sendToAllAround", "sendToDimension", "sendToServer")
@@ -169,7 +177,7 @@ internal object Forge1122NetworkGuiConfigCommandRewriter {
                 }
             }
         }
-        return Collected(needsCommands, needsNet, packetWrapperNames, buttonsShadowedFqns, commandSenderMethodParams, inheritedMessageFqns, inheritedHandlerFqns)
+        return Collected(needsCommands, needsNet, packetWrapperNames, buttonsShadowedFqns, commandSenderMethodParams, inheritedMessageFqns, inheritedHandlerFqns, legacyChannels)
     }
 
     fun rewriteUnit(
@@ -716,6 +724,34 @@ internal object Forge1122NetworkGuiConfigCommandRewriter {
                             (target is com.github.javaparser.ast.expr.ObjectCreationExpr && "TargetPoint" in target.type.nameWithScope) ||
                             "TargetPoint" in target.toString() ||
                             target.toString().substringAfterLast('.').endsWith("Point", ignoreCase = true)
+                        val statement = call.parentNode.orElse(null) as? com.github.javaparser.ast.stmt.ExpressionStmt
+                        val cls = call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                        val receiver = scope.toString().substringBeforeLast('.')
+                        val knownChannel = cu.imports.any { imp ->
+                            !imp.isStatic && !imp.isAsterisk && imp.name.identifier == receiver &&
+                                (imp.nameAsString + "." + scope.toString().substringAfterLast('.')) in collected.legacyChannels
+                        }
+                        if (knownChannel && !isTargetPoint && msg.isNameExpr && target.isMethodCallExpr &&
+                            target.asMethodCallExpr().scope.orElse(null)?.isThisExpr == true &&
+                            target.asMethodCallExpr().arguments.isEmpty() && statement != null && statement.expression === call &&
+                            cls != null && cls.methods.any { it.nameAsString == target.asMethodCallExpr().nameAsString &&
+                                it.parameters.isEmpty() && Forge1122BlockAndItemRewriter.resolveTypeFqn(cu, it.type) in
+                                    setOf("net.minecraft.entity.EntityLivingBase", "net.minecraft.entity.LivingEntity", "net.minecraft.entity.Entity") } &&
+                            !cls.toString().contains("modporterTrackedEntity")
+                        ) {
+                            // SimpleChannel's tracker casts the chunk source to ServerChunkProvider.
+                            // Client replicas run the same entity tick but have no tracking audience.
+                            statement.replace(StaticJavaParser.parseStatement("""
+                                {
+                                    final net.minecraft.entity.Entity modporterTrackedEntity = $target;
+                                    if (modporterTrackedEntity.world instanceof net.minecraft.world.server.ServerWorld) {
+                                        $scope.send(net.minecraftforge.fml.network.PacketDistributor.TRACKING_ENTITY.with(() -> modporterTrackedEntity), $msg);
+                                    }
+                                }
+                            """.trimIndent()))
+                            changed = true
+                            continue
+                        }
                         val distExpr = if (isTargetPoint) {
                             "$netPkg.ModporterLegacyNetworkBridge.near($target)"
                         } else {
@@ -2977,6 +3013,7 @@ internal object Forge1122NetworkGuiConfigCommandRewriter {
         collected: Collected,
         apply: Boolean,
         sdkContext: Forge1122SdkContext? = null,
+        dynamicDimensions: Boolean = false,
     ): List<Pair<Path, String>> {
         val emitted = mutableListOf<Pair<Path, String>>()
         val pkg = Forge1122ConfigAndLegacyFmlRewriter.helperPackage(metadata)
@@ -2993,7 +3030,7 @@ internal object Forge1122NetworkGuiConfigCommandRewriter {
         }
         if (collected.needsEmbeddedNetworkBridge && sdkContext?.isProvidedByCatalog("ModporterLegacyNetworkBridge") != true) {
             val path = pkgDir.resolve("ModporterLegacyNetworkBridge.java")
-            val code = renderLegacyNetworkBridgeClass(pkg)
+            val code = renderLegacyNetworkBridgeClass(pkg, dynamicDimensions)
             if (apply) {
                 Files.createDirectories(path.parent)
                 Files.writeString(path, code, UTF_8)
@@ -3348,7 +3385,7 @@ public final class ModporterLegacyCommands {
 }
 """
 
-    private fun renderLegacyNetworkBridgeClass(pkg: String): String = """package $pkg;
+    private fun renderLegacyNetworkBridgeClass(pkg: String, dynamicDimensions: Boolean): String = """package $pkg;
 
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
@@ -3380,7 +3417,7 @@ public final class ModporterLegacyNetworkBridge {
         if (id == 0) return net.minecraft.world.World.OVERWORLD;
         if (id == -1) return net.minecraft.world.World.THE_NETHER;
         if (id == 1) return net.minecraft.world.World.THE_END;
-        throw new UnsupportedOperationException("Unmapped legacy packet dimension ID " + id);
+        ${if (dynamicDimensions) "return ModporterDimensions.key(id);" else "throw new UnsupportedOperationException(\"Unmapped legacy packet dimension ID \" + id);"}
     }
 
     public static net.minecraftforge.fml.network.PacketDistributor.PacketTarget near(TargetPoint point) {

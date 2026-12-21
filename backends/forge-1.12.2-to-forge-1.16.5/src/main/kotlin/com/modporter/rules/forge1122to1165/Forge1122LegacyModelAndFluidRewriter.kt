@@ -26,6 +26,8 @@ internal object Forge1122LegacyModelAndFluidRewriter {
     data class Collected(
         val needsModelBridge: Boolean,
         val customSpriteMap: Boolean = false,
+        val imageLayers: Boolean = false,
+        val indexedIcons: Boolean = false,
         val effectSprites: Map<String, String> = emptyMap(),
         val needsUnlistedStateBridge: Boolean,
         val needsFluidBridge: Boolean,
@@ -927,8 +929,21 @@ internal object Forge1122LegacyModelAndFluidRewriter {
                 }
             }
         }
+        val indexedIcons = units.any { (_, unit) ->
+            unit.imports.any { it.nameAsString == "net.minecraft.potion.Potion" } &&
+                unit.findAll(com.github.javaparser.ast.expr.ObjectCreationExpr::class.java).any { creation ->
+                    creation.type.nameAsString == "Potion" && creation.anonymousClassBody.orElse(null)?.any {
+                        it.isMethodDeclaration && it.asMethodDeclaration().nameAsString == "getStatusIconIndex"
+                    } == true
+                }
+        }
         return Collected(
-            needsModelBridge = needsModel || effectSprites.isNotEmpty(),
+            needsModelBridge = needsModel || effectSprites.isNotEmpty() || indexedIcons,
+            indexedIcons = indexedIcons,
+            imageLayers = units.any { (_, unit) ->
+                unit.imports.any { it.nameAsString == "net.minecraftforge.client.MinecraftForgeClient" } &&
+                    unit.findAll(MethodCallExpr::class.java).any { it.nameAsString == "registerImageLayerSupplier" && it.arguments.size == 2 }
+            },
             effectSprites = effectSprites,
             customSpriteMap = units.any { (_, unit) ->
                 unit.imports.any { it.nameAsString == "net.minecraftforge.client.event.TextureStitchEvent" } &&
@@ -2014,7 +2029,28 @@ internal object Forge1122LegacyModelAndFluidRewriter {
                     }
                 }
                 "bindTileEntitySpecialRenderer" -> if (call.arguments.size == 2 && sStr?.substringAfterLast('.') == "ClientRegistry") {
-                    call.replace(StaticJavaParser.parseExpression("$pkg.ModporterLegacyModels.bindTileEntitySpecialRenderer(${call.getArgument(0)}, ${call.getArgument(1)})"))
+                    val invoke = "$pkg.ModporterLegacyModels.bindTileEntitySpecialRenderer(${call.getArgument(0)}, ${call.getArgument(1)})"
+                    val statement = call.parentNode.orElse(null) as? com.github.javaparser.ast.stmt.ExpressionStmt
+                    val ctor = call.getArgument(1) as? com.github.javaparser.ast.expr.ObjectCreationExpr
+                    if (statement != null && statement.expression === call && ctor != null && !ctor.scope.isPresent &&
+                        ctor.arguments.isEmpty() && ctor.anonymousClassBody.isEmpty && call.getArgument(0).isClassExpr &&
+                        cu.imports.any { it.nameAsString == "net.minecraftforge.fml.client.registry.ClientRegistry" }) {
+                        // Registry-event pre-init runs before client resource packs are installed.
+                        // Capture no locals and delay renderer construction until client setup.
+                        statement.replace(StaticJavaParser.parseStatement("""
+                            {
+                                if ("PREINITIALIZATION".equals(System.getProperty("modporter.1165.loaderState"))) {
+                                    net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext.get().getModEventBus().addListener(
+                                        (net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent modporterSetup) ->
+                                            modporterSetup.enqueueWork(() -> { $invoke; }));
+                                } else {
+                                    $invoke;
+                                }
+                            }
+                        """.trimIndent()))
+                    } else {
+                        call.replace(StaticJavaParser.parseExpression(invoke))
+                    }
                     changed = true
                 }
                 "renderModelBrightness" -> if (call.arguments.size == 4) {
@@ -3643,10 +3679,6 @@ internal object Forge1122LegacyModelAndFluidRewriter {
                     call.replace(StaticJavaParser.parseExpression("$pkg.ModporterLegacyWorldCompat.addBiomeTypes(${call.arguments.joinToString(", ")})"))
                     changed = true
                 }
-                "register" -> if (call.arguments.size == 5 && sStr.substringAfterLast('.') == "DimensionType") {
-                    call.replace(StaticJavaParser.parseExpression("$pkg.ModporterLegacyWorldCompat.registerDimensionType(${call.arguments.joinToString(", ")})"))
-                    changed = true
-                }
                 "getId" -> if (call.arguments.isEmpty()) {
                     val sType = runCatching { call.scope.get().calculateResolvedType().describe() }.getOrNull().orEmpty()
                     val encM = call.findAncestor(com.github.javaparser.ast.body.MethodDeclaration::class.java).orElse(null)
@@ -4455,6 +4487,7 @@ internal object Forge1122LegacyModelAndFluidRewriter {
         collected: Collected,
         apply: Boolean,
         sdkContext: Forge1122SdkContext? = null,
+        dynamicDimensions: Boolean = false,
     ): List<Pair<Path, String>> {
         val emitted = mutableListOf<Pair<Path, String>>()
         val pkg = Forge1122ConfigAndLegacyFmlRewriter.helperPackage(metadata)
@@ -4463,7 +4496,7 @@ internal object Forge1122LegacyModelAndFluidRewriter {
 
         if (collected.needsModelBridge && sdkContext?.isProvidedByCatalog("ModporterLegacyModels") != true) {
             val path = pkgDir.resolve("ModporterLegacyModels.java")
-            val code = renderLegacyModels(pkg, collected.hasLwjglBridge, lwjglPkg, metadata.modId.takeIf { collected.customSpriteMap || collected.effectSprites.isNotEmpty() })
+            val code = renderLegacyModels(pkg, collected.hasLwjglBridge, lwjglPkg, metadata.modId.takeIf { collected.customSpriteMap || collected.effectSprites.isNotEmpty() || collected.imageLayers || collected.indexedIcons })
             if (apply) {
                 Files.createDirectories(path.parent)
                 Files.writeString(path, code, UTF_8)
@@ -4499,7 +4532,16 @@ internal object Forge1122LegacyModelAndFluidRewriter {
         }
         if (collected.needsWorldRecipeBridge && sdkContext?.isProvidedByCatalog("ModporterLegacyWorldCompat") != true) {
             val path = pkgDir.resolve("ModporterLegacyWorldCompat.java")
-            val code = renderLegacyWorldCompat(pkg, collected.needsProfilerBridge)
+            if (dynamicDimensions) {
+                val dimensions = pkgDir.resolve("ModporterDimensions.java")
+                val runtime = Forge1122Dimensions.render(pkg, metadata.modId)
+                if (apply) {
+                    Files.createDirectories(dimensions.parent)
+                    Files.writeString(dimensions, runtime, UTF_8)
+                }
+                emitted += dimensions to runtime
+            }
+            val code = renderLegacyWorldCompat(pkg, collected.needsProfilerBridge, dynamicDimensions)
             if (apply) {
                 Files.createDirectories(path.parent)
                 Files.writeString(path, code, UTF_8)
@@ -4770,8 +4812,11 @@ ${if (spriteOwner == null) "" else """
         static { SpritePack.install(); }
         @net.minecraftforge.eventbus.api.SubscribeEvent(priority = net.minecraftforge.eventbus.api.EventPriority.HIGHEST)
         public static void beginStitch(net.minecraftforge.client.event.TextureStitchEvent.Pre event) {
+            ResourceLocation atlas = event.getMap().getTextureLocation();
+            if (atlas.getPath().equals("textures/atlas/banner_patterns.png")) SpritePack.renderLayers("banner");
+            if (atlas.getPath().equals("textures/atlas/shield_patterns.png")) SpritePack.renderLayers("shield");
             if (isBlocksTextureAtlas(event.getMap())) {
-                SpritePack.DATA.keySet().removeIf(id -> !id.getPath().startsWith("textures/mob_effect/"));
+                SpritePack.DATA.keySet().removeIf(id -> !id.getPath().startsWith("textures/mob_effect/") && !SpritePack.LAYERS.containsKey(id));
                 SpritePack.MODELS.clear();
             } else if (new ResourceLocation("minecraft", "textures/atlas/mob_effects.png").equals(event.getMap().getTextureLocation())) {
                 SpritePack.effectIcons();
@@ -4783,7 +4828,7 @@ ${if (spriteOwner == null) "" else """
             int count = 0;
             for (ResourceLocation file : SpritePack.DATA.keySet()) {
                 String path = file.getPath();
-                if (!path.endsWith(".png") || path.startsWith("textures/mob_effect/")) continue;
+                if (!path.endsWith(".png") || path.startsWith("textures/mob_effect/") || SpritePack.LAYERS.containsKey(file)) continue;
                 event.addSprite(new ResourceLocation(file.getNamespace(), path.substring(9, path.length() - 4)));
                 count++;
             }
@@ -6252,6 +6297,7 @@ ${if (spriteOwner == null) "" else "        public net.minecraft.client.resource
         net.minecraft.util.ResourceLocation location,
         java.util.function.Supplier<java.awt.image.BufferedImage> supplier
     ) {
+        ${if (spriteOwner != null) "SpritePack.registerLayer(location, supplier);" else ""}
         net.minecraftforge.client.MinecraftForgeClient.registerImageLayerSupplier(
             location,
             () -> toNativeImage(supplier != null ? supplier.get() : null)
@@ -7977,7 +8023,7 @@ public final class ModporterLegacyRegistries {
 }
 """
 
-    private fun renderLegacyWorldCompat(pkg: String, includeProfilerHelpers: Boolean = false): String = """package $pkg;
+    private fun renderLegacyWorldCompat(pkg: String, includeProfilerHelpers: Boolean = false, dynamicDimensions: Boolean = false): String = """package $pkg;
 
 import com.google.gson.JsonObject;
 import java.util.ArrayList;
@@ -8362,15 +8408,21 @@ public final class ModporterLegacyWorldCompat {
         public final int x;
         public final int z;
         public LegacyDelegateChunk(World worldIn, int chunkX, int chunkZ) {
-            super(worldIn, new net.minecraft.util.math.ChunkPos(chunkX, chunkZ), createDefaultBiomeContainer(worldIn));
+            super(worldIn, new net.minecraft.util.math.ChunkPos(chunkX, chunkZ), createDefaultBiomeContainer(worldIn, chunkX, chunkZ));
             this.x = chunkX;
             this.z = chunkZ;
         }
 
-        private static net.minecraft.world.biome.BiomeContainer createDefaultBiomeContainer(@Nullable World worldIn) {
+        private static net.minecraft.world.biome.BiomeContainer createDefaultBiomeContainer(@Nullable World worldIn, int x, int z) {
             net.minecraft.util.IObjectIntIterable<net.minecraft.world.biome.Biome> reg = worldIn != null
                 ? worldIn.func_241828_r().getRegistry(net.minecraft.util.registry.Registry.BIOME_KEY)
                 : net.minecraft.util.registry.WorldGenRegistries.BIOME;
+            // The int[] constructor is stripped on dedicated servers. The native
+            // provider is already bound to this dimension when the chunk is built.
+            if (worldIn instanceof ServerWorld) {
+                return new net.minecraft.world.biome.BiomeContainer(reg, new net.minecraft.util.math.ChunkPos(x, z),
+                    ((ServerWorld) worldIn).getChunkProvider().getChunkGenerator().getBiomeProvider());
+            }
             return new net.minecraft.world.biome.BiomeContainer(reg, new int[net.minecraft.world.biome.BiomeContainer.BIOMES_SIZE]);
         }
 
@@ -9843,6 +9895,10 @@ public final class ModporterLegacyWorldCompat {
     }
 
     private static final java.util.Map<ResourceLocation, Class<? extends Entity>> ENTITY_CLASS_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
+    public static void bindEntityClass(ResourceLocation id, Class<? extends Entity> cls) {
+        Class<? extends Entity> prior = ENTITY_CLASS_CACHE.putIfAbsent(id, cls);
+        if (prior != null && prior != cls) throw new IllegalStateException("Conflicting entity " + id);
+    }
 
     @net.minecraftforge.api.distmarker.OnlyIn(net.minecraftforge.api.distmarker.Dist.CLIENT)
     private static final class ClientWorldAccess {
@@ -10302,6 +10358,7 @@ public final class ModporterLegacyWorldCompat {
     }
 
     public static WorldProvider worldProvider(@Nullable World world) {
+        ${if (dynamicDimensions) "WorldProvider live = ModporterDimensions.provider(world); if (live != null) return live;" else ""}
         WorldProvider wp = new WorldProvider();
         wp.setWorld(world);
         if (world != null) wp.setDimension(dimensionId(world.getDimensionKey()));
@@ -10675,14 +10732,14 @@ public final class ModporterLegacyWorldCompat {
         if (dim == -1) return World.THE_NETHER;
         if (dim == 1) return World.THE_END;
         if (dim == 0) return World.OVERWORLD;
-        throw new UnsupportedOperationException("Unmapped legacy dimension ID " + dim + ". Register its world and provider before access.");
+        ${if (dynamicDimensions) "return ModporterDimensions.key(dim);" else "throw new UnsupportedOperationException(\"Unmapped legacy dimension ID \" + dim + \". Register its world and provider before access.\");"}
     }
 
     public static int dimensionId(@Nullable net.minecraft.util.RegistryKey<World> key) {
         if (key == World.THE_NETHER) return -1;
         if (key == World.THE_END) return 1;
         if (key == World.OVERWORLD) return 0;
-        throw new UnsupportedOperationException("No legacy ID for world key " + key);
+        ${if (dynamicDimensions) "return ModporterDimensions.id(key);" else "throw new UnsupportedOperationException(\"No legacy ID for world key \" + key);"}
     }
 
     public static int dimensionId(@Nullable Entity entity) {
@@ -10707,7 +10764,7 @@ public final class ModporterLegacyWorldCompat {
     @Nullable
     public static ServerWorld getServerWorld(@Nullable net.minecraft.server.MinecraftServer server, int dim) {
         if (server == null) return null;
-        return server.getWorld(dimensionKey(dim));
+        ${if (dynamicDimensions) "return ModporterDimensions.open(server, dim);" else "return server.getWorld(dimensionKey(dim));"}
     }
 
     @Nullable
@@ -10844,7 +10901,7 @@ public final class ModporterLegacyWorldCompat {
             net.minecraft.server.MinecraftServer srv = ((ServerWorld) world).getServer();
             if (srv != null) {
                 java.io.File f = srv.func_240776_a_(net.minecraft.world.storage.FolderName.DOT).toFile();
-                if (f != null) return f;
+                if (f != null) return ${if (dynamicDimensions) "ModporterDimensions.provider(world) != null ? net.minecraft.world.DimensionType.getDimensionFolder(world.getDimensionKey(), f) : f" else "f"};
             }
         }
         return new java.io.File(".");
@@ -12036,6 +12093,7 @@ public final class ModporterLegacyWorldCompat {
 
     private static final java.util.Map<World, Object> CUSTOM_CHUNK_PROVIDERS =
         Collections.synchronizedMap(new java.util.WeakHashMap<>());
+    ${if (dynamicDimensions) "public static Object customChunkProvider(World world) { return CUSTOM_CHUNK_PROVIDERS.get(world); } public static void forgetChunkProvider(World world) { CUSTOM_CHUNK_PROVIDERS.remove(world); }" else ""}
     public static void setChunkProvider(@Nullable World world, @Nullable Object cp) {
         if (world != null && cp != null) CUSTOM_CHUNK_PROVIDERS.put(world, cp);
     }
@@ -12698,12 +12756,9 @@ public final class ModporterLegacyWorldCompat {
     }
 
     @Nullable
-    public static net.minecraft.world.DimensionType registerDimensionType(String name, String suffix, int id, Class<? extends WorldProvider> provider, boolean keepLoaded) {
-        return null;
-    }
-
     public static int getDimensionTypeId(@Nullable net.minecraft.world.DimensionType dimType) {
         if (dimType == null) throw new IllegalArgumentException("Missing dimension type");
+        ${if (dynamicDimensions) "Integer legacy = ModporterDimensions.typeId(dimType); if (legacy != null) return legacy;" else ""}
         ResourceLocation location = net.minecraft.util.registry.DynamicRegistries.func_239770_b_()
             .func_230520_a_().getKey(dimType);
         if (net.minecraft.world.DimensionType.OVERWORLD_ID.equals(location)) return 0;
@@ -13397,7 +13452,7 @@ public final class ModporterLegacyWorldCompat {
 
         @Override
         default net.minecraft.loot.LootConditionType getConditionType() {
-            return net.minecraft.loot.conditions.LootConditionManager.RANDOM_CHANCE;
+            return java.util.Objects.requireNonNull(LegacyLootConditionManager.TYPES.get(getClass()), "Unregistered legacy loot condition");
         }
     }
 
@@ -13440,9 +13495,26 @@ public final class ModporterLegacyWorldCompat {
         private static final java.util.Map<Class<?>, LegacyLootConditionSerializer<?>> CLASS_TO_SERIALIZER = new java.util.HashMap<>();
 
         private LegacyLootConditionManager() {}
+        private static final java.util.Map<Class<?>, net.minecraft.loot.LootConditionType> TYPES = new java.util.concurrent.ConcurrentHashMap<>();
+        private static <T extends net.minecraft.loot.conditions.ILootCondition> void bind(LegacyLootConditionSerializer<T> serializer) {
+            ResourceLocation id = serializer.getLootTableLocation();
+            if (NAME_TO_SERIALIZER.containsKey(id) || TYPES.containsKey(serializer.getConditionClass()))
+                throw new IllegalArgumentException("Duplicate loot condition " + id);
+            net.minecraft.loot.LootConditionType type = new net.minecraft.loot.LootConditionType(new net.minecraft.loot.ILootSerializer<T>() {
+                public T deserialize(JsonObject json, com.google.gson.JsonDeserializationContext context) {
+                    return serializer.deserialize(json, context);
+                }
+                public void serialize(JsonObject json, T value, com.google.gson.JsonSerializationContext context) {
+                    serializer.serialize(json, value, context);
+                }
+            });
+            net.minecraft.util.registry.Registry.register(net.minecraft.util.registry.Registry.LOOT_CONDITION_TYPE, id, type);
+            TYPES.put(serializer.getConditionClass(), type);
+        }
 
         public static <T extends net.minecraft.loot.conditions.ILootCondition> void registerCondition(LegacyLootConditionSerializer<? extends T> serializer) {
             if (serializer == null) return;
+            bind(serializer);
             NAME_TO_SERIALIZER.put(serializer.getLootTableLocation(), serializer);
             CLASS_TO_SERIALIZER.put(serializer.getConditionClass(), serializer);
         }
@@ -13532,7 +13604,7 @@ public final class ModporterLegacyWorldCompat {
 
         @Override
         public net.minecraft.loot.LootFunctionType getFunctionType() {
-            return net.minecraft.loot.functions.LootFunctionManager.SET_COUNT;
+            return java.util.Objects.requireNonNull(LegacyLootFunctionManager.TYPES.get(getClass()), "Unregistered legacy loot function");
         }
     }
 
@@ -13563,9 +13635,33 @@ public final class ModporterLegacyWorldCompat {
         private static final java.util.Map<Class<?>, LegacyLootFunctionSerializer<?>> CLASS_TO_SERIALIZER = new java.util.HashMap<>();
 
         private LegacyLootFunctionManager() {}
+        private static final java.util.Map<Class<?>, net.minecraft.loot.LootFunctionType> TYPES = new java.util.concurrent.ConcurrentHashMap<>();
+        private static <T extends net.minecraft.loot.functions.ILootFunction> void bind(LegacyLootFunctionSerializer<T> serializer) {
+            ResourceLocation id = serializer.getFunctionName();
+            if (NAME_TO_SERIALIZER.containsKey(id) || TYPES.containsKey(serializer.getFunctionClass()))
+                throw new IllegalArgumentException("Duplicate loot function " + id);
+            net.minecraft.loot.LootFunctionType type = new net.minecraft.loot.LootFunctionType(new net.minecraft.loot.ILootSerializer<T>() {
+                public T deserialize(JsonObject json, com.google.gson.JsonDeserializationContext context) {
+                    net.minecraft.loot.conditions.ILootCondition[] conditions = json.has("conditions")
+                        ? context.deserialize(json.get("conditions"), net.minecraft.loot.conditions.ILootCondition[].class)
+                        : new net.minecraft.loot.conditions.ILootCondition[0];
+                    return serializer.deserialize(json, context, conditions);
+                }
+                public void serialize(JsonObject json, T value, com.google.gson.JsonSerializationContext context) {
+                    if (value instanceof LegacyLootFunction) {
+                        net.minecraft.loot.conditions.ILootCondition[] conditions = ((LegacyLootFunction)value).getConditions();
+                        if (conditions.length > 0) json.add("conditions", context.serialize(conditions, net.minecraft.loot.conditions.ILootCondition[].class));
+                    }
+                    serializer.serialize(json, value, context);
+                }
+            });
+            net.minecraft.util.registry.Registry.register(net.minecraft.util.registry.Registry.LOOT_FUNCTION_TYPE, id, type);
+            TYPES.put(serializer.getFunctionClass(), type);
+        }
 
         public static <T extends net.minecraft.loot.functions.ILootFunction> void registerFunction(LegacyLootFunctionSerializer<? extends T> serializer) {
             if (serializer == null) return;
+            bind(serializer);
             NAME_TO_SERIALIZER.put(serializer.getFunctionName(), serializer);
             CLASS_TO_SERIALIZER.put(serializer.getFunctionClass(), serializer);
         }
