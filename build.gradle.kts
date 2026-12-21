@@ -80,6 +80,17 @@ application {
     mainClass.set("com.modporter.cli.MainKt")
 }
 
+// Windows can supply a DOS alias for TEMP. Give JUnit canonical roots for
+// the CLI and all components without changing production path validation.
+allprojects {
+    tasks.withType<Test>().configureEach {
+        doFirst {
+            val parent = systemProperties["java.io.tmpdir"] ?: System.getProperty("java.io.tmpdir")
+            systemProperty("java.io.tmpdir", File(parent.toString()).toPath().toRealPath().toString())
+        }
+    }
+}
+
 tasks.test {
     useJUnitPlatform()
     // The full structural suite retains whole-project JavaParser graphs under JaCoCo.

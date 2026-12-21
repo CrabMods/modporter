@@ -2,8 +2,8 @@
   "baseCommit": "95dacd3b791bef232d866a301edbc2f06ff73a5a",
   "files": {
     "build.gradle.kts": {
-      "blob": "8773b5da332815fd64cbe08db1792a62bff7a722",
-      "reason": "Bumps the package version. The application Java source set now selects only CLI classes. The only new Java source is the archive identity reader compiled into the engine. No existing migration class moved.",
+      "blob": "81a5a8f348bcd0d768dd2d938b251bb6ef42ecc0",
+      "reason": "Bumps the package version. The application Java source set now selects only CLI classes. The only new Java source is the archive identity reader compiled into the engine. No existing migration class moved. The test-only JVM setting resolves the temporary directory before creating JUnit fixtures on Windows.",
       "routes": [
         "forge-1.12.2-to-forge-1.16.5"
       ]
@@ -119,11 +119,6 @@
       "routes": [
         "forge-1.12.2-to-forge-1.16.5"
       ]
-    },
-    "gradle/backend.gradle": {
-      "blob": "c4a0c4345050605b6b5efb16917a1675b63797e6",
-      "reason": "The change is confined to the Gradle Test JVM. It canonicalizes the temporary root before JUnit creates fixtures. No packaged file or migration behavior changes.",
-      "routes": []
     }
   }
 }
