@@ -317,13 +317,18 @@ def verify_forge1165_publication(suite, producer, release):
 def verify_forge1201_publication(suite, producer, tag):
     check(suite["schema"] == "modporter.forge1201-observations.v1" and key(suite) == FORGE1201
           and suite["tag"] == tag and suite["producerSha256"] == producer, "Wrong Forge 1.20.1 candidate")
+    check(isinstance(suite.get("producerRun"), int) and suite["producerRun"] > 0
+          and all(re.fullmatch("[0-9a-f]{64}", suite[k]) for k in ("sdkLockSha256", "catalogSha256")),
+          "Missing Forge producer or conversion inputs")
     rows = suite["cases"]
     check(len(rows) == len({r["id"] for r in rows}) >= 16, "Missing or duplicate Forge 1.20.1 cases")
     for r in rows:
         hashes = [r[k] for k in ("projectDigest", "reportSha256", "jarSha256", "testedJar",
                   "builtPayload", "testedPayload", "testedProducer", "runtimeKey", "serverInitialSha256",
                   "serverReopenSha256", "clientSha256", "screenshotSha256", "userdevPayload")]
-        check(all(re.fullmatch("[0-9a-f]{64}", h) for h in hashes + r["dependencyPayloads"])
+        check(len(r["logSha256"]) == 3 and r["nativeCheck"] in ("replayed", "prior")
+              and all(re.fullmatch("[0-9a-f]{64}", h) for h in
+                      hashes + r["dependencyPayloads"] + r["logSha256"] + [r["manifestSha256"]])
               and re.fullmatch("[0-9a-f]{40}", r["source"]) and r["builtPayload"] == r["testedPayload"]
               and r["verification"] in ("fresh", "reused")
               and (r["verification"] == "reused" or (r["testedProducer"] == producer and r["jarSha256"] == r["testedJar"]))
@@ -331,6 +336,8 @@ def verify_forge1201_publication(suite, producer, tag):
               and r["loadedOnClient"] is True and r["passed"] is True and not r["blockingErrors"]
               and all(type(r[k]) is int and r[k] >= 0 for k in ("blocks", "items", "entities", "blockEntities")),
               f"Unverified Forge 1.20.1 run for {r['id']}")
+    check(suite["totals"]["rerunForRelease"] == sum(r["nativeCheck"] == "replayed" for r in rows),
+          "Incorrect release rerun count")
     for field in ("blocks", "items", "entities", "blockEntities"):
         check(suite["totals"][field] == sum(r[field] for r in rows), f"Incorrect {field}")
     for mode in ("fresh", "reused"):

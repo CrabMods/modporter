@@ -78,7 +78,6 @@ def _copy_fixture_repo(dest: Path) -> Path:
         "src/main/resources/rules/packs.json",
         "src/test/resources/benchmarks/real-mods.tsv",
         "docs/tested-mods.json",
-        "docs/verification-0.5.9-forge1165.json",
     ):
         src = REPO_ROOT / rel
         target = dest / rel
@@ -91,8 +90,9 @@ def _copy_fixture_repo(dest: Path) -> Path:
             target.write_text(json.dumps(registry[rel]), encoding="utf-8")
         else:
             shutil.copyfile(src, target)
-    for strict_file in (REPO_ROOT / "docs").glob("strict-*.json"):
-        shutil.copyfile(strict_file, dest / "docs" / strict_file.name)
+    for pattern in ("strict-*.json", "verification-*-forge*.json"):
+        for evidence in (REPO_ROOT / "docs").glob(pattern):
+            shutil.copyfile(evidence, dest / "docs" / evidence.name)
     return dest
 
 

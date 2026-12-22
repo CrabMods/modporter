@@ -169,7 +169,12 @@ def verify_run(
     cli_rec = _load_json(Path(manifest.get("clientReceipt", "")), "client-receipt.json", errors)
     iso_rec = _load_json(Path(manifest.get("isolationReceipt", "")), "desktop-isolation.json", errors)
 
-    client_only = bool(manifest.get("clientOnlyTarget")) or bool(srv_init and srv_init.get("clientOnlyTarget"))
+    client_only = manifest.get("clientOnlyTarget") is True
+    for receipt, phase in ((srv_init, "server-initial"), (srv_reopen, "server-reopen"), (cli_rec, "client")):
+        if receipt is not None and (receipt.get("phase") != phase or receipt.get("failures")):
+            errors.append(f"Invalid {phase} phase or nonempty failure list")
+    if srv_init and srv_init.get("clientOnlyTarget") is not client_only:
+        errors.append("Inconsistent client-only target scope")
 
     target_namespaces = []
     if srv_init is not None:
@@ -185,10 +190,12 @@ def verify_run(
         if isinstance(raw_targets, list):
             target_namespaces = [str(x) for x in raw_targets if x]
         loaded_targets = srv_init.get("loadedTargetModIds")
+        if not target_namespaces:
+            errors.append("Missing expected target mod IDs")
         if not client_only:
             if loaded_targets is not None:
-                if not loaded_targets:
-                    errors.append("server-initial loaded zero target mod IDs")
+                if not isinstance(loaded_targets, list) or not all(t in loaded_targets for t in target_namespaces):
+                    errors.append("server-initial did not load all target mod IDs")
             elif int(srv_init.get("placedBlockCount", 0)) == 0 and int(srv_init.get("verifiedItemCount", 0)) == 0 and int(srv_init.get("verifiedEntityCount", 0)) == 0:
                 errors.append("server-initial verified zero target content (blocks/items/entities)")
 
@@ -205,8 +212,9 @@ def verify_run(
     if cli_rec is not None:
         if cli_rec.get("passed") is not True:
             errors.append(f"client probe failed: {cli_rec.get('failures')}")
-        if client_only and not cli_rec.get("loadedTargetModIds"):
-            errors.append("client probe loaded zero client-only target mod IDs")
+        client_ids = cli_rec.get("loadedTargetModIds")
+        if not isinstance(client_ids, list) or not all(t in client_ids for t in target_namespaces):
+            errors.append("client probe did not load all target mod IDs")
         if int(cli_rec.get("screenshotWidth", 0)) <= 0 or int(cli_rec.get("screenshotHeight", 0)) <= 0:
             errors.append("client receipt reported zero screenshot dimensions")
         if int(cli_rec.get("screenshotDistinctPixels", 0)) < 4:

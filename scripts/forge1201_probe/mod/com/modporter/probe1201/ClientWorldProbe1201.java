@@ -57,6 +57,7 @@ public final class ClientWorldProbe1201 {
     private static Stage stage = Stage.CONNECTING;
     private static boolean connectIssued = false;
     private static int connectWaitTicks = 0;
+    private static int menuTicks = 0;
     private static int waitTicks = 0;
     private static final List<String> pendingDimensions = new ArrayList<>();
     private static String activeTargetDim = null;
@@ -87,6 +88,12 @@ public final class ClientWorldProbe1201 {
         if (stage == Stage.CONNECTING) {
             if (!connectIssued && (mc.screen instanceof TitleScreen
                     || mc.screen instanceof net.minecraft.client.gui.screens.AccessibilityOnboardingScreen)) {
+                // The initial resource reload can replace the connection screen before its first tick.
+                if (mc.getOverlay() != null) {
+                    menuTicks = 0;
+                    return;
+                }
+                if (++menuTicks < 30) return;
                 connectIssued = true;
                 connectWaitTicks = 0;
                 String port = System.getProperty("modporter.probe.serverPort", "25565").trim();
@@ -96,9 +103,21 @@ public final class ClientWorldProbe1201 {
             } else if (mc.player != null && mc.level != null && mc.screen == null) {
                 stage = Stage.SETTLING_WORLD;
                 waitTicks = 0;
-                loadPendingDimensions();
+                if (Boolean.getBoolean("modporter.probe.playerPlacement")) {
+                    try {
+                        Files.createFile(Paths.get(System.getProperty("modporter.probe.statePath") + ".joined"));
+                    } catch (java.io.IOException e) {
+                        failures.add("Unable to signal placement readiness: " + e);
+                    }
+                } else {
+                    loadPendingDimensions();
+                }
             } else if (connectIssued) {
                 connectWaitTicks++;
+                if (connectWaitTicks == 1 || connectWaitTicks % 100 == 0) {
+                    System.out.println("Client login tick " + connectWaitTicks + " on "
+                        + (mc.screen == null ? "world" : mc.screen.getClass().getName()));
+                }
                 if (mc.screen != null
                         && !(mc.screen instanceof ConnectScreen)
                         && !(mc.screen instanceof TitleScreen)
@@ -127,6 +146,14 @@ public final class ClientWorldProbe1201 {
             waitTicks++;
             if (waitTicks < 45) {
                 return;
+            }
+            if (Boolean.getBoolean("modporter.probe.playerPlacement")) {
+                if (!Files.isRegularFile(Paths.get(System.getProperty("modporter.probe.statePath") + ".placed"))) {
+                    if (waitTicks < 600) return;
+                    failures.add("Timed out waiting for player placement");
+                } else {
+                    loadPendingDimensions();
+                }
             }
             runContentAndInputAudit(mc);
             if (!pendingDimensions.isEmpty()) {

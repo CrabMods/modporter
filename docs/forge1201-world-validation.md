@@ -35,3 +35,49 @@ models and embedded data packs. Direct weather commands keep positive
 durations in seconds. A zero duration selects the target game's weather cycle,
 whose timing can differ from the old command. Review converted functions
 if exact timing matters.
+
+### 0.5.10 observations
+
+[Per-project evidence](verification-0.5.10-forge1201.json) covers 16 upstream
+projects. The probes observed 284 placed blocks, 145 block entities, 939
+item stacks and 81 entity checks. They checked all 284 placed blocks on
+reopen. Counts sum the observations in individual projects. They do not
+measure unique content or the number of GameTests.
+
+On Windows, the packaged launcher under Java 17 reproduced the same Greek
+Fantasy output tree as the standalone JAR. The report records the ZIP
+checksum and the output digest.
+
+Seven projects ran again for this release. Nine retained earlier observations.
+The nativeCheck field distinguishes those groups. The verification field
+separately records reuse across producer hashes, including equivalent
+outputs from the local candidate and the CI package.
+
+The release producer must reproduce the tested project trees. The runtime
+comparison checks the production JAR payload, the development JAR actually
+loaded, ordered dependency payloads, runtime and scenario. The evidence
+lists the producer used at test time separately. The projects use the
+pinned integrations in the dependency catalog. These checks do not install
+all sixteen projects together or replace each pinned input with a new build.
+
+- Telepads used the placement callback after the client joined. The block
+  entity retained its overworld dimension on reload. Naming and teleport
+  behavior were outside this check.
+- Greek Fantasy loaded its leaf loot tables and weather functions. The
+  four affected Dungeons Mobs item models loaded with the target Forge
+  perspective loader.
+- Controllable joined after the initial menu finished loading. Its probe
+  did not exercise physical gamepad input. Fog Looks Good Now was checked
+  as a client-only mod. Library and client projects may register no blocks
+  or items.
+
+### Remaining diagnostics
+
+Dungeons Mobs has three animation tracks with a bare minus sign as a Molang
+expression in the original JSON. The Vindicator left walk and run and Squall
+Golem activation tracks still fail to parse. The converter leaves the source
+values unchanged. These tracks are outside the passing observations.
+
+The game ignores an uppercase sound license filename in MrCrayfish’s Gun Mod.
+The One Probe reports a configuration change when RPG Gods loads. The report
+lists these diagnostics separately from failed loading and persistence checks.

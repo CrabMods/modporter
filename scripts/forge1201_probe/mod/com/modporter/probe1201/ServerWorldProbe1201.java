@@ -149,7 +149,8 @@ public final class ServerWorldProbe1201 {
 
     private static void handleInitialMode(MinecraftServer server, ServerLevel overworld) {
         if (!initialized) {
-            if (PLAYER_PLACEMENT && !clientJoined) {
+            if (PLAYER_PLACEMENT && (!clientJoined ||
+                    !Files.isRegularFile(Paths.get(System.getProperty("modporter.probe.statePath") + ".joined")))) {
                 if (ticksAfterSetup++ == 0) writeMarkerFile("modporter.probe.readyFlag");
                 return;
             }
@@ -158,7 +159,7 @@ public final class ServerWorldProbe1201 {
             runInitialWorldSetup(server, overworld);
             savePlacedState();
             server.saveEverything(true, true, true);
-            if (!PLAYER_PLACEMENT) writeMarkerFile("modporter.probe.readyFlag");
+            writeMarkerFile(PLAYER_PLACEMENT ? "modporter.probe.placedFlag" : "modporter.probe.readyFlag");
         }
         ticksAfterSetup++;
         boolean waitForClient = Boolean.parseBoolean(System.getProperty("modporter.probe.waitForClient", "true"));

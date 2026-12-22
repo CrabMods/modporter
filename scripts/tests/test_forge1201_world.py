@@ -130,6 +130,23 @@ class Forge1201WorldVerifierTest(unittest.TestCase):
             path.write_text(json.dumps(data), encoding="utf-8")
             self.assertFalse(verify_run(run_dir)[0])
 
+    def test_matching_mod_and_phase_required_on_both_sides(self) -> None:
+        for filename, key, value in (
+            ("client", "loadedTargetModIds", ["unrelated"]),
+            ("server-initial", "loadedTargetModIds", ["unrelated"]),
+            ("server-initial", "targetModIds", []),
+            ("server-initial", "clientOnlyTarget", True),
+            ("server-reopen", "phase", "server-initial"),
+            ("client", "failures", ["load failed"]),
+        ):
+            with self.subTest(receipt=filename, key=key), tempfile.TemporaryDirectory() as td:
+                run_dir = _make_valid_bundle(Path(td))
+                path = run_dir / f"{filename}-receipt.json"
+                data = json.loads(path.read_bytes())
+                data[key] = value
+                path.write_text(json.dumps(data), encoding="utf-8")
+                self.assertFalse(verify_run(run_dir)[0])
+
     def test_valid_bundle_passes(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             run_dir = _make_valid_bundle(Path(td))

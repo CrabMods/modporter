@@ -75,6 +75,24 @@ class ArtifactReuseTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify(invalid)
 
+    def test_forge1201_publication_binds_producer_and_world_evidence(self):
+        import copy
+        import json
+        import release_scope as rs
+        path = Path(__file__).resolve().parents[2] / "docs/verification-0.5.10-forge1201.json"
+        report = json.loads(path.read_bytes())
+        digest = report["producerSha256"]
+        rs.verify_forge1201_publication(report, digest, "v0.5.10")
+        with self.assertRaises(ValueError):
+            rs.verify_forge1201_publication(report, "0" * 64, "v0.5.10")
+        for key, value in (("loadedOnClient", False), ("clientJoined", False), ("passed", False),
+                           ("reopenedBlocks", -1), ("testedPayload", "0" * 64),
+                           ("blockingErrors", ["failed to load"]), ("logSha256", [])):
+            altered = copy.deepcopy(report)
+            altered["cases"][0][key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                rs.verify_forge1201_publication(altered, digest, "v0.5.10")
+
     def test_standalone_coverage_matches_release_scope(self):
         digest = hashlib.sha256(b"jar").hexdigest()
         plan = {"smoke": [list(FORGE1122)]}
