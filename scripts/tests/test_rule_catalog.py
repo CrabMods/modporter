@@ -161,6 +161,34 @@ class RuleCatalogTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "New fallback"):
                 rules.check_backend(ROOT, self.registry, spec)
 
+    def test_forge1201_pipeline_and_contracts_are_registered_cleanly(self):
+        route_id = "forge-1.19.2-to-forge-1.20.1"
+        self.assertIn(route_id, self.live)
+        self.assertNotIn(route_id, rules.indexed(ROOT, "intake"))
+        result = rules.review(ROOT, route=route_id)
+        self.assertEqual(len(result), 1)
+        summary = result[0]
+        self.assertEqual(summary["existingFallback"], [])
+        self.assertEqual(summary["ambiguousDestinations"], 0)
+        self.assertEqual(
+            sorted(summary["contracts"]),
+            ["forge.transformation-extension", "minecraft.gui-renderable", "minecraft.map-color"],
+        )
+        rows = []
+        rules.review(ROOT, route=route_id, emit=rows.append, action="contracts")
+        self.assertEqual(len(rows), 6)
+        self.assertTrue(all(r["reviewOnly"] for r in rows))
+        for cid in summary["contracts"]:
+            fwd, rev = contracts.project(self.specs[cid], self.edges)
+            known = dict.fromkeys(fwd["requires"], True)
+            self.assertEqual(contracts.classify(fwd, True, known), "MATCH")
+            self.assertEqual(contracts.classify(fwd, False, known), "UNRELATED")
+            self.assertEqual(contracts.classify(fwd, None, known), "REJECT")
+            for guard in known:
+                self.assertEqual(contracts.classify(fwd, True, {**known, guard: False}), "REJECT")
+            self.assertEqual(rev["from"], fwd["to"])
+            self.assertEqual(rev["to"], fwd["from"])
+
     def test_catalog_edits_do_not_invalidate_native_results(self):
         paths = ["scripts/rules.py", "scripts/rule_inventory.py", "scripts/rule_contracts.py",
                  "docs/rules/contracts/minecraft.resource-location.json"]

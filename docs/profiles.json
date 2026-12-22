@@ -2,7 +2,16 @@
   {
     "platform": "forge@1.20.1",
     "javaRelease": 17,
-    "mappingMode": "mojang-mapped"
+    "mappingMode": "mojang-mapped",
+    "loaderVersion": "47.4.0",
+    "gradleVersion": "8.8",
+    "buildPlugin": "net.minecraftforge.gradle",
+    "buildPluginVersion": "[6.0,6.2)",
+    "minecraftRange": "[1.20.1,1.21)",
+    "loaderRange": "[47,)",
+    "dataPackFormat": 15,
+    "resourcePackFormat": 15,
+    "gradleDistributionSha256": "a4b4158601f8636cdeeab09bd76afb640030bb5b144aafe261a5e8af027dc612"
   },
   {
     "platform": "neoforge@1.21.1",
@@ -86,6 +95,20 @@
     "loaderRange": "[40,)",
     "dataPackFormat": 9,
     "resourcePackFormat": 8,
+    "gradleDistributionSha256": "a4b4158601f8636cdeeab09bd76afb640030bb5b144aafe261a5e8af027dc612"
+  },
+  {
+    "platform": "forge@1.19.2",
+    "javaRelease": 17,
+    "mappingMode": "mojang-mapped",
+    "loaderVersion": "43.5.0",
+    "gradleVersion": "8.8",
+    "buildPlugin": "net.minecraftforge.gradle",
+    "buildPluginVersion": "[6.0,6.2)",
+    "minecraftRange": "[1.19.2,1.20)",
+    "loaderRange": "[43,)",
+    "dataPackFormat": 10,
+    "resourcePackFormat": 9,
     "gradleDistributionSha256": "a4b4158601f8636cdeeab09bd76afb640030bb5b144aafe261a5e8af027dc612"
   }
 ]

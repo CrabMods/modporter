@@ -28,6 +28,17 @@ class ScopeTest(unittest.TestCase):
             self.assertEqual(plan["tasks"], [])
             self.assertIn("test_forge1182_world.py", plan["python"])
             self.assertTrue(ci.unchanged_package([path]))
+        route1201 = "forge-1.19.2-to-forge-1.20.1"
+        for path in ["scripts/run_forge1201_world.py", "scripts/verify_forge1201_world.py",
+                     "scripts/verify_forge1201_rule_scope.py",
+                     "scripts/forge1201_probe/mod/Probe.java", "scripts/forge1201_case_stage.py"]:
+            plan = checks.plan([path], catalog)
+            self.assertEqual(checks.native_routes(plan), [route1201])
+            self.assertEqual(plan["scans"], ["forge1201"])
+            self.assertEqual(plan["tasks"], [])
+            self.assertIn("test_forge1201_rule_scope.py", plan["python"])
+            self.assertIn("test_forge1201_world.py", plan["python"])
+            self.assertTrue(ci.unchanged_package([path]))
         downstream = "neoforge-1.21.1-to-neoforge-26.1.2"
         plan = checks.plan([f"backends/{downstream}/src/main/kotlin/Change.kt"], catalog)
         self.assertEqual(len(plan["smoke"]), 2)

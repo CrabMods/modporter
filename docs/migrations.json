@@ -44,6 +44,17 @@
     "note": "Use --experimental and --sdk-lock with named 1.16.5 and 1.18.2 Forge development SDKs."
   },
   {
+    "id": "forge-1.19.2-to-forge-1.20.1",
+    "from": "forge@1.19.2",
+    "to": "forge@1.20.1",
+    "rulePacks": [
+      "forge1192-forge1201"
+    ],
+    "validationProfile": "forge-1.20.1-strict12",
+    "status": "EXPERIMENTAL",
+    "note": "Use --experimental and --sdk-lock with named 1.19.2 and 1.20.1 Forge development SDKs."
+  },
+  {
     "id": "forge-1.20.1-to-neoforge-1.21.1",
     "from": "forge@1.20.1",
     "to": "neoforge@1.21.1",

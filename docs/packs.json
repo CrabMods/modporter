@@ -77,5 +77,24 @@
     "previewOnProjectCopy": true,
     "from": "forge@1.12.2",
     "to": "forge@1.16.5"
+  },
+  {
+    "id": "forge1192-forge1201",
+    "revision": 1,
+    "requiresSdkPair": true,
+    "from": "forge@1.19.2",
+    "to": "forge@1.20.1",
+    "previewOnProjectCopy": true,
+    "validationPatterns": [
+      "net.minecraft.world.level.material.Material",
+      "net.minecraft.world.level.material.MaterialColor",
+      "net.minecraft.client.gui.GuiComponent",
+      "com.mojang.math.Vector3f",
+      "com.mojang.math.Vector4f",
+      "com.mojang.math.Quaternion",
+      "com.mojang.math.Matrix3f",
+      "com.mojang.math.Matrix4f",
+      "net.minecraftforge.client.event.TextureStitchEvent$Pre"
+    ]
   }
 ]

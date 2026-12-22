@@ -19,6 +19,7 @@ MODERN = ("forge@1.20.1", "neoforge@1.21.1")
 NEXT = ("neoforge@1.21.1", "neoforge@26.1.2")
 LEGACY = ("forge@1.7.10", "forge@1.8.9")
 FORGE1165 = ("forge@1.12.2", "forge@1.16.5")
+FORGE1201 = ("forge@1.19.2", "forge@1.20.1")
 FORGE1182 = ("forge@1.16.5", "forge@1.18.2")
 FORGE1122 = ("forge@1.8.9", "forge@1.12.2")
 
@@ -313,6 +314,29 @@ def verify_forge1165_publication(suite, producer, release):
               f"Wrong runtime prerequisites for {name}")
 
 
+def verify_forge1201_publication(suite, producer, tag):
+    check(suite["schema"] == "modporter.forge1201-observations.v1" and key(suite) == FORGE1201
+          and suite["tag"] == tag and suite["producerSha256"] == producer, "Wrong Forge 1.20.1 candidate")
+    rows = suite["cases"]
+    check(len(rows) == len({r["id"] for r in rows}) >= 16, "Missing or duplicate Forge 1.20.1 cases")
+    for r in rows:
+        hashes = [r[k] for k in ("projectDigest", "reportSha256", "jarSha256", "testedJar",
+                  "builtPayload", "testedPayload", "testedProducer", "runtimeKey", "serverInitialSha256",
+                  "serverReopenSha256", "clientSha256", "screenshotSha256", "userdevPayload")]
+        check(all(re.fullmatch("[0-9a-f]{64}", h) for h in hashes + r["dependencyPayloads"])
+              and re.fullmatch("[0-9a-f]{40}", r["source"]) and r["builtPayload"] == r["testedPayload"]
+              and r["verification"] in ("fresh", "reused")
+              and (r["verification"] == "reused" or (r["testedProducer"] == producer and r["jarSha256"] == r["testedJar"]))
+              and r["blocks"] == r["reopenedBlocks"] and r["clientJoined"] is True
+              and r["loadedOnClient"] is True and r["passed"] is True and not r["blockingErrors"]
+              and all(type(r[k]) is int and r[k] >= 0 for k in ("blocks", "items", "entities", "blockEntities")),
+              f"Unverified Forge 1.20.1 run for {r['id']}")
+    for field in ("blocks", "items", "entities", "blockEntities"):
+        check(suite["totals"][field] == sum(r[field] for r in rows), f"Incorrect {field}")
+    for mode in ("fresh", "reused"):
+        check(suite["totals"][mode] == sum(r["verification"] == mode for r in rows), "Incorrect run count")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline")
@@ -341,6 +365,10 @@ def main():
         check(args.tag and re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Missing version tag")
         suite = json.loads(Path(f"docs/verification-{args.tag[1:]}-forge1165.json").read_bytes())
         verify_forge1165_publication(suite, digest, args.tag)
+    if list(FORGE1201) in scope["affected"]:
+        check(args.tag and re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Missing version tag")
+        suite = json.loads(Path(f"docs/verification-{args.tag[1:]}-forge1201.json").read_bytes())
+        verify_forge1201_publication(suite, digest, args.tag)
     if list(FORGE1182) in scope["affected"]:
         check(args.tag and re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Missing version tag")
         suite = json.loads(Path(f"docs/strict-{args.tag[1:]}-forge1182.json").read_bytes())

@@ -1,0 +1,83 @@
+{
+  "module": "backend-forge-1192",
+  "api": 1,
+  "version": "1.0.0",
+  "order": 6,
+  "routes": [
+    {
+      "id": "forge-1.19.2-to-forge-1.20.1",
+      "from": "forge@1.19.2",
+      "to": "forge@1.20.1",
+      "rulePacks": [
+        "forge1192-forge1201"
+      ],
+      "validationProfile": "forge-1.20.1-strict12",
+      "status": "EXPERIMENTAL",
+      "note": "Use --experimental and --sdk-lock with named 1.19.2 and 1.20.1 Forge development SDKs."
+    }
+  ],
+  "packs": [
+    {
+      "id": "forge1192-forge1201",
+      "revision": 1,
+      "requiresSdkPair": true,
+      "from": "forge@1.19.2",
+      "to": "forge@1.20.1",
+      "previewOnProjectCopy": true,
+      "validationPatterns": [
+        "net.minecraft.world.level.material.Material",
+        "net.minecraft.world.level.material.MaterialColor",
+        "net.minecraft.client.gui.GuiComponent",
+        "com.mojang.math.Vector3f",
+        "com.mojang.math.Vector4f",
+        "com.mojang.math.Quaternion",
+        "com.mojang.math.Matrix3f",
+        "com.mojang.math.Matrix4f",
+        "net.minecraftforge.client.event.TextureStitchEvent$Pre"
+      ]
+    }
+  ],
+  "profiles": [
+    {
+      "platform": "forge@1.19.2",
+      "javaRelease": 17,
+      "mappingMode": "mojang-mapped",
+      "loaderVersion": "43.5.0",
+      "gradleVersion": "8.8",
+      "buildPlugin": "net.minecraftforge.gradle",
+      "buildPluginVersion": "[6.0,6.2)",
+      "minecraftRange": "[1.19.2,1.20)",
+      "loaderRange": "[43,)",
+      "dataPackFormat": 10,
+      "resourcePackFormat": 9,
+      "gradleDistributionSha256": "a4b4158601f8636cdeeab09bd76afb640030bb5b144aafe261a5e8af027dc612"
+    },
+    {
+      "platform": "forge@1.20.1",
+      "javaRelease": 17,
+      "mappingMode": "mojang-mapped",
+      "loaderVersion": "47.4.0",
+      "gradleVersion": "8.8",
+      "buildPlugin": "net.minecraftforge.gradle",
+      "buildPluginVersion": "[6.0,6.2)",
+      "minecraftRange": "[1.20.1,1.21)",
+      "loaderRange": "[47,)",
+      "dataPackFormat": 15,
+      "resourcePackFormat": 15,
+      "gradleDistributionSha256": "a4b4158601f8636cdeeab09bd76afb640030bb5b144aafe261a5e8af027dc612"
+    }
+  ],
+  "providers": {
+    "forge1192-forge1201": "com.modporter.rules.forge1192to1201.Forge1192ToForge1201RulePackProvider"
+  },
+  "smoke": {
+    "forge-1.19.2-to-forge-1.20.1": {
+      "adapter": "component",
+      "runner": "validation/smoke_runner.py"
+    }
+  },
+  "pythonTests": [
+    "test_forge1201_rule_scope.py",
+    "test_forge1201_world.py"
+  ]
+}

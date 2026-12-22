@@ -1,0 +1,24 @@
+{
+  "id": "forge-1.19.2-to-forge-1.20.1",
+  "packs": [
+    "forge1192-forge1201"
+  ],
+  "tables": {
+    "class-renames.tsv": "type-pairs",
+    "field-renames.tsv.gz": "mapping",
+    "method-renames.tsv.gz": "mapping",
+    "srg-1201.tsv.gz": "index"
+  },
+  "directionSpecific": [
+    "Forge1192SdkIndex.kt",
+    "Forge1192ToForge1201GradleBuildPass.kt",
+    "Forge1192ToForge1201ResourcePass.kt",
+    "Forge1192ToForge1201TypedApiPass.kt",
+    "Forge1192SemanticRewriters.kt",
+    "Forge1192EntityAndApiRewriters.kt",
+    "Forge1192BlockLootRecipeRewriters.kt",
+    "Forge1192GeckoLibRewriters.kt",
+    "Forge1192ToForge1201ValidationPass.kt",
+    "Forge1201RuntimeContracts.kt"
+  ]
+}

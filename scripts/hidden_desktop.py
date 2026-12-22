@@ -7,6 +7,7 @@ except ImportError:  # Non-Windows imports (e.g. unit test discovery on Linux)
     msvcrt = None
 import os
 import subprocess
+import time
 
 GENERIC_ALL = 0x10000000
 UOI_NAME = 2
@@ -120,8 +121,8 @@ def _dup_inheritable(kernel32, cur_proc, fd):
     return dup
 
 
-def run_hidden_desktop(command, cwd, stdout_file, env=None, desktop_name=None):
-    """Launch command on a private non-switched Win32 desktop and return its exit code."""
+def run_hidden_desktop(command, cwd, stdout_file, env=None, desktop_name=None, timeout_sec=None):
+    """Run a child process on a private, never-switched-to Win32 desktop with no focus stealing."""
     user32, kernel32 = _win32_apis()
     desktop = desktop_name or f"modporter-hidden-{os.getpid()}"
     hdesk = user32.CreateDesktopW(desktop, None, None, 0, GENERIC_ALL, None)
@@ -173,11 +174,14 @@ def run_hidden_desktop(command, cwd, stdout_file, env=None, desktop_name=None):
         null_in.close()
         null_in = None
 
+        deadline = (time.monotonic() + timeout_sec) if timeout_sec is not None else None
         while True:
             rc = kernel32.WaitForSingleObject(pi.hProcess, 250)
             if rc == 0:
                 break
             if rc == WAIT_TIMEOUT:
+                if deadline is not None and time.monotonic() > deadline:
+                    raise TimeoutError(f"Hidden-desktop process timed out after {timeout_sec}s")
                 continue
             if rc == WAIT_FAILED:
                 raise ctypes.WinError(ctypes.get_last_error())

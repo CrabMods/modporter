@@ -348,6 +348,10 @@ def load_context(root: Path, tag: str) -> SyncContext:
     catalog = json.loads((root / "docs/tested-mods.json").read_text(encoding="utf-8-sig"))
     strict_by_route = load_strict_receipts(root / "docs")
     observations = {}
+    for path in sorted((root / "docs").glob("verification-*-forge1201.json")):
+        audit = json.loads(path.read_bytes())
+        if audit.get("schema") == "modporter.forge1201-observations.v1" and audit.get("cases"):
+            observations[(audit["from"], audit["to"])] = (len(audit["cases"]), 0)
     for path in sorted((root / "docs").glob("verification-*-forge1165.json")):
         audit = json.loads(path.read_bytes())
         if (audit.get("schema") != "modporter.forge1165-observations.v1" or audit.get("excluded")
@@ -471,6 +475,11 @@ def format_route_coverage_cell(route: dict, ctx: SyncContext, *, link_prefix: st
     count_label = f"**{total}** {'mod' if total == 1 else 'mods'}"
 
     if strict is None:
+        if key == ("forge@1.19.2", "forge@1.20.1"):
+            guide = "forge1201-world-validation.md" if link_prefix else "docs/forge1201-world-validation.md"
+            checks = (ctx.world_observations or {}).get(key)
+            label = f"World checks · {checks[0]} projects and limits" if checks else "Verification scope"
+            return f"[{label}]({guide}#verification-scope)"
         if key == ("forge@1.12.2", "forge@1.16.5"):
             guide = "forge1165-world-validation.md" if link_prefix else "docs/forge1165-world-validation.md"
             checks = (ctx.world_observations or {}).get(key)
@@ -658,6 +667,7 @@ SDK_GUIDES = {
     "forge@1.12.2": "docs/forge1122-world-validation.md",
     "forge@1.16.5": "docs/forge1165-world-validation.md",
     "forge@1.18.2": "docs/forge1182-world-validation.md",
+    "forge@1.20.1": "docs/forge1201-world-validation.md",
 }
 
 
