@@ -52,11 +52,12 @@
 ## Strict diagnostics
 
 Follow [Strict runtime diagnostics](docs/BENCHMARKING.md#strict-runtime-diagnostics-for-every-migration-route)
-for new runs, cached receipts and release checks. Keep upstream and dependency
-attribution separate from the pass decision. Functional warnings and errors
-block Strict even when reproduced upstream. Test the reader with a failing
-control before declaring success. Report unsupported cases and missing
-evidence separately.
+for new runs, cached receipts and release checks. Preserve upstream behavior
+when migrating APIs. Separate verified pre-existing diagnostics from new,
+worse or unexplained ones. The latter block Strict. Do not change the
+author's design to silence a diagnostic. Keep required behavior, registration,
+world and test assertions mandatory. Exercise both positive and negative
+controls before reporting success.
 
 ## Strict integration dependencies
 

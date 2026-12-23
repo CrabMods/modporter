@@ -2,10 +2,13 @@
 
 import hashlib
 import json
+import os
+import subprocess
+import tempfile
 from pathlib import Path
 import re
 
-POLICY = "strict-functional.v3"
+POLICY = "verified-upstream-and-vanilla.v4"
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 LEVEL = re.compile(r"(?:[/\[](WARN(?:ING)?|ERROR|FATAL|SEVERE)\]|^(WARN(?:ING)?|ERROR|FATAL|SEVERE)\b)")
 EVENT = re.compile(r"^\[[^\[\]]*\d\d:\d\d:\d\d(?:\.\d+)?\] \[([^/\]]+)/WARN\] \[([^\]]+)\]: (.*)$")
@@ -56,14 +59,55 @@ def _platform_notice(line, lane, notices):
     if not match:
         return None
     thread, logger, message = match.groups()
-    # Console uses a short logger and the game file uses its fully qualified name.
-    if lane == "client" and thread == "Render thread" and logger in {
+    if thread in {"main", "Server thread", "Render thread"} and logger in {
+        "minecraft/Commands", "net.minecraft.commands.Commands/"
+    }:
+        key = "[minecraft/Commands]: " + message
+    elif lane == "client" and thread == "Render thread" and logger in {
+        "mojang/GlProgram", "com.mojang.blaze3d.opengl.GlProgram/"
+    }:
+        key = "[mojang/GlProgram]: " + message
+    elif lane == "client" and thread == "Render thread" and logger in {
         "minecraft/ClientPacketListener", "net.minecraft.client.multiplayer.ClientPacketListener/"
     }:
         key = "[minecraft/ClientPacketListener]: " + message
     else:
         return None
     return notices.get(key)
+
+
+def _replay_origin_audit(audit, lane, artifacts):
+    """Reproduce resource and control matches with the current reader, never with a game launch."""
+    opts = audit.get("replayInputs")
+    if not isinstance(opts, dict) or "harnessReceipt" not in artifacts:
+        raise ValueError("Unverified runtime diagnostic: missing original evidence inputs")
+    harness = Path(artifacts["harnessReceipt"]["path"])
+    if (not harness.is_file() or hashlib.sha256(harness.read_bytes()).hexdigest()
+            != audit.get("harnessReceiptSha256")):
+        raise ValueError("Runtime harness differs from original diagnostic evidence")
+    cmd = ["pwsh", "-NoProfile", "-NonInteractive", "-File",
+           str(CATALOG.parent.parent / "scripts/Test-ValidationLogs.ps1"),
+           "-Lane", lane, "-LogPath", str(artifacts["runtimeLog"]["path"]),
+           "-GameLogPath", str(artifacts["gameLog"]["path"]), "-HarnessReceiptPath", str(harness)]
+    for key, option in (("expectedGameTests", "ExpectedGameTestsPath"), ("baselineLogs", "BaselineLogRoot"),
+                        ("acceptedClientLog", "AcceptedClientLog"), ("inputModule", "InputModuleRoot"),
+                        ("portCatalog", "PortCatalog")):
+        if opts.get(key):
+            cmd.extend(["-" + option, str(Path(opts[key]).resolve(strict=True))])
+    if opts.get("noItems") is True:
+        cmd.append("-NoItemRegistrations")
+    env = {**os.environ, "MODPORTER_CLIENT_DEPENDENCY_CONTROL": opts.get("clientControl") or ""}
+    with tempfile.TemporaryDirectory(prefix="modporter-audit-") as directory:
+        output = Path(directory) / "replayed.json"
+        result = subprocess.run([*cmd, "-OutputPath", str(output)], capture_output=True, env=env,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if result.returncode or not output.is_file():
+            raise ValueError("Unverified runtime diagnostic: current audit rejected inherited evidence")
+        current = json.loads(output.read_bytes())
+    for key in ("runtimeWarningPolicy", "passed", "allowedConditions", "findingCount",
+                "logSha256", "gameLog", "harnessReceiptSha256", "policySha256", "clientDependencyControl"):
+        if current.get(key) != audit.get(key):
+            raise ValueError(f"Replayed diagnostic evidence differs: {key}")
 
 
 def verify_native_diagnostics(audit, lane, artifacts):
@@ -76,10 +120,21 @@ def verify_native_diagnostics(audit, lane, artifacts):
     rows = audit.get("allowedConditions")
     if not isinstance(rows, list) or audit.get("allowedConditionCount") != len(rows):
         raise ValueError("Invalid diagnostic count")
-    notices = {item["value"]: item["id"] for item in json.loads(CATALOG.read_bytes())["conditions"]
+    catalog = CATALOG.read_bytes()
+    notices = {item["value"]: item["id"] for item in json.loads(catalog)["conditions"]
                if lane in item["lanes"] and item["matchKind"] == "suffix"
-               and item["id"] == "vanilla-2612-client-diagnostic-13"
-               and item["value"] == "[minecraft/ClientPacketListener]: Ignoring chat session from Dev due to missing Services public key"}
+               and re.fullmatch(r"vanilla-2612-(?:command-ambiguity-(?:[1-9]|10)|client-diagnostic-1[123])", item["id"])}
+    if any(isinstance(row, dict) and row.get("evidence") for row in rows):
+        # Check both original log digests before re-evaluating the entire lane.
+        for role, digest in (("runtimeLog", audit.get("logSha256")),
+                             ("gameLog", (audit.get("gameLog") or {}).get("sha256"))):
+            ref = artifacts[role]
+            raw = Path(ref["path"]).read_bytes()
+            if not raw or not hashlib.sha256(raw).hexdigest() == digest == ref["sha256"]:
+                raise ValueError(f"Changed or missing {lane} {role} log")
+        _replay_origin_audit(audit, lane, artifacts)
+        return
+    seen = set()
     records = {}
     for row in rows:
         if not isinstance(row, dict) or type(row.get("line")) is not int:
@@ -100,16 +155,17 @@ def verify_native_diagnostics(audit, lane, artifacts):
                 continue
             row = records.pop((role, number), None)
             allowed = _platform_notice(line, lane, notices)
-            # A mirrored game event may have only a console record. Validate its own text anyway.
+            if allowed and allowed != "vanilla-server-overload-warning":
+                key = (role, EVENT.fullmatch(line)[1], allowed)
+                if key in seen or audit.get("policySha256") != hashlib.sha256(catalog).hexdigest():
+                    raise ValueError(f"Unverified runtime diagnostic: repeated or unpinned {allowed}")
+                seen.add(key)
+                if role == "game" and ("console", key[1], allowed) not in seen:
+                    raise ValueError(f"Unverified runtime diagnostic: unmatched game event {allowed}")
             if row is None and role == "game" and allowed:
                 continue
-            if row and row.get("text") == line.strip():
-                if allowed and row.get("conditionId") == allowed and not row.get("evidence"):
-                    continue
-                # The caller also re-derives the vanilla asset proof from the inventory and both logs.
-                if (lane == "client" and (row.get("evidence") or {}).get("kind") == "vanilla-empty-sound"
-                        and str(row.get("conditionId", "")).startswith("vanilla-empty-sound:minecraft:")):
-                    continue
+            if row and row.get("text") == line.strip() and allowed and row.get("conditionId") == allowed:
+                continue
             raise ValueError(f"Unverified runtime diagnostic: {lane} {role}:{number} {line[:180]}")
     if records:
         raise ValueError("Diagnostic record lacks an original log occurrence")

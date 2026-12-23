@@ -57,7 +57,7 @@ class StrictDiagnosticTests(unittest.TestCase):
                     verify_native_diagnostics(audit, "server", files)
                 self.assertEqual(len(list(forge_findings(line, "client"))), 1)
 
-    def test_original_command_and_shader_diagnostics_are_not_environment_notices(self):
+    def test_catalog_diagnostics_require_exact_discrete_occurrences(self):
         config = Path(__file__).resolve().parents[2] / "backends/neoforge-1.21.1-to-neoforge-26.1.2/validation/config"
         cases = [row for row in json.loads((config / "known-log-conditions.json").read_bytes())["conditions"]
                  if row["id"].startswith("vanilla-2612-command-ambiguity-")
@@ -70,6 +70,13 @@ class StrictDiagnosticTests(unittest.TestCase):
                 game = line.replace("minecraft/Commands", "net.minecraft.commands.Commands/").replace(
                     "mojang/GlProgram", "com.mojang.blaze3d.opengl.GlProgram/")
                 row = dict(line=1, text=line, conditionId=case["id"])
+                digest = hashlib.sha256((config / "known-log-conditions.json").read_bytes()).hexdigest()
+                audit, files = self.receipt(line, game, [row])
+                verify_native_diagnostics(dict(audit, lane=lane, policySha256=digest), lane, files)
+                for altered in (game + " missing texture", game + "\n" + game, game.replace("net.minecraft.", "other.").replace("com.mojang.", "other.")):
+                    audit, files = self.receipt(line, altered, [row])
+                    with self.assertRaisesRegex(ValueError, "Unverified runtime diagnostic"):
+                        verify_native_diagnostics(dict(audit, lane=lane, policySha256=digest), lane, files)
                 for console_log, game_log, rows in ((line, "[main/INFO] Ready", [row]),
                                                    ("[main/INFO] Ready", game, [])):
                     with self.subTest(lane=lane, console=console_log, game=game_log):

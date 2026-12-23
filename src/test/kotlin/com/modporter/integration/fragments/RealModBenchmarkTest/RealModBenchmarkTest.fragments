@@ -2,7 +2,7 @@
 002-runtime-log-audit-allows-external-dependency-sound-and-logger-warnings-w.ktfrag
 003-converted-project-validation-rejects-invalid-recipe-holder-var-generic.ktfrag
 004-find-commented-bypass-markers.ktfrag
-005-prepare-client-smoke-world-fixture.ktfrag
-006-missing-model-warning.ktfrag
+005-find-benchmark-harness-sources.ktfrag
+006-source-inherited-missing-model-evidence.ktfrag
 007-prepare-benchmark-report-root.ktfrag
 008-vanilla-emissive-shader-evidence.ktfrag

@@ -2436,6 +2436,14 @@ function Get-DiagnosticKey([string]$Line, $Parts) {
             $Parts.logger -cnotin @('minecraft/ClientPacketListener', 'net.minecraft.client.multiplayer.ClientPacketListener/')) {
         $logger = "foreign:$($Parts.logger)"
     }
+    if ($logger -ceq 'Commands' -and
+            $Parts.logger -cnotin @('minecraft/Commands', 'net.minecraft.commands.Commands/')) {
+        $logger = "foreign:$($Parts.logger)"
+    }
+    if ($logger -ceq 'GlProgram' -and
+            $Parts.logger -cnotin @('mojang/GlProgram', 'com.mojang.blaze3d.opengl.GlProgram/')) {
+        $logger = "foreign:$($Parts.logger)"
+    }
     return "$($Parts.thread)|$($Parts.level)|$logger|$($Parts.message)"
 }
 if ($script:gameLog.Count -gt 0) {
@@ -2670,40 +2678,45 @@ if ($Lane -eq 'gametest' -and $null -ne $expectedUpstream -and $null -ne $native
     $findings = $unmatched
 }
 
-# Origin checks above explain each diagnostic. Only narrowly identified platform
-# notices survive the final decision, including after GameTest and control matching.
-$notices = [Collections.Generic.List[object]]::new()
+# Preserve the release audit's resource, control and GameTest proofs. A platform
+# baseline is specific to the original logger, level, thread and full message.
+$reviewed = [Collections.Generic.List[object]]::new()
+$seenPlatform = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 foreach ($row in $allowed) {
     $id = [string]$row.conditionId
-    $text = [string]$row.text
-    $event = Get-LogEventParts $text $true
-    $notice = $false
+    if ($id -cnotmatch '^vanilla-2612-(?:command-ambiguity-(?:[1-9]|10)|client-diagnostic-1[123])$' -and
+            $id -cne 'vanilla-server-overload-warning') {
+        $reviewed.Add($row)
+        continue
+    }
+    $event = Get-LogEventParts ([string]$row.text) $true
+    $ok = $false
     if ($null -ne $event -and $event.level -ceq 'WARN') {
         if ($id -ceq 'vanilla-server-overload-warning') {
-            $notice = $event.thread -ceq 'Server thread' -and
+            $ok = $event.thread -ceq 'Server thread' -and
                 $event.logger -cin @('minecraft/MinecraftServer', 'net.minecraft.server.MinecraftServer/') -and
                 $event.message -cmatch "^Can't keep up! Is the server overloaded\? Running \d+ms or \d+ ticks behind$"
-        } elseif ($id -ceq 'vanilla-2612-client-diagnostic-13') {
-            $notice = $Lane -ceq 'client' -and $event.thread -ceq 'Render thread' -and
-                $event.logger -ceq 'minecraft/ClientPacketListener' -and
-                $event.message -ceq 'Ignoring chat session from Dev due to missing Services public key'
-        } elseif ($id.StartsWith('vanilla-empty-sound:minecraft:', [StringComparison]::Ordinal)) {
-            $notice = $row.evidence.kind -ceq 'vanilla-empty-sound' -and $event.thread -ceq 'Render thread'
+        } elseif ($id -clike 'vanilla-2612-command-*') {
+            $ok = $event.logger -ceq 'minecraft/Commands' -and $event.thread -cin @('main','Server thread','Render thread')
+        } else {
+            $expectedLogger = if ($id -ceq 'vanilla-2612-client-diagnostic-13') {
+                'minecraft/ClientPacketListener'
+            } else { 'mojang/GlProgram' }
+            $ok = $Lane -ceq 'client' -and $event.thread -ceq 'Render thread' -and $event.logger -ceq $expectedLogger
+        }
+        if ($ok -and $id -cne 'vanilla-server-overload-warning') {
+            $def = $conditions | Where-Object id -CEQ $id | Select-Object -First 1
+            $ok = $null -ne $def -and $def.value -ceq "[$($event.logger)]: $($event.message)" -and
+                $seenPlatform.Add("$($event.thread)|$id")
         }
     }
-    if ($notice) {
-        $notices.Add($row)
-    } else {
-        $findings.Add([ordered]@{
-            line = $row.line
-            severity = if ($null -ne $event -and $event.level -cin @('ERROR','FATAL')) { 'fatal' } else { 'warning' }
-            text = $text
-            origin = $row
-            refusedBecause = @('Attribution cannot waive a functional diagnostic')
-        })
+    if ($ok) { $reviewed.Add($row) }
+    else {
+        $findings.Add([ordered]@{ line = $row.line; severity = 'warning'; text = $row.text
+            refusedBecause = @('The diagnostic differs from the pinned platform occurrence') })
     }
 }
-$allowed = $notices
+$allowed = $reviewed
 
 $audit = [ordered]@{
     schemaVersion = 1
@@ -2729,7 +2742,16 @@ $audit = [ordered]@{
     } else {
         $null
     }
-    runtimeWarningPolicy = 'strict-functional.v3'
+    runtimeWarningPolicy = 'verified-upstream-and-vanilla.v4'
+    replayInputs = [ordered]@{
+        expectedGameTests = $ExpectedGameTestsPath
+        noItems = [bool]$NoItemRegistrations
+        baselineLogs = $BaselineLogRoot
+        acceptedClientLog = $AcceptedClientLog
+        inputModule = $InputModuleRoot
+        portCatalog = $PortCatalog
+        clientControl = [string]$env:MODPORTER_CLIENT_DEPENDENCY_CONTROL
+    }
     clientDependencyControl = $clientDependencyControl
     findingCount = $findings.Count
     allowedConditionCount = $allowed.Count

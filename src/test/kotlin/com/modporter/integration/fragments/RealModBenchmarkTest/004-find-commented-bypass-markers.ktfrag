@@ -433,6 +433,9 @@
             )
         }
 
+        if (logFile.fileName.toString().endsWith("-runClientWorld.log") && audit.inheritedLines.isNotEmpty()) {
+            LegacyDimensionVisits.recordOrigins(logFile, audit.inheritedLines)
+        }
         val missingReady = runtimeLogPolicy.missingReadyChecks(logFile)
         if (missingReady.isNotEmpty()) {
             val progressNote = if (progressTimeoutTriggered) {
@@ -1180,19 +1183,4 @@
         }
 
         return CheckResult(CheckStatus.PASS, "Published ${jars.size} jar(s) to $artifactDir")
-    }
-
-    private fun findBenchmarkHarnessSources(projectDir: Path): List<Path> {
-        val generatedRoot = projectDir.resolve("src/main/java/com/modporter/generated")
-        if (!generatedRoot.exists()) return emptyList()
-        val stream = Files.walk(generatedRoot)
-        return try {
-            stream
-                .filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".java") }
-                .filter { path -> path.toString().replace('\\', '/').contains("/benchmark/") }
-                .toList()
-                .sortedBy { it.toString() }
-        } finally {
-            stream.close()
-        }
     }

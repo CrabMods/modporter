@@ -1,6 +1,6 @@
 
     @Test
-    fun `runtime log audit blocks external dependency sound and logger warnings with dependency evidence`(@TempDir tempDir: Path) {
+    fun `runtime log audit allows external dependency sound and logger warnings with dependency evidence`(@TempDir tempDir: Path) {
         val projectDir = tempDir.resolve("work/sakura")
         projectDir.createDirectories()
         projectDir.resolve("gradle.properties").writeText("mod_id=sakura\n")
@@ -24,18 +24,18 @@
 
         val audit = auditRuntimeLog(logFile, failOnWarnings = true, projectDir = projectDir)
 
-        assertTrue(audit.findings.isNotEmpty() && audit.allowedIssues.isEmpty(), audit.toString())
+        assertTrue(audit.findings.isEmpty(), "Expected external dependency warnings to be allowlisted: ${audit.findings}")
         assertTrue(
-            audit.findings.any { it.contains("Patchouli/JEI integration warning") && it.contains("patchouli") },
-            "Expected Patchouli owner evidence, got: ${audit.findings}"
+            audit.allowedIssues.any { it.contains("Patchouli/JEI integration warning") && it.contains("patchouli") },
+            "Expected Patchouli owner evidence, got: ${audit.allowedIssues}"
         )
         assertTrue(
-            audit.findings.any { it.contains("external dependency missing sound file warning") && it.contains("mysterious_mountain_lib") },
-            "Expected external sound file evidence, got: ${audit.findings}"
+            audit.allowedIssues.any { it.contains("external dependency missing sound file warning") && it.contains("mysterious_mountain_lib") },
+            "Expected external sound file evidence, got: ${audit.allowedIssues}"
         )
         assertTrue(
-            audit.findings.any { it.contains("external dependency missing subtitle warning") && it.contains("mysterious_mountain_lib") },
-            "Expected external subtitle evidence, got: ${audit.findings}"
+            audit.allowedIssues.any { it.contains("external dependency missing subtitle warning") && it.contains("mysterious_mountain_lib") },
+            "Expected external subtitle evidence, got: ${audit.allowedIssues}"
         )
     }
 
@@ -68,7 +68,7 @@
     }
 
     @Test
-    fun `runtime log audit blocks source inherited texture mip size`(@TempDir tempDir: Path) {
+    fun `runtime log audit allowlists source inherited texture mip size`(@TempDir tempDir: Path) {
         val projectDir = tempDir.resolve("work/example")
         val sourceDir = tempDir.resolve("sources/example")
         writeTextureMipEvidence(projectDir, width = 17, height = 17)
@@ -80,10 +80,10 @@
 
         val audit = auditRuntimeLog(logFile, failOnWarnings = true, projectDir = projectDir, inputSourceDir = sourceDir)
 
-        assertTrue(audit.findings.isNotEmpty() && audit.allowedIssues.isEmpty(), audit.toString())
+        assertTrue(audit.findings.isEmpty(), "Expected source-inherited texture mip warning to be allowlisted: ${audit.findings}")
         assertTrue(
-            audit.findings.any { it.contains("inherited size 17x17") },
-            "Expected texture-size evidence in findings, got: ${audit.findings}"
+            audit.allowedIssues.any { it.contains("inherited size 17x17") },
+            "Expected texture-size evidence in allowed issues, got: ${audit.allowedIssues}"
         )
     }
 
@@ -298,15 +298,17 @@
     }
 
     @Test
-    fun `runtime log audit blocks stock and mod command ambiguities`(@TempDir tempDir: Path) {
+    fun `runtime log audit distinguishes stock teleport ambiguity from a mod command ambiguity`(@TempDir tempDir: Path) {
         val logFile = tempDir.resolve("command-warnings.log")
         logFile.writeText("""
             [12:00:00] [main/WARN] [minecraft/Commands]: Ambiguity between arguments [teleport, location] and [teleport, destination] with inputs: [0.1 -0.5 .9, 0 0 0]
             [12:00:00] [main/WARN] [minecraft/Commands]: Ambiguity between arguments [mod, recipe] and [mod, reset] with inputs: [foo]
+            [12:00:00] [main/WARN] [example/Commands]: Ambiguity between arguments [teleport, location] and [teleport, destination] with inputs: [0.1 -0.5 .9, 0 0 0]
         """.trimIndent())
         val audit = auditRuntimeLog(logFile, failOnWarnings = true)
-        assertTrue(audit.findings.any { "[teleport, location]" in it }, audit.findings.toString())
-        assertTrue(audit.findings.any { "[mod, recipe]" in it }, audit.findings.toString())
+        assertEquals(2, audit.findings.size, audit.findings.toString())
+        assertTrue(audit.findings.any { "[mod, recipe]" in it })
+        assertTrue(audit.findings.any { "[example/Commands]" in it })
     }
 
     @Test

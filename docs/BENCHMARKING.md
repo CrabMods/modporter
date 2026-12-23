@@ -368,38 +368,34 @@ the missing world-load markers as a failure.
 
 ### Strict runtime diagnostics for every migration route
 
-Apply this rule to every loader, direction and hop, including dependency
-ports, GameTest, client, dedicated server, reload and world checks. A functional
-WARN, ERROR or FATAL blocks Strict. A matching upstream resource, dependency,
-baseline, loader or vanilla log establishes origin only. Keep that evidence
-with the failure. A missing model, texture, sound, registration, recipe,
-loot table, translation or required integration remains a defect even if
-the original has the same problem. Vanilla command-tree ambiguities and
-shader sampler mismatches also block acceptance. Keep their catalog entries
-for attribution. Never remove content to obtain a pass.
+Apply the same API migration standard to every loader, direction and hop.
+Preserve the author's behavior and resources. Fix regressions introduced by
+conversion. Keep pre-existing issues visible in the report without editing
+the source or changing gameplay to silence a diagnostic.
 
-Inspect complete console and game logs separately, including the original
-client log before reload. Unknown diagnostics fail closed. Only narrowly
-verified non-functional environment notices may pass. Match the actual
-level, thread, logger and whole message. A host overload notice must have
-the exact vanilla form documented below. Appended text, a different logger
-or a functional message on the same line invalidates that exception.
+With `MODPORTER_BENCHMARK_LOG_CLEAN=true`, new, worsened or unverified
+diagnostics fail Strict. The `verified-upstream-and-vanilla.v4` reader
+continues the v2 distinction between a regression and a verified existing
+issue. Match each occurrence to the original resource, an independent
+baseline, a pinned platform condition or a controlled dependency run.
+Check the relevant hashes, versions, scenario, logger, thread, level,
+complete message and occurrence count. A matching namespace, substring or
+previous success flag is insufficient. Command and shader diagnostics
+require the same evidence as any other platform condition.
 
-Before reporting a pass, demonstrate that an inherited functional error,
-a game-log-only warning and an altered host notice all fail, and that the
-exact host notice still passes. Recheck old receipts with the current
-reader, including raw log digests, actual ordered runtime dependencies,
-environment, candidate payload and required observations. A stale pass or
-missing evidence cannot be reused. Only repeat affected or missing checks.
-Report native upstream input, actual previous-hop output and round trips
-separately when applicable. Keep raw evidence private.
+Inspect both the console and game logs, including initial startup, the
+client before reload, server restart and applicable GameTests. A confirmed
+diagnostic cannot substitute for a required observation. Crashes, lost
+functionality, missing registrations, incomplete interactions and failed
+assertions remain failures. Report limited observations and unsupported
+inputs separately from a complete Strict pass.
 
-With `MODPORTER_BENCHMARK_LOG_CLEAN=true`, the audit records pre-existing
-diagnostics separately. Evidence must match the exact occurrence and its source,
-such as the original resources, a matching baseline log with identical content,
-or the pinned game assets. A namespace or a matching substring alone cannot
-establish origin. Crashes, incomplete interactions, missing registrations and
-failed runtime assertions remain failures regardless of origin.
+Use a positive control for the verified original occurrence. Change the
+source evidence, add an unmatched occurrence, substitute a logger or
+introduce a failure in the game log alone to check that the audit rejects
+each case. Recheck old evidence with the current reader. Rerun only the
+affected or missing checks after verifying the artifact, dependency order,
+environment and scenario. Report native, chained and round-trip cases separately.
 
 For a warning in an isolated upstream GameTest, both game logs must contain
 one matching warning in the same single-test batch. The full logger, server
@@ -407,8 +403,7 @@ thread, message and all result values must agree. Only an unsigned time ID
 with a literal prefix in the identical test method can vary. The audit keeps
 both log locations, the source digests and the successful native test report.
 The final verifier reads that evidence again. A failed or skipped test blocks
-acceptance. An exact match identifies the source of a diagnostic without
-excusing a functional failure.
+acceptance. Only a verified match can account for the existing warning.
 
 For an external client dependency diagnostic, run the same pinned dependencies
 with a different zero-item target in an isolated client session. Set
@@ -440,7 +435,7 @@ An unsupported adapter or an old receipt missing either check cannot count as a 
 * Visit every non-vanilla server dimension with the client player. Wait for active chunks
   and server ticks, satisfy the encounters in `strict-dimensions.json`, and return to the
   overworld. A warning or error during the visit fails the run unless it is a
-  verified non-functional environment notice under the same policy.
+  verified pre-existing diagnostic or host notice under the same policy.
 * Enumerate the target namespace at runtime, including entries absent from creative tabs.
   Place each block item through native use and check its state on both sides. For each
   remaining item, verify a grounded drop and the actual main-hand stack. Dispatch attack

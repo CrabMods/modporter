@@ -53,7 +53,7 @@ class StrictCaseCacheTests(unittest.TestCase):
                 dimension_proof = attach(self.root, files["candidate"], artifacts, {})
             log_audit = Path(artifacts["logAuditReceipt"]["path"])
             log_audit.write_text(json.dumps(dict(
-                passed=True, lane=name, runtimeWarningPolicy="strict-functional.v3", findings=[], findingCount=0,
+                passed=True, lane=name, runtimeWarningPolicy="verified-upstream-and-vanilla.v4", findings=[], findingCount=0,
                 allowedConditions=[], allowedConditionCount=0, logSha256=artifacts["runtimeLog"]["sha256"],
                 gameLog=artifacts["gameLog"])), encoding="utf-8")
             artifacts["logAuditReceipt"] = artifact(log_audit)

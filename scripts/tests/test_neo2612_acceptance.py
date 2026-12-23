@@ -1406,7 +1406,7 @@ class CreativeGuiAndGeneratedExcludeTests(unittest.TestCase):
         artifacts = {"harnessReceipt": {"path": str(client / "harness.json")}}
         attach(client, client / "candidate.jar", artifacts, harness)
         (client / "log-audit.json").write_text(json.dumps(dict(
-            passed=True, lane="client", findingCount=0, findings=[], runtimeWarningPolicy="strict-functional.v3",
+            passed=True, lane="client", findingCount=0, findings=[], runtimeWarningPolicy="verified-upstream-and-vanilla.v4",
             allowedConditions=[], allowedConditionCount=0, logSha256=artifacts["runtimeLog"]["sha256"],
             gameLog=artifacts["gameLog"])), encoding="utf-8")
         jar_sha = harness["target"]["jarSha256"]

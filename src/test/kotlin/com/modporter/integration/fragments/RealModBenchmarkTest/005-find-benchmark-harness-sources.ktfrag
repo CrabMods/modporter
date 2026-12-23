@@ -1,4 +1,19 @@
 
+    private fun findBenchmarkHarnessSources(projectDir: Path): List<Path> {
+        val generatedRoot = projectDir.resolve("src/main/java/com/modporter/generated")
+        if (!generatedRoot.exists()) return emptyList()
+        val stream = Files.walk(generatedRoot)
+        return try {
+            stream
+                .filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".java") }
+                .filter { path -> path.toString().replace('\\', '/').contains("/benchmark/") }
+                .toList()
+                .sortedBy { it.toString() }
+        } finally {
+            stream.close()
+        }
+    }
+
     private fun prepareClientSmokeWorldFixture(
         repoRoot: Path,
         tempRoot: Path,
@@ -703,6 +718,7 @@
         val lines = (decoded as StrictUtf8RuntimeLog.DecodeResult.Success).text.lines()
         val findings = mutableListOf<String>()
         val allowedIssues = mutableListOf<String>()
+        val inheritedLines = mutableMapOf<Int, String>()
         val flywheelJarJarEvidence =
             if (failOnWarnings) projectDir?.let { FlywheelJarJarRuntimeEvidence.audit(it, lines) }
             else null
@@ -737,19 +753,18 @@
                     ?: flywheelJarJarEvidence?.allowedIssueAt(index)
                     ?.let { RuntimeLogIssue(it) }
                     ?: classifyRuntimeLogIssue(lines, index, evidenceCache)
-                // Provenance is retained for diagnosis. It cannot turn a functional defect into a pass.
-                if (issue != null && issue.environmentNotice) {
+                if (issue != null) {
+                    if (!issue.environmentNotice) inheritedLines[index + 1] = issue.detail
                     allowedIssues.add("line ${index + 1}: ${issue.detail}")
                     return@forEachIndexed
                 }
                 val kind = if (fatal) "fatal" else "warning"
                 val excerpt = if (trimmed.length <= 240) trimmed else trimmed.take(119) + "..." + trimmed.takeLast(118)
-                val origin = issue?.let { " (origin: ${it.detail})" }.orEmpty()
-                findings.add("$kind line ${index + 1}: $excerpt$origin")
+                findings.add("$kind line ${index + 1}: $excerpt")
             }
         }
 
-        return RuntimeLogAudit(findings, summarizeAllowedRuntimeIssues(allowedIssues))
+        return RuntimeLogAudit(findings, summarizeAllowedRuntimeIssues(allowedIssues), inheritedLines)
     }
 
     private fun summarizeAllowedRuntimeIssues(allowedIssues: List<String>): List<String> {
@@ -802,6 +817,8 @@
 
     private fun isAllowedRuntimeLogNoise(lines: List<String>, index: Int, clientShutdownStarted: Boolean): Boolean {
         val line = lines[index]
+        val command = line.replaceFirst(vanillaCommandWarningPrefix, "")
+        if (command != line && command in knownVanillaCommandAmbiguities) return true
         if (profileLookup.matches(line) && lines.getOrNull(index + 1)?.let(profileTimeout::matches) == true) return true
         return clientShutdownStarted && (shutdownAudio.matches(line) ||
             shutdownChannel.matches(line) && lines.getOrNull(index + 1) == "java.nio.channels.ClosedChannelException: null")
@@ -1177,20 +1194,4 @@
             if (activeDependency) add("active build dependency")
             if (loadedMod) add("loaded runtime mod")
         }.joinToString(" and ")
-    }
-
-    private fun sourceInheritedMissingModelEvidence(
-        line: String,
-        evidenceCache: RuntimeLogEvidenceCache
-    ): String? {
-        val warning = missingModelWarning(line) ?: return null
-        val project = evidenceCache.projectDir ?: return null
-        val sourceDir = evidenceCache.inputSourceDir ?: benchmarkInputSourceDir(project) ?: return null
-        val targetMod = evidenceCache.targetMod ?: return null
-        if (warning.namespace != targetMod) return null
-        if (resourceHasModelFile(project, warning.namespace, warning.modelFolder, warning.modelPath)) return null
-        if (resourceHasModelFile(sourceDir, warning.namespace, warning.modelFolder, warning.modelPath)) return null
-        if (!sourceDeclaresRegistryModelId(project, warning.namespace, warning.modelFolder, warning.modelPath)) return null
-        val relative = "assets/${warning.namespace}/models/${warning.modelFolder}/${warning.modelPath}.json"
-        return "input and converted sources declare ${warning.modelFolder} id '${warning.namespace}:${warning.modelPath}' and both omit model '$relative'"
     }

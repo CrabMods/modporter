@@ -1,4 +1,20 @@
 
+    private fun sourceInheritedMissingModelEvidence(
+        line: String,
+        evidenceCache: RuntimeLogEvidenceCache
+    ): String? {
+        val warning = missingModelWarning(line) ?: return null
+        val project = evidenceCache.projectDir ?: return null
+        val sourceDir = evidenceCache.inputSourceDir ?: benchmarkInputSourceDir(project) ?: return null
+        val targetMod = evidenceCache.targetMod ?: return null
+        if (warning.namespace != targetMod) return null
+        if (resourceHasModelFile(project, warning.namespace, warning.modelFolder, warning.modelPath)) return null
+        if (resourceHasModelFile(sourceDir, warning.namespace, warning.modelFolder, warning.modelPath)) return null
+        if (!sourceDeclaresRegistryModelId(project, warning.namespace, warning.modelFolder, warning.modelPath)) return null
+        val relative = "assets/${warning.namespace}/models/${warning.modelFolder}/${warning.modelPath}.json"
+        return "input and converted sources declare ${warning.modelFolder} id '${warning.namespace}:${warning.modelPath}' and both omit model '$relative'"
+    }
+
     private fun missingModelWarning(line: String): MissingModelWarning? {
         val match = Regex("""Unable to load model: '([a-z0-9_.-]+):([a-z0-9_./-]+)' referenced from: [a-z0-9_.-]+:[a-z0-9_./-]+: java\.io\.FileNotFoundException: ([a-z0-9_.-]+):models/(item|block)/([a-z0-9_./-]+)\.json""")
             .find(line)

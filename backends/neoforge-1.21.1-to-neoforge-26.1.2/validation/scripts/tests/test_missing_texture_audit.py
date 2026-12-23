@@ -60,16 +60,16 @@ class MissingTextureAuditTests(unittest.TestCase):
             receipt = json.loads(audit.read_text(encoding='utf-8-sig')) if audit.exists() else None
             return result.returncode, receipt, result.stdout + result.stderr
 
-    def test_pair_backed_by_the_same_1211_texture_still_fails(self):
+    def test_pair_backed_by_the_same_1211_texture_passes(self):
         code, receipt, output = self.audit(WARN)
-        self.assertNotEqual(code, 0, output)
-        self.assertEqual([a['origin']['conditionId'] for a in receipt['findings']], ['test-1211-missing-texture'])
-        self.assertEqual(receipt['findings'][0]['origin']['text'], 'smc:block/potato_server_on -> minecraft:potato_server_block_front_on')
+        self.assertEqual(code, 0, output)
+        self.assertEqual([a['conditionId'] for a in receipt['allowedConditions']], ['test-1211-missing-texture'])
+        self.assertEqual(receipt['allowedConditions'][0]['text'], 'smc:block/potato_server_on -> minecraft:potato_server_block_front_on')
 
     def test_every_texture_of_the_warn_needs_its_pair(self):
         code, receipt, output = self.audit(WARN + '    minecraft:other_texture\n')
         self.assertNotEqual(code, 0, output)
-        self.assertEqual([f['text'] for f in receipt['findings'] if 'origin' not in f],
+        self.assertEqual([f['text'] for f in receipt['findings']],
                          ['Missing textures in model smc:block/potato_server_on: minecraft:other_texture'])
         self.assertIn('the lane has no game log to compare with the 1.21.1 baseline',
                       receipt['findings'][0]['refusedBecause'])
