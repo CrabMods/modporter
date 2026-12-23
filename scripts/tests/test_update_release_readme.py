@@ -196,6 +196,7 @@ class UpdateReleaseReadmeTests(unittest.TestCase):
             # Mutate JSONs (add a new SDK-locked route + new high-download mod + direct verifiedRun) and sync without tag.
             routes_file = root / "src/main/resources/routes/migrations.json"
             routes = json.loads(routes_file.read_text(encoding="utf-8"))
+            routes = [row for row in routes if row["id"] != "forge-1.18.2-to-forge-1.19.2"]
             routes.append({
                 "id": "forge-1.18.2-to-forge-1.19.2",
                 "from": "forge@1.18.2",
@@ -208,6 +209,7 @@ class UpdateReleaseReadmeTests(unittest.TestCase):
 
             packs_file = root / "src/main/resources/rules/packs.json"
             packs = json.loads(packs_file.read_text(encoding="utf-8"))
+            packs = [row for row in packs if row["id"] != "forge1182-forge1192"]
             packs.append({
                 "id": "forge1182-forge1192",
                 "revision": 1,
@@ -273,7 +275,7 @@ class UpdateReleaseReadmeTests(unittest.TestCase):
             self.assertEqual(sync_main(["--root", str(root), "--check"]), 0)
 
             exported = json.loads((root / "docs/migrations.json").read_bytes())
-            self.assertIn("forge@1.19.2", [r["to"] for r in exported])
+            self.assertEqual(1, sum(r["to"] == "forge@1.19.2" for r in exported))
             self.assertEqual(json.loads((root / "docs/profiles.json").read_bytes()), profiles)
             self.assertEqual(json.loads((root / "docs/packs.json").read_bytes()), packs)
             synced_readme = (root / "README.md").read_text(encoding="utf-8")

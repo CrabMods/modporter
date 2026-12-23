@@ -189,6 +189,32 @@ class RuleCatalogTest(unittest.TestCase):
             self.assertEqual(rev["from"], fwd["to"])
             self.assertEqual(rev["to"], fwd["from"])
 
+    def test_forge1182_contracts_project_guarded_and_one_way_inverses(self):
+        route = "forge-1.18.2-to-forge-1.19.2"
+        rows = []
+        rules.review(ROOT, route=route, emit=rows.append, action="contracts")
+        by_id = {}
+        for row in rows:
+            by_id.setdefault(row["contract"], []).append(row)
+        self.assertEqual(set(by_id), {
+            "minecraft.mutable-component",
+            "forge.entity-join-level-event",
+            "minecraft.structure",
+            "forge.client-item-extensions",
+        })
+        for guarded_id in ("minecraft.mutable-component", "forge.entity-join-level-event"):
+            fwd, rev = by_id[guarded_id]
+            self.assertEqual(fwd["operation"], "rename-type")
+            self.assertEqual(rev["operation"], "rename-type")
+            self.assertEqual(fwd["match"], rev["result"])
+            self.assertTrue(fwd["reviewOnly"] and rev["reviewOnly"])
+        for one_way_id in ("minecraft.structure", "forge.client-item-extensions"):
+            fwd, rev = by_id[one_way_id]
+            self.assertEqual(fwd["operation"], "merge-types")
+            self.assertEqual(rev["operation"], "reject-ambiguous")
+            self.assertNotIn("result", rev)
+            self.assertTrue(fwd["reviewOnly"] and rev["reviewOnly"])
+
     def test_catalog_edits_do_not_invalidate_native_results(self):
         paths = ["scripts/rules.py", "scripts/rule_inventory.py", "scripts/rule_contracts.py",
                  "docs/rules/contracts/minecraft.resource-location.json"]

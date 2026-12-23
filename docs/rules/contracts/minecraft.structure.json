@@ -1,0 +1,21 @@
+{
+  "id": "minecraft.structure",
+  "route": "forge-1.18.2-to-forge-1.19.2",
+  "table": "class-renames.tsv",
+  "kind": "ONE_WAY",
+  "operation": "merge-types",
+  "from": [
+    "net.minecraft.world.level.levelgen.feature.ConfiguredStructureFeature",
+    "net.minecraft.world.level.levelgen.feature.StructureFeature"
+  ],
+  "to": "net.minecraft.world.level.levelgen.structure.Structure",
+  "requires": [
+    "resolved-owner",
+    "target-sdk"
+  ],
+  "reject": [
+    "ambiguous-target",
+    "missing-target",
+    "shadowed-owner"
+  ]
+}

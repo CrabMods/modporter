@@ -171,7 +171,12 @@ def route_requires_sdk_lock(route: dict, packs: dict[str, dict] | None = None) -
                 return True
         return False
     return (route.get("from"), route.get("to")) in {
-        ("forge@1.7.10", "forge@1.8.9"), ("forge@1.8.9", "forge@1.12.2"), ("forge@1.12.2", "forge@1.16.5"), ("forge@1.16.5", "forge@1.18.2"),
+        ("forge@1.7.10", "forge@1.8.9"),
+        ("forge@1.8.9", "forge@1.12.2"),
+        ("forge@1.12.2", "forge@1.16.5"),
+        ("forge@1.16.5", "forge@1.18.2"),
+        ("forge@1.18.2", "forge@1.19.2"),
+        ("forge@1.19.2", "forge@1.20.1"),
     }
 
 
@@ -667,6 +672,7 @@ SDK_GUIDES = {
     "forge@1.12.2": "docs/forge1122-world-validation.md",
     "forge@1.16.5": "docs/forge1165-world-validation.md",
     "forge@1.18.2": "docs/forge1182-world-validation.md",
+    "forge@1.19.2": "docs/forge1192-world-validation.md",
     "forge@1.20.1": "docs/forge1201-world-validation.md",
 }
 

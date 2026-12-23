@@ -136,3 +136,24 @@ class ScopeTest(unittest.TestCase):
             self.assertFalse((root / "build").exists())
             attempt(root)
             self.assertEqual((root / "build/libs" / name).read_bytes(), b"cli")
+
+    def test_forge1192_validation_ownership_and_ci_rule_scope_steps(self):
+        catalog = components.load(ROOT)
+        route = "forge-1.18.2-to-forge-1.19.2"
+        for path in [
+            "scripts/run_forge1192_world.py",
+            "scripts/verify_forge1192_world.py",
+            "scripts/forge1192_diagnostic_audit.py",
+            "scripts/prepare_forge1192_sdk.py",
+            "scripts/forge1192_case_stage.py",
+            "scripts/verify_forge1192_rule_scope.py",
+        ]:
+            plan = checks.plan([path], catalog)
+            self.assertEqual(checks.native_routes(plan), [route], path)
+            self.assertEqual(plan["scans"], ["forge1192"], path)
+            self.assertEqual(plan["tasks"], [], path)
+            self.assertTrue(ci.unchanged_package([path]), path)
+        ci_text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        self.assertIn("contains(fromJSON(steps.scope.outputs.scans), 'forge1192')", ci_text)
+        self.assertIn("python -B scripts/verify_forge1192_rule_scope.py\n", ci_text)
+        self.assertIn("python -B scripts/verify_forge1192_rule_scope.py --jar $jars[0].FullName", ci_text)

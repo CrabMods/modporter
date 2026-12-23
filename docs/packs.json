@@ -79,6 +79,26 @@
     "to": "forge@1.16.5"
   },
   {
+    "id": "forge1182-forge1192",
+    "revision": 1,
+    "requiresSdkPair": true,
+    "from": "forge@1.18.2",
+    "to": "forge@1.19.2",
+    "previewOnProjectCopy": true,
+    "validationPatterns": [
+      "net.minecraft.network.chat.TextComponent",
+      "net.minecraft.network.chat.TranslatableComponent",
+      "net.minecraftforge.event.RegistryEvent",
+      "net.minecraftforge.event.world.BiomeLoadingEvent",
+      "net.minecraftforge.event.world.WorldEvent",
+      "net.minecraftforge.event.entity.EntityJoinWorldEvent",
+      "net.minecraftforge.registries.ForgeRegistryEntry",
+      "net.minecraftforge.registries.IForgeRegistryEntry",
+      "net.minecraftforge.client.ClientRegistry",
+      "net.minecraftforge.common.BiomeDictionary"
+    ]
+  },
+  {
     "id": "forge1192-forge1201",
     "revision": 1,
     "requiresSdkPair": true,

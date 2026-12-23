@@ -1,0 +1,23 @@
+modLoader="javafml"
+loaderVersion="[43,)"
+license="MIT"
+
+[[mods]]
+modId="modporterprobe"
+version="1.0.0"
+displayName="ModPorter 1.19.2 World Probe"
+description='''Universal paired server+client world probe for Forge 1.19.2 strict verification.'''
+
+[[dependencies.modporterprobe]]
+modId="forge"
+mandatory=true
+versionRange="[43,)"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.modporterprobe]]
+modId="minecraft"
+mandatory=true
+versionRange="[1.19.2,1.20)"
+ordering="NONE"
+side="BOTH"

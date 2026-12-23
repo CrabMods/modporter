@@ -140,3 +140,185 @@ class ArtifactReuseTest(unittest.TestCase):
             review["src/main/engine.kt"]["blob"] = "d" * 40
             with self.assertRaises(ValueError):
                 rs.select(base, head, review)
+
+    def test_forge1192_paired_suite_13_plus_1_validation(self):
+        import json
+        import release_scope as rs
+        h = "a" * 64
+        commit = "b" * 40
+        lib_payload = "c" * 64
+        cases = []
+        roles = (["prescribed"] * 10) + ["prerequisite"] + (["holdout"] * 2)
+        for i, role in enumerate(roles):
+            deps = [lib_payload] if i == 0 else []
+            cases.append({
+                "id": f"case-{i}",
+                "role": role,
+                "inventorySha256": f"{i:064x}",
+                "sdkLockSha256": h,
+                "catalogSha256": h,
+                "reportSha256": h,
+                "generatedTreeSha256": h,
+                "jarSha256": h,
+                "userdevSha256": h,
+                "builtPayload": h,
+                "testedPayload": h,
+                "builtUserdevPayload": h,
+                "testedUserdevPayload": h,
+                "testedJar": h,
+                "testedUserdev": h,
+                "testedProducerSha256": h,
+                "runtimeKey": h,
+                "dependencyPayloads": deps,
+                "nativeEvidenceSha256": h,
+                "serverInitialSha256": h,
+                "clientSha256": h,
+                "serverReopenSha256": h,
+                "isolationSha256": h,
+                "screenshotSha256": h,
+                "serverInitialLogSha256": f"1{i:063x}",
+                "serverInitialGameLogSha256": f"2{i:063x}",
+                "serverReopenLogSha256": f"3{i:063x}",
+                "serverReopenGameLogSha256": f"4{i:063x}",
+                "clientLogSha256": f"5{i:063x}",
+                "clientLatestLogSha256": f"6{i:063x}",
+                "verification": "fresh" if i < 3 else "reused",
+                "loaded": True,
+                "clientJoined": True,
+                "serverReopened": True,
+                "isolated": True,
+                "blocks": 1,
+                "reopenedBlocks": 1,
+                "checkedBlocks": 1,
+                "blockEntities": 0,
+                "items": 1,
+                "checkedItems": 1,
+                "creatures": 0,
+                "checkedEntities": 0,
+                "dimensions": 0,
+                "inputs": 6,
+                "screenshotDistinctPixels": 20,
+                "diagnosticPolicy": "verified-upstream-and-vanilla.v2",
+                "strictPassed": True,
+                "blockingDiagnosticCount": 0,
+                "unverifiedDiagnosticCount": 0,
+                "errorDiagnosticCount": 0,
+                "fatalDiagnosticCount": 0,
+                "severeDiagnosticCount": 0,
+                "verifiedPreExistingDiagnosticCount": 2 if i == 0 else 0,
+                "verifiedPreExistingDiagnostics": (
+                    [{
+                        "category": "vanilla",
+                        "conditionId": "vanilla-1192:emissive-shader-sampler2",
+                        "rule": "modporter.vanilla-shader-evidence.v1",
+                        "count": 2,
+                        "evidence": {"kind": "vanilla-emissive-shader", "matchedCount": 1},
+                    }] if i == 0 else []
+                ),
+            })
+        suite = {
+            "schema": "modporter.forge-paired-suite.v1",
+            "route": "forge-1.18.2-to-forge-1.19.2",
+            "from": "forge@1.18.2",
+            "to": "forge@1.19.2",
+            "routeStatus": "EXPERIMENTAL",
+            "status": "strict",
+            "diagnosticPolicy": "verified-upstream-and-vanilla.v2",
+            "gameTestsPresent": 0,
+            "producerSha256": h,
+            "producerCommit": commit,
+            "vanillaControl": {
+                "manifestSha256": h,
+                "serverInitialLogSha256": f"a{0:063x}",
+                "serverInitialGameLogSha256": f"b{0:063x}",
+                "serverReopenLogSha256": f"c{0:063x}",
+                "serverReopenGameLogSha256": f"d{0:063x}",
+                "clientLogSha256": f"e{0:063x}",
+                "clientLatestLogSha256": f"f{0:063x}",
+            },
+            "cases": cases,
+            "libraryPrerequisites": [{
+                "id": "lib-0",
+                "role": "prerequisite-library",
+                "inventorySha256": h,
+                "sdkLockSha256": h,
+                "catalogSha256": h,
+                "reportSha256": h,
+                "generatedTreeSha256": h,
+                "jarSha256": h,
+                "userdevSha256": h,
+                "builtPayload": h,
+                "builtUserdevPayload": h,
+                "runtimeMappedPayload": lib_payload,
+                "loadedInCase": "case-0",
+            }],
+            "totals": {
+                "blocks": 13,
+                "blockEntities": 0,
+                "items": 13,
+                "creatures": 0,
+                "dimensions": 0,
+                "inputs": 78,
+                "fresh": 3,
+                "reused": 10,
+                "strictPassed": 13,
+                "strictBlocked": 0,
+                "blockingDiagnostics": 0,
+                "unverifiedDiagnostics": 0,
+                "verifiedPreExistingDiagnostics": 2,
+                "prescribed": 10,
+                "prerequisites": 2,
+                "holdouts": 2,
+                "totalMods": 14,
+            },
+        }
+        rs.verify_forge1192_paired_suite(suite, h)
+        # Negative mutations
+        for bad in (
+            dict(suite, producerSha256="0" * 64),
+            dict(suite, diagnosticPolicy="strict-no-functional-exemption.v1"),
+            dict(suite, vanillaControl={}),
+            dict(suite, cases=cases[:-1]),
+            dict(suite, libraryPrerequisites=[]),
+            dict(suite, cases=[dict(cases[0], unverifiedDiagnosticCount=1), *cases[1:]]),
+            dict(suite, cases=[dict(cases[0], blockingDiagnosticCount=1), *cases[1:]]),
+            dict(suite, cases=[dict(cases[0], errorDiagnosticCount=1), *cases[1:]]),
+            dict(suite, cases=[dict(cases[0], fatalDiagnosticCount=1), *cases[1:]]),
+            dict(suite, cases=[dict(cases[0], severeDiagnosticCount=1), *cases[1:]]),
+            dict(suite, cases=[dict(cases[0], verifiedPreExistingDiagnosticCount=1), *cases[1:]]),
+            dict(suite, cases=[dict(cases[0], verifiedPreExistingDiagnostics=[dict(cases[0]["verifiedPreExistingDiagnostics"][0], count=1)]), *cases[1:]]),
+            dict(suite, cases=[dict(cases[0], verifiedPreExistingDiagnostics=[dict(cases[0]["verifiedPreExistingDiagnostics"][0], evidence={})]), *cases[1:]]),
+            dict(suite, cases=[dict(cases[0], verifiedPreExistingDiagnostics=[dict(cases[0]["verifiedPreExistingDiagnostics"][0], category="unknown")]), *cases[1:]]),
+            dict(suite, cases=[dict(cases[0], serverInitialGameLogSha256=""), *cases[1:]]),
+            dict(suite, cases=[dict(cases[0], serverReopenGameLogSha256=""), *cases[1:]]),
+            dict(suite, cases=[dict(cases[0], clientLatestLogSha256=""), *cases[1:]]),
+            dict(suite, cases=[dict(cases[0], serverReopenLogSha256=cases[0]["serverInitialLogSha256"]), *cases[1:]]),
+            dict(suite, cases=[dict(cases[0], serverReopenGameLogSha256=cases[0]["serverInitialGameLogSha256"]), *cases[1:]]),
+            dict(suite, cases=[dict(cases[0], inputs=5), *cases[1:]]),
+            dict(suite, cases=[dict(cases[0], dependencyPayloads=[]), *cases[1:]]),
+            dict(suite, totals=dict(suite["totals"], fresh=2)),
+            dict(suite, totals=dict(suite["totals"], verifiedPreExistingDiagnostics=0)),
+        ):
+            with self.assertRaises(ValueError):
+                rs.verify_forge1192_paired_suite(bad, h)
+        with TemporaryDirectory() as td:
+            root = Path(td)
+            jar = root / "modporter.jar"
+            with zipfile.ZipFile(jar, "w") as zf:
+                zf.writestr("routes/migrations.json", json.dumps([
+                    {"id": "forge-1.18.2-to-forge-1.19.2", "from": "forge@1.18.2", "to": "forge@1.19.2", "status": "EXPERIMENTAL"}
+                ]))
+            jar_sha = sha256(jar)
+            suite["producerSha256"] = jar_sha
+            for c in suite["cases"][:3]:
+                c["testedProducerSha256"] = jar_sha
+            sp = root / "suite.json"
+            sp.write_text(json.dumps(suite), encoding="utf-8")
+            cz = root / "components.zip"
+            with zipfile.ZipFile(cz, "w") as zf:
+                zf.writestr("components.lock.json", json.dumps({"producerSha256": jar_sha}))
+            self.assertEqual(rs.verify_forge1192_package_binding(sp, jar, cz), jar_sha)
+            with zipfile.ZipFile(cz, "w") as zf:
+                zf.writestr("components.lock.json", json.dumps({"producerSha256": "0" * 64}))
+            with self.assertRaises(ValueError):
+                rs.verify_forge1192_package_binding(sp, jar, cz)

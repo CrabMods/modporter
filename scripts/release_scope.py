@@ -21,6 +21,7 @@ LEGACY = ("forge@1.7.10", "forge@1.8.9")
 FORGE1165 = ("forge@1.12.2", "forge@1.16.5")
 FORGE1201 = ("forge@1.19.2", "forge@1.20.1")
 FORGE1182 = ("forge@1.16.5", "forge@1.18.2")
+FORGE1192 = ("forge@1.18.2", "forge@1.19.2")
 FORGE1122 = ("forge@1.8.9", "forge@1.12.2")
 
 
@@ -344,14 +345,158 @@ def verify_forge1201_publication(suite, producer, tag):
         check(suite["totals"][mode] == sum(r["verification"] == mode for r in rows), "Incorrect run count")
 
 
+def verify_forge1192_paired_suite(suite, producer, release=None):
+    """Validate the 13+1 Forge 1.18.2->1.19.2 paired Strict suite against the actual producer JAR."""
+    def sha(value):
+        return isinstance(value, str) and bool(re.fullmatch(r"[a-f0-9]{64}", value))
+    def no_machine_paths(value):
+        raw = json.dumps(value, ensure_ascii=False)
+        return not re.search(r"(?:[A-Za-z]:\\\\|/[Uu]sers/|/[Hh]ome/|modporter-1182-to-1192-w" + r"ork)", raw)
+    log_sha_keys = (
+        "serverInitialLogSha256", "serverInitialGameLogSha256",
+        "serverReopenLogSha256", "serverReopenGameLogSha256",
+        "clientLogSha256", "clientLatestLogSha256",
+    )
+    policy = "verified-upstream-and-vanilla.v2"
+    check(suite.get("schema") == "modporter.forge-paired-suite.v1" and key(suite) == FORGE1192
+          and suite.get("route") == "forge-1.18.2-to-forge-1.19.2"
+          and suite.get("status") == "strict" and suite.get("routeStatus") == "EXPERIMENTAL"
+          and suite.get("diagnosticPolicy") == policy
+          and suite.get("gameTestsPresent") == 0
+          and sha(producer) and suite.get("producerSha256") == producer
+          and isinstance(suite.get("producerCommit"), str) and bool(re.fullmatch(r"[a-f0-9]{40}", suite["producerCommit"])),
+          "Unbound Forge 1.18.2->1.19.2 paired-world suite")
+    if release is not None:
+        check(suite.get("release") == release, "Mismatched Forge 1.18.2->1.19.2 suite release")
+    vc = suite.get("vanillaControl")
+    check(isinstance(vc, dict) and sha(vc.get("manifestSha256"))
+          and all(sha(vc.get(k)) for k in log_sha_keys)
+          and len({vc[k] for k in log_sha_keys}) == 6
+          and no_machine_paths(vc),
+          "Missing or invalid vanillaControl baseline in Forge 1.18.2->1.19.2 suite")
+    rows = suite["cases"]
+    check(len(rows) == len({row["id"] for row in rows}) == len({row["inventorySha256"] for row in rows}) == 13,
+          "Expected exactly 13 native-verified Forge 1.18.2->1.19.2 cases")
+    role_counts = {"prescribed": 0, "prerequisite": 0, "holdout": 0}
+    required_hashes = (
+        "inventorySha256", "sdkLockSha256", "reportSha256", "generatedTreeSha256",
+        "jarSha256", "userdevSha256", "builtPayload", "testedPayload",
+        "builtUserdevPayload", "testedUserdevPayload", "testedJar", "testedUserdev",
+        "testedProducerSha256", "runtimeKey", "nativeEvidenceSha256",
+        "serverInitialSha256", "clientSha256", "serverReopenSha256",
+        "isolationSha256", "screenshotSha256",
+        *log_sha_keys,
+    )
+    for row in rows:
+        check(all(sha(row.get(k)) for k in required_hashes), f"Missing hash in case {row.get('id')}")
+        check(len({row[k] for k in log_sha_keys}) == 6,
+              f"Duplicate log SHA-256 detected across the 6 raw logs in case {row.get('id')}")
+        check(row.get("catalogSha256") is None or sha(row.get("catalogSha256")),
+              f"Invalid catalogSha256 in case {row.get('id')}")
+        role = row.get("role")
+        check(role in role_counts, f"Invalid role {role!r} in case {row.get('id')}")
+        role_counts[role] += 1
+        pre = row.get("verifiedPreExistingDiagnostics")
+        check(isinstance(pre, list) and no_machine_paths(pre),
+              f"Invalid verifiedPreExistingDiagnostics in case {row.get('id')}")
+        pre_sum = 0
+        for entry in pre:
+            check(isinstance(entry, dict)
+                  and entry.get("category") in {"vanilla", "upstream", "dependency"}
+                  and isinstance(entry.get("conditionId"), str) and bool(entry["conditionId"])
+                  and isinstance(entry.get("rule"), str) and bool(entry["rule"])
+                  and type(entry.get("count")) is int and entry["count"] > 0 and entry["count"] % 2 == 0
+                  and isinstance(entry.get("evidence"), dict) and bool(entry["evidence"]),
+                  f"Invalid pre-existing diagnostic entry in case {row.get('id')}")
+            pre_sum += entry["count"]
+        check(row["loaded"] is True and row["clientJoined"] is True and row["serverReopened"] is True
+              and row["isolated"] is True and row["verification"] in {"fresh", "reused"}
+              and (row["verification"] == "reused" or
+                   (row["jarSha256"] == row["testedJar"]
+                    and row["userdevSha256"] == row["testedUserdev"]
+                    and row["testedProducerSha256"] == producer))
+              and row["builtPayload"] == row["testedPayload"]
+              and row["builtUserdevPayload"] == row["testedUserdevPayload"]
+              and isinstance(row.get("dependencyPayloads"), list)
+              and all(sha(d) for d in row["dependencyPayloads"])
+              and row["blocks"] == row["reopenedBlocks"] == row["checkedBlocks"]
+              and row["items"] == row["checkedItems"] and row["creatures"] == row["checkedEntities"]
+              and row["inputs"] == 6 * row["items"]
+              and row["screenshotDistinctPixels"] >= 4
+              and row.get("diagnosticPolicy") == policy
+              and row.get("strictPassed") is True
+              and row.get("blockingDiagnosticCount") == 0
+              and row.get("unverifiedDiagnosticCount") == 0
+              and row.get("errorDiagnosticCount") == 0
+              and row.get("fatalDiagnosticCount") == 0
+              and row.get("severeDiagnosticCount") == 0
+              and type(row.get("verifiedPreExistingDiagnosticCount")) is int
+              and row["verifiedPreExistingDiagnosticCount"] == pre_sum
+              and all(row[k] >= 0 for k in ("blocks", "blockEntities", "items", "creatures", "dimensions")),
+              f"Mismatched client/server/diagnostic results in case {row.get('id')}")
+    check(role_counts["prescribed"] == 10 and role_counts["prerequisite"] == 1 and role_counts["holdout"] == 2,
+          f"Unexpected Forge 1.18.2->1.19.2 role counts: {role_counts}")
+
+    libs = suite.get("libraryPrerequisites") or []
+    check(len(libs) == 1, "Expected exactly 1 Forge 1.18.2->1.19.2 libraryPrerequisite (13+1)")
+    case_by_id = {row["id"]: row for row in rows}
+    for lib in libs:
+        check(lib.get("id") and lib["id"] not in case_by_id and lib.get("role") == "prerequisite-library",
+              f"Invalid libraryPrerequisite {lib.get('id')}")
+        check(all(sha(lib.get(k)) for k in (
+            "inventorySha256", "sdkLockSha256", "catalogSha256", "reportSha256",
+            "generatedTreeSha256", "jarSha256", "userdevSha256",
+            "builtPayload", "builtUserdevPayload", "runtimeMappedPayload",
+        )), f"Missing hash in libraryPrerequisite {lib.get('id')}")
+        host = case_by_id.get(lib.get("loadedInCase"))
+        check(host is not None and lib["runtimeMappedPayload"] in host["dependencyPayloads"],
+              f"libraryPrerequisite {lib.get('id')} payload not bound in host case {lib.get('loadedInCase')}")
+
+    totals = suite["totals"]
+    for field in ("blocks", "blockEntities", "items", "creatures", "dimensions", "inputs"):
+        check(totals[field] == sum(row[field] for row in rows), f"Incorrect Forge 1.18.2->1.19.2 total: {field}")
+    for mode in ("fresh", "reused"):
+        check(totals[mode] == sum(row["verification"] == mode for row in rows), f"Incorrect run count: {mode}")
+    check(totals.get("strictPassed") == 13 and totals.get("strictBlocked") == 0
+          and totals.get("blockingDiagnostics") == 0 and totals.get("unverifiedDiagnostics") == 0
+          and totals.get("verifiedPreExistingDiagnostics") == sum(row["verifiedPreExistingDiagnosticCount"] for row in rows),
+          "Incorrect Forge 1.18.2->1.19.2 diagnostic totals")
+    check(totals["prescribed"] == 10 and totals["prerequisites"] == 2 and totals["holdouts"] == 2
+          and totals["totalMods"] == len(rows) + len(libs) == 14,
+          "Incorrect Forge 1.18.2->1.19.2 mod totals (expected 13+1=14)")
+
+
+def verify_forge1192_package_binding(suite_path, jar_path, components_zip=None):
+    """Verify the actual built JAR (and optional components ZIP) matches the 13+1 suite."""
+    with Path(jar_path).open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    with zipfile.ZipFile(jar_path) as jar:
+        active = {key(e) for e in json.loads(jar.read("routes/migrations.json")) if e["status"] != "PLANNED"}
+    check(FORGE1192 in active, "Packaged JAR does not expose active forge@1.18.2 -> forge@1.19.2 route")
+    if components_zip is not None:
+        with zipfile.ZipFile(components_zip) as zf:
+            lock = json.loads(zf.read("components.lock.json").decode("utf-8"))
+        check(lock.get("producerSha256") == digest, "components.lock.json producerSha256 mismatch")
+    suite = json.loads(Path(suite_path).read_bytes())
+    verify_forge1192_paired_suite(suite, digest)
+    return digest
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline")
     parser.add_argument("--scope")
     parser.add_argument("--tag")
     parser.add_argument("--jar", type=Path)
+    parser.add_argument("--components-zip", type=Path)
     parser.add_argument("--receipts", type=Path)
+    parser.add_argument("--verify-forge1192-suite", type=Path)
     args = parser.parse_args()
+    if args.verify_forge1192_suite:
+        check(args.jar is not None, "--jar is required with --verify-forge1192-suite")
+        digest = verify_forge1192_package_binding(args.verify_forge1192_suite, args.jar, args.components_zip)
+        print(json.dumps({"verified": True, "route": "forge-1.18.2-to-forge-1.19.2", "producerSha256": digest, "cases": 13, "libraryPrerequisites": 1}))
+        return
     head = git("rev-parse", "HEAD")
     if args.baseline:
         print(json.dumps(release_scope(args.baseline, head), separators=(",", ":")))
@@ -380,6 +525,10 @@ def main():
         check(args.tag and re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Missing version tag")
         suite = json.loads(Path(f"docs/strict-{args.tag[1:]}-forge1182.json").read_bytes())
         verify_paired_suite(suite, digest, args.tag)
+    if list(FORGE1192) in scope["affected"]:
+        check(args.tag and re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Missing version tag")
+        suite = json.loads(Path(f"docs/strict-{args.tag[1:]}-forge1192.json").read_bytes())
+        verify_forge1192_paired_suite(suite, digest, args.tag)
     for host in ("ubuntu", "windows"):
         verify_receipt(json.loads((args.receipts / f"{host}.json").read_bytes()), scope, digest)
 

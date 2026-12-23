@@ -17,6 +17,7 @@ SCANS = {
     "forge-1.8.9-to-forge-1.12.2": "forge1122",
     "forge-1.12.2-to-forge-1.16.5": "forge1165",
     "forge-1.16.5-to-forge-1.18.2": "forge1182",
+    "forge-1.18.2-to-forge-1.19.2": "forge1192",
     "forge-1.19.2-to-forge-1.20.1": "forge1201",
 }
 
@@ -25,7 +26,8 @@ def validation_owners(path):
     return {route for route, name in SCANS.items()
             if path in {f"scripts/{prefix}_{name}_world.py" for prefix in ("run", "verify")}
             or path in {f"scripts/verify_{name}_rule_scope.py", f"scripts/build_{name}_world_probe.py",
-                        f"scripts/{name}_case_stage.py"}
+                        f"scripts/{name}_case_stage.py", f"scripts/prepare_{name}_sdk.py",
+                        f"scripts/{name}_diagnostic_audit.py"}
             or path.startswith(f"scripts/{name}_probe/")}
 
 

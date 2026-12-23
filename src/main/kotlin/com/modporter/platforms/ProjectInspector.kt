@@ -40,8 +40,10 @@ data class ProjectInspection(val root: Path, val modules: List<ModuleFacts>) {
 
     private fun versionMatches(explicit: PlatformCoordinate, detected: String): Boolean {
         if (detected == explicit.minecraft) return true
-        return explicit == PlatformCoordinate("forge", "1.16.5") &&
-            detected in setOf("1.16.3", "1.16.4", "1.16.5")
+        return (explicit == PlatformCoordinate("forge", "1.16.5") &&
+            detected in setOf("1.16.3", "1.16.4", "1.16.5")) ||
+            (explicit == PlatformCoordinate("forge", "1.18.2") &&
+                detected in setOf("1.18", "1.18.1", "1.18.2"))
     }
 }
 

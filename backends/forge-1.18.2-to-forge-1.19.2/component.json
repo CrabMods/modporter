@@ -1,0 +1,84 @@
+{
+  "module": "backend-forge-1182",
+  "api": 1,
+  "version": "1.0.0",
+  "order": 5,
+  "routes": [
+    {
+      "id": "forge-1.18.2-to-forge-1.19.2",
+      "from": "forge@1.18.2",
+      "to": "forge@1.19.2",
+      "rulePacks": [
+        "forge1182-forge1192"
+      ],
+      "validationProfile": "forge-1.19.2-strict10",
+      "status": "EXPERIMENTAL",
+      "note": "Use --experimental and --sdk-lock with named 1.18.2 and 1.19.2 Forge development SDKs."
+    }
+  ],
+  "packs": [
+    {
+      "id": "forge1182-forge1192",
+      "revision": 1,
+      "requiresSdkPair": true,
+      "from": "forge@1.18.2",
+      "to": "forge@1.19.2",
+      "previewOnProjectCopy": true,
+      "validationPatterns": [
+        "net.minecraft.network.chat.TextComponent",
+        "net.minecraft.network.chat.TranslatableComponent",
+        "net.minecraftforge.event.RegistryEvent",
+        "net.minecraftforge.event.world.BiomeLoadingEvent",
+        "net.minecraftforge.event.world.WorldEvent",
+        "net.minecraftforge.event.entity.EntityJoinWorldEvent",
+        "net.minecraftforge.registries.ForgeRegistryEntry",
+        "net.minecraftforge.registries.IForgeRegistryEntry",
+        "net.minecraftforge.client.ClientRegistry",
+        "net.minecraftforge.common.BiomeDictionary"
+      ]
+    }
+  ],
+  "profiles": [
+    {
+      "platform": "forge@1.18.2",
+      "javaRelease": 17,
+      "mappingMode": "mojang-mapped",
+      "loaderVersion": "40.3.0",
+      "gradleVersion": "8.8",
+      "buildPlugin": "net.minecraftforge.gradle",
+      "buildPluginVersion": "[6.0,6.2)",
+      "minecraftRange": "[1.18.2,1.19)",
+      "loaderRange": "[40,)",
+      "dataPackFormat": 9,
+      "resourcePackFormat": 8,
+      "gradleDistributionSha256": "a4b4158601f8636cdeeab09bd76afb640030bb5b144aafe261a5e8af027dc612"
+    },
+    {
+      "platform": "forge@1.19.2",
+      "javaRelease": 17,
+      "mappingMode": "mojang-mapped",
+      "loaderVersion": "43.5.0",
+      "gradleVersion": "8.8",
+      "buildPlugin": "net.minecraftforge.gradle",
+      "buildPluginVersion": "[6.0,6.2)",
+      "minecraftRange": "[1.19.2,1.20)",
+      "loaderRange": "[43,)",
+      "dataPackFormat": 10,
+      "resourcePackFormat": 9,
+      "gradleDistributionSha256": "a4b4158601f8636cdeeab09bd76afb640030bb5b144aafe261a5e8af027dc612"
+    }
+  ],
+  "providers": {
+    "forge1182-forge1192": "com.modporter.rules.forge1182to1192.Forge1182ToForge1192RulePackProvider"
+  },
+  "smoke": {
+    "forge-1.18.2-to-forge-1.19.2": {
+      "adapter": "component",
+      "runner": "validation/smoke_runner.py"
+    }
+  },
+  "pythonTests": [
+    "test_forge1192_rule_scope.py",
+    "test_forge1192_world.py"
+  ]
+}

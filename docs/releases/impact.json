@@ -1,124 +1,12 @@
 {
-  "baseCommit": "95dacd3b791bef232d866a301edbc2f06ff73a5a",
+  "baseCommit": "2d3bc15167ad3f5385f9a44d94c4c70227ec1402",
   "files": {
-    "build.gradle.kts": {
-      "blob": "81a5a8f348bcd0d768dd2d938b251bb6ef42ecc0",
-      "reason": "Bumps the package version. The application Java source set now selects only CLI classes. The only new Java source is the archive identity reader compiled into the engine. No existing migration class moved. The test-only JVM setting resolves the temporary directory before creating JUnit fixtures on Windows.",
-      "routes": [
-        "forge-1.12.2-to-forge-1.16.5"
-      ]
-    },
-    "engine/build.gradle.kts": {
-      "blob": "107cd66cfe58fc2bf6eb36c997d6cce9c8a93697",
-      "reason": "Bumps the package version. The application Java source set now selects only CLI classes. The only new Java source is the archive identity reader compiled into the engine. No existing migration class moved.",
-      "routes": [
-        "forge-1.12.2-to-forge-1.16.5"
-      ]
-    },
-    "gradle.properties": {
-      "blob": "5ded7eec1aa58d8134dca6ff833cae7bdea12251",
-      "reason": "Gives the Kotlin compiler a larger thread stack for the new typed rule visitor. No changes to the CLI runtime or user project JVM.",
-      "routes": [
-        "forge-1.12.2-to-forge-1.16.5"
-      ]
-    },
-    "src/main/java/com/modporter/platforms/ObservedArchiveClassIdentity.java": {
-      "blob": "b8a182d9da881ab526a5008340ae7708f2173e7e",
-      "reason": "New class identity reader for the optional archive observer. No prior backend invokes it.",
-      "routes": [
-        "forge-1.12.2-to-forge-1.16.5"
-      ]
-    },
-    "src/main/kotlin/com/modporter/cli/Main.kt": {
-      "blob": "1b2a7b7a0ca729103da041ee5f64f5e954490e94",
-      "reason": "Adds --stage and --stage-input. With neither supplied, the original request, root, dependency resolution, copy and MigrationEngine.run path are preserved.",
-      "routes": [
-        "forge-1.12.2-to-forge-1.16.5"
-      ]
-    },
-    "src/main/kotlin/com/modporter/core/pipeline/Pipeline.kt": {
-      "blob": "392caea3751dd1f873fd466a582c76d7deab8aed",
-      "reason": "Only an observed dry run supplies a module or phase. Ordinary calls keep all passes in order, the same result sequence with an empty prefix and the original project when finishing each pass.",
-      "routes": [
-        "forge-1.12.2-to-forge-1.16.5"
-      ]
-    },
-    "src/main/kotlin/com/modporter/dependencies/PortCandidateCatalog.kt": {
-      "blob": "0e05a12a0d09cde877e5859552d36b14edd7953e",
-      "reason": "The new repository list defaults to empty and is only read by Forge1122To1165GradleBuildPass.",
-      "routes": [
-        "forge-1.12.2-to-forge-1.16.5"
-      ]
-    },
-    "src/main/kotlin/com/modporter/platforms/Gradle214NativeProjectArchiveObserver.kt": {
-      "blob": "5e138ea4e579a720aa632524dd4d9123b5e869ae",
-      "reason": "New archive observation code used for explicit legacy scope analysis, outside existing route execution.",
-      "routes": [
-        "forge-1.12.2-to-forge-1.16.5"
-      ]
-    },
-    "src/main/kotlin/com/modporter/platforms/NativeGradleProjectArchiveAttestation.kt": {
-      "blob": "a0a24bfbc482193b3d9b45a7c59d5f3333746292",
-      "reason": "New typed archive attestations for the Gradle observer. No existing migration calls this API.",
-      "routes": [
-        "forge-1.12.2-to-forge-1.16.5"
-      ]
-    },
-    "src/main/kotlin/com/modporter/platforms/ObservedGradleModuleSelection.kt": {
-      "blob": "e1dbfe985540edc14edac610a2184f26f544eb73",
-      "reason": "New explicit module selector consumed by observed analysis only. Default module selection still uses GradleModLayout.",
-      "routes": [
-        "forge-1.12.2-to-forge-1.16.5"
-      ]
-    },
     "src/main/kotlin/com/modporter/platforms/ProjectInspector.kt": {
-      "blob": "17c3e9928d89ce2d2c28e36ec8bbc3ee925a1d32",
-      "reason": "Only the explicit stage inspector requires all versions. Ordinary inspection keeps legacySdkVersions.ifEmpty and the same evidence.",
+      "blob": "48dc2990ffd130519dcaada04fc70f184bece947",
       "routes": [
-        "forge-1.12.2-to-forge-1.16.5"
-      ]
-    },
-    "src/main/kotlin/com/modporter/routes/MigrationEngine.kt": {
-      "blob": "eb3c9314dac508a7601e0db1a100bbffadaedff1",
-      "reason": "Extracts the same registration and experimental checks. New root resolution and opt-in execution are explicit stage inputs only.",
-      "routes": [
-        "forge-1.12.2-to-forge-1.16.5"
-      ]
-    },
-    "src/main/kotlin/com/modporter/rules/OptInPortStages.kt": {
-      "blob": "d931cc12096ecd6d4a073643a76f4146a709f89f",
-      "reason": "Service lookup only for an explicit opt-in stage of the selected pack. The only implementation is the new backend.",
-      "routes": [
-        "forge-1.12.2-to-forge-1.16.5"
-      ]
-    },
-    "src/main/kotlin/com/modporter/rules/RulePackProvider.kt": {
-      "blob": "3f7912467a0c53d12a4c04e32f77b17c48f78663",
-      "reason": "Adds an optional separate interface. Only the new backend implements it. The existing provider methods are unchanged.",
-      "routes": [
-        "forge-1.12.2-to-forge-1.16.5"
-      ]
-    },
-    "src/main/resources/modporter/native-gradle/gradle214-project-archive-observer.gradle": {
-      "blob": "ea6dc2671a61d9706cfc51f5b3285fe531a8b13e",
-      "reason": "New isolated observer init script invoked only by the legacy archive observation path.",
-      "routes": [
-        "forge-1.12.2-to-forge-1.16.5"
-      ]
-    },
-    "src/main/resources/modporter/native-gradle/gradle681-live-loot-compiler.gradle": {
-      "blob": "1a1d030540009304edc10bac4667bf82ccdd2455",
-      "reason": "New init script for explicit linked loot compiler observations. Does not change generated project builds.",
-      "routes": [
-        "forge-1.12.2-to-forge-1.16.5"
-      ]
-    },
-    "src/main/resources/modporter/native-gradle/gradle681-project-archive-observer.gradle": {
-      "blob": "753706a3d266038e5810386e1da20b4297699746",
-      "reason": "New isolated observer init script for the optional module archive path, not applied by default.",
-      "routes": [
-        "forge-1.12.2-to-forge-1.16.5"
-      ]
+        "forge-1.18.2-to-forge-1.19.2"
+      ],
+      "reason": "ProjectInspection.versionMatches now accepts 1.18 and 1.18.1 declarations for an explicit forge@1.18.2 source. Only the new 1.18.2 to 1.19.2 route consumes that source. Auto-detection, all prior source coordinates and destination handling are unchanged."
     }
   }
 }
