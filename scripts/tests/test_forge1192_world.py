@@ -1526,7 +1526,8 @@ class Forge1192TimeoutAndCleanupTest(unittest.TestCase):
                 raise hidden_desktop.HiddenDesktopAbortedError("server exited before client.done")
 
             with (
-                mock.patch.object(runner.os, "name", "nt"),
+                # Patch only the runner. Changing os.name globally also changes pathlib on Linux.
+                mock.patch.object(runner, "os", wraps=os) as host,
                 mock.patch.object(runner, "build_probe", return_value=fake_probe),
                 mock.patch.object(runner, "_resolve_bootstrap_spec", return_value=fake_spec),
                 mock.patch.object(runner, "_java_exe", return_value="java"),
@@ -1534,6 +1535,7 @@ class Forge1192TimeoutAndCleanupTest(unittest.TestCase):
                 mock.patch.object(runner.subprocess, "run") as mock_sub_run,
                 mock.patch.object(runner, "run_hidden_desktop", side_effect=_fake_hidden),
             ):
+                host.name = "nt"
                 with self.assertRaises(hidden_desktop.HiddenDesktopAbortedError):
                     runner.run_world_probe(
                         target_project=None,
