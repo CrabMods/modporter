@@ -57,15 +57,7 @@ def _platform_notice(line, lane, notices):
         return None
     thread, logger, message = match.groups()
     # Console uses a short logger and the game file uses its fully qualified name.
-    if thread in {"main", "Server thread", "Render thread"} and logger in {
-        "minecraft/Commands", "net.minecraft.commands.Commands/"
-    }:
-        key = "[minecraft/Commands]: " + message
-    elif lane == "client" and thread == "Render thread" and logger in {
-        "mojang/GlProgram", "com.mojang.blaze3d.opengl.GlProgram/"
-    }:
-        key = "[mojang/GlProgram]: " + message
-    elif lane == "client" and thread == "Render thread" and logger in {
+    if lane == "client" and thread == "Render thread" and logger in {
         "minecraft/ClientPacketListener", "net.minecraft.client.multiplayer.ClientPacketListener/"
     }:
         key = "[minecraft/ClientPacketListener]: " + message
@@ -86,7 +78,8 @@ def verify_native_diagnostics(audit, lane, artifacts):
         raise ValueError("Invalid diagnostic count")
     notices = {item["value"]: item["id"] for item in json.loads(CATALOG.read_bytes())["conditions"]
                if lane in item["lanes"] and item["matchKind"] == "suffix"
-               and re.fullmatch(r"vanilla-2612-(?:command-ambiguity-(?:[1-9]|10)|client-diagnostic-1[123])", item["id"])}
+               and item["id"] == "vanilla-2612-client-diagnostic-13"
+               and item["value"] == "[minecraft/ClientPacketListener]: Ignoring chat session from Dev due to missing Services public key"}
     records = {}
     for row in rows:
         if not isinstance(row, dict) or type(row.get("line")) is not int:

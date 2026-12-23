@@ -374,7 +374,9 @@ WARN, ERROR or FATAL blocks Strict. A matching upstream resource, dependency,
 baseline, loader or vanilla log establishes origin only. Keep that evidence
 with the failure. A missing model, texture, sound, registration, recipe,
 loot table, translation or required integration remains a defect even if
-the original has the same problem. Never remove content to obtain a pass.
+the original has the same problem. Vanilla command-tree ambiguities and
+shader sampler mismatches also block acceptance. Keep their catalog entries
+for attribution. Never remove content to obtain a pass.
 
 Inspect complete console and game logs separately, including the original
 client log before reload. Unknown diagnostics fail closed. Only narrowly

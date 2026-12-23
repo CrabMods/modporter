@@ -2427,6 +2427,15 @@ foreach ($entry in $classified) {
 function Get-DiagnosticKey([string]$Line, $Parts) {
     if ($null -eq $Parts) { return Get-VerbatimLine $Line }
     $logger = ($Parts.logger.TrimEnd('/') -split '[./]')[-1]
+    # A foreign class with the same simple name cannot mirror an allowed platform event.
+    if ($logger -ceq 'MinecraftServer' -and
+            $Parts.logger -cnotin @('minecraft/MinecraftServer', 'net.minecraft.server.MinecraftServer/')) {
+        $logger = "foreign:$($Parts.logger)"
+    }
+    if ($logger -ceq 'ClientPacketListener' -and
+            $Parts.logger -cnotin @('minecraft/ClientPacketListener', 'net.minecraft.client.multiplayer.ClientPacketListener/')) {
+        $logger = "foreign:$($Parts.logger)"
+    }
     return "$($Parts.thread)|$($Parts.level)|$logger|$($Parts.message)"
 }
 if ($script:gameLog.Count -gt 0) {
@@ -2674,10 +2683,10 @@ foreach ($row in $allowed) {
             $notice = $event.thread -ceq 'Server thread' -and
                 $event.logger -cin @('minecraft/MinecraftServer', 'net.minecraft.server.MinecraftServer/') -and
                 $event.message -cmatch "^Can't keep up! Is the server overloaded\? Running \d+ms or \d+ ticks behind$"
-        } elseif ($id -cmatch '^vanilla-2612-command-ambiguity-(?:[1-9]|10)$') {
-            $notice = $event.logger -ceq 'minecraft/Commands' -and $event.thread -cin @('main','Server thread','Render thread')
-        } elseif ($id -cmatch '^vanilla-2612-client-diagnostic-1[123]$') {
-            $notice = $Lane -ceq 'client' -and $event.thread -ceq 'Render thread'
+        } elseif ($id -ceq 'vanilla-2612-client-diagnostic-13') {
+            $notice = $Lane -ceq 'client' -and $event.thread -ceq 'Render thread' -and
+                $event.logger -ceq 'minecraft/ClientPacketListener' -and
+                $event.message -ceq 'Ignoring chat session from Dev due to missing Services public key'
         } elseif ($id.StartsWith('vanilla-empty-sound:minecraft:', [StringComparison]::Ordinal)) {
             $notice = $row.evidence.kind -ceq 'vanilla-empty-sound' -and $event.thread -ceq 'Render thread'
         }

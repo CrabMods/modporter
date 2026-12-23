@@ -1482,14 +1482,15 @@ class RealModBenchmarkTest {
     }
 
     @Test
-    fun `runtime log audit distinguishes stock teleport ambiguity from a mod command ambiguity`(@TempDir tempDir: Path) {
+    fun `runtime log audit blocks stock and mod command ambiguities`(@TempDir tempDir: Path) {
         val logFile = tempDir.resolve("command-warnings.log")
         logFile.writeText("""
             [12:00:00] [main/WARN] [minecraft/Commands]: Ambiguity between arguments [teleport, location] and [teleport, destination] with inputs: [0.1 -0.5 .9, 0 0 0]
             [12:00:00] [main/WARN] [minecraft/Commands]: Ambiguity between arguments [mod, recipe] and [mod, reset] with inputs: [foo]
         """.trimIndent())
         val audit = auditRuntimeLog(logFile, failOnWarnings = true)
-        assertTrue(audit.findings.single().contains("[mod, recipe]"), audit.findings.toString())
+        assertTrue(audit.findings.any { "[teleport, location]" in it }, audit.findings.toString())
+        assertTrue(audit.findings.any { "[mod, recipe]" in it }, audit.findings.toString())
     }
 
     @Test
@@ -5550,8 +5551,6 @@ class RealModBenchmarkTest {
 
     private fun isAllowedRuntimeLogNoise(lines: List<String>, index: Int, clientShutdownStarted: Boolean): Boolean {
         val line = lines[index]
-        val vanillaCommandText = line.replaceFirst(vanillaCommandWarningPrefix, "")
-        if (vanillaCommandText != line && vanillaCommandText in knownVanillaCommandAmbiguities) return true
         if (profileLookup.matches(line) && lines.getOrNull(index + 1)?.let(profileTimeout::matches) == true) return true
         return clientShutdownStarted && (shutdownAudio.matches(line) ||
             shutdownChannel.matches(line) && lines.getOrNull(index + 1) == "java.nio.channels.ClosedChannelException: null")
@@ -8596,15 +8595,6 @@ class RealModBenchmarkTest {
             Regex("""^WARN\s""")
         )
 
-        // These five stock teleport diagnostics are also emitted without a tested mod.
-        private val vanillaCommandWarningPrefix = Regex("""^\[\d{2}:\d{2}:\d{2}] \[(?:main|Server thread|Render thread)/WARN] """)
-        private val knownVanillaCommandAmbiguities = setOf(
-            "[minecraft/Commands]: Ambiguity between arguments [teleport, location] and [teleport, destination] with inputs: [0.1 -0.5 .9, 0 0 0]",
-            "[minecraft/Commands]: Ambiguity between arguments [teleport, location] and [teleport, targets] with inputs: [0.1 -0.5 .9, 0 0 0]",
-            "[minecraft/Commands]: Ambiguity between arguments [teleport, destination] and [teleport, targets] with inputs: [Player, 0123, @e, dd12be42-52a9-4a91-a8a1-11c01849e498]",
-            "[minecraft/Commands]: Ambiguity between arguments [teleport, targets] and [teleport, destination] with inputs: [Player, 0123, dd12be42-52a9-4a91-a8a1-11c01849e498]",
-            "[minecraft/Commands]: Ambiguity between arguments [teleport, targets, location] and [teleport, targets, destination] with inputs: [0.1 -0.5 .9, 0 0 0]"
-        )
 
         private val profileLookup = Regex("""\[\d{2}:\d{2}:\d{2}] \[Download-\d+/WARN] \[mojang/YggdrasilMinecraftSessionService]: Couldn't look up profile properties for [a-f0-9-]{36}""")
         private val profileTimeout = Regex("""com\.mojang\.authlib\.exceptions\.MinecraftClientException: Failed to read from https://sessionserver\.mojang\.com/session/minecraft/profile/[a-f0-9]{32}\?unsigned=false due to Read timed out""")

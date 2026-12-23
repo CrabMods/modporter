@@ -802,8 +802,6 @@
 
     private fun isAllowedRuntimeLogNoise(lines: List<String>, index: Int, clientShutdownStarted: Boolean): Boolean {
         val line = lines[index]
-        val vanillaCommandText = line.replaceFirst(vanillaCommandWarningPrefix, "")
-        if (vanillaCommandText != line && vanillaCommandText in knownVanillaCommandAmbiguities) return true
         if (profileLookup.matches(line) && lines.getOrNull(index + 1)?.let(profileTimeout::matches) == true) return true
         return clientShutdownStarted && (shutdownAudio.matches(line) ||
             shutdownChannel.matches(line) && lines.getOrNull(index + 1) == "java.nio.channels.ClosedChannelException: null")

@@ -112,6 +112,34 @@ class RuntimeLogConditionTests(unittest.TestCase):
                 self.assertEqual(audit["allowedConditions"], [])
                 self.assertCountEqual([row["text"] for row in audit["findings"]], events)
 
+    def test_mirrored_overload_requires_the_complete_logger(self):
+        for logger, expected in (("net.minecraft.server.MinecraftServer/", True), ("other.MinecraftServer/", False)):
+            game = f"[10Dec2026 12:00:00.000] [Server thread/WARN] [{logger}]: " + LAG.split("]: ", 1)[1]
+            with self.subTest(logger=logger):
+                result, audit = self.run_audit("server", SERVER_MARKERS + [LAG], game_log=[game])
+                self.assertEqual(result.returncode == 0, expected)
+                self.assertEqual(audit["passed"], expected)
+                if not expected:
+                    self.assertEqual(audit["findings"][0]["text"], game)
+
+    def test_catalog_origin_cannot_waive_ambiguous_commands_or_shader_warnings(self):
+        catalog = json.loads((ROOT / "config/known-log-conditions.json").read_bytes())
+        for lane in ("server", "client"):
+            thread = "Render thread" if lane == "client" else "main"
+            events = [f"[12:00:00] [{thread}/WARN] " + row["value"] for row in catalog["conditions"]
+                      if row["id"].startswith("vanilla-2612-command-ambiguity-")
+                      or (lane == "client" and row["id"] in {"vanilla-2612-client-diagnostic-11",
+                                                              "vanilla-2612-client-diagnostic-12"})]
+            with self.subTest(lane=lane):
+                if lane == "server":
+                    result, audit = self.run_audit(lane, SERVER_MARKERS + events)
+                else:
+                    result, audit = self._run_client_audit(events, ["[main/INFO] Ready"], {})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(audit["passed"])
+                self.assertCountEqual([row["text"] for row in audit["findings"]], events)
+                self.assertEqual(audit["allowedConditions"], [])
+
     def test_game_log_only_logic_warning_is_blocking(self):
         lag = "[10Dec2026 12:00:00.000] [Server thread/WARN] [net.minecraft.server.MinecraftServer/]: " + LAG.split("]: ", 1)[1]
         recipe = ("[10Dec2026 12:00:01.000] [Server thread/WARN] "

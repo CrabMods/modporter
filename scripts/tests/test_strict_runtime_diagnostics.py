@@ -1,6 +1,7 @@
 """Controls for runtime diagnostic replay across Forge and NeoForge."""
 
 import hashlib
+import json
 import sys
 import tempfile
 import unittest
@@ -55,6 +56,26 @@ class StrictDiagnosticTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     verify_native_diagnostics(audit, "server", files)
                 self.assertEqual(len(list(forge_findings(line, "client"))), 1)
+
+    def test_original_command_and_shader_diagnostics_are_not_environment_notices(self):
+        config = Path(__file__).resolve().parents[2] / "backends/neoforge-1.21.1-to-neoforge-26.1.2/validation/config"
+        cases = [row for row in json.loads((config / "known-log-conditions.json").read_bytes())["conditions"]
+                 if row["id"].startswith("vanilla-2612-command-ambiguity-")
+                 or row["id"] in {"vanilla-2612-client-diagnostic-11", "vanilla-2612-client-diagnostic-12"}]
+        self.assertEqual(len(cases), 12)
+        for case in cases:
+            for lane in case["lanes"]:
+                thread = "Render thread" if lane == "client" else "main"
+                line = f"[12:00:00] [{thread}/WARN] " + case["value"]
+                game = line.replace("minecraft/Commands", "net.minecraft.commands.Commands/").replace(
+                    "mojang/GlProgram", "com.mojang.blaze3d.opengl.GlProgram/")
+                row = dict(line=1, text=line, conditionId=case["id"])
+                for console_log, game_log, rows in ((line, "[main/INFO] Ready", [row]),
+                                                   ("[main/INFO] Ready", game, [])):
+                    with self.subTest(lane=lane, console=console_log, game=game_log):
+                        audit, files = self.receipt(console_log, game_log, rows)
+                        with self.assertRaisesRegex(ValueError, "Unverified runtime diagnostic"):
+                            verify_native_diagnostics(dict(audit, lane=lane), lane, files)
 
     def test_log_only_failure_and_changed_or_stale_evidence(self):
         audit, files = self.receipt("[main/INFO] Done", MISSING)

@@ -572,15 +572,6 @@
             Regex("""^WARN\s""")
         )
 
-        // These five stock teleport diagnostics are also emitted without a tested mod.
-        private val vanillaCommandWarningPrefix = Regex("""^\[\d{2}:\d{2}:\d{2}] \[(?:main|Server thread|Render thread)/WARN] """)
-        private val knownVanillaCommandAmbiguities = setOf(
-            "[minecraft/Commands]: Ambiguity between arguments [teleport, location] and [teleport, destination] with inputs: [0.1 -0.5 .9, 0 0 0]",
-            "[minecraft/Commands]: Ambiguity between arguments [teleport, location] and [teleport, targets] with inputs: [0.1 -0.5 .9, 0 0 0]",
-            "[minecraft/Commands]: Ambiguity between arguments [teleport, destination] and [teleport, targets] with inputs: [Player, 0123, @e, dd12be42-52a9-4a91-a8a1-11c01849e498]",
-            "[minecraft/Commands]: Ambiguity between arguments [teleport, targets] and [teleport, destination] with inputs: [Player, 0123, dd12be42-52a9-4a91-a8a1-11c01849e498]",
-            "[minecraft/Commands]: Ambiguity between arguments [teleport, targets, location] and [teleport, targets, destination] with inputs: [0.1 -0.5 .9, 0 0 0]"
-        )
 
         private val profileLookup = Regex("""\[\d{2}:\d{2}:\d{2}] \[Download-\d+/WARN] \[mojang/YggdrasilMinecraftSessionService]: Couldn't look up profile properties for [a-f0-9-]{36}""")
         private val profileTimeout = Regex("""com\.mojang\.authlib\.exceptions\.MinecraftClientException: Failed to read from https://sessionserver\.mojang\.com/session/minecraft/profile/[a-f0-9]{32}\?unsigned=false due to Read timed out""")
