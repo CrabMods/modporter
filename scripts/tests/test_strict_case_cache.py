@@ -51,6 +51,12 @@ class StrictCaseCacheTests(unittest.TestCase):
                 artifacts[role] = artifact(evidence)
             if name == "client":
                 dimension_proof = attach(self.root, files["candidate"], artifacts, {})
+            log_audit = Path(artifacts["logAuditReceipt"]["path"])
+            log_audit.write_text(json.dumps(dict(
+                passed=True, lane=name, runtimeWarningPolicy="strict-functional.v3", findings=[], findingCount=0,
+                allowedConditions=[], allowedConditionCount=0, logSha256=artifacts["runtimeLog"]["sha256"],
+                gameLog=artifacts["gameLog"])), encoding="utf-8")
+            artifacts["logAuditReceipt"] = artifact(log_audit)
             receipt.write_text(json.dumps({"lane": name, "passed": True, "artifacts": artifacts}), encoding="utf-8")
             lanes[name] = {
                 "passed": True, "unknownLogFindingCount": 0, "processStartCount": 1, "worldLoadCount": 1,
@@ -200,6 +206,34 @@ class StrictCaseCacheTests(unittest.TestCase):
         next_config.write_text("targetJarPath=another.jar\n", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "Sealed evidence changed"):
             fingerprint(self.scope)
+
+    def test_dependency_order_is_part_of_the_cache_key(self):
+        other = self.root / "other.jar"
+        other.write_bytes(b"second library")
+        pins = self.scope["runtimeDependencies"]
+        pins["extra"] = str(other)
+        before = fingerprint(self.scope)
+        self.scope["runtimeDependencies"] = dict(reversed(list(pins.items())))
+        self.assertNotEqual(digest(before), digest(fingerprint(self.scope)))
+
+    def test_green_summary_cannot_hide_a_game_only_functional_warning(self):
+        lane = self.accepted["lanes"]["server"]
+        run = Path(lane["receipt"]["path"])
+        data = json.loads(run.read_bytes())
+        files = data["artifacts"]
+        game = Path(files["gameLog"]["path"])
+        game.write_text("[Server thread/WARN] [minecraft/RecipeManager]: skipped example:bad", encoding="utf8")
+        files["gameLog"] = artifact(game)
+        path = Path(files["logAuditReceipt"]["path"])
+        audit = json.loads(path.read_bytes())
+        audit["gameLog"] = files["gameLog"]
+        path.write_text(json.dumps(audit), encoding="utf8")
+        files["logAuditReceipt"] = artifact(path)
+        run.write_text(json.dumps(data), encoding="utf8")
+        lane["receipt"] = artifact(run)
+        self.receipt.write_text(json.dumps(self.accepted), encoding="utf8")
+        with self.assertRaisesRegex(ValueError, "Unverified runtime diagnostic"):
+            self.record()
 
     def test_identical_scope_reuses_but_fixture_and_runtime_changes_invalidate(self):
         self.record()

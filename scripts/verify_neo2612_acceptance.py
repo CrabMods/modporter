@@ -16,6 +16,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 import verify_dimension_gate as dimensions
+from strict_runtime_diagnostics import verify_native_diagnostics
 import verify_inherited_build as inherited_build
 from verify_strict_acceptance import bind_candidate_payload, sha_bytes, tree_manifest
 from verify_neo2612_direct_data import (
@@ -912,9 +913,7 @@ def verify_lane(directory, lane, jar_sha, mod_id):
             and harness["target"]["jarSha256"] == jar_sha
             and harness["target"]["originIsExpectedRegularJar"] is True,
             f"Wrong loaded JAR: {lane}")
-    require(audit.get("runtimeWarningPolicy") == "verified-upstream-and-vanilla.v2",
-            f"Runtime log audit predates the functional warning policy: {lane}")
-    require(audit["passed"] is True and audit["findingCount"] == 0, f"Strict log failure: {lane}")
+    verify_native_diagnostics(audit, lane, run["artifacts"])
     dependencies = verify_pinned_dependencies(run, harness, lane)
     jei = None
     config = Path(run["targetConfig"]["path"]).read_text(encoding="utf-8-sig").splitlines()
@@ -2292,7 +2291,7 @@ def main():
     require(len({v["sourceSha256"] for v in lanes.values()}) == 1, "Native harness differs between lanes")
     dependencies = [artifact(Path(__file__).with_name(name)) for name in
                     ("verify_strict_acceptance.py", "verify_neo2612_direct_data.py", "verify_dimension_gate.py",
-                     "verify_gametest_warnings.py")]
+                     "verify_gametest_warnings.py", "strict_runtime_diagnostics.py", "vanilla_sound_evidence.py")]
     dependencies.extend(artifact(path) for path in (dimensions.HARNESS, dimensions.POLICY,
                         dimensions.HARNESS.with_name("ModPorterContentGate.java"), Path(dimensions.content.__file__)))
     if accounting is not None and accounting["relocatedClassCheck"] is not None:

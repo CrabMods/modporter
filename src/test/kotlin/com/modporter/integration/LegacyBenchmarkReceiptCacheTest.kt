@@ -47,21 +47,24 @@ class LegacyBenchmarkReceiptCacheTest {
         )
         for (task in listOf("runServer", "runGameTestServer", "runClient", "runClientWorld")) {
             Files.writeString(prior.resolve("case-$task.log"), task)
+            Files.writeString(prior.resolve("case-$task.game.log"), "game-$task")
         }
         val key = LegacyBenchmarkReceiptCache.digest(listOf("identical inputs"))
         val cache = temp.resolve("receipts")
         LegacyBenchmarkReceiptCache.open(cache, key) { true }.use { it.remember(prior, "case", verdict) }
         val next = Files.createDirectory(temp.resolve("next"))
         LegacyBenchmarkReceiptCache.open(cache, key) { true }.use {
-            assertEquals(verdict, it.lookup(next, "case"))
+            assertNull(it.lookup(next, "case") { log -> !log.fileName.toString().endsWith(".game.log") })
+            assertEquals(verdict, it.lookup(next, "case") { true })
         }
+        assertEquals("game-runClientWorld", Files.readString(next.resolve("case-runClientWorld.game.log")))
         assertEquals("runClientWorld", Files.readString(next.resolve("case-runClientWorld.log")))
         LegacyBenchmarkReceiptCache.open(cache, key) { false }.use {
-            assertNull(it.lookup(next, "case"))
+            assertNull(it.lookup(next, "case") { true })
             assertFailsWith<IllegalArgumentException> { it.remember(prior, "case", verdict) }
         }
         Files.writeString(prior.resolve("case-runClient.log"), "changed")
-        LegacyBenchmarkReceiptCache.open(cache, key) { true }.use { assertNull(it.lookup(next, "case")) }
+        LegacyBenchmarkReceiptCache.open(cache, key) { true }.use { assertNull(it.lookup(next, "case") { true }) }
     }
 
     @Test

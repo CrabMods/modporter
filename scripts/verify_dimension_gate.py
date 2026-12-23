@@ -59,7 +59,7 @@ def dimension_ids(paths):
 
 
 def reviewed_lines(logs, audit, harness):
-    """Only exact occurrences attributed by the origin audit can pass inside world probes."""
+    """Only verified vanilla empty sounds may be excluded from in-world diagnostics."""
     verified = {Path(log): set() for log in logs}
     if audit is None:
         if len(logs) == 1 and Path(logs[0]).name.endswith("-runClientWorld.log"):
@@ -70,10 +70,7 @@ def reviewed_lines(logs, audit, harness):
                 require(evidence.pop("policy") == vanilla.POLICY and
                         evidence.pop("sha256") == hashlib.sha256(log.read_bytes()).hexdigest(),
                         "Legacy diagnostic evidence has different log bytes or policy")
-                for line, proof in evidence.items():
-                    require(line.isdigit() and int(line) > 0 and isinstance(proof, str) and proof.strip(),
-                            "Malformed legacy diagnostic evidence")
-                    verified[log].add(int(line))
+                require(not evidence, "An origin record cannot waive a dimension warning or error")
         return verified
     require(len(logs) == 2 and harness is not None and audit.get("passed") is True and
             audit.get("runtimeWarningPolicy") == vanilla.POLICY and audit.get("findingCount") == 0,
@@ -88,14 +85,6 @@ def reviewed_lines(logs, audit, harness):
         kind = proof.get("kind")
         if kind == "vanilla-empty-sound":
             verified[game if row["log"] == "game" else console].add(row["line"])
-        elif kind in {"inherited-1211-resource-defect", "external-dependency-dev-mixin-refmap",
-                      "unpopulated-optional-tag-recipe-placement", "inherited-1211-missing-model-texture"}:
-            require(proof.get("targetJarSha256") == harness["target"]["jarSha256"] or
-                    proof.get("loadedJarOrigin") == "runtimeModJarInventory", "Diagnostic names a different candidate")
-            verified[console].add(proof.get("consoleHeaderLine", row["line"]))
-            verified[game].update(proof.get("gameLogLines", []))
-            if "gameLogHeaderLine" in proof:
-                verified[game].add(proof["gameLogHeaderLine"])
     return verified
 
 

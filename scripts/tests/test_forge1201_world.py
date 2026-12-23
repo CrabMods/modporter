@@ -13,6 +13,7 @@ import zipfile
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from strict_artifacts import runtime_payload
+from strict_runtime_diagnostics import FORGE_LOGS, forge_log_records
 from forge1201_case_stage import verify_build_dir, verify_convert_dir
 from run_forge1201_world import (
     BOOTSTRAP_MODULE_PREFIXES,
@@ -79,8 +80,8 @@ def _make_valid_bundle(root: Path, client_only: bool = False) -> Path:
         "createWindowIntercepted": True,
     }), encoding="utf-8")
 
-    for name in ("server-initial.log", "client.log", "server-reopen.log"):
-        (root / name).write_text("[INFO] Done loading\n", encoding="utf-8")
+    for name in FORGE_LOGS.values():
+        (root / name).write_text(f"[INFO] {name} Done loading\n", encoding="utf-8")
 
     (root / "run-manifest.json").write_text(json.dumps({
         "clientOnlyTarget": client_only,
@@ -96,9 +97,7 @@ def _make_valid_bundle(root: Path, client_only: bool = False) -> Path:
         "clientReceipt": str(cli_rec),
         "isolationReceipt": str(iso_rec),
         "screenshotPath": str(shot),
-        "serverInitialLog": str(root / "server-initial.log"),
-        "clientLog": str(root / "client.log"),
-        "serverReopenLog": str(root / "server-reopen.log"),
+        **forge_log_records(root),
     }), encoding="utf-8")
     return root
 
@@ -146,6 +145,31 @@ class Forge1201WorldVerifierTest(unittest.TestCase):
                 data[key] = value
                 path.write_text(json.dumps(data), encoding="utf-8")
                 self.assertFalse(verify_run(run_dir)[0])
+
+    def test_server_reopen_must_have_fresh_game_log_and_no_warnings(self):
+        with tempfile.TemporaryDirectory() as td:
+            run = _make_valid_bundle(Path(td))
+            log = run / "server-reopen-latest.log"
+            log.write_bytes((run / "server-initial-latest.log").read_bytes())
+            with self.assertRaisesRegex(ValueError, "Stale server log"):
+                forge_log_records(run)
+            log.write_text("[Server thread/WARN] [example/]: discarded recipe", encoding="utf8")
+            self.assertIn("discarded recipe", str(verify_run(run)[1]))
+
+    def test_game_only_warning_rejected_even_when_all_digests_match(self):
+        with tempfile.TemporaryDirectory() as td:
+            run = _make_valid_bundle(Path(td))
+            log = run / "client-latest.log"
+            log.write_text("[Render thread/WARN] [ModelBakery]: Unable to load model: example:missing", encoding="utf8")
+            path = run / "run-manifest.json"
+            receipt = json.loads(path.read_bytes())
+            receipt["clientLatestLogSha256"] = hashlib.sha256(log.read_bytes()).hexdigest()
+            path.write_text(json.dumps(receipt), encoding="utf8")
+            ok, errors = verify_run(run)
+            self.assertFalse(ok)
+            self.assertTrue(any("example:missing" in error for error in errors), errors)
+            log.unlink()
+            self.assertFalse(verify_run(run)[0])
 
     def test_valid_bundle_passes(self) -> None:
         with tempfile.TemporaryDirectory() as td:

@@ -289,7 +289,7 @@ class WorldGatesTest(unittest.TestCase):
             mob.update(companionUuid="11111111-1111-4444-8888-999999999999")
             self.assertTrue(self.check(self.transcript())["passed"])
 
-    def test_a_proven_warning_only_covers_its_recorded_log_line(self):
+    def test_an_origin_record_cannot_waive_a_functional_warning(self):
         import hashlib
         text = self.transcript()
         warning = "[Render thread/WARN] [minecraft/SoundEngine]: Missing sound for event: aether:existing"
@@ -306,7 +306,8 @@ class WorldGatesTest(unittest.TestCase):
             origin.write_text(json.dumps(record), encoding="utf-8")
 
         bind(reviewed)
-        self.assertTrue(gate.verify([log], [self.jar], manifest=self.manifest)["passed"])
+        with self.assertRaisesRegex(ValueError, "warning or error"):
+            gate.verify([log], [self.jar], manifest=self.manifest)
         log.write_text(reviewed + "\n", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "different log bytes"):
             gate.verify([log], [self.jar])

@@ -207,6 +207,10 @@
                 }
             )
         }
+        val latest = GradleModLayout.modModule(projectDir).resolve("run/logs/latest.log")
+        val before = if (runtimeLogPolicy.failOnWarnings && Files.isRegularFile(latest, LinkOption.NOFOLLOW_LINKS)) {
+            LegacyBenchmarkReceiptCache.hash(latest)
+        } else null
         val result = runRuntimeProcess(
             MinecraftRuntimeLease.guard(
                 projectDir,
@@ -220,6 +224,18 @@
             runtimeLogPolicy,
             inputSourceDir
         )
+        if (runtimeLogPolicy.failOnWarnings && result.status == CheckStatus.PASS) {
+            val gameLog = reportsDir.resolve("$caseId-$task.game.log")
+            if (!Files.isRegularFile(latest, LinkOption.NOFOLLOW_LINKS) || Files.size(latest) == 0L ||
+                LegacyBenchmarkReceiptCache.hash(latest) == before) {
+                return CheckResult(CheckStatus.FAIL, "Missing or stale game log for $task")
+            }
+            Files.copy(latest, gameLog)
+            val gameAudit = auditRuntimeLog(gameLog, true, projectDir, inputSourceDir)
+            if (gameAudit.findings.isNotEmpty()) {
+                return CheckResult(CheckStatus.FAIL, "Game log gate failed: $gameLog " + gameAudit.findings.joinToString(" | "))
+            }
+        }
         if (task == "runClientWorld" && result.status == CheckStatus.PASS) {
             val repository = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize()
             val verifier = LegacyDimensionVisits.verifier(repository)
@@ -417,9 +433,6 @@
             )
         }
 
-        if (logFile.fileName.toString().endsWith("-runClientWorld.log") && audit.inheritedLines.isNotEmpty()) {
-            LegacyDimensionVisits.recordOrigins(logFile, audit.inheritedLines)
-        }
         val missingReady = runtimeLogPolicy.missingReadyChecks(logFile)
         if (missingReady.isNotEmpty()) {
             val progressNote = if (progressTimeoutTriggered) {

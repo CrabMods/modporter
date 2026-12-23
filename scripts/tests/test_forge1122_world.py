@@ -497,7 +497,9 @@ class PlacementReaderTest(unittest.TestCase):
                 "[08:00:04] [Server thread/INFO]: Loaded",
             ]
             log_text = "\n".join(log_lines)
-            audit = reader.verify_client_log_alarms(log_text, "example", cand_jar.name, inherited=validated)
+            with self.assertRaisesRegex(ValueError, "Functional client diagnostics"):
+                reader.verify_client_log_alarms(log_text, "example", cand_jar.name, inherited=validated)
+            audit = reader.classify_client_log_alarms(log_text, "example", cand_jar.name, inherited=validated)
             self.assertEqual(audit["totalMissingVariants"], 3)
             self.assertEqual(audit["suppressedVariantCount"], 1)
 
@@ -655,7 +657,10 @@ class PlacementReaderTest(unittest.TestCase):
         ]
         def audit(rows, inherited=spec):
             return reader.verify_client_log_alarms("\n".join(rows), "example", "candidate.jar", inherited)
-        self.assertEqual(audit(lines)["printedVariants"], [variant])
+        with self.assertRaisesRegex(ValueError, "Functional client diagnostics"):
+            audit(lines)
+        origin = reader.classify_client_log_alarms("\n".join(lines), "example", "candidate.jar", spec)
+        self.assertEqual(origin["printedVariants"], [variant])
         with self.assertRaises(ValueError):
             audit(lines, dict(spec, missingBlockstates=[]))
         for bad in (lines[3:], lines[:8] + lines[3:], lines[:7] + lines[8:],
@@ -702,7 +707,9 @@ class PlacementReaderTest(unittest.TestCase):
                 "[08:00:04] [Server thread/INFO]: Loaded",
             ]
             log_text = "\n".join(log_lines)
-            audit = reader.verify_client_log_alarms(
+            with self.assertRaisesRegex(ValueError, "Functional client diagnostics"):
+                reader.verify_client_log_alarms(log_text, "automod", cand_jar.name, dep_inherited=validated)
+            audit = reader.classify_client_log_alarms(
                 log_text, "automod", cand_jar.name, inherited=None, dep_inherited=validated
             )
             self.assertEqual(audit["dependencies"]["depmod"]["totalMissingVariants"], 2)

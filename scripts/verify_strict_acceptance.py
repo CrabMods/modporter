@@ -233,7 +233,7 @@ def resolve_native_runtime_evidence(row, reports_root, run_root):
     require(not receipt_path.is_symlink() and sha(receipt_path) == receipt_sha,
             "Reused native receipt changed")
     receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-    require(receipt["schema"] == "modporter.legacy-benchmark-runtime.v2" and receipt["caseId"] == case_id
+    require(receipt["schema"] == "modporter.legacy-benchmark-runtime.v3" and receipt["caseId"] == case_id
             and re.fullmatch(r"[a-f0-9]{64}", receipt["key"]),
             "Reused native receipt does not identify the selected case")
     original_reports = Path(receipt["originalReports"]).resolve(strict=True)
@@ -249,7 +249,8 @@ def resolve_native_runtime_evidence(row, reports_root, run_root):
         path = Path(record["path"])
         require(not path.is_symlink() and path.resolve().is_relative_to(original_run)
                 and sha(path) == record["sha256"], f"Reused evidence changed: {path}")
-    for task in ("runServer", "runGameTestServer", "runClient", "runClientWorld"):
+    for task in ("runServer", "runGameTestServer", "runClient", "runClientWorld",
+                 "runServer.game", "runGameTestServer.game", "runClient.game", "runClientWorld.game"):
         log = original_reports / f"{case_id}-{task}.log"
         require(Path(evidence[task]["path"]).resolve() == log
                 and sha(reports_root / log.name) == evidence[task]["sha256"],
@@ -720,7 +721,7 @@ def main():
     for key in ("strict", "strictRuntime", "handsOff", "compile", "runServer",
                 "runGameTestServer", "runClient", "runClientWorld", "logClean", "keepWork"):
         require(options[key] is True, f"Required strict option disabled: {key}")
-    require(options.get("runtimeWarningPolicy") == "verified-upstream-and-vanilla.v2",
+    require(options.get("runtimeWarningPolicy") == "strict-functional.v3",
             "Runtime log audit predates the functional warning policy")
     require(options["updateReadme"] is False, "Final run must not update README")
     require(options["requestedCases"] == expected, "Requested case order differs")

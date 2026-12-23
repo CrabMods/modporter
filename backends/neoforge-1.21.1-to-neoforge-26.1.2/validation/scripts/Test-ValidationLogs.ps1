@@ -2659,6 +2659,41 @@ if ($Lane -eq 'gametest' -and $null -ne $expectedUpstream -and $null -ne $native
     $findings = $unmatched
 }
 
+# Origin checks above explain each diagnostic. Only narrowly identified platform
+# notices survive the final decision, including after GameTest and control matching.
+$notices = [Collections.Generic.List[object]]::new()
+foreach ($row in $allowed) {
+    $id = [string]$row.conditionId
+    $text = [string]$row.text
+    $event = Get-LogEventParts $text $true
+    $notice = $false
+    if ($null -ne $event -and $event.level -ceq 'WARN') {
+        if ($id -ceq 'vanilla-server-overload-warning') {
+            $notice = $event.thread -ceq 'Server thread' -and
+                $event.logger -cin @('minecraft/MinecraftServer', 'net.minecraft.server.MinecraftServer/') -and
+                $event.message -cmatch "^Can't keep up! Is the server overloaded\? Running \d+ms or \d+ ticks behind$"
+        } elseif ($id -cmatch '^vanilla-2612-command-ambiguity-(?:[1-9]|10)$') {
+            $notice = $event.logger -ceq 'minecraft/Commands' -and $event.thread -cin @('main','Server thread','Render thread')
+        } elseif ($id -cmatch '^vanilla-2612-client-diagnostic-1[123]$') {
+            $notice = $Lane -ceq 'client' -and $event.thread -ceq 'Render thread'
+        } elseif ($id.StartsWith('vanilla-empty-sound:minecraft:', [StringComparison]::Ordinal)) {
+            $notice = $row.evidence.kind -ceq 'vanilla-empty-sound' -and $event.thread -ceq 'Render thread'
+        }
+    }
+    if ($notice) {
+        $notices.Add($row)
+    } else {
+        $findings.Add([ordered]@{
+            line = $row.line
+            severity = if ($null -ne $event -and $event.level -cin @('ERROR','FATAL')) { 'fatal' } else { 'warning' }
+            text = $text
+            origin = $row
+            refusedBecause = @('Attribution cannot waive a functional diagnostic')
+        })
+    }
+}
+$allowed = $notices
+
 $audit = [ordered]@{
     schemaVersion = 1
     lane = $Lane
@@ -2683,7 +2718,7 @@ $audit = [ordered]@{
     } else {
         $null
     }
-    runtimeWarningPolicy = 'verified-upstream-and-vanilla.v2'
+    runtimeWarningPolicy = 'strict-functional.v3'
     clientDependencyControl = $clientDependencyControl
     findingCount = $findings.Count
     allowedConditionCount = $allowed.Count

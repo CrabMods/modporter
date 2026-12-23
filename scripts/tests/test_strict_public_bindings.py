@@ -20,14 +20,15 @@ class StrictPublicBindingsTest(unittest.TestCase):
             prior_output = prior / "tmp/work/example"
             for path in (prior_reports, current_reports, prior_output):
                 path.mkdir(parents=True)
-            receipt = {"schema": "modporter.legacy-benchmark-runtime.v2", "key": "1" * 64,
+            receipt = {"schema": "modporter.legacy-benchmark-runtime.v3", "key": "1" * 64,
                        "caseId": "example", "originalReports": str(prior_reports),
                        "originalOutput": str(prior_output), "evidence": {}}
             for role in ("gameTestFixture", "gameTestInit", "gameTestWorld", "gameTestLauncher"):
                 path = prior_output / role
                 path.write_text(role, encoding="utf-8")
                 receipt["evidence"][role] = {"path": str(path), "sha256": sha(path)}
-            for lane in ("runServer", "runGameTestServer", "runClient", "runClientWorld"):
+            for lane in ("runServer", "runGameTestServer", "runClient", "runClientWorld",
+                         "runServer.game", "runGameTestServer.game", "runClient.game", "runClientWorld.game"):
                 name = f"example-{lane}.log"
                 log = prior_reports / name
                 log.write_bytes(lane.encode("ascii"))

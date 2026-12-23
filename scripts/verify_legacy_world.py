@@ -51,6 +51,7 @@ def verify_placement_events(data, observations):
 
 
 def check(runtime, source, candidate, probe, namespace, gate, manifest=None, controls=None):
+    from strict_runtime_diagnostics import forge_findings
     client = json.loads((runtime.parent / "result.json").read_bytes())[runtime.name]
     require(all(client.get(k) is True for k in ("processPassed", "loaded", "worldReady", "nativeInventory", "saved"))
             and isinstance(client.get("failures"), list), "Incomplete native client run")
@@ -60,8 +61,7 @@ def check(runtime, source, candidate, probe, namespace, gate, manifest=None, con
         require(controls["expected"].get("controlTarget"), "A separate zero-item native control is required")
         audit = verify(runtime, candidate, Path(controls["dependencyControl"]), Path(controls["sourceControl"]),
                        Path(controls["targetServer"]), controls["expected"], client["failures"])
-    else:
-        require(not client["failures"], "Unverified native client failures")
+    require(not client["failures"], "Functional native client failures remain")
     sha = digest(candidate)
     require(client["artifactSha256"] == sha, "Candidate differs from client run")
     installed = [digest(j) for j in (runtime / "mods").rglob("*.jar")]
@@ -83,7 +83,8 @@ def check(runtime, source, candidate, probe, namespace, gate, manifest=None, con
         require("MODPORTER189_CLIENT_TARGET_OK " + namespace + " " + sha in data, "Missing loaded artifact identity")
         require("MODPORTER189_CLIENT_FAIL" not in data, "Probe failed after reporting progress")
         require("Exception in thread" not in data, "Uncaught runtime exception including shutdown")
-        require(not re.search(r"/(?:FATAL|SEVERE)\]", data), "Fatal runtime error")
+        findings = list(forge_findings(data, log.name))
+        require(not findings, " | ".join(findings[:5]))
         verify_placement_events(data, content["observations"])
         hits = {}
         for match in re.finditer(r"MODPORTER189_NATIVE_INPUT (\S+) (\w+) hit=(\w+)", data):

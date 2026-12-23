@@ -224,10 +224,13 @@ def verify(runtime, candidate, control, original, servers, expected, failures):
     baseline = records(control_log, control)
     client_log = runtime / "logs/latest.log"
     actual = records(client_log, runtime)
+    from strict_runtime_diagnostics import forge_findings
     phases = [servers / ("windows-" + phase + ".log") for phase in ("fresh", "reopen")]
     for file in phases:
         pin(file, file.name)
         data = file.read_text(encoding="utf8")
+        findings = list(forge_findings(data, file.name))
+        require(not findings, " | ".join(findings[:5]))
         require("Done (" in data and "Saving chunks for level" in data and "Stopping server" in data,
                 "Unfinished dedicated server")
     # FML's dedicated log contains a logger field omitted in the ordinary client log.

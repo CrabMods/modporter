@@ -703,7 +703,6 @@
         val lines = (decoded as StrictUtf8RuntimeLog.DecodeResult.Success).text.lines()
         val findings = mutableListOf<String>()
         val allowedIssues = mutableListOf<String>()
-        val inheritedLines = mutableMapOf<Int, String>()
         val flywheelJarJarEvidence =
             if (failOnWarnings) projectDir?.let { FlywheelJarJarRuntimeEvidence.audit(it, lines) }
             else null
@@ -717,7 +716,7 @@
         }
         var clientShutdownStarted = false
         lines.forEachIndexed { index, line ->
-            if (line.contains("[minecraft/Minecraft]: Stopping!")) {
+            if (line.matches(Regex("""\[\d{2}:\d{2}:\d{2}] \[Render thread/INFO] \[minecraft/Minecraft]: Stopping!"""))) {
                 clientShutdownStarted = true
             }
             if (isAllowedRuntimeLogNoise(lines, index, clientShutdownStarted)) return@forEachIndexed
@@ -731,25 +730,26 @@
                         !resourceDefinesSoundEvent(inputSourceDir, "minecraft", sound)
                 }
                 val issue = knownVanillaSound?.let {
-                    RuntimeLogIssue("pinned 1.21.1 vanilla asset omission (minecraft:$it)")
+                    RuntimeLogIssue("pinned 1.21.1 vanilla asset omission (minecraft:$it)", environmentNotice = true)
                 } ?: LegacyUpstreamRefmapEvidence.configName(trimmed)
                     ?.takeIf { warning && !fatal && projectDir != null && inputSourceDir != null }
                     ?.let { refmapProofs[it]?.let { detail -> RuntimeLogIssue(detail) } }
                     ?: flywheelJarJarEvidence?.allowedIssueAt(index)
                     ?.let { RuntimeLogIssue(it) }
                     ?: classifyRuntimeLogIssue(lines, index, evidenceCache)
-                if (issue != null) {
-                    if (issue.inherited) inheritedLines[index + 1] = issue.detail
+                // Provenance is retained for diagnosis. It cannot turn a functional defect into a pass.
+                if (issue != null && issue.environmentNotice) {
                     allowedIssues.add("line ${index + 1}: ${issue.detail}")
                     return@forEachIndexed
                 }
                 val kind = if (fatal) "fatal" else "warning"
                 val excerpt = if (trimmed.length <= 240) trimmed else trimmed.take(119) + "..." + trimmed.takeLast(118)
-                findings.add("$kind line ${index + 1}: $excerpt")
+                val origin = issue?.let { " (origin: ${it.detail})" }.orEmpty()
+                findings.add("$kind line ${index + 1}: $excerpt$origin")
             }
         }
 
-        return RuntimeLogAudit(findings, summarizeAllowedRuntimeIssues(allowedIssues), inheritedLines)
+        return RuntimeLogAudit(findings, summarizeAllowedRuntimeIssues(allowedIssues))
     }
 
     private fun summarizeAllowedRuntimeIssues(allowedIssues: List<String>): List<String> {
@@ -803,15 +803,13 @@
     private fun isAllowedRuntimeLogNoise(lines: List<String>, index: Int, clientShutdownStarted: Boolean): Boolean {
         val line = lines[index]
         val vanillaCommandText = line.replaceFirst(vanillaCommandWarningPrefix, "")
-        return vanillaCommandText in knownVanillaCommandAmbiguities ||
-            allowedRuntimeLogFragments.any { line.contains(it) } ||
-            clientShutdownStarted && line.contains("[mojang/OpenAlUtil]: Stop: Invalid name parameter.") ||
-            clientShutdownStarted &&
-            line.contains("[minecraft/Connection]: Exception caught in connection") &&
-            lines.getOrNull(index + 1)?.contains("java.nio.channels.ClosedChannelException") == true
+        if (vanillaCommandText != line && vanillaCommandText in knownVanillaCommandAmbiguities) return true
+        if (profileLookup.matches(line) && lines.getOrNull(index + 1)?.let(profileTimeout::matches) == true) return true
+        return clientShutdownStarted && (shutdownAudio.matches(line) ||
+            shutdownChannel.matches(line) && lines.getOrNull(index + 1) == "java.nio.channels.ClosedChannelException: null")
     }
 
-    private data class RuntimeLogIssue(val detail: String, val inherited: Boolean = true)
+    private data class RuntimeLogIssue(val detail: String, val environmentNotice: Boolean = false)
 
     private fun classifyRuntimeLogIssue(
         lines: List<String>,
@@ -819,7 +817,7 @@
         evidenceCache: RuntimeLogEvidenceCache
     ): RuntimeLogIssue? {
         mojangPublicKeyNetworkTimeoutEvidence(lines, index)?.let {
-            return RuntimeLogIssue("external Mojang public-key lookup network timeout ($it)", inherited = false)
+            return RuntimeLogIssue("external Mojang public-key lookup network timeout ($it)", environmentNotice = true)
         }
         externalDependencyMissingMixinEvidence(lines, index, evidenceCache)?.let {
             return RuntimeLogIssue("external dependency optional mixin target warning ($it)")
@@ -870,16 +868,16 @@
             return RuntimeLogIssue("source-inherited malformed loot-table entry ($it)")
         }
         sourceInheritedSlowDeferredWorkEvidence(lines[index], evidenceCache)?.let {
-            return RuntimeLogIssue("source-inherited slow deferred work warning ($it)")
+            return RuntimeLogIssue("source-inherited slow deferred work warning ($it)", environmentNotice = true)
         }
         externalModSlowDeferredWorkNotice(lines, index, evidenceCache)?.let {
-            return RuntimeLogIssue("host load-time notice, not a mod logic finding ($it)", inherited = false)
+            return RuntimeLogIssue("host load-time notice, not a mod logic finding ($it)", environmentNotice = true)
         }
-        sourceInheritedGameTestServerLagEvidence(lines, index, evidenceCache)?.let {
-            return RuntimeLogIssue("source-inherited GameTest server lag warning ($it)")
+        sourceInheritedGameTestServerLagEvidence(lines, index, evidenceCache)?.takeIf { hostSchedulingServerLagNotice(lines[index]) != null }?.let {
+            return RuntimeLogIssue("source-inherited GameTest server lag warning ($it)", environmentNotice = true)
         }
         hostSchedulingServerLagNotice(lines[index])?.let {
-            return RuntimeLogIssue("host scheduling notice, not a mod logic finding ($it)", inherited = false)
+            return RuntimeLogIssue("host scheduling notice, not a mod logic finding ($it)", environmentNotice = true)
         }
         if (lines[index].substringAfter("[Render thread/WARN] [minecraft/ShaderInstance]: ", "") ==
             vanillaEmissiveSamplerNotice && evidenceCache.vanillaEmissiveShaderEvidence
@@ -896,7 +894,7 @@
 
     private fun mojangPublicKeyNetworkTimeoutEvidence(lines: List<String>, index: Int): String? {
         val line = lines[index]
-        if (!line.contains("[mojang/YggdrasilServicesKeyInfo]: Failed to request yggdrasil public key")) return null
+        if (!Regex("""^\[\d{2}:\d{2}:\d{2}] \[Yggdrasil Key Fetcher/ERROR] \[mojang/YggdrasilServicesKeyInfo]: Failed to request yggdrasil public key$""").matches(line)) return null
         val evidenceWindow = lines.drop(index).take(32).joinToString("\n")
         val endpoint = "https://api.minecraftservices.com/publickeys"
         if (!evidenceWindow.contains(endpoint)) return null

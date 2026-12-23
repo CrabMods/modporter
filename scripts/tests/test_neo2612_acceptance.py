@@ -1387,9 +1387,6 @@ class CreativeGuiAndGeneratedExcludeTests(unittest.TestCase):
             originalSourceVerified=True, originalSource=dict(noItemRegistrations=False),
             expectedContentManifest=dict(noItemRegistrations=False)
         )), encoding="utf-8")
-        (client / "log-audit.json").write_text(json.dumps(dict(
-            passed=True, findingCount=0, runtimeWarningPolicy="verified-upstream-and-vanilla.v2"
-        )), encoding="utf-8")
         harness = dict(
             sessionId="s1", allScenariosPassed=True, failedCount=0, cleanupFailureCount=0,
             processStartCount=1, worldLoadCount=1,
@@ -1408,6 +1405,10 @@ class CreativeGuiAndGeneratedExcludeTests(unittest.TestCase):
         )
         artifacts = {"harnessReceipt": {"path": str(client / "harness.json")}}
         attach(client, client / "candidate.jar", artifacts, harness)
+        (client / "log-audit.json").write_text(json.dumps(dict(
+            passed=True, lane="client", findingCount=0, findings=[], runtimeWarningPolicy="strict-functional.v3",
+            allowedConditions=[], allowedConditionCount=0, logSha256=artifacts["runtimeLog"]["sha256"],
+            gameLog=artifacts["gameLog"])), encoding="utf-8")
         jar_sha = harness["target"]["jarSha256"]
         (client / "runtime-session.json").write_text(json.dumps(dict(
             passed=True, runtimeExitValidated=True, harnessValidated=True, exitCode=0,

@@ -454,7 +454,9 @@
                     repoRoot, case.id, inputProject, prepared.sourceLabel, outputDir, modDir,
                     clientSmokeWorldFixture.path, reportsDir, options, requestedRuns
                 )
-                val cached = runtimeCache?.lookup(reportsDir, case.id)
+                val cached = runtimeCache?.lookup(reportsDir, case.id) { log ->
+                    auditRuntimeLog(log, options.logClean, outputDir, prepared.path).findings.isEmpty()
+                }
                 if (cached != null) {
                     println("Reused sealed 1.21.1 runtime receipts for ${case.id}")
                     return BenchmarkOutcome(
@@ -782,7 +784,7 @@
             val cacheRoot = privateManifest?.let { Path.of(it).toRealPath().parent.resolve("strict-case-cache") }
                 ?: repo.resolve("build/strict-case-cache/legacy")
             val immutableFiles = classpathHashes.filterKeys { Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS) }
-            LegacyBenchmarkReceiptCache.open(cacheRoot, LegacyBenchmarkReceiptCache.digest(keyParts), requestedRuns) {
+            LegacyBenchmarkReceiptCache.open(cacheRoot, LegacyBenchmarkReceiptCache.digest(keyParts), requestedRuns, options.logClean) {
                 LegacyBenchmarkReceiptCache.harnessHashes(harness) == harnessHashes &&
                 immutableFiles.all { (path, expected) -> hash(path) == expected } &&
                     immutableRoots.all { (root, expected) -> treeHash(root, if (root == world) emptySet() else scratch) == expected }

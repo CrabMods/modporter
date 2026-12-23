@@ -9,6 +9,7 @@ import struct
 import zlib
 
 from strict_artifacts import runtime_payload
+from strict_runtime_diagnostics import forge_findings
 
 
 def require(cond: bool, message: str) -> None:
@@ -68,6 +69,8 @@ def verify_non_uniform_png(png_path: Path) -> dict[str, int]:
 def verify_log_clean(log_path: Path, role_label: str) -> str:
     require(log_path.is_file(), f"Missing log for {role_label}: {log_path}")
     text = log_path.read_text(encoding="utf-8-sig", errors="replace")
+    findings = list(forge_findings(text, role_label))
+    require(not findings, " | ".join(findings))
     for bad in ("Exception in thread", "Encountered an exception while initializing", "FML has detected a mod loading error", "[FATAL]"):
         require(bad not in text, f"Runtime error marker '{bad}' found in {role_label} log: {log_path}")
     return text

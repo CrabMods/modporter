@@ -91,7 +91,7 @@ internal object LegacyDimensionVisits {
 
     fun recordOrigins(log: Path, evidence: Map<Int, String>) {
         val lines = evidence.mapKeys { it.key.toString() } + mapOf(
-            "policy" to "verified-upstream-and-vanilla.v2", "sha256" to LegacyBenchmarkReceiptCache.hash(log)
+            "policy" to "strict-functional.v3", "sha256" to LegacyBenchmarkReceiptCache.hash(log)
         )
         java.nio.file.Files.writeString(origins(log), Json.encodeToString(lines), java.nio.file.StandardOpenOption.CREATE_NEW)
     }

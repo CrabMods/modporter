@@ -49,6 +49,15 @@
 - Follow [the release and cache procedure](docs/BENCHMARKING.md#release-scope-and-evidence-reuse).
   Keep SDKs, upstream binaries, machine paths and raw game evidence private.
 
+## Strict diagnostics
+
+Follow [Strict runtime diagnostics](docs/BENCHMARKING.md#strict-runtime-diagnostics-for-every-migration-route)
+for new runs, cached receipts and release checks. Keep upstream and dependency
+attribution separate from the pass decision. Functional warnings and errors
+block Strict even when reproduced upstream. Test the reader with a failing
+control before declaring success. Report unsupported cases and missing
+evidence separately.
+
 ## Strict integration dependencies
 
 - When a required integration has no verified target-version artifact, add the

@@ -14,6 +14,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 from strict_artifacts import runtime_payload
+from strict_runtime_diagnostics import FORGE_LOGS, forge_findings, forge_log_records
 
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
@@ -74,6 +75,7 @@ def _check_log_clean(log_path: Path, label: str, errors: list[str], target_names
         errors.append(f"Missing {label}: {log_path}")
         return
     text = log_path.read_text(encoding="utf-8", errors="replace")
+    errors.extend(forge_findings(text, label))
     datapack_pats = [
         re.compile(rf"(?:Parsing error loading recipe|Couldn't parse loot table|Couldn't parse loot modifier|Parsing error loading.*?) {re.escape(ns)}:")
         for ns in (target_namespaces or [])
@@ -216,9 +218,17 @@ def verify_run(
             errors.append(f"Invalid or tiny PNG screenshot at {shot_path} ({len(data)} bytes)")
 
     # 5. Clean logs
-    _check_log_clean(Path(manifest.get("serverInitialLog", "")), "server-initial.log", errors, target_namespaces)
-    _check_log_clean(Path(manifest.get("clientLog", "")), "client.log", errors, target_namespaces)
-    _check_log_clean(Path(manifest.get("serverReopenLog", "")), "server-reopen.log", errors, target_namespaces)
+    try:
+        records = forge_log_records(run_dir)
+        for key, value in records.items():
+            if manifest.get(key) != value:
+                errors.append(f"Missing or changed log binding: {key}")
+    except (OSError, ValueError) as exc:
+        errors.append(str(exc))
+    for name in FORGE_LOGS.values():
+        log = run_dir / name
+        if log.is_file() and not log.is_symlink():
+            _check_log_clean(log, name, errors, target_namespaces)
 
     return len(errors) == 0, errors
 

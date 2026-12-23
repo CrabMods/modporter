@@ -11,10 +11,11 @@ import re
 import sys
 from zipfile import ZipFile, BadZipFile
 
+from strict_runtime_diagnostics import POLICY
+
 INDEX = "1fc31868f35985e6b7a5f871ccc203b51d3a106e4b6ade07a36438665277ca44"
 OBJECT = "d4bdfba22b31906e9aded146b5e71ac4e16740b1"
 SOUNDS = "d27357984ac6704ace0509c4bbad034d2fab91ee762d55fe5f3db7851dc0d607"
-POLICY = "verified-upstream-and-vanilla.v2"
 RULE = "modporter.vanilla-empty-sound.v1"
 ASSET = "assets/minecraft/sounds.json"
 PREFIX = r"^\[[^\[\]]*\d{2}:\d{2}:\d{2}(?:\.\d+)?\] \[Render thread/WARN\] \["

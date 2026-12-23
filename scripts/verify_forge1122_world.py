@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import uuid
 import zipfile
+from strict_runtime_diagnostics import forge_findings
 
 ACTION = "[ModPorterServerPlacement] "
 ID = re.compile(r"[a-z0-9_.-]+:[a-z0-9_./-]+")
@@ -375,6 +376,13 @@ def validate_dependency_inherited_asset_diagnostics(raw, namespace, candidate, r
 
 
 def verify_client_log_alarms(text, namespace, candidate_name, inherited=None, dep_inherited=None):
+    attribution = classify_client_log_alarms(text, namespace, candidate_name, inherited, dep_inherited)
+    diagnostics = list(forge_findings(text, "client"))
+    require(not diagnostics and not attribution,
+            f"Functional client diagnostics: {diagnostics[:3]} (origin: {attribution})")
+
+
+def classify_client_log_alarms(text, namespace, candidate_name, inherited=None, dep_inherited=None):
     """Fail immediately on any in-world error or any unverified pre-world error/warning."""
     lines = text.splitlines()
     boot_idx = None
@@ -634,6 +642,7 @@ def validate(key, sample, native_client, sneak_placed=None, support_blocks=None,
 
 def _server(path, namespace, pin, session, allow_empty_blocks=False, sneak_placed=None, support_blocks=None, block_item_nbt=None, unplaceable_blocks=None):
     content = Path(path).read_text(encoding="utf-8-sig",errors="strict")
+    require(not any(forge_findings(content, "server")), "Server logged a runtime diagnostic")
     require("[ModPorterContent]" not in content and not ALARM.search(content), "Server claimed client evidence or logged an error")
     checks = {}
     inventory = None

@@ -325,9 +325,7 @@
         line: String,
         evidenceCache: RuntimeLogEvidenceCache
     ): String? {
-        val match = Regex("""Mod '([a-z0-9_.-]+)' took ([0-9.]+) s to run a deferred task""")
-            .find(line)
-            ?: return null
+        val match = neoForgeDeferredWorkDurationNotice.matchEntire(line) ?: return null
         val modId = match.groupValues[1]
         val seconds = match.groupValues[2]
         val project = evidenceCache.projectDir ?: return null
@@ -342,7 +340,7 @@
                 if (converted.calls.size >= 3 && converted.calls == source.calls) {
                     val renderedCalls = converted.calls.sorted().take(6).joinToString(", ")
                     return "input and converted sources retain identical common setup enqueueWork call fingerprint(s) " +
-                        "[$renderedCalls] for mod '$modId' (${seconds}s)"
+                        "[$renderedCalls] for mod '$modId' ($seconds)"
                 }
             }
         }
@@ -521,8 +519,8 @@
     }
 
     private val neoForgeDeferredWorkDurationNotice = Regex(
-        """^\[[^\]]+] \[[^\]]+/WARN] \[ne\.ne\.fm\.DeferredWorkQueue/LOADING]: """ +
-            """Mod '([a-z0-9_.-]+)' took ([0-9.]+ \S+) to run a deferred task\.$"""
+        """^\[[^\]]+] \[(?:Render thread|Server thread|main)/WARN] \[ne\.ne\.fm\.DeferredWorkQueue/LOADING]: """ +
+            """Mod '([a-z0-9_.-]+)' took (\d+(?:\.\d+)? (?:ms|s)) to run a deferred task\.$"""
     )
 
     /**

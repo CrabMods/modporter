@@ -10,6 +10,8 @@ import subprocess
 import tempfile
 import zipfile
 from strict_artifacts import runtime_payload
+import vanilla_sound_evidence
+import strict_runtime_diagnostics as diagnostics
 
 import verify_dimension_gate as dimensions
 from verify_neo2612_acceptance import inherited_excluded_build_tasks, module_directory, verify_lane, verify_records
@@ -22,7 +24,7 @@ LIBRARY = "modporter.neo2612-library-gate.v1"
 NATIVE_LANE = "modporter.neo2612-native-lane-cache.v1"
 LANES = {"server", "gametest", "client"}
 SOURCE_SCRATCH = {".git", ".gradle", ".modporter", ".minecraft-mod-testing", "build", "__pycache__"}
-NATIVE_EVIDENCE = {"gameLog", "harnessReceipt", "runtimeSessionReceipt", "logAuditReceipt", "harnessSourceManifest"}
+NATIVE_EVIDENCE = {"runtimeLog", "gameLog", "harnessReceipt", "runtimeSessionReceipt", "logAuditReceipt", "harnessSourceManifest"}
 
 
 def read(path):
@@ -121,7 +123,10 @@ def fingerprint(scope):
     dependencies = scope["runtimeDependencies"]
     if not isinstance(dependencies, dict):
         raise ValueError("Runtime dependency roles must be explicit")
+    result["diagnosticReader"] = file_sha(Path(diagnostics.__file__))
     result["runtimeDependencies"] = {role: file_sha(jar) for role, jar in dependencies.items()}
+    # The cache serializer sorts object keys. Bind the classpath order independently.
+    result["orderedRuntimePins"] = list(result["runtimeDependencies"].values())
     if "runtimeClasspaths" in scope:
         runtime = read(scope["runtimeClasspaths"])
         @cache
@@ -257,6 +262,10 @@ def check_native_lane(scope, name, lane, candidate_hash):
     for record in evidence.values():
         if record is not None:
             check_artifact(record)
+    audit = read(evidence["logAuditReceipt"]["path"])
+    diagnostics.verify_native_diagnostics(audit, name, evidence)
+    vanilla_sound_evidence.verify_audit(audit, read(evidence["harnessReceipt"]["path"]),
+                                        Path(evidence["logAuditReceipt"]["path"]).parent)
     staging = read(evidence["stagingReceipt"]["path"])
     if (staging["targetJarSha256"] != candidate_hash or staging["lane"] != name
             or staging["targetModId"] != scope["case"]):
@@ -269,8 +278,8 @@ def check_native_lane(scope, name, lane, candidate_hash):
 
 
 def check_runtime_pins(scope, lane):
-    observed = {item["sha256"] for item in lane["pinnedRuntimeDependencies"]}
-    if observed != set(scope["runtimeDependencies"].values()):
+    observed = [item["sha256"] for item in lane["pinnedRuntimeDependencies"]]
+    if observed != scope["orderedRuntimePins"]:
         raise ValueError("Acceptance and strict scope have different runtime dependencies")
 
 

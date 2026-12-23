@@ -23,6 +23,7 @@ internal class LegacyBenchmarkReceiptCache private constructor(
     private val channel: FileChannel,
     private val lock: FileLock,
     private val requestedTasks: Set<String>,
+    private val includeGameLogs: Boolean,
     private val scopeStillValid: () -> Boolean
 ) : AutoCloseable {
     @Serializable
@@ -52,15 +53,18 @@ internal class LegacyBenchmarkReceiptCache private constructor(
     @Serializable
     private data class WorldReceipt(val world: String, val worldSha256: String, val serverLog: Artifact)
 
-    fun lookup(reports: Path, caseId: String): Verdict? = runCatching {
+    private val logRoles = requestedTasks.flatMap { if (includeGameLogs) listOf(it, "$it.game") else listOf(it) }
+
+    fun lookup(reports: Path, caseId: String, verifyLog: (Path) -> Boolean): Verdict? = runCatching {
         if (!Files.isRegularFile(record, NOFOLLOW_LINKS)) return null
         require(scopeStillValid()) { "Runtime inputs changed while waiting for the cache" }
         val prior = Json.decodeFromString<Receipt>(Files.readString(record))
         require(prior.schema == schema && prior.key == key && prior.caseId == caseId)
-        require(prior.evidence.keys.containsAll(requestedTasks))
+        require(prior.evidence.keys.containsAll(logRoles))
         for (artifact in prior.evidence.values) require(hash(Path.of(artifact.path)) == artifact.sha256)
         require(pass(prior.verdict, requestedTasks))
-        for (task in requestedTasks) {
+        require(logRoles.all { verifyLog(Path.of(prior.evidence.getValue(it).path)) })
+        for (task in logRoles) {
             val file = Path.of(prior.evidence.getValue(task).path)
             Files.copy(file, reports.resolve("$caseId-$task.log"))
         }
@@ -80,7 +84,7 @@ internal class LegacyBenchmarkReceiptCache private constructor(
             require(expected == null || digest == expected)
             evidence[name] = Artifact(path.toAbsolutePath().toString(), digest)
         }
-        for (task in requestedTasks) add(task, reports.resolve("$caseId-$task.log"))
+        for (task in logRoles) add(task, reports.resolve("$caseId-$task.log"))
         val origins = LegacyDimensionVisits.origins(reports.resolve("$caseId-runClientWorld.log"))
         if ("runClientWorld" in requestedTasks && Files.isRegularFile(origins, NOFOLLOW_LINKS)) add("worldOrigins", origins)
         fun addRecorded(name: String, path: String?, digest: String?) {
@@ -128,7 +132,7 @@ internal class LegacyBenchmarkReceiptCache private constructor(
     }
 
     companion object {
-        private const val schema = "modporter.legacy-benchmark-runtime.v2"
+        private const val schema = "modporter.legacy-benchmark-runtime.v3"
         private val tasks = listOf("runServer", "runGameTestServer", "runClient", "runClientWorld")
 
         private fun pass(verdict: Verdict, requested: Set<String>): Boolean {
@@ -140,14 +144,15 @@ internal class LegacyBenchmarkReceiptCache private constructor(
                 verdict.capability.state != "FAILED"
         }
 
-        fun open(directory: Path, key: String, requested: Set<String> = tasks.toSet(), scopeStillValid: () -> Boolean): LegacyBenchmarkReceiptCache {
+        fun open(directory: Path, key: String, requested: Set<String> = tasks.toSet(), includeGameLogs: Boolean = true,
+                 scopeStillValid: () -> Boolean): LegacyBenchmarkReceiptCache {
             require(key.matches(Regex("[a-f0-9]{64}")))
             require(requested.isNotEmpty() && tasks.containsAll(requested))
             Files.createDirectories(directory)
             val channel = FileChannel.open(directory.resolve("$key.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE)
             try {
                 val lock = channel.lock()
-                return LegacyBenchmarkReceiptCache(directory.resolve("$key.json"), key, channel, lock, requested, scopeStillValid)
+                return LegacyBenchmarkReceiptCache(directory.resolve("$key.json"), key, channel, lock, requested, includeGameLogs, scopeStillValid)
             } catch (failure: Exception) {
                 channel.close()
                 throw failure

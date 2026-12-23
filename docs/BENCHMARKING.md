@@ -366,8 +366,33 @@ If the client reaches startup readiness but the integrated-server/world-load mar
 `MODPORTER_BENCHMARK_PROGRESS_GRACE_SECONDS` bounds the wait, terminates the process tree, and reports
 the missing world-load markers as a failure.
 
-With `MODPORTER_BENCHMARK_LOG_CLEAN=true`, new or unverified diagnostics fail
-strict acceptance. The `verified-upstream-and-vanilla.v2` audit records pre-existing
+### Strict runtime diagnostics for every migration route
+
+Apply this rule to every loader, direction and hop, including dependency
+ports, GameTest, client, dedicated server, reload and world checks. A functional
+WARN, ERROR or FATAL blocks Strict. A matching upstream resource, dependency,
+baseline, loader or vanilla log establishes origin only. Keep that evidence
+with the failure. A missing model, texture, sound, registration, recipe,
+loot table, translation or required integration remains a defect even if
+the original has the same problem. Never remove content to obtain a pass.
+
+Inspect complete console and game logs separately, including the original
+client log before reload. Unknown diagnostics fail closed. Only narrowly
+verified non-functional environment notices may pass. Match the actual
+level, thread, logger and whole message. A host overload notice must have
+the exact vanilla form documented below. Appended text, a different logger
+or a functional message on the same line invalidates that exception.
+
+Before reporting a pass, demonstrate that an inherited functional error,
+a game-log-only warning and an altered host notice all fail, and that the
+exact host notice still passes. Recheck old receipts with the current
+reader, including raw log digests, actual ordered runtime dependencies,
+environment, candidate payload and required observations. A stale pass or
+missing evidence cannot be reused. Only repeat affected or missing checks.
+Report native upstream input, actual previous-hop output and round trips
+separately when applicable. Keep raw evidence private.
+
+With `MODPORTER_BENCHMARK_LOG_CLEAN=true`, the audit records pre-existing
 diagnostics separately. Evidence must match the exact occurrence and its source,
 such as the original resources, a matching baseline log with identical content,
 or the pinned game assets. A namespace or a matching substring alone cannot
@@ -379,8 +404,9 @@ one matching warning in the same single-test batch. The full logger, server
 thread, message and all result values must agree. Only an unsigned time ID
 with a literal prefix in the identical test method can vary. The audit keeps
 both log locations, the source digests and the successful native test report.
-The final verifier reads that evidence again. A failed or skipped test cannot
-use this exception.
+The final verifier reads that evidence again. A failed or skipped test blocks
+acceptance. An exact match identifies the source of a diagnostic without
+excusing a functional failure.
 
 For an external client dependency diagnostic, run the same pinned dependencies
 with a different zero-item target in an isolated client session. Set
@@ -391,9 +417,10 @@ world fixture. Only recognized pre-world diagnostics that match in both the
 console and game logs of both runs with identical occurrence counts qualify.
 The control can supply origin evidence even when its log audit failed. It never
 counts as profile acceptance. Unset the variable for unrelated profiles.
-The strict gates judge the converted mod's logic, not the host's speed: vanilla's server overload
+
+The audit records the vanilla server overload
 notice (`Can't keep up! Is the server overloaded? Running Nms or N ticks behind`, logged by
-`MinecraftServer` on the server thread) is recorded in the audit's allowed issues as a host scheduling
+`MinecraftServer` on the server thread) as a host scheduling
 notice and does not fail a gate. The same wording from any other logger, level or thread is still a
 finding. NeoForge's `Mod 'x' took N s to run a deferred task` notice is treated the same way when
 `x` is not the converted mod and is evidenced as an external dependency (a loaded runtime mod or an
@@ -410,9 +437,8 @@ An unsupported adapter or an old receipt missing either check cannot count as a 
 
 * Visit every non-vanilla server dimension with the client player. Wait for active chunks
   and server ticks, satisfy the encounters in `strict-dimensions.json`, and return to the
-  overworld. A warning or error during the visit fails the run unless its
-  exact occurrence has verified upstream or vanilla evidence. A host scheduling
-  notice alone does not establish that a warning is present in vanilla.
+  overworld. A warning or error during the visit fails the run unless it is a
+  verified non-functional environment notice under the same policy.
 * Enumerate the target namespace at runtime, including entries absent from creative tabs.
   Place each block item through native use and check its state on both sides. For each
   remaining item, verify a grounded drop and the actual main-hand stack. Dispatch attack

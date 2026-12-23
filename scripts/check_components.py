@@ -180,6 +180,15 @@ def main():
     subprocess.run([sys.executable, "-B", "scripts/rules.py", "check"], check=True)
     for pattern in selected["python"]:
         subprocess.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "scripts/tests", "-p", pattern], check=True)
+    route = "neoforge-1.21.1-to-neoforge-26.1.2"
+    if route in native_routes(selected):
+        # These tests exercise the PowerShell producer, separate from the Python receipt readers.
+        directory = Path("backends") / route / "validation/scripts/tests"
+        for pattern in ("test_runtime_log_conditions.py", "test_missing_texture_audit.py",
+                        "test_native_gametest_audit.py"):
+            components.require((directory / pattern).is_file(), f"Missing diagnostic controls: {pattern}")
+            subprocess.run([sys.executable, "-B", "-m", "unittest", "discover",
+                            "-s", str(directory), "-p", pattern], check=True)
     if selected["tasks"]:
         cmd = ["build"] if selected["full"] else ["gradle"]
         for task in selected["tasks"]:

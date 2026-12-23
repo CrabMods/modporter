@@ -552,7 +552,7 @@
         )
 
         private val runtimeFatalPatterns = listOf(
-            Regex("""\[[^\]]*/(?:ERROR|FATAL)]"""),
+            Regex("""(?:\[(?:[^\]]*/)?(?:ERROR|FATAL|SEVERE)]|^(?:ERROR|FATAL|SEVERE)\b)"""),
             Regex("""---- Minecraft Crash Report ----"""),
             Regex("""Crash report saved"""),
             Regex("""Failed to start the minecraft server"""),
@@ -568,7 +568,7 @@
         )
 
         private val runtimeWarningPatterns = listOf(
-            Regex("""\[[^\]]*/WARN]"""),
+            Regex("""\[(?:[^\]]*/)?WARN(?:ING)?]"""),
             Regex("""^WARN\s""")
         )
 
@@ -582,14 +582,9 @@
             "[minecraft/Commands]: Ambiguity between arguments [teleport, targets, location] and [teleport, targets, destination] with inputs: [0.1 -0.5 .9, 0 0 0]"
         )
 
-        private val allowedRuntimeLogFragments = listOf(
-            "Advanced terminal features are not available in this environment",
-            "Assets URL 'union:",
-            "Failed to process update information",
-            "[mojang/YggdrasilMinecraftSessionService]: Couldn't look up profile properties",
-            "Deprecated Gradle features were used in this build",
-            "You can use '--warning-mode all'",
-            "For more on this, please refer to https://docs.gradle.org/"
-        )
+        private val profileLookup = Regex("""\[\d{2}:\d{2}:\d{2}] \[Download-\d+/WARN] \[mojang/YggdrasilMinecraftSessionService]: Couldn't look up profile properties for [a-f0-9-]{36}""")
+        private val profileTimeout = Regex("""com\.mojang\.authlib\.exceptions\.MinecraftClientException: Failed to read from https://sessionserver\.mojang\.com/session/minecraft/profile/[a-f0-9]{32}\?unsigned=false due to Read timed out""")
+        private val shutdownAudio = Regex("""\[\d{2}:\d{2}:\d{2}] \[Sound engine/ERROR] \[mojang/OpenAlUtil]: Stop: Invalid name parameter\.""")
+        private val shutdownChannel = Regex("""\[\d{2}:\d{2}:\d{2}] \[Netty Server IO #\d+/ERROR] \[minecraft/Connection]: Exception caught in connection""")
     }
 }

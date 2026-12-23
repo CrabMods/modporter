@@ -1,12 +1,14 @@
 """Negative binding checks around the shared main-branch native world verifier."""
 import importlib.util
 import json
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 spec = importlib.util.spec_from_file_location("legacy_world", Path(__file__).parents[1] / "verify_legacy_world.py")
 world = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(world)
@@ -101,6 +103,12 @@ class TestLegacyWorld(unittest.TestCase):
     def verify(self):
         (self.runtime.parent / "result.json").write_text(json.dumps({"run": self.outcome}))
         return world.check(self.runtime, self.source, self.candidate, self.probe, "Sample", self.gate)
+
+    def test_game_log_only_missing_model_rejects_apparent_client_success(self):
+        with self.logs[1].open("a", encoding="utf8") as stream:
+            stream.write("[Client thread/WARN] [FML]: Unable to load model: sample:broken\n")
+        with self.assertRaisesRegex(ValueError, "sample:broken"):
+            self.verify()
 
     def test_requires_native_placement_before_synchronized_automation(self):
         key = "BLOCK/sample:controller"

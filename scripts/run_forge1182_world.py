@@ -21,6 +21,7 @@ sys.path.insert(0, str(REPO_ROOT / "scripts"))
 from build_forge1182_world_probe import DEFAULT_JDK17, DEFAULT_OUT as DEFAULT_PROBE_DIR, DEFAULT_SDK_WS, build_probe
 from hidden_desktop import run_hidden_desktop
 from strict_artifacts import runtime_key, runtime_payload, sha256
+from strict_runtime_diagnostics import forge_log_records
 
 DEFAULT_GRADLE_HOME = Path(os.getenv("MODPORTER_FORGE1182_ROOT", ".modporter")) / "sdk/gradle-home-1182"
 
@@ -650,12 +651,12 @@ def run_world_probe(
                 cp = subprocess.run(client_cmd, cwd=str(client_dir), env=client_env, stdout=cf, stderr=subprocess.STDOUT, timeout=timeout_sec)
                 client_exit = cp.returncode
         latest_client_log = client_dir / "logs" / "latest.log"
-        if latest_client_log.is_file():
-            shutil.copy2(latest_client_log, output_dir / "client-latest.log")
+        shutil.copy2(latest_client_log, output_dir / "client-latest.log")
         client_done_flag.write_text("done\n", encoding="utf-8")
 
         remaining = max(10.0, deadline - time.monotonic())
         server_rc["code"] = server_proc.wait(timeout=remaining)
+        shutil.copy2(server_dir / "logs/latest.log", output_dir / "server-initial-latest.log")
     except BaseException:
         if server_proc.poll() is None:
             server_proc.kill()
@@ -690,6 +691,7 @@ def run_world_probe(
             timeout=timeout_sec,
         )
     server_reopen_exit = reopen_proc.returncode
+    shutil.copy2(server_dir / "logs/latest.log", output_dir / "server-reopen-latest.log")
 
     target_runtime_payload = runtime_payload(production_jar)
     case_label = target_mod_ids or production_jar.stem
@@ -726,9 +728,7 @@ def run_world_probe(
         "serverReopenReceipt": str(server_reopen_receipt),
         "isolationReceipt": str(isolation_receipt),
         "screenshotPath": str(screenshot_path),
-        "serverInitialLog": str(server_initial_log),
-        "clientLog": str(client_log),
-        "serverReopenLog": str(server_reopen_log),
+        **forge_log_records(output_dir),
     }
     (output_dir / "run-manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     return manifest

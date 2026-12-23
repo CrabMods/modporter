@@ -154,10 +154,17 @@ class RuntimeLogConditionTests(unittest.TestCase):
         return self.run_audit('gametest', GAMETEST_MARKERS + list(console), project or self.inherited_project(),
                               harness if harness is not None else self.target(), list(game))
 
-    def test_inherited_resource_line_passes_with_its_evidence(self):
+    def blocked_origins(self, audit):
+        self.assertFalse(audit['passed'])
+        self.assertEqual(audit['allowedConditions'], [])
+        self.assertEqual(audit['findingCount'], len(audit['findings']))
+        self.assertGreater(audit['findingCount'], 0)
+        return [row['origin'] for row in audit['findings']]
+
+    def test_inherited_resource_line_blocks_with_its_evidence(self):
         result, audit = self.inherited()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        allowed = audit['allowedConditions'][0]
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        allowed = self.blocked_origins(audit)[0]
         self.assertEqual(allowed['conditionId'], 'inherited-1211-example-subtitle')
         evidence = allowed['evidence']
         self.assertEqual(evidence['kind'], 'inherited-1211-resource-defect')
@@ -177,8 +184,8 @@ class RuntimeLogConditionTests(unittest.TestCase):
     def test_dependency_uses_actual_unique_modlist_jar_readback(self):
         harness = self.dependency()
         result, report = self.inherited(harness=harness)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        evidence = report['allowedConditions'][0]['evidence']
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        evidence = self.blocked_origins(report)[0]['evidence']
         self.assertEqual(evidence['loadedJarOrigin'], 'runtimeModJarInventory')
         self.assertEqual(evidence['loadedJar']['sha256'], harness['target']['runtimeModJarInventory'][1]['sha256'])
         duplicate = copy.deepcopy(harness)
@@ -227,7 +234,7 @@ class RuntimeLogConditionTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('no game log', ' '.join(audit['findings'][0]['refusedBecause']))
 
-    def test_an_error_line_passes_only_through_its_inherited_condition(self):
+    def test_an_error_line_rejects_mismatched_inherited_level(self):
         self.refused('pinned level', console=(CONSOLE.replace('/ERROR]', '/WARN]'),),
                      game=(f'[21Nov2026 17:57:17.974] {GAME_TEXT.replace("/ERROR]", "/WARN]")}',))
 
@@ -258,8 +265,8 @@ class RuntimeLogConditionTests(unittest.TestCase):
         console = f'[17:57:17] [resourceLoad/WARN] [minecraft/SoundManager]: {warn}'
         game = f'[21Nov2026 17:57:17.102] [resourceLoad/WARN] [net.minecraft.client.sounds.SoundManager/]: {warn}'
         result, audit = self.run_audit('gametest', GAMETEST_MARKERS + [console], project, self.target(), [game])
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(audit['allowedConditions'][0]['evidence']['platformThreadRename']['to'], 'resourceLoad')
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.blocked_origins(audit)[0]['evidence']['platformThreadRename']['to'], 'resourceLoad')
         # Another thread in the run is not the renamed one.
         project, warn = self.rename_project()
         result, audit = self.run_audit('gametest', GAMETEST_MARKERS + [console.replace('resourceLoad', 'Worker-Main-2')], project,
@@ -374,10 +381,10 @@ class RuntimeLogConditionTests(unittest.TestCase):
         ]
         dep_harness = dict(target=dict(modId='example', loadedJarPath=str(dep_jar), jarSha256=dep_sha))
         result, dep_audit = self._run_client_audit(dep_console, dep_game, dep_harness, accepted_client_log=baseline, input_module=dep_dir)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(dep_audit['allowedConditionCount'], 4)
-        self.assertEqual(dep_audit['allowedConditions'][0]['evidence']['baselineFormat'], 'console')
-        self.assertEqual(dep_audit['allowedConditions'][0]['evidence']['platformThreadRename']['from'], 'Worker-Main-10')
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(len(self.blocked_origins(dep_audit)), 4)
+        self.assertEqual(self.blocked_origins(dep_audit)[0]['evidence']['baselineFormat'], 'console')
+        self.assertEqual(self.blocked_origins(dep_audit)[0]['evidence']['platformThreadRename']['from'], 'Worker-Main-10')
 
         # Missing -AcceptedClientLog fails closed.
         fail_res, fail_audit = self._run_client_audit(dep_console[:1], dep_game[:1], dep_harness, input_module=dep_dir)
@@ -395,7 +402,11 @@ class RuntimeLogConditionTests(unittest.TestCase):
         # PortCatalog propagation into consumer client lane.
         dep_run_receipt = self.root / 'dep-validation-run.json'
         dep_audit_path = self.root / 'dep-log-audit.json'
-        dep_audit_path.write_text(json.dumps(dep_audit), encoding='utf-8')
+        # Even a historically green v2 catalog must only propagate attribution.
+        old = dict(dep_audit, runtimeWarningPolicy='verified-upstream-and-vanilla.v2',
+                   passed=True, findingCount=0, findings=[], allowedConditions=self.blocked_origins(dep_audit))
+        old['allowedConditionCount'] = len(old['allowedConditions'])
+        dep_audit_path.write_text(json.dumps(old), encoding='utf-8')
         dep_run_receipt.write_text(json.dumps(dict(passed=True, artifacts=dict(logAuditReceipt=dict(path=str(dep_audit_path), sha256=sha(dep_audit_path.read_bytes()))))), encoding='utf-8')
         dep_acceptance = self.root / 'dep-acceptance.json'
         dep_acceptance.write_text(json.dumps(dict(lanes=dict(client=dict(passed=True, receipt=dict(path=str(dep_run_receipt), sha256=sha(dep_run_receipt.read_bytes())))))), encoding='utf-8')
@@ -413,8 +424,8 @@ class RuntimeLogConditionTests(unittest.TestCase):
                 dict(modId='example', path=str(dep_jar), sha256=dep_sha, regularJar=True),
             ]))
         c_res, c_audit = self._run_client_audit(dep_console, dep_game, consumer_harness, port_catalog=catalog)
-        self.assertEqual(c_res.returncode, 0, c_res.stdout + c_res.stderr)
-        self.assertEqual(c_audit['allowedConditions'][0]['evidence']['loadedJarOrigin'], 'runtimeModJarInventory')
+        self.assertNotEqual(c_res.returncode, 0, c_res.stdout + c_res.stderr)
+        self.assertEqual(self.blocked_origins(c_audit)[0]['evidence']['loadedJarOrigin'], 'runtimeModJarInventory')
 
         # Shadowing a dependency resource from consumer JAR is refused.
         consumer_jar.write_bytes(jar_bytes({'assets/example/sounds.json': dep_sounds}))
@@ -441,9 +452,9 @@ class RuntimeLogConditionTests(unittest.TestCase):
         dep_harness = dict(target=dict(modId='example', loadedJarPath=str(dep_jar), jarSha256=dep_sha))
 
         result, dep_audit = self._run_client_audit(console, game, dep_harness, accepted_client_log=baseline, input_module=dep_dir)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(dep_audit['allowedConditionCount'], 1)
-        ev = dep_audit['allowedConditions'][0]['evidence']
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(len(self.blocked_origins(dep_audit)), 1)
+        ev = self.blocked_origins(dep_audit)[0]['evidence']
         self.assertEqual(ev['absentEntries'], ['assets/example/items/descriptive_item.json', 'assets/example/models/item/descriptive_item.json'])
         self.assertEqual(ev['platformEventRename']['rule'], 'vanilla-1211-modelbakery-missing-item-model-to-2612-modelmanager')
         self.assertEqual(ev['platformEventRename']['item'], 'example:descriptive_item')
@@ -451,7 +462,11 @@ class RuntimeLogConditionTests(unittest.TestCase):
         # Propagate through PortCatalog into a consumer client lane.
         dep_run_receipt = self.root / 'dep-item-validation-run.json'
         dep_audit_path = self.root / 'dep-item-log-audit.json'
-        dep_audit_path.write_text(json.dumps(dep_audit), encoding='utf-8')
+        # Even a historically green v2 catalog must only propagate attribution.
+        old = dict(dep_audit, runtimeWarningPolicy='verified-upstream-and-vanilla.v2',
+                   passed=True, findingCount=0, findings=[], allowedConditions=self.blocked_origins(dep_audit))
+        old['allowedConditionCount'] = len(old['allowedConditions'])
+        dep_audit_path.write_text(json.dumps(old), encoding='utf-8')
         dep_run_receipt.write_text(json.dumps(dict(passed=True, artifacts=dict(logAuditReceipt=dict(path=str(dep_audit_path), sha256=sha(dep_audit_path.read_bytes()))))), encoding='utf-8')
         dep_acceptance = self.root / 'dep-item-acceptance.json'
         dep_acceptance.write_text(json.dumps(dict(lanes=dict(client=dict(passed=True, receipt=dict(path=str(dep_run_receipt), sha256=sha(dep_run_receipt.read_bytes())))))), encoding='utf-8')
@@ -469,7 +484,7 @@ class RuntimeLogConditionTests(unittest.TestCase):
                 dict(modId='example', path=str(dep_jar), sha256=dep_sha, regularJar=True),
             ]))
         c_res, c_audit = self._run_client_audit(console, game, consumer_harness, port_catalog=catalog)
-        self.assertEqual(c_res.returncode, 0, c_res.stdout + c_res.stderr)
+        self.assertNotEqual(c_res.returncode, 0, c_res.stdout + c_res.stderr)
 
         # If target JAR actually defines the model/item entry, audit must refuse.
         dep_jar.write_bytes(jar_bytes({'assets/example/items/descriptive_item.json': b'{}'}))
@@ -507,9 +522,9 @@ class RuntimeLogConditionTests(unittest.TestCase):
                 dict(modId='extlib', path=str(dep_jar), sha256=dep_sha, regularJar=True),
             ]))
         res, audit_doc = self.run_audit('server', SERVER_MARKERS + [refmap_line], harness_extra=harness, game_log=game_header)
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertEqual(audit_doc['allowedConditions'][0]['evidence']['origin'], 'runtimeModJarInventory')
-        self.assertEqual(audit_doc['allowedConditions'][0]['evidence']['depModId'], 'extlib')
+        self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(self.blocked_origins(audit_doc)[0]['evidence']['origin'], 'runtimeModJarInventory')
+        self.assertEqual(self.blocked_origins(audit_doc)[0]['evidence']['depModId'], 'extlib')
 
         # Case 2: external dependency embedded via jarJar inside target-under-test.jar (gametest lane)
         jarjar_cand = self.root / 'cand-jarjar.jar'
@@ -528,9 +543,9 @@ class RuntimeLogConditionTests(unittest.TestCase):
         ]
         jarjar_harness = dict(target=dict(modId='example', loadedJarPath=str(jarjar_cand), jarSha256=jarjar_sha))
         j_res, j_audit = self.run_audit('gametest', GAMETEST_MARKERS + [refmap_line], harness_extra=jarjar_harness, game_log=jarjar_game)
-        self.assertEqual(j_res.returncode, 0, j_res.stdout + j_res.stderr)
-        self.assertEqual(j_audit['allowedConditions'][0]['evidence']['origin'], 'targetJarJar')
-        self.assertEqual(j_audit['allowedConditions'][0]['evidence']['nestedSha256'], dep_sha)
+        self.assertNotEqual(j_res.returncode, 0, j_res.stdout + j_res.stderr)
+        self.assertEqual(self.blocked_origins(j_audit)[0]['evidence']['origin'], 'targetJarJar')
+        self.assertEqual(self.blocked_origins(j_audit)[0]['evidence']['nestedSha256'], dep_sha)
 
         # FML also exposes the extracted JarJar dependency in the runtime inventory.
         jarjar_harness['target']['runtimeModJarInventory'] = [
@@ -539,9 +554,9 @@ class RuntimeLogConditionTests(unittest.TestCase):
         duplicate_res, duplicate_audit = self.run_audit(
             'gametest', GAMETEST_MARKERS + [refmap_line], harness_extra=jarjar_harness, game_log=jarjar_game
         )
-        self.assertEqual(duplicate_res.returncode, 0, duplicate_res.stdout + duplicate_res.stderr)
-        self.assertEqual(len(duplicate_audit['allowedConditions']), 1)
-        self.assertEqual(duplicate_audit['allowedConditions'][0]['evidence']['origin'], 'targetJarJar')
+        self.assertNotEqual(duplicate_res.returncode, 0, duplicate_res.stdout + duplicate_res.stderr)
+        self.assertEqual(len(self.blocked_origins(duplicate_audit)), 1)
+        self.assertEqual(self.blocked_origins(duplicate_audit)[0]['evidence']['origin'], 'targetJarJar')
 
         # A different archive byte stream claiming the same config is still ambiguous.
         other_bytes = jar_bytes({
@@ -599,11 +614,11 @@ class RuntimeLogConditionTests(unittest.TestCase):
         ))
 
         res, audit_doc = self.run_audit('server', SERVER_MARKERS + [warn_line], harness_extra=harness, game_log=game_log)
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        ev = audit_doc['allowedConditions'][0]['evidence']
+        self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
+        ev = self.blocked_origins(audit_doc)[0]['evidence']
         self.assertEqual(ev['kind'], 'unpopulated-optional-tag-recipe-placement')
         self.assertEqual(ev['emptyTagId'], 'forge:berries')
-        vna.verify_empty_tag_recipe_placement_conditions(audit_doc, None, harness, 'server', cand_sha, 'example')
+        vna.verify_empty_tag_recipe_placement_conditions(dict(audit_doc, allowedConditions=self.blocked_origins(audit_doc)), None, harness, 'server', cand_sha, 'example')
 
         # Refused if another JAR populates the tag
         dep_jar = self.root / 'dep-berries.jar'
@@ -655,9 +670,9 @@ class RuntimeLogConditionTests(unittest.TestCase):
             'data/example/recipe/berry_snack.json': recipe_bytes,
             'data/forge/tags/item/berries.json': empty_tag,
         }))
-        audit_doc['allowedConditions'][0]['evidence']['emptyTagSha256'] = '0' * 64
+        self.blocked_origins(audit_doc)[0]['evidence']['emptyTagSha256'] = '0' * 64
         with self.assertRaises(ValueError):
-            vna.verify_empty_tag_recipe_placement_conditions(audit_doc, None, harness, 'server', cand_sha, 'example')
+            vna.verify_empty_tag_recipe_placement_conditions(dict(audit_doc, allowedConditions=self.blocked_origins(audit_doc)), None, harness, 'server', cand_sha, 'example')
 
     def test_dynamic_inherited_blockstate_variant_atlas_mip_drop_and_model_texture(self):
         if str(REPO_SCRIPTS) not in sys.path:
@@ -723,11 +738,11 @@ class RuntimeLogConditionTests(unittest.TestCase):
         ))
 
         res, audit_doc = self._run_client_audit(console, game, harness, accepted_client_log=baseline, input_module=mod_dir)
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertEqual(audit_doc['allowedConditionCount'], 4)
+        self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(len(self.blocked_origins(audit_doc)), 4)
         vna.verify_records(audit_doc)
-        vna.verify_inherited_log_conditions(audit_doc, 'client', jar_sha, 'example', harness)
-        vna.verify_missing_model_texture_conditions(audit_doc, harness, 'client', jar_sha, 'example')
+        vna.verify_inherited_log_conditions(dict(audit_doc, allowedConditions=self.blocked_origins(audit_doc)), 'client', jar_sha, 'example', harness)
+        vna.verify_missing_model_texture_conditions(dict(audit_doc, allowedConditions=self.blocked_origins(audit_doc)), harness, 'client', jar_sha, 'example')
 
         # Negative 1: missing variant is actually present in blockstate JSON -> refused
         bad_bs = json.dumps({
@@ -783,9 +798,9 @@ class RuntimeLogConditionTests(unittest.TestCase):
         harness['target']['jarSha256'] = mig_sha
         harness['target']['runtimeModJarInventory'] = [dict(modId='example', path=str(jar_path), sha256=mig_sha, regularJar=True)]
         mig_res, mig_audit = self._run_client_audit(console, game, harness, accepted_client_log=baseline, input_module=mod_dir)
-        self.assertEqual(mig_res.returncode, 0, mig_res.stdout + mig_res.stderr)
+        self.assertNotEqual(mig_res.returncode, 0, mig_res.stdout + mig_res.stderr)
         vna.verify_records(mig_audit)
-        vna.verify_missing_model_texture_conditions(mig_audit, harness, 'client', mig_sha, 'example')
+        vna.verify_missing_model_texture_conditions(dict(mig_audit, allowedConditions=self.blocked_origins(mig_audit)), harness, 'client', mig_sha, 'example')
 
         # Negative 3: Non-ExtraFaceData change in migrated model JSON -> refused by both scripts
         tampered_jar_bytes = json.dumps({
