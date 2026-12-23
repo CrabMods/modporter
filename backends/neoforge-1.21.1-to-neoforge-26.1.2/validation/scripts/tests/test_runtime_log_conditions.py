@@ -98,6 +98,20 @@ class RuntimeLogConditionTests(unittest.TestCase):
 
     # --- inherited 1.21.1 resource defect --------------------------------------------------------------------------
 
+    def test_short_severity_without_logger_is_blocking_in_each_log(self):
+        events = ["[WARN] ignored recipe example:foo", "[ERROR] Missing model example:orb",
+                  "[FATAL] Registry failed", "[SEVERE] Failed to load example:block",
+                  "[12:34:56] [pool/thread/ERROR] [example/]: Missing model example:orb"]
+        for source in ("console", "game"):
+            with self.subTest(source=source):
+                result, audit = self.run_audit("server", SERVER_MARKERS + (events if source == "console" else []),
+                                              game_log=events if source == "game" else None)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(audit["passed"])
+                self.assertEqual(audit["findingCount"], len(events))
+                self.assertEqual(audit["allowedConditions"], [])
+                self.assertCountEqual([row["text"] for row in audit["findings"]], events)
+
     def test_game_log_only_logic_warning_is_blocking(self):
         lag = "[10Dec2026 12:00:00.000] [Server thread/WARN] [net.minecraft.server.MinecraftServer/]: " + LAG.split("]: ", 1)[1]
         recipe = ("[10Dec2026 12:00:01.000] [Server thread/WARN] "

@@ -1568,9 +1568,11 @@ foreach ($condition in $conditions) {
     }
 }
 
+# Detect severity independently of the parser for exact platform notices.
+# A missing thread or logger must never hide an unclassified diagnostic.
 $fatalPatterns = @(
-    '\[[^\]]*/(?:ERROR|FATAL)\]',
-    '^\s*(?:ERROR|FATAL)\s',
+    '\[(?:[^\]]*/)?(?:ERROR|FATAL|SEVERE)\]',
+    '^\s*(?:ERROR|FATAL|SEVERE)\b',
     '---- Minecraft Crash Report ----',
     'Crash report saved',
     'Failed to start (?:the )?Minecraft server',
@@ -1582,8 +1584,8 @@ $fatalPatterns = @(
     '\[ExactJarValidation\] FAIL'
 )
 $warningPatterns = @(
-    '\[[^\]]*/WARN\]',
-    '^WARN\s'
+    '\[(?:[^\]]*/)?WARN(?:ING)?\]',
+    '^\s*WARN(?:ING)?\b'
 )
 
 $expectedUpstream = $null
