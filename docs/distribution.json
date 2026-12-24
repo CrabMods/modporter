@@ -1,8 +1,10 @@
 {
-  "tag": "v0.5.11",
-  "archive": "modporter-0.5.11-components.zip",
-  "sha256": "b39f6bb0ccf3d7cce18017e6d12630c3d40e1d27ab8f7ded83db4f4c9153b116",
+  "tag": "v0.5.12",
+  "archive": "modporter-0.5.12-components.zip",
+  "sha256": "46e8f9b9ebe7fcf5d7065bb693abcf222dcfa68ad5e61613fe67aee9b119c2a9",
   "pipelines": {
+    "fabric-1.20.1-to-fabric-1.21.1": "backend-fabric-1201",
+    "fabric-1.21.1-to-fabric-26.1.2": "backend-fabric-2612",
     "forge-1.12.2-to-forge-1.16.5": "backend-forge-1122",
     "forge-1.16.5-to-forge-1.18.2": "backend-forge-1165",
     "forge-1.18.2-to-forge-1.19.2": "backend-forge-1182",
