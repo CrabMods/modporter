@@ -31,7 +31,7 @@ class Forge1192InputsTest(unittest.TestCase):
 
     def test_verified_sources_produce_separate_exact_git_and_local_kinds(self):
         with TemporaryDirectory() as temp:
-            root = Path(temp)
+            root = Path(temp).resolve(strict=True)
             create = (root / "create")
             create.mkdir()
             worldedit = (root / "worldedit")
