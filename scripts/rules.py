@@ -168,6 +168,13 @@ def review(root, *, snapshots=False, route=None, emit=None, action="check"):
         relations, summary = check_backend(root, catalog, spec, emit if selected and action == "index" else None,
                                            include_members=action == "candidates" and selected)
         require(binding or spec["directionSpecific"], f"{key}: no reviewed contract or directional decision")
+        for contract in binding:
+            rev = contract.get("reverse")
+            if rev and rev["route"] in live:
+                rev_folder = catalog.owners[rev["route"]]
+                hits = [data for path, data in backend_files(root, rev_folder) if Path(path).name == rev["source"]]
+                require(len(hits) == 1 and all(s.encode() in hits[0] for s in rev["evidence"]),
+                        f"Unverified live reverse reference {rev['source']} for {contract['id']}")
         if action == "candidates" and selected:
             for candidate in relations.candidates():
                 emit(candidate)

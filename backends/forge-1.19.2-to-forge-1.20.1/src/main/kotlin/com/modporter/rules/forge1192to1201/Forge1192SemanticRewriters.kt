@@ -91,6 +91,30 @@ internal object Forge1192SemanticRewriters {
         val keySlug: String,
     )
 
+    internal data class PropsTabBinding(
+        val localTabExpr: String,
+        val fqnTabExpr: String,
+        val isKey: Boolean,
+    )
+
+    internal data class ItemRegisterForwarder(
+        val ownerFqn: String,
+        val ownerSimple: String,
+        val methodName: String,
+        val arity: Int,
+        val nameParamIdx: Int,
+        val supplierParamIdx: Int,
+        val returnsRegistryObject: Boolean,
+        val visibility: String,
+    )
+
+    internal data class PendingVoidForwarderRewrite(
+        val call: MethodCallExpr,
+        val forwarder: ItemRegisterForwarder,
+        val trackerFieldName: String,
+        val ownerCuCtx: FileRewriteContext,
+    )
+
     private val prettyJson = Json { prettyPrint = true }
 
     internal class FileRewriteContext(
@@ -108,6 +132,9 @@ internal object Forge1192SemanticRewriters {
         val guiGraphicsTargets: Map<Triple<String, String, Int>, Int> = emptyMap(),
         val sourcePoseStackParams: Map<Triple<String, String, Int>, Set<Int>> = emptyMap(),
         val sourceResourceLocationFields: Map<String, List<Pair<String, Boolean>>> = emptyMap(),
+        val propsTabHelpers: Map<Pair<String, String>, PropsTabBinding> = emptyMap(),
+        val propsTabFields: Map<Pair<String, String>, PropsTabBinding> = emptyMap(),
+        val itemRegisterForwarders: Map<Triple<String, String, Int>, ItemRegisterForwarder> = emptyMap(),
     ) {
         val impMap: MutableMap<String, String> = buildImportMap(cu)
         val remappedSimpleTypes: MutableMap<String, String> = linkedMapOf()
@@ -115,6 +142,7 @@ internal object Forge1192SemanticRewriters {
         val importsToRemove: MutableSet<String> = linkedSetOf()
         val convertedCreativeTabs: MutableList<ConvertedTabInfo> = mutableListOf()
         val pendingCustomItemTabs: MutableList<Triple<String, String, Boolean>> = mutableListOf()
+        val pendingVoidForwarderRewrites: MutableList<PendingVoidForwarderRewrite> = mutableListOf()
         var modified: Boolean = false
 
         fun lineOf(node: Node): Int = node.begin.map { it.line }.orElse(1)
@@ -1115,10 +1143,43 @@ internal object Forge1192SemanticRewriters {
             }
         }
 
-        // Remove .tab(...) from Item.Properties chains; record item -> tab expressions ONLY for actual RegistryObject/DeferredRegister fields
+        // Remove .tab(...) from Item.Properties chains; record item -> tab expressions ONLY for provable RegistryObject/DeferredRegister/forwarder registrations
         val primaryClass = ctx.cu.findAll(ClassOrInterfaceDeclaration::class.java).firstOrNull()
+        val hasExistingTabListener = ctx.cu.findAll(MethodDeclaration::class.java).any { md ->
+            md.parameters.any { it.type.asString().substringAfterLast('.') == "BuildCreativeModeTabContentsEvent" }
+        }
         val itemTabs = mutableListOf<Triple<String, String, Boolean>>()
-        for (mc in ctx.cu.findAll(MethodCallExpr::class.java).toList()) {
+        val itemTabKeys = mutableMapOf<Pair<String, Boolean>, String>() // (canonicalKey, isKey) -> displayExpr
+        val staticCapturedCalls = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<MethodCallExpr, Boolean>())
+        val wrappedCalls = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<MethodCallExpr, Boolean>())
+        val trackedTabLists = linkedMapOf<Pair<String, Boolean>, String>() // (canonicalKey, isKey) -> MODPORTER_TAB_ITEMS_N
+        val trackedTabDisplay = linkedMapOf<Pair<String, Boolean>, String>() // (canonicalKey, isKey) -> displayExpr
+        val pendingDirectWraps = mutableListOf<Triple<MethodCallExpr, Pair<String, Boolean>, String>>() // call, (canon,isKey), displayExpr
+        val pendingDirectVoidForwarders = mutableListOf<Triple<MethodCallExpr, ItemRegisterForwarder, Triple<String, Boolean, String>>>()
+
+        fun ensureTrackerField(canonicalTab: String, isKey: Boolean, displayExpr: String): String {
+            val k = canonicalTab to isKey
+            trackedTabLists[k]?.let { return it }
+            val name = "MODPORTER_TAB_ITEMS_${trackedTabLists.size}"
+            trackedTabLists[k] = name
+            trackedTabDisplay.putIfAbsent(k, displayExpr)
+            return name
+        }
+
+        fun enclosingTabConflict(boundary: Node, expectedCanon: String, expectedIsKey: Boolean, primary: ClassOrInterfaceDeclaration?): Boolean {
+            val tabs = boundary.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "tab" && it.arguments.size == 1 }
+            if (tabs.size <= 1) return false
+            for (other in tabs) {
+                val enc = other.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                val qOther = qualifyTabExpr(other.arguments[0], enc, primary, ctx, forCrossClassUse = true) ?: return true
+                if (qOther.first != expectedCanon || qOther.second != expectedIsKey) return true
+            }
+            return false
+        }
+
+        val mcList = ctx.cu.findAll(MethodCallExpr::class.java).toList()
+        val tabsToStrip = mutableListOf<MethodCallExpr>()
+        for (mc in mcList) {
             if (mc.nameAsString != "tab" || mc.arguments.size != 1) continue
             val scope = mc.scope.orElse(null) ?: continue
             val scopeType = resolveExprType(scope, ctx)
@@ -1136,71 +1197,186 @@ internal object Forge1192SemanticRewriters {
                     "RegistryObject<Item>" in ts || "RegistryObject<BlockItem>" in ts || "Item>" in ts
                 }.orElse(false)
             if (!looksLikeItemProps) continue
-            val tabExprStr = mc.arguments[0].toString()
-            val isKey = tabExprStr.startsWith("CreativeModeTabs.")
-            collectTabTargetFields(mc, primaryClass).forEach { targetField ->
-                val qualifiedTab = if (!isKey && primaryClass != null && '.' !in tabExprStr) {
-                    val staticImp = ctx.cu.imports.firstOrNull { imp ->
-                        imp.isStatic && !imp.isAsterisk && imp.nameAsString.endsWith(".$tabExprStr")
+            val localTab = qualifyTabExpr(mc.arguments[0], enclosingCls, primaryClass, ctx, forCrossClassUse = false)
+            val canonTab = qualifyTabExpr(mc.arguments[0], enclosingCls, primaryClass, ctx, forCrossClassUse = true)
+            val targetFields = collectTabTargetFields(mc, primaryClass)
+            if (targetFields.isNotEmpty() && localTab != null && canonTab != null) {
+                val (qualifiedTab, isKey) = localTab
+                val canonKey = canonTab.first to isKey
+                itemTabKeys.putIfAbsent(canonKey, qualifiedTab)
+                targetFields.forEach { targetField ->
+                    val entry = Triple(canonTab.first, targetField, isKey)
+                    if (entry !in itemTabs) {
+                        itemTabs += entry
                     }
-                    if (staticImp != null) {
-                        val ownerFqn = staticImp.nameAsString.substringBeforeLast('.')
-                        val ownerSimple = ownerFqn.substringAfterLast('.')
-                        ctx.addImport(ownerFqn)
-                        "$ownerSimple.$tabExprStr"
-                    } else {
-                        val ownerChain = mutableListOf<String>()
-                        var cur: ClassOrInterfaceDeclaration? = enclosingCls
-                        var foundOwner: List<String>? = null
-                        while (cur != null) {
-                            val ownsField = cur.fields.any { fd -> fd.variables.any { it.nameAsString == tabExprStr } }
-                            if (ownsField) {
-                                val relChain = mutableListOf<String>()
-                                var c2: ClassOrInterfaceDeclaration? = cur
-                                while (c2 != null) {
-                                    relChain.add(0, c2.nameAsString)
-                                    if (c2 === primaryClass) break
-                                    c2 = c2.parentNode.orElse(null) as? ClassOrInterfaceDeclaration
+                }
+                // Record static-field-captured call so Pattern B/C won't duplicate it
+                val directFieldDecl = mc.findAncestor(FieldDeclaration::class.java).orElse(null)
+                if (directFieldDecl != null) {
+                    val elemType = directFieldDecl.elementType.asString().substringAfterLast('.')
+                    if (elemType == "Properties" || elemType.endsWith("Item.Properties")) {
+                        val propsVar = mc.findAncestor(VariableDeclarator::class.java).orElse(null)?.nameAsString
+                        if (propsVar != null && enclosingCls != null) {
+                            for (fd in enclosingCls.fields) {
+                                val ts = fd.elementType.asString()
+                                if ("RegistryObject<Item>" !in ts && "RegistryObject<BlockItem>" !in ts) continue
+                                for (vd in fd.variables) {
+                                    val init = vd.initializer.orElse(null) as? MethodCallExpr ?: continue
+                                    if (init.findAll(NameExpr::class.java).any { it.nameAsString == propsVar }) {
+                                        staticCapturedCalls.add(init)
+                                    }
                                 }
-                                foundOwner = relChain
-                                break
                             }
-                            ownerChain += cur.nameAsString
-                            if (cur === primaryClass) break
-                            cur = cur.parentNode.orElse(null) as? ClassOrInterfaceDeclaration
                         }
-                        val prefix = foundOwner?.joinToString(".") ?: primaryClass.nameAsString
-                        "$prefix.$tabExprStr"
+                    } else {
+                        mc.findAncestor(VariableDeclarator::class.java).ifPresent { vd ->
+                            (vd.initializer.orElse(null) as? MethodCallExpr)?.let { staticCapturedCalls.add(it) }
+                        }
+                    }
+                }
+            } else if (!hasExistingTabListener && targetFields.isEmpty() && primaryClass != null && localTab != null && canonTab != null) {
+                // Pattern A: uncaptured DeferredRegister<...Item...>.register(name, supplier) (bare stmt, local var, map.put, etc.)
+                val regCall = findEnclosingMethodCall(mc) { call ->
+                    call.nameAsString == "register" &&
+                        call.arguments.size == 2 &&
+                        isDescendantOf(mc, call.arguments[1]) &&
+                        call.scope.orElse(null)?.let { isItemDeferredRegister(it, call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null), ctx) } == true
+                }
+                if (regCall != null) {
+                    val supArg = regCall.arguments[1]
+                    if (isUnconditionalInside(mc, supArg) && !enclosingTabConflict(supArg, canonTab.first, canonTab.second, primaryClass)) {
+                        pendingDirectWraps += Triple(regCall, canonTab.first to canonTab.second, localTab.first)
                     }
                 } else {
-                    tabExprStr
-                }
-                val entry = Triple(qualifiedTab, targetField, isKey)
-                if (entry !in itemTabs) {
-                    itemTabs += entry
+                    // Pattern C (direct .tab(...) inside a proven ItemRegisterForwarder call)
+                    val fwdMatch = findEnclosingForwarderCall(mc, enclosingCls, ctx)
+                    if (fwdMatch != null) {
+                        val (fwdCall, fwd) = fwdMatch
+                        val supArg = fwdCall.arguments[fwd.supplierParamIdx]
+                        if (!isStaticRegistryObjectFieldInit(fwdCall) &&
+                            isUnconditionalInside(mc, supArg) &&
+                            !enclosingTabConflict(supArg, canonTab.first, canonTab.second, primaryClass)
+                        ) {
+                            if (fwd.returnsRegistryObject) {
+                                pendingDirectWraps += Triple(fwdCall, canonTab.first to canonTab.second, localTab.first)
+                            } else {
+                                pendingDirectVoidForwarders += Triple(fwdCall, fwd, Triple(canonTab.first, canonTab.second, localTab.first))
+                            }
+                        }
+                    }
                 }
             }
+            tabsToStrip += mc
+        }
+
+        // Strip collected .tab(...) calls deepest-first so chained .tab(A).tab(B) removes every call cleanly
+        fun astDepth(n: Node): Int {
+            var d = 0
+            var c: Node? = n.parentNode.orElse(null)
+            while (c != null) {
+                d++
+                c = c.parentNode.orElse(null)
+            }
+            return d
+        }
+        for (mc in tabsToStrip.sortedByDescending(::astDepth)) {
+            val scope = mc.scope.orElse(null) ?: continue
             val before = mc.toString()
             val stripped = scope.clone()
             mc.replace(stripped)
             ctx.record(ctx.lineOf(stripped), "Remove deprecated Item.Properties#tab(...) for 1.20.1 BuildCreativeModeTabContentsEvent", before, stripped.toString(), RULE_CREATIVE_TABS)
         }
 
-        // If this class owns static RegistryObject<Item> fields whose .tab(...) used CreativeModeTabs.* or custom tab
-        if (itemTabs.isNotEmpty() && primaryClass != null && !ctx.cu.toString().contains("BuildCreativeModeTabContentsEvent")) {
+        // Apply Pattern A & direct Pattern C wraps (only when no existing listener prevents wiring)
+        if (!hasExistingTabListener && primaryClass != null) {
+            for ((call, tabKey, displayExpr) in pendingDirectWraps) {
+                if (call in staticCapturedCalls || !wrappedCalls.add(call)) continue
+                if (call.parentNode.isEmpty) continue
+                val listName = ensureTrackerField(tabKey.first, tabKey.second, displayExpr)
+                val before = call.toString()
+                val wrapped = StaticJavaParser.parseExpression<Expression>("modporterTrackTabItem($listName, $before)")
+                call.replace(wrapped)
+                ctx.record(ctx.lineOf(wrapped), "Track registered item for 1.20.1 BuildCreativeModeTabContentsEvent ($displayExpr)", before, wrapped.toString(), RULE_CREATIVE_TABS)
+            }
+            for ((fwdCall, fwd, tabTriple) in pendingDirectVoidForwarders) {
+                if (fwdCall in staticCapturedCalls || !wrappedCalls.add(fwdCall)) continue
+                if (fwdCall.parentNode.isEmpty) continue
+                val listName = ensureTrackerField(tabTriple.first, tabTriple.second, tabTriple.third)
+                ctx.pendingVoidForwarderRewrites += PendingVoidForwarderRewrite(fwdCall, fwd, listName, ctx)
+            }
+
+            // Pattern B/C: scan for calls to DeferredRegister<Item>.register or ItemRegisterForwarder whose supplier uses a proven PropsTabHelper or PropsTabField
+            if (ctx.propsTabHelpers.isNotEmpty() || ctx.propsTabFields.isNotEmpty()) {
+                for (call in ctx.cu.findAll(MethodCallExpr::class.java).toList()) {
+                    if (call in staticCapturedCalls || call in wrappedCalls) continue
+                    if (call.parentNode.isEmpty) continue
+                    if (isStaticRegistryObjectFieldInit(call)) continue
+                    val encCls = call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                    val fwd = resolveItemRegisterForwarder(call, encCls, ctx)
+                    val isDirectItemReg = fwd == null &&
+                        call.nameAsString == "register" &&
+                        call.arguments.size == 2 &&
+                        call.scope.orElse(null)?.let { isItemDeferredRegister(it, encCls, ctx) } == true
+                    if (fwd == null && !isDirectItemReg) continue
+                    val supArg = if (fwd != null) call.arguments[fwd.supplierParamIdx] else call.arguments[1]
+                    val binding = resolveUniqueUnconditionalPropsTabBinding(supArg, encCls, primaryClass, ctx) ?: continue
+                    // If the supplier itself had a conflicting .tab(...) stripped earlier, it would already be in wrappedCalls/pendingDirectWraps;
+                    // still skip if any earlier direct wrap targeted this call.
+                    val listName = ensureTrackerField(binding.fqnTabExpr, binding.isKey, binding.localTabExpr)
+                    if (fwd != null && !fwd.returnsRegistryObject) {
+                        wrappedCalls.add(call)
+                        ctx.pendingVoidForwarderRewrites += PendingVoidForwarderRewrite(call, fwd, listName, ctx)
+                    } else {
+                        wrappedCalls.add(call)
+                        val before = call.toString()
+                        val wrapped = StaticJavaParser.parseExpression<Expression>("modporterTrackTabItem($listName, $before)")
+                        call.replace(wrapped)
+                        ctx.record(ctx.lineOf(wrapped), "Track registered item via properties helper/field for 1.20.1 BuildCreativeModeTabContentsEvent (${binding.localTabExpr})", before, wrapped.toString(), RULE_CREATIVE_TABS)
+                    }
+                }
+            }
+        }
+
+        // Emit MODPORTER_TAB_ITEMS_N fields (at index 0 so static initializers see them non-null!) and modporterTrackTabItem helper
+        val hasTrackedLists = trackedTabLists.isNotEmpty()
+        if (hasTrackedLists && primaryClass != null && !hasExistingTabListener) {
+            ensureTrackItemHelperOnClass(primaryClass)
+            val entries = trackedTabLists.entries.toList().asReversed()
+            for ((_, listName) in entries) {
+                val alreadyHasField = primaryClass.fields.any { fd -> fd.variables.any { it.nameAsString == listName } }
+                if (!alreadyHasField) {
+                    val fieldDecl = StaticJavaParser.parseBodyDeclaration(
+                        "private static final java.util.List<net.minecraftforge.registries.RegistryObject<? extends net.minecraft.world.item.Item>> $listName = new java.util.ArrayList<>();"
+                    )
+                    primaryClass.members.add(0, fieldDecl)
+                }
+            }
+        }
+
+        // If this class owns static RegistryObject<Item> fields or tracked tab lists whose .tab(...) used CreativeModeTabs.* or custom tab
+        if ((itemTabs.isNotEmpty() || hasTrackedLists) && primaryClass != null && !hasExistingTabListener) {
             val hasCtorToWire = primaryClass.constructors.any { ctor ->
                 findModBusExprInConstructor(ctor) != null || "FMLJavaModLoadingContext.get().getModEventBus()" in ctor.body.toString()
             }
-            val byTab = itemTabs.groupBy({ it.first to it.third }, { it.second })
+            val staticByTab = itemTabs.groupBy({ it.first to it.third }, { it.second })
+            val allTabKeys = (staticByTab.keys + trackedTabLists.keys).distinct()
             val sb = StringBuilder()
-            for ((idx, entry) in byTab.entries.withIndex()) {
-                val (tabKeyPair, fields) = entry
-                val (tabExpr, isKey) = tabKeyPair
+            for ((idx, tabKeyPair) in allTabKeys.withIndex()) {
+                val (canonTab, isKey) = tabKeyPair
+                val tabExpr = itemTabKeys[tabKeyPair] ?: trackedTabDisplay[tabKeyPair] ?: canonTab
                 if (idx > 0) sb.append(" else ")
                 val cmp = if (isKey) "event.getTabKey() == $tabExpr" else "event.getTab() == $tabExpr"
                 sb.append("if (").append(cmp).append(") {\n")
-                for (fieldName in fields.distinct()) {
+                for (fieldName in staticByTab[tabKeyPair].orEmpty().distinct()) {
                     sb.append("    event.accept(").append(fieldName).append(");\n")
+                }
+                val listName = trackedTabLists[tabKeyPair]
+                if (listName != null) {
+                    sb.append("    for (net.minecraftforge.registries.RegistryObject<? extends net.minecraft.world.item.Item> _mpItem : ")
+                        .append(listName)
+                        .append(") {\n")
+                    sb.append("        event.accept(_mpItem.get());\n")
+                    sb.append("    }\n")
                 }
                 sb.append("}")
             }
@@ -2357,6 +2533,431 @@ internal object Forge1192SemanticRewriters {
     }
 
     private fun ctxLine(node: Node): Int = node.begin.map { it.line }.orElse(Int.MAX_VALUE)
+
+    internal fun ensureTrackItemHelperOnClass(cls: ClassOrInterfaceDeclaration) {
+        if (cls.methods.any { it.nameAsString == "modporterTrackTabItem" }) return
+        val helper = StaticJavaParser.parseMethodDeclaration(
+            "private static <T extends net.minecraft.world.item.Item> net.minecraftforge.registries.RegistryObject<T> modporterTrackTabItem(java.util.List<net.minecraftforge.registries.RegistryObject<? extends net.minecraft.world.item.Item>> list, net.minecraftforge.registries.RegistryObject<T> obj) {\n" +
+                "    if (obj != null && !list.contains(obj)) {\n" +
+                "        list.add(obj);\n" +
+                "    }\n" +
+                "    return obj;\n" +
+                "}"
+        )
+        cls.addMember(helper)
+    }
+
+    internal fun qualifyTabExpr(
+        tabExpr: Expression,
+        enclosingCls: ClassOrInterfaceDeclaration?,
+        primaryClass: ClassOrInterfaceDeclaration?,
+        ctx: FileRewriteContext,
+        forCrossClassUse: Boolean = false,
+    ): Pair<String, Boolean>? {
+        if (tabExpr is com.github.javaparser.ast.expr.ConditionalExpr) return null
+        if (tabExpr is EnclosedExpr) {
+            return qualifyTabExpr(tabExpr.inner, enclosingCls, primaryClass, ctx, forCrossClassUse)
+        }
+        // Reject if any bare NameExpr references a parameter or local variable of an enclosing callable/lambda
+        val localNames = mutableSetOf<String>()
+        var anc: Node? = tabExpr.parentNode.orElse(null)
+        while (anc != null) {
+            if (anc is CallableDeclaration<*>) {
+                anc.parameters.forEach { localNames += it.nameAsString }
+            } else if (anc is LambdaExpr) {
+                anc.parameters.forEach { localNames += it.nameAsString }
+            } else if (anc is BlockStmt) {
+                anc.statements.filterIsInstance<ExpressionStmt>()
+                    .mapNotNull { it.expression as? com.github.javaparser.ast.expr.VariableDeclarationExpr }
+                    .forEach { vde -> vde.variables.forEach { localNames += it.nameAsString } }
+            }
+            if (anc is ClassOrInterfaceDeclaration) break
+            anc = anc.parentNode.orElse(null)
+        }
+        for (ne in tabExpr.findAll(NameExpr::class.java)) {
+            if (ne.nameAsString in localNames) return null
+        }
+
+        fun classChainRelativeToPrimary(target: ClassOrInterfaceDeclaration): String {
+            if (forCrossClassUse) return typeFqn(ctx.cu, target)
+            if (primaryClass == null) return target.nameAsString
+            val relChain = mutableListOf<String>()
+            var c2: ClassOrInterfaceDeclaration? = target
+            while (c2 != null) {
+                relChain.add(0, c2.nameAsString)
+                if (c2 === primaryClass) break
+                c2 = c2.parentNode.orElse(null) as? ClassOrInterfaceDeclaration
+            }
+            return relChain.joinToString(".")
+        }
+
+        fun isResolvableFqn(fqn: String): Boolean {
+            return fqn in ctx.sourceClassFqns ||
+                ctx.sdkContext.sourceIndex?.has(fqn) == true ||
+                ctx.sdkContext.targetIndex?.has(fqn) == true ||
+                ctx.sourceFieldTypes.keys.any { it.first == fqn } ||
+                ctx.sourceMethodReturnTypes.keys.any { it.first == fqn }
+        }
+
+        when (tabExpr) {
+            is FieldAccessExpr -> {
+                val scopeStr = tabExpr.scope.toString()
+                val fieldName = tabExpr.nameAsString
+                if (scopeStr == "CreativeModeTabs" || scopeStr == "net.minecraft.world.item.CreativeModeTabs") {
+                    val out = if (forCrossClassUse) "net.minecraft.world.item.CreativeModeTabs.$fieldName" else "CreativeModeTabs.$fieldName"
+                    return out to true
+                }
+                if (scopeStr == "CreativeModeTab" || scopeStr == "net.minecraft.world.item.CreativeModeTab") {
+                    val renamed = CREATIVE_TAB_FIELD_RENAMES[fieldName] ?: return null
+                    val out = if (forCrossClassUse) "net.minecraft.world.item.CreativeModeTabs.$renamed" else "CreativeModeTabs.$renamed"
+                    return out to true
+                }
+                if (tabExpr.scope is ThisExpr || tabExpr.scope is SuperExpr) return null
+                val ownerFqn = resolveOwnerTypeWithNested(scopeStr, enclosingCls, primaryClass, ctx)
+                if (forCrossClassUse) {
+                    if (ownerFqn == null || !isResolvableFqn(ownerFqn)) return null
+                    return "$ownerFqn.$fieldName" to false
+                }
+                return tabExpr.toString() to false
+            }
+            is NameExpr -> {
+                val name = tabExpr.nameAsString
+                val staticImp = ctx.cu.imports.firstOrNull { imp ->
+                    imp.isStatic && !imp.isAsterisk && imp.nameAsString.endsWith(".$name")
+                }
+                if (staticImp != null) {
+                    val ownerFqn = staticImp.nameAsString.substringBeforeLast('.')
+                    if (ownerFqn == "net.minecraft.world.item.CreativeModeTabs") {
+                        val out = if (forCrossClassUse) "net.minecraft.world.item.CreativeModeTabs.$name" else "CreativeModeTabs.$name"
+                        return out to true
+                    }
+                    if (ownerFqn == "net.minecraft.world.item.CreativeModeTab") {
+                        val renamed = CREATIVE_TAB_FIELD_RENAMES[name] ?: return null
+                        val out = if (forCrossClassUse) "net.minecraft.world.item.CreativeModeTabs.$renamed" else "CreativeModeTabs.$renamed"
+                        return out to true
+                    }
+                    if (forCrossClassUse) return "$ownerFqn.$name" to false
+                    val ownerSimple = ownerFqn.substringAfterLast('.')
+                    ctx.addImport(ownerFqn)
+                    return "$ownerSimple.$name" to false
+                }
+                for (imp in ctx.cu.imports) {
+                    if (!imp.isStatic || !imp.isAsterisk) continue
+                    val ownerFqn = imp.nameAsString
+                    if ((ownerFqn to name) in ctx.sourceFieldTypes) {
+                        if (forCrossClassUse) return "$ownerFqn.$name" to false
+                        val ownerSimple = ownerFqn.substringAfterLast('.')
+                        ctx.addImport(ownerFqn)
+                        return "$ownerSimple.$name" to false
+                    }
+                }
+                var cur: ClassOrInterfaceDeclaration? = enclosingCls
+                while (cur != null) {
+                    val ownsField = cur.fields.any { fd -> fd.isStatic && fd.variables.any { it.nameAsString == name } }
+                    if (ownsField) {
+                        return "${classChainRelativeToPrimary(cur)}.$name" to false
+                    }
+                    if (cur === primaryClass) break
+                    cur = cur.parentNode.orElse(null) as? ClassOrInterfaceDeclaration
+                }
+                return null
+            }
+            is MethodCallExpr -> {
+                if (tabExpr.arguments.isNotEmpty()) return null
+                val mName = tabExpr.nameAsString
+                val scope = tabExpr.scope.orElse(null)
+                if (scope == null) {
+                    val staticImp = ctx.cu.imports.firstOrNull { imp ->
+                        imp.isStatic && !imp.isAsterisk && imp.nameAsString.endsWith(".$mName")
+                    }
+                    if (staticImp != null) {
+                        val ownerFqn = staticImp.nameAsString.substringBeforeLast('.')
+                        if (forCrossClassUse) return "$ownerFqn.$mName()" to false
+                        val ownerSimple = ownerFqn.substringAfterLast('.')
+                        ctx.addImport(ownerFqn)
+                        return "$ownerSimple.$mName()" to false
+                    }
+                    var cur: ClassOrInterfaceDeclaration? = enclosingCls
+                    while (cur != null) {
+                        val ownsStaticMethod = cur.methods.any { md -> md.isStatic && md.parameters.isEmpty() && md.nameAsString == mName }
+                        if (ownsStaticMethod) {
+                            return "${classChainRelativeToPrimary(cur)}.$mName()" to false
+                        }
+                        if (cur === primaryClass) break
+                        cur = cur.parentNode.orElse(null) as? ClassOrInterfaceDeclaration
+                    }
+                    return null
+                }
+                if (scope is ThisExpr || scope is SuperExpr) return null
+                val scopeStr = scope.toString()
+                val ownerFqn = resolveOwnerTypeWithNested(scopeStr, enclosingCls, primaryClass, ctx)
+                if (forCrossClassUse) {
+                    if (ownerFqn == null || !isResolvableFqn(ownerFqn)) return null
+                    return "$ownerFqn.$mName()" to false
+                }
+                return tabExpr.toString() to false
+            }
+            else -> return null
+        }
+    }
+
+    internal fun resolveOwnerTypeWithNested(
+        raw: String,
+        enclosingCls: ClassOrInterfaceDeclaration?,
+        primaryClass: ClassOrInterfaceDeclaration?,
+        ctx: FileRewriteContext,
+    ): String? {
+        val clean = raw.substringBefore('<').trim()
+        // Check nested types of enclosing classes and primaryClass first
+        var cur: ClassOrInterfaceDeclaration? = enclosingCls
+        while (cur != null) {
+            if (cur.nameAsString == clean) return typeFqn(ctx.cu, cur)
+            cur.members.filterIsInstance<ClassOrInterfaceDeclaration>()
+                .firstOrNull { it.nameAsString == clean }
+                ?.let { return typeFqn(ctx.cu, it) }
+            if (cur === primaryClass) break
+            cur = cur.parentNode.orElse(null) as? ClassOrInterfaceDeclaration
+        }
+        primaryClass?.members?.filterIsInstance<ClassOrInterfaceDeclaration>()
+            ?.firstOrNull { it.nameAsString == clean }
+            ?.let { return typeFqn(ctx.cu, it) }
+        if ('.' in clean) {
+            val first = clean.substringBefore('.')
+            val rest = clean.substringAfter('.')
+            if (primaryClass != null && first == primaryClass.nameAsString) {
+                return "${typeFqn(ctx.cu, primaryClass)}.$rest"
+            }
+            ctx.impMap[first]?.let { return "$it.$rest" }
+            if (clean in ctx.sourceClassFqns) return clean
+        }
+        return resolveTypeName(clean, ctx)
+    }
+
+    private fun isDescendantOf(node: Node, ancestor: Node): Boolean {
+        var cur: Node? = node.parentNode.orElse(null)
+        while (cur != null) {
+            if (cur === ancestor) return true
+            cur = cur.parentNode.orElse(null)
+        }
+        return false
+    }
+
+    internal fun isUnconditionalInside(node: Node, boundary: Node): Boolean {
+        var cur: Node? = node.parentNode.orElse(null)
+        while (cur != null && cur !== boundary) {
+            when (cur) {
+                is com.github.javaparser.ast.stmt.IfStmt,
+                is com.github.javaparser.ast.expr.ConditionalExpr,
+                is com.github.javaparser.ast.stmt.SwitchStmt,
+                is com.github.javaparser.ast.stmt.SwitchEntry,
+                is com.github.javaparser.ast.stmt.TryStmt,
+                is com.github.javaparser.ast.stmt.CatchClause,
+                is MethodDeclaration,
+                is ClassOrInterfaceDeclaration,
+                -> return false
+            }
+            cur = cur.parentNode.orElse(null)
+        }
+        return cur === boundary
+    }
+
+    private fun findEnclosingMethodCall(node: Node, predicate: (MethodCallExpr) -> Boolean): MethodCallExpr? {
+        var cur: Node? = node.parentNode.orElse(null)
+        while (cur != null) {
+            if (cur is MethodCallExpr && predicate(cur)) return cur
+            if (cur is MethodDeclaration || cur is ConstructorDeclaration) return null
+            cur = cur.parentNode.orElse(null)
+        }
+        return null
+    }
+
+    private fun isStaticRegistryObjectFieldInit(call: MethodCallExpr): Boolean {
+        val vd = call.parentNode.orElse(null) as? VariableDeclarator ?: return false
+        val fd = vd.parentNode.orElse(null) as? FieldDeclaration ?: return false
+        if (!fd.isStatic) return false
+        val ts = fd.elementType.asString()
+        return "RegistryObject<Item>" in ts || "RegistryObject<BlockItem>" in ts || "RegistryObject<" in ts && "Item" in ts
+    }
+
+    internal fun isItemDeferredRegister(
+        scope: Expression,
+        enclosingCls: ClassOrInterfaceDeclaration?,
+        ctx: FileRewriteContext,
+    ): Boolean {
+        var rawType: String? = null
+        when (scope) {
+            is NameExpr -> {
+                val nm = scope.nameAsString
+                var cur: ClassOrInterfaceDeclaration? = enclosingCls
+                while (cur != null) {
+                    val fd = cur.fields.firstOrNull { f -> f.variables.any { it.nameAsString == nm } }
+                    if (fd != null) {
+                        rawType = fd.elementType.asString()
+                        break
+                    }
+                    cur = cur.parentNode.orElse(null) as? ClassOrInterfaceDeclaration
+                }
+                if (rawType == null && enclosingCls != null) {
+                    rawType = lookupSourceFieldType(typeFqn(ctx.cu, enclosingCls), nm, ctx)
+                }
+                if (rawType == null) {
+                    val staticImp = ctx.cu.imports.firstOrNull { it.isStatic && !it.isAsterisk && it.nameAsString.endsWith(".$nm") }
+                    if (staticImp != null) {
+                        val owner = staticImp.nameAsString.substringBeforeLast('.')
+                        rawType = lookupSourceFieldType(owner, nm, ctx)
+                    }
+                }
+            }
+            is FieldAccessExpr -> {
+                val ownerFqn = resolveOwnerTypeWithNested(scope.scope.toString(), enclosingCls, ctx.cu.findAll(ClassOrInterfaceDeclaration::class.java).firstOrNull(), ctx)
+                if (ownerFqn != null) {
+                    rawType = lookupSourceFieldType(ownerFqn, scope.nameAsString, ctx)
+                }
+            }
+        }
+        if (rawType == null) {
+            rawType = resolveExprType(scope, ctx)
+        }
+        if (rawType == null) return false
+        if (!rawType.contains("DeferredRegister<")) return false
+        val typeArg = rawType.substringAfter("DeferredRegister<").substringBeforeLast('>').trim()
+            .removePrefix("? extends ").trim()
+        if (typeArg == "Item" || typeArg == "net.minecraft.world.item.Item" ||
+            typeArg == "BlockItem" || typeArg == "net.minecraft.world.item.BlockItem" ||
+            typeArg == "ForgeSpawnEggItem" || typeArg == "net.minecraftforge.common.ForgeSpawnEggItem"
+        ) {
+            return true
+        }
+        val resolvedArg = resolveTypeName(typeArg, ctx) ?: return false
+        return resolvedArg == "net.minecraft.world.item.Item" || isSubtypeOf(resolvedArg, "net.minecraft.world.item.Item", ctx)
+    }
+
+    private fun resolveItemRegisterForwarder(
+        call: MethodCallExpr,
+        enclosingCls: ClassOrInterfaceDeclaration?,
+        ctx: FileRewriteContext,
+    ): ItemRegisterForwarder? {
+        val mName = call.nameAsString
+        val arity = call.arguments.size
+        val primaryClass = ctx.cu.findAll(ClassOrInterfaceDeclaration::class.java).firstOrNull()
+        val scope = call.scope.orElse(null)
+        if (scope != null) {
+            if (scope is ThisExpr || scope is SuperExpr) return null
+            val ownerFqn = resolveOwnerTypeWithNested(scope.toString(), enclosingCls, primaryClass, ctx) ?: return null
+            return ctx.itemRegisterForwarders[Triple(ownerFqn, mName, arity)]
+        }
+        val staticImp = ctx.cu.imports.firstOrNull { it.isStatic && !it.isAsterisk && it.nameAsString.endsWith(".$mName") }
+        if (staticImp != null) {
+            val ownerFqn = staticImp.nameAsString.substringBeforeLast('.')
+            ctx.itemRegisterForwarders[Triple(ownerFqn, mName, arity)]?.let { return it }
+        }
+        var cur: ClassOrInterfaceDeclaration? = enclosingCls
+        while (cur != null) {
+            val fqn = typeFqn(ctx.cu, cur)
+            ctx.itemRegisterForwarders[Triple(fqn, mName, arity)]?.let { return it }
+            if (cur === primaryClass) break
+            cur = cur.parentNode.orElse(null) as? ClassOrInterfaceDeclaration
+        }
+        return null
+    }
+
+    private fun findEnclosingForwarderCall(
+        mc: MethodCallExpr,
+        enclosingCls: ClassOrInterfaceDeclaration?,
+        ctx: FileRewriteContext,
+    ): Pair<MethodCallExpr, ItemRegisterForwarder>? {
+        var cur: Node? = mc.parentNode.orElse(null)
+        while (cur != null) {
+            if (cur is MethodCallExpr) {
+                val enc = cur.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(enclosingCls)
+                val fwd = resolveItemRegisterForwarder(cur, enc, ctx)
+                if (fwd != null && fwd.supplierParamIdx < cur.arguments.size && isDescendantOf(mc, cur.arguments[fwd.supplierParamIdx])) {
+                    return cur to fwd
+                }
+            }
+            if (cur is MethodDeclaration || cur is ConstructorDeclaration) return null
+            cur = cur.parentNode.orElse(null)
+        }
+        return null
+    }
+
+    private fun resolveUniqueUnconditionalPropsTabBinding(
+        supArg: Expression,
+        enclosingCls: ClassOrInterfaceDeclaration?,
+        primaryClass: ClassOrInterfaceDeclaration?,
+        ctx: FileRewriteContext,
+    ): PropsTabBinding? {
+        val matches = mutableListOf<PropsTabBinding>()
+        // 1. Check 0-arg static PropsTabHelper calls inside supArg
+        for (mc in supArg.findAll(MethodCallExpr::class.java)) {
+            if (mc.arguments.isNotEmpty()) continue
+            val mName = mc.nameAsString
+            val sc = mc.scope.orElse(null)
+            val ownerFqn: String? = if (sc != null) {
+                if (sc is ThisExpr || sc is SuperExpr) null
+                else resolveOwnerTypeWithNested(sc.toString(), enclosingCls, primaryClass, ctx)
+            } else {
+                val staticImp = ctx.cu.imports.firstOrNull { it.isStatic && !it.isAsterisk && it.nameAsString.endsWith(".$mName") }
+                staticImp?.nameAsString?.substringBeforeLast('.')
+                    ?: enclosingCls?.let { c ->
+                        var cur: ClassOrInterfaceDeclaration? = c
+                        var found: String? = null
+                        while (true) {
+                            val curCls = cur ?: break
+                            val cand = typeFqn(ctx.cu, curCls)
+                            if ((cand to mName) in ctx.propsTabHelpers) { found = cand; break }
+                            if (curCls === primaryClass) break
+                            cur = curCls.parentNode.orElse(null) as? ClassOrInterfaceDeclaration
+                        }
+                        found
+                    }
+            }
+            if (ownerFqn != null) {
+                ctx.propsTabHelpers[ownerFqn to mName]?.let { binding ->
+                    if (!isUnconditionalInside(mc, supArg)) return null
+                    matches += binding
+                }
+            }
+        }
+        // 2. Check static final PropsTabField references inside supArg
+        for (ne in supArg.findAll(NameExpr::class.java)) {
+            val p = ne.parentNode.orElse(null)
+            if (p is FieldAccessExpr && p.scope === ne) continue
+            if (p is MethodCallExpr && p.scope.orElse(null) === ne) continue
+            val nm = ne.nameAsString
+            val ownerFqn: String? = ctx.cu.imports.firstOrNull { it.isStatic && !it.isAsterisk && it.nameAsString.endsWith(".$nm") }
+                ?.nameAsString?.substringBeforeLast('.')
+                ?: enclosingCls?.let { c ->
+                    var cur: ClassOrInterfaceDeclaration? = c
+                    var found: String? = null
+                    while (true) {
+                        val curCls = cur ?: break
+                        val cand = typeFqn(ctx.cu, curCls)
+                        if ((cand to nm) in ctx.propsTabFields) { found = cand; break }
+                        if (curCls === primaryClass) break
+                        cur = curCls.parentNode.orElse(null) as? ClassOrInterfaceDeclaration
+                    }
+                    found
+                }
+            if (ownerFqn != null) {
+                ctx.propsTabFields[ownerFqn to nm]?.let { binding ->
+                    if (!isUnconditionalInside(ne, supArg)) return null
+                    matches += binding
+                }
+            }
+        }
+        for (fa in supArg.findAll(FieldAccessExpr::class.java)) {
+            val ownerFqn = resolveOwnerTypeWithNested(fa.scope.toString(), enclosingCls, primaryClass, ctx) ?: continue
+            ctx.propsTabFields[ownerFqn to fa.nameAsString]?.let { binding ->
+                if (!isUnconditionalInside(fa, supArg)) return null
+                matches += binding
+            }
+        }
+        if (matches.isEmpty()) return null
+        val distinct = matches.map { it.fqnTabExpr to it.isKey }.distinct()
+        if (distinct.size != 1) return null
+        return matches.first()
+    }
 
     private fun collectTabTargetFields(mc: MethodCallExpr, primaryClass: ClassOrInterfaceDeclaration?): List<String> {
         val out = mutableListOf<String>()

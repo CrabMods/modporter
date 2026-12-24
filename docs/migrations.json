@@ -77,6 +77,17 @@
     "note": "Use --experimental and --sdk-lock with named 1.20.1 and 1.21.1 Yarn Fabric development SDKs."
   },
   {
+    "id": "forge-1.20.1-to-forge-1.19.2",
+    "from": "forge@1.20.1",
+    "to": "forge@1.19.2",
+    "rulePacks": [
+      "forge1201-forge1192"
+    ],
+    "validationProfile": "forge-1.19.2-strict11",
+    "status": "EXPERIMENTAL",
+    "note": "Use --experimental and --sdk-lock with named 1.20.1 and 1.19.2 Forge development SDKs."
+  },
+  {
     "id": "forge-1.20.1-to-neoforge-1.21.1",
     "from": "forge@1.20.1",
     "to": "neoforge@1.21.1",

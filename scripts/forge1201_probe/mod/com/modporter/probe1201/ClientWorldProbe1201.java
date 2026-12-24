@@ -15,10 +15,14 @@ import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.multiplayer.ServerData;
 import net.minecraft.client.multiplayer.resolver.ServerAddress;
 import net.minecraft.client.resources.model.BakedModel;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.MobCategory;
+import net.minecraft.world.item.CreativeModeTab;
+import net.minecraft.world.item.CreativeModeTabs;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Block;
@@ -36,7 +40,9 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * Universal client-side Forge 1.20.1 probe verifying loaded target mods, models,
@@ -48,6 +54,7 @@ public final class ClientWorldProbe1201 {
     private enum Stage {
         CONNECTING,
         SETTLING_WORLD,
+        RELOADING_DATAPACKS,
         VISITING_DIMENSIONS,
         SETTLING_SCREENSHOT,
         CAPTURE_SCREENSHOT,
@@ -65,6 +72,17 @@ public final class ClientWorldProbe1201 {
     private static final JsonArray visitedDimensions = new JsonArray();
     private static final JsonArray loadedTargetModIds = new JsonArray();
     private static final JsonArray failures = new JsonArray();
+    private static JsonObject creativeTabs = new JsonObject();
+    private static JsonObject creativeTabsAfterReload = null;
+    private static boolean reloadCommandSent = false;
+    private static boolean serverReloadCompleted = false;
+    private static boolean recipesUpdatedAfterReload = false;
+    private static boolean tagsUpdatedAfterReload = false;
+    private static int recipesUpdatedCountAfterReload = 0;
+    private static int tagsUpdatedCountAfterReload = 0;
+    private static int reloadTotalWaitTicks = 0;
+    private static int postSyncSettleTicks = 0;
+    private static JsonObject datapackReloadSyncObj = null;
     private static int checkedBlocks = 0;
     private static int checkedItems = 0;
     private static int checkedEntities = 0;
@@ -75,8 +93,33 @@ public final class ClientWorldProbe1201 {
 
     private ClientWorldProbe1201() {}
 
+    private static String clientMode() {
+        return System.getProperty("modporter.probe.mode", "").trim();
+    }
+
     private static boolean isClientMode() {
-        return "client".equals(System.getProperty("modporter.probe.mode", "").trim());
+        String m = clientMode();
+        return "client".equals(m) || "client-reopen".equals(m);
+    }
+
+    @SubscribeEvent
+    public static void onRecipesUpdated(net.minecraftforge.client.event.RecipesUpdatedEvent event) {
+        if (!isClientMode() || !reloadCommandSent) {
+            return;
+        }
+        recipesUpdatedAfterReload = true;
+        recipesUpdatedCountAfterReload++;
+    }
+
+    @SubscribeEvent
+    public static void onTagsUpdated(net.minecraftforge.event.TagsUpdatedEvent event) {
+        if (!isClientMode() || !reloadCommandSent) {
+            return;
+        }
+        if (event.getUpdateCause() == net.minecraftforge.event.TagsUpdatedEvent.UpdateCause.CLIENT_PACKET_RECEIVED) {
+            tagsUpdatedAfterReload = true;
+            tagsUpdatedCountAfterReload++;
+        }
     }
 
     @SubscribeEvent
@@ -156,6 +199,93 @@ public final class ClientWorldProbe1201 {
                 }
             }
             runContentAndInputAudit(mc);
+            if (Boolean.getBoolean("modporter.probe.verifyDatapackReload") && "client".equals(clientMode())) {
+                String sp = System.getProperty("modporter.probe.statePath", "").trim();
+                if (!sp.isEmpty()) {
+                    try {
+                        Files.deleteIfExists(Paths.get(sp + ".reloaded"));
+                    } catch (Exception ignored) {
+                    }
+                }
+                reloadCommandSent = true;
+                serverReloadCompleted = false;
+                recipesUpdatedAfterReload = false;
+                tagsUpdatedAfterReload = false;
+                recipesUpdatedCountAfterReload = 0;
+                tagsUpdatedCountAfterReload = 0;
+                reloadTotalWaitTicks = 0;
+                postSyncSettleTicks = 0;
+                datapackReloadSyncObj = null;
+                mc.player.connection.sendCommand("reload");
+                stage = Stage.RELOADING_DATAPACKS;
+                waitTicks = 0;
+            } else if (!pendingDimensions.isEmpty()) {
+                stage = Stage.VISITING_DIMENSIONS;
+                activeTargetDim = null;
+                dimWaitTicks = 0;
+            } else {
+                mc.player.connection.sendCommand("tp @s 100 121 94 0 20");
+                stage = Stage.SETTLING_SCREENSHOT;
+                waitTicks = 0;
+            }
+            return;
+        }
+
+        if (stage == Stage.RELOADING_DATAPACKS) {
+            reloadTotalWaitTicks++;
+            String sp = System.getProperty("modporter.probe.statePath", "").trim();
+            if (!sp.isEmpty() && Files.isRegularFile(Paths.get(sp + ".reloaded"))) {
+                serverReloadCompleted = true;
+            }
+            boolean allSynced = serverReloadCompleted && recipesUpdatedAfterReload && tagsUpdatedAfterReload && mc.getOverlay() == null;
+            if (!allSynced) {
+                postSyncSettleTicks = 0;
+                if (reloadTotalWaitTicks > 600) {
+                    failures.add("Timed out waiting for /reload sync: server=" + serverReloadCompleted
+                        + " recipes=" + recipesUpdatedAfterReload + " tags=" + tagsUpdatedAfterReload);
+                    JsonObject sync = new JsonObject();
+                    sync.addProperty("commandSent", reloadCommandSent);
+                    sync.addProperty("serverReloadCompleted", serverReloadCompleted);
+                    sync.addProperty("recipesUpdatedAfterReload", recipesUpdatedAfterReload);
+                    sync.addProperty("tagsUpdatedAfterReload", tagsUpdatedAfterReload);
+                    sync.addProperty("recipesUpdatedCountAfterReload", recipesUpdatedCountAfterReload);
+                    sync.addProperty("tagsUpdatedCountAfterReload", tagsUpdatedCountAfterReload);
+                    sync.addProperty("waitTicks", reloadTotalWaitTicks);
+                    sync.addProperty("postSyncSettleTicks", postSyncSettleTicks);
+                    sync.addProperty("capturedAfterSync", false);
+                    datapackReloadSyncObj = sync;
+                    if (!pendingDimensions.isEmpty()) {
+                        stage = Stage.VISITING_DIMENSIONS;
+                        activeTargetDim = null;
+                        dimWaitTicks = 0;
+                    } else {
+                        mc.player.connection.sendCommand("tp @s 100 121 94 0 20");
+                        stage = Stage.SETTLING_SCREENSHOT;
+                        waitTicks = 0;
+                    }
+                }
+                return;
+            }
+            postSyncSettleTicks++;
+            if (postSyncSettleTicks < 10) {
+                return;
+            }
+            JsonObject sync = new JsonObject();
+            sync.addProperty("commandSent", reloadCommandSent);
+            sync.addProperty("serverReloadCompleted", serverReloadCompleted);
+            sync.addProperty("recipesUpdatedAfterReload", recipesUpdatedAfterReload);
+            sync.addProperty("tagsUpdatedAfterReload", tagsUpdatedAfterReload);
+            sync.addProperty("recipesUpdatedCountAfterReload", recipesUpdatedCountAfterReload);
+            sync.addProperty("tagsUpdatedCountAfterReload", tagsUpdatedCountAfterReload);
+            sync.addProperty("waitTicks", reloadTotalWaitTicks);
+            sync.addProperty("postSyncSettleTicks", postSyncSettleTicks);
+            sync.addProperty("capturedAfterSync", true);
+            datapackReloadSyncObj = sync;
+            Set<String> targets = ModporterProbe1201Mod.resolveTargetNamespaces();
+            creativeTabsAfterReload = captureCreativeTabs(mc, targets);
+            if (!creativeTabsAfterReload.equals(creativeTabs)) {
+                failures.add("Creative tabs changed after /reload");
+            }
             if (!pendingDimensions.isEmpty()) {
                 stage = Stage.VISITING_DIMENSIONS;
                 activeTargetDim = null;
@@ -268,6 +398,68 @@ public final class ClientWorldProbe1201 {
                 failures.add("Missing client EntityRenderer for " + id);
             }
         }
+
+        creativeTabs = captureCreativeTabs(mc, targets);
+    }
+
+    private static JsonObject captureCreativeTabs(Minecraft mc, Set<String> targets) {
+        JsonObject tabsObj = new JsonObject();
+        try {
+            CreativeModeTabs.tryRebuildTabContents(
+                mc.player.connection.enabledFeatures(),
+                mc.player.canUseGameMasterBlocks(),
+                mc.level.registryAccess()
+            );
+            for (Map.Entry<ResourceKey<CreativeModeTab>, CreativeModeTab> entry : BuiltInRegistries.CREATIVE_MODE_TAB.entrySet()) {
+                ResourceLocation tabId = entry.getKey().location();
+                CreativeModeTab tab = entry.getValue();
+                Set<String> displayIds = new TreeSet<>();
+                Set<String> searchIds = new TreeSet<>();
+                Set<String> targetDisplayIds = new TreeSet<>();
+                Set<String> targetSearchIds = new TreeSet<>();
+                for (ItemStack stack : tab.getDisplayItems()) {
+                    ResourceLocation itemId = ForgeRegistries.ITEMS.getKey(stack.getItem());
+                    if (itemId == null) continue;
+                    String s = itemId.toString();
+                    displayIds.add(s);
+                    if (targets.contains(itemId.getNamespace())) targetDisplayIds.add(s);
+                }
+                for (ItemStack stack : tab.getSearchTabDisplayItems()) {
+                    ResourceLocation itemId = ForgeRegistries.ITEMS.getKey(stack.getItem());
+                    if (itemId == null) continue;
+                    String s = itemId.toString();
+                    searchIds.add(s);
+                    if (targets.contains(itemId.getNamespace())) targetSearchIds.add(s);
+                }
+                if (targets.contains(tabId.getNamespace()) || !targetDisplayIds.isEmpty() || !targetSearchIds.isEmpty()) {
+                    JsonObject rec = new JsonObject();
+                    rec.addProperty("title", tab.getDisplayName().getString());
+                    rec.addProperty("displayCount", displayIds.size());
+                    rec.addProperty("searchCount", searchIds.size());
+                    JsonArray dispArr = new JsonArray();
+                    JsonArray searchArr = new JsonArray();
+                    JsonArray tgtDispArr = new JsonArray();
+                    JsonArray tgtSearchArr = new JsonArray();
+                    if (targets.contains(tabId.getNamespace())) {
+                        for (String s : displayIds) dispArr.add(s);
+                        for (String s : searchIds) searchArr.add(s);
+                    } else {
+                        for (String s : targetDisplayIds) dispArr.add(s);
+                        for (String s : targetSearchIds) searchArr.add(s);
+                    }
+                    for (String s : targetDisplayIds) tgtDispArr.add(s);
+                    for (String s : targetSearchIds) tgtSearchArr.add(s);
+                    rec.add("displayItemIds", dispArr);
+                    rec.add("searchTabItemIds", searchArr);
+                    rec.add("targetDisplayItemIds", tgtDispArr);
+                    rec.add("targetSearchTabItemIds", tgtSearchArr);
+                    tabsObj.add(tabId.toString(), rec);
+                }
+            }
+        } catch (Exception e) {
+            failures.add("Creative tab capture failed: " + e.getMessage());
+        }
+        return tabsObj;
     }
 
     private static void handleDimensionVisit(Minecraft mc) {
@@ -358,7 +550,7 @@ public final class ClientWorldProbe1201 {
         String raw = System.getProperty("modporter.probe.receiptPath", "client-receipt.json").trim();
         Path receiptPath = Paths.get(raw).toAbsolutePath();
         JsonObject root = new JsonObject();
-        root.addProperty("phase", "client");
+        root.addProperty("phase", clientMode().isEmpty() ? "client" : clientMode());
         root.addProperty("passed", failures.isEmpty());
         root.add("loadedTargetModIds", loadedTargetModIds);
         root.addProperty("checkedBlockCount", checkedBlocks);
@@ -369,6 +561,13 @@ public final class ClientWorldProbe1201 {
         root.addProperty("screenshotHeight", screenshotHeight);
         root.addProperty("screenshotDistinctPixels", screenshotDistinctPixels);
         root.add("visitedDimensions", visitedDimensions);
+        root.add("creativeTabs", creativeTabs);
+        if (creativeTabsAfterReload != null) {
+            root.add("creativeTabsAfterReload", creativeTabsAfterReload);
+        }
+        if (datapackReloadSyncObj != null) {
+            root.add("datapackReloadSync", datapackReloadSyncObj);
+        }
         root.add("failures", failures);
         try {
             Files.createDirectories(receiptPath.getParent());

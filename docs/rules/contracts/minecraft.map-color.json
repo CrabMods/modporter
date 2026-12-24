@@ -15,5 +15,13 @@
     "shadowed-owner",
     "missing-target",
     "ambiguous-target"
-  ]
+  ],
+  "reverse": {
+    "route": "forge-1.20.1-to-forge-1.19.2",
+    "source": "Forge1201TypeAndMemberRewriters.kt",
+    "evidence": [
+      "\"net.minecraft.world.level.material.MapColor\" to \"net.minecraft.world.level.material.MaterialColor\"",
+      "analyzeSourceReferences"
+    ]
+  }
 }

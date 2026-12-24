@@ -19,6 +19,7 @@ SCANS = {
     "forge-1.16.5-to-forge-1.18.2": "forge1182",
     "forge-1.18.2-to-forge-1.19.2": "forge1192",
     "forge-1.19.2-to-forge-1.20.1": "forge1201",
+    "forge-1.20.1-to-forge-1.19.2": "forge1192_backport",
 }
 
 
@@ -29,7 +30,8 @@ def validation_owners(path):
             if path in {f"scripts/{prefix}_{name}_world.py" for prefix in ("run", "verify")}
             or path in {f"scripts/verify_{name}_rule_scope.py", f"scripts/build_{name}_world_probe.py",
                         f"scripts/{name}_case_stage.py", f"scripts/prepare_{name}_sdk.py",
-                        f"scripts/{name}_diagnostic_audit.py"}
+                        f"scripts/{name}_diagnostic_audit.py", f"scripts/verify_{name}_inputs.py",
+                        f"scripts/build_{name}_srg_table.py"}
             or path.startswith(f"scripts/{name}_probe/")}
 
 

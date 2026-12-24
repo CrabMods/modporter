@@ -1,0 +1,30 @@
+{
+  "id": "forge-1.20.1-to-forge-1.19.2",
+  "packs": [
+    "forge1201-forge1192"
+  ],
+  "tables": {
+    "class-renames.tsv": "type-pairs",
+    "srg-1192.tsv.gz": "index"
+  },
+  "directionSpecific": [
+    "Forge1201BackportJavaLayout.kt",
+    "Forge1201BackportMappings.kt",
+    "Forge1201BackportSdkContext.kt",
+    "Forge1201BackportSdkIndex.kt",
+    "Forge1201BlockAndItemRewriters.kt",
+    "Forge1201CommandFeedbackRewriter.kt",
+    "Forge1201DatagenAndGameplayRewriters.kt",
+    "Forge1201EntityWorldBlockRewriters.kt",
+    "Forge1201GuiAndClientRewriters.kt",
+    "Forge1201LootAndRecipeRewriters.kt",
+    "Forge1201ToForge1192GradleBuildPass.kt",
+    "Forge1201ToForge1192ResourcePass.kt",
+    "Forge1201ToForge1192RulePackProvider.kt",
+    "Forge1201ToForge1192TypedApiPass.kt",
+    "Forge1201ToForge1192ValidationPass.kt",
+    "Forge1201TypeAndMemberRewriters.kt",
+    "Forge1201WorldAndGameTestRewriters.kt",
+    "Forge1192BackportRuntimeContracts.kt"
+  ]
+}

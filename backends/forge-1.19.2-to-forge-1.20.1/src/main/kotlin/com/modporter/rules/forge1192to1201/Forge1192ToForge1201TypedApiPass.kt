@@ -183,6 +183,7 @@ internal class Forge1192ToForge1201TypedApiPass(
             sdkContext.setCompatPackage(project, compatPkg)
 
             val guiGraphicsTargets = computeGuiGraphicsTargets(contexts.map { it.second.second })
+            val (propsTabHelpers, propsTabFields, itemRegisterForwarders) = discoverCreativeTabHelpersAndForwarders(contexts.map { it.second.second })
             val finalContexts = contexts.map { (file, pair) ->
                 val (raw, baseCtx) = pair
                 val ctx = Forge1192SemanticRewriters.FileRewriteContext(
@@ -200,6 +201,9 @@ internal class Forge1192ToForge1201TypedApiPass(
                     guiGraphicsTargets = guiGraphicsTargets,
                     sourcePoseStackParams = sourcePoseStackParams,
                     sourceResourceLocationFields = sourceResourceLocationFields,
+                    propsTabHelpers = propsTabHelpers,
+                    propsTabFields = propsTabFields,
+                    itemRegisterForwarders = itemRegisterForwarders,
                 )
                 Forge1192SemanticRewriters.rewriteFile(ctx)
                 Triple(file, raw, ctx)
@@ -209,6 +213,7 @@ internal class Forge1192ToForge1201TypedApiPass(
             wireLookupProviderTagGens(finalContexts.map { it.third }, project)
             pruneRemovedStitchListeners(finalContexts.map { it.third }, project)
             wireGeoArmorRenderers(finalContexts.map { it.third }, project)
+            emitTrackedVoidForwarders(finalContexts.map { it.third })
             wireProjectCreativeTabsAndListeners(finalContexts.map { it.third }, defaultModId)
 
             for ((file, raw, ctx) in finalContexts) {
@@ -642,6 +647,199 @@ internal class Forge1192ToForge1201TypedApiPass(
         }
     }
 
+    private fun discoverCreativeTabHelpersAndForwarders(
+        contexts: List<Forge1192SemanticRewriters.FileRewriteContext>,
+    ): Triple<
+        Map<Pair<String, String>, Forge1192SemanticRewriters.PropsTabBinding>,
+        Map<Pair<String, String>, Forge1192SemanticRewriters.PropsTabBinding>,
+        Map<Triple<String, String, Int>, Forge1192SemanticRewriters.ItemRegisterForwarder>,
+    > {
+        val propsHelpers = linkedMapOf<Pair<String, String>, Forge1192SemanticRewriters.PropsTabBinding>()
+        val propsFields = linkedMapOf<Pair<String, String>, Forge1192SemanticRewriters.PropsTabBinding>()
+        val forwarders = linkedMapOf<Triple<String, String, Int>, Forge1192SemanticRewriters.ItemRegisterForwarder>()
+
+        fun isItemPropertiesType(raw: String, ctx: Forge1192SemanticRewriters.FileRewriteContext): Boolean {
+            val clean = raw.substringBefore('<').trim()
+            return clean == "Item.Properties" ||
+                clean == "net.minecraft.world.item.Item.Properties" ||
+                (clean == "Properties" && Forge1192SemanticRewriters.resolveTypeName("Item", ctx) == "net.minecraft.world.item.Item")
+        }
+
+        fun isSupplierOfItemParam(p: Parameter, md: MethodDeclaration, ctx: Forge1192SemanticRewriters.FileRewriteContext): Boolean {
+            val ts = p.type.asString()
+            if (!ts.startsWith("Supplier<") && !ts.startsWith("java.util.function.Supplier<")) return false
+            val arg = ts.substringAfter('<').substringBeforeLast('>').trim().removePrefix("? extends ").trim()
+            if (arg == "Item" || arg == "net.minecraft.world.item.Item" || arg == "BlockItem" || arg == "ForgeSpawnEggItem") return true
+            val bound = md.typeParameters.firstOrNull { it.nameAsString == arg }?.typeBound?.firstOrNull()?.nameWithScope
+            val candidate = bound ?: arg
+            val resolved = Forge1192SemanticRewriters.resolveTypeName(candidate, ctx) ?: return false
+            return resolved == "net.minecraft.world.item.Item" || Forge1192SemanticRewriters.isSubtypeOf(resolved, "net.minecraft.world.item.Item", ctx)
+        }
+
+        for (ctx in contexts) {
+            val primaryClass = ctx.cu.findAll(ClassOrInterfaceDeclaration::class.java).firstOrNull()
+            for (td in ctx.cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                if (td.isInterface) continue
+                val ownerFqn = Forge1192SemanticRewriters.typeFqn(ctx.cu, td)
+
+                // 1. Static final Item.Properties fields with single unconditional .tab(...)
+                for (fd in td.fields) {
+                    if (!fd.isStatic || !fd.isFinal) continue
+                    if (!isItemPropertiesType(fd.elementType.asString(), ctx)) continue
+                    for (vd in fd.variables) {
+                        val init = vd.initializer.orElse(null) ?: continue
+                        if (init.findAll(com.github.javaparser.ast.expr.ConditionalExpr::class.java).isNotEmpty()) continue
+                        val tabCalls = init.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "tab" && it.arguments.size == 1 }
+                        if (tabCalls.size != 1) continue
+                        val tabMc = tabCalls[0]
+                        if (!Forge1192SemanticRewriters.isUnconditionalInside(tabMc, vd)) continue
+                        val canon = Forge1192SemanticRewriters.qualifyTabExpr(tabMc.arguments[0], td, primaryClass, ctx, forCrossClassUse = true) ?: continue
+                        propsFields[ownerFqn to vd.nameAsString] = Forge1192SemanticRewriters.PropsTabBinding(
+                            localTabExpr = canon.first,
+                            fqnTabExpr = canon.first,
+                            isKey = canon.second,
+                        )
+                    }
+                }
+
+                // 2. Static 0-arg Item.Properties helper methods with single return and single unconditional .tab(...)
+                val zeroArgByName = td.methods.filter { it.isStatic && it.parameters.isEmpty() }.groupBy { it.nameAsString }
+                for ((mName, overloads) in zeroArgByName) {
+                    val md = overloads.singleOrNull() ?: continue
+                    if (!isItemPropertiesType(md.type.asString(), ctx)) continue
+                    val body = md.body.orElse(null) ?: continue
+                    val ret = body.statements.singleOrNull() as? com.github.javaparser.ast.stmt.ReturnStmt ?: continue
+                    val retExpr = ret.expression.orElse(null) ?: continue
+                    if (retExpr.findAll(com.github.javaparser.ast.expr.ConditionalExpr::class.java).isNotEmpty()) continue
+                    val tabCalls = retExpr.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "tab" && it.arguments.size == 1 }
+                    if (tabCalls.size != 1) continue
+                    val tabMc = tabCalls[0]
+                    val canon = Forge1192SemanticRewriters.qualifyTabExpr(tabMc.arguments[0], td, primaryClass, ctx, forCrossClassUse = true) ?: continue
+                    propsHelpers[ownerFqn to mName] = Forge1192SemanticRewriters.PropsTabBinding(
+                        localTabExpr = canon.first,
+                        fqnTabExpr = canon.first,
+                        isKey = canon.second,
+                    )
+                }
+
+                // 3. Static ItemRegisterForwarder methods forwarding unconditionally to exactly 1 DeferredRegister<Item>.register(name, sup)
+                for (md in td.methods) {
+                    if (!md.isStatic) continue
+                    val body = md.body.orElse(null) ?: continue
+                    if (body.findAll(MethodCallExpr::class.java).any { it.nameAsString == "tab" && it.arguments.size == 1 }) continue
+                    val retStr = md.type.asString()
+                    val returnsRo = retStr.startsWith("RegistryObject<") || retStr.startsWith("net.minecraftforge.registries.RegistryObject<")
+                    val isVoid = retStr == "void"
+                    if (!returnsRo && !isVoid) continue
+                    val nameIdx = md.parameters.indexOfFirst { it.type.asString() == "String" || it.type.asString() == "java.lang.String" }
+                    val supIdx = md.parameters.indexOfFirst { isSupplierOfItemParam(it, md, ctx) }
+                    if (nameIdx < 0 || supIdx < 0) continue
+                    val nameParam = md.parameters[nameIdx].nameAsString
+                    val supParam = md.parameters[supIdx].nameAsString
+                    val itemRegs = body.findAll(MethodCallExpr::class.java).filter { call ->
+                        call.nameAsString == "register" &&
+                            call.arguments.size == 2 &&
+                            call.scope.orElse(null)?.let { Forge1192SemanticRewriters.isItemDeferredRegister(it, td, ctx) } == true
+                    }
+                    val regCall = itemRegs.singleOrNull() ?: continue
+                    val a0 = regCall.arguments[0] as? NameExpr ?: continue
+                    val a1 = regCall.arguments[1] as? NameExpr ?: continue
+                    if (a0.nameAsString != nameParam || a1.nameAsString != supParam) continue
+                    if (!Forge1192SemanticRewriters.isUnconditionalInside(regCall, body)) continue
+                    val vis = when {
+                        md.isPublic -> "public"
+                        md.isProtected -> "protected"
+                        md.isPrivate -> "private"
+                        else -> ""
+                    }
+                    forwarders[Triple(ownerFqn, md.nameAsString, md.parameters.size)] = Forge1192SemanticRewriters.ItemRegisterForwarder(
+                        ownerFqn = ownerFqn,
+                        ownerSimple = td.nameAsString,
+                        methodName = md.nameAsString,
+                        arity = md.parameters.size,
+                        nameParamIdx = nameIdx,
+                        supplierParamIdx = supIdx,
+                        returnsRegistryObject = returnsRo,
+                        visibility = vis,
+                    )
+                }
+            }
+        }
+        return Triple(propsHelpers, propsFields, forwarders)
+    }
+
+    private fun emitTrackedVoidForwarders(
+        contexts: List<Forge1192SemanticRewriters.FileRewriteContext>,
+    ) {
+        val requests = contexts.flatMap { it.pendingVoidForwarderRewrites }
+        if (requests.isEmpty()) return
+
+        val classByFqn = linkedMapOf<String, Pair<Forge1192SemanticRewriters.FileRewriteContext, ClassOrInterfaceDeclaration>>()
+        for (ctx in contexts) {
+            for (td in ctx.cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                classByFqn[Forge1192SemanticRewriters.typeFqn(ctx.cu, td)] = ctx to td
+            }
+        }
+
+        val generatedHelpers = mutableSetOf<Pair<String, String>>()
+        for (req in requests) {
+            val fwd = req.forwarder
+            val (ownerCtx, ownerCls) = classByFqn[fwd.ownerFqn] ?: continue
+            val helperName = "modporterTrack_${fwd.methodName}_${fwd.arity}"
+            val helperKey = fwd.ownerFqn to helperName
+            if (generatedHelpers.add(helperKey)) {
+                if (ownerCls.methods.none { it.nameAsString == helperName && it.parameters.size == fwd.arity + 1 }) {
+                    val origMd = ownerCls.methods.firstOrNull {
+                        it.isStatic && it.nameAsString == fwd.methodName && it.parameters.size == fwd.arity &&
+                            it.body.orElse(null)?.findAll(MethodCallExpr::class.java)?.any { c ->
+                                c.nameAsString == "register" && c.arguments.size == 2 &&
+                                    (c.arguments[0] as? NameExpr)?.nameAsString == it.parameters[fwd.nameParamIdx].nameAsString &&
+                                    (c.arguments[1] as? NameExpr)?.nameAsString == it.parameters[fwd.supplierParamIdx].nameAsString
+                            } == true
+                    } ?: continue
+                    val cloned = origMd.clone()
+                    cloned.setName(helperName)
+                    val listParam = StaticJavaParser.parseParameter(
+                        "java.util.List<net.minecraftforge.registries.RegistryObject<? extends net.minecraft.world.item.Item>> _mpTabList"
+                    )
+                    cloned.parameters.add(0, listParam)
+                    val nameParam = origMd.parameters[fwd.nameParamIdx].nameAsString
+                    val supParam = origMd.parameters[fwd.supplierParamIdx].nameAsString
+                    val regCall = cloned.body.orElse(null)?.findAll(MethodCallExpr::class.java)?.singleOrNull { c ->
+                        c.nameAsString == "register" && c.arguments.size == 2 &&
+                            (c.arguments[0] as? NameExpr)?.nameAsString == nameParam &&
+                            (c.arguments[1] as? NameExpr)?.nameAsString == supParam
+                    } ?: continue
+                    val wrapped = StaticJavaParser.parseExpression<com.github.javaparser.ast.expr.Expression>(
+                        "modporterTrackTabItem(_mpTabList, $regCall)"
+                    )
+                    regCall.replace(wrapped)
+                    Forge1192SemanticRewriters.ensureTrackItemHelperOnClass(ownerCls)
+                    ownerCls.addMember(cloned)
+                    ownerCtx.record(
+                        ownerCtx.lineOf(cloned),
+                        "Generate tab-tracking forwarder $helperName for ${fwd.methodName}(...)",
+                        "",
+                        helperName,
+                        Forge1192SemanticRewriters.RULE_CREATIVE_TABS,
+                    )
+                }
+            }
+            val call = req.call
+            if (call.parentNode.isEmpty) continue
+            val before = call.toString()
+            call.setName(helperName)
+            call.arguments.add(0, NameExpr(req.trackerFieldName))
+            req.ownerCuCtx.record(
+                req.ownerCuCtx.lineOf(call),
+                "Route ${fwd.methodName}(...) call through $helperName for 1.20.1 BuildCreativeModeTabContentsEvent",
+                before,
+                call.toString(),
+                Forge1192SemanticRewriters.RULE_CREATIVE_TABS,
+            )
+        }
+    }
+
     private fun wireProjectCreativeTabsAndListeners(
         contexts: List<Forge1192SemanticRewriters.FileRewriteContext>,
         defaultModId: String?,
@@ -735,7 +933,8 @@ internal class Forge1192ToForge1201TypedApiPass(
         }
 
         for ((methodRef, _, _) in pendingTabs.distinct()) {
-            if (methodRef !in targetCtx.cu.toString()) {
+            val ctorText = ctor.body.toString()
+            if (methodRef !in ctorText && methodRef !in targetCtx.cu.toString()) {
                 ctor.body.addStatement(StaticJavaParser.parseStatement("$busExpr.addListener($methodRef);"))
                 targetCtx.record(
                     targetCtx.lineOf(ctor),

@@ -58,6 +58,7 @@ public final class ServerWorldProbe1201 {
     private static boolean completed = false;
     private static boolean clientJoined = false;
     private static int ticksAfterSetup = 0;
+    private static int datapackReloadCompletedCount = 0;
 
     private static JsonArray placedBlockRecords = new JsonArray();
     private static JsonArray verifiedEntityRecords = new JsonArray();
@@ -108,16 +109,49 @@ public final class ServerWorldProbe1201 {
         completed = false;
         clientJoined = false;
         ticksAfterSetup = 0;
+        datapackReloadCompletedCount = 0;
+        String statePathRaw = System.getProperty("modporter.probe.statePath", "").trim();
+        if (!statePathRaw.isEmpty()) {
+            try {
+                Files.deleteIfExists(Paths.get(statePathRaw + ".reloaded"));
+            } catch (Exception ignored) {
+            }
+        }
         failures = new JsonArray();
     }
 
     @SubscribeEvent
+    public static void onDatapackSync(net.minecraftforge.event.OnDatapackSyncEvent event) {
+        if (!isServerMode() || event.getPlayer() != null) {
+            return;
+        }
+        datapackReloadCompletedCount++;
+        String statePathRaw = System.getProperty("modporter.probe.statePath", "").trim();
+        if (!statePathRaw.isEmpty()) {
+            try {
+                Path p = Paths.get(statePathRaw + ".reloaded").toAbsolutePath();
+                Files.createDirectories(p.getParent());
+                Files.writeString(p, "{\"reloadCount\":" + datapackReloadCompletedCount + "}\n", StandardCharsets.UTF_8);
+            } catch (Exception e) {
+                failures.add("Unable to write datapack reload marker: " + e.getMessage());
+            }
+        }
+    }
+
+    @SubscribeEvent
     public static void onPlayerLoggedIn(PlayerEvent.PlayerLoggedInEvent event) {
-        if (!"server-initial".equals(mode())) {
+        String m = mode();
+        boolean reopenWait = "server-reopen".equals(m) && Boolean.getBoolean("modporter.probe.waitForClient");
+        if (!"server-initial".equals(m) && !reopenWait) {
             return;
         }
         if (event.getEntity() instanceof ServerPlayer sp) {
             sp.getServer().getPlayerList().op(sp.getGameProfile());
+            sp.getAbilities().mayfly = true;
+            sp.getAbilities().flying = true;
+            sp.onUpdateAbilities();
+            sp.setNoGravity(true);
+            sp.setDeltaMovement(0.0, 0.0, 0.0);
             sp.setPos(PAD_BASE_X + 2.0, PAD_BASE_Y + 1.0, PAD_BASE_Z - 6.0);
             sp.teleportTo(PAD_BASE_X + 2.0, PAD_BASE_Y + 1.0, PAD_BASE_Z - 6.0);
             sp.setYRot(0.0f);
@@ -182,9 +216,29 @@ public final class ServerWorldProbe1201 {
     private static void handleReopenMode(MinecraftServer server, ServerLevel overworld) {
         if (!initialized) {
             initialized = true;
+            ticksAfterSetup = 0;
             verifyReopenedWorld(server, overworld);
+            if (Boolean.parseBoolean(System.getProperty("modporter.probe.waitForClient", "false"))) {
+                writeMarkerFile("modporter.probe.readyFlag");
+            }
         }
         ticksAfterSetup++;
+        boolean waitForClient = Boolean.parseBoolean(System.getProperty("modporter.probe.waitForClient", "false"));
+        if (waitForClient) {
+            String clientDoneFlag = System.getProperty("modporter.probe.clientDoneFlag", "").trim();
+            boolean clientDone = !clientDoneFlag.isEmpty() && Files.exists(Paths.get(clientDoneFlag));
+            int maxWaitTicks = Integer.getInteger("modporter.probe.maxServerWaitTicks", 2400);
+            if (!clientDone && ticksAfterSetup < maxWaitTicks) {
+                return;
+            }
+            if (!clientDone) {
+                failures.add("Timed out waiting for reopen clientDoneFlag at " + clientDoneFlag);
+            }
+            writeReceipt("server-reopen", clientJoined);
+            completed = true;
+            server.halt(false);
+            return;
+        }
         if (ticksAfterSetup >= 20) {
             writeReceipt("server-reopen", false);
             completed = true;
@@ -495,6 +549,7 @@ public final class ServerWorldProbe1201 {
         root.addProperty("verifiedItemCount", verifiedItemRecords.size());
         root.addProperty("verifiedEntityCount", verifiedEntityRecords.size());
         root.addProperty("verifiedDimensionCount", verifiedDimensionRecords.size());
+        root.addProperty("datapackReloadCompletedCount", datapackReloadCompletedCount);
         JsonArray targetArray = new JsonArray();
         for (String id : ModporterProbe1201Mod.resolveTargetNamespaces()) {
             targetArray.add(id);

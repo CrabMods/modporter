@@ -195,7 +195,10 @@ class RuleCatalogTest(unittest.TestCase):
 
     def test_forge1201_pipeline_and_contracts_are_registered_cleanly(self):
         route_id = "forge-1.19.2-to-forge-1.20.1"
+        backport_id = "forge-1.20.1-to-forge-1.19.2"
         self.assertIn(route_id, self.live)
+        self.assertIn(backport_id, self.live)
+        self.assertNotIn(backport_id, self.dev)
         self.assertNotIn(route_id, rules.indexed(ROOT, "intake"))
         result = rules.review(ROOT, route=route_id)
         self.assertEqual(len(result), 1)
@@ -220,6 +223,7 @@ class RuleCatalogTest(unittest.TestCase):
                 self.assertEqual(contracts.classify(fwd, True, {**known, guard: False}), "REJECT")
             self.assertEqual(rev["from"], fwd["to"])
             self.assertEqual(rev["to"], fwd["from"])
+            self.assertEqual(self.specs[cid]["reverse"]["route"], backport_id)
 
     def test_forge1182_contracts_project_guarded_and_one_way_inverses(self):
         route = "forge-1.18.2-to-forge-1.19.2"

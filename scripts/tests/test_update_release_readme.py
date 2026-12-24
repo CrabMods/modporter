@@ -289,7 +289,8 @@ class UpdateReleaseReadmeTests(unittest.TestCase):
             self.assertEqual(sync_main(["--root", str(root), "--check"]), 0)
 
             exported = json.loads((root / "docs/migrations.json").read_bytes())
-            self.assertEqual(1, sum(r["to"] == "forge@1.19.2" for r in exported))
+            self.assertCountEqual(["forge@1.18.2", "forge@1.20.1"],
+                                  [r["from"] for r in exported if r["to"] == "forge@1.19.2"])
             self.assertEqual(json.loads((root / "docs/profiles.json").read_bytes()), profiles)
             self.assertEqual(json.loads((root / "docs/packs.json").read_bytes()), packs)
             synced_readme = (root / "README.md").read_text(encoding="utf-8")

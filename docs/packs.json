@@ -118,6 +118,28 @@
     ]
   },
   {
+    "id": "forge1201-forge1192",
+    "revision": 1,
+    "requiresSdkPair": true,
+    "from": "forge@1.20.1",
+    "to": "forge@1.19.2",
+    "previewOnProjectCopy": true,
+    "validationPatterns": [
+      "net.minecraft.world.level.material.MapColor",
+      "net.minecraft.client.gui.GuiGraphics",
+      "net.minecraft.client.gui.components.Renderable",
+      "net.minecraft.world.level.storage.loot.predicates.AnyOfCondition",
+      "net.minecraft.core.registries.BuiltInRegistries",
+      "net.minecraft.core.registries.Registries",
+      "net.minecraftforge.common.extensions.IForgeTransformation",
+      "net.minecraftforge.event.BuildCreativeModeTabContentsEvent",
+      "net.minecraft.world.item.CreativeModeTabs",
+      "org.joml.Vector3f",
+      "org.joml.Quaternionf",
+      "org.joml.Matrix4f"
+    ]
+  },
+  {
     "id": "fabric1201-fabric1211",
     "revision": 1,
     "requiresSdkPair": true,

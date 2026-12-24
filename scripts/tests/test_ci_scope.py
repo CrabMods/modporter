@@ -81,6 +81,23 @@ class ScopeTest(unittest.TestCase):
             self.assertIn("test_forge1201_rule_scope.py", plan["python"])
             self.assertIn("test_forge1201_world.py", plan["python"])
             self.assertTrue(ci.unchanged_package([path]))
+        route1192_backport = "forge-1.20.1-to-forge-1.19.2"
+        for path in ["scripts/run_forge1192_backport_world.py", "scripts/verify_forge1192_backport_world.py",
+                     "scripts/verify_forge1192_backport_rule_scope.py",
+                     "scripts/verify_forge1192_backport_inputs.py",
+                     "scripts/build_forge1192_backport_world_probe.py",
+                     "scripts/forge1192_backport_probe/mod/Probe.java"]:
+            plan = checks.plan([path], catalog)
+            self.assertEqual(checks.native_routes(plan), [route1192_backport])
+            self.assertEqual(plan["scans"], ["forge1192_backport"])
+            self.assertEqual(plan["tasks"], [])
+            self.assertIn("test_forge1192_backport_inputs.py", plan["python"])
+            self.assertIn("test_forge1192_backport_rule_scope.py", plan["python"])
+            self.assertIn("test_forge1192_backport_world.py", plan["python"])
+            self.assertTrue(ci.unchanged_package([path]))
+        for fwd_path in ["scripts/run_forge1192_world.py", "scripts/verify_forge1192_world.py"]:
+            self.assertEqual(checks.validation_owners(fwd_path), {"forge-1.18.2-to-forge-1.19.2"})
+        self.assertNotIn(route1192_backport, checks.native_routes(checks.plan(["scripts/run_forge1192_world.py"], catalog)))
         downstream = "neoforge-1.21.1-to-neoforge-26.1.2"
         plan = checks.plan([f"backends/{downstream}/src/main/kotlin/Change.kt"], catalog)
         self.assertEqual(len(plan["smoke"]), 2)

@@ -25,7 +25,6 @@ from build_forge1201_world_probe import (
 )
 from hidden_desktop import run_hidden_desktop
 from strict_artifacts import runtime_key, runtime_payload, sha256
-from strict_runtime_diagnostics import forge_log_records
 
 DEFAULT_GRADLE_HOME = DEFAULT_WORK_ROOT / "sdk" / "gradle-home-1201"
 
@@ -348,12 +347,20 @@ def _write_common_configs(game_dir: Path) -> None:
     cfg = game_dir / "config"
     cfg.mkdir(parents=True, exist_ok=True)
     (cfg / "fml.toml").write_text(
+        "earlyWindowHeight = 480\n"
         "versionCheck = false\n"
-        "defaultConfigPath = \"defaultconfigs\"\n"
-        "disableConfigWatcher = false\n"
         "earlyWindowControl = false\n"
+        "earlyWindowFBScale = 1\n"
+        "earlyWindowProvider = \"fmlearlywindow\"\n"
+        "earlyWindowWidth = 854\n"
+        "earlyWindowMaximized = false\n"
+        "defaultConfigPath = \"defaultconfigs\"\n"
+        "disableOptimizedDFU = true\n"
+        "earlyWindowSkipGLVersions = []\n"
+        "earlyWindowLogHelpMessage = false\n"
         "maxThreads = -1\n"
-        "splashscreen = false\n",
+        "earlyWindowSquir = false\n"
+        "earlyWindowShowCPU = false\n",
         encoding="utf-8",
     )
 
@@ -419,6 +426,9 @@ def _build_bootstrap_cmd(
         f"-DmergeModules={merge_modules}",
         "-Dforge.logging.console.level=info",
         "-Dforge.logging.markers=REGISTRIES",
+        "-Dfile.encoding=UTF-8",
+        "-Dsun.stdout.encoding=UTF-8",
+        "-Dsun.stderr.encoding=UTF-8",
         "-Djava.net.preferIPv6Addresses=system",
         *extra_jvm_args,
         "-cp",
@@ -509,7 +519,36 @@ def run_world_probe(
     at_forge_jar: Path | None = None,
     client_only: bool = False,
     player_placement: bool = False,
+    vanilla_control: bool = False,
+    dependency_control: bool = False,
+    auto_libs: bool = True,
+    verify_client_reopen: bool = False,
+    verify_datapack_reload: bool = False,
 ) -> dict:
+    if vanilla_control and dependency_control:
+        raise ValueError("--vanilla-control and --dependency-control are mutually exclusive")
+    if vanilla_control:
+        target_project = None
+        prebuilt_jar = None
+        prebuilt_userdev_jar = None
+        target_mod_ids = ""
+        skip_build = True
+        extra_mods = []
+        modporter_jar = None
+    elif dependency_control:
+        if not extra_mods:
+            raise ValueError("--dependency-control requires at least one --extra-mod")
+        target_project = None
+        prebuilt_jar = None
+        prebuilt_userdev_jar = None
+        target_mod_ids = ""
+        skip_build = True
+        modporter_jar = None
+    target_project = target_project.resolve() if target_project is not None else None
+    output_dir = output_dir.resolve()
+    sdk_ws = sdk_ws.resolve()
+    gradle_home = gradle_home.resolve()
+    jdk_home = jdk_home.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     if (output_dir / "runtime").exists():
         raise FileExistsError(f"Use a fresh game directory: {output_dir}")
@@ -521,7 +560,11 @@ def run_world_probe(
     build_log = output_dir / "gradle-build.log"
     build_exit = 0
     production_jar: Path | None = None
-    if prebuilt_jar is not None:
+    target_jar_sha256: str | None = None
+    userdev_jar: Path | None = None
+    if vanilla_control or dependency_control:
+        pass
+    elif prebuilt_jar is not None:
         if prebuilt_userdev_jar is None or not prebuilt_userdev_jar.is_file():
             raise FileNotFoundError("--prebuilt-userdev-jar is required with --prebuilt-jar")
         production_jar = prebuilt_jar.resolve(strict=True)
@@ -564,7 +607,7 @@ def run_world_probe(
     runtime_root = output_dir / "runtime"
     server_dir = _write_clean_dir(runtime_root / "server")
     client_dir = _write_clean_dir(runtime_root / "client")
-    staged_icons = _stage_dev_icons(production_jar, runtime_root)
+    staged_icons = _stage_dev_icons(production_jar, runtime_root) if production_jar is not None else []
     state_path = output_dir / "placed-state.json"
     ready_flag = output_dir / "server-initial.ready"
     client_done_flag = output_dir / "client.done"
@@ -575,6 +618,7 @@ def run_world_probe(
     screenshot_path = output_dir / "client-screenshot.png"
     for stale in (
         state_path,
+        Path(f"{state_path}.reloaded"),
         ready_flag,
         client_done_flag,
         server_initial_receipt,
@@ -587,7 +631,7 @@ def run_world_probe(
             stale.unlink()
 
     resolved_extra_mods = list(extra_mods or [])
-    libs_jars = _collect_libs_jars(target_project, mod_root) if target_project is not None else []
+    libs_jars = _collect_libs_jars(target_project, mod_root) if (target_project is not None and auto_libs) else []
     if libs_jars:
         deobf_cache = gradle_home / "caches" / "forge_gradle"
         for lib_jar in libs_jars:
@@ -608,9 +652,10 @@ def run_world_probe(
     server_mods_dir = server_dir / "mods"
     client_mods_dir.mkdir(parents=True, exist_ok=True)
     server_mods_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(userdev_jar, client_mods_dir / userdev_jar.name)
-    if not client_only:
-        shutil.copy2(userdev_jar, server_mods_dir / userdev_jar.name)
+    if userdev_jar is not None:
+        shutil.copy2(userdev_jar, client_mods_dir / userdev_jar.name)
+        if not client_only:
+            shutil.copy2(userdev_jar, server_mods_dir / userdev_jar.name)
     for em in resolved_extra_mods:
         shutil.copy2(em, client_mods_dir / em.name)
         if not client_only:
@@ -623,6 +668,9 @@ def run_world_probe(
     java_exe = _java_exe(jdk_home)
     server_spec = _resolve_bootstrap_spec(sdk_ws, is_client=False, target_project=target_project, output_dir=output_dir, at_forge_jar=at_forge_jar)
     client_spec = _resolve_bootstrap_spec(sdk_ws, is_client=True, target_project=target_project, output_dir=output_dir, at_forge_jar=at_forge_jar)
+    asset_index_path = Path(client_spec["assetsDir"]) / "indexes" / f"{client_spec['assetIndex']}.json"
+    if not asset_index_path.is_file():
+        raise FileNotFoundError(f"Missing asset index file before client launch: {asset_index_path}")
 
     srg_to_mcp = sdk_ws / "build" / "createSrgToMcp" / "output.srg"
     mixin_args = (
@@ -668,6 +716,7 @@ def run_world_probe(
             f"-Dmodporter.isolation.receipt={isolation_receipt}",
             "-Dmodporter.probe.mode=client",
             f"-Dmodporter.probe.playerPlacement={str(player_placement).lower()}",
+            f"-Dmodporter.probe.verifyDatapackReload={str(verify_datapack_reload).lower()}",
             f"-Dmodporter.probe.serverPort={port}",
             f"-Dmodporter.probe.statePath={state_path}",
             f"-Dmodporter.probe.clientDoneFlag={client_done_flag}",
@@ -711,6 +760,9 @@ def run_world_probe(
             client_done_flag.write_text("done\n", encoding="utf-8")
             raise
         latest_client_log = client_dir / "logs" / "latest.log"
+        if not latest_client_log.is_file():
+            raise FileNotFoundError(f"Missing raw client game log: {latest_client_log}")
+        shutil.copy2(latest_client_log, output_dir / "client-game.log")
         shutil.copy2(latest_client_log, output_dir / "client-latest.log")
         debug_client_log = client_dir / "logs" / "debug.log"
         if debug_client_log.is_file():
@@ -721,10 +773,14 @@ def run_world_probe(
             raise RuntimeError(f"Client exited with code {client_exit} before completing the probe; see {client_log}")
         remaining = max(10.0, deadline - time.monotonic())
         server_rc["code"] = server_proc.wait(timeout=remaining)
-        shutil.copy2(server_dir / "logs/latest.log", output_dir / "server-initial-latest.log")
         debug_server_log = server_dir / "logs" / "debug.log"
         if debug_server_log.is_file():
             shutil.copy2(debug_server_log, output_dir / "server-initial-debug.log")
+        latest_server_log = server_dir / "logs" / "latest.log"
+        if not latest_server_log.is_file():
+            raise FileNotFoundError(f"Missing raw server-initial game log: {latest_server_log}")
+        shutil.copy2(latest_server_log, output_dir / "server-initial-game.log")
+        shutil.copy2(latest_server_log, output_dir / "server-initial-latest.log")
     except BaseException:
         if server_proc.poll() is None:
             server_proc.kill()
@@ -732,6 +788,45 @@ def run_world_probe(
     finally:
         server_log_f.close()
 
+    reopen_client_fields: dict = {}
+    reopen_extra_jvm: list[str] = []
+    reopen_ready_flag = output_dir / "server-reopen.ready"
+    reopen_client_done_flag = output_dir / "client-reopen.done"
+    client_reopen_receipt = output_dir / "client-reopen-receipt.json"
+    client_reopen_iso = output_dir / "client-reopen-isolation.json"
+    client_reopen_shot = output_dir / "client-reopen-screenshot.png"
+    client_reopen_log = output_dir / "client-reopen.log"
+    client_reopen_game_log = output_dir / "client-reopen-game.log"
+    if verify_client_reopen:
+        for stale_r in (
+            reopen_ready_flag,
+            reopen_client_done_flag,
+            client_reopen_receipt,
+            client_reopen_iso,
+            client_reopen_shot,
+        ):
+            if stale_r.is_file():
+                stale_r.unlink()
+        reopen_port = _free_port()
+        srv_props_path = server_dir / "server.properties"
+        if srv_props_path.is_file():
+            srv_props_text = srv_props_path.read_text(encoding="utf-8")
+            srv_props_path.write_text(
+                "\n".join(
+                    f"server-port={reopen_port}" if ln.startswith("server-port=") else ln
+                    for ln in srv_props_text.splitlines()
+                ) + "\n",
+                encoding="utf-8",
+            )
+        for old_cli_log in (client_dir / "logs" / "latest.log", client_dir / "logs" / "debug.log"):
+            if old_cli_log.is_file():
+                old_cli_log.unlink()
+        reopen_extra_jvm = [
+            "-Dmodporter.probe.waitForClient=true",
+            f"-Dmodporter.probe.maxServerWaitTicks={max(2400, timeout_sec * 25)}",
+            f"-Dmodporter.probe.readyFlag={reopen_ready_flag}",
+            f"-Dmodporter.probe.clientDoneFlag={reopen_client_done_flag}",
+        ]
     server_reopen_cmd, _ = _build_bootstrap_cmd(
         java_exe,
         server_spec,
@@ -741,6 +836,7 @@ def run_world_probe(
             "-Dmodporter.probe.mode=server-reopen",
             f"-Dmodporter.probe.statePath={state_path}",
             f"-Dmodporter.probe.receiptPath={server_reopen_receipt}",
+            *reopen_extra_jvm,
             *target_id_props,
             *client_only_props,
         ],
@@ -748,37 +844,144 @@ def run_world_probe(
         probe_classes=probe_classes,
     )
     server_reopen_log = output_dir / "server-reopen.log"
-    with server_reopen_log.open("w", encoding="utf-8") as rf:
-        reopen_proc = subprocess.run(
+    if verify_client_reopen:
+        reopen_log_f = server_reopen_log.open("w", encoding="utf-8")
+        reopen_srv_proc = subprocess.Popen(
             server_reopen_cmd,
             cwd=str(server_dir),
             env=server_env,
-            stdout=rf,
+            stdout=reopen_log_f,
             stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL,
-            timeout=timeout_sec,
         )
-    server_reopen_exit = reopen_proc.returncode
-    shutil.copy2(server_dir / "logs/latest.log", output_dir / "server-reopen-latest.log")
+        client_reopen_exit = -1
+        try:
+            r_deadline = time.monotonic() + timeout_sec
+            while not reopen_ready_flag.is_file():
+                if reopen_srv_proc.poll() is not None:
+                    raise RuntimeError(f"server-reopen exited early with code {reopen_srv_proc.returncode}; see {server_reopen_log}")
+                if time.monotonic() > r_deadline:
+                    raise TimeoutError(f"Timed out waiting for server-reopen ready flag; see {server_reopen_log}")
+                time.sleep(0.5)
+            client_reopen_cmd, client_reopen_env = _build_bootstrap_cmd(
+                java_exe,
+                client_spec,
+                is_client=True,
+                extra_jvm_args=[
+                    *mixin_args,
+                    f"-XX:ErrorFile={output_dir / 'client-reopen-hs_err.log'}",
+                    f"-javaagent:{agent_jar}",
+                    f"-Dmodporter.isolation.receipt={client_reopen_iso}",
+                    "-Dmodporter.probe.mode=client-reopen",
+                    "-Dmodporter.probe.playerPlacement=false",
+                    "-Dmodporter.probe.verifyDatapackReload=false",
+                    f"-Dmodporter.probe.serverPort={reopen_port}",
+                    f"-Dmodporter.probe.statePath={state_path}",
+                    f"-Dmodporter.probe.clientDoneFlag={reopen_client_done_flag}",
+                    f"-Dmodporter.probe.screenshot={client_reopen_shot}",
+                    f"-Dmodporter.probe.receiptPath={client_reopen_receipt}",
+                    *target_id_props,
+                ],
+                game_dir=client_dir,
+                probe_classes=probe_classes,
+            )
+            try:
+                with client_reopen_log.open("w", encoding="utf-8") as cf:
+                    if os.name == "nt":
+                        client_reopen_exit = run_hidden_desktop(client_reopen_cmd, client_dir, cf, env=client_reopen_env, timeout_sec=timeout_sec)
+                    else:
+                        cp = subprocess.run(client_reopen_cmd, cwd=str(client_dir), env=client_reopen_env, stdout=cf, stderr=subprocess.STDOUT, timeout=timeout_sec)
+                        client_reopen_exit = cp.returncode
+            except TimeoutError:
+                reopen_client_done_flag.write_text("done\n", encoding="utf-8")
+                raise
+            latest_reopen_cli = client_dir / "logs" / "latest.log"
+            if not latest_reopen_cli.is_file():
+                raise FileNotFoundError(f"Missing raw client-reopen game log: {latest_reopen_cli}")
+            shutil.copy2(latest_reopen_cli, client_reopen_game_log)
+            debug_reopen_cli = client_dir / "logs" / "debug.log"
+            if debug_reopen_cli.is_file():
+                shutil.copy2(debug_reopen_cli, output_dir / "client-reopen-debug.log")
+            reopen_client_done_flag.write_text("done\n", encoding="utf-8")
+            if client_reopen_exit != 0 or not client_reopen_receipt.is_file():
+                raise RuntimeError(f"client-reopen exited with code {client_reopen_exit}; see {client_reopen_log}")
+            server_reopen_exit = reopen_srv_proc.wait(timeout=max(10.0, r_deadline - time.monotonic()))
+        except BaseException:
+            if reopen_srv_proc.poll() is None:
+                reopen_srv_proc.kill()
+            raise
+        finally:
+            reopen_log_f.close()
+        reopen_client_fields = {
+            "reopenPort": reopen_port,
+            "clientReopenExit": client_reopen_exit,
+            "clientReopenReceipt": str(client_reopen_receipt),
+            "clientReopenReceiptSha256": _sha256(client_reopen_receipt) if client_reopen_receipt.is_file() else None,
+            "clientReopenIsolationReceipt": str(client_reopen_iso),
+            "clientReopenIsolationReceiptSha256": _sha256(client_reopen_iso) if client_reopen_iso.is_file() else None,
+            "clientReopenScreenshotPath": str(client_reopen_shot),
+            "clientReopenScreenshotPathSha256": _sha256(client_reopen_shot) if client_reopen_shot.is_file() else None,
+            "clientReopenLog": str(client_reopen_log),
+            "clientReopenLogSha256": _sha256(client_reopen_log),
+            "clientReopenGameLog": str(client_reopen_game_log),
+            "clientReopenGameLogSha256": _sha256(client_reopen_game_log),
+        }
+    else:
+        with server_reopen_log.open("w", encoding="utf-8") as rf:
+            reopen_proc = subprocess.run(
+                server_reopen_cmd,
+                cwd=str(server_dir),
+                env=server_env,
+                stdout=rf,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                timeout=timeout_sec,
+            )
+        server_reopen_exit = reopen_proc.returncode
+    latest_reopen_log = server_dir / "logs" / "latest.log"
+    if not latest_reopen_log.is_file():
+        raise FileNotFoundError(f"Missing raw server-reopen game log: {latest_reopen_log}")
+    server_initial_game_log = output_dir / "server-initial-game.log"
+    client_game_log = output_dir / "client-game.log"
+    server_reopen_game_log = output_dir / "server-reopen-game.log"
+    shutil.copy2(latest_reopen_log, server_reopen_game_log)
 
-    target_runtime_payload = runtime_payload(production_jar)
-    case_label = target_mod_ids or production_jar.stem
-    rkey = runtime_key(
+    target_runtime_payload = runtime_payload(production_jar) if production_jar is not None else None
+    case_label = target_mod_ids or (
+        production_jar.stem
+        if production_jar is not None
+        else ("dependency-control" if dependency_control else "vanilla-control")
+    )
+    rkey = None if vanilla_control or dependency_control or production_jar is None else runtime_key(
         "forge-1.19.2-to-forge-1.20.1",
         case_label,
         production_jar,
         resolved_extra_mods,
         environment=f"forge-{server_spec['mcVersion']}-{server_spec['forgeVersion']}-jdk17",
-        scenario="paired-player-placement-v1" if player_placement else "paired-silent-world-v1",
+        scenario=(
+            ("paired-player-placement-v1" if player_placement else "paired-silent-world-v1")
+            + ("+reopen-client" if verify_client_reopen else "")
+            + ("+reload" if verify_datapack_reload else "")
+        ),
     )
     manifest = {
+        "runtimeWarningPolicy": "verified-upstream-and-vanilla.v2",
+        "vanillaControl": vanilla_control,
+        "dependencyControl": dependency_control,
         "playerPlacement": player_placement,
+        "verifyClientReopen": verify_client_reopen,
+        "verifyDatapackReload": verify_datapack_reload,
         "stagedDevIcons": staged_icons,
         "clientOnlyTarget": client_only,
+        "assetsDir": client_spec["assetsDir"],
+        "assetIndex": client_spec["assetIndex"],
         "targetProject": str(target_project) if target_project else None,
-        "productionJar": str(production_jar),
+        "productionJar": str(production_jar) if production_jar else None,
         "targetJarSha256": target_jar_sha256,
         "targetJarRuntimePayloadSha256": target_runtime_payload,
+        "targetUserdevJar": str(userdev_jar) if userdev_jar is not None else None,
+        "targetUserdevJarSha256": _sha256(userdev_jar) if userdev_jar is not None else None,
+        "targetUserdevJarRuntimePayloadSha256": runtime_payload(userdev_jar) if userdev_jar is not None else None,
         "runtimeKey": rkey,
         "extraModPayloads": [
             {"name": p.name, "sha256": sha256(p), "runtimePayloadSha256": runtime_payload(p)}
@@ -794,11 +997,28 @@ def run_world_probe(
         "clientExit": client_exit,
         "serverReopenExit": server_reopen_exit,
         "serverInitialReceipt": str(server_initial_receipt),
+        "serverInitialReceiptSha256": _sha256(server_initial_receipt) if server_initial_receipt.is_file() else None,
         "clientReceipt": str(client_receipt),
+        "clientReceiptSha256": _sha256(client_receipt) if client_receipt.is_file() else None,
         "serverReopenReceipt": str(server_reopen_receipt),
+        "serverReopenReceiptSha256": _sha256(server_reopen_receipt) if server_reopen_receipt.is_file() else None,
         "isolationReceipt": str(isolation_receipt),
+        "isolationReceiptSha256": _sha256(isolation_receipt) if isolation_receipt.is_file() else None,
         "screenshotPath": str(screenshot_path),
-        **forge_log_records(output_dir),
+        "screenshotPathSha256": _sha256(screenshot_path) if screenshot_path.is_file() else None,
+        "serverInitialLog": str(server_initial_log),
+        "serverInitialLogSha256": _sha256(server_initial_log),
+        "serverInitialGameLog": str(server_initial_game_log),
+        "serverInitialGameLogSha256": _sha256(server_initial_game_log),
+        "clientLog": str(client_log),
+        "clientLogSha256": _sha256(client_log),
+        "clientGameLog": str(client_game_log),
+        "clientGameLogSha256": _sha256(client_game_log),
+        "serverReopenLog": str(server_reopen_log),
+        "serverReopenLogSha256": _sha256(server_reopen_log),
+        "serverReopenGameLog": str(server_reopen_game_log),
+        "serverReopenGameLogSha256": _sha256(server_reopen_game_log),
+        **reopen_client_fields,
     }
     (output_dir / "run-manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     return manifest
@@ -821,6 +1041,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--skip-build", action="store_true")
     parser.add_argument("--client-only", action="store_true")
     parser.add_argument("--player-placement", action="store_true")
+    parser.add_argument("--vanilla-control", action="store_true")
+    parser.add_argument("--dependency-control", action="store_true")
+    parser.add_argument("--no-auto-libs", action="store_true")
+    parser.add_argument("--verify-client-reopen", action="store_true")
+    parser.add_argument("--verify-datapack-reload", action="store_true")
     args = parser.parse_args(argv)
     manifest = run_world_probe(
         target_project=args.target_project,
@@ -838,6 +1063,11 @@ def main(argv: list[str] | None = None) -> int:
         at_forge_jar=args.at_forge_jar,
         client_only=args.client_only,
         player_placement=args.player_placement,
+        vanilla_control=args.vanilla_control,
+        dependency_control=args.dependency_control,
+        auto_libs=not args.no_auto_libs,
+        verify_client_reopen=args.verify_client_reopen,
+        verify_datapack_reload=args.verify_datapack_reload,
     )
     print(json.dumps(manifest, indent=2))
     return 0

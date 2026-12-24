@@ -2243,6 +2243,526 @@ class Forge1192ToForge1201WholeModPassesTest {
         assertTrue("classpath 'net.minecraftforge.gradle:ForgeGradle:6.0.54'\n        classpath 'org.spongepowered:mixingradle:0.7.38'" in rewritten, rewritten)
     }
 
+    @Test
+    fun `emits blocks atlas entries only for existing non-vanilla custom model texture paths`(@TempDir root: Path) {
+        val res = root.resolve("src/main/resources")
+        fun put(rel: String, text: String = "png") {
+            val f = res.resolve(rel)
+            f.parent.createDirectories()
+            f.writeText(text)
+        }
+        put("assets/demo/textures/items/custom_tool.png")
+        put("assets/demo/textures/item/standard_item.png")
+        put("assets/demo/textures/block/standard_block.png")
+        put("assets/demo/textures/misc/already_listed.png")
+        put("assets/demo/textures/dirpref/covered.png")
+        put(
+            "assets/demo/models/item/custom_tool.json",
+            """{"parent":"minecraft:item/generated","textures":{"layer0":"demo:items/custom_tool","layer1":"#layer0","miss":"demo:items/does_not_exist","std":"demo:item/standard_item","blk":"demo:block/standard_block","van":"minecraft:items/vanilla","dup":"demo:misc/already_listed","dir":"demo:dirpref/covered"}}""",
+        )
+        put(
+            "assets/minecraft/atlases/blocks.json",
+            """{"sources":[{"type":"single","resource":"demo:misc/already_listed"},{"type":"directory","source":"dirpref","prefix":"dirpref/"}]}""",
+        )
+        val pass = Forge1192ToForge1201ResourcePass(Forge1192SdkContext())
+        val dry = pass.analyze(root)
+        assertEquals(1, dry.changes.size)
+        assertTrue(dry.errors.isEmpty(), dry.errors.toString())
+        val applied = pass.apply(root)
+        assertEquals(1, applied.changes.size)
+        assertTrue(applied.errors.isEmpty(), applied.errors.toString())
+        val atlasText = res.resolve("assets/minecraft/atlases/blocks.json").readText()
+        assertTrue("\"demo:items/custom_tool\"" in atlasText, atlasText)
+        assertTrue("\"demo:misc/already_listed\"" in atlasText, atlasText)
+        assertFalse("does_not_exist" in atlasText, atlasText)
+        assertFalse("standard_item" in atlasText, atlasText)
+        assertFalse("standard_block" in atlasText, atlasText)
+        assertFalse("minecraft:items/vanilla" in atlasText, atlasText)
+        assertFalse("dirpref/covered" in atlasText, atlasText)
+        // Idempotent on second run
+        val second = pass.apply(root)
+        assertTrue(second.changes.isEmpty())
+        assertTrue(second.errors.isEmpty())
+    }
+
+    @Test
+    fun `does not treat directory prefix alone as coverage when sourcePath backing texture is missing`(@TempDir root: Path) {
+        val res = root.resolve("src/main/resources")
+        fun put(rel: String, text: String = "png") {
+            val f = res.resolve(rel)
+            f.parent.createDirectories()
+            f.writeText(text)
+        }
+        put("assets/example/textures/odd/example.png")
+        put("assets/example/textures/uncovered/example.png")
+        put(
+            "assets/demo/models/item/demo.json",
+            """{"parent":"minecraft:item/generated","textures":{"layer0":"example:odd/example","layer1":"example:uncovered/example"}}""",
+        )
+        put(
+            "assets/minecraft/atlases/blocks.json",
+            """{"sources":[{"type":"directory","source":"otherfolder","prefix":"odd/"}]}""",
+        )
+        val pass = Forge1192ToForge1201ResourcePass(Forge1192SdkContext())
+        val applied = pass.apply(root)
+        assertTrue(applied.errors.isEmpty(), applied.errors.toString())
+        assertEquals(1, applied.changes.size)
+        val atlasText = res.resolve("assets/minecraft/atlases/blocks.json").readText()
+        assertTrue("\"source\": \"otherfolder\"" in atlasText, atlasText)
+        assertTrue("\"prefix\": \"odd/\"" in atlasText, atlasText)
+        assertTrue("\"example:odd/example\"" in atlasText, atlasText)
+        assertTrue("\"example:uncovered/example\"" in atlasText, atlasText)
+        val again = pass.apply(root)
+        assertTrue(again.changes.isEmpty())
+        assertTrue(again.errors.isEmpty())
+        assertEquals(atlasText, res.resolve("assets/minecraft/atlases/blocks.json").readText())
+    }
+
+    @Test
+    fun `preserves valid directory, alias, unstitch, paletted_permutations and cross-namespace coverage`(@TempDir root: Path) {
+        val res = root.resolve("src/main/resources")
+        fun put(rel: String, text: String = "png") {
+            val f = res.resolve(rel)
+            f.parent.createDirectories()
+            f.writeText(text)
+        }
+        // Directory same-name different-source alias (both backing PNGs exist)
+        put("assets/example/textures/otherfolder/example.png")
+        put("assets/example/textures/odd/example.png")
+        // Empty-prefix directory source
+        put("assets/example/textures/custom/flat/icon.png")
+        put("assets/example/textures/flat/icon.png")
+        // Non-slash prefix must NOT falsely cover odd_slash/item
+        put("assets/example/textures/nonslash/item.png")
+        put("assets/example/textures/nonslash_dir/item.png")
+        // Single alias (even though target-path PNG also exists)
+        put("assets/example/textures/alt/foo.png")
+        put("assets/example/textures/aliased/target.png")
+        // Unstitch
+        put("assets/example/textures/sheets/atlas.png")
+        put("assets/example/textures/unstitched/tile.png")
+        // Paletted permutations
+        put("assets/example/textures/pal/base.png")
+        put("assets/example/textures/pal/key.png")
+        put("assets/example/textures/pal/gold_pal.png")
+        put("assets/example/textures/pal/base_gold.png")
+        // Cross-namespace uncovered sprite
+        put("assets/mod_b/textures/custom/tex.png")
+        // Same-path dir covered
+        put("assets/example/textures/items/sword.png")
+
+        put(
+            "assets/mod_a/models/item/all.json",
+            """{
+                "textures": {
+                    "a": "example:odd/example",
+                    "b": "example:flat/icon",
+                    "c": "example:nonslash_dir/item",
+                    "d": "example:aliased/target",
+                    "e": "example:unstitched/tile",
+                    "f": "example:pal/base_gold",
+                    "g": "mod_b:custom/tex",
+                    "h": "example:items/sword"
+                }
+            }""",
+        )
+        put(
+            "assets/minecraft/atlases/blocks.json",
+            """{"sources":[
+                {"type":"directory","source":"otherfolder","prefix":"odd/"},
+                {"type":"directory","source":"custom","prefix":""},
+                {"type":"directory","source":"nonslash","prefix":"nonslash"},
+                {"type":"single","resource":"example:alt/foo","sprite":"example:aliased/target"},
+                {"type":"unstitch","resource":"example:sheets/atlas","regions":[{"sprite":"example:unstitched/tile","x":0,"y":0,"width":16,"height":16}]},
+                {"type":"paletted_permutations","textures":["example:pal/base"],"palette_key":"example:pal/key","permutations":{"gold":"example:pal/gold_pal"}},
+                {"type":"directory","source":"items","prefix":"items/"}
+            ]}""",
+        )
+        val pass = Forge1192ToForge1201ResourcePass(Forge1192SdkContext())
+        val applied = pass.apply(root)
+        assertTrue(applied.errors.isEmpty(), applied.errors.toString())
+        assertEquals(1, applied.changes.size)
+        val atlasText = res.resolve("assets/minecraft/atlases/blocks.json").readText()
+        // Only nonslash_dir/item (prefix didn't match path segment) and mod_b:custom/tex should be added
+        assertTrue("\"resource\": \"example:nonslash_dir/item\"" in atlasText, atlasText)
+        assertTrue("\"resource\": \"mod_b:custom/tex\"" in atlasText, atlasText)
+        assertFalse("\"resource\": \"example:odd/example\"" in atlasText, atlasText)
+        assertFalse("\"resource\": \"example:flat/icon\"" in atlasText, atlasText)
+        assertFalse("\"resource\": \"example:aliased/target\"" in atlasText, atlasText)
+        assertFalse("\"resource\": \"example:unstitched/tile\"" in atlasText, atlasText)
+        assertFalse("\"resource\": \"example:pal/base_gold\"" in atlasText, atlasText)
+        assertFalse("\"resource\": \"example:items/sword\"" in atlasText, atlasText)
+        // Original alias preserved
+        assertTrue("\"resource\": \"example:alt/foo\"" in atlasText, atlasText)
+        assertTrue("\"sprite\": \"example:aliased/target\"" in atlasText, atlasText)
+    }
+
+    @Test
+    fun `preserves explicit source filter intent and later re-additions`(@TempDir root: Path) {
+        val res = root.resolve("src/main/resources")
+        fun put(rel: String, text: String = "png") {
+            val f = res.resolve(rel)
+            f.parent.createDirectories()
+            f.writeText(text)
+        }
+        put("assets/example/textures/filtered_after_dir/a.png")
+        put("assets/example/textures/standalone_filter/b.png")
+        put("assets/example/textures/readded/c.png")
+        put("assets/example/textures/other_ns_filter/d.png")
+        put("assets/example/textures/uncovered/e.png")
+        put(
+            "assets/example/models/item/filter_test.json",
+            """{"textures":{"a":"example:filtered_after_dir/a","b":"example:standalone_filter/b","c":"example:readded/c","d":"example:other_ns_filter/d","e":"example:uncovered/e"}}""",
+        )
+        put(
+            "assets/minecraft/atlases/blocks.json",
+            """{"sources":[
+                {"type":"directory","source":"filtered_after_dir","prefix":"filtered_after_dir/"},
+                {"type":"filter","pattern":{"namespace":"example","path":"filtered_after_dir/a"}},
+                {"type":"filter","pattern":{"namespace":"example","path":"standalone_filter/"}},
+                {"type":"filter","pattern":{"namespace":"example","path":"readded/"}},
+                {"type":"single","resource":"example:readded/c"},
+                {"type":"filter","pattern":{"namespace":"other","path":"other_ns_filter/"}}
+            ]}""",
+        )
+        val pass = Forge1192ToForge1201ResourcePass(Forge1192SdkContext())
+        val applied = pass.apply(root)
+        assertTrue(applied.errors.isEmpty(), applied.errors.toString())
+        assertEquals(1, applied.changes.size)
+        val atlasText = res.resolve("assets/minecraft/atlases/blocks.json").readText()
+        assertTrue("\"resource\": \"example:other_ns_filter/d\"" in atlasText, atlasText)
+        assertTrue("\"resource\": \"example:uncovered/e\"" in atlasText, atlasText)
+        assertFalse("\"resource\": \"example:filtered_after_dir/a\"" in atlasText, atlasText)
+        assertFalse("\"resource\": \"example:standalone_filter/b\"" in atlasText, atlasText)
+        assertEquals(1, Regex(""""resource": "example:readded/c"""").findAll(atlasText).count(), atlasText)
+    }
+
+    @Test
+    fun `refuses unprovable, ambiguous, malformed, or duplicate blocks atlas configurations without mutating files`() {
+        val cases = listOf(
+            "missing-single-alias" to """{"sources":[{"type":"single","resource":"example:alt/missing","sprite":"example:odd/example"}]}""",
+            "unknown-source-type" to """{"sources":[{"type":"custommod:dynamic"}]}""",
+            "empty-directory-source" to """{"sources":[{"type":"directory","source":"","prefix":"odd/"}]}""",
+            "trailing-slash-directory-source" to """{"sources":[{"type":"directory","source":"otherfolder/","prefix":"odd/"}]}""",
+            "invalid-filter-regex" to """{"sources":[{"type":"filter","pattern":{"path":"[unclosed"}}]}""",
+            "blanket-filter" to """{"sources":[{"type":"filter","pattern":{}}]}""",
+            "malformed-json" to """{not valid json""",
+            "non-array-sources" to """{"sources":{}}""",
+        )
+        for ((name, atlasJson) in cases) {
+            val root = Files.createTempDirectory(temp, "atlas-refuse-$name-")
+            val res = root.resolve("src/main/resources")
+            res.resolve("assets/example/textures/odd").createDirectories().resolve("example.png").writeText("png")
+            res.resolve("assets/example/models/item").createDirectories().resolve("demo.json")
+                .writeText("""{"textures":{"layer0":"example:odd/example"}}""")
+            val atlas = res.resolve("assets/minecraft/atlases").createDirectories().resolve("blocks.json")
+            atlas.writeText(atlasJson)
+            val pass = Forge1192ToForge1201ResourcePass(Forge1192SdkContext())
+            val resApply = pass.apply(root)
+            assertTrue(resApply.errors.isNotEmpty(), "Expected refusal for $name, got errors=${resApply.errors}")
+            assertTrue(resApply.changes.isEmpty(), "Expected zero changes for $name, got ${resApply.changes}")
+            assertEquals(atlasJson, atlas.readText(), "Expected unmodified blocks.json for $name")
+        }
+
+        // Duplicate blocks.json across resource roots
+        val dupRoot = Files.createTempDirectory(temp, "atlas-dup-roots-")
+        dupRoot.resolve("build.gradle").writeText(
+            """
+            sourceSets {
+                main {
+                    resources {
+                        srcDir 'src/generated/resources'
+                    }
+                }
+            }
+            """.trimIndent(),
+        )
+        val mainAtlas = dupRoot.resolve("src/main/resources/assets/minecraft/atlases").createDirectories().resolve("blocks.json")
+        val genAtlas = dupRoot.resolve("src/generated/resources/assets/minecraft/atlases").createDirectories().resolve("blocks.json")
+        mainAtlas.writeText("""{"sources":[]}""")
+        genAtlas.writeText("""{"sources":[]}""")
+        dupRoot.resolve("src/main/resources/assets/example/textures/odd").createDirectories().resolve("example.png").writeText("png")
+        dupRoot.resolve("src/main/resources/assets/example/models/item").createDirectories().resolve("demo.json")
+            .writeText("""{"textures":{"layer0":"example:odd/example"}}""")
+        val pass = Forge1192ToForge1201ResourcePass(Forge1192SdkContext())
+        val dupResult = pass.apply(dupRoot)
+        assertTrue(dupResult.errors.isNotEmpty(), "Expected duplicate blocks.json refusal")
+        assertTrue(dupResult.changes.isEmpty())
+    }
+
+    @Test
+    fun `ignores unrelated non-model json and leaves custom atlas untouched when no custom sprites are needed`(@TempDir root: Path) {
+        val res = root.resolve("src/main/resources")
+        fun put(rel: String, text: String = "png") {
+            val f = res.resolve(rel)
+            f.parent.createDirectories()
+            f.writeText(text)
+        }
+        put("assets/example/textures/odd/example.png")
+        put("assets/example/lang/en_us.json", """{"textures":{"layer0":"example:odd/example"}}""")
+        put("assets/example/blockstates/demo.json", """{"textures":{"layer0":"example:odd/example"}}""")
+        put("data/example/recipes/demo.json", """{"textures":{"layer0":"example:odd/example"}}""")
+        val customAtlas = """{"sources":[{"type":"custommod:leave_me_alone"}]}"""
+        put("assets/minecraft/atlases/blocks.json", customAtlas)
+        val pass = Forge1192ToForge1201ResourcePass(Forge1192SdkContext())
+        val applied = pass.apply(root)
+        assertTrue(applied.errors.isEmpty(), applied.errors.toString())
+        assertTrue(applied.changes.isEmpty())
+        assertEquals(customAtlas, res.resolve("assets/minecraft/atlases/blocks.json").readText())
+    }
+
+    @Test fun `migrates uncaptured DeferredRegister, properties helpers, static fields, and void forwarders for creative tabs without guessing`() {
+        val sdkLock = buildSyntheticSdkLock(temp.resolve("sdk-ct"))
+        val modDir = temp.resolve("ctmod").createDirectories()
+        val srcRoot = modDir.resolve("src/main/java/demo").createDirectories()
+        modDir.resolve("src/main/resources/META-INF").createDirectories().resolve("mods.toml").writeText(
+            """
+            modLoader="javafml"
+            loaderVersion="[43,)"
+            [[mods]]
+            modId="demo"
+            version="1.0.0"
+            """.trimIndent()
+        )
+        srcRoot.resolve("DemoMod.java").writeText(
+            """
+            package demo;
+            import net.minecraft.world.item.CreativeModeTab;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.Items;
+            import net.minecraftforge.eventbus.api.IEventBus;
+            import net.minecraftforge.fml.common.Mod;
+            import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
+            @Mod("demo")
+            public class DemoMod {
+                public static final CreativeModeTab TAB_A = new CreativeModeTab("tabA") {
+                    @Override public ItemStack makeIcon() { return new ItemStack(Items.STONE); }
+                };
+                public static final CreativeModeTab TAB_B = new CreativeModeTab("tabB") {
+                    @Override public ItemStack makeIcon() { return new ItemStack(Items.DIRT); }
+                };
+                public DemoMod() {
+                    IEventBus bus = FMLJavaModLoadingContext.get().getModEventBus();
+                    Registries.init();
+                    ModContent.init();
+                    ModSpawns.SPAWN_EGGS.register(bus);
+                    ModArmor.ITEMS.register(bus);
+                }
+            }
+            """.trimIndent()
+        )
+        // Pattern A: bare ExpressionStmt + local var + map.put + static method tab expr + ungrouped item + separated tabs
+        srcRoot.resolve("Registries.java").writeText(
+            """
+            package demo;
+            import java.util.HashMap;
+            import java.util.Map;
+            import java.util.function.Supplier;
+            import net.minecraft.world.item.BlockItem;
+            import net.minecraft.world.item.CreativeModeTab;
+            import net.minecraft.world.item.Item;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraftforge.registries.DeferredRegister;
+            import net.minecraftforge.registries.ForgeRegistries;
+            import net.minecraftforge.registries.RegistryObject;
+            public class Registries {
+                public static final DeferredRegister<Block> BLOCKS = DeferredRegister.create(ForgeRegistries.BLOCKS, "demo");
+                public static final DeferredRegister<Item> ITEMS = DeferredRegister.create(ForgeRegistries.ITEMS, "demo");
+                public static final Map<String, RegistryObject<Item>> REG_ITEMS = new HashMap<>();
+                public static CreativeModeTab getTabA() { return DemoMod.TAB_A; }
+                public static void init() {}
+                public static <T extends Item> void addItem(String name, Supplier<T> sup) {
+                    REG_ITEMS.put(name, ITEMS.register(name, sup));
+                }
+                public static void registerLocalAndPut(String k, Block b) {
+                    RegistryObject<Item> localObj = ITEMS.register(k + "_local", () -> new BlockItem(b, new Item.Properties().tab(getTabA())));
+                    REG_ITEMS.put(k + "_local", localObj);
+                    REG_ITEMS.put(k + "_put", ITEMS.register(k + "_put", () -> new BlockItem(b, new Item.Properties().tab(DemoMod.TAB_B))));
+                    ITEMS.register(k + "_ungrouped", () -> new Item(new Item.Properties()));
+                }
+                public static void registerNonItem(String k) {
+                    BLOCKS.register(k, () -> new Block(Block.Properties.of(net.minecraft.world.level.material.Material.STONE)));
+                }
+            }
+            """.trimIndent()
+        )
+        // Pattern A bare ExpressionStmt in helper (like dungeons-mobs ModEntityTypes.registerEntity)
+        srcRoot.resolve("ModSpawns.java").writeText(
+            """
+            package demo;
+            import net.minecraft.world.item.Item;
+            import net.minecraftforge.registries.DeferredRegister;
+            import net.minecraftforge.registries.ForgeRegistries;
+            import static demo.DemoMod.TAB_A;
+            public class ModSpawns {
+                public static final DeferredRegister<Item> SPAWN_EGGS = DeferredRegister.create(ForgeRegistries.ITEMS, "demo");
+                public static void registerEgg(String key) {
+                    SPAWN_EGGS.register(key + "_spawn_egg", () -> new Item(new Item.Properties().tab(TAB_A)));
+                }
+            }
+            """.trimIndent()
+        )
+        // Pattern B/C: static Item.Properties helper + void forwarder + direct .tab in forwarder + ungrouped forwarder call
+        srcRoot.resolve("ModContent.java").writeText(
+            """
+            package demo;
+            import net.minecraft.world.item.Item;
+            public class ModContent {
+                public static class detail {
+                    private static Item.Properties defaultProps() {
+                        return (new Item.Properties()).tab(Registries.getTabA());
+                    }
+                    private static Item.Properties conditionalProps(boolean flag) {
+                        return flag ? new Item.Properties().tab(DemoMod.TAB_A) : new Item.Properties();
+                    }
+                }
+                public static void init() {
+                    Registries.addItem("helper_item", () -> new Item(detail.defaultProps()));
+                    Registries.addItem("direct_fwd_item", () -> new Item(new Item.Properties().tab(DemoMod.TAB_B)));
+                    Registries.addItem("ungrouped_fwd_item", () -> new Item(new Item.Properties()));
+                    Registries.addItem("cond_fwd_item", () -> new Item(new Item.Properties().tab(true ? DemoMod.TAB_A : DemoMod.TAB_B)));
+                    Registries.addItem("conflicting_item", () -> new Item(new Item.Properties().tab(DemoMod.TAB_A).tab(DemoMod.TAB_B)));
+                    MyFakeHelper.addItem("fake_item", () -> new Item(detail.defaultProps()));
+                }
+            }
+            """.trimIndent()
+        )
+        // Same-name unrelated helper MUST stay untouched
+        srcRoot.resolve("MyFakeHelper.java").writeText(
+            """
+            package demo;
+            import java.util.function.Supplier;
+            import net.minecraft.world.item.Item;
+            public class MyFakeHelper {
+                public static void addItem(String name, Supplier<Item> sup) {
+                    sup.get();
+                }
+            }
+            """.trimIndent()
+        )
+        // Static final Item.Properties field + RegistryObject forwarder with null guard + no duplication of static field
+        srcRoot.resolve("ModArmor.java").writeText(
+            """
+            package demo;
+            import java.util.function.Supplier;
+            import net.minecraft.world.item.Item;
+            import net.minecraftforge.registries.DeferredRegister;
+            import net.minecraftforge.registries.ForgeRegistries;
+            import net.minecraftforge.registries.RegistryObject;
+            public class ModArmor {
+                public static final DeferredRegister<Item> ITEMS = DeferredRegister.create(ForgeRegistries.ITEMS, "demo");
+                public static final Item.Properties ARMOR_PROPS = new Item.Properties().tab(DemoMod.TAB_B);
+                public static final RegistryObject<Item> STATIC_HELM = registerArmor("static_helm", () -> new Item(ARMOR_PROPS));
+                public static final RegistryObject<Item> HELPER_HELM = makeSet("set_helm");
+                private static RegistryObject<Item> makeSet(String id) {
+                    return registerArmor(id, () -> new Item(ARMOR_PROPS));
+                }
+                private static RegistryObject<Item> registerArmor(String id, Supplier<Item> sup) {
+                    if (id == null) return null;
+                    RegistryObject<Item> reg = ITEMS.register(id, sup);
+                    return reg;
+                }
+            }
+            """.trimIndent()
+        )
+        // Negative: existing BuildCreativeModeTabContentsEvent listener must NOT be duplicated
+        srcRoot.resolve("ExistingListener.java").writeText(
+            """
+            package demo;
+            import net.minecraft.world.item.Item;
+            import net.minecraftforge.event.BuildCreativeModeTabContentsEvent;
+            import net.minecraftforge.registries.DeferredRegister;
+            import net.minecraftforge.registries.ForgeRegistries;
+            public class ExistingListener {
+                public static final DeferredRegister<Item> ITEMS = DeferredRegister.create(ForgeRegistries.ITEMS, "demo");
+                public static void init() {
+                    ITEMS.register("already_listened", () -> new Item(new Item.Properties().tab(DemoMod.TAB_A)));
+                }
+                public static void onBuildCreative(BuildCreativeModeTabContentsEvent event) {}
+            }
+            """.trimIndent()
+        )
+        // Negative: parameter-dependent tab expression must NOT be guessed
+        srcRoot.resolve("ParamTab.java").writeText(
+            """
+            package demo;
+            import net.minecraft.world.item.CreativeModeTab;
+            import net.minecraft.world.item.Item;
+            import net.minecraftforge.registries.DeferredRegister;
+            import net.minecraftforge.registries.ForgeRegistries;
+            public class ParamTab {
+                public static final DeferredRegister<Item> ITEMS = DeferredRegister.create(ForgeRegistries.ITEMS, "demo");
+                public static void registerWithParam(String id, CreativeModeTab tabParam) {
+                    ITEMS.register(id, () -> new Item(new Item.Properties().tab(tabParam)));
+                }
+            }
+            """.trimIndent()
+        )
+
+        val engineCtx = MigrationEngine.context(
+            MigrationRoutes.planner.plan(PlatformCoordinate("forge", "1.19.2"), PlatformCoordinate("forge", "1.20.1")),
+            allowExperimental = true,
+        )
+        val sdkPair = SdkPair.resolve(sdkLock, engineCtx)
+        val sdkCtx = Forge1192SdkContext(sdkPair)
+        val result = Forge1192ToForge1201TypedApiPass(sdkCtx).apply(modDir)
+        assertTrue(result.errors.isEmpty(), result.errors.toString())
+
+        val regText = srcRoot.resolve("Registries.java").readText()
+        assertTrue("MODPORTER_TAB_ITEMS_0" in regText, regText)
+        assertTrue("MODPORTER_TAB_ITEMS_1" in regText, regText)
+        assertTrue("Registries.getTabA()" in regText, regText)
+        assertTrue("modporterTrackTabItem(MODPORTER_TAB_ITEMS_0, ITEMS.register(k + \"_local\"" in regText, regText)
+        assertTrue("modporterTrackTabItem(MODPORTER_TAB_ITEMS_1, ITEMS.register(k + \"_put\"" in regText, regText)
+        assertFalse("modporterTrackTabItem" in regText.lines().first { "\"_ungrouped\"" in it }, regText)
+        assertFalse("modporterTrackTabItem" in regText.lines().first { "BLOCKS.register" in it }, regText)
+        assertTrue("modporterTrack_addItem_2" in regText, regText)
+        assertTrue("public static <T extends Item> void addItem(String name, Supplier<T> sup)" in regText, regText)
+        assertTrue(regText.indexOf("MODPORTER_TAB_ITEMS_0") < regText.indexOf("public static void registerLocalAndPut"), regText)
+
+        val spawnsText = srcRoot.resolve("ModSpawns.java").readText()
+        assertTrue("modporterTrackTabItem(MODPORTER_TAB_ITEMS_0, SPAWN_EGGS.register" in spawnsText, spawnsText)
+        assertTrue("DemoMod.TAB_A" in spawnsText, spawnsText)
+
+        val contentText = srcRoot.resolve("ModContent.java").readText()
+        assertFalse(".tab(" in contentText, contentText)
+        assertTrue("Registries.modporterTrack_addItem_2(MODPORTER_TAB_ITEMS_1, \"helper_item\"" in contentText, contentText)
+        assertTrue("Registries.modporterTrack_addItem_2(MODPORTER_TAB_ITEMS_0, \"direct_fwd_item\"" in contentText, contentText)
+        assertTrue("Registries.addItem(\"ungrouped_fwd_item\"" in contentText, contentText)
+        assertTrue("Registries.addItem(\"cond_fwd_item\"" in contentText, contentText)
+        assertTrue("Registries.addItem(\"conflicting_item\"" in contentText, contentText)
+        assertTrue("MyFakeHelper.addItem(\"fake_item\"" in contentText, contentText)
+        assertTrue("event.getTab() == Registries.getTabA()" in contentText || "event.getTab() == demo.Registries.getTabA()" in contentText, contentText)
+        assertTrue("event.getTab() == DemoMod.TAB_B" in contentText || "event.getTab() == demo.DemoMod.TAB_B" in contentText, contentText)
+
+        val fakeText = srcRoot.resolve("MyFakeHelper.java").readText()
+        assertFalse("modporterTrack" in fakeText, fakeText)
+
+        val armorText = srcRoot.resolve("ModArmor.java").readText()
+        assertTrue(armorText.indexOf("MODPORTER_TAB_ITEMS_0") < armorText.indexOf("HELPER_HELM"), armorText)
+        assertTrue("event.accept(STATIC_HELM);" in armorText, armorText)
+        assertFalse("modporterTrackTabItem(MODPORTER_TAB_ITEMS_0, registerArmor(\"static_helm\"" in armorText, armorText)
+        assertTrue("modporterTrackTabItem(MODPORTER_TAB_ITEMS_0, registerArmor(id" in armorText, armorText)
+        assertEquals(1, Regex("""event\.getTab\(\)\s*==\s*""").findAll(armorText).count(), armorText)
+
+        val existingText = srcRoot.resolve("ExistingListener.java").readText()
+        assertFalse("addCreativeTabContents" in existingText, existingText)
+        assertFalse("MODPORTER_TAB_ITEMS_" in existingText, existingText)
+        assertEquals(1, Regex("""BuildCreativeModeTabContentsEvent\s+\w+""").findAll(existingText).count(), existingText)
+
+        val paramText = srcRoot.resolve("ParamTab.java").readText()
+        assertFalse("addCreativeTabContents" in paramText, paramText)
+        assertFalse("MODPORTER_TAB_ITEMS_" in paramText, paramText)
+
+        val modText = srcRoot.resolve("DemoMod.java").readText()
+        assertTrue("demo.Registries::addCreativeTabContents" in modText, modText)
+        assertTrue("demo.ModSpawns::addCreativeTabContents" in modText, modText)
+        assertTrue("demo.ModContent::addCreativeTabContents" in modText, modText)
+        assertTrue("demo.ModArmor::addCreativeTabContents" in modText, modText)
+        assertFalse("ExistingListener::addCreativeTabContents" in modText, modText)
+        assertFalse("ParamTab::addCreativeTabContents" in modText, modText)
+    }
+
     private fun sha256(path: Path): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(path))
         return digest.joinToString("") { "%02x".format(it) }

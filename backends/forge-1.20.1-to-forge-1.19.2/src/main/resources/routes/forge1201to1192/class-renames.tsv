@@ -1,0 +1,12 @@
+org.joml.Matrix3f	com.mojang.math.Matrix3f
+org.joml.Matrix4f	com.mojang.math.Matrix4f
+org.joml.Quaternionf	com.mojang.math.Quaternion
+org.joml.Vector3d	com.mojang.math.Vector3d
+org.joml.Vector3f	com.mojang.math.Vector3f
+org.joml.Vector4f	com.mojang.math.Vector4f
+net.minecraft.client.telemetry.ClientTelemetryManager	net.minecraft.client.ClientTelemetryManager
+net.minecraft.client.gui.components.Renderable	net.minecraft.client.gui.components.Widget
+net.minecraft.client.resources.model.AtlasSet	net.minecraft.client.renderer.texture.AtlasSet
+net.minecraft.world.item.ItemDisplayContext	net.minecraft.client.renderer.block.model.ItemTransforms$TransformType
+net.minecraft.world.level.material.MapColor	net.minecraft.world.level.material.MaterialColor
+net.minecraftforge.common.extensions.IForgeTransformation	net.minecraftforge.client.extensions.IForgeTransformation

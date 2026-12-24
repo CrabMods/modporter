@@ -1,0 +1,87 @@
+{
+  "module": "backend-forge-1201-to-1192",
+  "api": 1,
+  "version": "1.0.0",
+  "order": 7,
+  "routes": [
+    {
+      "id": "forge-1.20.1-to-forge-1.19.2",
+      "from": "forge@1.20.1",
+      "to": "forge@1.19.2",
+      "rulePacks": [
+        "forge1201-forge1192"
+      ],
+      "validationProfile": "forge-1.19.2-strict11",
+      "status": "EXPERIMENTAL",
+      "note": "Use --experimental and --sdk-lock with named 1.20.1 and 1.19.2 Forge development SDKs."
+    }
+  ],
+  "packs": [
+    {
+      "id": "forge1201-forge1192",
+      "revision": 1,
+      "requiresSdkPair": true,
+      "from": "forge@1.20.1",
+      "to": "forge@1.19.2",
+      "previewOnProjectCopy": true,
+      "validationPatterns": [
+        "net.minecraft.world.level.material.MapColor",
+        "net.minecraft.client.gui.GuiGraphics",
+        "net.minecraft.client.gui.components.Renderable",
+        "net.minecraft.world.level.storage.loot.predicates.AnyOfCondition",
+        "net.minecraft.core.registries.BuiltInRegistries",
+        "net.minecraft.core.registries.Registries",
+        "net.minecraftforge.common.extensions.IForgeTransformation",
+        "net.minecraftforge.event.BuildCreativeModeTabContentsEvent",
+        "net.minecraft.world.item.CreativeModeTabs",
+        "org.joml.Vector3f",
+        "org.joml.Quaternionf",
+        "org.joml.Matrix4f"
+      ]
+    }
+  ],
+  "profiles": [
+    {
+      "platform": "forge@1.20.1",
+      "javaRelease": 17,
+      "mappingMode": "mojang-mapped",
+      "loaderVersion": "47.4.0",
+      "gradleVersion": "8.8",
+      "buildPlugin": "net.minecraftforge.gradle",
+      "buildPluginVersion": "[6.0,6.2)",
+      "minecraftRange": "[1.20.1,1.21)",
+      "loaderRange": "[47,)",
+      "dataPackFormat": 15,
+      "resourcePackFormat": 15,
+      "gradleDistributionSha256": "a4b4158601f8636cdeeab09bd76afb640030bb5b144aafe261a5e8af027dc612"
+    },
+    {
+      "platform": "forge@1.19.2",
+      "javaRelease": 17,
+      "mappingMode": "mojang-mapped",
+      "loaderVersion": "43.5.0",
+      "gradleVersion": "8.8",
+      "buildPlugin": "net.minecraftforge.gradle",
+      "buildPluginVersion": "[6.0,6.2)",
+      "minecraftRange": "[1.19.2,1.20)",
+      "loaderRange": "[43,)",
+      "dataPackFormat": 10,
+      "resourcePackFormat": 9,
+      "gradleDistributionSha256": "a4b4158601f8636cdeeab09bd76afb640030bb5b144aafe261a5e8af027dc612"
+    }
+  ],
+  "providers": {
+    "forge1201-forge1192": "com.modporter.rules.forge1201to1192.Forge1201ToForge1192RulePackProvider"
+  },
+  "smoke": {
+    "forge-1.20.1-to-forge-1.19.2": {
+      "adapter": "component",
+      "runner": "validation/smoke_runner.py"
+    }
+  },
+  "pythonTests": [
+    "test_forge1192_backport_inputs.py",
+    "test_forge1192_backport_rule_scope.py",
+    "test_forge1192_backport_world.py"
+  ]
+}

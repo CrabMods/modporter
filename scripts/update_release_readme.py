@@ -177,6 +177,7 @@ def route_requires_sdk_lock(route: dict, packs: dict[str, dict] | None = None) -
         ("forge@1.16.5", "forge@1.18.2"),
         ("forge@1.18.2", "forge@1.19.2"),
         ("forge@1.19.2", "forge@1.20.1"),
+        ("forge@1.20.1", "forge@1.19.2"),
     }
 
 
@@ -505,6 +506,9 @@ def format_route_coverage_cell(route: dict, ctx: SyncContext, *, link_prefix: st
             checks = (ctx.world_observations or {}).get(key)
             label = f"World checks · {checks[0]} projects and limits" if checks else "Verification scope"
             return f"[{label}]({guide}#verification-scope)"
+        if key == ("forge@1.20.1", "forge@1.19.2"):
+            guide = "forge1192-backport-world-validation.md" if link_prefix else "docs/forge1192-backport-world-validation.md"
+            return f"[World checks · scope and limits]({guide}#verification-scope)"
         if key == ("forge@1.12.2", "forge@1.16.5"):
             guide = "forge1165-world-validation.md" if link_prefix else "docs/forge1165-world-validation.md"
             checks = (ctx.world_observations or {}).get(key)
@@ -705,6 +709,8 @@ SDK_GUIDES = {
 
 
 def sdk_reference(route: dict) -> str:
+    if (route["from"], route["to"]) == ("forge@1.20.1", "forge@1.19.2"):
+        return f"[{route['from']} -> {route['to']}](docs/forge1192-backport-world-validation.md)"
     guide = SDK_GUIDES.get(route["to"])
     label = f"{route['from']} -> {route['to']}"
     return f"[{label}]({guide})" if guide else f"`{label}`"

@@ -179,6 +179,7 @@ internal class Forge1192ToForge1201GradleBuildPass(
 
         val settingsRel = Path.of("settings.gradle")
         val settingsFile = project.resolve(settingsRel)
+        val settingsKtsFile = project.resolve("settings.gradle.kts")
         if (Files.isRegularFile(settingsFile)) {
             val before = Files.readString(settingsFile, UTF_8)
             val after = rewriteSettingsGradle(before, prunedPlatforms)
@@ -187,6 +188,11 @@ internal class Forge1192ToForge1201GradleBuildPass(
                     "settings.gradle", "ForgeGradle 6 repositories", Confidence.HIGH, RULE_GRADLE)
                 if (apply) Files.writeString(settingsFile, after, UTF_8)
             }
+        } else if (!Files.isRegularFile(settingsKtsFile)) {
+            val generated = rewriteSettingsGradle("")
+            changes += Change(settingsRel, 1, "Create minimal settings.gradle with ForgeGradle 6 pluginManagement repositories",
+                "(missing)", "settings.gradle", Confidence.HIGH, RULE_GRADLE)
+            if (apply) Files.writeString(settingsFile, generated, UTF_8)
         }
 
         val propDirs = listOf(project, forgeRoot).distinct()
@@ -196,7 +202,9 @@ internal class Forge1192ToForge1201GradleBuildPass(
                 if (Files.isRegularFile(propsFile)) {
                     val propsRel = project.relativize(propsFile)
                     val before = Files.readString(propsFile, UTF_8)
-                    val after = rewriteProperties(before)
+                    val buildText = dir.resolve("build.gradle").takeIf { Files.isRegularFile(it) }
+                        ?.let { Files.readString(it, UTF_8) } ?: ""
+                    val after = rewriteProperties(before, buildText)
                     if (after != before) {
                         changes += Change(propsRel, 1, "Update $propsName Minecraft/Forge/mapping properties to 1.20.1",
                             "1.19.2", "1.20.1", Confidence.HIGH, RULE_PROPERTIES)
@@ -1243,7 +1251,7 @@ internal class Forge1192ToForge1201GradleBuildPass(
         return text
     }
 
-    private fun rewriteProperties(source: String): String {
+    internal fun rewriteProperties(source: String, buildText: String = ""): String {
         var text = source
         text = text.replace(Regex("""(?mi)^([ \t]*(?:mod[._])?version[ \t]*=[ \t]*)[vV](\d\S*[ \t]*)(?=\r?$)"""), "${'$'}1${'$'}2")
         text = text.replace(Regex("""(?mi)^([ \t]*[A-Za-z0-9_.]*(?:mc|minecraft)[._]?version[ \t]*=[ \t]*|[ \t]*version[._](?:mc|minecraft)[ \t]*=[ \t]*)1\.19(?:\.[0-9]+)?[ \t]*(?=\r?$)"""), "${'$'}1$TARGET_MC_VERSION")
@@ -1254,7 +1262,13 @@ internal class Forge1192ToForge1201GradleBuildPass(
         text = text.replace(Regex("""(?mi)^([ \t]*[A-Za-z0-9_.]*loader[._]?version[ \t]*=[ \t]*)4[3-6][ \t]*(?=\r?$)""")) { "${it.groupValues[1]}47" }
         text = text.replace(Regex("""(?mi)^([ \t]*[A-Za-z0-9_.]*loader[._]?(?:version[._]?)?range[ \t]*=[ \t]*)\[\s*(?:[1-3]?\d|4[0-6])\s*,[^\]\)\r\n]*[\)\]][ \t]*(?=\r?$)"""), "${'$'}1[47,)")
         text = text.replace(Regex("""(?mi)^([ \t]*[A-Za-z0-9_.]*mappings?[._]?channel[ \t]*=[ \t]*)(?:official|parchment)[ \t]*(?=\r?$)"""), "${'$'}1official")
-        text = text.replace(Regex("""(?mi)^([ \t]*[A-Za-z0-9_.]*mappings?[._]?version[ \t]*=[ \t]*)(?:\d{4}\.\d{2}\.\d{2}-1\.19(?:\.\d)?|1\.19(?:\.\d)?)[ \t]*(?=\r?$)"""), "${'$'}1$TARGET_MC_VERSION")
+        text = text.replace(Regex("""(?mi)^([ \t]*[A-Za-z0-9_.]*(?:mappings?[._]?version|mcp_mappings)[ \t]*=[ \t]*)(?:\d{4}\.\d{2}\.\d{2}-1\.19(?:\.\d)?|1\.19(?:\.\d)?)[ \t]*(?=\r?$)"""), "${'$'}1$TARGET_MC_VERSION")
+        if ("mezz.jei" in buildText) {
+            text = text.replace(Regex("""(?m)^([ \t]*jei_version[ \t]*=[ \t]*)11\.81\.0\.1103[ \t]*(?=\r?$)""")) { "${it.groupValues[1]}15.2.0.22" }
+        }
+        if ("vazkii.botania" in buildText) {
+            text = text.replace(Regex("""(?m)^([ \t]*botania[ \t]*=[ \t]*)1\.19\.2-440\.2-FORGE[ \t]*(?=\r?$)""")) { "${it.groupValues[1]}1.20.1-441-FORGE-SNAPSHOT" }
+        }
         text = text.replace(Regex("""[ \t]*-DsocksProxy(?:Host|Port)=\S+"""), "")
         text = text.replace(Regex("""(?mi)^[ \t]*org\.gradle\.java\.home[ \t]*=.*?(?=\r?$)"""), "# org.gradle.java.home removed for JDK 17 target")
         return text
