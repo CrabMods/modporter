@@ -22,6 +22,7 @@ FORGE1165 = ("forge@1.12.2", "forge@1.16.5")
 FORGE1201 = ("forge@1.19.2", "forge@1.20.1")
 FORGE1182 = ("forge@1.16.5", "forge@1.18.2")
 FORGE1192 = ("forge@1.18.2", "forge@1.19.2")
+FORGE_BACKPORT = ("forge@1.20.1", "forge@1.19.2")
 FORGE1122 = ("forge@1.8.9", "forge@1.12.2")
 
 
@@ -345,6 +346,86 @@ def verify_forge1201_publication(suite, producer, tag):
         check(suite["totals"][mode] == sum(r["verification"] == mode for r in rows), "Incorrect run count")
 
 
+def verify_forge_backport_publication(suite, forward, producer, tag):
+    """Bind the reverse route to the actual forward outputs and paired runtime records."""
+    def digest(value):
+        return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value) and value != "0" * 64
+
+    check(suite["schema"] == "modporter.forge1192-backport-observations.v1"
+          and key(suite) == FORGE_BACKPORT and suite["routeStatus"] == "EXPERIMENTAL"
+          and suite["tag"] == tag and suite["producerSha256"] == producer and digest(producer)
+          and suite["policy"] == "verified-upstream-and-vanilla.v2"
+          and digest(suite["sdkLockSha256"]) and digest(suite["componentsZipSha256"])
+          and re.fullmatch("[0-9a-f]{40}", suite["producerCommit"])
+          and type(suite["producerRun"]) is int and suite["producerRun"] > 0,
+          "Wrong backport producer or release")
+    if forward["tag"] == tag:
+        check(all(suite[k] == forward[k] for k in ("producerRun", "producerCommit",
+                                                  "componentsZipSha256", "policy")),
+              "Backport and forward reports disagree")
+        verify_forge1201_publication(forward, producer, tag)
+    else:
+        check(suite.get("previousHopTag") == forward["tag"] and forward["policy"] == suite["policy"],
+              "Wrong retained forward suite")
+        verify_forge1201_publication(forward, forward["producerSha256"], forward["tag"])
+    parents = {r["id"]: r for r in forward["cases"]}
+    expected = {("native", "constructionwand"), ("native", "hotbath"),
+                ("prereq", "mysterious_mountain_lib"), ("roundtrip", "constructionwand")}
+    expected.update(("chain", name) for name in ("astikor-carts", "fog-looks-good-now",
+                                                "lowtechcrafting", "telepads"))
+    cases = {(r["kind"], r["id"]): r for r in suite["cases"]}
+    check(set(cases) == expected and len(cases) == len(suite["cases"]), "Missing or duplicate backport case")
+    path = Path(__file__).resolve().parents[1] / "src/test/resources/benchmarks/forge1192-backport-strict-inputs.json"
+    pins = json.loads(path.read_bytes())
+    sources = {c["id"]: c.get("tree") or c.get("commit") or c["inputSha256"] for c in pins["cases"]}
+    for (kind, name), row in cases.items():
+        if kind == "chain":
+            check(row["source"] == parents[name]["projectDigest"], "Different forward input")
+        elif kind == "roundtrip":
+            check(row["source"] == cases["native", name]["projectDigest"], "Different backport input")
+        elif kind == "native":
+            check(row["source"] == sources[name], "Changed original revision")
+        else:
+            check(re.fullmatch("[0-9a-f]{40}", row["source"]), "Missing library revision")
+        check(row["sdkLockSha256"] == (forward if kind == "roundtrip" else suite)["sdkLockSha256"],
+              "SDK does not match conversion direction")
+        check(row["passed"] is True and row["clientJoined"] is True and row["loadedOnClient"] is True
+              and not row["blockingErrors"] and row["blocks"] == row["reopenedBlocks"]
+              and row["builtPayload"] == row["testedPayload"]
+              and row["verification"] in ("fresh", "reused")
+              and all(digest(row[k]) for k in ("reportSha256", "manifestSha256", "runtimeKey",
+                                                "projectDigest", "jarSha256", "testedJar", "testedProducer",
+                                                "userdevPayload", "testedPayload", "screenshotSha256"))
+              and all(digest(h) for h in row["dependencyPayloads"]), f"Incomplete backport evidence for {name}")
+    rejected = suite["refusals"]
+    check(len(rejected) == len(sources) - 2
+          and {r["id"] for r in rejected} == set(sources) - {"constructionwand", "hotbath"},
+          "Missing refusal records")
+    for r in rejected:
+        check(sources[r["id"]] == r["source"] and digest(r["reportSha256"])
+              and (r["status"] == "refused_out_of_scope_source_version" if r["id"] == "worldedit"
+                   else r["status"] == "refused_target_lacks_semantics" and r["errors"] > 0),
+              "Invalid refusal record")
+    seen = set()
+    for row in list(parents.values()) + list(cases.values()):
+        logs = row["rawLogSha256"]
+        phases = ["serverInitial", "client", "serverReopen"]
+        if row["clientReopenVerified"]:
+            phases.append("clientReopen")
+            check(digest(row["clientReopenSha256"]), "Missing second client receipt")
+        check(set(logs) == {phase + suffix for phase in phases for suffix in ("Log", "GameLog")}
+              and all(digest(x) for x in logs.values()) and len(set(logs.values())) == len(logs)
+              and seen.isdisjoint(logs.values()), "Incomplete or duplicated paired logs")
+        seen.update(logs.values())
+    for name in ("dungeons-mobs", "rsgauges", "engineers-decor", "lowtechcrafting",
+                 "black-hole-storage", "rpg-gods", "backpacked"):
+        row = parents[name]
+        check(row["datapackReloadVerified"] is True and row["clientReopenVerified"] is True
+              and digest(row["contractSha256"]), f"Missing reload or restart for {name}")
+
+
+
+
 def verify_forge1192_paired_suite(suite, producer, release=None):
     """Validate the 13+1 Forge 1.18.2->1.19.2 paired Strict suite against the actual producer JAR."""
     def sha(value):
@@ -602,6 +683,13 @@ def main():
         check(args.tag and re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Missing version tag")
         suite = json.loads(Path(f"docs/verification-{args.tag[1:]}-forge1201.json").read_bytes())
         verify_forge1201_publication(suite, digest, args.tag)
+    if list(FORGE_BACKPORT) in scope["affected"]:
+        check(args.tag and re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Missing version tag")
+        backport = json.loads(Path(f"docs/verification-{args.tag[1:]}-forge1192-backport.json").read_bytes())
+        forward_tag = args.tag if list(FORGE1201) in scope["affected"] else backport["previousHopTag"]
+        check(re.fullmatch(r"v\d+\.\d+\.\d+", forward_tag), "Invalid forward evidence tag")
+        forward = json.loads(Path(f"docs/verification-{forward_tag[1:]}-forge1201.json").read_bytes())
+        verify_forge_backport_publication(backport, forward, digest, args.tag)
     if list(FORGE1182) in scope["affected"]:
         check(args.tag and re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Missing version tag")
         suite = json.loads(Path(f"docs/strict-{args.tag[1:]}-forge1182.json").read_bytes())
