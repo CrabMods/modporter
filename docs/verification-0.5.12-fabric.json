@@ -1,0 +1,291 @@
+{
+  "schema": "modporter.fabric-verification.v1",
+  "tag": "v0.5.12",
+  "producerCommit": "f2acd9e542ed4b3faafe25d68eb1b96c1e8a6144",
+  "producerRun": 51480910959,
+  "producerSha256": "7e5d9648ec3d8ba8b273355ff29f187893099b3e6196ac0ed396bfb2119cd021",
+  "componentsZipSha256": "46e8f9b9ebe7fcf5d7065bb693abcf222dcfa68ad5e61613fe67aee9b119c2a9",
+  "policy": "verified-upstream-and-vanilla.v2",
+  "routes": [
+    {
+      "from": "fabric@1.20.1",
+      "to": "fabric@1.21.1",
+      "route": "fabric-1.20.1-to-fabric-1.21.1",
+      "sourcePlanSha256": "98d4339908c5b975e8be931b4ae6578f025c6ee91787fb07e084d6842d98faaf",
+      "sdkLockSha256": "57519e2513b3ec96b1a0bcb224749fa32b73780e80ead7d1f236bcf4f2390137",
+      "cases": [
+        {
+          "caseId": "appleskin-1.20.1-native",
+          "inputKind": "native-1.20.1-upstream",
+          "targetModId": "appleskin",
+          "sourceInventorySha256": "70012d31397704d1b7b877bec836be4876af53b5202fdd01d90b16e988415bb3",
+          "portedInventorySha256": "df1b970565a4b2b9605abbba7a0062d5e061c8842e4db1af2c07cad73ff59d14",
+          "conversionReportSha256": "98316f255ba6d42f50ad41e5515250a2e79dc7284727333a6ac2f829b9c909d0",
+          "builtJarSha256": "23877c8ac4acd8fd6cd1f3437c657718fe9845169b96185604442902e418f8c6",
+          "builtJarPayload": "7f2404ff18a8eee8bb7e6826783cb89cec56c6730667d3ef7ca6752308cbad92",
+          "strictPassed": true,
+          "strictPassedLanes": 6,
+          "totalRequiredLanes": 6,
+          "verification": "reused",
+          "inputRevision": "c6751d6d842d6fb9691b3e1be128c205134de8cd",
+          "previousHop": null,
+          "lanes": [
+            {
+              "lane": "lane1-server",
+              "kind": "server",
+              "runtimeKey": "2f9bc770ef513253976739cc9b772902d3938e05134e6eeaa450b4234b49e864",
+              "receiptSha256": "51fc65d48f773f1845396bbb24f67feda4f5a1d4a38aec37376080a5d2d73928",
+              "consoleLogSha256": "56b341561781386dae38bd81293990a4c659b14858f8a7acb2d154adf9602bb7",
+              "gameLogSha256": "aed5b7685f7dac470df324c318121c6f9eff9539dcc7323b1ab3fbf92a43b675",
+              "verifiedPreexistingCount": 0,
+              "allowedNoiseCount": 8,
+              "verification": "reused",
+              "testedArtifactProducer": "a51f93a765f41b748beed967ef9309795041739877b5ed887fb199f9a29adc3a"
+            },
+            {
+              "lane": "lane1b-server-restart",
+              "kind": "server",
+              "runtimeKey": "e5b94cc92dcfba3066233223a3ea91dcc150066382645374165809c62402ceaa",
+              "receiptSha256": "ea2c288c42b1c8a09e6e63c730f99420da5dd8a2437986d2573dd6a0a676f1f3",
+              "consoleLogSha256": "a99ea42a9dc255eeb88d751007a8b09827baa59e817e7c6d69239cdf35f67b60",
+              "gameLogSha256": "b5e1e6d28300b3ecdf1b13f6bb71af014cffd4ed291bdaeedd30fa75f5b7b456",
+              "verifiedPreexistingCount": 0,
+              "allowedNoiseCount": 8,
+              "verification": "reused",
+              "testedArtifactProducer": "a51f93a765f41b748beed967ef9309795041739877b5ed887fb199f9a29adc3a"
+            },
+            {
+              "lane": "lane2a-core",
+              "kind": "client",
+              "runtimeKey": "09fd4894ca520b24e42e2ce51c0c04d431067579343d23f5516b57bbe08286ad",
+              "receiptSha256": "db3f2755b35a487882955f28a688c2f91eba5775335b24b47782a2d81d7dec44",
+              "consoleLogSha256": "49b437aedfab0287924aaf643bc258122e230697f4266cb7f73b1119ee25f33e",
+              "gameLogSha256": "49b437aedfab0287924aaf643bc258122e230697f4266cb7f73b1119ee25f33e",
+              "verifiedPreexistingCount": 6,
+              "allowedNoiseCount": 0,
+              "verification": "reused",
+              "testedArtifactProducer": "a51f93a765f41b748beed967ef9309795041739877b5ed887fb199f9a29adc3a",
+              "dimensionReceiptSha256": "b7b13066a46352f7790662def176bb63d3fd1117a2ded5eeaa78116b249de82d",
+              "worldContentNamespace": "appleskin",
+              "worldContentRestored": true
+            },
+            {
+              "lane": "lane2b-reload",
+              "kind": "client",
+              "runtimeKey": "9eb1721f0d6a292931bf58a85919d78839d955d71a84fb82d10d21fba994a08d",
+              "receiptSha256": "7f0815a72fabc56ddd11b8c0fabdf3d10a47dbe6e5fa3b3885a59064a937cac8",
+              "consoleLogSha256": "05dce33cf961c5e367920652d988957a9473b62aade209a6171124a132190987",
+              "gameLogSha256": "05dce33cf961c5e367920652d988957a9473b62aade209a6171124a132190987",
+              "verifiedPreexistingCount": 6,
+              "allowedNoiseCount": 0,
+              "verification": "reused",
+              "testedArtifactProducer": "a51f93a765f41b748beed967ef9309795041739877b5ed887fb199f9a29adc3a"
+            },
+            {
+              "lane": "lane3-jei",
+              "kind": "client",
+              "runtimeKey": "565b7786e219f334f55dbf1469524f80c382b65ed33160ca8ba6c773288f2ecb",
+              "receiptSha256": "5e4df46b5ddfd643a33cccf933cf89f6d6b02d2fd47a5d0bf0df747def60585e",
+              "consoleLogSha256": "ce8d30c017913e50abb1023e2503117b28ebb53fc0fb9111e7f7ba0d2f3ff820",
+              "gameLogSha256": "ce8d30c017913e50abb1023e2503117b28ebb53fc0fb9111e7f7ba0d2f3ff820",
+              "verifiedPreexistingCount": 6,
+              "allowedNoiseCount": 0,
+              "verification": "reused",
+              "testedArtifactProducer": "a51f93a765f41b748beed967ef9309795041739877b5ed887fb199f9a29adc3a"
+            },
+            {
+              "lane": "lane4-rei",
+              "kind": "client",
+              "runtimeKey": "d526dd7ef191c07408269142f4f1723f0615b4820d359713554db882adcb4ec0",
+              "receiptSha256": "de52563d5240767b5fc215fc8a0ed4834686945dfc6b1278df606c76501af8d3",
+              "consoleLogSha256": "1077bfcab8b9711b70c187a89a8af85e0f726b4fee51ba689d9c74eaeeb24aca",
+              "gameLogSha256": "1077bfcab8b9711b70c187a89a8af85e0f726b4fee51ba689d9c74eaeeb24aca",
+              "verifiedPreexistingCount": 6,
+              "allowedNoiseCount": 0,
+              "verification": "reused",
+              "testedArtifactProducer": "a51f93a765f41b748beed967ef9309795041739877b5ed887fb199f9a29adc3a"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "from": "fabric@1.21.1",
+      "to": "fabric@26.1.2",
+      "route": "fabric-1.21.1-to-fabric-26.1.2",
+      "sourcePlanSha256": "48075d398adfe68ebd020deee62bfa854f39dd59303957531ff0d267e10c3075",
+      "sdkLockSha256": "a59e2ba8621b345bb9609032f0d14064b65f8ab2f37a85fdf5d7d906155708cd",
+      "cases": [
+        {
+          "caseId": "threadtweak-native-1.21.1",
+          "inputKind": "native-1.21.1-upstream",
+          "targetModId": "threadtweak",
+          "sourceInventorySha256": "c9952889994dd8a7e560e102690233a57e5745e4f766d1470c7134632872ad23",
+          "portedInventorySha256": "d8765e6cae3162aeda8a3576269269f6b568a0b29f4832a99c13c71185491252",
+          "conversionReportSha256": "c551e6221a09fb45cd2c471086f09a553ab74cc4b4c357678ffd637dc5057300",
+          "builtJarSha256": "6377a1ce8ea1801e839b8af5b3958022b7d7b12e62a852e3137ca43b3f5e8366",
+          "builtJarPayload": "5939b5f37f0a7e3cf81fae6e67b293890a574a51b2eb4f51ca1cbb640fac0a7d",
+          "strictPassed": true,
+          "strictPassedLanes": 4,
+          "totalRequiredLanes": 4,
+          "verification": "reused",
+          "inputRevision": "1e59a4767f85ae37801f8200c22b631780417515",
+          "previousHop": null,
+          "lanes": [
+            {
+              "lane": "lane1-server",
+              "kind": "server",
+              "runtimeKey": "f8e8e0879bb03de8fb9aaa3b71bb2795597af9e9864284c9382e9c5cf6e24f5b",
+              "receiptSha256": "e99f8d8ce5ac21ab334306c99b8568ea6736f21496e637bcb7046f4900fa5653",
+              "consoleLogSha256": "6e32792ec4ec6e5657992e11f5f29b6f74f5ed68f9eaa91d96cce4dc69521c55",
+              "gameLogSha256": "2baa5868da3c449d6b5abdbd3d5cd364da5e9e0758523f22cae51ddfb77b8f4b",
+              "verifiedPreexistingCount": 0,
+              "allowedNoiseCount": 8,
+              "verification": "reused",
+              "testedArtifactProducer": "284bfc372327ecf797789454204ed4eb7a15cdd978e5e7b6a5a709e67846a5b9"
+            },
+            {
+              "lane": "lane1b-server-restart",
+              "kind": "server",
+              "runtimeKey": "02764d612b3c0b9c99acb19718135a9cc90792494fbb97191ca925c4f2edc5df",
+              "receiptSha256": "e5e3ab4087b14b8584fca439f2b4b49af1de00ab1f5770b857a61ee141213b06",
+              "consoleLogSha256": "9c0fb2d0ac9c48f032595d44f289eaf5f3a8b6a1b86ecacda3fd25b4a8b6898b",
+              "gameLogSha256": "752b5646b8a31977e6ab4ea5e2a3fcc623bd7d5e533ee6b7557ce85c840cd210",
+              "verifiedPreexistingCount": 0,
+              "allowedNoiseCount": 8,
+              "verification": "reused",
+              "testedArtifactProducer": "284bfc372327ecf797789454204ed4eb7a15cdd978e5e7b6a5a709e67846a5b9"
+            },
+            {
+              "lane": "lane2a-core",
+              "kind": "client",
+              "runtimeKey": "4b5d3494dbc7af6a0af49b2e32be0051e1e3ca3dd8650cf6c00be7f58046d226",
+              "receiptSha256": "0abd7c7f983f7d554fb2bb9752a857e76f6f52474484068fc6123189670d2f72",
+              "consoleLogSha256": "7388a2eb1fe3a1ed9436d4eac6a47677b492d97fa5a5706b511a7e92386973db",
+              "gameLogSha256": "7388a2eb1fe3a1ed9436d4eac6a47677b492d97fa5a5706b511a7e92386973db",
+              "verifiedPreexistingCount": 0,
+              "allowedNoiseCount": 2,
+              "verification": "reused",
+              "testedArtifactProducer": "aa68ad806b74a33d58bc373aed46c7d45b21e1ba6d6d3b2d7e22abaa89830971",
+              "dimensionReceiptSha256": "1b1e525ad8bc98c743c628a8aac439f279e8a37fda661bc68e5141450f8edca0",
+              "worldContentNamespace": "threadtweak",
+              "worldContentRestored": true
+            },
+            {
+              "lane": "lane2b-reload",
+              "kind": "client",
+              "runtimeKey": "e9a05d4353f322c62c2bf9c83a7c5d3f3fe65cb622b2fc3a26d9942ea200e8e9",
+              "receiptSha256": "ef6e52fb9c221577e8c8e760e818ac0ef22b66ed9f034cc4f89f0ec1b9d7e8d0",
+              "consoleLogSha256": "85566ce2f43532e5191eb4c855a81fdc3163aa4e5b974423a8fa0bef9c46d6e8",
+              "gameLogSha256": "85566ce2f43532e5191eb4c855a81fdc3163aa4e5b974423a8fa0bef9c46d6e8",
+              "verifiedPreexistingCount": 0,
+              "allowedNoiseCount": 2,
+              "verification": "reused",
+              "testedArtifactProducer": "aa68ad806b74a33d58bc373aed46c7d45b21e1ba6d6d3b2d7e22abaa89830971"
+            }
+          ]
+        },
+        {
+          "caseId": "appleskin-h1-chained",
+          "inputKind": "h1-chained-output",
+          "targetModId": "appleskin",
+          "sourceInventorySha256": "df1b970565a4b2b9605abbba7a0062d5e061c8842e4db1af2c07cad73ff59d14",
+          "portedInventorySha256": "579a5e34b4e2fb521745e1491f26f886647ab70a9b3388a8b02f86705d0c996e",
+          "conversionReportSha256": "4c0082ab15fa1b47babee9c53c7e672f65c7ac116866070a8c770429425b35bd",
+          "builtJarSha256": "1d02879ace1a242636e9b58c061b7382302c5f98464bfaff95c0b0b02c9291ca",
+          "builtJarPayload": "482de3b4e8c570785be977e608a91bb1a2639494df07bc369f0025fc4100a168",
+          "strictPassed": true,
+          "strictPassedLanes": 6,
+          "totalRequiredLanes": 6,
+          "verification": "reused",
+          "inputRevision": null,
+          "previousHop": {
+            "route": "fabric-1.20.1-to-fabric-1.21.1",
+            "producerSha256": "7e5d9648ec3d8ba8b273355ff29f187893099b3e6196ac0ed396bfb2119cd021",
+            "conversionReportSha256": "98316f255ba6d42f50ad41e5515250a2e79dc7284727333a6ac2f829b9c909d0",
+            "portedInventorySha256": "df1b970565a4b2b9605abbba7a0062d5e061c8842e4db1af2c07cad73ff59d14",
+            "builtJarSha256": "23877c8ac4acd8fd6cd1f3437c657718fe9845169b96185604442902e418f8c6",
+            "builtJarPayload": "7f2404ff18a8eee8bb7e6826783cb89cec56c6730667d3ef7ca6752308cbad92"
+          },
+          "lanes": [
+            {
+              "lane": "lane1-server",
+              "kind": "server",
+              "runtimeKey": "16ba3be5a716413cfb0d90cff737c2079937002840cac76bc39914964b11462c",
+              "receiptSha256": "705f2b541b90ebe82d7ffa7985bd76eacfbef82d311e90a37bc3b743e712da35",
+              "consoleLogSha256": "954eacd2279afe1d75c4726c9b8020caa0981f1acf430e4b945d99b9f71fb5c8",
+              "gameLogSha256": "f6bd2fb5c594d79e776caeb02039123f5a30a0c668242399887d636868932ef5",
+              "verifiedPreexistingCount": 0,
+              "allowedNoiseCount": 8,
+              "verification": "reused",
+              "testedArtifactProducer": "a582a94d61257a3c61bf2176db7e67d353cdcedd155fbe678e0352c5e0832ea3"
+            },
+            {
+              "lane": "lane1b-server-restart",
+              "kind": "server",
+              "runtimeKey": "3fcc00cfd224f3252be6768c3f1a22235950b94167cf847018c04231a5256e01",
+              "receiptSha256": "d1ed0321a0a8b0789eff34622014345498b2e607375635d917ebdbd25f4ca0ed",
+              "consoleLogSha256": "f0c7f061baca9fd03e097b5bfd47cf9e3994d8f3db293fe336542ac4d5db4024",
+              "gameLogSha256": "7d13230097aa31ad3aec62fbedb502582ec647207b81af67d997f24657663e8c",
+              "verifiedPreexistingCount": 0,
+              "allowedNoiseCount": 8,
+              "verification": "reused",
+              "testedArtifactProducer": "a582a94d61257a3c61bf2176db7e67d353cdcedd155fbe678e0352c5e0832ea3"
+            },
+            {
+              "lane": "lane2a-core",
+              "kind": "client",
+              "runtimeKey": "221f7de67c7e5c361763d4ce3e769d6df7556da6d026783f43cc713f8388cd2f",
+              "receiptSha256": "05c9d090a37a228decca94d625072e37286385f02378dc852a685922d62cba91",
+              "consoleLogSha256": "e0224a82b6582e892ccb0ce0c178b5a98af4d82c0be67e5cf202be839b895381",
+              "gameLogSha256": "e0224a82b6582e892ccb0ce0c178b5a98af4d82c0be67e5cf202be839b895381",
+              "verifiedPreexistingCount": 0,
+              "allowedNoiseCount": 2,
+              "verification": "reused",
+              "testedArtifactProducer": "a582a94d61257a3c61bf2176db7e67d353cdcedd155fbe678e0352c5e0832ea3",
+              "dimensionReceiptSha256": "6871b33c774cbeb347dff896efc158503768fe13c80a0ff842b987fa5ad5511a",
+              "worldContentNamespace": "appleskin",
+              "worldContentRestored": true
+            },
+            {
+              "lane": "lane2b-reload",
+              "kind": "client",
+              "runtimeKey": "e7dcefa18bd7f190d542134bee6447df8ef9d95ccfe92454d431879790dec8a2",
+              "receiptSha256": "037b89aad7482f696218b37e1b396bc7774ced4369efee9dddb3c34f35762a6a",
+              "consoleLogSha256": "fb151a1a52fcdb7e65795c3d4ecc8d74586ed6febd9bdd8f1d6b0a5e3a9867c6",
+              "gameLogSha256": "fb151a1a52fcdb7e65795c3d4ecc8d74586ed6febd9bdd8f1d6b0a5e3a9867c6",
+              "verifiedPreexistingCount": 0,
+              "allowedNoiseCount": 2,
+              "verification": "reused",
+              "testedArtifactProducer": "a582a94d61257a3c61bf2176db7e67d353cdcedd155fbe678e0352c5e0832ea3"
+            },
+            {
+              "lane": "lane3-jei",
+              "kind": "client",
+              "runtimeKey": "8dce2ad47a663192d02889afabcad24219b6dace6797398c5adb75a873b0bfa3",
+              "receiptSha256": "b5f68ec437e47d8c15a29bb3176aceaded0638579f484a1b8747e77b4695f899",
+              "consoleLogSha256": "66a95e6e25f37d18e510252d6003cc9b2429b642d53c97c35ae72a90266f7663",
+              "gameLogSha256": "66a95e6e25f37d18e510252d6003cc9b2429b642d53c97c35ae72a90266f7663",
+              "verifiedPreexistingCount": 0,
+              "allowedNoiseCount": 2,
+              "verification": "reused",
+              "testedArtifactProducer": "a582a94d61257a3c61bf2176db7e67d353cdcedd155fbe678e0352c5e0832ea3"
+            },
+            {
+              "lane": "lane4-rei",
+              "kind": "client",
+              "runtimeKey": "f41dc81a863b39d532f3cf466074c74fb0c9253c996ce37dd8059629657e4123",
+              "receiptSha256": "54096fa56d13c0c45ab469fb0ae01495ca4c56497f52e10edc7eb9bf2958cfdd",
+              "consoleLogSha256": "78d228eeb84d7652c065ec7254a4d4a87ddca58a75da35422a7bc0572d889360",
+              "gameLogSha256": "78d228eeb84d7652c065ec7254a4d4a87ddca58a75da35422a7bc0572d889360",
+              "verifiedPreexistingCount": 0,
+              "allowedNoiseCount": 2,
+              "verification": "reused",
+              "testedArtifactProducer": "a582a94d61257a3c61bf2176db7e67d353cdcedd155fbe678e0352c5e0832ea3"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

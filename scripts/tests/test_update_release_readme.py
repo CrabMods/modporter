@@ -91,7 +91,7 @@ def _copy_fixture_repo(dest: Path) -> Path:
             target.write_text(json.dumps(registry[rel]), encoding="utf-8")
         else:
             shutil.copyfile(src, target)
-    for pattern in ("strict-*.json", "verification-*-forge*.json"):
+    for pattern in ("strict-*.json", "verification-*-forge*.json", "verification-*-fabric.json"):
         for evidence in (REPO_ROOT / "docs").glob(pattern):
             shutil.copyfile(evidence, dest / "docs" / evidence.name)
     return dest

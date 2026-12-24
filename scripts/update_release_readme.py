@@ -292,6 +292,26 @@ def load_strict_receipts(docs_dir: Path) -> dict[tuple[str, str], dict]:
                         "lanes": summary.get("totalLaneReceipts", 0),
                         "unknownLogFindings": summary.get("unknownLogFindings", 0),
                     }
+    for path in docs_dir.glob("verification-*-fabric.json"):
+        match = re.fullmatch(r"verification-(\d+\.\d+\.\d+)-fabric\.json", path.name)
+        if not match:
+            continue
+        version = "v" + match[1]
+        receipt = json.loads(path.read_bytes())
+        if receipt.get("schema") != "modporter.fabric-verification.v1" or receipt.get("tag") != version:
+            continue
+        for step in receipt["routes"]:
+            key = (step["from"], step["to"])
+            if key in by_route and parse_semver(by_route[key]["tag"]) >= parse_semver(version):
+                continue
+            cases = step["cases"]
+            if not cases or not all(c.get("strictPassed") is True
+                                    and c["strictPassedLanes"] == c["totalRequiredLanes"] > 0 for c in cases):
+                continue
+            by_route[key] = dict(kind="fabric-world", tag=version, path=f"docs/{path.name}",
+                                 native=sum(c["inputKind"].startswith("native-") for c in cases),
+                                 chained=sum(c["inputKind"] == "h1-chained-output" for c in cases),
+                                 lanes=sum(c["strictPassedLanes"] for c in cases))
     return by_route
 
 
@@ -501,6 +521,9 @@ def format_route_coverage_cell(route: dict, ctx: SyncContext, *, link_prefix: st
     if link_prefix == "../" and strict["path"].startswith("docs/"):
         href = strict["path"].removeprefix("docs/")
     link = f"[{strict['tag']}]({href})"
+    if strict["kind"] == "fabric-world":
+        sources = f"{strict['native']} native" + (f" + {strict['chained']} chained" if strict["chained"] else "")
+        return f"{sources} ({link}, {strict['lanes']} checks)"
     if strict["kind"] == "modern-gametest":
         return f"{count_label} ({link}: `{strict['passed']}/{strict['total']}`, `{strict['gameTests']}` GameTests)"
     if strict["kind"] == "exact-jar":

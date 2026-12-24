@@ -889,6 +889,10 @@ def verify_control_receipt(
         raise ValueError(f"Lane {lane} control consoleLog SHA-256 mismatch: {ctrl_console_p}")
 
     ctrl_game_p, ctrl_game_res = resolve_game_log(ctrl_rec, ctrl_path)
+    if ctrl_console_p.samefile(ctrl_game_p):
+        raise ValueError(f"Lane {lane} control requires distinct console and game log files")
+    if any(a.samefile(b) for a in (ctrl_console_p, ctrl_game_p) for b in (target_console_path, target_game_path)):
+        raise ValueError(f"Lane {lane} controlReceipt cannot share logs with tested lane")
     if ctrl_game_p.resolve() == target_game_path.resolve():
         raise ValueError(f"Lane {lane} controlReceipt cannot share gameLog with tested lane: {ctrl_game_p}")
 
@@ -982,6 +986,10 @@ def verify_archived_lane(lane_spec: dict, *, strict: bool = True) -> dict:
         raise ValueError(f"Console log SHA-256 mismatch for {console_path}")
 
     game_path, resolution = resolve_game_log(receipt, receipt_path)
+    # Fabric can send byte-identical events to the console and file appenders.
+    # The recordings must still come from separate files.
+    if console_path.samefile(game_path):
+        raise ValueError(f"Lane {lane} requires distinct console and game log files")
 
     console_text = console_path.read_text(encoding="utf-8", errors="replace")
     game_text = game_path.read_text(encoding="utf-8", errors="replace")

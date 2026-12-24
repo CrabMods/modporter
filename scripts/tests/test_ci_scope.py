@@ -17,6 +17,48 @@ import release_scope as release
 
 
 class ScopeTest(unittest.TestCase):
+    def test_fabric_readers_select_both_steps_without_rebuilding_the_jar(self):
+        catalog = components.load(ROOT)
+        for path in ("scripts/verify_fabric_runtime_evidence.py", "scripts/audit_fabric_diagnostics.py"):
+            plan = checks.plan([path], catalog)
+            self.assertEqual(set(checks.native_routes(plan)),
+                             {"fabric-1.20.1-to-fabric-1.21.1", "fabric-1.21.1-to-fabric-26.1.2"})
+            self.assertEqual(plan["tasks"], [])
+            self.assertIn("test_fabric_runtime_evidence.py", plan["python"])
+            self.assertTrue(ci.unchanged_package([path]))
+
+    def test_fabric_release_cannot_substitute_an_unrelated_hop_or_incomplete_lanes(self):
+        suite = json.loads((ROOT / "docs/verification-0.5.12-fabric.json").read_bytes())
+
+        def verify(data):
+            release.verify_fabric_publication(data, suite["producerSha256"], "v0.5.12", set(release.FABRIC_PLANS))
+
+        verify(suite)
+        for change in ("producer", "plan", "previous", "namespace", "restart", "logs", "omitted", "input"):
+            with self.subTest(change=change):
+                data = json.loads(json.dumps(suite))
+                route = data["routes"][1]
+                case = route["cases"][1]
+                lanes = case["lanes"]
+                if change == "producer":
+                    data["producerSha256"] = "a" * 64
+                elif change == "plan":
+                    route["sourcePlanSha256"] = "b" * 64
+                elif change == "previous":
+                    case["previousHop"]["portedInventorySha256"] = "c" * 64
+                elif change == "namespace":
+                    next(lane for lane in lanes if lane.get("worldContentNamespace"))["worldContentNamespace"] = "other"
+                elif change == "restart":
+                    lanes.pop(1)
+                elif change == "logs":
+                    lanes[1]["gameLogSha256"] = lanes[0]["gameLogSha256"]
+                elif change == "omitted":
+                    route["cases"].pop(0)
+                else:
+                    route["cases"][0]["inputRevision"] = "e" * 40
+                with self.assertRaises(ValueError):
+                    verify(data)
+
     def test_validation_and_smoke_do_not_launch_unrelated_games(self):
         catalog = components.load(ROOT)
         route = "forge-1.16.5-to-forge-1.18.2"

@@ -482,6 +482,87 @@ def verify_forge1192_package_binding(suite_path, jar_path, components_zip=None):
     return digest
 
 
+FABRIC_PLANS = {
+    ("fabric@1.20.1", "fabric@1.21.1"): "h1-acceptance-plan.json",
+    ("fabric@1.21.1", "fabric@26.1.2"): "h2-acceptance-plan.json",
+}
+
+
+def verify_fabric_publication(report, producer, tag, affected):
+    """Check the public projection of the local raw-log replay against the pinned plans."""
+    def digest(value):
+        return isinstance(value, str) and bool(re.fullmatch(r"[0-9a-f]{64}", value)) and value != "0" * 64
+
+    check(report.get("schema") == "modporter.fabric-verification.v1" and report.get("tag") == tag
+          and digest(producer) and report.get("producerSha256") == producer
+          and report.get("policy") == "verified-upstream-and-vanilla.v2"
+          and re.fullmatch(r"[0-9a-f]{40}", report.get("producerCommit", ""))
+          and type(report.get("producerRun")) is int and report["producerRun"] > 0
+          and digest(report.get("componentsZipSha256")), "Wrong Fabric candidate or policy")
+    routes = report["routes"]
+    check(affected and len(routes) == len(affected) and {key(r) for r in routes} == affected,
+          "Unexpected or missing Fabric step")
+    root = Path(__file__).resolve().parents[1]
+    previous = {}
+    for row in routes:
+        pair = key(row)
+        name = "-to-".join(p.replace("@", "-") for p in pair)
+        path = root / "backends" / name / "validation" / FABRIC_PLANS[pair]
+        raw = path.read_bytes().replace(b"\r\n", b"\n")
+        plan = json.loads(raw)
+        check(row["route"] == name == plan["route"] and plan["schema"] == "modporter.fabric-acceptance-plan.v2"
+              and hashlib.sha256(raw).hexdigest() == row["sourcePlanSha256"] and digest(row["sdkLockSha256"]),
+              f"Wrong Fabric plan or SDK for {name}")
+        check(row["cases"] and [c["caseId"] for c in row["cases"]] == [c["caseId"] for c in plan["cases"]],
+              "Different Fabric sample inventory")
+        for case, pinned in zip(row["cases"], plan["cases"]):
+            check(all(case[k] == pinned[k] for k in ("inputKind", "targetModId", "sourceInventorySha256"))
+                  and case["portedInventorySha256"] == pinned["expectedPortedInventorySha256"]
+                  and case["conversionReportSha256"] == pinned["expectedConversionReportSha256"]
+                  and case["builtJarPayload"] == pinned["expectedBuiltJarPayload"] and digest(case["builtJarSha256"])
+                  and case["strictPassed"] is True and case["verification"] in {"fresh", "reused"},
+                  "Fabric source, conversion or payload differs")
+            hop = case["previousHop"]
+            if pinned["previousHop"]:
+                expected = pinned["previousHop"]
+                check(hop and hop["route"] == expected["route"]
+                      and hop["producerSha256"] == producer
+                      and hop["portedInventorySha256"] == case["sourceInventorySha256"] == expected["expectedPortedInventorySha256"]
+                      and hop["conversionReportSha256"] == expected["expectedConversionReportSha256"]
+                      and hop["builtJarSha256"] == expected["expectedBuiltJarSha256"]
+                      and hop["builtJarPayload"] == expected["expectedBuiltJarPayload"], "Unbound previous Fabric hop")
+                if any(x["route"] == hop["route"] for x in routes):
+                    prior = previous.get((hop["route"], case["targetModId"]))
+                    check(prior and all(prior[k] == hop[k] for k in (
+                        "portedInventorySha256", "conversionReportSha256", "builtJarSha256", "builtJarPayload")),
+                          "Fabric chain differs from the first step")
+            else:
+                check(hop is None and case["inputRevision"] == pinned["expectedSourceProvenance"]["commit"],
+                      "Fabric native input revision differs")
+            previous[(name, case["targetModId"])] = case
+            lanes = case["lanes"]
+            check(lanes and [l["lane"] for l in lanes] == [l["lane"] for l in pinned["requiredLanes"]]
+                  and len(lanes) == case["strictPassedLanes"] == case["totalRequiredLanes"],
+                  "Fabric lane mismatch")
+            logs = set()
+            for lane, spec in zip(lanes, pinned["requiredLanes"]):
+                check(lane["kind"] == spec["kind"]
+                      and lane["testedArtifactProducer"] in pinned["allowedTestedProducerSha256s"]
+                      and lane["verification"] in {"fresh", "reused"}
+                      and all(digest(lane[k]) for k in ("receiptSha256", "runtimeKey", "consoleLogSha256", "gameLogSha256"))
+                      and all(type(lane[k]) is int and lane[k] >= 0 for k in ("allowedNoiseCount", "verifiedPreexistingCount")),
+                      "Incomplete Fabric evidence")
+                # The two appenders may have identical layouts within a single run.
+                # A different scenario must not replay either log from that run.
+                current = {lane["consoleLogSha256"], lane["gameLogSha256"]}
+                check(logs.isdisjoint(current), "Fabric log reused across scenarios")
+                logs.update(current)
+                if spec["requireDimensionReceipt"]:
+                    check(digest(lane.get("dimensionReceiptSha256"))
+                          and lane.get("worldContentNamespace") == case["targetModId"]
+                          and lane.get("worldContentRestored") is True, "Missing Fabric world evidence")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline")
@@ -529,6 +610,11 @@ def main():
         check(args.tag and re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Missing version tag")
         suite = json.loads(Path(f"docs/strict-{args.tag[1:]}-forge1192.json").read_bytes())
         verify_forge1192_paired_suite(suite, digest, args.tag)
+    fabric = {tuple(pair) for pair in scope["affected"]} & FABRIC_PLANS.keys()
+    if fabric:
+        check(args.tag and re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Missing version tag")
+        report = json.loads(Path(f"docs/verification-{args.tag[1:]}-fabric.json").read_bytes())
+        verify_fabric_publication(report, digest, args.tag, fabric)
     for host in ("ubuntu", "windows"):
         verify_receipt(json.loads((args.receipts / f"{host}.json").read_bytes()), scope, digest)
 

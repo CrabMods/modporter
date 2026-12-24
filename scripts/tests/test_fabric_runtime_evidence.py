@@ -521,6 +521,20 @@ class VerifyRuntimeEvidenceTest(unittest.TestCase):
             self.assertEqual(res["gameLogResolution"], "archived-sibling-copy")
             self.assertEqual(fx["receiptPath"].read_bytes(), before)
 
+    def test_identical_events_still_need_two_independent_log_files(self):
+        for control in (False, True):
+            with self.subTest(control=control), tempfile.TemporaryDirectory() as tmp:
+                spec, _, ctrl = make_server_fixture(Path(tmp))
+                self.assertTrue(vre.verify_archived_lane(spec)["strictPassed"])
+                receipt = Path(ctrl if control else spec["receipt"])
+                data = json.loads(receipt.read_bytes())
+                self.assertFalse(Path(data["consoleLog"]).samefile(data["gameLog"]))
+                self.assertEqual(data["consoleLogSha256"], data["gameLogSha256"])
+                data["gameLog"] = data["consoleLog"]
+                receipt.write_text(json.dumps(data), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "distinct console and game log files"):
+                    vre.verify_archived_lane(spec)
+
     def test_positive_exact_vanilla_server_overload(self):
         for lag_line in (EXACT_LAG_MC, EXACT_LAG_FQ):
             with tempfile.TemporaryDirectory() as tmp:
