@@ -26,7 +26,7 @@ TAG_RE = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
 DOWNLOAD_RE = re.compile(
     r"\*\*\[Download (v\d+\.\d+\.\d+)\]\(https://github\.com/CrabMods/modporter/releases/tag/\1\)\*\*"
 )
-STRICT_FILE_RE = re.compile(r"^strict-(\d+)\.(\d+)\.(\d+)(?:-forge1182)?\.json$")
+STRICT_FILE_RE = re.compile(r"^strict-(\d+)\.(\d+)\.(\d+)(?:-forge(?:1182|1192))?\.json$")
 GITHUB_REPO_RE = re.compile(r"^https://github\.com/([\w.-]+/[\w.-]+?)(?:\.git)?/?$")
 SETTINGS_PROJECT_DIR_RE = re.compile(
     r'project\("(:[^"]+)"\)\.projectDir\s*=\s*file\("([^"]+)"\)'
@@ -508,6 +508,8 @@ def format_route_coverage_cell(route: dict, ctx: SyncContext, *, link_prefix: st
         detail = f"{link}: `{strict['lanes']}` lanes"
         return f"{count_label} ({provenance}; {detail})" if provenance else f"{count_label} ({detail})"
     if strict["kind"] == "legacy-world":
+        count = strict["total"]
+        count_label = f"**{count}** {'mod' if count == 1 else 'mods'}"
         return (
             f"{count_label} ({link}: `{strict['passed']}/{strict['total']}`, "
             f"`{strict['blocks']}` blocks, `{strict['otherItems']}` items, `{strict['creatures']}` creatures)"

@@ -53,8 +53,8 @@ python -B scripts/prepare_forge1192_sdk.py --verify ./sdk/sdk.json
 ### Migrate a project
 
 ~~~sh
-./modporter-cli/modporter port --experimental --offline \
-  --from forge@1.18.2 --to forge@1.19.2 --sdk-lock ./sdk.json \
+./modporter port --experimental --offline \
+  --from forge@1.18.2 --to forge@1.19.2 --sdk-lock ./sdk/sdk.json \
   --port-catalog ./catalog/port-catalog.json \
   --src ./original --out ./converted --report ./report.md
 ~~~
@@ -76,13 +76,23 @@ When `--sdk-lock` or `MODPORTER_FORGE1192_SDK_LOCK` is supplied, the runner stri
 ~~~sh
 python -B backends/forge-1.18.2-to-forge-1.19.2/validation/smoke_runner.py \
   --route forge-1.18.2-to-forge-1.19.2 --jar "$MODPORTER_JAR" \
-  --sdk-lock ./sdk.json --java-17 "$JAVA_17_HOME" \
+  --sdk-lock ./sdk/sdk.json --java-17 "$JAVA_17_HOME" \
   --gradle-home ./gradle-home-1192 --work ./smoke --result ./smoke/result.json
 ~~~
 
 The pre-integration test package (`modporter-0.5.8-all.jar` SHA-256 `f7512207131dffbb73ea15f595ba06d149062ee52061bd029106076835dab714`, `modporter-0.5.8-components.zip` SHA-256 `e4f9ecb507ad1b55ee6f559605c12a290af093c0bd01447aeb77283bc56a8cb0`, commit `4dfeddf18ee184863a308690486eee8eb5ae4d09`) passes cold-start bootstrap with an empty isolated `GRADLE_USER_HOME` and unset `MODPORTER_FORGE1192_SDK_LOCK` (`passed: true`, `sdkMode: "bootstrapped"`, `0` skipped, `0` errors).
 
 ## Strict paired-world verification
+
+The [0.5.11 release checks](strict-0.5.11-forge1192.json) cover 13 paired
+worlds and one additional library. The
+[Ubuntu CI package](https://github.com/CrabMods/modporter/actions/runs/51398924127)
+reproduced the generated project trees and migration reports for all 14 inputs.
+The checks reused the matching builds and 13 native runs after verifying the
+production and development payloads, ordered dependencies, runtime, scenario
+and all 78 original logs. The release record distinguishes the candidate
+producer from each tested producer. The fresh and reused counts below describe
+the earlier standalone validation.
 
 The [strict-forge1192.json](strict-forge1192.json) suite records **14** Forge 1.18.2 mods converted and built with the standalone test backend (producer JAR SHA-256 `f7512207131dffbb73ea15f595ba06d149062ee52061bd029106076835dab714`, commit `4dfeddf18ee184863a308690486eee8eb5ae4d09`, components ZIP SHA-256 `e4f9ecb507ad1b55ee6f559605c12a290af093c0bd01447aeb77283bc56a8cb0`):
 

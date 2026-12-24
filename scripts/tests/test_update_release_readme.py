@@ -13,6 +13,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from update_release_readme import (
     load_context,
+    load_strict_receipts,
     main as sync_main,
     ordered_mods,
     readme_for_release,
@@ -97,6 +98,19 @@ def _copy_fixture_repo(dest: Path) -> Path:
 
 
 class UpdateReleaseReadmeTests(unittest.TestCase):
+    def test_paired_forge_release_is_discovered_without_importing_local_suites(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            suite = dict(schema="modporter.forge-paired-suite.v1", status="strict",
+                         cases=[dict(id="one")], totals=dict(blocks=1, items=2, creatures=0, inputs=12),
+                         **{"from": "forge@1.18.2", "to": "forge@1.19.2"})
+            (root / "strict-forge1192.json").write_text(json.dumps(suite), encoding="utf-8")
+            self.assertEqual(load_strict_receipts(root), {})
+            (root / "strict-0.5.11-forge1192.json").write_text(json.dumps(suite), encoding="utf-8")
+            found = load_strict_receipts(root)[("forge@1.18.2", "forge@1.19.2")]
+            self.assertEqual(found["tag"], "v0.5.11")
+            self.assertEqual(found["passed"], 1)
+
     def test_updates_active_examples_and_keeps_historical_results(self):
         updated = readme_for_release(LEGACY_README, "v0.5.10")
         active, historical = updated.split("## Historical results")
