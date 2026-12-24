@@ -110,5 +110,49 @@
     "dataPackFormat": 10,
     "resourcePackFormat": 9,
     "gradleDistributionSha256": "a4b4158601f8636cdeeab09bd76afb640030bb5b144aafe261a5e8af027dc612"
+  },
+  {
+    "platform": "fabric@1.20.1",
+    "javaRelease": 17,
+    "mappingMode": "yarn",
+    "loaderVersion": "0.16.10",
+    "gradleVersion": "8.10.2",
+    "buildPlugin": "fabric-loom",
+    "buildPluginVersion": "1.8.13",
+    "minecraftRange": "1.20.1",
+    "loaderRange": ">=0.14.21",
+    "dataPackFormat": 15,
+    "resourcePackFormat": 15,
+    "gradleDistributionSha256": "31c55713e40233a8303827ceb42ca48a47267a0ad4bab9177123121e71524c26"
+  },
+  {
+    "platform": "fabric@1.21.1",
+    "javaRelease": 21,
+    "mappingMode": "yarn",
+    "loaderVersion": "0.18.4",
+    "gradleVersion": "9.7.0",
+    "buildPlugin": "net.fabricmc.fabric-loom-remap",
+    "buildPluginVersion": "1.18.2",
+    "minecraftRange": "1.21.1",
+    "loaderRange": ">=0.18.4",
+    "dataPackFormat": 48,
+    "resourcePackFormat": 34,
+    "gradleDistributionSha256": "84fbba45c7f4c64abc77460e1c00f541e9f960e3c7ed2538f1ede19eacd873ae"
+  },
+  {
+    "platform": "fabric@26.1.2",
+    "javaRelease": 25,
+    "mappingMode": "unobfuscated",
+    "loaderVersion": "0.19.5",
+    "gradleVersion": "9.5.0",
+    "buildPlugin": "net.fabricmc.fabric-loom",
+    "buildPluginVersion": "1.17.21",
+    "minecraftRange": "26.1.2",
+    "loaderRange": ">=0.19.0",
+    "dataPackFormat": 101,
+    "dataPackMinor": 1,
+    "resourcePackFormat": 84,
+    "resourcePackMinor": 0,
+    "gradleDistributionSha256": "553c78f50dafcd54d65b9a444649057857469edf836431389695608536d6b746"
   }
 ]

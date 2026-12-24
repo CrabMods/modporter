@@ -1,0 +1,532 @@
+package com.modporter.rules.fabric1211to2612
+
+import com.github.javaparser.JavaParser
+import com.github.javaparser.ParserConfiguration
+import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.body.TypeDeclaration
+import com.github.javaparser.ast.expr.AnnotationExpr
+import com.github.javaparser.ast.expr.ClassExpr
+import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.MethodReferenceExpr
+import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.StringLiteralExpr
+import com.github.javaparser.ast.type.ClassOrInterfaceType
+import com.github.javaparser.symbolsolver.JavaSymbolSolver
+import com.modporter.core.pipeline.Change
+import com.modporter.core.pipeline.Confidence
+import com.modporter.core.pipeline.Pass
+import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.ReportNote
+import com.modporter.core.pipeline.RuleRefusal
+import com.modporter.routes.MigrationContext
+import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.Path
+import java.util.jar.JarFile
+import kotlin.io.path.isRegularFile
+import kotlin.io.path.readText
+import kotlin.io.path.writeText
+
+/**
+ * Pure JavaParser AST + symbol-ownership pass normalizing native Yarn 1.21.1 sources
+ * to Official Mojang 1.21.1 symbols using the Tiny v2 + ProGuard mapping join.
+ * Comments, non-Mixin string literals, unrelated user methods, and non-MC objects
+ * (e.g. java.util.Map, java.util.Stack, ModMetadata) are strictly never modified.
+ * Native Official Mojang-mapped 1.21.1 inputs pass through untouched (no-op).
+ */
+internal class Fabric2612YarnToOfficialPass(
+    private val sdk: Fabric2612SdkContext,
+) : Pass {
+    override val name = "Fabric 1.21.1 Yarn -> Official Normalization"
+    override val order = 10
+
+    override val registeredRuleIds = setOf(
+        "fabric.h2.yarn-to-official-class",
+        "fabric.h2.yarn-to-official-member",
+    )
+
+    data class ClassTable(
+        val yarnToMojangClass: Map<String, String>,
+    )
+
+    private data class MethodRenameRule(
+        val yarnName: String,
+        val officialName: String,
+        val owners: Set<String>,
+        val arities: Set<Int> = emptySet(), // empty = any arity
+        val requiredArgPrefix: String? = null,
+    )
+
+    private data class FieldRenameRule(
+        val yarnName: String,
+        val officialName: String,
+        val owners: Set<String>,
+    )
+
+    private data class OverrideRenameRule(
+        val yarnName: String,
+        val officialName: String,
+        val superTypes: Set<String>,
+        val arity: Int,
+    )
+
+    private val classTable: ClassTable by lazy { loadTable() }
+
+    private fun loadTable(): ClassTable {
+        val pair = sdk.sdkPair ?: return ClassTable(emptyMap())
+        val interJar = pair.sourceClasspath.firstOrNull { it.fileName.toString().startsWith("intermediary-1.21.1") }
+        val yarnJar = pair.sourceClasspath.firstOrNull { it.fileName.toString().startsWith("yarn-1.21.1") }
+        val mojangTxt = pair.sourceClasspath.mapNotNull { it.parent }.distinct()
+            .map { it.resolve("mojang-client-mappings-1.21.1.txt") }
+            .firstOrNull { it.isRegularFile() }
+        if (interJar == null || yarnJar == null || mojangTxt == null) {
+            return ClassTable(emptyMap())
+        }
+        val interToObf = mutableMapOf<String, String>()
+        JarFile(interJar.toFile()).use { jf ->
+            val text = jf.getInputStream(jf.getJarEntry("mappings/mappings.tiny")).bufferedReader(UTF_8).use { it.readText() }
+            for (line in text.lineSequence()) {
+                if (line.startsWith("c\t")) {
+                    val parts = line.split('\t')
+                    if (parts.size >= 3) interToObf[parts[2]] = parts[1]
+                }
+            }
+        }
+        val obfToMoj = mutableMapOf<String, String>()
+        for (line in mojangTxt.readText().lineSequence()) {
+            if (line.isEmpty() || line.startsWith("#") || line[0].isWhitespace()) continue
+            val parts = line.split(" -> ")
+            if (parts.size == 2) {
+                obfToMoj[parts[1].trimEnd(':').replace('.', '/')] = parts[0].replace('.', '/')
+            }
+        }
+        val yarnToMoj = mutableMapOf<String, String>()
+        JarFile(yarnJar.toFile()).use { jf ->
+            val text = jf.getInputStream(jf.getJarEntry("mappings/mappings.tiny")).bufferedReader(UTF_8).use { it.readText() }
+            for (line in text.lineSequence()) {
+                if (line.startsWith("c\t")) {
+                    val parts = line.split('\t')
+                    if (parts.size >= 3) {
+                        val obf = interToObf[parts[1]] ?: continue
+                        val moj = obfToMoj[obf] ?: continue
+                        yarnToMoj[parts[2].replace('/', '.')] = moj.replace('/', '.')
+                    }
+                }
+            }
+        }
+        return ClassTable(yarnToMoj)
+    }
+
+    private val curatedCoreTypes = mapOf(
+        "net.minecraft.client.MinecraftClient" to "net.minecraft.client.Minecraft",
+        "net.minecraft.client.font.TextRenderer" to "net.minecraft.client.gui.Font",
+        "net.minecraft.client.gui.DrawContext" to "net.minecraft.client.gui.GuiGraphics",
+        "net.minecraft.client.gui.screen.Screen" to "net.minecraft.client.gui.screens.Screen",
+        "net.minecraft.client.gui.hud.InGameHud" to "net.minecraft.client.gui.Gui",
+        "net.minecraft.client.gui.hud.DebugHud" to "net.minecraft.client.gui.components.DebugScreenOverlay",
+        "net.minecraft.client.gui.tooltip.TooltipComponent" to "net.minecraft.client.gui.screens.inventory.tooltip.ClientTooltipComponent",
+        "net.minecraft.client.gui.tooltip.TooltipPositioner" to "net.minecraft.client.gui.screens.inventory.tooltip.ClientTooltipPositioner",
+        "net.minecraft.client.texture.MissingSprite" to "net.minecraft.client.renderer.texture.MissingTextureAtlasSprite",
+        "net.minecraft.client.texture.NativeImage" to "com.mojang.blaze3d.platform.NativeImage",
+        "net.minecraft.client.texture.SpriteContents" to "net.minecraft.client.renderer.texture.SpriteContents",
+        "net.minecraft.client.texture.TextureManager" to "net.minecraft.client.renderer.texture.TextureManager",
+        "net.minecraft.client.texture.atlas.AtlasSource" to "net.minecraft.client.renderer.texture.atlas.SpriteSource",
+        "net.minecraft.client.texture.atlas.AtlasSourceType" to "net.minecraft.client.renderer.texture.atlas.SpriteSourceType",
+        "net.minecraft.client.util.InputUtil" to "com.mojang.blaze3d.platform.InputConstants",
+        "net.minecraft.client.util.Window" to "com.mojang.blaze3d.platform.Window",
+        "net.minecraft.client.util.math.MatrixStack" to "com.mojang.blaze3d.vertex.PoseStack",
+        "net.minecraft.component.DataComponentTypes" to "net.minecraft.core.component.DataComponents",
+        "net.minecraft.component.type.FoodComponent" to "net.minecraft.world.food.FoodProperties",
+        "net.minecraft.entity.effect.StatusEffectCategory" to "net.minecraft.world.effect.MobEffectCategory",
+        "net.minecraft.entity.effect.StatusEffectInstance" to "net.minecraft.world.effect.MobEffectInstance",
+        "net.minecraft.entity.effect.StatusEffects" to "net.minecraft.world.effect.MobEffects",
+        "net.minecraft.entity.player.HungerManager" to "net.minecraft.world.food.FoodData",
+        "net.minecraft.entity.player.PlayerEntity" to "net.minecraft.world.entity.player.Player",
+        "net.minecraft.item.Item" to "net.minecraft.world.item.Item",
+        "net.minecraft.item.Item\$TooltipContext" to "net.minecraft.world.item.Item\$TooltipContext",
+        "net.minecraft.item.ItemStack" to "net.minecraft.world.item.ItemStack",
+        "net.minecraft.item.tooltip.TooltipData" to "net.minecraft.world.inventory.tooltip.TooltipComponent",
+        "net.minecraft.item.tooltip.TooltipType" to "net.minecraft.world.item.TooltipFlag",
+        "net.minecraft.network.ClientConnection" to "net.minecraft.network.Connection",
+        "net.minecraft.network.PacketByteBuf" to "net.minecraft.network.FriendlyByteBuf",
+        "net.minecraft.network.RegistryByteBuf" to "net.minecraft.network.RegistryFriendlyByteBuf",
+        "net.minecraft.network.codec.PacketCodec" to "net.minecraft.network.codec.StreamCodec",
+        "net.minecraft.network.codec.PacketCodecs" to "net.minecraft.network.codec.ByteBufCodecs",
+        "net.minecraft.network.packet.CustomPayload" to "net.minecraft.network.protocol.common.custom.CustomPacketPayload",
+        "net.minecraft.network.packet.CustomPayload.Id" to "net.minecraft.network.protocol.common.custom.CustomPacketPayload.Type",
+        "net.minecraft.network.packet.CustomPayload.Type" to "net.minecraft.network.protocol.common.custom.CustomPacketPayload.TypeAndCodec",
+        "net.minecraft.resource.ResourceManager" to "net.minecraft.server.packs.resources.ResourceManager",
+        "net.minecraft.resource.ResourcePackManager" to "net.minecraft.server.packs.repository.PackRepository",
+        "net.minecraft.resource.ResourceType" to "net.minecraft.server.packs.PackType",
+        "net.minecraft.server.PlayerManager" to "net.minecraft.server.players.PlayerList",
+        "net.minecraft.server.SaveLoader" to "net.minecraft.server.WorldStem",
+        "net.minecraft.server.WorldGenerationProgressListenerFactory" to "net.minecraft.server.level.progress.ChunkProgressListenerFactory",
+        "net.minecraft.server.integrated.IntegratedServer" to "net.minecraft.client.server.IntegratedServer",
+        "net.minecraft.server.network.ConnectedClientData" to "net.minecraft.server.network.CommonListenerCookie",
+        "net.minecraft.server.network.ServerPlayerEntity" to "net.minecraft.server.level.ServerPlayer",
+        "net.minecraft.text.CharacterVisitor" to "net.minecraft.util.FormattedCharSink",
+        "net.minecraft.text.OrderedText" to "net.minecraft.util.FormattedCharSequence",
+        "net.minecraft.text.PlainTextContent" to "net.minecraft.network.chat.contents.PlainTextContents",
+        "net.minecraft.text.StringVisitable" to "net.minecraft.network.chat.FormattedText",
+        "net.minecraft.text.Style" to "net.minecraft.network.chat.Style",
+        "net.minecraft.text.Text" to "net.minecraft.network.chat.Component",
+        "net.minecraft.text.TextContent" to "net.minecraft.network.chat.ComponentContents",
+        "net.minecraft.text.TextVisitFactory" to "net.minecraft.util.StringDecomposer",
+        "net.minecraft.util.ApiServices" to "net.minecraft.server.Services",
+        "net.minecraft.util.Identifier" to "net.minecraft.resources.ResourceLocation",
+        "net.minecraft.util.Util" to "net.minecraft.util.Util",
+        "net.minecraft.util.Util.OperatingSystem" to "net.minecraft.util.Util.OS",
+        "net.minecraft.util.Util\$OperatingSystem" to "net.minecraft.util.Util\$OS",
+        "net.minecraft.util.math.MathHelper" to "net.minecraft.util.Mth",
+        "net.minecraft.world.Difficulty" to "net.minecraft.world.Difficulty",
+        "net.minecraft.world.GameRules" to "net.minecraft.world.level.GameRules",
+        "net.minecraft.world.World" to "net.minecraft.world.level.Level",
+        "net.minecraft.world.level.storage.LevelStorage" to "net.minecraft.world.level.storage.LevelStorageSource",
+        "net.minecraft.world.level.storage.LevelStorage.Session" to "net.minecraft.world.level.storage.LevelStorageSource.LevelStorageAccess",
+        "net.minecraft.world.level.storage.LevelStorage\$Session" to "net.minecraft.world.level.storage.LevelStorageSource\$LevelStorageAccess",
+    )
+
+    private val methodRenameRules = listOf(
+        MethodRenameRule("shouldShowDebugHud", "showDebugScreen", setOf("net.minecraft.client.gui.hud.DebugHud"), setOf(0)),
+        MethodRenameRule("getDebugHud", "getDebugOverlay", setOf("net.minecraft.client.MinecraftClient"), setOf(0)),
+        MethodRenameRule("getHungerManager", "getFoodData", setOf("net.minecraft.entity.player.PlayerEntity"), setOf(0)),
+        MethodRenameRule("getMainHandStack", "getMainHandItem", setOf("net.minecraft.entity.LivingEntity"), setOf(0)),
+        MethodRenameRule("getOffHandStack", "getOffhandItem", setOf("net.minecraft.entity.LivingEntity"), setOf(0)),
+        MethodRenameRule("getEntityWorld", "level", setOf("net.minecraft.entity.Entity"), setOf(0)),
+        MethodRenameRule("getWorld", "level", setOf("net.minecraft.entity.Entity"), setOf(0)),
+        MethodRenameRule("getLevelProperties", "getLevelData", setOf("net.minecraft.world.World"), setOf(0)),
+        MethodRenameRule("canConsume", "canEat", setOf("net.minecraft.entity.player.PlayerEntity"), setOf(1)),
+        MethodRenameRule("canFoodHeal", "isHurt", setOf("net.minecraft.entity.player.PlayerEntity"), setOf(0)),
+        MethodRenameRule("hasStatusEffect", "hasEffect", setOf("net.minecraft.entity.LivingEntity"), setOf(1)),
+        MethodRenameRule("getEffectType", "getEffect", setOf("net.minecraft.entity.effect.StatusEffectInstance"), setOf(0)),
+        MethodRenameRule("getText", "getString", setOf("net.minecraft.text.Text", "net.minecraft.text.StringVisitable"), setOf(0)),
+        MethodRenameRule("getContent", "getContents", setOf("net.minecraft.text.Text"), setOf(0)),
+        MethodRenameRule("asOrderedText", "getVisualOrderText", setOf("net.minecraft.text.Text"), setOf(0)),
+        MethodRenameRule("getUuid", "getUUID", setOf("net.minecraft.entity.Entity"), setOf(0)),
+        MethodRenameRule("getTicks", "getGuiTicks", setOf("net.minecraft.client.gui.hud.InGameHud"), setOf(0)),
+        MethodRenameRule("contains", "has", setOf("net.minecraft.item.ItemStack", "net.minecraft.component.ComponentHolder"), setOf(1), requiredArgPrefix = "DataComponent"),
+        MethodRenameRule("getHandle", "getWindow", setOf("net.minecraft.client.util.Window"), setOf(0)),
+        MethodRenameRule("getScaledWidth", "getGuiScaledWidth", setOf("net.minecraft.client.util.Window"), setOf(0)),
+        MethodRenameRule("getScaledHeight", "getGuiScaledHeight", setOf("net.minecraft.client.util.Window"), setOf(0)),
+        MethodRenameRule("drawTextWithShadow", "drawString", setOf("net.minecraft.client.gui.DrawContext")),
+        MethodRenameRule("drawTexture", "blit", setOf("net.minecraft.client.gui.DrawContext")),
+        MethodRenameRule("drawGuiTexture", "blitSprite", setOf("net.minecraft.client.gui.DrawContext")),
+        MethodRenameRule("getMatrices", "pose", setOf("net.minecraft.client.gui.DrawContext"), setOf(0)),
+        MethodRenameRule("isKeyPressed", "isKeyDown", setOf("net.minecraft.client.util.InputUtil"), setOf(2)),
+        MethodRenameRule("getTooltip", "getTooltipLines", setOf("net.minecraft.item.ItemStack"), setOf(3)),
+        MethodRenameRule("ofVanilla", "withDefaultNamespace", setOf("net.minecraft.util.Identifier"), setOf(1)),
+        MethodRenameRule("drawItems", "renderImage", setOf("net.minecraft.client.gui.tooltip.TooltipComponent"), setOf(4)),
+        MethodRenameRule("getExhaustion", "getExhaustionLevel", setOf("net.minecraft.entity.player.HungerManager"), setOf(0)),
+        MethodRenameRule("setSaturationLevel", "setSaturation", setOf("net.minecraft.entity.player.HungerManager"), setOf(1)),
+        MethodRenameRule("getOrDefault", "getTexture", setOf("net.minecraft.client.texture.TextureManager"), setOf(2)),
+        MethodRenameRule("getMissingSpriteTexture", "getTexture", setOf("net.minecraft.client.texture.MissingSprite"), setOf(0)),
+        MethodRenameRule("tuple", "composite", setOf("net.minecraft.network.codec.PacketCodec")),
+        MethodRenameRule("visitFormatted", "iterateFormatted", setOf("net.minecraft.text.TextVisitFactory")),
+        MethodRenameRule("getWidth", "width", setOf("net.minecraft.client.font.TextRenderer"), setOf(1)),
+        MethodRenameRule("getId", "type", setOf("net.minecraft.network.packet.CustomPayload"), setOf(0)),
+        MethodRenameRule("codecOf", "codec", setOf("net.minecraft.network.packet.CustomPayload"), setOf(2)),
+        MethodRenameRule("getOperatingSystem", "getPlatform", setOf("net.minecraft.util.Util"), setOf(0)),
+        MethodRenameRule("open", "openFile", setOf("net.minecraft.util.Util.OperatingSystem", "net.minecraft.util.Util\$OperatingSystem", "net.minecraft.util.Util.OS", "net.minecraft.util.Util\$OS"), setOf(1)),
+        MethodRenameRule("of", "nullToEmpty", setOf("net.minecraft.text.Text"), setOf(1)),
+        MethodRenameRule("reload", "onResourceManagerReload", setOf("net.fabricmc.fabric.api.resource.SimpleSynchronousResourceReloadListener", "net.minecraft.resource.SynchronousResourceReloadListener"), setOf(1)),
+    )
+
+    private val fieldRenameRules = listOf(
+        FieldRenameRule("inGameHud", "gui", setOf("net.minecraft.client.MinecraftClient")),
+        FieldRenameRule("IS_SYSTEM_MAC", "ON_OSX", setOf("net.minecraft.client.MinecraftClient")),
+        FieldRenameRule("NATURAL_REGENERATION", "RULE_NATURAL_REGENERATION", setOf("net.minecraft.world.GameRules")),
+        FieldRenameRule("client", "minecraft", setOf("net.minecraft.client.gui.screen.Screen")),
+    )
+
+    private val overrideRenameRules = listOf(
+        OverrideRenameRule("getId", "type", setOf("net.minecraft.network.packet.CustomPayload"), 0),
+        OverrideRenameRule("drawItems", "renderImage", setOf("net.minecraft.client.gui.tooltip.TooltipComponent"), 4),
+        OverrideRenameRule("reload", "onResourceManagerReload", setOf("net.fabricmc.fabric.api.resource.SimpleSynchronousResourceReloadListener", "net.minecraft.resource.SynchronousResourceReloadListener"), 1),
+        OverrideRenameRule("getContent", "getContents", setOf("net.minecraft.text.Text"), 0),
+        OverrideRenameRule("asOrderedText", "getVisualOrderText", setOf("net.minecraft.text.Text"), 0),
+    )
+
+    private val mixinTargetMethodRenames = listOf(
+        Triple("net.minecraft.client.gui.hud.DebugHud", "getLeftText", "getGameInformation"),
+        Triple("net.minecraft.client.gui.hud.InGameHud", "renderStatusBars", "renderPlayerHealth"),
+        Triple("net.minecraft.client.gui.hud.InGameHud", "renderHealthBar", "renderHearts"),
+        Triple("net.minecraft.server.PlayerManager", "onPlayerConnect", "placeNewPlayer"),
+        Triple("net.minecraft.item.ItemStack", "getTooltip(", "getTooltipLines("),
+        Triple("net.minecraft.item.ItemStack", "getTooltip", "getTooltipLines"),
+        Triple("net.minecraft.client.gui.tooltip.TooltipComponent", "of(", "create("),
+        Triple("net.minecraft.util.Util", "getMainWorkerExecutor", "backgroundExecutor"),
+        Triple("net.minecraft.util.Util", "getIoWorkerExecutor", "ioPool"),
+    )
+
+    private val mixinAnnotationNames = setOf(
+        "Inject", "Redirect", "ModifyArg", "ModifyArgs", "ModifyVariable",
+        "ModifyConstant", "ModifyExpressionValue", "WrapOperation", "WrapWithCondition",
+        "At", "Slice", "Accessor", "Invoker",
+    )
+
+    override fun isApplicable(projectDir: Path): Boolean = Fabric2612ProjectLayout.isFabricProject(projectDir)
+
+    override fun isApplicable(projectDir: Path, context: MigrationContext): Boolean =
+        context.source.platform == "fabric@1.21.1" &&
+            context.target.platform == "fabric@26.1.2" &&
+            isApplicable(projectDir)
+
+    override fun analyze(projectDir: Path): PassResult = execute(projectDir, write = false)
+    override fun apply(projectDir: Path): PassResult = execute(projectDir, write = true)
+
+    private fun execute(projectDir: Path, write: Boolean): PassResult {
+        val root = projectDir.toAbsolutePath().normalize()
+        val info = Fabric2612ProjectLayout.inspect(root)
+        val changes = mutableListOf<Change>()
+        val refusals = mutableListOf<RuleRefusal>()
+        val accepted = mutableListOf<String>()
+
+        if (info.mappingMode == Fabric2612ProjectLayout.MappingMode.AMBIGUOUS) {
+            refusals.add(RuleRefusal("fabric.h2.yarn-to-official-class", root.resolve("build.gradle"), 1, "Ambiguous mapping mode: both Yarn and Official declared."))
+            return PassResult(name, changes, refusals = refusals, registeredRuleIds = registeredRuleIds)
+        }
+        if (info.mappingMode == Fabric2612ProjectLayout.MappingMode.OFFICIAL) {
+            return PassResult(
+                name, emptyList(),
+                notes = listOf(ReportNote("Mappings", "Input uses Official Mojang mappings; Yarn->Official pass is a clean no-op.")),
+                registeredRuleIds = registeredRuleIds,
+            )
+        }
+
+        val parserCfg = ParserConfiguration()
+            .setCharacterEncoding(UTF_8)
+            .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+        val sourceSolver = sdk.createSourceSolver(info)
+        if (sourceSolver != null) parserCfg.setSymbolResolver(JavaSymbolSolver(sourceSolver))
+        val parser = JavaParser(parserCfg)
+
+        val parsed = linkedMapOf<Path, CompilationUnit>()
+        for (file in info.allJavaFiles) {
+            val result = parser.parse(file)
+            if (!result.isSuccessful || result.result.isEmpty) {
+                val msg = result.problems.joinToString("; ") { it.message }
+                refusals.add(RuleRefusal("fabric.h2.yarn-to-official-class", file, 1, "Failed to parse Java AST: $msg"))
+                continue
+            }
+            parsed[file] = result.result.get()
+        }
+
+        val allTypes = Fabric2612AstResolver.collectProjectTypes(parsed)
+        val rawMap = if (classTable.yarnToMojangClass.isNotEmpty()) classTable.yarnToMojangClass + curatedCoreTypes else curatedCoreTypes
+        val fullMap = buildMap<String, String> {
+            for ((k, v) in rawMap) {
+                val dk = k.replace('$', '.')
+                val dv = v.replace('$', '.')
+                put(dk, dv)
+            }
+        }
+        val knownYarnTypes = buildSet {
+            addAll(fullMap.keys)
+            addAll(fullMap.values)
+            addAll(Fabric2612AstResolver.YARN_HIERARCHY.keys)
+            addAll(Fabric2612AstResolver.YARN_METHOD_RETURNS.keys.map { it.first })
+            addAll(Fabric2612AstResolver.YARN_FIELD_TYPES.keys.map { it.first })
+        }
+        val descMap = linkedMapOf<String, String>()
+        for ((y, o) in curatedCoreTypes) {
+            val yDesc = "L${y.replace('.', '/')};"
+            val oDesc = "L${o.replace('.', '/')};"
+            if (yDesc != oDesc) descMap[yDesc] = oDesc
+        }
+        val descRx = Regex(descMap.keys.sortedByDescending { it.length }.joinToString("|") { Regex.escape(it) })
+
+        for ((file, cu) in parsed) {
+            val resolver = Fabric2612AstResolver(
+                cu = cu,
+                allTypes = allTypes,
+                knownMethodReturnTypes = Fabric2612AstResolver.YARN_METHOD_RETURNS,
+                knownFieldTypes = Fabric2612AstResolver.YARN_FIELD_TYPES,
+                hierarchyParents = Fabric2612AstResolver.YARN_HIERARCHY,
+                symbolSolverActive = sourceSolver != null,
+                knownTypeFqns = knownYarnTypes,
+                typeSolver = sourceSolver,
+            )
+
+            // Collect which Official target FQNs will be imported after Step 7 so Step 6 knows when simple names are safe
+            val importedTargets = linkedSetOf<String>()
+            for (imp in cu.imports) {
+                if (imp.isStatic) continue
+                val fqn = imp.nameAsString
+                if (imp.isAsterisk && fqn == "net.minecraft.text") {
+                    importedTargets.add("net.minecraft.network.chat.contents.PlainTextContents")
+                    importedTargets.add("net.minecraft.util.FormattedCharSequence")
+                    importedTargets.add("net.minecraft.util.FormattedCharSink")
+                    for ((y, o) in curatedCoreTypes) {
+                        if (y.startsWith("net.minecraft.text.")) importedTargets.add(o.replace('$', '.'))
+                    }
+                } else if (!imp.isAsterisk) {
+                    val mapped = fullMap[fqn]
+                    if (mapped != null) importedTargets.add(mapped)
+                    else importedTargets.add(fqn)
+                }
+            }
+
+            var fileChanged = false
+
+            // 1. MethodCallExpr renames gated strictly by proven receiver/owner FQN & arity (BEFORE renaming imports/types!)
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                val scopeOpt = mc.scope
+                val ownerFqn = if (scopeOpt.isPresent) {
+                    resolver.resolveExprType(scopeOpt.get())
+                } else {
+                    val td = mc.findAncestor(TypeDeclaration::class.java).orElse(null)
+                    if (td != null) resolver.resolveMixinTargets(td).firstOrNull() ?: resolver.resolveTypeName(td.nameAsString) else null
+                } ?: continue
+                for (rule in methodRenameRules) {
+                    if (mc.nameAsString != rule.yarnName) continue
+                    if (rule.arities.isNotEmpty() && mc.arguments.size !in rule.arities) continue
+                    if (rule.requiredArgPrefix != null) {
+                        val firstArg = mc.arguments.firstOrNull()?.toString() ?: continue
+                        if (!firstArg.startsWith(rule.requiredArgPrefix)) continue
+                    }
+                    if (resolver.isSubtypeOrEqual(ownerFqn, rule.owners)) {
+                        mc.setName(rule.officialName)
+                        fileChanged = true
+                        break
+                    }
+                }
+            }
+
+            // 2. FieldAccessExpr renames gated strictly by proven owner FQN
+            for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+                val ownerFqn = resolver.resolveExprType(fa.scope) ?: continue
+                for (rule in fieldRenameRules) {
+                    if (fa.nameAsString == rule.yarnName && resolver.isSubtypeOrEqual(ownerFqn, rule.owners)) {
+                        fa.setName(rule.officialName)
+                        fileChanged = true
+                        break
+                    }
+                }
+            }
+
+            // 3. Override MethodDeclaration renames gated strictly by proven superclass/interface
+            for (md in cu.findAll(MethodDeclaration::class.java).toList()) {
+                val td = md.findAncestor(TypeDeclaration::class.java).orElse(null) ?: continue
+                for (rule in overrideRenameRules) {
+                    if (md.nameAsString == rule.yarnName && md.parameters.size == rule.arity && resolver.hasSuperType(td, rule.superTypes)) {
+                        md.setName(rule.officialName)
+                        fileChanged = true
+                        break
+                    }
+                }
+            }
+
+            // 4. Mixin annotation string literals & verified @Shadow member renames ONLY inside proven @Mixin types
+            val utilShadowFields = mapOf(
+                "MAIN_WORKER_EXECUTOR" to "BACKGROUND_EXECUTOR",
+                "IO_WORKER_EXECUTOR" to "IO_POOL",
+            )
+            val utilShadowMethods = mapOf(
+                "uncaughtExceptionHandler" to "onThreadException",
+            )
+            for (td in cu.findAll(TypeDeclaration::class.java)) {
+                val mixinTargets = resolver.resolveMixinTargets(td)
+                if (mixinTargets.isEmpty()) continue
+                if ("net.minecraft.util.Util" in mixinTargets) {
+                    val hasShadowedFields = mutableSetOf<String>()
+                    val hasShadowedMethods = mutableSetOf<String>()
+                    for (fd in td.members.filterIsInstance<com.github.javaparser.ast.body.FieldDeclaration>()) {
+                        if (fd.annotations.none { it.nameAsString.substringAfterLast('.') == "Shadow" }) continue
+                        for (v in fd.variables) {
+                            val newName = utilShadowFields[v.nameAsString] ?: continue
+                            hasShadowedFields.add(v.nameAsString)
+                            v.setName(newName)
+                            fileChanged = true
+                            accepted.add("fabric.h2.yarn-to-official-member")
+                        }
+                    }
+                    for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                        if (md.annotations.none { it.nameAsString.substringAfterLast('.') == "Shadow" }) continue
+                        val newName = utilShadowMethods[md.nameAsString] ?: continue
+                        hasShadowedMethods.add(md.nameAsString)
+                        md.setName(newName)
+                        fileChanged = true
+                        accepted.add("fabric.h2.yarn-to-official-member")
+                    }
+                    if (hasShadowedFields.isNotEmpty()) {
+                        for (ne in td.findAll(NameExpr::class.java)) {
+                            if (ne.nameAsString in hasShadowedFields) {
+                                ne.setName(utilShadowFields.getValue(ne.nameAsString))
+                                fileChanged = true
+                            }
+                        }
+                    }
+                    if (hasShadowedMethods.isNotEmpty()) {
+                        for (mc in td.findAll(MethodCallExpr::class.java)) {
+                            if (mc.scope.isEmpty && mc.nameAsString in hasShadowedMethods) {
+                                mc.setName(utilShadowMethods.getValue(mc.nameAsString))
+                                fileChanged = true
+                            }
+                        }
+                        for (mr in td.findAll(MethodReferenceExpr::class.java)) {
+                            if (mr.identifier in hasShadowedMethods) {
+                                mr.setIdentifier(utilShadowMethods.getValue(mr.identifier))
+                                fileChanged = true
+                            }
+                        }
+                    }
+                }
+                for (ann in td.findAll(AnnotationExpr::class.java)) {
+                    if (ann.nameAsString.substringAfterLast('.') !in mixinAnnotationNames) continue
+                    for (lit in ann.findAll(StringLiteralExpr::class.java)) {
+                        var v = lit.value
+                        val origV = v
+                        v = descRx.replace(v) { m -> descMap[m.value] ?: m.value }
+                        for ((targetFqn, oldName, newName) in mixinTargetMethodRenames) {
+                            if (targetFqn in mixinTargets) {
+                                if (oldName.endsWith("(")) {
+                                    if (v.startsWith(oldName)) v = newName + v.substring(oldName.length)
+                                } else if (v == oldName) {
+                                    v = newName
+                                }
+                            }
+                        }
+                        if (v != origV) {
+                            lit.setString(v)
+                            fileChanged = true
+                        }
+                    }
+                }
+            }
+
+            // 5. Rewrite ALL resolved Yarn type/static-type references atomically in one bottom-up pass
+            //    (handles CustomPayload.Id -> CustomPacketPayload.Type without double-renaming, generic type args,
+            //     both imported & unimported FQNs, JLS lexical shadowing, nested classes, and target-name collisions)
+            if (resolver.rewriteTypeReferences(fullMap, importedTargets) > 0) {
+                fileChanged = true
+            }
+
+            // 6. Rewrite ImportDeclaration AST nodes (expand net.minecraft.text.* cleanly)
+            for (imp in cu.imports.toList()) {
+                if (imp.isStatic) continue
+                val fqn = imp.nameAsString
+                if (imp.isAsterisk && fqn == "net.minecraft.text") {
+                    imp.setName("net.minecraft.network.chat")
+                    cu.addImport("net.minecraft.network.chat.contents.PlainTextContents")
+                    cu.addImport("net.minecraft.util.FormattedCharSequence")
+                    cu.addImport("net.minecraft.util.FormattedCharSink")
+                    fileChanged = true
+                } else if (!imp.isAsterisk) {
+                    val mapped = fullMap[fqn]
+                    if (mapped != null && mapped != fqn) {
+                        imp.setName(mapped)
+                        fileChanged = true
+                    }
+                }
+            }
+
+            if (fileChanged) {
+                changes.add(Change(file, 1, "Normalize Yarn 1.21.1 symbols to Official 1.21.1 (AST + symbol ownership)", "Yarn 1.21.1", "Official 1.21.1", Confidence.HIGH, "fabric.h2.yarn-to-official-class"))
+                accepted.add("fabric.h2.yarn-to-official-class")
+                if (write) file.writeText(cu.toString())
+            }
+        }
+        return PassResult(name, changes, refusals = refusals, acceptedMatches = accepted, registeredRuleIds = registeredRuleIds)
+    }
+}

@@ -1,0 +1,588 @@
+{
+  "schema": "modporter.fabric-acceptance-plan.v2",
+  "route": "fabric-1.20.1-to-fabric-1.21.1",
+  "cases": [
+    {
+      "caseId": "appleskin-1.20.1-native",
+      "inputKind": "native-1.20.1-upstream",
+      "targetModId": "appleskin",
+      "sourceInventorySha256": "70012d31397704d1b7b877bec836be4876af53b5202fdd01d90b16e988415bb3",
+      "expectedSourceProvenance": {
+        "schema": "modporter.source-provenance.v1",
+        "inputKind": "native-1.20.1-upstream",
+        "modId": "appleskin",
+        "repo": "https://github.com/squeek502/AppleSkin.git",
+        "commit": "c6751d6d842d6fb9691b3e1be128c205134de8cd",
+        "version": "2.5.2+mc1.20.1",
+        "sourceInventorySha256": "70012d31397704d1b7b877bec836be4876af53b5202fdd01d90b16e988415bb3"
+      },
+      "provenanceSha256": "03eae43fbf18e0a1776adc8cb1ff2341c94227bfd977224cfbc9316866df3efe",
+      "previousHop": null,
+      "expectedCandidateProducerSha256": "a51f93a765f41b748beed967ef9309795041739877b5ed887fb199f9a29adc3a",
+      "allowedTestedProducerSha256s": [
+        "a51f93a765f41b748beed967ef9309795041739877b5ed887fb199f9a29adc3a"
+      ],
+      "expectedConversionReportSha256": "98316f255ba6d42f50ad41e5515250a2e79dc7284727333a6ac2f829b9c909d0",
+      "expectedPortedInventorySha256": "df1b970565a4b2b9605abbba7a0062d5e061c8842e4db1af2c07cad73ff59d14",
+      "expectedBuiltJarName": "appleskin-fabric-mc1.21.1-2.5.2.jar",
+      "expectedBuiltJarPayload": "7f2404ff18a8eee8bb7e6826783cb89cec56c6730667d3ef7ca6752308cbad92",
+      "gametestEvidence": {
+        "applicable": false,
+        "reason": "No @GameTest or fabric-gametest entrypoint in source, ported tree, or built JAR"
+      },
+      "requiredLanes": [
+        {
+          "lane": "lane1-server",
+          "kind": "server",
+          "orderedModNames": [
+            "fabric-api-0.116.7+1.21.1.jar",
+            "appleskin-fabric-mc1.21.1-2.5.2.jar"
+          ],
+          "orderedDependencyHashes": [
+            {
+              "name": "fabric-api-0.116.7+1.21.1.jar",
+              "sha256": "08018cc48c97415a38016a00dbd5a2c7a460ba6b7a051690a8cb3dbb5e8482a4",
+              "payload": "08018cc48c97415a38016a00dbd5a2c7a460ba6b7a051690a8cb3dbb5e8482a4"
+            }
+          ],
+          "environment": {
+            "serverJar": "fabric-server-1.21.1-0.18.4.jar",
+            "serverJarSha256": "9ab9667820d6052e57491b7c38af97879df1a6bdbbadf2c641fe26d089f78e84",
+            "levelType": "minecraft:normal"
+          },
+          "scenario": {
+            "kind": "server",
+            "requiredActions": [],
+            "restart": false
+          },
+          "requiredActions": [
+            "mod-loaded:appleskin",
+            "server-done",
+            "server-stopped"
+          ],
+          "requireDimensionReceipt": false,
+          "requiredControl": {
+            "kind": "server",
+            "requireSameNonTargetMods": true,
+            "orderedModNames": [
+              "fabric-api-0.116.7+1.21.1.jar"
+            ],
+            "orderedModHashes": [
+              {
+                "name": "fabric-api-0.116.7+1.21.1.jar",
+                "sha256": "08018cc48c97415a38016a00dbd5a2c7a460ba6b7a051690a8cb3dbb5e8482a4",
+                "payload": "08018cc48c97415a38016a00dbd5a2c7a460ba6b7a051690a8cb3dbb5e8482a4"
+              }
+            ],
+            "environment": {
+              "serverJar": "fabric-server-1.21.1-0.18.4.jar",
+              "serverJarSha256": "9ab9667820d6052e57491b7c38af97879df1a6bdbbadf2c641fe26d089f78e84",
+              "levelType": "minecraft:normal"
+            }
+          }
+        },
+        {
+          "lane": "lane1b-server-restart",
+          "kind": "server",
+          "orderedModNames": [
+            "fabric-api-0.116.7+1.21.1.jar",
+            "appleskin-fabric-mc1.21.1-2.5.2.jar"
+          ],
+          "orderedDependencyHashes": [
+            {
+              "name": "fabric-api-0.116.7+1.21.1.jar",
+              "sha256": "08018cc48c97415a38016a00dbd5a2c7a460ba6b7a051690a8cb3dbb5e8482a4",
+              "payload": "08018cc48c97415a38016a00dbd5a2c7a460ba6b7a051690a8cb3dbb5e8482a4"
+            }
+          ],
+          "environment": {
+            "serverJar": "fabric-server-1.21.1-0.18.4.jar",
+            "serverJarSha256": "9ab9667820d6052e57491b7c38af97879df1a6bdbbadf2c641fe26d089f78e84",
+            "levelType": "minecraft:normal"
+          },
+          "scenario": {
+            "kind": "server",
+            "requiredActions": [],
+            "restart": true
+          },
+          "requiredActions": [
+            "mod-loaded:appleskin",
+            "server-done",
+            "server-stopped"
+          ],
+          "requireDimensionReceipt": false,
+          "requiredControl": {
+            "kind": "server",
+            "requireSameNonTargetMods": true,
+            "orderedModNames": [
+              "fabric-api-0.116.7+1.21.1.jar"
+            ],
+            "orderedModHashes": [
+              {
+                "name": "fabric-api-0.116.7+1.21.1.jar",
+                "sha256": "08018cc48c97415a38016a00dbd5a2c7a460ba6b7a051690a8cb3dbb5e8482a4",
+                "payload": "08018cc48c97415a38016a00dbd5a2c7a460ba6b7a051690a8cb3dbb5e8482a4"
+              }
+            ],
+            "environment": {
+              "serverJar": "fabric-server-1.21.1-0.18.4.jar",
+              "serverJarSha256": "9ab9667820d6052e57491b7c38af97879df1a6bdbbadf2c641fe26d089f78e84",
+              "levelType": "minecraft:normal"
+            }
+          }
+        },
+        {
+          "lane": "lane2a-core",
+          "kind": "client",
+          "orderedModNames": [
+            "fabric-api-0.116.7+1.21.1.jar",
+            "modmenu-11.0.3.jar",
+            "cloth-config-fabric-15.0.140-fabric.jar",
+            "basic-math-0.6.1.jar",
+            "appleskin-fabric-mc1.21.1-2.5.2.jar",
+            "h1-runtime-harness-v2-1.0.0.jar"
+          ],
+          "orderedDependencyHashes": [
+            {
+              "name": "fabric-api-0.116.7+1.21.1.jar",
+              "sha256": "08018cc48c97415a38016a00dbd5a2c7a460ba6b7a051690a8cb3dbb5e8482a4",
+              "payload": "08018cc48c97415a38016a00dbd5a2c7a460ba6b7a051690a8cb3dbb5e8482a4"
+            },
+            {
+              "name": "modmenu-11.0.3.jar",
+              "sha256": "a45a12807a29f0e5b23b87cd380fd6fe8589ffe4a665cadce234168a4dabe428",
+              "payload": "a8655b93f5f984a6b6895a9fe4e463b3e19c63e62b251df2d3fcbb9e09fdc929"
+            },
+            {
+              "name": "cloth-config-fabric-15.0.140-fabric.jar",
+              "sha256": "33894e95da3af59014b39d126586d5241e07ea39f8618763e30dab637405f95f",
+              "payload": "5274232606361f282358e048859deaef712d87e83da6c091c48425e6557a3586"
+            },
+            {
+              "name": "basic-math-0.6.1.jar",
+              "sha256": "2527eb04394e7a13fa5b8884baa9319f60b07ad6229d759f9451563cd113c059",
+              "payload": "b8d48887682a4ac1a8b5a7cedd351f5a688099dacd2674af125b32010ecaaea6"
+            },
+            {
+              "name": "h1-runtime-harness-v2-1.0.0.jar",
+              "sha256": "746b359bee0d0638c8b6977f860acdf6c0f727fb9b566a35638e83a50c85f1aa",
+              "payload": "accb9c89a67188bf07dd4099402877f32b4f25f95c7c82ab5e059072437f88b2"
+            }
+          ],
+          "environment": {
+            "mc": "1.21.1",
+            "loader": "0.18.4",
+            "dataVersion": 3955,
+            "assetIndex": "17",
+            "assetIndexSha256": "97c8acd502a9cb882d0b4488e243c5ce5d5d8a13a467548bb1ae8ee0381e9abd",
+            "launchFlags": [
+              "--disableMultiplayer",
+              "--disableChat"
+            ]
+          },
+          "scenario": {
+            "kind": "client",
+            "requiredActions": [
+              "[ModPorterProbe] S2C_SYNC_OK reload=false",
+              "[ModPorterProbe] HUD_RENDER_OK",
+              "[ModPorterProbe] ATLAS_SPRITE_OK",
+              "[ModPorterProbe] TOOLTIP_OK",
+              "[ModPorterProbe] DEBUG_HUD",
+              "[ModPorterProbe] MODMENU_CLOTH_OK"
+            ],
+            "mode": "core",
+            "reload": false,
+            "world": "appleskin-verify-1211"
+          },
+          "requiredActions": [
+            "[ModPorterProbe] S2C_SYNC_OK reload=false",
+            "[ModPorterProbe] HUD_RENDER_OK",
+            "[ModPorterProbe] ATLAS_SPRITE_OK",
+            "[ModPorterProbe] TOOLTIP_OK",
+            "[ModPorterProbe] DEBUG_HUD",
+            "[ModPorterProbe] MODMENU_CLOTH_OK",
+            "dimension-receipt-match"
+          ],
+          "requireDimensionReceipt": true,
+          "requiredControl": {
+            "kind": "client",
+            "requireSameNonTargetMods": false,
+            "orderedModNames": [
+              "fabric-api-0.116.7+1.21.1.jar",
+              "h1-runtime-harness-v2-1.0.0.jar"
+            ],
+            "orderedModHashes": [
+              {
+                "name": "fabric-api-0.116.7+1.21.1.jar",
+                "sha256": "08018cc48c97415a38016a00dbd5a2c7a460ba6b7a051690a8cb3dbb5e8482a4",
+                "payload": "08018cc48c97415a38016a00dbd5a2c7a460ba6b7a051690a8cb3dbb5e8482a4"
+              },
+              {
+                "name": "h1-runtime-harness-v2-1.0.0.jar",
+                "sha256": "746b359bee0d0638c8b6977f860acdf6c0f727fb9b566a35638e83a50c85f1aa",
+                "payload": "accb9c89a67188bf07dd4099402877f32b4f25f95c7c82ab5e059072437f88b2"
+              }
+            ],
+            "environment": {
+              "mc": "1.21.1",
+              "loader": "0.18.4",
+              "dataVersion": 3955,
+              "assetIndex": "17",
+              "assetIndexSha256": "97c8acd502a9cb882d0b4488e243c5ce5d5d8a13a467548bb1ae8ee0381e9abd",
+              "launchFlags": [
+                "--disableMultiplayer",
+                "--disableChat"
+              ]
+            }
+          }
+        },
+        {
+          "lane": "lane2b-reload",
+          "kind": "client",
+          "orderedModNames": [
+            "fabric-api-0.116.7+1.21.1.jar",
+            "modmenu-11.0.3.jar",
+            "cloth-config-fabric-15.0.140-fabric.jar",
+            "basic-math-0.6.1.jar",
+            "appleskin-fabric-mc1.21.1-2.5.2.jar",
+            "h1-runtime-harness-v2-1.0.0.jar"
+          ],
+          "orderedDependencyHashes": [
+            {
+              "name": "fabric-api-0.116.7+1.21.1.jar",
+              "sha256": "08018cc48c97415a38016a00dbd5a2c7a460ba6b7a051690a8cb3dbb5e8482a4",
+              "payload": "08018cc48c97415a38016a00dbd5a2c7a460ba6b7a051690a8cb3dbb5e8482a4"
+            },
+            {
+              "name": "modmenu-11.0.3.jar",
+              "sha256": "a45a12807a29f0e5b23b87cd380fd6fe8589ffe4a665cadce234168a4dabe428",
+              "payload": "a8655b93f5f984a6b6895a9fe4e463b3e19c63e62b251df2d3fcbb9e09fdc929"
+            },
+            {
+              "name": "cloth-config-fabric-15.0.140-fabric.jar",
+              "sha256": "33894e95da3af59014b39d126586d5241e07ea39f8618763e30dab637405f95f",
+              "payload": "5274232606361f282358e048859deaef712d87e83da6c091c48425e6557a3586"
+            },
+            {
+              "name": "basic-math-0.6.1.jar",
+              "sha256": "2527eb04394e7a13fa5b8884baa9319f60b07ad6229d759f9451563cd113c059",
+              "payload": "b8d48887682a4ac1a8b5a7cedd351f5a688099dacd2674af125b32010ecaaea6"
+            },
+            {
+              "name": "h1-runtime-harness-v2-1.0.0.jar",
+              "sha256": "746b359bee0d0638c8b6977f860acdf6c0f727fb9b566a35638e83a50c85f1aa",
+              "payload": "accb9c89a67188bf07dd4099402877f32b4f25f95c7c82ab5e059072437f88b2"
+            }
+          ],
+          "environment": {
+            "mc": "1.21.1",
+            "loader": "0.18.4",
+            "dataVersion": 3955,
+            "assetIndex": "17",
+            "assetIndexSha256": "97c8acd502a9cb882d0b4488e243c5ce5d5d8a13a467548bb1ae8ee0381e9abd",
+            "launchFlags": [
+              "--disableMultiplayer",
+              "--disableChat"
+            ]
+          },
+          "scenario": {
+            "kind": "client",
+            "requiredActions": [
+              "[ModPorterProbe] S2C_SYNC_OK reload=true",
+              "[ModPorterProbe] HUD_RENDER_OK",
+              "[ModPorterProbe] TOOLTIP_OK",
+              "[ModPorterProbe] DEBUG_HUD",
+              "[ModPorterProbe] MODMENU_CLOTH_OK"
+            ],
+            "mode": "core",
+            "reload": true,
+            "world": "appleskin-verify-1211"
+          },
+          "requiredActions": [
+            "[ModPorterProbe] S2C_SYNC_OK reload=true",
+            "[ModPorterProbe] HUD_RENDER_OK",
+            "[ModPorterProbe] TOOLTIP_OK",
+            "[ModPorterProbe] DEBUG_HUD",
+            "[ModPorterProbe] MODMENU_CLOTH_OK"
+          ],
+          "requireDimensionReceipt": false,
+          "requiredControl": {
+            "kind": "client",
+            "requireSameNonTargetMods": false,
+            "orderedModNames": [
+              "fabric-api-0.116.7+1.21.1.jar",
+              "h1-runtime-harness-v2-1.0.0.jar"
+            ],
+            "orderedModHashes": [
+              {
+                "name": "fabric-api-0.116.7+1.21.1.jar",
+                "sha256": "08018cc48c97415a38016a00dbd5a2c7a460ba6b7a051690a8cb3dbb5e8482a4",
+                "payload": "08018cc48c97415a38016a00dbd5a2c7a460ba6b7a051690a8cb3dbb5e8482a4"
+              },
+              {
+                "name": "h1-runtime-harness-v2-1.0.0.jar",
+                "sha256": "746b359bee0d0638c8b6977f860acdf6c0f727fb9b566a35638e83a50c85f1aa",
+                "payload": "accb9c89a67188bf07dd4099402877f32b4f25f95c7c82ab5e059072437f88b2"
+              }
+            ],
+            "environment": {
+              "mc": "1.21.1",
+              "loader": "0.18.4",
+              "dataVersion": 3955,
+              "assetIndex": "17",
+              "assetIndexSha256": "97c8acd502a9cb882d0b4488e243c5ce5d5d8a13a467548bb1ae8ee0381e9abd",
+              "launchFlags": [
+                "--disableMultiplayer",
+                "--disableChat"
+              ]
+            }
+          }
+        },
+        {
+          "lane": "lane3-jei",
+          "kind": "client",
+          "orderedModNames": [
+            "fabric-api-0.116.7+1.21.1.jar",
+            "jei-1.21.1-fabric-19.43.0.392.jar",
+            "appleskin-fabric-mc1.21.1-2.5.2.jar",
+            "h1-runtime-harness-v2-1.0.0.jar"
+          ],
+          "orderedDependencyHashes": [
+            {
+              "name": "fabric-api-0.116.7+1.21.1.jar",
+              "sha256": "08018cc48c97415a38016a00dbd5a2c7a460ba6b7a051690a8cb3dbb5e8482a4",
+              "payload": "08018cc48c97415a38016a00dbd5a2c7a460ba6b7a051690a8cb3dbb5e8482a4"
+            },
+            {
+              "name": "jei-1.21.1-fabric-19.43.0.392.jar",
+              "sha256": "915d01a0fbf38012ba1aef71ced79d333d7865f9187a30c05bf0b75dd8dee8a7",
+              "payload": "1bda050cedd3708d2f2c7bb30cf429e2041fbb4aee9e0293db2c464a6a4908d7"
+            },
+            {
+              "name": "h1-runtime-harness-v2-1.0.0.jar",
+              "sha256": "746b359bee0d0638c8b6977f860acdf6c0f727fb9b566a35638e83a50c85f1aa",
+              "payload": "accb9c89a67188bf07dd4099402877f32b4f25f95c7c82ab5e059072437f88b2"
+            }
+          ],
+          "environment": {
+            "mc": "1.21.1",
+            "loader": "0.18.4",
+            "dataVersion": 3955,
+            "assetIndex": "17",
+            "assetIndexSha256": "97c8acd502a9cb882d0b4488e243c5ce5d5d8a13a467548bb1ae8ee0381e9abd",
+            "launchFlags": [
+              "--disableMultiplayer",
+              "--disableChat"
+            ]
+          },
+          "scenario": {
+            "kind": "client",
+            "requiredActions": [
+              "[ModPorterProbe] S2C_SYNC_OK reload=false",
+              "[ModPorterProbe] HUD_RENDER_OK",
+              "[ModPorterProbe] ATLAS_SPRITE_OK",
+              "[ModPorterProbe] TOOLTIP_OK",
+              "[ModPorterProbe] DEBUG_HUD",
+              "[ModPorterProbe] JEI_MIXIN_APPLIED_OK"
+            ],
+            "mode": "jei",
+            "reload": false,
+            "world": "appleskin-jei-1211"
+          },
+          "requiredActions": [
+            "[ModPorterProbe] S2C_SYNC_OK reload=false",
+            "[ModPorterProbe] HUD_RENDER_OK",
+            "[ModPorterProbe] ATLAS_SPRITE_OK",
+            "[ModPorterProbe] TOOLTIP_OK",
+            "[ModPorterProbe] DEBUG_HUD",
+            "[ModPorterProbe] JEI_MIXIN_APPLIED_OK"
+          ],
+          "requireDimensionReceipt": false,
+          "requiredControl": {
+            "kind": "client",
+            "requireSameNonTargetMods": true,
+            "orderedModNames": [
+              "fabric-api-0.116.7+1.21.1.jar",
+              "jei-1.21.1-fabric-19.43.0.392.jar",
+              "h1-runtime-harness-v2-1.0.0.jar"
+            ],
+            "orderedModHashes": [
+              {
+                "name": "fabric-api-0.116.7+1.21.1.jar",
+                "sha256": "08018cc48c97415a38016a00dbd5a2c7a460ba6b7a051690a8cb3dbb5e8482a4",
+                "payload": "08018cc48c97415a38016a00dbd5a2c7a460ba6b7a051690a8cb3dbb5e8482a4"
+              },
+              {
+                "name": "jei-1.21.1-fabric-19.43.0.392.jar",
+                "sha256": "915d01a0fbf38012ba1aef71ced79d333d7865f9187a30c05bf0b75dd8dee8a7",
+                "payload": "1bda050cedd3708d2f2c7bb30cf429e2041fbb4aee9e0293db2c464a6a4908d7"
+              },
+              {
+                "name": "h1-runtime-harness-v2-1.0.0.jar",
+                "sha256": "746b359bee0d0638c8b6977f860acdf6c0f727fb9b566a35638e83a50c85f1aa",
+                "payload": "accb9c89a67188bf07dd4099402877f32b4f25f95c7c82ab5e059072437f88b2"
+              }
+            ],
+            "environment": {
+              "mc": "1.21.1",
+              "loader": "0.18.4",
+              "dataVersion": 3955,
+              "assetIndex": "17",
+              "assetIndexSha256": "97c8acd502a9cb882d0b4488e243c5ce5d5d8a13a467548bb1ae8ee0381e9abd",
+              "launchFlags": [
+                "--disableMultiplayer",
+                "--disableChat"
+              ]
+            }
+          }
+        },
+        {
+          "lane": "lane4-rei",
+          "kind": "client",
+          "orderedModNames": [
+            "fabric-api-0.116.7+1.21.1.jar",
+            "architectury-fabric-13.0.12.jar",
+            "cloth-config-fabric-15.0.140-fabric.jar",
+            "RoughlyEnoughItems-fabric-16.0.799.jar",
+            "appleskin-fabric-mc1.21.1-2.5.2.jar",
+            "h1-runtime-harness-v2-1.0.0.jar"
+          ],
+          "orderedDependencyHashes": [
+            {
+              "name": "fabric-api-0.116.7+1.21.1.jar",
+              "sha256": "08018cc48c97415a38016a00dbd5a2c7a460ba6b7a051690a8cb3dbb5e8482a4",
+              "payload": "08018cc48c97415a38016a00dbd5a2c7a460ba6b7a051690a8cb3dbb5e8482a4"
+            },
+            {
+              "name": "architectury-fabric-13.0.12.jar",
+              "sha256": "846094def8b4809f85f6c08f88e277328ba61892ac2ae2b7dba65d2b1f4d753a",
+              "payload": "f2693a7eaf25b326c84bdadc744aa341b1015d75bad45f88cde37f3751852724"
+            },
+            {
+              "name": "cloth-config-fabric-15.0.140-fabric.jar",
+              "sha256": "33894e95da3af59014b39d126586d5241e07ea39f8618763e30dab637405f95f",
+              "payload": "5274232606361f282358e048859deaef712d87e83da6c091c48425e6557a3586"
+            },
+            {
+              "name": "RoughlyEnoughItems-fabric-16.0.799.jar",
+              "sha256": "655a369202fdf11c9d512709008939e900ead0210f4a816712bac09a13166c77",
+              "payload": "862c12b9a2dae63a0e400aa9f89865e699bac4cf411815e0d88e8b2737515d15"
+            },
+            {
+              "name": "h1-runtime-harness-v2-1.0.0.jar",
+              "sha256": "746b359bee0d0638c8b6977f860acdf6c0f727fb9b566a35638e83a50c85f1aa",
+              "payload": "accb9c89a67188bf07dd4099402877f32b4f25f95c7c82ab5e059072437f88b2"
+            }
+          ],
+          "environment": {
+            "mc": "1.21.1",
+            "loader": "0.18.4",
+            "dataVersion": 3955,
+            "assetIndex": "17",
+            "assetIndexSha256": "97c8acd502a9cb882d0b4488e243c5ce5d5d8a13a467548bb1ae8ee0381e9abd",
+            "launchFlags": [
+              "--disableMultiplayer",
+              "--disableChat"
+            ],
+            "stagedConfigs": [
+              {
+                "path": "config/roughlyenoughitems/config.json5",
+                "sourceSha256": "651f892a39c4d2dd81eaa0976d00346d303ea0478d4d4245d9003c0022f6689a",
+                "sha256": "a22ed57e13533e72222c1e5d62a229ce72945114d8487a1a267481606041d933"
+              }
+            ]
+          },
+          "scenario": {
+            "kind": "client",
+            "requiredActions": [
+              "[ModPorterProbe] S2C_SYNC_OK reload=false",
+              "[ModPorterProbe] HUD_RENDER_OK",
+              "[ModPorterProbe] ATLAS_SPRITE_OK",
+              "[ModPorterProbe] TOOLTIP_OK",
+              "[ModPorterProbe] DEBUG_HUD",
+              "[ModPorterProbe] REI_ENTRYPOINT_OK",
+              "REIClientPlugin finished post-reload for END"
+            ],
+            "mode": "rei",
+            "reload": false,
+            "world": "appleskin-rei-1211"
+          },
+          "requiredActions": [
+            "[ModPorterProbe] S2C_SYNC_OK reload=false",
+            "[ModPorterProbe] HUD_RENDER_OK",
+            "[ModPorterProbe] ATLAS_SPRITE_OK",
+            "[ModPorterProbe] TOOLTIP_OK",
+            "[ModPorterProbe] DEBUG_HUD",
+            "[ModPorterProbe] REI_ENTRYPOINT_OK",
+            "REIClientPlugin finished post-reload for END"
+          ],
+          "requireDimensionReceipt": false,
+          "requiredControl": {
+            "kind": "client",
+            "requireSameNonTargetMods": true,
+            "orderedModNames": [
+              "fabric-api-0.116.7+1.21.1.jar",
+              "architectury-fabric-13.0.12.jar",
+              "cloth-config-fabric-15.0.140-fabric.jar",
+              "RoughlyEnoughItems-fabric-16.0.799.jar",
+              "h1-runtime-harness-v2-1.0.0.jar"
+            ],
+            "orderedModHashes": [
+              {
+                "name": "fabric-api-0.116.7+1.21.1.jar",
+                "sha256": "08018cc48c97415a38016a00dbd5a2c7a460ba6b7a051690a8cb3dbb5e8482a4",
+                "payload": "08018cc48c97415a38016a00dbd5a2c7a460ba6b7a051690a8cb3dbb5e8482a4"
+              },
+              {
+                "name": "architectury-fabric-13.0.12.jar",
+                "sha256": "846094def8b4809f85f6c08f88e277328ba61892ac2ae2b7dba65d2b1f4d753a",
+                "payload": "f2693a7eaf25b326c84bdadc744aa341b1015d75bad45f88cde37f3751852724"
+              },
+              {
+                "name": "cloth-config-fabric-15.0.140-fabric.jar",
+                "sha256": "33894e95da3af59014b39d126586d5241e07ea39f8618763e30dab637405f95f",
+                "payload": "5274232606361f282358e048859deaef712d87e83da6c091c48425e6557a3586"
+              },
+              {
+                "name": "RoughlyEnoughItems-fabric-16.0.799.jar",
+                "sha256": "655a369202fdf11c9d512709008939e900ead0210f4a816712bac09a13166c77",
+                "payload": "862c12b9a2dae63a0e400aa9f89865e699bac4cf411815e0d88e8b2737515d15"
+              },
+              {
+                "name": "h1-runtime-harness-v2-1.0.0.jar",
+                "sha256": "746b359bee0d0638c8b6977f860acdf6c0f727fb9b566a35638e83a50c85f1aa",
+                "payload": "accb9c89a67188bf07dd4099402877f32b4f25f95c7c82ab5e059072437f88b2"
+              }
+            ],
+            "environment": {
+              "mc": "1.21.1",
+              "loader": "0.18.4",
+              "dataVersion": 3955,
+              "assetIndex": "17",
+              "assetIndexSha256": "97c8acd502a9cb882d0b4488e243c5ce5d5d8a13a467548bb1ae8ee0381e9abd",
+              "launchFlags": [
+                "--disableMultiplayer",
+                "--disableChat"
+              ],
+              "stagedConfigs": [
+                {
+                  "path": "config/roughlyenoughitems/config.json5",
+                  "sourceSha256": "651f892a39c4d2dd81eaa0976d00346d303ea0478d4d4245d9003c0022f6689a",
+                  "sha256": "a22ed57e13533e72222c1e5d62a229ce72945114d8487a1a267481606041d933"
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "targetVanillaEvidence": {
+        "mc": "1.21.1",
+        "assetIndex": "17",
+        "assetIndexSha256": "97c8acd502a9cb882d0b4488e243c5ce5d5d8a13a467548bb1ae8ee0381e9abd",
+        "soundsObjectSha1": "09eab141cce7550f9a74c65db0e9abbb342cf50f",
+        "soundsSha256": "51b23584d267ba37d3a1bafd4f24d3dda07672ab91672ea6f7a1bc86067a1a6b",
+        "clientJarSha256": "499f6897d1837516680f3114072d8106e11c9adcd933fe5cf051b551089b0c99"
+      }
+    }
+  ]
+}

@@ -1,0 +1,1123 @@
+package com.modporter.rules.fabric1211to2612
+
+import java.nio.file.Files
+import java.nio.file.Path
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import kotlin.io.path.readText
+import kotlin.io.path.writeText
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+class Fabric2612MigrationTest {
+    @TempDir
+    lateinit var tempDir: Path
+
+    private fun writeProject(root: Path, mappings: String, javaFiles: Map<String, String>) {
+        Files.createDirectories(root.resolve("src/main/resources"))
+        Files.createDirectories(root.resolve("gradle/wrapper"))
+        root.resolve("gradle/wrapper/gradle-wrapper.properties").writeText(
+            "distributionUrl=https\\://services.gradle.org/distributions/gradle-9.7.0-bin.zip\n" +
+                "distributionSha256Sum=84fbba45c7f4c64abc77460e1c00f541e9f960e3c7ed2538f1ede19eacd873ae\n"
+        )
+        root.resolve("gradle.properties").writeText(
+            "minecraft_version=1.21.1\nyarn_mappings=1.21.1+build.3\nloader_version=0.18.4\nfabric_version=0.116.7+1.21.1\n"
+        )
+        root.resolve("build.gradle").writeText(
+            """
+            plugins {
+                id 'net.fabricmc.fabric-loom-remap' version '1.18.2'
+            }
+            java.sourceCompatibility = JavaVersion.VERSION_21
+            java.targetCompatibility = JavaVersion.VERSION_21
+            dependencies {
+                minecraft "com.mojang:minecraft:${'$'}{project.minecraft_version}"
+                $mappings
+                modImplementation "net.fabricmc:fabric-loader:${'$'}{project.loader_version}"
+                modImplementation "net.fabricmc.fabric-api:fabric-api:${'$'}{project.fabric_version}"
+            }
+            loom {
+                mixin {
+                    useLegacyMixinAp.set(true)
+                    defaultRefmapName.set("demo-refmap.json")
+                }
+            }
+            tasks.withType(JavaCompile).configureEach {
+                it.options.release = 21
+            }
+            """.trimIndent() + "\n"
+        )
+        root.resolve("src/main/resources/fabric.mod.json").writeText(
+            """{"schemaVersion":1,"id":"demo","version":"1.0.0","mixins":["demo.mixins.json"],"depends":{"fabricloader":">=0.18.4"}}"""
+        )
+        root.resolve("src/main/resources/demo.mixins.json").writeText(
+            """{"required":true,"package":"com.synth.demo.mixin","compatibilityLevel":"JAVA_21","mixins":["DemoMixin"],"client":[]}"""
+        )
+        for ((rel, body) in javaFiles) {
+            val target = root.resolve("src/main/java/$rel")
+            Files.createDirectories(target.parent)
+            target.writeText(body)
+        }
+    }
+
+    @Test
+    fun `migrates native Yarn 1_21_1 project to unobfuscated 26_1_2`() {
+        val proj = tempDir.resolve("yarn-1211")
+        writeProject(
+            proj,
+            """mappings "net.fabricmc:yarn:${'$'}{project.yarn_mappings}:v2"""",
+            mapOf(
+                "com/synth/demo/DemoMod.java" to """
+                    package com.synth.demo;
+                    import me.shedaniel.autoconfig.AutoConfig;
+                    import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
+                    import net.fabricmc.loader.api.entrypoint.EntrypointContainer;
+                    import net.minecraft.client.MinecraftClient;
+                    import net.minecraft.client.gui.DrawContext;
+                    import net.minecraft.entity.player.HungerManager;
+                    import net.minecraft.network.codec.PacketCodec;
+                    import net.minecraft.network.codec.PacketCodecs;
+                    import net.minecraft.network.packet.CustomPayload;
+                    import net.minecraft.text.*;
+                    import net.minecraft.util.Identifier;
+                    public class DemoMod {
+                        public static final Identifier ID = Identifier.of("demo", "ping");
+                        public static final Identifier PARSED = Identifier.of("demo:pong");
+                        public static final Identifier NESTED = Identifier.of(nestedName());
+                        public static final CustomPayload.Id<DemoMod> PAYLOAD_ID = new CustomPayload.Id<>(ID);
+                        public static final boolean MAC = MinecraftClient.IS_SYSTEM_MAC;
+                        public static String nestedName() { return "demo:nested"; }
+                        public String modId(EntrypointContainer<?> ep) { return ep.getProvider().getMetadata().getId(); }
+                        public Object cfg() { return AutoConfig.getConfigScreen(Object.class, null); }
+                        public void init() { PayloadTypeRegistry.playS2C(); }
+                        public float exh(HungerManager hm) { return hm.getExhaustion(); }
+                        public Text emptyText() { return null; }
+                        public OrderedText order(CharacterVisitor v) { return null; }
+                        public void draw(DrawContext ctx) { ctx.drawTexture(ID, 0, 0, 0, 0, 9, 9); }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/mixin/DemoDebugMixin.java" to """
+                    package com.synth.demo.mixin;
+                    import net.minecraft.client.gui.hud.DebugHud;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+                    import java.util.List;
+                    @Mixin(DebugHud.class)
+                    public class DemoDebugMixin {
+                        @Inject(at = @At("RETURN"), method = "getLeftText")
+                        protected void onLeft(CallbackInfoReturnable<List<String>> info) {
+                            info.getReturnValue();
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/mixin/DemoSpriteAccessor.java" to """
+                    package com.synth.demo.mixin;
+                    import com.mojang.blaze3d.platform.NativeImage;
+                    import net.minecraft.client.texture.SpriteContents;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.gen.Accessor;
+                    @Mixin(SpriteContents.class)
+                    public interface DemoSpriteAccessor {
+                        @Accessor("image")
+                        NativeImage getImage();
+                    }
+                """.trimIndent(),
+                "com/synth/demo/mixin/DemoTooltipMixin.java" to """
+                    package com.synth.demo.mixin;
+                    import net.minecraft.item.Item;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.item.tooltip.TooltipType;
+                    import net.minecraft.entity.player.PlayerEntity;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+                    import java.util.List;
+                    @Mixin(ItemStack.class)
+                    public class DemoTooltipMixin {
+                        @Inject(at = @At("TAIL"), method = "getTooltip(Lnet/minecraft/item/Item${'$'}TooltipContext;Lnet/minecraft/entity/player/PlayerEntity;Lnet/minecraft/item/tooltip/TooltipType;)Ljava/util/List;")
+                        private void onTip(Item.TooltipContext c, PlayerEntity p, TooltipType t, CallbackInfoReturnable<List> info) {}
+                    }
+                """.trimIndent(),
+            )
+        )
+        val ctx = Fabric2612SdkContext(null)
+        assertEquals(0, Fabric2612YarnToOfficialPass(ctx).apply(proj).errorCount)
+        assertEquals(0, Fabric2612VanillaAndFabricApiPass(ctx).apply(proj).errorCount)
+        assertEquals(0, Fabric2612GradleAndResourcePass(ctx).apply(proj).errorCount)
+        assertEquals(0, Fabric2612ValidationPass(ctx).apply(proj).errorCount)
+
+        val mod = proj.resolve("src/main/java/com/synth/demo/DemoMod.java").readText()
+        assertTrue(mod.contains("Identifier.fromNamespaceAndPath(\"demo\", \"ping\")"))
+        assertTrue(mod.contains("Identifier.parse(\"demo:pong\")"))
+        assertTrue(mod.contains("Identifier.parse(nestedName())"))
+        assertTrue(mod.contains("CustomPacketPayload.Type<DemoMod>"))
+        assertTrue(mod.contains("ep.getProvider().getMetadata().getId()"))
+        assertTrue(mod.contains("AutoConfigClient.getConfigScreen("))
+        assertTrue(mod.contains("import net.minecraft.network.chat.*;"))
+        assertTrue(mod.contains("public Component emptyText()"))
+        assertTrue(mod.contains("public FormattedCharSequence order(FormattedCharSink v)"))
+        assertTrue(mod.contains("Util.getPlatform() == Util.OS.OSX"))
+        assertTrue(mod.contains("GuiGraphicsExtractor"))
+        assertTrue(mod.contains("RenderPipelines.GUI_TEXTURED"))
+        assertTrue(mod.contains("PayloadTypeRegistry.clientboundPlay()"))
+        assertTrue(mod.contains("FoodDataExhaustionAccessor"))
+        assertTrue(proj.resolve("src/main/java/com/synth/demo/mixin/FoodDataExhaustionAccessor.java").readText().contains("@Accessor(\"exhaustionLevel\")"))
+
+        val dbg = proj.resolve("src/main/java/com/synth/demo/mixin/DemoDebugMixin.java").readText()
+        assertTrue(dbg.contains("extractLines"))
+        assertTrue(dbg.contains("GuiGraphicsExtractor"))
+
+        val spriteAcc = proj.resolve("src/main/java/com/synth/demo/mixin/DemoSpriteAccessor.java").readText()
+        assertTrue(spriteAcc.contains("@Accessor(\"originalImage\")"))
+
+        val tipMixin = proj.resolve("src/main/java/com/synth/demo/mixin/DemoTooltipMixin.java").readText()
+        assertTrue(tipMixin.contains("method = \"getTooltipLines(Lnet/minecraft/world/item/Item${'$'}TooltipContext;Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/item/TooltipFlag;)Ljava/util/List;\""))
+
+        val build = proj.resolve("build.gradle").readText()
+        assertTrue(build.contains("net.fabricmc.fabric-loom' version '1.17.21'"))
+        assertTrue(build.contains("java.sourceCompatibility = JavaVersion.VERSION_25"))
+        assertTrue(build.contains("java.targetCompatibility = JavaVersion.VERSION_25"))
+        assertFalse(build.contains("mappings "))
+        assertFalse(build.contains("useLegacyMixinAp"))
+        assertTrue(build.contains("implementation \"net.fabricmc:fabric-loader:"))
+        assertTrue(proj.resolve("src/main/resources/demo.mixins.json").readText().contains("\"JAVA_25\""))
+    }
+
+    @Test
+    fun `migrates native Official 1_21_1 project with Yarn pass as clean no-op`() {
+        val proj = tempDir.resolve("official-1211")
+        writeProject(
+            proj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/OffMod.java" to """
+                    package com.synth.demo;
+                    import net.fabricmc.fabric.api.client.rendering.v1.AtlasSourceTypeRegistry;
+                    import net.minecraft.client.gui.GuiGraphics;
+                    import net.minecraft.resources.ResourceLocation;
+                    import net.minecraft.world.level.GameRules;
+                    public class OffMod {
+                        public static final ResourceLocation ID = ResourceLocation.parse("demo:ok");
+                        public void f(GuiGraphics g) {
+                            var r = GameRules.RULE_NATURAL_REGENERATION;
+                            AtlasSourceTypeRegistry.register(getFabricId(), Source.TYPE);
+                        }
+                    }
+                """.trimIndent()
+            )
+        )
+        val ctx = Fabric2612SdkContext(null)
+        val yRes = Fabric2612YarnToOfficialPass(ctx).apply(proj)
+        assertEquals(0, yRes.changeCount, "Yarn->Official pass must be a no-op for Official input")
+        assertEquals(0, Fabric2612VanillaAndFabricApiPass(ctx).apply(proj).errorCount)
+        assertEquals(0, Fabric2612GradleAndResourcePass(ctx).apply(proj).errorCount)
+        assertEquals(0, Fabric2612ValidationPass(ctx).apply(proj).errorCount)
+
+        val mod = proj.resolve("src/main/java/com/synth/demo/OffMod.java").readText()
+        assertTrue(mod.contains("net.minecraft.resources.Identifier"))
+        assertTrue(mod.contains("GuiGraphicsExtractor"))
+        assertTrue(mod.contains("NATURAL_HEALTH_REGENERATION"))
+        assertTrue(mod.contains("SpriteSourceRegistry.register(getFabricId(), Source.CODEC)"))
+    }
+
+    @Test
+    fun `rejects ambiguous dual mappings declaration`() {
+        val proj = tempDir.resolve("ambiguous")
+        writeProject(
+            proj,
+            """
+                mappings "net.fabricmc:yarn:1.21.1+build.3:v2"
+                mappings loom.officialMojangMappings()
+            """.trimIndent(),
+            emptyMap(),
+        )
+        val ctx = Fabric2612SdkContext(null)
+        assertTrue(Fabric2612YarnToOfficialPass(ctx).apply(proj).refusals.isNotEmpty())
+    }
+
+    @Test
+    fun `preserves unrelated user methods maps strings and comments while migrating real MC calls`() {
+        val proj = tempDir.resolve("unrelated-symbols-guard")
+        writeProject(
+            proj,
+            """mappings "net.fabricmc:yarn:${'$'}{project.yarn_mappings}:v2"""",
+            mapOf(
+                "com/synth/demo/UnrelatedSymbolsGuard.java" to """
+                    package com.synth.demo;
+                    import java.util.Map;
+                    import java.util.Stack;
+                    import net.minecraft.util.Identifier;
+                    public class UnrelatedSymbolsGuard {
+                        public static final Identifier ID = Identifier.of("example", "guard");
+                        // getText()
+                        /* getWorld( getOrDefault( drawTexture( ResourceLocation GuiGraphics */
+                        public String getWorld() {
+                            return "getWorld(";
+                        }
+                        public String resolveLabel(Map<String, String> labels) {
+                            return labels.getOrDefault("key", "getText()");
+                        }
+                        public void unrelatedStack(Stack<String> s) {
+                            s.push("x");
+                            s.pop();
+                        }
+                        public String unrelatedText() {
+                            return "getText()";
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/RealMcCalls.java" to """
+                    package com.synth.demo;
+                    import net.fabricmc.loader.api.entrypoint.EntrypointContainer;
+                    import net.minecraft.client.MinecraftClient;
+                    import net.minecraft.client.gui.DrawContext;
+                    import net.minecraft.client.util.math.MatrixStack;
+                    import net.minecraft.component.DataComponentTypes;
+                    import net.minecraft.entity.player.HungerManager;
+                    import net.minecraft.entity.player.PlayerEntity;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.network.packet.CustomPayload;
+                    import net.minecraft.text.Text;
+                    import net.minecraft.util.Identifier;
+                    import net.minecraft.world.World;
+                    public class RealMcCalls implements CustomPayload {
+                        public static final CustomPayload.Id<RealMcCalls> ID = new CustomPayload.Id<>(Identifier.of("demo", "real"));
+                        @Override
+                        public CustomPayload.Id<? extends CustomPayload> getId() {
+                            return ID;
+                        }
+                        public String modId(EntrypointContainer<?> ep) {
+                            return ep.getProvider().getMetadata().getId();
+                        }
+                        public World worldOf(PlayerEntity player) {
+                            return player.getWorld();
+                        }
+                        public String asString(Text text) {
+                            return text.getText();
+                        }
+                        public Object tex(MinecraftClient mc, Identifier id) {
+                            return mc.getTextureManager().getOrDefault(id, null);
+                        }
+                        public void draw(DrawContext ctx, Identifier id) {
+                            MatrixStack matrices = ctx.getMatrices();
+                            matrices.push();
+                            matrices.translate(1, 2, 3);
+                            matrices.scale(1, 1, 1);
+                            ctx.drawTextWithShadow(null, "hi", 0, 0, 0);
+                            ctx.drawTexture(id, 0, 0, 0, 0, 9, 9);
+                            matrices.pop();
+                        }
+                        public boolean isFood(ItemStack stack) {
+                            return stack.contains(DataComponentTypes.FOOD);
+                        }
+                        public float exh(HungerManager food) {
+                            return food.getExhaustion();
+                        }
+                    }
+                """.trimIndent(),
+            )
+        )
+        val ctx = Fabric2612SdkContext(null)
+        assertEquals(0, Fabric2612YarnToOfficialPass(ctx).apply(proj).errorCount)
+        assertEquals(0, Fabric2612VanillaAndFabricApiPass(ctx).apply(proj).errorCount)
+        assertEquals(0, Fabric2612GradleAndResourcePass(ctx).apply(proj).errorCount)
+        assertEquals(0, Fabric2612ValidationPass(ctx).apply(proj).errorCount)
+
+        val guard = proj.resolve("src/main/java/com/synth/demo/UnrelatedSymbolsGuard.java").readText()
+        assertTrue(guard.contains("import net.minecraft.resources.Identifier;"), "Expected Identifier import rewrite")
+        assertTrue(guard.contains("Identifier.fromNamespaceAndPath(\"example\", \"guard\")"), "Expected Identifier.of rewrite")
+        assertTrue(guard.contains("// getText()"), "Comment must be preserved verbatim: $guard")
+        assertTrue(guard.contains("/* getWorld( getOrDefault( drawTexture( ResourceLocation GuiGraphics */"), "Block comment must be preserved verbatim: $guard")
+        assertTrue(guard.contains("public String getWorld()"), "User method getWorld() must be preserved verbatim: $guard")
+        assertTrue(guard.contains("return \"getWorld(\";"), "String literal getWorld( must be preserved verbatim: $guard")
+        assertTrue(guard.contains("labels.getOrDefault(\"key\", \"getText()\")"), "Map.getOrDefault and string literal must be preserved verbatim: $guard")
+        assertTrue(guard.contains("s.push(\"x\");"), "java.util.Stack.push must be preserved verbatim: $guard")
+        assertTrue(guard.contains("s.pop();"), "java.util.Stack.pop must be preserved verbatim: $guard")
+        assertTrue(guard.contains("return \"getText()\";"), "String literal getText() must be preserved verbatim: $guard")
+        assertFalse(guard.contains("level"), "Unrelated file must not be corrupted with level: $guard")
+        assertFalse(guard.contains("getTexture"), "Unrelated file must not be corrupted with getTexture: $guard")
+        assertFalse(guard.contains("getString"), "Unrelated file must not be corrupted with getString: $guard")
+        assertFalse(guard.contains("pushMatrix"), "java.util.Stack must not be corrupted with pushMatrix: $guard")
+        assertFalse(guard.contains("popMatrix"), "java.util.Stack must not be corrupted with popMatrix: $guard")
+
+        val real = proj.resolve("src/main/java/com/synth/demo/RealMcCalls.java").readText()
+        assertTrue(real.contains("CustomPacketPayload.Type<? extends CustomPacketPayload> type()"), "CustomPayload.getId() override must become type(): $real")
+        assertTrue(real.contains("ep.getProvider().getMetadata().getId()"), "ModMetadata.getId() must stay getId(): $real")
+        assertTrue(real.contains("player.level()"), "Player.getWorld() must become level(): $real")
+        assertTrue(real.contains("text.getString()"), "Component.getText() must become getString(): $real")
+        assertTrue(real.contains("mc.getTextureManager().getTexture(id, null)"), "TextureManager.getOrDefault() must become getTexture(): $real")
+        assertTrue(real.contains("matrices.pushMatrix()"), "PoseStack.push() must become pushMatrix(): $real")
+        assertTrue(real.contains("matrices.popMatrix()"), "PoseStack.pop() must become popMatrix(): $real")
+        assertTrue(real.contains("matrices.translate(1, 2)"), "PoseStack.translate 3-arg must become 2-arg: $real")
+        assertTrue(real.contains("matrices.scale(1, 1)"), "PoseStack.scale 3-arg must become 2-arg: $real")
+        assertTrue(real.contains("ctx.text("), "GuiGraphics.drawTextWithShadow must become text(): $real")
+        assertTrue(real.contains("RenderPipelines.GUI_TEXTURED"), "GuiGraphics.drawTexture must become blit(RenderPipelines.GUI_TEXTURED, ...): $real")
+        assertTrue(real.contains("stack.has(DataComponents.FOOD)"), "ItemStack.contains(FOOD) must become has(FOOD): $real")
+        assertTrue(real.contains("FoodDataExhaustionAccessor"), "FoodData.getExhaustion() must use generated accessor: $real")
+    }
+
+    @Test
+    fun `migrates Java 21 pattern-matching consumable effects and game rules`() {
+        val proj = tempDir.resolve("consumable-gamerules")
+        writeProject(
+            proj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/FoodAndRules.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.core.component.DataComponents;
+                    import net.minecraft.world.effect.MobEffectInstance;
+                    import net.minecraft.world.food.FoodProperties;
+                    import net.minecraft.world.item.ItemStack;
+                    import net.minecraft.world.level.GameRules;
+                    import net.minecraft.world.level.Level;
+                    public class FoodAndRules {
+                        public boolean hasEffect(ItemStack stack, Level world) {
+                            boolean regen = world.getGameRules().getBoolean(GameRules.RULE_NATURAL_REGENERATION);
+                            for (FoodProperties.StatusEffectEntry entry : stack.get(DataComponents.FOOD).effects()) {
+                                MobEffectInstance inst = entry.effect();
+                                if (inst != null && regen) return true;
+                            }
+                            return false;
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val ctx = Fabric2612SdkContext(null)
+        assertEquals(0, Fabric2612YarnToOfficialPass(ctx).apply(proj).errorCount)
+        assertEquals(0, Fabric2612VanillaAndFabricApiPass(ctx).apply(proj).errorCount)
+        assertEquals(0, Fabric2612GradleAndResourcePass(ctx).apply(proj).errorCount)
+        assertEquals(0, Fabric2612ValidationPass(ctx).apply(proj).errorCount)
+        val out = proj.resolve("src/main/java/com/synth/demo/FoodAndRules.java").readText()
+        assertTrue(out.contains("ApplyStatusEffectsConsumeEffect _modporterApply"), out)
+        assertTrue(out.contains("instanceof net.minecraft.server.level.ServerLevel _sl"), out)
+        assertTrue(out.contains("NATURAL_HEALTH_REGENERATION"), out)
+    }
+
+    @Test
+    fun `migrates pack_mcmeta to 26_1_2 min_format max_format and refuses overlays`() {
+        val ctx = Fabric2612SdkContext(null)
+
+        val assetsOnly = tempDir.resolve("pack2612-assets")
+        writeProject(assetsOnly, "mappings loom.officialMojangMappings()", emptyMap())
+        assetsOnly.resolve("src/main/resources/pack.mcmeta").writeText("""{"pack":{"pack_format":34,"description":"Assets"}}""")
+        Files.createDirectories(assetsOnly.resolve("src/main/resources/assets/demo"))
+        assertEquals(0, Fabric2612GradleAndResourcePass(ctx).apply(assetsOnly).errorCount)
+        val aText = assetsOnly.resolve("src/main/resources/pack.mcmeta").readText()
+        assertFalse(aText.contains("pack_format"), aText)
+        assertFalse(aText.contains("supported_formats"), aText)
+        assertTrue(aText.contains("\"min_format\": [\n      84,\n      0\n    ]") || aText.contains("[84,0]") || aText.replace(Regex("\\s+"), "").contains("\"min_format\":[84,0]"), aText)
+        assertTrue(aText.replace(Regex("\\s+"), "").contains("\"max_format\":[84,0]"), aText)
+
+        val dataOnly = tempDir.resolve("pack2612-data")
+        writeProject(dataOnly, "mappings loom.officialMojangMappings()", emptyMap())
+        dataOnly.resolve("src/main/resources/pack.mcmeta").writeText("""{"pack":{"pack_format":48,"description":"Data"}}""")
+        Files.createDirectories(dataOnly.resolve("src/main/resources/data/demo"))
+        assertEquals(0, Fabric2612GradleAndResourcePass(ctx).apply(dataOnly).errorCount)
+        val dText = dataOnly.resolve("src/main/resources/pack.mcmeta").readText().replace(Regex("\\s+"), "")
+        assertTrue(dText.contains("\"min_format\":[101,1]"), dText)
+        assertTrue(dText.contains("\"max_format\":[101,1]"), dText)
+
+        val both = tempDir.resolve("pack2612-both")
+        writeProject(both, "mappings loom.officialMojangMappings()", emptyMap())
+        both.resolve("src/main/resources/pack.mcmeta").writeText("""{"pack":{"pack_format":48,"supported_formats":{"min_inclusive":34,"max_inclusive":48},"description":"Both"}}""")
+        Files.createDirectories(both.resolve("src/main/resources/assets/demo"))
+        Files.createDirectories(both.resolve("src/main/resources/data/demo"))
+        assertEquals(0, Fabric2612GradleAndResourcePass(ctx).apply(both).errorCount)
+        val bText = both.resolve("src/main/resources/pack.mcmeta").readText().replace(Regex("\\s+"), "")
+        assertFalse(bText.contains("pack_format"), bText)
+        assertFalse(bText.contains("supported_formats"), bText)
+        assertTrue(bText.contains("\"min_format\":[84,0]"), bText)
+        assertTrue(bText.contains("\"max_format\":[101,1]"), bText)
+
+        val overlay = tempDir.resolve("pack2612-overlay")
+        writeProject(overlay, "mappings loom.officialMojangMappings()", emptyMap())
+        overlay.resolve("src/main/resources/pack.mcmeta").writeText("""{"pack":{"pack_format":34,"description":"Overlay"},"overlays":{"entries":[]}}""")
+        assertTrue(Fabric2612GradleAndResourcePass(ctx).apply(overlay).refusals.any { it.ruleId == "fabric.h2.pack-mcmeta" })
+
+        val badJson = tempDir.resolve("pack2612-bad")
+        writeProject(badJson, "mappings loom.officialMojangMappings()", emptyMap())
+        badJson.resolve("src/main/resources/pack.mcmeta").writeText("{bad")
+        assertTrue(Fabric2612GradleAndResourcePass(ctx).apply(badJson).refusals.any { it.ruleId == "fabric.h2.pack-mcmeta" })
+    }
+
+    @Test
+    fun `handles unimported qualified Yarn and Official refs and protects nested local type-param shadowed types`() {
+        val yarnProj = tempDir.resolve("fqn-and-shadowing-yarn")
+        writeProject(
+            yarnProj,
+            """mappings "net.fabricmc:yarn:${'$'}{project.yarn_mappings}:v2"""",
+            mapOf(
+                "controls/QualifiedYarnControl.java" to """
+                    package controls;
+                    public class QualifiedYarnControl {
+                        // net.minecraft.util.Identifier.of("comment", "ignored")
+                        public net.minecraft.util.Identifier makeQualifiedId() {
+                            return net.minecraft.util.Identifier.of("abc", "xyz");
+                        }
+                        public net.minecraft.util.Identifier makeQualifiedVanillaId() {
+                            return net.minecraft.util.Identifier.ofVanilla("stone");
+                        }
+                        public Object readQualifiedTextContent(net.minecraft.text.Text text) {
+                            return text.getContent();
+                        }
+                        public Object readQualifiedOrderedText(net.minecraft.text.Text text) {
+                            return text.asOrderedText();
+                        }
+                        public boolean checkQualifiedMac() {
+                            return net.minecraft.client.MinecraftClient.IS_SYSTEM_MAC;
+                        }
+                        public Object readQualifiedGameRule() {
+                            return net.minecraft.world.GameRules.NATURAL_REGENERATION;
+                        }
+                        public String literalGuard() {
+                            return "net.minecraft.util.Identifier.of(\"abc\",\"xyz\")";
+                        }
+                    }
+                """.trimIndent(),
+                "controls/ShadowedTextControl.java" to """
+                    package controls;
+                    import net.minecraft.text.Text;
+                    import net.minecraft.util.Identifier;
+                    import net.minecraft.world.World;
+                    public class ShadowedTextControl {
+                        // new Text()
+                        static class Text {}
+                        static class Component {}
+                        static class Identifier {
+                            static Identifier of(String a, String b) { return new Identifier(); }
+                        }
+                        static class World {
+                            String label() { return "user-world"; }
+                        }
+                        public Text newUserValue() {
+                            return new Text();
+                        }
+                        public Identifier newUserIdentifier() {
+                            return Identifier.of("user", "id");
+                        }
+                        public String readUserWorld(World w) {
+                            return w.label();
+                        }
+                        public net.minecraft.util.Identifier newRealMcIdentifier() {
+                            return net.minecraft.util.Identifier.of("abc", "xyz");
+                        }
+                        public net.minecraft.text.Text targetCollision(net.minecraft.text.Text t) {
+                            return t;
+                        }
+                        public Object localClassShadow() {
+                            class Text {}
+                            return new Text();
+                        }
+                        public <Text> Text typeParamShadow(Text v) {
+                            return v;
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val ctx = Fabric2612SdkContext(null)
+        assertEquals(0, Fabric2612YarnToOfficialPass(ctx).apply(yarnProj).errorCount)
+        assertEquals(0, Fabric2612VanillaAndFabricApiPass(ctx).apply(yarnProj).errorCount)
+        assertEquals(0, Fabric2612GradleAndResourcePass(ctx).apply(yarnProj).errorCount)
+        val vRes = Fabric2612ValidationPass(ctx).apply(yarnProj)
+        assertEquals(0, vRes.errorCount, "Unexpected validation refusals: ${vRes.refusals}")
+
+        val qText = yarnProj.resolve("src/main/java/controls/QualifiedYarnControl.java").readText()
+        assertTrue(qText.contains("// net.minecraft.util.Identifier.of(\"comment\", \"ignored\")"), qText)
+        assertTrue(qText.contains("return net.minecraft.resources.Identifier.fromNamespaceAndPath(\"abc\", \"xyz\");"), qText)
+        assertTrue(qText.contains("return net.minecraft.resources.Identifier.withDefaultNamespace(\"stone\");"), qText)
+        assertTrue(qText.contains("net.minecraft.network.chat.Component text"), qText)
+        assertTrue(qText.contains("return text.getContents();"), qText)
+        assertTrue(qText.contains("return text.getVisualOrderText();"), qText)
+        assertTrue(qText.contains("net.minecraft.world.level.gamerules.GameRules.NATURAL_HEALTH_REGENERATION"), qText)
+        assertTrue(qText.contains("Util.OS.OSX"), qText)
+        assertTrue(qText.contains("return \"net.minecraft.util.Identifier.of(\\\"abc\\\",\\\"xyz\\\")\";"), qText)
+
+        val sText = yarnProj.resolve("src/main/java/controls/ShadowedTextControl.java").readText()
+        assertTrue(sText.contains("// new Text()"), sText)
+        assertTrue(sText.contains("static class Text {"), sText)
+        assertTrue(sText.contains("public Text newUserValue()"), sText)
+        assertTrue(sText.contains("return new Text();"), sText)
+        assertTrue(sText.contains("return Identifier.of(\"user\", \"id\");"), sText)
+        assertTrue(sText.contains("public String readUserWorld(World w)"), sText)
+        assertTrue(sText.contains("return net.minecraft.resources.Identifier.fromNamespaceAndPath(\"abc\", \"xyz\");"), sText)
+        assertTrue(sText.contains("net.minecraft.network.chat.Component targetCollision(net.minecraft.network.chat.Component t)"), sText)
+        assertTrue(sText.contains("public <Text> Text typeParamShadow(Text v)"), sText)
+        assertFalse(sText.contains("new Component()"), sText)
+
+        // Official-mapped no-import FQN control
+        val offProj = tempDir.resolve("fqn-official")
+        writeProject(
+            offProj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "controls/QualifiedOfficialControl.java" to """
+                    package controls;
+                    public class QualifiedOfficialControl {
+                        public net.minecraft.resources.ResourceLocation parse() {
+                            return net.minecraft.resources.ResourceLocation.parse("abc:xyz");
+                        }
+                        public void draw(net.minecraft.client.gui.GuiGraphics g) {
+                            g.drawString(null, "hi", 0, 0, 0);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        assertEquals(0, Fabric2612YarnToOfficialPass(ctx).apply(offProj).errorCount)
+        assertEquals(0, Fabric2612VanillaAndFabricApiPass(ctx).apply(offProj).errorCount)
+        assertEquals(0, Fabric2612ValidationPass(ctx).apply(offProj).errorCount)
+        val oText = offProj.resolve("src/main/java/controls/QualifiedOfficialControl.java").readText()
+        assertTrue(oText.contains("net.minecraft.resources.Identifier.parse(\"abc:xyz\")"), oText)
+        assertTrue(oText.contains("net.minecraft.client.gui.GuiGraphicsExtractor g"), oText)
+        assertTrue(oText.contains("g.text("), oText)
+    }
+
+    @Test
+    fun `rewrites generic type args and CustomPayload_Id without double renaming or orphaning`() {
+        val proj = tempDir.resolve("payload-generics")
+        writeProject(
+            proj,
+            """mappings "net.fabricmc:yarn:${'$'}{project.yarn_mappings}:v2"""",
+            mapOf(
+                "com/synth/demo/PingPayload.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.network.RegistryByteBuf;
+                    import net.minecraft.network.codec.PacketCodec;
+                    import net.minecraft.network.codec.PacketCodecs;
+                    import net.minecraft.network.packet.CustomPayload;
+                    import net.minecraft.util.Identifier;
+                    public record PingPayload(float value) implements CustomPayload {
+                        public static final CustomPayload.Id<PingPayload> ID = new CustomPayload.Id<>(Identifier.of("demo", "ping"));
+                        public static final PacketCodec<RegistryByteBuf, PingPayload> CODEC =
+                            PacketCodec.tuple(PacketCodecs.FLOAT, PingPayload::value, PingPayload::new);
+                        @Override
+                        public CustomPayload.Id<? extends CustomPayload> getId() {
+                            return ID;
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val ctx = Fabric2612SdkContext(null)
+        assertEquals(0, Fabric2612YarnToOfficialPass(ctx).apply(proj).errorCount)
+        assertEquals(0, Fabric2612VanillaAndFabricApiPass(ctx).apply(proj).errorCount)
+        assertEquals(0, Fabric2612ValidationPass(ctx).apply(proj).errorCount)
+        val out = proj.resolve("src/main/java/com/synth/demo/PingPayload.java").readText()
+        assertTrue(out.contains("CustomPacketPayload.Type<PingPayload>"), out)
+        assertTrue(out.contains("new CustomPacketPayload.Type<>(Identifier.fromNamespaceAndPath(\"demo\", \"ping\"))"), out)
+        assertTrue(out.contains("StreamCodec<RegistryFriendlyByteBuf, PingPayload>"), out)
+        assertTrue(out.contains("CustomPacketPayload.Type<? extends CustomPacketPayload> type()"), out)
+        assertFalse(out.contains("TypeAndCodec"), out)
+        assertFalse(out.contains("RegistryByteBuf"), out)
+    }
+
+    @Test
+    fun `handles inherited CustomPayload_Id, shadowed Id, codecOf, PacketByteBuf, HIDE_TOOLTIP, GuiGraphics setShaderColor, mixins, and non-inline FoodProperties effects`() {
+        val proj = tempDir.resolve("native-121-patterns")
+        writeProject(
+            proj,
+            """mappings "net.fabricmc:yarn:${'$'}{project.yarn_mappings}:v2"""",
+            mapOf(
+                "com/synth/demo/InheritedPayload.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.network.PacketByteBuf;
+                    import net.minecraft.network.codec.PacketCodec;
+                    import net.minecraft.network.packet.CustomPayload;
+                    import net.minecraft.util.Identifier;
+                    public record InheritedPayload(float v) implements CustomPayload {
+                        public static final PacketCodec<PacketByteBuf, InheritedPayload> CODEC =
+                            CustomPayload.codecOf(InheritedPayload::write, InheritedPayload::new);
+                        public static final CustomPayload.Id<InheritedPayload> ID = new Id<>(Identifier.of("demo", "inh"));
+                        public InheritedPayload(PacketByteBuf buf) { this(buf.readFloat()); }
+                        public void write(PacketByteBuf buf) { buf.writeFloat(v); }
+                        @Override public Id<? extends CustomPayload> getId() { return ID; }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/ShadowedIdControl.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.network.packet.CustomPayload;
+                    public class ShadowedIdControl implements CustomPayload {
+                        public static class Id { Id(String s) {} }
+                        public Id userId() { return new Id("local"); }
+                        @Override public CustomPayload.Id<? extends CustomPayload> getId() { return null; }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/TintAndTooltipHelper.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.gui.DrawContext;
+                    import net.minecraft.component.DataComponentTypes;
+                    import net.minecraft.component.type.FoodComponent;
+                    import net.minecraft.entity.effect.StatusEffectCategory;
+                    import net.minecraft.item.ItemStack;
+                    public class TintAndTooltipHelper {
+                        static class Outline { void setShaderColor(DrawContext ctx) {} }
+                        public boolean hidden(ItemStack stack) { return stack.contains(DataComponentTypes.HIDE_TOOLTIP); }
+                        public void draw(DrawContext context, Outline outline) {
+                            outline.setShaderColor(context);
+                            context.setShaderColor(1.0F, 1.0F, 1.0F, 0.25F);
+                            context.drawGuiTexture(null, 0, 0, 9, 9);
+                        }
+                        public FoodComponent getFood(ItemStack stack, FoodComponent fallback) {
+                            return stack.getOrDefault(DataComponentTypes.FOOD, fallback);
+                        }
+                        public boolean isRotten(FoodComponent fc) {
+                            for (FoodComponent.StatusEffectEntry e : fc.effects()) {
+                                if (e.effect().getEffectType().value().getCategory() == StatusEffectCategory.HARMFUL) return true;
+                            }
+                            return false;
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/mixin/GuiHooksMixin.java" to """
+                    package com.synth.demo.mixin;
+                    import net.minecraft.client.gui.hud.InGameHud;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(InGameHud.class)
+                    public class GuiHooksMixin {
+                        @Inject(at = @At("HEAD"), method = "renderFood") void f(CallbackInfo ci) {}
+                        @Inject(at = @At("RETURN"), method = "renderHealthBar") void h(CallbackInfo ci) {}
+                    }
+                """.trimIndent(),
+                "com/synth/demo/mixin/TooltipHookMixin.java" to """
+                    package com.synth.demo.mixin;
+                    import net.minecraft.item.ItemStack;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(ItemStack.class)
+                    public class TooltipHookMixin {
+                        @Inject(at = @At("RETURN"), method = "getTooltip") void t(CallbackInfo ci) {}
+                    }
+                """.trimIndent(),
+                "com/synth/demo/mixin/PlayerListHookMixin.java" to """
+                    package com.synth.demo.mixin;
+                    import net.minecraft.server.PlayerManager;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(PlayerManager.class)
+                    public class PlayerListHookMixin {
+                        @Inject(at = @At("TAIL"), method = "onPlayerConnect") void c(CallbackInfo ci) {}
+                    }
+                """.trimIndent(),
+            ),
+        )
+        proj.resolve("build.gradle").writeText(
+            proj.resolve("build.gradle").readText() + "\narchivesBaseName = 'demo'\n"
+        )
+        val ctx = Fabric2612SdkContext(null)
+        assertEquals(0, Fabric2612YarnToOfficialPass(ctx).apply(proj).errorCount)
+        assertEquals(0, Fabric2612VanillaAndFabricApiPass(ctx).apply(proj).errorCount)
+        assertEquals(0, Fabric2612GradleAndResourcePass(ctx).apply(proj).errorCount)
+        assertEquals(0, Fabric2612ValidationPass(ctx).apply(proj).errorCount)
+
+        val inh = proj.resolve("src/main/java/com/synth/demo/InheritedPayload.java").readText()
+        assertTrue(inh.contains("FriendlyByteBuf"), inh)
+        assertTrue(inh.contains("CustomPacketPayload.codec("), inh)
+        assertTrue(inh.contains("new CustomPacketPayload.Type<>(Identifier.fromNamespaceAndPath(\"demo\", \"inh\"))"), inh)
+        assertTrue(inh.contains("CustomPacketPayload.Type<? extends CustomPacketPayload> type()"), inh)
+
+        val sh = proj.resolve("src/main/java/com/synth/demo/ShadowedIdControl.java").readText()
+        assertTrue(sh.contains("public static class Id {"), sh)
+        assertTrue(sh.contains("return new Id(\"local\");"), sh)
+        assertTrue(sh.contains("CustomPacketPayload.Type<? extends CustomPacketPayload> type()"), sh)
+
+        val helper = proj.resolve("src/main/java/com/synth/demo/TintAndTooltipHelper.java").readText()
+        assertTrue(helper.contains("outline.setShaderColor(context);"), helper)
+        assertTrue(helper.contains("GuiTintState.setColor(1.0F, 1.0F, 1.0F, 0.25F);"), helper)
+        assertTrue(helper.contains("stack.getOrDefault(DataComponents.TOOLTIP_DISPLAY, TooltipDisplay.DEFAULT).hideTooltip()"), helper)
+        assertTrue(helper.contains("FoodConsumableEffectsBridge.getOrDefault(stack, fallback)"), helper)
+        assertTrue(helper.contains("for (MobEffectInstance e : FoodConsumableEffectsBridge.effects(fc))"), helper)
+        assertTrue(helper.contains("e.getEffect().value().getCategory()"), helper)
+        assertTrue(java.nio.file.Files.exists(proj.resolve("src/main/java/com/synth/demo/modporter_compat/FoodConsumableEffectsBridge.java")))
+
+        val guiMixin = proj.resolve("src/main/java/com/synth/demo/mixin/GuiHooksMixin.java").readText()
+        assertTrue(guiMixin.contains("method = \"extractFood\""), guiMixin)
+        assertTrue(guiMixin.contains("method = \"extractHearts\""), guiMixin)
+        assertTrue(proj.resolve("src/main/java/com/synth/demo/mixin/TooltipHookMixin.java").readText().contains("method = \"getTooltipLines\""))
+        assertTrue(proj.resolve("src/main/java/com/synth/demo/mixin/PlayerListHookMixin.java").readText().contains("method = \"placeNewPlayer\""))
+        assertTrue(proj.resolve("build.gradle").readText().contains("base { archivesName = 'demo' }"))
+    }
+
+    @Test
+    fun `migrates Util TracingExecutor IntegratedServer init Screen client and Gradle resources`() {
+        val proj = tempDir.resolve("threadtweak-like-controls")
+        writeProject(
+            proj,
+            """mappings "net.fabricmc:yarn:${'$'}{project.yarn_mappings}:v2"""",
+            mapOf(
+                "com/synth/demo/mixin/UtilExecMixin.java" to """
+                    package com.synth.demo.mixin;
+                    import java.util.concurrent.Executor;
+                    import java.util.concurrent.ExecutorService;
+                    import java.util.concurrent.Executors;
+                    import net.minecraft.util.Util;
+                    import org.spongepowered.asm.mixin.Final;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.Mutable;
+                    import org.spongepowered.asm.mixin.Shadow;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+                    @Mixin(Util.class)
+                    public abstract class UtilExecMixin {
+                        @Shadow @Final @Mutable
+                        private static ExecutorService MAIN_WORKER_EXECUTOR;
+                        @Shadow @Final @Mutable
+                        private static ExecutorService IO_WORKER_EXECUTOR;
+                        @Shadow
+                        private static void uncaughtExceptionHandler(Thread t, Throwable e) {}
+                        @Inject(method = "getMainWorkerExecutor", at = @At("HEAD"))
+                        private static void onMain(CallbackInfoReturnable<Executor> ci) {
+                            MAIN_WORKER_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
+                                Thread th = new Thread(r);
+                                th.setUncaughtExceptionHandler(UtilExecMixin::uncaughtExceptionHandler);
+                                return th;
+                            });
+                        }
+                        @Inject(method = "getIoWorkerExecutor", at = @At("HEAD"))
+                        private static void onIo(CallbackInfoReturnable<Executor> ci) {
+                            IO_WORKER_EXECUTOR = Executors.newCachedThreadPool();
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/mixin/client/IntServerMixin.java" to """
+                    package com.synth.demo.mixin.client;
+                    import net.minecraft.client.MinecraftClient;
+                    import net.minecraft.resource.ResourcePackManager;
+                    import net.minecraft.server.SaveLoader;
+                    import net.minecraft.server.WorldGenerationProgressListenerFactory;
+                    import net.minecraft.server.integrated.IntegratedServer;
+                    import net.minecraft.util.ApiServices;
+                    import net.minecraft.world.level.storage.LevelStorage;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(IntegratedServer.class)
+                    public class IntServerMixin {
+                        @Inject(method = "<init>", at = @At("RETURN"))
+                        public void onInit(Thread t, MinecraftClient c, LevelStorage.Session s, ResourcePackManager d, SaveLoader sl, ApiServices a, WorldGenerationProgressListenerFactory f, CallbackInfo ci) {
+                            t.setPriority(5);
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/UiAndConfig.java" to """
+                    package com.synth.demo;
+                    import java.io.File;
+                    import net.minecraft.client.gui.screen.Screen;
+                    import net.minecraft.text.Text;
+                    import net.minecraft.util.Util;
+                    import net.minecraft.util.math.MathHelper;
+                    public class UiAndConfig {
+                        static class FakeHolder {
+                            final String client = "keep";
+                            void open(File f) {}
+                            String of(String s) { return s; }
+                        }
+                        public Screen make(Screen parent, FakeHolder holder) {
+                            Util.getOperatingSystem().open(new File("a.json"));
+                            int x = MathHelper.clamp(3, 1, 10);
+                            holder.open(new File(holder.client + holder.of("") + x));
+                            return new Screen(Text.of("")) {
+                                @Override protected void init() {
+                                    this.client.setScreen(parent);
+                                }
+                            };
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        proj.resolve("build.gradle").writeText(
+            """
+            plugins {
+                id 'fabric-loom' version '1.6-SNAPSHOT'
+            }
+            dependencies {
+                minecraft "com.mojang:minecraft:${'$'}{project.minecraft_version}"
+                mappings "net.fabricmc:yarn:${'$'}{project.yarn_mappings}:v2"
+                modImplementation "com.terraformersmc:modmenu:${'$'}{project.mod_menu_version}"
+            }
+            java {
+                sourceCompatibility = JavaVersion.VERSION_21
+                targetCompatibility = JavaVersion.VERSION_21
+            }
+            """.trimIndent() + "\n"
+        )
+        proj.resolve("gradle.properties").writeText(
+            "minecraft_version=1.21.1\nyarn_mappings=1.21.1+build.3\nmod_menu_version=11.0.1\n"
+        )
+        val fmj = proj.resolve("src/main/resources/fabric.mod.json")
+        fmj.writeText(
+            """{"schemaVersion":1,"id":"synthdemo","version":"1.0.0","depends":{"fabricloader":">=0.15","minecraft":"~1.21.1","java":">=21"}}"""
+        )
+
+        val lockDir = tempDir.resolve("sdk-lock-h2").also { java.nio.file.Files.createDirectories(it) }
+        val modmenuJar = lockDir.resolve("modmenu-18.0.2.jar")
+        java.util.jar.JarOutputStream(java.nio.file.Files.newOutputStream(modmenuJar)).use { jos ->
+            jos.putNextEntry(java.util.jar.JarEntry("fabric.mod.json"))
+            jos.write("""{"schemaVersion":1,"id":"modmenu","version":"18.0.2"}""".toByteArray())
+            jos.closeEntry()
+        }
+        val srcJar = lockDir.resolve("source.jar")
+        java.util.jar.JarOutputStream(java.nio.file.Files.newOutputStream(srcJar)).use { jos ->
+            jos.putNextEntry(java.util.jar.JarEntry("META-INF/MANIFEST.MF"))
+            jos.write("Manifest-Version: 1.0\nX-Role: source\n".toByteArray())
+            jos.closeEntry()
+        }
+        val tgtJar = lockDir.resolve("target.jar")
+        java.util.jar.JarOutputStream(java.nio.file.Files.newOutputStream(tgtJar)).use { jos ->
+            jos.putNextEntry(java.util.jar.JarEntry("META-INF/MANIFEST.MF"))
+            jos.write("Manifest-Version: 1.0\nX-Role: target\n".toByteArray())
+            jos.closeEntry()
+        }
+        fun sha256Hex(p: java.nio.file.Path): String {
+            val md = java.security.MessageDigest.getInstance("SHA-256")
+            return java.util.HexFormat.of().formatHex(md.digest(java.nio.file.Files.readAllBytes(p)))
+        }
+        val lockFile = lockDir.resolve("sdk-lock.json")
+        lockFile.writeText(
+            """
+            {
+              "schema": "modporter.sdk-pair.v1",
+              "route": "fabric-1.21.1-to-fabric-26.1.2",
+              "source": {"path": "source.jar", "sha256": "${sha256Hex(srcJar)}"},
+              "target": {"path": "target.jar", "sha256": "${sha256Hex(tgtJar)}"},
+              "sourceClasspath": [],
+              "targetClasspath": [{"path": "modmenu-18.0.2.jar", "sha256": "${sha256Hex(modmenuJar)}"}]
+            }
+            """.trimIndent()
+        )
+        val route = com.modporter.routes.MigrationRoutes.get("fabric-1.21.1-to-fabric-26.1.2")!!
+        val migCtx = com.modporter.routes.MigrationContext(
+            route = route,
+            source = com.modporter.platforms.PlatformProfiles.get(route.source),
+            target = com.modporter.platforms.PlatformProfiles.get(route.target),
+        )
+        val ctx = Fabric2612SdkContext(com.modporter.registry.SdkPair.resolve(lockFile, migCtx)!!)
+        assertEquals(0, Fabric2612YarnToOfficialPass(ctx).apply(proj).errorCount)
+        assertEquals(0, Fabric2612VanillaAndFabricApiPass(ctx).apply(proj).errorCount)
+        assertEquals(0, Fabric2612GradleAndResourcePass(ctx).apply(proj).errorCount)
+        assertEquals(0, Fabric2612ValidationPass(ctx).apply(proj).errorCount)
+
+        val utilText = proj.resolve("src/main/java/com/synth/demo/mixin/UtilExecMixin.java").readText()
+        assertTrue(utilText.contains("import net.minecraft.TracingExecutor;"), utilText)
+        assertTrue(utilText.contains("private static TracingExecutor BACKGROUND_EXECUTOR;"), utilText)
+        assertTrue(utilText.contains("private static TracingExecutor IO_POOL;"), utilText)
+        assertTrue(utilText.contains("private static void onThreadException("), utilText)
+        assertTrue(utilText.contains("UtilExecMixin::onThreadException"), utilText)
+        assertTrue(utilText.contains("method = \"backgroundExecutor\""), utilText)
+        assertTrue(utilText.contains("method = \"ioPool\""), utilText)
+        assertTrue(utilText.contains("CallbackInfoReturnable<TracingExecutor>"), utilText)
+        assertTrue(utilText.contains("new TracingExecutor("), utilText)
+
+        val intText = proj.resolve("src/main/java/com/synth/demo/mixin/client/IntServerMixin.java").readText()
+        assertTrue(intText.contains("Optional<GameRules> modporter\$gameRules"), intText)
+        assertTrue(intText.contains("LevelLoadListener"), intText)
+        assertFalse(intText.contains("ChunkProgressListenerFactory"), intText)
+
+        val uiText = proj.resolve("src/main/java/com/synth/demo/UiAndConfig.java").readText()
+        assertTrue(uiText.contains("Util.getPlatform().openFile("), uiText)
+        assertTrue(uiText.contains("Mth.clamp(3, 1, 10)"), uiText)
+        assertTrue(uiText.contains("Component.nullToEmpty(\"\")"), uiText)
+        assertTrue(uiText.contains("this.minecraft.setScreen(parent);"), uiText)
+        // Negative preservation: user object untouched
+        assertTrue(uiText.contains("holder.open(new File(holder.client + holder.of(\"\") + x));"), uiText)
+
+        val bgText = proj.resolve("build.gradle").readText()
+        assertTrue(bgText.contains("    sourceCompatibility = JavaVersion.VERSION_25"), bgText)
+        assertTrue(bgText.contains("    targetCompatibility = JavaVersion.VERSION_25"), bgText)
+        assertTrue(proj.resolve("gradle.properties").readText().contains("mod_menu_version=18.0.2"))
+        val fmjOut = fmj.readText()
+        assertTrue(fmjOut.contains("\"minecraft\": \"~26.1.2\""), fmjOut)
+        assertTrue(fmjOut.contains("\"java\": \">=25\""), fmjOut)
+    }
+
+    @Test
+    fun `optional mixin guard supports 11 entries compiling with javac and fails closed on mixed unknown multi-owner and collisions`() {
+        val proj = tempDir.resolve("opt-mixin-safety-h2")
+        val lockDir = tempDir.resolve("sdk-lock-opt-h2").also { Files.createDirectories(it) }
+        fun writeJar(path: Path, entries: Map<String, ByteArray>): Path {
+            java.util.jar.JarOutputStream(Files.newOutputStream(path)).use { jos ->
+                for ((name, bytes) in entries) {
+                    jos.putNextEntry(java.util.jar.JarEntry(name))
+                    jos.write(bytes)
+                    jos.closeEntry()
+                }
+            }
+            return path
+        }
+        val dummyClass = byteArrayOf(0xCA.toByte(), 0xFE.toByte(), 0xBA.toByte(), 0xBE.toByte())
+        val srcJar = writeJar(lockDir.resolve("source.jar"), mapOf("META-INF/MANIFEST.MF" to "Manifest-Version: 1.0\n".toByteArray()))
+        val tgtJar = writeJar(lockDir.resolve("target.jar"), mapOf("net/minecraft/core/CoreType.class" to dummyClass))
+        val optAJar = writeJar(
+            lockDir.resolve("opt-a.jar"),
+            buildMap {
+                put("fabric.mod.json", """{"schemaVersion":1,"id":"opta","version":"1.0.0"}""".toByteArray())
+                for (i in 0..10) put("com/example/opta/Api$i.class", dummyClass)
+                put("com/example/shared/DualOwnedApi.class", dummyClass)
+            },
+        )
+        val optBJar = writeJar(
+            lockDir.resolve("opt-b.jar"),
+            mapOf(
+                "fabric.mod.json" to """{"schemaVersion":1,"id":"optb","version":"1.0.0"}""".toByteArray(),
+                "com/example/optb/ApiB.class" to dummyClass,
+                "com/example/shared/DualOwnedApi.class" to dummyClass,
+            ),
+        )
+        fun nestedJarBytes(entries: Map<String, ByteArray>): ByteArray {
+            val baos = java.io.ByteArrayOutputStream()
+            java.util.jar.JarOutputStream(baos).use { jos ->
+                for ((name, bytes) in entries) {
+                    jos.putNextEntry(java.util.jar.JarEntry(name))
+                    jos.write(bytes)
+                    jos.closeEntry()
+                }
+            }
+            return baos.toByteArray()
+        }
+        val coreJijJar = writeJar(
+            lockDir.resolve("fabric-api-0.155.5+26.1.2.jar"),
+            mapOf(
+                "fabric.mod.json" to """{"schemaVersion":1,"id":"fabric-api","version":"0.155.5+26.1.2"}""".toByteArray(),
+                "META-INF/jars/core-sub.jar" to nestedJarBytes(mapOf("com/example/corejij/CoreSubApi.class" to dummyClass)),
+            ),
+        )
+        val optJijJar = writeJar(
+            lockDir.resolve("opt-jij.jar"),
+            mapOf(
+                "fabric.mod.json" to """{"schemaVersion":1,"id":"optjij","version":"1.0.0"}""".toByteArray(),
+                "META-INF/jars/opt-sub.jar" to nestedJarBytes(mapOf("com/example/optjij/OptSubApi.class" to dummyClass)),
+            ),
+        )
+        fun sha256Hex(p: Path): String =
+            java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(p)))
+        val lockFile = lockDir.resolve("sdk-lock.json")
+        lockFile.writeText(
+            """
+            {
+              "schema": "modporter.sdk-pair.v1",
+              "route": "fabric-1.21.1-to-fabric-26.1.2",
+              "source": {"path": "source.jar", "sha256": "${sha256Hex(srcJar)}"},
+              "target": {"path": "target.jar", "sha256": "${sha256Hex(tgtJar)}"},
+              "sourceClasspath": [],
+              "targetClasspath": [
+                {"path": "fabric-api-0.155.5+26.1.2.jar", "sha256": "${sha256Hex(coreJijJar)}"},
+                {"path": "opt-a.jar", "sha256": "${sha256Hex(optAJar)}"},
+                {"path": "opt-b.jar", "sha256": "${sha256Hex(optBJar)}"},
+                {"path": "opt-jij.jar", "sha256": "${sha256Hex(optJijJar)}"}
+              ]
+            }
+            """.trimIndent()
+        )
+        val javaFiles = buildMap<String, String> {
+            for (i in 0..10) {
+                put(
+                    "com/synth/demo/mixin/ElevenMixin$i.java",
+                    """
+                    package com.synth.demo.mixin;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    @Mixin(targets = "com.example.opta.Api$i")
+                    public class ElevenMixin$i {}
+                    """.trimIndent(),
+                )
+            }
+            put("com/synth/demo/mixin/MixedUnknownMixin.java", "package com.synth.demo.mixin; import org.spongepowered.asm.mixin.Mixin; @Mixin(targets = {\"com.example.opta.Api0\", \"com.example.missing.Unknown\"}) public class MixedUnknownMixin {}")
+            put("com/synth/demo/mixin/MixedCoreMixin.java", "package com.synth.demo.mixin; import org.spongepowered.asm.mixin.Mixin; @Mixin(targets = {\"com.example.opta.Api0\", \"net.minecraft.core.CoreType\"}) public class MixedCoreMixin {}")
+            put("com/synth/demo/mixin/MixedUnresolvedClassMixin.java", "package com.synth.demo.mixin; import org.spongepowered.asm.mixin.Mixin; @Mixin({com.example.opta.Api0.class, UnresolvedUser.class}) public class MixedUnresolvedClassMixin {}")
+            put("com/synth/demo/mixin/UnknownOnlyMixin.java", "package com.synth.demo.mixin; import org.spongepowered.asm.mixin.Mixin; @Mixin(targets = \"com.example.missing.NoSuchType\") public class UnknownOnlyMixin {}")
+            put("com/synth/demo/mixin/DualJarMixin.java", "package com.synth.demo.mixin; import org.spongepowered.asm.mixin.Mixin; @Mixin(targets = \"com.example.shared.DualOwnedApi\") public class DualJarMixin {}")
+            put("com/synth/demo/mixin/TwoOwnersMixin.java", "package com.synth.demo.mixin; import org.spongepowered.asm.mixin.Mixin; @Mixin(targets = {\"com.example.opta.Api0\", \"com.example.optb.ApiB\"}) public class TwoOwnersMixin {}")
+            put("com/synth/demo/mixin/CollideMixin.java", "package com.synth.demo.mixin; import org.spongepowered.asm.mixin.Mixin; @Mixin(targets = \"com.example.opta.Api0\") public class CollideMixin {}")
+            put("com/synth/demo/mixin/DemoCollideOptionalMixinPlugin.java", "package com.synth.demo.mixin; /* USER_SENTINEL_DO_NOT_OVERWRITE */ public class DemoCollideOptionalMixinPlugin {}")
+            put("com/synth/demo/mixin/DupAMixin.java", "package com.synth.demo.mixin; import org.spongepowered.asm.mixin.Mixin; @Mixin(targets = \"com.example.opta.Api0\") public class DupAMixin {}")
+            put("com/synth/demo/mixin/DupBMixin.java", "package com.synth.demo.mixin; import org.spongepowered.asm.mixin.Mixin; @Mixin(targets = \"com.example.optb.ApiB\") public class DupBMixin {}")
+        }
+        writeProject(proj, """mappings "net.fabricmc:yarn:${'$'}{project.yarn_mappings}:v2"""", javaFiles)
+        val resDir = proj.resolve("src/main/resources")
+        val elevenList = (0..10).joinToString(",") { "\"ElevenMixin$it\"" }
+        resDir.resolve("demo.eleven.mixins.json").writeText("""{"required":false,"package":"com.synth.demo.mixin","compatibilityLevel":"JAVA_21","client":[$elevenList]}""")
+        resDir.resolve("demo.mixunk.mixins.json").writeText("""{"required":false,"package":"com.synth.demo.mixin","compatibilityLevel":"JAVA_21","client":["MixedUnknownMixin"]}""")
+        resDir.resolve("demo.mixcore.mixins.json").writeText("""{"required":false,"package":"com.synth.demo.mixin","compatibilityLevel":"JAVA_21","client":["MixedCoreMixin"]}""")
+        resDir.resolve("demo.mixclass.mixins.json").writeText("""{"required":false,"package":"com.synth.demo.mixin","compatibilityLevel":"JAVA_21","client":["MixedUnresolvedClassMixin"]}""")
+        resDir.resolve("demo.unknown.mixins.json").writeText("""{"required":false,"package":"com.synth.demo.mixin","compatibilityLevel":"JAVA_21","client":["UnknownOnlyMixin"]}""")
+        resDir.resolve("demo.dualjar.mixins.json").writeText("""{"required":false,"package":"com.synth.demo.mixin","compatibilityLevel":"JAVA_21","client":["DualJarMixin"]}""")
+        resDir.resolve("demo.twoown.mixins.json").writeText("""{"required":false,"package":"com.synth.demo.mixin","compatibilityLevel":"JAVA_21","client":["TwoOwnersMixin"]}""")
+        resDir.resolve("demo.collide.mixins.json").writeText("""{"required":false,"package":"com.synth.demo.mixin","compatibilityLevel":"JAVA_21","client":["CollideMixin"]}""")
+        resDir.resolve("dup-mod.mixins.json").writeText("""{"required":false,"package":"com.synth.demo.mixin","compatibilityLevel":"JAVA_21","client":["DupAMixin"]}""")
+        resDir.resolve("dup_mod.mixins.json").writeText("""{"required":false,"package":"com.synth.demo.mixin","compatibilityLevel":"JAVA_21","client":["DupBMixin"]}""")
+        val allConfigs = listOf(
+            "demo.mixins.json", "demo.eleven.mixins.json", "demo.mixunk.mixins.json", "demo.mixcore.mixins.json",
+            "demo.mixclass.mixins.json", "demo.unknown.mixins.json", "demo.dualjar.mixins.json",
+            "demo.twoown.mixins.json", "demo.collide.mixins.json", "dup-mod.mixins.json", "dup_mod.mixins.json",
+        )
+        resDir.resolve("fabric.mod.json").writeText(
+            """{"schemaVersion":1,"id":"demo","version":"1.0.0","mixins":[${allConfigs.joinToString(",") { "\"$it\"" }}],"depends":{"fabricloader":">=0.18.4"}}"""
+        )
+
+        val route = com.modporter.routes.MigrationRoutes.get("fabric-1.21.1-to-fabric-26.1.2")!!
+        val migCtx = com.modporter.routes.MigrationContext(
+            route = route,
+            source = com.modporter.platforms.PlatformProfiles.get(route.source),
+            target = com.modporter.platforms.PlatformProfiles.get(route.target),
+        )
+        val sdkCtx = Fabric2612SdkContext(com.modporter.registry.SdkPair.resolve(lockFile, migCtx)!!)
+        assertTrue(sdkCtx.resolveOptionalModOwnership("com/example/corejij/CoreSubApi") is Fabric2612SdkContext.OptionalTargetOwnership.CoreOrNonOptional)
+        assertEquals(Fabric2612SdkContext.OptionalTargetOwnership.Unique("optjij"), sdkCtx.resolveOptionalModOwnership("com/example/optjij/OptSubApi"))
+        val res = Fabric2612GradleAndResourcePass(sdkCtx).apply(proj)
+
+        // Positive: 11-entry plugin generated with Map.ofEntries and compiles with real javac
+        val elevenCfg = resDir.resolve("demo.eleven.mixins.json").readText()
+        assertTrue(elevenCfg.contains("\"plugin\": \"com.synth.demo.mixin.DemoElevenOptionalMixinPlugin\""), elevenCfg)
+        val elevenPlugin = proj.resolve("src/main/java/com/synth/demo/mixin/DemoElevenOptionalMixinPlugin.java")
+        assertTrue(Files.exists(elevenPlugin))
+        val elevenSrc = elevenPlugin.readText()
+        assertTrue(elevenSrc.contains("Map.ofEntries("), elevenSrc)
+        for (i in 0..10) assertTrue(elevenSrc.contains("Map.entry(\"com.synth.demo.mixin.ElevenMixin$i\", \"opta\")"), elevenSrc)
+
+        val stubRoot = tempDir.resolve("javac-stubs-h2")
+        val stubOut = tempDir.resolve("javac-out-h2").also { Files.createDirectories(it) }
+        val stubs = mapOf(
+            "net/fabricmc/loader/api/FabricLoader.java" to "package net.fabricmc.loader.api; public interface FabricLoader { static FabricLoader getInstance() { return null; } boolean isModLoaded(String id); }",
+            "org/objectweb/asm/tree/ClassNode.java" to "package org.objectweb.asm.tree; public class ClassNode {}",
+            "org/spongepowered/asm/mixin/extensibility/IMixinInfo.java" to "package org.spongepowered.asm.mixin.extensibility; public interface IMixinInfo {}",
+            "org/spongepowered/asm/mixin/extensibility/IMixinConfigPlugin.java" to "package org.spongepowered.asm.mixin.extensibility; import java.util.List; import java.util.Set; import org.objectweb.asm.tree.ClassNode; public interface IMixinConfigPlugin { void onLoad(String p); String getRefMapperConfig(); boolean shouldApplyMixin(String t, String m); void acceptTargets(Set<String> a, Set<String> b); List<String> getMixins(); void preApply(String a, ClassNode b, String c, IMixinInfo d); void postApply(String a, ClassNode b, String c, IMixinInfo d); }",
+        )
+        val compileInputs = mutableListOf(elevenPlugin.toFile())
+        for ((rel, body) in stubs) {
+            val f = stubRoot.resolve(rel)
+            Files.createDirectories(f.parent)
+            f.writeText(body)
+            compileInputs.add(f.toFile())
+        }
+        val compiler = javax.tools.ToolProvider.getSystemJavaCompiler()!!
+        val diagnostics = javax.tools.DiagnosticCollector<javax.tools.JavaFileObject>()
+        compiler.getStandardFileManager(diagnostics, java.util.Locale.ENGLISH, java.nio.charset.StandardCharsets.UTF_8).use { fm ->
+            val ok = compiler.getTask(null, fm, diagnostics, listOf("-d", stubOut.toString()), null, fm.getJavaFileObjectsFromFiles(compileInputs)).call()
+            assertTrue(ok, "Generated 11-entry plugin failed javac: ${diagnostics.diagnostics.joinToString("\n")}")
+        }
+
+        // Negative: mixed, unknown, dual-owner, and cross-config/existing collisions leave configs untouched
+        for (neg in listOf("demo.mixunk.mixins.json", "demo.mixcore.mixins.json", "demo.mixclass.mixins.json", "demo.unknown.mixins.json", "demo.dualjar.mixins.json", "demo.twoown.mixins.json", "demo.collide.mixins.json", "dup-mod.mixins.json", "dup_mod.mixins.json")) {
+            assertFalse(resDir.resolve(neg).readText().contains("\"plugin\""), "$neg must not receive a generated plugin")
+        }
+        assertTrue(proj.resolve("src/main/java/com/synth/demo/mixin/DemoCollideOptionalMixinPlugin.java").readText().contains("USER_SENTINEL_DO_NOT_OVERWRITE"))
+        assertFalse(Files.exists(proj.resolve("src/main/java/com/synth/demo/mixin/DupModOptionalMixinPlugin.java")))
+        val collisionRefusals = res.refusals.filter { it.ruleId == "fabric.h2.optional-mixin-guard" }
+        assertEquals(3, collisionRefusals.size, "Expected 3 collision refusals (demo.collide, dup-mod, dup_mod), got: $collisionRefusals")
+    }
+}

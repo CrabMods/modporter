@@ -66,6 +66,17 @@
     "note": "Use --experimental and --sdk-lock with named 1.19.2 and 1.20.1 Forge development SDKs."
   },
   {
+    "id": "fabric-1.20.1-to-fabric-1.21.1",
+    "from": "fabric@1.20.1",
+    "to": "fabric@1.21.1",
+    "rulePacks": [
+      "fabric1201-fabric1211"
+    ],
+    "validationProfile": "fabric-1.21.1",
+    "status": "EXPERIMENTAL",
+    "note": "Use --experimental and --sdk-lock with named 1.20.1 and 1.21.1 Yarn Fabric development SDKs."
+  },
+  {
     "id": "forge-1.20.1-to-neoforge-1.21.1",
     "from": "forge@1.20.1",
     "to": "neoforge@1.21.1",
@@ -77,6 +88,17 @@
     "aliases": [
       "forge2neo"
     ]
+  },
+  {
+    "id": "fabric-1.21.1-to-fabric-26.1.2",
+    "from": "fabric@1.21.1",
+    "to": "fabric@26.1.2",
+    "rulePacks": [
+      "fabric1211-fabric2612"
+    ],
+    "validationProfile": "fabric-26.1.2",
+    "status": "EXPERIMENTAL",
+    "note": "Use --experimental and --sdk-lock with named 1.21.1 (Yarn or Official) and unobfuscated 26.1.2 Fabric SDKs."
   },
   {
     "id": "neoforge-1.21.1-to-neoforge-26.1.2",

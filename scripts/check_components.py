@@ -23,6 +23,8 @@ SCANS = {
 
 
 def validation_owners(path):
+    if path in {"scripts/verify_fabric_runtime_evidence.py", "scripts/audit_fabric_diagnostics.py"}:
+        return {"fabric-1.20.1-to-fabric-1.21.1", "fabric-1.21.1-to-fabric-26.1.2"}
     return {route for route, name in SCANS.items()
             if path in {f"scripts/{prefix}_{name}_world.py" for prefix in ("run", "verify")}
             or path in {f"scripts/verify_{name}_rule_scope.py", f"scripts/build_{name}_world_probe.py",

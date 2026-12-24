@@ -15,6 +15,12 @@ from rule_inventory import (backend_files, declarations, fields, inventory, read
 
 ROOT = Path(__file__).resolve().parents[1]
 ROLES = {"type-pairs", "class-names", "mapping", "index", "dsl", "api", "text"}
+# Both 1.18 inputs lead to 1.19.2. They retain separate SDKs and rule packs.
+MINECRAFT_STEPS = (
+    ("1.7.10",), ("1.8.9",), ("1.12.2",), ("1.16.5",), ("1.18.1", "1.18.2"),
+    ("1.19.2",), ("1.20.1",), ("1.21.1",), ("26.1.2",),
+)
+STEP_BY_VERSION = {version: i for i, step in enumerate(MINECRAFT_STEPS) for version in step}
 # Existing reporting call. This is a debt baseline, not permission to emit a new fallback.
 LEGACY = ("backends/forge-1.20.1-to-neoforge-1.21.1/src/main/kotlin/com/modporter/core/"
           "transforms/text/TextReplacementPass.kt",
@@ -25,15 +31,27 @@ def indexed(root, folder):
     return {spec["id"]: spec for spec in declarations(root, folder)}
 
 
+def check_adjacent_versions(edge):
+    source, target = edge["from"], edge["to"]
+    start = STEP_BY_VERSION.get(source.partition("@")[2])
+    end = STEP_BY_VERSION.get(target.partition("@")[2])
+    require(start is not None and end is not None and abs(start - end) == 1,
+            f"{edge['id']}: expected adjacent Minecraft versions, got {source} -> {target}")
+
+
 def validate_layout(catalog, live, dev):
     require(live.keys() == catalog.routes.keys(),
             f"Missing or obsolete pipeline inventories: {sorted(live.keys() ^ catalog.routes.keys())}")
-    endpoints = {(r["from"], r["to"]) for r in catalog.routes.values()}
+    endpoints = set()
+    for edge in catalog.routes.values():
+        check_adjacent_versions(edge)
+        endpoints.add((edge["from"], edge["to"]))
     for key, edge in dev.items():
         fields(edge, {"id", "commit", "from", "to", "status", "packs", "roots", "entry"})
         pair = edge["from"], edge["to"]
         require(key not in live and pair not in endpoints and pair[0] != pair[1],
                 f"{key}: promote the existing inventory instead of duplicating an edge")
+        check_adjacent_versions(edge)
         require(key == "-to-".join(x.replace("@", "-") for x in pair)
                 and re.fullmatch("[0-9a-f]{40}", edge["commit"])
                 and edge["status"] in {"EXPERIMENTAL", "PLANNED"}, f"Invalid development edge {key}")
@@ -198,6 +216,7 @@ def main():
         root = args.checkout.resolve()
         catalog = components.load(root)
         spec = indexed(ROOT, "intake")[args.route]
+        check_adjacent_versions(catalog.routes[args.route])
         _, summary = check_backend(root, catalog, spec)
         emit({**summary, "intakeOnly": True})
         return

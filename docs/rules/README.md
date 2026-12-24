@@ -85,6 +85,17 @@ implicit defaults inside arbitrary code.
 
 ### Add or integrate a pipeline
 
+Register one adjacent Minecraft step per route in either direction. For example,
+Fabric 1.20.1 to 26.1.2 needs two independent routes through 1.21.1. Each
+accepts native source at its own starting version. For a sequential test, pass
+the actual output of the first step into the second and report that run
+separately. A route must work without a receipt from an earlier conversion.
+
+The rule check compares both endpoints with `MINECRAFT_STEPS` in
+[`scripts/rules.py`](../../scripts/rules.py), including development snapshots
+and component intake. Extend the sequence when introducing a new version.
+The two 1.18 inputs occupy the same step and keep distinct SDK bindings.
+
 Create the component using the [architecture guide](../ARCHITECTURE.md#adding-a-migration-route).
 Add `pipelines/<route-id>.json` following the
 [Forge 1.16.5 example](pipelines/forge-1.16.5-to-forge-1.18.2.json).

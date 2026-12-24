@@ -49,6 +49,38 @@ class RuleCatalogTest(unittest.TestCase):
             rules.validate_layout(self.registry, self.live, {self.neo: dict(
                 next(iter(self.dev.values())), id=self.neo)})
 
+    def test_single_edge_cannot_skip_a_minecraft_version(self):
+        # Check the endpoints, even if the id still names a valid adjacent pair.
+        registry = copy.deepcopy(self.registry)
+        registry.routes[self.neo]["from"] = "forge@1.20.1"
+        with self.assertRaisesRegex(ValueError, "adjacent"):
+            rules.validate_layout(registry, self.live, self.dev)
+        for source, target in [
+            ("fabric@1.20.1", "fabric@26.1.2"),
+            ("neoforge@26.1.2", "forge@1.20.1"),
+            ("forge@1.20.1", "forge@1.18.2"),
+            ("forge@1.19.2", "forge@1.22.0"),
+        ]:
+            key = "-to-".join(x.replace("@", "-") for x in (source, target))
+            row = {"id": key, "from": source, "to": target, "status": "PLANNED",
+                   "commit": "a" * 40, "packs": [], "roots": [], "entry": None}
+            with self.subTest(route=key), self.assertRaisesRegex(ValueError, "adjacent"):
+                rules.validate_layout(self.registry, self.live, {key: row})
+
+    def test_adjacent_versions_accept_each_direction_independently(self):
+        for source, target in [
+            ("forge@1.18.1", "forge@1.19.2"),
+            ("forge@1.18.2", "forge@1.19.2"),
+            ("forge@1.19.2", "forge@1.20.1"),
+            ("forge@1.20.1", "neoforge@1.21.1"),
+            ("neoforge@1.21.1", "neoforge@26.1.2"),
+            ("fabric@1.20.1", "fabric@1.21.1"),
+            ("fabric@1.21.1", "fabric@26.1.2"),
+        ]:
+            for left, right in [(source, target), (target, source)]:
+                with self.subTest(source=left, target=right):
+                    rules.check_adjacent_versions({"id": "example", "from": left, "to": right})
+
     def test_bidirectional_contracts_are_inspectable_not_executable(self):
         rows = []
         rules.review(ROOT, route=self.neo, emit=rows.append, action="contracts")

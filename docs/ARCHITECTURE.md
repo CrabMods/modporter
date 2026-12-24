@@ -16,7 +16,9 @@ backends/
   forge-1.16.5-to-forge-1.18.2/          forge@1.16.5 -> forge@1.18.2 (EXPERIMENTAL; Gradle subproject :backend-forge-1165, requires --sdk-lock)
   forge-1.18.2-to-forge-1.19.2/          forge@1.18.2 -> forge@1.19.2 (EXPERIMENTAL; Gradle subproject :backend-forge-1182, requires --sdk-lock)
   forge-1.19.2-to-forge-1.20.1/          forge@1.19.2 -> forge@1.20.1 (EXPERIMENTAL; Gradle subproject :backend-forge-1192, requires --sdk-lock)
+  fabric-1.20.1-to-fabric-1.21.1/        fabric@1.20.1 -> fabric@1.21.1 (EXPERIMENTAL; Gradle subproject :backend-fabric-1201, requires --sdk-lock)
   forge-1.20.1-to-neoforge-1.21.1/       forge@1.20.1 -> neoforge@1.21.1 (AVAILABLE; Gradle subproject :backend-forge-1201)
+  fabric-1.21.1-to-fabric-26.1.2/        fabric@1.21.1 -> fabric@26.1.2 (EXPERIMENTAL; Gradle subproject :backend-fabric-2612, requires --sdk-lock)
   neoforge-1.21.1-to-neoforge-26.1.2/    neoforge@1.21.1 -> neoforge@26.1.2 (EXPERIMENTAL; Gradle subproject :backend-neoforge-2612)
 ```
 <!-- modporter:auto:arch-layout:end -->
@@ -66,8 +68,11 @@ components. Registered profiles (synced from `platforms/profiles.json`):
 | `forge@1.18.2` | Java `17` | `mojang-mapped` | `40.3.0` | Gradle `8.8`, ForgeGradle `[6.0,6.2)` | data `9`, res `8` |
 | `forge@1.19.2` | Java `17` | `mojang-mapped` | `43.5.0` | Gradle `8.8`, ForgeGradle `[6.0,6.2)` | data `10`, res `9` |
 | `forge@1.20.1` | Java `17` | `mojang-mapped` | `47.4.0` | Gradle `8.8`, ForgeGradle `[6.0,6.2)` | data `15`, res `15` |
+| `fabric@1.20.1` | Java `17` | `yarn` | `0.16.10` | Gradle `8.10.2`, fabric-loom `1.8.13` | data `15`, res `15` |
 | `neoforge@1.21.1` | Java `21` | `mojang-mapped` | `21.1.230` | Gradle `8.14.4`, ModDevGradle `2.0.140` | data `48`, res `34` |
+| `fabric@1.21.1` | Java `21` | `yarn` | `0.18.4` | Gradle `9.7.0`, net.fabricmc.fabric-loom-remap `1.18.2` | data `48`, res `34` |
 | `neoforge@26.1.2` | Java `25` | `unobfuscated` | `26.1.2.126` | Gradle `9.2.1`, ModDevGradle `2.0.148` | data `101.1`, res `84.0` |
+| `fabric@26.1.2` | Java `25` | `unobfuscated` | `0.19.5` | Gradle `9.5.0`, net.fabricmc.fabric-loom `1.17.21` | data `101.1`, res `84.0` |
 <!-- modporter:auto:arch-profiles:end -->
 
 `ProjectInspector` reads static build/property/import evidence without evaluating
@@ -91,7 +96,9 @@ The current registered routes (synced from `routes/migrations.json` and `rules/p
 | `forge@1.16.5` | `forge@1.18.2` | `EXPERIMENTAL` | `forge1165-forge1182` | `forge-1.18.2-strict10` | `--experimental --offline --sdk-lock ./sdk.json` |
 | `forge@1.18.2` | `forge@1.19.2` | `EXPERIMENTAL` | `forge1182-forge1192` | `forge-1.19.2-strict10` | `--experimental --offline --sdk-lock ./sdk.json` |
 | `forge@1.19.2` | `forge@1.20.1` | `EXPERIMENTAL` | `forge1192-forge1201` | `forge-1.20.1-strict12` | `--experimental --offline --sdk-lock ./sdk.json` |
+| `fabric@1.20.1` | `fabric@1.21.1` | `EXPERIMENTAL` | `fabric1201-fabric1211` | `fabric-1.21.1` | `--experimental --offline --sdk-lock ./sdk.json` |
 | `forge@1.20.1` | `neoforge@1.21.1` | `AVAILABLE` | `forge1201-neoforge1211` | `neoforge-1.21.1-strict11` | *(default)* |
+| `fabric@1.21.1` | `fabric@26.1.2` | `EXPERIMENTAL` | `fabric1211-fabric2612` | `fabric-26.1.2` | `--experimental --offline --sdk-lock ./sdk.json` |
 | `neoforge@1.21.1` | `neoforge@26.1.2` | `EXPERIMENTAL` | `neoforge1211-neoforge2612` | `neoforge-26.1.2` | `--experimental` |
 <!-- modporter:auto:arch-routes:end -->
 
@@ -297,7 +304,7 @@ checks remain the canonical build gate. The frozen 0.4.0 strict record remains
 historical evidence for its exact tool bytes; architecture tests do not refresh it.
 
 <!-- modporter:auto:arch-validation:start -->
-Current strict coverage across **8** registered routes (**41** mods in [tested-mods.json](tested-mods.json), milestone `v0.5.8`):
+Current strict coverage across **10** registered routes (**41** mods in [tested-mods.json](tested-mods.json), milestone `v0.5.8`):
 
 - `forge@1.7.10 -> forge@1.8.9` (`EXPERIMENTAL`): **7** mods ([v0.5.5](strict-0.5.5.json): `7/7`, `46` blocks, `114` items, `2` creatures)
 - `forge@1.8.9 -> forge@1.12.2` (`EXPERIMENTAL`): **13** mods ([v0.5.8](strict-0.5.8.json): `13/13`, `230` blocks, `385` items, `75` creatures)
@@ -305,7 +312,9 @@ Current strict coverage across **8** registered routes (**41** mods in [tested-m
 - `forge@1.16.5 -> forge@1.18.2` (`EXPERIMENTAL`): **10** mods ([v0.5.8](strict-0.5.8-forge1182.json): `10/10`, `624` blocks, `1057` items, `68` creatures)
 - `forge@1.18.2 -> forge@1.19.2` (`EXPERIMENTAL`): **13** mods ([v0.5.11](strict-0.5.11-forge1192.json): `13/13`, `274` blocks, `502` items, `36` creatures)
 - `forge@1.19.2 -> forge@1.20.1` (`EXPERIMENTAL`): [World checks · 16 projects and limits](forge1201-world-validation.md#verification-scope)
+- `fabric@1.20.1 -> fabric@1.21.1` (`EXPERIMENTAL`): Pending strict suite
 - `forge@1.20.1 -> neoforge@1.21.1` (`AVAILABLE`): **11** mods ([v0.5.1](strict-0.5.1.json): `11/11`, `274` GameTests)
+- `fabric@1.21.1 -> fabric@26.1.2` (`EXPERIMENTAL`): Pending strict suite
 - `neoforge@1.21.1 -> neoforge@26.1.2` (`EXPERIMENTAL`): **11** mods (2 two-hop, 9 prepared; [v0.5.1](strict-0.5.1.json): `33` lanes)
 - Sequential multi-hop `1.20.1 -> 26.1.2`: verified end-to-end on Construction Wand, InstantWorldMirror.
 <!-- modporter:auto:arch-validation:end -->

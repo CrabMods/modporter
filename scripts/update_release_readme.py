@@ -670,6 +670,8 @@ def render_routes_section(ctx: SyncContext) -> str:
 
 
 SDK_GUIDES = {
+    "fabric@1.21.1": "docs/fabric-world-validation.md",
+    "fabric@26.1.2": "docs/fabric-world-validation.md",
     "forge@1.8.9": "docs/legacy-world-validation.md",
     "forge@1.12.2": "docs/forge1122-world-validation.md",
     "forge@1.16.5": "docs/forge1165-world-validation.md",
@@ -714,7 +716,7 @@ def render_quickstart_section(ctx: SyncContext) -> str:
         gradle_ver = dst_profile.get("gradleVersion")
         is_exp = str(route.get("status", "AVAILABLE")).upper() != "AVAILABLE"
         needs_sdk = route_requires_sdk_lock(route, ctx.packs)
-        out_dir = f"./out-{dst_ver}"
+        out_dir = f"./out-fabric-{dst_ver}" if src_loader == "Fabric" else f"./out-{dst_ver}"
         exports = route_jdk_exports(route, ctx)
         for j in exports:
             if j not in extra_java_homes:
@@ -723,10 +725,11 @@ def render_quickstart_section(ctx: SyncContext) -> str:
         cmd_lines.append("")
         if needs_sdk:
             sdk_routes.append(sdk_reference(route))
-            qual = f"Experimental; Java {dst_java or 8} target; requires sdk.json"
+            sdk = f"./sdk-{src_ver.replace('.', '')}/sdk-lock.json" if src_loader == "Fabric" else "./sdk.json"
+            qual = f"Experimental; Java {dst_java or 8} target; requires {Path(sdk).name}"
             cmd_lines.append(f"# 3{letter}. {src_loader} {src_ver} -> {dst_loader} {dst_ver} ({qual})")
             cmd_lines.append(f"{LAUNCHER} port --src ./my-mod --out {out_dir} \\")
-            cmd_lines.append(f"  --from {route['from']} --to {route['to']} --experimental --offline --sdk-lock ./sdk.json")
+            cmd_lines.append(f"  --from {route['from']} --to {route['to']} --experimental --offline --sdk-lock {sdk}")
         elif exports:
             gradle_note = f" / Gradle {gradle_ver}" if gradle_ver else ""
             qual_parts = ["Experimental"] if is_exp else []

@@ -1,0 +1,227 @@
+package com.modporter.rules.fabric1211to2612
+
+import com.github.javaparser.ParserConfiguration
+import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver
+import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
+import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver
+import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
+import com.modporter.registry.SdkPair
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import java.io.ByteArrayInputStream
+import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.concurrent.ConcurrentHashMap
+import java.util.jar.JarFile
+import kotlin.io.path.isDirectory
+import kotlin.io.path.isRegularFile
+
+/**
+ * Shared paired SDK context for a Fabric 1.21.1 (Yarn or Official) -> unobfuscated Fabric 26.1.2 run.
+ * Provides JavaParser SymbolSolvers including in-memory nested Fabric API JiJ JARs (`META-INF/jars`).
+ */
+internal class Fabric2612SdkContext(val sdkPair: SdkPair? = null) {
+    data class GeneratedJava(
+        val relPath: String,
+        val source: String,
+        val description: String,
+        val ruleId: String,
+    )
+
+    data class ModInfo(val id: String, val version: String, val jar: Path)
+
+    val targetModsById: Map<String, ModInfo> by lazy {
+        val pair = sdkPair ?: return@lazy emptyMap()
+        val map = linkedMapOf<String, ModInfo>()
+        for (jar in pair.targetClasspath) {
+            val info = readFabricModInfo(jar) ?: continue
+            map.putIfAbsent(info.id, info)
+        }
+        map
+    }
+
+    private val excludedOwnerIds = setOf("minecraft", "fabricloader", "fabric-api", "fabric", "java")
+
+    sealed interface OptionalTargetOwnership {
+        data class Unique(val modId: String) : OptionalTargetOwnership
+        data class Ambiguous(val modIds: Set<String>) : OptionalTargetOwnership
+        data class CoreOrNonOptional(val reason: String) : OptionalTargetOwnership
+        data object Unknown : OptionalTargetOwnership
+    }
+
+    private fun candidateClassEntries(internalName: String): List<String> {
+        val clean = internalName.trim().removePrefix("L").removeSuffix(";").replace('.', '/').trim('/').removeSuffix(".class")
+        if (clean.isEmpty()) return emptyList()
+        val entries = linkedSetOf("$clean.class")
+        val parts = clean.split('/')
+        if (parts.size >= 2) {
+            var idx = parts.size - 1
+            while (idx >= 1) {
+                val outer = parts.subList(0, idx).joinToString("/")
+                val inner = parts.subList(idx, parts.size).joinToString("$")
+                entries.add("$outer$$inner.class")
+                idx--
+            }
+        }
+        return entries.toList()
+    }
+
+    private fun jarContainsAnyClass(jar: Path, classEntries: List<String>): Boolean {
+        if (!jar.isRegularFile() || classEntries.isEmpty()) return false
+        val wanted = classEntries.toSet()
+        return runCatching {
+            JarFile(jar.toFile()).use { jf ->
+                var found = wanted.any { jf.getJarEntry(it) != null }
+                val entries = jf.entries()
+                while (!found && entries.hasMoreElements()) {
+                    val e = entries.nextElement()
+                    if (!e.isDirectory && e.name.startsWith("META-INF/jars/") && e.name.endsWith(".jar")) {
+                        val nested = jf.getInputStream(e).use { it.readBytes() }
+                        java.util.zip.ZipInputStream(ByteArrayInputStream(nested)).use { zis ->
+                            var sub = zis.nextEntry
+                            while (sub != null) {
+                                if (!sub.isDirectory && sub.name in wanted) {
+                                    found = true
+                                    break
+                                }
+                                sub = zis.nextEntry
+                            }
+                        }
+                    }
+                }
+                found
+            }
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Resolves an internal/dotted class name to its strict optional Fabric mod ownership from
+     * the target SDK + classpath. Fails closed on core/non-optional JARs, plain libraries,
+     * unknown targets, or multi-owner ambiguity (never guesses).
+     */
+    fun resolveOptionalModOwnership(internalName: String): OptionalTargetOwnership {
+        val pair = sdkPair ?: return OptionalTargetOwnership.Unknown
+        val classEntries = candidateClassEntries(internalName)
+        if (classEntries.isEmpty()) return OptionalTargetOwnership.Unknown
+        if (jarContainsAnyClass(pair.target, classEntries)) {
+            return OptionalTargetOwnership.CoreOrNonOptional("target SDK (${pair.target.fileName})")
+        }
+        val coreMatches = linkedSetOf<String>()
+        val owners = linkedSetOf<String>()
+        for (jar in pair.targetClasspath) {
+            if (!jarContainsAnyClass(jar, classEntries)) continue
+            val name = jar.fileName.toString().lowercase()
+            val modInfo = readFabricModInfo(jar)
+            val isCore = name.startsWith("yarn-") || name.startsWith("intermediary-") ||
+                name.startsWith("minecraft-") || name.startsWith("mojang-client-") ||
+                name.startsWith("fabric-loader-") || name.startsWith("fabric-api-") ||
+                modInfo == null || modInfo.id in excludedOwnerIds
+            if (isCore || modInfo == null) {
+                coreMatches.add(modInfo?.id ?: jar.fileName.toString())
+            } else {
+                owners.add(modInfo.id)
+            }
+        }
+        return when {
+            coreMatches.isNotEmpty() -> OptionalTargetOwnership.CoreOrNonOptional(coreMatches.joinToString(", "))
+            owners.isEmpty() -> OptionalTargetOwnership.Unknown
+            owners.size > 1 -> OptionalTargetOwnership.Ambiguous(owners.toSet())
+            else -> OptionalTargetOwnership.Unique(owners.single())
+        }
+    }
+
+    /**
+     * Resolves an internal class name (e.g. `mezz/jei/fabric/platform/RenderHelper`) to its
+     * owning optional Fabric mod ID from the target SDK classpath. Returns `null` when zero,
+     * core/non-optional, or multiple distinct optional mods own the class (fail closed).
+     */
+    fun findOptionalModIdForClass(internalName: String): String? =
+        (resolveOptionalModOwnership(internalName) as? OptionalTargetOwnership.Unique)?.modId
+
+    fun createSourceSolver(info: Fabric2612ProjectLayout.ProjectInfo): CombinedTypeSolver? {
+        val pair = sdkPair ?: return null
+        return buildSolver(info, listOf(pair.source) + pair.sourceClasspath)
+    }
+
+    fun createTargetSolver(info: Fabric2612ProjectLayout.ProjectInfo): CombinedTypeSolver? {
+        val pair = sdkPair ?: return null
+        return buildSolver(info, listOf(pair.target) + pair.targetClasspath)
+    }
+
+    private fun buildSolver(info: Fabric2612ProjectLayout.ProjectInfo, jars: List<Path>): CombinedTypeSolver {
+        val solver = CombinedTypeSolver(ReflectionTypeSolver(true))
+        val cfg = ParserConfiguration()
+            .setCharacterEncoding(UTF_8)
+            .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+        for (dir in info.javaRoots) {
+            if (dir.isDirectory()) solver.add(JavaParserTypeSolver(dir, cfg))
+        }
+        for (jar in jars) {
+            addJarAndNestedJij(solver, jar)
+        }
+        return solver
+    }
+
+    private fun addJarAndNestedJij(solver: CombinedTypeSolver, jar: Path) {
+        if (!jar.isRegularFile()) return
+        runCatching {
+            Files.newInputStream(jar).use { solver.add(JarTypeSolver(it)) }
+        }
+        // Index nested Fabric API / JiJ sub-module JARs in-memory so types like PayloadTypeRegistry resolve accurately
+        runCatching {
+            JarFile(jar.toFile()).use { jf ->
+                val entries = jf.entries()
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    if (!entry.isDirectory && entry.name.startsWith("META-INF/jars/") && entry.name.endsWith(".jar")) {
+                        val bytes = jf.getInputStream(entry).use { it.readBytes() }
+                        runCatching {
+                            ByteArrayInputStream(bytes).use { solver.add(JarTypeSolver(it)) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun readFabricModInfo(jar: Path): ModInfo? {
+        if (!jar.isRegularFile()) return null
+        return runCatching {
+            JarFile(jar.toFile()).use { jf ->
+                val entry = jf.getJarEntry("fabric.mod.json") ?: return null
+                val text = jf.getInputStream(entry).bufferedReader(UTF_8).use { it.readText() }
+                val obj = Json.parseToJsonElement(text).jsonObject
+                val id = obj["id"]?.jsonPrimitive?.content ?: return null
+                val version = obj["version"]?.jsonPrimitive?.content ?: return null
+                ModInfo(id, version, jar)
+            }
+        }.getOrNull()
+    }
+
+    private val generatedJava = ConcurrentHashMap<Path, MutableMap<String, GeneratedJava>>()
+    private val addedCommonMixins = ConcurrentHashMap<Path, MutableSet<String>>()
+    private val addedClientMixins = ConcurrentHashMap<Path, MutableSet<String>>()
+
+    fun recordGeneratedJava(project: Path, item: GeneratedJava) {
+        generatedJava.computeIfAbsent(project.toAbsolutePath().normalize()) { linkedMapOf() }[item.relPath] = item
+    }
+
+    fun generatedJava(project: Path): List<GeneratedJava> =
+        generatedJava[project.toAbsolutePath().normalize()]?.values?.toList().orEmpty()
+
+    fun addCommonMixin(project: Path, simpleName: String) {
+        addedCommonMixins.computeIfAbsent(project.toAbsolutePath().normalize()) { linkedSetOf() }.add(simpleName)
+    }
+
+    fun commonMixins(project: Path): Set<String> =
+        addedCommonMixins[project.toAbsolutePath().normalize()].orEmpty()
+
+    fun addClientMixin(project: Path, simpleName: String) {
+        addedClientMixins.computeIfAbsent(project.toAbsolutePath().normalize()) { linkedSetOf() }.add(simpleName)
+    }
+
+    fun clientMixins(project: Path): Set<String> =
+        addedClientMixins[project.toAbsolutePath().normalize()].orEmpty()
+}

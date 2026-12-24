@@ -1,0 +1,181 @@
+package com.modporter.rules.fabric1201to1211
+
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlin.io.path.extension
+import kotlin.io.path.isDirectory
+import kotlin.io.path.isRegularFile
+import kotlin.io.path.readText
+import kotlin.io.path.relativeTo
+
+/**
+ * Discovers a Fabric Gradle project's source roots, resource roots, metadata,
+ * mapping mode, and mixin registrations without mod-specific assumptions.
+ */
+internal object Fabric1201ProjectLayout {
+    enum class MappingMode { YARN, OFFICIAL, UNKNOWN, AMBIGUOUS }
+
+    data class MixinDeclaration(
+        val configName: String,
+        val environment: String,
+        val configPath: Path?,
+        val packageName: String?,
+        val required: Boolean,
+        val commonMixins: List<String>,
+        val clientMixins: List<String>,
+        val serverMixins: List<String>,
+    ) {
+        val clientFqns: Set<String>
+            get() = if (packageName == null) emptySet() else clientMixins.map { "$packageName.$it" }.toSet()
+
+        val commonFqns: Set<String>
+            get() = if (packageName == null) emptySet() else commonMixins.map { "$packageName.$it" }.toSet()
+    }
+
+    data class ProjectInfo(
+        val root: Path,
+        val javaRoots: List<Path>,
+        val resourceRoots: List<Path>,
+        val fabricModJson: Path?,
+        val modId: String?,
+        val mappingMode: MappingMode,
+        val mixinDeclarations: List<MixinDeclaration>,
+        val properties: Map<String, String>,
+        val buildGradleText: String?,
+    ) {
+        val primaryJavaRoot: Path
+            get() = javaRoots.firstOrNull() ?: root.resolve("src/main/java")
+
+        val primaryResourceRoot: Path
+            get() = resourceRoots.firstOrNull() ?: root.resolve("src/main/resources")
+
+        val allJavaFiles: List<Path>
+            get() = javaRoots.filter { it.isDirectory() }.flatMap { dir ->
+                Files.walk(dir).use { stream ->
+                    stream.filter { it.isRegularFile() && it.extension == "java" }
+                        .sorted()
+                        .toList()
+                }
+            }.distinct()
+
+        val unconditionalClientMixinFqns: Set<String>
+            get() = mixinDeclarations.filter { it.required }.flatMap { it.clientFqns }.toSet()
+
+        val allClientMixinFqns: Set<String>
+            get() = mixinDeclarations.flatMap { it.clientFqns }.toSet()
+
+        fun relativeUnix(path: Path): String =
+            path.toAbsolutePath().normalize().relativeTo(root.toAbsolutePath().normalize()).toString().replace('\\', '/')
+    }
+
+    private val SRC_DIR_PLUS_EQ = Regex(
+        """(?m)^\s*sourceSets\.main\.(java|resources)\.srcDirs\s*\+=\s*(?:\[\s*)?([^\]\r\n]+?)(?:\s*\])?\s*$"""
+    )
+    private val QUOTED_LITERAL = Regex("""['"]([^'"]+)['"]""")
+
+    fun parseProperties(projectDir: Path): Map<String, String> {
+        val propsFile = projectDir.resolve("gradle.properties")
+        if (!propsFile.isRegularFile()) return emptyMap()
+        val result = linkedMapOf<String, String>()
+        for (raw in propsFile.readText().lineSequence()) {
+            val line = raw.trim()
+            if (line.isEmpty() || line.startsWith("#") || line.startsWith("!")) continue
+            val eq = line.indexOf('=').takeIf { it >= 0 } ?: line.indexOf(':')
+            if (eq <= 0) continue
+            result[line.substring(0, eq).trim()] = line.substring(eq + 1).trim()
+        }
+        return result
+    }
+
+    fun detectMappingMode(buildText: String?): MappingMode {
+        if (buildText == null) return MappingMode.UNKNOWN
+        val hasYarn = Regex("""\bmappings\s*\(?\s*['"]net\.fabricmc:yarn:""").containsMatchIn(buildText)
+        val hasOfficial = Regex("""\bmappings\s*\(?\s*loom\.officialMojangMappings\s*\(\s*\)""").containsMatchIn(buildText)
+        return when {
+            hasYarn && hasOfficial -> MappingMode.AMBIGUOUS
+            hasYarn -> MappingMode.YARN
+            hasOfficial -> MappingMode.OFFICIAL
+            else -> MappingMode.UNKNOWN
+        }
+    }
+
+    fun inspect(projectDir: Path): ProjectInfo {
+        val root = projectDir.toAbsolutePath().normalize()
+        val buildFile = root.resolve("build.gradle")
+        val buildText = if (buildFile.isRegularFile()) buildFile.readText() else null
+
+        val javaRels = linkedSetOf("src/main/java")
+        val resRels = linkedSetOf("src/main/resources")
+        if (buildText != null) {
+            for (m in SRC_DIR_PLUS_EQ.findAll(buildText)) {
+                val target = if (m.groupValues[1] == "java") javaRels else resRels
+                for (lit in QUOTED_LITERAL.findAll(m.groupValues[2])) {
+                    val rel = lit.groupValues[1].trim()
+                    if (rel.isNotEmpty()) target.add(rel)
+                }
+            }
+        }
+
+        // Keep only existing directories, preferring authored non-default roots if default is absent
+        val existingJava = javaRels.map { root.resolve(it) }.filter { it.isDirectory() }
+        val existingRes = resRels.map { root.resolve(it) }.filter { it.isDirectory() }
+        val javaRoots = existingJava.ifEmpty { listOf(root.resolve("src/main/java")) }
+        val resRoots = existingRes.ifEmpty { listOf(root.resolve("src/main/resources")) }
+
+        val fabricModJson = resRoots.map { it.resolve("fabric.mod.json") }.firstOrNull { it.isRegularFile() }
+        var modId: String? = null
+        val mixins = mutableListOf<MixinDeclaration>()
+
+        if (fabricModJson != null) {
+            val obj = runCatching { Json.parseToJsonElement(fabricModJson.readText()).jsonObject }.getOrNull()
+            modId = obj?.get("id")?.jsonPrimitive?.content
+            val mixinArray = obj?.get("mixins") as? JsonArray
+            if (mixinArray != null) {
+                for (el in mixinArray) {
+                    val (cfgName, env) = when (el) {
+                        is JsonPrimitive -> el.content to "*"
+                        is JsonObject -> (el["config"]?.jsonPrimitive?.content ?: continue) to
+                            (el["environment"]?.jsonPrimitive?.content ?: "*")
+                        else -> continue
+                    }
+                    val cfgPath = resRoots.map { it.resolve(cfgName) }.firstOrNull { it.isRegularFile() }
+                    val cfgObj = cfgPath?.let { p -> runCatching { Json.parseToJsonElement(p.readText()).jsonObject }.getOrNull() }
+                    val pkg = cfgObj?.get("package")?.jsonPrimitive?.content
+                    val req = cfgObj?.get("required")?.jsonPrimitive?.booleanOrNull ?: true
+                    val common = (cfgObj?.get("mixins") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty()
+                    val client = (cfgObj?.get("client") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty()
+                    val server = (cfgObj?.get("server") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty()
+                    mixins.add(MixinDeclaration(cfgName, env, cfgPath, pkg, req, common, client, server))
+                }
+            }
+        }
+
+        return ProjectInfo(
+            root = root,
+            javaRoots = javaRoots,
+            resourceRoots = resRoots,
+            fabricModJson = fabricModJson,
+            modId = modId,
+            mappingMode = detectMappingMode(buildText),
+            mixinDeclarations = mixins,
+            properties = parseProperties(root),
+            buildGradleText = buildText,
+        )
+    }
+
+    fun isFabricProject(projectDir: Path): Boolean {
+        val root = projectDir.toAbsolutePath().normalize()
+        val hasBuild = root.resolve("build.gradle").isRegularFile() || root.resolve("build.gradle.kts").isRegularFile()
+        if (!hasBuild) return false
+        val info = inspect(root)
+        return info.fabricModJson != null || (info.buildGradleText?.contains("fabric-loom") == true)
+    }
+}

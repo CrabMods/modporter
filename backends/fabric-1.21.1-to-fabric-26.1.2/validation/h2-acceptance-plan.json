@@ -1,0 +1,987 @@
+{
+  "schema": "modporter.fabric-acceptance-plan.v2",
+  "route": "fabric-1.21.1-to-fabric-26.1.2",
+  "cases": [
+    {
+      "caseId": "threadtweak-native-1.21.1",
+      "inputKind": "native-1.21.1-upstream",
+      "targetModId": "threadtweak",
+      "sourceInventorySha256": "c9952889994dd8a7e560e102690233a57e5745e4f766d1470c7134632872ad23",
+      "expectedSourceProvenance": {
+        "schema": "modporter.source-provenance.v1",
+        "inputKind": "native-1.21.1-upstream",
+        "modId": "threadtweak",
+        "repo": "https://github.com/getchoo/threadtweak",
+        "branch": "feat/1.21.1",
+        "commit": "1e59a4767f85ae37801f8200c22b631780417515",
+        "version": "0.1.5+mc1.21.1",
+        "license": "MIT",
+        "gradleProperties": {
+          "org.gradle.jvmargs": "-Xmx1G",
+          "minecraft_version": "1.21.1",
+          "yarn_mappings": "1.21.1+build.3",
+          "loader_version": "0.16.2",
+          "fabric_version": "0.102.1+1.21.1",
+          "mod_version": "0.1.5",
+          "mod_id": "threadtweak",
+          "mod_desc": "Improve and tweak Minecraft CPU scheduling (again!)",
+          "maven_group": "com.github.getchoo",
+          "mod_menu_version": "11.0.1"
+        },
+        "fileCount": 26,
+        "sourceInventorySha256": "71a62436a3050e2cc8e86705143e2919440ba820bb98bbf87e775592e5a318d1"
+      },
+      "provenanceSha256": "1d6dd4a615011a41b769083abb4b4dd9e750c2707cfbd20b5ae486e2d9ef3061",
+      "previousHop": null,
+      "expectedCandidateProducerSha256": "a582a94d61257a3c61bf2176db7e67d353cdcedd155fbe678e0352c5e0832ea3",
+      "allowedTestedProducerSha256s": [
+        "a582a94d61257a3c61bf2176db7e67d353cdcedd155fbe678e0352c5e0832ea3",
+        "284bfc372327ecf797789454204ed4eb7a15cdd978e5e7b6a5a709e67846a5b9",
+        "aa68ad806b74a33d58bc373aed46c7d45b21e1ba6d6d3b2d7e22abaa89830971"
+      ],
+      "expectedConversionReportSha256": "c551e6221a09fb45cd2c471086f09a553ab74cc4b4c357678ffd637dc5057300",
+      "expectedPortedInventorySha256": "d8765e6cae3162aeda8a3576269269f6b568a0b29f4832a99c13c71185491252",
+      "expectedBuiltJarName": "threadtweak-fabric-0.1.5+mc26.1.2.jar",
+      "expectedBuiltJarPayload": "5939b5f37f0a7e3cf81fae6e67b293890a574a51b2eb4f51ca1cbb640fac0a7d",
+      "gametestEvidence": {
+        "applicable": false,
+        "reason": "No @GameTest or fabric-gametest entrypoint in source, ported tree, or built JAR"
+      },
+      "requiredLanes": [
+        {
+          "lane": "lane1-server",
+          "kind": "server",
+          "orderedModNames": [
+            "fabric-api-0.155.5+26.1.2.jar",
+            "threadtweak-fabric-0.1.5+mc26.1.2.jar"
+          ],
+          "orderedDependencyHashes": [
+            {
+              "name": "fabric-api-0.155.5+26.1.2.jar",
+              "sha256": "3cc16f548efd65e5adfd3e842f46ae927ee87cd01e702fad890c3975209395bd",
+              "payload": "3cc16f548efd65e5adfd3e842f46ae927ee87cd01e702fad890c3975209395bd"
+            }
+          ],
+          "environment": {
+            "serverJar": "fabric-server-26.1.2-0.19.5.jar",
+            "serverJarSha256": "c5a676f6883890daefdee932c965e47a6cd4ace0593f02d51766051845bd209c",
+            "levelType": "minecraft:normal",
+            "jvmFlags": [
+              "--enable-native-access=ALL-UNNAMED",
+              "--sun-misc-unsafe-memory-access=allow"
+            ]
+          },
+          "scenario": {
+            "kind": "server",
+            "requiredActions": [
+              "ThreadTweak config initialized"
+            ],
+            "restart": false
+          },
+          "requiredActions": [
+            "mod-loaded:threadtweak",
+            "server-done",
+            "server-stopped",
+            "ThreadTweak config initialized"
+          ],
+          "requireDimensionReceipt": false,
+          "requiredControl": {
+            "kind": "server",
+            "requireSameNonTargetMods": true,
+            "orderedModNames": [
+              "fabric-api-0.155.5+26.1.2.jar"
+            ],
+            "orderedModHashes": [
+              {
+                "name": "fabric-api-0.155.5+26.1.2.jar",
+                "sha256": "3cc16f548efd65e5adfd3e842f46ae927ee87cd01e702fad890c3975209395bd",
+                "payload": "3cc16f548efd65e5adfd3e842f46ae927ee87cd01e702fad890c3975209395bd"
+              }
+            ],
+            "environment": {
+              "serverJar": "fabric-server-26.1.2-0.19.5.jar",
+              "serverJarSha256": "c5a676f6883890daefdee932c965e47a6cd4ace0593f02d51766051845bd209c",
+              "levelType": "minecraft:normal",
+              "jvmFlags": [
+                "--enable-native-access=ALL-UNNAMED",
+                "--sun-misc-unsafe-memory-access=allow"
+              ]
+            }
+          }
+        },
+        {
+          "lane": "lane1b-server-restart",
+          "kind": "server",
+          "orderedModNames": [
+            "fabric-api-0.155.5+26.1.2.jar",
+            "threadtweak-fabric-0.1.5+mc26.1.2.jar"
+          ],
+          "orderedDependencyHashes": [
+            {
+              "name": "fabric-api-0.155.5+26.1.2.jar",
+              "sha256": "3cc16f548efd65e5adfd3e842f46ae927ee87cd01e702fad890c3975209395bd",
+              "payload": "3cc16f548efd65e5adfd3e842f46ae927ee87cd01e702fad890c3975209395bd"
+            }
+          ],
+          "environment": {
+            "serverJar": "fabric-server-26.1.2-0.19.5.jar",
+            "serverJarSha256": "c5a676f6883890daefdee932c965e47a6cd4ace0593f02d51766051845bd209c",
+            "levelType": "minecraft:normal",
+            "jvmFlags": [
+              "--enable-native-access=ALL-UNNAMED",
+              "--sun-misc-unsafe-memory-access=allow"
+            ]
+          },
+          "scenario": {
+            "kind": "server",
+            "requiredActions": [
+              "ThreadTweak config initialized"
+            ],
+            "restart": true
+          },
+          "requiredActions": [
+            "mod-loaded:threadtweak",
+            "server-done",
+            "server-stopped",
+            "ThreadTweak config initialized"
+          ],
+          "requireDimensionReceipt": false,
+          "requiredControl": {
+            "kind": "server",
+            "requireSameNonTargetMods": true,
+            "orderedModNames": [
+              "fabric-api-0.155.5+26.1.2.jar"
+            ],
+            "orderedModHashes": [
+              {
+                "name": "fabric-api-0.155.5+26.1.2.jar",
+                "sha256": "3cc16f548efd65e5adfd3e842f46ae927ee87cd01e702fad890c3975209395bd",
+                "payload": "3cc16f548efd65e5adfd3e842f46ae927ee87cd01e702fad890c3975209395bd"
+              }
+            ],
+            "environment": {
+              "serverJar": "fabric-server-26.1.2-0.19.5.jar",
+              "serverJarSha256": "c5a676f6883890daefdee932c965e47a6cd4ace0593f02d51766051845bd209c",
+              "levelType": "minecraft:normal",
+              "jvmFlags": [
+                "--enable-native-access=ALL-UNNAMED",
+                "--sun-misc-unsafe-memory-access=allow"
+              ]
+            }
+          }
+        },
+        {
+          "lane": "lane2a-core",
+          "kind": "client",
+          "orderedModNames": [
+            "fabric-api-0.155.5+26.1.2.jar",
+            "modmenu-18.0.2.jar",
+            "threadtweak-fabric-0.1.5+mc26.1.2.jar",
+            "h2-runtime-harness-v2-1.0.0.jar"
+          ],
+          "orderedDependencyHashes": [
+            {
+              "name": "fabric-api-0.155.5+26.1.2.jar",
+              "sha256": "3cc16f548efd65e5adfd3e842f46ae927ee87cd01e702fad890c3975209395bd",
+              "payload": "3cc16f548efd65e5adfd3e842f46ae927ee87cd01e702fad890c3975209395bd"
+            },
+            {
+              "name": "modmenu-18.0.2.jar",
+              "sha256": "87ab58f8907dad8346ecc4500a522d66dd4c907462df5bff23c60b07caca8c96",
+              "payload": "6d85e6920ed51693ac84d4aa2b352e6f8a9598cd845d0f010bc1aa1322fb7442"
+            },
+            {
+              "name": "h2-runtime-harness-v2-1.0.0.jar",
+              "sha256": "ab069e9860cefc3aedf3d01daa7d6504c7f266c71861aa5ca77af611cbef87d5",
+              "payload": "8afe9d7934b8433c7e3bf79b049274d767a8ab45fa4e240628706af51bbfb997"
+            }
+          ],
+          "environment": {
+            "mc": "26.1.2",
+            "loader": "0.19.5",
+            "dataVersion": 4790,
+            "assetIndex": "30",
+            "assetIndexSha256": "dd47490f2a39002fa77be7e1e200e5da21dc10a5a4740fd30e817f9880d67981",
+            "launchFlags": [
+              "--disableMultiplayer",
+              "--disableChat",
+              "--offlineDeveloperMode"
+            ],
+            "jvmFlags": [
+              "--enable-native-access=ALL-UNNAMED",
+              "--sun-misc-unsafe-memory-access=allow"
+            ]
+          },
+          "scenario": {
+            "kind": "client",
+            "requiredActions": [
+              "[ModPorterProbe] THREADTWEAK_CORE_OK",
+              "[ModPorterProbe] THREADTWEAK_MODMENU_OK"
+            ],
+            "mode": "core",
+            "reload": false,
+            "world": "threadtweak-verify-2612"
+          },
+          "requiredActions": [
+            "[ModPorterProbe] THREADTWEAK_CORE_OK",
+            "[ModPorterProbe] THREADTWEAK_MODMENU_OK",
+            "dimension-receipt-match"
+          ],
+          "requireDimensionReceipt": true,
+          "requiredControl": {
+            "kind": "client",
+            "requireSameNonTargetMods": false,
+            "orderedModNames": [
+              "fabric-api-0.155.5+26.1.2.jar",
+              "h2-runtime-harness-v2-1.0.0.jar"
+            ],
+            "orderedModHashes": [
+              {
+                "name": "fabric-api-0.155.5+26.1.2.jar",
+                "sha256": "3cc16f548efd65e5adfd3e842f46ae927ee87cd01e702fad890c3975209395bd",
+                "payload": "3cc16f548efd65e5adfd3e842f46ae927ee87cd01e702fad890c3975209395bd"
+              },
+              {
+                "name": "h2-runtime-harness-v2-1.0.0.jar",
+                "sha256": "ab069e9860cefc3aedf3d01daa7d6504c7f266c71861aa5ca77af611cbef87d5",
+                "payload": "8afe9d7934b8433c7e3bf79b049274d767a8ab45fa4e240628706af51bbfb997"
+              }
+            ],
+            "environment": {
+              "mc": "26.1.2",
+              "loader": "0.19.5",
+              "dataVersion": 4790,
+              "assetIndex": "30",
+              "assetIndexSha256": "dd47490f2a39002fa77be7e1e200e5da21dc10a5a4740fd30e817f9880d67981",
+              "launchFlags": [
+                "--disableMultiplayer",
+                "--disableChat",
+                "--offlineDeveloperMode"
+              ],
+              "jvmFlags": [
+                "--enable-native-access=ALL-UNNAMED",
+                "--sun-misc-unsafe-memory-access=allow"
+              ]
+            }
+          }
+        },
+        {
+          "lane": "lane2b-reload",
+          "kind": "client",
+          "orderedModNames": [
+            "fabric-api-0.155.5+26.1.2.jar",
+            "modmenu-18.0.2.jar",
+            "threadtweak-fabric-0.1.5+mc26.1.2.jar",
+            "h2-runtime-harness-v2-1.0.0.jar"
+          ],
+          "orderedDependencyHashes": [
+            {
+              "name": "fabric-api-0.155.5+26.1.2.jar",
+              "sha256": "3cc16f548efd65e5adfd3e842f46ae927ee87cd01e702fad890c3975209395bd",
+              "payload": "3cc16f548efd65e5adfd3e842f46ae927ee87cd01e702fad890c3975209395bd"
+            },
+            {
+              "name": "modmenu-18.0.2.jar",
+              "sha256": "87ab58f8907dad8346ecc4500a522d66dd4c907462df5bff23c60b07caca8c96",
+              "payload": "6d85e6920ed51693ac84d4aa2b352e6f8a9598cd845d0f010bc1aa1322fb7442"
+            },
+            {
+              "name": "h2-runtime-harness-v2-1.0.0.jar",
+              "sha256": "ab069e9860cefc3aedf3d01daa7d6504c7f266c71861aa5ca77af611cbef87d5",
+              "payload": "8afe9d7934b8433c7e3bf79b049274d767a8ab45fa4e240628706af51bbfb997"
+            }
+          ],
+          "environment": {
+            "mc": "26.1.2",
+            "loader": "0.19.5",
+            "dataVersion": 4790,
+            "assetIndex": "30",
+            "assetIndexSha256": "dd47490f2a39002fa77be7e1e200e5da21dc10a5a4740fd30e817f9880d67981",
+            "launchFlags": [
+              "--disableMultiplayer",
+              "--disableChat",
+              "--offlineDeveloperMode"
+            ],
+            "jvmFlags": [
+              "--enable-native-access=ALL-UNNAMED",
+              "--sun-misc-unsafe-memory-access=allow"
+            ]
+          },
+          "scenario": {
+            "kind": "client",
+            "requiredActions": [
+              "[ModPorterProbe] THREADTWEAK_CORE_OK",
+              "[ModPorterProbe] THREADTWEAK_MODMENU_OK"
+            ],
+            "mode": "core",
+            "reload": true,
+            "world": "threadtweak-verify-2612"
+          },
+          "requiredActions": [
+            "[ModPorterProbe] THREADTWEAK_CORE_OK",
+            "[ModPorterProbe] THREADTWEAK_MODMENU_OK"
+          ],
+          "requireDimensionReceipt": false,
+          "requiredControl": {
+            "kind": "client",
+            "requireSameNonTargetMods": false,
+            "orderedModNames": [
+              "fabric-api-0.155.5+26.1.2.jar",
+              "h2-runtime-harness-v2-1.0.0.jar"
+            ],
+            "orderedModHashes": [
+              {
+                "name": "fabric-api-0.155.5+26.1.2.jar",
+                "sha256": "3cc16f548efd65e5adfd3e842f46ae927ee87cd01e702fad890c3975209395bd",
+                "payload": "3cc16f548efd65e5adfd3e842f46ae927ee87cd01e702fad890c3975209395bd"
+              },
+              {
+                "name": "h2-runtime-harness-v2-1.0.0.jar",
+                "sha256": "ab069e9860cefc3aedf3d01daa7d6504c7f266c71861aa5ca77af611cbef87d5",
+                "payload": "8afe9d7934b8433c7e3bf79b049274d767a8ab45fa4e240628706af51bbfb997"
+              }
+            ],
+            "environment": {
+              "mc": "26.1.2",
+              "loader": "0.19.5",
+              "dataVersion": 4790,
+              "assetIndex": "30",
+              "assetIndexSha256": "dd47490f2a39002fa77be7e1e200e5da21dc10a5a4740fd30e817f9880d67981",
+              "launchFlags": [
+                "--disableMultiplayer",
+                "--disableChat",
+                "--offlineDeveloperMode"
+              ],
+              "jvmFlags": [
+                "--enable-native-access=ALL-UNNAMED",
+                "--sun-misc-unsafe-memory-access=allow"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "caseId": "appleskin-h1-chained",
+      "inputKind": "h1-chained-output",
+      "targetModId": "appleskin",
+      "sourceInventorySha256": "df1b970565a4b2b9605abbba7a0062d5e061c8842e4db1af2c07cad73ff59d14",
+      "expectedSourceProvenance": {
+        "modId": "appleskin",
+        "version": "2.5.2+mc1.21.1->26.1.2",
+        "sourceKind": "h1-chained-output",
+        "h1Producer": "a51f93a765f41b748beed967ef9309795041739877b5ed887fb199f9a29adc3a"
+      },
+      "provenanceSha256": null,
+      "previousHop": {
+        "route": "fabric-1.20.1-to-fabric-1.21.1",
+        "expectedProducerSha256": "a51f93a765f41b748beed967ef9309795041739877b5ed887fb199f9a29adc3a",
+        "expectedConversionReportSha256": "98316f255ba6d42f50ad41e5515250a2e79dc7284727333a6ac2f829b9c909d0",
+        "expectedPortedInventorySha256": "df1b970565a4b2b9605abbba7a0062d5e061c8842e4db1af2c07cad73ff59d14",
+        "expectedBuiltJarSha256": "23877c8ac4acd8fd6cd1f3437c657718fe9845169b96185604442902e418f8c6",
+        "expectedBuiltJarPayload": "7f2404ff18a8eee8bb7e6826783cb89cec56c6730667d3ef7ca6752308cbad92"
+      },
+      "expectedCandidateProducerSha256": "a582a94d61257a3c61bf2176db7e67d353cdcedd155fbe678e0352c5e0832ea3",
+      "allowedTestedProducerSha256s": [
+        "a582a94d61257a3c61bf2176db7e67d353cdcedd155fbe678e0352c5e0832ea3"
+      ],
+      "expectedConversionReportSha256": "4c0082ab15fa1b47babee9c53c7e672f65c7ac116866070a8c770429425b35bd",
+      "expectedPortedInventorySha256": "579a5e34b4e2fb521745e1491f26f886647ab70a9b3388a8b02f86705d0c996e",
+      "expectedBuiltJarName": "appleskin-fabric-mc26.1.2-2.5.2.jar",
+      "expectedBuiltJarPayload": "482de3b4e8c570785be977e608a91bb1a2639494df07bc369f0025fc4100a168",
+      "gametestEvidence": {
+        "applicable": false,
+        "reason": "No @GameTest or fabric-gametest entrypoint in source, ported tree, or built JAR"
+      },
+      "requiredLanes": [
+        {
+          "lane": "lane1-server",
+          "kind": "server",
+          "orderedModNames": [
+            "fabric-api-0.155.5+26.1.2.jar",
+            "appleskin-fabric-mc26.1.2-2.5.2.jar"
+          ],
+          "orderedDependencyHashes": [
+            {
+              "name": "fabric-api-0.155.5+26.1.2.jar",
+              "sha256": "3cc16f548efd65e5adfd3e842f46ae927ee87cd01e702fad890c3975209395bd",
+              "payload": "3cc16f548efd65e5adfd3e842f46ae927ee87cd01e702fad890c3975209395bd"
+            }
+          ],
+          "environment": {
+            "serverJar": "fabric-server-26.1.2-0.19.5.jar",
+            "serverJarSha256": "c5a676f6883890daefdee932c965e47a6cd4ace0593f02d51766051845bd209c",
+            "levelType": "minecraft:normal",
+            "jvmFlags": [
+              "--enable-native-access=ALL-UNNAMED",
+              "--sun-misc-unsafe-memory-access=allow"
+            ]
+          },
+          "scenario": {
+            "kind": "server",
+            "requiredActions": [],
+            "restart": false
+          },
+          "requiredActions": [
+            "mod-loaded:appleskin",
+            "server-done",
+            "server-stopped"
+          ],
+          "requireDimensionReceipt": false,
+          "requiredControl": {
+            "kind": "server",
+            "requireSameNonTargetMods": true,
+            "orderedModNames": [
+              "fabric-api-0.155.5+26.1.2.jar"
+            ],
+            "orderedModHashes": [
+              {
+                "name": "fabric-api-0.155.5+26.1.2.jar",
+                "sha256": "3cc16f548efd65e5adfd3e842f46ae927ee87cd01e702fad890c3975209395bd",
+                "payload": "3cc16f548efd65e5adfd3e842f46ae927ee87cd01e702fad890c3975209395bd"
+              }
+            ],
+            "environment": {
+              "serverJar": "fabric-server-26.1.2-0.19.5.jar",
+              "serverJarSha256": "c5a676f6883890daefdee932c965e47a6cd4ace0593f02d51766051845bd209c",
+              "levelType": "minecraft:normal",
+              "jvmFlags": [
+                "--enable-native-access=ALL-UNNAMED",
+                "--sun-misc-unsafe-memory-access=allow"
+              ]
+            }
+          }
+        },
+        {
+          "lane": "lane1b-server-restart",
+          "kind": "server",
+          "orderedModNames": [
+            "fabric-api-0.155.5+26.1.2.jar",
+            "appleskin-fabric-mc26.1.2-2.5.2.jar"
+          ],
+          "orderedDependencyHashes": [
+            {
+              "name": "fabric-api-0.155.5+26.1.2.jar",
+              "sha256": "3cc16f548efd65e5adfd3e842f46ae927ee87cd01e702fad890c3975209395bd",
+              "payload": "3cc16f548efd65e5adfd3e842f46ae927ee87cd01e702fad890c3975209395bd"
+            }
+          ],
+          "environment": {
+            "serverJar": "fabric-server-26.1.2-0.19.5.jar",
+            "serverJarSha256": "c5a676f6883890daefdee932c965e47a6cd4ace0593f02d51766051845bd209c",
+            "levelType": "minecraft:normal",
+            "jvmFlags": [
+              "--enable-native-access=ALL-UNNAMED",
+              "--sun-misc-unsafe-memory-access=allow"
+            ]
+          },
+          "scenario": {
+            "kind": "server",
+            "requiredActions": [],
+            "restart": true
+          },
+          "requiredActions": [
+            "mod-loaded:appleskin",
+            "server-done",
+            "server-stopped"
+          ],
+          "requireDimensionReceipt": false,
+          "requiredControl": {
+            "kind": "server",
+            "requireSameNonTargetMods": true,
+            "orderedModNames": [
+              "fabric-api-0.155.5+26.1.2.jar"
+            ],
+            "orderedModHashes": [
+              {
+                "name": "fabric-api-0.155.5+26.1.2.jar",
+                "sha256": "3cc16f548efd65e5adfd3e842f46ae927ee87cd01e702fad890c3975209395bd",
+                "payload": "3cc16f548efd65e5adfd3e842f46ae927ee87cd01e702fad890c3975209395bd"
+              }
+            ],
+            "environment": {
+              "serverJar": "fabric-server-26.1.2-0.19.5.jar",
+              "serverJarSha256": "c5a676f6883890daefdee932c965e47a6cd4ace0593f02d51766051845bd209c",
+              "levelType": "minecraft:normal",
+              "jvmFlags": [
+                "--enable-native-access=ALL-UNNAMED",
+                "--sun-misc-unsafe-memory-access=allow"
+              ]
+            }
+          }
+        },
+        {
+          "lane": "lane2a-core",
+          "kind": "client",
+          "orderedModNames": [
+            "fabric-api-0.155.5+26.1.2.jar",
+            "modmenu-18.0.2.jar",
+            "cloth-config-fabric-26.1.170.jar",
+            "appleskin-fabric-mc26.1.2-2.5.2.jar",
+            "h2-runtime-harness-v2-1.0.0.jar"
+          ],
+          "orderedDependencyHashes": [
+            {
+              "name": "fabric-api-0.155.5+26.1.2.jar",
+              "sha256": "3cc16f548efd65e5adfd3e842f46ae927ee87cd01e702fad890c3975209395bd",
+              "payload": "3cc16f548efd65e5adfd3e842f46ae927ee87cd01e702fad890c3975209395bd"
+            },
+            {
+              "name": "modmenu-18.0.2.jar",
+              "sha256": "87ab58f8907dad8346ecc4500a522d66dd4c907462df5bff23c60b07caca8c96",
+              "payload": "6d85e6920ed51693ac84d4aa2b352e6f8a9598cd845d0f010bc1aa1322fb7442"
+            },
+            {
+              "name": "cloth-config-fabric-26.1.170.jar",
+              "sha256": "4920397d03f9e5f7e7a9fcbc58df373c447bd05abdabb1421fcd18cc56508804",
+              "payload": "4d49d68563cf6b1310e92efa268967c8d86b21fa80a8b5069ac7b759982df530"
+            },
+            {
+              "name": "h2-runtime-harness-v2-1.0.0.jar",
+              "sha256": "ab069e9860cefc3aedf3d01daa7d6504c7f266c71861aa5ca77af611cbef87d5",
+              "payload": "8afe9d7934b8433c7e3bf79b049274d767a8ab45fa4e240628706af51bbfb997"
+            }
+          ],
+          "environment": {
+            "mc": "26.1.2",
+            "loader": "0.19.5",
+            "dataVersion": 4790,
+            "assetIndex": "30",
+            "assetIndexSha256": "dd47490f2a39002fa77be7e1e200e5da21dc10a5a4740fd30e817f9880d67981",
+            "launchFlags": [
+              "--disableMultiplayer",
+              "--disableChat",
+              "--offlineDeveloperMode"
+            ],
+            "jvmFlags": [
+              "--enable-native-access=ALL-UNNAMED",
+              "--sun-misc-unsafe-memory-access=allow"
+            ]
+          },
+          "scenario": {
+            "kind": "client",
+            "requiredActions": [
+              "[ModPorterProbe] S2C_SYNC_OK reload=false",
+              "[ModPorterProbe] HUD_RENDER_OK",
+              "[ModPorterProbe] ATLAS_SPRITE_OK",
+              "[ModPorterProbe] TOOLTIP_OK",
+              "[ModPorterProbe] DEBUG_HUD",
+              "[ModPorterProbe] MODMENU_CLOTH_OK"
+            ],
+            "mode": "core",
+            "reload": false,
+            "world": "appleskin-verify-2612"
+          },
+          "requiredActions": [
+            "[ModPorterProbe] S2C_SYNC_OK reload=false",
+            "[ModPorterProbe] HUD_RENDER_OK",
+            "[ModPorterProbe] ATLAS_SPRITE_OK",
+            "[ModPorterProbe] TOOLTIP_OK",
+            "[ModPorterProbe] DEBUG_HUD",
+            "[ModPorterProbe] MODMENU_CLOTH_OK",
+            "dimension-receipt-match"
+          ],
+          "requireDimensionReceipt": true,
+          "requiredControl": {
+            "kind": "client",
+            "requireSameNonTargetMods": false,
+            "orderedModNames": [
+              "fabric-api-0.155.5+26.1.2.jar",
+              "h2-runtime-harness-v2-1.0.0.jar"
+            ],
+            "orderedModHashes": [
+              {
+                "name": "fabric-api-0.155.5+26.1.2.jar",
+                "sha256": "3cc16f548efd65e5adfd3e842f46ae927ee87cd01e702fad890c3975209395bd",
+                "payload": "3cc16f548efd65e5adfd3e842f46ae927ee87cd01e702fad890c3975209395bd"
+              },
+              {
+                "name": "h2-runtime-harness-v2-1.0.0.jar",
+                "sha256": "ab069e9860cefc3aedf3d01daa7d6504c7f266c71861aa5ca77af611cbef87d5",
+                "payload": "8afe9d7934b8433c7e3bf79b049274d767a8ab45fa4e240628706af51bbfb997"
+              }
+            ],
+            "environment": {
+              "mc": "26.1.2",
+              "loader": "0.19.5",
+              "dataVersion": 4790,
+              "assetIndex": "30",
+              "assetIndexSha256": "dd47490f2a39002fa77be7e1e200e5da21dc10a5a4740fd30e817f9880d67981",
+              "launchFlags": [
+                "--disableMultiplayer",
+                "--disableChat",
+                "--offlineDeveloperMode"
+              ],
+              "jvmFlags": [
+                "--enable-native-access=ALL-UNNAMED",
+                "--sun-misc-unsafe-memory-access=allow"
+              ]
+            }
+          }
+        },
+        {
+          "lane": "lane2b-reload",
+          "kind": "client",
+          "orderedModNames": [
+            "fabric-api-0.155.5+26.1.2.jar",
+            "modmenu-18.0.2.jar",
+            "cloth-config-fabric-26.1.170.jar",
+            "appleskin-fabric-mc26.1.2-2.5.2.jar",
+            "h2-runtime-harness-v2-1.0.0.jar"
+          ],
+          "orderedDependencyHashes": [
+            {
+              "name": "fabric-api-0.155.5+26.1.2.jar",
+              "sha256": "3cc16f548efd65e5adfd3e842f46ae927ee87cd01e702fad890c3975209395bd",
+              "payload": "3cc16f548efd65e5adfd3e842f46ae927ee87cd01e702fad890c3975209395bd"
+            },
+            {
+              "name": "modmenu-18.0.2.jar",
+              "sha256": "87ab58f8907dad8346ecc4500a522d66dd4c907462df5bff23c60b07caca8c96",
+              "payload": "6d85e6920ed51693ac84d4aa2b352e6f8a9598cd845d0f010bc1aa1322fb7442"
+            },
+            {
+              "name": "cloth-config-fabric-26.1.170.jar",
+              "sha256": "4920397d03f9e5f7e7a9fcbc58df373c447bd05abdabb1421fcd18cc56508804",
+              "payload": "4d49d68563cf6b1310e92efa268967c8d86b21fa80a8b5069ac7b759982df530"
+            },
+            {
+              "name": "h2-runtime-harness-v2-1.0.0.jar",
+              "sha256": "ab069e9860cefc3aedf3d01daa7d6504c7f266c71861aa5ca77af611cbef87d5",
+              "payload": "8afe9d7934b8433c7e3bf79b049274d767a8ab45fa4e240628706af51bbfb997"
+            }
+          ],
+          "environment": {
+            "mc": "26.1.2",
+            "loader": "0.19.5",
+            "dataVersion": 4790,
+            "assetIndex": "30",
+            "assetIndexSha256": "dd47490f2a39002fa77be7e1e200e5da21dc10a5a4740fd30e817f9880d67981",
+            "launchFlags": [
+              "--disableMultiplayer",
+              "--disableChat",
+              "--offlineDeveloperMode"
+            ],
+            "jvmFlags": [
+              "--enable-native-access=ALL-UNNAMED",
+              "--sun-misc-unsafe-memory-access=allow"
+            ]
+          },
+          "scenario": {
+            "kind": "client",
+            "requiredActions": [
+              "[ModPorterProbe] S2C_SYNC_OK reload=true",
+              "[ModPorterProbe] HUD_RENDER_OK",
+              "[ModPorterProbe] TOOLTIP_OK",
+              "[ModPorterProbe] DEBUG_HUD",
+              "[ModPorterProbe] MODMENU_CLOTH_OK"
+            ],
+            "mode": "core",
+            "reload": true,
+            "world": "appleskin-verify-2612"
+          },
+          "requiredActions": [
+            "[ModPorterProbe] S2C_SYNC_OK reload=true",
+            "[ModPorterProbe] HUD_RENDER_OK",
+            "[ModPorterProbe] TOOLTIP_OK",
+            "[ModPorterProbe] DEBUG_HUD",
+            "[ModPorterProbe] MODMENU_CLOTH_OK"
+          ],
+          "requireDimensionReceipt": false,
+          "requiredControl": {
+            "kind": "client",
+            "requireSameNonTargetMods": false,
+            "orderedModNames": [
+              "fabric-api-0.155.5+26.1.2.jar",
+              "h2-runtime-harness-v2-1.0.0.jar"
+            ],
+            "orderedModHashes": [
+              {
+                "name": "fabric-api-0.155.5+26.1.2.jar",
+                "sha256": "3cc16f548efd65e5adfd3e842f46ae927ee87cd01e702fad890c3975209395bd",
+                "payload": "3cc16f548efd65e5adfd3e842f46ae927ee87cd01e702fad890c3975209395bd"
+              },
+              {
+                "name": "h2-runtime-harness-v2-1.0.0.jar",
+                "sha256": "ab069e9860cefc3aedf3d01daa7d6504c7f266c71861aa5ca77af611cbef87d5",
+                "payload": "8afe9d7934b8433c7e3bf79b049274d767a8ab45fa4e240628706af51bbfb997"
+              }
+            ],
+            "environment": {
+              "mc": "26.1.2",
+              "loader": "0.19.5",
+              "dataVersion": 4790,
+              "assetIndex": "30",
+              "assetIndexSha256": "dd47490f2a39002fa77be7e1e200e5da21dc10a5a4740fd30e817f9880d67981",
+              "launchFlags": [
+                "--disableMultiplayer",
+                "--disableChat",
+                "--offlineDeveloperMode"
+              ],
+              "jvmFlags": [
+                "--enable-native-access=ALL-UNNAMED",
+                "--sun-misc-unsafe-memory-access=allow"
+              ]
+            }
+          }
+        },
+        {
+          "lane": "lane3-jei",
+          "kind": "client",
+          "orderedModNames": [
+            "fabric-api-0.155.5+26.1.2.jar",
+            "jei-26.1.2-fabric-29.5.0.24.jar",
+            "appleskin-fabric-mc26.1.2-2.5.2.jar",
+            "h2-runtime-harness-v2-1.0.0.jar"
+          ],
+          "orderedDependencyHashes": [
+            {
+              "name": "fabric-api-0.155.5+26.1.2.jar",
+              "sha256": "3cc16f548efd65e5adfd3e842f46ae927ee87cd01e702fad890c3975209395bd",
+              "payload": "3cc16f548efd65e5adfd3e842f46ae927ee87cd01e702fad890c3975209395bd"
+            },
+            {
+              "name": "jei-26.1.2-fabric-29.5.0.24.jar",
+              "sha256": "21109ece0b5abff80637bdfafe06a14bafbdfc9587cbf687b1eea503cca17e32",
+              "payload": "b00db64b6836e7e6d5fb159bbdfe3bb7948663074e22a6da373fa9381eaf65f3"
+            },
+            {
+              "name": "h2-runtime-harness-v2-1.0.0.jar",
+              "sha256": "ab069e9860cefc3aedf3d01daa7d6504c7f266c71861aa5ca77af611cbef87d5",
+              "payload": "8afe9d7934b8433c7e3bf79b049274d767a8ab45fa4e240628706af51bbfb997"
+            }
+          ],
+          "environment": {
+            "mc": "26.1.2",
+            "loader": "0.19.5",
+            "dataVersion": 4790,
+            "assetIndex": "30",
+            "assetIndexSha256": "dd47490f2a39002fa77be7e1e200e5da21dc10a5a4740fd30e817f9880d67981",
+            "launchFlags": [
+              "--disableMultiplayer",
+              "--disableChat",
+              "--offlineDeveloperMode"
+            ],
+            "jvmFlags": [
+              "--enable-native-access=ALL-UNNAMED",
+              "--sun-misc-unsafe-memory-access=allow"
+            ]
+          },
+          "scenario": {
+            "kind": "client",
+            "requiredActions": [
+              "[ModPorterProbe] S2C_SYNC_OK reload=false",
+              "[ModPorterProbe] HUD_RENDER_OK",
+              "[ModPorterProbe] ATLAS_SPRITE_OK",
+              "[ModPorterProbe] TOOLTIP_OK",
+              "[ModPorterProbe] DEBUG_HUD",
+              "[ModPorterProbe] JEI_MIXIN_APPLIED_OK"
+            ],
+            "mode": "jei",
+            "reload": false,
+            "world": "appleskin-jei-2612"
+          },
+          "requiredActions": [
+            "[ModPorterProbe] S2C_SYNC_OK reload=false",
+            "[ModPorterProbe] HUD_RENDER_OK",
+            "[ModPorterProbe] ATLAS_SPRITE_OK",
+            "[ModPorterProbe] TOOLTIP_OK",
+            "[ModPorterProbe] DEBUG_HUD",
+            "[ModPorterProbe] JEI_MIXIN_APPLIED_OK"
+          ],
+          "requireDimensionReceipt": false,
+          "requiredControl": {
+            "kind": "client",
+            "requireSameNonTargetMods": true,
+            "orderedModNames": [
+              "fabric-api-0.155.5+26.1.2.jar",
+              "jei-26.1.2-fabric-29.5.0.24.jar",
+              "h2-runtime-harness-v2-1.0.0.jar"
+            ],
+            "orderedModHashes": [
+              {
+                "name": "fabric-api-0.155.5+26.1.2.jar",
+                "sha256": "3cc16f548efd65e5adfd3e842f46ae927ee87cd01e702fad890c3975209395bd",
+                "payload": "3cc16f548efd65e5adfd3e842f46ae927ee87cd01e702fad890c3975209395bd"
+              },
+              {
+                "name": "jei-26.1.2-fabric-29.5.0.24.jar",
+                "sha256": "21109ece0b5abff80637bdfafe06a14bafbdfc9587cbf687b1eea503cca17e32",
+                "payload": "b00db64b6836e7e6d5fb159bbdfe3bb7948663074e22a6da373fa9381eaf65f3"
+              },
+              {
+                "name": "h2-runtime-harness-v2-1.0.0.jar",
+                "sha256": "ab069e9860cefc3aedf3d01daa7d6504c7f266c71861aa5ca77af611cbef87d5",
+                "payload": "8afe9d7934b8433c7e3bf79b049274d767a8ab45fa4e240628706af51bbfb997"
+              }
+            ],
+            "environment": {
+              "mc": "26.1.2",
+              "loader": "0.19.5",
+              "dataVersion": 4790,
+              "assetIndex": "30",
+              "assetIndexSha256": "dd47490f2a39002fa77be7e1e200e5da21dc10a5a4740fd30e817f9880d67981",
+              "launchFlags": [
+                "--disableMultiplayer",
+                "--disableChat",
+                "--offlineDeveloperMode"
+              ],
+              "jvmFlags": [
+                "--enable-native-access=ALL-UNNAMED",
+                "--sun-misc-unsafe-memory-access=allow"
+              ]
+            }
+          }
+        },
+        {
+          "lane": "lane4-rei",
+          "kind": "client",
+          "orderedModNames": [
+            "fabric-api-0.155.5+26.1.2.jar",
+            "architectury-fabric-20.2.20.jar",
+            "cloth-config-fabric-26.1.170.jar",
+            "RoughlyEnoughItems-fabric-26.1.819.jar",
+            "appleskin-fabric-mc26.1.2-2.5.2.jar",
+            "h2-runtime-harness-v2-1.0.0.jar"
+          ],
+          "orderedDependencyHashes": [
+            {
+              "name": "fabric-api-0.155.5+26.1.2.jar",
+              "sha256": "3cc16f548efd65e5adfd3e842f46ae927ee87cd01e702fad890c3975209395bd",
+              "payload": "3cc16f548efd65e5adfd3e842f46ae927ee87cd01e702fad890c3975209395bd"
+            },
+            {
+              "name": "architectury-fabric-20.2.20.jar",
+              "sha256": "ec5229bf6e73f276fc4cef2125f61a6e018411b16bb3f2942269fec91b08a769",
+              "payload": "d7cc1913cb696dabf71948a11d72533e9398817984094d87fc69dabd81530881"
+            },
+            {
+              "name": "cloth-config-fabric-26.1.170.jar",
+              "sha256": "4920397d03f9e5f7e7a9fcbc58df373c447bd05abdabb1421fcd18cc56508804",
+              "payload": "4d49d68563cf6b1310e92efa268967c8d86b21fa80a8b5069ac7b759982df530"
+            },
+            {
+              "name": "RoughlyEnoughItems-fabric-26.1.819.jar",
+              "sha256": "45d8f488d3c295e97c88a0ad8d0167348f1e3453f22f274f9d7f7c7c97d799cc",
+              "payload": "e5f3b68af81c80ef8503baee69d72d2f8aa4421095165313c1bf186a9ea9a73c"
+            },
+            {
+              "name": "h2-runtime-harness-v2-1.0.0.jar",
+              "sha256": "ab069e9860cefc3aedf3d01daa7d6504c7f266c71861aa5ca77af611cbef87d5",
+              "payload": "8afe9d7934b8433c7e3bf79b049274d767a8ab45fa4e240628706af51bbfb997"
+            }
+          ],
+          "environment": {
+            "mc": "26.1.2",
+            "loader": "0.19.5",
+            "dataVersion": 4790,
+            "assetIndex": "30",
+            "assetIndexSha256": "dd47490f2a39002fa77be7e1e200e5da21dc10a5a4740fd30e817f9880d67981",
+            "launchFlags": [
+              "--disableMultiplayer",
+              "--disableChat",
+              "--offlineDeveloperMode"
+            ],
+            "jvmFlags": [
+              "--enable-native-access=ALL-UNNAMED",
+              "--sun-misc-unsafe-memory-access=allow"
+            ],
+            "stagedConfigs": [
+              {
+                "path": "config/roughlyenoughitems/config.json5",
+                "sourceSha256": "e7e31083916bcf9fc5bbb1669958b9ce09775a457a7f53cd120297185ac39b9f",
+                "sha256": "bd46a31ca8f480a77806f5500e36ba33fab829c7dd3b5c3bcde96c65367cbca2"
+              }
+            ]
+          },
+          "scenario": {
+            "kind": "client",
+            "requiredActions": [
+              "[ModPorterProbe] S2C_SYNC_OK reload=false",
+              "[ModPorterProbe] HUD_RENDER_OK",
+              "[ModPorterProbe] ATLAS_SPRITE_OK",
+              "[ModPorterProbe] TOOLTIP_OK",
+              "[ModPorterProbe] DEBUG_HUD",
+              "[ModPorterProbe] REI_ENTRYPOINT_OK",
+              "REIClientPlugin finished post-reload for END"
+            ],
+            "mode": "rei",
+            "reload": false,
+            "world": "appleskin-rei-2612"
+          },
+          "requiredActions": [
+            "[ModPorterProbe] S2C_SYNC_OK reload=false",
+            "[ModPorterProbe] HUD_RENDER_OK",
+            "[ModPorterProbe] ATLAS_SPRITE_OK",
+            "[ModPorterProbe] TOOLTIP_OK",
+            "[ModPorterProbe] DEBUG_HUD",
+            "[ModPorterProbe] REI_ENTRYPOINT_OK",
+            "REIClientPlugin finished post-reload for END"
+          ],
+          "requireDimensionReceipt": false,
+          "requiredControl": {
+            "kind": "client",
+            "requireSameNonTargetMods": true,
+            "orderedModNames": [
+              "fabric-api-0.155.5+26.1.2.jar",
+              "architectury-fabric-20.2.20.jar",
+              "cloth-config-fabric-26.1.170.jar",
+              "RoughlyEnoughItems-fabric-26.1.819.jar",
+              "h2-runtime-harness-v2-1.0.0.jar"
+            ],
+            "orderedModHashes": [
+              {
+                "name": "fabric-api-0.155.5+26.1.2.jar",
+                "sha256": "3cc16f548efd65e5adfd3e842f46ae927ee87cd01e702fad890c3975209395bd",
+                "payload": "3cc16f548efd65e5adfd3e842f46ae927ee87cd01e702fad890c3975209395bd"
+              },
+              {
+                "name": "architectury-fabric-20.2.20.jar",
+                "sha256": "ec5229bf6e73f276fc4cef2125f61a6e018411b16bb3f2942269fec91b08a769",
+                "payload": "d7cc1913cb696dabf71948a11d72533e9398817984094d87fc69dabd81530881"
+              },
+              {
+                "name": "cloth-config-fabric-26.1.170.jar",
+                "sha256": "4920397d03f9e5f7e7a9fcbc58df373c447bd05abdabb1421fcd18cc56508804",
+                "payload": "4d49d68563cf6b1310e92efa268967c8d86b21fa80a8b5069ac7b759982df530"
+              },
+              {
+                "name": "RoughlyEnoughItems-fabric-26.1.819.jar",
+                "sha256": "45d8f488d3c295e97c88a0ad8d0167348f1e3453f22f274f9d7f7c7c97d799cc",
+                "payload": "e5f3b68af81c80ef8503baee69d72d2f8aa4421095165313c1bf186a9ea9a73c"
+              },
+              {
+                "name": "h2-runtime-harness-v2-1.0.0.jar",
+                "sha256": "ab069e9860cefc3aedf3d01daa7d6504c7f266c71861aa5ca77af611cbef87d5",
+                "payload": "8afe9d7934b8433c7e3bf79b049274d767a8ab45fa4e240628706af51bbfb997"
+              }
+            ],
+            "environment": {
+              "mc": "26.1.2",
+              "loader": "0.19.5",
+              "dataVersion": 4790,
+              "assetIndex": "30",
+              "assetIndexSha256": "dd47490f2a39002fa77be7e1e200e5da21dc10a5a4740fd30e817f9880d67981",
+              "launchFlags": [
+                "--disableMultiplayer",
+                "--disableChat",
+                "--offlineDeveloperMode"
+              ],
+              "jvmFlags": [
+                "--enable-native-access=ALL-UNNAMED",
+                "--sun-misc-unsafe-memory-access=allow"
+              ],
+              "stagedConfigs": [
+                {
+                  "path": "config/roughlyenoughitems/config.json5",
+                  "sourceSha256": "e7e31083916bcf9fc5bbb1669958b9ce09775a457a7f53cd120297185ac39b9f",
+                  "sha256": "bd46a31ca8f480a77806f5500e36ba33fab829c7dd3b5c3bcde96c65367cbca2"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
