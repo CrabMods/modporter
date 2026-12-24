@@ -1,6 +1,6 @@
-# Synced by scripts/update_release_readme.py for ModPorter v0.5.10.
+# Synced by scripts/update_release_readme.py for ModPorter v0.5.11.
 # Zero-install cloud routes: forge@1.20.1 -> neoforge@1.21.1, neoforge@1.21.1 -> neoforge@26.1.2.
-# SDK-locked experimental routes (forge@1.7.10 -> forge@1.8.9, forge@1.8.9 -> forge@1.12.2, forge@1.12.2 -> forge@1.16.5, forge@1.16.5 -> forge@1.18.2, forge@1.19.2 -> forge@1.20.1) require prepared Forge development SDKs; see the SDK guides in README.md.
+# SDK-locked experimental routes (forge@1.7.10 -> forge@1.8.9, forge@1.8.9 -> forge@1.12.2, forge@1.12.2 -> forge@1.16.5, forge@1.16.5 -> forge@1.18.2, forge@1.18.2 -> forge@1.19.2, forge@1.19.2 -> forge@1.20.1) require prepared Forge development SDKs; see the SDK guides in README.md.
 name: ModPorter Source Migration
 
 on:
@@ -51,14 +51,14 @@ jobs:
         if: inputs.target_route == 'neoforge@26.1.2'
         run: echo "MODPORTER_JAVA_25_HOME=${JAVA_HOME}" >> "$GITHUB_ENV"
 
-      - name: Download and verify ModPorter v0.5.10
+      - name: Download and verify ModPorter v0.5.11
         run: |
           cd "$RUNNER_TEMP"
-          curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.10/modporter-0.5.10-components.zip &&
-          curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.10/modporter-0.5.10-components.zip.sha256 &&
-          sha256sum -c modporter-0.5.10-components.zip.sha256 &&
+          curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.11/modporter-0.5.11-components.zip &&
+          curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.11/modporter-0.5.11-components.zip.sha256 &&
+          sha256sum -c modporter-0.5.11-components.zip.sha256 &&
           test ! -e ./modporter-cli &&
-          unzip -q modporter-0.5.10-components.zip -d ./modporter-cli &&
+          unzip -q modporter-0.5.11-components.zip -d ./modporter-cli &&
           ./modporter-cli/modporter routes
 
       - name: Inspect and port mod source
