@@ -13,14 +13,18 @@ import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.ArrayInitializerExpr
 import com.github.javaparser.ast.expr.BinaryExpr
+import com.github.javaparser.ast.expr.BooleanLiteralExpr
 import com.github.javaparser.ast.expr.CastExpr
 import com.github.javaparser.ast.expr.ClassExpr
 import com.github.javaparser.ast.expr.ConditionalExpr
+import com.github.javaparser.ast.expr.DoubleLiteralExpr
 import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.InstanceOfExpr
+import com.github.javaparser.ast.expr.IntegerLiteralExpr
 import com.github.javaparser.ast.expr.LambdaExpr
+import com.github.javaparser.ast.expr.LongLiteralExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.NormalAnnotationExpr
@@ -393,8 +397,15 @@ internal class Fabric1201To1192AstResolver(
         }
     }
 
+    fun hasDeclaredVariable(anchor: Node, varName: String): Boolean =
+        findDeclaredVariableType(anchor, varName) != null
+
     fun resolveExprType(expr: Expression): String? {
         when (expr) {
+            is DoubleLiteralExpr -> return if (expr.value.endsWith("f", ignoreCase = true)) "float" else "double"
+            is IntegerLiteralExpr -> return "int"
+            is LongLiteralExpr -> return "long"
+            is BooleanLiteralExpr -> return "boolean"
             is EnclosedExpr -> return resolveExprType(expr.inner)
             is CastExpr -> return resolveTypeFqn(expr.type)
             is ObjectCreationExpr -> return resolveTypeFqn(expr.type)
@@ -898,6 +909,9 @@ internal class Fabric1201To1192AstResolver(
             "net.minecraft.entity.LivingEntity" to setOf("net.minecraft.entity.Entity"),
             "net.minecraft.client.world.ClientWorld" to setOf("net.minecraft.world.World"),
             "net.minecraft.server.world.ServerWorld" to setOf("net.minecraft.world.World"),
+            "net.minecraft.block.BlockState" to setOf("net.minecraft.block.AbstractBlock.AbstractBlockState"),
+            "net.minecraft.block.Block" to setOf("net.minecraft.block.AbstractBlock"),
+            "net.minecraft.item.ItemPlacementContext" to setOf("net.minecraft.item.ItemUsageContext"),
             "net.minecraft.text.MutableText" to setOf("net.minecraft.text.Text"),
             "net.minecraft.text.Text" to setOf("net.minecraft.text.StringVisitable"),
             "net.fabricmc.fabric.api.object.builder.v1.block.FabricBlockSettings" to setOf("net.minecraft.block.AbstractBlock.Settings"),

@@ -279,4 +279,174 @@ class Fabric1201To1192MigrationTest {
         assertEquals(Fabric1201To1192MappingTable.MemberLookup.Renamed("oldF"), table.lookupField("net.minecraft.NewCls", "newF"))
         assertEquals(Fabric1201To1192MappingTable.MemberLookup.Renamed("oldM"), table.lookupMethod("net.minecraft.NewCls", "newM", 1))
     }
+
+    @Test
+    fun `backports verified M2 API inverses registry key exceptions static imports weather mcfunction and fabric mod json bounds`() {
+        val proj = tempDir.resolve("m2-rules-1201-to-1192")
+        writeProject(
+            proj,
+            mapOf(
+                "com/synth/demo1201/M2ApiDemo.java" to """
+                    package com.synth.demo1201;
+                    import static net.minecraft.registry.Registries.REGISTRIES;
+                    import static net.minecraft.registry.RegistryKeys.STATUS_EFFECT;
+                    import net.minecraft.block.Block;
+                    import net.minecraft.block.BlockState;
+                    import net.minecraft.client.render.model.json.ModelTransformationMode;
+                    import net.minecraft.enchantment.Enchantment;
+                    import net.minecraft.entity.LivingEntity;
+                    import net.minecraft.item.ItemPlacementContext;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.loot.LootManager;
+                    import net.minecraft.network.packet.s2c.play.EntitySpawnS2CPacket;
+                    import net.minecraft.network.packet.s2c.play.PositionFlag;
+                    import net.minecraft.predicate.entity.EntityPredicate;
+                    import net.minecraft.predicate.entity.LootContextPredicate;
+                    import net.minecraft.registry.RegistryKeys;
+                    import net.minecraft.server.network.ServerPlayNetworkHandler;
+                    import net.minecraft.server.network.ServerPlayerEntity;
+                    import net.minecraft.util.Identifier;
+                    import net.minecraft.util.math.BlockPos;
+                    import net.minecraft.util.math.MathHelper;
+                    import net.minecraft.world.BlockView;
+                    public class M2ApiDemo extends Block {
+                        public M2ApiDemo(Settings settings) { super(settings); }
+                        @Override
+                        public boolean isTransparent(BlockState state, BlockView world, BlockPos pos) {
+                            return state.isLiquid() || state.isReplaceable() || state.isTransparent(world, pos);
+                        }
+                        public Object check(
+                            ServerPlayerEntity player,
+                            LivingEntity living,
+                            ItemStack stack,
+                            ItemPlacementContext ctx,
+                            EntitySpawnS2CPacket pkt,
+                            ServerPlayNetworkHandler net,
+                            LootManager loot,
+                            Enchantment ench,
+                            EntityPredicate pred
+                        ) {
+                            LootContextPredicate lp = EntityPredicate.asLootContextPredicate(pred);
+                            float inv = MathHelper.inverseSqrt(4.0f);
+                            double invD = MathHelper.inverseSqrt(4.0);
+                            return "" + REGISTRIES + STATUS_EFFECT + RegistryKeys.SCREEN_HANDLER +
+                                RegistryKeys.PROCESSOR_LIST + RegistryKeys.TEMPLATE_POOL + RegistryKeys.NOISE_PARAMETERS +
+                                player.getServerWorld() + living.getProjectileType(stack) +
+                                ctx.getHorizontalPlayerFacing() + pkt.getEntityType() + pkt.entityType +
+                                net.getConnectionAddress() + loot.getLootTable(new Identifier("a", "b")) +
+                                ench.target + lp + LootContextPredicate.EMPTY + inv + invD +
+                                ModelTransformationMode.GUI + PositionFlag.X;
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        proj.resolve("settings.gradle").writeText(
+            "pluginManagement { plugins { id 'fabric-loom' version '1.7.4' } }\nrootProject.name = 'm2demo'\n"
+        )
+        proj.resolve("gradle.properties").writeText(
+            "minecraft_version=1.20.1\nyarn_mappings=1.20.1+build.10\nloader_version=0.16.10\nfabric_version=0.92.6+1.20.1\nmodmenu_version=7.2.2\n"
+        )
+        proj.resolve("src/main/resources/fabric.mod.json").writeText(
+            """
+            {
+              "schemaVersion": 1,
+              "id": "demo1201",
+              "version": "1.0.0",
+              "depends": {
+                "fabricloader": ">=0.16.10",
+                "fabric-api": ">=0.83.0+1.20.1",
+                "minecraft": "~1.20.1",
+                "java": ">=17"
+              }
+            }
+            """.trimIndent() + "\n"
+        )
+        val fn = proj.resolve("src/main/resources/data/demo1201/functions/storm.mcfunction")
+        Files.createDirectories(fn.parent)
+        fn.writeText("weather rain 120s\n")
+
+        // modmenu_version is NOT referenced in build.gradle -> should NOT cause false refusal!
+        val sdkCtx = Fabric1201To1192SdkContext(
+            sdkPair = null,
+            targetModsOverride = mapOf(
+                "fabricloader" to Fabric1201To1192SdkContext.ModInfo("fabricloader", "0.16.10", proj.resolve("loader.jar")),
+                "fabric-api" to Fabric1201To1192SdkContext.ModInfo("fabric-api", "0.77.0+1.19.2", proj.resolve("fapi.jar")),
+            ),
+        )
+        assertEquals(0, Fabric1201To1192GradleBuildPass(sdkCtx).apply(proj).errorCount)
+        assertEquals(0, Fabric1201To1192TypedApiPass(sdkCtx).apply(proj).errorCount)
+        assertEquals(0, Fabric1201To1192ValidationPass(sdkCtx).apply(proj).errorCount)
+
+        assertTrue(proj.resolve("settings.gradle").readText().contains("1.8.13"))
+        assertTrue(proj.resolve("src/main/resources/fabric.mod.json").readText().contains("\">=0.77.0\""))
+        assertEquals("weather rain 120\n", fn.readText())
+
+        val out = proj.resolve("src/main/java/com/synth/demo1201/M2ApiDemo.java").readText()
+        assertTrue(out.contains("import static net.minecraft.util.registry.Registry.REGISTRIES;"), out)
+        assertTrue(out.contains("import static net.minecraft.util.registry.Registry.MOB_EFFECT_KEY;"), out)
+        assertTrue(out.contains("MOB_EFFECT_KEY"), out)
+        assertTrue(out.contains("Registry.MENU_KEY"), out)
+        assertTrue(out.contains("Registry.STRUCTURE_PROCESSOR_LIST_KEY"), out)
+        assertTrue(out.contains("Registry.STRUCTURE_POOL_KEY"), out)
+        assertTrue(out.contains("Registry.NOISE_KEY"), out)
+        assertTrue(out.contains("public boolean isTranslucent(BlockState state, BlockView world, BlockPos pos)"), out)
+        assertTrue(out.contains("state.getMaterial().isLiquid()"), out)
+        assertTrue(out.contains("state.getMaterial().isReplaceable()"), out)
+        assertTrue(out.contains("state.isTranslucent(world, pos)"), out)
+        assertTrue(out.contains("player.getWorld()"), out)
+        assertTrue(out.contains("living.getArrowType(stack)"), out)
+        assertTrue(out.contains("ctx.getPlayerFacing()"), out)
+        assertTrue(out.contains("pkt.getEntityTypeId()"), out)
+        assertTrue(out.contains("pkt.entityTypeId"), out)
+        assertTrue(out.contains("net.connection.getAddress()"), out)
+        assertTrue(out.contains("loot.getTable(new Identifier(\"a\", \"b\"))"), out)
+        assertTrue(out.contains("ench.type"), out)
+        assertTrue(out.contains("EntityPredicate.Extended.ofLegacy(pred)"), out)
+        assertTrue(out.contains("MathHelper.fastInverseSqrt(4.0f)"), out)
+        assertTrue(out.contains("MathHelper.inverseSqrt(4.0)"), out)
+        assertTrue(out.contains("import net.minecraft.client.render.model.json.ModelTransformation.Mode;"), out)
+        assertTrue(out.contains("import net.minecraft.network.packet.s2c.play.PlayerPositionLookS2CPacket.Flag;"), out)
+    }
+
+    @Test
+    fun `refuses 1_20_1-only RegistryKeys static imports and missing target Fabric API classes`() {
+        val proj = tempDir.resolve("bad-m2-refusals")
+        writeProject(
+            proj,
+            mapOf(
+                "com/synth/demo1201/BadStatic.java" to """
+                    package com.synth.demo1201;
+                    import static net.minecraft.registry.Registries.ITEM_GROUP;
+                    import static net.minecraft.registry.RegistryKeys.DAMAGE_TYPE;
+                    import net.fabricmc.fabric.api.recipe.v1.ingredient.CustomIngredient;
+                    public class BadStatic {
+                        public Object f() { return "" + ITEM_GROUP + DAMAGE_TYPE + CustomIngredient.class; }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val table = Fabric1201To1192MappingTable(
+            yarn1201To1192Class = emptyMap(),
+            ambiguousClasses = emptySet(),
+            yarn1201To1192Field = emptyMap(),
+            unchangedFields = emptySet(),
+            ambiguousFields = emptySet(),
+            yarn1201To1192Method = emptyMap(),
+            unchangedMethods = emptySet(),
+            ambiguousMethods = emptySet(),
+            sourceHierarchy = emptyMap(),
+            sourceFieldTypes = emptyMap(),
+            sourceMethodReturnTypes = emptyMap(),
+            sourceMinecraftClasses = emptySet(),
+            targetClasses = setOf("net.minecraft.util.registry.Registry"),
+        )
+        val ctx = Fabric1201To1192SdkContext(null, mappingTableOverride = table)
+        val apiRes = Fabric1201To1192TypedApiPass(ctx).apply(proj)
+        assertTrue(apiRes.refusals.any { it.reason.contains("Registries.ITEM_GROUP") }, "${apiRes.refusals}")
+        assertTrue(apiRes.refusals.any { it.reason.contains("RegistryKeys.DAMAGE_TYPE") }, "${apiRes.refusals}")
+        val valRes = Fabric1201To1192ValidationPass(ctx).apply(proj)
+        assertTrue(valRes.refusals.any { it.ruleId == "fabric.b1201.validate-target-sdk-types" && it.reason.contains("CustomIngredient") }, "${valRes.refusals}")
+        assertTrue(valRes.refusals.any { it.ruleId == "fabric.b1201.validate-no-1201-only-apis" && it.reason.contains("static import") }, "${valRes.refusals}")
+    }
 }

@@ -38,6 +38,8 @@ internal object Fabric1201To1192ProjectLayout {
         val properties: Map<String, String>,
         val buildGradlePath: Path?,
         val buildGradleText: String?,
+        val settingsGradlePath: Path?,
+        val settingsGradleText: String?,
         val isKotlinDsl: Boolean,
         val mappingMode: MappingMode,
     ) {
@@ -81,6 +83,14 @@ internal object Fabric1201To1192ProjectLayout {
         }
         val isKotlinDsl = buildFile != null && buildFile.fileName.toString().endsWith(".kts")
         val buildText = buildFile?.readText()
+        val groovySettings = root.resolve("settings.gradle")
+        val kotlinSettings = root.resolve("settings.gradle.kts")
+        val settingsFile = when {
+            groovySettings.isRegularFile() -> groovySettings
+            kotlinSettings.isRegularFile() -> kotlinSettings
+            else -> null
+        }
+        val settingsText = settingsFile?.readText()
 
         val javaRels = linkedSetOf("src/main/java")
         val resRels = linkedSetOf("src/main/resources")
@@ -142,7 +152,7 @@ internal object Fabric1201To1192ProjectLayout {
                 }
             }
         }
-        return ProjectInfo(root, javaRoots, resRoots, fmj, modId, mixins, parseProperties(root), buildFile, buildText, isKotlinDsl, mappingMode)
+        return ProjectInfo(root, javaRoots, resRoots, fmj, modId, mixins, parseProperties(root), buildFile, buildText, settingsFile, settingsText, isKotlinDsl, mappingMode)
     }
 
     fun isFabricProject(projectDir: Path): Boolean {

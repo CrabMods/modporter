@@ -4,6 +4,8 @@ import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.NodeList
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.expr.AnnotationExpr
@@ -12,8 +14,12 @@ import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.NormalAnnotationExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
+import com.github.javaparser.ast.expr.SuperExpr
+import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.stmt.ReturnStmt
@@ -56,12 +62,17 @@ internal class Fabric1201To1192TypedApiPass(
         "fabric.b1201.sound-event-of",
         "fabric.b1201.blockpos-of-floored",
         "fabric.b1201.command-feedback-supplier",
+        "fabric.b1201.blockstate-material-predicates",
+        "fabric.b1201.entity-and-block-api",
+        "fabric.b1201.advancement-predicate",
         "fabric.b1201.yarn-member-rename",
         "fabric.b1201.refuse-unsupported-1201-feature",
     )
 
     companion object {
+        /** Verified directly against `javap net.minecraft.util.registry.Registry` in minecraft-1.19.2-yarn.jar. */
         private val SUPPORTED_1192_REGISTRY_FIELDS = setOf(
+            "REGISTRIES",
             "SOUND_EVENT", "FLUID", "STATUS_EFFECT", "BLOCK", "ENCHANTMENT", "ENTITY_TYPE",
             "ITEM", "POTION", "PARTICLE_TYPE", "BLOCK_ENTITY_TYPE", "PAINTING_VARIANT",
             "CUSTOM_STAT", "CHUNK_STATUS", "RULE_TEST", "POS_RULE_TEST", "SCREEN_HANDLER",
@@ -79,49 +90,97 @@ internal class Fabric1201To1192TypedApiPass(
             "STRUCTURE_POOL_ELEMENT", "CAT_VARIANT", "FROG_VARIANT", "BANNER_PATTERN", "INSTRUMENT",
         )
 
+        /** Verified 1-to-1 join of `RegistryKeys` (1.20.1) -> `Registry.*_KEY` (1.19.2) via javap. */
         private val SUPPORTED_1192_REGISTRY_KEY_FIELDS = mapOf(
-            "SOUND_EVENT" to "SOUND_EVENT_KEY",
-            "FLUID" to "FLUID_KEY",
-            "STATUS_EFFECT" to "STATUS_EFFECT_KEY",
-            "BLOCK" to "BLOCK_KEY",
-            "ENCHANTMENT" to "ENCHANTMENT_KEY",
-            "ENTITY_TYPE" to "ENTITY_TYPE_KEY",
-            "ITEM" to "ITEM_KEY",
-            "POTION" to "POTION_KEY",
-            "PARTICLE_TYPE" to "PARTICLE_TYPE_KEY",
-            "BLOCK_ENTITY_TYPE" to "BLOCK_ENTITY_TYPE_KEY",
-            "PAINTING_VARIANT" to "PAINTING_VARIANT_KEY",
-            "CUSTOM_STAT" to "CUSTOM_STAT_KEY",
-            "CHUNK_STATUS" to "CHUNK_STATUS_KEY",
-            "RULE_TEST" to "RULE_TEST_KEY",
-            "POS_RULE_TEST" to "POS_RULE_TEST_KEY",
-            "SCREEN_HANDLER" to "SCREEN_HANDLER_KEY",
-            "RECIPE_TYPE" to "RECIPE_TYPE_KEY",
-            "RECIPE_SERIALIZER" to "RECIPE_SERIALIZER_KEY",
-            "ATTRIBUTE" to "ATTRIBUTE_KEY",
-            "GAME_EVENT" to "GAME_EVENT_KEY",
-            "POSITION_SOURCE_TYPE" to "POSITION_SOURCE_TYPE_KEY",
-            "STAT_TYPE" to "STAT_TYPE_KEY",
-            "VILLAGER_TYPE" to "VILLAGER_TYPE_KEY",
-            "VILLAGER_PROFESSION" to "VILLAGER_PROFESSION_KEY",
-            "POINT_OF_INTEREST_TYPE" to "POINT_OF_INTEREST_TYPE_KEY",
-            "MEMORY_MODULE_TYPE" to "MEMORY_MODULE_TYPE_KEY",
-            "SENSOR_TYPE" to "SENSOR_TYPE_KEY",
-            "SCHEDULE" to "SCHEDULE_KEY",
             "ACTIVITY" to "ACTIVITY_KEY",
+            "ATTRIBUTE" to "ATTRIBUTE_KEY",
+            "BANNER_PATTERN" to "BANNER_PATTERN_KEY",
             "BIOME" to "BIOME_KEY",
-            "WORLD" to "WORLD_KEY",
+            "BIOME_SOURCE" to "BIOME_SOURCE_KEY",
+            "BLOCK" to "BLOCK_KEY",
+            "BLOCK_ENTITY_TYPE" to "BLOCK_ENTITY_TYPE_KEY",
+            "BLOCK_PREDICATE_TYPE" to "BLOCK_PREDICATE_TYPE_KEY",
+            "BLOCK_STATE_PROVIDER_TYPE" to "BLOCK_STATE_PROVIDER_TYPE_KEY",
+            "CARVER" to "CARVER_KEY",
+            "CAT_VARIANT" to "CAT_VARIANT_KEY",
+            "CHUNK_GENERATOR" to "CHUNK_GENERATOR_KEY",
+            "CHUNK_GENERATOR_SETTINGS" to "CHUNK_GENERATOR_SETTINGS_KEY",
+            "CHUNK_STATUS" to "CHUNK_STATUS_KEY",
+            "COMMAND_ARGUMENT_TYPE" to "COMMAND_ARGUMENT_TYPE_KEY",
+            "CONFIGURED_CARVER" to "CONFIGURED_CARVER_KEY",
+            "CONFIGURED_FEATURE" to "CONFIGURED_FEATURE_KEY",
+            "CUSTOM_STAT" to "CUSTOM_STAT_KEY",
+            "DENSITY_FUNCTION" to "DENSITY_FUNCTION_KEY",
+            "DENSITY_FUNCTION_TYPE" to "DENSITY_FUNCTION_TYPE_KEY",
             "DIMENSION" to "DIMENSION_KEY",
             "DIMENSION_TYPE" to "DIMENSION_TYPE_KEY",
-            "STRUCTURE" to "STRUCTURE_KEY",
-            "STRUCTURE_SET" to "STRUCTURE_SET_KEY",
-            "TEMPLATE_POOL" to "STRUCTURE_POOL_KEY",
-            "CONFIGURED_FEATURE" to "CONFIGURED_FEATURE_KEY",
-            "PLACED_FEATURE" to "PLACED_FEATURE_KEY",
-            "BANNER_PATTERN" to "BANNER_PATTERN_KEY",
-            "INSTRUMENT" to "INSTRUMENT_KEY",
-            "CAT_VARIANT" to "CAT_VARIANT_KEY",
+            "ENCHANTMENT" to "ENCHANTMENT_KEY",
+            "ENTITY_TYPE" to "ENTITY_TYPE_KEY",
+            "FEATURE" to "FEATURE_KEY",
+            "FEATURE_SIZE_TYPE" to "FEATURE_SIZE_TYPE_KEY",
+            "FLAT_LEVEL_GENERATOR_PRESET" to "FLAT_LEVEL_GENERATOR_PRESET_KEY",
+            "FLOAT_PROVIDER_TYPE" to "FLOAT_PROVIDER_TYPE_KEY",
+            "FLUID" to "FLUID_KEY",
+            "FOLIAGE_PLACER_TYPE" to "FOLIAGE_PLACER_TYPE_KEY",
             "FROG_VARIANT" to "FROG_VARIANT_KEY",
+            "GAME_EVENT" to "GAME_EVENT_KEY",
+            "HEIGHT_PROVIDER_TYPE" to "HEIGHT_PROVIDER_TYPE_KEY",
+            "INSTRUMENT" to "INSTRUMENT_KEY",
+            "INT_PROVIDER_TYPE" to "INT_PROVIDER_TYPE_KEY",
+            "ITEM" to "ITEM_KEY",
+            "LOOT_CONDITION_TYPE" to "LOOT_CONDITION_TYPE_KEY",
+            "LOOT_FUNCTION_TYPE" to "LOOT_FUNCTION_TYPE_KEY",
+            "LOOT_NBT_PROVIDER_TYPE" to "LOOT_NBT_PROVIDER_TYPE_KEY",
+            "LOOT_NUMBER_PROVIDER_TYPE" to "LOOT_NUMBER_PROVIDER_TYPE_KEY",
+            "LOOT_POOL_ENTRY_TYPE" to "LOOT_POOL_ENTRY_TYPE_KEY",
+            "LOOT_SCORE_PROVIDER_TYPE" to "LOOT_SCORE_PROVIDER_TYPE_KEY",
+            "MATERIAL_CONDITION" to "MATERIAL_CONDITION_KEY",
+            "MATERIAL_RULE" to "MATERIAL_RULE_KEY",
+            "MEMORY_MODULE_TYPE" to "MEMORY_MODULE_TYPE_KEY",
+            "MESSAGE_TYPE" to "MESSAGE_TYPE_KEY",
+            "NOISE_PARAMETERS" to "NOISE_KEY",
+            "PAINTING_VARIANT" to "PAINTING_VARIANT_KEY",
+            "PARTICLE_TYPE" to "PARTICLE_TYPE_KEY",
+            "PLACED_FEATURE" to "PLACED_FEATURE_KEY",
+            "PLACEMENT_MODIFIER_TYPE" to "PLACEMENT_MODIFIER_TYPE_KEY",
+            "POINT_OF_INTEREST_TYPE" to "POINT_OF_INTEREST_TYPE_KEY",
+            "POSITION_SOURCE_TYPE" to "POSITION_SOURCE_TYPE_KEY",
+            "POS_RULE_TEST" to "POS_RULE_TEST_KEY",
+            "POTION" to "POTION_KEY",
+            "PROCESSOR_LIST" to "STRUCTURE_PROCESSOR_LIST_KEY",
+            "RECIPE_SERIALIZER" to "RECIPE_SERIALIZER_KEY",
+            "RECIPE_TYPE" to "RECIPE_TYPE_KEY",
+            "ROOT_PLACER_TYPE" to "ROOT_PLACER_TYPE_KEY",
+            "RULE_TEST" to "RULE_TEST_KEY",
+            "SCHEDULE" to "SCHEDULE_KEY",
+            "SCREEN_HANDLER" to "MENU_KEY",
+            "SENSOR_TYPE" to "SENSOR_TYPE_KEY",
+            "SOUND_EVENT" to "SOUND_EVENT_KEY",
+            "STAT_TYPE" to "STAT_TYPE_KEY",
+            "STATUS_EFFECT" to "MOB_EFFECT_KEY",
+            "STRUCTURE" to "STRUCTURE_KEY",
+            "STRUCTURE_PIECE" to "STRUCTURE_PIECE_KEY",
+            "STRUCTURE_PLACEMENT" to "STRUCTURE_PLACEMENT_KEY",
+            "STRUCTURE_POOL_ELEMENT" to "STRUCTURE_POOL_ELEMENT_KEY",
+            "STRUCTURE_PROCESSOR" to "STRUCTURE_PROCESSOR_KEY",
+            "STRUCTURE_SET" to "STRUCTURE_SET_KEY",
+            "STRUCTURE_TYPE" to "STRUCTURE_TYPE_KEY",
+            "TEMPLATE_POOL" to "STRUCTURE_POOL_KEY",
+            "TREE_DECORATOR_TYPE" to "TREE_DECORATOR_TYPE_KEY",
+            "TRUNK_PLACER_TYPE" to "TRUNK_PLACER_TYPE_KEY",
+            "VILLAGER_PROFESSION" to "VILLAGER_PROFESSION_KEY",
+            "VILLAGER_TYPE" to "VILLAGER_TYPE_KEY",
+            "WORLD" to "WORLD_KEY",
+            "WORLD_PRESET" to "WORLD_PRESET_KEY",
+        )
+
+        private val MATERIAL_STATE_PREDICATES_1201 = setOf(
+            "isLiquid", "isSolid", "blocksMovement", "isBurnable", "isReplaceable",
+        )
+
+        private val RENAMED_FIELDS_1201_TO_1192 = mapOf(
+            ("net.minecraft.enchantment.Enchantment" to "target") to "type",
+            ("net.minecraft.network.packet.s2c.play.EntitySpawnS2CPacket" to "entityType") to "entityTypeId",
         )
 
         private val ALWAYS_UNSUPPORTED_1201_PREFIXES = listOf(
@@ -229,6 +288,14 @@ internal class Fabric1201To1192TypedApiPass(
             add("net.minecraft.block.AbstractBlock.Settings")
             add("net.fabricmc.fabric.api.object.builder.v1.block.FabricBlockSettings")
             add("net.minecraft.server.command.ServerCommandSource")
+            add("net.minecraft.util.math.MathHelper")
+            add("net.minecraft.predicate.entity.EntityPredicate")
+            add("net.minecraft.predicate.entity.EntityPredicate.Extended")
+            add("net.minecraft.predicate.entity.LootContextPredicate")
+            add("net.minecraft.enchantment.Enchantment")
+            add("net.minecraft.network.packet.s2c.play.EntitySpawnS2CPacket")
+            add("net.minecraft.server.network.ServerPlayNetworkHandler")
+            add("net.minecraft.loot.LootManager")
             addAll(mergedHierarchy.keys)
             addAll(mergedMethodRets.keys.map { it.first })
             addAll(mergedFieldTypes.keys.map { it.first })
@@ -406,6 +473,176 @@ internal class Fabric1201To1192TypedApiPass(
                 }
             }
 
+            // 6. BlockState / AbstractBlockState 1.20.1 material predicates -> state.getMaterial().<method>()
+            //    and 2-arg state.isTransparent(world, pos) -> state.isTranslucent(world, pos)
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                val scope = mc.scope.orElse(null) ?: continue
+                val recvType = r.resolveExprType(scope)?.replace('$', '.') ?: continue
+                if (!r.isSubtypeOrEqual(recvType, setOf("net.minecraft.block.BlockState", "net.minecraft.block.AbstractBlock.AbstractBlockState"))) continue
+                if (mc.arguments.isEmpty() && mc.nameAsString in MATERIAL_STATE_PREDICATES_1201) {
+                    val getMat = MethodCallExpr(scope.clone(), "getMaterial")
+                    mc.setScope(getMat)
+                    hitRules.add("fabric.b1201.blockstate-material-predicates")
+                } else if (mc.arguments.size == 2 && mc.nameAsString == "isTransparent") {
+                    mc.setName("isTranslucent")
+                    hitRules.add("fabric.b1201.blockstate-material-predicates")
+                }
+            }
+
+            // 7. Verified lossless 1.20.1 -> 1.19.2 Entity/Block/Item/Packet/Loot/MathHelper inverses
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                val mName = mc.nameAsString
+                val scope = mc.scope.orElse(null)
+                when {
+                    mName == "getServerWorld" && mc.arguments.isEmpty() -> {
+                        if (scope is SuperExpr) continue
+                        val enclosingMethod = mc.findAncestor(MethodDeclaration::class.java).orElse(null)
+                        if (enclosingMethod?.nameAsString == "getWorld" || enclosingMethod?.nameAsString == "getServerWorld") continue
+                        val isServerPlayer = if (scope != null) {
+                            val t = r.resolveExprType(scope)?.replace('$', '.')
+                            t != null && r.isSubtypeOrEqual(t, setOf("net.minecraft.server.network.ServerPlayerEntity"))
+                        } else {
+                            val td = mc.findAncestor(TypeDeclaration::class.java).orElse(null)
+                            td != null && (r.hasSuperType(td, setOf("net.minecraft.server.network.ServerPlayerEntity")) ||
+                                r.resolveMixinTargets(td).any { r.isSubtypeOrEqual(it, setOf("net.minecraft.server.network.ServerPlayerEntity")) })
+                        }
+                        if (isServerPlayer) {
+                            mc.setName("getWorld")
+                            hitRules.add("fabric.b1201.entity-and-block-api")
+                        }
+                    }
+                    mName == "getProjectileType" && mc.arguments.size == 1 -> {
+                        val isLiving = if (scope != null) {
+                            val t = r.resolveExprType(scope)?.replace('$', '.')
+                            t != null && r.isSubtypeOrEqual(t, setOf("net.minecraft.entity.LivingEntity"))
+                        } else {
+                            val td = mc.findAncestor(TypeDeclaration::class.java).orElse(null)
+                            td != null && (r.hasSuperType(td, setOf("net.minecraft.entity.LivingEntity")) ||
+                                r.resolveMixinTargets(td).any { r.isSubtypeOrEqual(it, setOf("net.minecraft.entity.LivingEntity")) })
+                        }
+                        if (isLiving) {
+                            mc.setName("getArrowType")
+                            hitRules.add("fabric.b1201.entity-and-block-api")
+                        }
+                    }
+                    mName == "inverseSqrt" && mc.arguments.size == 1 && scope != null -> {
+                        if (r.resolveStaticTypeExpr(scope)?.replace('$', '.') == "net.minecraft.util.math.MathHelper") {
+                            val argType = r.resolveExprType(mc.getArgument(0))
+                            if (argType == "float" || argType == "java.lang.Float") {
+                                mc.setName("fastInverseSqrt")
+                                hitRules.add("fabric.b1201.entity-and-block-api")
+                            }
+                        }
+                    }
+                    mName == "isTransparent" && mc.arguments.size == 3 -> {
+                        val isBlock = if (scope != null) {
+                            val t = r.resolveExprType(scope)?.replace('$', '.')
+                            t != null && r.isSubtypeOrEqual(t, setOf("net.minecraft.block.Block", "net.minecraft.block.AbstractBlock"))
+                        } else {
+                            val td = mc.findAncestor(TypeDeclaration::class.java).orElse(null)
+                            td != null && (r.hasSuperType(td, setOf("net.minecraft.block.Block", "net.minecraft.block.AbstractBlock")) ||
+                                r.resolveMixinTargets(td).any { r.isSubtypeOrEqual(it, setOf("net.minecraft.block.Block", "net.minecraft.block.AbstractBlock")) })
+                        }
+                        if (isBlock) {
+                            mc.setName("isTranslucent")
+                            hitRules.add("fabric.b1201.entity-and-block-api")
+                        }
+                    }
+                    mName == "getHorizontalPlayerFacing" && mc.arguments.isEmpty() && scope != null -> {
+                        val t = r.resolveExprType(scope)?.replace('$', '.')
+                        if (t != null && r.isSubtypeOrEqual(t, setOf("net.minecraft.item.ItemUsageContext"))) {
+                            mc.setName("getPlayerFacing")
+                            hitRules.add("fabric.b1201.entity-and-block-api")
+                        }
+                    }
+                    mName == "getEntityType" && mc.arguments.isEmpty() && scope != null -> {
+                        val t = r.resolveExprType(scope)?.replace('$', '.')
+                        if (t == "net.minecraft.network.packet.s2c.play.EntitySpawnS2CPacket") {
+                            mc.setName("getEntityTypeId")
+                            hitRules.add("fabric.b1201.entity-and-block-api")
+                        }
+                    }
+                    mName == "getConnectionAddress" && mc.arguments.isEmpty() && scope != null -> {
+                        val t = r.resolveExprType(scope)?.replace('$', '.')
+                        if (t != null && r.isSubtypeOrEqual(t, setOf("net.minecraft.server.network.ServerPlayNetworkHandler"))) {
+                            mc.setScope(FieldAccessExpr(scope.clone(), "connection"))
+                            mc.setName("getAddress")
+                            hitRules.add("fabric.b1201.entity-and-block-api")
+                        }
+                    }
+                    mName == "getLootTable" && mc.arguments.size == 1 && scope != null -> {
+                        val t = r.resolveExprType(scope)?.replace('$', '.')
+                        if (t != null && r.isSubtypeOrEqual(t, setOf("net.minecraft.loot.LootManager"))) {
+                            mc.setName("getTable")
+                            hitRules.add("fabric.b1201.entity-and-block-api")
+                        }
+                    }
+                    mName == "asLootContextPredicate" && mc.arguments.size == 1 && scope != null -> {
+                        if (r.resolveStaticTypeExpr(scope)?.replace('$', '.') == "net.minecraft.predicate.entity.EntityPredicate") {
+                            mc.setScope(FieldAccessExpr(scope.clone(), "Extended"))
+                            mc.setName("ofLegacy")
+                            hitRules.add("fabric.b1201.advancement-predicate")
+                        }
+                    }
+                }
+            }
+            for (cd in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                if (!r.hasSuperType(cd, setOf("net.minecraft.block.Block", "net.minecraft.block.AbstractBlock"))) continue
+                for (md in cd.methods) {
+                    if (md.nameAsString == "isTransparent" && md.parameters.size == 3) {
+                        md.setName("isTranslucent")
+                        hitRules.add("fabric.b1201.entity-and-block-api")
+                    }
+                }
+            }
+            // Verified 1.20.1 -> 1.19.2 field renames (direct access + Mixin @Accessor / @Shadow)
+            for (fa in cu.findAll(FieldAccessExpr::class.java)) {
+                if (r.resolveStaticTypeExpr(fa.scope) != null) continue
+                val recvType = r.resolveExprType(fa.scope)?.replace('$', '.') ?: continue
+                for ((pair, newField) in RENAMED_FIELDS_1201_TO_1192) {
+                    if (fa.nameAsString == pair.second && r.isSubtypeOrEqual(recvType, setOf(pair.first))) {
+                        fa.setName(newField)
+                        hitRules.add("fabric.b1201.entity-and-block-api")
+                        break
+                    }
+                }
+            }
+            for (td in cu.findAll(TypeDeclaration::class.java)) {
+                val targets = r.resolveMixinTargets(td)
+                if (targets.isEmpty()) continue
+                for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                    for (ann in md.annotations) {
+                        if (ann.nameAsString.substringAfterLast('.') != "Accessor") continue
+                        val strLit = when (ann) {
+                            is SingleMemberAnnotationExpr -> ann.memberValue as? StringLiteralExpr
+                            is NormalAnnotationExpr -> ann.pairs.firstOrNull { it.nameAsString == "value" }?.value as? StringLiteralExpr
+                            else -> null
+                        } ?: continue
+                        for (tgt in targets) {
+                            val mapped = RENAMED_FIELDS_1201_TO_1192[tgt.replace('$', '.') to strLit.value] ?: continue
+                            strLit.setString(mapped)
+                            hitRules.add("fabric.b1201.entity-and-block-api")
+                            break
+                        }
+                    }
+                }
+                for (fd in td.members.filterIsInstance<FieldDeclaration>()) {
+                    if (fd.annotations.none { it.nameAsString.substringAfterLast('.') == "Shadow" }) continue
+                    for (v in fd.variables) {
+                        val oldField = v.nameAsString
+                        for (tgt in targets) {
+                            val mapped = RENAMED_FIELDS_1201_TO_1192[tgt.replace('$', '.') to oldField] ?: continue
+                            v.setName(mapped)
+                            for (fa in td.findAll(FieldAccessExpr::class.java)) {
+                                if (fa.nameAsString == oldField && fa.scope is ThisExpr) fa.setName(mapped)
+                            }
+                            hitRules.add("fabric.b1201.entity-and-block-api")
+                            break
+                        }
+                    }
+                }
+            }
+
             // === PHASE C: Collect-then-apply SDK Yarn 1.20.1 -> Yarn 1.19.2 member/override/mixin renames ===
             val pendingMethodRenames = mutableListOf<Pair<MethodCallExpr, String>>()
             val pendingFieldRenames = mutableListOf<Pair<FieldAccessExpr, String>>()
@@ -499,9 +736,26 @@ internal class Fabric1201To1192TypedApiPass(
                 }
             }
 
-            // === PHASE D: Atomic type & import rewrites ===
+            // === PHASE D: Atomic type & import rewrites (including static & wildcard imports) ===
+            val wildcardTargetImports = linkedSetOf<String>()
+            val hasWildcards = cu.imports.any { !it.isStatic && it.isAsterisk }
+            if (hasWildcards) {
+                for (t in cu.findAll(ClassOrInterfaceType::class.java)) {
+                    if (t.scope.isPresent) continue
+                    val resolved = r.resolveTypeFqn(t)?.replace('$', '.') ?: continue
+                    val mapped = combinedClassMap[resolved] ?: continue
+                    if (mapped != resolved) wildcardTargetImports.add(mapped)
+                }
+                for (ne in cu.findAll(NameExpr::class.java)) {
+                    val resolved = r.resolveStaticTypeExpr(ne)?.replace('$', '.') ?: continue
+                    val mapped = combinedClassMap[resolved] ?: continue
+                    if (mapped != resolved) wildcardTargetImports.add(mapped)
+                }
+            }
+
             val importedTargets = linkedSetOf<String>()
             if (needUtilRegistryImport) importedTargets.add("net.minecraft.util.registry.Registry")
+            importedTargets.addAll(wildcardTargetImports)
             for (imp in cu.imports) {
                 if (imp.isStatic || imp.isAsterisk) continue
                 val fqn = imp.nameAsString
@@ -512,9 +766,66 @@ internal class Fabric1201To1192TypedApiPass(
             }
 
             if (needUtilRegistryImport) ensureImport(cu, "net.minecraft.util.registry.Registry")
+            for (wt in wildcardTargetImports) {
+                ensureImport(cu, wt)
+                hitRules.add("fabric.b1201.class-renames")
+            }
             for (imp in cu.imports.toList()) {
-                if (imp.isStatic || imp.isAsterisk) continue
                 val fqn = imp.nameAsString
+                val line = imp.begin.map { it.line }.orElse(1)
+                if (imp.isStatic) {
+                    if (imp.isAsterisk) {
+                        val mappedOwner = combinedClassMap[fqn]
+                        if (mappedOwner != null && mappedOwner != fqn) {
+                            imp.setName(mappedOwner)
+                            hitRules.add("fabric.b1201.class-renames")
+                        }
+                        continue
+                    }
+                    val owner = fqn.substringBeforeLast('.', "")
+                    val member = fqn.substringAfterLast('.')
+                    when (owner) {
+                        "net.minecraft.registry.Registries" -> {
+                            if (member in SUPPORTED_1192_REGISTRY_FIELDS) {
+                                imp.setName("net.minecraft.util.registry.Registry.$member")
+                                hitRules.add("fabric.b1201.registries-to-registry")
+                            } else {
+                                refuse(
+                                    "fabric.b1201.refuse-unsupported-1201-feature",
+                                    line,
+                                    "[NON_LOSSLESS_FEATURE] Static import Registries.$member does not exist as a static Registry field on Fabric 1.19.2.",
+                                )
+                            }
+                        }
+                        "net.minecraft.registry.RegistryKeys" -> {
+                            val targetKey = SUPPORTED_1192_REGISTRY_KEY_FIELDS[member]
+                            if (targetKey != null) {
+                                imp.setName("net.minecraft.util.registry.Registry.$targetKey")
+                                for (ne in cu.findAll(NameExpr::class.java)) {
+                                    if (ne.nameAsString == member && !r.hasDeclaredVariable(ne, member)) {
+                                        ne.setName(targetKey)
+                                    }
+                                }
+                                hitRules.add("fabric.b1201.registry-keys-to-registry")
+                            } else {
+                                refuse(
+                                    "fabric.b1201.refuse-unsupported-1201-feature",
+                                    line,
+                                    "[NON_LOSSLESS_FEATURE] Static import RegistryKeys.$member has no verified 1.19.2 Registry.*_KEY equivalent.",
+                                )
+                            }
+                        }
+                        else -> {
+                            val mappedOwner = combinedClassMap[owner]
+                            if (mappedOwner != null && mappedOwner != owner) {
+                                imp.setName("$mappedOwner.$member")
+                                hitRules.add("fabric.b1201.class-renames")
+                            }
+                        }
+                    }
+                    continue
+                }
+                if (imp.isAsterisk) continue
                 if (fqn == "net.minecraft.registry.Registries" &&
                     cu.findAll(FieldAccessExpr::class.java).none { r.resolveStaticTypeExpr(it.scope)?.replace('$', '.') == fqn } &&
                     cu.findAll(ClassOrInterfaceType::class.java).none { it.nameAsString == "Registries" }

@@ -58,7 +58,7 @@
       "buildPlugin": "fabric-loom",
       "buildPluginVersion": "1.8.13",
       "minecraftRange": "1.19.2",
-      "loaderRange": ">=0.14.10",
+      "loaderRange": ">=0.14.21",
       "dataPackFormat": 10,
       "resourcePackFormat": 9,
       "gradleDistributionSha256": "31c55713e40233a8303827ceb42ca48a47267a0ad4bab9177123121e71524c26"

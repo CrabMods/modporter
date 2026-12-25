@@ -102,21 +102,43 @@ internal class Fabric1201To1192ValidationPass(
                 knownTypeFqns = forbiddenImports + deletedMovedImports,
             )
             for (imp in cu.imports) {
-                if (imp.isStatic || imp.isAsterisk) continue
                 val fqn = imp.nameAsString
                 val line = imp.begin.map { it.line }.orElse(1)
+                if (imp.isAsterisk) {
+                    if (fqn == "net.minecraft.item.trim" || fqn == "net.minecraft.resource.featuretoggle" ||
+                        fqn in forbiddenImports || fqn in deletedMovedImports
+                    ) {
+                        hadFailure = true
+                        execution.match("fabric.b1201.validate-no-1201-only-apis", file, line).refuse(
+                            "[NON_LOSSLESS_FEATURE] 1.20.1-only or unmigrated wildcard import remains after backport: $fqn.*"
+                        )
+                    }
+                    continue
+                }
+                if (imp.isStatic) {
+                    val owner = fqn.substringBeforeLast('.', "")
+                    if (owner in forbiddenImports || owner in deletedMovedImports ||
+                        owner.startsWith("net.minecraft.item.trim.") || owner.startsWith("net.minecraft.resource.featuretoggle.")
+                    ) {
+                        hadFailure = true
+                        execution.match("fabric.b1201.validate-no-1201-only-apis", file, line).refuse(
+                            "[NON_LOSSLESS_FEATURE] 1.20.1-only or unmigrated static import remains after backport: $fqn"
+                        )
+                    }
+                    continue
+                }
                 if (fqn in forbiddenImports || fqn in deletedMovedImports || fqn.startsWith("net.minecraft.item.trim.") || fqn.startsWith("net.minecraft.resource.featuretoggle.")) {
                     hadFailure = true
                     execution.match("fabric.b1201.validate-no-1201-only-apis", file, line).refuse(
                         "[NON_LOSSLESS_FEATURE] 1.20.1-only or unmigrated import remains after backport: $fqn"
                     )
                 } else if (targetClasses.isNotEmpty() &&
-                    (fqn.startsWith("net.minecraft.") || fqn.startsWith("com.mojang.blaze3d.")) &&
+                    (fqn.startsWith("net.minecraft.") || fqn.startsWith("com.mojang.blaze3d.") || fqn.startsWith("net.fabricmc.fabric.")) &&
                     fqn !in targetClasses
                 ) {
                     hadFailure = true
                     execution.match("fabric.b1201.validate-target-sdk-types", file, line).refuse(
-                        "[MISSING_TARGET_SDK] Mapped Minecraft/Blaze3D type '$fqn' does not exist in target Fabric 1.19.2 Yarn SDK."
+                        "[MISSING_TARGET_SDK] Mapped Minecraft/Fabric type '$fqn' does not exist in target Fabric 1.19.2 Yarn SDK."
                     )
                 }
             }

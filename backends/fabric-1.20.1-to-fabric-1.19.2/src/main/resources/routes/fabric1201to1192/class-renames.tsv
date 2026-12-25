@@ -3,8 +3,11 @@ net.minecraft.block.ExperienceDroppingBlock	net.minecraft.block.OreBlock
 net.minecraft.block.WoodType	net.minecraft.util.SignType
 net.minecraft.client.gl.ShaderProgram	net.minecraft.client.render.Shader
 net.minecraft.client.item.ClampedModelPredicateProvider	net.minecraft.client.item.UnclampedModelPredicateProvider
+net.minecraft.client.render.model.json.ModelTransformationMode	net.minecraft.client.render.model.json.ModelTransformation.Mode
 net.minecraft.item.Equipment	net.minecraft.item.Wearable
 net.minecraft.network.packet.Packet	net.minecraft.network.Packet
+net.minecraft.network.packet.s2c.play.PositionFlag	net.minecraft.network.packet.s2c.play.PlayerPositionLookS2CPacket.Flag
+net.minecraft.predicate.entity.LootContextPredicate	net.minecraft.predicate.entity.EntityPredicate.Extended
 net.minecraft.registry.DefaultedRegistry	net.minecraft.util.registry.DefaultedRegistry
 net.minecraft.registry.DynamicRegistryManager	net.minecraft.util.registry.DynamicRegistryManager
 net.minecraft.registry.MutableRegistry	net.minecraft.util.registry.MutableRegistry

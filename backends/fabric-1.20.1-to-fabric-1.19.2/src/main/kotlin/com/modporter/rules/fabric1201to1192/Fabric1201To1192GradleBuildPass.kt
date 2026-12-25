@@ -42,6 +42,7 @@ internal class Fabric1201To1192GradleBuildPass(
         "fabric.b1201.mixin-compat-level",
         "fabric.b1201.pack-mcmeta",
         "fabric.b1201.datapack-loot-alternative",
+        "fabric.b1201.datapack-weather-duration",
         "fabric.b1201.refuse-unsupported-1201-datapack",
     )
 
@@ -61,24 +62,38 @@ internal class Fabric1201To1192GradleBuildPass(
             "fabric_api_version" to "fabric-api",
             "fabricApiVersion" to "fabric-api",
             "loader_version" to "fabricloader",
+            "fabric_loader_version" to "fabricloader",
             "loaderVersion" to "fabricloader",
             "modmenu_version" to "modmenu",
             "mod_menu_version" to "modmenu",
             "modMenuVersion" to "modmenu",
             "cloth_version" to "cloth-config",
             "cloth_config_version" to "cloth-config",
+            "clothconfig_version" to "cloth-config",
             "clothConfigVersion" to "cloth-config",
             "jei_version" to "jei",
             "rei_version" to "roughlyenoughitems",
+            "architectury_version" to "architectury",
+            "arch_version" to "architectury",
+            "reach_entity_attributes_version" to "reach-entity-attributes",
         )
 
         private val DEP_MOD_BY_COORD = listOf(
             "mezz.jei:jei-1.20.1-fabric:" to ("jei" to "mezz.jei:jei-1.19.2-fabric"),
             "me.shedaniel:RoughlyEnoughItems-fabric:" to ("roughlyenoughitems" to "me.shedaniel:RoughlyEnoughItems-fabric"),
+            "me.shedaniel:RoughlyEnoughItems-api-fabric:" to ("roughlyenoughitems" to "me.shedaniel:RoughlyEnoughItems-api-fabric"),
+            "me.shedaniel:RoughlyEnoughItems-default-plugin-fabric:" to ("roughlyenoughitems" to "me.shedaniel:RoughlyEnoughItems-default-plugin-fabric"),
+            "dev.architectury:architectury-fabric:" to ("architectury" to "dev.architectury:architectury-fabric"),
             "com.terraformersmc:modmenu:" to ("modmenu" to "com.terraformersmc:modmenu"),
             "me.shedaniel.cloth:cloth-config-fabric:" to ("cloth-config" to "me.shedaniel.cloth:cloth-config-fabric"),
             "net.fabricmc.fabric-api:fabric-api:" to ("fabric-api" to "net.fabricmc.fabric-api:fabric-api"),
             "net.fabricmc:fabric-loader:" to ("fabricloader" to "net.fabricmc:fabric-loader"),
+            "me.lucko:fabric-permissions-api:" to ("fabric-permissions-api-v0" to "me.lucko:fabric-permissions-api"),
+            "com.jamieswhiteshirt:reach-entity-attributes:" to ("reach-entity-attributes" to "com.jamieswhiteshirt:reach-entity-attributes"),
+        )
+
+        private val WEATHER_DURATION_RX = Regex(
+            """(?m)^([ \t]*(?:minecraft:)?weather[ \t]+(?:clear|rain|thunder))[ \t]+([0-9]{1,7})s[ \t]*(?=\r?$)"""
         )
 
         private val UNSUPPORTED_1201_DATAPACK_DIRS = setOf(
@@ -136,6 +151,10 @@ internal class Fabric1201To1192GradleBuildPass(
 
         // 2. gradle.properties -> minecraft_version=1.19.2, yarn_mappings, loom_version, target dep versions
         val origBuildText = info.buildGradleText ?: ""
+        val combinedScriptText = buildString {
+            if (origBuildText.isNotEmpty()) append(origBuildText).append('\n')
+            info.settingsGradleText?.let { append(it).append('\n') }
+        }
         val dynamicDepModByProp = linkedMapOf<String, String>()
         dynamicDepModByProp.putAll(DEP_MOD_BY_PROP)
         if (origBuildText.isNotEmpty()) {
@@ -167,13 +186,13 @@ internal class Fabric1201To1192GradleBuildPass(
                 val sep = m.groupValues[3]
                 val oldVal = m.groupValues[4]
                 val newVal: String? = when (key) {
-                    "minecraft_version", "minecraftVersion" -> "1.19.2"
-                    "yarn_mappings", "yarnMappings" -> targetYarn
+                    "minecraft_version", "minecraftVersion", "mc_version" -> "1.19.2"
+                    "yarn_mappings", "yarnMappings", "yarn_version" -> targetYarn
                     "loom_version", "loomVersion" -> TARGET_LOOM_VERSION
                     "java_version", "javaVersion", "target_java_version" -> if (oldVal != TARGET_JAVA.toString()) TARGET_JAVA.toString() else null
                     else -> {
                         val modId = dynamicDepModByProp[key]
-                        if (modId != null) {
+                        if (modId != null && isPropertyReferenced(key, combinedScriptText)) {
                             sdk.targetModsById[modId]?.version ?: run {
                                 if (sdk.enforceSdkDependencies) {
                                     execution.match("fabric.b1201.gradle-properties", propsFile, idx + 1).refuse(
@@ -195,6 +214,15 @@ internal class Fabric1201To1192GradleBuildPass(
                 }
             }
             if (changed && write) propsFile.writeText(outLines.joinToString(nl))
+        }
+
+        // 2b. settings.gradle(.kts) -> pin fabric-loom 1.8.13 if declared in pluginManagement
+        val settingsFile = info.settingsGradlePath
+        if (settingsFile != null && settingsFile.isRegularFile()) {
+            val origSettings = info.settingsGradleText ?: settingsFile.readText()
+            val isSettingsKts = settingsFile.fileName.toString().endsWith(".kts")
+            val updatedSettings = rewriteLoomPluginInScript(origSettings, isSettingsKts, settingsFile, changes, execution)
+            if (updatedSettings != origSettings && write) settingsFile.writeText(updatedSettings)
         }
 
         // 3. build.gradle(.kts) -> fabric-loom 1.8.13, Java 17, target Maven coordinates
@@ -344,6 +372,27 @@ internal class Fabric1201To1192GradleBuildPass(
                         fmjChanged = true
                     }
                 }
+                for ((depKey, sdkModIds) in listOf(
+                    "fabric-api" to listOf("fabric-api"),
+                    "fabric" to listOf("fabric-api"),
+                    "modmenu" to listOf("modmenu"),
+                    "cloth-config" to listOf("cloth-config", "cloth-config2"),
+                    "cloth-config2" to listOf("cloth-config", "cloth-config2"),
+                )) {
+                    val depEl = deps[depKey] as? JsonPrimitive ?: continue
+                    if (!depEl.isString) continue
+                    val oldRange = depEl.content.trim()
+                    if (oldRange == "*" || "\${" in oldRange) continue
+                    val targetMod = sdkModIds.firstNotNullOfOrNull { sdk.targetModsById[it] } ?: continue
+                    val targetBase = targetMod.version.substringBefore('+').substringBefore('-')
+                    if (isIncompatible1201DepBound(oldRange, targetBase)) {
+                        val newRange = ">=$targetBase"
+                        if (newRange != oldRange) {
+                            deps[depKey] = JsonPrimitive(newRange)
+                            fmjChanged = true
+                        }
+                    }
+                }
                 if (fmjChanged) {
                     obj["depends"] = JsonObject(deps)
                     val rendered = prettyJson.encodeToString(JsonObject.serializer(), JsonObject(obj)) + "\n"
@@ -435,9 +484,68 @@ internal class Fabric1201To1192GradleBuildPass(
                     backportLootAnyOf(jf, write, changes, execution)
                 }
             }
+            val mcFunctions = Files.walk(dataDir).use { s ->
+                s.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".mcfunction") }.sorted().toList()
+            }
+            for (fnFile in mcFunctions) {
+                val relParts = dataDir.relativize(fnFile).map { it.toString() }
+                if (relParts.size < 3 || relParts[1] != "functions") continue
+                val before = fnFile.readText()
+                val after = WEATHER_DURATION_RX.replace(before) { m ->
+                    val secs = m.groupValues[2].toIntOrNull()
+                    if (secs != null && secs in 1..1_000_000) "${m.groupValues[1]} $secs" else m.value
+                }
+                if (after != before) {
+                    changes.add(Change(fnFile, 1, "Backport 1.20.1 weather command seconds suffix to 1.19.2 integer duration", before.trim(), after.trim(), Confidence.HIGH, "fabric.b1201.datapack-weather-duration"))
+                    execution.match("fabric.b1201.datapack-weather-duration", fnFile, 1).accept()
+                    if (write) fnFile.writeText(after)
+                }
+            }
         }
 
         return execution.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+    }
+
+    private fun isPropertyReferenced(key: String, scriptText: String): Boolean {
+        if (scriptText.isBlank()) return true
+        return Regex("""\b${Regex.escape(key)}\b""").containsMatchIn(scriptText)
+    }
+
+    private fun rewriteLoomPluginInScript(
+        input: String,
+        isKts: Boolean,
+        file: Path,
+        changes: MutableList<Change>,
+        execution: RuleExecution,
+    ): String {
+        val loomRx = Regex("""id[ \t]*(?:\([ \t]*)?(['"])(?:net\.fabricmc\.fabric-loom(?:-remap)?|fabric-loom)\1(?:[ \t]*\))?[ \t]+version[ \t]*(?:\([ \t]*)?(['"])[^'"\r\n]+\2(?:[ \t]*\))?""")
+        val m = loomRx.find(input) ?: return input
+        val rep = if (isKts) {
+            """id("$TARGET_LOOM_PLUGIN") version "$TARGET_LOOM_VERSION""""
+        } else {
+            "id '$TARGET_LOOM_PLUGIN' version '$TARGET_LOOM_VERSION'"
+        }
+        val replaced = loomRx.replace(input, rep)
+        if (replaced != input) {
+            changes.add(Change(file, 1, "Pin Fabric Loom $TARGET_LOOM_VERSION for Fabric 1.19.2", m.value, rep, Confidence.HIGH, "fabric.b1201.loom-plugin"))
+            execution.match("fabric.b1201.loom-plugin", file, 1).accept()
+        }
+        return replaced
+    }
+
+    private fun isIncompatible1201DepBound(bound: String, targetVersion: String): Boolean {
+        if ("+1.20" in bound || "-1.20" in bound) return true
+        val m = Regex("""^(?:>=|~|\^|=)?(\d+)(?:\.(\d+))?(?:\.(\d+))?""").find(bound) ?: return false
+        val t = Regex("""^(\d+)(?:\.(\d+))?(?:\.(\d+))?""").find(targetVersion) ?: return false
+        val bMaj = m.groupValues[1].toIntOrNull() ?: return false
+        val bMin = m.groupValues[2].toIntOrNull() ?: 0
+        val bPat = m.groupValues[3].toIntOrNull() ?: 0
+        val tMaj = t.groupValues[1].toIntOrNull() ?: return false
+        val tMin = t.groupValues[2].toIntOrNull() ?: 0
+        val tPat = t.groupValues[3].toIntOrNull() ?: 0
+        if (bMaj != tMaj) return bMaj > tMaj
+        if (bMin != tMin) return bMin > tMin
+        return bPat > tPat
     }
 
     private fun backportLootAnyOf(
