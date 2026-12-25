@@ -289,21 +289,40 @@ internal class Forge1192ToForge1182GradleBuildPass(
             Regex("""id\s*\(?\s*['"]org\.spongepowered\.mixin['"]\s*\)?\s+version\s+['"][^'"]+['"]"""),
             "id 'org.spongepowered.mixin' version '$TARGET_MIXIN_GRADLE_VERSION'",
         )
-        text = text.replace(Regex("""(?m)^[ \t]*id\s*\(?\s*['"](?:org\.parchmentmc\.librarian\.forgegradle|com\.matthewprenger\.cursegradle|net\.darkhax\.curseforgegradle|com\.modrinth\.minotaur)['"]\s*\)?(?:\s+version\s+['"][^'"]+['"])?[^\r\n]*\r?\n?"""), "")
-        text = text.replace(Regex("""(?m)^[ \t]*apply\s+plugin\s*:\s*['"](?:org\.parchmentmc\.librarian\.forgegradle|com\.matthewprenger\.cursegradle|net\.darkhax\.curseforgegradle|com\.modrinth\.minotaur|maven)['"][^\r\n]*\r?\n?"""), "")
-        text = text.replace(Regex("""(?m)^[ \t]*apply\s+from\s*:\s*['"][^'"\r\n]*(?:curseforge|modrinth)\.gradle['"][^\r\n]*\r?\n?"""), "")
-        text = text.replace(Regex("""(?m)^[ \t]*classpath\s+['"](?:org\.parchmentmc:librarian|gradle\.plugin\.com\.matthewprenger|net\.darkhax\.curseforgegradle|com\.modrinth\.minotaur):[^'"]+['"][^\r\n]*\r?\n?"""), "")
-        text = text.replace(Regex("""(?m)^[ \t]*classpath\s+[^\r\n]*\bgroup\s*:\s*['"](?:gradle\.plugin\.com\.matthewprenger|net\.darkhax\.curseforgegradle|com\.modrinth\.minotaur|org\.parchmentmc)['"][^\r\n]*\r?\n?"""), "")
+        val hasRemoteApplyScript = Regex("""(?m)^[ \t]*apply\s+from\s*:\s*['"]https?://""").containsMatchIn(text)
+        text = text.replace(Regex("""(?m)^[ \t]*id\s*\(?\s*['"]org\.parchmentmc\.librarian\.forgegradle['"]\s*\)?(?:\s+version\s+['"][^'"]+['"])?[^\r\n]*\r?\n?"""), "")
+        text = text.replace(Regex("""(?m)^[ \t]*apply\s+plugin\s*:\s*['"](?:org\.parchmentmc\.librarian\.forgegradle|maven)['"][^\r\n]*\r?\n?"""), "")
+        text = text.replace(Regex("""(?m)^[ \t]*classpath\s+['"]org\.parchmentmc:librarian:[^'"]+['"][^\r\n]*\r?\n?"""), "")
+        text = text.replace(Regex("""(?m)^[ \t]*classpath\s+[^\r\n]*\bgroup\s*:\s*['"]org\.parchmentmc['"][^\r\n]*\r?\n?"""), "")
+        if (!hasRemoteApplyScript) {
+            text = text.replace(Regex("""(?m)^[ \t]*id\s*\(?\s*['"](?:com\.matthewprenger\.cursegradle|net\.darkhax\.curseforgegradle|com\.modrinth\.minotaur)['"]\s*\)?(?:\s+version\s+['"][^'"]+['"])?[^\r\n]*\r?\n?"""), "")
+            text = text.replace(Regex("""(?m)^[ \t]*apply\s+plugin\s*:\s*['"](?:com\.matthewprenger\.cursegradle|net\.darkhax\.curseforgegradle|com\.modrinth\.minotaur)['"][^\r\n]*\r?\n?"""), "")
+            text = text.replace(Regex("""(?m)^[ \t]*apply\s+from\s*:\s*['"][^'"\r\n]*(?:curseforge|modrinth)\.gradle['"][^\r\n]*\r?\n?"""), "")
+            text = text.replace(Regex("""(?m)^[ \t]*classpath\s+['"](?:gradle\.plugin\.com\.matthewprenger|net\.darkhax\.curseforgegradle|com\.modrinth\.minotaur):[^'"]+['"][^\r\n]*\r?\n?"""), "")
+            text = text.replace(Regex("""(?m)^[ \t]*classpath\s+[^\r\n]*\bgroup\s*:\s*['"](?:gradle\.plugin\.com\.matthewprenger|net\.darkhax\.curseforgegradle|com\.modrinth\.minotaur)['"][^\r\n]*\r?\n?"""), "")
+            text = stripTopLevelBlock(text, "modrinth")
+            text = stripTopLevelBlock(text, "curseforge")
+            text = text.replace(Regex("""(?m)^[ \t]*tasks\.(?:curseforge|modrinth)\b[^\r\n]*\r?\n?"""), "")
+        }
         text = text.replace(Regex("""(?m)^[ \t]*jcenter\(\)[ \t]*\r?\n?"""), "")
-        text = stripTopLevelBlock(text, "modrinth")
-        text = stripTopLevelBlock(text, "curseforge")
         text = stripTopLevelBlock(text, "uploadArchives")
-        text = text.replace(Regex("""(?m)^[ \t]*tasks\.(?:curseforge|modrinth)\b[^\r\n]*\r?\n?"""), "")
         text = text.replace(
             Regex("""(?m)^([ \t]*)classifier(?:\s*=\s*|\s+)(['"][^'"\r\n]*['"])[ \t]*(?=\r?$)"""),
             "${'$'}1archiveClassifier.set(${'$'}2)",
         )
         text = text.replace(Regex("""\bsetClassifier\("""), "archiveClassifier.set(")
+        text = text.replace(Regex("""(?m)^([ \t]*)archiveName\s*=\s*([^\r\n]+)$""")) { m ->
+            val indent = m.groupValues[1]
+            val rhs = m.groupValues[2]
+                .replace("\${baseName}", "\${archiveBaseName.get()}")
+                .replace("\${extension}", "\${archiveExtension.get()}")
+                .replace("\${version}", "\${archiveVersion.get()}")
+            "${indent}archiveFileName = $rhs"
+        }
+        text = text.replace(
+            Regex("""(?m)^([ \t]*)from\s+(configurations\.[A-Za-z_][A-Za-z0-9_]*\.collect\s*\{[^\r\n]+\})[ \t]*$"""),
+            "${'$'}1from({ ${'$'}2 })",
+        )
         text = text.replace(Regex("""(?m)^([ \t]*)archivesBaseName\s*=\s*([^\r\n]+)$"""), "${'$'}1base.archivesName = ${'$'}2")
         text = text.replace(
             Regex("""url(?:\s*=\s*|\s+)['"]https?://(?:files\.minecraftforge\.net/maven|maven\.minecraftforge\.net)/?['"]"""),

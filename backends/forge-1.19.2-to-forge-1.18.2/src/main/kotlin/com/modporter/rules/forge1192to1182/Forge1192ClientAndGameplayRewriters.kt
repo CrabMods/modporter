@@ -359,9 +359,19 @@ internal object Forge1192ClientAndGameplayRewriters {
             }
         }
 
-        // 5-arg model.getQuads(state, side, rand, data, rt) -> 4-arg + ItemBlockRenderTypes.getRenderLayers(s).contains(rt)
+        // 5-arg model.getQuads(state, side, rand, data, rt) -> 4-arg + explicit call-site refusal for BakedModel#getRenderTypes + ItemBlockRenderTypes.getRenderLayers(s).contains(rt)
         for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
-            if (mc.nameAsString == "getQuads" && mc.arguments.size == 5) {
+            if (mc.nameAsString == "getRenderTypes" && mc.arguments.size == 3) {
+                val sc = mc.scope.orElse(null) ?: continue
+                val scFqn = resolveExprTypeFqn(sc, cu, explicitImports, wildcardPackages, sdkContext)
+                if (isSubtypeOf(scFqn, "net.minecraft.client.resources.model.BakedModel", sdkContext)) {
+                    refusals += refusal(
+                        RULE_BAKED_MODEL, file, mc, CAT_NON_LOSSLESS_FEATURE,
+                        "IForgeBakedModel#getRenderTypes(BlockState, RandomSource, ModelData) call site has no lossless 1.18.2 BakedModel equivalent",
+                    )
+                    continue
+                }
+            } else if (mc.nameAsString == "getQuads" && mc.arguments.size == 5) {
                 val sc = mc.scope.orElse(null) ?: continue
                 val scFqn = resolveExprTypeFqn(sc, cu, explicitImports, wildcardPackages, sdkContext)
                 if (isSubtypeOf(scFqn, "net.minecraft.client.resources.model.BakedModel", sdkContext)) {
@@ -1257,6 +1267,21 @@ internal object Forge1192ClientAndGameplayRewriters {
                         val before = md.declarationAsString
                         md.setName(if (md.nameAsString == "getCraftingRemainingItem") "getContainerItem" else "hasContainerItem")
                         changes += Change(file, lineOf(md), "Rename Item override ${before.substringBefore('(')} to ${md.nameAsString}", before, md.declarationAsString, Confidence.HIGH, RULE_GAMEPLAY_APIS)
+                    } else if (md.nameAsString == "getEnchantmentValue" && md.parameters.size == 1 &&
+                        md.parameters[0].typeAsString.substringAfterLast('.') == "ItemStack"
+                    ) {
+                        val pName = md.parameters[0].nameAsString
+                        val usesParam = md.body.map { b -> b.findAll(NameExpr::class.java).any { it.nameAsString == pName } }.orElse(true)
+                        if (usesParam) {
+                            refusals += refusal(
+                                RULE_GAMEPLAY_APIS, file, md, CAT_MISSING_TARGET_SDK,
+                                "IForgeItem#getEnchantmentValue(ItemStack) reads stack parameter '$pName' which has no 1.18.2 Item#getEnchantmentValue() equivalent",
+                            )
+                        } else {
+                            val before = md.declarationAsString
+                            md.parameters.clear()
+                            changes += Change(file, lineOf(md), "Lower unused-param IForgeItem#getEnchantmentValue(ItemStack) override to 0-arg Item#getEnchantmentValue()", before, md.declarationAsString, Confidence.HIGH, RULE_GAMEPLAY_APIS)
+                        }
                     }
                 }
             }

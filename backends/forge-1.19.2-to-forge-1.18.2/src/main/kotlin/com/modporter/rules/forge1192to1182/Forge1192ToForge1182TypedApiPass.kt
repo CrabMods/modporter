@@ -220,6 +220,14 @@ internal class Forge1192ToForge1182TypedApiPass(
             )
 
             // 5. Component.* static factory rewrites & CommonComponents.EMPTY -> 1.18.2 *Component classes (post-order for nested calls!)
+            fun widenVarToMutableComponent(call: MethodCallExpr) {
+                val vd = call.parentNode.orElse(null) as? com.github.javaparser.ast.body.VariableDeclarator ?: return
+                if (vd.initializer.orElse(null) !== call) return
+                if (vd.type is com.github.javaparser.ast.type.VarType) {
+                    val mcRef = targetTypeRef("net.minecraft.network.chat.MutableComponent", "MutableComponent", ::hasTopLevelCollision, neededImports)
+                    vd.setType(StaticJavaParser.parseType(mcRef))
+                }
+            }
             val commonComponentsFqn = "net.minecraft.network.chat.CommonComponents"
             val hasCommonComponentsImport = explicitImports["CommonComponents"] == commonComponentsFqn ||
                 "net.minecraft.network.chat" in wildcardPackages
@@ -288,12 +296,14 @@ internal class Forge1192ToForge1182TypedApiPass(
                 val args = call.arguments
                 when (call.nameAsString) {
                     "literal" -> if (args.size == 1) {
+                        widenVarToMutableComponent(call)
                         val ref = targetTypeRef(TEXT_COMPONENT_FQN, "TextComponent", ::hasTopLevelCollision, neededImports)
                         val repl = ObjectCreationExpr(null, ClassOrInterfaceType(null, ref), NodeList(args.map { it.clone() }))
                         call.replace(repl)
                         changes += Change(file, line, "Rewrite Component.literal(...) to new TextComponent(...)", "Component.literal", "new $ref", Confidence.HIGH, RULE_TEXT_COMPONENTS)
                     }
                     "translatable" -> if (args.isNotEmpty()) {
+                        widenVarToMutableComponent(call)
                         val ref = targetTypeRef(TRANSLATABLE_COMPONENT_FQN, "TranslatableComponent", ::hasTopLevelCollision, neededImports)
                         val repl = ObjectCreationExpr(null, ClassOrInterfaceType(null, ref), NodeList(args.map { it.clone() }))
                         call.replace(repl)
@@ -306,18 +316,21 @@ internal class Forge1192ToForge1182TypedApiPass(
                         changes += Change(file, line, "Rewrite Component.empty() to TextComponent.EMPTY", "Component.empty()", "$ref.EMPTY", Confidence.HIGH, RULE_TEXT_COMPONENTS)
                     }
                     "keybind" -> if (args.size == 1) {
+                        widenVarToMutableComponent(call)
                         val ref = targetTypeRef(KEYBIND_COMPONENT_FQN, "KeybindComponent", ::hasTopLevelCollision, neededImports)
                         val repl = ObjectCreationExpr(null, ClassOrInterfaceType(null, ref), NodeList(args.map { it.clone() }))
                         call.replace(repl)
                         changes += Change(file, line, "Rewrite Component.keybind(...) to new KeybindComponent(...)", "Component.keybind", "new $ref", Confidence.HIGH, RULE_TEXT_COMPONENTS)
                     }
                     "score" -> if (args.size == 2) {
+                        widenVarToMutableComponent(call)
                         val ref = targetTypeRef(SCORE_COMPONENT_FQN, "ScoreComponent", ::hasTopLevelCollision, neededImports)
                         val repl = ObjectCreationExpr(null, ClassOrInterfaceType(null, ref), NodeList(args.map { it.clone() }))
                         call.replace(repl)
                         changes += Change(file, line, "Rewrite Component.score(...) to new ScoreComponent(...)", "Component.score", "new $ref", Confidence.HIGH, RULE_TEXT_COMPONENTS)
                     }
                     "selector" -> if (args.size == 2) {
+                        widenVarToMutableComponent(call)
                         val ref = targetTypeRef(SELECTOR_COMPONENT_FQN, "SelectorComponent", ::hasTopLevelCollision, neededImports)
                         val repl = ObjectCreationExpr(null, ClassOrInterfaceType(null, ref), NodeList(args.map { it.clone() }))
                         call.replace(repl)

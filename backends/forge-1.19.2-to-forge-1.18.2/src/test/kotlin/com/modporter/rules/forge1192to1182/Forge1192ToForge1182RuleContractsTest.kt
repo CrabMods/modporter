@@ -989,11 +989,35 @@ class Forge1192ToForge1182RuleContractsTest {
         assertTrue(badFluidOut.refusals.any { "NON_LOSSLESS_FEATURE" in it.reason && "FluidType" in it.reason }, "${'$'}{badFluidOut.refusals}")
         assertNull(badFluidOut.updatedSource)
 
-        // Gradle: apply from curseforge.gradle / modrinth.gradle stripped cleanly
+        // Gradle: apply from curseforge.gradle / modrinth.gradle stripped cleanly + Gradle 8 archiveName & lazy configuration embed
         val gradlePass = Forge1192ToForge1182GradleBuildPass(Forge1192BackportSdkContext())
-        val gradleOut = gradlePass.rewriteBuildGradle("apply from: 'gradle/curseforge.gradle'\napply from: 'gradle/modrinth.gradle'\n")
+        val gradleOut = gradlePass.rewriteBuildGradle(
+            """
+            apply from: 'gradle/curseforge.gradle'
+            apply from: 'gradle/modrinth.gradle'
+            jar {
+                from configurations.embed.collect { it.isDirectory() ? it : zipTree(it) }
+            }
+            task deobfJar(type: Jar) {
+                archiveName = "${'$'}{baseName}-${'$'}{version}-deobf.${'$'}{extension}"
+            }
+            """.trimIndent(),
+        )
         assertFalse("curseforge.gradle" in gradleOut, gradleOut)
         assertFalse("modrinth.gradle" in gradleOut, gradleOut)
+        assertTrue("from({ configurations.embed.collect { it.isDirectory() ? it : zipTree(it) } })" in gradleOut, gradleOut)
+        assertTrue("""archiveFileName = "${'$'}{archiveBaseName.get()}-${'$'}{archiveVersion.get()}-deobf.${'$'}{archiveExtension.get()}"""" in gradleOut, gradleOut)
+
+        val remoteScriptGradle = gradlePass.rewriteBuildGradle(
+            """
+            plugins {
+                id 'net.minecraftforge.gradle' version '5.1.+'
+                id 'com.matthewprenger.cursegradle' version '1.4.0'
+            }
+            apply from: "https://example.invalid/mod.gradle"
+            """.trimIndent(),
+        )
+        assertTrue("com.matthewprenger.cursegradle" in remoteScriptGradle, remoteScriptGradle)
 
         // Qualified Owner.this::method addListener, guarded setup-only RegisterEvent, ResourceKey.location(), and ForgeGui.rightHeight
         val extraSrc = """
@@ -1036,5 +1060,62 @@ class Forge1192ToForge1182RuleContractsTest {
         assertTrue("void onRecipes(RegistryEvent.Register<RecipeSerializer<?>> e)" in extraUpdated, extraUpdated)
         assertTrue("e.getRegistry().register(b.getValue().setRegistryName(b.getKey().location()))" in extraUpdated, extraUpdated)
         assertTrue("gui.left_height + gui.right_height" in extraUpdated, extraUpdated)
+
+        // var widening on Component factories + Item#getEnchantmentValue(ItemStack) positive/negative + BakedModel#getRenderTypes call-site refusal
+        val varAndEnchSrc = """
+            package test;
+            import net.minecraft.network.chat.Component;
+            import net.minecraft.world.item.Item;
+            import net.minecraft.world.item.ItemStack;
+            public class VarAndEnch extends Item {
+                VarAndEnch(Properties p) { super(p); }
+                Component build() {
+                    var msg = Component.translatable("k");
+                    msg = msg.append("!");
+                    return msg;
+                }
+                @Override
+                public int getEnchantmentValue(ItemStack stack) {
+                    return 1;
+                }
+            }
+        """.trimIndent()
+        val varAndEnchOut = Forge1192ToForge1182TypedApiPass.rewriteUnit(file, parser.parse(varAndEnchSrc).result.orElseThrow(), Forge1192BackportSdkContext())
+        assertTrue(varAndEnchOut.refusals.isEmpty(), "Unexpected refusals: ${'$'}{varAndEnchOut.refusals}")
+        val varUpdated = assertNotNull(varAndEnchOut.updatedSource)
+        assertTrue("MutableComponent msg = new TranslatableComponent(\"k\");" in varUpdated, varUpdated)
+        assertTrue("public int getEnchantmentValue()" in varUpdated, varUpdated)
+
+        val badEnchSrc = """
+            package test;
+            import net.minecraft.world.item.Item;
+            import net.minecraft.world.item.ItemStack;
+            public class StackDependentEnch extends Item {
+                StackDependentEnch(Properties p) { super(p); }
+                @Override
+                public int getEnchantmentValue(ItemStack stack) {
+                    return stack.isDamaged() ? 1 : 5;
+                }
+            }
+        """.trimIndent()
+        val badEnchOut = Forge1192ToForge1182TypedApiPass.rewriteUnit(file, parser.parse(badEnchSrc).result.orElseThrow(), Forge1192BackportSdkContext())
+        assertTrue(badEnchOut.refusals.any { "MISSING_TARGET_SDK" in it.reason && "getEnchantmentValue" in it.reason }, "${'$'}{badEnchOut.refusals}")
+        assertNull(badEnchOut.updatedSource)
+
+        val badRenderTypesCallSrc = """
+            package test;
+            import net.minecraft.client.resources.model.BakedModel;
+            import net.minecraft.util.RandomSource;
+            import net.minecraft.world.level.block.state.BlockState;
+            import net.minecraftforge.client.model.data.ModelData;
+            public class RenderTypesCaller {
+                void draw(BakedModel model, BlockState state) {
+                    for (var rt : model.getRenderTypes(state, RandomSource.create(), ModelData.EMPTY)) {}
+                }
+            }
+        """.trimIndent()
+        val badRtCallOut = Forge1192ToForge1182TypedApiPass.rewriteUnit(file, parser.parse(badRenderTypesCallSrc).result.orElseThrow(), Forge1192BackportSdkContext())
+        assertTrue(badRtCallOut.refusals.any { "NON_LOSSLESS_FEATURE" in it.reason && "getRenderTypes" in it.reason }, "${'$'}{badRtCallOut.refusals}")
+        assertNull(badRtCallOut.updatedSource)
     }
 }
