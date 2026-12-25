@@ -4,6 +4,7 @@ import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.ImportDeclaration
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
@@ -14,8 +15,9 @@ import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.SuperExpr
+import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.type.ClassOrInterfaceType
-import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter
 import com.modporter.core.pipeline.*
 import com.modporter.routes.MigrationContext
 import kotlinx.serialization.Serializable
@@ -57,6 +59,21 @@ internal data class Neo262BreakingSymbol(
 )
 
 @Serializable
+internal data class Neo262ColorCollection(
+    val owner: String,
+    val suffix: String,
+    val collectionField: String,
+)
+
+@Serializable
+internal data class Neo262CopperCollection(
+    val owner: String,
+    val baseField: String,
+    val weatheredStem: String,
+    val collectionField: String,
+)
+
+@Serializable
 internal data class Neo262ApiCatalog(
     val from: String,
     val to: String,
@@ -65,6 +82,8 @@ internal data class Neo262ApiCatalog(
     val methods: List<Neo262MethodDelta> = emptyList(),
     val fields: List<Neo262FieldDelta> = emptyList(),
     val refusedTypes: List<Neo262BreakingSymbol> = emptyList(),
+    val colorCollections: List<Neo262ColorCollection> = emptyList(),
+    val copperCollections: List<Neo262CopperCollection> = emptyList(),
 )
 
 /**
@@ -82,15 +101,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
     override val name = "NeoForge 26.2 API"
     override val order = 1
 
-    internal val catalog: Neo262ApiCatalog = Json { ignoreUnknownKeys = false }.decodeFromString<Neo262ApiCatalog>(
-        requireNotNull(javaClass.getResourceAsStream("/rules/neoforge2612to262/api-types.json")) {
-            "Missing /rules/neoforge2612to262/api-types.json"
-        }.bufferedReader().use { it.readText() }
-    ).also { loaded ->
-        require(loaded.from == Neo262Rules.SOURCE_PLATFORM && loaded.to == Neo262Rules.TARGET_PLATFORM) {
-            "api-types.json route mismatch: ${loaded.from} -> ${loaded.to}"
-        }
-    }
+    internal val catalog: Neo262ApiCatalog = loadCatalog()
 
     private val typeRenamesByFqn: Map<String, Neo262TypeDelta> =
         catalog.types.associateBy { it.from.replace('$', '.') }
@@ -102,13 +113,37 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
     private val blockEntityTypeFields: Set<String> = catalog.fields
         .filter { it.owner == BLOCK_ENTITY_TYPE_FQN && it.targetOwner == BLOCK_ENTITY_TYPES_FQN }
         .map { it.name }.toSet()
+    private val blocksCollectionExprs: Map<String, String> = buildCollectionMap(BLOCKS_FQN)
+    private val itemsCollectionExprs: Map<String, String> = buildCollectionMap(ITEMS_FQN)
+
+    private fun buildCollectionMap(ownerFqn: String): Map<String, String> = buildMap {
+        for (cc in catalog.colorCollections) {
+            if (cc.owner != ownerFqn) continue
+            for ((prefix, method) in DYE_COLOR_ACCESSORS) {
+                put("${prefix}_${cc.suffix}", "${cc.collectionField}.$method()")
+            }
+        }
+        for (cu in catalog.copperCollections) {
+            if (cu.owner != ownerFqn) continue
+            put(cu.baseField, "${cu.collectionField}.weathering().unaffected()")
+            put("EXPOSED_${cu.weatheredStem}", "${cu.collectionField}.weathering().exposed()")
+            put("WEATHERED_${cu.weatheredStem}", "${cu.collectionField}.weathering().weathered()")
+            put("OXIDIZED_${cu.weatheredStem}", "${cu.collectionField}.weathering().oxidized()")
+            put("WAXED_${cu.baseField}", "${cu.collectionField}.waxed().unaffected()")
+            put("WAXED_EXPOSED_${cu.weatheredStem}", "${cu.collectionField}.waxed().exposed()")
+            put("WAXED_WEATHERED_${cu.weatheredStem}", "${cu.collectionField}.waxed().weathered()")
+            put("WAXED_OXIDIZED_${cu.weatheredStem}", "${cu.collectionField}.waxed().oxidized()")
+        }
+    }
 
     override val registeredRuleIds: Set<String> = buildSet {
         add(RULE_TYPE_RENAME)
         add(RULE_MOVED_REGISTRY_FIELD)
+        add(RULE_OBJECT_COLLECTION_FIELD)
         add(RULE_BLOCKPOS_CENTER)
         add(RULE_GUI_SCREEN)
         add(RULE_GUI_HUD)
+        add(RULE_MOB_EFFECT_INSTANTANEOUS)
         add(RULE_PARSE_ERROR)
         catalog.refusedTypes.forEach { add(it.ruleId) }
     }
@@ -145,10 +180,9 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
                     continue
                 }
                 val cu = parsed.result.get()
-                LexicalPreservingPrinter.setup(cu)
                 val localChanged = transformUnit(file, cu, parser, changes, refusals)
                 if (localChanged) {
-                    val after = LexicalPreservingPrinter.print(cu)
+                    val after = cu.toString()
                     if (after != before) {
                         val reparsed = parser.parse(after)
                         if (!reparsed.isSuccessful || !reparsed.result.isPresent) {
@@ -196,6 +230,15 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
             packageName == "net.minecraft.client.gui"
         val hasVertexFormatImport = imports["VertexFormat"]?.nameAsString == VERTEX_FORMAT_FQN ||
             packageName == "com.mojang.blaze3d.vertex"
+        val hasBlocksImport = imports["Blocks"]?.nameAsString == BLOCKS_FQN ||
+            packageName == "net.minecraft.world.level.block"
+        val hasItemsImport = imports["Items"]?.nameAsString == ITEMS_FQN ||
+            packageName == "net.minecraft.world.item"
+        val hasMobEffectImport = imports["MobEffect"]?.nameAsString == MOB_EFFECT_FQN ||
+            packageName == "net.minecraft.world.effect"
+        val hasInstantMobEffectImport = imports["InstantenousMobEffect"]?.nameAsString == OLD_INSTANT_EFFECT_FQN ||
+            imports["InstantaneousMobEffect"]?.nameAsString == NEW_INSTANT_EFFECT_FQN ||
+            packageName == "net.minecraft.world.effect"
 
         val importsToAdd = linkedSetOf<String>()
         var changed = false
@@ -258,13 +301,17 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
                 refusals += RuleRefusal(refused.ruleId, file, typeRef.begin.map { it.line }.orElse(1), refused.reason)
                 continue
             }
-            // Handle VertexFormat.Mode / VertexFormat.IndexType when VertexFormat is imported
+            // Handle VertexFormat.Mode / VertexFormat.IndexType and Gui.HeartType / Gui.ContextualInfo
             val expanded = when {
                 rawName in typeRenamesByFqn -> rawName
                 rawName == "VertexFormat.Mode" && hasVertexFormatImport && "VertexFormat" !in locallyDeclared ->
                     "$VERTEX_FORMAT_FQN.Mode"
                 rawName == "VertexFormat.IndexType" && hasVertexFormatImport && "VertexFormat" !in locallyDeclared ->
                     "$VERTEX_FORMAT_FQN.IndexType"
+                rawName == "Gui.HeartType" && hasGuiImport && "Gui" !in locallyDeclared ->
+                    "$GUI_FQN.HeartType"
+                rawName == "Gui.ContextualInfo" && hasGuiImport && "Gui" !in locallyDeclared ->
+                    "$GUI_FQN.ContextualInfo"
                 else -> null
             }
             if (expanded != null) {
@@ -272,10 +319,15 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
                 val targetFqn = delta.to.replace('$', '.')
                 val newSimple = targetFqn.substringAfterLast('.')
                 val useSimple = rawName == "VertexFormat.Mode" || rawName == "VertexFormat.IndexType"
+                val useHudNested = rawName == "Gui.HeartType" || rawName == "Gui.ContextualInfo"
                 if (useSimple) {
                     typeRef.removeScope()
                     typeRef.setName(newSimple)
                     importsToAdd += targetFqn
+                } else if (useHudNested) {
+                    typeRef.setScope(parser.parseClassOrInterfaceType("Hud").result.get())
+                    typeRef.setName(newSimple)
+                    importsToAdd += HUD_FQN
                 } else {
                     val newScope = targetFqn.substringBeforeLast('.')
                     typeRef.setName(newSimple)
@@ -340,6 +392,58 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
                     file, fa.begin.map { it.line }.orElse(1),
                     "Rename $scopeStr.IndexType -> $INDEX_TYPE_FQN",
                     "$scopeStr.IndexType", replacement, Confidence.HIGH, RULE_TYPE_RENAME,
+                )
+                continue
+            }
+
+            // Gui.HeartType / Gui.ContextualInfo -> Hud.HeartType / Hud.ContextualInfo (expression scope)
+            if ((fieldName == "HeartType" || fieldName == "ContextualInfo") &&
+                ((scopeStr == "Gui" && hasGuiImport && "Gui" !in locallyDeclared) || scopeStr == GUI_FQN)
+            ) {
+                val newScope = if (scopeStr == GUI_FQN) HUD_FQN else {
+                    importsToAdd += HUD_FQN
+                    "Hud"
+                }
+                fa.setScope(parser.parseExpression<com.github.javaparser.ast.expr.Expression>(newScope).result.get())
+                changed = true
+                changes += Change(
+                    file, fa.begin.map { it.line }.orElse(1),
+                    "Rename $scopeStr.$fieldName -> $newScope.$fieldName",
+                    "$scopeStr.$fieldName", "$newScope.$fieldName", Confidence.HIGH, RULE_TYPE_RENAME,
+                )
+                continue
+            }
+
+            // Blocks.<COLOR/COPPER> -> Blocks.<COLLECTION>.<accessor>()
+            val blockExprSuffix = blocksCollectionExprs[fieldName]
+            if (blockExprSuffix != null &&
+                ((scopeStr == "Blocks" && hasBlocksImport && "Blocks" !in locallyDeclared) || scopeStr == BLOCKS_FQN) &&
+                !isAlreadyCollectionAccess(fa)
+            ) {
+                val replacement = "$scopeStr.$blockExprSuffix"
+                fa.replace(parser.parseExpression<com.github.javaparser.ast.expr.Expression>(replacement).result.get())
+                changed = true
+                changes += Change(
+                    file, fa.begin.map { it.line }.orElse(1),
+                    "Rewrite $scopeStr.$fieldName to $replacement",
+                    "$scopeStr.$fieldName", replacement, Confidence.HIGH, RULE_OBJECT_COLLECTION_FIELD,
+                )
+                continue
+            }
+
+            // Items.<COLOR/COPPER> -> Items.<COLLECTION>.<accessor>()
+            val itemExprSuffix = itemsCollectionExprs[fieldName]
+            if (itemExprSuffix != null &&
+                ((scopeStr == "Items" && hasItemsImport && "Items" !in locallyDeclared) || scopeStr == ITEMS_FQN) &&
+                !isAlreadyCollectionAccess(fa)
+            ) {
+                val replacement = "$scopeStr.$itemExprSuffix"
+                fa.replace(parser.parseExpression<com.github.javaparser.ast.expr.Expression>(replacement).result.get())
+                changed = true
+                changes += Change(
+                    file, fa.begin.map { it.line }.orElse(1),
+                    "Rewrite $scopeStr.$fieldName to $replacement",
+                    "$scopeStr.$fieldName", replacement, Confidence.HIGH, RULE_OBJECT_COLLECTION_FIELD,
                 )
                 continue
             }
@@ -430,7 +534,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
                 continue
             }
 
-            if ((name == "setOverlayMessage" || name == "getChat") &&
+            if (name in GUI_TO_HUD_METHODS &&
                 isGuiReceiver(scope, call, fieldTypes, hasGuiImport, hasMinecraftImport, locallyDeclared)
             ) {
                 val newScope = parser.parseExpression<com.github.javaparser.ast.expr.Expression>("$scope.hud").result.get()
@@ -440,6 +544,69 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
                     file, call.begin.map { it.line }.orElse(1),
                     "Route Gui.$name through Gui.hud",
                     "$scope.$name", "$scope.hud.$name", Confidence.HIGH, RULE_GUI_HUD,
+                )
+                continue
+            }
+
+            if (name in MINECRAFT_TO_GUI_METHODS &&
+                isMinecraftReceiver(scope, call, fieldTypes, hasMinecraftImport, locallyDeclared)
+            ) {
+                val newScope = parser.parseExpression<com.github.javaparser.ast.expr.Expression>("$scope.gui").result.get()
+                call.setScope(newScope)
+                changed = true
+                changes += Change(
+                    file, call.begin.map { it.line }.orElse(1),
+                    "Route Minecraft.$name through Minecraft.gui",
+                    "$scope.$name", "$scope.gui.$name", Confidence.HIGH, RULE_GUI_SCREEN,
+                )
+                continue
+            }
+
+            if (name == "getWaypointStyles" && call.arguments.isEmpty() &&
+                isMinecraftReceiver(scope, call, fieldTypes, hasMinecraftImport, locallyDeclared)
+            ) {
+                val newScope = parser.parseExpression<com.github.javaparser.ast.expr.Expression>("$scope.gui.hud").result.get()
+                call.setScope(newScope)
+                changed = true
+                changes += Change(
+                    file, call.begin.map { it.line }.orElse(1),
+                    "Route Minecraft.getWaypointStyles() through Minecraft.gui.hud",
+                    "$scope.getWaypointStyles()", "$scope.gui.hud.getWaypointStyles()", Confidence.HIGH, RULE_GUI_HUD,
+                )
+                continue
+            }
+
+            if (((name == "isInstantenous" && call.arguments.isEmpty()) ||
+                    (name == "applyInstantenousEffect" && call.arguments.size == 6)) &&
+                isMobEffectReceiver(scope, call, fieldTypes, hasMobEffectImport, hasInstantMobEffectImport, locallyDeclared)
+            ) {
+                val targetName = if (name == "isInstantenous") "isInstantaneous" else "applyInstantaneousEffect"
+                call.setName(targetName)
+                changed = true
+                changes += Change(
+                    file, call.begin.map { it.line }.orElse(1),
+                    "Rename MobEffect.$name to $targetName",
+                    name, targetName, Confidence.HIGH, RULE_MOB_EFFECT_INSTANTANEOUS,
+                )
+            }
+        }
+
+        // 4b. MethodDeclaration overrides on MobEffect / InstantaneousMobEffect subclasses:
+        for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+            if (!extendsMobEffect(cls, hasMobEffectImport, hasInstantMobEffectImport, locallyDeclared)) continue
+            for (method in cls.methods) {
+                val mName = method.nameAsString
+                val targetName = when {
+                    mName == "isInstantenous" && method.parameters.isEmpty() -> "isInstantaneous"
+                    mName == "applyInstantenousEffect" && method.parameters.size == 6 -> "applyInstantaneousEffect"
+                    else -> null
+                } ?: continue
+                method.setName(targetName)
+                changed = true
+                changes += Change(
+                    file, method.begin.map { it.line }.orElse(1),
+                    "Rename overridden MobEffect#$mName to $targetName",
+                    mName, targetName, Confidence.HIGH, RULE_MOB_EFFECT_INSTANTANEOUS,
                 )
             }
         }
@@ -485,6 +652,51 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
     private fun matchesType(typeName: String?, simple: String, fqn: String, hasImport: Boolean, locallyDeclared: Set<String>): Boolean =
         typeName != null && (typeName == fqn || (typeName == simple && hasImport && simple !in locallyDeclared))
 
+    private fun isAlreadyCollectionAccess(fa: FieldAccessExpr): Boolean {
+        val parent = fa.parentNode.orElse(null)
+        return parent is MethodCallExpr && parent.scope.orElse(null) === fa &&
+            parent.nameAsString in COLLECTION_RECEIVER_METHODS
+    }
+
+    private fun extendsMobEffect(
+        cls: ClassOrInterfaceDeclaration,
+        hasMobEffectImport: Boolean,
+        hasInstantMobEffectImport: Boolean,
+        locallyDeclared: Set<String>,
+    ): Boolean {
+        return cls.extendedTypes.any { ext ->
+            val name = ext.nameWithScope
+            name == MOB_EFFECT_FQN ||
+                name == OLD_INSTANT_EFFECT_FQN ||
+                name == NEW_INSTANT_EFFECT_FQN ||
+                (name == "MobEffect" && hasMobEffectImport && "MobEffect" !in locallyDeclared) ||
+                ((name == "InstantenousMobEffect" || name == "InstantaneousMobEffect") &&
+                    hasInstantMobEffectImport && name !in locallyDeclared)
+        }
+    }
+
+    private fun isMobEffectReceiver(
+        scope: com.github.javaparser.ast.expr.Expression,
+        site: com.github.javaparser.ast.Node,
+        fieldTypes: Map<String, String>,
+        hasMobEffectImport: Boolean,
+        hasInstantMobEffectImport: Boolean,
+        locallyDeclared: Set<String>,
+    ): Boolean {
+        if (scope is SuperExpr || scope is ThisExpr) {
+            val enclosing = site.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: return false
+            return extendsMobEffect(enclosing, hasMobEffectImport, hasInstantMobEffectImport, locallyDeclared)
+        }
+        val varType = when {
+            scope is NameExpr -> resolveScopedVarType(scope.nameAsString, site, fieldTypes)
+            scope is FieldAccessExpr && scope.scope is ThisExpr -> fieldTypes[scope.nameAsString]
+            else -> null
+        } ?: return false
+        return matchesType(varType, "MobEffect", MOB_EFFECT_FQN, hasMobEffectImport, locallyDeclared) ||
+            matchesType(varType, "InstantenousMobEffect", OLD_INSTANT_EFFECT_FQN, hasInstantMobEffectImport, locallyDeclared) ||
+            matchesType(varType, "InstantaneousMobEffect", NEW_INSTANT_EFFECT_FQN, hasInstantMobEffectImport, locallyDeclared)
+    }
+
     private fun isBlockPosReceiver(
         scope: com.github.javaparser.ast.expr.Expression,
         site: com.github.javaparser.ast.Node,
@@ -495,9 +707,16 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         if (scope is NameExpr) {
             return matchesType(resolveScopedVarType(scope.nameAsString, site, fieldTypes), "BlockPos", BLOCK_POS_FQN, hasBlockPosImport, locallyDeclared)
         }
+        if (scope is FieldAccessExpr && scope.scope is ThisExpr) {
+            return matchesType(fieldTypes[scope.nameAsString], "BlockPos", BLOCK_POS_FQN, hasBlockPosImport, locallyDeclared)
+        }
         if (scope is ObjectCreationExpr) {
             val t = scope.type.nameWithScope
             return t == BLOCK_POS_FQN || (t == "BlockPos" && hasBlockPosImport && "BlockPos" !in locallyDeclared)
+        }
+        if (scope is FieldAccessExpr && scope.nameAsString == "ZERO") {
+            val owner = scope.scope.toString()
+            return owner == BLOCK_POS_FQN || (owner == "BlockPos" && hasBlockPosImport && "BlockPos" !in locallyDeclared)
         }
         return false
     }
@@ -511,6 +730,9 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
     ): Boolean {
         if (scope is NameExpr) {
             return matchesType(resolveScopedVarType(scope.nameAsString, site, fieldTypes), "Minecraft", MINECRAFT_FQN, hasMinecraftImport, locallyDeclared)
+        }
+        if (scope is FieldAccessExpr && scope.scope is ThisExpr) {
+            return matchesType(fieldTypes[scope.nameAsString], "Minecraft", MINECRAFT_FQN, hasMinecraftImport, locallyDeclared)
         }
         if (scope is MethodCallExpr && scope.nameAsString == "getInstance") {
             val callScope = scope.scope.orElse(null)?.toString() ?: return false
@@ -530,6 +752,9 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         if (scope is NameExpr) {
             return matchesType(resolveScopedVarType(scope.nameAsString, site, fieldTypes), "Gui", GUI_FQN, hasGuiImport, locallyDeclared)
         }
+        if (scope is FieldAccessExpr && scope.scope is ThisExpr) {
+            return matchesType(fieldTypes[scope.nameAsString], "Gui", GUI_FQN, hasGuiImport, locallyDeclared)
+        }
         if (scope is FieldAccessExpr && scope.nameAsString == "gui") {
             return isMinecraftReceiver(scope.scope, site, fieldTypes, hasMinecraftImport, locallyDeclared)
         }
@@ -548,21 +773,88 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
     companion object {
         const val RULE_TYPE_RENAME = "neo262-type-rename"
         const val RULE_MOVED_REGISTRY_FIELD = "neo262-moved-registry-field"
+        const val RULE_OBJECT_COLLECTION_FIELD = "neoforge-26.1.2-to-neoforge-26.2.api.object-collection-field"
         const val RULE_BLOCKPOS_CENTER = "neo262-blockpos-center"
         const val RULE_GUI_SCREEN = "neo262-gui-screen"
         const val RULE_GUI_HUD = "neo262-gui-hud"
+        const val RULE_MOB_EFFECT_INSTANTANEOUS = "neoforge-26.1.2-to-neoforge-26.2.api.mob-effect-instantaneous-rename"
         const val RULE_PARSE_ERROR = "neo262-java25-parse-error"
+
+        internal fun loadCatalog(): Neo262ApiCatalog =
+            Json { ignoreUnknownKeys = false }.decodeFromString<Neo262ApiCatalog>(
+                requireNotNull(Neo262ApiPass::class.java.getResourceAsStream("/rules/neoforge2612to262/api-types.json")) {
+                    "Missing /rules/neoforge2612to262/api-types.json"
+                }.bufferedReader().use { it.readText() }
+            ).also { loaded ->
+                require(loaded.from == Neo262Rules.SOURCE_PLATFORM && loaded.to == Neo262Rules.TARGET_PLATFORM) {
+                    "api-types.json route mismatch: ${loaded.from} -> ${loaded.to}"
+                }
+            }
 
         private const val ENTITY_TYPE_FQN = "net.minecraft.world.entity.EntityType"
         private const val ENTITY_TYPES_FQN = "net.minecraft.world.entity.EntityTypes"
         private const val BLOCK_ENTITY_TYPE_FQN = "net.minecraft.world.level.block.entity.BlockEntityType"
         private const val BLOCK_ENTITY_TYPES_FQN = "net.minecraft.world.level.block.entity.BlockEntityTypes"
+        private const val BLOCKS_FQN = "net.minecraft.world.level.block.Blocks"
+        private const val ITEMS_FQN = "net.minecraft.world.item.Items"
         private const val BLOCK_POS_FQN = "net.minecraft.core.BlockPos"
         private const val VEC3_FQN = "net.minecraft.world.phys.Vec3"
         private const val MINECRAFT_FQN = "net.minecraft.client.Minecraft"
         private const val GUI_FQN = "net.minecraft.client.gui.Gui"
+        private const val HUD_FQN = "net.minecraft.client.gui.Hud"
+        private const val MOB_EFFECT_FQN = "net.minecraft.world.effect.MobEffect"
+        private const val OLD_INSTANT_EFFECT_FQN = "net.minecraft.world.effect.InstantenousMobEffect"
+        private const val NEW_INSTANT_EFFECT_FQN = "net.minecraft.world.effect.InstantaneousMobEffect"
         private const val VERTEX_FORMAT_FQN = "com.mojang.blaze3d.vertex.VertexFormat"
         private const val PRIMITIVE_TOPOLOGY_FQN = "com.mojang.blaze3d.PrimitiveTopology"
         private const val INDEX_TYPE_FQN = "com.mojang.blaze3d.IndexType"
+
+        private val MINECRAFT_TO_GUI_METHODS = setOf("setScreen", "setOverlay", "openChatScreen")
+        private val GUI_TO_HUD_METHODS = setOf(
+            "clearCache",
+            "clearTitles",
+            "extractDebugOverlay",
+            "extractDeferredSubtitles",
+            "extractRenderState",
+            "extractSavingIndicator",
+            "getBossOverlay",
+            "getChat",
+            "getDebugOverlay",
+            "getFont",
+            "getGuiTicks",
+            "getSpectatorGui",
+            "getTabList",
+            "onDisconnected",
+            "resetTitleTimes",
+            "setNowPlaying",
+            "setOverlayMessage",
+            "setSubtitle",
+            "setTimes",
+            "setTitle",
+            "tick",
+        )
+        private val COLLECTION_RECEIVER_METHODS = setOf(
+            "weathering", "waxed", "asList", "forEach", "map", "apply", "zipUnwaxedWaxed", "pick",
+            "white", "orange", "magenta", "lightBlue", "yellow", "lime", "pink", "gray",
+            "lightGray", "cyan", "purple", "blue", "brown", "green", "red", "black",
+        )
+        private val DYE_COLOR_ACCESSORS = listOf(
+            "WHITE" to "white",
+            "ORANGE" to "orange",
+            "MAGENTA" to "magenta",
+            "LIGHT_BLUE" to "lightBlue",
+            "YELLOW" to "yellow",
+            "LIME" to "lime",
+            "PINK" to "pink",
+            "GRAY" to "gray",
+            "LIGHT_GRAY" to "lightGray",
+            "CYAN" to "cyan",
+            "PURPLE" to "purple",
+            "BLUE" to "blue",
+            "BROWN" to "brown",
+            "GREEN" to "green",
+            "RED" to "red",
+            "BLACK" to "black",
+        )
     }
 }

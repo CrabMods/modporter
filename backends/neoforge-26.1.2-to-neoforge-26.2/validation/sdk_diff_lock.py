@@ -169,6 +169,50 @@ def verify_catalog(catalog_path: Path, c1: dict, c2: dict) -> list[str]:
         if fqn in c2:
             errors.append(f"refusedType still exists in 26.2 SDK: {fqn}")
 
+    colors = (
+        "WHITE", "ORANGE", "MAGENTA", "LIGHT_BLUE", "YELLOW", "LIME", "PINK", "GRAY",
+        "LIGHT_GRAY", "CYAN", "PURPLE", "BLUE", "BROWN", "GREEN", "RED", "BLACK",
+    )
+    expected_single_desc = {
+        "net.minecraft.world.level.block.Blocks": "Lnet/minecraft/world/level/block/Block;",
+        "net.minecraft.world.item.Items": "Lnet/minecraft/world/item/Item;",
+    }
+    for entry in data.get("colorCollections", []):
+        owner = entry["owner"]
+        suffix = entry["suffix"]
+        coll = entry["collectionField"]
+        f1 = {fn: fd for (fn, fd, st) in c1.get(owner, (set(), set()))[0] if st}
+        f2 = {fn: fd for (fn, fd, st) in c2.get(owner, (set(), set()))[0] if st}
+        if coll not in f2 or "ColorCollection" not in f2[coll]:
+            errors.append(f"colorCollection target missing or wrong type in 26.2 SDK: {owner}.{coll}")
+        for color in colors:
+            old_name = f"{color}_{suffix}"
+            if f1.get(old_name) != expected_single_desc.get(owner):
+                errors.append(f"colorCollection source missing/wrong type in 26.1.2 SDK: {owner}.{old_name}")
+            if old_name in f2:
+                errors.append(f"colorCollection source still exists in 26.2 SDK: {owner}.{old_name}")
+
+    for entry in data.get("copperCollections", []):
+        owner = entry["owner"]
+        base = entry["baseField"]
+        stem = entry["weatheredStem"]
+        coll = entry["collectionField"]
+        f1 = {fn: fd for (fn, fd, st) in c1.get(owner, (set(), set()))[0] if st}
+        f2 = {fn: fd for (fn, fd, st) in c2.get(owner, (set(), set()))[0] if st}
+        if coll not in f2 or "WeatheringCopperCollection" not in f2[coll]:
+            errors.append(f"copperCollection target missing or wrong type in 26.2 SDK: {owner}.{coll}")
+        all_names = (
+            base,
+            f"EXPOSED_{stem}", f"WEATHERED_{stem}", f"OXIDIZED_{stem}",
+            f"WAXED_{base}",
+            f"WAXED_EXPOSED_{stem}", f"WAXED_WEATHERED_{stem}", f"WAXED_OXIDIZED_{stem}",
+        )
+        for old_name in all_names:
+            if f1.get(old_name) != expected_single_desc.get(owner):
+                errors.append(f"copperCollection source missing/wrong type in 26.1.2 SDK: {owner}.{old_name}")
+            if old_name != coll and old_name in f2:
+                errors.append(f"copperCollection source still exists in 26.2 SDK: {owner}.{old_name}")
+
     return errors
 
 

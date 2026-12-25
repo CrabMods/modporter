@@ -9,14 +9,26 @@ import kotlin.io.path.*
 
 /**
  * Migrates pack.mcmeta formats from NeoForge 26.1.2 (resource 84.0, data 101.1)
- * to NeoForge 26.2 (resource 88.0, data 107.1), leaving unrelated packs untouched.
+ * to NeoForge 26.2 (resource 88.0, data 107.1) and updates moved class names / JVM
+ * descriptors in Access Transformer configs (*.cfg), leaving unrelated files untouched.
  */
 class Neo262ResourcesPass(private val context: MigrationContext) : ProjectScopedPass {
     override val name = "NeoForge 26.2 resources"
     override val order = 3
-    override val registeredRuleIds = setOf(RULE_PACK_MCMETA, RULE_PACK_MCMETA_REFUSED)
+    override val registeredRuleIds = setOf(
+        RULE_PACK_MCMETA,
+        RULE_PACK_MCMETA_REFUSED,
+        RULE_ACCESS_TRANSFORMER,
+    )
 
     private val prettyJson = Json { prettyPrint = true }
+    private val catalog by lazy { Neo262ApiPass.loadCatalog() }
+    private val typeRenamesDot: Map<String, String> by lazy {
+        catalog.types.associate { it.from to it.to }
+    }
+    private val typeRenamesInternal: Map<String, String> by lazy {
+        catalog.types.associate { it.from.replace('.', '/') to it.to.replace('.', '/') }
+    }
 
     init {
         require(context.source.platform == Neo262Rules.SOURCE_PLATFORM && context.target.platform == Neo262Rules.TARGET_PLATFORM)
@@ -40,6 +52,7 @@ class Neo262ResourcesPass(private val context: MigrationContext) : ProjectScoped
         ).distinct().filter { it.isDirectory() }
 
         for (resRoot in roots) {
+            migrateAccessTransformers(resRoot, edits, changes)
             val packMcmeta = resRoot.resolve("pack.mcmeta")
             if (!packMcmeta.isRegularFile()) continue
             val before = packMcmeta.readText()
@@ -139,8 +152,72 @@ class Neo262ResourcesPass(private val context: MigrationContext) : ProjectScoped
         }
     }
 
+    private fun migrateAccessTransformers(
+        resRoot: Path,
+        edits: MutableMap<Path, String>,
+        changes: MutableList<Change>,
+    ) {
+        val candidates = buildList {
+            val metaInf = resRoot.resolve("META-INF")
+            if (metaInf.isDirectory()) {
+                Files.list(metaInf).use { s ->
+                    s.filter { it.isRegularFile() && it.name.endsWith("accesstransformer.cfg") }.sorted().forEach { add(it) }
+                }
+            }
+            Files.list(resRoot).use { s ->
+                s.filter { it.isRegularFile() && it.name.endsWith("accesstransformer.cfg") }.sorted().forEach { add(it) }
+            }
+        }.distinct()
+
+        for (atFile in candidates) {
+            val before = atFile.readText()
+            val after = migrateAccessTransformerText(before)
+            if (after != before) {
+                edits[atFile] = after
+                changes += Change(
+                    atFile,
+                    1,
+                    "Update moved class names and JVM descriptors in access transformer config",
+                    before,
+                    after,
+                    Confidence.HIGH,
+                    RULE_ACCESS_TRANSFORMER,
+                )
+            }
+        }
+    }
+
+    internal fun migrateAccessTransformerText(text: String): String {
+        val eol = if (text.contains("\r\n")) "\r\n" else "\n"
+        val trailing = text.endsWith("\n")
+        val lines = text.split(Regex("\r?\n")).let { if (trailing && it.lastOrNull() == "") it.dropLast(1) else it }
+        val updated = lines.map { line ->
+            val hashIdx = line.indexOf('#')
+            val code = if (hashIdx >= 0) line.substring(0, hashIdx) else line
+            val comment = if (hashIdx >= 0) line.substring(hashIdx) else ""
+            val m = AT_LINE.matchEntire(code) ?: return@map line
+            val lead = m.groupValues[1]
+            val modifier = m.groupValues[2]
+            val sep1 = m.groupValues[3]
+            val owner = m.groupValues[4]
+            val rest = m.groupValues[5]
+            val newOwner = typeRenamesDot[owner] ?: owner
+            val newRest = JVM_CLASS_DESC.replace(rest) { dm ->
+                val internal = dm.groupValues[1]
+                val mapped = typeRenamesInternal[internal]
+                if (mapped != null) "L$mapped;" else dm.value
+            }
+            if (newOwner == owner && newRest == rest) line else "$lead$modifier$sep1$newOwner$newRest$comment"
+        }
+        return updated.joinToString(eol) + if (trailing) eol else ""
+    }
+
     companion object {
         const val RULE_PACK_MCMETA = "neo262-pack-mcmeta"
         const val RULE_PACK_MCMETA_REFUSED = "neo262-pack-mcmeta-unsupported"
+        const val RULE_ACCESS_TRANSFORMER = "neoforge-26.1.2-to-neoforge-26.2.resources.access-transformer-type-rename"
+
+        private val AT_LINE = Regex("""^(\s*)([a-zA-Z0-9+-]+)(\s+)([A-Za-z0-9_.$]+)(.*)$""")
+        private val JVM_CLASS_DESC = Regex("""L([A-Za-z0-9_$/]+);""")
     }
 }

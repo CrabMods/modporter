@@ -59,12 +59,23 @@ class Neo262BuildPass(private val context: MigrationContext) : ProjectScopedPass
                 record(props, before, after, "Update gradle.properties coordinates to NeoForge 26.2", RULE_PROPERTIES)
             }
 
-            for (scriptName in listOf("build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts")) {
-                val script = dir.resolve(scriptName)
-                if (!script.isRegularFile()) continue
+            val gradleScripts = Files.list(dir).use { entries ->
+                entries
+                    .filter { it.isRegularFile() && (it.name.endsWith(".gradle") || it.name.endsWith(".gradle.kts")) }
+                    .sorted()
+                    .toList()
+            }
+            for (script in gradleScripts) {
                 val before = script.readText()
-                val after = migrateBuildScript(before, scriptName.endsWith(".kts"))
+                val after = migrateBuildScript(before, script.name.endsWith(".kts"))
                 record(script, before, after, "Update Gradle plugin/version declarations to NeoForge 26.2", RULE_BUILD_SCRIPT)
+            }
+
+            val versionCatalog = dir.resolve("gradle/libs.versions.toml")
+            if (versionCatalog.isRegularFile()) {
+                val before = versionCatalog.readText()
+                val after = migrateVersionCatalog(before)
+                record(versionCatalog, before, after, "Update gradle/libs.versions.toml coordinates to NeoForge 26.2", RULE_BUILD_SCRIPT)
             }
 
             val wrapperProps = dir.resolve("gradle/wrapper/gradle-wrapper.properties")
@@ -150,6 +161,33 @@ class Neo262BuildPass(private val context: MigrationContext) : ProjectScopedPass
         return out
     }
 
+    internal fun migrateVersionCatalog(text: String): String {
+        val targetMc = context.target.coordinate.minecraft
+        val targetNeo = context.target.loaderVersion ?: Neo262Rules.TARGET_NEO_VERSION
+        val targetPlugin = context.target.buildPluginVersion ?: Neo262Rules.TARGET_MODDEV_VERSION
+        val eol = if (text.contains("\r\n")) "\r\n" else "\n"
+        val trailing = text.endsWith("\n")
+        val lines = text.split(Regex("\r?\n")).let { if (trailing && it.lastOrNull() == "") it.dropLast(1) else it }
+        val updated = lines.map { line ->
+            val m = TOML_VERSION_ENTRY.matchEntire(line) ?: return@map line
+            val prefix = m.groupValues[1]
+            val key = m.groupValues[2]
+            val sep = m.groupValues[3]
+            val value = m.groupValues[4]
+            val suffix = m.groupValues[5]
+            when {
+                key in setOf("minecraft", "minecraft_version", "minecraftVersion", "mc") && value.startsWith("26.1") ->
+                    "$prefix$key$sep$targetMc$suffix"
+                key in setOf("neoforge", "neo", "neo_version", "neoVersion", "neoforge_version") && value.startsWith("26.1") ->
+                    "$prefix$key$sep$targetNeo$suffix"
+                key in setOf("moddev", "moddevgradle", "moddev_version") && isOlderModDev(value, targetPlugin) ->
+                    "$prefix$key$sep$targetPlugin$suffix"
+                else -> line
+            }
+        }
+        return updated.joinToString(eol) + if (trailing) eol else ""
+    }
+
     internal fun migrateModsToml(text: String): String {
         val targetMcRange = context.target.minecraftRange ?: Neo262Rules.TARGET_MC_RANGE
         val targetNeoRange = context.target.loaderRange ?: Neo262Rules.TARGET_NEO_RANGE
@@ -201,11 +239,12 @@ class Neo262BuildPass(private val context: MigrationContext) : ProjectScopedPass
         const val RULE_WRAPPER_REFUSED = "neo262-gradle-wrapper-unsupported"
 
         private val PROP_LINE = Regex("""^(\s*)([A-Za-z0-9_.]+)(\s*=\s*)(.*?)\s*$""")
-        private val MODDEV_GROOVY = Regex("""(id\s+['"]net\.neoforged\.moddev['"]\s+version\s+['"])([0-9]+\.[0-9]+\.[0-9]+)(['"])""")
-        private val MODDEV_KTS = Regex("""(id\s*\(\s*"net\.neoforged\.moddev"\s*\)\s*version\s*\(\s*")([0-9]+\.[0-9]+\.[0-9]+)("\s*\))""")
-        private val NEO_VERSION_LITERAL = Regex("""((?:version\s*=\s*|neoForge\s*\{\s*version\s*=\s*)['"])(26\.1\.2\.[0-9]+)(['"])""")
+        private val MODDEV_GROOVY = Regex("""(id\s+['"]net\.neoforged\.moddev(?:\.repositories)?['"]\s+version\s+['"])([0-9]+\.[0-9]+\.[0-9]+)(['"])""")
+        private val MODDEV_KTS = Regex("""(id\s*\(\s*"net\.neoforged\.moddev(?:\.repositories)?"\s*\)\s*version\s*\(\s*")([0-9]+\.[0-9]+\.[0-9]+)("\s*\))""")
+        private val NEO_VERSION_LITERAL = Regex("""((?:version\s*=\s*|neoForge\s*\{\s*version\s*=\s*)['"])(26\.1\.2\.[0-9]+(?:-[A-Za-z0-9._-]+)?)(['"])""")
         private val GRADLE_VERSION_IN_URL = Regex("""gradle-([0-9]+)\.([0-9]+)(?:\.[0-9]+)?-(?:bin|all)\.zip""")
         private val TOML_MODID = Regex("""^modId\s*=\s*["']([a-zA-Z0-9_.-]+)["']""")
         private val TOML_VERSION_RANGE = Regex("""^(\s*versionRange\s*=\s*["'])([^"']*)(["'].*)$""")
+        private val TOML_VERSION_ENTRY = Regex("""^(\s*)([A-Za-z0-9_.-]+)(\s*=\s*["'])([^"']+)(["'].*)$""")
     }
 }

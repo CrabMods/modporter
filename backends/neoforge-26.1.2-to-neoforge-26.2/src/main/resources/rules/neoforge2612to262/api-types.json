@@ -586,6 +586,18 @@
       "targetSourceSha256": "f51e7b473dc70f5e1aada59c658db0da543484e8cb350e2e1352ed53372534fc"
     },
     {
+      "from": "net.minecraft.client.gui.Gui$ContextualInfo",
+      "to": "net.minecraft.client.gui.Hud$ContextualInfo",
+      "targetSource": "mc-26.2-client.jar",
+      "targetSourceSha256": "f51e7b473dc70f5e1aada59c658db0da543484e8cb350e2e1352ed53372534fc"
+    },
+    {
+      "from": "net.minecraft.client.gui.Gui$HeartType",
+      "to": "net.minecraft.client.gui.Hud$HeartType",
+      "targetSource": "mc-26.2-client.jar",
+      "targetSourceSha256": "f51e7b473dc70f5e1aada59c658db0da543484e8cb350e2e1352ed53372534fc"
+    },
+    {
       "from": "net.minecraft.world.level.levelgen.feature.configurations.SimpleRandomFeatureConfiguration",
       "to": "net.minecraft.world.level.levelgen.feature.configurations.CompositeFeatureConfiguration",
       "targetSource": "mc-26.2-client.jar",
@@ -606,6 +618,27 @@
       "parameters": [],
       "targetOwner": "net.minecraft.world.phys.Vec3",
       "targetName": "atBottomCenterOf"
+    },
+    {
+      "owner": "net.minecraft.world.effect.MobEffect",
+      "name": "isInstantenous",
+      "parameters": [],
+      "targetOwner": "net.minecraft.world.effect.MobEffect",
+      "targetName": "isInstantaneous"
+    },
+    {
+      "owner": "net.minecraft.world.effect.MobEffect",
+      "name": "applyInstantenousEffect",
+      "parameters": [
+        "net.minecraft.server.level.ServerLevel",
+        "net.minecraft.world.entity.Entity",
+        "net.minecraft.world.entity.Entity",
+        "net.minecraft.world.entity.LivingEntity",
+        "int",
+        "double"
+      ],
+      "targetOwner": "net.minecraft.world.effect.MobEffect",
+      "targetName": "applyInstantaneousEffect"
     }
   ],
   "fields": [
@@ -1894,7 +1927,64 @@
     {
       "fqn": "net.minecraft.world.level.block.entity.BedBlockEntity",
       "ruleId": "neo262-refuse-bed-block-entity",
-      "reason": "BedBlockEntity was removed in 26.2 (BedBlock no longer implements EntityBlock)."
+      "reason": "[NON_LOSSLESS_FEATURE] BedBlockEntity was removed in 26.2 (BedBlock no longer implements EntityBlock)."
     }
+  ],
+  "colorCollections": [
+    {"owner": "net.minecraft.world.level.block.Blocks", "suffix": "BANNER", "collectionField": "BANNER"},
+    {"owner": "net.minecraft.world.level.block.Blocks", "suffix": "BED", "collectionField": "BED"},
+    {"owner": "net.minecraft.world.level.block.Blocks", "suffix": "CARPET", "collectionField": "CARPET"},
+    {"owner": "net.minecraft.world.level.block.Blocks", "suffix": "CONCRETE", "collectionField": "CONCRETE"},
+    {"owner": "net.minecraft.world.level.block.Blocks", "suffix": "CONCRETE_POWDER", "collectionField": "CONCRETE_POWDER"},
+    {"owner": "net.minecraft.world.level.block.Blocks", "suffix": "CANDLE", "collectionField": "DYED_CANDLE"},
+    {"owner": "net.minecraft.world.level.block.Blocks", "suffix": "CANDLE_CAKE", "collectionField": "DYED_CANDLE_CAKE"},
+    {"owner": "net.minecraft.world.level.block.Blocks", "suffix": "SHULKER_BOX", "collectionField": "DYED_SHULKER_BOX"},
+    {"owner": "net.minecraft.world.level.block.Blocks", "suffix": "TERRACOTTA", "collectionField": "DYED_TERRACOTTA"},
+    {"owner": "net.minecraft.world.level.block.Blocks", "suffix": "GLAZED_TERRACOTTA", "collectionField": "GLAZED_TERRACOTTA"},
+    {"owner": "net.minecraft.world.level.block.Blocks", "suffix": "STAINED_GLASS", "collectionField": "STAINED_GLASS"},
+    {"owner": "net.minecraft.world.level.block.Blocks", "suffix": "STAINED_GLASS_PANE", "collectionField": "STAINED_GLASS_PANE"},
+    {"owner": "net.minecraft.world.level.block.Blocks", "suffix": "WALL_BANNER", "collectionField": "WALL_BANNER"},
+    {"owner": "net.minecraft.world.level.block.Blocks", "suffix": "WOOL", "collectionField": "WOOL"},
+    {"owner": "net.minecraft.world.item.Items", "suffix": "BANNER", "collectionField": "BANNER"},
+    {"owner": "net.minecraft.world.item.Items", "suffix": "BED", "collectionField": "BED"},
+    {"owner": "net.minecraft.world.item.Items", "suffix": "CARPET", "collectionField": "CARPET"},
+    {"owner": "net.minecraft.world.item.Items", "suffix": "CONCRETE", "collectionField": "CONCRETE"},
+    {"owner": "net.minecraft.world.item.Items", "suffix": "CONCRETE_POWDER", "collectionField": "CONCRETE_POWDER"},
+    {"owner": "net.minecraft.world.item.Items", "suffix": "DYE", "collectionField": "DYE"},
+    {"owner": "net.minecraft.world.item.Items", "suffix": "BUNDLE", "collectionField": "DYED_BUNDLE"},
+    {"owner": "net.minecraft.world.item.Items", "suffix": "CANDLE", "collectionField": "DYED_CANDLE"},
+    {"owner": "net.minecraft.world.item.Items", "suffix": "SHULKER_BOX", "collectionField": "DYED_SHULKER_BOX"},
+    {"owner": "net.minecraft.world.item.Items", "suffix": "TERRACOTTA", "collectionField": "DYED_TERRACOTTA"},
+    {"owner": "net.minecraft.world.item.Items", "suffix": "GLAZED_TERRACOTTA", "collectionField": "GLAZED_TERRACOTTA"},
+    {"owner": "net.minecraft.world.item.Items", "suffix": "HARNESS", "collectionField": "HARNESS"},
+    {"owner": "net.minecraft.world.item.Items", "suffix": "STAINED_GLASS", "collectionField": "STAINED_GLASS"},
+    {"owner": "net.minecraft.world.item.Items", "suffix": "STAINED_GLASS_PANE", "collectionField": "STAINED_GLASS_PANE"},
+    {"owner": "net.minecraft.world.item.Items", "suffix": "WOOL", "collectionField": "WOOL"}
+  ],
+  "copperCollections": [
+    {"owner": "net.minecraft.world.level.block.Blocks", "baseField": "CHISELED_COPPER", "weatheredStem": "CHISELED_COPPER", "collectionField": "CHISELED_COPPER"},
+    {"owner": "net.minecraft.world.level.block.Blocks", "baseField": "COPPER_BLOCK", "weatheredStem": "COPPER", "collectionField": "COPPER_BLOCK"},
+    {"owner": "net.minecraft.world.level.block.Blocks", "baseField": "COPPER_BULB", "weatheredStem": "COPPER_BULB", "collectionField": "COPPER_BULB"},
+    {"owner": "net.minecraft.world.level.block.Blocks", "baseField": "COPPER_CHEST", "weatheredStem": "COPPER_CHEST", "collectionField": "COPPER_CHEST"},
+    {"owner": "net.minecraft.world.level.block.Blocks", "baseField": "COPPER_DOOR", "weatheredStem": "COPPER_DOOR", "collectionField": "COPPER_DOOR"},
+    {"owner": "net.minecraft.world.level.block.Blocks", "baseField": "COPPER_GOLEM_STATUE", "weatheredStem": "COPPER_GOLEM_STATUE", "collectionField": "COPPER_GOLEM_STATUE"},
+    {"owner": "net.minecraft.world.level.block.Blocks", "baseField": "COPPER_GRATE", "weatheredStem": "COPPER_GRATE", "collectionField": "COPPER_GRATE"},
+    {"owner": "net.minecraft.world.level.block.Blocks", "baseField": "COPPER_TRAPDOOR", "weatheredStem": "COPPER_TRAPDOOR", "collectionField": "COPPER_TRAPDOOR"},
+    {"owner": "net.minecraft.world.level.block.Blocks", "baseField": "CUT_COPPER", "weatheredStem": "CUT_COPPER", "collectionField": "CUT_COPPER"},
+    {"owner": "net.minecraft.world.level.block.Blocks", "baseField": "CUT_COPPER_SLAB", "weatheredStem": "CUT_COPPER_SLAB", "collectionField": "CUT_COPPER_SLAB"},
+    {"owner": "net.minecraft.world.level.block.Blocks", "baseField": "CUT_COPPER_STAIRS", "weatheredStem": "CUT_COPPER_STAIRS", "collectionField": "CUT_COPPER_STAIRS"},
+    {"owner": "net.minecraft.world.level.block.Blocks", "baseField": "LIGHTNING_ROD", "weatheredStem": "LIGHTNING_ROD", "collectionField": "LIGHTNING_ROD"},
+    {"owner": "net.minecraft.world.item.Items", "baseField": "CHISELED_COPPER", "weatheredStem": "CHISELED_COPPER", "collectionField": "CHISELED_COPPER"},
+    {"owner": "net.minecraft.world.item.Items", "baseField": "COPPER_BLOCK", "weatheredStem": "COPPER", "collectionField": "COPPER_BLOCK"},
+    {"owner": "net.minecraft.world.item.Items", "baseField": "COPPER_BULB", "weatheredStem": "COPPER_BULB", "collectionField": "COPPER_BULB"},
+    {"owner": "net.minecraft.world.item.Items", "baseField": "COPPER_CHEST", "weatheredStem": "COPPER_CHEST", "collectionField": "COPPER_CHEST"},
+    {"owner": "net.minecraft.world.item.Items", "baseField": "COPPER_DOOR", "weatheredStem": "COPPER_DOOR", "collectionField": "COPPER_DOOR"},
+    {"owner": "net.minecraft.world.item.Items", "baseField": "COPPER_GOLEM_STATUE", "weatheredStem": "COPPER_GOLEM_STATUE", "collectionField": "COPPER_GOLEM_STATUE"},
+    {"owner": "net.minecraft.world.item.Items", "baseField": "COPPER_GRATE", "weatheredStem": "COPPER_GRATE", "collectionField": "COPPER_GRATE"},
+    {"owner": "net.minecraft.world.item.Items", "baseField": "COPPER_TRAPDOOR", "weatheredStem": "COPPER_TRAPDOOR", "collectionField": "COPPER_TRAPDOOR"},
+    {"owner": "net.minecraft.world.item.Items", "baseField": "CUT_COPPER", "weatheredStem": "CUT_COPPER", "collectionField": "CUT_COPPER"},
+    {"owner": "net.minecraft.world.item.Items", "baseField": "CUT_COPPER_SLAB", "weatheredStem": "CUT_COPPER_SLAB", "collectionField": "CUT_COPPER_SLAB"},
+    {"owner": "net.minecraft.world.item.Items", "baseField": "CUT_COPPER_STAIRS", "weatheredStem": "CUT_COPPER_STAIRS", "collectionField": "CUT_COPPER_STAIRS"},
+    {"owner": "net.minecraft.world.item.Items", "baseField": "LIGHTNING_ROD", "weatheredStem": "LIGHTNING_ROD", "collectionField": "LIGHTNING_ROD"}
   ]
 }

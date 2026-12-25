@@ -102,6 +102,11 @@ class Neo262ScaffoldTest {
         assertTrue(build.contains("id 'net.neoforged.moddev' version '2.0.151'"))
         assertTrue(build.contains("version = '26.2.0.95'"))
 
+        dir.resolve("build.gradle").writeText("neoForge { version = '26.1.2.59-beta' }\n")
+        val betaRes = Neo262BuildPass(context()).apply(dir)
+        assertEquals(0, betaRes.errorCount)
+        assertTrue(dir.resolve("build.gradle").readText().contains("version = '26.2.0.95'"))
+
         val toml = tomlDir.resolve("neoforge.mods.toml").readText()
         assertTrue(toml.contains("versionRange=\"[26.2.0.95,)\""))
         assertTrue(toml.contains("versionRange=\"[26.2]\""))
@@ -238,6 +243,178 @@ class Neo262ScaffoldTest {
         assertTrue(res.refusals.any { it.ruleId == "neo262-refuse-texture-format" }, "Missing texture format refusal")
         assertTrue(res.refusals.any { it.ruleId == "neo262-refuse-tuple" }, "Missing tuple refusal")
         // Refused files must NOT be silently rewritten!
+        assertEquals(original, file.readText())
+    }
+
+    @Test
+    fun apiPassHandlesJava25PatternInstanceOfWithScreenRewriteAndBlockPosZero(@TempDir dir: Path) {
+        val pkg = dir.resolve("src/main/java/example").createDirectories()
+        val file = pkg.resolve("PatternScreen.java")
+        file.writeText(
+            """
+            package example;
+            import net.minecraft.client.Minecraft;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.phys.Vec3;
+            public class PatternScreen {
+                public boolean check(Minecraft mc) {
+                    if (mc.screen instanceof String s) {
+                        return !s.isEmpty();
+                    }
+                    return false;
+                }
+                public Vec3 originCenter() {
+                    return BlockPos.ZERO.getCenter();
+                }
+            }
+            """.trimIndent() + "\n"
+        )
+        val res = Neo262ApiPass(context()).apply(dir)
+        assertEquals(0, res.errorCount, "Unexpected refusals: ${res.refusals}")
+        val out = file.readText()
+        assertTrue(out.contains("mc.gui.screen() instanceof String s"), out)
+        assertTrue(out.contains("Vec3.atCenterOf(BlockPos.ZERO)"), out)
+    }
+
+    @Test
+    fun buildPassMigratesModdevRepositoriesAndVersionCatalog(@TempDir dir: Path) {
+        dir.resolve("build.gradle").writeText("plugins { id 'net.neoforged.moddev' }\n")
+        dir.resolve("settings.gradle").writeText(
+            """
+            plugins {
+                id 'net.neoforged.moddev.repositories' version '2.0.134'
+            }
+            """.trimIndent() + "\n"
+        )
+        dir.resolve("gradle").createDirectories().resolve("libs.versions.toml").writeText(
+            """
+            [versions]
+            minecraft = "26.1.2"
+            neoforge = "26.1.2.78"
+            moddev = "2.0.141"
+            other = "1.0.0"
+            """.trimIndent() + "\n"
+        )
+        val res = Neo262BuildPass(context()).apply(dir)
+        assertEquals(0, res.errorCount)
+        assertTrue(dir.resolve("settings.gradle").readText().contains("version '2.0.151'"))
+        val catalog = dir.resolve("gradle/libs.versions.toml").readText()
+        assertTrue(catalog.contains("minecraft = \"26.2\""), catalog)
+        assertTrue(catalog.contains("neoforge = \"26.2.0.95\""), catalog)
+        assertTrue(catalog.contains("moddev = \"2.0.151\""), catalog)
+        assertTrue(catalog.contains("other = \"1.0.0\""), catalog)
+    }
+
+    @Test
+    fun resourcesPassMigratesAccessTransformerTypesAndDescriptors(@TempDir dir: Path) {
+        val metaInf = dir.resolve("src/main/resources/META-INF").createDirectories()
+        val at = metaInf.resolve("accesstransformer.cfg")
+        at.writeText(
+            """
+            # Kiwi AT example
+            public net.minecraft.advancements.criterion.BlockPredicate matchesComponents(Lnet/minecraft/world/level/block/entity/BlockEntity;Lnet/minecraft/advancements/criterion/DataComponentMatchers;)Z
+            public net.minecraft.world.entity.monster.Slime setSize(IZ)V # keep comment
+            public net.minecraft.world.level.Level myUnrelatedField
+            """.trimIndent() + "\n"
+        )
+        val res = Neo262ResourcesPass(context()).apply(dir)
+        assertEquals(0, res.errorCount)
+        val out = at.readText()
+        assertTrue(
+            out.contains(
+                "public net.minecraft.advancements.predicates.BlockPredicate matchesComponents(" +
+                    "Lnet/minecraft/world/level/block/entity/BlockEntity;" +
+                    "Lnet/minecraft/advancements/predicates/DataComponentMatchers;)Z"
+            ),
+            out,
+        )
+        assertTrue(out.contains("public net.minecraft.world.entity.monster.cubemob.Slime setSize(IZ)V # keep comment"), out)
+        assertTrue(out.contains("public net.minecraft.world.level.Level myUnrelatedField"), out)
+    }
+
+    @Test
+    fun apiPassMigratesThisFieldBlockPosCollectionsGuiToHudAndMobEffectWithNegativeControls(@TempDir dir: Path) {
+        val pkg = dir.resolve("src/main/java/example").createDirectories()
+        val file = pkg.resolve("AdvancedMigration.java")
+        file.writeText(
+            """
+            package example;
+            import net.minecraft.client.Minecraft;
+            import net.minecraft.client.gui.Gui;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.server.level.ServerLevel;
+            import net.minecraft.world.effect.MobEffect;
+            import net.minecraft.world.entity.Entity;
+            import net.minecraft.world.entity.LivingEntity;
+            import net.minecraft.world.item.Items;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.world.level.block.Blocks;
+            import net.minecraft.world.phys.Vec3;
+            public class AdvancedMigration extends MobEffect {
+                static class Holder { Vec3 getBottomCenter() { return Vec3.ZERO; } }
+                private BlockPos targetPos;
+                private Holder otherHolder;
+                public AdvancedMigration() { super(null, 0); }
+                public Vec3 viaThis() { return this.targetPos.getBottomCenter(); }
+                public Vec3 unrelatedThis() { return this.otherHolder.getBottomCenter(); }
+                public Object collections() {
+                    Block a = Blocks.RED_BED;
+                    Block b = Blocks.COPPER_BLOCK;
+                    Block c = Blocks.WAXED_EXPOSED_COPPER;
+                    Object d = Items.LIGHT_BLUE_DYE;
+                    Object e = Items.OXIDIZED_CUT_COPPER_STAIRS;
+                    return new Object[] { a, b, c, d, e };
+                }
+                public void ui(Minecraft mc, Gui.HeartType heart) {
+                    mc.setScreen(null);
+                    mc.gui.getChat();
+                    Object h = Gui.HeartType.NORMAL;
+                }
+                @Override
+                public boolean isInstantenous() { return true; }
+                @Override
+                public void applyInstantenousEffect(ServerLevel l, Entity s, Entity i, LivingEntity t, int a, double h) {}
+            }
+            """.trimIndent() + "\n"
+        )
+        val res = Neo262ApiPass(context()).apply(dir)
+        assertEquals(0, res.errorCount, "Unexpected refusals: ${res.refusals}")
+        val out = file.readText()
+        assertTrue(out.contains("Vec3.atBottomCenterOf(this.targetPos)"), out)
+        assertTrue(out.contains("this.otherHolder.getBottomCenter()"), out)
+        assertTrue(out.contains("Blocks.BED.red()"), out)
+        assertTrue(out.contains("Blocks.COPPER_BLOCK.weathering().unaffected()"), out)
+        assertTrue(out.contains("Blocks.COPPER_BLOCK.waxed().exposed()"), out)
+        assertTrue(out.contains("Items.DYE.lightBlue()"), out)
+        assertTrue(out.contains("Items.CUT_COPPER_STAIRS.weathering().oxidized()"), out)
+        assertTrue(out.contains("import net.minecraft.client.gui.Hud;"), out)
+        assertTrue(out.contains("Hud.HeartType heart"), out)
+        assertTrue(out.contains("Hud.HeartType.NORMAL"), out)
+        assertTrue(out.contains("mc.gui.setScreen(null)"), out)
+        assertTrue(out.contains("mc.gui.hud.getChat()"), out)
+        assertTrue(out.contains("public boolean isInstantaneous()"), out)
+        assertTrue(out.contains("public void applyInstantaneousEffect("), out)
+
+        // Idempotency: re-running pass on already-migrated Blocks.COPPER_BLOCK.weathering().unaffected() must not double-wrap!
+        val res2 = Neo262ApiPass(context()).apply(dir)
+        assertEquals(0, res2.errorCount)
+        assertEquals(0, res2.changeCount)
+    }
+
+    @Test
+    fun apiPassDoesNotRenameMobEffectMethodsOnUnrelatedClass(@TempDir dir: Path) {
+        val pkg = dir.resolve("src/main/java/example").createDirectories()
+        val file = pkg.resolve("UnrelatedEffect.java")
+        val original = """
+            package example;
+            public class UnrelatedEffect {
+                public boolean isInstantenous() { return false; }
+            }
+        """.trimIndent() + "\n"
+        file.writeText(original)
+        val res = Neo262ApiPass(context()).apply(dir)
+        assertEquals(0, res.errorCount)
+        assertEquals(0, res.changeCount)
         assertEquals(original, file.readText())
     }
 
