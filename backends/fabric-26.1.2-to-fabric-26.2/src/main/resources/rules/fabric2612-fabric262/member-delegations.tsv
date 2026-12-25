@@ -1,0 +1,40 @@
+# Verified 1-to-1 receiver delegations for Minecraft 26.1.2 -> 26.2 (Minecraft -> Gui/Hud/GameRenderer, Gui -> Hud)
+# Format: ownerFqn<TAB>kind(method|field-read|field-any)<TAB>oldMember<TAB>arity<TAB>delegateFieldPath<TAB>newMember<TAB>newKind(method|field)
+
+# --- Minecraft -> Gui / Hud / GameRenderer delegations ---
+net.minecraft.client.Minecraft	method	setScreen	1	gui	setScreen	method
+net.minecraft.client.Minecraft	method	getOverlay	0	gui	overlay	method
+net.minecraft.client.Minecraft	method	setOverlay	1	gui	setOverlay	method
+net.minecraft.client.Minecraft	method	getChatListener	0	gui	chatListener	method
+net.minecraft.client.Minecraft	method	openChatScreen	1	gui	openChatScreen	method
+net.minecraft.client.Minecraft	method	getToastManager	0	gui	toastManager	method
+net.minecraft.client.Minecraft	method	getSplashManager	0	gui	splashManager	method
+net.minecraft.client.Minecraft	method	getWaypointStyles	0	gui.hud	getWaypointStyles	method
+net.minecraft.client.Minecraft	method	getMainRenderTarget	0	gameRenderer	mainRenderTarget	method
+net.minecraft.client.Minecraft	method	renderBuffers	0	gameRenderer	renderBuffers	method
+net.minecraft.client.Minecraft	field-read	screen	0	gui	screen	method
+
+# --- Gui -> Hud delegations (methods & fields moved verbatim from Gui to Hud in 26.2) ---
+net.minecraft.client.gui.Gui	method	clearCache	0	hud	clearCache	method
+net.minecraft.client.gui.Gui	method	clearTitles	0	hud	clearTitles	method
+net.minecraft.client.gui.Gui	method	extractDebugOverlay	1	hud	extractDebugOverlay	method
+net.minecraft.client.gui.Gui	method	extractDeferredSubtitles	0	hud	extractDeferredSubtitles	method
+net.minecraft.client.gui.Gui	method	extractRenderState	2	hud	extractRenderState	method
+net.minecraft.client.gui.Gui	method	extractSavingIndicator	2	hud	extractSavingIndicator	method
+net.minecraft.client.gui.Gui	method	getBossOverlay	0	hud	getBossOverlay	method
+net.minecraft.client.gui.Gui	method	getChat	0	hud	getChat	method
+net.minecraft.client.gui.Gui	method	getDebugOverlay	0	hud	getDebugOverlay	method
+net.minecraft.client.gui.Gui	method	getFont	0	hud	getFont	method
+net.minecraft.client.gui.Gui	method	getGuiTicks	0	hud	getGuiTicks	method
+net.minecraft.client.gui.Gui	method	getMobEffectSprite	1	hud	getMobEffectSprite	method
+net.minecraft.client.gui.Gui	method	getSpectatorGui	0	hud	getSpectatorGui	method
+net.minecraft.client.gui.Gui	method	getTabList	0	hud	getTabList	method
+net.minecraft.client.gui.Gui	method	onDisconnected	0	hud	onDisconnected	method
+net.minecraft.client.gui.Gui	method	resetTitleTimes	0	hud	resetTitleTimes	method
+net.minecraft.client.gui.Gui	method	setNowPlaying	1	hud	setNowPlaying	method
+net.minecraft.client.gui.Gui	method	setOverlayMessage	2	hud	setOverlayMessage	method
+net.minecraft.client.gui.Gui	method	setSubtitle	1	hud	setSubtitle	method
+net.minecraft.client.gui.Gui	method	setTimes	3	hud	setTimes	method
+net.minecraft.client.gui.Gui	method	setTitle	1	hud	setTitle	method
+net.minecraft.client.gui.Gui	method	tick	1	hud	tick	method
+net.minecraft.client.gui.Gui	field-any	vignetteBrightness	0	hud	vignetteBrightness	field

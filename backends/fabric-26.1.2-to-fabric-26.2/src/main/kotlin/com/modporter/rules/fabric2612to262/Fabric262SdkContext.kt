@@ -10,6 +10,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.ByteArrayInputStream
+import java.io.DataInputStream
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 import java.nio.file.Path
@@ -19,10 +20,18 @@ import kotlin.io.path.isRegularFile
 
 /**
  * Shared paired SDK context for an unobfuscated Fabric 26.1.2 -> 26.2 run.
- * Indexes nested Fabric API JiJ JARs (`META-INF/jars`) into JavaParser SymbolSolvers.
+ * Indexes nested Fabric API JiJ JARs (`META-INF/jars`) into JavaParser SymbolSolvers
+ * and reads exact declared member tables (including private/package-private members
+ * needed for Mixin target verification) directly from target JAR bytecode.
  */
-internal class Fabric262SdkContext(val sdkPair: SdkPair? = null) {
+internal class Fabric262SdkContext(
+    val sdkPair: SdkPair? = null,
+    private val targetJarOverride: Path? = null,
+) {
     data class ModInfo(val id: String, val version: String, val jar: Path)
+    data class ClassMembers(val fields: Set<String>, val methods: Set<String>)
+
+    private val targetMemberCache = mutableMapOf<String, ClassMembers?>()
 
     val targetModsById: Map<String, ModInfo> by lazy {
         val pair = sdkPair ?: return@lazy emptyMap()
@@ -52,6 +61,119 @@ internal class Fabric262SdkContext(val sdkPair: SdkPair? = null) {
     fun createTargetSolver(info: Fabric262ProjectLayout.ProjectInfo): CombinedTypeSolver? {
         val pair = sdkPair ?: return null
         return buildSolver(info, listOf(pair.target) + pair.targetClasspath)
+    }
+
+    /**
+     * Returns ALL declared field and method names (including private/package-private)
+     * for [fqnOrInternal] from the target 26.2 SDK JAR, or `null` if no SDK pair is
+     * attached or the class does not exist in target SDK.
+     */
+    fun declaredMembersInTarget(fqnOrInternal: String): ClassMembers? {
+        val targetJar = targetJarOverride ?: sdkPair?.target ?: return null
+        val targetCp = sdkPair?.targetClasspath.orEmpty()
+        val internal = fqnOrInternal.replace('.', '/')
+        return targetMemberCache.getOrPut(internal) {
+            val entryName = "$internal.class"
+            val bytes = readClassEntry(targetJar, entryName)
+                ?: targetCp.firstNotNullOfOrNull { readClassEntry(it, entryName, includeJij = true) }
+                ?: return@getOrPut null
+            parseClassMembers(bytes)
+        }
+    }
+
+    private fun readClassEntry(jar: Path, entryName: String, includeJij: Boolean = false): ByteArray? {
+        if (!jar.isRegularFile()) return null
+        return runCatching {
+            JarFile(jar.toFile()).use { jf ->
+                val direct = jf.getJarEntry(entryName)
+                if (direct != null) {
+                    return@use jf.getInputStream(direct).use { it.readBytes() }
+                }
+                if (includeJij) {
+                    val entries = jf.entries()
+                    while (entries.hasMoreElements()) {
+                        val e = entries.nextElement()
+                        if (!e.isDirectory && e.name.startsWith("META-INF/jars/") && e.name.endsWith(".jar")) {
+                            val nestedBytes = jf.getInputStream(e).use { it.readBytes() }
+                            val hit = readZipEntry(nestedBytes, entryName)
+                            if (hit != null) return@use hit
+                        }
+                    }
+                }
+                null
+            }
+        }.getOrNull()
+    }
+
+    private fun readZipEntry(zipBytes: ByteArray, entryName: String): ByteArray? {
+        java.util.zip.ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
+            var ze = zis.nextEntry
+            while (ze != null) {
+                if (ze.name == entryName) return zis.readBytes()
+                ze = zis.nextEntry
+            }
+        }
+        return null
+    }
+
+    private fun parseClassMembers(bytes: ByteArray): ClassMembers? {
+        return runCatching {
+            val dis = DataInputStream(ByteArrayInputStream(bytes))
+            if (dis.readInt() != 0xCAFEBABE.toInt()) return null
+            dis.readUnsignedShort() // minor
+            dis.readUnsignedShort() // major
+            val cpCount = dis.readUnsignedShort()
+            val utf8 = arrayOfNulls<String>(cpCount)
+            var i = 1
+            while (i < cpCount) {
+                when (dis.readUnsignedByte()) {
+                    1 -> utf8[i] = dis.readUTF()
+                    3, 4 -> dis.skipBytes(4)
+                    5, 6 -> {
+                        dis.skipBytes(8)
+                        i++
+                    }
+                    7, 8, 16, 19, 20 -> dis.skipBytes(2)
+                    9, 10, 11, 12, 17, 18 -> dis.skipBytes(4)
+                    15 -> dis.skipBytes(3)
+                    else -> return null
+                }
+                i++
+            }
+            dis.skipBytes(6) // access, this, super
+            val ifaceCount = dis.readUnsignedShort()
+            dis.skipBytes(ifaceCount * 2)
+
+            fun skipAttrs() {
+                val attrCount = dis.readUnsignedShort()
+                repeat(attrCount) {
+                    dis.skipBytes(2)
+                    val len = dis.readInt()
+                    dis.skipBytes(len)
+                }
+            }
+
+            val fields = linkedSetOf<String>()
+            val fieldCount = dis.readUnsignedShort()
+            repeat(fieldCount) {
+                dis.skipBytes(2) // access
+                val nameIdx = dis.readUnsignedShort()
+                dis.skipBytes(2) // desc
+                skipAttrs()
+                utf8.getOrNull(nameIdx)?.let { fields.add(it) }
+            }
+
+            val methods = linkedSetOf<String>()
+            val methodCount = dis.readUnsignedShort()
+            repeat(methodCount) {
+                dis.skipBytes(2) // access
+                val nameIdx = dis.readUnsignedShort()
+                dis.skipBytes(2) // desc
+                skipAttrs()
+                utf8.getOrNull(nameIdx)?.let { methods.add(it) }
+            }
+            ClassMembers(fields = fields, methods = methods)
+        }.getOrNull()
     }
 
     private fun buildSolver(info: Fabric262ProjectLayout.ProjectInfo, jars: List<Path>): CombinedTypeSolver {

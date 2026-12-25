@@ -1,12 +1,17 @@
 package com.modporter.rules.fabric2612to262
 
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.jar.JarEntry
+import java.util.jar.JarOutputStream
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class Fabric262MigrationTest {
@@ -16,6 +21,10 @@ class Fabric262MigrationTest {
     private fun writeProject(
         root: Path,
         kotlinDsl: Boolean = false,
+        loomPlugin: String = "net.fabricmc.fabric-loom",
+        loomVersionSpec: String = "1.17.21",
+        loomPropVersion: String? = null,
+        mcRange: String = "~26.1.2",
         packMcmeta: String? = null,
         javaFiles: Map<String, String> = emptyMap(),
     ) {
@@ -26,14 +35,18 @@ class Fabric262MigrationTest {
             "distributionUrl=https\\://services.gradle.org/distributions/gradle-9.5.0-bin.zip\n" +
                 "distributionSha256Sum=553c78f50dafcd54d65b9a444649057857469edf836431389695608536d6b746\n"
         )
-        root.resolve("gradle.properties").writeText(
-            "minecraft_version=26.1.2\nloader_version=0.19.5\nfabric_version=0.155.5+26.1.2\n"
-        )
+        val propsBody = buildString {
+            appendLine("minecraft_version=26.1.2")
+            appendLine("loader_version=0.19.5")
+            appendLine("fabric_version=0.155.5+26.1.2")
+            if (loomPropVersion != null) appendLine("loom_version=$loomPropVersion")
+        }
+        root.resolve("gradle.properties").writeText(propsBody)
         if (kotlinDsl) {
             root.resolve("build.gradle.kts").writeText(
                 """
                 plugins {
-                    id("net.fabricmc.fabric-loom") version "1.17.21"
+                    id("$loomPlugin") version "$loomVersionSpec"
                 }
                 dependencies {
                     minecraft("com.mojang:minecraft:26.1.2")
@@ -46,7 +59,7 @@ class Fabric262MigrationTest {
             root.resolve("build.gradle").writeText(
                 """
                 plugins {
-                    id 'net.fabricmc.fabric-loom' version '1.17.21'
+                    id '$loomPlugin' version '$loomVersionSpec'
                 }
                 dependencies {
                     minecraft "com.mojang:minecraft:${'$'}{project.minecraft_version}"
@@ -57,7 +70,7 @@ class Fabric262MigrationTest {
             )
         }
         root.resolve("src/main/resources/fabric.mod.json").writeText(
-            """{"schemaVersion":1,"id":"demo","version":"1.0.0","mixins":["demo.mixins.json"],"depends":{"fabricloader":">=0.19.0","minecraft":"~26.1.2","java":">=21"}}"""
+            """{"schemaVersion":1,"id":"demo","version":"1.0.0","mixins":["demo.mixins.json"],"depends":{"fabricloader":">=0.19.0","minecraft":"$mcRange","java":">=21"}}"""
         )
         root.resolve("src/main/resources/demo.mixins.json").writeText(
             """{"required":true,"package":"com.synth.demo.mixin","compatibilityLevel":"JAVA_21","mixins":[]}"""
@@ -72,12 +85,77 @@ class Fabric262MigrationTest {
         }
     }
 
+    /** Builds a minimal valid JVM .class byte array declaring exact field and method names for SDK bytecode tests. */
+    private fun minimalClassBytes(internalName: String, fields: List<String>, methods: List<String>): ByteArray {
+        val baos = ByteArrayOutputStream()
+        val dos = DataOutputStream(baos)
+        val utf8s = linkedSetOf(internalName, "java/lang/Object", "I", "()V")
+        utf8s.addAll(fields)
+        utf8s.addAll(methods)
+        val utf8List = utf8s.toList()
+        val utf8Idx = utf8List.withIndex().associate { (i, s) -> s to (i + 1) }
+        val thisClassIdx = utf8List.size + 1
+        val superClassIdx = utf8List.size + 2
+        val cpCount = superClassIdx + 1
+
+        dos.writeInt(0xCAFEBABE.toInt())
+        dos.writeShort(0)
+        dos.writeShort(65) // Java 21 bytecode
+        dos.writeShort(cpCount)
+        for (s in utf8List) {
+            dos.writeByte(1)
+            dos.writeUTF(s)
+        }
+        dos.writeByte(7); dos.writeShort(utf8Idx.getValue(internalName))
+        dos.writeByte(7); dos.writeShort(utf8Idx.getValue("java/lang/Object"))
+
+        dos.writeShort(0x0021) // public super
+        dos.writeShort(thisClassIdx)
+        dos.writeShort(superClassIdx)
+        dos.writeShort(0) // interfaces
+
+        dos.writeShort(fields.size)
+        for (f in fields) {
+            dos.writeShort(0x0002) // private
+            dos.writeShort(utf8Idx.getValue(f))
+            dos.writeShort(utf8Idx.getValue("I"))
+            dos.writeShort(0)
+        }
+
+        dos.writeShort(methods.size)
+        for (m in methods) {
+            dos.writeShort(0x0002) // private
+            dos.writeShort(utf8Idx.getValue(m))
+            dos.writeShort(utf8Idx.getValue("()V"))
+            dos.writeShort(0)
+        }
+        dos.writeShort(0) // class attributes
+        dos.flush()
+        return baos.toByteArray()
+    }
+
+    private fun writeSyntheticTargetJar(dir: Path): Path {
+        val dstJar = dir.resolve("dst-mc-26.2.jar")
+        JarOutputStream(Files.newOutputStream(dstJar)).use { jos ->
+            jos.putNextEntry(JarEntry("net/minecraft/client/gui/Gui.class"))
+            jos.write(minimalClassBytes("net/minecraft/client/gui/Gui", listOf("hud"), listOf("screen", "setScreen", "overlay")))
+            jos.closeEntry()
+            jos.putNextEntry(JarEntry("net/minecraft/client/gui/Hud.class"))
+            jos.write(minimalClassBytes("net/minecraft/client/gui/Hud", listOf("vignetteBrightness"), listOf("extractFood", "extractHearts", "getGuiTicks")))
+            jos.closeEntry()
+        }
+        return dstJar
+    }
+
     @Test
-    fun `migrates Groovy Fabric 26_1_2 project metadata and pack format to 26_2`() {
+    fun `migrates Groovy Fabric 26_1_2 project metadata, loom_version, 26_1_x range, and pack format to 26_2`() {
         val proj = tempDir.resolve("groovy-2612")
         writeProject(
             proj,
             kotlinDsl = false,
+            loomVersionSpec = "\${loom_version}",
+            loomPropVersion = "1.15-SNAPSHOT",
+            mcRange = "26.1.x",
             packMcmeta = """{"pack":{"description":"Demo","min_format":[84,0],"max_format":[101,1]}}""",
             javaFiles = mapOf(
                 "com/synth/demo/DemoMod.java" to """
@@ -99,12 +177,14 @@ class Fabric262MigrationTest {
 
         val props = proj.resolve("gradle.properties").readText()
         assertTrue(props.contains("minecraft_version=26.2"))
+        assertTrue(props.contains("loom_version=1.20.2"))
 
+        // Property-driven loom version interpolation must remain intact
         val build = proj.resolve("build.gradle").readText()
-        assertTrue(build.contains("id 'net.fabricmc.fabric-loom' version '1.20.2'"))
+        assertTrue(build.contains("version '\${loom_version}'"))
 
         val fmj = proj.resolve("src/main/resources/fabric.mod.json").readText()
-        assertTrue(fmj.contains(""""minecraft": "~26.2""""))
+        assertTrue(fmj.contains(""""minecraft": "26.2.x""""))
         assertTrue(fmj.contains(""""java": ">=25""""))
 
         val mixins = proj.resolve("src/main/resources/demo.mixins.json").readText()
@@ -131,6 +211,283 @@ class Fabric262MigrationTest {
     }
 
     @Test
+    fun `migrates advancements, entity, block, tag, client HUD, Blaze3D, and Fabric API rules losslessly`() {
+        val proj = tempDir.resolve("api-rules")
+        writeProject(
+            proj,
+            javaFiles = mapOf(
+                "com/synth/demo/ApiShowcase.java" to """
+                    package com.synth.demo;
+
+                    import com.mojang.blaze3d.platform.DestFactor;
+                    import com.mojang.blaze3d.platform.SourceFactor;
+                    import com.mojang.blaze3d.vertex.VertexFormat;
+                    import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
+                    import net.minecraft.advancements.CriteriaTriggers;
+                    import net.minecraft.advancements.Criterion;
+                    import net.minecraft.advancements.criterion.EntityPredicate;
+                    import net.minecraft.advancements.criterion.ItemPredicate;
+                    import net.minecraft.advancements.criterion.PlayerTrigger;
+                    import net.minecraft.client.Minecraft;
+                    import net.minecraft.client.gui.Gui;
+                    import net.minecraft.client.gui.contextualbar.ExperienceBarRenderer;
+                    import net.minecraft.client.renderer.GameRenderer;
+                    import net.minecraft.client.renderer.LevelRenderer;
+                    import net.minecraft.core.BlockPos;
+                    import net.minecraft.tags.BlockTags;
+                    import net.minecraft.tags.ItemTags;
+                    import net.minecraft.world.effect.InstantenousMobEffect;
+                    import net.minecraft.world.entity.EntityType;
+                    import net.minecraft.world.entity.animal.Bucketable;
+                    import net.minecraft.world.entity.monster.Slime;
+                    import net.minecraft.world.item.Items;
+                    import net.minecraft.world.level.BlockAndLightGetter;
+                    import net.minecraft.world.level.block.Blocks;
+                    import net.minecraft.world.level.block.entity.BlockEntityType;
+
+                    public class ApiShowcase {
+                        public void demo(Minecraft mc, GameRenderer gr, BlockAndLightGetter level, BlockPos pos) {
+                            Object e = EntityType.ZOMBIE;
+                            Object be = BlockEntityType.CHEST;
+                            Object wool = Blocks.RED_WOOL;
+                            Object copper = Blocks.WAXED_OXIDIZED_CUT_COPPER_SLAB;
+                            Object dye = Items.LIGHT_BLUE_DYE;
+                            Object bt = BlockTags.OAK_LOGS;
+                            Object it = ItemTags.BARS;
+                            int ticks = mc.gui.getGuiTicks();
+                            Object screen = mc.screen;
+                            mc.setScreen(null);
+                            Object rt = mc.getMainRenderTarget();
+                            Object cam = gr.getMainCamera();
+                            int light = LevelRenderer.getLightCoords(level, pos);
+                            Object mode = VertexFormat.Mode.QUADS;
+                            Object src = SourceFactor.SRC_ALPHA;
+                            Object dst = DestFactor.ONE_MINUS_SRC_ALPHA;
+                            Object nausea = Gui.NAUSEA_LOCATION;
+                            Gui.HeartType ht = null;
+                            ExperienceBarRenderer bar = null;
+                            InstantenousMobEffect eff = null;
+                            Bucketable bucket = null;
+                            Slime slime = null;
+                            Criterion<?> crit = null;
+                            ItemPredicate ip = null;
+                            EntityPredicate ep = null;
+                            PlayerTrigger pt = null;
+                            Object trig = CriteriaTriggers.TICK;
+                            LevelRenderEvents.EndExtraction endExt = null;
+                        }
+                    }
+                """.trimIndent() + "\n"
+            ),
+        )
+        val ctx = Fabric262SdkContext(null)
+        val apiRes = Fabric262ApiPass(ctx).apply(proj)
+        assertEquals(0, apiRes.refusals.size, "Unexpected refusals: ${apiRes.refusals}")
+        val valRes = Fabric262ValidationPass(ctx).apply(proj)
+        assertEquals(0, valRes.refusals.size, "Unexpected validation refusals: ${valRes.refusals}")
+
+        val out = proj.resolve("src/main/java/com/synth/demo/ApiShowcase.java").readText()
+        assertTrue(out.contains("EntityTypes.ZOMBIE"))
+        assertTrue(out.contains("BlockEntityTypes.CHEST"))
+        assertTrue(out.contains("Blocks.WOOL.red()"))
+        assertTrue(out.contains("Blocks.CUT_COPPER_SLAB.waxed().oxidized()"))
+        assertTrue(out.contains("Items.DYE.lightBlue()"))
+        assertTrue(out.contains("BlockItemTags.OAK_LOGS.block()"))
+        assertTrue(out.contains("BlockItemTags.BARS.item()"))
+        assertTrue(out.contains("mc.gui.hud.getGuiTicks()"))
+        assertTrue(out.contains("mc.gui.screen()"))
+        assertTrue(out.contains("mc.gui.setScreen(null)"))
+        assertTrue(out.contains("mc.gameRenderer.mainRenderTarget()"))
+        assertTrue(out.contains("gr.mainCamera()"))
+        assertTrue(out.contains("LightCoordsUtil.getLightCoords(level, pos)"))
+        assertTrue(out.contains("PrimitiveTopology.QUADS"))
+        assertTrue(out.contains("BlendFactor.SRC_ALPHA"))
+        assertTrue(out.contains("BlendFactor.ONE_MINUS_SRC_ALPHA"))
+        assertTrue(out.contains("Hud.NAUSEA_LOCATION"))
+        assertTrue(out.contains("import net.minecraft.client.gui.Hud;"))
+        assertTrue(out.contains("import net.minecraft.client.gui.contextualbar.ExperienceBar;"))
+        assertTrue(out.contains("import net.minecraft.world.effect.InstantaneousMobEffect;"))
+        assertTrue(out.contains("import net.minecraft.world.entity.Bucketable;"))
+        assertTrue(out.contains("import net.minecraft.world.entity.monster.cubemob.Slime;"))
+        assertTrue(out.contains("import net.minecraft.advancements.triggers.CriteriaTriggers;"))
+        assertTrue(out.contains("import net.minecraft.advancements.triggers.Criterion;"))
+        assertTrue(out.contains("import net.minecraft.advancements.triggers.PlayerTrigger;"))
+        assertTrue(out.contains("import net.minecraft.advancements.predicates.ItemPredicate;"))
+        assertTrue(out.contains("import net.minecraft.advancements.predicates.entity.EntityPredicate;"))
+        assertTrue(out.contains("LevelExtractionEvents.EndExtraction"))
+        assertFalse(out.contains("import net.minecraft.world.entity.EntityType;"))
+        assertFalse(out.contains("import com.mojang.blaze3d.platform.DestFactor;"))
+        assertFalse(out.contains("import com.mojang.blaze3d.platform.SourceFactor;"))
+    }
+
+    @Test
+    fun `retargets Mixin Gui to Hud when SDK proves all target methods moved to Hud`() {
+        val proj = tempDir.resolve("mixin-hud")
+        val sdkDir = tempDir.resolve("sdk")
+        Files.createDirectories(sdkDir)
+        val dstJar = writeSyntheticTargetJar(sdkDir)
+        writeProject(
+            proj,
+            javaFiles = mapOf(
+                "com/synth/demo/mixin/GuiMixin.java" to """
+                    package com.synth.demo.mixin;
+
+                    import net.minecraft.client.gui.Gui;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+
+                    @Mixin(Gui.class)
+                    public class GuiMixin {
+                        @Inject(at = @At("HEAD"), method = "extractFood")
+                        private void onFood() {}
+
+                        @Inject(at = @At("RETURN"), method = "extractHearts")
+                        private void onHearts() {}
+                    }
+                """.trimIndent() + "\n"
+            ),
+        )
+        val res = Fabric262ApiPass(Fabric262SdkContext(targetJarOverride = dstJar)).apply(proj)
+        assertEquals(0, res.refusals.size, "Unexpected refusals: ${res.refusals}")
+        val out = proj.resolve("src/main/java/com/synth/demo/mixin/GuiMixin.java").readText()
+        assertTrue(out.contains("@Mixin(Hud.class)"))
+        assertTrue(out.contains("import net.minecraft.client.gui.Hud;"))
+        assertFalse(out.contains("import net.minecraft.client.gui.Gui;"))
+    }
+
+    @Test
+    fun `refuses mixed Gui and Hud Mixin explicitly with NON_LOSSLESS_FEATURE`() {
+        val proj = tempDir.resolve("mixin-mixed")
+        val sdkDir = tempDir.resolve("sdk-mixed")
+        Files.createDirectories(sdkDir)
+        val dstJar = writeSyntheticTargetJar(sdkDir)
+        writeProject(
+            proj,
+            javaFiles = mapOf(
+                "com/synth/demo/mixin/MixedGuiMixin.java" to """
+                    package com.synth.demo.mixin;
+
+                    import net.minecraft.client.gui.Gui;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+
+                    @Mixin(Gui.class)
+                    public class MixedGuiMixin {
+                        @Inject(at = @At("HEAD"), method = "extractFood")
+                        private void onFood() {}
+
+                        @Inject(at = @At("HEAD"), method = "setScreen")
+                        private void onScreen() {}
+                    }
+                """.trimIndent() + "\n"
+            ),
+        )
+        val res = Fabric262ApiPass(Fabric262SdkContext(targetJarOverride = dstJar)).apply(proj)
+        assertTrue(
+            res.refusals.any {
+                it.ruleId == Fabric262ApiPass.RULE_MIXIN_GUI_TO_HUD &&
+                    it.reason.contains("[NON_LOSSLESS_FEATURE]")
+            }
+        )
+    }
+
+    @Test
+    fun `leaves unrelated and lexically shadowed symbols completely untouched`() {
+        val proj = tempDir.resolve("shadow-safe")
+        writeProject(
+            proj,
+            javaFiles = mapOf(
+                "com/synth/demo/EntityType.java" to """
+                    package com.synth.demo;
+                    public class EntityType {
+                        public static final String ZOMBIE = "custom";
+                    }
+                """.trimIndent() + "\n",
+                "com/synth/demo/Blocks.java" to """
+                    package com.synth.demo;
+                    public class Blocks {
+                        public static final String RED_WOOL = "custom";
+                    }
+                """.trimIndent() + "\n",
+                "com/synth/demo/Tesselator.java" to """
+                    package com.synth.demo;
+                    public class Tesselator {}
+                """.trimIndent() + "\n",
+                "com/synth/demo/ShadowUser.java" to """
+                    package com.synth.demo;
+                    public class ShadowUser {
+                        public void run() {
+                            String a = EntityType.ZOMBIE;
+                            String b = Blocks.RED_WOOL;
+                            Tesselator t = new Tesselator();
+                        }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val ctx = Fabric262SdkContext(null)
+        val res = Fabric262ApiPass(ctx).apply(proj)
+        assertEquals(0, res.refusals.size, "Shadowed user symbols must never be refused: ${res.refusals}")
+        assertEquals(0, res.changes.size, "Shadowed user symbols must never be rewritten: ${res.changes}")
+        val out = proj.resolve("src/main/java/com/synth/demo/ShadowUser.java").readText()
+        assertTrue(out.contains("EntityType.ZOMBIE"))
+        assertTrue(out.contains("Blocks.RED_WOOL"))
+    }
+
+    @Test
+    fun `refuses fabric-loom-remap project explicitly with UNSUPPORTED_LOADER_API`() {
+        val proj = tempDir.resolve("remap-proj")
+        writeProject(proj, loomPlugin = "net.fabricmc.fabric-loom-remap", loomVersionSpec = "1.15-SNAPSHOT")
+        val res = Fabric262GradleAndResourcePass(Fabric262SdkContext(null)).apply(proj)
+        assertTrue(
+            res.refusals.any {
+                it.ruleId == Fabric262GradleAndResourcePass.RULE_REMAP_REFUSAL &&
+                    it.reason.contains("[UNSUPPORTED_LOADER_API]")
+            }
+        )
+    }
+
+    @Test
+    fun `refuses non-lossless 26_1_2 APIs and removed Fabric APIs explicitly`() {
+        val proj = tempDir.resolve("refusals-api")
+        writeProject(
+            proj,
+            javaFiles = mapOf(
+                "com/synth/demo/BadApis.java" to """
+                    package com.synth.demo;
+
+                    import com.mojang.blaze3d.vertex.Tesselator;
+                    import net.fabricmc.fabric.api.object.builder.v1.entity.FabricEntityTypeBuilder;
+                    import net.minecraft.ChatFormatting;
+                    import net.minecraft.client.Minecraft;
+                    import net.minecraft.world.entity.LivingEntity;
+                    import net.minecraft.world.level.block.entity.BlockEntityType;
+
+                    public class BadApis {
+                        public void bad(Minecraft mc, LivingEntity e, ChatFormatting fmt) {
+                            Object t = Tesselator.getInstance();
+                            Object b = FabricEntityTypeBuilder.create();
+                            Object bed = BlockEntityType.BED;
+                            mc.screen = null;
+                            boolean c = fmt.isColor();
+                            e.knockback(1.0, 0.0, 0.0);
+                        }
+                    }
+                """.trimIndent() + "\n"
+            ),
+        )
+        val res = Fabric262ApiPass(Fabric262SdkContext(null)).apply(proj)
+        assertTrue(res.refusals.any { it.reason.contains("[NON_LOSSLESS_FEATURE]") && it.reason.contains("Tesselator") })
+        assertTrue(res.refusals.any { it.reason.contains("[UNSUPPORTED_LOADER_API]") && it.reason.contains("FabricEntityTypeBuilder") })
+        assertTrue(res.refusals.any { it.reason.contains("[NON_LOSSLESS_FEATURE]") && it.reason.contains("BlockEntityType.BED") })
+        assertTrue(res.refusals.any { it.reason.contains("[NON_LOSSLESS_FEATURE]") && it.reason.contains("Minecraft.screen") })
+        assertTrue(res.refusals.any { it.reason.contains("[NON_LOSSLESS_FEATURE]") && it.reason.contains("ChatFormatting.isColor") })
+        assertTrue(res.refusals.any { it.reason.contains("[NON_LOSSLESS_FEATURE]") && it.reason.contains("LivingEntity.knockback") })
+    }
+
+    @Test
     fun `refuses pack_mcmeta with overlays explicitly`() {
         val proj = tempDir.resolve("overlay-2612")
         writeProject(
@@ -138,7 +495,12 @@ class Fabric262MigrationTest {
             packMcmeta = """{"pack":{"description":"Demo","min_format":[84,0],"max_format":[101,1]},"overlays":{"entries":[]}}""",
         )
         val res = Fabric262GradleAndResourcePass(Fabric262SdkContext(null)).apply(proj)
-        assertTrue(res.refusals.any { it.ruleId == "fabric.262.pack-mcmeta" && it.reason.contains("overlays") })
+        assertTrue(
+            res.refusals.any {
+                it.ruleId == Fabric262GradleAndResourcePass.RULE_PACK_MCMETA &&
+                    it.reason.contains("[NON_LOSSLESS_FEATURE]")
+            }
+        )
     }
 
     @Test
@@ -149,6 +511,6 @@ class Fabric262MigrationTest {
             javaFiles = mapOf("com/synth/demo/Broken.java" to "public class Broken { void x( {"),
         )
         val res = Fabric262ApiPass(Fabric262SdkContext(null)).apply(proj)
-        assertTrue(res.refusals.any { it.ruleId == "fabric.262.parse-check" })
+        assertTrue(res.refusals.any { it.ruleId == Fabric262ApiPass.RULE_PARSE_CHECK })
     }
 }

@@ -1,0 +1,16 @@
+# Verified 1-to-1 method renames on surviving Minecraft 26.2 classes
+# Format: M<TAB>ownerFqn<TAB>oldMethodName<TAB>arity<TAB>newMethodName
+
+# --- GameRenderer record-style getter renames ---
+M	net.minecraft.client.renderer.GameRenderer	getBossOverlayWorldDarkening	1	bossOverlayWorldDarkening
+M	net.minecraft.client.renderer.GameRenderer	getFeatureRenderDispatcher	0	featureRenderDispatcher
+M	net.minecraft.client.renderer.GameRenderer	getGameRenderState	0	gameRenderState
+M	net.minecraft.client.renderer.GameRenderer	getLighting	0	lighting
+M	net.minecraft.client.renderer.GameRenderer	getMainCamera	0	mainCamera
+M	net.minecraft.client.renderer.GameRenderer	getNightVisionScale	2	nightVisionScale
+M	net.minecraft.client.renderer.GameRenderer	getPanorama	0	panorama
+
+# --- LevelRenderer getter renames ---
+M	net.minecraft.client.renderer.LevelRenderer	getCloudRenderer	0	cloudRenderer
+M	net.minecraft.client.renderer.LevelRenderer	getCloudsTarget	0	cloudsTarget
+M	net.minecraft.client.renderer.LevelRenderer	getItemEntityTarget	0	itemEntityTarget

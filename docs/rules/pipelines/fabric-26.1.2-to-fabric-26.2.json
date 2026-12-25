@@ -3,8 +3,16 @@
   "packs": [
     "fabric2612-fabric262"
   ],
-  "tables": {},
+  "tables": {
+    "class-renames.tsv": "type-pairs",
+    "static-field-relocations.tsv": "mapping",
+    "method-renames.tsv": "mapping",
+    "member-delegations.tsv": "mapping",
+    "collection-field-rewrites.tsv": "mapping"
+  },
   "directionSpecific": [
+    "Fabric262AstResolver.kt",
+    "Fabric262RuleTables.kt",
     "Fabric262ProjectLayout.kt",
     "Fabric262SdkContext.kt",
     "Fabric262ApiPass.kt",
