@@ -11,6 +11,7 @@ import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.BinaryExpr
 import com.github.javaparser.ast.expr.BooleanLiteralExpr
+import com.github.javaparser.ast.expr.ClassExpr
 import com.github.javaparser.ast.expr.ConditionalExpr
 import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.Expression
@@ -79,6 +80,8 @@ internal object LegacyBatch3GenericRules {
     const val RULE_PROJECTILE_CROSSBOW = "forge-1.20.1-to-neoforge-1.21.1.structural.projectile-crossbow-121-apis"
     const val RULE_MOD_BUS_INIT_HELPER = "forge-1.20.1-to-neoforge-1.21.1.structural.mod-bus-init-helper"
     const val RULE_CONFIG_SPEC_SET_CONFIG = "forge-1.20.1-to-neoforge-1.21.1.structural.mod-config-spec-accept-config"
+    const val RULE_SCREEN_RENDER_DIRT_BG = "forge-1.20.1-to-neoforge-1.21.1.structural.screen-render-dirt-background"
+    const val RULE_CONFIG_SCREEN_HELPER = "forge-1.20.1-to-neoforge-1.21.1.structural.config-screen-factory-helper"
 
     data class Result(
         val changes: List<Change> = emptyList(),
@@ -126,6 +129,8 @@ internal object LegacyBatch3GenericRules {
             current = applyItemStackIsEdible(parser, index, file, current, fileChanges)
             current = applyProjectileAndCrossbowApis(pass, parser, index, file, current, fileChanges)
             current = applyModConfigSpecSetConfig(parser, file, current, errors)
+            current = applyScreenRenderDirtBackground(parser, index, file, current, fileChanges)
+            current = applyConfigScreenFactoryHelper(pass, parser, file, current, fileChanges, errors)
 
             if (current != original && fileChanges.isNotEmpty()) {
                 check(parser.parse(current).isSuccessful) { "LegacyBatch3GenericRules emitted invalid Java: $file" }
@@ -1259,6 +1264,140 @@ internal object LegacyBatch3GenericRules {
                 "so eager manual config binding has no public lossless replacement (use ModContainer#registerConfig)."
         }
         return source
+    }
+
+    // 16. Screen#renderDirtBackground(GuiGraphics) -> Screen#renderMenuBackground(GuiGraphics)
+    //     SDK-verified: net.minecraft.client.gui.screens.Screen#renderMenuBackground(GuiGraphics) protected void.
+    private fun applyScreenRenderDirtBackground(
+        parser: JavaParser,
+        index: JavaProjectIndex,
+        file: Path,
+        source: String,
+        changes: MutableList<Change>
+    ): String {
+        if (!source.contains("renderDirtBackground(")) return source
+        val unit = parser.parse(source).result.orElse(null) ?: return source
+        val lineStarts = computeLineStartOffsets(source)
+        val edits = mutableListOf<Pair<IntRange, String>>()
+        var firstLine = Int.MAX_VALUE
+        val screenRoots = setOf("Screen", "AbstractContainerScreen", "OptionsSubScreen", "ConfirmScreen", "CreateWorldScreen")
+
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString != "renderDirtBackground" || call.arguments.size != 1) continue
+            val scope = call.scope.orElse(null)
+            if (scope != null && scope !is ThisExpr) continue
+            val enclosing = call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: continue
+            if (!inheritsFromAny(enclosing, index, screenRoots)) continue
+            val nameRange = call.name.range.orElse(null) ?: continue
+            val start = lineColToOffset(lineStarts, nameRange.begin.line, nameRange.begin.column) ?: continue
+            val end = lineColToOffset(lineStarts, nameRange.end.line, nameRange.end.column) ?: continue
+            edits += (start..end) to "renderMenuBackground"
+            if (nameRange.begin.line < firstLine) firstLine = nameRange.begin.line
+        }
+        if (edits.isEmpty()) return source
+        changes += Change(
+            file = file,
+            line = firstLine,
+            description = "Migrate removed Screen.renderDirtBackground(GuiGraphics) to Screen.renderMenuBackground(GuiGraphics)",
+            before = "renderDirtBackground(guiGraphics)",
+            after = "renderMenuBackground(guiGraphics)",
+            confidence = Confidence.HIGH,
+            ruleId = RULE_SCREEN_RENDER_DIRT_BG
+        )
+        return applyEdits(source, edits)
+    }
+
+    // 17. Helper/cross-file ConfigScreenHandler.ConfigScreenFactory -> IConfigScreenFactory
+    //     SDK-verified: net.neoforged.neoforge.client.gui.IConfigScreenFactory#createScreen(ModContainer, Screen).
+    //     Only fires in files explicitly importing Forge/NeoForge ConfigScreenHandler.ConfigScreenFactory
+    //     (never touches ModMenu's com.terraformersmc.modmenu.api.ConfigScreenFactory).
+    private fun applyConfigScreenFactoryHelper(
+        pass: StructuralRefactorPass,
+        parser: JavaParser,
+        file: Path,
+        source: String,
+        changes: MutableList<Change>,
+        errors: MutableList<String>
+    ): String {
+        if (!source.contains("ConfigScreenHandler.ConfigScreenFactory")) return source
+        val oldImportPattern = Regex("""(?m)^[ \t]*import\s+net\.(?:minecraftforge|neoforged\.neoforge)\.client\.ConfigScreenHandler\.ConfigScreenFactory\s*;\s*$""")
+        if (!oldImportPattern.containsMatchIn(source)) return source
+
+        val unit = parser.parse(source).result.orElse(null) ?: return source
+        val lineStarts = computeLineStartOffsets(source)
+        val edits = mutableListOf<Pair<IntRange, String>>()
+        val replacedRanges = mutableListOf<IntRange>()
+        var firstLine = Int.MAX_VALUE
+        var hasRefusal = false
+
+        for (creation in unit.findAll(ObjectCreationExpr::class.java)) {
+            if (creation.type.nameAsString != "ConfigScreenFactory") continue
+            val line = creation.begin.map { it.line }.orElse(1)
+            if (creation.arguments.size != 1) {
+                errors += "[NON_LOSSLESS_FEATURE] $RULE_CONFIG_SCREEN_HELPER: $file:$line unexpected ConfigScreenFactory constructor arity ${creation.arguments.size}"
+                hasRefusal = true
+                continue
+            }
+            val arg = creation.arguments[0]
+            val repl = when {
+                arg is LambdaExpr && arg.parameters.size == 2 -> {
+                    val mcParam = arg.parameters[0].nameAsString
+                    val usesMc = arg.body.findAll(NameExpr::class.java).any { it.nameAsString == mcParam }
+                    if (usesMc) {
+                        errors += "[NON_LOSSLESS_FEATURE] $RULE_CONFIG_SCREEN_HELPER: $file:$line ConfigScreenFactory lambda uses legacy Minecraft parameter '$mcParam'; cannot replace with ModContainer without semantic proof"
+                        hasRefusal = true
+                        null
+                    } else {
+                        sliceNode(source, lineStarts, arg) ?: arg.toString()
+                    }
+                }
+                arg is LambdaExpr && arg.parameters.size == 1 -> {
+                    val screenParam = arg.parameters[0].nameAsString
+                    val bodyText = sliceNode(source, lineStarts, arg.body) ?: arg.body.toString()
+                    "(modporterContainer, $screenParam) -> $bodyText"
+                }
+                else -> {
+                    errors += "[NON_LOSSLESS_FEATURE] $RULE_CONFIG_SCREEN_HELPER: $file:$line ConfigScreenFactory wraps non-lambda expression '$arg'"
+                    hasRefusal = true
+                    null
+                }
+            } ?: continue
+            val r = creation.range.orElse(null) ?: continue
+            val start = lineColToOffset(lineStarts, r.begin.line, r.begin.column) ?: continue
+            val end = lineColToOffset(lineStarts, r.end.line, r.end.column) ?: continue
+            edits += (start..end) to repl
+            replacedRanges += (start..end)
+            if (line < firstLine) firstLine = line
+        }
+        if (hasRefusal) return source
+
+        fun insideReplaced(offset: Int): Boolean = replacedRanges.any { offset in it }
+
+        for (t in unit.findAll(ClassOrInterfaceType::class.java)) {
+            if (t.nameAsString != "ConfigScreenFactory") continue
+            val r = t.name.range.orElse(null) ?: continue
+            val start = lineColToOffset(lineStarts, r.begin.line, r.begin.column) ?: continue
+            val end = lineColToOffset(lineStarts, r.end.line, r.end.column) ?: continue
+            if (insideReplaced(start)) continue
+            edits += (start..end) to "IConfigScreenFactory"
+            if (r.begin.line < firstLine) firstLine = r.begin.line
+        }
+
+        if (edits.isEmpty()) return source
+        var updated = applyEdits(source, edits)
+        updated = pass.removeImportIfPresent(updated, "net.minecraftforge.client.ConfigScreenHandler.ConfigScreenFactory")
+        updated = pass.removeImportIfPresent(updated, "net.neoforged.neoforge.client.ConfigScreenHandler.ConfigScreenFactory")
+        updated = pass.addImportIfMissing(updated, "net.neoforged.neoforge.client.gui.IConfigScreenFactory")
+        changes += Change(
+            file = file,
+            line = firstLine,
+            description = "Migrate ConfigScreenHandler.ConfigScreenFactory helper/reference to IConfigScreenFactory",
+            before = "ConfigScreenHandler.ConfigScreenFactory",
+            after = "net.neoforged.neoforge.client.gui.IConfigScreenFactory",
+            confidence = Confidence.HIGH,
+            ruleId = RULE_CONFIG_SCREEN_HELPER
+        )
+        return updated
     }
 
     // --- Shared AST helpers ---

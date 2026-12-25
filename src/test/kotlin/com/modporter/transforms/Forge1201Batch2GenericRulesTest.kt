@@ -1734,4 +1734,190 @@ class Forge1201Batch2GenericRulesTest {
         )
         assertFalse(weirdSub.readText().contains("handleThreadsafe"), weirdSub.readText())
     }
+
+    @Test
+    fun `BuildSystemPass qualifies neoForge parchment properties with it so script local minecraftVersion does not shadow them`() {
+        val buildGradle = directory.resolve("build.gradle")
+        buildGradle.writeText(
+            """
+            plugins { id 'net.minecraftforge.gradle' version '[6.0,6.2)' }
+            def minecraftVersion = "1.20.1"
+            minecraft {
+                mappings channel: 'official', version: '1.20.1'
+            }
+            dependencies { minecraft 'net.minecraftforge:forge:1.20.1-47.2.0' }
+            """.trimIndent()
+        )
+        directory.resolve("gradle.properties").writeText("mod_version=2.25.1\n")
+
+        val res = BuildSystemPass().apply(directory)
+        assertTrue(res.errors.isEmpty(), res.errors.joinToString("\n"))
+        val updated = buildGradle.readText()
+        assertTrue(updated.contains("it.minecraftVersion = \"1.21.1\""), updated)
+        assertTrue(updated.contains("it.mappingsVersion = \"2024.11.17\""), updated)
+    }
+
+    @Test
+    fun `M4 rules strip CurseMaven project id for Modrinth lookup, preserve Fabric loader excludes, add MC_VERSION, and migrate Screen renderDirtBackground and ConfigScreenFactory helpers`() {
+        // 1. CurseMaven project ID stripping on Modrinth lookup
+        val queriedSlugs = mutableListOf<String>()
+        val resolver = com.modporter.core.transforms.build.DependencyResolver(
+            offlineMode = false,
+            onlineLookup = { slug, config ->
+                queriedSlugs += slug
+                com.modporter.core.transforms.build.DepResolution.Resolved(
+                    coords = listOf(com.modporter.core.transforms.build.NeoForgeCoord(config, "maven.modrinth:$slug:1.0.0")),
+                    mavenUrl = "https://api.modrinth.com/maven",
+                    notes = "mock"
+                )
+            }
+        )
+        val resCurse = resolver.resolve("implementation fg.deobf(\"curse.maven:appleskin-248787:4770828\")")
+        assertTrue(resCurse is com.modporter.core.transforms.build.DepResolution.Resolved, "Expected resolved CurseMaven dep, got: $resCurse")
+        assertEquals(listOf("appleskin"), queriedSlugs)
+
+        // 2. Preserve Fabric-only excludes while still removing stale Forge excludes, and define MC_VERSION
+        val fabricFile = writeJava(
+            "demo/fabric/FabricEntry.java",
+            """
+            package demo.fabric;
+            import net.fabricmc.api.ClientModInitializer;
+            public class FabricEntry implements ClientModInitializer {
+                @Override public void onInitializeClient() {}
+            }
+            """
+        )
+        val modMenuFile = writeJava(
+            "demo/ModMenuApiImpl.java",
+            """
+            package demo;
+            import com.terraformersmc.modmenu.api.ConfigScreenFactory;
+            import com.terraformersmc.modmenu.api.ModMenuApi;
+            public class ModMenuApiImpl implements ModMenuApi {
+                public ConfigScreenFactory<?> getModConfigScreenFactory() { return null; }
+            }
+            """
+        )
+        val forgeFile = writeJava(
+            "demo/forge/ForgeEntry.java",
+            """
+            package demo.forge;
+            import net.neoforged.neoforge.client.ConfigScreenHandler.ConfigScreenFactory;
+            import net.neoforged.fml.ModLoadingContext;
+            public class ForgeEntry {
+                public void init() {
+                    ModLoadingContext.get().registerExtensionPoint(ConfigScreenFactory.class, ClientHelper::createConfigScreenFactory);
+                }
+            }
+            """
+        )
+        val helperFile = writeJava(
+            "demo/forge/ClientHelper.java",
+            """
+            package demo.forge;
+            import net.neoforged.neoforge.client.ConfigScreenHandler.ConfigScreenFactory;
+            import demo.MyConfigScreen;
+            public class ClientHelper {
+                public static ConfigScreenFactory createConfigScreenFactory() {
+                    return new ConfigScreenFactory((minecraft, screen) -> new MyConfigScreen(screen));
+                }
+            }
+            """
+        )
+        val screenFile = writeJava(
+            "demo/MyConfigScreen.java",
+            """
+            package demo;
+            import net.minecraft.client.gui.GuiGraphics;
+            import net.minecraft.client.gui.screens.Screen;
+            public class MyConfigScreen extends Screen {
+                public MyConfigScreen(Screen parent) { super(null); }
+                public void draw(GuiGraphics gg) {
+                    this.renderDirtBackground(gg);
+                }
+            }
+            """
+        )
+        val nonScreenFile = writeJava(
+            "demo/CustomPainter.java",
+            """
+            package demo;
+            import net.minecraft.client.gui.GuiGraphics;
+            public class CustomPainter {
+                void renderDirtBackground(GuiGraphics gg) {}
+                void paint(GuiGraphics gg) { this.renderDirtBackground(gg); }
+            }
+            """
+        )
+        val fabricJson = directory.resolve("src/main/resources/fabric.mod.json")
+        fabricJson.parent.createDirectories()
+        fabricJson.writeText("{}")
+
+        val buildGradle = directory.resolve("build.gradle")
+        buildGradle.writeText(
+            """
+            plugins { id 'net.minecraftforge.gradle' version '[6.0,6.2)' }
+            archivesBaseName = "Demo-${'$'}{project.MC_VERSION}"
+            sourceSets {
+                main {
+                    java {
+                        exclude 'demo/fabric'
+                        exclude 'demo/ModMenuApiImpl.java'
+                    }
+                    resources {
+                        exclude 'fabric.mod.json'
+                    }
+                }
+            }
+            minecraft { mappings channel: 'official', version: '1.20.1' }
+            dependencies { minecraft 'net.minecraftforge:forge:1.20.1-47.2.0' }
+            """.trimIndent()
+        )
+        directory.resolve("gradle.properties").writeText("mod_version=1.0.0\n")
+
+        val buildRes = BuildSystemPass().apply(directory)
+        assertTrue(buildRes.errors.isEmpty(), buildRes.errors.joinToString("\n"))
+        val updatedBuild = buildGradle.readText()
+        assertTrue(updatedBuild.contains("exclude 'demo/fabric'"), updatedBuild)
+        assertTrue(updatedBuild.contains("exclude 'demo/ModMenuApiImpl.java'"), updatedBuild)
+        assertTrue(updatedBuild.contains("exclude 'fabric.mod.json'"), updatedBuild)
+        assertTrue(directory.resolve("gradle.properties").readText().contains("MC_VERSION=1.21.1"))
+
+        val structRes = StructuralRefactorPass().apply(directory)
+        assertTrue(structRes.errors.isEmpty(), structRes.errors.joinToString("\n"))
+
+        assertTrue(helperFile.readText().contains("import net.neoforged.neoforge.client.gui.IConfigScreenFactory;"), helperFile.readText())
+        assertTrue(helperFile.readText().contains("public static IConfigScreenFactory createConfigScreenFactory()"), helperFile.readText())
+        assertTrue(helperFile.readText().contains("return (minecraft, screen) -> new MyConfigScreen(screen);"), helperFile.readText())
+        assertTrue(forgeFile.readText().contains("registerExtensionPoint(IConfigScreenFactory.class, ClientHelper::createConfigScreenFactory)"), forgeFile.readText())
+        // ModMenu's unrelated ConfigScreenFactory must stay untouched
+        assertTrue(modMenuFile.readText().contains("import com.terraformersmc.modmenu.api.ConfigScreenFactory;"), modMenuFile.readText())
+        assertTrue(screenFile.readText().contains("this.renderMenuBackground(gg);"), screenFile.readText())
+        assertTrue(nonScreenFile.readText().contains("this.renderDirtBackground(gg);"), nonScreenFile.readText())
+        assertTrue(fabricFile.exists())
+    }
+
+    @Test
+    fun `ConfigScreenFactory helper rule refuses explicitly when legacy Minecraft parameter is used in lambda body`() {
+        writeJava(
+            "example/BadClientHelper.java",
+            """
+            package example;
+            import net.neoforged.neoforge.client.ConfigScreenHandler.ConfigScreenFactory;
+            public class BadClientHelper {
+                public static ConfigScreenFactory create() {
+                    return new ConfigScreenFactory((minecraft, screen) -> {
+                        minecraft.getWindow();
+                        return screen;
+                    });
+                }
+            }
+            """
+        )
+        val res = StructuralRefactorPass().apply(directory)
+        assertTrue(
+            res.errors.any { it.contains("[NON_LOSSLESS_FEATURE]") && it.contains("config-screen-factory-helper") },
+            "Expected [NON_LOSSLESS_FEATURE] refusal, got: ${res.errors}"
+        )
+    }
 }

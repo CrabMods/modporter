@@ -933,6 +933,7 @@ class BuildSystemPass(
             val excludePattern = Regex("""(?m)^[ \t]*exclude[ \t]*(?:\([ \t]*)?['"]([^'"]+)['"][ \t]*\)?[ \t]*(?:\r?\n)?""")
             val removals = excludePattern.findAll(original)
                 .filter { mainSourceOrResourcePathExists(projectDir, it.groupValues[1]) }
+                .filter { !isNonForgeLoaderExclude(projectDir, it.groupValues[1]) }
                 .toList()
             if (removals.isEmpty()) continue
             for (match in removals) {
@@ -955,6 +956,33 @@ class BuildSystemPass(
             }
         }
         return changes
+    }
+
+    private fun isNonForgeLoaderExclude(projectDir: Path, rawPattern: String): Boolean {
+        val normalized = rawPattern.replace('\\', '/').trimStart('/')
+        if (normalized.endsWith("fabric.mod.json") || normalized.endsWith("quilt.mod.json")) {
+            return true
+        }
+        val prefix = normalized.substringBefore('*').trimEnd('/')
+        if (prefix.isBlank()) return false
+        val javaTarget = projectDir.resolve("src/main/java").resolve(prefix)
+        if (!javaTarget.exists()) return false
+        val javaFiles = if (Files.isDirectory(javaTarget)) {
+            Files.walk(javaTarget).use { stream ->
+                stream.filter { Files.isRegularFile(it) && it.toString().endsWith(".java") }.toList()
+            }
+        } else if (Files.isRegularFile(javaTarget) && javaTarget.toString().endsWith(".java")) {
+            listOf(javaTarget)
+        } else {
+            emptyList()
+        }
+        if (javaFiles.isEmpty()) return false
+        val nonForgeImport = Regex("""(?m)^\s*import\s+(?:net\.fabricmc|org\.quiltmc|com\.terraformersmc\.modmenu)\.""")
+        val forgeImport = Regex("""(?m)^\s*import\s+(?:net\.minecraftforge|net\.neoforged)\.""")
+        return javaFiles.all { f ->
+            val text = runCatching { f.readText() }.getOrDefault("")
+            nonForgeImport.containsMatchIn(text) && !forgeImport.containsMatchIn(text)
+        }
     }
 
     private fun mainSourceOrResourcePathExists(projectDir: Path, rawPattern: String): Boolean {
@@ -7012,6 +7040,27 @@ $body
             ))
         }
 
+        // Preserve ForgeGradle's implicit project.MC_VERSION property when build.gradle references it
+        val parentDir = file.parent
+        if (parentDir != null && !Regex("""(?m)^MC_VERSION\s*=""").containsMatchIn(content)) {
+            val buildUsesMcVersion = listOf("build.gradle", "build.gradle.kts").any { scriptName ->
+                val script = parentDir.resolve(scriptName)
+                script.exists() && Regex("""\bMC_VERSION\b""").containsMatchIn(runCatching { script.readText() }.getOrDefault(""))
+            }
+            if (buildUsesMcVersion) {
+                val mcPropLine = "MC_VERSION=${targetProfile.coordinate.minecraft}"
+                content += if (content.endsWith("\n")) "$mcPropLine\n" else "\n$mcPropLine\n"
+                changes.add(Change(
+                    file = file, line = content.lines().size,
+                    description = "Define MC_VERSION property previously synthesized by ForgeGradle",
+                    before = "(implicit ForgeGradle ext.MC_VERSION)",
+                    after = mcPropLine,
+                    confidence = Confidence.HIGH,
+                    ruleId = "forge-1.20.1-to-neoforge-1.21.1.build.forgegradle-mc-version-property"
+                ))
+            }
+        }
+
         // Replace Minecraft version (handles various naming conventions)
         var foundMcVersion = false
         for (mcProp in listOf(
@@ -11985,8 +12034,8 @@ neoForge {
     version = project.neo_forge_version
 
     parchment {
-        minecraftVersion = "1.21.1"
-        mappingsVersion = "2024.11.17"
+        it.minecraftVersion = "1.21.1"
+        it.mappingsVersion = "2024.11.17"
     }
 
     runs {
