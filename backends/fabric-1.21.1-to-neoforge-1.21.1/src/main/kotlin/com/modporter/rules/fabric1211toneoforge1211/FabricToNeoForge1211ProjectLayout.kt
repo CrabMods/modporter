@@ -39,7 +39,7 @@ internal object FabricToNeoForge1211ProjectLayout {
 
     data class FabricMetadata(
         val id: String,
-        val version: String,
+        val version: String?,
         val name: String,
         val description: String,
         val authors: List<String>,
@@ -57,7 +57,18 @@ internal object FabricToNeoForge1211ProjectLayout {
         val depends: Map<String, String>,
         val suggests: Map<String, String>,
         val rawMixins: List<String>,
-    )
+    ) {
+        /** NeoForge FML requires modId to match ^[a-z][a-z0-9_]{1,63}$ (hyphens are invalid). */
+        val neoForgeId: String
+            get() = normalizeNeoForgeModId(id)
+    }
+
+    fun normalizeNeoForgeModId(rawId: String): String {
+        val sanitized = rawId.trim().lowercase().replace('-', '_')
+            .replace(Regex("[^a-z0-9_]"), "_")
+        val prefixed = if (sanitized.isNotEmpty() && sanitized[0] in 'a'..'z') sanitized else "m_$sanitized"
+        return if (prefixed.length >= 2) prefixed.take(64) else "${prefixed}_mod"
+    }
 
     data class ProjectInfo(
         val root: Path,
@@ -171,9 +182,14 @@ internal object FabricToNeoForge1211ProjectLayout {
     fun parseMetadata(jsonText: String, props: Map<String, String>): FabricMetadata? {
         val obj = runCatching { Json.parseToJsonElement(jsonText).jsonObject }.getOrNull() ?: return null
         val id = resolvePropertyTemplate(obj["id"]?.jsonPrimitive?.content ?: return null, props)
-        val rawVersion = obj["version"]?.jsonPrimitive?.content ?: props["mod_version"] ?: "1.0.0"
-        val resolvedVersion = resolvePropertyTemplate(rawVersion, props)
-        val version = if (resolvedVersion.contains("\${")) props["mod_version"] ?: "1.0.0" else resolvedVersion
+        val rawVersion = obj["version"]?.jsonPrimitive?.content ?: props["mod_version"]
+        val resolvedVersion = rawVersion?.let { resolvePropertyTemplate(it, props) }
+        val version = when {
+            resolvedVersion == null -> null
+            resolvedVersion.contains("\${") -> props["mod_version"]?.takeIf { it.isNotBlank() && !it.contains("\${") }
+            resolvedVersion.isBlank() -> null
+            else -> resolvedVersion
+        }
         val name = resolvePropertyTemplate(obj["name"]?.jsonPrimitive?.content ?: id, props)
         val description = resolvePropertyTemplate(obj["description"]?.jsonPrimitive?.content ?: "", props)
         val authors = (obj["authors"] as? JsonArray)?.mapNotNull { el ->

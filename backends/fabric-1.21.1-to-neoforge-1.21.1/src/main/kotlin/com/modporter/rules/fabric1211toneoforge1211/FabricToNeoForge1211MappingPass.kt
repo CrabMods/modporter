@@ -65,6 +65,7 @@ internal class FabricToNeoForge1211MappingPass(
         "f2n.1211.mapping.override-rename",
         "f2n.1211.mapping.method-ref-rename",
         "f2n.1211.mapping.mixin-target-remap",
+        "f2n.1211.mapping.mixin-neoforge-overload-bridge",
         "f2n.1211.mapping.entity-builder-build-null",
         "f2n.1211.mapping.refusal-ambiguous-mode",
         "f2n.1211.mapping.refusal-missing-tables",
@@ -105,7 +106,18 @@ internal class FabricToNeoForge1211MappingPass(
         }
 
         if (info.mappingMode == FabricToNeoForge1211ProjectLayout.MappingMode.OFFICIAL) {
-            notes.add(ReportNote("Mapping", "Source project uses Official Mojang mappings; Yarn->Mojang pass is a no-op."))
+            notes.add(ReportNote("Mapping", "Source project uses Official Mojang mappings; Yarn->Mojang rename pass is a no-op (running target-SDK Mixin overload bridge check)."))
+            val offParser = JavaParser(
+                ParserConfiguration()
+                    .setCharacterEncoding(UTF_8)
+                    .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+            )
+            for (javaFile in info.allJavaFiles) {
+                val cu = offParser.parse(javaFile.readText(UTF_8)).result.orElse(null) ?: continue
+                if (applyNeoForgeMixinOverloadBridges(cu, javaFile, changes, exec) && write) {
+                    javaFile.writeText(cu.toString(), UTF_8)
+                }
+            }
             return exec.recordIn(PassResult(name, changes, notes = notes, registeredRuleIds = registeredRuleIds))
         }
 
@@ -414,7 +426,18 @@ internal class FabricToNeoForge1211MappingPass(
                                                 chainSc = chainSc.scope.orElse(null)
                                             }
                                         }
-                                        val scFqn = enclosingCall.scope.orElse(null)?.let { resolveExprAnyType(it, depth + 1) }
+                                        val scExpr = enclosingCall.scope.orElse(null)
+                                        // Fabric API Event<Callback>.register((p0, p1, ...) -> ...) resolved via SDK bytecode Field Signature + SAM interface
+                                        if (enclosingCall.nameAsString == "register" && enclosingCall.arguments.size == 1 && scExpr is FieldAccessExpr) {
+                                            val eventOwnerFqn = resolveAnyTypeFromName(scExpr.scope.toString())
+                                            if (eventOwnerFqn != null) {
+                                                val evParams = tables.resolveEventRegisterLambdaParamTypes(eventOwnerFqn, scExpr.nameAsString)
+                                                if (evParams != null && pIdx < evParams.size) {
+                                                    return evParams[pIdx]
+                                                }
+                                            }
+                                        }
+                                        val scFqn = scExpr?.let { resolveExprAnyType(it, depth + 1) }
                                         if (scFqn != null) {
                                             for (yOwner in resolveToYarnOwners(scFqn)) {
                                                 val lamParams = tables.resolveMethodLambdaParamTypes(yOwner, enclosingCall.nameAsString, enclosingCall.arguments.size, argIdx)
@@ -1173,6 +1196,12 @@ internal class FabricToNeoForge1211MappingPass(
             val seenImports = linkedSetOf<String>()
             cu.imports.removeIf { imp -> !seenImports.add("${imp.isStatic}:${imp.isAsterisk}:${imp.nameAsString}") }
 
+            // Phase 6e: Target NeoForge SDK bytecode-verified delegating-overload Mixin bridge
+            // (e.g., Camera.setRotation(FF)V delegates to setRotation(FFF)V in NeoForge 1.21.1)
+            if (applyNeoForgeMixinOverloadBridges(cu, javaFile, changes, exec)) {
+                fileModified = true
+            }
+
             if (fileModified && write) {
                 javaFile.writeText(cu.toString(), UTF_8)
             }
@@ -1496,5 +1525,172 @@ internal class FabricToNeoForge1211MappingPass(
             cur = cur.parentNode.orElse(null)
         }
         return false
+    }
+
+    /**
+     * Target-SDK bytecode-verified Mixin delegating-overload bridge:
+     * When a Fabric @Inject targets method `M(P1..Pk)R` with `@At(value = "INVOKE", target = T)`,
+     * and target NeoForge bytecode proves `M(P1..Pk)R` no longer invokes `T` directly because
+     * NeoForge patched `M(P1..Pk)R` to delegate to a unique same-name overload `M(P1..Pk, Extra...)R`
+     * that DOES invoke `T` (e.g. `Camera.setRotation(FF)V` -> `Camera.setRotation(FFF)V`),
+     * rewrite the @Inject selector to the delegating overload and insert matching extra handler parameter(s)
+     * immediately before CallbackInfo/CallbackInfoReturnable when target parameters are captured.
+     */
+    private fun applyNeoForgeMixinOverloadBridges(
+        cu: CompilationUnit,
+        javaFile: Path,
+        changes: MutableList<Change>,
+        exec: RuleExecution,
+    ): Boolean {
+        var modified = false
+        val pkg = cu.packageDeclaration.map { it.nameAsString }.orElse("")
+        val explicitImports = linkedMapOf<String, String>()
+        for (imp in cu.imports) {
+            if (!imp.isStatic && !imp.isAsterisk) {
+                explicitImports[imp.nameAsString.substringAfterLast('.')] = imp.nameAsString
+            }
+        }
+        val typeParser = JavaParser(
+            ParserConfiguration()
+                .setCharacterEncoding(UTF_8)
+                .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+        )
+
+        fun resolveTargetSlash(rawChain: String): String {
+            val clean = rawChain.trim().substringBefore('<')
+            if (clean.contains('.')) {
+                val head = clean.substringBefore('.')
+                val tail = clean.substringAfter('.')
+                val headImp = explicitImports[head]
+                return if (headImp != null) {
+                    "${headImp.replace('.', '/')}${'$'}${tail.replace('.', '$')}"
+                } else {
+                    clean.replace('.', '/')
+                }
+            }
+            explicitImports[clean]?.let { return it.replace('.', '/') }
+            return if (pkg.isEmpty()) clean else "${pkg.replace('.', '/')}/$clean"
+        }
+
+        for (td in cu.findAll(TypeDeclaration::class.java)) {
+            val mixinTargetsSlash = linkedSetOf<String>()
+            for (ann in td.annotations) {
+                if (ann.nameAsString.substringAfterLast('.') != "Mixin") continue
+                fun collect(expr: Expression, isStr: Boolean) {
+                    when (expr) {
+                        is ArrayInitializerExpr -> expr.values.forEach { collect(it, isStr) }
+                        is ClassExpr -> {
+                            val tp = expr.type
+                            if (tp is ClassOrInterfaceType) {
+                                mixinTargetsSlash.add(resolveTargetSlash(buildTypeChain(tp)))
+                            }
+                        }
+                        is StringLiteralExpr -> if (isStr) {
+                            val norm = expr.value.trim().removePrefix("L").removeSuffix(";").replace('.', '/')
+                            if (norm.isNotEmpty()) mixinTargetsSlash.add(norm)
+                        }
+                    }
+                }
+                when (ann) {
+                    is SingleMemberAnnotationExpr -> collect(ann.memberValue, false)
+                    is NormalAnnotationExpr -> ann.pairs.forEach { p ->
+                        if (p.nameAsString == "value") collect(p.value, false)
+                        else if (p.nameAsString == "targets") collect(p.value, true)
+                    }
+                }
+            }
+            if (mixinTargetsSlash.isEmpty()) continue
+
+            for (md in td.methods) {
+                val injectAnn = md.annotations.firstOrNull {
+                    it.nameAsString.substringAfterLast('.') == "Inject" && it is NormalAnnotationExpr
+                } as? NormalAnnotationExpr ?: continue
+
+                val methodPair = injectAnn.pairs.firstOrNull { it.nameAsString == "method" } ?: continue
+                val methodLits = methodPair.value.findAll(StringLiteralExpr::class.java)
+                if (methodLits.size != 1) continue
+                val methodLit = methodLits.single()
+                val rawSel = methodLit.value.trim()
+                val parenIdx = rawSel.indexOf('(')
+                val closeIdx = rawSel.indexOf(')', parenIdx + 1)
+                if (parenIdx <= 0 || closeIdx <= parenIdx) continue
+
+                val semiIdx = rawSel.indexOf(';')
+                val prefixOwner = if (semiIdx in 1 until parenIdx) rawSel.substring(0, semiIdx + 1) else ""
+                val mName = if (semiIdx in 1 until parenIdx) rawSel.substring(semiIdx + 1, parenIdx) else rawSel.substring(0, parenIdx)
+                val mDesc = rawSel.substring(parenIdx)
+                val descParamsPrefix = mDesc.substring(0, mDesc.indexOf(')'))
+                val descReturnSuffix = mDesc.substring(mDesc.indexOf(')'))
+
+                val atPair = injectAnn.pairs.firstOrNull { it.nameAsString == "at" } ?: continue
+                val invokeTargets = mutableListOf<String>()
+                for (atAnn in atPair.value.findAll(NormalAnnotationExpr::class.java)) {
+                    if (atAnn.nameAsString.substringAfterLast('.') != "At") continue
+                    val valLit = (atAnn.pairs.firstOrNull { it.nameAsString == "value" }?.value as? StringLiteralExpr)?.value
+                    if (valLit != "INVOKE") continue
+                    val tgtLit = (atAnn.pairs.firstOrNull { it.nameAsString == "target" }?.value as? StringLiteralExpr)?.value?.trim()
+                    if (!tgtLit.isNullOrEmpty()) invokeTargets.add(tgtLit)
+                }
+                if (invokeTargets.isEmpty()) continue
+
+                for (ownerSlash in mixinTargetsSlash) {
+                    val invokesByMethod = sdk.getTargetClassMethodInvokes(ownerSlash)
+                    if (invokesByMethod.isEmpty()) continue
+                    val origInvokes = invokesByMethod[mName to mDesc] ?: continue
+                    if (invokeTargets.all { it in origInvokes }) continue
+
+                    val matchingOverloads = invokesByMethod.entries.filter { (key, candInvokes) ->
+                        val (candName, candDesc) = key
+                        candName == mName &&
+                            candDesc != mDesc &&
+                            "L$ownerSlash;$candName$candDesc" in origInvokes &&
+                            candDesc.startsWith(descParamsPrefix) &&
+                            candDesc.endsWith(descReturnSuffix) &&
+                            invokeTargets.all { it in candInvokes }
+                    }
+                    if (matchingOverloads.size != 1) continue
+
+                    val candDesc = matchingOverloads.single().key.second
+                    val newSel = "$prefixOwner$mName$candDesc"
+                    val line = methodLit.begin.map { it.line }.orElse(1)
+                    methodLit.setString(newSel)
+
+                    val origParams = FabricToNeoForge1211SdkContext.parseMethodDescParams(mDesc)
+                    val candParams = FabricToNeoForge1211SdkContext.parseMethodDescParams(candDesc)
+                    if (candParams.size > origParams.size && origParams.isNotEmpty()) {
+                        val ciIdx = md.parameters.indexOfFirst { p ->
+                            val simple = p.typeAsString.substringAfterLast('.').substringBefore('<')
+                            simple == "CallbackInfo" || simple == "CallbackInfoReturnable"
+                        }
+                        if (ciIdx == origParams.size) {
+                            val extras = candParams.subList(origParams.size, candParams.size)
+                            for ((offset, extraTypeStr) in extras.withIndex()) {
+                                val parsedType = typeParser.parseType(extraTypeStr).result.orElse(null) ?: continue
+                                md.parameters.add(
+                                    ciIdx + offset,
+                                    com.github.javaparser.ast.body.Parameter(parsedType, "_f2nExtra${origParams.size + offset}")
+                                )
+                            }
+                        }
+                    }
+
+                    changes.add(
+                        Change(
+                            javaFile,
+                            line,
+                            "Bridge Mixin @Inject selector '$rawSel' -> '$newSel' for NeoForge delegating overload on $ownerSlash",
+                            rawSel,
+                            newSel,
+                            Confidence.HIGH,
+                            "f2n.1211.mapping.mixin-neoforge-overload-bridge",
+                        )
+                    )
+                    exec.match("f2n.1211.mapping.mixin-neoforge-overload-bridge", javaFile, line).accept()
+                    modified = true
+                    break
+                }
+            }
+        }
+        return modified
     }
 }

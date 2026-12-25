@@ -43,6 +43,7 @@ internal class FabricToNeoForge1211GradlePass(
         "f2n.1211.meta.neoforge-mods-toml",
         "f2n.1211.meta.mixin-config-normalize",
         "f2n.1211.gradle.refusal-kotlin-dsl",
+        "f2n.1211.gradle.refusal-missing-metadata",
     )
 
     companion object {
@@ -79,12 +80,50 @@ internal class FabricToNeoForge1211GradlePass(
             return exec.recordIn(PassResult(name, changes, notes = notes, registeredRuleIds = registeredRuleIds))
         }
 
-        val modId = info.metadata?.id ?: info.properties["mod_id"] ?: "modid"
-        val modVersion = info.metadata?.version ?: info.properties["mod_version"] ?: "1.0.0"
-        val mavenGroup = info.properties["maven_group"] ?: "com.example.$modId"
-        val archivesName = info.properties["archives_base_name"] ?: modId
+        val rawModId = info.metadata?.id?.takeIf { it.isNotBlank() && !it.contains("\${") }
+            ?: info.properties["mod_id"]?.takeIf { it.isNotBlank() && !it.contains("\${") }
+        val modVersion = info.metadata?.version?.takeIf { it.isNotBlank() && !it.contains("\${") }
+            ?: info.properties["mod_version"]?.takeIf { it.isNotBlank() && !it.contains("\${") }
+            ?: extractBuildGradleStringProperty(info.buildGradleText, "version", info.properties)
+        val mavenGroup = info.properties["maven_group"]?.takeIf { it.isNotBlank() && !it.contains("\${") }
+            ?: info.properties["mod_group_id"]?.takeIf { it.isNotBlank() && !it.contains("\${") }
+            ?: info.properties["mod_group"]?.takeIf { it.isNotBlank() && !it.contains("\${") }
+            ?: extractBuildGradleStringProperty(info.buildGradleText, "group", info.properties)
 
-        // 1. gradle-wrapper.properties -> Gradle 8.14.4
+        val metaAnchor = info.fabricModJson ?: root.resolve("gradle.properties")
+        if (rawModId == null) {
+            exec.match("f2n.1211.gradle.refusal-missing-metadata", metaAnchor, 1)
+                .refuse("NON_LOSSLESS_FEATURE: Missing required mod id in fabric.mod.json and gradle.properties (mod_id).")
+        }
+        if (modVersion == null) {
+            exec.match("f2n.1211.gradle.refusal-missing-metadata", metaAnchor, 1)
+                .refuse("NON_LOSSLESS_FEATURE: Missing or unresolved mod version in fabric.mod.json, gradle.properties, and build.gradle.")
+        }
+        if (mavenGroup == null) {
+            exec.match("f2n.1211.gradle.refusal-missing-metadata", root.resolve("gradle.properties"), 1)
+                .refuse("NON_LOSSLESS_FEATURE: Missing explicit Maven group (maven_group / mod_group_id / build.gradle group).")
+        }
+        if (rawModId == null || modVersion == null || mavenGroup == null) {
+            return exec.recordIn(PassResult(name, changes, notes = notes, registeredRuleIds = registeredRuleIds))
+        }
+
+        val modId = FabricToNeoForge1211ProjectLayout.normalizeNeoForgeModId(rawModId)
+        val archivesName = info.properties["archives_base_name"]?.takeIf { it.isNotBlank() } ?: modId
+
+        // 1. gradle-wrapper.properties -> Gradle 8.14.4 + normalize gradlew CRLF -> LF
+        val gradlewScript = root.resolve("gradlew")
+        if (gradlewScript.isRegularFile()) {
+            val rawScript = gradlewScript.readText(UTF_8)
+            if (rawScript.contains('\r')) {
+                val lfScript = rawScript.replace("\r\n", "\n").replace("\r", "\n")
+                changes.add(Change(gradlewScript, 1, "Normalize gradlew shell script line endings (CRLF -> LF)", "gradlew (CRLF)", "gradlew (LF)", Confidence.HIGH, "f2n.1211.gradle.wrapper"))
+                exec.match("f2n.1211.gradle.wrapper", gradlewScript, 1).accept()
+                if (write) {
+                    gradlewScript.writeText(lfScript, UTF_8)
+                    gradlewScript.toFile().setExecutable(true, false)
+                }
+            }
+        }
         val wrapperProps = root.resolve("gradle/wrapper/gradle-wrapper.properties")
         if (wrapperProps.isRegularFile()) {
             val orig = wrapperProps.readText(UTF_8)
@@ -265,7 +304,7 @@ internal class FabricToNeoForge1211GradlePass(
         val meta = info.metadata
         if (meta != null) {
             val tomlPath = info.primaryResourceRoot.resolve("META-INF/neoforge.mods.toml")
-            val tomlContent = buildNeoForgeModsToml(meta, info.mixinDeclarations)
+            val tomlContent = buildNeoForgeModsToml(meta, modVersion, info.mixinDeclarations)
             changes.add(Change(tomlPath, 1, "Generate META-INF/neoforge.mods.toml from fabric.mod.json", "fabric.mod.json", "META-INF/neoforge.mods.toml", Confidence.HIGH, "f2n.1211.meta.neoforge-mods-toml"))
             exec.match("f2n.1211.meta.neoforge-mods-toml", tomlPath, 1).accept()
             if (write) {
@@ -285,11 +324,24 @@ internal class FabricToNeoForge1211GradlePass(
         )
     }
 
+    private fun extractBuildGradleStringProperty(
+        buildText: String?,
+        propName: String,
+        props: Map<String, String>,
+    ): String? {
+        if (buildText == null) return null
+        val match = Regex("""(?m)^\s*(?:project\.)?$propName\s*=\s*['"]([^'"]+)['"]""").find(buildText)
+            ?: return null
+        val resolved = FabricToNeoForge1211ProjectLayout.resolvePropertyTemplate(match.groupValues[1], props).trim()
+        return resolved.takeIf { it.isNotEmpty() && !it.contains("\${") }
+    }
+
     private fun tomlEscape(value: String): String =
         value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\r", "").replace("\n", "\\n")
 
     private fun buildNeoForgeModsToml(
         meta: FabricToNeoForge1211ProjectLayout.FabricMetadata,
+        resolvedVersion: String,
         mixins: List<FabricToNeoForge1211ProjectLayout.MixinDeclaration>,
     ): String = buildString {
         appendLine("modLoader=\"javafml\"")
@@ -300,8 +352,8 @@ internal class FabricToNeoForge1211GradlePass(
         }
         appendLine()
         appendLine("[[mods]]")
-        appendLine("modId=\"${tomlEscape(meta.id)}\"")
-        appendLine("version=\"${tomlEscape(meta.version)}\"")
+        appendLine("modId=\"${tomlEscape(meta.neoForgeId)}\"")
+        appendLine("version=\"${tomlEscape(resolvedVersion)}\"")
         appendLine("displayName=\"${tomlEscape(meta.name)}\"")
         if (meta.authors.isNotEmpty()) {
             appendLine("authors=\"${tomlEscape(meta.authors.joinToString(", "))}\"")
@@ -318,14 +370,14 @@ internal class FabricToNeoForge1211GradlePass(
             appendLine("config=\"${tomlEscape(mx.configName)}\"")
             appendLine()
         }
-        appendLine("[[dependencies.${meta.id}]]")
+        appendLine("[[dependencies.${meta.neoForgeId}]]")
         appendLine("modId=\"neoforge\"")
         appendLine("type=\"required\"")
         appendLine("versionRange=\"[21.1,)\"")
         appendLine("ordering=\"NONE\"")
         appendLine("side=\"BOTH\"")
         appendLine()
-        appendLine("[[dependencies.${meta.id}]]")
+        appendLine("[[dependencies.${meta.neoForgeId}]]")
         appendLine("modId=\"minecraft\"")
         appendLine("type=\"required\"")
         appendLine("versionRange=\"[1.21.1,1.22)\"")
