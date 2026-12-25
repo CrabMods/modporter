@@ -40,6 +40,7 @@ internal class Fabric262To2612GradleAndResourcePass(
         RULE_REMAP_REFUSAL,
         RULE_GRADLE_PROPERTIES,
         RULE_DEPENDENCY_COORD,
+        RULE_TRANSITIVE_262_DEPENDENCY,
         RULE_FABRIC_MOD_JSON,
         RULE_MIXIN_COMPAT_LEVEL,
         RULE_PACK_MCMETA,
@@ -54,6 +55,7 @@ internal class Fabric262To2612GradleAndResourcePass(
         const val RULE_REMAP_REFUSAL = "fabric-26.2-to-fabric-26.1.2.build.remap-refusal"
         const val RULE_GRADLE_PROPERTIES = "fabric-26.2-to-fabric-26.1.2.build.gradle-properties"
         const val RULE_DEPENDENCY_COORD = "fabric-26.2-to-fabric-26.1.2.build.dependency-coord"
+        const val RULE_TRANSITIVE_262_DEPENDENCY = "fabric-26.2-to-fabric-26.1.2.build.transitive-262-dependency"
         const val RULE_FABRIC_MOD_JSON = "fabric-26.2-to-fabric-26.1.2.metadata.fabric-mod-json"
         const val RULE_MIXIN_COMPAT_LEVEL = "fabric-26.2-to-fabric-26.1.2.metadata.mixin-compat-level"
         const val RULE_PACK_MCMETA = "fabric-26.2-to-fabric-26.1.2.resources.pack-mcmeta"
@@ -128,6 +130,8 @@ internal class Fabric262To2612GradleAndResourcePass(
                 "[UNSUPPORTED_LOADER_API] Project uses 'net.fabricmc.fabric-loom-remap' (remapped/Yarn mode); " +
                     "route fabric-26.2-to-fabric-26.1.2 only supports unobfuscated 'net.fabricmc.fabric-loom' projects."
             )
+            sdk.hasPriorRefusal = true
+            sdk.stagedWrites.clear()
             return exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
         }
 
@@ -204,6 +208,7 @@ internal class Fabric262To2612GradleAndResourcePass(
             }
         }
         val propsFile = root.resolve("gradle.properties")
+        val effectiveProps = linkedMapOf<String, String>()
         if (propsFile.isRegularFile()) {
             val orig = propsFile.readText()
             val nl = if (orig.contains("\r\n")) "\r\n" else "\n"
@@ -242,6 +247,7 @@ internal class Fabric262To2612GradleAndResourcePass(
                         } else null
                     }
                 }
+                effectiveProps[key] = newVal ?: oldVal
                 if (newVal != null && newVal != oldVal) {
                     val match = exec.match(RULE_GRADLE_PROPERTIES, propsFile, lineNo)
                     outLines.add("$indent$key$sep$newVal")
@@ -377,6 +383,8 @@ internal class Fabric262To2612GradleAndResourcePass(
                     }
                 }
             }
+            // 3b. Fail closed on third-party dependencies explicitly targeting 26.2 or transitively requiring 26.2 Fabric/MC in cached POM/module metadata
+            checkThirdParty262Dependencies(buildFile, updated, effectiveProps, exec)
             if (updated != origBuildText) stagedWrites[buildFile] = updated
         }
 
@@ -554,12 +562,73 @@ internal class Fabric262To2612GradleAndResourcePass(
         )
         if (result.refusals.isNotEmpty() || result.errors.isNotEmpty()) {
             sdk.hasPriorRefusal = true
+            sdk.stagedWrites.clear()
         } else if (write && !sdk.hasPriorRefusal) {
-            for ((path, content) in stagedWrites) {
-                path.writeText(content)
+            if (sdk.deferFlush) {
+                for ((path, content) in stagedWrites) {
+                    sdk.stagedWrites[path.toAbsolutePath().normalize()] = content
+                }
+            } else {
+                for ((path, content) in stagedWrites) {
+                    path.writeText(content)
+                }
             }
         }
         return result
+    }
+
+    private fun checkThirdParty262Dependencies(
+        buildFile: Path,
+        buildText: String,
+        effectiveProps: Map<String, String>,
+        exec: RuleExecution,
+    ) {
+        val depConfigRx = Regex(
+            """(?:^|[\s{(])(implementation|api|compileOnly|compileOnlyApi|runtimeOnly|modImplementation|modApi|modCompileOnly|modRuntimeOnly|include|shadow)\b"""
+        )
+        val coordRx = Regex("""(['"])([A-Za-z0-9_.-]+):([A-Za-z0-9_.-]+):([^'"\s]+)\1""")
+        val propRefRx = Regex("""\$\{(?:project\.)?(?:property\(['"]([A-Za-z0-9_.-]+)['"]\)|([A-Za-z0-9_.-]+))\}|\$([A-Za-z0-9_.-]+)""")
+        val knownSdkPrefixes = DEP_MOD_BY_COORD.map { it.first }.toSet() + DEP_MOD_BY_COORD.map { "${it.second.second}:" }.toSet()
+
+        fun resolvePropPlaceholders(raw: String): String = propRefRx.replace(raw) { m ->
+            val key = m.groupValues[1].ifEmpty { m.groupValues[2] }.ifEmpty { m.groupValues[3] }
+            effectiveProps[key] ?: m.value
+        }
+
+        val reported = mutableSetOf<String>()
+        for ((idx, rawLine) in buildText.split(Regex("""\r?\n""")).withIndex()) {
+            val trimmed = rawLine.trim()
+            if (trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*")) continue
+            if (!depConfigRx.containsMatchIn(rawLine)) continue
+            val lineNo = idx + 1
+            for (m in coordRx.findAll(rawLine)) {
+                val group = m.groupValues[2]
+                val artifact = m.groupValues[3]
+                val rawVer = m.groupValues[4]
+                if (group in setOf("com.mojang", "net.fabricmc", "net.fabricmc.fabric-api")) continue
+                if ("$group:$artifact:" in knownSdkPrefixes) continue
+                val resolvedVer = resolvePropPlaceholders(rawVer)
+                val coordKey = "$group:$artifact:$resolvedVer"
+                if (coordKey in reported) continue
+
+                if (Fabric262To2612SdkContext.is262TargetVersion(resolvedVer)) {
+                    reported.add(coordKey)
+                    exec.match(RULE_TRANSITIVE_262_DEPENDENCY, buildFile, lineNo).refuse(
+                        "[MISSING_TARGET_SDK] Third-party dependency '$coordKey' explicitly targets Minecraft 26.2 and has no verified 26.1.2 target SDK mapping."
+                    )
+                    continue
+                }
+                if (!resolvedVer.contains('$')) {
+                    val transitive262 = sdk.findCachedTransitive262Deps(group, artifact, resolvedVer)
+                    if (transitive262.isNotEmpty()) {
+                        reported.add(coordKey)
+                        exec.match(RULE_TRANSITIVE_262_DEPENDENCY, buildFile, lineNo).refuse(
+                            "[MISSING_TARGET_SDK] Third-party dependency '$coordKey' transitively requires 26.2 dependency(ies) ${transitive262.joinToString(", ")} in cached POM/Gradle metadata, which conflicts with target Fabric $TARGET_MC_VERSION SDK."
+                        )
+                    }
+                }
+            }
+        }
     }
 
     private fun migrateFabricLoaderRange(
@@ -584,7 +653,7 @@ internal class Fabric262To2612GradleAndResourcePass(
     private fun migrateMinecraftRange(oldMc: String): String? {
         val trimmed = oldMc.trim()
         if (trimmed == "26.2.x") return "26.1.x"
-        val exactOrTilde = Regex("""^(~|\^|=)?26\.2(?:\.[0-9]+)?$""").matchEntire(trimmed)
+        val exactOrTilde = Regex("""^(~|\^|=)?26\.2(?:\.[0-9]+)?-?$""").matchEntire(trimmed)
         if (exactOrTilde != null) {
             return "${exactOrTilde.groupValues[1]}$TARGET_MC_VERSION"
         }

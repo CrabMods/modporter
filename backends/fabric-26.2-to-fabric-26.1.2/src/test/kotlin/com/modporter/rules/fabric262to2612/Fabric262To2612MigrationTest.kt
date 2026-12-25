@@ -1078,6 +1078,372 @@ class Fabric262To2612MigrationTest {
     }
 
     @Test
+    fun `buffers writes across passes under deferFlush and writes zero files on disk when GradleAndResourcePass or ValidationPass refuses`() {
+        val loaderJar = writeSyntheticModJar(tempDir.resolve("loader-defer.jar"), "fabricloader", "0.19.5")
+        val fapiJar = writeSyntheticModJar(tempDir.resolve("fapi-defer.jar"), "fabric-api", "0.155.5+26.1.2")
+
+        // Case 1: ApiPass modifies Good.java, then GradleAndResourcePass refuses (fabric-loom-remap) -> ZERO files written!
+        val dirGradleRefuse = tempDir.resolve("defer-gradle-refuse")
+        val origJava = """
+            package com.synth.demo;
+            import net.minecraft.world.entity.EntityTypes;
+            public class Good { public Object pig() { return EntityTypes.PIG; } }
+        """.trimIndent() + "\n"
+        writeProject(
+            dirGradleRefuse,
+            loomPlugin = "net.fabricmc.fabric-loom-remap",
+            javaFiles = mapOf("com/synth/demo/Good.java" to origJava),
+        )
+        val origWrapper1 = dirGradleRefuse.resolve("gradle/wrapper/gradle-wrapper.properties").readText()
+        val origProps1 = dirGradleRefuse.resolve("gradle.properties").readText()
+
+        val sdk1 = Fabric262To2612SdkContext(targetClasspathOverride = listOf(loaderJar, fapiJar), deferFlush = true)
+        val api1 = Fabric262To2612ApiPass(sdk1).apply(dirGradleRefuse)
+        assertTrue(api1.refusals.isEmpty() && api1.changes.isNotEmpty(), "${api1.refusals}")
+        assertEquals(origJava, dirGradleRefuse.resolve("src/main/java/com/synth/demo/Good.java").readText(), "ApiPass must not flush when deferFlush=true")
+        val gradle1 = Fabric262To2612GradleAndResourcePass(sdk1).apply(dirGradleRefuse)
+        assertTrue(gradle1.refusals.any { it.reason.contains("fabric-loom-remap") }, "${gradle1.refusals}")
+        val val1 = Fabric262To2612ValidationPass(sdk1).apply(dirGradleRefuse)
+        assertTrue(sdk1.hasPriorRefusal)
+        assertEquals(origJava, dirGradleRefuse.resolve("src/main/java/com/synth/demo/Good.java").readText())
+        assertEquals(origWrapper1, dirGradleRefuse.resolve("gradle/wrapper/gradle-wrapper.properties").readText())
+        assertEquals(origProps1, dirGradleRefuse.resolve("gradle.properties").readText())
+        assertTrue(val1.refusals.isNotEmpty(), "ValidationPass reads untouched original Good.java containing EntityTypes")
+
+        // Case 2: ApiPass modifies Good.java, GradleAndResourcePass succeeds, ValidationPass refuses unmigrated 26.2-only import -> ZERO files written!
+        val dirValRefuse = tempDir.resolve("defer-val-refuse")
+        val mixedJava = """
+            package com.synth.demo;
+            import net.minecraft.world.entity.EntityTypes;
+            import net.fabricmc.fabric.api.client.rendering.v1.level.LevelExtractionEvents;
+            public class Mixed { public Object pig() { return EntityTypes.PIG; } }
+        """.trimIndent() + "\n"
+        writeProject(dirValRefuse, javaFiles = mapOf("com/synth/demo/Mixed.java" to mixedJava))
+        val origWrapper2 = dirValRefuse.resolve("gradle/wrapper/gradle-wrapper.properties").readText()
+        val origProps2 = dirValRefuse.resolve("gradle.properties").readText()
+
+        val sdk2 = Fabric262To2612SdkContext(targetClasspathOverride = listOf(loaderJar, fapiJar), deferFlush = true)
+        val api2 = Fabric262To2612ApiPass(sdk2).apply(dirValRefuse)
+        assertTrue(api2.refusals.isEmpty() && api2.changes.isNotEmpty(), "${api2.refusals}")
+        val gradle2 = Fabric262To2612GradleAndResourcePass(sdk2).apply(dirValRefuse)
+        assertTrue(gradle2.refusals.isEmpty() && gradle2.changes.isNotEmpty(), "${gradle2.refusals}")
+        assertEquals(mixedJava, dirValRefuse.resolve("src/main/java/com/synth/demo/Mixed.java").readText())
+        assertEquals(origWrapper2, dirValRefuse.resolve("gradle/wrapper/gradle-wrapper.properties").readText())
+        val val2 = Fabric262To2612ValidationPass(sdk2).apply(dirValRefuse)
+        assertTrue(val2.refusals.any { it.reason.contains("LevelExtractionEvents") }, "${val2.refusals}")
+        assertEquals(mixedJava, dirValRefuse.resolve("src/main/java/com/synth/demo/Mixed.java").readText())
+        assertEquals(origWrapper2, dirValRefuse.resolve("gradle/wrapper/gradle-wrapper.properties").readText())
+        assertEquals(origProps2, dirValRefuse.resolve("gradle.properties").readText())
+
+        // Case 3: Positive full 3-pass deferFlush=true (analyze writes nothing; apply flushes Java + Gradle once at ValidationPass)
+        val dirOk = tempDir.resolve("defer-ok")
+        writeProject(dirOk, javaFiles = mapOf("com/synth/demo/Good.java" to origJava))
+        val sdkDry = Fabric262To2612SdkContext(targetClasspathOverride = listOf(loaderJar, fapiJar), deferFlush = true)
+        assertTrue(Fabric262To2612ApiPass(sdkDry).analyze(dirOk).refusals.isEmpty())
+        assertTrue(Fabric262To2612GradleAndResourcePass(sdkDry).analyze(dirOk).refusals.isEmpty())
+        assertTrue(Fabric262To2612ValidationPass(sdkDry).analyze(dirOk).refusals.isEmpty())
+        assertEquals(origJava, dirOk.resolve("src/main/java/com/synth/demo/Good.java").readText(), "analyze must not mutate disk")
+
+        val sdkApply = Fabric262To2612SdkContext(targetClasspathOverride = listOf(loaderJar, fapiJar), deferFlush = true)
+        assertTrue(Fabric262To2612ApiPass(sdkApply).apply(dirOk).refusals.isEmpty())
+        assertTrue(Fabric262To2612GradleAndResourcePass(sdkApply).apply(dirOk).refusals.isEmpty())
+        assertTrue(Fabric262To2612ValidationPass(sdkApply).apply(dirOk).refusals.isEmpty())
+        assertTrue(dirOk.resolve("src/main/java/com/synth/demo/Good.java").readText().contains("EntityType.PIG"))
+        assertTrue(dirOk.resolve("gradle.properties").readText().contains("minecraft_version=26.1.2"))
+    }
+
+    @Test
+    fun `refuses BlockEntityType constructor backport when project lacks fabric-api dependency or target SDK lacks FabricBlockEntityTypeBuilder`() {
+        val sampleJava = """
+            package com.synth.demo;
+            import java.util.Set;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.world.level.block.entity.BlockEntity;
+            import net.minecraft.world.level.block.entity.BlockEntityType;
+            public class Reg {
+                static class MyBE extends BlockEntity { MyBE(Object p, Object s) { super(null, null, null); } }
+                public BlockEntityType<MyBE> make(Block b) { return new BlockEntityType<>(MyBE::new, Set.of(b)); }
+            }
+        """.trimIndent() + "\n"
+
+        // Case 1: Project does NOT declare fabric-api or fabric-object-builder-api-v1 -> refuses [UNSUPPORTED_LOADER_API]
+        val dirNoDep = tempDir.resolve("be-no-fapi-dep")
+        writeProject(dirNoDep, javaFiles = mapOf("com/synth/demo/Reg.java" to sampleJava))
+        dirNoDep.resolve("build.gradle").writeText(
+            """
+            plugins { id 'net.fabricmc.fabric-loom' version '1.20.2' }
+            dependencies {
+                minecraft "com.mojang:minecraft:${'$'}{project.minecraft_version}"
+                implementation "net.fabricmc:fabric-loader:${'$'}{project.loader_version}"
+            }
+            """.trimIndent() + "\n"
+        )
+        val noDepRes = Fabric262To2612ApiPass(Fabric262To2612SdkContext()).apply(dirNoDep)
+        assertTrue(
+            noDepRes.refusals.any {
+                it.ruleId == Fabric262To2612ApiPass.RULE_BLOCK_ENTITY_TYPE_CTOR &&
+                    it.reason.contains("[UNSUPPORTED_LOADER_API]")
+            },
+            "${noDepRes.refusals}"
+        )
+
+        // Case 2: Target SDK populated but lacks FabricBlockEntityTypeBuilder (or missing addBlocks) -> refuses [MISSING_TARGET_SDK]
+        val badTargetJar = tempDir.resolve("mc-26.1.2-no-builder.jar")
+        writeSyntheticJar(
+            badTargetJar,
+            mapOf(
+                "net/minecraft/resources/Identifier" to minimalClassBytes("net/minecraft/resources/Identifier", emptyList(), emptyList()),
+                "net/fabricmc/fabric/api/object/builder/v1/block/entity/FabricBlockEntityTypeBuilder" to minimalClassBytes(
+                    "net/fabricmc/fabric/api/object/builder/v1/block/entity/FabricBlockEntityTypeBuilder",
+                    fields = emptyList(),
+                    methods = listOf("create", "build"), // intentionally missing addBlocks
+                ),
+            ),
+        )
+        val dirBadSdk = tempDir.resolve("be-bad-target-sdk")
+        writeProject(dirBadSdk, javaFiles = mapOf("com/synth/demo/Reg.java" to sampleJava))
+        val badSdkRes = Fabric262To2612ApiPass(Fabric262To2612SdkContext(targetJarOverride = badTargetJar)).apply(dirBadSdk)
+        assertTrue(
+            badSdkRes.refusals.any {
+                it.ruleId == Fabric262To2612ApiPass.RULE_BLOCK_ENTITY_TYPE_CTOR &&
+                    it.reason.contains("[MISSING_TARGET_SDK]")
+            },
+            "${badSdkRes.refusals}"
+        )
+
+        // Case 3: Target SDK provides FabricBlockEntityTypeBuilder(create, addBlocks, build) + project depends on fabric-api -> succeeds!
+        val goodTargetJar = tempDir.resolve("mc-26.1.2-with-builder.jar")
+        writeSyntheticJar(
+            goodTargetJar,
+            mapOf(
+                "net/fabricmc/fabric/api/object/builder/v1/block/entity/FabricBlockEntityTypeBuilder" to minimalClassBytes(
+                    "net/fabricmc/fabric/api/object/builder/v1/block/entity/FabricBlockEntityTypeBuilder",
+                    fields = emptyList(),
+                    methods = listOf("create", "addBlocks", "build"),
+                ),
+            ),
+        )
+        val dirGoodSdk = tempDir.resolve("be-good-target-sdk")
+        writeProject(dirGoodSdk, javaFiles = mapOf("com/synth/demo/Reg.java" to sampleJava))
+        val goodSdkRes = Fabric262To2612ApiPass(Fabric262To2612SdkContext(targetJarOverride = goodTargetJar)).apply(dirGoodSdk)
+        assertTrue(goodSdkRes.refusals.isEmpty(), "${goodSdkRes.refusals}")
+        assertTrue(dirGoodSdk.resolve("src/main/java/com/synth/demo/Reg.java").readText().contains("FabricBlockEntityTypeBuilder.create(MyBE::new).addBlocks(Set.of(b)).build()"))
+    }
+
+    @Test
+    fun `refuses third-party dependencies with cached transitive 26_2 POM or explicit 26_2 version tag while allowing 26_1_2 and plain Java libraries`() {
+        val fakeGradleHome = tempDir.resolve("fake-gradle-home")
+        val badPomDir = fakeGradleHome.resolve("caches/modules-2/files-2.1/com.example.lib/foo-decor/0.1.0/abc123")
+        Files.createDirectories(badPomDir)
+        badPomDir.resolve("foo-decor-0.1.0.pom").writeText(
+            """
+            <project>
+              <dependencies>
+                <dependency>
+                  <groupId>net.fabricmc.fabric-api</groupId>
+                  <artifactId>fabric-api</artifactId>
+                  <version>0.158.0+26.2</version>
+                  <scope>runtime</scope>
+                </dependency>
+              </dependencies>
+            </project>
+            """.trimIndent()
+        )
+        val okPomDir = fakeGradleHome.resolve("caches/modules-2/files-2.1/com.example.lib/safe-lib/1.26.2/def456")
+        Files.createDirectories(okPomDir)
+        okPomDir.resolve("safe-lib-1.26.2.pom").writeText(
+            """
+            <project>
+              <dependencies>
+                <dependency>
+                  <groupId>net.fabricmc.fabric-api</groupId>
+                  <artifactId>fabric-api</artifactId>
+                  <version>0.155.5+26.1.2</version>
+                  <scope>runtime</scope>
+                </dependency>
+                <dependency>
+                  <groupId>net.fabricmc.fabric-api</groupId>
+                  <artifactId>fabric-api</artifactId>
+                  <version>0.161.2+26.2</version>
+                  <scope>test</scope>
+                </dependency>
+              </dependencies>
+            </project>
+            """.trimIndent()
+        )
+        val loaderJar = writeSyntheticModJar(tempDir.resolve("loader-pom.jar"), "fabricloader", "0.19.5")
+        val fapiJar = writeSyntheticModJar(tempDir.resolve("fapi-pom.jar"), "fabric-api", "0.155.5+26.1.2")
+
+        // Negative 1: cached POM transitively requires fabric-api 0.158.0+26.2 -> full 3-pass deferFlush refuses with ZERO disk writes
+        val dirBadPom = tempDir.resolve("pom-262-refuse")
+        val javaSrc = """
+            package com.synth.demo;
+            import net.minecraft.world.entity.EntityTypes;
+            public class Demo { public Object pig() { return EntityTypes.PIG; } }
+        """.trimIndent() + "\n"
+        writeProject(dirBadPom, javaFiles = mapOf("com/synth/demo/Demo.java" to javaSrc))
+        val fapiLine = """implementation "net.fabricmc.fabric-api:fabric-api:${'$'}{project.fabric_version}""""
+        dirBadPom.resolve("build.gradle").writeText(
+            dirBadPom.resolve("build.gradle").readText().replace(
+                fapiLine,
+                "$fapiLine\n    compileOnly \"com.example.lib:foo-decor:0.1.0\""
+            )
+        )
+        val origBuild = dirBadPom.resolve("build.gradle").readText()
+        val origProps = dirBadPom.resolve("gradle.properties").readText()
+
+        val sdkBadPom = Fabric262To2612SdkContext(
+            targetClasspathOverride = listOf(loaderJar, fapiJar),
+            deferFlush = true,
+            gradleCacheRootOverride = fakeGradleHome,
+        )
+        assertTrue(Fabric262To2612ApiPass(sdkBadPom).apply(dirBadPom).refusals.isEmpty())
+        val gradleBadRes = Fabric262To2612GradleAndResourcePass(sdkBadPom).apply(dirBadPom)
+        assertTrue(
+            gradleBadRes.refusals.any {
+                it.ruleId == Fabric262To2612GradleAndResourcePass.RULE_TRANSITIVE_262_DEPENDENCY &&
+                    it.reason.contains("[MISSING_TARGET_SDK]") &&
+                    it.reason.contains("0.158.0+26.2")
+            },
+            "${gradleBadRes.refusals}"
+        )
+        Fabric262To2612ValidationPass(sdkBadPom).apply(dirBadPom)
+        assertEquals(javaSrc, dirBadPom.resolve("src/main/java/com/synth/demo/Demo.java").readText())
+        assertEquals(origBuild, dirBadPom.resolve("build.gradle").readText())
+        assertEquals(origProps, dirBadPom.resolve("gradle.properties").readText())
+
+        // Negative 2: explicit +26.2 third-party version tag without any cache -> refuses [MISSING_TARGET_SDK]
+        val dirExplicit = tempDir.resolve("explicit-262-dep")
+        writeProject(dirExplicit)
+        dirExplicit.resolve("build.gradle").writeText(
+            dirExplicit.resolve("build.gradle").readText().replace(
+                fapiLine,
+                "$fapiLine\n    implementation \"com.example.mod:extra-api:2.1.0+26.2\""
+            )
+        )
+        val sdkExplicit = Fabric262To2612SdkContext(targetClasspathOverride = listOf(loaderJar, fapiJar), gradleCacheRootOverride = fakeGradleHome)
+        val explicitRes = Fabric262To2612GradleAndResourcePass(sdkExplicit).apply(dirExplicit)
+        assertTrue(
+            explicitRes.refusals.any {
+                it.ruleId == Fabric262To2612GradleAndResourcePass.RULE_TRANSITIVE_262_DEPENDENCY &&
+                    it.reason.contains("[MISSING_TARGET_SDK]") &&
+                    it.reason.contains("2.1.0+26.2")
+            },
+            "${explicitRes.refusals}"
+        )
+
+        // Positive: cached 26.1.2 POM (even with version 1.26.2 and a test-scope 26.2 dep) -> accepted cleanly!
+        val dirOkPom = tempDir.resolve("pom-2612-ok")
+        writeProject(dirOkPom)
+        dirOkPom.resolve("build.gradle").writeText(
+            dirOkPom.resolve("build.gradle").readText().replace(
+                fapiLine,
+                "$fapiLine\n    compileOnly \"com.example.lib:safe-lib:1.26.2\""
+            )
+        )
+        val sdkOkPom = Fabric262To2612SdkContext(targetClasspathOverride = listOf(loaderJar, fapiJar), gradleCacheRootOverride = fakeGradleHome)
+        val okRes = Fabric262To2612GradleAndResourcePass(sdkOkPom).apply(dirOkPom)
+        assertTrue(okRes.refusals.isEmpty(), "Safe 26.1.2/Java library should not be refused: ${okRes.refusals}")
+    }
+
+    @Test
+    fun `backports prerelease-inclusive tilde 26_2- SemVer range and FabricTagsProvider tag to builder with strict refusals`() {
+        val sdk = targetSdkWithLoaderAndFapi()
+        val dirTilde = tempDir.resolve("tilde-prerelease")
+        writeProject(dirTilde, mcRange = "~26.2-")
+        val resTilde = Fabric262To2612GradleAndResourcePass(sdk).apply(dirTilde)
+        assertEquals(0, resTilde.errorCount, "${resTilde.refusals}")
+        assertTrue(dirTilde.resolve("src/main/resources/fabric.mod.json").readText().contains("\"~26.1.2\""))
+
+        // Positive: FabricTagsProvider.ItemTagsProvider.tag(TagKey) -> builder(TagKey) when target SDK has FabricTagsProvider.builder
+        val fapiWithTags = tempDir.resolve("fapi-tags-ok.jar")
+        writeSyntheticJar(
+            fapiWithTags,
+            mapOf(
+                "net/fabricmc/fabric/api/datagen/v1/provider/FabricTagsProvider" to minimalClassBytes(
+                    "net/fabricmc/fabric/api/datagen/v1/provider/FabricTagsProvider",
+                    fields = emptyList(),
+                    methods = listOf("builder"),
+                ),
+            ),
+        )
+        val dirTagOk = tempDir.resolve("tags-provider-ok")
+        writeProject(
+            dirTagOk,
+            javaFiles = mapOf(
+                "com/synth/demo/MyItemTags.java" to """
+                    package com.synth.demo;
+                    import net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider;
+                    import net.minecraft.tags.ItemTags;
+                    public class MyItemTags extends FabricTagsProvider.ItemTagsProvider {
+                        protected void addTags(Object p) {
+                            tag(ItemTags.SWORDS).add(null);
+                        }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val tagOkRes = Fabric262To2612ApiPass(Fabric262To2612SdkContext(targetJarOverride = fapiWithTags)).apply(dirTagOk)
+        assertTrue(tagOkRes.refusals.isEmpty(), "${tagOkRes.refusals}")
+        val outOk = dirTagOk.resolve("src/main/java/com/synth/demo/MyItemTags.java").readText()
+        assertTrue(outOk.contains("builder(ItemTags.SWORDS).add(null);"), outOk)
+
+        // Negative: 2-arg tag(key, true), vanilla TagsProvider.tag(key), and explicit 1-type-arg TagAppender<Item> -> fail closed
+        val dirTagBad = tempDir.resolve("tags-provider-bad")
+        writeProject(
+            dirTagBad,
+            javaFiles = mapOf(
+                "com/synth/demo/BadTags.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.data.tags.TagAppender;
+                    import net.minecraft.data.tags.TagsProvider;
+                    import net.minecraft.tags.ItemTags;
+                    import net.minecraft.world.item.Item;
+                    public class BadTags extends TagsProvider<Item> {
+                        protected void addTags(Object p) {
+                            TagAppender<Item> a = tag(ItemTags.SWORDS);
+                            tag(ItemTags.AXES, true);
+                        }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val tagBadRes = Fabric262To2612ApiPass(Fabric262To2612SdkContext()).apply(dirTagBad)
+        assertTrue(tagBadRes.refusals.any { it.reason.contains("TagAppender<T>") }, "${tagBadRes.refusals}")
+        assertTrue(tagBadRes.refusals.any { it.reason.contains("TagsProvider.tag(TagKey, boolean)") }, "${tagBadRes.refusals}")
+        assertTrue(tagBadRes.refusals.any { it.reason.contains("Vanilla TagsProvider.tag(TagKey)") }, "${tagBadRes.refusals}")
+
+        // Negative: target SDK populated without FabricTagsProvider.builder -> refuses [MISSING_TARGET_SDK]
+        val fapiNoBuilder = tempDir.resolve("fapi-tags-missing.jar")
+        writeSyntheticJar(
+            fapiNoBuilder,
+            mapOf("net/minecraft/resources/Identifier" to minimalClassBytes("net/minecraft/resources/Identifier", emptyList(), emptyList())),
+        )
+        val dirTagNoSdk = tempDir.resolve("tags-provider-no-sdk")
+        writeProject(
+            dirTagNoSdk,
+            javaFiles = mapOf(
+                "com/synth/demo/MyItemTags2.java" to """
+                    package com.synth.demo;
+                    import net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider;
+                    import net.minecraft.tags.ItemTags;
+                    public class MyItemTags2 extends FabricTagsProvider.ItemTagsProvider {
+                        protected void addTags(Object p) { tag(ItemTags.SWORDS); }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val noSdkRes = Fabric262To2612ApiPass(Fabric262To2612SdkContext(targetJarOverride = fapiNoBuilder)).apply(dirTagNoSdk)
+        assertTrue(
+            noSdkRes.refusals.any {
+                it.ruleId == Fabric262To2612ApiPass.RULE_TAGS_PROVIDER_TAG_TO_BUILDER &&
+                    it.reason.contains("[MISSING_TARGET_SDK]")
+            },
+            "${noSdkRes.refusals}"
+        )
+    }
+
+    @Test
     fun `refuses unparseable Java source cleanly`() {
         val dir = tempDir.resolve("bad-java")
         writeProject(

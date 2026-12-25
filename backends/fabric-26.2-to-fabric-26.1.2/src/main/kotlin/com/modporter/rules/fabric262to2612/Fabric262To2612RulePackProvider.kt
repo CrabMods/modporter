@@ -13,7 +13,7 @@ class Fabric262To2612RulePackProvider : RulePackProvider {
     override val id = "fabric262-fabric2612"
 
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> {
-        val sdkContext = Fabric262To2612SdkContext(options.sdkPair)
+        val sdkContext = Fabric262To2612SdkContext(options.sdkPair, deferFlush = true)
         return listOf(
             Fabric262To2612ApiPass(sdkContext),
             Fabric262To2612GradleAndResourcePass(sdkContext),

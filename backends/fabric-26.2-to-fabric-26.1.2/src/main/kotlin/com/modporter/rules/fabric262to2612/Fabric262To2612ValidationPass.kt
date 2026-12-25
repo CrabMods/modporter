@@ -12,6 +12,7 @@ import com.modporter.core.pipeline.RuleExecution
 import com.modporter.routes.MigrationContext
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Path
+import kotlin.io.path.writeText
 
 /**
  * Post-migration AST + paired-SDK verification pass confirming zero 26.2-only or unmigrated
@@ -67,8 +68,8 @@ internal class Fabric262To2612ValidationPass(
             context.target.platform == "fabric@26.1.2" &&
             isApplicable(projectDir)
 
-    override fun analyze(projectDir: Path): PassResult = execute(projectDir)
-    override fun apply(projectDir: Path): PassResult = execute(projectDir)
+    override fun analyze(projectDir: Path): PassResult = execute(projectDir, write = false)
+    override fun apply(projectDir: Path): PassResult = execute(projectDir, write = true)
 
     private fun isMissingInTargetSdk(fqn: String): Boolean {
         val dot = fqn.replace('$', '.')
@@ -78,7 +79,7 @@ internal class Fabric262To2612ValidationPass(
         return sdk.hasClassInSourceSdk(dot) && !sdk.hasClassInTargetSdk(dot)
     }
 
-    private fun execute(projectDir: Path): PassResult {
+    private fun execute(projectDir: Path, write: Boolean): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
         val info = Fabric262To2612ProjectLayout.inspect(root)
         val exec = RuleExecution()
@@ -90,7 +91,9 @@ internal class Fabric262To2612ValidationPass(
 
         val parsed = linkedMapOf<Path, CompilationUnit>()
         for (file in info.allJavaFiles) {
-            val result = parser.parse(file)
+            val normFile = file.toAbsolutePath().normalize()
+            val stagedText = sdk.stagedWrites[normFile]
+            val result = if (stagedText != null) parser.parse(stagedText) else parser.parse(file)
             if (!result.isSuccessful || result.result.isEmpty) {
                 exec.match(RULE_VALIDATE_NO_262_ONLY_APIS, file, 1).refuse(
                     "[NON_LOSSLESS_FEATURE] Failed to parse Java AST during validation."
@@ -157,7 +160,7 @@ internal class Fabric262To2612ValidationPass(
             )
         } else emptyList()
 
-        return exec.recordIn(
+        val result = exec.recordIn(
             PassResult(
                 name,
                 emptyList(),
@@ -165,5 +168,17 @@ internal class Fabric262To2612ValidationPass(
                 registeredRuleIds = registeredRuleIds,
             )
         )
+        if (result.refusals.isNotEmpty() || result.errors.isNotEmpty()) {
+            sdk.hasPriorRefusal = true
+            sdk.stagedWrites.clear()
+        } else if (sdk.deferFlush) {
+            if (write && !sdk.hasPriorRefusal) {
+                for ((path, content) in sdk.stagedWrites) {
+                    path.writeText(content, UTF_8)
+                }
+            }
+            sdk.stagedWrites.clear()
+        }
+        return result
     }
 }

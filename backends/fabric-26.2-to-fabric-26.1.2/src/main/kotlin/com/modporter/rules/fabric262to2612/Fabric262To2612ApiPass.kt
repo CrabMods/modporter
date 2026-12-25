@@ -39,8 +39,13 @@ import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.ReportNote
 import com.modporter.core.pipeline.RuleExecution
 import com.modporter.routes.MigrationContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Path
+import kotlin.io.path.isRegularFile
+import kotlin.io.path.readText
 import kotlin.io.path.writeText
 
 /**
@@ -66,6 +71,7 @@ internal class Fabric262To2612ApiPass(
         RULE_LIGHT_COORDS_RELOCATION,
         RULE_ENTITY_SPAWN_REQUEST_UNWRAP,
         RULE_BLOCK_ENTITY_TYPE_CTOR,
+        RULE_TAGS_PROVIDER_TAG_TO_BUILDER,
         RULE_MEMBER_UNWRAPPINGS,
         RULE_HUD_HIDE_TO_OPTIONS,
         RULE_MIXIN_HUD_TO_GUI,
@@ -85,6 +91,7 @@ internal class Fabric262To2612ApiPass(
         const val RULE_LIGHT_COORDS_RELOCATION = "fabric-26.2-to-fabric-26.1.2.api.light-coords-relocation"
         const val RULE_ENTITY_SPAWN_REQUEST_UNWRAP = "fabric-26.2-to-fabric-26.1.2.api.entity-spawn-request-unwrap"
         const val RULE_BLOCK_ENTITY_TYPE_CTOR = "fabric-26.2-to-fabric-26.1.2.api.block-entity-type-ctor"
+        const val RULE_TAGS_PROVIDER_TAG_TO_BUILDER = "fabric-26.2-to-fabric-26.1.2.api.tags-provider-tag-to-builder"
         const val RULE_MEMBER_UNWRAPPINGS = "fabric-26.2-to-fabric-26.1.2.api.member-unwrappings"
         const val RULE_HUD_HIDE_TO_OPTIONS = "fabric-26.2-to-fabric-26.1.2.api.hud-hide-to-options"
         const val RULE_MIXIN_HUD_TO_GUI = "fabric-26.2-to-fabric-26.1.2.mixin.hud-to-gui"
@@ -243,6 +250,8 @@ internal class Fabric262To2612ApiPass(
             add("net.minecraft.world.level.storage.ValueInput")
             add("net.minecraft.nbt.CompoundTag")
             add("net.minecraft.world.level.levelgen.structure.templatesystem.StructureProcessor")
+            add("net.minecraft.data.tags.TagsProvider")
+            add("net.minecraft.data.tags.TagAppender")
             add("net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider")
             add("net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider.BlockTagsProvider")
             add("net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider.ItemTagsProvider")
@@ -304,7 +313,10 @@ internal class Fabric262To2612ApiPass(
                 fileModified = true
                 potentiallyOrphanedImports.add("com.mojang.blaze3d.platform.BlendFactor")
             }
-            if (applyBlockEntityTypeCtor(file, cu, resolver, exec, changes)) {
+            if (applyBlockEntityTypeCtor(file, cu, info, resolver, exec, changes)) {
+                fileModified = true
+            }
+            if (applyTagsProviderTagToBuilder(file, cu, resolver, exec, changes)) {
                 fileModified = true
             }
 
@@ -355,9 +367,16 @@ internal class Fabric262To2612ApiPass(
         )
         if (result.refusals.isNotEmpty() || result.errors.isNotEmpty()) {
             sdk.hasPriorRefusal = true
-        } else if (write && !sdk.hasPriorRefusal) {
-            for ((path, content) in stagedWrites) {
-                path.writeText(content, UTF_8)
+            sdk.stagedWrites.clear()
+        } else if (!sdk.hasPriorRefusal) {
+            if (sdk.deferFlush) {
+                for ((path, content) in stagedWrites) {
+                    sdk.stagedWrites[path.toAbsolutePath().normalize()] = content
+                }
+            } else if (write) {
+                for ((path, content) in stagedWrites) {
+                    path.writeText(content, UTF_8)
+                }
             }
         }
         return result
@@ -415,6 +434,13 @@ internal class Fabric262To2612ApiPass(
             }
             UNSUPPORTED_FABRIC_TYPES[fqn]?.let { msg ->
                 refuseOnce(RULE_UNSUPPORTED_LOADER_REFUSAL, line, "[UNSUPPORTED_LOADER_API] $msg ($fqn)")
+            }
+            if (fqn == "net.minecraft.data.tags.TagAppender" && t.typeArguments.map { it.size == 1 }.orElse(false)) {
+                refuseOnce(
+                    RULE_TAGS_PROVIDER_TAG_TO_BUILDER,
+                    line,
+                    "[NON_LOSSLESS_FEATURE] Minecraft 26.2 TagAppender<T> (1 type parameter) is incompatible with 26.1.2 TagAppender<E, T> (2 type parameters)."
+                )
             }
         }
 
@@ -1772,9 +1798,23 @@ internal class Fabric262To2612ApiPass(
         return changed
     }
 
+    private fun projectDependsOnFabricObjectBuilder(info: Fabric262To2612ProjectLayout.ProjectInfo): Boolean {
+        val gradle = info.buildGradleText.orEmpty()
+        if (gradle.contains("net.fabricmc.fabric-api:fabric-api") ||
+            gradle.contains("fabric-object-builder-api-v1")
+        ) {
+            return true
+        }
+        val fmj = info.fabricModJson?.takeIf { it.isRegularFile() } ?: return false
+        val rootObj = runCatching { Json.parseToJsonElement(fmj.readText(UTF_8)).jsonObject }.getOrNull() ?: return false
+        val deps = rootObj["depends"] as? JsonObject ?: return false
+        return "fabric-api" in deps || "fabric" in deps || "fabric-object-builder-api-v1" in deps
+    }
+
     private fun applyBlockEntityTypeCtor(
         file: Path,
         cu: CompilationUnit,
+        info: Fabric262To2612ProjectLayout.ProjectInfo,
         resolver: Fabric262To2612AstResolver,
         exec: RuleExecution,
         changes: MutableList<Change>,
@@ -1797,6 +1837,24 @@ internal class Fabric262To2612ApiPass(
                     "[NON_LOSSLESS_FEATURE] new BlockEntityType(factory, blocks) is private in Minecraft 26.1.2 and requires a lambda/method-reference factory to backport via FabricBlockEntityTypeBuilder."
                 )
                 continue
+            }
+            if (!projectDependsOnFabricObjectBuilder(info)) {
+                exec.match(RULE_BLOCK_ENTITY_TYPE_CTOR, file, line).refuse(
+                    "[UNSUPPORTED_LOADER_API] Backporting new BlockEntityType(...) via FabricBlockEntityTypeBuilder requires a declared 'fabric-api' or 'fabric-object-builder-api-v1' dependency in build.gradle or fabric.mod.json depends."
+                )
+                continue
+            }
+            if (sdk.targetClassIndex.isNotEmpty()) {
+                val builderMembers = sdk.declaredMembersInTarget(
+                    "net/fabricmc/fabric/api/object/builder/v1/block/entity/FabricBlockEntityTypeBuilder"
+                )
+                val requiredMethods = setOf("create", "addBlocks", "build")
+                if (builderMembers == null || !requiredMethods.all { it in builderMembers.methods }) {
+                    exec.match(RULE_BLOCK_ENTITY_TYPE_CTOR, file, line).refuse(
+                        "[MISSING_TARGET_SDK] Target 26.1.2 SDK does not provide FabricBlockEntityTypeBuilder with required methods (create, addBlocks, build) for backporting new BlockEntityType(...)."
+                    )
+                    continue
+                }
             }
             val blocksArg = oc.getArgument(1)
             val before = oc.toString()
@@ -1824,6 +1882,94 @@ internal class Fabric262To2612ApiPass(
                     buildCall.toString(),
                     Confidence.HIGH,
                     RULE_BLOCK_ENTITY_TYPE_CTOR,
+                )
+            )
+            match.accept()
+            changed = true
+        }
+        return changed
+    }
+
+    /**
+     * Backports Minecraft 26.2 `TagsProvider.tag(TagKey<T>)` (returning key-based `TagAppender<T>`)
+     * to Fabric 26.1.2 `FabricTagsProvider.builder(TagKey<T>)` (returning key-based `TagAppender<ResourceKey<T>, T>`)
+     * on proven `FabricTagsProvider` subtypes.
+     *
+     * Refuses 2-arg `tag(TagKey, boolean)` and non-`FabricTagsProvider` `TagsProvider.tag(TagKey)` fail-closed.
+     */
+    private fun applyTagsProviderTagToBuilder(
+        file: Path,
+        cu: CompilationUnit,
+        resolver: Fabric262To2612AstResolver,
+        exec: RuleExecution,
+        changes: MutableList<Change>,
+    ): Boolean {
+        var changed = false
+        for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+            if (mc.nameAsString != "tag") continue
+            val arity = mc.arguments.size
+            if (arity != 1 && arity != 2) continue
+
+            val scopeExpr = mc.scope.orElse(null)
+            val receiverFqn: String?
+            var shadowedLocally = false
+            if (scopeExpr != null) {
+                receiverFqn = resolver.resolveExprType(scopeExpr)?.replace('$', '.')
+            } else {
+                val encl = resolver.findEnclosingTypeAndFqn(mc)
+                receiverFqn = encl?.second?.replace('$', '.')
+                if (encl != null) {
+                    shadowedLocally = encl.first.members.filterIsInstance<MethodDeclaration>()
+                        .any { it.nameAsString == "tag" && it.parameters.size == arity }
+                }
+            }
+            if (shadowedLocally || receiverFqn == null) continue
+
+            val isFabricTags = resolver.isSubtypeOrEqual(
+                receiverFqn,
+                setOf("net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider"),
+            )
+            val isVanillaTags = isFabricTags || resolver.isSubtypeOrEqual(
+                receiverFqn,
+                setOf("net.minecraft.data.tags.TagsProvider"),
+            )
+            if (!isVanillaTags) continue
+
+            val line = mc.begin.map { it.line }.orElse(1)
+            if (arity == 2) {
+                exec.match(RULE_TAGS_PROVIDER_TAG_TO_BUILDER, file, line).refuse(
+                    "[NON_LOSSLESS_FEATURE] TagsProvider.tag(TagKey, boolean) has no 26.1.2 equivalent."
+                )
+                continue
+            }
+            if (!isFabricTags) {
+                exec.match(RULE_TAGS_PROVIDER_TAG_TO_BUILDER, file, line).refuse(
+                    "[NON_LOSSLESS_FEATURE] Vanilla TagsProvider.tag(TagKey) does not exist in Minecraft 26.1.2 outside FabricTagsProvider subtypes."
+                )
+                continue
+            }
+            if (sdk.targetClassIndex.isNotEmpty()) {
+                val ftagsMembers = sdk.declaredMembersInTarget("net/fabricmc/fabric/api/datagen/v1/provider/FabricTagsProvider")
+                if (ftagsMembers == null || "builder" !in ftagsMembers.methods) {
+                    exec.match(RULE_TAGS_PROVIDER_TAG_TO_BUILDER, file, line).refuse(
+                        "[MISSING_TARGET_SDK] Target 26.1.2 SDK does not provide FabricTagsProvider.builder(TagKey) required to backport TagsProvider.tag(TagKey)."
+                    )
+                    continue
+                }
+            }
+
+            val before = mc.toString()
+            val match = exec.match(RULE_TAGS_PROVIDER_TAG_TO_BUILDER, file, line)
+            mc.setName("builder")
+            changes.add(
+                Change(
+                    file,
+                    line,
+                    "Backport 26.2 TagsProvider.tag(TagKey) to 26.1.2 FabricTagsProvider.builder(TagKey)",
+                    before,
+                    mc.toString(),
+                    Confidence.HIGH,
+                    RULE_TAGS_PROVIDER_TAG_TO_BUILDER,
                 )
             )
             match.accept()

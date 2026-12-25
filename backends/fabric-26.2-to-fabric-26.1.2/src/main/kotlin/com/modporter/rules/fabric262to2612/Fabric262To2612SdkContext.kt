@@ -7,6 +7,9 @@ import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeS
 import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
 import com.modporter.registry.SdkPair
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.ByteArrayInputStream
@@ -17,6 +20,7 @@ import java.nio.file.Path
 import java.util.jar.JarFile
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
+import kotlin.io.path.readText
 
 /**
  * Shared paired SDK context for an unobfuscated Fabric 26.2 (source) -> Fabric 26.1.2 (target) run.
@@ -29,6 +33,8 @@ internal class Fabric262To2612SdkContext(
     private val sourceJarOverride: Path? = null,
     private val targetJarOverride: Path? = null,
     private val targetClasspathOverride: List<Path> = emptyList(),
+    val deferFlush: Boolean = false,
+    private val gradleCacheRootOverride: Path? = null,
 ) {
     data class ModInfo(val id: String, val version: String, val jar: Path)
     data class ClassMembers(
@@ -51,9 +57,16 @@ internal class Fabric262To2612SdkContext(
 
     /**
      * Tracks whether an earlier pass in the same pipeline run recorded any refusal/error,
-     * allowing downstream passes (e.g. Gradle/Resource) to abstain from flushing staged disk writes.
+     * allowing downstream passes (e.g. Gradle/Resource, Validation) to abstain from flushing staged disk writes.
      */
     var hasPriorRefusal: Boolean = false
+
+    /**
+     * Cross-pass staged file contents buffered when [deferFlush] is true (pipeline runs).
+     * Inspected by [Fabric262To2612ValidationPass] and flushed to disk once at the end of
+     * [Fabric262To2612ValidationPass.apply] ONLY when zero refusals/errors occurred across all passes.
+     */
+    val stagedWrites: LinkedHashMap<Path, String> = linkedMapOf()
 
     val sourceClassIndex: Set<String> by lazy {
         val jars = listOfNotNull(sourceJarOverride ?: sdkPair?.source) + sdkPair?.sourceClasspath.orEmpty()
@@ -61,7 +74,8 @@ internal class Fabric262To2612SdkContext(
     }
 
     val targetClassIndex: Set<String> by lazy {
-        val jars = listOfNotNull(targetJarOverride ?: sdkPair?.target) + sdkPair?.targetClasspath.orEmpty()
+        val cp = targetClasspathOverride.ifEmpty { sdkPair?.targetClasspath.orEmpty() }
+        val jars = listOfNotNull(targetJarOverride ?: sdkPair?.target) + cp
         indexJarClasses(jars)
     }
 
@@ -129,15 +143,120 @@ internal class Fabric262To2612SdkContext(
      * for [fqnOrInternal] from the target 26.1.2 SDK JAR, or `null` if unavailable.
      */
     fun declaredMembersInTarget(fqnOrInternal: String): ClassMembers? {
-        val targetJar = targetJarOverride ?: sdkPair?.target ?: return null
-        val targetCp = sdkPair?.targetClasspath.orEmpty()
+        val targetJar = targetJarOverride ?: sdkPair?.target
+        val targetCp = targetClasspathOverride.ifEmpty { sdkPair?.targetClasspath.orEmpty() }
+        if (targetJar == null && targetCp.isEmpty()) return null
         val internal = if ('/' in fqnOrInternal) fqnOrInternal else toJvmInternalName(fqnOrInternal)
         return targetMemberCache.getOrPut(internal) {
             val entryName = "$internal.class"
-            val bytes = readClassEntry(targetJar, entryName)
+            val bytes = (targetJar?.let { readClassEntry(it, entryName) })
                 ?: targetCp.firstNotNullOfOrNull { readClassEntry(it, entryName, includeJij = true) }
                 ?: return@getOrPut null
             parseClassMembers(bytes)
+        }
+    }
+
+    /**
+     * Inspects local offline Gradle / Maven cache metadata (`.pom` / `.module`) for
+     * [group]:[artifact]:[version] and returns any transitive Minecraft 26.2 / Fabric 26.2
+     * dependencies declared by that artifact. Performs zero network I/O.
+     */
+    fun findCachedTransitive262Deps(group: String, artifact: String, version: String): List<String> {
+        if (group.isBlank() || artifact.isBlank() || version.isBlank() || version.contains('$')) return emptyList()
+        val metadataFiles = linkedSetOf<Path>()
+
+        val gradleHomes = mutableListOf<Path>()
+        if (gradleCacheRootOverride != null) {
+            gradleHomes.add(gradleCacheRootOverride)
+        } else {
+            System.getenv("GRADLE_USER_HOME")?.trim()?.takeIf { it.isNotEmpty() }?.let { gradleHomes.add(Path.of(it)) }
+            System.getProperty("user.home")?.trim()?.takeIf { it.isNotEmpty() }?.let { gradleHomes.add(Path.of(it, ".gradle")) }
+        }
+        for (gh in gradleHomes.distinct()) {
+            val roots = listOf(
+                gh.resolve("caches/modules-2/files-2.1").resolve(group).resolve(artifact).resolve(version),
+                gh.resolve(group).resolve(artifact).resolve(version),
+            )
+            for (r in roots) {
+                if (!r.isDirectory()) continue
+                runCatching {
+                    Files.walk(r, 3).use { stream ->
+                        stream.filter { it.isRegularFile() }.forEach { p ->
+                            val fn = p.fileName.toString()
+                            if (fn.endsWith(".pom") || fn.endsWith(".module")) {
+                                metadataFiles.add(p)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (gradleCacheRootOverride == null) {
+            System.getProperty("user.home")?.trim()?.takeIf { it.isNotEmpty() }?.let { uh ->
+                val m2Dir = Path.of(uh, ".m2", "repository")
+                    .resolve(group.replace('.', '/'))
+                    .resolve(artifact)
+                    .resolve(version)
+                if (m2Dir.isDirectory()) {
+                    val pom = m2Dir.resolve("$artifact-$version.pom")
+                    if (pom.isRegularFile()) metadataFiles.add(pom)
+                }
+            }
+        }
+
+        if (metadataFiles.isEmpty()) return emptyList()
+        val hits = linkedSetOf<String>()
+        for (mf in metadataFiles) {
+            val text = runCatching { mf.readText(UTF_8) }.getOrNull() ?: continue
+            val fn = mf.fileName.toString()
+            if (fn.endsWith(".pom")) {
+                collect262DepsFromPom(text, hits)
+            } else if (fn.endsWith(".module")) {
+                collect262DepsFromGradleModule(text, hits)
+            }
+        }
+        return hits.sorted()
+    }
+
+    private fun collect262DepsFromPom(pomXml: String, out: MutableSet<String>) {
+        val noComments = Regex("""<!--.*?-->""", RegexOption.DOT_MATCHES_ALL).replace(pomXml, "")
+        val noMgmt = Regex("""<dependencyManagement\b[^>]*>.*?</dependencyManagement>""", RegexOption.DOT_MATCHES_ALL)
+            .replace(noComments, "")
+        val depRx = Regex("""<dependency\b[^>]*>(.*?)</dependency>""", RegexOption.DOT_MATCHES_ALL)
+        fun tag(body: String, name: String): String? =
+            Regex("""<$name\b[^>]*>\s*([^<\s][^<]*?)\s*</$name>""").find(body)?.groupValues?.get(1)?.trim()
+
+        for (m in depRx.findAll(noMgmt)) {
+            val body = m.groupValues[1]
+            val scope = tag(body, "scope")?.lowercase()
+            if (scope == "test") continue
+            val g = tag(body, "groupId") ?: continue
+            val a = tag(body, "artifactId") ?: continue
+            val v = tag(body, "version") ?: continue
+            if (isTransitive262SdkDependency(g, a, v)) {
+                out.add("$g:$a:$v")
+            }
+        }
+    }
+
+    private fun collect262DepsFromGradleModule(moduleJson: String, out: MutableSet<String>) {
+        val rootObj = runCatching { Json.parseToJsonElement(moduleJson).jsonObject }.getOrNull() ?: return
+        val variants = rootObj["variants"] as? JsonArray ?: return
+        for (vEl in variants) {
+            val vObj = vEl as? JsonObject ?: continue
+            val deps = vObj["dependencies"] as? JsonArray ?: continue
+            for (dEl in deps) {
+                val dObj = dEl as? JsonObject ?: continue
+                val g = (dObj["group"] as? JsonPrimitive)?.content ?: continue
+                val a = (dObj["module"] as? JsonPrimitive)?.content ?: continue
+                val verObj = dObj["version"] as? JsonObject ?: continue
+                val v = listOf("strictly", "requires", "prefers")
+                    .firstNotNullOfOrNull { k -> (verObj[k] as? JsonPrimitive)?.content }
+                    ?: continue
+                if (isTransitive262SdkDependency(g, a, v)) {
+                    out.add("$g:$a:$v")
+                }
+            }
         }
     }
 
@@ -439,6 +558,26 @@ internal class Fabric262To2612SdkContext(
     }
 
     companion object {
+        private val MC_262_VERSION_RX = Regex("""(?i)(?:\+26\.2(?:\.[0-9]+)?|(?:^|[+_-])mc26\.2(?:\.[0-9]+)?)(?:$|[+_-])""")
+        private val FAPI_262_VERSION_RX = Regex("""(?i)(?:^|[+_-])(?:mc)?26\.2(?:\.[0-9]+)?(?:$|[+_-])""")
+
+        fun is262TargetVersion(version: String): Boolean {
+            val trimmed = version.trim()
+            if (trimmed.isEmpty() || trimmed.contains('$')) return false
+            return MC_262_VERSION_RX.containsMatchIn(trimmed)
+        }
+
+        fun isTransitive262SdkDependency(group: String, artifact: String, version: String): Boolean {
+            val v = version.trim()
+            if (v.isEmpty() || v.contains('$')) return false
+            return when {
+                group == "net.fabricmc.fabric-api" && FAPI_262_VERSION_RX.containsMatchIn(v) -> true
+                group == "com.mojang" && artifact == "minecraft" && (v == "26.2" || v.startsWith("26.2.")) -> true
+                group == "net.fabricmc" && artifact == "fabric-loader" && Regex("""^0\.2[0-9]\.[0-9]+""").containsMatchIn(v) -> true
+                else -> false
+            }
+        }
+
         fun toJvmInternalName(fqn: String): String {
             val parts = fqn.split('.')
             val sb = StringBuilder(fqn.length)
