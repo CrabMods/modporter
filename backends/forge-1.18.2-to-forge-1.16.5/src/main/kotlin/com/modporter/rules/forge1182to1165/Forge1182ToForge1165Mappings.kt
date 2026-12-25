@@ -113,33 +113,167 @@ internal class Forge1182ToForge1165Mappings private constructor(
         arity: Int,
         sourceIndex: Forge1182BackportSdkIndex,
         targetIndex: Forge1182BackportSdkIndex,
+        paramSimpleHints: List<String>? = null,
     ): String? {
         val targetOwner = mapClassName(owner1182, targetIndex) ?: owner1182.takeIf { targetIndex.has(it) } ?: return null
-        val candidates = linkedSetOf<String>()
+        val matchedEntries = mutableListOf<Pair<String, ReverseMember>>()
         for (anc1182 in sourceIndex.ancestors(owner1182)) {
             val entries = methodsByOwnerName[anc1182 to mojName].orEmpty()
             for ((desc, rev) in entries) {
                 if (Forge1182BackportSdkIndex.descriptorArity(desc) != arity) continue
                 if ("$anc1182#$mojName$desc" in excludedEntries) return null
                 if (rev.mcpName.isNotEmpty()) {
-                    candidates += rev.mcpName
+                    matchedEntries += desc to rev
                 }
+            }
+            val uniqueNames = matchedEntries.mapTo(LinkedHashSet()) { it.second.mcpName }
+            if (uniqueNames.size == 1) {
+                val mcp = uniqueNames.single()
+                if (targetIndex.findMethodByArity(targetOwner, mcp, arity).isNotEmpty()) {
+                    return mcp
+                }
+                matchedEntries.clear()
+                continue
+            }
+            if (uniqueNames.size > 1) {
+                // Attempt exact parameter-type hint disambiguation before failing closed
+                if (paramSimpleHints != null && paramSimpleHints.size == arity) {
+                    val narrowed = matchedEntries.filter { (desc, _) ->
+                        descriptorParamSimples(desc) == paramSimpleHints
+                    }.mapTo(LinkedHashSet()) { it.second.mcpName }
+                    if (narrowed.size == 1) {
+                        val mcp = narrowed.single()
+                        if (targetIndex.findMethodByArity(targetOwner, mcp, arity).isNotEmpty()) {
+                            return mcp
+                        }
+                    }
+                }
+                return null
+            }
+        }
+        return null
+    }
+
+    /**
+     * Unambiguous arity-independent method rename lookup (used for MethodReferenceExpr).
+     * Returns non-null ONLY if every matching overload maps to a single MCP name present in targetIndex.
+     */
+    fun mapMethodAnyArity(
+        owner1182: String,
+        mojName: String,
+        sourceIndex: Forge1182BackportSdkIndex,
+        targetIndex: Forge1182BackportSdkIndex,
+    ): String? {
+        val targetOwner = mapClassName(owner1182, targetIndex) ?: owner1182.takeIf { targetIndex.has(it) } ?: return null
+        val candidates = LinkedHashSet<String>()
+        for (anc1182 in sourceIndex.ancestors(owner1182)) {
+            val entries = methodsByOwnerName[anc1182 to mojName].orEmpty()
+            for ((desc, rev) in entries) {
+                if ("$anc1182#$mojName$desc" in excludedEntries) return null
+                if (rev.mcpName.isNotEmpty()) candidates += rev.mcpName
             }
             if (candidates.size > 1) return null
             if (candidates.size == 1) {
                 val mcp = candidates.single()
-                if (targetIndex.findMethodByArity(targetOwner, mcp, arity).isNotEmpty()) {
-                    return mcp
-                }
+                if (targetIndex.findMethodsByName(targetOwner, mcp).isNotEmpty()) return mcp
                 candidates.clear()
             }
         }
         return null
     }
 
+    /** Strictly 1-to-1 reverse package relocations for wildcard imports (never ambiguous merged packages). */
+    fun mapWildcardPackage(pkg1182: String): String? = WILDCARD_REVERSE_PACKAGE_MOVES[pkg1182]
+
+    private fun descriptorParamSimples(desc: String): List<String> {
+        val end = desc.indexOf(')')
+        if (!desc.startsWith("(") || end < 0) return emptyList()
+        val out = mutableListOf<String>()
+        var i = 1
+        var arrayDims = 0
+        while (i < end) {
+            when (val ch = desc[i]) {
+                '[' -> {
+                    arrayDims++
+                    i++
+                }
+                'L' -> {
+                    val semi = desc.indexOf(';', i)
+                    if (semi < 0) break
+                    val raw = desc.substring(i + 1, semi)
+                    val simple = raw.substringAfterLast('/').substringAfterLast('$')
+                    out += simple + "[]".repeat(arrayDims)
+                    arrayDims = 0
+                    i = semi + 1
+                }
+                else -> {
+                    val prim = when (ch) {
+                        'Z' -> "boolean"
+                        'B' -> "byte"
+                        'C' -> "char"
+                        'S' -> "short"
+                        'I' -> "int"
+                        'J' -> "long"
+                        'F' -> "float"
+                        'D' -> "double"
+                        else -> ch.toString()
+                    }
+                    out += prim + "[]".repeat(arrayDims)
+                    arrayDims = 0
+                    i++
+                }
+            }
+        }
+        return out
+    }
+
     companion object {
         private const val PREFIX = "/routes/forge1182to1165"
         val INSTANCE: Forge1182ToForge1165Mappings by lazy { load() }
+
+        /** Unambiguous 1-to-1 reverse package relocations (merged 1.18.2 packages like material/animal/protocol.game are strictly excluded). */
+        internal val WILDCARD_REVERSE_PACKAGE_MOVES = mapOf(
+            "net.minecraft.advancements.critereon" to "net.minecraft.advancements.criterion",
+            "net.minecraft.world.level.block" to "net.minecraft.block",
+            "net.minecraft.client.gui.screens" to "net.minecraft.client.gui.screen",
+            "net.minecraft.client.gui.screens.inventory" to "net.minecraft.client.gui.screen.inventory",
+            "net.minecraft.client.gui.components" to "net.minecraft.client.gui.widget",
+            "net.minecraft.client.model" to "net.minecraft.client.renderer.entity.model",
+            "net.minecraft.client.resources.model" to "net.minecraft.client.renderer.model",
+            "net.minecraft.world.entity" to "net.minecraft.entity",
+            "net.minecraft.world.entity.ai.attributes" to "net.minecraft.entity.ai.attributes",
+            "net.minecraft.world.entity.ai.brain" to "net.minecraft.entity.ai.brain",
+            "net.minecraft.world.entity.ai.behavior" to "net.minecraft.entity.ai.brain.task",
+            "net.minecraft.world.entity.ai.goal" to "net.minecraft.entity.ai.goal",
+            "net.minecraft.world.entity.item" to "net.minecraft.entity.item",
+            "net.minecraft.world.entity.npc" to "net.minecraft.entity.merchant.villager",
+            "net.minecraft.world.entity.monster" to "net.minecraft.entity.monster",
+            "net.minecraft.world.entity.player" to "net.minecraft.entity.player",
+            "net.minecraft.world.entity.projectile" to "net.minecraft.entity.projectile",
+            "net.minecraft.world.inventory" to "net.minecraft.inventory.container",
+            "net.minecraft.world.item" to "net.minecraft.item",
+            "net.minecraft.world.item.crafting" to "net.minecraft.item.crafting",
+            "net.minecraft.world.level.storage.loot" to "net.minecraft.loot",
+            "net.minecraft.core.particles" to "net.minecraft.particles",
+            "net.minecraft.world.effect" to "net.minecraft.potion",
+            "net.minecraft.world.level.block.state" to "net.minecraft.state",
+            "net.minecraft.world.level.block.state.properties" to "net.minecraft.state.properties",
+            "net.minecraft.world.level.block.entity" to "net.minecraft.tileentity",
+            "net.minecraft.world.phys.shapes" to "net.minecraft.util.math.shapes",
+            "com.mojang.math" to "net.minecraft.util.math.vector",
+            "net.minecraft.network.chat" to "net.minecraft.util.text",
+            "net.minecraft.world.level" to "net.minecraft.world",
+            "net.minecraft.world.level.biome" to "net.minecraft.world.biome",
+            "net.minecraft.world.level.levelgen" to "net.minecraft.world.gen",
+            "net.minecraft.world.level.levelgen.feature" to "net.minecraft.world.gen.feature",
+            "net.minecraft.world.level.levelgen.structure" to "net.minecraft.world.gen.feature.structure",
+            "net.minecraft.world.level.levelgen.structure.templatesystem" to "net.minecraft.world.gen.feature.template",
+            "net.minecraft.server.level" to "net.minecraft.world.server",
+            "net.minecraft.world.level.saveddata" to "net.minecraft.world.storage",
+            "net.minecraftforge.network" to "net.minecraftforge.fml.network",
+            "net.minecraftforge.network.simple" to "net.minecraftforge.fml.network.simple",
+            "net.minecraftforge.server" to "net.minecraftforge.fml.server",
+        )
 
         /** Verified, uniquely invertible Forge API class relocations from 1.18.2 -> 1.16.5. */
         internal val FORGE_REVERSE_CLASS_MOVES = mapOf(

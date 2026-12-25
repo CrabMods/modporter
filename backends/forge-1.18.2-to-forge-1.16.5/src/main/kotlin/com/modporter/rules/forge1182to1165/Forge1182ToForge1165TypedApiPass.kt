@@ -4,15 +4,31 @@ import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.Modifier
+import com.github.javaparser.ast.Node
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.ConstructorDeclaration
+import com.github.javaparser.ast.body.EnumDeclaration
+import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.RecordDeclaration
+import com.github.javaparser.ast.body.TypeDeclaration
+import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.InstanceOfExpr
+import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
+import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.expr.SwitchExpr
 import com.github.javaparser.ast.expr.TextBlockLiteralExpr
+import com.github.javaparser.ast.expr.ThisExpr
+import com.github.javaparser.ast.expr.TypeExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
+import com.github.javaparser.ast.stmt.CatchClause
+import com.github.javaparser.ast.stmt.ForEachStmt
 import com.github.javaparser.ast.stmt.SwitchEntry
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.VarType
@@ -27,14 +43,15 @@ import java.nio.file.Files
 import java.nio.file.Path
 
 /**
- * SDK-backed Java 17 (1.18.2 Mojang) -> Java 8 (1.16.5 MCP/SRG) AST migration pass.
+ * Whole-project SDK-backed Java 17 (1.18.2 Mojang) -> Java 8 (1.16.5 MCP/SRG) AST migration pass.
  *
  * Guarantees:
  * - Strictly checks reverse mapping uniqueness and target SDK presence before rewriting.
- * - Leaves unrelated symbols untouched.
- * - Explicitly refuses Java 9-17 syntax that cannot be safely emitted as Java 8 (records,
- *   sealed classes/interfaces, pattern matching instanceof, switch expressions, unresolved `var`).
- * - Explicitly refuses ambiguous reverse mappings and 1.17/1.18-only Minecraft/Forge APIs.
+ * - Resolves whole-project subclass hierarchies for method overrides, inherited fields/methods,
+ *   super/this calls, method references, nested classes, and wildcard imports.
+ * - Leaves unrelated symbols and locally shadowed members untouched.
+ * - Explicitly refuses Java 9-17 syntax that cannot be safely emitted as Java 8, ambiguous
+ *   reverse mappings, and 1.17/1.18-only Minecraft/Forge APIs.
  */
 internal class Forge1182ToForge1165TypedApiPass(
     private val sdkContext: Forge1182BackportSdkContext,
@@ -45,29 +62,48 @@ internal class Forge1182ToForge1165TypedApiPass(
         RULE_CLASS_RENAME,
         RULE_FIELD_RENAME,
         RULE_METHOD_RENAME,
+        RULE_OVERRIDE_RENAME,
+        RULE_METHOD_REF_RENAME,
+        RULE_WILDCARD_IMPORT,
         RULE_JAVA17_TEXT_BLOCK,
         RULE_JAVA17_VAR,
         RULE_REFUSAL_JAVA17_SYNTAX,
         RULE_REFUSAL_AMBIGUOUS,
         RULE_REFUSAL_UNSUPPORTED_FEATURE,
+        Forge1182SemanticRewriters.RULE_LOGGING,
+        Forge1182SemanticRewriters.RULE_CONSTANTS,
+        Forge1182SemanticRewriters.RULE_BLOCK_ENTITY,
+        Forge1182SemanticRewriters.RULE_COMMON_IDIOMS,
+        Forge1182SemanticRewriters.RULE_JAVA8_STDLIB,
     )
 
     companion object {
-        const val RULE_CLASS_RENAME = "forge1182-1165.class-rename"
-        const val RULE_FIELD_RENAME = "forge1182-1165.field-rename"
-        const val RULE_METHOD_RENAME = "forge1182-1165.method-rename"
-        const val RULE_JAVA17_TEXT_BLOCK = "forge1182-1165.java17-text-block"
-        const val RULE_JAVA17_VAR = "forge1182-1165.java17-var-downlevel"
-        const val RULE_REFUSAL_JAVA17_SYNTAX = "forge1182-1165.refusal-java17-syntax"
-        const val RULE_REFUSAL_AMBIGUOUS = "forge1182-1165.refusal-ambiguous-reverse"
-        const val RULE_REFUSAL_UNSUPPORTED_FEATURE = "forge1182-1165.refusal-unsupported-feature"
+        const val RULE_CLASS_RENAME = "forge1182-1165.api.class-rename"
+        const val RULE_FIELD_RENAME = "forge1182-1165.api.field-rename"
+        const val RULE_METHOD_RENAME = "forge1182-1165.api.method-rename"
+        const val RULE_OVERRIDE_RENAME = "forge1182-1165.api.method-override-rename"
+        const val RULE_METHOD_REF_RENAME = "forge1182-1165.api.method-ref-rename"
+        const val RULE_WILDCARD_IMPORT = "forge1182-1165.api.wildcard-import"
+        const val RULE_JAVA17_TEXT_BLOCK = "forge1182-1165.java8.text-block"
+        const val RULE_JAVA17_VAR = "forge1182-1165.java8.var-downlevel"
+        const val RULE_REFUSAL_JAVA17_SYNTAX = "forge1182-1165.refusal.java17-syntax"
+        const val RULE_REFUSAL_AMBIGUOUS = "forge1182-1165.refusal.ambiguous-reverse"
+        const val RULE_REFUSAL_UNSUPPORTED_FEATURE = "forge1182-1165.refusal.unsupported-feature"
 
-        private val MIN_BUILD_HEIGHT_METHODS = setOf("getMinBuildHeight", "getHeight", "getMaxBuildHeight", "getSectionsCount", "getMinSection", "getMaxSection")
+        private val MIN_BUILD_HEIGHT_METHODS = setOf("getMinBuildHeight", "getMinSection", "getMaxSection")
     }
 
     override fun analyze(projectDir: Path) = run(projectDir, false)
     override fun apply(projectDir: Path) = run(projectDir, true)
     override fun finishProject(projectDir: Path) = Unit
+
+    internal data class ProjectHierarchy(
+        val directParents: Map<String, List<String>>,
+        val declaredFields: Map<String, Set<String>>,
+        val declaredMethods: Map<String, Set<Pair<String, Int>>>,
+        val sourceClassFqns: Set<String>,
+        val zeroArgBlockEntities: Set<String>,
+    )
 
     private fun run(project: Path, apply: Boolean): PassResult {
         val sourceIndex = sdkContext.sourceIndex
@@ -76,10 +112,15 @@ internal class Forge1182ToForge1165TypedApiPass(
             return PassResult(
                 name,
                 emptyList(),
-                errors = listOf("Forge 1.18.2 -> 1.16.5 Typed AST pass requires --sdk-lock with source and target SDK jars"),
+                errors = listOf("[MISSING_TARGET_SDK] Forge 1.18.2 -> 1.16.5 Typed AST pass requires --sdk-lock with source and target SDK jars"),
                 registeredRuleIds = registeredRuleIds,
             )
         }
+        val javaFiles = Forge1182BackportJavaLayout.javaFiles(project, includeTests = false)
+        if (javaFiles.isEmpty()) {
+            return PassResult(name, emptyList(), registeredRuleIds = registeredRuleIds)
+        }
+
         val solver = sdkContext.createSourceSolver(project)
         val parserConfig = ParserConfiguration()
             .setCharacterEncoding(UTF_8)
@@ -91,7 +132,9 @@ internal class Forge1182ToForge1165TypedApiPass(
         val changes = mutableListOf<Change>()
         val errors = mutableListOf<String>()
 
-        for (file in Forge1182BackportJavaLayout.javaFiles(project, includeTests = false)) {
+        // Phase 0: Parse all Java files to build whole-project hierarchy & zero-arg BlockEntity candidates
+        val parsedFiles = mutableListOf<Triple<Path, Path, CompilationUnit>>()
+        for (file in javaFiles) {
             val rel = project.relativize(file)
             val original = Forge1182BackportJavaLayout.readUtf8(file)
             val parseResult = parser.parse(original)
@@ -100,10 +143,15 @@ internal class Forge1182ToForge1165TypedApiPass(
                 errors += "$rel: failed to parse Java 17 source: ${parseResult.problems.joinToString("; ") { it.verboseMessage }}"
                 continue
             }
+            parsedFiles += Triple(file, rel, cu)
+        }
 
+        val hierarchy = buildProjectHierarchy(parsedFiles.map { it.third }, sourceIndex)
+
+        for ((file, rel, cu) in parsedFiles) {
             val fileChanges = mutableListOf<Change>()
             val fileErrors = mutableListOf<String>()
-            transformCompilationUnit(cu, rel, sourceIndex, targetIndex, fileChanges, fileErrors)
+            transformCompilationUnit(cu, rel, sourceIndex, targetIndex, hierarchy, fileChanges, fileErrors)
             errors += fileErrors
 
             // Only emit rewritten file when this file had clean AST edits and zero refusals.
@@ -118,93 +166,283 @@ internal class Forge1182ToForge1165TypedApiPass(
         return PassResult(name, changes, errors, registeredRuleIds = registeredRuleIds)
     }
 
+    private fun buildProjectHierarchy(
+        units: List<CompilationUnit>,
+        sourceIndex: Forge1182BackportSdkIndex,
+    ): ProjectHierarchy {
+        val directParents = LinkedHashMap<String, List<String>>()
+        val declaredFields = LinkedHashMap<String, MutableSet<String>>()
+        val declaredMethods = LinkedHashMap<String, MutableSet<Pair<String, Int>>>()
+        val sourceClassFqns = LinkedHashSet<String>()
+
+        for (cu in units) {
+            for (td in cu.findAll(TypeDeclaration::class.java)) {
+                sourceClassFqns += typeFqn(cu, td)
+            }
+        }
+        for (cu in units) {
+            val impMap = buildSimpleImportMap(cu)
+            val pkg = cu.packageDeclaration.map { it.nameAsString }.orElse("")
+            for (td in cu.findAll(TypeDeclaration::class.java)) {
+                val fqn = typeFqn(cu, td)
+                val parents = mutableListOf<String>()
+                val rawParentTypes = when (td) {
+                    is ClassOrInterfaceDeclaration -> td.extendedTypes + td.implementedTypes
+                    is EnumDeclaration -> td.implementedTypes
+                    else -> emptyList()
+                }
+                for (pt in rawParentTypes) {
+                    val resolved = resolveTypeFqn(pt, impMap, pkg, sourceClassFqns, sourceIndex)
+                    if (resolved != null) parents += resolved
+                }
+                if (parents.isNotEmpty()) directParents[fqn] = parents
+
+                val fSet = declaredFields.getOrPut(fqn) { HashSet() }
+                for (fd in td.fields) {
+                    for (v in fd.variables) fSet += v.nameAsString
+                }
+                val mSet = declaredMethods.getOrPut(fqn) { HashSet() }
+                for (md in td.methods) {
+                    mSet += md.nameAsString to md.parameters.size
+                }
+            }
+        }
+
+        fun ancestorsOf(fqn: String): List<String> = collectAncestors(fqn, directParents, sourceIndex)
+        val zeroArgBEs = Forge1182SemanticRewriters.findZeroArgBlockEntityCandidates(
+            units = units,
+            ancestorsOf = ::ancestorsOf,
+            typeFqn = { cu, cls -> typeFqn(cu, cls) },
+        )
+
+        return ProjectHierarchy(directParents, declaredFields, declaredMethods, sourceClassFqns, zeroArgBEs)
+    }
+
+    private fun collectAncestors(
+        fqn: String,
+        directParents: Map<String, List<String>>,
+        sourceIndex: Forge1182BackportSdkIndex,
+    ): List<String> {
+        val seen = LinkedHashSet<String>()
+        val queue = ArrayDeque<String>()
+        queue += fqn
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            if (!seen.add(cur)) continue
+            directParents[cur]?.forEach { queue += it }
+            sourceIndex.resolveBinaryName(cur)?.let { bin ->
+                for (anc in sourceIndex.ancestors(bin)) {
+                    if (anc != bin) queue += anc
+                }
+            }
+        }
+        return seen.toList()
+    }
+
     internal fun transformCompilationUnit(
         cu: CompilationUnit,
         rel: Path,
         sourceIndex: Forge1182BackportSdkIndex,
         targetIndex: Forge1182BackportSdkIndex,
+        hierarchy: ProjectHierarchy = ProjectHierarchy(emptyMap(), emptyMap(), emptyMap(), emptySet(), emptySet()),
         changes: MutableList<Change>,
         errors: MutableList<String>,
     ) {
         val mappings = sdkContext.mappings
+        val pkg = cu.packageDeclaration.map { it.nameAsString }.orElse("")
 
         // 1. Detect unsupported Java 9-17 syntax that cannot be losslessly downleveled to Java 8
         for (rec in cu.findAll(RecordDeclaration::class.java)) {
             val line = rec.begin.map { it.line }.orElse(1)
-            errors += "$rel:$line: Java 16+ record '${rec.nameAsString}' cannot be losslessly auto-backported to Java 8"
+            errors += "$rel:$line: [NON_LOSSLESS_FEATURE] Java 16+ record '${rec.nameAsString}' cannot be losslessly auto-backported to Java 8"
         }
         for (mod in cu.findAll(Modifier::class.java)) {
             if (mod.keyword == Modifier.Keyword.SEALED || mod.keyword == Modifier.Keyword.NON_SEALED) {
                 val line = mod.begin.map { it.line }.orElse(1)
-                errors += "$rel:$line: Java 17 sealed class/interface modifier cannot be backported to Java 8"
+                errors += "$rel:$line: [NON_LOSSLESS_FEATURE] Java 17 sealed class/interface modifier cannot be backported to Java 8"
             }
         }
         for (inst in cu.findAll(InstanceOfExpr::class.java)) {
             if (inst.pattern.isPresent) {
                 val line = inst.begin.map { it.line }.orElse(1)
-                errors += "$rel:$line: Java 16+ pattern-matching instanceof '${inst.pattern.get()}' cannot be auto-backported to Java 8"
+                errors += "$rel:$line: [NON_LOSSLESS_FEATURE] Java 16+ pattern-matching instanceof '${inst.pattern.get()}' cannot be auto-backported to Java 8"
             }
         }
         for (sw in cu.findAll(SwitchExpr::class.java)) {
             val line = sw.begin.map { it.line }.orElse(1)
-            errors += "$rel:$line: Java 14+ switch expression cannot be auto-backported to Java 8"
+            errors += "$rel:$line: [NON_LOSSLESS_FEATURE] Java 14+ switch expression cannot be auto-backported to Java 8"
         }
         for (entry in cu.findAll(SwitchEntry::class.java)) {
             if (entry.type != SwitchEntry.Type.STATEMENT_GROUP) {
                 val line = entry.begin.map { it.line }.orElse(1)
-                errors += "$rel:$line: Java 14+ arrow switch entry cannot be auto-backported to Java 8"
+                errors += "$rel:$line: [NON_LOSSLESS_FEATURE] Java 14+ arrow switch entry cannot be auto-backported to Java 8"
             }
         }
 
         // 2. Collect original 1.18.2 imports BEFORE mutating AST so symbol solver resolves source types cleanly.
-        val simpleToOldFqn = LinkedHashMap<String, String>()
+        val simpleToOldFqn = buildSimpleImportMap(cu)
         val simpleToNewFqn = LinkedHashMap<String, String>()
-        for (imp in cu.imports) {
-            if (imp.isAsterisk || imp.isStatic) continue
-            val fqn = imp.nameAsString
-            simpleToOldFqn[fqn.substringAfterLast('.')] = fqn
+
+        fun ancestorsOf(fqn: String): List<String> = collectAncestors(fqn, hierarchy.directParents, sourceIndex)
+
+        fun enclosingTypeAncestors(node: Node): Pair<String?, List<String>> {
+            var cur: Node? = node.parentNode.orElse(null)
+            while (cur != null) {
+                if (cur is ObjectCreationExpr && cur.anonymousClassBody.isPresent) {
+                    val anonBase = resolveTypeFqn(cur.type, simpleToOldFqn, pkg, hierarchy.sourceClassFqns, sourceIndex)
+                    if (anonBase != null) {
+                        return null to ancestorsOf(anonBase)
+                    }
+                }
+                if (cur is TypeDeclaration<*>) {
+                    val fqn = typeFqn(cu, cur)
+                    return fqn to ancestorsOf(fqn)
+                }
+                cur = cur.parentNode.orElse(null)
+            }
+            return null to emptyList()
         }
+
+        // 2b. Semantic rewriters (SLF4J->Log4j2, Block/NBT constants, BlockEntity->TileEntity, Java 8 stdlib)
+        val neededImports = Forge1182SemanticRewriters.applyPreImportRewrites(
+            cu = cu,
+            rel = rel,
+            simpleToOldFqn = simpleToOldFqn,
+            sourceIndex = sourceIndex,
+            targetIndex = targetIndex,
+            ancestorsOf = ::ancestorsOf,
+            typeFqn = { unit, cls -> typeFqn(unit, cls) },
+            zeroArgBlockEntities = hierarchy.zeroArgBlockEntities,
+            resolveOwner = { expr -> resolveOwnerType(expr, simpleToOldFqn, sourceIndex, ::enclosingTypeAncestors) },
+            changes = changes,
+            errors = errors,
+        ).toMutableSet()
 
         // 3. SDK-verified reverse field renames (planned against intact 1.18.2 AST before import/type mutations)
         val fieldEdits = mutableListOf<Triple<FieldAccessExpr, String, String>>()
+        val nestedClassFieldEdits = mutableListOf<Triple<FieldAccessExpr, String, String>>()
         for (fa in cu.findAll(FieldAccessExpr::class.java)) {
-            val owner1182 = resolveOwnerType(fa.scope, simpleToOldFqn, sourceIndex) ?: continue
+            val owner1182 = resolveOwnerType(fa.scope, simpleToOldFqn, sourceIndex, ::enclosingTypeAncestors) ?: continue
             val fieldName = fa.nameAsString
-            val mappedField = mappings.mapField(owner1182, fieldName, sourceIndex, targetIndex)
+            // Check if this is actually a renamed nested class qualifier (e.g. Player.BedSleepingProblem)
+            val nestedCandidate = "$owner1182\$$fieldName"
+            val mappedNested = mappings.mapClassName(nestedCandidate, targetIndex, dotInner = false)
+            if (mappedNested != null) {
+                val mappedInnerSimple = mappedNested.substringAfterLast('$')
+                if (mappedInnerSimple != fieldName) {
+                    nestedClassFieldEdits += Triple(fa, mappedInnerSimple, nestedCandidate)
+                    continue
+                }
+            }
+            val mappedField = mapFieldAcrossHierarchy(owner1182, fieldName, hierarchy, sourceIndex, targetIndex)
             if (mappedField != null && mappedField != fieldName) {
                 fieldEdits += Triple(fa, mappedField, owner1182)
             }
         }
 
-        // 4. SDK-verified reverse method renames + explicit negative-height & conflict refusals
+        // 3b. Unqualified inherited MC field accesses (NameExpr) inside MC/Forge subclasses (strictly respecting shadowing)
+        val sourceSimpleNames = hierarchy.sourceClassFqns.mapTo(HashSet()) { it.substringAfterLast('.').substringAfterLast('$') }
+        val unqualifiedFieldEdits = mutableListOf<Triple<NameExpr, String, String>>()
+        for (ne in cu.findAll(NameExpr::class.java)) {
+            val name = ne.nameAsString
+            if (name in simpleToOldFqn || name in sourceSimpleNames) continue
+            if (isLocallyShadowed(ne, name)) continue
+            val (enclFqn, ancs) = enclosingTypeAncestors(ne)
+            if (ancs.isEmpty()) continue
+            if (enclFqn != null && isModFieldShadowed(enclFqn, name, hierarchy)) continue
+            val mcAnc = ancs.firstOrNull { anc ->
+                val bin = sourceIndex.resolveBinaryName(anc) ?: return@firstOrNull false
+                sourceIndex.findField(bin, name) != null
+            } ?: continue
+            val mcBin = sourceIndex.resolveBinaryName(mcAnc) ?: continue
+            val mappedField = mappings.mapField(mcBin, name, sourceIndex, targetIndex)
+            if (mappedField != null && mappedField != name) {
+                unqualifiedFieldEdits += Triple(ne, mappedField, mcBin)
+            }
+        }
+
+        // 4. SDK-verified reverse method renames (qualified, this., super., unqualified) + refusals
         val methodEdits = mutableListOf<Triple<MethodCallExpr, String, String>>()
         for (mc in cu.findAll(MethodCallExpr::class.java)) {
             val line = mc.begin.map { it.line }.orElse(1)
             val scopeExpr = mc.scope.orElse(null)
-            val owner1182 = if (scopeExpr != null) resolveOwnerType(scopeExpr, simpleToOldFqn, sourceIndex) else null
-            if (owner1182 == null) continue
             val methodName = mc.nameAsString
             val arity = mc.arguments.size
 
-            // Explicit refusal for 1.17/1.18 variable/negative world height API
-            if (methodName in MIN_BUILD_HEIGHT_METHODS && (owner1182 == "net.minecraft.world.level.LevelHeightAccessor" || sourceIndex.isSubtype(owner1182, "net.minecraft.world.level.LevelHeightAccessor"))) {
-                if (methodName == "getMinBuildHeight" || methodName == "getMinSection" || methodName == "getMaxSection") {
-                    errors += "$rel:$line: 1.17/1.18 variable world height method '$owner1182#$methodName' has no equivalent in 1.16.5 (fixed y in [0, 256))"
-                    continue
+            val ownerCandidates: List<String> = if (scopeExpr != null) {
+                val resolved = resolveOwnerType(scopeExpr, simpleToOldFqn, sourceIndex, ::enclosingTypeAncestors)
+                if (resolved != null) listOf(resolved) else emptyList()
+            } else {
+                val (enclFqn, ancs) = enclosingTypeAncestors(mc)
+                if (enclFqn != null && isModMethodShadowed(enclFqn, methodName, arity, hierarchy, sourceIndex)) {
+                    emptyList()
+                } else {
+                    ancs.filter { sourceIndex.resolveBinaryName(it) != null }
                 }
             }
+            if (ownerCandidates.isEmpty()) continue
 
-            // Explicit refusal for known ambiguous method reverse mappings
-            val matchingExcl = sourceIndex.findMethodByArity(owner1182, methodName, arity)
-                .firstNotNullOfOrNull { m -> mappings.methodExclusion(m.owner, m.name, m.desc) }
-            if (matchingExcl != null) {
-                errors += "$rel:$line: ambiguous reverse method mapping for '$owner1182#$methodName' (${matchingExcl.candidates})"
+            val primaryOwner = ownerCandidates.first()
+            val primaryBin = sourceIndex.resolveBinaryName(primaryOwner) ?: primaryOwner
+
+            // Explicit refusal for 1.17/1.18 variable/negative world height API
+            if (methodName in MIN_BUILD_HEIGHT_METHODS && (primaryBin == "net.minecraft.world.level.LevelHeightAccessor" || sourceIndex.isSubtype(primaryBin, "net.minecraft.world.level.LevelHeightAccessor"))) {
+                errors += "$rel:$line: [NON_LOSSLESS_FEATURE] 1.17/1.18 variable world height method '$primaryBin#$methodName' has no equivalent in 1.16.5 (fixed y in [0, 256))"
                 continue
             }
 
-            val mappedMethod = mappings.mapMethodByArity(owner1182, methodName, arity, sourceIndex, targetIndex)
+            // Explicit refusal for known ambiguous method reverse mappings
+            val matchingExcl = sourceIndex.findMethodByArity(primaryBin, methodName, arity)
+                .firstNotNullOfOrNull { m -> mappings.methodExclusion(m.owner, m.name, m.desc) }
+            if (matchingExcl != null) {
+                errors += "$rel:$line: [AMBIGUOUS_TARGET] ambiguous reverse method mapping for '$primaryBin#$methodName' (${matchingExcl.candidates})"
+                continue
+            }
+
+            val mappedMethod = mapMethodAcrossHierarchy(primaryOwner, methodName, arity, null, hierarchy, sourceIndex, targetIndex)
             if (mappedMethod != null && mappedMethod != methodName) {
-                methodEdits += Triple(mc, mappedMethod, owner1182)
+                methodEdits += Triple(mc, mappedMethod, primaryOwner)
+            }
+        }
+
+        // 4b. Method override declarations (MethodDeclaration inside MC/Forge subclasses)
+        val overrideEdits = mutableListOf<Triple<MethodDeclaration, String, String>>()
+        for (md in cu.findAll(MethodDeclaration::class.java)) {
+            if (md.isStatic || md.isPrivate) continue
+            val methodName = md.nameAsString
+            val arity = md.parameters.size
+            val (_, ancs) = enclosingTypeAncestors(md)
+            val mcAnc = ancs.firstOrNull { anc ->
+                val bin = sourceIndex.resolveBinaryName(anc) ?: return@firstOrNull false
+                sourceIndex.findMethodByArity(bin, methodName, arity).any { !it.isStatic }
+            } ?: continue
+            val mcBin = sourceIndex.resolveBinaryName(mcAnc) ?: continue
+            val line = md.begin.map { it.line }.orElse(1)
+            val matchingExcl = sourceIndex.findMethodByArity(mcBin, methodName, arity)
+                .firstNotNullOfOrNull { m -> mappings.methodExclusion(m.owner, m.name, m.desc) }
+            if (matchingExcl != null) {
+                errors += "$rel:$line: [AMBIGUOUS_TARGET] ambiguous reverse override mapping for '$mcBin#$methodName' (${matchingExcl.candidates})"
+                continue
+            }
+            val paramHints = md.parameters.map { it.typeAsString.substringBefore('<').substringAfterLast('.') }
+            val mappedMethod = mappings.mapMethodByArity(mcBin, methodName, arity, sourceIndex, targetIndex, paramHints)
+            if (mappedMethod != null && mappedMethod != methodName) {
+                overrideEdits += Triple(md, mappedMethod, mcBin)
+            }
+        }
+
+        // 4c. Method references (MethodReferenceExpr e.g. BlockPos::below -> BlockPos::down)
+        val methodRefEdits = mutableListOf<Triple<MethodReferenceExpr, String, String>>()
+        for (mr in cu.findAll(MethodReferenceExpr::class.java)) {
+            val ident = mr.identifier
+            if (ident == "new") continue
+            val owner1182 = when (val scope = mr.scope) {
+                is TypeExpr -> resolveTypeFqn(scope.type as? ClassOrInterfaceType, simpleToOldFqn, pkg, hierarchy.sourceClassFqns, sourceIndex)
+                else -> resolveOwnerType(scope, simpleToOldFqn, sourceIndex, ::enclosingTypeAncestors)
+            } ?: continue
+            val mappedMethod = mapMethodAnyArityAcrossHierarchy(owner1182, ident, hierarchy, sourceIndex, targetIndex)
+            if (mappedMethod != null && mappedMethod != ident) {
+                methodRefEdits += Triple(mr, mappedMethod, owner1182)
             }
         }
 
@@ -215,30 +453,50 @@ internal class Forge1182ToForge1165TypedApiPass(
             val line = vde.begin.map { it.line }.orElse(1)
             val init = vde.variables.singleOrNull()?.initializer?.orElse(null)
             if (init == null) {
-                errors += "$rel:$line: Java 10 'var' declaration without single initializer cannot be backported to Java 8"
+                errors += "$rel:$line: [NON_LOSSLESS_FEATURE] Java 10 'var' declaration without single initializer cannot be backported to Java 8"
                 continue
             }
             val resolvedType = runCatching { init.calculateResolvedType() }.getOrNull()
-            if (resolvedType == null || !resolvedType.isReferenceType && !resolvedType.isPrimitive) {
-                errors += "$rel:$line: Java 10 'var' type for '${vde.variables.firstOrNull()?.nameAsString}' could not be unambiguously resolved for Java 8"
+            if (resolvedType == null || (!resolvedType.isReferenceType && !resolvedType.isPrimitive)) {
+                errors += "$rel:$line: [NON_LOSSLESS_FEATURE] Java 10 'var' type for '${vde.variables.firstOrNull()?.nameAsString}' could not be unambiguously resolved for Java 8"
                 continue
             }
             val typeDesc = resolvedType.describe()
             val mappedDesc = if (resolvedType is ResolvedReferenceType) {
                 val mappedRaw = mappings.mapClassName(resolvedType.qualifiedName, targetIndex, dotInner = true)
-                if (mappedRaw != null) mappedRaw.substringAfterLast('.') else resolvedType.qualifiedName.substringAfterLast('.')
+                if (mappedRaw != null) {
+                    if (!mappedRaw.startsWith("java.lang.")) neededImports += mappedRaw
+                    mappedRaw.substringAfterLast('.')
+                } else {
+                    if (!resolvedType.qualifiedName.startsWith("java.lang.") && resolvedType.qualifiedName.contains('.')) {
+                        neededImports += resolvedType.qualifiedName
+                    }
+                    resolvedType.qualifiedName.substringAfterLast('.')
+                }
             } else {
                 typeDesc
             }
             varEdits += vde to mappedDesc
         }
 
-        // 6. Apply planned field, method, `var`, and deterministic Java 15 text block edits
+        // 6. Apply planned field, method, override, method-ref, `var`, and deterministic Java 15 text block edits
+        for ((fa, mappedInner, nestedCandidate) in nestedClassFieldEdits) {
+            val line = fa.begin.map { it.line }.orElse(1)
+            val oldName = fa.nameAsString
+            fa.setName(mappedInner)
+            changes += Change(rel, line, "Reverse-map nested class qualifier $nestedCandidate -> $mappedInner", oldName, mappedInner, Confidence.HIGH, RULE_CLASS_RENAME)
+        }
         for ((fa, mappedField, owner1182) in fieldEdits) {
             val line = fa.begin.map { it.line }.orElse(1)
             val oldName = fa.nameAsString
             fa.setName(mappedField)
             changes += Change(rel, line, "Reverse-map field $owner1182#$oldName -> $mappedField", oldName, mappedField, Confidence.HIGH, RULE_FIELD_RENAME)
+        }
+        for ((ne, mappedField, owner1182) in unqualifiedFieldEdits) {
+            val line = ne.begin.map { it.line }.orElse(1)
+            val oldName = ne.nameAsString
+            ne.setName(mappedField)
+            changes += Change(rel, line, "Reverse-map inherited field $owner1182#$oldName -> $mappedField", oldName, mappedField, Confidence.HIGH, RULE_FIELD_RENAME)
         }
         for ((mc, mappedMethod, owner1182) in methodEdits) {
             val line = mc.begin.map { it.line }.orElse(1)
@@ -246,6 +504,18 @@ internal class Forge1182ToForge1165TypedApiPass(
             val arity = mc.arguments.size
             mc.setName(mappedMethod)
             changes += Change(rel, line, "Reverse-map method $owner1182#$oldName/$arity -> $mappedMethod", oldName, mappedMethod, Confidence.HIGH, RULE_METHOD_RENAME)
+        }
+        for ((md, mappedMethod, owner1182) in overrideEdits) {
+            val line = md.begin.map { it.line }.orElse(1)
+            val oldName = md.nameAsString
+            md.setName(mappedMethod)
+            changes += Change(rel, line, "Reverse-map method override $owner1182#$oldName -> $mappedMethod", oldName, mappedMethod, Confidence.HIGH, RULE_OVERRIDE_RENAME)
+        }
+        for ((mr, mappedMethod, owner1182) in methodRefEdits) {
+            val line = mr.begin.map { it.line }.orElse(1)
+            val oldName = mr.identifier
+            mr.setIdentifier(mappedMethod)
+            changes += Change(rel, line, "Reverse-map method reference $owner1182::$oldName -> $mappedMethod", oldName, mappedMethod, Confidence.HIGH, RULE_METHOD_REF_RENAME)
         }
         for ((vde, mappedDesc) in varEdits) {
             val line = vde.begin.map { it.line }.orElse(1)
@@ -262,21 +532,46 @@ internal class Forge1182ToForge1165TypedApiPass(
         }
 
         // 7. Inspect and rewrite imports (refuse unsupported/ambiguous 1.18.2 classes)
+        val seenImportsAfter = HashSet<String>()
         for (imp in cu.imports.toList()) {
-            if (imp.isAsterisk) continue
             val fqn = imp.nameAsString
             val line = imp.begin.map { it.line }.orElse(1)
+
+            if (imp.isAsterisk) {
+                if (!imp.isStatic) {
+                    val mappedPkg = mappings.mapWildcardPackage(fqn)
+                    if (mappedPkg != null && mappedPkg != fqn) {
+                        imp.setName(mappedPkg)
+                        changes += Change(rel, line, "Reverse-map wildcard package import $fqn.* -> $mappedPkg.*", "$fqn.*", "$mappedPkg.*", Confidence.HIGH, RULE_WILDCARD_IMPORT)
+                    }
+                }
+                continue
+            }
+
+            // SLF4J / LogUtils -> Log4j2 import rewrite
+            if (!imp.isStatic) {
+                val mappedLog = Forge1182SemanticRewriters.rewriteLoggingImport(fqn)
+                if (mappedLog != null) {
+                    if (!seenImportsAfter.add(mappedLog)) {
+                        imp.remove()
+                    } else {
+                        imp.setName(mappedLog)
+                    }
+                    changes += Change(rel, line, "Backport logging import $fqn -> $mappedLog", fqn, mappedLog, Confidence.HIGH, Forge1182SemanticRewriters.RULE_LOGGING)
+                    continue
+                }
+            }
 
             // Check 1.17/1.18-only unsupported feature
             val unsupportedReason = mappings.unsupportedFeatureReason(fqn)
             if (unsupportedReason != null) {
-                errors += "$rel:$line: unsupported 1.17/1.18 API '$fqn': $unsupportedReason"
+                errors += "$rel:$line: [NON_LOSSLESS_FEATURE] unsupported 1.17/1.18 API '$fqn': $unsupportedReason"
                 continue
             }
             // Check explicit ambiguous/semantic exclusion ledger
             val classExcl = mappings.classExclusion(fqn)
             if (classExcl != null) {
-                errors += "$rel:$line: ambiguous or semantic-only reverse mapping for '$fqn' (${classExcl.kind}: ${classExcl.reason}; candidates: ${classExcl.candidates})"
+                errors += "$rel:$line: [AMBIGUOUS_TARGET] ambiguous or semantic-only reverse mapping for '$fqn' (${classExcl.kind}: ${classExcl.reason}; candidates: ${classExcl.candidates})"
                 continue
             }
             // Check static import of member
@@ -285,7 +580,7 @@ internal class Forge1182ToForge1165TypedApiPass(
                 val member = fqn.substringAfterLast('.')
                 val ownerUnsupported = mappings.unsupportedFeatureReason(owner)
                 if (ownerUnsupported != null) {
-                    errors += "$rel:$line: unsupported 1.17/1.18 static import from '$owner': $ownerUnsupported"
+                    errors += "$rel:$line: [NON_LOSSLESS_FEATURE] unsupported 1.17/1.18 static import from '$owner': $ownerUnsupported"
                     continue
                 }
                 val mappedOwner = mappings.mapClassName(owner, targetIndex, dotInner = true)
@@ -305,27 +600,69 @@ internal class Forge1182ToForge1165TypedApiPass(
             val oldSimple = fqn.substringAfterLast('.')
             val mapped = mappings.mapClassName(fqn, targetIndex, dotInner = true)
             if (mapped != null && mapped != fqn) {
-                imp.setName(mapped)
+                if (!seenImportsAfter.add(mapped)) {
+                    imp.remove()
+                } else {
+                    imp.setName(mapped)
+                }
                 simpleToNewFqn[oldSimple] = mapped
                 changes += Change(rel, line, "Reverse-map class import $fqn -> $mapped", fqn, mapped, Confidence.HIGH, RULE_CLASS_RENAME)
+            } else {
+                seenImportsAfter.add(fqn)
             }
         }
 
-        // 8. Rewrite simple & qualified type references matching renamed imports (never touching unrelated types)
+        // Add any newly required 1.16.5 imports emitted by semantic rewriters / var downleveling
+        val existingSimpleImports = cu.imports.filterNot { it.isAsterisk || it.isStatic }.mapTo(HashSet()) { it.nameAsString.substringAfterLast('.') }
+        for (req in neededImports) {
+            val reqSimple = req.substringAfterLast('.')
+            if (req !in seenImportsAfter && reqSimple !in existingSimpleImports) {
+                cu.addImport(req)
+                seenImportsAfter += req
+                existingSimpleImports += reqSimple
+            }
+        }
+
+        // 8. Rewrite simple, nested, & qualified type references matching renamed imports (never touching unrelated types)
         for (cit in cu.findAll(ClassOrInterfaceType::class.java)) {
             val simple = cit.nameAsString
             val scopeStr = cit.scope.map { it.toString() }.orElse(null)
-            val fullName = if (scopeStr != null) "$scopeStr.$simple" else simpleToOldFqn[simple] ?: continue
             val line = cit.begin.map { it.line }.orElse(1)
 
+            // Handle nested type with imported outer scope (e.g., BlockBehaviour.StatePredicate -> AbstractBlock.IPositionPredicate)
+            if (scopeStr != null && '.' !in scopeStr && scopeStr in simpleToOldFqn) {
+                val outerFqn1182 = simpleToOldFqn.getValue(scopeStr)
+                val nestedFqn = "$outerFqn1182\$$simple"
+                val nestedUnsupported = mappings.unsupportedFeatureReason(nestedFqn)
+                if (nestedUnsupported != null) {
+                    errors += "$rel:$line: [NON_LOSSLESS_FEATURE] unsupported 1.17/1.18 API '$nestedFqn': $nestedUnsupported"
+                    continue
+                }
+                val nestedExcl = mappings.classExclusion(nestedFqn)
+                if (nestedExcl != null) {
+                    errors += "$rel:$line: [AMBIGUOUS_TARGET] ambiguous reverse mapping for '$nestedFqn' (${nestedExcl.reason})"
+                    continue
+                }
+                val mappedNested = mappings.mapClassName(nestedFqn, targetIndex, dotInner = false)
+                if (mappedNested != null) {
+                    val mappedInnerSimple = mappedNested.substringAfterLast('$')
+                    if (mappedInnerSimple != simple) {
+                        cit.setName(mappedInnerSimple)
+                        changes += Change(rel, line, "Reverse-map nested type $scopeStr.$simple -> $mappedInnerSimple", simple, mappedInnerSimple, Confidence.HIGH, RULE_CLASS_RENAME)
+                    }
+                }
+                continue
+            }
+
+            val fullName = if (scopeStr != null) "$scopeStr.$simple" else simpleToOldFqn[simple] ?: continue
             val citUnsupported = mappings.unsupportedFeatureReason(fullName)
             if (citUnsupported != null) {
-                if (scopeStr != null) errors += "$rel:$line: unsupported 1.17/1.18 API '$fullName': $citUnsupported"
+                if (scopeStr != null) errors += "$rel:$line: [NON_LOSSLESS_FEATURE] unsupported 1.17/1.18 API '$fullName': $citUnsupported"
                 continue
             }
             val citExcl = mappings.classExclusion(fullName)
             if (citExcl != null) {
-                if (scopeStr != null) errors += "$rel:$line: ambiguous reverse mapping for '$fullName' (${citExcl.reason})"
+                if (scopeStr != null) errors += "$rel:$line: [AMBIGUOUS_TARGET] ambiguous reverse mapping for '$fullName' (${citExcl.reason})"
                 continue
             }
 
@@ -357,11 +694,64 @@ internal class Forge1182ToForge1165TypedApiPass(
         }
     }
 
-    private fun resolveOwnerType(
-        expr: com.github.javaparser.ast.expr.Expression,
-        simpleToOldFqn: Map<String, String>,
+    private fun buildSimpleImportMap(cu: CompilationUnit): LinkedHashMap<String, String> {
+        val map = LinkedHashMap<String, String>()
+        for (imp in cu.imports) {
+            if (imp.isAsterisk || imp.isStatic) continue
+            val fqn = imp.nameAsString
+            map[fqn.substringAfterLast('.')] = fqn
+        }
+        return map
+    }
+
+    private fun typeFqn(cu: CompilationUnit, td: TypeDeclaration<*>): String {
+        val parts = ArrayDeque<String>()
+        var cur: Node? = td
+        while (cur != null) {
+            if (cur is TypeDeclaration<*>) parts.addFirst(cur.nameAsString)
+            cur = cur.parentNode.orElse(null)
+        }
+        val nested = parts.joinToString("$")
+        val pkg = cu.packageDeclaration.map { it.nameAsString }.orElse("")
+        return if (pkg.isEmpty()) nested else "$pkg.$nested"
+    }
+
+    private fun resolveTypeFqn(
+        cit: ClassOrInterfaceType?,
+        impMap: Map<String, String>,
+        pkg: String,
+        sourceClassFqns: Set<String>,
         sourceIndex: Forge1182BackportSdkIndex,
     ): String? {
+        if (cit == null) return null
+        val resolved = runCatching { cit.resolve().asReferenceType().qualifiedName }.getOrNull()
+        if (resolved != null) return sourceIndex.resolveBinaryName(resolved) ?: resolved
+        val simple = cit.nameAsString
+        val scope = cit.scope.map { it.toString() }.orElse(null)
+        if (scope != null) {
+            val outer = impMap[scope] ?: scope
+            val combined = "$outer\$$simple"
+            return sourceIndex.resolveBinaryName(combined) ?: sourceIndex.resolveBinaryName("$scope.$simple") ?: "$scope.$simple"
+        }
+        impMap[simple]?.let { return sourceIndex.resolveBinaryName(it) ?: it }
+        if (pkg.isNotEmpty() && "$pkg.$simple" in sourceClassFqns) return "$pkg.$simple"
+        return null
+    }
+
+    private fun resolveOwnerType(
+        expr: Expression,
+        simpleToOldFqn: Map<String, String>,
+        sourceIndex: Forge1182BackportSdkIndex,
+        enclosingTypeAncestors: (Node) -> Pair<String?, List<String>>,
+    ): String? {
+        if (expr is ThisExpr || expr is SuperExpr) {
+            val (enclFqn, ancs) = enclosingTypeAncestors(expr)
+            if (expr is SuperExpr) {
+                return ancs.firstOrNull { it != enclFqn && sourceIndex.resolveBinaryName(it) != null }
+                    ?: ancs.firstOrNull { it != enclFqn }
+            }
+            return enclFqn ?: ancs.firstOrNull()
+        }
         val resolved = runCatching { expr.calculateResolvedType() }.getOrNull()
         if (resolved is ResolvedReferenceType) {
             val qn = resolved.qualifiedName
@@ -374,6 +764,139 @@ internal class Forge1182ToForge1165TypedApiPass(
                 return sourceIndex.resolveBinaryName(mapped) ?: mapped
             }
         }
+        if (expr is FieldAccessExpr) {
+            val outer = resolveOwnerType(expr.scope, simpleToOldFqn, sourceIndex, enclosingTypeAncestors)
+            if (outer != null) {
+                val innerCand = "$outer\$${expr.nameAsString}"
+                sourceIndex.resolveBinaryName(innerCand)?.let { return it }
+            }
+        }
         return null
+    }
+
+    private fun mapFieldAcrossHierarchy(
+        owner1182: String,
+        fieldName: String,
+        hierarchy: ProjectHierarchy,
+        sourceIndex: Forge1182BackportSdkIndex,
+        targetIndex: Forge1182BackportSdkIndex,
+    ): String? {
+        val mappings = sdkContext.mappings
+        val directBin = sourceIndex.resolveBinaryName(owner1182)
+        if (directBin != null) {
+            return mappings.mapField(directBin, fieldName, sourceIndex, targetIndex)
+        }
+        if (isModFieldShadowed(owner1182, fieldName, hierarchy)) return null
+        for (anc in collectAncestors(owner1182, hierarchy.directParents, sourceIndex)) {
+            val bin = sourceIndex.resolveBinaryName(anc) ?: continue
+            mappings.mapField(bin, fieldName, sourceIndex, targetIndex)?.let { return it }
+        }
+        return null
+    }
+
+    private fun mapMethodAcrossHierarchy(
+        owner1182: String,
+        methodName: String,
+        arity: Int,
+        paramHints: List<String>?,
+        hierarchy: ProjectHierarchy,
+        sourceIndex: Forge1182BackportSdkIndex,
+        targetIndex: Forge1182BackportSdkIndex,
+    ): String? {
+        val mappings = sdkContext.mappings
+        val directBin = sourceIndex.resolveBinaryName(owner1182)
+        if (directBin != null) {
+            return mappings.mapMethodByArity(directBin, methodName, arity, sourceIndex, targetIndex, paramHints)
+        }
+        if (isModMethodShadowed(owner1182, methodName, arity, hierarchy, sourceIndex)) return null
+        for (anc in collectAncestors(owner1182, hierarchy.directParents, sourceIndex)) {
+            val bin = sourceIndex.resolveBinaryName(anc) ?: continue
+            mappings.mapMethodByArity(bin, methodName, arity, sourceIndex, targetIndex, paramHints)?.let { return it }
+        }
+        return null
+    }
+
+    private fun mapMethodAnyArityAcrossHierarchy(
+        owner1182: String,
+        methodName: String,
+        hierarchy: ProjectHierarchy,
+        sourceIndex: Forge1182BackportSdkIndex,
+        targetIndex: Forge1182BackportSdkIndex,
+    ): String? {
+        val mappings = sdkContext.mappings
+        val directBin = sourceIndex.resolveBinaryName(owner1182)
+        if (directBin != null) {
+            return mappings.mapMethodAnyArity(directBin, methodName, sourceIndex, targetIndex)
+        }
+        for (anc in collectAncestors(owner1182, hierarchy.directParents, sourceIndex)) {
+            val bin = sourceIndex.resolveBinaryName(anc) ?: continue
+            mappings.mapMethodAnyArity(bin, methodName, sourceIndex, targetIndex)?.let { return it }
+        }
+        return null
+    }
+
+    private fun isModFieldShadowed(ownerFqn: String, fieldName: String, hierarchy: ProjectHierarchy): Boolean {
+        val seen = HashSet<String>()
+        val queue = ArrayDeque(listOf(ownerFqn))
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            if (!seen.add(cur) || cur !in hierarchy.sourceClassFqns) continue
+            if (hierarchy.declaredFields[cur]?.contains(fieldName) == true) return true
+            hierarchy.directParents[cur]?.forEach { if (it in hierarchy.sourceClassFqns) queue += it }
+        }
+        return false
+    }
+
+    private fun isModMethodShadowed(
+        ownerFqn: String,
+        methodName: String,
+        arity: Int,
+        hierarchy: ProjectHierarchy,
+        sourceIndex: Forge1182BackportSdkIndex,
+    ): Boolean {
+        val seen = HashSet<String>()
+        val queue = ArrayDeque(listOf(ownerFqn))
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            if (!seen.add(cur) || cur !in hierarchy.sourceClassFqns) continue
+            if (hierarchy.declaredMethods[cur]?.contains(methodName to arity) == true) {
+                // Only shadows if the mod class method does NOT override an MC/Forge method
+                val overridesMc = collectAncestors(cur, hierarchy.directParents, sourceIndex).any { anc ->
+                    val bin = sourceIndex.resolveBinaryName(anc) ?: return@any false
+                    sourceIndex.findMethodByArity(bin, methodName, arity).isNotEmpty()
+                }
+                if (!overridesMc) return true
+            }
+            hierarchy.directParents[cur]?.forEach { if (it in hierarchy.sourceClassFqns) queue += it }
+        }
+        return false
+    }
+
+    private fun isLocallyShadowed(ne: NameExpr, name: String): Boolean {
+        var cur: Node? = ne.parentNode.orElse(null)
+        while (cur != null) {
+            when (cur) {
+                is LambdaExpr -> if (cur.parameters.any { it.nameAsString == name }) return true
+                is CatchClause -> if (cur.parameter.nameAsString == name) return true
+                is ForEachStmt -> if (cur.variable.variables.any { it.nameAsString == name }) return true
+                is MethodDeclaration -> {
+                    if (cur.parameters.any { it.nameAsString == name }) return true
+                    val locals = cur.findAll(VariableDeclarator::class.java)
+                        .filter { it.parentNode.orElse(null) is VariableDeclarationExpr }
+                    if (locals.any { it.nameAsString == name }) return true
+                    return false
+                }
+                is ConstructorDeclaration -> {
+                    if (cur.parameters.any { it.nameAsString == name }) return true
+                    val locals = cur.findAll(VariableDeclarator::class.java)
+                        .filter { it.parentNode.orElse(null) is VariableDeclarationExpr }
+                    if (locals.any { it.nameAsString == name }) return true
+                    return false
+                }
+                is TypeDeclaration<*> -> return false
+            }
+            cur = cur.parentNode.orElse(null)
+        }
+        return false
     }
 }

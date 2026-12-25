@@ -17,7 +17,7 @@ internal class Forge1182ToForge1165ValidationPass(
     override val registeredRuleIds = setOf(RULE_VALIDATION)
 
     companion object {
-        const val RULE_VALIDATION = "forge1182-1165.fml-validation"
+        const val RULE_VALIDATION = "forge1182-1165.validation.fml-validation"
         private val STALE_1182_IMPORTS = listOf(
             "net.minecraft.core.BlockPos",
             "net.minecraft.world.level.Level",

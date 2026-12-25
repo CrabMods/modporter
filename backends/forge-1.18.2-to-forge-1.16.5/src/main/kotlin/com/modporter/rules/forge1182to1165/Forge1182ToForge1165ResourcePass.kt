@@ -27,8 +27,8 @@ internal class Forge1182ToForge1165ResourcePass(
     )
 
     companion object {
-        const val RULE_PACK_MCMETA = "forge1182-1165.pack-mcmeta"
-        const val RULE_UNSUPPORTED_117_118_RESOURCE = "forge1182-1165.unsupported-117-118-resource"
+        const val RULE_PACK_MCMETA = "forge1182-1165.resource.pack-mcmeta"
+        const val RULE_UNSUPPORTED_117_118_RESOURCE = "forge1182-1165.refusal.unsupported-117-118-resource"
         private val prettyJson = Json { prettyPrint = true }
     }
 
@@ -76,17 +76,17 @@ internal class Forge1182ToForge1165ResourcePass(
                             val text = Files.readString(jsonFile, UTF_8)
                             for (resId in Forge1182ToForge1165Mappings.UNSUPPORTED_117_118_RESOURCE_IDS) {
                                 if (Regex(""""${Regex.escape(resId)}"""").containsMatchIn(text)) {
-                                    errors += "$rel: references 1.17/1.18-only vanilla ID '$resId' (no 1.16.5 equivalent)"
+                                    errors += "$rel: [NON_LOSSLESS_FEATURE] references 1.17/1.18-only vanilla ID '$resId' (no 1.16.5 equivalent)"
                                 }
                             }
                             if ("/worldgen/" in "/$rel") {
                                 val minYMatch = Regex(""""min_y"\s*:\s*(-\d+)""").find(text)
                                 if (minYMatch != null) {
-                                    errors += "$rel: uses negative world height min_y=${minYMatch.groupValues[1]} (1.16.5 requires y >= 0)"
+                                    errors += "$rel: [NON_LOSSLESS_FEATURE] uses negative world height min_y=${minYMatch.groupValues[1]} (1.16.5 requires y >= 0)"
                                 }
                             }
                             if ("/worldgen/placed_feature/" in "/$rel") {
-                                errors += "$rel: 1.18 placed_feature worldgen schema cannot be losslessly backported to 1.16.5"
+                                errors += "$rel: [NON_LOSSLESS_FEATURE] 1.18 placed_feature worldgen schema cannot be losslessly backported to 1.16.5"
                             }
                         }
                 }

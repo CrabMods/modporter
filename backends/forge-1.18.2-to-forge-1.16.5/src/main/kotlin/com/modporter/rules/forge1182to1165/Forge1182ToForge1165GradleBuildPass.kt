@@ -9,8 +9,8 @@ import java.nio.file.Files
 import java.nio.file.Path
 
 /**
- * Retargets Forge 1.18.2 Gradle builds (Gradle 8.8, ForgeGradle 6, Java 17, official mappings)
- * to Forge 1.16.5 (36.2.42, Gradle 6.8.3, ForgeGradle 4.1.+, Java 8, MCP snapshot 20210309-1.16.5).
+ * Retargets Forge 1.18.2 Gradle builds (ForgeGradle 5/6, Java 17, official/parchment mappings)
+ * to Forge 1.16.5 (36.2.42, Gradle 8.8, ForgeGradle [6.0,6.2), Java 8 toolchain, MCP snapshot 20210309-1.16.5).
  */
 internal class Forge1182ToForge1165GradleBuildPass(
     private val sdkContext: Forge1182BackportSdkContext,
@@ -30,12 +30,13 @@ internal class Forge1182ToForge1165GradleBuildPass(
         const val TARGET_MC_VERSION = "1.16.5"
         const val TARGET_FORGE_VERSION = "36.2.42"
         const val TARGET_MCP_SNAPSHOT = "20210309-1.16.5"
-        const val TARGET_GRADLE_DIST = "https\\://services.gradle.org/distributions/gradle-6.8.3-bin.zip"
-        const val RULE_GRADLE = "forge1182-1165.gradle-build"
-        const val RULE_PROPERTIES = "forge1182-1165.gradle-properties"
-        const val RULE_WRAPPER = "forge1182-1165.gradle-wrapper"
-        const val RULE_MODS_TOML = "forge1182-1165.mods-toml"
-        const val RULE_MIXIN_CONFIG = "forge1182-1165.mixin-config"
+        const val TARGET_GRADLE_DIST = "https\\://services.gradle.org/distributions/gradle-8.8-bin.zip"
+        const val TARGET_GRADLE_SHA256 = "a4b4158601f8636cdeeab09bd76afb640030bb5b144aafe261a5e8af027dc612"
+        const val RULE_GRADLE = "forge1182-1165.build.gradle-build"
+        const val RULE_PROPERTIES = "forge1182-1165.build.gradle-properties"
+        const val RULE_WRAPPER = "forge1182-1165.build.gradle-wrapper"
+        const val RULE_MODS_TOML = "forge1182-1165.build.mods-toml"
+        const val RULE_MIXIN_CONFIG = "forge1182-1165.build.mixin-config"
     }
 
     override fun analyze(projectDir: Path) = run(projectDir, false)
@@ -128,9 +129,9 @@ internal class Forge1182ToForge1165GradleBuildPass(
                     changes += Change(
                         project.relativize(wrapperFile),
                         1,
-                        "Backport Gradle wrapper to 6.8.3 for Java 8 + ForgeGradle 4.1",
-                        "gradle-8.8",
-                        "gradle-6.8.3-bin.zip",
+                        "Pin Gradle wrapper to 8.8 for ForgeGradle 6 + Java 8 toolchain",
+                        "gradle-wrapper",
+                        "gradle-8.8-bin.zip",
                         Confidence.HIGH,
                         RULE_WRAPPER,
                     )
@@ -189,46 +190,35 @@ internal class Forge1182ToForge1165GradleBuildPass(
         var text = source
         val nl = if ("\r\n" in source) "\r\n" else "\n"
 
-        // Replace plugins DSL ForgeGradle 6 block with buildscript + apply plugin for ForgeGradle 4.1.+
-        val fgPluginRegex = Regex("""(?s)plugins\s*\{\s*id\s+['"]net\.minecraftforge\.gradle['"]\s+version\s+['"][^'"]+['"]\s*}""")
-        if (fgPluginRegex.containsMatchIn(text)) {
-            val replacement = listOf(
-                "buildscript {",
-                "    repositories {",
-                "        maven { url = 'https://maven.minecraftforge.net' }",
-                "        mavenCentral()",
-                "    }",
-                "    dependencies {",
-                "        classpath group: 'net.minecraftforge.gradle', name: 'ForgeGradle', version: '4.1.+', changing: true",
-                "    }",
-                "}",
-                "apply plugin: 'net.minecraftforge.gradle'",
-            ).joinToString(nl)
-            text = fgPluginRegex.replace(text, replacement)
-        } else {
-            text = text.replace(
-                Regex("""(name\s*:\s*['"]ForgeGradle['"],\s*version\s*:\s*['"])[^'"]+(['"])"""),
-            ) { "${it.groupValues[1]}4.1.+${it.groupValues[2]}" }
-            text = text.replace(
-                Regex("""(['"]net\.minecraftforge\.gradle:ForgeGradle:)[^'"]+(['"])"""),
-            ) { "${it.groupValues[1]}4.1.+${it.groupValues[2]}" }
-            text = text.replace(
-                Regex("""(id\s+['"]net\.minecraftforge\.gradle['"]\s+version\s+['"])[^'"]+(['"])"""),
-            ) { "${it.groupValues[1]}4.1.+${it.groupValues[2]}" }
-        }
+        // Normalize ForgeGradle plugin/classpath to ForgeGradle [6.0,6.2) / 6.0.54 (supports 1.16.5 + JDK 8 toolchain on Gradle 8.8)
+        text = text.replace(
+            Regex("""(name\s*:\s*['"]ForgeGradle['"],\s*version\s*:\s*['"])[^'"]+(['"])"""),
+        ) { "${it.groupValues[1]}6.0.54${it.groupValues[2]}" }
+        text = text.replace(
+            Regex("""(['"]net\.minecraftforge\.gradle:ForgeGradle:)[^'"]+(['"])"""),
+        ) { "${it.groupValues[1]}6.0.54${it.groupValues[2]}" }
+        text = text.replace(
+            Regex("""(id\s+['"]net\.minecraftforge\.gradle['"]\s+version\s+['"])[^'"]+(['"])"""),
+        ) { "${it.groupValues[1]}[6.0,6.2)${it.groupValues[2]}" }
 
-        // Java 17 -> Java 8 toolchain / compatibility
+        // Remove Parchment librarian plugin (incompatible with 1.16.5 MCP snapshot mappings)
+        text = text.replace(Regex("""(?m)^[ \t]*id\s+['"]org\.parchmentmc\.librarian\.forgegradle['"][^\r\n]*\r?\n?"""), "")
+        text = text.replace(Regex("""(?m)^[ \t]*apply\s+plugin\s*:\s*['"]org\.parchmentmc\.librarian\.forgegradle['"][^\r\n]*\r?\n?"""), "")
+        text = text.replace(Regex("""(?m)^[ \t]*classpath\s+['"]org\.parchmentmc:librarian:[^'"]+['"][^\r\n]*\r?\n?"""), "")
+
+        // Java 17 -> Java 8 toolchain / compatibility (remove --release flag which JDK 8 javac does not support)
         text = text.replace(Regex("""JavaLanguageVersion\.of\(\s*1[1-9]\s*\)"""), "JavaLanguageVersion.of(8)")
         text = text.replace(Regex("""JavaVersion\.VERSION_1[1-9]"""), "JavaVersion.VERSION_1_8")
         text = text.replace(Regex("""(sourceCompatibility\s*=\s*)['"]?1[1-9]['"]?"""), "\$1'1.8'")
         text = text.replace(Regex("""(targetCompatibility\s*=\s*)['"]?1[1-9]['"]?"""), "\$1'1.8'")
-        if ("sourceCompatibility" !in text && "targetCompatibility" !in text) {
-            text = text.trimEnd() + nl + nl + "sourceCompatibility = targetCompatibility = compileJava.sourceCompatibility = compileJava.targetCompatibility = '1.8'" + nl
+        text = text.replace(Regex("""(?m)^[ \t]*options\.release\s*(?:=\s*|\.\s*set\s*\()\s*\d+\s*\)?[ \t]*\r?\n?"""), "")
+        if ("JavaLanguageVersion" !in text && "sourceCompatibility" !in text && "targetCompatibility" !in text) {
+            text = text.trimEnd() + nl + nl + "java.toolchain.languageVersion = JavaLanguageVersion.of(8)" + nl
         }
 
-        // Mappings official 1.18.2 -> snapshot 20210309-1.16.5
+        // Mappings official/parchment 1.18.2 -> snapshot 20210309-1.16.5
         text = text.replace(
-            Regex("""mappings\s+channel\s*:\s*['"][^'"]+['"]\s*,\s*version\s*:\s*['"][^'"]+['"]"""),
+            Regex("""mappings\s+channel\s*:\s*[^,\r\n]+\s*,\s*version\s*:\s*[^\r\n}]+"""),
             "mappings channel: 'snapshot', version: '$TARGET_MCP_SNAPSHOT'",
         )
 
@@ -237,14 +227,25 @@ internal class Forge1182ToForge1165GradleBuildPass(
             Regex("""net\.minecraftforge:forge:1\.18(?:\.\d+)?-[0-9.]+"""),
             "net.minecraftforge:forge:$TARGET_MC_VERSION-$TARGET_FORGE_VERSION",
         )
-
-        // Remove FG6-only copyIdeResources property if present
-        text = text.replace(Regex("""(?m)^[ \t]*copyIdeResources\s*=\s*(?:true|false)[ \t]*\r?\n"""), "")
         return text
     }
 
     internal fun rewriteSettingsGradle(source: String): String {
-        return source.replace(Regex("""id\s+['"]org\.gradle\.toolchains\.foojay-resolver-convention['"][^\r\n]*\r?\n?"""), "")
+        var text = source.replace(Regex("""id\s+['"]org\.gradle\.toolchains\.foojay-resolver-convention['"][^\r\n]*\r?\n?"""), "")
+        if ("pluginManagement" !in text && "maven.minecraftforge.net" !in text) {
+            val nl = if ("\r\n" in source) "\r\n" else "\n"
+            text = listOf(
+                "pluginManagement {",
+                "    repositories {",
+                "        gradlePluginPortal()",
+                "        maven { url = 'https://maven.minecraftforge.net/' }",
+                "    }",
+                "}",
+                "",
+                text.trimStart(),
+            ).joinToString(nl)
+        }
+        return text
     }
 
     internal fun rewriteProperties(source: String): String {
@@ -252,9 +253,9 @@ internal class Forge1182ToForge1165GradleBuildPass(
         text = text.replace(Regex("""(?m)^(minecraft_version\s*=\s*).*$""")) { "${it.groupValues[1]}$TARGET_MC_VERSION" }
         text = text.replace(Regex("""(?m)^(mc_version\s*=\s*).*$""")) { "${it.groupValues[1]}$TARGET_MC_VERSION" }
         text = text.replace(Regex("""(?m)^(forge_version\s*=\s*).*$""")) { "${it.groupValues[1]}$TARGET_FORGE_VERSION" }
-        text = text.replace(Regex("""(?m)^(mapping_channel\s*=\s*).*$""")) { "${it.groupValues[1]}snapshot" }
-        text = text.replace(Regex("""(?m)^(mapping_version\s*=\s*).*$""")) { "${it.groupValues[1]}$TARGET_MCP_SNAPSHOT" }
-        text = text.replace(Regex("""(?m)^(minecraft_version_range\s*=\s*).*$""")) { "${it.groupValues[1]}[1.16.5,1.17)" }
+        text = text.replace(Regex("""(?m)^(mappings?_channel\s*=\s*).*$""")) { "${it.groupValues[1]}snapshot" }
+        text = text.replace(Regex("""(?m)^(mappings?_version\s*=\s*).*$""")) { "${it.groupValues[1]}$TARGET_MCP_SNAPSHOT" }
+        text = text.replace(Regex("""(?m)^((?:mod_)?minecraft_version_range\s*=\s*).*$""")) { "${it.groupValues[1]}[1.16.5,1.17)" }
         text = text.replace(Regex("""(?m)^(forge_version_range\s*=\s*).*$""")) { "${it.groupValues[1]}[36,)" }
         text = text.replace(Regex("""(?m)^(loader_version_range\s*=\s*).*$""")) { "${it.groupValues[1]}[36,)" }
         text = text.replace(Regex("""(?m)^(java_version\s*=\s*).*$""")) { "${it.groupValues[1]}8" }
@@ -262,12 +263,19 @@ internal class Forge1182ToForge1165GradleBuildPass(
     }
 
     internal fun rewriteWrapperProperties(source: String): String {
+        val nl = if ("\r\n" in source) "\r\n" else "\n"
         var text = source.replace(
             Regex("""(?m)^distributionUrl=.*$"""),
             "distributionUrl=$TARGET_GRADLE_DIST",
         )
-        // Drop the 8.8 SHA-256 checksum line so Gradle wrapper does not mismatch 6.8.3
-        text = text.replace(Regex("""(?m)^distributionSha256Sum=.*\r?\n?"""), "")
+        text = if (Regex("""(?m)^distributionSha256Sum=.*$""").containsMatchIn(text)) {
+            text.replace(
+                Regex("""(?m)^distributionSha256Sum=.*$"""),
+                "distributionSha256Sum=$TARGET_GRADLE_SHA256",
+            )
+        } else {
+            text.trimEnd() + nl + "distributionSha256Sum=$TARGET_GRADLE_SHA256" + nl
+        }
         return text
     }
 

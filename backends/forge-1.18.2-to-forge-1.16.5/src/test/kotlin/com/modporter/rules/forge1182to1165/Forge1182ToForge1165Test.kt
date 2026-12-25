@@ -90,7 +90,37 @@ class Forge1182ToForge1165Test {
                 ),
                 "net.minecraft.world.level.block.entity.BlockEntity" to classBytes(
                     "net.minecraft.world.level.block.entity.BlockEntity",
-                    methods = listOf("setRemoved" to "()V"),
+                    fields = listOf("level" to "Lnet/minecraft/world/level/Level;"),
+                    methods = listOf(
+                        "setRemoved" to "()V",
+                        "setChanged" to "()V",
+                        "saveAdditional" to "(Lnet/minecraft/nbt/CompoundTag;)V",
+                        "load" to "(Lnet/minecraft/nbt/CompoundTag;)V",
+                    ),
+                ),
+                "net.minecraft.world.level.block.entity.BlockEntityType" to classBytes("net.minecraft.world.level.block.entity.BlockEntityType"),
+                "net.minecraft.world.level.block.EntityBlock" to classBytes("net.minecraft.world.level.block.EntityBlock", isInterface = true),
+                "net.minecraft.world.level.block.Block" to classBytes(
+                    "net.minecraft.world.level.block.Block",
+                    fields = listOf("UPDATE_ALL" to "I"),
+                ),
+                "net.minecraft.world.level.block.state.BlockState" to classBytes("net.minecraft.world.level.block.state.BlockState"),
+                "net.minecraft.world.level.block.state.BlockBehaviour" to classBytes("net.minecraft.world.level.block.state.BlockBehaviour"),
+                "net.minecraft.world.level.block.state.BlockBehaviour\$StatePredicate" to classBytes("net.minecraft.world.level.block.state.BlockBehaviour\$StatePredicate", isInterface = true),
+                "net.minecraft.nbt.CompoundTag" to classBytes("net.minecraft.nbt.CompoundTag"),
+                "net.minecraft.nbt.Tag" to classBytes(
+                    "net.minecraft.nbt.Tag",
+                    isInterface = true,
+                    fields = listOf("TAG_COMPOUND" to "B"),
+                ),
+                "net.minecraft.Util" to classBytes("net.minecraft.Util", fields = listOf("NIL_UUID" to "Ljava/util/UUID;")),
+                "net.minecraft.world.entity.Entity" to classBytes(
+                    "net.minecraft.world.entity.Entity",
+                    methods = listOf("getLevel" to "()Lnet/minecraft/world/level/Level;"),
+                ),
+                "net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket" to classBytes(
+                    "net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket",
+                    methods = listOf("create" to "(Lnet/minecraft/world/level/block/entity/BlockEntity;)Lnet/minecraft/network/protocol/game/ClientboundBlockEntityDataPacket;"),
                 ),
                 "net.minecraftforge.registries.RegistryObject" to classBytes("net.minecraftforge.registries.RegistryObject"),
                 "net.minecraft.world.level.LevelHeightAccessor" to classBytes(
@@ -125,7 +155,35 @@ class Forge1182ToForge1165Test {
                 ),
                 "net.minecraft.tileentity.TileEntity" to classBytes(
                     "net.minecraft.tileentity.TileEntity",
-                    methods = listOf("remove" to "()V"),
+                    fields = listOf("world" to "Lnet/minecraft/world/World;"),
+                    methods = listOf(
+                        "remove" to "()V",
+                        "markDirty" to "()V",
+                        "write" to "(Lnet/minecraft/nbt/CompoundNBT;)Lnet/minecraft/nbt/CompoundNBT;",
+                        "read" to "(Lnet/minecraft/block/BlockState;Lnet/minecraft/nbt/CompoundNBT;)V",
+                    ),
+                ),
+                "net.minecraft.tileentity.TileEntityType" to classBytes("net.minecraft.tileentity.TileEntityType"),
+                "net.minecraft.block.ITileEntityProvider" to classBytes("net.minecraft.block.ITileEntityProvider", isInterface = true),
+                "net.minecraft.block.Block" to classBytes("net.minecraft.block.Block"),
+                "net.minecraft.block.BlockState" to classBytes("net.minecraft.block.BlockState"),
+                "net.minecraft.block.AbstractBlock" to classBytes("net.minecraft.block.AbstractBlock"),
+                "net.minecraft.block.AbstractBlock\$IPositionPredicate" to classBytes("net.minecraft.block.AbstractBlock\$IPositionPredicate", isInterface = true),
+                "net.minecraft.world.IBlockReader" to classBytes("net.minecraft.world.IBlockReader", isInterface = true),
+                "net.minecraft.nbt.CompoundNBT" to classBytes("net.minecraft.nbt.CompoundNBT"),
+                "net.minecraft.util.Util" to classBytes("net.minecraft.util.Util", fields = listOf("DUMMY_UUID" to "Ljava/util/UUID;")),
+                "net.minecraft.entity.Entity" to classBytes(
+                    "net.minecraft.entity.Entity",
+                    methods = listOf("getEntityWorld" to "()Lnet/minecraft/world/World;"),
+                ),
+                "net.minecraft.network.play.server.SUpdateTileEntityPacket" to classBytes("net.minecraft.network.play.server.SUpdateTileEntityPacket"),
+                "net.minecraftforge.common.util.Constants\$BlockFlags" to classBytes(
+                    "net.minecraftforge.common.util.Constants\$BlockFlags",
+                    fields = listOf("DEFAULT" to "I"),
+                ),
+                "net.minecraftforge.common.util.Constants\$NBT" to classBytes(
+                    "net.minecraftforge.common.util.Constants\$NBT",
+                    fields = listOf("TAG_COMPOUND" to "I"),
                 ),
                 "net.minecraftforge.fml.RegistryObject" to classBytes("net.minecraftforge.fml.RegistryObject"),
             ),
@@ -156,23 +214,27 @@ class Forge1182ToForge1165Test {
 
         val fg6 = """
             plugins {
-                id 'net.minecraftforge.gradle' version '[6.0,6.2)'
+                id 'net.minecraftforge.gradle' version '5.1.+'
+                id 'org.parchmentmc.librarian.forgegradle' version '1.+'
             }
             java.toolchain.languageVersion = JavaLanguageVersion.of(17)
             minecraft {
-                mappings channel: 'official', version: '1.18.2'
-                copyIdeResources = true
+                mappings channel: 'parchment', version: '2022.08.07-1.18.2'
             }
             dependencies {
                 minecraft 'net.minecraftforge:forge:1.18.2-40.3.0'
             }
+            tasks.withType(JavaCompile).configureEach {
+                options.release = 17
+            }
         """.trimIndent()
-        val fg4 = pass.rewriteBuildGradle(fg6)
-        assertTrue("ForgeGradle', version: '4.1.+'" in fg4, fg4)
-        assertTrue("JavaLanguageVersion.of(8)" in fg4, fg4)
-        assertTrue("mappings channel: 'snapshot', version: '20210309-1.16.5'" in fg4, fg4)
-        assertTrue("net.minecraftforge:forge:1.16.5-36.2.42" in fg4, fg4)
-        assertFalse("copyIdeResources" in fg4, fg4)
+        val fgTarget = pass.rewriteBuildGradle(fg6)
+        assertTrue("id 'net.minecraftforge.gradle' version '[6.0,6.2)'" in fgTarget, fgTarget)
+        assertFalse("parchmentmc" in fgTarget, fgTarget)
+        assertFalse("options.release" in fgTarget, fgTarget)
+        assertTrue("JavaLanguageVersion.of(8)" in fgTarget, fgTarget)
+        assertTrue("mappings channel: 'snapshot', version: '20210309-1.16.5'" in fgTarget, fgTarget)
+        assertTrue("net.minecraftforge:forge:1.16.5-36.2.42" in fgTarget, fgTarget)
 
         val props = pass.rewriteProperties("minecraft_version=1.18.2\nforge_version=40.3.0\nmapping_channel=official\nmapping_version=1.18.2\n")
         assertTrue("minecraft_version=1.16.5" in props)
@@ -180,9 +242,9 @@ class Forge1182ToForge1165Test {
         assertTrue("mapping_channel=snapshot" in props)
         assertTrue("mapping_version=20210309-1.16.5" in props)
 
-        val wrapper = pass.rewriteWrapperProperties("distributionUrl=https\\://services.gradle.org/distributions/gradle-8.8-bin.zip\ndistributionSha256Sum=abc\n")
-        assertTrue("gradle-6.8.3-bin.zip" in wrapper)
-        assertFalse("distributionSha256Sum" in wrapper)
+        val wrapper = pass.rewriteWrapperProperties("distributionUrl=https\\://services.gradle.org/distributions/gradle-7.4.2-bin.zip\n")
+        assertTrue("gradle-8.8-bin.zip" in wrapper, wrapper)
+        assertTrue("distributionSha256Sum=${Forge1182ToForge1165GradleBuildPass.TARGET_GRADLE_SHA256}" in wrapper, wrapper)
 
         val toml = """
             loaderVersion="[40,)"
@@ -342,5 +404,182 @@ class Forge1182ToForge1165Test {
         val result = pass.analyze(project)
         assertEquals(1, result.errors.size, result.errors.toString())
         assertTrue("net.minecraft.world.level.Level" in result.errors.first())
+    }
+
+    @Test
+    fun `semantic backport handles block entities, overrides, inherited members, logging, constants, nested types and java8 stdlib`() {
+        val pair = makeSdkPair()
+        val project = tempDir.resolve("mod-semantic")
+        val javaDir = project.resolve("src/main/java/com/example/sem")
+        Files.createDirectories(javaDir)
+
+        val beFile = javaDir.resolve("DemoBlockEntity.java")
+        Files.writeString(
+            beFile,
+            """
+            package com.example.sem;
+
+            import com.mojang.logging.LogUtils;
+            import java.nio.file.Path;
+            import java.util.List;
+            import java.util.Optional;
+            import java.util.function.Function;
+            import java.util.stream.Stream;
+            import net.minecraft.Util;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.nbt.CompoundTag;
+            import net.minecraft.nbt.Tag;
+            import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
+            import net.minecraft.world.entity.Entity;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.world.level.block.*;
+            import net.minecraft.world.level.block.entity.BlockEntity;
+            import net.minecraft.world.level.block.entity.BlockEntityType;
+            import net.minecraft.world.level.block.state.BlockBehaviour;
+            import net.minecraft.world.level.block.state.BlockState;
+            import org.slf4j.Logger;
+
+            public class DemoBlockEntity extends BlockEntity {
+                private static final Logger LOGGER = LogUtils.getLogger();
+
+                public DemoBlockEntity(BlockPos pos, BlockState state) {
+                    super(null, pos, state);
+                }
+
+                @Override
+                public void setRemoved() {
+                    super.setRemoved();
+                    if (level != null && level.isClientSide) {
+                        setChanged();
+                    }
+                }
+
+                @Override
+                protected void saveAdditional(CompoundTag tag) {
+                    super.saveAdditional(tag);
+                }
+
+                @Override
+                public void load(CompoundTag tag) {
+                    super.load(tag);
+                }
+
+                public ClientboundBlockEntityDataPacket makePacket() {
+                    return ClientboundBlockEntityDataPacket.create(this);
+                }
+
+                public Object helpers(Entity entity, BlockBehaviour.StatePredicate pred, String txt, Optional<String> opt, Stream<String> s) {
+                    int flags = Block.UPDATE_ALL;
+                    int nbt = Tag.TAG_COMPOUND;
+                    Object u = Util.NIL_UUID;
+                    Object w = entity.getLevel();
+                    Function<BlockPos, BlockPos> fn = BlockPos::below;
+                    boolean empty = txt.isBlank() || opt.isEmpty();
+                    List<String> items = List.of("a", "b");
+                    List<String> collected = s.toList();
+                    Path p = Path.of("demo");
+                    return empty ? items : (collected != null ? fn : (p != null ? pred : (flags + nbt + u.hashCode() + w.hashCode())));
+                }
+            }
+            """.trimIndent(),
+        )
+
+        val blockFile = javaDir.resolve("DemoEntityBlock.java")
+        Files.writeString(
+            blockFile,
+            """
+            package com.example.sem;
+
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.world.level.block.EntityBlock;
+            import net.minecraft.world.level.block.entity.BlockEntity;
+            import net.minecraft.world.level.block.state.BlockState;
+
+            public class DemoEntityBlock extends Block implements EntityBlock {
+                @Override
+                public BlockEntity newBlockEntity(BlockPos pos, BlockState state) {
+                    return new DemoBlockEntity(pos, state);
+                }
+            }
+            """.trimIndent(),
+        )
+
+        val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair))
+        val result = pass.apply(project)
+        assertTrue(result.errors.isEmpty(), "Unexpected errors: ${result.errors}")
+
+        val beOut = Files.readString(beFile)
+        assertTrue("import org.apache.logging.log4j.LogManager;" in beOut, beOut)
+        assertTrue("import org.apache.logging.log4j.Logger;" in beOut, beOut)
+        assertTrue("import net.minecraft.block.*;" in beOut, beOut)
+        assertTrue("LogManager.getLogger()" in beOut, beOut)
+        assertTrue("public DemoBlockEntity()" in beOut, beOut)
+        assertTrue("super(null);" in beOut, beOut)
+        assertTrue("public void remove()" in beOut, beOut)
+        assertTrue("super.remove();" in beOut, beOut)
+        assertTrue("world != null && world.isRemote" in beOut, beOut)
+        assertTrue("markDirty();" in beOut, beOut)
+        assertTrue("public CompoundNBT write(CompoundNBT tag)" in beOut, beOut)
+        assertTrue("super.write(tag);" in beOut, beOut)
+        assertTrue("return tag;" in beOut, beOut)
+        assertTrue("public void read(BlockState state, CompoundNBT tag)" in beOut, beOut)
+        assertTrue("super.read(state, tag);" in beOut, beOut)
+        assertTrue("new SUpdateTileEntityPacket(this.getPos(), -1, this.getUpdateTag())" in beOut, beOut)
+        assertTrue("Constants.BlockFlags.DEFAULT" in beOut, beOut)
+        assertTrue("Constants.NBT.TAG_COMPOUND" in beOut, beOut)
+        assertTrue("Util.DUMMY_UUID" in beOut, beOut)
+        assertTrue("entity.getEntityWorld()" in beOut, beOut)
+        assertTrue("AbstractBlock.IPositionPredicate" in beOut, beOut)
+        assertTrue("BlockPos::down" in beOut, beOut)
+        assertTrue(".trim().isEmpty()" in beOut, beOut)
+        assertTrue("!opt.isPresent()" in beOut, beOut)
+        assertTrue("Collections.unmodifiableList(Arrays.asList(\"a\", \"b\"))" in beOut, beOut)
+        assertTrue("Collections.unmodifiableList(s.collect(Collectors.toList()))" in beOut, beOut)
+        assertTrue("Paths.get(\"demo\")" in beOut, beOut)
+
+        val blkOut = Files.readString(blockFile)
+        assertTrue("implements ITileEntityProvider" in blkOut, blkOut)
+        assertTrue("public TileEntity createNewTileEntity(IBlockReader worldIn)" in blkOut, blkOut)
+        assertTrue("return new DemoBlockEntity();" in blkOut, blkOut)
+    }
+
+    @Test
+    fun `semantic backport refuses unsafe packet evaluation order and pos-dependent newBlockEntity`() {
+        val pair = makeSdkPair()
+        val project = tempDir.resolve("mod-sem-refuse")
+        val javaDir = project.resolve("src/main/java/com/example/semref")
+        Files.createDirectories(javaDir)
+        Files.writeString(
+            javaDir.resolve("UnsafeBlock.java"),
+            """
+            package com.example.semref;
+
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.world.level.block.EntityBlock;
+            import net.minecraft.world.level.block.entity.BlockEntity;
+            import net.minecraft.world.level.block.state.BlockState;
+
+            public class UnsafeBlock extends Block implements EntityBlock {
+                private BlockEntity lookup() { return null; }
+
+                public ClientboundBlockEntityDataPacket badPacket() {
+                    return ClientboundBlockEntityDataPacket.create(lookup());
+                }
+
+                @Override
+                public BlockEntity newBlockEntity(BlockPos pos, BlockState state) {
+                    if (pos.getY() < 0) return null;
+                    return null;
+                }
+            }
+            """.trimIndent(),
+        )
+        val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair))
+        val result = pass.analyze(project)
+        assertTrue(result.errors.any { "[EVALUATION_ORDER_UNSAFE]" in it }, result.errors.toString())
+        assertTrue(result.errors.any { "[NON_LOSSLESS_FEATURE]" in it && "newBlockEntity" in it }, result.errors.toString())
     }
 }
