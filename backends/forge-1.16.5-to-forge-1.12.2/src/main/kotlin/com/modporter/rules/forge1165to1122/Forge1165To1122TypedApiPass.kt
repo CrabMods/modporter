@@ -87,6 +87,14 @@ internal class Forge1165To1122TypedApiPass : Pass {
             "net.minecraftforge.common.loot.GlobalLootModifierSerializer" to "1.16.5 Global Loot Modifiers do not exist in Forge 1.12.2",
             "net.minecraftforge.common.loot.LootModifier" to "1.16.5 Global Loot Modifiers do not exist in Forge 1.12.2",
             "net.minecraft.tags." to "1.13+ datapack Tags have no lossless automatic Forge 1.12.2 OreDictionary equivalent",
+            "net.minecraftforge.fml.InterModComms" to "1.16.5 lambda-based InterModComms has no lossless automatic Forge 1.12.2 FMLInterModComms equivalent",
+            "net.minecraftforge.fml.event.lifecycle.InterModEnqueueEvent" to "1.16.5 InterModEnqueueEvent has no lossless automatic Forge 1.12.2 IMC equivalent",
+            "net.minecraftforge.fml.event.lifecycle.InterModProcessEvent" to "1.16.5 InterModProcessEvent has no lossless automatic Forge 1.12.2 IMC equivalent",
+            "net.minecraftforge.fml.ExtensionPoint" to "1.16.5 ExtensionPoint registration has no lossless automatic Forge 1.12.2 equivalent",
+            "net.minecraftforge.fml.ModLoadingContext" to "1.16.5 ModLoadingContext has no lossless automatic Forge 1.12.2 equivalent",
+            "net.minecraftforge.fml.network.FMLNetworkConstants" to "1.16.5 FMLNetworkConstants has no Forge 1.12.2 equivalent",
+            "net.minecraft.util.math.EntityRayTraceResult" to "1.16.5 EntityRayTraceResult split from RayTraceResult requires explicit Forge 1.12.2 RayTraceResult rewrite",
+            "net.minecraft.util.math.BlockRayTraceResult" to "1.16.5 BlockRayTraceResult split from RayTraceResult requires explicit Forge 1.12.2 RayTraceResult rewrite",
         )
 
         private val nbtMethodRenames: Map<String, String> = mapOf(

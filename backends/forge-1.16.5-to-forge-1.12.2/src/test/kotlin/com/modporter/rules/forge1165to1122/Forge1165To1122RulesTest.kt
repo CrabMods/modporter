@@ -379,6 +379,20 @@ class Forge1165To1122RulesTest {
         )
         assertTrue(cfgRes.totalErrors > 0 && cfgRes.passResults.flatMap { it.errors }.any { "ForgeConfigSpec" in it })
 
+        // 1.16.5 InterModComms / ExtensionPoint / EntityRayTraceResult fail closed (never leak to javac)
+        val (_, imcRes) = runPipeline(
+            mapOf(
+                "src/main/java/org/acme/Imc.java" to """
+                    package org.acme;
+                    import net.minecraftforge.fml.InterModComms;
+                    import net.minecraftforge.fml.ExtensionPoint;
+                    import net.minecraft.util.math.EntityRayTraceResult;
+                    public class Imc { EntityRayTraceResult r; }
+                """.trimIndent(),
+            )
+        )
+        assertTrue(imcRes.totalErrors > 0 && imcRes.passResults.flatMap { it.errors }.any { "InterModComms" in it })
+
         // Datapack tags + tag-based recipe + smithing recipe
         val (_, resErr) = runPipeline(
             mapOf(
