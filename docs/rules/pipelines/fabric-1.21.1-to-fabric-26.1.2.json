@@ -6,6 +6,7 @@
   "tables": {},
   "directionSpecific": [
     "Fabric2612ProjectLayout.kt",
+    "Fabric2612Mappings.kt",
     "Fabric2612AstResolver.kt",
     "Fabric2612SdkContext.kt",
     "Fabric2612YarnToOfficialPass.kt",

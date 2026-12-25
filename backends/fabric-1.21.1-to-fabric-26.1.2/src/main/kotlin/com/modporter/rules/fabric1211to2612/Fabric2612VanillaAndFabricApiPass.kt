@@ -63,6 +63,8 @@ internal class Fabric2612VanillaAndFabricApiPass(
         "fabric.h2.input-constants",
         "fabric.h2.game-rules",
         "fabric.h2.payload-type-registry",
+        "fabric.h2.creative-tab-api",
+        "fabric.h2.screen-extract-api",
         "fabric.h2.sprite-source-registry",
         "fabric.h2.gui-and-debug-mixins",
         "fabric.h2.render-system-cleanup",
@@ -136,6 +138,14 @@ internal class Fabric2612VanillaAndFabricApiPass(
             "net.minecraft.world.level.gamerules.GameRules",
             "net.fabricmc.fabric.api.client.rendering.v1.AtlasSourceTypeRegistry",
             "net.fabricmc.fabric.api.client.rendering.v1.SpriteSourceRegistry",
+            "net.fabricmc.fabric.api.itemgroup.v1.ItemGroupEvents",
+            "net.fabricmc.fabric.api.creativetab.v1.CreativeModeTabEvents",
+            "net.fabricmc.fabric.api.itemgroup.v1.FabricItemGroup",
+            "net.fabricmc.fabric.api.creativetab.v1.FabricCreativeModeTab",
+            "net.fabricmc.fabric.api.itemgroup.v1.FabricItemGroupEntries",
+            "net.fabricmc.fabric.api.creativetab.v1.FabricCreativeModeTabOutput",
+            "net.minecraft.client.gui.screens.Screen",
+            "net.minecraft.client.gui.components.AbstractWidget",
             "net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry",
             "com.mojang.blaze3d.systems.RenderSystem",
             "me.shedaniel.autoconfig.AutoConfig",
@@ -533,6 +543,86 @@ internal class Fabric2612VanillaAndFabricApiPass(
                 }
             }
 
+            // 9b. Fabric API itemgroup.v1 -> creativetab.v1 (ItemGroupEvents -> CreativeModeTabEvents,
+            //     modifyEntriesEvent -> modifyOutputEvent, entries.add -> entries.accept)
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                val scopeFqn = mc.scope.map { r.resolveExprType(it) }.orElse(null)
+                if (scopeFqn == "net.fabricmc.fabric.api.itemgroup.v1.ItemGroupEvents" ||
+                    scopeFqn == "net.fabricmc.fabric.api.creativetab.v1.CreativeModeTabEvents"
+                ) {
+                    if (mc.nameAsString == "modifyEntriesEvent" && mc.arguments.size == 1) {
+                        mc.setName("modifyOutputEvent")
+                        hitRules.add("fabric.h2.creative-tab-api")
+                    }
+                    // Also rewrite lambda parameter calls `entries.add(...)` -> `entries.accept(...)` inside .register(entries -> ...)
+                    val parent = mc.parentNode.orElse(null) as? MethodCallExpr
+                    if (parent != null && parent.nameAsString == "register" && parent.arguments.size == 1) {
+                        val lambda = parent.getArgument(0) as? LambdaExpr
+                        val paramName = lambda?.parameters?.singleOrNull()?.nameAsString
+                        if (paramName != null) {
+                            for (inner in lambda.body.findAll(MethodCallExpr::class.java).toList()) {
+                                if (inner.nameAsString == "add" &&
+                                    inner.scope.map { it is NameExpr && it.nameAsString == paramName }.orElse(false)
+                                ) {
+                                    inner.setName("accept")
+                                    hitRules.add("fabric.h2.creative-tab-api")
+                                }
+                            }
+                        }
+                    }
+                }
+                if (scopeFqn == "net.fabricmc.fabric.api.itemgroup.v1.FabricItemGroupEntries" ||
+                    scopeFqn == "net.fabricmc.fabric.api.creativetab.v1.FabricCreativeModeTabOutput"
+                ) {
+                    if (mc.nameAsString == "add" && mc.arguments.size in 1..2) {
+                        mc.setName("accept")
+                        hitRules.add("fabric.h2.creative-tab-api")
+                    }
+                }
+            }
+
+            // 9c. MC 26.1.2 Screen / AbstractWidget extract* renames (strictly on proven subclasses)
+            val screenTypes = setOf("net.minecraft.client.gui.screens.Screen")
+            val widgetTypes = setOf("net.minecraft.client.gui.components.AbstractWidget")
+            for (td in cu.findAll(TypeDeclaration::class.java)) {
+                val isScreen = r.hasSuperType(td, screenTypes)
+                val isWidget = r.hasSuperType(td, widgetTypes)
+                if (!isScreen && !isWidget) continue
+                for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                    if (isScreen && md.nameAsString == "render" && md.parameters.size == 4) {
+                        md.setName("extractRenderState")
+                        md.findAll(MethodCallExpr::class.java).forEach { call ->
+                            if (call.nameAsString == "render" && call.arguments.size == 4 &&
+                                call.scope.map { it is com.github.javaparser.ast.expr.SuperExpr }.orElse(false)
+                            ) {
+                                call.setName("extractRenderState")
+                            }
+                        }
+                        hitRules.add("fabric.h2.screen-extract-api")
+                    } else if (isScreen && md.nameAsString == "renderBackground" && md.parameters.size == 4) {
+                        md.setName("extractBackground")
+                        md.findAll(MethodCallExpr::class.java).forEach { call ->
+                            if (call.nameAsString == "renderBackground" && call.arguments.size == 4 &&
+                                call.scope.map { it is com.github.javaparser.ast.expr.SuperExpr }.orElse(false)
+                            ) {
+                                call.setName("extractBackground")
+                            }
+                        }
+                        hitRules.add("fabric.h2.screen-extract-api")
+                    } else if (isWidget && md.nameAsString == "renderWidget" && md.parameters.size == 4) {
+                        md.setName("extractWidgetRenderState")
+                        md.findAll(MethodCallExpr::class.java).forEach { call ->
+                            if (call.nameAsString == "renderWidget" && call.arguments.size == 4 &&
+                                call.scope.map { it is com.github.javaparser.ast.expr.SuperExpr }.orElse(false)
+                            ) {
+                                call.setName("extractWidgetRenderState")
+                            }
+                        }
+                        hitRules.add("fabric.h2.screen-extract-api")
+                    }
+                }
+            }
+
             // 10. AtlasSourceTypeRegistry -> SpriteSourceRegistry, SpriteSource API, and NativeImage.apply -> ARGB->ABGR loop
             if (hasAtlasRegistryImport || cu.findAll(MethodCallExpr::class.java).any {
                     it.scope.map { s -> r.resolveExprType(s) == "net.fabricmc.fabric.api.client.rendering.v1.AtlasSourceTypeRegistry" }.orElse(false)
@@ -893,14 +983,7 @@ internal class Fabric2612VanillaAndFabricApiPass(
 
             // 18. Rename ALL resolved Official 1.21.1 -> 26.1.2 type/static-type references & imports
             //     (works for BOTH imported AND unimported FQNs, strictly honoring shadowing!)
-            val pass2FqnMap = linkedMapOf(
-                "net.minecraft.resources.ResourceLocation" to "net.minecraft.resources.Identifier",
-                "net.minecraft.client.gui.GuiGraphics" to "net.minecraft.client.gui.GuiGraphicsExtractor",
-                "com.mojang.blaze3d.vertex.PoseStack" to "org.joml.Matrix3x2fStack",
-                "net.minecraft.world.level.GameRules" to "net.minecraft.world.level.gamerules.GameRules",
-                "net.minecraft.server.level.progress.ChunkProgressListenerFactory" to "net.minecraft.server.level.progress.LevelLoadListener",
-                "net.fabricmc.fabric.api.client.rendering.v1.AtlasSourceTypeRegistry" to "net.fabricmc.fabric.api.client.rendering.v1.SpriteSourceRegistry",
-            )
+            val pass2FqnMap = LinkedHashMap(Fabric2612Mappings.OFFICIAL_1211_TO_2612_CLASSES)
             val pass2ImportedTargets = linkedSetOf<String>()
             for (imp in cu.imports) {
                 if (imp.isStatic || imp.isAsterisk) continue
@@ -937,6 +1020,10 @@ internal class Fabric2612VanillaAndFabricApiPass(
                     "net.minecraft.world.level.GameRules" -> hitRules.add("fabric.h2.game-rules")
                     "net.minecraft.server.level.progress.ChunkProgressListenerFactory" -> hitRules.add("fabric.h2.integrated-server-init")
                     "net.fabricmc.fabric.api.client.rendering.v1.AtlasSourceTypeRegistry" -> hitRules.add("fabric.h2.sprite-source-registry")
+                    "net.fabricmc.fabric.api.itemgroup.v1.ItemGroupEvents",
+                    "net.fabricmc.fabric.api.itemgroup.v1.FabricItemGroup",
+                    "net.fabricmc.fabric.api.itemgroup.v1.FabricItemGroupEntries",
+                    -> hitRules.add("fabric.h2.creative-tab-api")
                 }
             }
 

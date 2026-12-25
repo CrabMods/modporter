@@ -224,6 +224,37 @@ internal class Fabric2612AstResolver(
         return null
     }
 
+    fun superTypesOf(ownerFqn: String): Set<String> {
+        val clean = stripGenerics(ownerFqn).replace('$', '.')
+        val out = linkedSetOf<String>()
+        hierarchyParents[clean]?.let { out.addAll(it) }
+        val td = allTypes[clean]
+        if (td is ClassOrInterfaceDeclaration) {
+            val isSameCu = td.findCompilationUnit().orElse(null) == cu
+            for (sup in td.extendedTypes + td.implementedTypes) {
+                val p = if (isSameCu) resolveTypeFqn(sup) else resolveAcrossProject(td, sup.nameAsString)
+                if (p != null) out.add(p.replace('$', '.'))
+            }
+        } else if (td is RecordDeclaration) {
+            for (sup in td.implementedTypes) {
+                val p = resolveAcrossProject(td, sup.nameAsString)
+                if (p != null) out.add(p.replace('$', '.'))
+            }
+        }
+        val solver = typeSolver
+        if (solver != null) {
+            val solved = runCatching { solver.tryToSolveType(clean) }.getOrNull()
+            if (solved != null && solved.isSolved) {
+                runCatching {
+                    for (anc in solved.correspondingDeclaration.getAllAncestors()) {
+                        out.add(anc.qualifiedName.replace('$', '.'))
+                    }
+                }
+            }
+        }
+        return out
+    }
+
     fun isSubtypeOrEqual(fqn: String, allowedOwners: Set<String>): Boolean {
         val clean = stripGenerics(fqn).replace('$', '.')
         if (clean in allowedOwners) return true

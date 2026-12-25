@@ -41,10 +41,12 @@ internal class Fabric2612GradleAndResourcePass(
         "fabric.h2.fabric-mod-json",
         "fabric.h2.mixin-compat-level",
         "fabric.h2.optional-mixin-guard",
+        "fabric.h2.access-widener",
         "fabric.h2.pack-mcmeta",
         "fabric.h2.emit-generated-java",
     )
 
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     private val prettyJson = Json { prettyPrint = true; prettyPrintIndent = "  " }
 
     companion object {
@@ -141,13 +143,17 @@ internal class Fabric2612GradleAndResourcePass(
         // 3. gradle.properties (remove yarn_mappings, update versions from target SDK lock + dynamic build.gradle property map)
         val buildFile = root.resolve("build.gradle")
         val origBuildText = if (buildFile.isRegularFile()) buildFile.readText() else ""
+        // Strip single-line // comments and block /* */ comments when checking whether a gradle.properties key is actually referenced
+        val activeBuildText = origBuildText
+            .replace(Regex("""/\*.*?\*/""", setOf(RegexOption.DOT_MATCHES_ALL)), "")
+            .replace(Regex("""(?m)^\s*//.*$"""), "")
         val dynamicDepModByProp = linkedMapOf<String, String>()
         dynamicDepModByProp.putAll(DEP_MOD_BY_PROP)
-        if (origBuildText.isNotEmpty()) {
+        if (activeBuildText.isNotEmpty()) {
             for ((oldPrefix, modPair) in DEP_MOD_BY_COORD) {
                 val modId = modPair.first
                 val propRx = Regex("""['"]${Regex.escape(oldPrefix)}\$\{(?:project\.)?([A-Za-z0-9_.-]+)\}['"]""")
-                for (pm in propRx.findAll(origBuildText)) {
+                for (pm in propRx.findAll(activeBuildText)) {
                     dynamicDepModByProp.putIfAbsent(pm.groupValues[1], modId)
                 }
             }
@@ -180,7 +186,9 @@ internal class Fabric2612GradleAndResourcePass(
                         val modId = dynamicDepModByProp[key]
                         if (modId != null) {
                             sdk.targetModsById[modId]?.version ?: run {
-                                if (sdk.sdkPair != null) {
+                                val isReferenced = Regex("""\$\{(?:project\.)?${Regex.escape(key)}\}""").containsMatchIn(activeBuildText) ||
+                                    Regex("""\bproject\.${Regex.escape(key)}\b""").containsMatchIn(activeBuildText)
+                                if (sdk.sdkPair != null && isReferenced) {
                                     refusals.add(RuleRefusal("fabric.h2.gradle-properties", propsFile, idx + 1, "Missing target 26.1.2 SDK JAR for property '$key' (mod id '$modId')."))
                                 }
                                 null
@@ -567,6 +575,135 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
                     cand.pluginPath.writeText(pluginSrc)
                     cand.cfgPath.writeText(rendered)
                 }
+            }
+        }
+
+        // 6c. Access widener migration (named -> official for unobfuscated Fabric 26.1.2 Loom 1.17.21)
+        val awFiles = linkedSetOf<Path>()
+        for (resRoot in info.resourceRoots) {
+            if (!Files.isDirectory(resRoot)) continue
+            Files.list(resRoot).use { s ->
+                s.filter { it.isRegularFile() && it.fileName.toString().endsWith(".accesswidener") }
+                    .forEach { awFiles.add(it) }
+            }
+        }
+        val mappings = sdk.mappings
+        fun mapAwClass(internal: String): String {
+            val step1 = if (info.mappingMode == Fabric2612ProjectLayout.MappingMode.YARN && mappings.isLoaded) {
+                mappings.yarnToOfficialClassInternal[internal] ?: internal
+            } else {
+                internal
+            }
+            return Fabric2612Mappings.OFFICIAL_1211_TO_2612_INTERNAL[step1] ?: step1
+        }
+        for (awFile in awFiles) {
+            val raw = awFile.readText()
+            val nl = if (raw.contains("\r\n")) "\r\n" else "\n"
+            val lines = raw.split(Regex("""\r?\n"""))
+            if (lines.isEmpty()) continue
+            val headerIdx = lines.indexOfFirst { it.isNotBlank() && !it.trimStart().startsWith("#") }
+            if (headerIdx < 0) continue
+            val headerTokens = lines[headerIdx].trim().split(Regex("""\s+"""))
+            if (headerTokens.size != 3 || headerTokens[0] != "accessWidener" || headerTokens[1] !in setOf("v1", "v2")) {
+                refusals.add(RuleRefusal("fabric.h2.access-widener", awFile, headerIdx + 1, "Malformed access widener header: '${lines[headerIdx]}'."))
+                continue
+            }
+            val origNs = headerTokens[2]
+            if (origNs !in setOf("named", "official")) {
+                refusals.add(RuleRefusal("fabric.h2.access-widener", awFile, headerIdx + 1, "Unsupported access widener namespace '$origNs'; expected 'named' or 'official'."))
+                continue
+            }
+            val outLines = mutableListOf<String>()
+            var awChanged = false
+            var awFailed = false
+            for ((idx, line) in lines.withIndex()) {
+                if (idx == headerIdx) {
+                    if (origNs != "official") {
+                        outLines.add("${headerTokens[0]}\t${headerTokens[1]}\tofficial")
+                        awChanged = true
+                    } else {
+                        outLines.add(line)
+                    }
+                    continue
+                }
+                val trimmed = line.trim()
+                if (trimmed.isEmpty() || trimmed.startsWith("#")) {
+                    outLines.add(line)
+                    continue
+                }
+                val tokens = trimmed.split(Regex("""\s+"""))
+                if (tokens.size < 3 || tokens[0] !in setOf("accessible", "extendable", "mutable", "transitive-accessible", "transitive-extendable", "transitive-mutable")) {
+                    refusals.add(RuleRefusal("fabric.h2.access-widener", awFile, idx + 1, "Malformed access widener entry: '$trimmed'."))
+                    awFailed = true
+                    continue
+                }
+                when (tokens[1]) {
+                    "class" -> {
+                        if (tokens.size != 3) {
+                            refusals.add(RuleRefusal("fabric.h2.access-widener", awFile, idx + 1, "Malformed class entry: '$trimmed'."))
+                            awFailed = true
+                            continue
+                        }
+                        val mappedClass = mapAwClass(tokens[2])
+                        if (mappedClass != tokens[2]) awChanged = true
+                        outLines.add("${tokens[0]}\tclass\t$mappedClass")
+                    }
+                    "field" -> {
+                        if (tokens.size != 5) {
+                            refusals.add(RuleRefusal("fabric.h2.access-widener", awFile, idx + 1, "Malformed field entry: '$trimmed'."))
+                            awFailed = true
+                            continue
+                        }
+                        val origOwner = tokens[2]
+                        val origName = tokens[3]
+                        val origDesc = tokens[4]
+                        val mappedOwner = mapAwClass(origOwner)
+                        val mappedDesc = mappings.remapInternalDescriptor(origDesc, ::mapAwClass)
+                        val mappedName = if (info.mappingMode == Fabric2612ProjectLayout.MappingMode.YARN && mappings.isLoaded) {
+                            mappings.lookupFieldExact(origOwner, origName, origDesc)
+                                ?: if (origOwner.startsWith("net/minecraft/") && origName.startsWith("field_")) {
+                                    refusals.add(RuleRefusal("fabric.h2.access-widener", awFile, idx + 1, "Cannot resolve Yarn access widener field '$origOwner.$origName:$origDesc'."))
+                                    awFailed = true
+                                    origName
+                                } else origName
+                        } else origName
+                        if (mappedOwner != origOwner || mappedName != origName || mappedDesc != origDesc) awChanged = true
+                        outLines.add("${tokens[0]}\tfield\t$mappedOwner\t$mappedName\t$mappedDesc")
+                    }
+                    "method" -> {
+                        if (tokens.size != 5) {
+                            refusals.add(RuleRefusal("fabric.h2.access-widener", awFile, idx + 1, "Malformed method entry: '$trimmed'."))
+                            awFailed = true
+                            continue
+                        }
+                        val origOwner = tokens[2]
+                        val origName = tokens[3]
+                        val origDesc = tokens[4]
+                        val mappedOwner = mapAwClass(origOwner)
+                        val mappedDesc = mappings.remapInternalDescriptor(origDesc, ::mapAwClass)
+                        val mappedName = if (origName == "<init>" || origName == "<clinit>") {
+                            origName
+                        } else if (info.mappingMode == Fabric2612ProjectLayout.MappingMode.YARN && mappings.isLoaded) {
+                            mappings.lookupMethodExact(origOwner, origName, origDesc)
+                                ?: if (origOwner.startsWith("net/minecraft/") && origName.startsWith("method_")) {
+                                    refusals.add(RuleRefusal("fabric.h2.access-widener", awFile, idx + 1, "Cannot resolve Yarn access widener method '$origOwner.$origName$origDesc'."))
+                                    awFailed = true
+                                    origName
+                                } else origName
+                        } else origName
+                        if (mappedOwner != origOwner || mappedName != origName || mappedDesc != origDesc) awChanged = true
+                        outLines.add("${tokens[0]}\tmethod\t$mappedOwner\t$mappedName\t$mappedDesc")
+                    }
+                    else -> {
+                        refusals.add(RuleRefusal("fabric.h2.access-widener", awFile, idx + 1, "Unknown access widener target kind '${tokens[1]}'."))
+                        awFailed = true
+                    }
+                }
+            }
+            if (!awFailed && awChanged) {
+                changes.add(Change(awFile, 1, "Migrate access widener namespace '$origNs' -> 'official' and remap symbols for 26.1.2", awFile.fileName.toString(), "official", Confidence.HIGH, "fabric.h2.access-widener"))
+                accepted.add("fabric.h2.access-widener")
+                if (write) awFile.writeText(outLines.joinToString(nl))
             }
         }
 

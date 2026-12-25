@@ -71,52 +71,7 @@ internal class Fabric2612YarnToOfficialPass(
         val arity: Int,
     )
 
-    private val classTable: ClassTable by lazy { loadTable() }
-
-    private fun loadTable(): ClassTable {
-        val pair = sdk.sdkPair ?: return ClassTable(emptyMap())
-        val interJar = pair.sourceClasspath.firstOrNull { it.fileName.toString().startsWith("intermediary-1.21.1") }
-        val yarnJar = pair.sourceClasspath.firstOrNull { it.fileName.toString().startsWith("yarn-1.21.1") }
-        val mojangTxt = pair.sourceClasspath.mapNotNull { it.parent }.distinct()
-            .map { it.resolve("mojang-client-mappings-1.21.1.txt") }
-            .firstOrNull { it.isRegularFile() }
-        if (interJar == null || yarnJar == null || mojangTxt == null) {
-            return ClassTable(emptyMap())
-        }
-        val interToObf = mutableMapOf<String, String>()
-        JarFile(interJar.toFile()).use { jf ->
-            val text = jf.getInputStream(jf.getJarEntry("mappings/mappings.tiny")).bufferedReader(UTF_8).use { it.readText() }
-            for (line in text.lineSequence()) {
-                if (line.startsWith("c\t")) {
-                    val parts = line.split('\t')
-                    if (parts.size >= 3) interToObf[parts[2]] = parts[1]
-                }
-            }
-        }
-        val obfToMoj = mutableMapOf<String, String>()
-        for (line in mojangTxt.readText().lineSequence()) {
-            if (line.isEmpty() || line.startsWith("#") || line[0].isWhitespace()) continue
-            val parts = line.split(" -> ")
-            if (parts.size == 2) {
-                obfToMoj[parts[1].trimEnd(':').replace('.', '/')] = parts[0].replace('.', '/')
-            }
-        }
-        val yarnToMoj = mutableMapOf<String, String>()
-        JarFile(yarnJar.toFile()).use { jf ->
-            val text = jf.getInputStream(jf.getJarEntry("mappings/mappings.tiny")).bufferedReader(UTF_8).use { it.readText() }
-            for (line in text.lineSequence()) {
-                if (line.startsWith("c\t")) {
-                    val parts = line.split('\t')
-                    if (parts.size >= 3) {
-                        val obf = interToObf[parts[1]] ?: continue
-                        val moj = obfToMoj[obf] ?: continue
-                        yarnToMoj[parts[2].replace('/', '.')] = moj.replace('/', '.')
-                    }
-                }
-            }
-        }
-        return ClassTable(yarnToMoj)
-    }
+    private val mappings: Fabric2612Mappings get() = sdk.mappings
 
     private val curatedCoreTypes = mapOf(
         "net.minecraft.client.MinecraftClient" to "net.minecraft.client.Minecraft",
@@ -313,7 +268,7 @@ internal class Fabric2612YarnToOfficialPass(
         }
 
         val allTypes = Fabric2612AstResolver.collectProjectTypes(parsed)
-        val rawMap = if (classTable.yarnToMojangClass.isNotEmpty()) classTable.yarnToMojangClass + curatedCoreTypes else curatedCoreTypes
+        val rawMap = if (mappings.isLoaded) mappings.yarnToOfficialClass + curatedCoreTypes else curatedCoreTypes
         val fullMap = buildMap<String, String> {
             for ((k, v) in rawMap) {
                 val dk = k.replace('$', '.')
@@ -369,7 +324,10 @@ internal class Fabric2612YarnToOfficialPass(
 
             var fileChanged = false
 
-            // 1. MethodCallExpr renames gated strictly by proven receiver/owner FQN & arity (BEFORE renaming imports/types!)
+            // 1. Resolve MethodCallExpr renames in Phase A (against unmodified Yarn 1.21.1 AST so chained calls
+            //    like DataComponentType.builder().codec(...).packetCodec(...) keep resolving via SymbolSolver!)
+            val pendingMethodRenames = mutableListOf<Pair<MethodCallExpr, String>>()
+            val pendingFieldRenames = mutableListOf<Pair<FieldAccessExpr, String>>()
             for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
                 val scopeOpt = mc.scope
                 val ownerFqn = if (scopeOpt.isPresent) {
@@ -378,6 +336,7 @@ internal class Fabric2612YarnToOfficialPass(
                     val td = mc.findAncestor(TypeDeclaration::class.java).orElse(null)
                     if (td != null) resolver.resolveMixinTargets(td).firstOrNull() ?: resolver.resolveTypeName(td.nameAsString) else null
                 } ?: continue
+                var matched: String? = null
                 for (rule in methodRenameRules) {
                     if (mc.nameAsString != rule.yarnName) continue
                     if (rule.arities.isNotEmpty() && mc.arguments.size !in rule.arities) continue
@@ -386,34 +345,88 @@ internal class Fabric2612YarnToOfficialPass(
                         if (!firstArg.startsWith(rule.requiredArgPrefix)) continue
                     }
                     if (resolver.isSubtypeOrEqual(ownerFqn, rule.owners)) {
-                        mc.setName(rule.officialName)
-                        fileChanged = true
+                        matched = rule.officialName
                         break
                     }
                 }
+                if (matched == null && mappings.isLoaded) {
+                    val cleanOwner = Fabric2612AstResolver.stripGenerics(ownerFqn).replace('$', '.')
+                    val parents = resolver.superTypesOf(cleanOwner)
+                    val isMcOwned = cleanOwner.startsWith("net.minecraft.") ||
+                        cleanOwner.startsWith("com.mojang.") ||
+                        parents.any { it.startsWith("net.minecraft.") || it.startsWith("com.mojang.") }
+                    if (isMcOwned) {
+                        matched = mappings.lookupMethod(cleanOwner, mc.nameAsString, mc.arguments.size) { resolver.superTypesOf(it) }
+                    }
+                }
+                if (matched != null && matched != mc.nameAsString) {
+                    pendingMethodRenames.add(mc to matched)
+                }
             }
 
-            // 2. FieldAccessExpr renames gated strictly by proven owner FQN
+            // 2. Resolve FieldAccessExpr renames in Phase A (against unmodified Yarn 1.21.1 AST)
             for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
                 val ownerFqn = resolver.resolveExprType(fa.scope) ?: continue
+                var matched: String? = null
                 for (rule in fieldRenameRules) {
                     if (fa.nameAsString == rule.yarnName && resolver.isSubtypeOrEqual(ownerFqn, rule.owners)) {
-                        fa.setName(rule.officialName)
-                        fileChanged = true
+                        matched = rule.officialName
                         break
                     }
                 }
+                if (matched == null && mappings.isLoaded) {
+                    val cleanOwner = Fabric2612AstResolver.stripGenerics(ownerFqn).replace('$', '.')
+                    val parents = resolver.superTypesOf(cleanOwner)
+                    val isMcOwned = cleanOwner.startsWith("net.minecraft.") ||
+                        cleanOwner.startsWith("com.mojang.") ||
+                        parents.any { it.startsWith("net.minecraft.") || it.startsWith("com.mojang.") }
+                    if (isMcOwned) {
+                        matched = mappings.lookupField(cleanOwner, fa.nameAsString) { resolver.superTypesOf(it) }
+                    }
+                }
+                if (matched != null && matched != fa.nameAsString) {
+                    pendingFieldRenames.add(fa to matched)
+                }
             }
 
-            // 3. Override MethodDeclaration renames gated strictly by proven superclass/interface
+            // 3. Apply resolved method & field renames in Phase B
+            for ((mc, officialName) in pendingMethodRenames) {
+                mc.setName(officialName)
+                fileChanged = true
+                accepted.add("fabric.h2.yarn-to-official-member")
+            }
+            for ((fa, officialName) in pendingFieldRenames) {
+                fa.setName(officialName)
+                fileChanged = true
+                accepted.add("fabric.h2.yarn-to-official-member")
+            }
+
+            // 3b. Override MethodDeclaration renames gated strictly by proven superclass/interface
             for (md in cu.findAll(MethodDeclaration::class.java).toList()) {
                 val td = md.findAncestor(TypeDeclaration::class.java).orElse(null) ?: continue
+                var matched: String? = null
                 for (rule in overrideRenameRules) {
                     if (md.nameAsString == rule.yarnName && md.parameters.size == rule.arity && resolver.hasSuperType(td, rule.superTypes)) {
-                        md.setName(rule.officialName)
-                        fileChanged = true
+                        matched = rule.officialName
                         break
                     }
+                }
+                if (matched == null && mappings.isLoaded && md.annotations.any { it.nameAsString.substringAfterLast('.') == "Override" }) {
+                    val tdFqn = resolver.resolveTypeName(td.nameAsString, td)
+                    if (tdFqn != null) {
+                        val mcParents = resolver.superTypesOf(tdFqn).filter {
+                            it.startsWith("net.minecraft.") || it.startsWith("com.mojang.")
+                        }
+                        val found = mcParents.mapNotNull { sup ->
+                            mappings.lookupMethod(sup, md.nameAsString, md.parameters.size) { resolver.superTypesOf(it) }
+                        }.distinct()
+                        if (found.size == 1) matched = found.single()
+                    }
+                }
+                if (matched != null && matched != md.nameAsString) {
+                    md.setName(matched)
+                    fileChanged = true
+                    accepted.add("fabric.h2.yarn-to-official-member")
                 }
             }
 

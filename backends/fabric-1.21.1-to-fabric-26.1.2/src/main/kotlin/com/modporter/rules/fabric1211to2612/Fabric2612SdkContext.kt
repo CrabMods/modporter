@@ -32,6 +32,8 @@ internal class Fabric2612SdkContext(val sdkPair: SdkPair? = null) {
 
     data class ModInfo(val id: String, val version: String, val jar: Path)
 
+    val mappings: Fabric2612Mappings by lazy { Fabric2612Mappings.load(this) }
+
     val targetModsById: Map<String, ModInfo> by lazy {
         val pair = sdkPair ?: return@lazy emptyMap()
         val map = linkedMapOf<String, ModInfo>()

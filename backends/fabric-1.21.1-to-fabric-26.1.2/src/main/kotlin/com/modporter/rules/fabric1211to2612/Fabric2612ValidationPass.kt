@@ -30,6 +30,7 @@ internal class Fabric2612ValidationPass(
         "net.minecraft.resources.ResourceLocation",
         "net.minecraft.util.Identifier",
         "net.fabricmc.fabric.api.client.rendering.v1.AtlasSourceTypeRegistry",
+        "net.fabricmc.fabric.api.itemgroup.v1.ItemGroupEvents",
     )
 
     override fun isApplicable(projectDir: Path): Boolean = Fabric2612ProjectLayout.isFabricProject(projectDir)

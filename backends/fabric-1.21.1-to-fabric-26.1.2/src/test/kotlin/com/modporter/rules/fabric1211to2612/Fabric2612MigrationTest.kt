@@ -1120,4 +1120,204 @@ class Fabric2612MigrationTest {
         val collisionRefusals = res.refusals.filter { it.ruleId == "fabric.h2.optional-mixin-guard" }
         assertEquals(3, collisionRefusals.size, "Expected 3 collision refusals (demo.collide, dup-mod, dup_mod), got: $collisionRefusals")
     }
+
+    @Test
+    fun `migrates itemgroup v1 to creativetab v1 and Screen extract methods without touching unrelated code`() {
+        val proj = tempDir.resolve("creative-and-screen")
+        writeProject(
+            proj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/TabAndScreen.java" to """
+                    package com.synth.demo;
+                    import net.fabricmc.fabric.api.itemgroup.v1.ItemGroupEvents;
+                    import net.fabricmc.fabric.api.itemgroup.v1.FabricItemGroupEntries;
+                    import net.minecraft.client.gui.GuiGraphics;
+                    import net.minecraft.client.gui.screens.Screen;
+                    import net.minecraft.network.chat.Component;
+                    import net.minecraft.world.item.CreativeModeTabs;
+                    import java.util.List;
+                    public class TabAndScreen extends Screen {
+                        protected TabAndScreen(Component title) { super(title); }
+                        public void initTabs(List<String> unrelated) {
+                            ItemGroupEvents.modifyEntriesEvent(CreativeModeTabs.TOOLS_AND_UTILITIES).register(entries -> {
+                                entries.add(null);
+                            });
+                            unrelated.add("stay");
+                        }
+                        @Override
+                        public void render(GuiGraphics g, int mx, int my, float pt) {
+                            super.render(g, mx, my, pt);
+                        }
+                        @Override
+                        public void renderBackground(GuiGraphics g, int mx, int my, float pt) {
+                            super.renderBackground(g, mx, my, pt);
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/UnrelatedRender.java" to """
+                    package com.synth.demo;
+                    import java.util.List;
+                    public class UnrelatedRender {
+                        static class ItemGroupEvents {
+                            static void modifyEntriesEvent(Object k) {}
+                        }
+                        public void render(Object g, int mx, int my, float pt) {}
+                        public void addAll(List<String> list) { list.add("ok"); ItemGroupEvents.modifyEntriesEvent("x"); }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val sdkCtx = Fabric2612SdkContext(null)
+        val res = Fabric2612VanillaAndFabricApiPass(sdkCtx).apply(proj)
+        assertTrue(res.refusals.isEmpty(), res.refusals.toString())
+
+        val tabSrc = proj.resolve("src/main/java/com/synth/demo/TabAndScreen.java").readText()
+        assertTrue(tabSrc.contains("import net.fabricmc.fabric.api.creativetab.v1.CreativeModeTabEvents;"), tabSrc)
+        assertTrue(tabSrc.contains("import net.fabricmc.fabric.api.creativetab.v1.FabricCreativeModeTabOutput;"), tabSrc)
+        assertTrue(tabSrc.contains("CreativeModeTabEvents.modifyOutputEvent("), tabSrc)
+        assertTrue(tabSrc.contains("entries.accept(null)"), tabSrc)
+        assertTrue(tabSrc.contains("unrelated.add(\"stay\")"), tabSrc)
+        assertTrue(tabSrc.contains("public void extractRenderState(GuiGraphicsExtractor g, int mx, int my, float pt)"), tabSrc)
+        assertTrue(tabSrc.contains("super.extractRenderState(g, mx, my, pt)"), tabSrc)
+        assertTrue(tabSrc.contains("public void extractBackground(GuiGraphicsExtractor g, int mx, int my, float pt)"), tabSrc)
+        assertTrue(tabSrc.contains("super.extractBackground(g, mx, my, pt)"), tabSrc)
+
+        val unrelSrc = proj.resolve("src/main/java/com/synth/demo/UnrelatedRender.java").readText()
+        assertTrue(unrelSrc.contains("public void render(Object g, int mx, int my, float pt)"), unrelSrc)
+        assertTrue(unrelSrc.contains("ItemGroupEvents.modifyEntriesEvent(\"x\")"), unrelSrc)
+        assertTrue(unrelSrc.contains("list.add(\"ok\")"), unrelSrc)
+    }
+
+    @Test
+    fun `migrates access widener namespace named to official and refuses malformed or unsupported entries`() {
+        val proj = tempDir.resolve("aw-pos")
+        writeProject(proj, "mappings loom.officialMojangMappings()", emptyMap())
+        val awPath = proj.resolve("src/main/resources/demo.accesswidener")
+        awPath.writeText(
+            "accessWidener\tv2\tnamed\n" +
+                "accessible\tclass\tnet/minecraft/resources/ResourceLocation\n" +
+                "accessible\tfield\tnet/minecraft/client/gui/GuiGraphics\tpose\tLcom/mojang/blaze3d/vertex/PoseStack;\n"
+        )
+        val res = Fabric2612GradleAndResourcePass(Fabric2612SdkContext(null)).apply(proj)
+        assertTrue(res.refusals.isEmpty(), res.refusals.toString())
+        val out = awPath.readText()
+        assertTrue(out.startsWith("accessWidener\tv2\tofficial\n"), out)
+        assertTrue(out.contains("accessible\tclass\tnet/minecraft/resources/Identifier"), out)
+        assertTrue(out.contains("Lcom/mojang/blaze3d/vertex/PoseStack;".replace("com/mojang/blaze3d/vertex/PoseStack", "org/joml/Matrix3x2fStack")), out)
+
+        val negProj = tempDir.resolve("aw-neg")
+        writeProject(negProj, "mappings loom.officialMojangMappings()", emptyMap())
+        val badAw = negProj.resolve("src/main/resources/bad.accesswidener")
+        badAw.writeText("accessWidener\tv2\tintermediary\naccessible\tclass\tnet/minecraft/class_123\n")
+        val negRes = Fabric2612GradleAndResourcePass(Fabric2612SdkContext(null)).apply(negProj)
+        assertTrue(negRes.refusals.any { it.ruleId == "fabric.h2.access-widener" }, negRes.refusals.toString())
+        assertTrue(badAw.readText().contains("intermediary"), "Unsupported access widener must remain untouched on refusal")
+    }
+
+    @Test
+    fun `ignores commented-out gradle property refs while still refusing active missing target deps`() {
+        val proj = tempDir.resolve("commented-dep")
+        writeProject(proj, "mappings loom.officialMojangMappings()", emptyMap())
+        val bg = proj.resolve("build.gradle")
+        bg.writeText(
+            bg.readText().replace(
+                "dependencies {",
+                "dependencies {\n    //modApi \"me.shedaniel.cloth:cloth-config-fabric:\${project.cloth_version}\"\n    modImplementation \"com.terraformersmc:modmenu:\${project.modmenu_version}\""
+            )
+        )
+        val gp = proj.resolve("gradle.properties")
+        gp.writeText(gp.readText() + "cloth_version=15.0.140\nmodmenu_version=11.0.3\n")
+        val lockDir = tempDir.resolve("commented-dep-lock").also { Files.createDirectories(it) }
+        fun writeNonEmptyJar(path: Path, entryName: String, content: String): Path {
+            java.util.jar.JarOutputStream(Files.newOutputStream(path)).use { jos ->
+                jos.putNextEntry(java.util.jar.JarEntry(entryName))
+                jos.write(content.toByteArray())
+                jos.closeEntry()
+            }
+            return path
+        }
+        val srcJar = writeNonEmptyJar(lockDir.resolve("source.jar"), "META-INF/MANIFEST.MF", "Manifest-Version: 1.0\nRole: source\n")
+        val tgtJar = writeNonEmptyJar(lockDir.resolve("target.jar"), "META-INF/MANIFEST.MF", "Manifest-Version: 1.0\nRole: target\n")
+        fun sha256Hex(p: Path): String {
+            val md = java.security.MessageDigest.getInstance("SHA-256")
+            return java.util.HexFormat.of().formatHex(md.digest(Files.readAllBytes(p)))
+        }
+        val lockFile = lockDir.resolve("sdk-lock.json")
+        lockFile.writeText(
+            """
+            {
+              "schema": "modporter.sdk-pair.v1",
+              "route": "fabric-1.21.1-to-fabric-26.1.2",
+              "source": {"path": "source.jar", "sha256": "${sha256Hex(srcJar)}"},
+              "target": {"path": "target.jar", "sha256": "${sha256Hex(tgtJar)}"},
+              "sourceClasspath": [],
+              "targetClasspath": []
+            }
+            """.trimIndent()
+        )
+        val route = com.modporter.routes.MigrationRoutes.get("fabric-1.21.1-to-fabric-26.1.2")!!
+        val migCtx = com.modporter.routes.MigrationContext(
+            route = route,
+            source = com.modporter.platforms.PlatformProfiles.get(route.source),
+            target = com.modporter.platforms.PlatformProfiles.get(route.target),
+        )
+        val res = Fabric2612GradleAndResourcePass(Fabric2612SdkContext(com.modporter.registry.SdkPair.resolve(lockFile, migCtx)!!)).apply(proj)
+        assertFalse(res.refusals.any { it.reason.contains("cloth_version") }, res.refusals.toString())
+        assertTrue(res.refusals.any { it.reason.contains("modmenu_version") }, res.refusals.toString())
+    }
+
+    @Test
+    fun `tiny v2 and proguard join resolves unambiguous members and fails closed on same-arity ambiguity`() {
+        val dir = tempDir.resolve("tiny-join").also { Files.createDirectories(it) }
+        fun writeTinyJar(path: Path, tinyContent: String): Path {
+            java.util.jar.JarOutputStream(Files.newOutputStream(path)).use { jos ->
+                jos.putNextEntry(java.util.jar.JarEntry("mappings/mappings.tiny"))
+                jos.write(tinyContent.toByteArray())
+                jos.closeEntry()
+            }
+            return path
+        }
+        val interJar = writeTinyJar(
+            dir.resolve("intermediary-1.21.1.jar"),
+            """
+            tiny	2	0	official	intermediary
+            c	aaa	net/minecraft/class_1
+            	f	I	f1	field_1
+            	m	(I)V	m1	method_1
+            	m	(I)V	m2	method_2
+            	m	(Ljava/lang/String;)V	m3	method_3
+            """.trimIndent() + "\n"
+        )
+        val yarnJar = writeTinyJar(
+            dir.resolve("yarn-1.21.1.jar"),
+            """
+            tiny	2	0	intermediary	named
+            c	net/minecraft/class_1	net/minecraft/foo/YarnWidget
+            	f	I	field_1	YARN_CONST
+            	m	(I)V	method_1	codec
+            	m	(I)V	method_2	ambig
+            	m	(Ljava/lang/String;)V	method_3	ambig
+            """.trimIndent() + "\n"
+        )
+        val mojTxt = dir.resolve("mojang-client-mappings-1.21.1.txt")
+        mojTxt.writeText(
+            """
+            net.minecraft.bar.OfficialWidget -> aaa:
+                int OFFICIAL_CONST -> f1
+                1:1:void persistent(int) -> m1
+                2:2:void ambig(int) -> m2
+                3:3:void renamedAmbig(java.lang.String) -> m3
+            """.trimIndent() + "\n"
+        )
+        val m = Fabric2612Mappings.loadFromFiles(interJar, yarnJar, mojTxt)
+        assertTrue(m.isLoaded)
+        assertEquals("net.minecraft.bar.OfficialWidget", m.yarnToOfficialClass["net.minecraft.foo.YarnWidget"])
+        assertEquals("OFFICIAL_CONST", m.lookupField("net.minecraft.foo.YarnWidget", "YARN_CONST") { emptyList() })
+        assertEquals("persistent", m.lookupMethod("net.minecraft.foo.YarnWidget", "codec", 1) { emptyList() })
+        // Same-arity overload conflict (one keeps "ambig", one renames to "renamedAmbig") MUST fail closed!
+        assertEquals(null, m.lookupMethod("net.minecraft.foo.YarnWidget", "ambig", 1) { emptyList() })
+        // Exact descriptor lookup still resolves unambiguously
+        assertEquals("renamedAmbig", m.lookupMethodExact("net/minecraft/foo/YarnWidget", "ambig", "(Ljava/lang/String;)V"))
+    }
 }

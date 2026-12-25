@@ -1,0 +1,385 @@
+package com.modporter.rules.fabric1211to2612
+
+import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.Path
+import java.util.jar.JarFile
+import kotlin.io.path.isRegularFile
+import kotlin.io.path.readText
+
+/**
+ * Shared, exact Tiny v2 (Intermediary + Yarn 1.21.1) <-> Mojang ProGuard 1.21.1 mapping join,
+ * plus verified Official 1.21.1 -> unobfuscated Fabric 26.1.2 class/package renames.
+ *
+ * All member lookups fail closed on ambiguity: `(owner, yarnName, arity)` only returns a target
+ * when every matching overload maps to the exact same official member name.
+ */
+internal class Fabric2612Mappings(
+    val yarnToOfficialClass: Map<String, String>,
+    val yarnToOfficialClassInternal: Map<String, String>,
+    val yarnToOfficialFieldByOwner: Map<Pair<String, String>, String>,
+    val yarnToOfficialFieldByOwnerDesc: Map<Triple<String, String, String>, String>,
+    val yarnToOfficialMethodByOwnerArity: Map<Triple<String, String, Int>, String>,
+    val yarnToOfficialMethodByOwnerDesc: Map<Triple<String, String, String>, String>,
+) {
+    val isLoaded: Boolean get() = yarnToOfficialClass.isNotEmpty()
+
+    fun lookupField(
+        ownerFqn: String,
+        yarnFieldName: String,
+        parentsOf: (String) -> Iterable<String>,
+    ): String? {
+        val visited = mutableSetOf<String>()
+        val queue = ArrayDeque<String>()
+        queue.add(ownerFqn.replace('$', '.'))
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            if (!visited.add(cur)) continue
+            val hit = yarnToOfficialFieldByOwner[cur to yarnFieldName]
+            if (hit == AMBIGUOUS) return null
+            if (hit != null) return hit
+            for (parent in parentsOf(cur)) queue.add(parent.replace('$', '.'))
+        }
+        return null
+    }
+
+    fun lookupMethod(
+        ownerFqn: String,
+        yarnMethodName: String,
+        arity: Int,
+        parentsOf: (String) -> Iterable<String>,
+    ): String? {
+        val visited = mutableSetOf<String>()
+        val queue = ArrayDeque<String>()
+        queue.add(ownerFqn.replace('$', '.'))
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            if (!visited.add(cur)) continue
+            val hit = yarnToOfficialMethodByOwnerArity[Triple(cur, yarnMethodName, arity)]
+            if (hit == AMBIGUOUS) return null
+            if (hit != null) return hit
+            for (parent in parentsOf(cur)) queue.add(parent.replace('$', '.'))
+        }
+        return null
+    }
+
+    fun lookupFieldExact(yarnOwnerInternal: String, yarnFieldName: String, yarnDesc: String): String? =
+        yarnToOfficialFieldByOwnerDesc[Triple(yarnOwnerInternal, yarnFieldName, yarnDesc)]
+
+    fun lookupMethodExact(yarnOwnerInternal: String, yarnMethodName: String, yarnDesc: String): String? =
+        yarnToOfficialMethodByOwnerDesc[Triple(yarnOwnerInternal, yarnMethodName, yarnDesc)]
+
+    fun remapInternalDescriptor(desc: String, mapInternal: (String) -> String): String =
+        DESC_TYPE_RX.replace(desc) { m -> "L${mapInternal(m.groupValues[1])};" }
+
+    companion object {
+        private const val AMBIGUOUS = "\u0000AMBIGUOUS"
+        private val DESC_TYPE_RX = Regex("""L([^;]+);""")
+
+        /** Official 1.21.1 -> unobfuscated Fabric 26.1.2 dotted class renames (single source of truth). */
+        val OFFICIAL_1211_TO_2612_CLASSES: Map<String, String> = linkedMapOf(
+            "net.minecraft.resources.ResourceLocation" to "net.minecraft.resources.Identifier",
+            "net.minecraft.client.gui.GuiGraphics" to "net.minecraft.client.gui.GuiGraphicsExtractor",
+            "com.mojang.blaze3d.vertex.PoseStack" to "org.joml.Matrix3x2fStack",
+            "net.minecraft.world.level.GameRules" to "net.minecraft.world.level.gamerules.GameRules",
+            "net.minecraft.server.level.progress.ChunkProgressListenerFactory" to "net.minecraft.server.level.progress.LevelLoadListener",
+            "net.fabricmc.fabric.api.client.rendering.v1.AtlasSourceTypeRegistry" to "net.fabricmc.fabric.api.client.rendering.v1.SpriteSourceRegistry",
+            "net.fabricmc.fabric.api.itemgroup.v1.ItemGroupEvents" to "net.fabricmc.fabric.api.creativetab.v1.CreativeModeTabEvents",
+            "net.fabricmc.fabric.api.itemgroup.v1.FabricItemGroup" to "net.fabricmc.fabric.api.creativetab.v1.FabricCreativeModeTab",
+            "net.fabricmc.fabric.api.itemgroup.v1.FabricItemGroupEntries" to "net.fabricmc.fabric.api.creativetab.v1.FabricCreativeModeTabOutput",
+        )
+
+        val OFFICIAL_1211_TO_2612_INTERNAL: Map<String, String> = OFFICIAL_1211_TO_2612_CLASSES.entries.associate { (k, v) ->
+            k.replace('.', '/') to v.replace('.', '/')
+        }
+
+        val EMPTY = Fabric2612Mappings(emptyMap(), emptyMap(), emptyMap(), emptyMap(), emptyMap(), emptyMap())
+
+        fun load(sdk: Fabric2612SdkContext): Fabric2612Mappings {
+            val pair = sdk.sdkPair ?: return EMPTY
+            val interJar = pair.sourceClasspath.firstOrNull { it.fileName.toString().startsWith("intermediary-1.21.1") }
+            val yarnJar = pair.sourceClasspath.firstOrNull { it.fileName.toString().startsWith("yarn-1.21.1") }
+            val mojangTxt = pair.sourceClasspath.mapNotNull { it.parent }.distinct()
+                .map { it.resolve("mojang-client-mappings-1.21.1.txt") }
+                .firstOrNull { it.isRegularFile() }
+            if (interJar == null || yarnJar == null || mojangTxt == null) return EMPTY
+            return loadFromFiles(interJar, yarnJar, mojangTxt)
+        }
+
+        fun loadFromFiles(interJar: Path, yarnJar: Path, mojangTxt: Path): Fabric2612Mappings {
+            // 1. Intermediary Tiny v2: obf -> intermediary (for classes, fields, methods)
+            val interToObfClass = mutableMapOf<String, String>()
+            val obfToInterClass = mutableMapOf<String, String>()
+            val interFieldToObf = mutableMapOf<Triple<String, String, String>, Pair<String, String>>() // (interOwner, interName, obfDesc?) -> (obfOwner, obfName)
+            val interMethodToObf = mutableMapOf<Triple<String, String, String>, Pair<String, String>>() // (interOwner, interName, interDesc) -> (obfOwner, obfName)
+            val obfFieldToInter = mutableMapOf<Triple<String, String, String>, String>() // (obfOwner, obfName, obfDesc) -> interName
+            val obfMethodToInter = mutableMapOf<Triple<String, String, String>, String>() // (obfOwner, obfName, obfDesc) -> interName
+
+            JarFile(interJar.toFile()).use { jf ->
+                val text = jf.getInputStream(jf.getJarEntry("mappings/mappings.tiny")).bufferedReader(UTF_8).use { it.readText() }
+                var curObfClass: String? = null
+                var curInterClass: String? = null
+                val interFieldsPending = mutableListOf<Pair<String, Triple<String, String, String>>>() // interOwner, (obfDesc, obfName, interName)
+                val interMethodsPending = mutableListOf<Pair<String, Triple<String, String, String>>>()
+                for (line in text.lineSequence()) {
+                    if (line.startsWith("c\t")) {
+                        val parts = line.split('\t')
+                        if (parts.size >= 3) {
+                            curObfClass = parts[1]
+                            curInterClass = parts[2]
+                            interToObfClass[curInterClass] = curObfClass
+                            obfToInterClass[curObfClass] = curInterClass
+                        }
+                    } else if (curObfClass != null && curInterClass != null) {
+                        if (line.startsWith("\tf\t")) {
+                            val parts = line.split('\t')
+                            if (parts.size >= 5 && parts[4].isNotEmpty()) {
+                                obfFieldToInter[Triple(curObfClass, parts[3], parts[2])] = parts[4]
+                                interFieldsPending.add(curInterClass to Triple(parts[2], parts[3], parts[4]))
+                            }
+                        } else if (line.startsWith("\tm\t")) {
+                            val parts = line.split('\t')
+                            if (parts.size >= 5 && parts[4].isNotEmpty()) {
+                                obfMethodToInter[Triple(curObfClass, parts[3], parts[2])] = parts[4]
+                                interMethodsPending.add(curInterClass to Triple(parts[2], parts[3], parts[4]))
+                            }
+                        }
+                    } else if (line.startsWith("CLASS\t")) {
+                        val parts = line.split('\t')
+                        if (parts.size >= 3 && parts[2].isNotEmpty()) {
+                            interToObfClass[parts[2]] = parts[1]
+                            obfToInterClass[parts[1]] = parts[2]
+                        }
+                    } else if (line.startsWith("FIELD\t")) {
+                        val parts = line.split('\t')
+                        if (parts.size >= 5 && parts[4].isNotEmpty()) {
+                            val obfCls = parts[1]
+                            val interCls = obfToInterClass[obfCls]
+                            obfFieldToInter[Triple(obfCls, parts[3], parts[2])] = parts[4]
+                            if (interCls != null) {
+                                interFieldsPending.add(interCls to Triple(parts[2], parts[3], parts[4]))
+                            }
+                        }
+                    } else if (line.startsWith("METHOD\t")) {
+                        val parts = line.split('\t')
+                        if (parts.size >= 5 && parts[4].isNotEmpty()) {
+                            val obfCls = parts[1]
+                            val interCls = obfToInterClass[obfCls]
+                            obfMethodToInter[Triple(obfCls, parts[3], parts[2])] = parts[4]
+                            if (interCls != null) {
+                                interMethodsPending.add(interCls to Triple(parts[2], parts[3], parts[4]))
+                            }
+                        }
+                    }
+                }
+                fun obfDescToInter(desc: String): String = DESC_TYPE_RX.replace(desc) { m ->
+                    "L${obfToInterClass[m.groupValues[1]] ?: m.groupValues[1]};"
+                }
+                for ((interOwner, entry) in interFieldsPending) {
+                    val (obfDesc, obfName, interName) = entry
+                    val interDesc = obfDescToInter(obfDesc)
+                    interFieldToObf[Triple(interOwner, interName, interDesc)] = obfDesc to obfName
+                }
+                for ((interOwner, entry) in interMethodsPending) {
+                    val (obfDesc, obfName, interName) = entry
+                    val interDesc = obfDescToInter(obfDesc)
+                    interMethodToObf[Triple(interOwner, interName, interDesc)] = obfDesc to obfName
+                }
+            }
+
+            // 2. Mojang ProGuard client mappings: obf -> official
+            val obfToMojClass = mutableMapOf<String, String>()
+            val mojToObfClass = mutableMapOf<String, String>()
+            val mojLines = mojangTxt.readText().lines()
+            for (line in mojLines) {
+                if (line.isEmpty() || line.startsWith("#") || line[0].isWhitespace()) continue
+                val parts = line.split(" -> ")
+                if (parts.size == 2) {
+                    val moj = parts[0].replace('.', '/')
+                    val obf = parts[1].trimEnd(':').replace('.', '/')
+                    obfToMojClass[obf] = moj
+                    mojToObfClass[moj] = obf
+                }
+            }
+            fun mojTypeToObfDesc(raw: String): String {
+                var t = raw.trim()
+                var dims = 0
+                while (t.endsWith("[]")) {
+                    dims++
+                    t = t.removeSuffix("[]").trim()
+                }
+                val base = when (t) {
+                    "boolean" -> "Z"
+                    "byte" -> "B"
+                    "short" -> "S"
+                    "char" -> "C"
+                    "int" -> "I"
+                    "long" -> "J"
+                    "float" -> "F"
+                    "double" -> "D"
+                    "void" -> "V"
+                    else -> {
+                        val internal = t.replace('.', '/')
+                        "L${mojToObfClass[internal] ?: internal};"
+                    }
+                }
+                return "[".repeat(dims) + base
+            }
+
+            val obfFieldToMoj = mutableMapOf<Triple<String, String, String>, String>() // (obfOwner, obfName, obfDesc) -> mojName
+            val obfMethodToMoj = mutableMapOf<Triple<String, String, String>, String>() // (obfOwner, obfName, obfDesc) -> mojName
+            var curObfOwner: String? = null
+            for (line in mojLines) {
+                if (line.isEmpty() || line.startsWith("#")) continue
+                if (!line[0].isWhitespace()) {
+                    val parts = line.split(" -> ")
+                    curObfOwner = if (parts.size == 2) parts[1].trimEnd(':').replace('.', '/') else null
+                    continue
+                }
+                val owner = curObfOwner ?: continue
+                val trimmed = line.trim()
+                val arrow = trimmed.indexOf(" -> ")
+                if (arrow <= 0) continue
+                val obfName = trimmed.substring(arrow + 4).trim()
+                var lhs = trimmed.substring(0, arrow).trim()
+                // Strip optional line-number prefix: e.g. 12:34:ret method(args)
+                lhs = LINE_PREFIX_RX.replace(lhs, "")
+                val paren = lhs.indexOf('(')
+                if (paren >= 0 && lhs.endsWith(')')) {
+                    val retAndName = lhs.substring(0, paren).trim()
+                    val sp = retAndName.lastIndexOf(' ')
+                    if (sp <= 0) continue
+                    val retType = retAndName.substring(0, sp).trim()
+                    val mojName = retAndName.substring(sp + 1).trim()
+                    if (mojName == "<init>" || mojName == "<clinit>") continue
+                    val argsStr = lhs.substring(paren + 1, lhs.length - 1).trim()
+                    val argsDesc = if (argsStr.isEmpty()) "" else argsStr.split(',').joinToString("") { mojTypeToObfDesc(it) }
+                    val obfDesc = "($argsDesc)${mojTypeToObfDesc(retType)}"
+                    obfMethodToMoj[Triple(owner, obfName, obfDesc)] = mojName
+                } else {
+                    val sp = lhs.lastIndexOf(' ')
+                    if (sp <= 0) continue
+                    val fieldType = lhs.substring(0, sp).trim()
+                    val mojName = lhs.substring(sp + 1).trim()
+                    val obfDesc = mojTypeToObfDesc(fieldType)
+                    obfFieldToMoj[Triple(owner, obfName, obfDesc)] = mojName
+                }
+            }
+
+            // 3. Yarn Tiny v2: intermediary -> yarn, then join intermediary -> obf -> moj
+            val yarnToMojInternal = mutableMapOf<String, String>()
+            val yarnToMojDot = mutableMapOf<String, String>()
+            val interToYarnClass = mutableMapOf<String, String>()
+            val yarnFieldEntries = mutableListOf<List<String>>() // interOwner, interDesc, interName, yarnName
+            val yarnMethodEntries = mutableListOf<List<String>>() // interOwner, interDesc, interName, yarnName
+
+            JarFile(yarnJar.toFile()).use { jf ->
+                val text = jf.getInputStream(jf.getJarEntry("mappings/mappings.tiny")).bufferedReader(UTF_8).use { it.readText() }
+                var curInterClass: String? = null
+                for (line in text.lineSequence()) {
+                    if (line.startsWith("c\t")) {
+                        val parts = line.split('\t')
+                        if (parts.size >= 3) {
+                            val ic = parts[1]
+                            curInterClass = ic
+                            val yarn = parts[2]
+                            interToYarnClass[ic] = yarn
+                            val obf = interToObfClass[ic] ?: continue
+                            val moj = obfToMojClass[obf] ?: continue
+                            yarnToMojInternal[yarn] = moj
+                            yarnToMojDot[yarn.replace('/', '.').replace('$', '.')] = moj.replace('/', '.').replace('$', '.')
+                        }
+                    } else {
+                        val ic = curInterClass ?: continue
+                        if (line.startsWith("\tf\t")) {
+                            val parts = line.split('\t')
+                            if (parts.size >= 5 && parts[4].isNotEmpty()) {
+                                yarnFieldEntries.add(listOf(ic, parts[2], parts[3], parts[4]))
+                            }
+                        } else if (line.startsWith("\tm\t")) {
+                            val parts = line.split('\t')
+                            if (parts.size >= 5 && parts[4].isNotEmpty()) {
+                                yarnMethodEntries.add(listOf(ic, parts[2], parts[3], parts[4]))
+                            }
+                        }
+                    }
+                }
+            }
+
+            fun interDescToYarn(desc: String): String = DESC_TYPE_RX.replace(desc) { m ->
+                "L${interToYarnClass[m.groupValues[1]] ?: m.groupValues[1]};"
+            }
+
+            val fieldByOwner = mutableMapOf<Pair<String, String>, String>()
+            val fieldByOwnerDesc = mutableMapOf<Triple<String, String, String>, String>()
+            for ((interOwner, interDesc, interName, yarnName) in yarnFieldEntries) {
+                val yarnOwner = interToYarnClass[interOwner] ?: continue
+                val obfOwner = interToObfClass[interOwner] ?: continue
+                val (obfDesc, obfName) = interFieldToObf[Triple(interOwner, interName, interDesc)] ?: continue
+                val mojName = obfFieldToMoj[Triple(obfOwner, obfName, obfDesc)] ?: continue
+                val yarnDesc = interDescToYarn(interDesc)
+                if (mojName != yarnName) {
+                    fieldByOwnerDesc[Triple(yarnOwner, yarnName, yarnDesc)] = mojName
+                }
+                val ownerDot = yarnOwner.replace('/', '.').replace('$', '.')
+                val key = ownerDot to yarnName
+                val prev = fieldByOwner[key]
+                if (prev == null) fieldByOwner[key] = mojName
+                else if (prev != mojName) fieldByOwner[key] = AMBIGUOUS
+            }
+
+            val methodByOwnerArity = mutableMapOf<Triple<String, String, Int>, String>()
+            val methodByOwnerDesc = mutableMapOf<Triple<String, String, String>, String>()
+            for ((interOwner, interDesc, interName, yarnName) in yarnMethodEntries) {
+                val yarnOwner = interToYarnClass[interOwner] ?: continue
+                val obfOwner = interToObfClass[interOwner] ?: continue
+                val (obfDesc, obfName) = interMethodToObf[Triple(interOwner, interName, interDesc)] ?: continue
+                val mojName = obfMethodToMoj[Triple(obfOwner, obfName, obfDesc)] ?: continue
+                val yarnDesc = interDescToYarn(interDesc)
+                if (mojName != yarnName) {
+                    methodByOwnerDesc[Triple(yarnOwner, yarnName, yarnDesc)] = mojName
+                }
+                val ownerDot = yarnOwner.replace('/', '.').replace('$', '.')
+                val arity = countParams(interDesc)
+                val key = Triple(ownerDot, yarnName, arity)
+                val prev = methodByOwnerArity[key]
+                if (prev == null) methodByOwnerArity[key] = mojName
+                else if (prev != mojName) methodByOwnerArity[key] = AMBIGUOUS
+            }
+
+            return Fabric2612Mappings(
+                yarnToOfficialClass = yarnToMojDot,
+                yarnToOfficialClassInternal = yarnToMojInternal,
+                yarnToOfficialFieldByOwner = fieldByOwner,
+                yarnToOfficialFieldByOwnerDesc = fieldByOwnerDesc,
+                yarnToOfficialMethodByOwnerArity = methodByOwnerArity,
+                yarnToOfficialMethodByOwnerDesc = methodByOwnerDesc,
+            )
+        }
+
+        fun countParams(desc: String): Int {
+            val start = desc.indexOf('(')
+            val end = desc.indexOf(')')
+            if (start < 0 || end <= start) return 0
+            var i = start + 1
+            var count = 0
+            while (i < end) {
+                when (desc[i]) {
+                    '[' -> i++
+                    'L' -> {
+                        val semi = desc.indexOf(';', i)
+                        if (semi < 0) return count
+                        count++
+                        i = semi + 1
+                    }
+                    else -> {
+                        count++
+                        i++
+                    }
+                }
+            }
+            return count
+        }
+
+        private val LINE_PREFIX_RX = Regex("""^(?:\d+:)+""")
+    }
+}
