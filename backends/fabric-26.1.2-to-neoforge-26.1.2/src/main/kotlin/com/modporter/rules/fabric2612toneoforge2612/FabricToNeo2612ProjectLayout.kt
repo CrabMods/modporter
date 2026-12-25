@@ -100,11 +100,11 @@ internal object FabricToNeo2612ProjectLayout {
     }
 
     private fun extractStringList(el: JsonElement?): List<String> = when (el) {
-        is JsonPrimitive -> listOf(el.content)
+        is JsonPrimitive -> if (el.isString) listOf(el.content) else emptyList()
         is JsonArray -> el.mapNotNull { item ->
             when (item) {
-                is JsonPrimitive -> item.content
-                is JsonObject -> item["name"]?.jsonPrimitive?.content
+                is JsonPrimitive -> if (item.isString) item.content else null
+                is JsonObject -> (item["name"] as? JsonPrimitive)?.takeIf { it.isString }?.content
                 else -> null
             }
         }
@@ -198,15 +198,24 @@ internal object FabricToNeo2612ProjectLayout {
                 parseError = parsed.exceptionOrNull()?.message ?: "Invalid fabric.mod.json"
             } else {
                 val obj = parsed.getOrThrow()
-                val id = resolvePropertyTemplate(obj["id"]?.jsonPrimitive?.content.orEmpty(), props)
-                val version = obj["version"]?.jsonPrimitive?.content ?: "1.0.0"
-                val name = resolvePropertyTemplate(obj["name"]?.jsonPrimitive?.content ?: id, props)
-                val description = resolvePropertyTemplate(obj["description"]?.jsonPrimitive?.content.orEmpty(), props)
-                val authors = extractStringList(obj["authors"])
-                val license = resolvePropertyTemplate(
-                    extractStringList(obj["license"]).firstOrNull()?.takeIf { it.isNotBlank() } ?: "All Rights Reserved",
+                val id = resolvePropertyTemplate(
+                    (obj["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty(),
+                    props,
+                ).trim()
+                val version = (obj["version"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim().orEmpty()
+                val name = resolvePropertyTemplate(
+                    (obj["name"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: id,
                     props,
                 )
+                val description = resolvePropertyTemplate(
+                    (obj["description"] as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty(),
+                    props,
+                )
+                val authors = extractStringList(obj["authors"])
+                val license = resolvePropertyTemplate(
+                    extractStringList(obj["license"]).firstOrNull()?.trim().orEmpty(),
+                    props,
+                ).trim()
                 val icon = obj["icon"]?.let { el -> (el as? JsonPrimitive)?.content }
                 val contact = obj["contact"] as? JsonObject
                 val homepage = contact?.get("homepage")?.let { (it as? JsonPrimitive)?.content }

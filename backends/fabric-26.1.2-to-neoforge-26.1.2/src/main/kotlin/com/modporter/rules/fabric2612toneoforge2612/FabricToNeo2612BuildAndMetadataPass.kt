@@ -57,7 +57,47 @@ internal class FabricToNeo2612BuildAndMetadataPass(
         val changes = mutableListOf<Change>()
         val exec = RuleExecution()
 
-        val modId = info.metadata?.id?.takeIf { it.isNotBlank() } ?: state.modId.ifBlank { "mod" }
+        val fmj = info.fabricModJson
+        val meta = info.metadata
+        if (fmj == null || meta == null) {
+            exec.match(
+                FabricToNeo2612RuleIds.METADATA_MODS_TOML,
+                fmj ?: root.resolve("src/main/resources/fabric.mod.json"),
+                1,
+            ).refuse(
+                RefusalCategory.NON_LOSSLESS_FEATURE,
+                info.fabricModJsonParseError
+                    ?: "Missing or malformed fabric.mod.json; refusing build/metadata migration without mutating build files.",
+            )
+            return exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+        }
+
+        val modId = meta.id.trim()
+        var metadataRefused = false
+        if (modId.isBlank()) {
+            exec.match(FabricToNeo2612RuleIds.METADATA_MODS_TOML, fmj, 1).refuse(
+                RefusalCategory.NON_LOSSLESS_FEATURE,
+                "fabric.mod.json omits required non-blank 'id'; refusing without guessing a modId.",
+            )
+            metadataRefused = true
+        }
+        if (meta.version.isBlank()) {
+            exec.match(FabricToNeo2612RuleIds.METADATA_MODS_TOML, fmj, 1).refuse(
+                RefusalCategory.NON_LOSSLESS_FEATURE,
+                "fabric.mod.json omits required non-blank 'version'; refusing without guessing a version default.",
+            )
+            metadataRefused = true
+        }
+        if (meta.license.isBlank()) {
+            exec.match(FabricToNeo2612RuleIds.METADATA_MODS_TOML, fmj, 1).refuse(
+                RefusalCategory.NON_LOSSLESS_FEATURE,
+                "fabric.mod.json omits required non-blank 'license'; refusing without guessing a license default.",
+            )
+            metadataRefused = true
+        }
+        if (metadataRefused) {
+            return exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+        }
 
         // 1. AccessWidener -> META-INF/accesstransformer.cfg (before build.gradle and neoforge.mods.toml)
         var convertedAtRelPath: String? = null
@@ -237,11 +277,7 @@ internal class FabricToNeo2612BuildAndMetadataPass(
         }
 
         // 6. fabric.mod.json -> META-INF/neoforge.mods.toml
-        val fmj = info.fabricModJson
-        val meta = info.metadata
-        if (fmj != null && meta != null) {
-            migrateFabricModJson(fmj, meta, info, convertedAtRelPath, write, changes, exec)
-        }
+        migrateFabricModJson(fmj, meta, info, convertedAtRelPath, write, changes, exec)
 
         // 7. *.mixins.json -> compatibilityLevel JAVA_25 & strip legacy refmap
         for (decl in info.mixinDeclarations) {
@@ -453,7 +489,15 @@ internal class FabricToNeo2612BuildAndMetadataPass(
     }
 
     private fun migrateSettingsGradle(orig: String, isKts: Boolean): String {
-        if (orig.contains("maven.neoforged.net")) return orig
+        var result = orig
+        // Remove Fabric Loom-only resolutionStrategy blocks referencing loom_version/fabric-loom
+        if (result.contains("resolutionStrategy") && (result.contains("fabric-loom") || result.contains("loom_version"))) {
+            val withoutRes = removeBalancedBlock(result, "resolutionStrategy")
+            if (withoutRes != result) {
+                result = withoutRes
+            }
+        }
+        if (result.contains("maven.neoforged.net")) return result
         val repoSnippet = if (isKts) {
             """        maven {
             name = "NeoForged"
@@ -466,9 +510,9 @@ internal class FabricToNeo2612BuildAndMetadataPass(
         }"""
         }
         val pmRepoRx = Regex("""(pluginManagement\s*\{[\s\S]*?repositories\s*\{)""")
-        val pmMatch = pmRepoRx.find(orig)
+        val pmMatch = pmRepoRx.find(result)
         if (pmMatch != null) {
-            return orig.replaceRange(pmMatch.range, "${pmMatch.groupValues[1]}\n$repoSnippet")
+            return result.replaceRange(pmMatch.range, "${pmMatch.groupValues[1]}\n$repoSnippet")
         }
         return """pluginManagement {
     repositories {
@@ -478,7 +522,7 @@ $repoSnippet
     }
 }
 
-$orig"""
+$result"""
     }
 
     private fun migrateBuildGradle(
@@ -494,8 +538,9 @@ $orig"""
     ): String {
         var updated = orig
 
-        // 1. Replace Fabric Loom plugin with ModDevGradle 2.0.148 (horizontal whitespace only so trailing newline is preserved!)
-        val loomPluginRx = Regex("""id[ \t]*\(?[ \t]*(['"])(?:net\.fabricmc\.fabric-loom(?:-remap)?|fabric-loom)\1[ \t]*\)?[ \t]*version[ \t]*\(?[ \t]*(['"])[^'"\r\n]+\2[ \t]*\)?""")
+        // 1. Replace Fabric Loom plugin (with or without explicit version, e.g. when supplied by settings.gradle resolutionStrategy)
+        //    with ModDevGradle 2.0.148 (horizontal whitespace only so trailing newline is preserved!)
+        val loomPluginRx = Regex("""\bid[ \t]*\(?[ \t]*(['"])(?:net\.fabricmc\.fabric-loom(?:-remap)?|fabric-loom)\1[ \t]*\)?(?:[ \t]*version[ \t]*\(?[ \t]*(['"])[^'"\r\n]+\2[ \t]*\)?)?""")
         if (loomPluginRx.containsMatchIn(updated)) {
             val before = loomPluginRx.find(updated)!!.value
             val rep = if (isKts) {
@@ -522,13 +567,18 @@ $orig"""
             changes.add(Change(file, 1, "Remove Fabric fabricApi { ... } block", "fabricApi { ... }", "(removed)", Confidence.HIGH, FabricToNeo2612RuleIds.BUILD_GRADLE_SCRIPT))
         }
 
-        // 3. Remove Fabric-only dependency lines and check for unported Fabric mod dependencies
+        // 3. Remove Fabric-only dependency lines, Fabric-only processResources property references, and check for unported Fabric mod dependencies
         val outLines = mutableListOf<String>()
         var removedDep = false
+        var cleanedFabricPropRefs = false
         for ((idx, line) in updated.split(Regex("""\r?\n""")).withIndex()) {
             val trimmed = line.trim()
             if (isFabricCoreDepLine(trimmed)) {
                 removedDep = true
+                continue
+            }
+            if (FABRIC_INPUT_PROP_LINE_RX.matches(line)) {
+                cleanedFabricPropRefs = true
                 continue
             }
             if (isUnportedFabricModDepLine(trimmed)) {
@@ -550,6 +600,15 @@ $orig"""
             outLines.add(rewritten)
         }
         updated = outLines.joinToString("\n")
+        val afterExpandCleanup = stripRemovedFabricExpandEntries(updated)
+        if (afterExpandCleanup != updated) {
+            updated = afterExpandCleanup
+            cleanedFabricPropRefs = true
+        }
+        if (cleanedFabricPropRefs) {
+            exec.match(FabricToNeo2612RuleIds.BUILD_GRADLE_SCRIPT, file, 1).accept()
+            changes.add(Change(file, 1, "Remove references to retired Fabric Gradle properties from processResources", "project.loader_version / fabric_api_version", "(removed)", Confidence.HIGH, FabricToNeo2612RuleIds.BUILD_GRADLE_SCRIPT))
+        }
         if (removedDep) {
             exec.match(FabricToNeo2612RuleIds.BUILD_GRADLE_SCRIPT, file, 1).accept()
             changes.add(Change(file, 1, "Remove Fabric Loom minecraft/fabric-loader/fabric-api dependency declarations", "fabric dependencies", "(supplied by neoForge block)", Confidence.HIGH, FabricToNeo2612RuleIds.BUILD_GRADLE_SCRIPT))
@@ -784,6 +843,29 @@ java.toolchain.languageVersion = JavaLanguageVersion.of($TARGET_JAVA)
             "fabric_version",
             "fabric_api_version",
         )
+
+        private val REMOVED_PROP_ALT = REMOVED_FABRIC_PROPS.joinToString("|") { Regex.escape(it) }
+        private val FABRIC_INPUT_PROP_LINE_RX = Regex(
+            """^\s*inputs\.property\s*\(?.*\b(?:$REMOVED_PROP_ALT)\b.*$"""
+        )
+        private val FABRIC_PROP_REF_PAT =
+            """(?:project\.(?:property|findProperty)\s*\(\s*['"](?:$REMOVED_PROP_ALT)['"]\s*\)|(?:project\.)?(?:$REMOVED_PROP_ALT)\b)"""
+        private val FABRIC_EXPAND_SOLO_RX = Regex(
+            """(?m)^[ \t]*expand[ \t]*\(?(?:mapOf\s*\()?[ \t]*['"][A-Za-z0-9_.-]+['"][ \t]*(?::|to)[ \t]*$FABRIC_PROP_REF_PAT[ \t]*\)?\)?[ \t]*\r?\n?"""
+        )
+        private val FABRIC_EXPAND_LEADING_ENTRY_RX = Regex(
+            """['"][A-Za-z0-9_.-]+['"][ \t]*(?::|to)[ \t]*$FABRIC_PROP_REF_PAT[ \t]*,\s*"""
+        )
+        private val FABRIC_EXPAND_TRAILING_ENTRY_RX = Regex(
+            """,\s*['"][A-Za-z0-9_.-]+['"][ \t]*(?::|to)[ \t]*$FABRIC_PROP_REF_PAT"""
+        )
+
+        private fun stripRemovedFabricExpandEntries(text: String): String {
+            var current = FABRIC_EXPAND_SOLO_RX.replace(text, "")
+            current = FABRIC_EXPAND_LEADING_ENTRY_RX.replace(current, "")
+            current = FABRIC_EXPAND_TRAILING_ENTRY_RX.replace(current, "")
+            return current
+        }
 
         private val FABRIC_ONLY_MOD_COORDS = listOf(
             "com.terraformersmc:modmenu:",

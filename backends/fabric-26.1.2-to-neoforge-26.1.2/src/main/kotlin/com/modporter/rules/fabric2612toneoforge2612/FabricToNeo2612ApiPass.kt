@@ -97,9 +97,23 @@ internal class FabricToNeo2612ApiPass(
         val changes = mutableListOf<Change>()
         val exec = RuleExecution()
 
-        val modId = info.metadata?.id?.takeIf { it.isNotBlank() } ?: "mod"
+        val fmj = info.fabricModJson
+        val meta = info.metadata
+        val modId = meta?.id?.trim().orEmpty()
+        if (fmj == null || meta == null || modId.isBlank()) {
+            exec.match(
+                FabricToNeo2612RuleIds.ENTRYPOINT_INTERFACE,
+                fmj ?: root.resolve("src/main/resources/fabric.mod.json"),
+                1,
+            ).refuse(
+                RefusalCategory.NON_LOSSLESS_FEATURE,
+                info.fabricModJsonParseError
+                    ?: "fabric.mod.json is missing or omits required non-blank 'id'; refusing without guessing a modId.",
+            )
+            return exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+        }
         state.modId = modId
-        state.basePackage = deriveBasePackage(info)
+        state.basePackage = deriveBasePackage(info, modId)
         val bridgePkg = "${state.basePackage}.modporter_neoforge"
 
         val parserCfg = ParserConfiguration()
@@ -397,7 +411,12 @@ internal class FabricToNeo2612ApiPass(
                                     rewriteErr,
                                 )
                             } else {
-                                val after = "$bridgePkg.ModporterNeoForgeRuntime.modifyCreativeTab($tabKeyExpr, ($paramName) -> $bodyNode)"
+                                val bodyStr = when (bodyNode) {
+                                    is BlockStmt -> bodyNode.toString()
+                                    is ExpressionStmt -> bodyNode.expression.toString()
+                                    else -> "{ $bodyNode }"
+                                }
+                                val after = "$bridgePkg.ModporterNeoForgeRuntime.modifyCreativeTab($tabKeyExpr, ($paramName) -> $bodyStr)"
                                 call.replace(parseExpr(after))
                                 state.needsRuntimeBridge = true
                                 state.needsCreativeTabBridge = true
@@ -1218,6 +1237,105 @@ internal class FabricToNeo2612ApiPass(
                 }
                 else -> false
             }
+            "net.fabricmc.fabric.api.event.player.AttackBlockCallback" -> when (eventField) {
+                "EVENT" -> {
+                    val invokeExpr = when {
+                        callback is LambdaExpr && callback.parameters.size == 5 -> {
+                            val (p, w, h, pos, dir) = callback.parameters.map { it.nameAsString }
+                            val bodyCode = when (val b = callback.body) {
+                                is BlockStmt -> b.statements.joinToString(" ") { it.toString() }
+                                is ExpressionStmt -> "return ${b.expression};"
+                                else -> "return $b;"
+                            }
+                            "((java.util.function.Supplier<net.minecraft.world.InteractionResult>) () -> { var $p = _mpEv.getEntity(); var $w = _mpEv.getLevel(); var $h = _mpEv.getHand(); var $pos = _mpEv.getPos(); var $dir = _mpEv.getFace(); $bodyCode }).get()"
+                        }
+                        callback is MethodReferenceExpr && callback.identifier != "new" -> {
+                            "${callback.scope}.${callback.identifier}(_mpEv.getEntity(), _mpEv.getLevel(), _mpEv.getHand(), _mpEv.getPos(), _mpEv.getFace())"
+                        }
+                        else -> {
+                            exec.match(FabricToNeo2612RuleIds.API_INTERACT_EVENTS, file, line).refuse(
+                                RefusalCategory.NON_LOSSLESS_FEATURE,
+                                "AttackBlockCallback.EVENT requires an inline 5-parameter lambda or method reference.",
+                            )
+                            return true
+                        }
+                    }
+                    val after = "NeoForge.EVENT_BUS.addListener((PlayerInteractEvent.LeftClickBlock _mpEv) -> { net.minecraft.world.InteractionResult _mpRes = $invokeExpr; if (_mpRes != net.minecraft.world.InteractionResult.PASS) { _mpEv.setCanceled(true); } })"
+                    call.replace(parseExpr(after))
+                    neededImports.add("net.neoforged.neoforge.common.NeoForge")
+                    neededImports.add("net.neoforged.neoforge.event.entity.player.PlayerInteractEvent")
+                    removableFabricImports.add(ownerFqn)
+                    recordEdit(FabricToNeo2612RuleIds.API_INTERACT_EVENTS, line, "AttackBlockCallback.EVENT -> PlayerInteractEvent.LeftClickBlock", before, after, Confidence.HIGH)
+                    true
+                }
+                else -> false
+            }
+            "net.fabricmc.fabric.api.event.player.UseBlockCallback" -> when (eventField) {
+                "EVENT" -> {
+                    val invokeExpr = when {
+                        callback is LambdaExpr && callback.parameters.size == 4 -> {
+                            val (p, w, h, hit) = callback.parameters.map { it.nameAsString }
+                            val bodyCode = when (val b = callback.body) {
+                                is BlockStmt -> b.statements.joinToString(" ") { it.toString() }
+                                is ExpressionStmt -> "return ${b.expression};"
+                                else -> "return $b;"
+                            }
+                            "((java.util.function.Supplier<net.minecraft.world.InteractionResult>) () -> { var $p = _mpEv.getEntity(); var $w = _mpEv.getLevel(); var $h = _mpEv.getHand(); var $hit = _mpEv.getHitVec(); $bodyCode }).get()"
+                        }
+                        callback is MethodReferenceExpr && callback.identifier != "new" -> {
+                            "${callback.scope}.${callback.identifier}(_mpEv.getEntity(), _mpEv.getLevel(), _mpEv.getHand(), _mpEv.getHitVec())"
+                        }
+                        else -> {
+                            exec.match(FabricToNeo2612RuleIds.API_INTERACT_EVENTS, file, line).refuse(
+                                RefusalCategory.NON_LOSSLESS_FEATURE,
+                                "UseBlockCallback.EVENT requires an inline 4-parameter lambda or method reference.",
+                            )
+                            return true
+                        }
+                    }
+                    val after = "NeoForge.EVENT_BUS.addListener((PlayerInteractEvent.RightClickBlock _mpEv) -> { net.minecraft.world.InteractionResult _mpRes = $invokeExpr; if (_mpRes != net.minecraft.world.InteractionResult.PASS) { _mpEv.setCanceled(true); _mpEv.setCancellationResult(_mpRes); } })"
+                    call.replace(parseExpr(after))
+                    neededImports.add("net.neoforged.neoforge.common.NeoForge")
+                    neededImports.add("net.neoforged.neoforge.event.entity.player.PlayerInteractEvent")
+                    removableFabricImports.add(ownerFqn)
+                    recordEdit(FabricToNeo2612RuleIds.API_INTERACT_EVENTS, line, "UseBlockCallback.EVENT -> PlayerInteractEvent.RightClickBlock", before, after, Confidence.HIGH)
+                    true
+                }
+                else -> false
+            }
+            "net.fabricmc.fabric.api.event.player.UseItemCallback" -> when (eventField) {
+                "EVENT" -> {
+                    val invokeExpr = when {
+                        callback is LambdaExpr && callback.parameters.size == 3 -> {
+                            val (p, w, h) = callback.parameters.map { it.nameAsString }
+                            val bodyCode = when (val b = callback.body) {
+                                is BlockStmt -> b.statements.joinToString(" ") { it.toString() }
+                                is ExpressionStmt -> "return ${b.expression};"
+                                else -> "return $b;"
+                            }
+                            "((java.util.function.Supplier<net.minecraft.world.InteractionResult>) () -> { var $p = _mpEv.getEntity(); var $w = _mpEv.getLevel(); var $h = _mpEv.getHand(); $bodyCode }).get()"
+                        }
+                        callback is MethodReferenceExpr && callback.identifier != "new" -> {
+                            "${callback.scope}.${callback.identifier}(_mpEv.getEntity(), _mpEv.getLevel(), _mpEv.getHand())"
+                        }
+                        else -> {
+                            exec.match(FabricToNeo2612RuleIds.API_INTERACT_EVENTS, file, line).refuse(
+                                RefusalCategory.NON_LOSSLESS_FEATURE,
+                                "UseItemCallback.EVENT requires an inline 3-parameter lambda or method reference.",
+                            )
+                            return true
+                        }
+                    }
+                    val after = "NeoForge.EVENT_BUS.addListener((PlayerInteractEvent.RightClickItem _mpEv) -> { net.minecraft.world.InteractionResult _mpRes = $invokeExpr; if (_mpRes != net.minecraft.world.InteractionResult.PASS) { _mpEv.setCanceled(true); _mpEv.setCancellationResult(_mpRes); } })"
+                    call.replace(parseExpr(after))
+                    neededImports.add("net.neoforged.neoforge.common.NeoForge")
+                    neededImports.add("net.neoforged.neoforge.event.entity.player.PlayerInteractEvent")
+                    removableFabricImports.add(ownerFqn)
+                    recordEdit(FabricToNeo2612RuleIds.API_INTERACT_EVENTS, line, "UseItemCallback.EVENT -> PlayerInteractEvent.RightClickItem", before, after, Confidence.HIGH)
+                    true
+                }
+                else -> false
+            }
             "net.fabricmc.fabric.api.loot.v3.LootTableEvents" -> when (eventField) {
                 "REPLACE" -> migrateLootTableReplace(
                     call = call,
@@ -1918,6 +2036,9 @@ internal class FabricToNeo2612ApiPass(
             "net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents",
             "net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents",
             "net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents",
+            "net.fabricmc.fabric.api.event.player.AttackBlockCallback",
+            "net.fabricmc.fabric.api.event.player.UseBlockCallback",
+            "net.fabricmc.fabric.api.event.player.UseItemCallback",
             "net.fabricmc.fabric.api.loot.v3.LootTableEvents",
             "net.fabricmc.fabric.api.loot.v3.LootTableSource",
             "net.fabricmc.fabric.api.client.rendering.v1.EntityRendererRegistry",
@@ -1930,7 +2051,8 @@ internal class FabricToNeo2612ApiPass(
             "net.minecraft.core.registries.BuiltInRegistries",
         )
 
-        fun deriveBasePackage(info: FabricToNeo2612ProjectLayout.ProjectInfo): String {
+        fun deriveBasePackage(info: FabricToNeo2612ProjectLayout.ProjectInfo, modId: String): String {
+            require(modId.isNotBlank()) { "modId must be non-blank" }
             val epCandidates = info.metadata?.entrypoints.orEmpty().values.flatten()
                 .map { it.value.substringBefore("::") }
                 .filter { it.contains('.') }
@@ -1942,7 +2064,7 @@ internal class FabricToNeo2612ApiPass(
             if (!mavenGroup.isNullOrBlank() && mavenGroup.matches(Regex("[a-zA-Z_][a-zA-Z0-9_.]*"))) {
                 return mavenGroup
             }
-            val cleanId = (info.metadata?.id ?: "mod").lowercase().replace(Regex("[^a-z0-9_]"), "_")
+            val cleanId = modId.lowercase().replace(Regex("[^a-z0-9_]"), "_")
             return "com.modporter.ported.$cleanId"
         }
     }

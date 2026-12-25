@@ -91,7 +91,7 @@ internal class FabricToNeo2612EntrypointAndBridgePass(
             }
         }
 
-        val basePkg = state.basePackage.ifBlank { FabricToNeo2612ApiPass.deriveBasePackage(info) }
+        val basePkg = state.basePackage.ifBlank { FabricToNeo2612ApiPass.deriveBasePackage(info, modId) }
         state.basePackage = basePkg
         val bridgePkg = "$basePkg.modporter_neoforge"
         val bridgeDirRel = bridgePkg.replace('.', '/')
@@ -589,9 +589,14 @@ public final class ModporterNeoForgeNetwork {
             sb.appendLine("        @Override")
             sb.appendLine("        public void modify(Holder<Biome> biome, Phase phase, ModifiableBiomeInfo.BiomeInfo.Builder builder) {")
             sb.appendLine("            if (phase != Phase.ADD) return;")
+            sb.appendLine("            java.util.Set<String> seen = new java.util.HashSet<>();")
             sb.appendLine("            for (BiomeSpawnSpec spec : BIOME_SPAWNS) {")
             sb.appendLine("                if (spec.selector().test(biome)) {")
-            sb.appendLine("                    builder.getMobSpawnSettings().addSpawn(spec.category(), spec.weight(), new MobSpawnSettings.SpawnerData(spec.entityType().get(), spec.minGroupSize(), spec.maxGroupSize()));")
+            sb.appendLine("                    EntityType<?> type = spec.entityType().get();")
+            sb.appendLine("                    String dedupKey = EntityType.getKey(type) + \"@\" + spec.weight() + \":\" + spec.minGroupSize() + \"-\" + spec.maxGroupSize();")
+            sb.appendLine("                    if (seen.add(dedupKey)) {")
+            sb.appendLine("                        builder.getMobSpawnSettings().addSpawn(type.getCategory(), spec.weight(), new MobSpawnSettings.SpawnerData(type, spec.minGroupSize(), spec.maxGroupSize()));")
+            sb.appendLine("                    }")
             sb.appendLine("                }")
             sb.appendLine("            }")
             sb.appendLine("        }")

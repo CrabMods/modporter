@@ -590,17 +590,27 @@ class FabricToNeo2612MigrationTest {
                     import net.fabricmc.api.ModInitializer;
                     import net.fabricmc.fabric.api.biome.v1.BiomeModifications;
                     import net.fabricmc.fabric.api.biome.v1.BiomeSelectors;
+                    import net.fabricmc.fabric.api.creativetab.v1.CreativeModeTabEvents;
+                    import net.fabricmc.fabric.api.event.player.AttackBlockCallback;
+                    import net.fabricmc.fabric.api.event.player.UseBlockCallback;
+                    import net.fabricmc.fabric.api.event.player.UseItemCallback;
                     import net.fabricmc.fabric.api.loot.v3.LootTableEvents;
                     import net.fabricmc.fabric.api.object.builder.v1.entity.FabricDefaultAttributeRegistry;
                     import net.minecraft.core.Registry;
                     import net.minecraft.core.registries.BuiltInRegistries;
                     import net.minecraft.resources.Identifier;
+                    import net.minecraft.world.InteractionHand;
+                    import net.minecraft.world.InteractionResult;
                     import net.minecraft.world.entity.EntityType;
                     import net.minecraft.world.entity.MobCategory;
                     import net.minecraft.world.entity.SpawnPlacementTypes;
                     import net.minecraft.world.entity.SpawnPlacements;
+                    import net.minecraft.world.entity.player.Player;
+                    import net.minecraft.world.item.CreativeModeTabs;
                     import net.minecraft.world.item.Item;
+                    import net.minecraft.world.level.Level;
                     import net.minecraft.world.level.levelgen.Heightmap;
+                    import net.minecraft.world.phys.BlockHitResult;
                     public class RichMod implements ModInitializer {
                         public static final Item GEM = registerItem("gem", null);
                         public static final EntityType<?> BIRD = registerEntity("bird", null);
@@ -610,7 +620,14 @@ class FabricToNeo2612MigrationTest {
                         private static <T> EntityType<T> registerEntity(String name, EntityType<T> type) {
                             return Registry.register(BuiltInRegistries.ENTITY_TYPE, Identifier.fromNamespaceAndPath("richmod", name), type);
                         }
+                        private InteractionResult onUseBlock(Player p, Level l, InteractionHand h, BlockHitResult hit) {
+                            return InteractionResult.PASS;
+                        }
                         @Override public void onInitialize() {
+                            CreativeModeTabEvents.modifyOutputEvent(CreativeModeTabs.INGREDIENTS).register(out -> out.accept(GEM));
+                            AttackBlockCallback.EVENT.register((p, w, h, pos, dir) -> InteractionResult.PASS);
+                            UseBlockCallback.EVENT.register(this::onUseBlock);
+                            UseItemCallback.EVENT.register((p, w, h) -> InteractionResult.PASS);
                             LootTableEvents.REPLACE.register(RichLoot::replace);
                             FabricDefaultAttributeRegistry.register(BIRD, null);
                             SpawnPlacements.register(BIRD, SpawnPlacementTypes.ON_GROUND, Heightmap.Types.MOTION_BLOCKING, null);
@@ -661,10 +678,27 @@ class FabricToNeo2612MigrationTest {
         proj.resolve("src/main/resources/fabric.mod.json").writeText(
             proj.resolve("src/main/resources/fabric.mod.json").readText().replace("\"\${mod_version}\"", "\"\${version}\"")
         )
+        proj.resolve("settings.gradle").writeText(
+            """
+                pluginManagement {
+                    repositories {
+                        maven { name = 'Fabric'; url = 'https://maven.fabricmc.net/' }
+                        gradlePluginPortal()
+                    }
+                    resolutionStrategy {
+                        eachPlugin {
+                            if (requested.id.id == 'net.fabricmc.fabric-loom') {
+                                useModule("net.fabricmc:fabric-loom:${'$'}{loom_version}")
+                            }
+                        }
+                    }
+                }
+            """.trimIndent() + "\n"
+        )
         proj.resolve("build.gradle").writeText(
             """
                 plugins {
-                	id 'net.fabricmc.fabric-loom' version "${'$'}{loom_version}"
+                	id 'net.fabricmc.fabric-loom'
                 	id 'maven-publish'
                 }
                 fabricApi {
@@ -675,6 +709,16 @@ class FabricToNeo2612MigrationTest {
                 dependencies {
                 	minecraft "com.mojang:minecraft:${'$'}{project.minecraft_version}"
                 	implementation "net.fabricmc:fabric-loader:${'$'}{project.loader_version}"
+                }
+                processResources {
+                	inputs.property "version", project.version
+                	inputs.property "minecraft_version", project.minecraft_version
+                	inputs.property "loader_version", project.loader_version
+                	filesMatching("fabric.mod.json") {
+                		expand "version": project.version,
+                				"minecraft_version": project.minecraft_version,
+                				"loader_version": project.loader_version
+                	}
                 }
             """.trimIndent() + "\n"
         )
@@ -692,6 +736,12 @@ class FabricToNeo2612MigrationTest {
         assertTrue(modSrc.contains("ModporterNeoForgeRuntime.registerEntityAttributes("))
         assertTrue(modSrc.contains("ModporterNeoForgeRuntime.registerSpawnPlacement("))
         assertTrue(modSrc.contains("ModporterNeoForgeRuntime.addBiomeSpawn("))
+        assertTrue(modSrc.contains("PlayerInteractEvent.LeftClickBlock"))
+        assertTrue(modSrc.contains("PlayerInteractEvent.RightClickBlock"))
+        assertTrue(modSrc.contains("PlayerInteractEvent.RightClickItem"))
+        assertTrue(modSrc.contains("modifyCreativeTab(CreativeModeTabs.INGREDIENTS, (out) -> out.accept(GEM))"))
+        val runtimeBridge = proj.resolve("src/main/java/com/synth/rich/modporter_neoforge/ModporterNeoForgeRuntime.java").readText()
+        assertTrue(runtimeBridge.contains("type.getCategory()"))
 
         val lootSrc = proj.resolve("src/main/java/com/synth/rich/RichLoot.java").readText()
         assertFalse(lootSrc.contains("net.fabricmc."))
@@ -705,12 +755,17 @@ class FabricToNeo2612MigrationTest {
         assertTrue(proj.resolve("src/main/resources/data/richmod/neoforge/biome_modifier/modporter_runtime.json").exists())
         val buildSrc = proj.resolve("build.gradle").readText()
         assertFalse(buildSrc.contains("fabricApi"))
+        assertFalse(buildSrc.contains("loader_version"))
         assertTrue(buildSrc.contains("id 'net.neoforged.moddev' version '2.0.148'\n\tid 'maven-publish'"))
+        assertTrue(buildSrc.contains("filesMatching(\"META-INF/neoforge.mods.toml\")"))
         assertTrue(buildSrc.contains("src/main/generated"))
         val propsSrc = proj.resolve("gradle.properties").readText()
         assertFalse(propsSrc.contains("org.gradle.java.home"))
         val richToml = proj.resolve("src/main/resources/META-INF/neoforge.mods.toml").readText()
         assertTrue(richToml.contains("""version = "1.2.3""""))
+        val richSettings = proj.resolve("settings.gradle").readText()
+        assertTrue(richSettings.contains("maven.neoforged.net/releases"))
+        assertFalse(richSettings.contains("loom_version"))
     }
 
     @Test
@@ -752,6 +807,89 @@ class FabricToNeo2612MigrationTest {
         assertTrue(refusals.any { it.reason.startsWith("[NON_LOSSLESS_FEATURE]") && it.reason.contains("LootTableSource") }, "$refusals")
         assertTrue(refusals.any { it.reason.startsWith("[UNSUPPORTED_LOADER_API]") && it.reason.contains("BiomeModifications.addSpawn") }, "$refusals")
         assertTrue(refusals.any { it.reason.startsWith("[UNSUPPORTED_LOADER_API]") && it.reason.contains("DataGeneratorEntrypoint") }, "$refusals")
+    }
+
+    @Test
+    fun `refuses missing or blank modId, version, or license in fabric_mod_json without mutating build_gradle`() {
+        val sampleJava = mapOf(
+            "com/synth/meta/MetaMod.java" to """
+                package com.synth.meta;
+                import net.fabricmc.api.ModInitializer;
+                public class MetaMod implements ModInitializer {
+                    @Override public void onInitialize() {}
+                }
+            """.trimIndent(),
+        )
+
+        // 1. Missing fabric.mod.json completely
+        val missingFmj = tempDir.resolve("refuse-missing-fmj")
+        writeFabric2612Project(root = missingFmj, modId = "metamod", javaFiles = sampleJava)
+        Files.delete(missingFmj.resolve("src/main/resources/fabric.mod.json"))
+        val origBuildMissingFmj = missingFmj.resolve("build.gradle").readText()
+        val missingFmjRefusals = runPipeline(missingFmj, write = true).flatMap { it.refusals }
+        assertTrue(missingFmjRefusals.any { it.reason.startsWith("[NON_LOSSLESS_FEATURE]") }, "$missingFmjRefusals")
+        assertEquals(origBuildMissingFmj, missingFmj.resolve("build.gradle").readText(), "build.gradle must remain untouched on missing fabric.mod.json")
+
+        // 2. Missing/blank id
+        val missingId = tempDir.resolve("refuse-missing-id")
+        writeFabric2612Project(root = missingId, modId = "metamod", javaFiles = sampleJava)
+        missingId.resolve("src/main/resources/fabric.mod.json").writeText(
+            """
+            {
+              "schemaVersion": 1,
+              "id": "   ",
+              "version": "1.2.3",
+              "license": "MIT",
+              "entrypoints": {"main": ["com.synth.meta.MetaMod"]}
+            }
+            """.trimIndent() + "\n"
+        )
+        val origBuildMissingId = missingId.resolve("build.gradle").readText()
+        val missingIdRefusals = runPipeline(missingId, write = true).flatMap { it.refusals }
+        assertTrue(missingIdRefusals.any { it.reason.startsWith("[NON_LOSSLESS_FEATURE]") && it.reason.contains("'id'") }, "$missingIdRefusals")
+        assertEquals(origBuildMissingId, missingId.resolve("build.gradle").readText(), "build.gradle must remain untouched on blank modId")
+        assertTrue(missingId.resolve("src/main/resources/fabric.mod.json").exists())
+        assertFalse(missingId.resolve("src/main/resources/META-INF/neoforge.mods.toml").exists())
+
+        // 3. Missing version
+        val missingVersion = tempDir.resolve("refuse-missing-version")
+        writeFabric2612Project(root = missingVersion, modId = "metamod", javaFiles = sampleJava)
+        missingVersion.resolve("src/main/resources/fabric.mod.json").writeText(
+            """
+            {
+              "schemaVersion": 1,
+              "id": "metamod",
+              "license": "MIT",
+              "entrypoints": {"main": ["com.synth.meta.MetaMod"]}
+            }
+            """.trimIndent() + "\n"
+        )
+        val origBuildMissingVersion = missingVersion.resolve("build.gradle").readText()
+        val missingVersionRefusals = runPipeline(missingVersion, write = true).flatMap { it.refusals }
+        assertTrue(missingVersionRefusals.any { it.reason.startsWith("[NON_LOSSLESS_FEATURE]") && it.reason.contains("'version'") }, "$missingVersionRefusals")
+        assertEquals(origBuildMissingVersion, missingVersion.resolve("build.gradle").readText(), "build.gradle must remain untouched on missing version")
+        assertTrue(missingVersion.resolve("src/main/resources/fabric.mod.json").exists())
+        assertFalse(missingVersion.resolve("src/main/resources/META-INF/neoforge.mods.toml").exists())
+
+        // 4. Missing license
+        val missingLicense = tempDir.resolve("refuse-missing-license")
+        writeFabric2612Project(root = missingLicense, modId = "metamod", javaFiles = sampleJava)
+        missingLicense.resolve("src/main/resources/fabric.mod.json").writeText(
+            """
+            {
+              "schemaVersion": 1,
+              "id": "metamod",
+              "version": "1.2.3",
+              "entrypoints": {"main": ["com.synth.meta.MetaMod"]}
+            }
+            """.trimIndent() + "\n"
+        )
+        val origBuildMissingLicense = missingLicense.resolve("build.gradle").readText()
+        val missingLicenseRefusals = runPipeline(missingLicense, write = true).flatMap { it.refusals }
+        assertTrue(missingLicenseRefusals.any { it.reason.startsWith("[NON_LOSSLESS_FEATURE]") && it.reason.contains("'license'") }, "$missingLicenseRefusals")
+        assertEquals(origBuildMissingLicense, missingLicense.resolve("build.gradle").readText(), "build.gradle must remain untouched on missing license")
+        assertTrue(missingLicense.resolve("src/main/resources/fabric.mod.json").exists())
+        assertFalse(missingLicense.resolve("src/main/resources/META-INF/neoforge.mods.toml").exists())
     }
 
     @Test
