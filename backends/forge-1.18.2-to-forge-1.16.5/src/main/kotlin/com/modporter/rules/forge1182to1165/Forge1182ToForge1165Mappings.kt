@@ -15,10 +15,27 @@ internal class Forge1182ToForge1165Mappings private constructor(
     val methodRenames: Map<MethodKey, ReverseMember>,
     val methodsByOwnerName: Map<Pair<String, String>, List<Pair<String, ReverseMember>>>,
     val excludedEntries: Map<String, ExclusionRecord>,
+    val srgFieldByOwner: Map<Pair<String, String>, SrgReverseEntry>,
+    val srgFieldById: Map<String, List<SrgReverseEntry>>,
+    val srgMethodByOwnerDesc: Map<Triple<String, String, String>, SrgReverseEntry>,
+    val srgMethodById: Map<String, List<SrgReverseEntry>>,
 ) {
     data class ReverseMember(val mcpName: String, val srgName: String)
     data class MethodKey(val owner1182: String, val mojName: String, val desc1182: String)
     data class ExclusionRecord(val kind: String, val symbol: String, val candidates: String, val reason: String)
+    data class SrgReverseEntry(
+        val owner1182: String,
+        val mojName: String,
+        val desc1182: String,
+        val srg1165: String,
+        val mcp1165: String,
+    )
+    enum class SrgLookupStatus { FOUND, AMBIGUOUS, MISSING }
+    data class SrgLookupResult(
+        val status: SrgLookupStatus,
+        val entry: SrgReverseEntry? = null,
+        val candidates: List<String> = emptyList(),
+    )
 
     val allClassRenames: Map<String, String> by lazy {
         buildMap {
@@ -328,6 +345,114 @@ internal class Forge1182ToForge1165Mappings private constructor(
     /** Strictly 1-to-1 reverse package relocations for wildcard imports (never ambiguous merged packages). */
     fun mapWildcardPackage(pkg1182: String): String? = WILDCARD_REVERSE_PACKAGE_MOVES[pkg1182]
 
+    /** Lookup a 1.18.2 SRG field (`f_XXXXX_`) to its unique 1.16.5 SRG (`field_XXXXX_y`) entry. */
+    fun lookupSrgField(
+        srg1182: String,
+        owner1182: String?,
+        sourceIndex: Forge1182BackportSdkIndex,
+    ): SrgLookupResult {
+        if (owner1182 != null) {
+            for (anc in sourceIndex.ancestors(owner1182)) {
+                val excl = excludedEntries["$anc#$srg1182"]
+                if (excl != null) {
+                    return SrgLookupResult(SrgLookupStatus.AMBIGUOUS, candidates = excl.candidates.split(','))
+                }
+                srgFieldByOwner[anc to srg1182]?.let { return SrgLookupResult(SrgLookupStatus.FOUND, it) }
+            }
+        }
+        val list = srgFieldById[srg1182].orEmpty()
+        if (list.isEmpty()) return SrgLookupResult(SrgLookupStatus.MISSING)
+        val distinct = list.map { it.srg1165 }.distinct()
+        return if (distinct.size == 1) {
+            SrgLookupResult(SrgLookupStatus.FOUND, list.first())
+        } else {
+            SrgLookupResult(SrgLookupStatus.AMBIGUOUS, candidates = distinct)
+        }
+    }
+
+    /** Lookup a 1.18.2 SRG method (`m_XXXXX_`) to its unique 1.16.5 SRG (`func_XXXXX_y`) entry. */
+    fun lookupSrgMethod(
+        srg1182: String,
+        owner1182: String?,
+        desc1182: String?,
+        sourceIndex: Forge1182BackportSdkIndex,
+    ): SrgLookupResult {
+        if (owner1182 != null && desc1182 != null) {
+            for (anc in sourceIndex.ancestors(owner1182)) {
+                val excl = excludedEntries["$anc#$srg1182$desc1182"]
+                if (excl != null) {
+                    return SrgLookupResult(SrgLookupStatus.AMBIGUOUS, candidates = excl.candidates.split(','))
+                }
+                srgMethodByOwnerDesc[Triple(anc, srg1182, desc1182)]?.let {
+                    return SrgLookupResult(SrgLookupStatus.FOUND, it)
+                }
+            }
+        }
+        val list = srgMethodById[srg1182].orEmpty()
+        if (owner1182 != null && list.isNotEmpty()) {
+            val ancs = sourceIndex.ancestors(owner1182).toSet()
+            val ownerFiltered = list.filter { it.owner1182 in ancs }
+            if (ownerFiltered.isNotEmpty()) {
+                val distinct = ownerFiltered.map { it.srg1165 }.distinct()
+                return if (distinct.size == 1) {
+                    SrgLookupResult(SrgLookupStatus.FOUND, ownerFiltered.first())
+                } else {
+                    SrgLookupResult(SrgLookupStatus.AMBIGUOUS, candidates = distinct)
+                }
+            }
+        }
+        if (list.isEmpty()) return SrgLookupResult(SrgLookupStatus.MISSING)
+        val distinct = list.map { it.srg1165 }.distinct()
+        return if (distinct.size == 1) {
+            SrgLookupResult(SrgLookupStatus.FOUND, list.first())
+        } else {
+            SrgLookupResult(SrgLookupStatus.AMBIGUOUS, candidates = distinct)
+        }
+    }
+
+    /**
+     * Map a 1.18.2 JVM method descriptor (e.g. `(Lcom/mojang/blaze3d/vertex/PoseStack;)V`) to 1.16.5.
+     * Returns `(mappedDesc, null)` on success or `(null, errorReason)` if any class is missing/ambiguous/1.17+.
+     */
+    fun mapJvmMethodDescriptor(desc: String, targetIndex: Forge1182BackportSdkIndex): Pair<String?, String?> {
+        val end = desc.indexOf(')')
+        if (!desc.startsWith("(") || end < 0) {
+            return null to "[NON_LOSSLESS_FEATURE] malformed JVM method descriptor '$desc'"
+        }
+        val sb = StringBuilder()
+        var i = 0
+        while (i < desc.length) {
+            val ch = desc[i]
+            if (ch == 'L') {
+                val semi = desc.indexOf(';', i)
+                if (semi < 0) return null to "[NON_LOSSLESS_FEATURE] unterminated class token in descriptor '$desc'"
+                val internal = desc.substring(i + 1, semi)
+                val fqn1182 = internal.replace('/', '.')
+                val unsupported = unsupportedFeatureReason(fqn1182)
+                if (unsupported != null) {
+                    return null to "[NON_LOSSLESS_FEATURE] descriptor references 1.17/1.18-only class '$fqn1182': $unsupported"
+                }
+                val excl = classExclusion(fqn1182)
+                if (excl != null) {
+                    return null to "[AMBIGUOUS_TARGET] descriptor references ambiguous class '$fqn1182' (${excl.reason})"
+                }
+                val mapped = mapClassName(fqn1182, targetIndex, dotInner = false)
+                if (mapped != null) {
+                    sb.append('L').append(mapped.replace('.', '/')).append(';')
+                } else if (targetIndex.has(fqn1182) || !(fqn1182.startsWith("net.minecraft.") || fqn1182.startsWith("net.minecraftforge.") || fqn1182.startsWith("com.mojang."))) {
+                    sb.append('L').append(internal).append(';')
+                } else {
+                    return null to "[MISSING_TARGET_SDK] descriptor references class '$fqn1182' missing from 1.16.5 target SDK"
+                }
+                i = semi + 1
+            } else {
+                sb.append(ch)
+                i++
+            }
+        }
+        return sb.toString() to null
+    }
+
     private fun descriptorParamSimples(desc: String): List<String> {
         val end = desc.indexOf(')')
         if (!desc.startsWith("(") || end < 0) return emptyList()
@@ -494,6 +619,8 @@ internal class Forge1182ToForge1165Mappings private constructor(
             "net.minecraftforge.client.event.ScreenEvent${'$'}InitScreenEvent" to "net.minecraftforge.client.event.GuiScreenEvent${'$'}InitGuiEvent",
             "net.minecraftforge.client.event.ScreenEvent${'$'}InitScreenEvent${'$'}Pre" to "net.minecraftforge.client.event.GuiScreenEvent${'$'}InitGuiEvent${'$'}Pre",
             "net.minecraftforge.client.event.ScreenEvent${'$'}InitScreenEvent${'$'}Post" to "net.minecraftforge.client.event.GuiScreenEvent${'$'}InitGuiEvent${'$'}Post",
+            "net.minecraftforge.client.event.RenderGameOverlayEvent${'$'}PreLayer" to "net.minecraftforge.client.event.RenderGameOverlayEvent${'$'}Pre",
+            "net.minecraftforge.client.event.RenderGameOverlayEvent${'$'}PostLayer" to "net.minecraftforge.client.event.RenderGameOverlayEvent${'$'}Post",
             "net.minecraftforge.client.event.ContainerScreenEvent" to "net.minecraftforge.client.event.GuiContainerEvent",
             "net.minecraftforge.client.event.RenderLevelLastEvent" to "net.minecraftforge.client.event.RenderWorldLastEvent",
             "net.minecraftforge.client.event.MovementInputUpdateEvent" to "net.minecraftforge.client.event.InputUpdateEvent",
@@ -562,6 +689,8 @@ internal class Forge1182ToForge1165Mappings private constructor(
             Triple("net.minecraftforge.client.event.ScreenEvent${'$'}InitScreenEvent", "getListenersList", 0) to "getWidgetList",
             Triple("net.minecraftforge.client.event.ScreenEvent${'$'}InitScreenEvent", "addListener", 1) to "addWidget",
             Triple("net.minecraftforge.client.event.ScreenEvent${'$'}InitScreenEvent", "removeListener", 1) to "removeWidget",
+            Triple("net.minecraftforge.client.event.RenderGameOverlayEvent${'$'}PreLayer", "getOverlay", 0) to "getType",
+            Triple("net.minecraftforge.client.event.RenderGameOverlayEvent${'$'}PostLayer", "getOverlay", 0) to "getType",
             Triple("net.minecraftforge.client.event.ContainerScreenEvent", "getContainerScreen", 0) to "getGuiContainer",
             Triple("net.minecraftforge.client.event.ContainerScreenEvent${'$'}DrawBackground", "getPoseStack", 0) to "getMatrixStack",
             Triple("net.minecraftforge.client.event.ContainerScreenEvent${'$'}DrawForeground", "getPoseStack", 0) to "getMatrixStack",
@@ -570,6 +699,9 @@ internal class Forge1182ToForge1165Mappings private constructor(
             Triple("net.minecraftforge.client.event.TextureStitchEvent", "getAtlas", 0) to "getMap",
             Triple("net.minecraftforge.client.event.EntityViewRenderEvent", "getCamera", 0) to "getInfo",
             Triple("net.minecraftforge.client.event.EntityViewRenderEvent${'$'}RenderFogEvent", "getMode", 0) to "getType",
+            Triple("net.minecraftforge.client.event.DrawSelectionEvent", "getCamera", 0) to "getInfo",
+            Triple("net.minecraftforge.client.event.DrawSelectionEvent", "getPoseStack", 0) to "getMatrix",
+            Triple("net.minecraftforge.client.event.DrawSelectionEvent", "getMultiBufferSource", 0) to "getBuffers",
             Triple("net.minecraftforge.client.ForgeHooksClient", "getDefaultWorldPreset", 0) to "getDefaultWorldType",
             Triple("net.minecraftforge.client.ForgeHooksClient", "getPresetEditor", 2) to "getBiomeGeneratorTypeScreenFactory",
             Triple("net.minecraftforge.client.ForgeHooksClient", "hasPresetEditor", 1) to "hasBiomeGeneratorSettingsOptionsScreen",
@@ -648,6 +780,11 @@ internal class Forge1182ToForge1165Mappings private constructor(
             "net.minecraftforge.client.gui.OverlayRegistry" to "1.18 Forge OverlayRegistry HUD API has no drop-in equivalent in Forge 1.16.5 RenderGameOverlayEvent",
             "net.minecraftforge.client.gui.IIngameOverlay" to "1.18 Forge IIngameOverlay HUD API has no drop-in equivalent in Forge 1.16.5 RenderGameOverlayEvent",
             "net.minecraft.client.gui.components.CycleButton" to "1.17+ CycleButton widget API does not exist in Minecraft 1.16.5",
+            "net.minecraftforge.common.capabilities.RegisterCapabilitiesEvent" to "1.18.2 RegisterCapabilitiesEvent has no drop-in equivalent in Forge 1.16.5 (CapabilityManager.INSTANCE.register with IStorage)",
+            "net.minecraftforge.common.capabilities.CapabilityToken" to "1.18.2 CapabilityToken<T> has no drop-in equivalent in Forge 1.16.5 (@CapabilityInject)",
+            "net.minecraft.client.renderer.ShaderInstance" to "1.17+ Blaze3D Core Shader API (ShaderInstance) does not exist in Minecraft 1.16.5",
+            "net.minecraftforge.client.event.RegisterShadersEvent" to "1.17+ Forge RegisterShadersEvent does not exist in Forge 1.16.5",
+            "net.minecraft.client.renderer.RenderStateShard${'$'}ShaderStateShard" to "1.17+ Blaze3D ShaderStateShard does not exist in Minecraft 1.16.5",
         )
 
         /** 1.17/1.18-only vanilla resource/block/item/entity IDs checked in data & asset JSON. */
@@ -726,14 +863,44 @@ internal class Forge1182ToForge1165Mappings private constructor(
                 val parts = line.split('\t')
                 if (parts.size >= 4) {
                     val kind = parts[0]
-                    // Only block on real MCP/class ambiguities; historical SRG-only multiplicity
+                    // Only block on real MCP/class/SRG-reverse ambiguities; historical 1.16.5 SRG-only multiplicity
                     // does not make a unique 1.16.5 MCP snapshot source name ambiguous.
                     if (kind != "METHOD_SRG_CONFLICT" && kind != "FIELD_SRG_CONFLICT") {
                         exclusions[parts[1]] = ExclusionRecord(kind, parts[1], parts[2], parts[3])
                     }
                 }
             }
-            return Forge1182ToForge1165Mappings(classes, fields, methods, byOwnerName, exclusions)
+            val srgFieldByOwner = HashMap<Pair<String, String>, SrgReverseEntry>(32768)
+            val srgFieldById = HashMap<String, MutableList<SrgReverseEntry>>(32768)
+            val srgMethodByOwnerDesc = HashMap<Triple<String, String, String>, SrgReverseEntry>(65536)
+            val srgMethodById = HashMap<String, MutableList<SrgReverseEntry>>(65536)
+            readLines("srg-1182-to-1165.tsv.gz", gzipped = true).forEach { line ->
+                if (line.isBlank()) return@forEach
+                val parts = line.split('\t')
+                when {
+                    parts[0] == "F" && parts.size >= 6 -> {
+                        val entry = SrgReverseEntry(parts[2], parts[3], "", parts[4], parts[5])
+                        srgFieldByOwner[parts[2] to parts[1]] = entry
+                        srgFieldById.getOrPut(parts[1]) { mutableListOf() } += entry
+                    }
+                    parts[0] == "M" && parts.size >= 7 -> {
+                        val entry = SrgReverseEntry(parts[2], parts[3], parts[4], parts[5], parts[6])
+                        srgMethodByOwnerDesc[Triple(parts[2], parts[1], parts[4])] = entry
+                        srgMethodById.getOrPut(parts[1]) { mutableListOf() } += entry
+                    }
+                }
+            }
+            return Forge1182ToForge1165Mappings(
+                classes,
+                fields,
+                methods,
+                byOwnerName,
+                exclusions,
+                srgFieldByOwner,
+                srgFieldById,
+                srgMethodByOwnerDesc,
+                srgMethodById,
+            )
         }
     }
 }

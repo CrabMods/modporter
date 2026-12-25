@@ -100,16 +100,21 @@ def build() -> dict[str, int]:
     # 2. Reverse field renames: (owner_1182, moj_1182) -> (mcp_1165, srg_1165)
     f_mcp_by_target: dict[tuple[str, str], set[str]] = collections.defaultdict(set)
     f_srg_by_target: dict[tuple[str, str], set[str]] = collections.defaultdict(set)
+    f_srg1182_by_target: dict[tuple[str, str], set[str]] = collections.defaultdict(set)
     for row in read_tsv(SRC_DIR / "field-renames.tsv.gz"):
         if len(row) < 4:
             continue
-        owner, old_name, moj_name, _srg1182 = row[:4]
+        owner, old_name, moj_name, srg1182 = row[:4]
+        if srg1182.startswith("f_"):
+            f_srg1182_by_target[(owner, moj_name)].add(srg1182)
         if SRG_FIELD_RE.match(old_name):
             f_srg_by_target[(owner, moj_name)].add(old_name)
         else:
             f_mcp_by_target[(owner, moj_name)].add(old_name)
 
     out_fields: list[tuple[str, ...]] = []
+    out_srg_rows: list[tuple[str, ...]] = []
+    srg_f_by_key: dict[tuple[str, str], set[tuple[str, str, str]]] = collections.defaultdict(set)
     all_field_keys = sorted(set(f_mcp_by_target) | set(f_srg_by_target))
     for key in all_field_keys:
         owner, moj_name = key
@@ -122,26 +127,41 @@ def build() -> dict[str, int]:
             exclusions.append(("FIELD_SRG_CONFLICT", f"{owner}#{moj_name}", ",".join(sorted(srg_set)), "Multiple 1.16.5 SRG fields map to this 1.18.2 field"))
         mcp_val = next(iter(mcp_set)) if len(mcp_set) == 1 else ""
         srg_val = next(iter(srg_set)) if len(srg_set) == 1 else ""
+        if srg_val:
+            for srg1182 in sorted(f_srg1182_by_target.get(key, set())):
+                srg_f_by_key[(owner, srg1182)].add((moj_name, srg_val, mcp_val))
         if not mcp_val and not srg_val:
             continue
         if mcp_val == moj_name and not srg_val:
             continue
         out_fields.append((owner, moj_name, mcp_val, srg_val))
 
+    for (owner, srg1182), entries in sorted(srg_f_by_key.items()):
+        srg1165_set = {e[1] for e in entries}
+        if len(srg1165_set) == 1 and len(entries) == 1:
+            moj_name, srg_val, mcp_val = next(iter(entries))
+            out_srg_rows.append(("F", srg1182, owner, moj_name, srg_val, mcp_val))
+        elif len(srg1165_set) > 1:
+            exclusions.append(("SRG_FIELD_CONFLICT", f"{owner}#{srg1182}", ",".join(sorted(srg1165_set)), "Multiple 1.16.5 SRG fields map to this 1.18.2 SRG field"))
+
     # 3. Reverse method renames: (owner_1182, moj_1182, desc_1182) -> (mcp_1165, srg_1165)
     m_mcp_by_target: dict[tuple[str, str, str], set[str]] = collections.defaultdict(set)
     m_srg_by_target: dict[tuple[str, str, str], set[str]] = collections.defaultdict(set)
+    m_srg1182_by_target: dict[tuple[str, str, str], set[str]] = collections.defaultdict(set)
     for row in read_tsv(SRC_DIR / "method-renames.tsv.gz"):
         if len(row) < 6:
             continue
-        owner, old_name, _arity, moj_name, desc, _srg1182 = row[:6]
+        owner, old_name, _arity, moj_name, desc, srg1182 = row[:6]
         key = (owner, moj_name, desc)
+        if srg1182.startswith("m_"):
+            m_srg1182_by_target[key].add(srg1182)
         if SRG_METHOD_RE.match(old_name):
             m_srg_by_target[key].add(old_name)
         else:
             m_mcp_by_target[key].add(old_name)
 
     out_methods: list[tuple[str, ...]] = []
+    srg_m_by_key: dict[tuple[str, str, str], set[tuple[str, str, str]]] = collections.defaultdict(set)
     all_method_keys = sorted(set(m_mcp_by_target) | set(m_srg_by_target))
     for key in all_method_keys:
         owner, moj_name, desc = key
@@ -154,6 +174,9 @@ def build() -> dict[str, int]:
             exclusions.append(("METHOD_SRG_CONFLICT", f"{owner}#{moj_name}{desc}", ",".join(sorted(srg_set)), "Multiple 1.16.5 SRG methods map to this 1.18.2 method"))
         mcp_val = next(iter(mcp_set)) if len(mcp_set) == 1 else ""
         srg_val = next(iter(srg_set)) if len(srg_set) == 1 else ""
+        if srg_val:
+            for srg1182 in sorted(m_srg1182_by_target.get(key, set())):
+                srg_m_by_key[(owner, srg1182, desc)].add((moj_name, srg_val, mcp_val))
         if not mcp_val and not srg_val:
             continue
         if mcp_val == moj_name and not srg_val:
@@ -161,14 +184,24 @@ def build() -> dict[str, int]:
         arity = str(_descriptor_arity(desc))
         out_methods.append((owner, moj_name, arity, mcp_val, desc, srg_val))
 
+    for (owner, srg1182, desc), entries in sorted(srg_m_by_key.items()):
+        srg1165_set = {e[1] for e in entries}
+        if len(srg1165_set) == 1 and len(entries) == 1:
+            moj_name, srg_val, mcp_val = next(iter(entries))
+            out_srg_rows.append(("M", srg1182, owner, moj_name, desc, srg_val, mcp_val))
+        elif len(srg1165_set) > 1:
+            exclusions.append(("SRG_METHOD_CONFLICT", f"{owner}#{srg1182}{desc}", ",".join(sorted(srg1165_set)), "Multiple 1.16.5 SRG methods map to this 1.18.2 SRG method"))
+
     write_tsv(OUT_DIR / "class-renames.tsv", out_classes)
     write_tsv(OUT_DIR / "field-renames.tsv.gz", out_fields)
     write_tsv(OUT_DIR / "method-renames.tsv.gz", out_methods)
+    write_tsv(OUT_DIR / "srg-1182-to-1165.tsv.gz", out_srg_rows)
     write_tsv(OUT_DIR / "ambiguous-exclusions.tsv", exclusions)
     return {
         "classes": len(out_classes),
         "fields": len(out_fields),
         "methods": len(out_methods),
+        "srg_reverse": len(out_srg_rows),
         "exclusions": len(exclusions),
     }
 

@@ -240,10 +240,14 @@ internal class Forge1182ToForge1165GradleBuildPass(
             text = text.trimEnd() + nl + nl + "java.toolchain.languageVersion = JavaLanguageVersion.of(8)" + nl
         }
 
-        // Mappings official/parchment 1.18.2 -> snapshot 20210309-1.16.5 (preserve GString "${...}" & trailing .toString())
+        // Mappings official/parchment 1.18.2 -> snapshot 20210309-1.16.5 (preserve GString "${...}" & trailing .toString(), plus positional `mappings 'channel', ver`)
         text = text.replace(
             Regex("""mappings\s+channel\s*:\s*[^,\r\n]+\s*,\s*version\s*:\s*(?:(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\r\n{}"'\s])+(?:[ \t]+(?![}\r\n]))?)+"""),
             "mappings channel: 'snapshot', version: '$TARGET_MCP_SNAPSHOT'",
+        )
+        text = text.replace(
+            Regex("""(?m)^([ \t]*)mappings[ \t]+['"][^'"]+['"][ \t]*,[ \t]*[^\r\n]+$"""),
+            "\$1mappings channel: 'snapshot', version: '$TARGET_MCP_SNAPSHOT'",
         )
 
         // Forge coordinate 1.18.2-* -> 1.16.5-36.2.42
@@ -309,22 +313,27 @@ internal class Forge1182ToForge1165GradleBuildPass(
     internal fun rewriteProperties(source: String): String {
         var text = source
         text = text.replace(Regex("""(?m)^((?:mod_)?minecraft_version\s*=\s*).*$""")) { "${it.groupValues[1]}$TARGET_MC_VERSION" }
-        text = text.replace(Regex("""(?m)^((?:mc|minecraft)Version\s*=\s*).*$""")) { "${it.groupValues[1]}$TARGET_MC_VERSION" }
+        text = text.replace(Regex("""(?m)^((?:mc|minecraft)[Vv]ersion\s*=\s*).*$""")) { "${it.groupValues[1]}$TARGET_MC_VERSION" }
         text = text.replace(Regex("""(?m)^(mc_version\s*=\s*).*$""")) { "${it.groupValues[1]}$TARGET_MC_VERSION" }
         text = text.replace(Regex("""(?m)^(mc_version_range\s*=\s*).*$""")) { "${it.groupValues[1]}[1.16.5,1.17)" }
         text = text.replace(Regex("""(?m)^(forge_version\s*=\s*)(.*)$""")) { m ->
             val oldVal = m.groupValues[2].trim()
             if (oldVal.startsWith("[")) m.value
+            else if (oldVal.startsWith("net.minecraftforge:forge:")) "${m.groupValues[1]}net.minecraftforge:forge:$TARGET_MC_VERSION-$TARGET_FORGE_VERSION"
             else if (Regex("""^1\.1\d(?:\.\d+)?-""").containsMatchIn(oldVal)) "${m.groupValues[1]}$TARGET_MC_VERSION-$TARGET_FORGE_VERSION"
             else "${m.groupValues[1]}$TARGET_FORGE_VERSION"
         }
-        text = text.replace(Regex("""(?m)^(forgeVersion\s*=\s*)(.*)$""")) { m ->
+        text = text.replace(Regex("""(?m)^(forge[Vv]ersion\s*=\s*)(.*)$""")) { m ->
             val oldVal = m.groupValues[2].trim()
-            if (Regex("""^1\.1\d(?:\.\d+)?-""").containsMatchIn(oldVal)) "${m.groupValues[1]}$TARGET_MC_VERSION-$TARGET_FORGE_VERSION"
+            if (oldVal.startsWith("[")) m.value
+            else if (oldVal.startsWith("net.minecraftforge:forge:")) "${m.groupValues[1]}net.minecraftforge:forge:$TARGET_MC_VERSION-$TARGET_FORGE_VERSION"
+            else if (Regex("""^1\.1\d(?:\.\d+)?-""").containsMatchIn(oldVal)) "${m.groupValues[1]}$TARGET_MC_VERSION-$TARGET_FORGE_VERSION"
             else "${m.groupValues[1]}$TARGET_FORGE_VERSION"
         }
         text = text.replace(Regex("""(?m)^(mappings?_channel\s*=\s*).*$""")) { "${it.groupValues[1]}snapshot" }
         text = text.replace(Regex("""(?m)^(mappings?_version\s*=\s*).*$""")) { "${it.groupValues[1]}$TARGET_MCP_SNAPSHOT" }
+        text = text.replace(Regex("""(?m)^(mappings?[Cc]hannel\s*=\s*).*$""")) { "${it.groupValues[1]}snapshot" }
+        text = text.replace(Regex("""(?m)^(mappings?[Vv]ersion\s*=\s*).*$""")) { "${it.groupValues[1]}$TARGET_MCP_SNAPSHOT" }
         text = text.replace(Regex("""(?m)^((?:mod_)?minecraft_version_range\s*=\s*).*$""")) { "${it.groupValues[1]}[1.16.5,1.17)" }
         text = text.replace(Regex("""(?m)^((?:mod_)?forge_version(?:_range)?\s*=\s*\[).*$""")) { "${it.groupValues[1]}36,)" }
         text = text.replace(Regex("""(?m)^(forge_version_range\s*=\s*).*$""")) { "${it.groupValues[1]}[36,)" }

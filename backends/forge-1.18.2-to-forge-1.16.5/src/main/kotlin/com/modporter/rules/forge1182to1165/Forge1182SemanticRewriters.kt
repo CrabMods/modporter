@@ -11,6 +11,7 @@ import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AnnotationExpr
 import com.github.javaparser.ast.expr.AssignExpr
+import com.github.javaparser.ast.expr.ClassExpr
 import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
@@ -20,6 +21,7 @@ import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.expr.UnaryExpr
@@ -57,7 +59,34 @@ internal object Forge1182SemanticRewriters {
     const val RULE_ENTITY_FIELD_GETTERS = "forge1182-1165.api.entity-field-getters"
     const val RULE_WORLD_BUILD_HEIGHT = "forge1182-1165.api.world-build-height"
     const val RULE_REGISTRY_UNFREEZE = "forge1182-1165.api.registry-unfreeze-backport"
+    const val RULE_OVERLAY_ELEMENT = "forge1182-1165.api.render-game-overlay-element"
+    const val RULE_SRG_REFLECTION = "forge1182-1165.api.srg-reflection-backport"
     const val RULE_JAVA8_STDLIB = "forge1182-1165.java8.stdlib-downlevel"
+
+    private val SRG_1182_FIELD_LIT_RE = Regex("""^f_\d+_$""")
+    private val SRG_1182_METHOD_LIT_RE = Regex("""^m_\d+_$""")
+
+    private val OVERLAY_ELEMENT_TO_1165 = mapOf(
+        "VIGNETTE_ELEMENT" to "VIGNETTE",
+        "HELMET_ELEMENT" to "HELMET",
+        "PORTAL_ELEMENT" to "PORTAL",
+        "HOTBAR_ELEMENT" to "HOTBAR",
+        "CROSSHAIR_ELEMENT" to "CROSSHAIRS",
+        "BOSS_HEALTH_ELEMENT" to "BOSSHEALTH",
+        "PLAYER_HEALTH_ELEMENT" to "HEALTH",
+        "ARMOR_LEVEL_ELEMENT" to "ARMOR",
+        "FOOD_LEVEL_ELEMENT" to "FOOD",
+        "MOUNT_HEALTH_ELEMENT" to "HEALTHMOUNT",
+        "AIR_LEVEL_ELEMENT" to "AIR",
+        "JUMP_BAR_ELEMENT" to "JUMPBAR",
+        "EXPERIENCE_BAR_ELEMENT" to "EXPERIENCE",
+        "HUD_TEXT_ELEMENT" to "TEXT",
+        "FPS_GRAPH_ELEMENT" to "FPS_GRAPH",
+        "POTION_ICONS_ELEMENT" to "POTION_ICONS",
+        "SUBTITLES_ELEMENT" to "SUBTITLES",
+        "CHAT_PANEL_ELEMENT" to "CHAT",
+        "PLAYER_LIST_ELEMENT" to "PLAYER_LIST",
+    )
 
     private val IMC_RECORD_TO_GETTER = mapOf(
         "messageSupplier" to "getMessageSupplier",
@@ -194,10 +223,12 @@ internal object Forge1182SemanticRewriters {
         simpleToOldFqn: Map<String, String>,
         sourceIndex: Forge1182BackportSdkIndex,
         targetIndex: Forge1182BackportSdkIndex,
+        mappings: Forge1182ToForge1165Mappings,
         ancestorsOf: (String) -> List<String>,
         typeFqn: (CompilationUnit, ClassOrInterfaceDeclaration) -> String,
         zeroArgBlockEntities: Set<String>,
         resolveOwner: (Expression) -> String?,
+        resolveTypeFqn: (ClassOrInterfaceType?) -> String?,
         changes: MutableList<Change>,
         errors: MutableList<String>,
     ): Set<String> {
@@ -206,6 +237,8 @@ internal object Forge1182SemanticRewriters {
         rewriteLoggingCalls(cu, rel, simpleToOldFqn, changes)
         rewriteJetbrainsNullability(cu, rel, targetIndex, neededImports, changes)
         rewriteForgeLogMarkers(cu, rel, simpleToOldFqn, targetIndex, neededImports, changes)
+        rewriteOverlayElements(cu, rel, simpleToOldFqn, targetIndex, resolveOwner, neededImports, changes, errors)
+        rewriteSrgStringLiterals(cu, rel, sourceIndex, targetIndex, mappings, resolveTypeFqn, changes, errors)
         rewriteBlockAndNbtConstants(cu, rel, simpleToOldFqn, targetIndex, resolveOwner, neededImports, changes)
         rewriteCommonIdioms(cu, rel, simpleToOldFqn, sourceIndex, targetIndex, resolveOwner, neededImports, changes, errors)
         rewriteItemDurabilityBar(cu, rel, simpleToOldFqn, sourceIndex, targetIndex, ancestorsOf, typeFqn, resolveOwner, changes, errors)
@@ -363,6 +396,169 @@ internal object Forge1182SemanticRewriters {
                     val line = ne.begin.map { it.line }.orElse(1)
                     ne.replace(StaticJavaParser.parseExpression<Expression>("MarkerManager.getMarker(\"FORGEMOD\")"))
                     changes += Change(rel, line, "Backport static FORGEMOD to MarkerManager.getMarker(\"FORGEMOD\")", "FORGEMOD", "MarkerManager.getMarker(\"FORGEMOD\")", Confidence.HIGH, RULE_FORGE_LOG_MARKER)
+                }
+            }
+        }
+    }
+
+    private fun rewriteOverlayElements(
+        cu: CompilationUnit,
+        rel: Path,
+        simpleToOldFqn: Map<String, String>,
+        targetIndex: Forge1182BackportSdkIndex,
+        resolveOwner: (Expression) -> String?,
+        neededImports: MutableSet<String>,
+        changes: MutableList<Change>,
+        errors: MutableList<String>,
+    ) {
+        val elemTypeCls = "net.minecraftforge.client.event.RenderGameOverlayEvent\$ElementType"
+        if (!targetIndex.has(elemTypeCls)) return
+
+        val staticElementImports = LinkedHashSet<String>()
+        for (imp in cu.imports.toList()) {
+            if (!imp.isStatic || imp.isAsterisk) continue
+            val impName = imp.nameAsString
+            if (!impName.startsWith("net.minecraftforge.client.gui.ForgeIngameGui.")) continue
+            val fieldName = impName.substringAfterLast('.')
+            if (!fieldName.endsWith("_ELEMENT")) continue
+            val line = imp.begin.map { it.line }.orElse(1)
+            val mapped = OVERLAY_ELEMENT_TO_1165[fieldName]
+            if (mapped == null || targetIndex.findField(elemTypeCls, mapped) == null) {
+                errors += "$rel:$line: [NON_LOSSLESS_FEATURE] ForgeIngameGui.$fieldName has no 1-to-1 RenderGameOverlayEvent.ElementType equivalent in Forge 1.16.5"
+                continue
+            }
+            imp.remove()
+            staticElementImports += fieldName
+            neededImports += "net.minecraftforge.client.event.RenderGameOverlayEvent"
+            changes += Change(
+                rel,
+                line,
+                "Remove static import ForgeIngameGui.$fieldName (replaced by RenderGameOverlayEvent.ElementType.$mapped)",
+                impName,
+                "RenderGameOverlayEvent.ElementType.$mapped",
+                Confidence.HIGH,
+                RULE_OVERLAY_ELEMENT,
+            )
+        }
+
+        for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+            val fieldName = fa.nameAsString
+            if (!fieldName.endsWith("_ELEMENT")) continue
+            val scopeStr = fa.scope.toString()
+            val owner = resolveOwner(fa.scope)
+            val isForgeIngameGui = owner == "net.minecraftforge.client.gui.ForgeIngameGui" ||
+                scopeStr == "net.minecraftforge.client.gui.ForgeIngameGui" ||
+                (scopeStr == "ForgeIngameGui" && simpleToOldFqn["ForgeIngameGui"] == "net.minecraftforge.client.gui.ForgeIngameGui")
+            if (!isForgeIngameGui) continue
+            val line = fa.begin.map { it.line }.orElse(1)
+            val mapped = OVERLAY_ELEMENT_TO_1165[fieldName]
+            if (mapped == null || targetIndex.findField(elemTypeCls, mapped) == null) {
+                errors += "$rel:$line: [NON_LOSSLESS_FEATURE] ForgeIngameGui.$fieldName has no 1-to-1 RenderGameOverlayEvent.ElementType equivalent in Forge 1.16.5"
+                continue
+            }
+            fa.replace(StaticJavaParser.parseExpression<Expression>("RenderGameOverlayEvent.ElementType.$mapped"))
+            neededImports += "net.minecraftforge.client.event.RenderGameOverlayEvent"
+            changes += Change(
+                rel,
+                line,
+                "Backport ForgeIngameGui.$fieldName to RenderGameOverlayEvent.ElementType.$mapped",
+                "$scopeStr.$fieldName",
+                "RenderGameOverlayEvent.ElementType.$mapped",
+                Confidence.HIGH,
+                RULE_OVERLAY_ELEMENT,
+            )
+        }
+
+        if (staticElementImports.isNotEmpty()) {
+            for (ne in cu.findAll(NameExpr::class.java).toList()) {
+                if (ne.findCompilationUnit().isEmpty) continue
+                val fieldName = ne.nameAsString
+                if (fieldName !in staticElementImports) continue
+                val parent = ne.parentNode.orElse(null)
+                if (parent is FieldAccessExpr && parent.nameAsString == fieldName && parent.scope !== ne) continue
+                val enclMethod = ne.findAncestor(MethodDeclaration::class.java).orElse(null)
+                val shadowedLocal = enclMethod != null && (
+                    enclMethod.parameters.any { it.nameAsString == fieldName } ||
+                        enclMethod.findAll(VariableDeclarator::class.java).any { it.nameAsString == fieldName }
+                    )
+                val enclClass = ne.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                val shadowedField = enclClass != null && enclClass.fields.any { f -> f.variables.any { it.nameAsString == fieldName } }
+                if (!shadowedLocal && !shadowedField) {
+                    val mapped = OVERLAY_ELEMENT_TO_1165.getValue(fieldName)
+                    val line = ne.begin.map { it.line }.orElse(1)
+                    ne.replace(StaticJavaParser.parseExpression<Expression>("RenderGameOverlayEvent.ElementType.$mapped"))
+                    changes += Change(
+                        rel,
+                        line,
+                        "Backport static ForgeIngameGui.$fieldName to RenderGameOverlayEvent.ElementType.$mapped",
+                        fieldName,
+                        "RenderGameOverlayEvent.ElementType.$mapped",
+                        Confidence.HIGH,
+                        RULE_OVERLAY_ELEMENT,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun rewriteSrgStringLiterals(
+        cu: CompilationUnit,
+        rel: Path,
+        sourceIndex: Forge1182BackportSdkIndex,
+        targetIndex: Forge1182BackportSdkIndex,
+        mappings: Forge1182ToForge1165Mappings,
+        resolveTypeFqn: (ClassOrInterfaceType?) -> String?,
+        changes: MutableList<Change>,
+        errors: MutableList<String>,
+    ) {
+        for (lit in cu.findAll(StringLiteralExpr::class.java)) {
+            val raw = lit.value
+            val isField = SRG_1182_FIELD_LIT_RE.matches(raw)
+            val isMethod = !isField && SRG_1182_METHOD_LIT_RE.matches(raw)
+            if (!isField && !isMethod) continue
+            val line = lit.begin.map { it.line }.orElse(1)
+
+            // Infer optional owner hint from an enclosing call's ClassExpr argument (e.g. findField(FoodData.class, "f_38698_"))
+            val ownerHint: String? = lit.findAncestor(MethodCallExpr::class.java).orElse(null)?.let { mc ->
+                val classExpr = mc.arguments.filterIsInstance<ClassExpr>().firstOrNull()
+                resolveTypeFqn(classExpr?.type as? ClassOrInterfaceType)
+            }
+            val lookup = if (isField) {
+                mappings.lookupSrgField(raw, ownerHint, sourceIndex)
+            } else {
+                mappings.lookupSrgMethod(raw, ownerHint, null, sourceIndex)
+            }
+            when (lookup.status) {
+                Forge1182ToForge1165Mappings.SrgLookupStatus.AMBIGUOUS -> {
+                    errors += "$rel:$line: [AMBIGUOUS_TARGET] 1.18.2 SRG identifier '$raw' has ambiguous 1.16.5 SRG targets: ${lookup.candidates}"
+                }
+                Forge1182ToForge1165Mappings.SrgLookupStatus.MISSING -> {
+                    errors += "$rel:$line: [MISSING_TARGET_SDK] 1.18.2 SRG identifier '$raw' has no verified 1.16.5 SRG mapping"
+                }
+                Forge1182ToForge1165Mappings.SrgLookupStatus.FOUND -> {
+                    val entry = lookup.entry!!
+                    val tgtOwner = mappings.mapClassName(entry.owner1182, targetIndex, dotInner = false)
+                        ?: entry.owner1182.takeIf { targetIndex.has(it) }
+                    val mcpCand = entry.mcp1165.ifEmpty { entry.mojName }
+                    val verified = tgtOwner != null && if (isField) {
+                        targetIndex.findField(tgtOwner, mcpCand) != null || targetIndex.findField(tgtOwner, entry.srg1165) != null
+                    } else {
+                        targetIndex.findMethodsByName(tgtOwner, mcpCand).isNotEmpty() || targetIndex.findMethodsByName(tgtOwner, entry.srg1165).isNotEmpty()
+                    }
+                    if (!verified) {
+                        errors += "$rel:$line: [MISSING_TARGET_SDK] 1.18.2 SRG identifier '$raw' mapped to '${entry.srg1165}' is missing on 1.16.5 target '${tgtOwner ?: entry.owner1182}'"
+                        continue
+                    }
+                    lit.setString(entry.srg1165)
+                    changes += Change(
+                        rel,
+                        line,
+                        "Backport 1.18.2 SRG reflection literal '$raw' -> '${entry.srg1165}' (${entry.owner1182}#${entry.mojName})",
+                        raw,
+                        entry.srg1165,
+                        Confidence.HIGH,
+                        RULE_SRG_REFLECTION,
+                    )
                 }
             }
         }
@@ -1417,6 +1613,7 @@ internal object Forge1182SemanticRewriters {
         val hasRotPitch = targetIndex.findField("net.minecraft.entity.Entity", "rotationPitch") != null
         val hasRemoved = targetIndex.findField("net.minecraft.entity.Entity", "removed") != null
         val hasAbilities = targetIndex.findField("net.minecraft.entity.player.PlayerEntity", "abilities") != null
+        val hasInventory = targetIndex.findField("net.minecraft.entity.player.PlayerEntity", "inventory") != null
         val hasOutsideBuildHeight = targetIndex.findMethodByArity("net.minecraft.world.World", "isOutsideBuildHeight", 1)
             .any { it.desc == "(Lnet/minecraft/util/math/BlockPos;)Z" }
 
@@ -1449,7 +1646,7 @@ internal object Forge1182SemanticRewriters {
             }
 
             // Entity / Player getter-to-field backports
-            if (name !in setOf("getYRot", "getXRot", "setYRot", "setXRot", "isRemoved", "getAbilities")) continue
+            if (name !in setOf("getYRot", "getXRot", "setYRot", "setXRot", "isRemoved", "getAbilities", "getInventory")) continue
             val owner: String? = if (scope != null) {
                 resolveOwner(scope)
             } else {
@@ -1483,6 +1680,9 @@ internal object Forge1182SemanticRewriters {
                 )
                 name == "getAbilities" && arity == 0 && isPlayer && hasAbilities -> edits += PostResolveExprEdit(
                     mc, fieldAccessBuilder("abilities"), "Backport Player#getAbilities() to PlayerEntity#abilities", "getAbilities()", "abilities", RULE_ENTITY_FIELD_GETTERS,
+                )
+                name == "getInventory" && arity == 0 && isPlayer && hasInventory -> edits += PostResolveExprEdit(
+                    mc, fieldAccessBuilder("inventory"), "Backport Player#getInventory() to PlayerEntity#inventory", "getInventory()", "inventory", RULE_ENTITY_FIELD_GETTERS,
                 )
                 name == "setYRot" && arity == 1 && hasRotYaw && mc.parentNode.orElse(null) is ExpressionStmt -> edits += PostResolveExprEdit(
                     mc, { AssignExpr(fieldAccessBuilder("rotationYaw")(), mc.arguments[0].clone(), AssignExpr.Operator.ASSIGN) }, "Backport Entity#setYRot(float) to Entity#rotationYaw =", "setYRot(...)", "rotationYaw = ...", RULE_ENTITY_FIELD_GETTERS,

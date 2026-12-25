@@ -70,6 +70,19 @@ class Forge1165BackportRuleScopeTest(unittest.TestCase):
         self.assertIn("net.minecraft.world.level.block.entity.BlockEntityTicker", excl_symbols)
         self.assertIn("net.minecraft.tags.TagKey", excl_symbols)
 
+        # Reverse SRG table: unique (owner, srg1182) for fields and (owner, srg1182, desc) for methods
+        with gzip.open(TABLES_DIR / "srg-1182-to-1165.tsv.gz", "rt", encoding="utf-8") as f:
+            srg_rows = [l.rstrip("\n").split("\t") for l in f if l.strip()]
+        f_srg_keys = [(r[2], r[1]) for r in srg_rows if r[0] == "F"]
+        m_srg_keys = [(r[2], r[1], r[4]) for r in srg_rows if r[0] == "M"]
+        self.assertEqual(len(f_srg_keys), len(set(f_srg_keys)), "Duplicate field keys in srg-1182-to-1165.tsv.gz")
+        self.assertEqual(len(m_srg_keys), len(set(m_srg_keys)), "Duplicate method keys in srg-1182-to-1165.tsv.gz")
+        f_map = {(r[2], r[1]): r[4] for r in srg_rows if r[0] == "F"}
+        self.assertEqual(f_map[("net.minecraft.world.food.FoodData", "f_38698_")], "field_75126_c")
+        self.assertEqual(f_map[("net.minecraft.client.KeyMapping", "f_90814_")], "field_151472_e")
+        m_map = {(r[2], r[1]): r[5] for r in srg_rows if r[0] == "M"}
+        self.assertEqual(m_map[("net.minecraft.client.renderer.LevelRenderer", "m_109782_")], "func_228445_b_")
+
 
 if __name__ == "__main__":
     unittest.main()

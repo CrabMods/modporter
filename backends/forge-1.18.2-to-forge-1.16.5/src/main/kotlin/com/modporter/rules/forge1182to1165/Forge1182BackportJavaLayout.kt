@@ -126,6 +126,10 @@ internal object Forge1182BackportJavaLayout {
         if (configured.isEmpty()) {
             configured.addAll(mainDefaults.filter { Files.isDirectory(forgeRoot.resolve(it)) }.ifEmpty { listOf(mainDefaults.first()) })
         }
+        val apiDefault = "src/api/$kind"
+        if (Files.isDirectory(forgeRoot.resolve(apiDefault)) && apiDefault !in configured) {
+            configured.add(apiDefault)
+        }
         val raw = (if (includeTests) configured + test else configured).distinct()
         return if (prefix.isEmpty()) raw else raw.map { "$prefix$it" }
     }

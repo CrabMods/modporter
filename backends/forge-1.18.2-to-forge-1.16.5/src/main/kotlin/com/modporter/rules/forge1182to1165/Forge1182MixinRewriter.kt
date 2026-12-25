@@ -47,6 +47,7 @@ internal object Forge1182MixinRewriter {
     const val RULE_MIXIN_SHADOW = "forge1182-1165.mixin.shadow-remap"
     const val RULE_MIXIN_INJECT = "forge1182-1165.mixin.inject-remap"
     const val RULE_MIXIN_INVOKER = "forge1182-1165.mixin.invoker-verify"
+    const val RULE_MIXIN_OVERWRITE = "forge1182-1165.mixin.overwrite-remap"
 
     private val INJECTOR_ANNOTATIONS = setOf(
         "Inject",
@@ -100,6 +101,7 @@ internal object Forge1182MixinRewriter {
         val name: String,
         val desc: String?,
         val isField: Boolean,
+        val ownerUsesDotSep: Boolean = false,
     )
 
     fun planMixinRewrites(
@@ -200,6 +202,21 @@ internal object Forge1182MixinRewriter {
                         mixinType = td,
                         md = md,
                         ann = shadowAnn,
+                        targets = targets,
+                        rel = rel,
+                        sourceIndex = sourceIndex,
+                        targetIndex = targetIndex,
+                        mappings = mappings,
+                        resolveTypeFqn = resolveTypeFqn,
+                        edits = edits,
+                        errors = errors,
+                    )
+                }
+                val overwriteAnn = findAnnotation(md.annotations, "Overwrite")
+                if (overwriteAnn != null) {
+                    planOverwriteMethod(
+                        mixinType = td,
+                        md = md,
                         targets = targets,
                         rel = rel,
                         sourceIndex = sourceIndex,
@@ -539,6 +556,61 @@ internal object Forge1182MixinRewriter {
         }
     }
 
+    private fun planOverwriteMethod(
+        mixinType: ClassOrInterfaceDeclaration,
+        md: MethodDeclaration,
+        targets: List<ResolvedMixinTarget>,
+        rel: Path,
+        sourceIndex: Forge1182BackportSdkIndex,
+        targetIndex: Forge1182BackportSdkIndex,
+        mappings: Forge1182ToForge1165Mappings,
+        resolveTypeFqn: (ClassOrInterfaceType?) -> String?,
+        edits: MutableList<PlannedMixinEdit>,
+        errors: MutableList<String>,
+    ) {
+        val line = md.begin.map { it.line }.orElse(1)
+        val srcMethodName = md.nameAsString
+        val arity = md.parameters.size
+        val paramHints = md.parameters.map { astTypeToHint(it.type, resolveTypeFqn) }
+
+        val resolvedNames = LinkedHashSet<String>()
+        for (target in targets) {
+            val mapped = verifyAndMapMethodByArity(
+                target = target,
+                methodName = srcMethodName,
+                arity = arity,
+                paramHints = paramHints,
+                allowAnyArityFallback = false,
+                rel = rel,
+                line = line,
+                contextLabel = "@Overwrite method '$srcMethodName'",
+                sourceIndex = sourceIndex,
+                targetIndex = targetIndex,
+                mappings = mappings,
+                errors = errors,
+            ) ?: return
+            resolvedNames += mapped
+        }
+        if (resolvedNames.size != 1) {
+            errors += "$rel:$line: [AMBIGUOUS_TARGET] @Overwrite method '$srcMethodName' maps to conflicting method names across @Mixin targets: $resolvedNames"
+            return
+        }
+        val tgtMethod = resolvedNames.single()
+        if (tgtMethod != srcMethodName) {
+            edits += PlannedMixinEdit(
+                line = line,
+                description = "Remap @Overwrite method '$srcMethodName' -> '$tgtMethod' (target ${targets.first().tgt1165})",
+                before = srcMethodName,
+                after = tgtMethod,
+                ruleId = RULE_MIXIN_OVERWRITE,
+                applyAction = {
+                    md.setName(tgtMethod)
+                    renameShadowMethodUsages(mixinType, srcMethodName, tgtMethod, arity)
+                },
+            )
+        }
+    }
+
     private fun planInvoker(
         md: MethodDeclaration,
         ann: AnnotationExpr,
@@ -816,7 +888,12 @@ internal object Forge1182MixinRewriter {
                 errors += "$rel:$line: [MISSING_TARGET_SDK] @At field target '$raw' resolved to '$tgtOwner#$tgtField:$mappedDesc' which does not match 1.16.5 bytecode (${tgtMember?.desc ?: "missing"})"
                 return
             }
-            val newTarget = "L${tgtOwner.replace('.', '/')};$tgtField:$mappedDesc"
+            val ownerPrefix = if (parsed.ownerUsesDotSep) {
+                "${tgtOwner.replace('.', '/')}."
+            } else {
+                "L${tgtOwner.replace('.', '/')};"
+            }
+            val newTarget = "$ownerPrefix$tgtField:$mappedDesc"
             if (newTarget != raw) {
                 edits += PlannedMixinEdit(
                     line = line,
@@ -867,7 +944,11 @@ internal object Forge1182MixinRewriter {
         mappings: Forge1182ToForge1165Mappings,
         errors: MutableList<String>,
     ): String? {
-        val ownerPrefix = if (parsed.ownerInternal != null) "L${target.tgt1165.replace('.', '/')};" else ""
+        val ownerPrefix = when {
+            parsed.ownerInternal == null -> ""
+            parsed.ownerUsesDotSep -> "${target.tgt1165.replace('.', '/')}."
+            else -> "L${target.tgt1165.replace('.', '/')};"
+        }
         val methodName = parsed.name
         val desc1182 = parsed.desc
 
@@ -1320,22 +1401,39 @@ internal object Forge1182MixinRewriter {
     }
 
     private fun parseSelector(raw: String): ParsedSelector {
-        var owner: String? = null
-        var rest = raw
-        if (rest.startsWith("L") && ';' in rest) {
-            val semi = rest.indexOf(';')
-            owner = rest.substring(1, semi)
-            rest = rest.substring(semi + 1)
-        }
-        val paren = rest.indexOf('(')
+        var head = raw.trim()
+        var desc: String? = null
+        var isField = false
+
+        val paren = head.indexOf('(')
+        val colon = if (paren >= 0) -1 else head.indexOf(':')
         if (paren >= 0) {
-            return ParsedSelector(owner, rest.substring(0, paren), rest.substring(paren), isField = false)
+            desc = head.substring(paren).trim()
+            head = head.substring(0, paren).trim()
+        } else if (colon >= 0) {
+            desc = head.substring(colon + 1).trim()
+            head = head.substring(0, colon).trim()
+            isField = true
         }
-        val colon = rest.indexOf(':')
-        if (colon >= 0) {
-            return ParsedSelector(owner, rest.substring(0, colon), rest.substring(colon + 1), isField = true)
+
+        var owner: String? = null
+        var ownerUsesDotSep = false
+        var name = head
+        if (head.startsWith("L") && ';' in head) {
+            val semi = head.indexOf(';')
+            owner = head.substring(1, semi).trim()
+            name = head.substring(semi + 1).trim()
+        } else if ('.' in head) {
+            val dot = head.lastIndexOf('.')
+            val candidateOwner = head.substring(0, dot).trim()
+            val candidateName = head.substring(dot + 1).trim()
+            if (candidateOwner.isNotEmpty() && candidateName.isNotEmpty()) {
+                owner = candidateOwner.replace('.', '/')
+                name = candidateName
+                ownerUsesDotSep = true
+            }
         }
-        return ParsedSelector(owner, rest, null, isField = false)
+        return ParsedSelector(owner, name, desc, isField, ownerUsesDotSep)
     }
 
     private fun inferAccessorFieldName(

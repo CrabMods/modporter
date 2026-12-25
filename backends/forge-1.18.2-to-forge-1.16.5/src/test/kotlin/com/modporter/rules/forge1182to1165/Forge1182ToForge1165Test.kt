@@ -296,6 +296,14 @@ class Forge1182ToForge1165Test {
                         "setYRot" to "(F)V",
                         "setXRot" to "(F)V",
                         "isRemoved" to "()Z",
+                        "setSharedFlag" to "(IZ)V",
+                    ),
+                ),
+                "net.minecraft.world.entity.LivingEntity" to classBytes(
+                    "net.minecraft.world.entity.LivingEntity",
+                    superFqn = "net.minecraft.world.entity.Entity",
+                    methods = listOf(
+                        "updateFallFlying" to "()V",
                     ),
                 ),
                 "net.minecraft.world.entity.player.Player" to classBytes(
@@ -305,6 +313,7 @@ class Forge1182ToForge1165Test {
                         "getReachDistance" to "()D",
                         "getAttackRange" to "()D",
                         "getAbilities" to "()Lnet/minecraft/world/entity/player/Abilities;",
+                        "getInventory" to "()Ljava/lang/Object;",
                     ),
                 ),
                 "net.minecraft.client.renderer.entity.EntityRenderer" to classBytes("net.minecraft.client.renderer.entity.EntityRenderer"),
@@ -452,6 +461,65 @@ class Forge1182ToForge1165Test {
                     "net.minecraftforge.client.event.ScreenEvent\$DrawScreenEvent\$Post",
                     superFqn = "net.minecraftforge.client.event.ScreenEvent\$DrawScreenEvent",
                 ),
+                "net.minecraftforge.client.event.RenderGameOverlayEvent" to classBytes(
+                    "net.minecraftforge.client.event.RenderGameOverlayEvent",
+                    methods = listOf("getMatrixStack" to "()Lcom/mojang/blaze3d/vertex/PoseStack;"),
+                ),
+                "net.minecraftforge.client.event.RenderGameOverlayEvent\$PreLayer" to classBytes(
+                    "net.minecraftforge.client.event.RenderGameOverlayEvent\$PreLayer",
+                    superFqn = "net.minecraftforge.client.event.RenderGameOverlayEvent",
+                    methods = listOf("getOverlay" to "()Ljava/lang/Object;"),
+                ),
+                "net.minecraftforge.client.event.RenderGameOverlayEvent\$PostLayer" to classBytes(
+                    "net.minecraftforge.client.event.RenderGameOverlayEvent\$PostLayer",
+                    superFqn = "net.minecraftforge.client.event.RenderGameOverlayEvent",
+                    methods = listOf("getOverlay" to "()Ljava/lang/Object;"),
+                ),
+                "net.minecraftforge.client.gui.ForgeIngameGui" to classBytes(
+                    "net.minecraftforge.client.gui.ForgeIngameGui",
+                    fields = listOf(
+                        "FOOD_LEVEL_ELEMENT" to "Ljava/lang/Object;",
+                        "PLAYER_HEALTH_ELEMENT" to "Ljava/lang/Object;",
+                        "SPYGLASS_ELEMENT" to "Ljava/lang/Object;",
+                        "right_height" to "I",
+                    ),
+                ),
+                "net.minecraft.world.food.FoodData" to classBytes(
+                    "net.minecraft.world.food.FoodData",
+                    fields = listOf("exhaustionLevel" to "F"),
+                ),
+                "net.minecraft.client.KeyMapping" to classBytes(
+                    "net.minecraft.client.KeyMapping",
+                    fields = listOf("defaultKey" to "Ljava/lang/Object;"),
+                ),
+                "com.mojang.blaze3d.vertex.VertexConsumer" to classBytes("com.mojang.blaze3d.vertex.VertexConsumer", isInterface = true),
+                "net.minecraft.world.phys.shapes.VoxelShape" to classBytes("net.minecraft.world.phys.shapes.VoxelShape"),
+                "net.minecraft.client.renderer.LevelRenderer" to classBytes(
+                    "net.minecraft.client.renderer.LevelRenderer",
+                    methods = listOf("renderShape" to "(Lcom/mojang/blaze3d/vertex/PoseStack;Lcom/mojang/blaze3d/vertex/VertexConsumer;Lnet/minecraft/world/phys/shapes/VoxelShape;DDDFFFF)V"),
+                ),
+                "net.minecraftforge.client.event.ScreenOpenEvent" to classBytes(
+                    "net.minecraftforge.client.event.ScreenOpenEvent",
+                    methods = listOf("getScreen" to "()Lnet/minecraft/client/gui/screens/Screen;"),
+                ),
+                "net.minecraftforge.client.event.FOVModifierEvent" to classBytes("net.minecraftforge.client.event.FOVModifierEvent"),
+                "net.minecraft.commands.CommandSourceStack" to classBytes(
+                    "net.minecraft.commands.CommandSourceStack",
+                    methods = listOf("hasPermission" to "(I)Z"),
+                ),
+                "net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity" to classBytes(
+                    "net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity",
+                    superFqn = "net.minecraft.world.level.block.entity.BlockEntity",
+                    methods = listOf(
+                        "getTotalCookTime" to "()I",
+                        "onlyIn1182FurnaceMethod" to "()V",
+                    ),
+                ),
+                "net.minecraft.world.inventory.AbstractContainerMenu" to classBytes(
+                    "net.minecraft.world.inventory.AbstractContainerMenu",
+                    fields = listOf("slots" to "Ljava/util/List;"),
+                    methods = listOf("broadcastChanges" to "()V"),
+                ),
             ),
         )
         val movedTgt = buildSyntheticJar(
@@ -581,6 +649,65 @@ class Forge1182ToForge1165Test {
                 "net.minecraftforge.client.event.GuiScreenEvent\$DrawScreenEvent\$Post" to classBytes(
                     "net.minecraftforge.client.event.GuiScreenEvent\$DrawScreenEvent\$Post",
                     superFqn = "net.minecraftforge.client.event.GuiScreenEvent\$DrawScreenEvent",
+                ),
+                "net.minecraftforge.client.event.RenderGameOverlayEvent" to classBytes(
+                    "net.minecraftforge.client.event.RenderGameOverlayEvent",
+                    methods = listOf(
+                        "getMatrixStack" to "()Lcom/mojang/blaze3d/matrix/MatrixStack;",
+                        "getType" to "()Lnet/minecraftforge/client/event/RenderGameOverlayEvent\$ElementType;",
+                    ),
+                ),
+                "net.minecraftforge.client.event.RenderGameOverlayEvent\$Pre" to classBytes(
+                    "net.minecraftforge.client.event.RenderGameOverlayEvent\$Pre",
+                    superFqn = "net.minecraftforge.client.event.RenderGameOverlayEvent",
+                ),
+                "net.minecraftforge.client.event.RenderGameOverlayEvent\$Post" to classBytes(
+                    "net.minecraftforge.client.event.RenderGameOverlayEvent\$Post",
+                    superFqn = "net.minecraftforge.client.event.RenderGameOverlayEvent",
+                ),
+                "net.minecraftforge.client.event.RenderGameOverlayEvent\$ElementType" to classBytes(
+                    "net.minecraftforge.client.event.RenderGameOverlayEvent\$ElementType",
+                    fields = listOf(
+                        "FOOD" to "Lnet/minecraftforge/client/event/RenderGameOverlayEvent\$ElementType;",
+                        "HEALTH" to "Lnet/minecraftforge/client/event/RenderGameOverlayEvent\$ElementType;",
+                    ),
+                ),
+                "net.minecraftforge.client.gui.ForgeIngameGui" to classBytes(
+                    "net.minecraftforge.client.gui.ForgeIngameGui",
+                    fields = listOf("right_height" to "I"),
+                ),
+                "net.minecraft.util.FoodStats" to classBytes(
+                    "net.minecraft.util.FoodStats",
+                    fields = listOf("foodExhaustionLevel" to "F"),
+                ),
+                "net.minecraft.client.settings.KeyBinding" to classBytes(
+                    "net.minecraft.client.settings.KeyBinding",
+                    fields = listOf("keyCodeDefault" to "Ljava/lang/Object;"),
+                ),
+                "com.mojang.blaze3d.vertex.IVertexBuilder" to classBytes("com.mojang.blaze3d.vertex.IVertexBuilder", isInterface = true),
+                "net.minecraft.util.math.shapes.VoxelShape" to classBytes("net.minecraft.util.math.shapes.VoxelShape"),
+                "net.minecraft.client.renderer.WorldRenderer" to classBytes(
+                    "net.minecraft.client.renderer.WorldRenderer",
+                    methods = listOf("drawShape" to "(Lcom/mojang/blaze3d/matrix/MatrixStack;Lcom/mojang/blaze3d/vertex/IVertexBuilder;Lnet/minecraft/util/math/shapes/VoxelShape;DDDFFFF)V"),
+                ),
+                "net.minecraftforge.client.event.GuiOpenEvent" to classBytes(
+                    "net.minecraftforge.client.event.GuiOpenEvent",
+                    methods = listOf("getGui" to "()Lnet/minecraft/client/gui/screen/Screen;"),
+                ),
+                "net.minecraftforge.client.event.FOVUpdateEvent" to classBytes("net.minecraftforge.client.event.FOVUpdateEvent"),
+                "net.minecraft.command.CommandSource" to classBytes(
+                    "net.minecraft.command.CommandSource",
+                    methods = listOf("hasPermissionLevel" to "(I)Z"),
+                ),
+                "net.minecraft.tileentity.AbstractFurnaceTileEntity" to classBytes(
+                    "net.minecraft.tileentity.AbstractFurnaceTileEntity",
+                    superFqn = "net.minecraft.tileentity.TileEntity",
+                    methods = listOf("getCookTime" to "()I"),
+                ),
+                "net.minecraft.inventory.container.Container" to classBytes(
+                    "net.minecraft.inventory.container.Container",
+                    fields = listOf("inventorySlots" to "Ljava/util/List;"),
+                    methods = listOf("detectAndSendChanges" to "()V"),
                 ),
                 "net.minecraft.client.gui.screen.inventory.ContainerScreen" to classBytes(
                     "net.minecraft.client.gui.screen.inventory.ContainerScreen",
@@ -742,17 +869,24 @@ class Forge1182ToForge1165Test {
                     methods = listOf(
                         "getEntityWorld" to "()Lnet/minecraft/world/World;",
                         "remove" to "()V",
+                        "setFlag" to "(IZ)V",
                     ),
                 ),
                 "net.minecraft.entity.LivingEntity" to classBytes(
                     "net.minecraft.entity.LivingEntity",
                     superFqn = "net.minecraft.entity.Entity",
-                    methods = listOf("getAttributeValue" to "(Ljava/lang/Object;)D"),
+                    methods = listOf(
+                        "getAttributeValue" to "(Ljava/lang/Object;)D",
+                        "updateElytra" to "()V",
+                    ),
                 ),
                 "net.minecraft.entity.player.PlayerEntity" to classBytes(
                     "net.minecraft.entity.player.PlayerEntity",
                     superFqn = "net.minecraft.entity.LivingEntity",
-                    fields = listOf("abilities" to "Lnet/minecraft/entity/player/PlayerAbilities;"),
+                    fields = listOf(
+                        "abilities" to "Lnet/minecraft/entity/player/PlayerAbilities;",
+                        "inventory" to "Ljava/lang/Object;",
+                    ),
                 ),
                 "net.minecraft.client.renderer.entity.EntityRenderer" to classBytes("net.minecraft.client.renderer.entity.EntityRenderer"),
                 "net.minecraft.client.renderer.entity.EntityRendererManager" to classBytes("net.minecraft.client.renderer.entity.EntityRendererManager"),
@@ -2247,5 +2381,390 @@ class Forge1182ToForge1165Test {
         )
         val badRemRes = pass.analyze(badRemProj)
         assertTrue(badRemRes.errors.any { "[NON_LOSSLESS_FEATURE]" in it && "CHANGED_DIMENSION" in it }, badRemRes.errors.toString())
+    }
+
+    @Test
+    fun `dot-separated Mixin At target remaps losslessly and refuses missing dot target`() {
+        val pair = makeSdkPair()
+        val project = tempDir.resolve("mod-m8-dot-mixin-ok")
+        val javaDir = project.resolve("src/main/java/com/example/m8mixin")
+        Files.createDirectories(javaDir)
+        val file = javaDir.resolve("MixinLivingEntity.java")
+        Files.writeString(
+            file,
+            """
+            package com.example.m8mixin;
+
+            import net.minecraft.world.entity.LivingEntity;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.injection.At;
+            import org.spongepowered.asm.mixin.injection.ModifyArg;
+
+            @Mixin(LivingEntity.class)
+            public class MixinLivingEntity {
+                @ModifyArg(
+                    at = @At(value = "INVOKE", target = "net/minecraft/world/entity/LivingEntity.setSharedFlag(IZ)V"),
+                    method = "updateFallFlying"
+                )
+                private boolean checkFlight(boolean flag) {
+                    return flag;
+                }
+            }
+            """.trimIndent(),
+        )
+        val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair))
+        val res = pass.apply(project)
+        assertTrue(res.errors.isEmpty(), "Unexpected errors: ${res.errors}")
+        val out = Files.readString(file)
+        assertTrue("method = \"updateElytra\"" in out, out)
+        assertTrue("target = \"net/minecraft/entity/LivingEntity.setFlag(IZ)V\"" in out, out)
+
+        // Negative: missing dot-format target method must fail closed with [MISSING_TARGET_SDK]
+        val badProj = tempDir.resolve("mod-m8-dot-mixin-bad")
+        val badDir = badProj.resolve("src/main/java/com/example/m8bad")
+        Files.createDirectories(badDir)
+        Files.writeString(
+            badDir.resolve("BadDotMixin.java"),
+            """
+            package com.example.m8bad;
+
+            import net.minecraft.world.entity.LivingEntity;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.injection.At;
+            import org.spongepowered.asm.mixin.injection.ModifyArg;
+
+            @Mixin(LivingEntity.class)
+            public class BadDotMixin {
+                @ModifyArg(
+                    at = @At(value = "INVOKE", target = "net/minecraft/world/entity/LivingEntity.noSuchMethod1182(IZ)V"),
+                    method = "updateFallFlying"
+                )
+                private boolean checkFlight(boolean flag) {
+                    return flag;
+                }
+            }
+            """.trimIndent(),
+        )
+        val badRes = pass.analyze(badProj)
+        assertTrue(badRes.errors.any { "[MISSING_TARGET_SDK]" in it && "noSuchMethod1182" in it }, badRes.errors.toString())
+    }
+
+    @Test
+    fun `RenderGameOverlayEvent PreLayer PostLayer and ForgeIngameGui elements backport cleanly and refuse 1_17 overlay elements`() {
+        val pair = makeSdkPair()
+        val project = tempDir.resolve("mod-m8-overlay-ok")
+        val javaDir = project.resolve("src/main/java/com/example/m8hud")
+        Files.createDirectories(javaDir)
+        val file = javaDir.resolve("HudOverlayHandler.java")
+        Files.writeString(
+            file,
+            """
+            package com.example.m8hud;
+
+            import net.minecraftforge.client.event.RenderGameOverlayEvent;
+            import net.minecraftforge.client.gui.ForgeIngameGui;
+
+            public class HudOverlayHandler {
+                public void onPre(RenderGameOverlayEvent.PreLayer event) {
+                    if (event.getOverlay() == ForgeIngameGui.FOOD_LEVEL_ELEMENT) {
+                        int h = ForgeIngameGui.right_height;
+                        if (h > 0) return;
+                    }
+                }
+
+                public void onPost(RenderGameOverlayEvent.PostLayer event) {
+                    if (event.getOverlay() == ForgeIngameGui.PLAYER_HEALTH_ELEMENT) {
+                        Object stack = event.getMatrixStack();
+                        if (stack == null) return;
+                    }
+                }
+            }
+            """.trimIndent(),
+        )
+        val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair))
+        val res = pass.apply(project)
+        assertTrue(res.errors.isEmpty(), "Unexpected errors: ${res.errors}")
+        val out = Files.readString(file)
+        assertTrue("RenderGameOverlayEvent.Pre event" in out, out)
+        assertTrue("RenderGameOverlayEvent.Post event" in out, out)
+        assertTrue("event.getType() == RenderGameOverlayEvent.ElementType.FOOD" in out, out)
+        assertTrue("event.getType() == RenderGameOverlayEvent.ElementType.HEALTH" in out, out)
+        assertTrue("ForgeIngameGui.right_height" in out, out)
+
+        // Negative: 1.17+ ForgeIngameGui.SPYGLASS_ELEMENT must fail closed with [NON_LOSSLESS_FEATURE]
+        val badProj = tempDir.resolve("mod-m8-overlay-bad")
+        val badDir = badProj.resolve("src/main/java/com/example/m8hudbad")
+        Files.createDirectories(badDir)
+        Files.writeString(
+            badDir.resolve("BadOverlay.java"),
+            """
+            package com.example.m8hudbad;
+
+            import net.minecraftforge.client.event.RenderGameOverlayEvent;
+            import net.minecraftforge.client.gui.ForgeIngameGui;
+
+            public class BadOverlay {
+                public void onPre(RenderGameOverlayEvent.PreLayer event) {
+                    if (event.getOverlay() == ForgeIngameGui.SPYGLASS_ELEMENT) return;
+                }
+            }
+            """.trimIndent(),
+        )
+        val badRes = pass.analyze(badProj)
+        assertTrue(badRes.errors.any { "[NON_LOSSLESS_FEATURE]" in it && "SPYGLASS_ELEMENT" in it }, badRes.errors.toString())
+
+        // Lowercase mcversion / forgeversion Gradle property backport
+        val gradlePass = Forge1182ToForge1165GradleBuildPass(Forge1182BackportSdkContext(pair))
+        val props = gradlePass.rewriteProperties("mcversion=1.18.2\nforgeversion=40.3.0\n")
+        assertTrue("mcversion=1.16.5" in props, props)
+        assertTrue("forgeversion=36.2.42" in props, props)
+    }
+
+    @Test
+    fun `SRG reflection literals and Access Transformer backport losslessly and refuse unmapped SRG IDs`() {
+        val pair = makeSdkPair()
+        val project = tempDir.resolve("mod-m8-srg-at-ok")
+        val javaDir = project.resolve("src/main/java/com/example/m8srg")
+        val metaInf = project.resolve("src/main/resources/META-INF")
+        Files.createDirectories(javaDir)
+        Files.createDirectories(metaInf)
+
+        val reflFile = javaDir.resolve("FoodReflect.java")
+        Files.writeString(
+            reflFile,
+            """
+            package com.example.m8srg;
+
+            import net.minecraft.world.food.FoodData;
+            import net.minecraftforge.fml.util.ObfuscationReflectionHelper;
+
+            public class FoodReflect {
+                public static String fieldName() {
+                    return ObfuscationReflectionHelper.remapName(null, "f_38698_");
+                }
+                public static Object find() {
+                    return ObfuscationReflectionHelper.findField(FoodData.class, "f_38698_");
+                }
+            }
+            """.trimIndent(),
+        )
+        val atFile = metaInf.resolve("accesstransformer.cfg")
+        Files.writeString(
+            atFile,
+            """
+            # Custom access transformers
+            public-f net.minecraft.client.KeyMapping f_90814_ # keyCodeDefault
+            public net.minecraft.client.renderer.LevelRenderer m_109782_(Lcom/mojang/blaze3d/vertex/PoseStack;Lcom/mojang/blaze3d/vertex/VertexConsumer;Lnet/minecraft/world/phys/shapes/VoxelShape;DDDFFFF)V # drawShape
+            """.trimIndent() + "\n",
+        )
+
+        val ctx = Forge1182BackportSdkContext(pair)
+        val resPass = Forge1182ToForge1165ResourcePass(ctx)
+        val resResult = resPass.apply(project)
+        assertTrue(resResult.errors.isEmpty(), "Unexpected AT errors: ${resResult.errors}")
+        val atOut = Files.readString(atFile)
+        assertTrue("public-f net.minecraft.client.settings.KeyBinding field_151472_e # keyCodeDefault" in atOut, atOut)
+        assertTrue("public net.minecraft.client.renderer.WorldRenderer func_228445_b_(Lcom/mojang/blaze3d/matrix/MatrixStack;Lcom/mojang/blaze3d/vertex/IVertexBuilder;Lnet/minecraft/util/math/shapes/VoxelShape;DDDFFFF)V # drawShape" in atOut, atOut)
+
+        val apiPass = Forge1182ToForge1165TypedApiPass(ctx)
+        val apiResult = apiPass.apply(project)
+        assertTrue(apiResult.errors.isEmpty(), "Unexpected SRG reflection errors: ${apiResult.errors}")
+        val reflOut = Files.readString(reflFile)
+        assertTrue("\"field_75126_c\"" in reflOut, reflOut)
+        assertFalse("f_38698_" in reflOut, reflOut)
+
+        // Negative: unmapped 1.18.2 SRG IDs in both Java and AT must fail closed with [MISSING_TARGET_SDK]
+        val badProj = tempDir.resolve("mod-m8-srg-at-bad")
+        val badJavaDir = badProj.resolve("src/main/java/com/example/m8srgbad")
+        val badMetaInf = badProj.resolve("src/main/resources/META-INF")
+        Files.createDirectories(badJavaDir)
+        Files.createDirectories(badMetaInf)
+        Files.writeString(
+            badJavaDir.resolve("BadReflect.java"),
+            """
+            package com.example.m8srgbad;
+            public class BadReflect {
+                public static final String BAD = "f_999999_";
+            }
+            """.trimIndent(),
+        )
+        Files.writeString(
+            badMetaInf.resolve("accesstransformer.cfg"),
+            "public net.minecraft.client.KeyMapping f_999999_\n",
+        )
+        assertTrue(apiPass.analyze(badProj).errors.any { "[MISSING_TARGET_SDK]" in it && "f_999999_" in it })
+        assertTrue(resPass.analyze(badProj).errors.any { "[MISSING_TARGET_SDK]" in it && "f_999999_" in it })
+    }
+
+    @Test
+    fun `wildcard Forge event imports, Brigadier requires lambda, and RegisterCapabilitiesEvent refusal work cleanly`() {
+        val pair = makeSdkPair()
+        val project = tempDir.resolve("mod-m8-wildcard-ok")
+        val javaDir = project.resolve("src/main/java/com/example/m8wc")
+        Files.createDirectories(javaDir)
+        val file = javaDir.resolve("WildcardClient.java")
+        Files.writeString(
+            file,
+            """
+            package com.example.m8wc;
+
+            import net.minecraft.commands.CommandSourceStack;
+            import net.minecraftforge.client.event.*;
+
+            public class WildcardClient {
+                public void onOpen(ScreenOpenEvent event) {
+                    Object s = event.getScreen();
+                    if (s == null) return;
+                }
+
+                public void onFov(FOVModifierEvent event) {}
+
+                public static void register(Object dispatcher) {
+                    Commands.literal("revive").requires(source -> source.hasPermission(2));
+                }
+            }
+            """.trimIndent(),
+        )
+        val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair))
+        val res = pass.apply(project)
+        assertTrue(res.errors.isEmpty(), "Unexpected errors: ${res.errors}")
+        val out = Files.readString(file)
+        assertTrue("public void onOpen(GuiOpenEvent event)" in out, out)
+        assertTrue("event.getGui()" in out, out)
+        assertTrue("public void onFov(FOVUpdateEvent event)" in out, out)
+        assertTrue("source.hasPermissionLevel(2)" in out, out)
+
+        // Negative: 1.18.2 RegisterCapabilitiesEvent, CapabilityToken, and Blaze3D ShaderInstance/RegisterShadersEvent must refuse fail-closed
+        val badProj = tempDir.resolve("mod-m8-cap-bad")
+        val badDir = badProj.resolve("src/main/java/com/example/m8capbad")
+        Files.createDirectories(badDir)
+        Files.writeString(
+            badDir.resolve("Cap1182.java"),
+            """
+            package com.example.m8capbad;
+            import net.minecraft.client.renderer.ShaderInstance;
+            import net.minecraftforge.client.event.RegisterShadersEvent;
+            import net.minecraftforge.common.capabilities.CapabilityToken;
+            import net.minecraftforge.common.capabilities.RegisterCapabilitiesEvent;
+            public class Cap1182 {}
+            """.trimIndent(),
+        )
+        val badRes = pass.analyze(badProj)
+        assertTrue(badRes.errors.any { "[NON_LOSSLESS_FEATURE]" in it && "RegisterCapabilitiesEvent" in it }, badRes.errors.toString())
+        assertTrue(badRes.errors.any { "[NON_LOSSLESS_FEATURE]" in it && "CapabilityToken" in it }, badRes.errors.toString())
+        assertTrue(badRes.errors.any { "[NON_LOSSLESS_FEATURE]" in it && "ShaderInstance" in it }, badRes.errors.toString())
+        assertTrue(badRes.errors.any { "[NON_LOSSLESS_FEATURE]" in it && "RegisterShadersEvent" in it }, badRes.errors.toString())
+
+        // src/api/java layout + Player#getInventory() -> player.inventory + full-coordinate forge_version property
+        val apiProj = tempDir.resolve("mod-m8-api-layout")
+        val mainDir = apiProj.resolve("src/main/java/com/example/m8api")
+        val apiDir = apiProj.resolve("src/api/java/com/example/m8api/api")
+        Files.createDirectories(mainDir)
+        Files.createDirectories(apiDir)
+        val apiFile = apiDir.resolve("ApiHook.java")
+        Files.writeString(
+            apiFile,
+            """
+            package com.example.m8api.api;
+            import net.minecraft.world.entity.player.Player;
+            public class ApiHook {
+                public static Object inv(Player player) {
+                    return player.getInventory();
+                }
+            }
+            """.trimIndent(),
+        )
+        val apiRes = pass.apply(apiProj)
+        assertTrue(apiRes.errors.isEmpty(), "Unexpected src/api/java errors: ${apiRes.errors}")
+        val apiOut = Files.readString(apiFile)
+        assertTrue("import net.minecraft.entity.player.PlayerEntity;" in apiOut, apiOut)
+        assertTrue("return player.inventory;" in apiOut, apiOut)
+
+        val gradlePass = Forge1182ToForge1165GradleBuildPass(Forge1182BackportSdkContext(pair))
+        val fullCoordProps = gradlePass.rewriteProperties("forge_version=net.minecraftforge:forge:1.18.2-40.3.0\nmappingsVersion=1.18.2\n")
+        assertTrue("forge_version=net.minecraftforge:forge:1.16.5-36.2.42" in fullCoordProps, fullCoordProps)
+        assertTrue("mappingsVersion=20210309-1.16.5" in fullCoordProps, fullCoordProps)
+        val posMappings = gradlePass.rewriteBuildGradle("minecraft {\n    mappings 'snapshot', project.properties.mappingsVersion\n}\n")
+        assertTrue("mappings channel: 'snapshot', version: '20210309-1.16.5'" in posMappings, posMappings)
+    }
+
+    @Test
+    fun `Mixin Overwrite remaps losslessly and refuses missing target method, and generic type bounds resolve SDK members`() {
+        val pair = makeSdkPair()
+        val project = tempDir.resolve("mod-m8-overwrite-and-generics")
+        val javaDir = project.resolve("src/main/java/com/example/m8ov")
+        Files.createDirectories(javaDir)
+
+        val mixinFile = javaDir.resolve("MixinLivingOverwrite.java")
+        Files.writeString(
+            mixinFile,
+            """
+            package com.example.m8ov;
+
+            import net.minecraft.world.entity.LivingEntity;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.Overwrite;
+
+            @Mixin(LivingEntity.class)
+            public class MixinLivingOverwrite {
+                @Overwrite
+                protected void updateFallFlying() {
+                }
+            }
+            """.trimIndent(),
+        )
+
+        val genericFile = javaDir.resolve("GenericContainerHelper.java")
+        Files.writeString(
+            genericFile,
+            """
+            package com.example.m8ov;
+
+            import net.minecraft.world.inventory.AbstractContainerMenu;
+
+            public class GenericContainerHelper {
+                public <T extends AbstractContainerMenu> int sync(T container) {
+                    container.broadcastChanges();
+                    return container.slots.size();
+                }
+            }
+            """.trimIndent(),
+        )
+
+        val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair))
+        val res = pass.apply(project)
+        assertTrue(res.errors.isEmpty(), "Unexpected errors: ${res.errors}")
+
+        val mixinOut = Files.readString(mixinFile)
+        assertTrue("@Mixin(LivingEntity.class)" in mixinOut, mixinOut)
+        assertTrue("protected void updateElytra()" in mixinOut, mixinOut)
+
+        val genOut = Files.readString(genericFile)
+        assertTrue("public <T extends Container> int sync(T container)" in genOut, genOut)
+        assertTrue("container.detectAndSendChanges();" in genOut, genOut)
+        assertTrue("return container.inventorySlots.size();" in genOut, genOut)
+
+        // Negative: @Overwrite targeting a method absent in 1.16.5 must fail closed with [MISSING_TARGET_SDK]
+        val badProj = tempDir.resolve("mod-m8-overwrite-bad")
+        val badDir = badProj.resolve("src/main/java/com/example/m8ovbad")
+        Files.createDirectories(badDir)
+        Files.writeString(
+            badDir.resolve("BadOverwrite.java"),
+            """
+            package com.example.m8ovbad;
+
+            import net.minecraft.client.gui.screens.worldselection.SelectWorldScreen;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.Overwrite;
+
+            @Mixin(SelectWorldScreen.class)
+            public class BadOverwrite {
+                @Overwrite
+                public void onlyIn1182Method() {}
+            }
+            """.trimIndent(),
+        )
+        val badRes = pass.analyze(badProj)
+        assertTrue(badRes.errors.any { "[MISSING_TARGET_SDK]" in it && "onlyIn1182Method" in it }, badRes.errors.toString())
     }
 }

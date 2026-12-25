@@ -97,6 +97,8 @@ internal class Forge1182ToForge1165TypedApiPass(
         Forge1182SemanticRewriters.RULE_ENTITY_FIELD_GETTERS,
         Forge1182SemanticRewriters.RULE_WORLD_BUILD_HEIGHT,
         Forge1182SemanticRewriters.RULE_REGISTRY_UNFREEZE,
+        Forge1182SemanticRewriters.RULE_OVERLAY_ELEMENT,
+        Forge1182SemanticRewriters.RULE_SRG_REFLECTION,
         Forge1182SemanticRewriters.RULE_JAVA8_STDLIB,
         Forge1182Java8Downleveler.RULE_RECORD_DOWNLEVEL,
         Forge1182Java8Downleveler.RULE_PATTERN_INSTANCEOF,
@@ -106,6 +108,7 @@ internal class Forge1182ToForge1165TypedApiPass(
         Forge1182MixinRewriter.RULE_MIXIN_SHADOW,
         Forge1182MixinRewriter.RULE_MIXIN_INJECT,
         Forge1182MixinRewriter.RULE_MIXIN_INVOKER,
+        Forge1182MixinRewriter.RULE_MIXIN_OVERWRITE,
     )
 
     companion object {
@@ -214,6 +217,7 @@ internal class Forge1182ToForge1165TypedApiPass(
         }
         for (cu in units) {
             val impMap = buildSimpleImportMap(cu)
+            val wildcardPkgs = buildWildcardPackageList(cu)
             val pkg = cu.packageDeclaration.map { it.nameAsString }.orElse("")
             for (td in cu.findAll(TypeDeclaration::class.java)) {
                 val fqn = typeFqn(cu, td)
@@ -224,7 +228,7 @@ internal class Forge1182ToForge1165TypedApiPass(
                     else -> emptyList()
                 }
                 for (pt in rawParentTypes) {
-                    val resolved = resolveTypeFqn(pt, impMap, pkg, sourceClassFqns, sourceIndex)
+                    val resolved = resolveTypeFqn(pt, impMap, wildcardPkgs, pkg, sourceClassFqns, sourceIndex)
                     if (resolved != null) parents += resolved
                 }
                 if (parents.isNotEmpty()) directParents[fqn] = parents
@@ -288,6 +292,7 @@ internal class Forge1182ToForge1165TypedApiPass(
 
         // 1. Collect original 1.18.2 imports BEFORE mutating AST so symbol solver resolves source types cleanly.
         val simpleToOldFqn = buildSimpleImportMap(cu)
+        val wildcardPackages = buildWildcardPackageList(cu)
         val simpleToNewFqn = LinkedHashMap<String, String>()
 
         fun ancestorsOf(fqn: String): List<String> = collectAncestors(fqn, hierarchy.directParents, sourceIndex)
@@ -296,7 +301,7 @@ internal class Forge1182ToForge1165TypedApiPass(
             var cur: Node? = node.parentNode.orElse(null)
             while (cur != null) {
                 if (cur is ObjectCreationExpr && cur.anonymousClassBody.isPresent) {
-                    val anonBase = resolveTypeFqn(cur.type, simpleToOldFqn, pkg, hierarchy.sourceClassFqns, sourceIndex)
+                    val anonBase = resolveTypeFqn(cur.type, simpleToOldFqn, wildcardPackages, pkg, hierarchy.sourceClassFqns, sourceIndex)
                     if (anonBase != null) {
                         return null to ancestorsOf(anonBase)
                     }
@@ -310,17 +315,19 @@ internal class Forge1182ToForge1165TypedApiPass(
             return null to emptyList()
         }
 
-        // 2b. Semantic rewriters (SLF4J->Log4j2, Block/NBT constants, BlockEntity->TileEntity, Java 8 stdlib)
+        // 2b. Semantic rewriters (SLF4J->Log4j2, Block/NBT constants, BlockEntity->TileEntity, SRG reflection, Java 8 stdlib)
         val neededImports = Forge1182SemanticRewriters.applyPreImportRewrites(
             cu = cu,
             rel = rel,
             simpleToOldFqn = simpleToOldFqn,
             sourceIndex = sourceIndex,
             targetIndex = targetIndex,
+            mappings = mappings,
             ancestorsOf = ::ancestorsOf,
             typeFqn = { unit, cls -> typeFqn(unit, cls) },
             zeroArgBlockEntities = hierarchy.zeroArgBlockEntities,
-            resolveOwner = { expr -> resolveOwnerType(expr, simpleToOldFqn, pkg, hierarchy, sourceIndex, ::enclosingTypeAncestors) },
+            resolveOwner = { expr -> resolveOwnerType(expr, simpleToOldFqn, wildcardPackages, pkg, hierarchy, sourceIndex, ::enclosingTypeAncestors) },
+            resolveTypeFqn = { cit -> resolveTypeFqn(cit, simpleToOldFqn, wildcardPackages, pkg, hierarchy.sourceClassFqns, sourceIndex) },
             changes = changes,
             errors = errors,
         ).toMutableSet()
@@ -329,7 +336,7 @@ internal class Forge1182ToForge1165TypedApiPass(
         val fieldEdits = mutableListOf<Triple<FieldAccessExpr, String, String>>()
         val nestedClassFieldEdits = mutableListOf<Triple<FieldAccessExpr, String, String>>()
         for (fa in cu.findAll(FieldAccessExpr::class.java)) {
-            val owner1182 = resolveOwnerType(fa.scope, simpleToOldFqn, pkg, hierarchy, sourceIndex, ::enclosingTypeAncestors) ?: continue
+            val owner1182 = resolveOwnerType(fa.scope, simpleToOldFqn, wildcardPackages, pkg, hierarchy, sourceIndex, ::enclosingTypeAncestors) ?: continue
             val fieldName = fa.nameAsString
             // Check if this is actually a renamed nested class qualifier (e.g. Player.BedSleepingProblem)
             val nestedCandidate = "$owner1182\$$fieldName"
@@ -377,7 +384,7 @@ internal class Forge1182ToForge1165TypedApiPass(
             val arity = mc.arguments.size
 
             val ownerCandidates: List<String> = if (scopeExpr != null) {
-                val resolved = resolveOwnerType(scopeExpr, simpleToOldFqn, pkg, hierarchy, sourceIndex, ::enclosingTypeAncestors)
+                val resolved = resolveOwnerType(scopeExpr, simpleToOldFqn, wildcardPackages, pkg, hierarchy, sourceIndex, ::enclosingTypeAncestors)
                 if (resolved != null) listOf(resolved) else emptyList()
             } else {
                 val (enclFqn, ancs) = enclosingTypeAncestors(mc)
@@ -399,7 +406,7 @@ internal class Forge1182ToForge1165TypedApiPass(
             }
 
             val argHints = mc.arguments.map { arg ->
-                resolveArgTypeHint(arg, simpleToOldFqn, pkg, hierarchy, sourceIndex, ::enclosingTypeAncestors)
+                resolveArgTypeHint(arg, simpleToOldFqn, wildcardPackages, pkg, hierarchy, sourceIndex, ::enclosingTypeAncestors)
             }
 
             // Explicit refusal for known ambiguous method reverse mappings
@@ -449,8 +456,8 @@ internal class Forge1182ToForge1165TypedApiPass(
             val ident = mr.identifier
             if (ident == "new") continue
             val owner1182 = when (val scope = mr.scope) {
-                is TypeExpr -> resolveTypeFqn(scope.type as? ClassOrInterfaceType, simpleToOldFqn, pkg, hierarchy.sourceClassFqns, sourceIndex)
-                else -> resolveOwnerType(scope, simpleToOldFqn, pkg, hierarchy, sourceIndex, ::enclosingTypeAncestors)
+                is TypeExpr -> resolveTypeFqn(scope.type as? ClassOrInterfaceType, simpleToOldFqn, wildcardPackages, pkg, hierarchy.sourceClassFqns, sourceIndex)
+                else -> resolveOwnerType(scope, simpleToOldFqn, wildcardPackages, pkg, hierarchy, sourceIndex, ::enclosingTypeAncestors)
             } ?: continue
             val mappedMethod = mapMethodAnyArityAcrossHierarchy(owner1182, ident, hierarchy, sourceIndex, targetIndex)
             if (mappedMethod != null && mappedMethod != ident) {
@@ -466,7 +473,7 @@ internal class Forge1182ToForge1165TypedApiPass(
             targetIndex = targetIndex,
             ancestorsOf = ::ancestorsOf,
             typeFqn = { unit, cls -> typeFqn(unit, cls) },
-            resolveOwner = { expr -> resolveOwnerType(expr, simpleToOldFqn, pkg, hierarchy, sourceIndex, ::enclosingTypeAncestors) },
+            resolveOwner = { expr -> resolveOwnerType(expr, simpleToOldFqn, wildcardPackages, pkg, hierarchy, sourceIndex, ::enclosingTypeAncestors) },
             neededImports = neededImports,
             errors = errors,
         )
@@ -481,7 +488,7 @@ internal class Forge1182ToForge1165TypedApiPass(
             sourceIndex = sourceIndex,
             targetIndex = targetIndex,
             mappings = mappings,
-            resolveTypeFqn = { cit -> resolveTypeFqn(cit, simpleToOldFqn, pkg, hierarchy.sourceClassFqns, sourceIndex) },
+            resolveTypeFqn = { cit -> resolveTypeFqn(cit, simpleToOldFqn, wildcardPackages, pkg, hierarchy.sourceClassFqns, sourceIndex) },
             isLocallyShadowed = { ne, name -> isLocallyShadowed(ne, name) },
             errors = errors,
         )
@@ -491,7 +498,7 @@ internal class Forge1182ToForge1165TypedApiPass(
         for (oce in cu.findAll(ObjectCreationExpr::class.java)) {
             val scopeExpr = oce.scope.orElse(null) ?: continue
             if (oce.type.scope.isPresent) continue
-            val outer1182 = resolveOwnerType(scopeExpr, simpleToOldFqn, pkg, hierarchy, sourceIndex, ::enclosingTypeAncestors) ?: continue
+            val outer1182 = resolveOwnerType(scopeExpr, simpleToOldFqn, wildcardPackages, pkg, hierarchy, sourceIndex, ::enclosingTypeAncestors) ?: continue
             val innerSimple = oce.type.nameAsString
             val nestedFqn = "$outer1182\$$innerSimple"
             val mappedNested = mappings.mapClassName(nestedFqn, targetIndex, dotInner = false) ?: continue
@@ -709,16 +716,21 @@ internal class Forge1182ToForge1165TypedApiPass(
             }
         }
 
-        // 8. Rewrite simple, nested, & qualified type references matching renamed imports (never touching unrelated types)
+        // 8. Rewrite simple, nested, & qualified type references matching renamed explicit or wildcard imports (never touching unrelated types)
+        val targetWildcardPkgs = cu.imports.filter { it.isAsterisk && !it.isStatic }.mapTo(HashSet()) { it.nameAsString }
         for (cit in cu.findAll(ClassOrInterfaceType::class.java)) {
             val simple = cit.nameAsString
             val scopeStr = cit.scope.map { it.toString() }.orElse(null)
             val line = cit.begin.map { it.line }.orElse(1)
 
-            // Handle nested type with imported outer scope (arbitrary depth: Outer.Inner or Outer.Mid.Inner)
+            // Handle nested type with imported outer scope (explicit or wildcard; arbitrary depth: Outer.Inner or Outer.Mid.Inner)
             val leadingScope = scopeStr?.substringBefore('.')
-            if (scopeStr != null && leadingScope != null && leadingScope in simpleToOldFqn) {
-                val outerFqn1182 = simpleToOldFqn.getValue(leadingScope)
+            val outerFqn1182 = if (scopeStr != null && leadingScope != null) {
+                simpleToOldFqn[leadingScope] ?: resolveWildcardSimple(leadingScope, wildcardPackages, sourceIndex, mappings)
+            } else {
+                null
+            }
+            if (scopeStr != null && outerFqn1182 != null) {
                 val midSegments = if ('.' in scopeStr) scopeStr.substringAfter('.').replace('.', '$') else null
                 val nestedFqn = if (midSegments != null) "$outerFqn1182\$$midSegments\$$simple" else "$outerFqn1182\$$simple"
                 val nestedUnsupported = mappings.unsupportedFeatureReason(nestedFqn)
@@ -752,40 +764,62 @@ internal class Forge1182ToForge1165TypedApiPass(
                 continue
             }
 
-            val fullName = if (scopeStr != null) "$scopeStr.$simple" else simpleToOldFqn[simple] ?: continue
+            val fromWildcard = scopeStr == null && simple !in simpleToOldFqn
+            val fullName = when {
+                scopeStr != null -> "$scopeStr.$simple"
+                simple in simpleToOldFqn -> simpleToOldFqn.getValue(simple)
+                else -> resolveWildcardSimple(simple, wildcardPackages, sourceIndex, mappings) ?: continue
+            }
             val citUnsupported = mappings.unsupportedFeatureReason(fullName)
             if (citUnsupported != null) {
-                if (scopeStr != null) errors += "$rel:$line: [NON_LOSSLESS_FEATURE] unsupported 1.17/1.18 API '$fullName': $citUnsupported"
+                if (scopeStr != null || fromWildcard) errors += "$rel:$line: [NON_LOSSLESS_FEATURE] unsupported 1.17/1.18 API '$fullName': $citUnsupported"
                 continue
             }
             val citExcl = mappings.classExclusion(fullName)
             if (citExcl != null) {
-                if (scopeStr != null) errors += "$rel:$line: [AMBIGUOUS_TARGET] ambiguous reverse mapping for '$fullName' (${citExcl.reason})"
+                if (scopeStr != null || fromWildcard) errors += "$rel:$line: [AMBIGUOUS_TARGET] ambiguous reverse mapping for '$fullName' (${citExcl.reason})"
                 continue
             }
 
             val mapped = mappings.mapClassName(fullName, targetIndex, dotInner = true) ?: continue
             if (mapped != fullName) {
                 val mappedSimple = mapped.substringAfterLast('.')
+                val mappedPkg = mapped.substringBeforeLast('.', "")
                 if (scopeStr != null) {
                     cit.setScope(null)
                     cit.setName(mapped)
                     changes += Change(rel, line, "Reverse-map qualified type $fullName -> $mapped", fullName, mapped, Confidence.HIGH, RULE_CLASS_RENAME)
-                } else if (mappedSimple != simple) {
-                    cit.setName(mappedSimple)
-                    changes += Change(rel, line, "Reverse-map type reference $simple -> $mappedSimple", simple, mappedSimple, Confidence.HIGH, RULE_CLASS_RENAME)
+                } else {
+                    if (fromWildcard && mappedPkg.isNotEmpty() && mappedPkg !in targetWildcardPkgs && mapped !in seenImportsAfter && mappedSimple !in existingSimpleImports) {
+                        cu.addImport(mapped)
+                        seenImportsAfter += mapped
+                        existingSimpleImports += mappedSimple
+                    }
+                    if (mappedSimple != simple) {
+                        cit.setName(mappedSimple)
+                        changes += Change(rel, line, "Reverse-map type reference $simple -> $mappedSimple", simple, mappedSimple, Confidence.HIGH, RULE_CLASS_RENAME)
+                    }
                 }
             }
         }
 
-        // 9. Rewrite static qualifier references (e.g. Blocks.STONE, Level.OVERWORLD) when imported
+        // 9. Rewrite static qualifier references (e.g. Blocks.STONE, Level.OVERWORLD) when imported explicitly or via wildcard
         for (ne in cu.findAll(NameExpr::class.java)) {
-            if (ne.nameAsString !in simpleToOldFqn) continue
-            val newFqn = simpleToNewFqn[ne.nameAsString] ?: continue
+            val oldSimple = ne.nameAsString
+            val newFqn = (
+                if (oldSimple in simpleToOldFqn) {
+                    simpleToNewFqn[oldSimple]
+                } else if (wildcardPackages.isNotEmpty() && !isLocallyShadowed(ne, oldSimple)) {
+                    resolveWildcardSimple(oldSimple, wildcardPackages, sourceIndex, mappings)?.let { full ->
+                        mappings.mapClassName(full, targetIndex, dotInner = true)
+                    }
+                } else {
+                    null
+                }
+                ) ?: continue
             val newSimple = newFqn.substringAfterLast('.')
-            if (newSimple != ne.nameAsString) {
+            if (newSimple != oldSimple) {
                 val line = ne.begin.map { it.line }.orElse(1)
-                val oldSimple = ne.nameAsString
                 ne.setName(newSimple)
                 changes += Change(rel, line, "Reverse-map type qualifier $oldSimple -> $newSimple", oldSimple, newSimple, Confidence.HIGH, RULE_CLASS_RENAME)
             }
@@ -800,6 +834,29 @@ internal class Forge1182ToForge1165TypedApiPass(
             map[fqn.substringAfterLast('.')] = fqn
         }
         return map
+    }
+
+    private fun buildWildcardPackageList(cu: CompilationUnit): List<String> =
+        cu.imports.filter { it.isAsterisk && !it.isStatic }.map { it.nameAsString }
+
+    private fun resolveWildcardSimple(
+        simple: String,
+        wildcardPackages: List<String>,
+        sourceIndex: Forge1182BackportSdkIndex,
+        mappings: Forge1182ToForge1165Mappings,
+    ): String? {
+        if (wildcardPackages.isEmpty() || simple.isEmpty() || !simple[0].isUpperCase()) return null
+        for (wPkg in wildcardPackages) {
+            val cand = "$wPkg.$simple"
+            if (sourceIndex.has(cand) ||
+                cand in mappings.allClassRenames ||
+                mappings.unsupportedFeatureReason(cand) != null ||
+                mappings.classExclusion(cand) != null
+            ) {
+                return cand
+            }
+        }
+        return null
     }
 
     private fun typeFqn(cu: CompilationUnit, td: TypeDeclaration<*>): String {
@@ -817,6 +874,7 @@ internal class Forge1182ToForge1165TypedApiPass(
     private fun resolveTypeFqn(
         cit: ClassOrInterfaceType?,
         impMap: Map<String, String>,
+        wildcardPackages: List<String>,
         pkg: String,
         sourceClassFqns: Set<String>,
         sourceIndex: Forge1182BackportSdkIndex,
@@ -828,8 +886,8 @@ internal class Forge1182ToForge1165TypedApiPass(
         val scope = cit.scope.map { it.toString() }.orElse(null)
         if (scope != null) {
             val lead = scope.substringBefore('.')
-            val expanded = if (lead in impMap) {
-                val base = impMap.getValue(lead)
+            val base = impMap[lead] ?: resolveWildcardSimple(lead, wildcardPackages, sourceIndex, sdkContext.mappings)
+            val expanded = if (base != null) {
                 if ('.' in scope) "$base\$${scope.substringAfter('.').replace('.', '$')}\$$simple" else "$base\$$simple"
             } else {
                 "$scope\$$simple"
@@ -837,13 +895,37 @@ internal class Forge1182ToForge1165TypedApiPass(
             return sourceIndex.resolveBinaryName(expanded) ?: sourceIndex.resolveBinaryName("$scope.$simple") ?: "$scope.$simple"
         }
         impMap[simple]?.let { return sourceIndex.resolveBinaryName(it) ?: it }
+        resolveWildcardSimple(simple, wildcardPackages, sourceIndex, sdkContext.mappings)?.let {
+            return sourceIndex.resolveBinaryName(it) ?: it
+        }
         if (pkg.isNotEmpty() && "$pkg.$simple" in sourceClassFqns) return "$pkg.$simple"
+        // Resolve generic type parameter upper bound (e.g. `<T extends AbstractContainerMenu> void foo(T container)`)
+        var cur: Node? = cit.parentNode.orElse(null)
+        while (cur != null) {
+            val typeParams = when (cur) {
+                is MethodDeclaration -> cur.typeParameters
+                is ConstructorDeclaration -> cur.typeParameters
+                is ClassOrInterfaceDeclaration -> cur.typeParameters
+                else -> null
+            }
+            val match = typeParams?.firstOrNull { it.nameAsString == simple }
+            if (match != null) {
+                val bound = match.typeBound.firstOrNull()
+                return if (bound != null && bound !== cit) {
+                    resolveTypeFqn(bound, impMap, wildcardPackages, pkg, sourceClassFqns, sourceIndex)
+                } else {
+                    null
+                }
+            }
+            cur = cur.parentNode.orElse(null)
+        }
         return null
     }
 
     private fun resolveOwnerType(
         expr: Expression,
         simpleToOldFqn: Map<String, String>,
+        wildcardPackages: List<String>,
         pkg: String,
         hierarchy: ProjectHierarchy,
         sourceIndex: Forge1182BackportSdkIndex,
@@ -864,17 +946,20 @@ internal class Forge1182ToForge1165TypedApiPass(
             return resolvedQn
         }
         if (expr is ObjectCreationExpr) {
-            resolveTypeFqn(expr.type, simpleToOldFqn, pkg, hierarchy.sourceClassFqns, sourceIndex)?.let { return it }
+            resolveTypeFqn(expr.type, simpleToOldFqn, wildcardPackages, pkg, hierarchy.sourceClassFqns, sourceIndex)?.let { return it }
         }
         if (expr is NameExpr) {
             findDeclaredAstType(expr, expr)?.let { declType ->
-                resolveTypeFqn(declType as? ClassOrInterfaceType, simpleToOldFqn, pkg, hierarchy.sourceClassFqns, sourceIndex)?.let { return it }
+                resolveTypeFqn(declType as? ClassOrInterfaceType, simpleToOldFqn, wildcardPackages, pkg, hierarchy.sourceClassFqns, sourceIndex)?.let { return it }
             }
-            // Infer untyped lambda parameter type (Predicate.and, Arrays.stream(...).forEach, Map.forEach, Collection.forEach)
-            inferLambdaParamType(expr, simpleToOldFqn, pkg, hierarchy, sourceIndex, enclosingTypeAncestors)?.let { return it }
+            // Infer untyped lambda parameter type (Predicate.and, Arrays.stream(...).forEach, Map.forEach, Collection.forEach, Brigadier requires)
+            inferLambdaParamType(expr, simpleToOldFqn, wildcardPackages, pkg, hierarchy, sourceIndex, enclosingTypeAncestors)?.let { return it }
             val mapped = simpleToOldFqn[expr.nameAsString]
             if (mapped != null) {
                 return sourceIndex.resolveBinaryName(mapped) ?: mapped
+            }
+            resolveWildcardSimple(expr.nameAsString, wildcardPackages, sourceIndex, sdkContext.mappings)?.let {
+                return sourceIndex.resolveBinaryName(it) ?: it
             }
             if (pkg.isNotEmpty() && "$pkg.${expr.nameAsString}" in hierarchy.sourceClassFqns) {
                 return "$pkg.${expr.nameAsString}"
@@ -890,7 +975,7 @@ internal class Forge1182ToForge1165TypedApiPass(
             }
         }
         if (expr is FieldAccessExpr) {
-            val outer = resolveOwnerType(expr.scope, simpleToOldFqn, pkg, hierarchy, sourceIndex, enclosingTypeAncestors)
+            val outer = resolveOwnerType(expr.scope, simpleToOldFqn, wildcardPackages, pkg, hierarchy, sourceIndex, enclosingTypeAncestors)
             if (outer != null) {
                 val ancs = collectAncestors(outer, hierarchy.directParents, sourceIndex)
                 for (anc in ancs) {
@@ -910,7 +995,7 @@ internal class Forge1182ToForge1165TypedApiPass(
         if (expr is MethodCallExpr) {
             val scope = expr.scope.orElse(null)
             if (scope != null) {
-                val scopeOwner = resolveOwnerType(scope, simpleToOldFqn, pkg, hierarchy, sourceIndex, enclosingTypeAncestors)
+                val scopeOwner = resolveOwnerType(scope, simpleToOldFqn, wildcardPackages, pkg, hierarchy, sourceIndex, enclosingTypeAncestors)
                 if (scopeOwner != null) {
                     val binOwner = sourceIndex.resolveBinaryName(scopeOwner) ?: scopeOwner
                     // StateHolder#getValue(Property<T>) -> infer T from DirectionProperty / BooleanProperty / IntegerProperty / generic Property<T>
@@ -918,7 +1003,7 @@ internal class Forge1182ToForge1165TypedApiPass(
                         (binOwner == "net.minecraft.world.level.block.state.StateHolder" ||
                             sourceIndex.isSubtype(binOwner, "net.minecraft.world.level.block.state.StateHolder"))
                     ) {
-                        val propOwner = resolveOwnerType(expr.arguments[0], simpleToOldFqn, pkg, hierarchy, sourceIndex, enclosingTypeAncestors)
+                        val propOwner = resolveOwnerType(expr.arguments[0], simpleToOldFqn, wildcardPackages, pkg, hierarchy, sourceIndex, enclosingTypeAncestors)
                         when (propOwner) {
                             "net.minecraft.world.level.block.state.properties.DirectionProperty" -> return "net.minecraft.core.Direction"
                             "net.minecraft.world.level.block.state.properties.BooleanProperty" -> return "java.lang.Boolean"
@@ -940,6 +1025,7 @@ internal class Forge1182ToForge1165TypedApiPass(
     private fun resolveArgTypeHint(
         arg: Expression,
         simpleToOldFqn: Map<String, String>,
+        wildcardPackages: List<String>,
         pkg: String,
         hierarchy: ProjectHierarchy,
         sourceIndex: Forge1182BackportSdkIndex,
@@ -954,14 +1040,14 @@ internal class Forge1182ToForge1165TypedApiPass(
             is BooleanLiteralExpr -> "boolean"
             is CharLiteralExpr -> "char"
             is StringLiteralExpr -> "java.lang.String"
-            is UnaryExpr -> resolveArgTypeHint(arg.expression, simpleToOldFqn, pkg, hierarchy, sourceIndex, enclosingTypeAncestors)
+            is UnaryExpr -> resolveArgTypeHint(arg.expression, simpleToOldFqn, wildcardPackages, pkg, hierarchy, sourceIndex, enclosingTypeAncestors)
             is CastExpr -> when (val t = arg.type) {
                 is PrimitiveType -> t.asString()
-                is ClassOrInterfaceType -> resolveTypeFqn(t, simpleToOldFqn, pkg, hierarchy.sourceClassFqns, sourceIndex)
+                is ClassOrInterfaceType -> resolveTypeFqn(t, simpleToOldFqn, wildcardPackages, pkg, hierarchy.sourceClassFqns, sourceIndex)
                 else -> null
             }
             else -> {
-                resolveOwnerType(arg, simpleToOldFqn, pkg, hierarchy, sourceIndex, enclosingTypeAncestors)?.let { return it }
+                resolveOwnerType(arg, simpleToOldFqn, wildcardPackages, pkg, hierarchy, sourceIndex, enclosingTypeAncestors)?.let { return it }
                 val rt = runCatching { arg.calculateResolvedType() }.getOrNull()
                 when (rt) {
                     is ResolvedPrimitiveType -> rt.describe()
@@ -989,6 +1075,7 @@ internal class Forge1182ToForge1165TypedApiPass(
     private fun inferLambdaParamType(
         ne: NameExpr,
         simpleToOldFqn: Map<String, String>,
+        wildcardPackages: List<String>,
         pkg: String,
         hierarchy: ProjectHierarchy,
         sourceIndex: Forge1182BackportSdkIndex,
@@ -1003,9 +1090,25 @@ internal class Forge1182ToForge1165TypedApiPass(
         val callScope = parentCall.scope.orElse(null) ?: return null
         val callName = parentCall.nameAsString
 
+        // 0. Brigadier ArgumentBuilder<CommandSourceStack, ?>#requires(source -> source.hasPermission(n))
+        if (paramIndex == 0 && callName == "requires") {
+            val hasCss = simpleToOldFqn["CommandSourceStack"] == "net.minecraft.commands.CommandSourceStack" ||
+                "net.minecraft.commands" in wildcardPackages
+            if (hasCss && sourceIndex.has("net.minecraft.commands.CommandSourceStack")) {
+                val scopeStr = callScope.toString()
+                val enclMethod = lambda.findAncestor(MethodDeclaration::class.java).orElse(null)
+                val hasCmdDispatcherParam = enclMethod != null && enclMethod.parameters.any {
+                    it.typeAsString.contains("CommandDispatcher") && it.typeAsString.contains("CommandSourceStack")
+                }
+                if (hasCmdDispatcherParam || scopeStr.startsWith("Commands.literal(") || scopeStr.startsWith("Commands.argument(")) {
+                    return "net.minecraft.commands.CommandSourceStack"
+                }
+            }
+        }
+
         // 1. Predicate<T>.and(t -> ...) / or(t -> ...) on an SDK field
         if (callName in setOf("and", "or") && callScope is FieldAccessExpr) {
-            val fieldOwner = resolveOwnerType(callScope.scope, simpleToOldFqn, pkg, hierarchy, sourceIndex, enclosingTypeAncestors) ?: return null
+            val fieldOwner = resolveOwnerType(callScope.scope, simpleToOldFqn, wildcardPackages, pkg, hierarchy, sourceIndex, enclosingTypeAncestors) ?: return null
             val binOwner = sourceIndex.resolveBinaryName(fieldOwner) ?: fieldOwner
             val sig = sourceIndex.findField(binOwner, callScope.nameAsString)?.signature ?: return null
             val m = Regex("""Ljava/util/function/Predicate<L([^;<>]+);>;""").find(sig)
@@ -1024,17 +1127,17 @@ internal class Forge1182ToForge1165TypedApiPass(
                     if (streamArg is MethodCallExpr && streamArg.nameAsString == "values" && streamArg.arguments.isEmpty()) {
                         val enumScope = streamArg.scope.orElse(null)
                         if (enumScope != null) {
-                            resolveOwnerType(enumScope, simpleToOldFqn, pkg, hierarchy, sourceIndex, enclosingTypeAncestors)?.let { return it }
+                            resolveOwnerType(enumScope, simpleToOldFqn, wildcardPackages, pkg, hierarchy, sourceIndex, enclosingTypeAncestors)?.let { return it }
                         }
                     }
                     val arrType = findDeclaredAstType(streamArg, ne)
                     if (arrType is ArrayType) {
-                        resolveTypeFqn(arrType.componentType as? ClassOrInterfaceType, simpleToOldFqn, pkg, hierarchy.sourceClassFqns, sourceIndex)?.let { return it }
+                        resolveTypeFqn(arrType.componentType as? ClassOrInterfaceType, simpleToOldFqn, wildcardPackages, pkg, hierarchy.sourceClassFqns, sourceIndex)?.let { return it }
                     }
                 } else {
                     val colScope = callScope.scope.orElse(null)
                     if (colScope != null) {
-                        extractDeclaredTypeArg(colScope, ne, 0, simpleToOldFqn, pkg, hierarchy, sourceIndex)?.let { return it }
+                        extractDeclaredTypeArg(colScope, ne, 0, simpleToOldFqn, wildcardPackages, pkg, hierarchy, sourceIndex)?.let { return it }
                     }
                 }
             }
@@ -1042,7 +1145,7 @@ internal class Forge1182ToForge1165TypedApiPass(
 
         // 3. Map<K, V>.forEach((k, v) -> ...) and Iterable<T>.forEach(x -> ...)
         if (callName == "forEach") {
-            extractDeclaredTypeArg(callScope, ne, paramIndex, simpleToOldFqn, pkg, hierarchy, sourceIndex)?.let { return it }
+            extractDeclaredTypeArg(callScope, ne, paramIndex, simpleToOldFqn, wildcardPackages, pkg, hierarchy, sourceIndex)?.let { return it }
         }
         return null
     }
@@ -1052,6 +1155,7 @@ internal class Forge1182ToForge1165TypedApiPass(
         contextNode: Node,
         argIndex: Int,
         simpleToOldFqn: Map<String, String>,
+        wildcardPackages: List<String>,
         pkg: String,
         hierarchy: ProjectHierarchy,
         sourceIndex: Forge1182BackportSdkIndex,
@@ -1060,7 +1164,7 @@ internal class Forge1182ToForge1165TypedApiPass(
         val typeArgs = declType.typeArguments.orElse(null) ?: return null
         if (argIndex !in 0 until typeArgs.size) return null
         val argType = typeArgs[argIndex] as? ClassOrInterfaceType ?: return null
-        return resolveTypeFqn(argType, simpleToOldFqn, pkg, hierarchy.sourceClassFqns, sourceIndex)
+        return resolveTypeFqn(argType, simpleToOldFqn, wildcardPackages, pkg, hierarchy.sourceClassFqns, sourceIndex)
     }
 
     private fun findDeclaredAstType(expr: Expression, contextNode: Node): Type? {

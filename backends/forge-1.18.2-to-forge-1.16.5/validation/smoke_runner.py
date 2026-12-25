@@ -413,7 +413,9 @@ def main(argv: list[str] | None = None) -> int:
     gradle_env["JAVA_HOME"] = str(jdk17_home)
     gradle_env["PATH"] = f"{jdk17_home / 'bin'}{os.pathsep}{gradle_env.get('PATH', '')}"
     gradle_env["GRADLE_USER_HOME"] = str(effective_gradle_home)
-    gradle_env["JAVA_TOOL_OPTIONS"] = "-Duser.language=en -Duser.country=US"
+    existing_opts = gradle_env.get("JAVA_TOOL_OPTIONS", "").strip()
+    extra_opts = [opt for opt in ("-Duser.language=en", "-Duser.country=US") if opt.split("=", 1)[0] not in existing_opts]
+    gradle_env["JAVA_TOOL_OPTIONS"] = " ".join([p for p in (existing_opts, *extra_opts) if p])
 
     build_cmd = [
         str(java17),
