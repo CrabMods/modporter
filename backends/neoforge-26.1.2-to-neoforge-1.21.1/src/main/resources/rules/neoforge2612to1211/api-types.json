@@ -1,0 +1,2251 @@
+{
+  "from": "neoforge@26.1.2",
+  "to": "neoforge@1.21.1",
+  "targetLoaderVersion": "21.1.230",
+  "types": [
+    {
+      "from": "net.minecraft.world.inventory.ContainerInput",
+      "to": "net.minecraft.world.inventory.ClickType",
+      "targetSource": "net/minecraft/world/inventory/ContainerInput.java",
+      "targetSourceSha256": "07666535fe6e14e0bf4b90bd9ec9bc5cf8d34db07b8999c6f539b258de5e7ca3"
+    },
+    {
+      "from": "net.minecraft.world.item.equipment.trim.TrimMaterial",
+      "to": "net.minecraft.world.item.armortrim.TrimMaterial",
+      "targetSource": "net/minecraft/world/item/equipment/trim/TrimMaterial.java",
+      "targetSourceSha256": "654f12123016246fb199ec168c8da16103739b41c1d508a77903de3a22368a3d"
+    },
+    {
+      "from": "net.minecraft.world.item.equipment.trim.TrimMaterials",
+      "to": "net.minecraft.world.item.armortrim.TrimMaterials",
+      "targetSource": "net/minecraft/world/item/equipment/trim/TrimMaterials.java",
+      "targetSourceSha256": "7a934218bbc43d60427f2846acb5b2a6c942e8ead46794df8ac95d52db115a5c"
+    },
+    {
+      "from": "net.minecraft.world.item.equipment.trim.TrimPattern",
+      "to": "net.minecraft.world.item.armortrim.TrimPattern",
+      "targetSource": "net/minecraft/world/item/equipment/trim/TrimPattern.java",
+      "targetSourceSha256": "5faecad7b32d411908acf7af7a91c73ce555ea2629e7b5135606e4d42bb724d1"
+    },
+    {
+      "from": "net.minecraft.world.item.equipment.trim.ArmorTrim",
+      "to": "net.minecraft.world.item.armortrim.ArmorTrim",
+      "targetSource": "net/minecraft/world/item/equipment/trim/ArmorTrim.java",
+      "targetSourceSha256": "0898bdadcd0b11c414261334a8fd48ee4e4668dd3c22d425188595beba52036f"
+    },
+    {
+      "from": "net.minecraft.world.item.equipment.trim.TrimPatterns",
+      "to": "net.minecraft.world.item.armortrim.TrimPatterns",
+      "targetSource": "net/minecraft/world/item/equipment/trim/TrimPatterns.java",
+      "targetSourceSha256": "d6e4f8485540bf6b5403b080cc0139d5f85ea8528bb43d7efbc0276a9adb00b4"
+    },
+    {
+      "from": "net.minecraft.world.level.portal.TeleportTransition",
+      "to": "net.minecraft.world.level.portal.DimensionTransition",
+      "targetSource": "net/minecraft/world/level/portal/TeleportTransition.java",
+      "targetSourceSha256": "a921d13808340f55452d07d2445bab68ecd4c6428cdac4e1540f56ad43e6ce79"
+    },
+    {
+      "from": "net.minecraft.world.level.portal.TeleportTransition.PostTeleportTransition",
+      "to": "net.minecraft.world.level.portal.DimensionTransition.PostDimensionTransition",
+      "targetSource": "net/minecraft/world/level/portal/TeleportTransition.java",
+      "targetSourceSha256": "a921d13808340f55452d07d2445bab68ecd4c6428cdac4e1540f56ad43e6ce79"
+    },
+    {
+      "from": "net.minecraft.util.context.ContextKeySet",
+      "to": "net.minecraft.world.level.storage.loot.parameters.LootContextParamSet",
+      "targetSource": "net/minecraft/util/context/ContextKeySet.java",
+      "targetSourceSha256": "fb5f9919d44c79d66d84133b4c9feabfb4fcbe59a8470507b94b0246a2b9de44"
+    },
+    {
+      "from": "net.minecraft.IdentifierException",
+      "to": "net.minecraft.ResourceLocationException",
+      "targetSource": "net/minecraft/IdentifierException.java",
+      "targetSourceSha256": "f0edbfaf7734e9c8cf682406f26bb5929ca830ae9dcb2f249fc125e79693407e"
+    },
+    {
+      "from": "net.minecraft.commands.arguments.IdentifierArgument",
+      "to": "net.minecraft.commands.arguments.ResourceLocationArgument",
+      "targetSource": "net/minecraft/commands/arguments/IdentifierArgument.java",
+      "targetSourceSha256": "eaadb7e8d4f532cb2be49c976c49d032ae5c1d79cb687b1329e4eb06611dcafe"
+    },
+    {
+      "from": "net.minecraft.resources.Identifier",
+      "to": "net.minecraft.resources.ResourceLocation",
+      "targetSource": "net/minecraft/resources/Identifier.java",
+      "targetSourceSha256": "798b98b1447398e82ad5f431c01e529628f72054d18d6d0f3322616cf21e9284"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.ItemPredicate",
+      "to": "net.minecraft.advancements.critereon.ItemPredicate",
+      "targetSource": "net/minecraft/advancements/criterion/ItemPredicate.java",
+      "targetSourceSha256": "0af8232ed77b3b8cb49fc8c41c43cc72b7bdecd1c63cd957d4525c4b855eee65"
+    },
+    {
+      "from": "net.minecraft.client.gui.GuiGraphicsExtractor",
+      "to": "net.minecraft.client.gui.GuiGraphics",
+      "targetSource": "net/minecraft/client/gui/GuiGraphicsExtractor.java",
+      "targetSourceSha256": "5dc724e2ba65106e86634276c20da932a6b33a9aa59c31a59069d5981fe453cc"
+    },
+    {
+      "from": "net.neoforged.neoforge.data.event.GatherDataEvent.Client",
+      "to": "net.neoforged.neoforge.data.event.GatherDataEvent",
+      "targetSource": "net/neoforged/neoforge/data/event/GatherDataEvent.java",
+      "targetSourceSha256": "b049a03619b3597abb17b1da82f7b6221a4addda3a67f79ec841764b2c6e4ad2"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.level.block.BreakBlockEvent",
+      "to": "net.neoforged.neoforge.event.level.BlockEvent.BreakEvent",
+      "targetSource": "net/neoforged/neoforge/event/level/block/BreakBlockEvent.java",
+      "targetSourceSha256": "6b89b34fe4ecd5031e37ba274d64d56f9504e92413b9f07f2bcca8edb4b4b7d0"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.InventoryChangeTrigger",
+      "to": "net.minecraft.advancements.critereon.InventoryChangeTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/InventoryChangeTrigger.java",
+      "targetSourceSha256": "924bc4ac829c3358590e072672fae3d974575dc520459c4c5b59f7eb19cda236"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.StatePropertiesPredicate",
+      "to": "net.minecraft.advancements.critereon.StatePropertiesPredicate",
+      "targetSource": "net/minecraft/advancements/criterion/StatePropertiesPredicate.java",
+      "targetSourceSha256": "eafb00b5c589b8c0aa8cbd14139ec55ebd143fcfa07c547d2d09ddb22226a26c"
+    },
+    {
+      "from": "net.minecraft.world.entity.animal.frog.FrogVariant",
+      "to": "net.minecraft.world.entity.animal.FrogVariant",
+      "targetSource": "net/minecraft/world/entity/animal/frog/FrogVariant.java",
+      "targetSourceSha256": "28954a2c74b70c2088bd893774470d788bd852712c5903807973b07ac71a1bc7"
+    },
+    {
+      "from": "net.minecraft.client.renderer.rendertype.RenderSetup.OutlineProperty",
+      "to": "net.minecraft.client.renderer.RenderType.OutlineProperty",
+      "targetSource": "net/minecraft/client/renderer/rendertype/RenderSetup.java",
+      "targetSourceSha256": "38e1f31288da10bbf4e5b0c9a7282f571b51c4702d4d9edd230b9099f41601dc"
+    },
+    {
+      "from": "net.minecraft.client.renderer.rendertype.RenderType",
+      "to": "net.minecraft.client.renderer.RenderType",
+      "targetSource": "net/minecraft/client/renderer/rendertype/RenderType.java",
+      "targetSourceSha256": "28e414ea6cf0d29aaa71e52610ef3ac30d1ab85f4442e345e4197655123e02c5"
+    },
+    {
+      "from": "net.minecraft.world.level.block.VegetationBlock",
+      "to": "net.minecraft.world.level.block.BushBlock",
+      "targetSource": "net/minecraft/world/level/block/VegetationBlock.java",
+      "targetSourceSha256": "a6da89abc631258208ddc4f491a266a318adf2c62a048e25954024315cca8e82"
+    },
+    {
+      "from": "net.minecraft.world.level.block.FarmlandBlock",
+      "to": "net.minecraft.world.level.block.FarmBlock",
+      "targetSource": "net/minecraft/world/level/block/FarmlandBlock.java",
+      "targetSourceSha256": "44de41c8a97455ee310d723579b3970dc9fbdc130901eac7ada7f837650a085c"
+    },
+    {
+      "from": "net.minecraft.world.level.block.LilyPadBlock",
+      "to": "net.minecraft.world.level.block.WaterlilyBlock",
+      "targetSource": "net/minecraft/world/level/block/LilyPadBlock.java",
+      "targetSourceSha256": "e6df11f71509b376524db85bda4bfc67ea0024d4e329fd362ee36a55346c60a6"
+    },
+    {
+      "from": "net.minecraft.util.Util",
+      "to": "net.minecraft.Util",
+      "targetSource": "net/minecraft/util/Util.java",
+      "targetSourceSha256": "7b7e498fab5eda79f30b72f7932aa486b7447e7bfa34c4253103f53686bd7e3c"
+    },
+    {
+      "from": "net.minecraft.util.BlockUtil",
+      "to": "net.minecraft.BlockUtil",
+      "targetSource": "net/minecraft/util/BlockUtil.java",
+      "targetSourceSha256": "ee3620a3345c12dfe8f912344b9acb5f4e8378209d79aeb77800cefaae7b0c0d"
+    },
+    {
+      "from": "net.minecraft.util.TriState",
+      "to": "net.neoforged.neoforge.common.util.TriState",
+      "targetSource": "net/minecraft/util/TriState.java",
+      "targetSourceSha256": "d1b20f261ebdda3d2be317cb5f59211639a23beaa000056736858e968ab250f2"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.ContextAwarePredicate",
+      "to": "net.minecraft.advancements.critereon.ContextAwarePredicate",
+      "targetSource": "net/minecraft/advancements/criterion/ContextAwarePredicate.java",
+      "targetSourceSha256": "e500b92788abd6b1babdd9dcaf6dc47e5ec984c6c01b8905cc9ba8c4a5c17300"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.EnterBlockTrigger",
+      "to": "net.minecraft.advancements.critereon.EnterBlockTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/EnterBlockTrigger.java",
+      "targetSourceSha256": "946ebc3db898b8f5c33527f8a866fa959f8515fe1e0c251facdd7754c0582919"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.EntityPredicate",
+      "to": "net.minecraft.advancements.critereon.EntityPredicate",
+      "targetSource": "net/minecraft/advancements/criterion/EntityPredicate.java",
+      "targetSourceSha256": "c119aeac64888d645036587d5d7dbd852dd434febe0841f8b532cc411d73c796"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.EntityTypePredicate",
+      "to": "net.minecraft.advancements.critereon.EntityTypePredicate",
+      "targetSource": "net/minecraft/advancements/criterion/EntityTypePredicate.java",
+      "targetSourceSha256": "41fb46c3a4fa34e6f215fa8f0f2248cd6e36802f03451deb459d265fdbb2446e"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.ItemUsedOnLocationTrigger",
+      "to": "net.minecraft.advancements.critereon.ItemUsedOnLocationTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/ItemUsedOnLocationTrigger.java",
+      "targetSourceSha256": "99c6a786fb3efbc872bb52187ec77d38909440c5586d9d76e39da62f0929d06c"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.MinMaxBounds",
+      "to": "net.minecraft.advancements.critereon.MinMaxBounds",
+      "targetSource": "net/minecraft/advancements/criterion/MinMaxBounds.java",
+      "targetSourceSha256": "c078891aa601a58879120d47212b4c926822f1931dd063af15167b6a60955a16"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.RecipeUnlockedTrigger",
+      "to": "net.minecraft.advancements.critereon.RecipeUnlockedTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/RecipeUnlockedTrigger.java",
+      "targetSourceSha256": "73e11767f4893178275d4ce08a969bd6cf5a336d6bcf7c00ac5df946efb9f108"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.SimpleCriterionTrigger",
+      "to": "net.minecraft.advancements.critereon.SimpleCriterionTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/SimpleCriterionTrigger.java",
+      "targetSourceSha256": "4efe698950c33894124405a606d6cb8a1d02cabdf5bff136f22dfc4c6ae4a4d8"
+    },
+    {
+      "from": "net.minecraft.world.entity.animal.fish.AbstractFish",
+      "to": "net.minecraft.world.entity.animal.AbstractFish",
+      "targetSource": "net/minecraft/world/entity/animal/fish/AbstractFish.java",
+      "targetSourceSha256": "f8f6352fe33d1b49cb286955bf35c22fa4c091954c064929167e8026e1d4d7b8"
+    },
+    {
+      "from": "net.minecraft.world.entity.animal.golem.AbstractGolem",
+      "to": "net.minecraft.world.entity.animal.AbstractGolem",
+      "targetSource": "net/minecraft/world/entity/animal/golem/AbstractGolem.java",
+      "targetSourceSha256": "59d4c826de083953600bc5a24ef8771ed04cc6780cf67737787110fd9a351ead"
+    },
+    {
+      "from": "net.minecraft.world.entity.animal.fish.AbstractSchoolingFish",
+      "to": "net.minecraft.world.entity.animal.AbstractSchoolingFish",
+      "targetSource": "net/minecraft/world/entity/animal/fish/AbstractSchoolingFish.java",
+      "targetSourceSha256": "f3939fd16920a4025c85731628be74ecf9c169e91012c1641b7a7a76aca6556a"
+    },
+    {
+      "from": "net.minecraft.world.entity.animal.bee.Bee",
+      "to": "net.minecraft.world.entity.animal.Bee",
+      "targetSource": "net/minecraft/world/entity/animal/bee/Bee.java",
+      "targetSourceSha256": "880ac2354c666c968a741383494b29b2c68529625429de0fb3d45c0d659c694f"
+    },
+    {
+      "from": "net.minecraft.world.entity.animal.feline.Cat",
+      "to": "net.minecraft.world.entity.animal.Cat",
+      "targetSource": "net/minecraft/world/entity/animal/feline/Cat.java",
+      "targetSourceSha256": "1b62272035367dc64947437514ec2802fea23d6230aa0c27f318f20310e056e9"
+    },
+    {
+      "from": "net.minecraft.world.entity.animal.chicken.Chicken",
+      "to": "net.minecraft.world.entity.animal.Chicken",
+      "targetSource": "net/minecraft/world/entity/animal/chicken/Chicken.java",
+      "targetSourceSha256": "0adaefa60839c529dabb0380cfba38fef7f4c28dd64109ce480cfaee1cf72ef7"
+    },
+    {
+      "from": "net.minecraft.world.entity.animal.fox.Fox",
+      "to": "net.minecraft.world.entity.animal.Fox",
+      "targetSource": "net/minecraft/world/entity/animal/fox/Fox.java",
+      "targetSourceSha256": "1b75ceb904dff95589b52250b5d4a0de1e17abce72256ef7231431f8e82eacf2"
+    },
+    {
+      "from": "net.minecraft.world.entity.animal.golem.IronGolem",
+      "to": "net.minecraft.world.entity.animal.IronGolem",
+      "targetSource": "net/minecraft/world/entity/animal/golem/IronGolem.java",
+      "targetSourceSha256": "dabc16b57e143bd60ed6ee03f96d7a7d05354ffd4aca533c9f84496c9641cdc3"
+    },
+    {
+      "from": "net.minecraft.world.entity.animal.feline.Ocelot",
+      "to": "net.minecraft.world.entity.animal.Ocelot",
+      "targetSource": "net/minecraft/world/entity/animal/feline/Ocelot.java",
+      "targetSourceSha256": "d9ff1039a6102e3b6dcd76f6c7d9b8510706939bb76ea911245d85294f1607b6"
+    },
+    {
+      "from": "net.minecraft.world.entity.animal.parrot.Parrot",
+      "to": "net.minecraft.world.entity.animal.Parrot",
+      "targetSource": "net/minecraft/world/entity/animal/parrot/Parrot.java",
+      "targetSourceSha256": "5936da723efbd025b5325ae7a685073ca44b7365e86170b21318dcf3dccdbdd1"
+    },
+    {
+      "from": "net.minecraft.world.entity.animal.parrot.ShoulderRidingEntity",
+      "to": "net.minecraft.world.entity.animal.ShoulderRidingEntity",
+      "targetSource": "net/minecraft/world/entity/animal/parrot/ShoulderRidingEntity.java",
+      "targetSourceSha256": "968f204c02c75bfb59aefbb976483e6b778b0e8d34cfcd4de26a87bd83924d4a"
+    },
+    {
+      "from": "net.minecraft.world.entity.animal.pig.Pig",
+      "to": "net.minecraft.world.entity.animal.Pig",
+      "targetSource": "net/minecraft/world/entity/animal/pig/Pig.java",
+      "targetSourceSha256": "6f58e3ee6b59351a8dfe7a2c6da074e2083c135c89dd9357cf428460d1b0655e"
+    },
+    {
+      "from": "net.minecraft.world.entity.animal.rabbit.Rabbit",
+      "to": "net.minecraft.world.entity.animal.Rabbit",
+      "targetSource": "net/minecraft/world/entity/animal/rabbit/Rabbit.java",
+      "targetSourceSha256": "21eaea25312350015eae814447a66f00a5b8d3206a94483aa28ff87fcfc34dbd"
+    },
+    {
+      "from": "net.minecraft.world.entity.animal.sheep.Sheep",
+      "to": "net.minecraft.world.entity.animal.Sheep",
+      "targetSource": "net/minecraft/world/entity/animal/sheep/Sheep.java",
+      "targetSourceSha256": "96701549523e973ba4143990c528561a9fa68e49316550ca9be9eb644a10b360"
+    },
+    {
+      "from": "net.minecraft.world.entity.animal.golem.SnowGolem",
+      "to": "net.minecraft.world.entity.animal.SnowGolem",
+      "targetSource": "net/minecraft/world/entity/animal/golem/SnowGolem.java",
+      "targetSourceSha256": "9e2fb0ddcf664e8d46a2837c42518b629de1339f8f6e186c7b4477d724f39922"
+    },
+    {
+      "from": "net.minecraft.world.entity.animal.squid.Squid",
+      "to": "net.minecraft.world.entity.animal.Squid",
+      "targetSource": "net/minecraft/world/entity/animal/squid/Squid.java",
+      "targetSourceSha256": "e5265b0d6c5c79df2472df5c96e8f15846add2c34b11b131abe0371d21038c1f"
+    },
+    {
+      "from": "net.minecraft.world.entity.animal.fish.TropicalFish",
+      "to": "net.minecraft.world.entity.animal.TropicalFish",
+      "targetSource": "net/minecraft/world/entity/animal/fish/TropicalFish.java",
+      "targetSourceSha256": "051b5840544c394e67a6b292ec4c4bacc3ca8b4a6b73f5f117b77c90e8b82dce"
+    },
+    {
+      "from": "net.minecraft.world.entity.animal.fish.WaterAnimal",
+      "to": "net.minecraft.world.entity.animal.WaterAnimal",
+      "targetSource": "net/minecraft/world/entity/animal/fish/WaterAnimal.java",
+      "targetSourceSha256": "547db9c3e8d5bfb60525fb4dd22c3adb14688e6b34adf724fb3abee1a8f57210"
+    },
+    {
+      "from": "net.minecraft.world.entity.animal.wolf.Wolf",
+      "to": "net.minecraft.world.entity.animal.Wolf",
+      "targetSource": "net/minecraft/world/entity/animal/wolf/Wolf.java",
+      "targetSourceSha256": "e1c15e2e7b018ed27e74d09fc756ef33a8ac592722b4c5de3815251dcf7a2d0b"
+    },
+    {
+      "from": "net.minecraft.world.entity.animal.equine.AbstractHorse",
+      "to": "net.minecraft.world.entity.animal.horse.AbstractHorse",
+      "targetSource": "net/minecraft/world/entity/animal/equine/AbstractHorse.java",
+      "targetSourceSha256": "319b9ba846bfe19535b820391db9c50a11d36a4434011ae5929d019785b28cb9"
+    },
+    {
+      "from": "net.minecraft.world.entity.animal.equine.Horse",
+      "to": "net.minecraft.world.entity.animal.horse.Horse",
+      "targetSource": "net/minecraft/world/entity/animal/equine/Horse.java",
+      "targetSourceSha256": "c12db32a418d78c6e47ebc2523d1bfd4d1e46943a3f024aa84ec7cbafe0ed0eb"
+    },
+    {
+      "from": "net.minecraft.world.entity.animal.equine.SkeletonHorse",
+      "to": "net.minecraft.world.entity.animal.horse.SkeletonHorse",
+      "targetSource": "net/minecraft/world/entity/animal/equine/SkeletonHorse.java",
+      "targetSourceSha256": "a47ed2c0205a1cc44212970188c45d269a4368231d846cd4d3493c3f16a53cc4"
+    },
+    {
+      "from": "net.minecraft.world.entity.boss.enderdragon.EnderDragonPart",
+      "to": "net.minecraft.world.entity.boss.EnderDragonPart",
+      "targetSource": "net/minecraft/world/entity/boss/enderdragon/EnderDragonPart.java",
+      "targetSourceSha256": "2b643d911c1ec4c811ef0b8900f7de481a25ffc40f07f4fe26b5760392b59b68"
+    },
+    {
+      "from": "net.minecraft.world.entity.decoration.painting.Painting",
+      "to": "net.minecraft.world.entity.decoration.Painting",
+      "targetSource": "net/minecraft/world/entity/decoration/painting/Painting.java",
+      "targetSourceSha256": "d7f4f5ceabee809e400c17196ffee218dbc72ae42ddf4ca8111806b32b21fdc0"
+    },
+    {
+      "from": "net.minecraft.world.entity.decoration.painting.PaintingVariant",
+      "to": "net.minecraft.world.entity.decoration.PaintingVariant",
+      "targetSource": "net/minecraft/world/entity/decoration/painting/PaintingVariant.java",
+      "targetSourceSha256": "1a228cf0e23342187071fd273d9c9bb3d3250c7c45886613eb938cdb6935ed9d"
+    },
+    {
+      "from": "net.minecraft.world.entity.monster.skeleton.AbstractSkeleton",
+      "to": "net.minecraft.world.entity.monster.AbstractSkeleton",
+      "targetSource": "net/minecraft/world/entity/monster/skeleton/AbstractSkeleton.java",
+      "targetSourceSha256": "7e47a4637c332c626470221267fbcdd8f49134fc1e0d4c074b22962bcb1a0c45"
+    },
+    {
+      "from": "net.minecraft.world.entity.monster.illager.Pillager",
+      "to": "net.minecraft.world.entity.monster.Pillager",
+      "targetSource": "net/minecraft/world/entity/monster/illager/Pillager.java",
+      "targetSourceSha256": "6cb652baeb4eb112a514c68fea77aca760682919ddc4c4151599a5ebe711c5ba"
+    },
+    {
+      "from": "net.minecraft.world.entity.monster.skeleton.Skeleton",
+      "to": "net.minecraft.world.entity.monster.Skeleton",
+      "targetSource": "net/minecraft/world/entity/monster/skeleton/Skeleton.java",
+      "targetSourceSha256": "a9ec199915ab30437405ab3181bd0781b069b5fb121f93477ad8f90fa48da0de"
+    },
+    {
+      "from": "net.minecraft.world.entity.monster.spider.Spider",
+      "to": "net.minecraft.world.entity.monster.Spider",
+      "targetSource": "net/minecraft/world/entity/monster/spider/Spider.java",
+      "targetSourceSha256": "cdcb6d873ed17328b104d446bd18f1d8e94c0785c3bc3a9cf77a5f5322b3ebfa"
+    },
+    {
+      "from": "net.minecraft.world.entity.monster.zombie.Zombie",
+      "to": "net.minecraft.world.entity.monster.Zombie",
+      "targetSource": "net/minecraft/world/entity/monster/zombie/Zombie.java",
+      "targetSourceSha256": "5ca074268f93096a6ce1d3b23ff39f0814f26ba25a1937147e706ceeab6abc4b"
+    },
+    {
+      "from": "net.minecraft.world.entity.monster.zombie.ZombieVillager",
+      "to": "net.minecraft.world.entity.monster.ZombieVillager",
+      "targetSource": "net/minecraft/world/entity/monster/zombie/ZombieVillager.java",
+      "targetSourceSha256": "f5605c9595527460fd8dff3b25eb5fe079cb23aff7a0d962ad2d8b322c738c60"
+    },
+    {
+      "from": "net.minecraft.world.entity.monster.zombie.ZombifiedPiglin",
+      "to": "net.minecraft.world.entity.monster.ZombifiedPiglin",
+      "targetSource": "net/minecraft/world/entity/monster/zombie/ZombifiedPiglin.java",
+      "targetSourceSha256": "8a53c8c942a59a0c99642c2c09d0da3f80271f7dfca72923a6ff7a0fd5e2770b"
+    },
+    {
+      "from": "net.minecraft.world.entity.npc.villager.AbstractVillager",
+      "to": "net.minecraft.world.entity.npc.AbstractVillager",
+      "targetSource": "net/minecraft/world/entity/npc/villager/AbstractVillager.java",
+      "targetSourceSha256": "9c5c68cf84fe5465d609f5eea8bbb88d0a6da7f19168ee958fb40bd40b623029"
+    },
+    {
+      "from": "net.minecraft.world.entity.npc.villager.Villager",
+      "to": "net.minecraft.world.entity.npc.Villager",
+      "targetSource": "net/minecraft/world/entity/npc/villager/Villager.java",
+      "targetSourceSha256": "ca25ad43659e4e967e1c3b93e0afcae828f8e1f22468d0d0675793b6acd2dd0e"
+    },
+    {
+      "from": "net.minecraft.world.entity.npc.villager.VillagerData",
+      "to": "net.minecraft.world.entity.npc.VillagerData",
+      "targetSource": "net/minecraft/world/entity/npc/villager/VillagerData.java",
+      "targetSourceSha256": "1e440e40b3f325f35c3154387253d45a7086e6e06a690a6a8fb476ba0b0310e8"
+    },
+    {
+      "from": "net.minecraft.world.entity.npc.villager.VillagerDataHolder",
+      "to": "net.minecraft.world.entity.npc.VillagerDataHolder",
+      "targetSource": "net/minecraft/world/entity/npc/villager/VillagerDataHolder.java",
+      "targetSourceSha256": "a17c9789f851f1ac233aed87dc533625637750fe6caf3160ce7c85ecc6137530"
+    },
+    {
+      "from": "net.minecraft.world.entity.npc.villager.VillagerProfession",
+      "to": "net.minecraft.world.entity.npc.VillagerProfession",
+      "targetSource": "net/minecraft/world/entity/npc/villager/VillagerProfession.java",
+      "targetSourceSha256": "56619c084c3258f2f4db7ebf7fc50cc6c4e1b63e97a29e9ccbeeabfbc62d4d6e"
+    },
+    {
+      "from": "net.minecraft.world.entity.npc.villager.VillagerType",
+      "to": "net.minecraft.world.entity.npc.VillagerType",
+      "targetSource": "net/minecraft/world/entity/npc/villager/VillagerType.java",
+      "targetSourceSha256": "80ed70b66a1b96394666138c7ae90fd79759c1fe21f397f37b90b2a36789aab6"
+    },
+    {
+      "from": "net.minecraft.world.entity.projectile.arrow.AbstractArrow",
+      "to": "net.minecraft.world.entity.projectile.AbstractArrow",
+      "targetSource": "net/minecraft/world/entity/projectile/arrow/AbstractArrow.java",
+      "targetSourceSha256": "8ab93b8529d55ff36b8d9bea0857e48ec3a4df178a7f15d96bc9c81e43b8c693"
+    },
+    {
+      "from": "net.minecraft.world.entity.projectile.hurtingprojectile.AbstractHurtingProjectile",
+      "to": "net.minecraft.world.entity.projectile.AbstractHurtingProjectile",
+      "targetSource": "net/minecraft/world/entity/projectile/hurtingprojectile/AbstractHurtingProjectile.java",
+      "targetSourceSha256": "fbc5abca2ef75fe72bc37b6271edf0ff3a557a417ddb121c1150bed717a7bb1c"
+    },
+    {
+      "from": "net.minecraft.world.entity.projectile.arrow.Arrow",
+      "to": "net.minecraft.world.entity.projectile.Arrow",
+      "targetSource": "net/minecraft/world/entity/projectile/arrow/Arrow.java",
+      "targetSourceSha256": "3d8d7315f597eb31ecc9e49e188658c88b3bbd40a51ac1879e92c11e49138606"
+    },
+    {
+      "from": "net.minecraft.world.entity.projectile.hurtingprojectile.DragonFireball",
+      "to": "net.minecraft.world.entity.projectile.DragonFireball",
+      "targetSource": "net/minecraft/world/entity/projectile/hurtingprojectile/DragonFireball.java",
+      "targetSourceSha256": "adc4c3204633efb9038c3a291b9804e6af992b0f20f33ea5941cdfb4856c9085"
+    },
+    {
+      "from": "net.minecraft.world.entity.projectile.hurtingprojectile.Fireball",
+      "to": "net.minecraft.world.entity.projectile.Fireball",
+      "targetSource": "net/minecraft/world/entity/projectile/hurtingprojectile/Fireball.java",
+      "targetSourceSha256": "9135e4b4ff749d785d6949ef234ca1df09a1f274bc7351a4f86cdffdacf9933e"
+    },
+    {
+      "from": "net.minecraft.world.entity.projectile.hurtingprojectile.LargeFireball",
+      "to": "net.minecraft.world.entity.projectile.LargeFireball",
+      "targetSource": "net/minecraft/world/entity/projectile/hurtingprojectile/LargeFireball.java",
+      "targetSourceSha256": "35d84a95d737366fa0316865299fda649d8649a26241af9e4f32b62089fa613b"
+    },
+    {
+      "from": "net.minecraft.world.entity.projectile.hurtingprojectile.SmallFireball",
+      "to": "net.minecraft.world.entity.projectile.SmallFireball",
+      "targetSource": "net/minecraft/world/entity/projectile/hurtingprojectile/SmallFireball.java",
+      "targetSourceSha256": "f559a42fc12f472bbb796acec783f43ae0e839c7fa34cd43eb49d9b72e6ab9df"
+    },
+    {
+      "from": "net.minecraft.world.entity.projectile.throwableitemprojectile.Snowball",
+      "to": "net.minecraft.world.entity.projectile.Snowball",
+      "targetSource": "net/minecraft/world/entity/projectile/throwableitemprojectile/Snowball.java",
+      "targetSourceSha256": "75f049f2ad394f5eb9f270200a49d182d1c1a9cd3deea6ca586f485d1962ce4f"
+    },
+    {
+      "from": "net.minecraft.world.entity.projectile.throwableitemprojectile.ThrowableItemProjectile",
+      "to": "net.minecraft.world.entity.projectile.ThrowableItemProjectile",
+      "targetSource": "net/minecraft/world/entity/projectile/throwableitemprojectile/ThrowableItemProjectile.java",
+      "targetSourceSha256": "2525b01240f3eef946d56de1710e6ddbd0f792971988d3047f5a4f874dfa655d"
+    },
+    {
+      "from": "net.minecraft.world.entity.projectile.throwableitemprojectile.ThrownEgg",
+      "to": "net.minecraft.world.entity.projectile.ThrownEgg",
+      "targetSource": "net/minecraft/world/entity/projectile/throwableitemprojectile/ThrownEgg.java",
+      "targetSourceSha256": "b43cbb961c35763fddf9a8882c4e405a68eec79f98a3ef12c56c97e4d83e8316"
+    },
+    {
+      "from": "net.minecraft.world.entity.vehicle.minecart.AbstractMinecart",
+      "to": "net.minecraft.world.entity.vehicle.AbstractMinecart",
+      "targetSource": "net/minecraft/world/entity/vehicle/minecart/AbstractMinecart.java",
+      "targetSourceSha256": "1e8f9a8b26895483457373e6406eaa2a0217afaf7cd9c87ffc6a263838b82243"
+    },
+    {
+      "from": "net.minecraft.world.entity.vehicle.minecart.Minecart",
+      "to": "net.minecraft.world.entity.vehicle.Minecart",
+      "targetSource": "net/minecraft/world/entity/vehicle/minecart/Minecart.java",
+      "targetSourceSha256": "6e1ccc86d53112c1c8ba40666d52cb590f2c5dd9760f673e5ab36e58cdfb0134"
+    },
+    {
+      "from": "net.minecraft.world.entity.vehicle.minecart.MinecartChest",
+      "to": "net.minecraft.world.entity.vehicle.MinecartChest",
+      "targetSource": "net/minecraft/world/entity/vehicle/minecart/MinecartChest.java",
+      "targetSourceSha256": "dd9372ee22854eed5e62f5992880b8a17f9120ac57e0c5ac03b765047678ebfa"
+    },
+    {
+      "from": "net.minecraft.world.entity.vehicle.minecart.MinecartFurnace",
+      "to": "net.minecraft.world.entity.vehicle.MinecartFurnace",
+      "targetSource": "net/minecraft/world/entity/vehicle/minecart/MinecartFurnace.java",
+      "targetSourceSha256": "7e54a620d46bdf0846f74c557726acec5830cb1efc3e731f11f5077a29ce3ac0"
+    },
+    {
+      "from": "net.minecraft.client.data.models.model.ModelLocationUtils",
+      "to": "net.minecraft.data.models.model.ModelLocationUtils",
+      "targetSource": "net/minecraft/client/data/models/model/ModelLocationUtils.java",
+      "targetSourceSha256": "a37be59d9ffe92974af994117f4eea1bcdf80894fce61d952e2709d91c8edfe3"
+    },
+    {
+      "from": "net.minecraft.world.level.dimension.end.EnderDragonFight",
+      "to": "net.minecraft.world.level.dimension.end.EndDragonFight",
+      "targetSource": "net/minecraft/world/level/dimension/end/EnderDragonFight.java",
+      "targetSourceSha256": "873f15eac05212ac61dc2c540be5eea9da3d0d0cb62ad6aa675315b9dd17a954"
+    },
+    {
+      "from": "net.minecraft.world.level.storage.SavedDataStorage",
+      "to": "net.minecraft.world.level.storage.DimensionDataStorage",
+      "targetSource": "net/minecraft/world/level/storage/SavedDataStorage.java",
+      "targetSourceSha256": "9c954a5ba6f4cfa06ced123f96b77e8d91cecd223139001479c30165714c6de1"
+    },
+    {
+      "from": "net.minecraft.world.level.gamerules.GameRules",
+      "to": "net.minecraft.world.level.GameRules",
+      "targetSource": "net/minecraft/world/level/gamerules/GameRules.java",
+      "targetSourceSha256": "9c9f140d08244f7474ca7e671d2bdd2b2f25dda229f086954677c51556598cd4"
+    },
+    {
+      "from": "net.minecraft.world.entity.EntitySpawnReason",
+      "to": "net.minecraft.world.entity.MobSpawnType",
+      "targetSource": "net/minecraft/world/entity/EntitySpawnReason.java",
+      "targetSourceSha256": "13fbb93d7dbbd966327ff73df6195782943ad66c64ef8a0b3c7ef18c37633046"
+    },
+    {
+      "from": "net.neoforged.neoforge.model.data.ModelData",
+      "to": "net.neoforged.neoforge.client.model.data.ModelData",
+      "targetSource": "net/neoforged/neoforge/model/data/ModelData.java",
+      "targetSourceSha256": "deb0d6056b570fdb8ce12b1eef339e8afa1e0fea3885b1270beefd328f462a84"
+    },
+    {
+      "from": "net.neoforged.neoforge.model.data.ModelData.Builder",
+      "to": "net.neoforged.neoforge.client.model.data.ModelData.Builder",
+      "targetSource": "net/neoforged/neoforge/model/data/ModelData.java",
+      "targetSourceSha256": "deb0d6056b570fdb8ce12b1eef339e8afa1e0fea3885b1270beefd328f462a84"
+    },
+    {
+      "from": "net.neoforged.neoforge.model.data.ModelDataManager",
+      "to": "net.neoforged.neoforge.client.model.data.ModelDataManager",
+      "targetSource": "net/neoforged/neoforge/model/data/ModelDataManager.java",
+      "targetSourceSha256": "9c69d83eeb5b6e0ed6299a3227e346f2f77fa01b981af0c881f3b5b077f83c57"
+    },
+    {
+      "from": "net.neoforged.neoforge.model.data.ModelProperty",
+      "to": "net.neoforged.neoforge.client.model.data.ModelProperty",
+      "targetSource": "net/neoforged/neoforge/model/data/ModelProperty.java",
+      "targetSourceSha256": "c337de06903656149e06c9011ee4ad6fa5643bbaac34b694666315a56ec1e079"
+    },
+    {
+      "from": "net.minecraft.client.resources.model.cuboid.ItemTransforms",
+      "to": "net.minecraft.client.renderer.block.model.ItemTransforms",
+      "targetSource": "net/minecraft/client/resources/model/cuboid/ItemTransforms.java",
+      "targetSourceSha256": "8638b87f3a38932c24daf8506d2e05c4821522c9981aa468db85f1ea58535674"
+    },
+    {
+      "from": "net.minecraft.client.resources.model.cuboid.ItemTransform",
+      "to": "net.minecraft.client.renderer.block.model.ItemTransform",
+      "targetSource": "net/minecraft/client/resources/model/cuboid/ItemTransform.java",
+      "targetSourceSha256": "b78aa5e9ce989e58b87cc2fae3cb7e9fbfb2ffb7a62a599b2276a85794a1ca22"
+    },
+    {
+      "from": "net.minecraft.world.entity.vehicle.boat.AbstractBoat",
+      "to": "net.minecraft.world.entity.vehicle.Boat",
+      "targetSource": "net/minecraft/world/entity/vehicle/boat/AbstractBoat.java",
+      "targetSourceSha256": "be3893dfe1798181e6ffb4ce359076cd8adceb19d0695e0354119d8b86fc9939"
+    },
+    {
+      "from": "net.minecraft.world.entity.vehicle.boat.AbstractChestBoat",
+      "to": "net.minecraft.world.entity.vehicle.ChestBoat",
+      "targetSource": "net/minecraft/world/entity/vehicle/boat/AbstractChestBoat.java",
+      "targetSourceSha256": "317de0d8864ed6e466fb7350984535b5536569550ef687c72a4575299e292375"
+    },
+    {
+      "from": "net.minecraft.world.entity.vehicle.boat.AbstractBoat.Status",
+      "to": "net.minecraft.world.entity.vehicle.Boat.Status",
+      "targetSource": "net/minecraft/world/entity/vehicle/boat/AbstractBoat.java",
+      "targetSourceSha256": "be3893dfe1798181e6ffb4ce359076cd8adceb19d0695e0354119d8b86fc9939"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.extensions.IAbstractBoatExtension",
+      "to": "net.neoforged.neoforge.common.extensions.IBoatExtension",
+      "targetSource": "net/neoforged/neoforge/common/extensions/IAbstractBoatExtension.java",
+      "targetSourceSha256": "e8c41601eead6ac1f75fdc338b6a5a6f3b28f7a69c5472c97242e34bb3f59b68"
+    },
+    {
+      "from": "net.neoforged.neoforge.capabilities.Capabilities.Fluid",
+      "to": "net.neoforged.neoforge.capabilities.Capabilities.FluidHandler",
+      "targetSource": "net/neoforged/neoforge/capabilities/Capabilities.java",
+      "targetSourceSha256": "61c38f769f241b6a1fcdc61ac3d71e3d387db56f03609ae0a397ddc9d6e262db"
+    },
+    {
+      "from": "net.minecraft.world.entity.monster.skeleton.WitherSkeleton",
+      "to": "net.minecraft.world.entity.monster.WitherSkeleton",
+      "targetSource": "net/minecraft/world/entity/monster/skeleton/WitherSkeleton.java",
+      "targetSourceSha256": "0ce38f3a36de45029df0953a23c33bd213bbe2e297cc31064e1248b7055694bb"
+    },
+    {
+      "from": "net.minecraft.world.entity.projectile.arrow.ThrownTrident",
+      "to": "net.minecraft.world.entity.projectile.ThrownTrident",
+      "targetSource": "net/minecraft/world/entity/projectile/arrow/ThrownTrident.java",
+      "targetSourceSha256": "99e9b57a969dda4277ef91b70b45418a30b4015f8f636421160f6833265c169c"
+    },
+    {
+      "from": "net.minecraft.world.entity.animal.fox.Fox.Variant",
+      "to": "net.minecraft.world.entity.animal.Fox.Type",
+      "targetSource": "net/minecraft/world/entity/animal/fox/Fox.java",
+      "targetSourceSha256": "1b75ceb904dff95589b52250b5d4a0de1e17abce72256ef7231431f8e82eacf2"
+    },
+    {
+      "from": "net.minecraft.world.level.storage.loot.ValidationContextSource",
+      "to": "net.minecraft.advancements.critereon.CriterionValidator",
+      "targetSource": "net/minecraft/world/level/storage/loot/ValidationContextSource.java",
+      "targetSourceSha256": "a2cf75050cb2777d9370aff39c773430546f29493191631cd2a531e5ec0bfc2e"
+    },
+    {
+      "from": "net.minecraft.server.level.ParticleStatus",
+      "to": "net.minecraft.client.ParticleStatus",
+      "targetSource": "net/minecraft/server/level/ParticleStatus.java",
+      "targetSourceSha256": "f4f8f4290744f53a4ce04996f6771873bdb9e7867d0098cc08db946afcfe10be"
+    },
+    {
+      "from": "net.minecraft.client.gui.components.toasts.ToastManager",
+      "to": "net.minecraft.client.gui.components.toasts.ToastComponent",
+      "targetSource": "net/minecraft/client/gui/components/toasts/ToastManager.java",
+      "targetSourceSha256": "fbc5e5938a3de61f5372ce4121d6fcb122e123eafd25aafd97e0f6d976ca4a27"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.AnyBlockInteractionTrigger",
+      "to": "net.minecraft.advancements.critereon.AnyBlockInteractionTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/AnyBlockInteractionTrigger.java",
+      "targetSourceSha256": "1bed372c9de2f0d2140000d36d0714ffecb28e9b7bbaf258f10cebb102502e14"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.BeeNestDestroyedTrigger",
+      "to": "net.minecraft.advancements.critereon.BeeNestDestroyedTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/BeeNestDestroyedTrigger.java",
+      "targetSourceSha256": "e668e85855148453e1ed4848fe679e7616351fa5adc3b6a473f601828b2ff938"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.BlockPredicate",
+      "to": "net.minecraft.advancements.critereon.BlockPredicate",
+      "targetSource": "net/minecraft/advancements/criterion/BlockPredicate.java",
+      "targetSourceSha256": "725935a4fd497a06450c9cd6da07445c9e94a31e737cd255aab6d9af9a209bf0"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.BredAnimalsTrigger",
+      "to": "net.minecraft.advancements.critereon.BredAnimalsTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/BredAnimalsTrigger.java",
+      "targetSourceSha256": "9f2ad7ccc5c7b5ed869dfe1ecf2dc1e7fe4fd83460d33d43da14d5bc7dfa0cff"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.BrewedPotionTrigger",
+      "to": "net.minecraft.advancements.critereon.BrewedPotionTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/BrewedPotionTrigger.java",
+      "targetSourceSha256": "058719a2e26882895b2838827adbfc0375adcd808d2f496c496d518f6bd13721"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.ChangeDimensionTrigger",
+      "to": "net.minecraft.advancements.critereon.ChangeDimensionTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/ChangeDimensionTrigger.java",
+      "targetSourceSha256": "f196318f7298659a31fb735dbfd6fc5cc5b224df94828167a146ad5f4f275db6"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.ChanneledLightningTrigger",
+      "to": "net.minecraft.advancements.critereon.ChanneledLightningTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/ChanneledLightningTrigger.java",
+      "targetSourceSha256": "c6f3a56f68fec989b48db785fd6e2f8bd52c8c46c02848edf38c0cc8e9c39b78"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.CollectionContentsPredicate",
+      "to": "net.minecraft.advancements.critereon.CollectionContentsPredicate",
+      "targetSource": "net/minecraft/advancements/criterion/CollectionContentsPredicate.java",
+      "targetSourceSha256": "dd4d08dec4cb55bb1b60e3681929722c8a100bab40f3731430dd62781d0794e7"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.CollectionCountsPredicate",
+      "to": "net.minecraft.advancements.critereon.CollectionCountsPredicate",
+      "targetSource": "net/minecraft/advancements/criterion/CollectionCountsPredicate.java",
+      "targetSourceSha256": "e4a7aea6c9edda33ba3c0cfa4c1f29ffdbc970df7201d04aa0a037cffe51fdc1"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.CollectionPredicate",
+      "to": "net.minecraft.advancements.critereon.CollectionPredicate",
+      "targetSource": "net/minecraft/advancements/criterion/CollectionPredicate.java",
+      "targetSourceSha256": "3dfd79db2a72010db7645a652269363db082c3f8b5ed7d83bd86af487bfe94b7"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.ConstructBeaconTrigger",
+      "to": "net.minecraft.advancements.critereon.ConstructBeaconTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/ConstructBeaconTrigger.java",
+      "targetSourceSha256": "91f5cfb2db0a4748e1b15dc4089450950c151b74c52aa7997e9d4fe1a022b6e3"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.ConsumeItemTrigger",
+      "to": "net.minecraft.advancements.critereon.ConsumeItemTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/ConsumeItemTrigger.java",
+      "targetSourceSha256": "5de7546024138f74badeaa24e44b3401e44ecee175f58ddb02596e404d3caeae"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.CuredZombieVillagerTrigger",
+      "to": "net.minecraft.advancements.critereon.CuredZombieVillagerTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/CuredZombieVillagerTrigger.java",
+      "targetSourceSha256": "3d2ad8dc5c82a84ce20ed4e60930518170f6608998ef045299b20a71fe6c1e27"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.DamagePredicate",
+      "to": "net.minecraft.advancements.critereon.DamagePredicate",
+      "targetSource": "net/minecraft/advancements/criterion/DamagePredicate.java",
+      "targetSourceSha256": "28bbbb58ffc93894f31eb7d4295409a0c22543aa406387a49f811fc647b939fd"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.DamageSourcePredicate",
+      "to": "net.minecraft.advancements.critereon.DamageSourcePredicate",
+      "targetSource": "net/minecraft/advancements/criterion/DamageSourcePredicate.java",
+      "targetSourceSha256": "519c7fb91d139466a407603e5ad8b3996ae782d88190593d85f9546b56d7fd9c"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.DefaultBlockInteractionTrigger",
+      "to": "net.minecraft.advancements.critereon.DefaultBlockInteractionTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/DefaultBlockInteractionTrigger.java",
+      "targetSourceSha256": "341fc0c08eb53a3916919d54dcf043d7ef959ddd16e86f6d24b21bff9327b8f3"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.DistancePredicate",
+      "to": "net.minecraft.advancements.critereon.DistancePredicate",
+      "targetSource": "net/minecraft/advancements/criterion/DistancePredicate.java",
+      "targetSourceSha256": "58565acaef94017a55079eb971bde3a6e113f98836d3bf2dcac4accc8722e69e"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.DistanceTrigger",
+      "to": "net.minecraft.advancements.critereon.DistanceTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/DistanceTrigger.java",
+      "targetSourceSha256": "f8a3f287dac7ff5f4ac20f68890c58147d0533ff8c94a86f9aa14a2b7f621821"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.EffectsChangedTrigger",
+      "to": "net.minecraft.advancements.critereon.EffectsChangedTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/EffectsChangedTrigger.java",
+      "targetSourceSha256": "d87072c3da5a3468940b84d569afadbaae06b91c8c4102bc9433af69cb349dd2"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.EnchantedItemTrigger",
+      "to": "net.minecraft.advancements.critereon.EnchantedItemTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/EnchantedItemTrigger.java",
+      "targetSourceSha256": "fce76a930bf2a051bb495f36855f701d731fc829ed587681cd34927210904d54"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.EnchantmentPredicate",
+      "to": "net.minecraft.advancements.critereon.EnchantmentPredicate",
+      "targetSource": "net/minecraft/advancements/criterion/EnchantmentPredicate.java",
+      "targetSourceSha256": "7e1a3b234b1c0c51f303cf1ce53624ef530b9af6bfba119287b7b4d025b39cff"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.EntityEquipmentPredicate",
+      "to": "net.minecraft.advancements.critereon.EntityEquipmentPredicate",
+      "targetSource": "net/minecraft/advancements/criterion/EntityEquipmentPredicate.java",
+      "targetSourceSha256": "7504f0724dd9cb206a4a08ad6054b328cc8aa47dfd8af1b724342af5fd2c6ceb"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.EntityFlagsPredicate",
+      "to": "net.minecraft.advancements.critereon.EntityFlagsPredicate",
+      "targetSource": "net/minecraft/advancements/criterion/EntityFlagsPredicate.java",
+      "targetSourceSha256": "5d216673cd440aa8a1f61535457081408dcbaf1e8264a8452bba1a6c964cbc9c"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.EntityHurtPlayerTrigger",
+      "to": "net.minecraft.advancements.critereon.EntityHurtPlayerTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/EntityHurtPlayerTrigger.java",
+      "targetSourceSha256": "30a5c846abcd7745b878f31ce69fd1cab51830a3326432a787c3e6a27682dca8"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.EntitySubPredicate",
+      "to": "net.minecraft.advancements.critereon.EntitySubPredicate",
+      "targetSource": "net/minecraft/advancements/criterion/EntitySubPredicate.java",
+      "targetSourceSha256": "c8c0f9e53cc79cc4efa99f6095819ca1bff686b99cf266b86fb3b7527af7b405"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.EntitySubPredicates",
+      "to": "net.minecraft.advancements.critereon.EntitySubPredicates",
+      "targetSource": "net/minecraft/advancements/criterion/EntitySubPredicates.java",
+      "targetSourceSha256": "67323a2da0a938fb9eddbac8c7eb9a4a5151e582e7913771ab8665027a4c56aa"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.FallAfterExplosionTrigger",
+      "to": "net.minecraft.advancements.critereon.FallAfterExplosionTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/FallAfterExplosionTrigger.java",
+      "targetSourceSha256": "fe4f0cba3e1af2bf6cc1917f62cebfceb25640f40f50de237fe29d3a6f44566f"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.FilledBucketTrigger",
+      "to": "net.minecraft.advancements.critereon.FilledBucketTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/FilledBucketTrigger.java",
+      "targetSourceSha256": "ce6ae1e788949e5ddc5af8b930b4a4e036c9ceb0b1918e8b252bb4e941f20800"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.FishingHookPredicate",
+      "to": "net.minecraft.advancements.critereon.FishingHookPredicate",
+      "targetSource": "net/minecraft/advancements/criterion/FishingHookPredicate.java",
+      "targetSourceSha256": "c42a06e319d1bbad8aeb32e4cb512a6865892eeb31b91ee36e0a3ed44433db11"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.FishingRodHookedTrigger",
+      "to": "net.minecraft.advancements.critereon.FishingRodHookedTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/FishingRodHookedTrigger.java",
+      "targetSourceSha256": "d51b5fc5d6b68d4e323956bf20cec0f7617fa568f085acebe6e9a9c56836aaec"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.FluidPredicate",
+      "to": "net.minecraft.advancements.critereon.FluidPredicate",
+      "targetSource": "net/minecraft/advancements/criterion/FluidPredicate.java",
+      "targetSourceSha256": "d933b50e16fc58823bbdddf46117422c54e8755c9072acc91d6121635efb9a1f"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.GameTypePredicate",
+      "to": "net.minecraft.advancements.critereon.GameTypePredicate",
+      "targetSource": "net/minecraft/advancements/criterion/GameTypePredicate.java",
+      "targetSourceSha256": "5a541fbad5db159642e9a5197734a851326f0bc377c2a129f56e30c626728ed5"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.ImpossibleTrigger",
+      "to": "net.minecraft.advancements.critereon.ImpossibleTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/ImpossibleTrigger.java",
+      "targetSourceSha256": "bde67169cc6b0d09be61fd004af868c2edf98f52915426bbf35768df5fd00abb"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.ItemDurabilityTrigger",
+      "to": "net.minecraft.advancements.critereon.ItemDurabilityTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/ItemDurabilityTrigger.java",
+      "targetSourceSha256": "11b69aecf6ed485f2af18dadf3cc0551d128804d7dc735f39283d59dc9b68038"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.KilledTrigger",
+      "to": "net.minecraft.advancements.critereon.KilledTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/KilledTrigger.java",
+      "targetSourceSha256": "257b93bacdfc67dc0cfbfd71716421d2b56ea0fb7ed4f5cc7d2a981a49b4a30b"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.LevitationTrigger",
+      "to": "net.minecraft.advancements.critereon.LevitationTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/LevitationTrigger.java",
+      "targetSourceSha256": "36191f84302f35f5e9ee9ee12b933378019ff01742037090e8877cdaa47e5c7f"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.LightningBoltPredicate",
+      "to": "net.minecraft.advancements.critereon.LightningBoltPredicate",
+      "targetSource": "net/minecraft/advancements/criterion/LightningBoltPredicate.java",
+      "targetSourceSha256": "86e4f30d22a5d70a979c2f29cd3cc514564d4af1863ddffe5d670280165735c3"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.LightningStrikeTrigger",
+      "to": "net.minecraft.advancements.critereon.LightningStrikeTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/LightningStrikeTrigger.java",
+      "targetSourceSha256": "b669cb456dde02ddb241ee70a094ec41193d0ec40e140b75dd15e2e3309e2ed7"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.LightPredicate",
+      "to": "net.minecraft.advancements.critereon.LightPredicate",
+      "targetSource": "net/minecraft/advancements/criterion/LightPredicate.java",
+      "targetSourceSha256": "1648f2bbf5a0d5dfd0df7b25545af460b1c7895eb2971293c1501e7360aeb419"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.LocationPredicate",
+      "to": "net.minecraft.advancements.critereon.LocationPredicate",
+      "targetSource": "net/minecraft/advancements/criterion/LocationPredicate.java",
+      "targetSourceSha256": "6956b70894dbee6280116e87e9720a566691ee7b5064ca6abad129e6429a7bdb"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.LootTableTrigger",
+      "to": "net.minecraft.advancements.critereon.LootTableTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/LootTableTrigger.java",
+      "targetSourceSha256": "320bb83fea09f926743860cb8bfd3ea8b26def5d5731f304c66b6d42b8c20871"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.MobEffectsPredicate",
+      "to": "net.minecraft.advancements.critereon.MobEffectsPredicate",
+      "targetSource": "net/minecraft/advancements/criterion/MobEffectsPredicate.java",
+      "targetSourceSha256": "4d96770b6ff46b7592306bc2eef2f631b804c4e523abc09d39848c4614037a8d"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.MovementPredicate",
+      "to": "net.minecraft.advancements.critereon.MovementPredicate",
+      "targetSource": "net/minecraft/advancements/criterion/MovementPredicate.java",
+      "targetSourceSha256": "d0081b649fe4ee9aea85c479b19b63267931263417d3dc82d04b697fe5e44010"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.NbtPredicate",
+      "to": "net.minecraft.advancements.critereon.NbtPredicate",
+      "targetSource": "net/minecraft/advancements/criterion/NbtPredicate.java",
+      "targetSourceSha256": "f4de43a397ab5803ae3e05834df8057559f0b4fb4ab5dbf658303e3cc9b72443"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.PickedUpItemTrigger",
+      "to": "net.minecraft.advancements.critereon.PickedUpItemTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/PickedUpItemTrigger.java",
+      "targetSourceSha256": "f786e0c3ecbb18a226cc2bae4f64bd155f09cea41ce75e21ec94be6b6446ea28"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.PlayerHurtEntityTrigger",
+      "to": "net.minecraft.advancements.critereon.PlayerHurtEntityTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/PlayerHurtEntityTrigger.java",
+      "targetSourceSha256": "204c8aac093e5a31193d96dfe9ef1f3a19a423821384a327b16ec50fcf5e93aa"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.PlayerInteractTrigger",
+      "to": "net.minecraft.advancements.critereon.PlayerInteractTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/PlayerInteractTrigger.java",
+      "targetSourceSha256": "d41f4f107d556c7d8709354be8d3ab23e85a06ed6b7f0d8542badf7ed182ffca"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.PlayerPredicate",
+      "to": "net.minecraft.advancements.critereon.PlayerPredicate",
+      "targetSource": "net/minecraft/advancements/criterion/PlayerPredicate.java",
+      "targetSourceSha256": "f7617f73aea54e9a0de435d4e30414d9da5af5ff3ce6fb6558f72a9867127f24"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.PlayerTrigger",
+      "to": "net.minecraft.advancements.critereon.PlayerTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/PlayerTrigger.java",
+      "targetSourceSha256": "d6ec4a5ed0f273fe21033c7697a11825e42f43e48b0def9a6c2b5195679d1cc8"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.RaiderPredicate",
+      "to": "net.minecraft.advancements.critereon.RaiderPredicate",
+      "targetSource": "net/minecraft/advancements/criterion/RaiderPredicate.java",
+      "targetSourceSha256": "c8eecfd5d71caf2835882e1f09c5d294951e1303218aebce5fa6504d406cc562"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.RecipeCraftedTrigger",
+      "to": "net.minecraft.advancements.critereon.RecipeCraftedTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/RecipeCraftedTrigger.java",
+      "targetSourceSha256": "224cba83422571b8a0ddc5ddc39a7d2afbc6e0e73e3804a9e03551c94f11a61e"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.ShotCrossbowTrigger",
+      "to": "net.minecraft.advancements.critereon.ShotCrossbowTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/ShotCrossbowTrigger.java",
+      "targetSourceSha256": "21d93b475379ba991e416c9fb0fb56656b585041dc92103588344d1e51ec82e2"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.SingleComponentItemPredicate",
+      "to": "net.minecraft.advancements.critereon.SingleComponentItemPredicate",
+      "targetSource": "net/minecraft/advancements/criterion/SingleComponentItemPredicate.java",
+      "targetSourceSha256": "a94258501295851524baabb30ed08882a6b44b56074d02128b64e33cee3ccb2f"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.SlideDownBlockTrigger",
+      "to": "net.minecraft.advancements.critereon.SlideDownBlockTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/SlideDownBlockTrigger.java",
+      "targetSourceSha256": "5d40d8929e8ce3159b23c0b5bbefb2b4901cfdce254c6ddf5ba726688a364cc1"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.SlimePredicate",
+      "to": "net.minecraft.advancements.critereon.SlimePredicate",
+      "targetSource": "net/minecraft/advancements/criterion/SlimePredicate.java",
+      "targetSourceSha256": "e4c95987ff5b999f95c2c1db32bd5a3f30ffd7ee6f585c59db092f8f75ff2123"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.SlotsPredicate",
+      "to": "net.minecraft.advancements.critereon.SlotsPredicate",
+      "targetSource": "net/minecraft/advancements/criterion/SlotsPredicate.java",
+      "targetSourceSha256": "cf5ab21d3fcfb9ee550135128f55388823d9c49922af554f1ce6a7ccede070d7"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.StartRidingTrigger",
+      "to": "net.minecraft.advancements.critereon.StartRidingTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/StartRidingTrigger.java",
+      "targetSourceSha256": "9c661aefcafb3c54034020bf4612ba0b0916cecb31d6bfcf3463b77840c42b71"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.SummonedEntityTrigger",
+      "to": "net.minecraft.advancements.critereon.SummonedEntityTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/SummonedEntityTrigger.java",
+      "targetSourceSha256": "d7892642ccd4a79416c2bacd8b122dae97a0f2c590f7c7b0870635d1b5726108"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.TagPredicate",
+      "to": "net.minecraft.advancements.critereon.TagPredicate",
+      "targetSource": "net/minecraft/advancements/criterion/TagPredicate.java",
+      "targetSourceSha256": "6d8c06b2dc16f89577097afabae51f939bcf64584bae62e62dc7500aaa6d713c"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.TameAnimalTrigger",
+      "to": "net.minecraft.advancements.critereon.TameAnimalTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/TameAnimalTrigger.java",
+      "targetSourceSha256": "120c5cc3aa7885456ae2d869af4cbb5f6eab10cbe12d558f6499ac9882772c16"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.TargetBlockTrigger",
+      "to": "net.minecraft.advancements.critereon.TargetBlockTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/TargetBlockTrigger.java",
+      "targetSourceSha256": "665fa55afd602fd3242ccd5630fd7077e913faf96715c0430e29f5f9f88ce318"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.TradeTrigger",
+      "to": "net.minecraft.advancements.critereon.TradeTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/TradeTrigger.java",
+      "targetSourceSha256": "a2738056b51058039755e60f7864899d4892736fbd451358f3e3bda1210bb03d"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.UsedEnderEyeTrigger",
+      "to": "net.minecraft.advancements.critereon.UsedEnderEyeTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/UsedEnderEyeTrigger.java",
+      "targetSourceSha256": "c34b2f28538bb2181ea26be4fcdd62263aabfce39eb52a3091b812d5490a1ee7"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.UsedTotemTrigger",
+      "to": "net.minecraft.advancements.critereon.UsedTotemTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/UsedTotemTrigger.java",
+      "targetSourceSha256": "2c189a9b74d707bd5e65c57cd21629e7a1c557dd064e7169578a91882e047194"
+    },
+    {
+      "from": "net.minecraft.advancements.criterion.UsingItemTrigger",
+      "to": "net.minecraft.advancements.critereon.UsingItemTrigger",
+      "targetSource": "net/minecraft/advancements/criterion/UsingItemTrigger.java",
+      "targetSourceSha256": "2c1e585019744e83941fde6fb5572208b68c5f6b4815b1d6a8fb4fa21cf0afee"
+    },
+    {
+      "from": "com.mojang.blaze3d.opengl.GlStateManager",
+      "to": "com.mojang.blaze3d.platform.GlStateManager",
+      "targetSource": "com/mojang/blaze3d/opengl/GlStateManager.java",
+      "targetSourceSha256": "ee51256c8e5ec7f74fcf69503b5c067e8c7cb16f538fc02ff871a491cb1d7ee2"
+    },
+    {
+      "from": "net.minecraft.network.protocol.game.ClientboundSetHeldSlotPacket",
+      "to": "net.minecraft.network.protocol.game.ClientboundSetCarriedItemPacket",
+      "targetSource": "net/minecraft/network/protocol/game/ClientboundSetHeldSlotPacket.java",
+      "targetSourceSha256": "2fe548221628b6849b208ca1eea0bf8dcf6f765436fb71d20cfdc695a52e5df9"
+    },
+    {
+      "from": "net.minecraft.world.attribute.AmbientMoodSettings",
+      "to": "net.minecraft.world.level.biome.AmbientMoodSettings",
+      "targetSource": "net/minecraft/world/attribute/AmbientMoodSettings.java",
+      "targetSourceSha256": "9e1685db64e4e63fe8797692e1f23f42233a196809e2de960dca16ade1006b71"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.player.AnvilCraftEvent.Post",
+      "to": "net.neoforged.neoforge.event.entity.player.AnvilRepairEvent",
+      "targetSource": "net/neoforged/neoforge/event/entity/player/AnvilCraftEvent.java",
+      "targetSourceSha256": "d9499561dcbc7811c5cbaa12b560e65791c9d8f0345f31c00de08d1dfbfee9d6"
+    },
+    {
+      "from": "net.minecraft.world.entity.monster.zombie.Husk",
+      "to": "net.minecraft.world.entity.monster.Husk",
+      "targetSource": "net/minecraft/world/entity/monster/zombie/Husk.java",
+      "targetSourceSha256": "542f24c92915c6b9759b34468c0079a39471ab8f0207b21ec04a84f6bb886589"
+    },
+    {
+      "from": "net.minecraft.world.entity.monster.zombie.Drowned",
+      "to": "net.minecraft.world.entity.monster.Drowned",
+      "targetSource": "net/minecraft/world/entity/monster/zombie/Drowned.java",
+      "targetSourceSha256": "36955d3809ed91306e109ad8050cdc75e6c1a9f0a66641f8925da2ee8be38610"
+    }
+  ],
+  "methods": [
+    {
+      "owner": "net.minecraft.world.item.ItemStack",
+      "name": "typeHolder",
+      "parameters": [],
+      "targetOwner": "net.minecraft.world.item.ItemStack",
+      "targetName": "getItemHolder",
+      "targetParameters": [],
+      "targetSource": "net/minecraft/world/item/ItemStack.java",
+      "targetSourceSha256": "15d4b428b48d6a84f0b14683a23f23c5c0adc2dee4638cd1d857c05e7a38c98c"
+    },
+    {
+      "owner": "net.minecraft.world.level.block.state.properties.RailShape",
+      "name": "isSlope",
+      "parameters": [],
+      "targetOwner": "net.minecraft.world.level.block.state.properties.RailShape",
+      "targetName": "isAscending",
+      "targetParameters": [],
+      "targetSource": "net/minecraft/world/level/block/state/properties/RailShape.java",
+      "targetSourceSha256": "1f80d76f2e0719aad052037749ef30dc7d5296c8540689e3b59552af7168fd91"
+    },
+    {
+      "owner": "net.minecraft.nbt.CompoundTag",
+      "name": "keySet",
+      "parameters": [],
+      "targetOwner": "net.minecraft.nbt.CompoundTag",
+      "targetName": "getAllKeys",
+      "targetParameters": [],
+      "targetSource": "",
+      "targetSourceSha256": ""
+    },
+    {
+      "owner": "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+      "name": "noCollision",
+      "parameters": [],
+      "targetOwner": "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+      "targetName": "noCollission",
+      "targetParameters": [],
+      "targetSource": "",
+      "targetSourceSha256": ""
+    },
+    {
+      "owner": "net.minecraft.world.level.Level",
+      "name": "isBrightOutside",
+      "parameters": [],
+      "targetOwner": "net.minecraft.world.level.Level",
+      "targetName": "isDay",
+      "targetParameters": [],
+      "targetSource": "",
+      "targetSourceSha256": ""
+    },
+    {
+      "owner": "net.minecraft.world.level.Level",
+      "name": "isDarkOutside",
+      "parameters": [],
+      "targetOwner": "net.minecraft.world.level.Level",
+      "targetName": "isNight",
+      "targetParameters": [],
+      "targetSource": "",
+      "targetSourceSha256": ""
+    },
+    {
+      "owner": "net.minecraft.world.item.ToolMaterial",
+      "name": "durability",
+      "parameters": [],
+      "targetOwner": "net.minecraft.world.item.Tiers",
+      "targetName": "getUses",
+      "targetParameters": [],
+      "targetSource": "",
+      "targetSourceSha256": ""
+    },
+    {
+      "owner": "net.minecraft.core.Registry",
+      "name": "getValue",
+      "parameters": [
+        "net.minecraft.resources.Identifier"
+      ],
+      "targetOwner": "net.minecraft.core.Registry",
+      "targetName": "get",
+      "targetParameters": [
+        "net.minecraft.resources.ResourceLocation"
+      ],
+      "targetSource": "",
+      "targetSourceSha256": ""
+    },
+    {
+      "owner": "net.minecraft.core.DefaultedRegistry",
+      "name": "getValue",
+      "parameters": [
+        "net.minecraft.resources.Identifier"
+      ],
+      "targetOwner": "net.minecraft.core.DefaultedRegistry",
+      "targetName": "get",
+      "targetParameters": [
+        "net.minecraft.resources.ResourceLocation"
+      ],
+      "targetSource": "",
+      "targetSourceSha256": ""
+    },
+    {
+      "owner": "net.minecraft.core.MappedRegistry",
+      "name": "getValue",
+      "parameters": [
+        "net.minecraft.resources.Identifier"
+      ],
+      "targetOwner": "net.minecraft.core.MappedRegistry",
+      "targetName": "get",
+      "targetParameters": [
+        "net.minecraft.resources.ResourceLocation"
+      ],
+      "targetSource": "",
+      "targetSourceSha256": ""
+    },
+    {
+      "owner": "net.minecraft.core.DefaultedMappedRegistry",
+      "name": "getValue",
+      "parameters": [
+        "net.minecraft.resources.Identifier"
+      ],
+      "targetOwner": "net.minecraft.core.DefaultedMappedRegistry",
+      "targetName": "get",
+      "targetParameters": [
+        "net.minecraft.resources.ResourceLocation"
+      ],
+      "targetSource": "",
+      "targetSourceSha256": ""
+    },
+    {
+      "owner": "net.minecraft.server.level.ServerLevel",
+      "name": "recipeAccess",
+      "parameters": [],
+      "targetOwner": "net.minecraft.server.level.ServerLevel",
+      "targetName": "getRecipeManager",
+      "targetParameters": [],
+      "targetSource": "",
+      "targetSourceSha256": ""
+    },
+    {
+      "owner": "net.minecraft.world.item.ToolMaterial",
+      "name": "speed",
+      "parameters": [],
+      "targetOwner": "net.minecraft.world.item.Tiers",
+      "targetName": "getSpeed",
+      "targetParameters": [],
+      "targetSource": "",
+      "targetSourceSha256": ""
+    },
+    {
+      "owner": "net.minecraft.world.item.ToolMaterial",
+      "name": "attackDamageBonus",
+      "parameters": [],
+      "targetOwner": "net.minecraft.world.item.Tiers",
+      "targetName": "getAttackDamageBonus",
+      "targetParameters": [],
+      "targetSource": "",
+      "targetSourceSha256": ""
+    },
+    {
+      "owner": "net.minecraft.world.item.ToolMaterial",
+      "name": "enchantmentValue",
+      "parameters": [],
+      "targetOwner": "net.minecraft.world.item.Tiers",
+      "targetName": "getEnchantmentValue",
+      "targetParameters": [],
+      "targetSource": "",
+      "targetSourceSha256": ""
+    },
+    {
+      "owner": "net.minecraft.world.item.ToolMaterial",
+      "name": "incorrectBlocksForDrops",
+      "parameters": [],
+      "targetOwner": "net.minecraft.world.item.Tiers",
+      "targetName": "getIncorrectBlocksForDrops",
+      "targetParameters": [],
+      "targetSource": "",
+      "targetSourceSha256": ""
+    },
+    {
+      "owner": "net.minecraft.client.gui.GuiGraphicsExtractor",
+      "name": "itemDecorations",
+      "parameters": [
+        "net.minecraft.client.gui.Font",
+        "net.minecraft.world.item.ItemStack",
+        "int",
+        "int"
+      ],
+      "targetOwner": "net.minecraft.client.gui.GuiGraphics",
+      "targetName": "renderItemDecorations",
+      "targetParameters": [
+        "net.minecraft.client.gui.Font",
+        "net.minecraft.world.item.ItemStack",
+        "int",
+        "int"
+      ],
+      "targetSource": "net/minecraft/client/gui/GuiGraphicsExtractor.java",
+      "targetSourceSha256": "5dc724e2ba65106e86634276c20da932a6b33a9aa59c31a59069d5981fe453cc"
+    },
+    {
+      "owner": "net.minecraft.client.gui.GuiGraphicsExtractor",
+      "name": "itemDecorations",
+      "parameters": [
+        "net.minecraft.client.gui.Font",
+        "net.minecraft.world.item.ItemStack",
+        "int",
+        "int",
+        "java.lang.String"
+      ],
+      "targetOwner": "net.minecraft.client.gui.GuiGraphics",
+      "targetName": "renderItemDecorations",
+      "targetParameters": [
+        "net.minecraft.client.gui.Font",
+        "net.minecraft.world.item.ItemStack",
+        "int",
+        "int",
+        "java.lang.String"
+      ],
+      "targetSource": "net/minecraft/client/gui/GuiGraphicsExtractor.java",
+      "targetSourceSha256": "5dc724e2ba65106e86634276c20da932a6b33a9aa59c31a59069d5981fe453cc"
+    },
+    {
+      "owner": "net.minecraft.client.gui.GuiGraphicsExtractor",
+      "name": "text",
+      "parameters": [
+        "net.minecraft.client.gui.Font",
+        "java.lang.String",
+        "int",
+        "int",
+        "int"
+      ],
+      "targetOwner": "net.minecraft.client.gui.GuiGraphics",
+      "targetName": "drawString",
+      "targetParameters": [
+        "net.minecraft.client.gui.Font",
+        "java.lang.String",
+        "int",
+        "int",
+        "int"
+      ],
+      "targetSource": "",
+      "targetSourceSha256": ""
+    },
+    {
+      "owner": "net.minecraft.client.gui.GuiGraphicsExtractor",
+      "name": "text",
+      "parameters": [
+        "net.minecraft.client.gui.Font",
+        "java.lang.String",
+        "int",
+        "int",
+        "int",
+        "boolean"
+      ],
+      "targetOwner": "net.minecraft.client.gui.GuiGraphics",
+      "targetName": "drawString",
+      "targetParameters": [
+        "net.minecraft.client.gui.Font",
+        "java.lang.String",
+        "int",
+        "int",
+        "int",
+        "boolean"
+      ],
+      "targetSource": "",
+      "targetSourceSha256": ""
+    },
+    {
+      "owner": "net.minecraft.client.gui.GuiGraphicsExtractor",
+      "name": "text",
+      "parameters": [
+        "net.minecraft.client.gui.Font",
+        "net.minecraft.network.chat.Component",
+        "int",
+        "int",
+        "int"
+      ],
+      "targetOwner": "net.minecraft.client.gui.GuiGraphics",
+      "targetName": "drawString",
+      "targetParameters": [
+        "net.minecraft.client.gui.Font",
+        "net.minecraft.network.chat.Component",
+        "int",
+        "int",
+        "int"
+      ],
+      "targetSource": "",
+      "targetSourceSha256": ""
+    },
+    {
+      "owner": "net.minecraft.client.gui.GuiGraphicsExtractor",
+      "name": "text",
+      "parameters": [
+        "net.minecraft.client.gui.Font",
+        "net.minecraft.network.chat.Component",
+        "int",
+        "int",
+        "int",
+        "boolean"
+      ],
+      "targetOwner": "net.minecraft.client.gui.GuiGraphics",
+      "targetName": "drawString",
+      "targetParameters": [
+        "net.minecraft.client.gui.Font",
+        "net.minecraft.network.chat.Component",
+        "int",
+        "int",
+        "int",
+        "boolean"
+      ],
+      "targetSource": "",
+      "targetSourceSha256": ""
+    },
+    {
+      "owner": "net.minecraft.client.gui.GuiGraphicsExtractor",
+      "name": "text",
+      "parameters": [
+        "net.minecraft.client.gui.Font",
+        "net.minecraft.util.FormattedCharSequence",
+        "int",
+        "int",
+        "int"
+      ],
+      "targetOwner": "net.minecraft.client.gui.GuiGraphics",
+      "targetName": "drawString",
+      "targetParameters": [
+        "net.minecraft.client.gui.Font",
+        "net.minecraft.util.FormattedCharSequence",
+        "int",
+        "int",
+        "int"
+      ],
+      "targetSource": "",
+      "targetSourceSha256": ""
+    },
+    {
+      "owner": "net.minecraft.client.gui.GuiGraphicsExtractor",
+      "name": "text",
+      "parameters": [
+        "net.minecraft.client.gui.Font",
+        "net.minecraft.util.FormattedCharSequence",
+        "int",
+        "int",
+        "int",
+        "boolean"
+      ],
+      "targetOwner": "net.minecraft.client.gui.GuiGraphics",
+      "targetName": "drawString",
+      "targetParameters": [
+        "net.minecraft.client.gui.Font",
+        "net.minecraft.util.FormattedCharSequence",
+        "int",
+        "int",
+        "int",
+        "boolean"
+      ],
+      "targetSource": "",
+      "targetSourceSha256": ""
+    },
+    {
+      "owner": "net.minecraft.client.gui.GuiGraphicsExtractor",
+      "name": "centeredText",
+      "parameters": [
+        "net.minecraft.client.gui.Font",
+        "java.lang.String",
+        "int",
+        "int",
+        "int"
+      ],
+      "targetOwner": "net.minecraft.client.gui.GuiGraphics",
+      "targetName": "drawCenteredString",
+      "targetParameters": [
+        "net.minecraft.client.gui.Font",
+        "java.lang.String",
+        "int",
+        "int",
+        "int"
+      ],
+      "targetSource": "",
+      "targetSourceSha256": ""
+    },
+    {
+      "owner": "net.minecraft.client.gui.GuiGraphicsExtractor",
+      "name": "centeredText",
+      "parameters": [
+        "net.minecraft.client.gui.Font",
+        "net.minecraft.network.chat.Component",
+        "int",
+        "int",
+        "int"
+      ],
+      "targetOwner": "net.minecraft.client.gui.GuiGraphics",
+      "targetName": "drawCenteredString",
+      "targetParameters": [
+        "net.minecraft.client.gui.Font",
+        "net.minecraft.network.chat.Component",
+        "int",
+        "int",
+        "int"
+      ],
+      "targetSource": "",
+      "targetSourceSha256": ""
+    },
+    {
+      "owner": "net.minecraft.client.gui.GuiGraphicsExtractor",
+      "name": "centeredText",
+      "parameters": [
+        "net.minecraft.client.gui.Font",
+        "net.minecraft.util.FormattedCharSequence",
+        "int",
+        "int",
+        "int"
+      ],
+      "targetOwner": "net.minecraft.client.gui.GuiGraphics",
+      "targetName": "drawCenteredString",
+      "targetParameters": [
+        "net.minecraft.client.gui.Font",
+        "net.minecraft.util.FormattedCharSequence",
+        "int",
+        "int",
+        "int"
+      ],
+      "targetSource": "",
+      "targetSourceSha256": ""
+    },
+    {
+      "owner": "net.minecraft.client.gui.screens.Screen",
+      "name": "extractRenderState",
+      "parameters": [
+        "net.minecraft.client.gui.GuiGraphicsExtractor",
+        "int",
+        "int",
+        "float"
+      ],
+      "targetOwner": "net.minecraft.client.gui.screens.Screen",
+      "targetName": "render",
+      "targetParameters": [
+        "net.minecraft.client.gui.GuiGraphics",
+        "int",
+        "int",
+        "float"
+      ],
+      "targetSource": "",
+      "targetSourceSha256": ""
+    },
+    {
+      "owner": "net.minecraft.client.gui.components.Renderable",
+      "name": "extractRenderState",
+      "parameters": [
+        "net.minecraft.client.gui.GuiGraphicsExtractor",
+        "int",
+        "int",
+        "float"
+      ],
+      "targetOwner": "net.minecraft.client.gui.components.Renderable",
+      "targetName": "render",
+      "targetParameters": [
+        "net.minecraft.client.gui.GuiGraphics",
+        "int",
+        "int",
+        "float"
+      ],
+      "targetSource": "",
+      "targetSourceSha256": ""
+    },
+    {
+      "owner": "net.minecraft.client.gui.components.AbstractWidget",
+      "name": "extractRenderState",
+      "parameters": [
+        "net.minecraft.client.gui.GuiGraphicsExtractor",
+        "int",
+        "int",
+        "float"
+      ],
+      "targetOwner": "net.minecraft.client.gui.components.AbstractWidget",
+      "targetName": "render",
+      "targetParameters": [
+        "net.minecraft.client.gui.GuiGraphics",
+        "int",
+        "int",
+        "float"
+      ],
+      "targetSource": "",
+      "targetSourceSha256": ""
+    },
+    {
+      "owner": "net.minecraft.client.gui.screens.Screen",
+      "name": "extractTransparentBackground",
+      "parameters": [
+        "net.minecraft.client.gui.GuiGraphicsExtractor"
+      ],
+      "targetOwner": "net.minecraft.client.gui.screens.Screen",
+      "targetName": "renderTransparentBackground",
+      "targetParameters": [
+        "net.minecraft.client.gui.GuiGraphics"
+      ],
+      "targetSource": "net/minecraft/client/gui/screens/Screen.java",
+      "targetSourceSha256": "061a8e1e635c2d2cdf3c0e3efb8f03a45284f15ee44c59eb48f93dd7c0af124d"
+    },
+    {
+      "owner": "net.minecraft.client.gui.screens.Screen",
+      "name": "extractBackground",
+      "parameters": [
+        "net.minecraft.client.gui.GuiGraphicsExtractor",
+        "int",
+        "int",
+        "float"
+      ],
+      "targetOwner": "net.minecraft.client.gui.screens.Screen",
+      "targetName": "renderBackground",
+      "targetParameters": [
+        "net.minecraft.client.gui.GuiGraphics",
+        "int",
+        "int",
+        "float"
+      ],
+      "targetSource": "",
+      "targetSourceSha256": ""
+    },
+    {
+      "owner": "net.minecraft.core.Direction",
+      "name": "getApproximateNearest",
+      "parameters": [
+        "double",
+        "double",
+        "double"
+      ],
+      "targetOwner": "net.minecraft.core.Direction",
+      "targetName": "getNearest",
+      "targetParameters": [
+        "double",
+        "double",
+        "double"
+      ],
+      "targetSource": "",
+      "targetSourceSha256": ""
+    },
+    {
+      "owner": "net.minecraft.core.Direction",
+      "name": "getApproximateNearest",
+      "parameters": [
+        "float",
+        "float",
+        "float"
+      ],
+      "targetOwner": "net.minecraft.core.Direction",
+      "targetName": "getNearest",
+      "targetParameters": [
+        "float",
+        "float",
+        "float"
+      ],
+      "targetSource": "",
+      "targetSourceSha256": ""
+    },
+    {
+      "owner": "net.minecraft.core.Direction",
+      "name": "getApproximateNearest",
+      "parameters": [
+        "net.minecraft.world.phys.Vec3"
+      ],
+      "targetOwner": "net.minecraft.core.Direction",
+      "targetName": "getNearest",
+      "targetParameters": [
+        "net.minecraft.world.phys.Vec3"
+      ],
+      "targetSource": "",
+      "targetSourceSha256": ""
+    },
+    {
+      "owner": "net.minecraft.nbt.ListTag",
+      "name": "getCompoundOrEmpty",
+      "parameters": [
+        "int"
+      ],
+      "targetOwner": "net.minecraft.nbt.ListTag",
+      "targetName": "getCompound",
+      "targetParameters": [
+        "int"
+      ],
+      "targetSource": "",
+      "targetSourceSha256": ""
+    },
+    {
+      "owner": "net.minecraft.nbt.ListTag",
+      "name": "getListOrEmpty",
+      "parameters": [
+        "int"
+      ],
+      "targetOwner": "net.minecraft.nbt.ListTag",
+      "targetName": "getList",
+      "targetParameters": [
+        "int"
+      ],
+      "targetSource": "",
+      "targetSourceSha256": ""
+    },
+    {
+      "owner": "net.minecraft.core.Direction",
+      "name": "getUnitVec3i",
+      "parameters": [],
+      "targetOwner": "net.minecraft.core.Direction",
+      "targetName": "getNormal",
+      "targetParameters": [],
+      "targetSource": "",
+      "targetSourceSha256": ""
+    },
+    {
+      "owner": "com.mojang.blaze3d.platform.Window",
+      "name": "handle",
+      "parameters": [],
+      "targetOwner": "com.mojang.blaze3d.platform.Window",
+      "targetName": "getWindow",
+      "targetParameters": [],
+      "targetSource": "",
+      "targetSourceSha256": ""
+    },
+    {
+      "owner": "net.minecraft.client.Camera",
+      "name": "entity",
+      "parameters": [],
+      "targetOwner": "net.minecraft.client.Camera",
+      "targetName": "getEntity",
+      "targetParameters": [],
+      "targetSource": "",
+      "targetSourceSha256": ""
+    },
+    {
+      "owner": "net.minecraft.client.gui.screens.inventory.AbstractContainerScreen",
+      "name": "extractRenderState",
+      "parameters": [
+        "net.minecraft.client.gui.GuiGraphicsExtractor",
+        "int",
+        "int",
+        "float"
+      ],
+      "targetOwner": "net.minecraft.client.gui.screens.inventory.AbstractContainerScreen",
+      "targetName": "render",
+      "targetParameters": [
+        "net.minecraft.client.gui.GuiGraphics",
+        "int",
+        "int",
+        "float"
+      ],
+      "targetSource": "net/minecraft/client/gui/screens/inventory/AbstractContainerScreen.java",
+      "targetSourceSha256": "82059b8041944d9adccf3e70bd0f1a1b3db248762bd32dd2de196f245ae10c88"
+    },
+    {
+      "owner": "net.minecraft.client.Camera",
+      "name": "xRot",
+      "parameters": [],
+      "targetOwner": "net.minecraft.client.Camera",
+      "targetName": "getXRot",
+      "targetParameters": [],
+      "targetSource": "net/minecraft/client/Camera.java",
+      "targetSourceSha256": "7cdf0c619b91061bb72dda1e79546b741183d1189fa92a204c1a18e46aab7395"
+    },
+    {
+      "owner": "net.minecraft.client.Camera",
+      "name": "yRot",
+      "parameters": [],
+      "targetOwner": "net.minecraft.client.Camera",
+      "targetName": "getYRot",
+      "targetParameters": [],
+      "targetSource": "net/minecraft/client/Camera.java",
+      "targetSourceSha256": "7cdf0c619b91061bb72dda1e79546b741183d1189fa92a204c1a18e46aab7395"
+    },
+    {
+      "owner": "net.minecraft.client.Camera",
+      "name": "position",
+      "parameters": [],
+      "targetOwner": "net.minecraft.client.Camera",
+      "targetName": "getPosition",
+      "targetParameters": [],
+      "targetSource": "net/minecraft/client/Camera.java",
+      "targetSourceSha256": "7cdf0c619b91061bb72dda1e79546b741183d1189fa92a204c1a18e46aab7395"
+    },
+    {
+      "owner": "net.minecraft.client.Camera",
+      "name": "blockPosition",
+      "parameters": [],
+      "targetOwner": "net.minecraft.client.Camera",
+      "targetName": "getBlockPosition",
+      "targetParameters": [],
+      "targetSource": "net/minecraft/client/Camera.java",
+      "targetSourceSha256": "7cdf0c619b91061bb72dda1e79546b741183d1189fa92a204c1a18e46aab7395"
+    },
+    {
+      "owner": "net.minecraft.world.level.dimension.end.EnderDragonFight",
+      "name": "aliveCrystals",
+      "parameters": [],
+      "targetOwner": "net.minecraft.world.level.dimension.end.EndDragonFight",
+      "targetName": "getCrystalsAlive",
+      "targetParameters": [],
+      "targetSource": "net/minecraft/world/level/dimension/end/EnderDragonFight.java",
+      "targetSourceSha256": "873f15eac05212ac61dc2c540be5eea9da3d0d0cb62ad6aa675315b9dd17a954"
+    },
+    {
+      "owner": "net.minecraft.world.level.dimension.end.EnderDragonFight",
+      "name": "dragonUUID",
+      "parameters": [],
+      "targetOwner": "net.minecraft.world.level.dimension.end.EndDragonFight",
+      "targetName": "getDragonUUID",
+      "targetParameters": [],
+      "targetSource": "net/minecraft/world/level/dimension/end/EnderDragonFight.java",
+      "targetSourceSha256": "873f15eac05212ac61dc2c540be5eea9da3d0d0cb62ad6aa675315b9dd17a954"
+    },
+    {
+      "owner": "net.minecraft.client.gui.GuiGraphicsExtractor",
+      "name": "item",
+      "parameters": [
+        "net.minecraft.world.item.ItemStack",
+        "int",
+        "int"
+      ],
+      "targetOwner": "net.minecraft.client.gui.GuiGraphics",
+      "targetName": "renderItem",
+      "targetParameters": [
+        "net.minecraft.world.item.ItemStack",
+        "int",
+        "int"
+      ],
+      "targetSource": "net/minecraft/client/gui/GuiGraphicsExtractor.java",
+      "targetSourceSha256": "5dc724e2ba65106e86634276c20da932a6b33a9aa59c31a59069d5981fe453cc"
+    },
+    {
+      "owner": "net.minecraft.client.gui.GuiGraphicsExtractor",
+      "name": "item",
+      "parameters": [
+        "net.minecraft.world.item.ItemStack",
+        "int",
+        "int",
+        "int"
+      ],
+      "targetOwner": "net.minecraft.client.gui.GuiGraphics",
+      "targetName": "renderItem",
+      "targetParameters": [
+        "net.minecraft.world.item.ItemStack",
+        "int",
+        "int",
+        "int"
+      ],
+      "targetSource": "net/minecraft/client/gui/GuiGraphicsExtractor.java",
+      "targetSourceSha256": "5dc724e2ba65106e86634276c20da932a6b33a9aa59c31a59069d5981fe453cc"
+    },
+    {
+      "owner": "net.minecraft.client.gui.GuiGraphicsExtractor",
+      "name": "item",
+      "parameters": [
+        "net.minecraft.world.entity.LivingEntity",
+        "net.minecraft.world.item.ItemStack",
+        "int",
+        "int",
+        "int"
+      ],
+      "targetOwner": "net.minecraft.client.gui.GuiGraphics",
+      "targetName": "renderItem",
+      "targetParameters": [
+        "net.minecraft.world.entity.LivingEntity",
+        "net.minecraft.world.item.ItemStack",
+        "int",
+        "int",
+        "int"
+      ],
+      "targetSource": "net/minecraft/client/gui/GuiGraphicsExtractor.java",
+      "targetSourceSha256": "5dc724e2ba65106e86634276c20da932a6b33a9aa59c31a59069d5981fe453cc"
+    },
+    {
+      "owner": "net.minecraft.client.gui.GuiGraphicsExtractor",
+      "name": "fakeItem",
+      "parameters": [
+        "net.minecraft.world.item.ItemStack",
+        "int",
+        "int"
+      ],
+      "targetOwner": "net.minecraft.client.gui.GuiGraphics",
+      "targetName": "renderFakeItem",
+      "targetParameters": [
+        "net.minecraft.world.item.ItemStack",
+        "int",
+        "int"
+      ],
+      "targetSource": "net/minecraft/client/gui/GuiGraphicsExtractor.java",
+      "targetSourceSha256": "5dc724e2ba65106e86634276c20da932a6b33a9aa59c31a59069d5981fe453cc"
+    },
+    {
+      "owner": "net.minecraft.client.gui.GuiGraphicsExtractor",
+      "name": "fakeItem",
+      "parameters": [
+        "net.minecraft.world.item.ItemStack",
+        "int",
+        "int",
+        "int"
+      ],
+      "targetOwner": "net.minecraft.client.gui.GuiGraphics",
+      "targetName": "renderFakeItem",
+      "targetParameters": [
+        "net.minecraft.world.item.ItemStack",
+        "int",
+        "int",
+        "int"
+      ],
+      "targetSource": "net/minecraft/client/gui/GuiGraphicsExtractor.java",
+      "targetSourceSha256": "5dc724e2ba65106e86634276c20da932a6b33a9aa59c31a59069d5981fe453cc"
+    },
+    {
+      "owner": "net.minecraft.client.Minecraft",
+      "name": "getDeltaTracker",
+      "parameters": [],
+      "targetOwner": "net.minecraft.client.Minecraft",
+      "targetName": "getTimer",
+      "targetParameters": [],
+      "targetSource": "net/minecraft/client/Minecraft.java",
+      "targetSourceSha256": "a4fe3103cebcc922747eca227b8d0118103b4a6fb721b5e7e271e92f1726b231"
+    },
+    {
+      "owner": "net.minecraft.sounds.SoundEvent",
+      "name": "location",
+      "parameters": [],
+      "targetOwner": "net.minecraft.sounds.SoundEvent",
+      "targetName": "getLocation",
+      "targetParameters": [],
+      "targetSource": "net/minecraft/sounds/SoundEvent.java",
+      "targetSourceSha256": "8caa9949b7a364beb6a31925a73c6a6273efbd723ae7d01b2668afb8a135e79c"
+    },
+    {
+      "owner": "net.minecraft.util.RandomSource",
+      "name": "createThreadLocalInstance",
+      "parameters": [],
+      "targetOwner": "net.minecraft.util.RandomSource",
+      "targetName": "createNewThreadLocalInstance",
+      "targetParameters": [],
+      "targetSource": "net/minecraft/util/RandomSource.java",
+      "targetSourceSha256": "c877282d472960362698997d1bb8a7c6891b1a7bd629aeac18e9affd0060fb0e"
+    },
+    {
+      "owner": "net.minecraft.network.FriendlyByteBuf",
+      "name": "readIdentifier",
+      "parameters": [],
+      "targetOwner": "net.minecraft.network.FriendlyByteBuf",
+      "targetName": "readResourceLocation",
+      "targetParameters": [],
+      "targetSource": "net/minecraft/network/FriendlyByteBuf.java",
+      "targetSourceSha256": "de65a66521ea8052d3c61f7c1cb659d3d9e571ceae539351475161b57dbe6bc5"
+    },
+    {
+      "owner": "net.minecraft.network.FriendlyByteBuf",
+      "name": "writeIdentifier",
+      "parameters": [
+        "net.minecraft.resources.Identifier"
+      ],
+      "targetOwner": "net.minecraft.network.FriendlyByteBuf",
+      "targetName": "writeResourceLocation",
+      "targetParameters": [
+        "net.minecraft.resources.ResourceLocation"
+      ],
+      "targetSource": "net/minecraft/network/FriendlyByteBuf.java",
+      "targetSourceSha256": "de65a66521ea8052d3c61f7c1cb659d3d9e571ceae539351475161b57dbe6bc5"
+    },
+    {
+      "owner": "net.minecraft.client.Minecraft",
+      "name": "getToastManager",
+      "parameters": [],
+      "targetOwner": "net.minecraft.client.Minecraft",
+      "targetName": "getToasts",
+      "targetParameters": [],
+      "targetSource": "net/minecraft/client/Minecraft.java",
+      "targetSourceSha256": "a4fe3103cebcc922747eca227b8d0118103b4a6fb721b5e7e271e92f1726b231"
+    },
+    {
+      "owner": "net.minecraft.network.protocol.game.ClientboundSetHeldSlotPacket",
+      "name": "slot",
+      "parameters": [],
+      "targetOwner": "net.minecraft.network.protocol.game.ClientboundSetCarriedItemPacket",
+      "targetName": "getSlot",
+      "targetParameters": [],
+      "targetSource": "net/minecraft/network/protocol/game/ClientboundSetHeldSlotPacket.java",
+      "targetSourceSha256": "2fe548221628b6849b208ca1eea0bf8dcf6f765436fb71d20cfdc695a52e5df9"
+    },
+    {
+      "owner": "net.minecraft.world.entity.player.Inventory",
+      "name": "getSelectedItem",
+      "parameters": [],
+      "targetOwner": "net.minecraft.world.entity.player.Inventory",
+      "targetName": "getSelected",
+      "targetParameters": [],
+      "targetSource": "net/minecraft/world/entity/player/Inventory.java",
+      "targetSourceSha256": "6a02ef4dd40c9f4415afe0d6c468730b291ccf690a5603ffa4b3a974308fed00"
+    },
+    {
+      "owner": "net.minecraft.world.entity.Mob",
+      "name": "isWithinHome",
+      "parameters": [],
+      "targetOwner": "net.minecraft.world.entity.Mob",
+      "targetName": "isWithinRestriction",
+      "targetParameters": [],
+      "targetSource": "net/minecraft/world/entity/Mob.java",
+      "targetSourceSha256": "e212c6b65898750bcfbd7dd357b762343fa93b87c01329b8e9ce7296ae22ce56"
+    },
+    {
+      "owner": "net.minecraft.world.entity.Mob",
+      "name": "isWithinHome",
+      "parameters": [
+        "net.minecraft.core.BlockPos"
+      ],
+      "targetOwner": "net.minecraft.world.entity.Mob",
+      "targetName": "isWithinRestriction",
+      "targetParameters": [
+        "net.minecraft.core.BlockPos"
+      ],
+      "targetSource": "net/minecraft/world/entity/Mob.java",
+      "targetSourceSha256": "e212c6b65898750bcfbd7dd357b762343fa93b87c01329b8e9ce7296ae22ce56"
+    },
+    {
+      "owner": "net.minecraft.world.entity.Mob",
+      "name": "setHomeTo",
+      "parameters": [
+        "net.minecraft.core.BlockPos",
+        "int"
+      ],
+      "targetOwner": "net.minecraft.world.entity.Mob",
+      "targetName": "restrictTo",
+      "targetParameters": [
+        "net.minecraft.core.BlockPos",
+        "int"
+      ],
+      "targetSource": "net/minecraft/world/entity/Mob.java",
+      "targetSourceSha256": "e212c6b65898750bcfbd7dd357b762343fa93b87c01329b8e9ce7296ae22ce56"
+    },
+    {
+      "owner": "net.minecraft.world.entity.Mob",
+      "name": "getHomePosition",
+      "parameters": [],
+      "targetOwner": "net.minecraft.world.entity.Mob",
+      "targetName": "getRestrictCenter",
+      "targetParameters": [],
+      "targetSource": "net/minecraft/world/entity/Mob.java",
+      "targetSourceSha256": "e212c6b65898750bcfbd7dd357b762343fa93b87c01329b8e9ce7296ae22ce56"
+    },
+    {
+      "owner": "net.minecraft.world.entity.Mob",
+      "name": "getHomeRadius",
+      "parameters": [],
+      "targetOwner": "net.minecraft.world.entity.Mob",
+      "targetName": "getRestrictRadius",
+      "targetParameters": [],
+      "targetSource": "net/minecraft/world/entity/Mob.java",
+      "targetSourceSha256": "e212c6b65898750bcfbd7dd357b762343fa93b87c01329b8e9ce7296ae22ce56"
+    },
+    {
+      "owner": "net.minecraft.world.entity.Mob",
+      "name": "clearHome",
+      "parameters": [],
+      "targetOwner": "net.minecraft.world.entity.Mob",
+      "targetName": "clearRestriction",
+      "targetParameters": [],
+      "targetSource": "net/minecraft/world/entity/Mob.java",
+      "targetSourceSha256": "e212c6b65898750bcfbd7dd357b762343fa93b87c01329b8e9ce7296ae22ce56"
+    },
+    {
+      "owner": "net.minecraft.world.entity.Mob",
+      "name": "hasHome",
+      "parameters": [],
+      "targetOwner": "net.minecraft.world.entity.Mob",
+      "targetName": "hasRestriction",
+      "targetParameters": [],
+      "targetSource": "net/minecraft/world/entity/Mob.java",
+      "targetSourceSha256": "e212c6b65898750bcfbd7dd357b762343fa93b87c01329b8e9ce7296ae22ce56"
+    },
+    {
+      "owner": "net.minecraft.client.gui.GuiGraphicsExtractor",
+      "name": "setTooltipForNextFrame",
+      "parameters": [
+        "net.minecraft.client.gui.Font",
+        "net.minecraft.network.chat.Component",
+        "int",
+        "int"
+      ],
+      "targetOwner": "net.minecraft.client.gui.GuiGraphics",
+      "targetName": "renderTooltip",
+      "targetParameters": [
+        "net.minecraft.client.gui.Font",
+        "net.minecraft.network.chat.Component",
+        "int",
+        "int"
+      ],
+      "targetSource": "net/minecraft/client/gui/GuiGraphicsExtractor.java",
+      "targetSourceSha256": "5dc724e2ba65106e86634276c20da932a6b33a9aa59c31a59069d5981fe453cc"
+    },
+    {
+      "owner": "net.minecraft.client.gui.GuiGraphicsExtractor",
+      "name": "setTooltipForNextFrame",
+      "parameters": [
+        "net.minecraft.client.gui.Font",
+        "net.minecraft.world.item.ItemStack",
+        "int",
+        "int"
+      ],
+      "targetOwner": "net.minecraft.client.gui.GuiGraphics",
+      "targetName": "renderTooltip",
+      "targetParameters": [
+        "net.minecraft.client.gui.Font",
+        "net.minecraft.world.item.ItemStack",
+        "int",
+        "int"
+      ],
+      "targetSource": "net/minecraft/client/gui/GuiGraphicsExtractor.java",
+      "targetSourceSha256": "5dc724e2ba65106e86634276c20da932a6b33a9aa59c31a59069d5981fe453cc"
+    }
+  ],
+  "fields": [
+    {
+      "owner": "net.minecraft.network.protocol.game.ClientboundGameEventPacket",
+      "name": "PLAY_ARROW_HIT_SOUND",
+      "targetOwner": "net.minecraft.network.protocol.game.ClientboundGameEventPacket",
+      "targetName": "ARROW_HIT_PLAYER"
+    },
+    {
+      "owner": "net.minecraft.world.level.block.WallBlock",
+      "name": "NORTH",
+      "targetOwner": "net.minecraft.world.level.block.WallBlock",
+      "targetName": "NORTH_WALL"
+    },
+    {
+      "owner": "net.minecraft.world.level.block.WallBlock",
+      "name": "EAST",
+      "targetOwner": "net.minecraft.world.level.block.WallBlock",
+      "targetName": "EAST_WALL"
+    },
+    {
+      "owner": "net.minecraft.world.level.block.WallBlock",
+      "name": "SOUTH",
+      "targetOwner": "net.minecraft.world.level.block.WallBlock",
+      "targetName": "SOUTH_WALL"
+    },
+    {
+      "owner": "net.minecraft.world.level.block.WallBlock",
+      "name": "WEST",
+      "targetOwner": "net.minecraft.world.level.block.WallBlock",
+      "targetName": "WEST_WALL"
+    },
+    {
+      "owner": "net.minecraft.world.item.Items",
+      "name": "IRON_CHAIN",
+      "targetOwner": "net.minecraft.world.item.Items",
+      "targetName": "CHAIN"
+    },
+    {
+      "owner": "net.minecraft.world.level.block.Blocks",
+      "name": "IRON_CHAIN",
+      "targetOwner": "net.minecraft.world.level.block.Blocks",
+      "targetName": "CHAIN"
+    },
+    {
+      "owner": "net.minecraft.world.effect.MobEffects",
+      "name": "HASTE",
+      "targetOwner": "net.minecraft.world.effect.MobEffects",
+      "targetName": "DIG_SPEED"
+    },
+    {
+      "owner": "net.minecraft.world.effect.MobEffects",
+      "name": "INSTANT_DAMAGE",
+      "targetOwner": "net.minecraft.world.effect.MobEffects",
+      "targetName": "HARM"
+    },
+    {
+      "owner": "net.minecraft.world.effect.MobEffects",
+      "name": "INSTANT_HEALTH",
+      "targetOwner": "net.minecraft.world.effect.MobEffects",
+      "targetName": "HEAL"
+    },
+    {
+      "owner": "net.minecraft.world.effect.MobEffects",
+      "name": "JUMP_BOOST",
+      "targetOwner": "net.minecraft.world.effect.MobEffects",
+      "targetName": "JUMP"
+    },
+    {
+      "owner": "net.minecraft.world.effect.MobEffects",
+      "name": "MINING_FATIGUE",
+      "targetOwner": "net.minecraft.world.effect.MobEffects",
+      "targetName": "DIG_SLOWDOWN"
+    },
+    {
+      "owner": "net.minecraft.world.effect.MobEffects",
+      "name": "NAUSEA",
+      "targetOwner": "net.minecraft.world.effect.MobEffects",
+      "targetName": "CONFUSION"
+    },
+    {
+      "owner": "net.minecraft.world.effect.MobEffects",
+      "name": "RESISTANCE",
+      "targetOwner": "net.minecraft.world.effect.MobEffects",
+      "targetName": "DAMAGE_RESISTANCE"
+    },
+    {
+      "owner": "net.minecraft.world.effect.MobEffects",
+      "name": "SLOWNESS",
+      "targetOwner": "net.minecraft.world.effect.MobEffects",
+      "targetName": "MOVEMENT_SLOWDOWN"
+    },
+    {
+      "owner": "net.minecraft.world.effect.MobEffects",
+      "name": "SPEED",
+      "targetOwner": "net.minecraft.world.effect.MobEffects",
+      "targetName": "MOVEMENT_SPEED"
+    },
+    {
+      "owner": "net.minecraft.world.effect.MobEffects",
+      "name": "STRENGTH",
+      "targetOwner": "net.minecraft.world.effect.MobEffects",
+      "targetName": "DAMAGE_BOOST"
+    }
+  ],
+  "ambiguousTargets": [
+    {
+      "from": "net.minecraft.world.item.ToolMaterial",
+      "origins": [
+        "net.minecraft.world.item.Tier",
+        "net.minecraft.world.item.Tiers"
+      ],
+      "reason": "Many-to-one merge in 26.1.2; reverse inference is ambiguous."
+    },
+    {
+      "from": "net.minecraft.world.level.block.state.properties.EnumProperty",
+      "origins": [
+        "net.minecraft.world.level.block.state.properties.DirectionProperty"
+      ],
+      "reason": "Forward rule carries extra semantic constraints: propertyValueClass,targetTypeArguments"
+    },
+    {
+      "from": "net.minecraft.data.tags.TagAppender",
+      "origins": [
+        "net.minecraft.data.tags.IntrinsicHolderTagsProvider.IntrinsicTagAppender",
+        "net.minecraft.data.tags.TagsProvider.TagAppender"
+      ],
+      "reason": "Many-to-one merge in 26.1.2; reverse inference is ambiguous."
+    }
+  ],
+  "rejectedBecauseSourceExistsInTarget": [
+    {
+      "from": "net.minecraft.client.particle.SingleQuadParticle",
+      "to": "net.minecraft.client.particle.TextureSheetParticle",
+      "reason": "Type name exists in both 26.1.2 and 1.21.1 SDKs; requires context-specific proof."
+    },
+    {
+      "from": "net.minecraft.world.item.crafting.RecipeSerializer",
+      "to": "net.minecraft.world.item.crafting.SimpleCraftingRecipeSerializer",
+      "reason": "Type name exists in both 26.1.2 and 1.21.1 SDKs; requires context-specific proof."
+    },
+    {
+      "from": "net.minecraft.server.packs.resources.ResourceManager",
+      "to": "net.neoforged.neoforge.common.data.ExistingFileHelper",
+      "reason": "Type name exists in both 26.1.2 and 1.21.1 SDKs; requires context-specific proof."
+    },
+    {
+      "from": "net.minecraft.world.InteractionResult",
+      "to": "net.minecraft.world.ItemInteractionResult",
+      "reason": "Type name exists in both 26.1.2 and 1.21.1 SDKs; requires context-specific proof."
+    },
+    {
+      "from": "net.minecraft.world.item.BlockItem",
+      "to": "net.minecraft.world.item.ItemNameBlockItem",
+      "reason": "Type name exists in both 26.1.2 and 1.21.1 SDKs; requires context-specific proof."
+    }
+  ]
+}

@@ -31,6 +31,7 @@ builds and resources before converting a copy of your project.
 | **Fabric `1.21.1` -> Fabric `26.1.2`** | Experimental | Fabric `0.19.5`, Java `25`, unobfuscated, Gradle `9.5.0`, net.fabricmc.fabric-loom `1.17.21` | `--experimental --offline --sdk-lock ./sdk.json` | 1 native + 1 chained ([v0.5.12](docs/verification-0.5.12-fabric.json), 10 checks) |
 | **NeoForge `1.21.1` -> Forge `1.20.1`** | Experimental | Forge `47.4.0`, Java `17`, Gradle `8.8`, ForgeGradle `[6.0,6.2)` | `--experimental` | Pending strict suite |
 | **NeoForge `1.21.1` -> NeoForge `26.1.2`** | Experimental | NeoForge `26.1.2.126`, Java `25`, unobfuscated, Gradle `9.2.1`, ModDevGradle `2.0.148` | `--experimental` | **11** mods (2 two-hop, 9 prepared; [v0.5.1](docs/strict-0.5.1.json): `33` lanes) |
+| **NeoForge `26.1.2` -> NeoForge `1.21.1`** | Experimental (source only) | NeoForge `21.1.230`, Java `21`, Gradle `8.14.4`, ModDevGradle `2.0.140` | `--experimental` | Pending strict suite |
 
 *Multi-hop `1.20.1 -> 26.1.2` runs sequentially (`1.20.1 -> 1.21.1`, then `1.21.1 -> 26.1.2`); verified end-to-end on Construction Wand, InstantWorldMirror.*
 <!-- modporter:auto:routes:end -->

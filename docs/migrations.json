@@ -132,5 +132,16 @@
     "validationProfile": "neoforge-26.1.2",
     "status": "EXPERIMENTAL",
     "note": "Active implementation. Native strict acceptance is not yet complete; --experimental is required."
+  },
+  {
+    "id": "neoforge-26.1.2-to-neoforge-1.21.1",
+    "from": "neoforge@26.1.2",
+    "to": "neoforge@1.21.1",
+    "rulePacks": [
+      "neoforge2612-neoforge1211"
+    ],
+    "validationProfile": "neoforge-1.21.1-backport-strict",
+    "status": "EXPERIMENTAL",
+    "note": "First-hop NeoForge backport. Native strict acceptance is in progress; --experimental is required."
   }
 ]

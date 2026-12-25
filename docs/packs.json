@@ -168,6 +168,22 @@
     ]
   },
   {
+    "id": "neoforge2612-neoforge1211",
+    "revision": 1,
+    "from": "neoforge@26.1.2",
+    "to": "neoforge@1.21.1",
+    "previewOnProjectCopy": true,
+    "validationPatterns": [
+      "net.minecraft.resources.Identifier",
+      "net.minecraft.IdentifierException",
+      "net.minecraft.commands.arguments.IdentifierArgument",
+      "net.minecraft.world.item.ToolMaterial",
+      "net.neoforged.neoforge.client.network.ClientPacketDistributor",
+      "net.neoforged.neoforge.event.level.block.BreakBlockEvent",
+      "net.neoforged.neoforge.data.event.GatherDataEvent.Client"
+    ]
+  },
+  {
     "id": "neoforge1211-forge1201",
     "revision": 1,
     "from": "neoforge@1.21.1",

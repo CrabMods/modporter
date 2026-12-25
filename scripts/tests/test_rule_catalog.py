@@ -38,7 +38,7 @@ class RuleCatalogTest(unittest.TestCase):
         counts = next(x["entries"] for x in main if x["id"] == self.neo)
         self.assertEqual([counts[k] for k in ("candidate", "generated-helper", "collision", "constraints")],
                          [187, 138, 4, 6])
-        self.assertNotIn(self.nbt["reverse"]["route"], self.registry.routes)
+        self.assertIn(self.nbt["reverse"]["route"], self.registry.routes)
 
     def test_missing_descriptor_or_duplicate_snapshot_fails(self):
         partial = dict(self.live)
@@ -138,8 +138,8 @@ class RuleCatalogTest(unittest.TestCase):
         key = self.nbt["reverse"]["route"]
         rules.review(ROOT, route=key, emit=rows.append, action="contracts")
         self.assertTrue(rows)
-        self.assertEqual({x["from"] for x in rows}, {self.dev[key]["from"]})
-        self.assertEqual({x["to"] for x in rows}, {self.dev[key]["to"]})
+        self.assertEqual({x["from"] for x in rows}, {self.edges[key]["from"]})
+        self.assertEqual({x["to"] for x in rows}, {self.edges[key]["to"]})
         self.assertTrue(all(x["reverseReference"]["route"] == key for x in rows))
 
     def test_unknown_guards_and_weakening_are_blocked(self):
