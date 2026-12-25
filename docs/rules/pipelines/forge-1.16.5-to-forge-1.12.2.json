@@ -1,0 +1,16 @@
+{
+  "id": "forge-1.16.5-to-forge-1.12.2",
+  "packs": [
+    "forge1165-forge1122"
+  ],
+  "tables": {
+    "class-renames.tsv": "type-pairs"
+  },
+  "directionSpecific": [
+    "Forge1165To1122RulePackProvider.kt",
+    "Forge1165To1122GradleBuildPass.kt",
+    "Forge1165To1122MetadataPass.kt",
+    "Forge1165To1122TypedApiPass.kt",
+    "Forge1165To1122ResourcePass.kt"
+  ]
+}

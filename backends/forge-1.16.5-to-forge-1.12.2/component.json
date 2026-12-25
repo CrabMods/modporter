@@ -1,0 +1,77 @@
+{
+  "module": "backend-forge-1165-to-1122",
+  "api": 1,
+  "version": "1.0.0",
+  "order": 19,
+  "routes": [
+    {
+      "id": "forge-1.16.5-to-forge-1.12.2",
+      "from": "forge@1.16.5",
+      "to": "forge@1.12.2",
+      "rulePacks": [
+        "forge1165-forge1122"
+      ],
+      "validationProfile": "forge-1.12.2-backport-strict",
+      "status": "EXPERIMENTAL",
+      "note": "Experimental Forge 1.16.5 to Forge 1.12.2 backport. Requires --experimental; unsupported 1.16.5 semantics (Brigadier commands, datapack dimensions/tags/loot modifiers, ForgeConfigSpec, FlowingFluid/waterlogging, DFU Codecs, Kotlin DSL, unmapped dependencies) are explicitly refused."
+    }
+  ],
+  "packs": [
+    {
+      "id": "forge1165-forge1122",
+      "revision": 1,
+      "from": "forge@1.16.5",
+      "to": "forge@1.12.2",
+      "previewOnProjectCopy": true,
+      "validationPatterns": [
+        "net.minecraftforge.fml.javafmlmod.",
+        "net.minecraftforge.eventbus.",
+        "net.minecraftforge.registries.DeferredRegister",
+        "net.minecraft.util.text.StringTextComponent",
+        "net.minecraft.util.text.TranslationTextComponent",
+        "net.minecraft.nbt.CompoundNBT",
+        "net.minecraft.block.AbstractBlock",
+        "net.minecraft.util.ActionResultType",
+        "META-INF/mods.toml"
+      ]
+    }
+  ],
+  "profiles": [
+    {
+      "platform": "forge@1.16.5",
+      "javaRelease": 8,
+      "mappingMode": "mcp-srg",
+      "loaderVersion": "36.2.42",
+      "gradleVersion": "6.8.3",
+      "buildPlugin": "net.minecraftforge.gradle",
+      "buildPluginVersion": "4.1.+",
+      "minecraftRange": "[1.16.5]",
+      "dataPackFormat": 6,
+      "resourcePackFormat": 6
+    },
+    {
+      "platform": "forge@1.12.2",
+      "javaRelease": 8,
+      "mappingMode": "mcp-srg",
+      "loaderVersion": "14.23.5.2860",
+      "gradleVersion": "4.9",
+      "buildPlugin": "net.minecraftforge.gradle",
+      "buildPluginVersion": "3.0.197",
+      "minecraftRange": "[1.12.2]",
+      "resourcePackFormat": 3,
+      "gradleDistributionSha256": "e66e69dce8173dd2004b39ba93586a184628bc6c28461bc771d6835f7f9b0d28"
+    }
+  ],
+  "providers": {
+    "forge1165-forge1122": "com.modporter.rules.forge1165to1122.Forge1165To1122RulePackProvider"
+  },
+  "smoke": {
+    "forge-1.16.5-to-forge-1.12.2": {
+      "adapter": "component",
+      "runner": "validation/smoke_runner.py"
+    }
+  },
+  "pythonTests": [
+    "test_forge1165_backport_rule_scope.py"
+  ]
+}

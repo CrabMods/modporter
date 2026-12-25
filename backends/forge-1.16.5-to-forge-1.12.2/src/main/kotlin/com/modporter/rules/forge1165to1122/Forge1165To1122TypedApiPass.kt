@@ -1,0 +1,1102 @@
+package com.modporter.rules.forge1165to1122
+
+import com.github.javaparser.JavaParser
+import com.github.javaparser.ParserConfiguration
+import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.ImportDeclaration
+import com.github.javaparser.ast.Node
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.FieldDeclaration
+import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.expr.AnnotationExpr
+import com.github.javaparser.ast.expr.Expression
+import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.LambdaExpr
+import com.github.javaparser.ast.expr.MarkerAnnotationExpr
+import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.MethodReferenceExpr
+import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.NormalAnnotationExpr
+import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr
+import com.github.javaparser.ast.expr.StringLiteralExpr
+import com.github.javaparser.ast.stmt.BlockStmt
+import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
+import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.stmt.ReturnStmt
+import com.github.javaparser.ast.type.ClassOrInterfaceType
+import com.modporter.core.pipeline.Change
+import com.modporter.core.pipeline.Confidence
+import com.modporter.core.pipeline.Pass
+import com.modporter.core.pipeline.PassResult
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.Path
+import kotlin.io.path.isDirectory
+import kotlin.io.path.isRegularFile
+import kotlin.io.path.readText
+
+/**
+ * AST-backed Java API backport pass for Forge 1.16.5 (MCP snapshot_20210309-1.16.5)
+ * -> Forge 1.12.2 (MCP stable_39-1.12).
+ *
+ * Enforces strict ownership checks, rejects shadowed collisions, emits zero reflection,
+ * and fails closed on 1.16.5 semantics with no lossless Forge 1.12.2 equivalent.
+ */
+internal class Forge1165To1122TypedApiPass : Pass {
+    override val name = "Backport Forge 1.16.5 Java APIs to Forge 1.12.2"
+    override val order = 20
+    override val migratesBuildRoot = false
+    override val registeredRuleIds = setOf(
+        RULE_CLASS_RENAME,
+        RULE_MOD_BOOTSTRAP,
+        RULE_DEFERRED_REGISTER,
+        RULE_PROPERTIES,
+        RULE_API_CALLS,
+        RULE_UNSUPPORTED_REFUSAL,
+    )
+
+    companion object {
+        const val RULE_CLASS_RENAME = "forge1165-1122.class-rename"
+        const val RULE_MOD_BOOTSTRAP = "forge1165-1122.mod-bootstrap"
+        const val RULE_DEFERRED_REGISTER = "forge1165-1122.deferred-register"
+        const val RULE_PROPERTIES = "forge1165-1122.block-item-properties"
+        const val RULE_API_CALLS = "forge1165-1122.api-calls"
+        const val RULE_UNSUPPORTED_REFUSAL = "forge1165-1122.unsupported-api-refusal"
+
+        private const val CLASS_RENAMES_RESOURCE = "/routes/forge1165to1122/class-renames.tsv"
+
+        private val unsupportedPrefixes: List<Pair<String, String>> = listOf(
+            "com.mojang.brigadier." to "1.16.5 Brigadier commands have no lossless automatic Forge 1.12.2 ICommand equivalent",
+            "com.mojang.serialization." to "1.16.5 DataFixerUpper Codecs have no Forge 1.12.2 equivalent",
+            "net.minecraft.world.DimensionType" to "1.16.5 datapack DimensionType has no lossless automatic Forge 1.12.2 WorldProvider equivalent",
+            "net.minecraft.world.gen.ChunkGenerator" to "1.16.5 ChunkGenerator has no lossless automatic Forge 1.12.2 IChunkGenerator equivalent",
+            "net.minecraft.util.RegistryKey" to "1.16.5 RegistryKey has no lossless automatic Forge 1.12.2 equivalent",
+            "net.minecraft.fluid.FlowingFluid" to "1.16.5 FlowingFluid / FluidState model has no lossless automatic Forge 1.12.2 BlockFluidClassic equivalent",
+            "net.minecraftforge.fluids.ForgeFlowingFluid" to "1.16.5 ForgeFlowingFluid has no lossless automatic Forge 1.12.2 equivalent",
+            "net.minecraft.block.IWaterLoggable" to "1.13+ IWaterLoggable waterlogging does not exist in Forge 1.12.2",
+            "net.minecraftforge.common.ForgeConfigSpec" to "1.16.5 ForgeConfigSpec TOML config has no lossless automatic Forge 1.12.2 Configuration equivalent",
+            "net.minecraftforge.fml.network.simple.SimpleChannel" to "1.16.5 SimpleChannel packet codecs require explicit Forge 1.12.2 IMessage contract proof",
+            "net.minecraftforge.fml.network.PacketDistributor" to "1.16.5 PacketDistributor has no lossless automatic Forge 1.12.2 equivalent",
+            "net.minecraft.network.PacketBuffer" to "1.16.5 PacketBuffer codec wiring requires explicit Forge 1.12.2 IMessage proof",
+            "net.minecraftforge.common.loot.GlobalLootModifierSerializer" to "1.16.5 Global Loot Modifiers do not exist in Forge 1.12.2",
+            "net.minecraftforge.common.loot.LootModifier" to "1.16.5 Global Loot Modifiers do not exist in Forge 1.12.2",
+            "net.minecraft.tags." to "1.13+ datapack Tags have no lossless automatic Forge 1.12.2 OreDictionary equivalent",
+        )
+
+        private val nbtMethodRenames: Map<String, String> = mapOf(
+            "putString" to "setString",
+            "putInt" to "setInteger",
+            "putBoolean" to "setBoolean",
+            "putDouble" to "setDouble",
+            "putFloat" to "setFloat",
+            "putLong" to "setLong",
+            "putShort" to "setShort",
+            "putByte" to "setByte",
+            "putByteArray" to "setByteArray",
+            "putIntArray" to "setIntArray",
+            "put" to "setTag",
+            "putUniqueId" to "setUniqueId",
+            "getInt" to "getInteger",
+            "getCompound" to "getCompoundTag",
+            "getList" to "getTagList",
+            "contains" to "hasKey",
+            "remove" to "removeTag",
+        )
+
+        private val serverLifecycleSimpleNames = setOf(
+            "FMLServerAboutToStartEvent",
+            "FMLServerStartingEvent",
+            "FMLServerStartedEvent",
+            "FMLServerStoppingEvent",
+            "FMLServerStoppedEvent",
+        )
+
+        private val classRenames: Map<String, String> by lazy { loadClassRenames() }
+
+        internal fun loadClassRenames(): Map<String, String> {
+            val stream = Forge1165To1122TypedApiPass::class.java.getResourceAsStream(CLASS_RENAMES_RESOURCE)
+                ?: error("Missing resource $CLASS_RENAMES_RESOURCE")
+            val map = linkedMapOf<String, String>()
+            val seenTargets = hashSetOf<String>()
+            stream.bufferedReader(UTF_8).useLines { lines ->
+                lines.forEach { raw ->
+                    val line = raw.trim()
+                    if (line.isEmpty() || line.startsWith("#")) return@forEach
+                    val parts = line.split('\t')
+                    require(parts.size == 2 && parts[0].isNotBlank() && parts[1].isNotBlank()) {
+                        "Invalid rename row in $CLASS_RENAMES_RESOURCE: $raw"
+                    }
+                    val src = parts[0].trim()
+                    val dst = parts[1].trim()
+                    require(src !in map) { "Duplicate source class in $CLASS_RENAMES_RESOURCE: $src" }
+                    require(dst !in seenTargets) { "Non-injective target class in $CLASS_RENAMES_RESOURCE: $dst" }
+                    map[src] = dst
+                    seenTargets += dst
+                }
+            }
+            return map
+        }
+    }
+
+    private data class OffsetEdit(val start: Int, val end: Int, val replacement: String)
+
+    private data class DeferredFieldInfo(
+        val ownerClass: String,
+        val fieldName: String,
+        val registryKind: String, // "BLOCK" or "ITEM"
+        val valueType: String,
+        val regName: String,
+        val modIdExpr: String,
+        val supplierExpr: String,
+    )
+
+    private val parser = JavaParser(
+        ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_8).setTabSize(1)
+    )
+
+    override fun analyze(projectDir: Path): PassResult = run(projectDir, apply = false)
+    override fun apply(projectDir: Path): PassResult = run(projectDir, apply = true)
+
+    private fun run(project: Path, apply: Boolean): PassResult {
+        if (!project.isDirectory(NOFOLLOW_LINKS)) return PassResult(name, emptyList())
+        val javaRoot = project.resolve("src/main/java")
+        if (!javaRoot.isDirectory(NOFOLLOW_LINKS)) return PassResult(name, emptyList())
+
+        val javaFiles = Files.walk(javaRoot).use { s ->
+            s.filter { it.isRegularFile(NOFOLLOW_LINKS) && it.fileName.toString().endsWith(".java") }
+                .sorted()
+                .toList()
+        }
+        if (javaFiles.isEmpty()) return PassResult(name, emptyList())
+
+        val modMeta = loadProvenModInfo(project)
+        val parsed = linkedMapOf<Path, Pair<String, CompilationUnit>>()
+        val errors = mutableListOf<String>()
+        for (file in javaFiles) {
+            val text = file.readText(UTF_8)
+            val res = parser.parse(text)
+            if (!res.isSuccessful || !res.result.isPresent) {
+                errors += "${project.relativize(file)}: Failed to parse Java source: ${res.problems.firstOrNull()?.message}"
+                continue
+            }
+            parsed[file] = text to res.result.get()
+        }
+        if (errors.isNotEmpty()) return PassResult(name, emptyList(), errors)
+
+        // Pre-scan all RegistryObject fields across project so `.get()` calls in sibling files can be unwrapped cleanly
+        val globalRegistryObjects = linkedMapOf<String, DeferredFieldInfo>()
+        for ((file, pair) in parsed) {
+            val (_, cu) = pair
+            try {
+                collectDeferredRegistrations(cu, modMeta).forEach { info ->
+                    globalRegistryObjects["${info.ownerClass}.${info.fieldName}"] = info
+                    globalRegistryObjects[info.fieldName] = info
+                }
+            } catch (e: IllegalArgumentException) {
+                errors += "${project.relativize(file)}: ${e.message}"
+            }
+        }
+        if (errors.isNotEmpty()) return PassResult(name, emptyList(), errors)
+
+        val changes = mutableListOf<Change>()
+        for ((file, pair) in parsed) {
+            val (source, cu) = pair
+            try {
+                val rewritten = rewriteUnit(source, cu, modMeta, globalRegistryObjects)
+                if (rewritten != source) {
+                    if (apply) Files.writeString(file, rewritten, UTF_8)
+                    changes += Change(
+                        file,
+                        1,
+                        "Backport Forge 1.16.5 Java APIs to Forge 1.12.2",
+                        source,
+                        rewritten,
+                        Confidence.HIGH,
+                        RULE_API_CALLS,
+                    )
+                }
+            } catch (e: IllegalArgumentException) {
+                errors += "${project.relativize(file)}: ${e.message}"
+            }
+        }
+
+        return PassResult(name, changes, errors)
+    }
+
+    private fun loadProvenModInfo(project: Path): Forge1165ModInfo? {
+        val toml = project.resolve("src/main/resources/META-INF/mods.toml")
+        if (toml.isRegularFile(NOFOLLOW_LINKS)) {
+            return runCatching { Forge1165To1122MetadataPass.parseModsToml(project, toml.readText(UTF_8)) }.getOrNull()
+        }
+        val mcmod = project.resolve("src/main/resources/mcmod.info")
+        if (mcmod.isRegularFile(NOFOLLOW_LINKS)) {
+            return runCatching {
+                val arr = Json.parseToJsonElement(mcmod.readText(UTF_8)).jsonArray
+                val obj = arr.first().jsonObject
+                Forge1165ModInfo(
+                    modId = obj["modid"]!!.jsonPrimitive.content,
+                    displayName = obj["name"]!!.jsonPrimitive.content,
+                    version = obj["version"]!!.jsonPrimitive.content,
+                    description = obj["description"]?.jsonPrimitive?.content.orEmpty(),
+                    authors = emptyList(),
+                    credits = "",
+                    url = "",
+                    license = "",
+                )
+            }.getOrNull()
+        }
+        return null
+    }
+
+    private fun collectDeferredRegistrations(
+        cu: CompilationUnit,
+        modMeta: Forge1165ModInfo?,
+    ): List<DeferredFieldInfo> {
+        val hasDeferredImport = cu.imports.any {
+            !it.isStatic && !it.isAsterisk && it.nameAsString == "net.minecraftforge.registries.DeferredRegister"
+        }
+        if (!hasDeferredImport && cu.findAll(ClassOrInterfaceType::class.java).none {
+                it.nameWithScope == "net.minecraftforge.registries.DeferredRegister"
+            }
+        ) {
+            return emptyList()
+        }
+        val found = mutableListOf<DeferredFieldInfo>()
+        for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+            // Map fieldName -> (registryKind, modIdExpr)
+            val registries = linkedMapOf<String, Pair<String, String>>()
+            for (field in cls.fields) {
+                for (v in field.variables) {
+                    val tStr = v.typeAsString
+                    if (!tStr.startsWith("DeferredRegister<") && !tStr.startsWith("net.minecraftforge.registries.DeferredRegister<")) {
+                        continue
+                    }
+                    val init = v.initializer.orElse(null) as? MethodCallExpr
+                        ?: throw IllegalArgumentException("DeferredRegister field '${v.nameAsString}' requires a static DeferredRegister.create(...) initializer")
+                    require(init.nameAsString == "create" && init.arguments.size == 2) {
+                        "Unsupported DeferredRegister initializer on '${v.nameAsString}': $init"
+                    }
+                    val regArg = init.getArgument(0).toString()
+                    val kind = when {
+                        regArg == "ForgeRegistries.BLOCKS" || regArg.endsWith(".ForgeRegistries.BLOCKS") -> "BLOCK"
+                        regArg == "ForgeRegistries.ITEMS" || regArg.endsWith(".ForgeRegistries.ITEMS") -> "ITEM"
+                        else -> throw IllegalArgumentException(
+                            "DeferredRegister for registry '$regArg' has no verified Forge 1.12.2 automatic lowering (only BLOCKS and ITEMS supported)"
+                        )
+                    }
+                    registries[v.nameAsString] = kind to init.getArgument(1).toString()
+                }
+            }
+            for (field in cls.fields) {
+                for (v in field.variables) {
+                    val t = v.type as? ClassOrInterfaceType ?: continue
+                    if (t.nameAsString != "RegistryObject") continue
+                    val typeArgs = t.typeArguments.orElse(null)
+                        ?: throw IllegalArgumentException("Raw RegistryObject '${v.nameAsString}' is unsupported")
+                    val valueType = typeArgs.singleOrNull()?.toString()
+                        ?: throw IllegalArgumentException("Invalid RegistryObject type argument on '${v.nameAsString}'")
+                    val init = v.initializer.orElse(null) as? MethodCallExpr
+                        ?: throw IllegalArgumentException("RegistryObject '${v.nameAsString}' requires direct .register(...) initializer")
+                    require(init.nameAsString == "register" && init.arguments.size == 2) {
+                        "Unsupported RegistryObject initializer on '${v.nameAsString}'"
+                    }
+                    val regField = init.scope.orElse(null)?.toString()
+                    val (kind, modIdExpr) = registries[regField]
+                        ?: throw IllegalArgumentException("RegistryObject '${v.nameAsString}' references unproven DeferredRegister '$regField'")
+                    val regNameLit = init.getArgument(0) as? StringLiteralExpr
+                        ?: throw IllegalArgumentException("RegistryObject '${v.nameAsString}' requires a string literal registry name")
+                    val supplier = init.getArgument(1) as? LambdaExpr
+                        ?: throw IllegalArgumentException("RegistryObject '${v.nameAsString}' requires a no-arg lambda supplier () -> ...")
+                    require(supplier.parameters.isEmpty()) {
+                        "RegistryObject '${v.nameAsString}' supplier lambda must take 0 parameters"
+                    }
+                    val supplierExpr = when (val body = supplier.body) {
+                        is ExpressionStmt -> body.expression.toString()
+                        is BlockStmt -> {
+                            val ret = body.statements.singleOrNull() as? ReturnStmt
+                                ?: throw IllegalArgumentException("RegistryObject '${v.nameAsString}' block supplier must be a single return expression")
+                            ret.expression.orElseThrow().toString()
+                        }
+                        else -> throw IllegalArgumentException("Unsupported RegistryObject supplier body on '${v.nameAsString}'")
+                    }
+                    val resolvedModId = modIdExpr.ifBlank { "\"${modMeta?.modId ?: ""}\"" }
+                    found += DeferredFieldInfo(
+                        ownerClass = cls.nameAsString,
+                        fieldName = v.nameAsString,
+                        registryKind = kind,
+                        valueType = valueType,
+                        regName = regNameLit.asString(),
+                        modIdExpr = resolvedModId,
+                        supplierExpr = supplierExpr,
+                    )
+                }
+            }
+        }
+        return found
+    }
+
+    private fun rewriteUnit(
+        source: String,
+        unit: CompilationUnit,
+        modMeta: Forge1165ModInfo?,
+        globalRegistryObjects: Map<String, DeferredFieldInfo>,
+    ): String {
+        val lineStarts = computeLineStarts(source)
+        fun bounds(node: Node): Pair<Int, Int> {
+            val r = node.range.orElseThrow()
+            val s = lineStarts[r.begin.line - 1] + r.begin.column - 1
+            val e = lineStarts[r.end.line - 1] + r.end.column
+            return s to e
+        }
+
+        val importsBySimple = linkedMapOf<String, String>()
+        val wildcardPackages = mutableSetOf<String>()
+        for (imp in unit.imports) {
+            if (imp.isStatic) continue
+            if (imp.isAsterisk) {
+                wildcardPackages += imp.nameAsString
+            } else {
+                val fqn = imp.nameAsString
+                importsBySimple[fqn.substringAfterLast('.')] = fqn
+            }
+        }
+
+        // 1. Fail-closed checks for unsupported 1.16.5 APIs (only when imported or explicitly qualified!)
+        for (imp in unit.imports) {
+            val fqn = imp.nameAsString
+            for ((prefix, reason) in unsupportedPrefixes) {
+                if (fqn == prefix || fqn.startsWith(prefix) || (prefix.endsWith(".") && "$fqn." == prefix)) {
+                    throw IllegalArgumentException("$reason (imported: $fqn)")
+                }
+            }
+        }
+        for (t in unit.findAll(ClassOrInterfaceType::class.java)) {
+            val full = t.nameWithScope
+            if ('.' in full) {
+                for ((prefix, reason) in unsupportedPrefixes) {
+                    if (full == prefix || full.startsWith(prefix)) {
+                        throw IllegalArgumentException("$reason (referenced: $full)")
+                    }
+                }
+            }
+        }
+
+        // 2. Shadowed class collision detection: refuse if CU declares a class with the same simple name as a renamed import
+        val declaredClassNames = unit.findAll(ClassOrInterfaceDeclaration::class.java).map { it.nameAsString }.toSet()
+        for ((simple, fqn) in importsBySimple) {
+            if (fqn in classRenames && simple in declaredClassNames) {
+                throw IllegalArgumentException(
+                    "Local class '$simple' shadows renamed Minecraft/Forge type '$fqn'; refusing ambiguous rewrite"
+                )
+            }
+        }
+
+        // Verify ownership helper
+        fun ownedFqn(simple: String): String? = importsBySimple[simple]
+        fun isOwned(simple: String, expectedFqn: String): Boolean = ownedFqn(simple) == expectedFqn
+
+        val edits = mutableListOf<OffsetEdit>()
+        val extraImports = linkedSetOf<String>()
+        val removedImports = mutableSetOf<String>()
+
+        fun addEdit(start: Int, end: Int, replacement: String) {
+            edits += OffsetEdit(start, end, replacement)
+        }
+
+        fun removeImport(fqn: String) {
+            removedImports += fqn
+        }
+
+        val hasModImport = isOwned("Mod", "net.minecraftforge.fml.common.Mod")
+        val hasCommonSetupImport = isOwned("FMLCommonSetupEvent", "net.minecraftforge.fml.event.lifecycle.FMLCommonSetupEvent")
+        val hasClientSetupImport = isOwned("FMLClientSetupEvent", "net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent")
+        val hasJavaFmlCtx = isOwned("FMLJavaModLoadingContext", "net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext")
+        val hasIEventBus = isOwned("IEventBus", "net.minecraftforge.eventbus.api.IEventBus")
+        val hasServerLifecycleHooks = isOwned("ServerLifecycleHooks", "net.minecraftforge.fml.server.ServerLifecycleHooks")
+        val hasUtilImport = isOwned("Util", "net.minecraft.util.Util")
+
+        // Collect all @Mod classes in this CU
+        val modClasses = unit.findAll(ClassOrInterfaceDeclaration::class.java).filter { cls ->
+            cls.annotations.any { it.nameAsString == "net.minecraftforge.fml.common.Mod" || (hasModImport && it.nameAsString == "Mod") }
+        }.toSet()
+
+        // Fail closed if FMLCommonSetupEvent / FMLClientSetupEvent / Server lifecycle events appear outside a @Mod class
+        for (cls in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+            if (cls in modClasses) continue
+            for (m in cls.methods) {
+                for (p in m.parameters) {
+                    val pt = p.typeAsString
+                    if ((hasCommonSetupImport && pt == "FMLCommonSetupEvent") ||
+                        pt == "net.minecraftforge.fml.event.lifecycle.FMLCommonSetupEvent"
+                    ) {
+                        throw IllegalArgumentException("FMLCommonSetupEvent outside @Mod class '${cls.nameAsString}' cannot be promoted to @Mod.EventHandler")
+                    }
+                    if ((hasClientSetupImport && pt == "FMLClientSetupEvent") ||
+                        pt == "net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent"
+                    ) {
+                        throw IllegalArgumentException("FMLClientSetupEvent outside @Mod class '${cls.nameAsString}' cannot be promoted to @Mod.EventHandler")
+                    }
+                    val pFqn = ownedFqn(pt) ?: pt
+                    if (pFqn.startsWith("net.minecraftforge.fml.event.server.FMLServer")) {
+                        throw IllegalArgumentException("Server lifecycle event '$pt' outside @Mod class '${cls.nameAsString}' requires @Mod.EventHandler on @Mod class in Forge 1.12.2")
+                    }
+                }
+            }
+        }
+
+        // 3. @Mod class bootstrap rewrite
+        for (cls in modClasses) {
+            val modAnn = cls.annotations.first {
+                it.nameAsString == "net.minecraftforge.fml.common.Mod" || (hasModImport && it.nameAsString == "Mod")
+            }
+            if (modAnn is SingleMemberAnnotationExpr) {
+                require(modMeta != null) {
+                    "@Mod(${modAnn.memberValue}) requires proven name and version from META-INF/mods.toml or mcmod.info"
+                }
+                val (as_, ae) = bounds(modAnn)
+                val escName = escapeJavaString(modMeta.displayName)
+                val escVer = escapeJavaString(modMeta.version)
+                addEdit(as_, ae, "@Mod(modid = ${modAnn.memberValue}, name = \"$escName\", version = \"$escVer\")")
+            }
+
+            // Detect setup listeners registered in @Mod constructor: `bus.addListener(this::setup)`
+            val promotedSetupMethods = mutableSetOf<String>()
+            for (ctor in cls.constructors) {
+                val busVarNames = mutableSetOf<String>()
+                for (stmt in ctor.body.statements) {
+                    val sText = stmt.toString()
+                    // `IEventBus modEventBus = FMLJavaModLoadingContext.get().getModEventBus();`
+                    if (stmt is ExpressionStmt && stmt.expression.isVariableDeclarationExpr) {
+                        val vde = stmt.expression.asVariableDeclarationExpr()
+                        val single = vde.variables.singleOrNull()
+                        if (single != null && single.initializer.isPresent &&
+                            "getModEventBus()" in single.initializer.get().toString()
+                        ) {
+                            busVarNames += single.nameAsString
+                            val (ss, se) = bounds(stmt)
+                            addEdit(ss, se, "")
+                            continue
+                        }
+                    }
+                    if (stmt is ExpressionStmt && stmt.expression is MethodCallExpr) {
+                        val mc = stmt.expression as MethodCallExpr
+                        val scopeStr = mc.scope.orElse(null)?.toString().orEmpty()
+                        val isBusCall = scopeStr in busVarNames || "getModEventBus()" in scopeStr
+                        if (isBusCall && mc.nameAsString == "addListener" && mc.arguments.size == 1) {
+                            val arg = mc.getArgument(0)
+                            if (arg is MethodReferenceExpr) {
+                                promotedSetupMethods += arg.identifier
+                                val (ss, se) = bounds(stmt)
+                                addEdit(ss, se, "")
+                                continue
+                            } else {
+                                throw IllegalArgumentException("Unsupported IEventBus.addListener argument in @Mod constructor: $arg")
+                            }
+                        }
+                        // Remove `BLOCKS.register(modEventBus);` / `ITEMS.register(modEventBus);`
+                        if (mc.nameAsString == "register" && mc.arguments.size == 1 &&
+                            (mc.getArgument(0).toString() in busVarNames || "getModEventBus()" in mc.getArgument(0).toString())
+                        ) {
+                            val (ss, se) = bounds(stmt)
+                            addEdit(ss, se, "")
+                            continue
+                        }
+                    }
+                    if ("getModEventBus()" in sText) {
+                        throw IllegalArgumentException("Unsupported FMLJavaModLoadingContext.getModEventBus() usage in @Mod constructor: $sText")
+                    }
+                }
+            }
+            if (hasJavaFmlCtx) removeImport("net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext")
+            if (hasIEventBus) removeImport("net.minecraftforge.eventbus.api.IEventBus")
+
+            // Promote setup & server lifecycle methods on @Mod class to @Mod.EventHandler
+            for (m in cls.methods) {
+                val p0 = m.parameters.singleOrNull() ?: continue
+                val pt = p0.typeAsString
+                val isCommonSetup = (hasCommonSetupImport && pt == "FMLCommonSetupEvent") ||
+                    pt == "net.minecraftforge.fml.event.lifecycle.FMLCommonSetupEvent"
+                val isClientSetup = (hasClientSetupImport && pt == "FMLClientSetupEvent") ||
+                    pt == "net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent"
+                val isServerLifecycle = pt in serverLifecycleSimpleNames &&
+                    (ownedFqn(pt)?.startsWith("net.minecraftforge.fml.event.server.") == true)
+
+                if (isCommonSetup || isClientSetup) {
+                    require(m.nameAsString in promotedSetupMethods) {
+                        "Unwired lifecycle setup method '${m.nameAsString}($pt)' in @Mod class '${cls.nameAsString}'"
+                    }
+                    require("enqueueWork" !in m.body.map { it.toString() }.orElse("")) {
+                        "FML setup method '${m.nameAsString}' uses event.enqueueWork(...) which has no direct Forge 1.12.2 equivalent"
+                    }
+                    val (ts, te) = bounds(p0.type)
+                    addEdit(ts, te, "FMLInitializationEvent")
+                    extraImports += "net.minecraftforge.fml.common.event.FMLInitializationEvent"
+                    if (isCommonSetup) removeImport("net.minecraftforge.fml.event.lifecycle.FMLCommonSetupEvent")
+                    if (isClientSetup) removeImport("net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent")
+                    val existingSub = m.annotations.firstOrNull { it.nameAsString.endsWith("SubscribeEvent") }
+                    if (existingSub != null) {
+                        val (as_, ae) = bounds(existingSub)
+                        addEdit(as_, ae, "@Mod.EventHandler")
+                    } else {
+                        val (ms, _) = bounds(m)
+                        val sidePrefix = if (isClientSetup) {
+                            extraImports += "net.minecraftforge.fml.relauncher.Side"
+                            extraImports += "net.minecraftforge.fml.relauncher.SideOnly"
+                            "@SideOnly(Side.CLIENT)\n    "
+                        } else ""
+                        addEdit(ms, ms, "${sidePrefix}@Mod.EventHandler\n    ")
+                    }
+                } else if (isServerLifecycle) {
+                    val existingSub = m.annotations.firstOrNull { it.nameAsString.endsWith("SubscribeEvent") }
+                    if (existingSub != null) {
+                        val (as_, ae) = bounds(existingSub)
+                        addEdit(as_, ae, "@Mod.EventHandler")
+                    }
+                }
+            }
+        }
+
+        // 4. DeferredRegister<Block|Item> lowering inside declaring classes
+        val localDeferred = collectDeferredRegistrations(unit, modMeta)
+        if (localDeferred.isNotEmpty()) {
+            removeImport("net.minecraftforge.registries.DeferredRegister")
+            removeImport("net.minecraftforge.fml.RegistryObject")
+            removeImport("net.minecraftforge.registries.RegistryObject")
+            removeImport("net.minecraftforge.registries.ForgeRegistries")
+            extraImports += "net.minecraftforge.event.RegistryEvent"
+            extraImports += "net.minecraftforge.fml.common.eventhandler.SubscribeEvent"
+
+            val byClass = localDeferred.groupBy { it.ownerClass }
+            for (cls in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                val infos = byClass[cls.nameAsString] ?: continue
+                val infoByField = infos.associateBy { it.fieldName }
+                // Remove DeferredRegister fields and convert RegistryObject<T> fields -> plain static fields
+                for (field in cls.fields) {
+                    val v = field.variables.singleOrNull() ?: continue
+                    val tStr = v.typeAsString
+                    if (tStr.startsWith("DeferredRegister<") || tStr.startsWith("net.minecraftforge.registries.DeferredRegister<")) {
+                        val (fs, fe) = bounds(field)
+                        addEdit(fs, fe, "")
+                    } else if (v.nameAsString in infoByField) {
+                        val info = infoByField.getValue(v.nameAsString)
+                        val (fs, fe) = bounds(field)
+                        val targetValType = renameSimpleTypeIfOwned(info.valueType, importsBySimple)
+                        addEdit(fs, fe, "public static $targetValType ${info.fieldName};")
+                    }
+                }
+                // Generate @Mod.EventBusSubscriber inner registration class (clean static Forge 1.12.2 registration)
+                val modIdExpr = infos.first().modIdExpr
+                val blockInfos = infos.filter { it.registryKind == "BLOCK" }
+                val itemInfos = infos.filter { it.registryKind == "ITEM" }
+                val genBlock = buildString {
+                    append("\n\n    @net.minecraftforge.fml.common.Mod.EventBusSubscriber(modid = $modIdExpr)\n")
+                    append("    public static final class ModPorterRegistryBridge {\n")
+                    if (blockInfos.isNotEmpty()) {
+                        extraImports += "net.minecraft.block.Block"
+                        append("        @SubscribeEvent\n")
+                        append("        public static void onRegisterBlocks(RegistryEvent.Register<Block> event) {\n")
+                        for (b in blockInfos) {
+                            val loweredExpr = lowerBlockOrItemCreationText(b.supplierExpr, importsBySimple, extraImports)
+                            val targetType = renameSimpleTypeIfOwned(b.valueType, importsBySimple)
+                            append("            ${cls.nameAsString}.${b.fieldName} = ($targetType) ($loweredExpr).setRegistryName(${b.modIdExpr}, \"${b.regName}\").setTranslationKey(${b.modIdExpr} + \".${b.regName}\");\n")
+                            append("            event.getRegistry().register(${cls.nameAsString}.${b.fieldName});\n")
+                        }
+                        append("        }\n")
+                    }
+                    if (itemInfos.isNotEmpty()) {
+                        extraImports += "net.minecraft.item.Item"
+                        append("        @SubscribeEvent\n")
+                        append("        public static void onRegisterItems(RegistryEvent.Register<Item> event) {\n")
+                        for (it in itemInfos) {
+                            val loweredExpr = lowerBlockOrItemCreationText(it.supplierExpr, importsBySimple, extraImports)
+                            val targetType = renameSimpleTypeIfOwned(it.valueType, importsBySimple)
+                            append("            ${cls.nameAsString}.${it.fieldName} = ($targetType) ($loweredExpr).setRegistryName(${it.modIdExpr}, \"${it.regName}\").setTranslationKey(${it.modIdExpr} + \".${it.regName}\");\n")
+                            append("            event.getRegistry().register(${cls.nameAsString}.${it.fieldName});\n")
+                        }
+                        append("        }\n")
+                    }
+                    append("    }\n")
+                }
+                val clsEnd = bounds(cls).second - 1 // right before closing '}'
+                addEdit(clsEnd, clsEnd, genBlock)
+            }
+        }
+
+        // Unwrap `REGISTRY_OBJECT.get()` -> `REGISTRY_OBJECT` for lowered RegistryObject fields
+        if (globalRegistryObjects.isNotEmpty()) {
+            for (mc in unit.findAll(MethodCallExpr::class.java)) {
+                if (mc.nameAsString != "get" || mc.arguments.isNotEmpty()) continue
+                val scope = mc.scope.orElse(null) ?: continue
+                val scopeStr = scope.toString()
+                if (scopeStr in globalRegistryObjects) {
+                    val (cs, ce) = bounds(mc)
+                    addEdit(cs, ce, scopeStr)
+                }
+            }
+        }
+
+        // 5. @Mod.EventBusSubscriber & @OnlyIn annotations
+        for (ann in unit.findAll(AnnotationExpr::class.java)) {
+            val an = ann.nameAsString
+            if (an == "Mod.EventBusSubscriber" || an == "net.minecraftforge.fml.common.Mod.EventBusSubscriber" ||
+                an == "EventBusSubscriber"
+            ) {
+                if (ann is NormalAnnotationExpr) {
+                    val kept = ann.pairs.filter { it.nameAsString != "bus" }
+                        .map { p ->
+                            val v = p.value.toString()
+                                .replace("Dist.CLIENT", "Side.CLIENT")
+                                .replace("Dist.DEDICATED_SERVER", "Side.SERVER")
+                            "${p.nameAsString} = $v"
+                        }
+                    val (as_, ae) = bounds(ann)
+                    if (kept.isEmpty()) {
+                        addEdit(as_, ae, "@$an")
+                    } else {
+                        addEdit(as_, ae, "@$an(${kept.joinToString(", ")})")
+                    }
+                }
+            } else if (an == "OnlyIn" && isOwned("OnlyIn", "net.minecraftforge.api.distmarker.OnlyIn")) {
+                val (as_, ae) = bounds(ann)
+                val replaced = ann.toString()
+                    .replaceFirst("@OnlyIn", "@SideOnly")
+                    .replace("Dist.CLIENT", "Side.CLIENT")
+                    .replace("Dist.DEDICATED_SERVER", "Side.SERVER")
+                addEdit(as_, ae, replaced)
+            }
+        }
+
+        // 6. Block & Item `Properties` in `super(...)` constructor calls (inside Block/Item subclasses)
+        val hasAbsBlockProps = isOwned("AbstractBlock", "net.minecraft.block.AbstractBlock") ||
+            "net.minecraft.block.AbstractBlock" in source
+        val hasBlockImport = isOwned("Block", "net.minecraft.block.Block")
+        val hasItemImport = isOwned("Item", "net.minecraft.item.Item")
+        val hasBlockItemImport = isOwned("BlockItem", "net.minecraft.item.BlockItem")
+        for (eci in unit.findAll(ExplicitConstructorInvocationStmt::class.java)) {
+            if (eci.isThis || eci.arguments.isEmpty()) continue
+            val lastArg = eci.arguments.last()
+            val lastText = lastArg.toString()
+            if (eci.arguments.size == 1 && ("AbstractBlock.Properties.create(" in lastText || "Block.Properties.create(" in lastText) &&
+                (hasAbsBlockProps || hasBlockImport)
+            ) {
+                val (mat, setters) = parseBlockPropertiesChain(lastArg)
+                val (es, ee) = bounds(eci)
+                val stmtLines = buildString {
+                    append("super($mat);")
+                    for (s in setters) append("\n        this.$s;")
+                }
+                addEdit(es, ee, stmtLines)
+            } else if (eci.arguments.size == 1 && lastText.startsWith("new Item.Properties()") && hasItemImport) {
+                val setters = parseItemPropertiesChain(lastArg)
+                val (es, ee) = bounds(eci)
+                val stmtLines = buildString {
+                    append("super();")
+                    for (s in setters) append("\n        this.$s;")
+                }
+                addEdit(es, ee, stmtLines)
+            } else if (eci.arguments.size == 2 && lastText.startsWith("new Item.Properties()") && (hasItemImport || hasBlockItemImport)) {
+                val setters = parseItemPropertiesChain(lastArg)
+                val (es, ee) = bounds(eci)
+                val blockArg = eci.getArgument(0)
+                val stmtLines = buildString {
+                    append("super($blockArg);")
+                    for (s in setters) append("\n        this.$s;")
+                }
+                addEdit(es, ee, stmtLines)
+            }
+        }
+
+        // Direct `new Block(Properties.create(...))` / `new Item(new Item.Properties()...)` / `new BlockItem(b, new Item.Properties()...)`
+        // outside already-removed DeferredRegister field initializers
+        for (oce in unit.findAll(ObjectCreationExpr::class.java)) {
+            if (isInsideRemovedDeferredField(oce, localDeferred)) continue
+            val tn = oce.type.nameAsString
+            if (tn == "Block" && hasBlockImport && oce.arguments.size == 1) {
+                val argText = oce.getArgument(0).toString()
+                if ("AbstractBlock.Properties.create(" in argText || "Block.Properties.create(" in argText) {
+                    val (os, oe) = bounds(oce)
+                    addEdit(os, oe, lowerBlockOrItemCreationText(oce.toString(), importsBySimple, extraImports))
+                }
+            } else if (tn == "Item" && hasItemImport && oce.arguments.size == 1 && oce.getArgument(0).toString().startsWith("new Item.Properties()")) {
+                val (os, oe) = bounds(oce)
+                addEdit(os, oe, lowerBlockOrItemCreationText(oce.toString(), importsBySimple, extraImports))
+            } else if (tn == "BlockItem" && hasBlockItemImport && oce.arguments.size == 2 && oce.getArgument(1).toString().startsWith("new Item.Properties()")) {
+                val (os, oe) = bounds(oce)
+                addEdit(os, oe, lowerBlockOrItemCreationText(oce.toString(), importsBySimple, extraImports))
+            }
+        }
+
+        // 7. Owned CompoundNBT method renames + ActionResultType.CONSUME + Dist.DEDICATED_SERVER + ServerLifecycleHooks + sendMessage
+        val compoundNbtVars = collectVarsOfOwnedType(unit, "CompoundNBT", "net.minecraft.nbt.CompoundNBT", importsBySimple)
+        for (mc in unit.findAll(MethodCallExpr::class.java)) {
+            if (isInsideRemovedDeferredField(mc, localDeferred)) continue
+            val scope = mc.scope.orElse(null)
+            // CompoundNBT.putX/getX/contains/remove
+            if (scope is NameExpr && scope.nameAsString in compoundNbtVars) {
+                val mapped = nbtMethodRenames[mc.nameAsString]
+                if (mapped != null) {
+                    val (ns, ne) = bounds(mc.name)
+                    addEdit(ns, ne, mapped)
+                }
+            }
+            // ServerLifecycleHooks.getCurrentServer() -> FMLCommonHandler.instance().getMinecraftServerInstance()
+            if (mc.nameAsString == "getCurrentServer" && mc.arguments.isEmpty() && scope != null) {
+                val s = scope.toString()
+                if ((hasServerLifecycleHooks && s == "ServerLifecycleHooks") ||
+                    s == "net.minecraftforge.fml.server.ServerLifecycleHooks"
+                ) {
+                    val (cs, ce) = bounds(mc)
+                    addEdit(cs, ce, "FMLCommonHandler.instance().getMinecraftServerInstance()")
+                    extraImports += "net.minecraftforge.fml.common.FMLCommonHandler"
+                    removeImport("net.minecraftforge.fml.server.ServerLifecycleHooks")
+                }
+            }
+            // player.sendMessage(component, Util.DUMMY_UUID) -> player.sendMessage(component)
+            if (mc.nameAsString == "sendMessage" && mc.arguments.size == 2) {
+                val second = mc.getArgument(1).toString()
+                if ((hasUtilImport && second == "Util.DUMMY_UUID") || second == "net.minecraft.util.Util.DUMMY_UUID") {
+                    val (a0s, a0e) = bounds(mc.getArgument(0))
+                    val (_, a1e) = bounds(mc.getArgument(1))
+                    addEdit(a0e, a1e, "")
+                    if (hasUtilImport && unit.findAll(FieldAccessExpr::class.java).all {
+                            it.scope.toString() != "Util" || it.nameAsString == "DUMMY_UUID"
+                        }
+                    ) {
+                        removeImport("net.minecraft.util.Util")
+                    }
+                }
+            }
+        }
+
+        // Owned enum field rewrites: Dist.DEDICATED_SERVER -> Side.SERVER, ActionResultType.CONSUME -> EnumActionResult.SUCCESS
+        val hasDist = isOwned("Dist", "net.minecraftforge.api.distmarker.Dist")
+        val hasActionResult = isOwned("ActionResultType", "net.minecraft.util.ActionResultType")
+        for (fa in unit.findAll(FieldAccessExpr::class.java)) {
+            if (isInsideRemovedDeferredField(fa, localDeferred)) continue
+            val sc = fa.scope.toString()
+            if (hasDist && sc == "Dist" && fa.nameAsString == "DEDICATED_SERVER") {
+                val (fs, fe) = bounds(fa)
+                addEdit(fs, fe, "Side.SERVER")
+            } else if (hasActionResult && sc == "ActionResultType" && fa.nameAsString == "CONSUME") {
+                val (fs, fe) = bounds(fa)
+                addEdit(fs, fe, "EnumActionResult.SUCCESS")
+            }
+        }
+
+        // 8. Injective class & import renames (strictly ownership-checked!)
+        val renamedSimpleMap = linkedMapOf<String, String>()
+        for (imp in unit.imports) {
+            if (imp.isStatic || imp.isAsterisk) continue
+            val fqn = imp.nameAsString
+            if (fqn in removedImports) {
+                var (is_, ie) = bounds(imp)
+                if (ie < source.length && source[ie] == '\r') ie++
+                if (ie < source.length && source[ie] == '\n') ie++
+                addEdit(is_, ie, "")
+                continue
+            }
+            val targetFqn = classRenames[fqn]
+            if (targetFqn != null) {
+                val oldSimple = fqn.substringAfterLast('.')
+                val newSimple = targetFqn.substringAfterLast('.')
+                if (oldSimple != newSimple) {
+                    renamedSimpleMap[oldSimple] = newSimple
+                }
+                val (ns, ne) = bounds(imp.name)
+                addEdit(ns, ne, targetFqn)
+            } else if (fqn == "net.minecraft.block.AbstractBlock") {
+                // Remove AbstractBlock import once Properties calls have been lowered
+                var (is_, ie) = bounds(imp)
+                if (ie < source.length && source[ie] == '\r') ie++
+                if (ie < source.length && source[ie] == '\n') ie++
+                addEdit(is_, ie, "")
+            }
+        }
+
+        // Rewrite owned simple type references in AST (`ClassOrInterfaceType` + static `NameExpr` scopes)
+        if (renamedSimpleMap.isNotEmpty()) {
+            for (cit in unit.findAll(ClassOrInterfaceType::class.java)) {
+                if (isInsideRemovedDeferredField(cit, localDeferred)) continue
+                if (cit.scope.isPresent) {
+                    val full = cit.nameWithScope
+                    val targetFqn = classRenames[full]
+                    if (targetFqn != null) {
+                        val (cs, ce) = bounds(cit)
+                        addEdit(cs, ce, targetFqn)
+                    }
+                    continue
+                }
+                val newSimple = renamedSimpleMap[cit.nameAsString] ?: continue
+                val (ns, ne) = bounds(cit.name)
+                addEdit(ns, ne, newSimple)
+            }
+            for (ne in unit.findAll(NameExpr::class.java)) {
+                if (isInsideRemovedDeferredField(ne, localDeferred)) continue
+                val newSimple = renamedSimpleMap[ne.nameAsString] ?: continue
+                val parent = ne.parentNode.orElse(null)
+                // Only rename NameExpr when it acts as a type/enum qualifier (`Direction.NORTH`, `Blocks.STONE`, `ActionResultType.SUCCESS`)
+                val isTypeQualifier = (parent is FieldAccessExpr && parent.scope === ne) ||
+                    (parent is MethodCallExpr && parent.scope.orElse(null) === ne)
+                if (isTypeQualifier) {
+                    val (ns, neEnd) = bounds(ne)
+                    addEdit(ns, neEnd, newSimple)
+                }
+            }
+        }
+
+        // Add any newly required imports (deduplicated against existing & renamed imports)
+        val existingTargetImports = unit.imports.mapNotNull { imp ->
+            if (imp.isStatic || imp.isAsterisk) null
+            else if (imp.nameAsString in removedImports) null
+            else classRenames[imp.nameAsString] ?: imp.nameAsString
+        }.toSet()
+        val importsToInsert = extraImports.filter { it !in existingTargetImports }.sorted()
+        if (importsToInsert.isNotEmpty()) {
+            val insertPos = when {
+                unit.packageDeclaration.isPresent -> bounds(unit.packageDeclaration.get()).second
+                else -> 0
+            }
+            val prefix = if (insertPos > 0) "\n" else ""
+            val suffix = if (insertPos == 0) "\n" else ""
+            val block = prefix + importsToInsert.joinToString("\n") { "import $it;" } + suffix
+            addEdit(insertPos, insertPos, block)
+        }
+
+        return applyNonOverlappingEdits(source, edits)
+    }
+
+    private fun isInsideRemovedDeferredField(node: Node, localDeferred: List<DeferredFieldInfo>): Boolean {
+        if (localDeferred.isEmpty()) return false
+        val fieldNames = localDeferred.map { it.fieldName }.toSet()
+        var cur: Node? = node
+        while (cur != null) {
+            if (cur is FieldDeclaration) {
+                val v = cur.variables.singleOrNull()
+                if (v != null && (v.nameAsString in fieldNames || v.typeAsString.startsWith("DeferredRegister<"))) {
+                    return true
+                }
+            }
+            cur = cur.parentNode.orElse(null)
+        }
+        return false
+    }
+
+    private fun renameSimpleTypeIfOwned(simple: String, importsBySimple: Map<String, String>): String {
+        val fqn = importsBySimple[simple] ?: return simple
+        val mapped = classRenames[fqn] ?: return simple
+        return mapped.substringAfterLast('.')
+    }
+
+    private fun lowerBlockOrItemCreationText(
+        exprText: String,
+        importsBySimple: Map<String, String>,
+        extraImports: MutableSet<String>,
+    ): String {
+        val parsed = parser.parseExpression<Expression>(exprText).result.orElseThrow {
+            IllegalArgumentException("Cannot parse creation expression: $exprText")
+        }
+        if (parsed !is ObjectCreationExpr) return exprText
+        val typeName = parsed.type.nameAsString
+        if (typeName == "Block" && parsed.arguments.size == 1 &&
+            ("AbstractBlock.Properties.create(" in parsed.getArgument(0).toString() ||
+                "Block.Properties.create(" in parsed.getArgument(0).toString())
+        ) {
+            val (mat, setters) = parseBlockPropertiesChain(parsed.getArgument(0))
+            val needsSubclass = setters.any { it.startsWith("setSoundType(") }
+            return if (!needsSubclass) {
+                buildString {
+                    append("new Block($mat)")
+                    for (s in setters) append(".$s")
+                }
+            } else {
+                buildString {
+                    append("new Block($mat) { { ")
+                    for (s in setters) append("this.$s; ")
+                    append("} }")
+                }
+            }
+        }
+        if (typeName == "Item" && parsed.arguments.size == 1 &&
+            parsed.getArgument(0).toString().startsWith("new Item.Properties()")
+        ) {
+            val setters = parseItemPropertiesChain(parsed.getArgument(0))
+            return buildString {
+                append("new Item()")
+                for (s in setters) append(".$s")
+            }
+        }
+        if (typeName == "BlockItem" && parsed.arguments.size == 2 &&
+            parsed.getArgument(1).toString().startsWith("new Item.Properties()")
+        ) {
+            val setters = parseItemPropertiesChain(parsed.getArgument(1))
+            val rawBlockArg = parsed.getArgument(0).toString().removeSuffix(".get()")
+            extraImports += "net.minecraft.item.ItemBlock"
+            return buildString {
+                append("new ItemBlock($rawBlockArg)")
+                for (s in setters) append(".$s")
+            }
+        }
+        val mappedType = renameSimpleTypeIfOwned(typeName, importsBySimple)
+        return if (mappedType != typeName) exprText.replaceFirst("new $typeName(", "new $mappedType(") else exprText
+    }
+
+    private fun parseBlockPropertiesChain(expr: Expression): Pair<String, List<String>> {
+        val calls = mutableListOf<MethodCallExpr>()
+        var cur: Expression = expr
+        while (cur is MethodCallExpr) {
+            calls += cur
+            val next = cur.scope.orElse(null) ?: break
+            if (cur.nameAsString == "create") break
+            cur = next
+        }
+        calls.reverse()
+        val createCall = calls.firstOrNull { it.nameAsString == "create" }
+            ?: throw IllegalArgumentException("Block properties chain must start with Properties.create(Material...): $expr")
+        require(createCall.arguments.size in 1..2) {
+            "Unsupported Properties.create(...) arity: $createCall"
+        }
+        val materialArg = createCall.getArgument(0).toString()
+            .replace("Material.EARTH", "Material.GROUND")
+            .replace("Material.ORGANIC", "Material.GRASS")
+        val setters = mutableListOf<String>()
+        for (call in calls.drop(1)) {
+            when (call.nameAsString) {
+                "hardnessAndResistance" -> {
+                    when (call.arguments.size) {
+                        1 -> {
+                            val h = call.getArgument(0).toString()
+                            setters += "setHardness($h)"
+                            setters += "setResistance($h)"
+                        }
+                        2 -> {
+                            setters += "setHardness(${call.getArgument(0)})"
+                            setters += "setResistance(${call.getArgument(1)})"
+                        }
+                        else -> throw IllegalArgumentException("Unsupported hardnessAndResistance arity: $call")
+                    }
+                }
+                "zeroHardnessAndResistance" -> {
+                    setters += "setHardness(0.0F)"
+                    setters += "setResistance(0.0F)"
+                }
+                "sound" -> {
+                    require(call.arguments.size == 1) { "Unsupported sound(...) arity: $call" }
+                    setters += "setSoundType(${call.getArgument(0)})"
+                }
+                "setLightLevel" -> {
+                    require(call.arguments.size == 1) { "Unsupported setLightLevel(...) arity: $call" }
+                    val lam = call.getArgument(0) as? LambdaExpr
+                        ?: throw IllegalArgumentException("setLightLevel requires constant lambda (s -> N): $call")
+                    val bodyStr = lam.body.toString().trim().removeSuffix(";")
+                    val lvl = bodyStr.toIntOrNull()
+                        ?: throw IllegalArgumentException("Dynamic setLightLevel lambda '$lam' has no static Forge 1.12.2 equivalent")
+                    require(lvl in 0..15) { "Light level out of range [0, 15]: $lvl" }
+                    setters += "setLightLevel(${lvl} / 15.0F)"
+                }
+                else -> throw IllegalArgumentException(
+                    "Unsupported AbstractBlock.Properties method '${call.nameAsString}' for Forge 1.12.2 backport"
+                )
+            }
+        }
+        return materialArg to setters
+    }
+
+    private fun parseItemPropertiesChain(expr: Expression): List<String> {
+        val calls = mutableListOf<MethodCallExpr>()
+        var cur: Expression = expr
+        while (cur is MethodCallExpr) {
+            calls += cur
+            cur = cur.scope.orElse(null)
+                ?: throw IllegalArgumentException("Malformed Item.Properties chain: $expr")
+        }
+        require(cur is ObjectCreationExpr && cur.typeAsString.endsWith("Item.Properties")) {
+            "Expected new Item.Properties() base expression, got: $cur"
+        }
+        calls.reverse()
+        val setters = mutableListOf<String>()
+        for (call in calls) {
+            when (call.nameAsString) {
+                "maxStackSize" -> {
+                    require(call.arguments.size == 1)
+                    setters += "setMaxStackSize(${call.getArgument(0)})"
+                }
+                "maxDamage", "defaultMaxDamage" -> {
+                    require(call.arguments.size == 1)
+                    setters += "setMaxDamage(${call.getArgument(0)})"
+                }
+                "group" -> {
+                    require(call.arguments.size == 1)
+                    val gArg = call.getArgument(0).toString().replace("ItemGroup.", "CreativeTabs.")
+                    setters += "setCreativeTab($gArg)"
+                }
+                else -> throw IllegalArgumentException(
+                    "Unsupported Item.Properties method '${call.nameAsString}' for Forge 1.12.2 backport"
+                )
+            }
+        }
+        return setters
+    }
+
+    private fun collectVarsOfOwnedType(
+        unit: CompilationUnit,
+        simple: String,
+        fqn: String,
+        importsBySimple: Map<String, String>,
+    ): Set<String> {
+        val owned = importsBySimple[simple] == fqn
+        val names = mutableSetOf<String>()
+        for (v in unit.findAll(com.github.javaparser.ast.body.VariableDeclarator::class.java)) {
+            val t = v.typeAsString
+            if ((owned && t == simple) || t == fqn) names += v.nameAsString
+        }
+        for (p in unit.findAll(com.github.javaparser.ast.body.Parameter::class.java)) {
+            val t = p.typeAsString
+            if ((owned && t == simple) || t == fqn) names += p.nameAsString
+        }
+        return names
+    }
+
+    private fun computeLineStarts(src: String): IntArray {
+        val list = mutableListOf(0)
+        for (i in src.indices) {
+            if (src[i] == '\n') list += i + 1
+        }
+        return list.toIntArray()
+    }
+
+    private fun applyNonOverlappingEdits(source: String, edits: List<OffsetEdit>): String {
+        if (edits.isEmpty()) return source
+        // Sort by start ascending, then longer span first; drop inner edits strictly enclosed by an outer rewrite
+        val ordered = edits.sortedWith(compareBy<OffsetEdit> { it.start }.thenByDescending { it.end })
+        val kept = mutableListOf<OffsetEdit>()
+        for (ed in ordered) {
+            val prev = kept.lastOrNull()
+            val isZeroWidthBoundary = prev != null && ed.start == ed.end && (ed.start == prev.end || ed.start == prev.start)
+            if (prev != null && !isZeroWidthBoundary && ed.start >= prev.start && ed.end <= prev.end) {
+                continue
+            }
+            if (prev != null && ed.start < prev.end) {
+                throw IllegalArgumentException("Overlapping AST edits detected at offsets [${prev.start}..${prev.end}) and [${ed.start}..${ed.end})")
+            }
+            kept += ed
+        }
+        val out = StringBuilder(source.length + 256)
+        var cursor = 0
+        for (ed in kept) {
+            out.append(source, cursor, ed.start)
+            out.append(ed.replacement)
+            cursor = ed.end
+        }
+        out.append(source, cursor, source.length)
+        return out.toString()
+    }
+
+    private fun escapeJavaString(s: String): String =
+        s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
+}

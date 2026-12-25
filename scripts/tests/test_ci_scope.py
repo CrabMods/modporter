@@ -216,3 +216,14 @@ class ScopeTest(unittest.TestCase):
         self.assertIn("contains(fromJSON(steps.scope.outputs.scans), 'forge1192')", ci_text)
         self.assertIn("python -B scripts/verify_forge1192_rule_scope.py\n", ci_text)
         self.assertIn("python -B scripts/verify_forge1192_rule_scope.py --jar $jars[0].FullName", ci_text)
+
+    def test_forge1165_backport_scan_and_ci_rule_scope_steps(self):
+        catalog = components.load(ROOT)
+        route = "forge-1.16.5-to-forge-1.12.2"
+        plan = checks.plan([f"backends/{route}/src/main/kotlin/Change.kt"], catalog)
+        self.assertEqual(checks.native_routes(plan), [route])
+        self.assertEqual(plan["scans"], ["forge1165_backport"])
+        ci_text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        self.assertIn("contains(fromJSON(steps.scope.outputs.scans), 'forge1165_backport')", ci_text)
+        self.assertIn("python -B scripts/verify_forge1165_backport_rule_scope.py\n", ci_text)
+        self.assertIn("python -B scripts/verify_forge1165_backport_rule_scope.py --jar $jars[0].FullName", ci_text)

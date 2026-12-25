@@ -133,6 +133,10 @@ jobs:
         if: contains(fromJSON(steps.scope.outputs.scans), 'forge1192_backport')
         run: python -B scripts/verify_forge1192_backport_rule_scope.py
 
+      - name: Check Forge 1.16.5->1.12.2 production rule scope
+        if: contains(fromJSON(steps.scope.outputs.scans), 'forge1165_backport')
+        run: python -B scripts/verify_forge1165_backport_rule_scope.py
+
       - name: Test affected components and assemble requested packages
         shell: pwsh
         env:
@@ -171,6 +175,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Forge 1.19.2->1.20.1 backend archive scope failed" }
           python -B scripts/verify_forge1192_backport_rule_scope.py --jar $jars[0].FullName
           if ($LASTEXITCODE -ne 0) { throw "Forge 1.20.1->1.19.2 backend archive scope failed" }
+          python -B scripts/verify_forge1165_backport_rule_scope.py --jar $jars[0].FullName
+          if ($LASTEXITCODE -ne 0) { throw "Forge 1.16.5->1.12.2 backend archive scope failed" }
           if ("${{ steps.scope.outputs.package }}" -eq "false") {
             $version = $jars[0].Name -replace '^modporter-', '' -replace '-all.jar$', ''
             python -B scripts/component_distribution.py --out "build/distributions/modporter-$version-components.zip" --producer $jars[0].FullName --version $version
