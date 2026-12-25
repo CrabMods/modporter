@@ -145,6 +145,84 @@ class MultiHopReceiptVerifierTest(unittest.TestCase):
             self.assertEqual(summary3["from"], "forge@1.16.5")
             self.assertEqual(summary3["to"], "forge@1.20.1")
 
+    def test_all_registered_origin_main_chains_and_roundtrip_cycle_refusal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+
+            # 1. Legacy Forge 3-hop chain: forge@1.7.10 -> 1.8.9 -> 1.12.2 -> 1.16.5
+            r_legacy, _, _, inter_legacy, prod_legacy = _build_valid_chain(
+                base / "legacy-3hop",
+                [
+                    "forge-1.7.10-to-forge-1.8.9",
+                    "forge-1.8.9-to-forge-1.12.2",
+                    "forge-1.12.2-to-forge-1.16.5",
+                ],
+            )
+            s_legacy = vmr.verify_multihop_receipt(r_legacy, expected_producer_sha256=prod_legacy)
+            self.assertEqual((s_legacy["from"], s_legacy["to"], s_legacy["hops"]), ("forge@1.7.10", "forge@1.16.5", 3))
+            self.assertEqual(vmr.main([str(r_legacy), "--expected-producer-sha256", prod_legacy]), 0)
+            _write_file(inter_legacy / "hop-02-forge-1.8.9-to-forge-1.12.2/project/tamper.txt", "bad")
+            self.assertEqual(vmr.main([str(r_legacy)]), 1)
+
+            # 2. Full 5-hop Forge -> NeoForge 26.1.2 chain (mixed SDK-locked hops 1-3 + non-SDK hops 4-5)
+            r_five, rec_five, _, inter_five, prod_five = _build_valid_chain(
+                base / "five-hop",
+                [
+                    "forge-1.16.5-to-forge-1.18.2",
+                    "forge-1.18.2-to-forge-1.19.2",
+                    "forge-1.19.2-to-forge-1.20.1",
+                    "forge-1.20.1-to-neoforge-1.21.1",
+                    "neoforge-1.21.1-to-neoforge-26.1.2",
+                ],
+            )
+            s_five = vmr.verify_multihop_receipt(r_five, expected_producer_sha256=prod_five)
+            self.assertEqual((s_five["from"], s_five["to"], s_five["hops"]), ("forge@1.16.5", "neoforge@26.1.2", 5))
+            self.assertEqual(vmr.main([str(r_five), "--expected-producer-sha256", prod_five]), 0)
+            # Unexpected SDK lock on non-SDK hop 4 must fail
+            bad_sdk = copy.deepcopy(rec_five)
+            bad_sdk["hops"][3]["sdkLockSha256"] = "c" * 64
+            p_bad_sdk = inter_five / "unexpected-sdk.json"
+            p_bad_sdk.write_text(json.dumps(bad_sdk), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "does not require an SDK lock"):
+                vmr.verify_multihop_receipt(p_bad_sdk)
+            # Tampering hop 3 intermediate inventory must fail
+            _write_file(inter_five / "hop-03-forge-1.19.2-to-forge-1.20.1/project/tamper.txt", "bad")
+            with self.assertRaisesRegex(ValueError, "Tampered intermediate inventory at hop 3"):
+                vmr.verify_multihop_receipt(r_five)
+
+            # 3. Fabric 2-hop chain: fabric@1.20.1 -> 1.21.1 -> 26.1.2
+            r_fab, _, _, inter_fab, prod_fab = _build_valid_chain(
+                base / "fabric-2hop",
+                [
+                    "fabric-1.20.1-to-fabric-1.21.1",
+                    "fabric-1.21.1-to-fabric-26.1.2",
+                ],
+            )
+            s_fab = vmr.verify_multihop_receipt(r_fab, expected_producer_sha256=prod_fab)
+            self.assertEqual((s_fab["from"], s_fab["to"], s_fab["hops"]), ("fabric@1.20.1", "fabric@26.1.2", 2))
+            self.assertEqual(vmr.main([str(r_fab), "--expected-producer-sha256", prod_fab]), 0)
+            _write_file(inter_fab / "hop-01-fabric-1.20.1-to-fabric-1.21.1/project/tamper.txt", "bad")
+            self.assertEqual(vmr.main([str(r_fab)]), 1)
+
+            # 4. Round-trip cycle: forge@1.19.2 -> 1.20.1 -> 1.19.2 MUST be rejected
+            r_rt, rec_rt, _, inter_rt, _ = _build_valid_chain(
+                base / "roundtrip-cycle",
+                [
+                    "forge-1.19.2-to-forge-1.20.1",
+                    "forge-1.20.1-to-forge-1.19.2",
+                ],
+            )
+            with self.assertRaisesRegex(ValueError, "identical"):
+                vmr.verify_multihop_receipt(r_rt)
+            self.assertEqual(vmr.main([str(r_rt)]), 1)
+            # Even if receipt.to is altered so from != to, explicit cycle check still rejects hop 2!
+            forged_rt = copy.deepcopy(rec_rt)
+            forged_rt["to"] = "neoforge@1.21.1"
+            p_forged_rt = inter_rt / "forged-cycle.json"
+            p_forged_rt.write_text(json.dumps(forged_rt), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Cycle detected"):
+                vmr.verify_multihop_receipt(p_forged_rt)
+
     def test_rejects_tampered_intermediate_inventory(self):
         with tempfile.TemporaryDirectory() as tmp:
             receipt_path, _, _, inter, _ = _build_valid_chain(

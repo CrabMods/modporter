@@ -1,5 +1,6 @@
 package com.modporter.routes
 
+import com.github.ajalt.clikt.core.ProgramResult
 import com.github.ajalt.clikt.core.UsageError
 import com.modporter.cli.MultiHopCommand
 import com.modporter.cli.PortCommand
@@ -40,12 +41,15 @@ class MultiHopComposerTest {
     @TempDir
     lateinit var tempDir: Path
 
+    private val f1710 = PlatformCoordinate("forge", "1.7.10")
     private val f1165 = PlatformCoordinate("forge", "1.16.5")
     private val f1182 = PlatformCoordinate("forge", "1.18.2")
     private val f1192 = PlatformCoordinate("forge", "1.19.2")
     private val f1201 = PlatformCoordinate("forge", "1.20.1")
     private val neo1211 = PlatformCoordinate("neoforge", "1.21.1")
     private val neo2612 = PlatformCoordinate("neoforge", "26.1.2")
+    private val fab1201 = PlatformCoordinate("fabric", "1.20.1")
+    private val fab2612 = PlatformCoordinate("fabric", "26.1.2")
 
     private fun createValidJar(path: Path, entryName: String, content: String): Path {
         path.parent.createDirectories()
@@ -876,5 +880,489 @@ class MultiHopComposerTest {
             )
         }
         assertFalse(multiOut.exists(), "Default PortCommand must not create outputs for a refused multi-hop plan")
+    }
+
+    private fun createFabricMod(name: String, mcVersion: String, stage: String): Path {
+        val root = tempDir.resolve(name).createDirectories()
+        root.resolve("gradle.properties").writeText("minecraft_version=$mcVersion\n")
+        root.resolve("build.gradle").writeText("plugins { id 'fabric-loom' version '1.8.13' }\n")
+        val javaFile = root.resolve("src/main/java/com/example/SampleMod.java")
+        javaFile.parent.createDirectories()
+        javaFile.writeText(
+            """
+            package com.example;
+            import net.fabricmc.api.ModInitializer;
+            public class SampleMod implements ModInitializer {
+                public static final String STAGE = "$stage";
+                public void onInitialize() {}
+            }
+            """.trimIndent() + "\n"
+        )
+        return root
+    }
+
+    @Test
+    fun `plan-json emits structured hops SDK lock keys transitions and refusal codes without touching src`() {
+        val src = createSampleMod("mod-plan-json-1165", "1.16.5", "forge@1.16.5")
+        val srcBefore = snapshot(src)
+        val untouchedInter = tempDir.resolve("plan-json-must-not-exist")
+        val planOutFile = tempDir.resolve("plans/five-hop-refused.json")
+
+        // 1. 5-hop forge@1.16.5 -> neoforge@26.1.2 WITHOUT --experimental or --sdk-lock-map:
+        //    emits complete JSON, refuses upfront with exit code 1, leaves --src untouched & never creates --intermediate-root.
+        val refusedExit = assertFailsWith<ProgramResult> {
+            MultiHopCommand().parse(
+                listOf(
+                    "--plan-json",
+                    "--plan-out", planOutFile.toString(),
+                    "--src", src.toString(),
+                    "--intermediate-root", untouchedInter.toString(),
+                    "--from", "forge@1.16.5",
+                    "--to", "neoforge@26.1.2"
+                )
+            )
+        }
+        assertEquals(1, refusedExit.statusCode)
+        assertEquals(srcBefore, snapshot(src), "--plan-json must never mutate --src")
+        assertFalse(untouchedInter.exists(), "--plan-json must never create --intermediate-root")
+        assertTrue(planOutFile.exists())
+
+        val refusedReport = MultiHopComposer.prettyJson.decodeFromString(
+            MultiHopPlanReport.serializer(),
+            planOutFile.readText()
+        )
+        assertEquals(MultiHopComposer.PLAN_SCHEMA, refusedReport.schema)
+        assertTrue(refusedReport.dryRun)
+        assertFalse(refusedReport.executable)
+        assertEquals("forge@1.16.5", refusedReport.resolvedFrom)
+        assertEquals("neoforge@26.1.2", refusedReport.resolvedTo)
+        assertEquals(
+            listOf(
+                "forge-1.16.5-to-forge-1.18.2",
+                "forge-1.18.2-to-forge-1.19.2",
+                "forge-1.19.2-to-forge-1.20.1",
+                "forge-1.20.1-to-neoforge-1.21.1",
+                "neoforge-1.21.1-to-neoforge-26.1.2"
+            ),
+            refusedReport.hops.map { it.edgeId }
+        )
+        assertEquals(
+            listOf(
+                "forge-1.16.5-to-forge-1.18.2",
+                "forge-1.18.2-to-forge-1.19.2",
+                "forge-1.19.2-to-forge-1.20.1"
+            ),
+            refusedReport.requiredSdkLockKeys
+        )
+        // Cross-loader transition happens strictly at hop 4 (forge -> neoforge).
+        assertEquals(listOf(4), refusedReport.loaderTransitions.filter { it.changed }.map { it.hopIndex })
+        // Mapping transitions happen at hop 1 (mcp-srg -> mojang-mapped) and hop 5 (mojang-mapped -> unobfuscated).
+        assertEquals(listOf(1, 5), refusedReport.mappingTransitions.filter { it.changed }.map { it.hopIndex })
+        assertEquals("mcp-srg", refusedReport.mappingTransitions[0].from)
+        assertEquals("mojang-mapped", refusedReport.mappingTransitions[0].to)
+        assertEquals("mojang-mapped", refusedReport.mappingTransitions[4].from)
+        assertEquals("unobfuscated", refusedReport.mappingTransitions[4].to)
+        // Java transitions: 8->17 (hop 1), 17->21 (hop 4), 21->25 (hop 5).
+        assertEquals(listOf(1, 4, 5), refusedReport.javaTransitions.filter { it.changed }.map { it.hopIndex })
+
+        val refusalCodes = refusedReport.refusals.map { it.code }.toSet()
+        assertTrue(MultiHopRefusalCode.EXPERIMENTAL_FLAG_REQUIRED in refusalCodes)
+        assertTrue(MultiHopRefusalCode.MISSING_SDK_LOCK_MAP in refusalCodes)
+        // Hop 4 (forge-1.20.1-to-neoforge-1.21.1) is AVAILABLE, so it must NOT trigger EXPERIMENTAL_FLAG_REQUIRED.
+        val expEdges = refusedReport.refusals
+            .filter { it.code == MultiHopRefusalCode.EXPERIMENTAL_FLAG_REQUIRED }
+            .map { it.edgeId }
+        assertFalse("forge-1.20.1-to-neoforge-1.21.1" in expEdges)
+        assertEquals(4, expEdges.size)
+
+        // 2. With --experimental and verified 3-entry --sdk-lock-map, CLI --plan-json succeeds (exit 0)!
+        val lock1 = createSdkLock("p-sdk-1165", "forge-1.16.5-to-forge-1.18.2")
+        val lock2 = createSdkLock("p-sdk-1182", "forge-1.18.2-to-forge-1.19.2")
+        val lock3 = createSdkLock("p-sdk-1192", "forge-1.19.2-to-forge-1.20.1")
+        val lockMap = writeSdkLockMap(
+            "p-locks-5hop.json",
+            mapOf(
+                "forge-1.16.5-to-forge-1.18.2" to lock1,
+                "forge-1.18.2-to-forge-1.19.2" to lock2,
+                "forge-1.19.2-to-forge-1.20.1" to lock3
+            )
+        )
+        val okPlanOut = tempDir.resolve("plans/five-hop-ok.json")
+        MultiHopCommand().parse(
+            listOf(
+                "--plan-json",
+                "--plan-out", okPlanOut.toString(),
+                "--src", src.toString(),
+                "--from", "forge@1.16.5",
+                "--to", "neoforge@26.1.2",
+                "--sdk-lock-map", lockMap.toString(),
+                "--experimental"
+            )
+        )
+        val okReport = MultiHopComposer.prettyJson.decodeFromString(
+            MultiHopPlanReport.serializer(),
+            okPlanOut.readText()
+        )
+        assertTrue(okReport.executable)
+        assertTrue(okReport.refusals.isEmpty())
+        assertEquals(
+            listOf(
+                MultiHopComposer.SDK_STATUS_VERIFIED,
+                MultiHopComposer.SDK_STATUS_VERIFIED,
+                MultiHopComposer.SDK_STATUS_VERIFIED,
+                MultiHopComposer.SDK_STATUS_NOT_REQUIRED,
+                MultiHopComposer.SDK_STATUS_NOT_REQUIRED
+            ),
+            okReport.hops.map { it.sdkLockStatus }
+        )
+        assertEquals(srcBefore, snapshot(src))
+
+        // 3. --plan-out inside --src must be rejected.
+        assertFailsWith<UsageError> {
+            MultiHopCommand().parse(
+                listOf(
+                    "--plan-json",
+                    "--plan-out", src.resolve("plan.json").toString(),
+                    "--src", src.toString(),
+                    "--from", "forge@1.16.5",
+                    "--to", "neoforge@26.1.2",
+                    "--experimental"
+                )
+            )
+        }
+        assertFalse(src.resolve("plan.json").exists())
+    }
+
+    @Test
+    fun `registered legacy 3-hop Forge 1_7_10 to 1_16_5 chain plans executes and verifies`() {
+        val src = createSampleMod("mod-1710-src", "1.7.10", "forge@1.7.10")
+        val srcBefore = snapshot(src)
+        val (producerJar, producerSha) = createProducerJar("producer-1710.jar")
+        val lock1 = createSdkLock("sdk-1710-189", "forge-1.7.10-to-forge-1.8.9")
+        val lock2 = createSdkLock("sdk-189-1122", "forge-1.8.9-to-forge-1.12.2")
+        val lock3 = createSdkLock("sdk-1122-1165", "forge-1.12.2-to-forge-1.16.5")
+        val lockMap = writeSdkLockMap(
+            "locks-legacy-3hop.json",
+            mapOf(
+                "forge-1.7.10-to-forge-1.8.9" to lock1,
+                "forge-1.8.9-to-forge-1.12.2" to lock2,
+                "forge-1.12.2-to-forge-1.16.5" to lock3
+            )
+        )
+
+        val planReport = MultiHopComposer.planJson(
+            MultiHopPlanRequest(
+                from = f1710,
+                to = f1165,
+                allowExperimental = true,
+                sdkLockMapFile = lockMap
+            )
+        )
+        assertTrue(planReport.executable, "Expected executable legacy 3-hop plan: ${planReport.refusals}")
+        assertEquals(
+            listOf("forge-1.7.10-to-forge-1.8.9", "forge-1.8.9-to-forge-1.12.2", "forge-1.12.2-to-forge-1.16.5"),
+            planReport.hops.map { it.edgeId }
+        )
+        assertEquals(planReport.hops.map { it.edgeId }, planReport.requiredSdkLockKeys)
+        assertTrue(planReport.loaderTransitions.none { it.changed })
+        assertTrue(planReport.mappingTransitions.all { it.from == "mcp-srg" && it.to == "mcp-srg" && !it.changed })
+        assertTrue(planReport.javaTransitions.all { it.from == "8" && it.to == "8" && !it.changed })
+
+        val invoked = mutableListOf<String>()
+        val runner = syntheticTransformingRunner(invoked)
+        val plan = runner.planShortest(f1710, f1165, allowExperimental = true)
+        val inter = tempDir.resolve("inter-legacy-3hop")
+        val out = tempDir.resolve("out-legacy-3hop")
+        val outcome = runner.execute(
+            MultiHopExecutionRequest(
+                sourceDir = src,
+                intermediateRoot = inter,
+                plan = plan,
+                finalOutputDir = out,
+                sdkLockMapFile = lockMap,
+                producerJar = producerJar
+            )
+        )
+        assertEquals(planReport.hops.map { it.edgeId }, invoked)
+        assertEquals(srcBefore, snapshot(src))
+        assertEquals(3, MultiHopComposer.verifyReceipt(outcome.receiptPath, producerSha).verifiedHops)
+        assertTrue(out.resolve("src/main/java/com/example/SampleMod.java").readText().contains("forge@1.16.5"))
+
+        // Tamper Hop 2 intermediate -> CLI verifier fails loudly.
+        val tamper = inter.resolve("hop-02-forge-1.8.9-to-forge-1.12.2/project/tamper.txt")
+        tamper.writeText("tampered\n")
+        assertFailsWith<UsageError> {
+            MultiHopCommand().parse(listOf("--verify-multihop-receipt", outcome.receiptPath.toString()))
+        }
+        tamper.deleteExisting()
+        MultiHopCommand().parse(
+            listOf("--verify-multihop-receipt", outcome.receiptPath.toString(), "--expected-producer-sha256", producerSha)
+        )
+    }
+
+    @Test
+    fun `registered 5-hop Forge 1_16_5 to NeoForge 26_1_2 chain executes end-to-end and verifies`() {
+        val src = createSampleMod("mod-5hop-src", "1.16.5", "forge@1.16.5")
+        val srcBefore = snapshot(src)
+        val (producerJar, producerSha) = createProducerJar("producer-5hop.jar")
+        val lock1 = createSdkLock("sdk5-1", "forge-1.16.5-to-forge-1.18.2")
+        val lock2 = createSdkLock("sdk5-2", "forge-1.18.2-to-forge-1.19.2")
+        val lock3 = createSdkLock("sdk5-3", "forge-1.19.2-to-forge-1.20.1")
+        val lockMap = writeSdkLockMap(
+            "locks-5hop-exec.json",
+            mapOf(
+                "forge-1.16.5-to-forge-1.18.2" to lock1,
+                "forge-1.18.2-to-forge-1.19.2" to lock2,
+                "forge-1.19.2-to-forge-1.20.1" to lock3
+            )
+        )
+
+        val invoked = mutableListOf<String>()
+        val runner = syntheticTransformingRunner(invoked)
+        val plan = runner.planShortest(f1165, neo2612, allowExperimental = true)
+        assertEquals(
+            listOf(
+                "forge-1.16.5-to-forge-1.18.2",
+                "forge-1.18.2-to-forge-1.19.2",
+                "forge-1.19.2-to-forge-1.20.1",
+                "forge-1.20.1-to-neoforge-1.21.1",
+                "neoforge-1.21.1-to-neoforge-26.1.2"
+            ),
+            plan.steps.map { it.id }
+        )
+
+        val inter = tempDir.resolve("inter-5hop")
+        val out = tempDir.resolve("out-5hop")
+        val outcome = runner.execute(
+            MultiHopExecutionRequest(
+                sourceDir = src,
+                intermediateRoot = inter,
+                plan = plan,
+                finalOutputDir = out,
+                sdkLockMapFile = lockMap,
+                producerJar = producerJar
+            )
+        )
+        assertEquals(5, invoked.size)
+        assertEquals(srcBefore, snapshot(src))
+        assertEquals(5, outcome.receipt.hops.size)
+        assertNotNull(outcome.receipt.hops[0].sdkLockSha256)
+        assertNotNull(outcome.receipt.hops[1].sdkLockSha256)
+        assertNotNull(outcome.receipt.hops[2].sdkLockSha256)
+        assertNull(outcome.receipt.hops[3].sdkLockSha256)
+        assertNull(outcome.receipt.hops[4].sdkLockSha256)
+        for (i in 0 until 4) {
+            assertEquals(outcome.receipt.hops[i].outputInventorySha256, outcome.receipt.hops[i + 1].inputInventorySha256)
+        }
+        assertTrue(out.resolve("src/main/java/com/example/SampleMod.java").readText().contains("neoforge@26.1.2"))
+        assertEquals(5, MultiHopComposer.verifyReceipt(outcome.receiptPath, producerSha).verifiedHops)
+
+        // Tamper Hop 3 intermediate -> verifyReceipt rejects!
+        val hop3Tamper = inter.resolve("hop-03-forge-1.19.2-to-forge-1.20.1/project/tamper.txt")
+        hop3Tamper.writeText("tampered\n")
+        assertFailsWith<IllegalArgumentException> {
+            MultiHopComposer.verifyReceipt(outcome.receiptPath, producerSha)
+        }.also { assertTrue(it.message!!.contains("Tampered intermediate inventory at hop 3"), it.message) }
+        hop3Tamper.deleteExisting()
+    }
+
+    @Test
+    fun `registered 2-hop Fabric 1_20_1 to 26_1_2 chain plans executes and verifies`() {
+        val src = createFabricMod("mod-fabric-src", "1.20.1", "fabric@1.20.1")
+        val srcBefore = snapshot(src)
+        val (producerJar, producerSha) = createProducerJar("producer-fabric.jar")
+        val lock1 = createSdkLock("sdk-fab-1", "fabric-1.20.1-to-fabric-1.21.1")
+        val lock2 = createSdkLock("sdk-fab-2", "fabric-1.21.1-to-fabric-26.1.2")
+        val lockMap = writeSdkLockMap(
+            "locks-fabric-2hop.json",
+            mapOf(
+                "fabric-1.20.1-to-fabric-1.21.1" to lock1,
+                "fabric-1.21.1-to-fabric-26.1.2" to lock2
+            )
+        )
+
+        val refusedPlan = MultiHopComposer.planJson(
+            MultiHopPlanRequest(from = fab1201, to = fab2612, allowExperimental = false)
+        )
+        assertFalse(refusedPlan.executable)
+        assertEquals(
+            listOf("fabric-1.20.1-to-fabric-1.21.1", "fabric-1.21.1-to-fabric-26.1.2"),
+            refusedPlan.requiredSdkLockKeys
+        )
+        assertEquals("yarn", refusedPlan.mappingTransitions[0].from)
+        assertEquals("yarn", refusedPlan.mappingTransitions[0].to)
+        assertFalse(refusedPlan.mappingTransitions[0].changed)
+        assertEquals("yarn", refusedPlan.mappingTransitions[1].from)
+        assertEquals("unobfuscated", refusedPlan.mappingTransitions[1].to)
+        assertTrue(refusedPlan.mappingTransitions[1].changed)
+        assertTrue(refusedPlan.refusals.any { it.code == MultiHopRefusalCode.EXPERIMENTAL_FLAG_REQUIRED })
+        assertTrue(refusedPlan.refusals.any { it.code == MultiHopRefusalCode.MISSING_SDK_LOCK_MAP })
+
+        val readyPlanOut = tempDir.resolve("plans/fabric-ok.json")
+        MultiHopCommand().parse(
+            listOf(
+                "--plan-json",
+                "--plan-out", readyPlanOut.toString(),
+                "--src", src.toString(),
+                "--from", "fabric@1.20.1",
+                "--to", "fabric@26.1.2",
+                "--sdk-lock-map", lockMap.toString(),
+                "--experimental"
+            )
+        )
+        val readyPlan = MultiHopComposer.prettyJson.decodeFromString(
+            MultiHopPlanReport.serializer(),
+            readyPlanOut.readText()
+        )
+        assertTrue(readyPlan.executable)
+        assertTrue(readyPlan.refusals.isEmpty())
+
+        val invoked = mutableListOf<String>()
+        val runner = syntheticTransformingRunner(invoked)
+        val plan = runner.planShortest(fab1201, fab2612, allowExperimental = true)
+        val inter = tempDir.resolve("inter-fabric-2hop")
+        val out = tempDir.resolve("out-fabric-2hop")
+        val outcome = runner.execute(
+            MultiHopExecutionRequest(
+                sourceDir = src,
+                intermediateRoot = inter,
+                plan = plan,
+                finalOutputDir = out,
+                sdkLockMapFile = lockMap,
+                producerJar = producerJar
+            )
+        )
+        assertEquals(listOf("fabric-1.20.1-to-fabric-1.21.1", "fabric-1.21.1-to-fabric-26.1.2"), invoked)
+        assertEquals(srcBefore, snapshot(src))
+        assertEquals(2, MultiHopComposer.verifyReceipt(outcome.receiptPath, producerSha).verifiedHops)
+        assertTrue(out.resolve("src/main/java/com/example/SampleMod.java").readText().contains("fabric@26.1.2"))
+    }
+
+    @Test
+    fun `round-trip forge 1_19_2 to 1_20_1 to 1_19_2 and upfront plan-json refusal codes fail cleanly with exit 1`() {
+        val src1192 = createSampleMod("mod-rt-1192", "1.19.2", "forge@1.19.2")
+        val srcBefore = snapshot(src1192)
+        val untouchedInter = tempDir.resolve("inter-rt-must-not-exist")
+        val rtPlanFile = tempDir.resolve("plans/roundtrip-refused.json")
+
+        // 1. Round-trip forge@1.19.2 -> 1.20.1 -> 1.19.2 via CLI --plan-json emits CYCLE_DETECTED + IDENTICAL_ENDPOINTS and exits 1.
+        val rtExit = assertFailsWith<ProgramResult> {
+            MultiHopCommand().parse(
+                listOf(
+                    "--plan-json",
+                    "--plan-out", rtPlanFile.toString(),
+                    "--src", src1192.toString(),
+                    "--intermediate-root", untouchedInter.toString(),
+                    "--edges", "forge-1.19.2-to-forge-1.20.1,forge-1.20.1-to-forge-1.19.2",
+                    "--experimental"
+                )
+            )
+        }
+        assertEquals(1, rtExit.statusCode)
+        assertEquals(srcBefore, snapshot(src1192))
+        assertFalse(untouchedInter.exists())
+
+        val rtReport = MultiHopComposer.prettyJson.decodeFromString(
+            MultiHopPlanReport.serializer(),
+            rtPlanFile.readText()
+        )
+        assertFalse(rtReport.executable)
+        assertEquals(
+            listOf("forge-1.19.2-to-forge-1.20.1", "forge-1.20.1-to-forge-1.19.2"),
+            rtReport.hops.map { it.edgeId }
+        )
+        assertEquals(
+            listOf("forge-1.19.2-to-forge-1.20.1", "forge-1.20.1-to-forge-1.19.2"),
+            rtReport.requiredSdkLockKeys
+        )
+        val rtCodes = rtReport.refusals.map { it.code }.toSet()
+        assertTrue(MultiHopRefusalCode.CYCLE_DETECTED in rtCodes, "Expected CYCLE_DETECTED in $rtCodes")
+        assertTrue(MultiHopRefusalCode.IDENTICAL_ENDPOINTS in rtCodes, "Expected IDENTICAL_ENDPOINTS in $rtCodes")
+
+        // Reverse round-trip forge@1.20.1 -> 1.19.2 -> 1.20.1 is also refused with CYCLE_DETECTED.
+        val revRtReport = MultiHopComposer.planJson(
+            MultiHopPlanRequest(
+                explicitEdgeIds = listOf("forge-1.20.1-to-forge-1.19.2", "forge-1.19.2-to-forge-1.20.1"),
+                allowExperimental = true
+            )
+        )
+        assertFalse(revRtReport.executable)
+        assertTrue(revRtReport.refusals.any { it.code == MultiHopRefusalCode.CYCLE_DETECTED })
+
+        // 2. Single-hop plan-json refusal -> SINGLE_HOP_ONLY with exit code 1.
+        val singlePlanFile = tempDir.resolve("plans/single-hop.json")
+        val singleExit = assertFailsWith<ProgramResult> {
+            MultiHopCommand().parse(
+                listOf(
+                    "--plan-json",
+                    "--plan-out", singlePlanFile.toString(),
+                    "--from", "forge@1.20.1",
+                    "--to", "neoforge@1.21.1"
+                )
+            )
+        }
+        assertEquals(1, singleExit.statusCode)
+        val singleReport = MultiHopComposer.prettyJson.decodeFromString(
+            MultiHopPlanReport.serializer(),
+            singlePlanFile.readText()
+        )
+        assertFalse(singleReport.executable)
+        assertTrue(singleReport.refusals.any { it.code == MultiHopRefusalCode.SINGLE_HOP_ONLY })
+
+        // 3. Source inspection conflict in --plan-json -> SOURCE_INSPECTION_CONFLICT with exit code 1.
+        val conflictPlanFile = tempDir.resolve("plans/conflict.json")
+        val conflictExit = assertFailsWith<ProgramResult> {
+            MultiHopCommand().parse(
+                listOf(
+                    "--plan-json",
+                    "--plan-out", conflictPlanFile.toString(),
+                    "--src", src1192.toString(),
+                    "--from", "forge@1.20.1",
+                    "--to", "neoforge@26.1.2",
+                    "--experimental"
+                )
+            )
+        }
+        assertEquals(1, conflictExit.statusCode)
+        val conflictReport = MultiHopComposer.prettyJson.decodeFromString(
+            MultiHopPlanReport.serializer(),
+            conflictPlanFile.readText()
+        )
+        assertFalse(conflictReport.executable)
+        assertTrue(conflictReport.refusals.any { it.code == MultiHopRefusalCode.SOURCE_INSPECTION_CONFLICT })
+        assertEquals(srcBefore, snapshot(src1192))
+
+        // 4. Partial & invalid SDK lock entries in --plan-json -> MISSING_SDK_LOCK_ENTRY / UNEXPECTED_SDK_LOCK.
+        val lock1 = createSdkLock("p-partial-1", "forge-1.18.2-to-forge-1.19.2")
+        val partialMap = writeSdkLockMap("p-partial.json", mapOf("forge-1.18.2-to-forge-1.19.2" to lock1))
+        val partialReport = MultiHopComposer.planJson(
+            MultiHopPlanRequest(
+                from = f1182,
+                to = f1201,
+                allowExperimental = true,
+                sdkLockMapFile = partialMap
+            )
+        )
+        assertFalse(partialReport.executable)
+        assertEquals(MultiHopComposer.SDK_STATUS_VERIFIED, partialReport.hops[0].sdkLockStatus)
+        assertEquals(MultiHopComposer.SDK_STATUS_MISSING, partialReport.hops[1].sdkLockStatus)
+        assertTrue(partialReport.refusals.any { it.code == MultiHopRefusalCode.MISSING_SDK_LOCK_ENTRY && it.edgeId == "forge-1.19.2-to-forge-1.20.1" })
+
+        // 5. Synthetic version-skipping edge in --plan-json -> VERSION_SKIP_REJECTED.
+        val base = assertNotNull(MigrationRoutes.get("forge-1.18.2-to-forge-1.19.2"))
+        val skipEdge = base.copy(id = "forge-1.18.2-to-forge-1.20.1-skip", from = "forge@1.18.2", to = "forge@1.20.1", status = RouteStatus.AVAILABLE, aliases = emptyList())
+        val nextEdge = assertNotNull(MigrationRoutes.get("forge-1.20.1-to-neoforge-1.21.1"))
+        val skipRunner = MultiHopRunner(
+            registeredRoutes = listOf(skipEdge, nextEdge),
+            profileLookup = PlatformProfiles::get,
+            rulePackLookup = RulePacks::descriptor,
+            sdkResolver = { _, _ -> null },
+            hopExecutor = { _, _, _ -> error("dry-run only") }
+        )
+        val skipReport = skipRunner.buildPlanReport(
+            MultiHopPlanRequest(from = f1182, to = neo1211, allowExperimental = true)
+        )
+        assertFalse(skipReport.executable)
+        assertTrue(skipReport.refusals.any { it.code == MultiHopRefusalCode.VERSION_SKIP_REJECTED })
     }
 }

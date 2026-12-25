@@ -1,6 +1,7 @@
 package com.modporter.cli
 
 import com.github.ajalt.clikt.core.CliktCommand
+import com.github.ajalt.clikt.core.ProgramResult
 import com.github.ajalt.clikt.core.UsageError
 import com.github.ajalt.clikt.parameters.options.flag
 import com.github.ajalt.clikt.parameters.options.option
@@ -12,7 +13,11 @@ import com.modporter.platforms.PlatformCoordinate
 import com.modporter.platforms.ProjectInspector
 import com.modporter.registry.LegacyRoutes as PipelineRegistry
 import com.modporter.routes.*
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
+import kotlin.io.path.createDirectories
+import kotlin.io.path.writeText
 
 internal fun <T> migrationUsage(block: () -> T): T = try { block() } catch (error: IllegalArgumentException) {
     throw UsageError(error.message ?: "Invalid migration request")
@@ -101,6 +106,14 @@ class MultiHopCommand : CliktCommand(
         "--expected-producer-sha256",
         help = "Require an exact producer JAR SHA-256 when verifying a multi-hop receipt"
     )
+    private val planJson by option(
+        "--plan-json",
+        help = "Emit a dry-run structured modporter.multihop-plan.v1 JSON plan without modifying --src or executing Hop 1"
+    ).flag(default = false)
+    private val planOut by option(
+        "--plan-out",
+        help = "Optional output file to also write the --plan-json document"
+    ).path()
 
     private val src by option("--src", help = "Source mod project directory (never mutated)")
         .path(mustExist = true, canBeFile = false)
@@ -145,9 +158,9 @@ class MultiHopCommand : CliktCommand(
     override fun run() {
         val receiptToVerify = verifyReceipt
         if (receiptToVerify != null) {
-            if (listOfNotNull(src, intermediateRoot, out, from, to, edges, sdkLockMap, portCatalog, receipt, producerJar).isNotEmpty() ||
-                experimental || offline || addToolCredit || !resolveDeps) {
-                throw UsageError("--verify-multihop-receipt cannot be combined with composition execution options.")
+            if (listOfNotNull(src, intermediateRoot, out, from, to, edges, sdkLockMap, portCatalog, receipt, producerJar, planOut).isNotEmpty() ||
+                planJson || experimental || offline || addToolCredit || !resolveDeps) {
+                throw UsageError("--verify-multihop-receipt cannot be combined with composition execution or planning options.")
             }
             val verified = migrationUsage { MultiHopComposer.verifyReceipt(receiptToVerify, expectedProducerSha256) }
             echo("Verified multi-hop receipt: ${verified.receiptPath}")
@@ -158,10 +171,76 @@ class MultiHopCommand : CliktCommand(
         if (expectedProducerSha256 != null) {
             throw UsageError("--expected-producer-sha256 requires --verify-multihop-receipt.")
         }
+        if (planOut != null && !planJson) {
+            throw UsageError("--plan-out requires --plan-json.")
+        }
 
-        val sourcePath = src ?: throw UsageError("--src is required unless using --verify-multihop-receipt.")
-        val hopRoot = intermediateRoot ?: throw UsageError("--intermediate-root is required for multi-hop composition.")
         val explicitEdgeIds = edges?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
+        if (planJson) {
+            if (explicitEdgeIds == null && to == null) {
+                throw UsageError("Specify --to (shortest adjacent chain) or --edges <id1,id2,...> with --plan-json.")
+            }
+            val explicitFrom = from?.takeUnless { it == "auto" }?.let { migrationUsage { PlatformCoordinate.parse(it) } }
+            val explicitTo = to?.let { migrationUsage { PlatformCoordinate.parse(it) } }
+            var resolvedSource: PlatformCoordinate? = explicitFrom
+            var inspectedRoot: Path? = null
+            var inspectedEvidence: List<String> = emptyList()
+            var inspectionError: String? = null
+            val sourcePath = src
+            if (sourcePath != null) {
+                try {
+                    val inspection = ProjectInspector.inspectMigrationSource(sourcePath)
+                    inspectedRoot = inspection.root
+                    inspectedEvidence = inspection.evidence
+                    val expectedFrom = explicitFrom ?: explicitEdgeIds?.firstOrNull()?.let { id ->
+                        MigrationRoutes.all.find { it.id == id }?.source
+                    }
+                    resolvedSource = inspection.resolve(expectedFrom)
+                } catch (error: IllegalArgumentException) {
+                    inspectedRoot = sourcePath.toAbsolutePath().normalize()
+                    inspectionError = error.message ?: "Source inspection failed"
+                }
+            }
+            val planReport = MultiHopComposer.planJson(
+                MultiHopPlanRequest(
+                    from = resolvedSource,
+                    to = explicitTo,
+                    explicitEdgeIds = explicitEdgeIds,
+                    allowExperimental = experimental,
+                    sourceDir = inspectedRoot,
+                    sourceEvidence = inspectedEvidence,
+                    sourceInspectionError = inspectionError,
+                    sdkLockMapFile = sdkLockMap
+                )
+            )
+            val rendered = MultiHopComposer.formatPlanJson(planReport)
+            planOut?.let { target ->
+                val normalizedOut = target.toAbsolutePath().normalize()
+                if (inspectedRoot != null) {
+                    val canonicalSrc = inspectedRoot.toRealPath()
+                    var existing = normalizedOut
+                    while (!Files.exists(existing, LinkOption.NOFOLLOW_LINKS)) {
+                        existing = existing.parent ?: break
+                    }
+                    val resolvedOut = existing.toRealPath().resolve(existing.relativize(normalizedOut))
+                    if (resolvedOut.startsWith(canonicalSrc)) {
+                        throw UsageError("--plan-out must not be inside the source project.")
+                    }
+                }
+                normalizedOut.parent?.createDirectories()
+                normalizedOut.writeText(rendered + "\n")
+            }
+            echo(rendered)
+            if (!planReport.executable) {
+                val summary = planReport.refusals.joinToString("; ") { "${it.code}: ${it.message}" }
+                echo("Multi-hop plan refused (${planReport.refusals.size}): $summary", err = true)
+                throw ProgramResult(1)
+            }
+            return
+        }
+
+        val sourcePath = src ?: throw UsageError("--src is required unless using --verify-multihop-receipt or --plan-json.")
+        val hopRoot = intermediateRoot ?: throw UsageError("--intermediate-root is required for multi-hop composition.")
         if (explicitEdgeIds == null && to == null) {
             throw UsageError("Specify --to (shortest adjacent chain) or --edges <id1,id2,...>.")
         }

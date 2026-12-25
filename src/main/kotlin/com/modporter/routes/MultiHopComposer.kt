@@ -198,6 +198,95 @@ data class MultiHopRecord(
     val status: String
 )
 
+@Serializable
+enum class MultiHopRefusalCode {
+    IDENTICAL_ENDPOINTS,
+    SINGLE_HOP_ONLY,
+    NO_REGISTERED_PATH,
+    UNREGISTERED_EDGE,
+    DISCONTIGUOUS_CHAIN,
+    VERSION_SKIP_REJECTED,
+    CYCLE_DETECTED,
+    PLANNED_EDGE_DISABLED,
+    EXPERIMENTAL_FLAG_REQUIRED,
+    MISSING_SDK_LOCK_MAP,
+    MISSING_SDK_LOCK_ENTRY,
+    INVALID_SDK_LOCK,
+    UNEXPECTED_SDK_LOCK,
+    SOURCE_INSPECTION_CONFLICT
+}
+
+@Serializable
+data class MultiHopPlanRefusal(
+    val code: MultiHopRefusalCode,
+    val message: String,
+    val edgeId: String? = null
+)
+
+@Serializable
+data class MultiHopPlanHop(
+    val hopIndex: Int,
+    val edgeId: String,
+    val from: String,
+    val to: String,
+    val routeStatus: String,
+    val validationProfile: String,
+    val rulePackRevisions: Map<String, Int>,
+    val requiresSdkPair: Boolean,
+    val sdkLockKey: String? = null,
+    val sdkLockStatus: String,
+    val fromLoader: String,
+    val toLoader: String,
+    val crossLoader: Boolean,
+    val fromMappingMode: String,
+    val toMappingMode: String,
+    val mappingChanged: Boolean,
+    val fromJavaRelease: Int,
+    val toJavaRelease: Int,
+    val javaChanged: Boolean
+)
+
+@Serializable
+data class MultiHopTransitionSummary(
+    val hopIndex: Int,
+    val edgeId: String,
+    val from: String,
+    val to: String,
+    val changed: Boolean
+)
+
+@Serializable
+data class MultiHopPlanReport(
+    val schema: String = MultiHopComposer.PLAN_SCHEMA,
+    val dryRun: Boolean = true,
+    val executable: Boolean,
+    val requestedFrom: String? = null,
+    val requestedTo: String? = null,
+    val requestedEdges: List<String>? = null,
+    val resolvedFrom: String? = null,
+    val resolvedTo: String? = null,
+    val allowExperimental: Boolean,
+    val sourceDir: String? = null,
+    val sourceEvidence: List<String> = emptyList(),
+    val hops: List<MultiHopPlanHop>,
+    val requiredSdkLockKeys: List<String>,
+    val loaderTransitions: List<MultiHopTransitionSummary>,
+    val mappingTransitions: List<MultiHopTransitionSummary>,
+    val javaTransitions: List<MultiHopTransitionSummary>,
+    val refusals: List<MultiHopPlanRefusal>
+)
+
+data class MultiHopPlanRequest(
+    val from: PlatformCoordinate? = null,
+    val to: PlatformCoordinate? = null,
+    val explicitEdgeIds: List<String>? = null,
+    val allowExperimental: Boolean = false,
+    val sourceDir: Path? = null,
+    val sourceEvidence: List<String> = emptyList(),
+    val sourceInspectionError: String? = null,
+    val sdkLockMapFile: Path? = null
+)
+
 /** Loads and validates a `--sdk-lock-map <locks.json>` mapping `<route-id> -> <sdk-lock.json>`. */
 object SdkLockMap {
     private val json = Json { ignoreUnknownKeys = false }
@@ -239,10 +328,16 @@ object SdkLockMap {
  */
 object MultiHopComposer {
     const val RECEIPT_SCHEMA = "modporter.multihop-receipt.v1"
+    const val PLAN_SCHEMA = "modporter.multihop-plan.v1"
     const val STATUS_COMPLETED = "COMPLETED"
     const val STATUS_FAILED = "FAILED"
     const val HOP_STATUS_PASSED = "PASSED"
     const val HOP_STATUS_FAILED = "FAILED"
+    const val SDK_STATUS_NOT_REQUIRED = "NOT_REQUIRED"
+    const val SDK_STATUS_VERIFIED = "VERIFIED"
+    const val SDK_STATUS_MISSING = "MISSING"
+    const val SDK_STATUS_INVALID = "INVALID"
+    const val SDK_STATUS_UNEXPECTED = "UNEXPECTED"
 
     private val SHA256_REGEX = Regex("[a-f0-9]{64}")
     private val ZERO_SHA256 = "0".repeat(64)
@@ -278,6 +373,12 @@ object MultiHopComposer {
         target: PlatformCoordinate? = null,
         allowExperimental: Boolean = false
     ): MultiHopPlan = defaultRunner.planExplicit(edgeIds, source, target, allowExperimental)
+
+    fun planJson(request: MultiHopPlanRequest): MultiHopPlanReport =
+        defaultRunner.buildPlanReport(request)
+
+    fun formatPlanJson(report: MultiHopPlanReport): String =
+        prettyJson.encodeToString(MultiHopPlanReport.serializer(), report)
 
     fun execute(request: MultiHopExecutionRequest): MultiHopExecutionResult =
         defaultRunner.execute(request)
@@ -500,6 +601,325 @@ internal class MultiHopRunner(
             "Last edge '${edges.last().id}' ends at ${edges.last().target}, expected $resolvedTarget"
         }
         return MultiHopPlan(resolvedSource, resolvedTarget, edges, allowExperimental)
+    }
+
+    fun buildPlanReport(request: MultiHopPlanRequest): MultiHopPlanReport {
+        val refusals = mutableListOf<MultiHopPlanRefusal>()
+        if (request.sourceInspectionError != null) {
+            refusals += MultiHopPlanRefusal(
+                code = MultiHopRefusalCode.SOURCE_INSPECTION_CONFLICT,
+                message = request.sourceInspectionError
+            )
+        }
+
+        val candidateEdges = mutableListOf<MigrationRoute>()
+        var resolvedFrom: PlatformCoordinate? = request.from
+        var resolvedTo: PlatformCoordinate? = request.to
+
+        if (request.explicitEdgeIds != null) {
+            val cleaned = request.explicitEdgeIds.map { it.trim() }.filter { it.isNotEmpty() }
+            if (cleaned.isEmpty()) {
+                refusals += MultiHopPlanRefusal(
+                    code = MultiHopRefusalCode.NO_REGISTERED_PATH,
+                    message = "Multi-hop explicit edge list must contain at least 2 registered edges"
+                )
+            }
+            for (edgeId in cleaned) {
+                val edge = routesById[edgeId]
+                if (edge == null) {
+                    refusals += MultiHopPlanRefusal(
+                        code = MultiHopRefusalCode.UNREGISTERED_EDGE,
+                        message = "Unregistered migration edge: '$edgeId'",
+                        edgeId = edgeId
+                    )
+                } else {
+                    candidateEdges += edge
+                }
+            }
+            if (cleaned.size == 1 && candidateEdges.size == 1) {
+                refusals += MultiHopPlanRefusal(
+                    code = MultiHopRefusalCode.SINGLE_HOP_ONLY,
+                    message = "Multi-hop composition requires at least 2 edges; use standard single-hop 'modporter port' for ${candidateEdges.single().id}",
+                    edgeId = candidateEdges.single().id
+                )
+            }
+            if (resolvedFrom == null) resolvedFrom = candidateEdges.firstOrNull()?.source
+            if (resolvedTo == null) resolvedTo = candidateEdges.lastOrNull()?.target
+            if (resolvedFrom != null && resolvedTo != null && resolvedFrom == resolvedTo) {
+                refusals += MultiHopPlanRefusal(
+                    code = MultiHopRefusalCode.IDENTICAL_ENDPOINTS,
+                    message = "Source and target are identical: $resolvedFrom"
+                )
+            }
+            if (candidateEdges.isNotEmpty()) {
+                if (resolvedFrom != null && candidateEdges.first().source != resolvedFrom) {
+                    refusals += MultiHopPlanRefusal(
+                        code = MultiHopRefusalCode.DISCONTIGUOUS_CHAIN,
+                        message = "First edge '${candidateEdges.first().id}' starts at ${candidateEdges.first().source}, expected $resolvedFrom",
+                        edgeId = candidateEdges.first().id
+                    )
+                }
+                val visited = linkedSetOf(candidateEdges.first().source)
+                val seenEdges = linkedSetOf<String>()
+                for ((idx, edge) in candidateEdges.withIndex()) {
+                    if (idx > 0 && edge.source != candidateEdges[idx - 1].target) {
+                        refusals += MultiHopPlanRefusal(
+                            code = MultiHopRefusalCode.DISCONTIGUOUS_CHAIN,
+                            message = "Discontiguous multi-hop edge '${edge.id}': expected source ${candidateEdges[idx - 1].target}, got ${edge.source}",
+                            edgeId = edge.id
+                        )
+                    }
+                    if (!MinecraftVersionLadder.isAdjacent(edge.source, edge.target)) {
+                        refusals += MultiHopPlanRefusal(
+                            code = MultiHopRefusalCode.VERSION_SKIP_REJECTED,
+                            message = "Edge '${edge.id}' skips Minecraft versions (${edge.source} -> ${edge.target})",
+                            edgeId = edge.id
+                        )
+                    }
+                    if (edge.status == RouteStatus.PLANNED || edge.rulePacks.isEmpty()) {
+                        refusals += MultiHopPlanRefusal(
+                            code = MultiHopRefusalCode.PLANNED_EDGE_DISABLED,
+                            message = "Disabled/planned edge '${edge.id}' cannot execute in a multi-hop composition",
+                            edgeId = edge.id
+                        )
+                    } else if (edge.status == RouteStatus.EXPERIMENTAL && !request.allowExperimental) {
+                        refusals += MultiHopPlanRefusal(
+                            code = MultiHopRefusalCode.EXPERIMENTAL_FLAG_REQUIRED,
+                            message = "Experimental edge '${edge.id}' (${edge.source} -> ${edge.target}) requires --experimental",
+                            edgeId = edge.id
+                        )
+                    }
+                    val repeatedEdge = !seenEdges.add(edge.id)
+                    val repeatedCoord = !visited.add(edge.target)
+                    if (repeatedEdge || repeatedCoord) {
+                        refusals += MultiHopPlanRefusal(
+                            code = MultiHopRefusalCode.CYCLE_DETECTED,
+                            message = "Cycle detected at edge '${edge.id}' (${edge.source} -> ${edge.target})",
+                            edgeId = edge.id
+                        )
+                    }
+                }
+                if (resolvedTo != null && candidateEdges.last().target != resolvedTo) {
+                    refusals += MultiHopPlanRefusal(
+                        code = MultiHopRefusalCode.DISCONTIGUOUS_CHAIN,
+                        message = "Last edge '${candidateEdges.last().id}' ends at ${candidateEdges.last().target}, expected $resolvedTo",
+                        edgeId = candidateEdges.last().id
+                    )
+                }
+            }
+        } else {
+            val fromCoord = resolvedFrom
+            val toCoord = resolvedTo
+            if (fromCoord == null || toCoord == null) {
+                if (request.sourceInspectionError == null) {
+                    refusals += MultiHopPlanRefusal(
+                        code = MultiHopRefusalCode.SOURCE_INSPECTION_CONFLICT,
+                        message = "Cannot resolve both source and target coordinates for multi-hop plan; supply --from/--src and --to"
+                    )
+                }
+            } else if (fromCoord == toCoord) {
+                refusals += MultiHopPlanRefusal(
+                    code = MultiHopRefusalCode.IDENTICAL_ENDPOINTS,
+                    message = "Source and target are identical: $fromCoord"
+                )
+            } else {
+                fun bfs(predicate: (MigrationRoute) -> Boolean): List<MigrationRoute>? {
+                    val queue = ArrayDeque<Pair<PlatformCoordinate, List<MigrationRoute>>>()
+                    val seen = mutableSetOf(fromCoord)
+                    queue.add(fromCoord to emptyList())
+                    while (queue.isNotEmpty()) {
+                        val (at, path) = queue.removeFirst()
+                        for (edge in registeredRoutes.filter { it.source == at && predicate(it) }) {
+                            val next = path + edge
+                            if (edge.target == toCoord) return next
+                            if (seen.add(edge.target)) queue.add(edge.target to next)
+                        }
+                    }
+                    return null
+                }
+
+                val path = bfs {
+                    it.status == RouteStatus.AVAILABLE &&
+                        it.rulePacks.isNotEmpty() &&
+                        MinecraftVersionLadder.isAdjacent(it.source, it.target)
+                } ?: bfs {
+                    (it.status == RouteStatus.AVAILABLE || it.status == RouteStatus.EXPERIMENTAL) &&
+                        it.rulePacks.isNotEmpty() &&
+                        MinecraftVersionLadder.isAdjacent(it.source, it.target)
+                } ?: bfs {
+                    MinecraftVersionLadder.isAdjacent(it.source, it.target)
+                } ?: bfs { true }
+
+                if (path == null) {
+                    refusals += MultiHopPlanRefusal(
+                        code = MultiHopRefusalCode.NO_REGISTERED_PATH,
+                        message = "No registered multi-hop migration path: $fromCoord -> $toCoord"
+                    )
+                } else {
+                    candidateEdges += path
+                    if (path.size == 1) {
+                        refusals += MultiHopPlanRefusal(
+                            code = MultiHopRefusalCode.SINGLE_HOP_ONLY,
+                            message = "Multi-hop composition requires at least 2 hops; use standard single-hop 'modporter port' for ${path.single().id}",
+                            edgeId = path.single().id
+                        )
+                    }
+                    for (edge in path) {
+                        if (!MinecraftVersionLadder.isAdjacent(edge.source, edge.target)) {
+                            refusals += MultiHopPlanRefusal(
+                                code = MultiHopRefusalCode.VERSION_SKIP_REJECTED,
+                                message = "Edge '${edge.id}' skips Minecraft versions (${edge.source} -> ${edge.target})",
+                                edgeId = edge.id
+                            )
+                        }
+                        if (edge.status == RouteStatus.PLANNED || edge.rulePacks.isEmpty()) {
+                            refusals += MultiHopPlanRefusal(
+                                code = MultiHopRefusalCode.PLANNED_EDGE_DISABLED,
+                                message = "Disabled/planned edge '${edge.id}' cannot execute in a multi-hop composition",
+                                edgeId = edge.id
+                            )
+                        } else if (edge.status == RouteStatus.EXPERIMENTAL && !request.allowExperimental) {
+                            refusals += MultiHopPlanRefusal(
+                                code = MultiHopRefusalCode.EXPERIMENTAL_FLAG_REQUIRED,
+                                message = "Experimental edge '${edge.id}' (${edge.source} -> ${edge.target}) requires --experimental",
+                                edgeId = edge.id
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        val sdkMapLoaded: Map<String, Path>? = if (request.sdkLockMapFile != null) {
+            try {
+                SdkLockMap.load(request.sdkLockMapFile, routesById.keys)
+            } catch (error: IllegalArgumentException) {
+                refusals += MultiHopPlanRefusal(
+                    code = MultiHopRefusalCode.INVALID_SDK_LOCK,
+                    message = error.message ?: "Invalid SDK lock map: ${request.sdkLockMapFile}"
+                )
+                null
+            }
+        } else null
+
+        val requiredSdkLockKeys = candidateEdges
+            .filter { edge -> edge.rulePacks.any { rulePackLookup(it).requiresSdkPair } }
+            .map { it.id }
+
+        if (requiredSdkLockKeys.isNotEmpty() && request.sdkLockMapFile == null) {
+            refusals += MultiHopPlanRefusal(
+                code = MultiHopRefusalCode.MISSING_SDK_LOCK_MAP,
+                message = "Multi-hop plan requires --sdk-lock-map entries for SDK-locked edge(s): ${requiredSdkLockKeys.joinToString()}"
+            )
+        }
+
+        val planHops = candidateEdges.mapIndexed { idx, edge ->
+            val hopNumber = idx + 1
+            val srcProfile = profileLookup(edge.source)
+            val tgtProfile = profileLookup(edge.target)
+            val requiresSdk = edge.rulePacks.any { rulePackLookup(it).requiresSdkPair }
+            val sdkStatus = if (!requiresSdk) {
+                if (sdkMapLoaded != null && edge.id in sdkMapLoaded) {
+                    refusals += MultiHopPlanRefusal(
+                        code = MultiHopRefusalCode.UNEXPECTED_SDK_LOCK,
+                        message = "Edge '${edge.id}' does not consume an SDK lock, but --sdk-lock-map provided one",
+                        edgeId = edge.id
+                    )
+                    MultiHopComposer.SDK_STATUS_UNEXPECTED
+                } else {
+                    MultiHopComposer.SDK_STATUS_NOT_REQUIRED
+                }
+            } else {
+                when {
+                    request.sdkLockMapFile == null -> MultiHopComposer.SDK_STATUS_MISSING
+                    sdkMapLoaded == null -> MultiHopComposer.SDK_STATUS_INVALID
+                    edge.id !in sdkMapLoaded -> {
+                        refusals += MultiHopPlanRefusal(
+                            code = MultiHopRefusalCode.MISSING_SDK_LOCK_ENTRY,
+                            message = "Missing SDK lock entry in --sdk-lock-map for '${edge.id}'",
+                            edgeId = edge.id
+                        )
+                        MultiHopComposer.SDK_STATUS_MISSING
+                    }
+                    else -> {
+                        val lockFile = sdkMapLoaded.getValue(edge.id)
+                        val checkContext = MigrationContext(edge, srcProfile, tgtProfile, emptyList(), allowExperimental = true)
+                        try {
+                            val resolved = sdkResolver(lockFile, checkContext)
+                            if (resolved == null) {
+                                refusals += MultiHopPlanRefusal(
+                                    code = MultiHopRefusalCode.INVALID_SDK_LOCK,
+                                    message = "SDK lock verification returned null for '${edge.id}'",
+                                    edgeId = edge.id
+                                )
+                                MultiHopComposer.SDK_STATUS_INVALID
+                            } else {
+                                MultiHopComposer.SDK_STATUS_VERIFIED
+                            }
+                        } catch (error: IllegalArgumentException) {
+                            refusals += MultiHopPlanRefusal(
+                                code = MultiHopRefusalCode.INVALID_SDK_LOCK,
+                                message = "Invalid SDK lock for '${edge.id}': ${error.message}",
+                                edgeId = edge.id
+                            )
+                            MultiHopComposer.SDK_STATUS_INVALID
+                        }
+                    }
+                }
+            }
+
+            MultiHopPlanHop(
+                hopIndex = hopNumber,
+                edgeId = edge.id,
+                from = edge.from,
+                to = edge.to,
+                routeStatus = edge.status.name,
+                validationProfile = edge.validationProfile,
+                rulePackRevisions = edge.rulePacks.associateWith { rulePackLookup(it).revision },
+                requiresSdkPair = requiresSdk,
+                sdkLockKey = if (requiresSdk) edge.id else null,
+                sdkLockStatus = sdkStatus,
+                fromLoader = edge.source.loader,
+                toLoader = edge.target.loader,
+                crossLoader = edge.source.loader != edge.target.loader,
+                fromMappingMode = srcProfile.mappingMode,
+                toMappingMode = tgtProfile.mappingMode,
+                mappingChanged = srcProfile.mappingMode != tgtProfile.mappingMode,
+                fromJavaRelease = srcProfile.javaRelease,
+                toJavaRelease = tgtProfile.javaRelease,
+                javaChanged = srcProfile.javaRelease != tgtProfile.javaRelease
+            )
+        }
+
+        val loaderTransitions = planHops.map {
+            MultiHopTransitionSummary(it.hopIndex, it.edgeId, it.fromLoader, it.toLoader, it.crossLoader)
+        }
+        val mappingTransitions = planHops.map {
+            MultiHopTransitionSummary(it.hopIndex, it.edgeId, it.fromMappingMode, it.toMappingMode, it.mappingChanged)
+        }
+        val javaTransitions = planHops.map {
+            MultiHopTransitionSummary(it.hopIndex, it.edgeId, it.fromJavaRelease.toString(), it.toJavaRelease.toString(), it.javaChanged)
+        }
+
+        return MultiHopPlanReport(
+            schema = MultiHopComposer.PLAN_SCHEMA,
+            dryRun = true,
+            executable = refusals.isEmpty() && planHops.size >= 2,
+            requestedFrom = request.from?.toString(),
+            requestedTo = request.to?.toString(),
+            requestedEdges = request.explicitEdgeIds,
+            resolvedFrom = resolvedFrom?.toString(),
+            resolvedTo = resolvedTo?.toString(),
+            allowExperimental = request.allowExperimental,
+            sourceDir = request.sourceDir?.toAbsolutePath()?.normalize()?.toString()?.replace('\\', '/'),
+            sourceEvidence = request.sourceEvidence,
+            hops = planHops,
+            requiredSdkLockKeys = requiredSdkLockKeys,
+            loaderTransitions = loaderTransitions,
+            mappingTransitions = mappingTransitions,
+            javaTransitions = javaTransitions,
+            refusals = refusals
+        )
     }
 
     fun execute(request: MultiHopExecutionRequest): MultiHopExecutionResult {
