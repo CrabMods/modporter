@@ -558,6 +558,23 @@ internal class FabricToNeoForge1211MappingPass(
                         if (expr.nameAsString == "register" && expr.arguments.size == 3 && scName == "Registry") {
                             resolveExprAnyType(expr.arguments[2], depth + 1)?.let { return it }
                         }
+                        if (expr.nameAsString == "getOrDefault" && expr.arguments.size == 2) {
+                            resolveExprAnyType(expr.arguments[1], depth + 1)?.let { return it }
+                        }
+                        if (expr.nameAsString == "orElse" && expr.arguments.size == 1) {
+                            resolveExprAnyType(expr.arguments[0], depth + 1)?.let { return it }
+                        }
+                        if (expr.nameAsString == "get" && expr.arguments.size == 1) {
+                            val arg0 = expr.arguments[0]
+                            if (arg0 is FieldAccessExpr) {
+                                val ownerFqn = resolveAnyTypeFromName(arg0.scope.toString())
+                                if (ownerFqn != null) {
+                                    for (yOwner in resolveToYarnOwners(ownerFqn)) {
+                                        tables.yarnFieldGenericFirstArg[yOwner to arg0.nameAsString]?.let { return it }
+                                    }
+                                }
+                            }
+                        }
                         val scType = if (expr.scope.isPresent) {
                             resolveExprAnyType(expr.scope.get(), depth + 1)
                         } else {
@@ -813,7 +830,7 @@ internal class FabricToNeoForge1211MappingPass(
                 val mixinTargets = resolveMixinTargets(td)
                 if (mixinTargets.isEmpty()) continue
 
-                // 5a. Remap string targets in @Mixin(targets = "...")
+                // 5a. Remap string targets in @Mixin(targets = "...") preserving JVM binary '$' for inner/anonymous classes
                 for (ann in td.annotations) {
                     if (ann.nameAsString.substringAfterLast('.') != "Mixin") continue
                     if (ann is NormalAnnotationExpr) {
@@ -821,11 +838,13 @@ internal class FabricToNeoForge1211MappingPass(
                             if (pair.nameAsString == "targets") {
                                 for (lit in pair.value.findAll(StringLiteralExpr::class.java)) {
                                     val raw = lit.value.trim()
-                                    val slash = raw.contains('/')
-                                    val norm = raw.replace('/', '.')
-                                    val mapped = tables.resolveClass(norm)
-                                    if (mapped != null) {
-                                        val replacement = if (slash) mapped.replace('.', '/') else mapped
+                                    val isDesc = raw.startsWith("L") && raw.endsWith(";") && raw.length > 2
+                                    val innerRaw = if (isDesc) raw.substring(1, raw.length - 1) else raw
+                                    val slash = isDesc || innerRaw.contains('/')
+                                    val mappedBinary = tables.resolveBinaryClass(innerRaw)
+                                    if (mappedBinary != null) {
+                                        val formatted = if (slash) mappedBinary else mappedBinary.replace('/', '.')
+                                        val replacement = if (isDesc) "L$formatted;" else formatted
                                         if (replacement != raw) {
                                             val line = lit.begin.map { it.line }.orElse(1)
                                             lit.setString(replacement)
@@ -840,9 +859,10 @@ internal class FabricToNeoForge1211MappingPass(
                     }
                 }
 
-                // 5b. Remap @Shadow fields & methods + internal references inside this mixin class
+                // 5b. Remap @Shadow fields & methods + internal references inside this mixin class (arity-aware for overloaded @Shadow methods!)
                 val renamedShadowFields = linkedMapOf<String, String>()
-                val renamedShadowMethods = linkedMapOf<String, String>()
+                val renamedShadowMethodsByArity = linkedMapOf<Pair<String, Int>, MutableSet<String>>()
+                val unrenamedShadowMethodNames = linkedSetOf<String>()
                 for (member in td.members) {
                     if (member is FieldDeclaration && member.annotations.any { it.nameAsString.substringAfterLast('.') == "Shadow" }) {
                         for (v in member.variables) {
@@ -874,11 +894,13 @@ internal class FabricToNeoForge1211MappingPass(
                         if (mapped.size == 1 && mapped.single() != oldName) {
                             val newName = mapped.single()
                             val line = member.begin.map { it.line }.orElse(1)
-                            renamedShadowMethods[oldName] = newName
+                            renamedShadowMethodsByArity.getOrPut(oldName to member.parameters.size) { linkedSetOf() }.add(newName)
                             member.setName(newName)
                             changes.add(Change(javaFile, line, "Remap @Shadow method '$oldName' -> '$newName'", oldName, newName, Confidence.HIGH, "f2n.1211.mapping.mixin-target-remap"))
                             exec.match("f2n.1211.mapping.mixin-target-remap", javaFile, line).accept()
                             fileModified = true
+                        } else {
+                            unrenamedShadowMethodNames.add(oldName)
                         }
                     } else if (member is MethodDeclaration) {
                         // 5c. @Accessor and @Invoker annotations
@@ -894,11 +916,14 @@ internal class FabricToNeoForge1211MappingPass(
                 }
                 if (renamedShadowFields.isNotEmpty()) {
                     for (ne in td.findAll(NameExpr::class.java)) {
+                        if (ne.findAncestor(TypeDeclaration::class.java).orElse(null) !== td) continue
                         val mapped = renamedShadowFields[ne.nameAsString] ?: continue
+                        if (isShadowedByLocalParamOrVar(ne, ne.nameAsString, td)) continue
                         ne.setName(mapped)
                         fileModified = true
                     }
                     for (fa in td.findAll(FieldAccessExpr::class.java)) {
+                        if (fa.findAncestor(TypeDeclaration::class.java).orElse(null) !== td) continue
                         if (fa.scope.isThisExpr) {
                             val mapped = renamedShadowFields[fa.nameAsString] ?: continue
                             fa.setName(mapped)
@@ -906,18 +931,28 @@ internal class FabricToNeoForge1211MappingPass(
                         }
                     }
                 }
-                if (renamedShadowMethods.isNotEmpty()) {
+                if (renamedShadowMethodsByArity.isNotEmpty()) {
                     for (mc in td.findAll(MethodCallExpr::class.java)) {
+                        if (mc.findAncestor(TypeDeclaration::class.java).orElse(null) !== td) continue
                         if (mc.scope.isEmpty || mc.scope.map { it.isThisExpr }.orElse(false)) {
-                            val mapped = renamedShadowMethods[mc.nameAsString] ?: continue
-                            mc.setName(mapped)
-                            fileModified = true
+                            val cands = renamedShadowMethodsByArity[mc.nameAsString to mc.arguments.size] ?: continue
+                            if (cands.size == 1) {
+                                mc.setName(cands.single())
+                                fileModified = true
+                            }
                         }
                     }
                     for (mr in td.findAll(MethodReferenceExpr::class.java)) {
-                        val mapped = renamedShadowMethods[mr.identifier] ?: continue
-                        mr.setIdentifier(mapped)
-                        fileModified = true
+                        if (mr.findAncestor(TypeDeclaration::class.java).orElse(null) !== td) continue
+                        if (mr.identifier in unrenamedShadowMethodNames) continue
+                        val cands = renamedShadowMethodsByArity.entries
+                            .filter { it.key.first == mr.identifier }
+                            .flatMap { it.value }
+                            .distinct()
+                        if (cands.size == 1) {
+                            mr.setIdentifier(cands.single())
+                            fileModified = true
+                        }
                     }
                 }
 
@@ -1513,6 +1548,26 @@ internal class FabricToNeoForge1211MappingPass(
         return false
     }
 
+    private fun isShadowedByLocalParamOrVar(ne: NameExpr, name: String, stopAt: TypeDeclaration<*>): Boolean {
+        var cur: Node? = ne.parentNode.orElse(null)
+        while (cur != null && cur !== stopAt) {
+            if (cur is CallableDeclaration<*> && cur.parameters.any { it.nameAsString == name }) return true
+            if (cur is LambdaExpr && cur.parameters.any { it.nameAsString == name }) return true
+            if (cur is com.github.javaparser.ast.stmt.CatchClause && cur.parameter.nameAsString == name) return true
+            if (cur is com.github.javaparser.ast.stmt.BlockStmt) {
+                for (stmt in cur.statements) {
+                    if (isInsideAny(ne, setOf(stmt)) || ne === stmt) break
+                    if (stmt.findAll(com.github.javaparser.ast.body.VariableDeclarator::class.java).any { it.nameAsString == name }) {
+                        return true
+                    }
+                }
+            }
+            if (cur is com.github.javaparser.ast.stmt.ForEachStmt && cur.variableDeclarator.nameAsString == name) return true
+            cur = cur.parentNode.orElse(null)
+        }
+        return false
+    }
+
     private fun isShadowedByLocalVariable(ne: NameExpr, name: String): Boolean {
         var cur: Node? = ne.parentNode.orElse(null)
         while (cur != null) {
@@ -1602,74 +1657,161 @@ internal class FabricToNeoForge1211MappingPass(
             if (mixinTargetsSlash.isEmpty()) continue
 
             for (md in td.methods) {
-                val injectAnn = md.annotations.firstOrNull {
-                    it.nameAsString.substringAfterLast('.') == "Inject" && it is NormalAnnotationExpr
+                val injAnn = md.annotations.firstOrNull {
+                    it.nameAsString.substringAfterLast('.') in MIXIN_METHOD_SELECTOR_ANNOTATIONS && it is NormalAnnotationExpr
                 } as? NormalAnnotationExpr ?: continue
+                val annSimple = injAnn.nameAsString.substringAfterLast('.')
 
-                val methodPair = injectAnn.pairs.firstOrNull { it.nameAsString == "method" } ?: continue
+                val methodPair = injAnn.pairs.firstOrNull { it.nameAsString == "method" } ?: continue
                 val methodLits = methodPair.value.findAll(StringLiteralExpr::class.java)
                 if (methodLits.size != 1) continue
                 val methodLit = methodLits.single()
                 val rawSel = methodLit.value.trim()
-                val parenIdx = rawSel.indexOf('(')
-                val closeIdx = rawSel.indexOf(')', parenIdx + 1)
-                if (parenIdx <= 0 || closeIdx <= parenIdx) continue
+                if (rawSel.isEmpty()) continue
 
-                val semiIdx = rawSel.indexOf(';')
-                val prefixOwner = if (semiIdx in 1 until parenIdx) rawSel.substring(0, semiIdx + 1) else ""
-                val mName = if (semiIdx in 1 until parenIdx) rawSel.substring(semiIdx + 1, parenIdx) else rawSel.substring(0, parenIdx)
-                val mDesc = rawSel.substring(parenIdx)
-                val descParamsPrefix = mDesc.substring(0, mDesc.indexOf(')'))
-                val descReturnSuffix = mDesc.substring(mDesc.indexOf(')'))
+                val hasOwnerPrefix = rawSel.startsWith("L") && rawSel.indexOf(';') > 1
+                val semiIdx = if (hasOwnerPrefix) rawSel.indexOf(';') else -1
+                val prefixOwner = if (hasOwnerPrefix) rawSel.substring(0, semiIdx + 1) else ""
+                val memberPart = if (hasOwnerPrefix) rawSel.substring(semiIdx + 1) else rawSel
+                val parenIdx = memberPart.indexOf('(')
+                val closeIdx = if (parenIdx > 0) memberPart.indexOf(')', parenIdx + 1) else -1
 
-                val atPair = injectAnn.pairs.firstOrNull { it.nameAsString == "at" } ?: continue
-                val invokeTargets = mutableListOf<String>()
-                for (atAnn in atPair.value.findAll(NormalAnnotationExpr::class.java)) {
-                    if (atAnn.nameAsString.substringAfterLast('.') != "At") continue
-                    val valLit = (atAnn.pairs.firstOrNull { it.nameAsString == "value" }?.value as? StringLiteralExpr)?.value
-                    if (valLit != "INVOKE") continue
-                    val tgtLit = (atAnn.pairs.firstOrNull { it.nameAsString == "target" }?.value as? StringLiteralExpr)?.value?.trim()
-                    if (!tgtLit.isNullOrEmpty()) invokeTargets.add(tgtLit)
+                val mName: String
+                val mDesc: String?
+                if (parenIdx > 0 && closeIdx > parenIdx) {
+                    mName = memberPart.substring(0, parenIdx)
+                    mDesc = memberPart.substring(parenIdx)
+                } else if (Regex("""^[A-Za-z_][A-Za-z0-9_$]*$""").matches(memberPart)) {
+                    mName = memberPart
+                    mDesc = null
+                } else {
+                    continue
                 }
-                if (invokeTargets.isEmpty()) continue
+
+                val atPair = injAnn.pairs.firstOrNull { it.nameAsString == "at" }
+                val invokeTargets = mutableListOf<String>()
+                if (atPair != null) {
+                    for (atAnn in atPair.value.findAll(NormalAnnotationExpr::class.java)) {
+                        if (atAnn.nameAsString.substringAfterLast('.') != "At") continue
+                        val valLit = (atAnn.pairs.firstOrNull { it.nameAsString == "value" }?.value as? StringLiteralExpr)?.value
+                        if (valLit != "INVOKE") continue
+                        val tgtLit = (atAnn.pairs.firstOrNull { it.nameAsString == "target" }?.value as? StringLiteralExpr)?.value?.trim()
+                        if (!tgtLit.isNullOrEmpty()) invokeTargets.add(tgtLit)
+                    }
+                }
 
                 for (ownerSlash in mixinTargetsSlash) {
                     val invokesByMethod = sdk.getTargetClassMethodInvokes(ownerSlash)
                     if (invokesByMethod.isEmpty()) continue
-                    val origInvokes = invokesByMethod[mName to mDesc] ?: continue
-                    if (invokeTargets.all { it in origInvokes }) continue
 
-                    val matchingOverloads = invokesByMethod.entries.filter { (key, candInvokes) ->
-                        val (candName, candDesc) = key
-                        candName == mName &&
-                            candDesc != mDesc &&
-                            "L$ownerSlash;$candName$candDesc" in origInvokes &&
-                            candDesc.startsWith(descParamsPrefix) &&
-                            candDesc.endsWith(descReturnSuffix) &&
-                            invokeTargets.all { it in candInvokes }
+                    var resolvedOrigDesc: String? = null
+                    var resolvedCandDesc: String? = null
+
+                    if (mDesc != null) {
+                        val origInvokes = invokesByMethod[mName to mDesc] ?: continue
+                        val descParamsPrefix = mDesc.substring(0, mDesc.indexOf(')'))
+                        val descReturnSuffix = mDesc.substring(mDesc.indexOf(')'))
+
+                        if (invokeTargets.isNotEmpty() && !invokeTargets.all { it in origInvokes }) {
+                            val matchingOverloads = invokesByMethod.entries.filter { (key, candInvokes) ->
+                                val (candName, candDesc) = key
+                                candName == mName &&
+                                    candDesc != mDesc &&
+                                    "L$ownerSlash;$candName$candDesc" in origInvokes &&
+                                    candDesc.startsWith(descParamsPrefix) &&
+                                    candDesc.endsWith(descReturnSuffix) &&
+                                    invokeTargets.all { it in candInvokes }
+                            }
+                            if (matchingOverloads.size == 1) {
+                                resolvedOrigDesc = mDesc
+                                resolvedCandDesc = matchingOverloads.single().key.second
+                            }
+                        } else if (origInvokes.size == 1) {
+                            val soleTarget = origInvokes.single()
+                            val matchingOverloads = invokesByMethod.entries.filter { (key, candInvokes) ->
+                                val (candName, candDesc) = key
+                                candName == mName &&
+                                    candDesc != mDesc &&
+                                    soleTarget == "L$ownerSlash;$candName$candDesc" &&
+                                    candDesc.startsWith(descParamsPrefix) &&
+                                    candDesc.endsWith(descReturnSuffix) &&
+                                    (invokeTargets.isEmpty() || invokeTargets.all { it in candInvokes })
+                            }
+                            if (matchingOverloads.size == 1) {
+                                resolvedOrigDesc = mDesc
+                                resolvedCandDesc = matchingOverloads.single().key.second
+                            }
+                        }
+                    } else {
+                        val sameNameEntries = invokesByMethod.entries.filter { it.key.first == mName }
+                        if (sameNameEntries.size >= 2) {
+                            val allDescs = sameNameEntries.map { it.key.second }.toSet()
+                            val delegatorToTarget = linkedMapOf<String, String>()
+                            for ((key, inv) in sameNameEntries) {
+                                if (inv.size != 1) continue
+                                val dDesc = key.second
+                                val closeP = dDesc.indexOf(')')
+                                if (closeP <= 0) continue
+                                val dPrefix = dDesc.substring(0, closeP)
+                                val dRet = dDesc.substring(closeP)
+                                val sole = inv.single()
+                                val expectedPrefix = "L$ownerSlash;$mName"
+                                if (!sole.startsWith(expectedPrefix)) continue
+                                val targetDesc = sole.substring(expectedPrefix.length)
+                                if (targetDesc != dDesc &&
+                                    targetDesc in allDescs &&
+                                    targetDesc.startsWith(dPrefix) &&
+                                    targetDesc.endsWith(dRet)
+                                ) {
+                                    delegatorToTarget[dDesc] = targetDesc
+                                }
+                            }
+                            val realImpls = sameNameEntries.filter { it.key.second !in delegatorToTarget }
+                            if (delegatorToTarget.isNotEmpty() && realImpls.size == 1) {
+                                val (realKey, realInvokes) = realImpls.single()
+                                val realDesc = realKey.second
+                                if (delegatorToTarget.values.all { it == realDesc } &&
+                                    (invokeTargets.isEmpty() || invokeTargets.all { it in realInvokes })
+                                ) {
+                                    resolvedOrigDesc = delegatorToTarget.keys.singleOrNull()
+                                    resolvedCandDesc = realDesc
+                                }
+                            }
+                        }
                     }
-                    if (matchingOverloads.size != 1) continue
 
-                    val candDesc = matchingOverloads.single().key.second
+                    val candDesc = resolvedCandDesc ?: continue
                     val newSel = "$prefixOwner$mName$candDesc"
+                    if (newSel == rawSel) continue
                     val line = methodLit.begin.map { it.line }.orElse(1)
                     methodLit.setString(newSel)
 
-                    val origParams = FabricToNeoForge1211SdkContext.parseMethodDescParams(mDesc)
-                    val candParams = FabricToNeoForge1211SdkContext.parseMethodDescParams(candDesc)
-                    if (candParams.size > origParams.size && origParams.isNotEmpty()) {
-                        val ciIdx = md.parameters.indexOfFirst { p ->
-                            val simple = p.typeAsString.substringAfterLast('.').substringBefore('<')
-                            simple == "CallbackInfo" || simple == "CallbackInfoReturnable"
-                        }
-                        if (ciIdx == origParams.size) {
+                    if (resolvedOrigDesc != null) {
+                        val origParams = FabricToNeoForge1211SdkContext.parseMethodDescParams(resolvedOrigDesc)
+                        val candParams = FabricToNeoForge1211SdkContext.parseMethodDescParams(candDesc)
+                        if (candParams.size > origParams.size && origParams.isNotEmpty()) {
                             val extras = candParams.subList(origParams.size, candParams.size)
-                            for ((offset, extraTypeStr) in extras.withIndex()) {
-                                val parsedType = typeParser.parseType(extraTypeStr).result.orElse(null) ?: continue
-                                md.parameters.add(
-                                    ciIdx + offset,
-                                    com.github.javaparser.ast.body.Parameter(parsedType, "_f2nExtra${origParams.size + offset}")
-                                )
+                            if (annSimple == "Inject") {
+                                val ciIdx = md.parameters.indexOfFirst { p ->
+                                    val simple = p.typeAsString.substringAfterLast('.').substringBefore('<')
+                                    simple == "CallbackInfo" || simple == "CallbackInfoReturnable"
+                                }
+                                if (ciIdx == origParams.size) {
+                                    for ((offset, extraTypeStr) in extras.withIndex()) {
+                                        val parsedType = typeParser.parseType(extraTypeStr).result.orElse(null) ?: continue
+                                        md.parameters.add(
+                                            ciIdx + offset,
+                                            com.github.javaparser.ast.body.Parameter(parsedType, "_f2nExtra${origParams.size + offset}")
+                                        )
+                                    }
+                                }
+                            } else if (annSimple == "ModifyVariable" && md.parameters.size == 1 + origParams.size) {
+                                for ((offset, extraTypeStr) in extras.withIndex()) {
+                                    val parsedType = typeParser.parseType(extraTypeStr).result.orElse(null) ?: continue
+                                    md.parameters.add(
+                                        com.github.javaparser.ast.body.Parameter(parsedType, "_f2nExtra${origParams.size + offset}")
+                                    )
+                                }
                             }
                         }
                     }
@@ -1678,7 +1820,7 @@ internal class FabricToNeoForge1211MappingPass(
                         Change(
                             javaFile,
                             line,
-                            "Bridge Mixin @Inject selector '$rawSel' -> '$newSel' for NeoForge delegating overload on $ownerSlash",
+                            "Bridge Mixin @$annSimple selector '$rawSel' -> '$newSel' for NeoForge delegating overload on $ownerSlash",
                             rawSel,
                             newSel,
                             Confidence.HIGH,
