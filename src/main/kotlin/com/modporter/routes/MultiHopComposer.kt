@@ -34,8 +34,10 @@ import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 
 /**
- * Authoritative Minecraft release step ladder (matches scripts/rules.py MINECRAFT_STEPS).
- * Multi-hop composition may only chain registered adjacent single-hop edges (`|step(from) - step(to)| == 1`).
+ * Authoritative Minecraft release step ladder (extends scripts/rules.py MINECRAFT_STEPS with 26.2).
+ * Multi-hop composition may only chain registered single-hop edges that either step across adjacent
+ * Minecraft releases (`|step(from) - step(to)| == 1`) or transition across loaders on the same
+ * registered Minecraft release (`from.minecraft == to.minecraft && from.loader != to.loader`).
  */
 object MinecraftVersionLadder {
     val STEPS: List<Set<String>> = listOf(
@@ -47,7 +49,8 @@ object MinecraftVersionLadder {
         setOf("1.19.2"),
         setOf("1.20.1"),
         setOf("1.21.1"),
-        setOf("26.1.2")
+        setOf("26.1.2"),
+        setOf("26.2")
     )
 
     private val stepByVersion: Map<String, Int> = buildMap {
@@ -63,6 +66,9 @@ object MinecraftVersionLadder {
     fun isAdjacent(from: PlatformCoordinate, to: PlatformCoordinate): Boolean {
         val start = stepIndex(from.minecraft) ?: return false
         val end = stepIndex(to.minecraft) ?: return false
+        if (start == end) {
+            return from.minecraft == to.minecraft && from.loader != to.loader
+        }
         return kotlin.math.abs(start - end) == 1
     }
 }
