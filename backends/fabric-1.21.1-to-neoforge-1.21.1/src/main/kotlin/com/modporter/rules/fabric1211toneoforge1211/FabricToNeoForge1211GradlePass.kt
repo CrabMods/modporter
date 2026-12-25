@@ -13,12 +13,8 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
-import java.nio.charset.StandardCharsets.UTF_8
-import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.isRegularFile
-import kotlin.io.path.readText
-import kotlin.io.path.writeText
 
 /**
  * Migrates Fabric 1.21.1 Gradle/Loom build files, Mixin configs, and metadata to NeoForge 1.21.1:
@@ -44,15 +40,50 @@ internal class FabricToNeoForge1211GradlePass(
         "f2n.1211.meta.mixin-config-normalize",
         "f2n.1211.gradle.refusal-kotlin-dsl",
         "f2n.1211.gradle.refusal-missing-metadata",
+        "f2n.1211.gradle.refusal-unsupported-metadata",
+        "f2n.1211.gradle.refusal-unsupported-dependency",
     )
 
     companion object {
         const val TARGET_GRADLE_VERSION = "8.14.4"
+        const val TARGET_GRADLE_SHA256 = "f1771298a70f6db5a29daf62378c4e18a17fc33c9ba6b14362e0cdf40610380d"
         const val TARGET_MODDEV_VERSION = "2.0.140"
         const val TARGET_NEOFORGE_VERSION = "21.1.230"
         const val TARGET_JAVA = 21
 
         private val prettyJson = Json { prettyPrint = true }
+
+        private val ALLOWED_FABRIC_DEPENDS = setOf(
+            "fabricloader",
+            "fabric-loader",
+            "fabric",
+            "fabric-api",
+            "fabric-api-base",
+            "minecraft",
+            "java",
+        )
+        private val FABRIC_API_SUBMODULE_ID = Regex("""^fabric-[a-z0-9-]+-v\d+$""")
+        private val ALLOWED_OTHER_ENTRYPOINTS = setOf("modmenu", "fabric-datagen")
+        private val CHECKED_DEP_CONFIGS = setOf(
+            "implementation",
+            "api",
+            "compileOnly",
+            "runtimeOnly",
+            "modImplementation",
+            "modApi",
+            "modCompileOnly",
+            "modRuntimeOnly",
+            "modLocalRuntime",
+            "include",
+        )
+        private val ALLOWED_GRADLE_COORDS = listOf(
+            "com.mojang:minecraft:",
+            "net.fabricmc:yarn:",
+            "net.fabricmc:fabric-loader:",
+            "net.fabricmc.fabric-api:",
+            "com.terraformersmc:modmenu:",
+            "maven.modrinth:modmenu:",
+        )
     }
 
     override fun isApplicable(projectDir: Path): Boolean =
@@ -74,10 +105,26 @@ internal class FabricToNeoForge1211GradlePass(
         val notes = mutableListOf<ReportNote>()
         val exec = RuleExecution()
 
+        fun finish(): PassResult {
+            val result = exec.recordIn(
+                PassResult(
+                    passName = name,
+                    changes = changes,
+                    notes = notes,
+                    registeredRuleIds = registeredRuleIds,
+                )
+            )
+            if (result.refusals.isNotEmpty()) {
+                sdk.recordRefusal()
+            }
+            sdk.flushOrDiscard(write = write, clearModFlag = true)
+            return result
+        }
+
         if (info.hasBuildGradleKts && info.buildGradleText == null) {
             exec.match("f2n.1211.gradle.refusal-kotlin-dsl", root.resolve("build.gradle.kts"), 1)
                 .refuse("NON_LOSSLESS_FEATURE: Kotlin DSL build.gradle.kts is not automatically rewritten for Fabric->NeoForge 1.21.1.")
-            return exec.recordIn(PassResult(name, changes, notes = notes, registeredRuleIds = registeredRuleIds))
+            return finish()
         }
 
         val rawModId = info.metadata?.id?.takeIf { it.isNotBlank() && !it.contains("\${") }
@@ -110,30 +157,84 @@ internal class FabricToNeoForge1211GradlePass(
             exec.match("f2n.1211.gradle.refusal-missing-metadata", metaAnchor, 1)
                 .refuse("NON_LOSSLESS_FEATURE: Missing or unresolved mod license in fabric.mod.json and gradle.properties (mod_license).")
         }
-        if (rawModId == null || modVersion == null || mavenGroup == null || modLicense == null) {
-            return exec.recordIn(PassResult(name, changes, notes = notes, registeredRuleIds = registeredRuleIds))
+
+        // Fail-closed metadata & dependency validation (never silently drop custom entrypoints, JiJ, adapters, or 3rd-party deps!)
+        var hasUnsupportedMetaOrDep = false
+        val metaForCheck = info.metadata
+        if (metaForCheck != null) {
+            if (metaForCheck.languageAdapters.isNotEmpty()) {
+                exec.match("f2n.1211.gradle.refusal-unsupported-metadata", metaAnchor, 1)
+                    .refuse("UNSUPPORTED_LOADER_API: fabric.mod.json declares custom languageAdapters ${metaForCheck.languageAdapters.keys.sorted()}, which have no automated NeoForge loader equivalent.")
+                hasUnsupportedMetaOrDep = true
+            }
+            if (metaForCheck.nonDefaultEntrypointAdapters.isNotEmpty()) {
+                exec.match("f2n.1211.gradle.refusal-unsupported-metadata", metaAnchor, 1)
+                    .refuse("UNSUPPORTED_LOADER_API: fabric.mod.json entrypoints declare custom language adapters ${metaForCheck.nonDefaultEntrypointAdapters.distinct().sorted()}.")
+                hasUnsupportedMetaOrDep = true
+            }
+            if (metaForCheck.jars.isNotEmpty()) {
+                exec.match("f2n.1211.gradle.refusal-unsupported-metadata", metaAnchor, 1)
+                    .refuse("NON_LOSSLESS_FEATURE: fabric.mod.json declares nested Jar-in-Jar entries ${metaForCheck.jars}, which cannot be silently stripped.")
+                hasUnsupportedMetaOrDep = true
+            }
+            val allEntrypoints = metaForCheck.mainEntrypoints +
+                metaForCheck.clientEntrypoints +
+                metaForCheck.serverEntrypoints +
+                metaForCheck.otherEntrypoints.values.flatten()
+            for (ep in allEntrypoints) {
+                if (ep.contains("::")) {
+                    exec.match("f2n.1211.gradle.refusal-unsupported-metadata", metaAnchor, 1)
+                        .refuse("NON_LOSSLESS_FEATURE: fabric.mod.json declares method-reference entrypoint '$ep', which cannot be synthesized into a NeoForge @Mod class.")
+                    hasUnsupportedMetaOrDep = true
+                }
+            }
+            for ((epKey, epVals) in metaForCheck.otherEntrypoints) {
+                if (epVals.isNotEmpty() && epKey !in ALLOWED_OTHER_ENTRYPOINTS) {
+                    exec.match("f2n.1211.gradle.refusal-unsupported-metadata", metaAnchor, 1)
+                        .refuse("UNSUPPORTED_LOADER_API: fabric.mod.json declares unsupported custom entrypoint '$epKey' ($epVals), which cannot be silently dropped.")
+                    hasUnsupportedMetaOrDep = true
+                }
+            }
+            for (depId in metaForCheck.depends.keys) {
+                val allowed = depId in ALLOWED_FABRIC_DEPENDS || FABRIC_API_SUBMODULE_ID.matches(depId)
+                if (!allowed) {
+                    exec.match("f2n.1211.gradle.refusal-unsupported-dependency", metaAnchor, 1)
+                        .refuse("UNSUPPORTED_LOADER_API: fabric.mod.json requires unmapped dependency '$depId', which cannot be silently stripped.")
+                    hasUnsupportedMetaOrDep = true
+                }
+            }
+        }
+        val buildGradleForCheck = info.buildGradleText
+        if (buildGradleForCheck != null) {
+            val buildFileAnchor = root.resolve("build.gradle")
+            for (unmappedDep in findUnmappedGradleDependencies(buildGradleForCheck)) {
+                exec.match("f2n.1211.gradle.refusal-unsupported-dependency", buildFileAnchor, 1)
+                    .refuse("UNSUPPORTED_LOADER_API: build.gradle declares unmapped dependency '$unmappedDep', which cannot be silently stripped.")
+                hasUnsupportedMetaOrDep = true
+            }
+        }
+
+        if (rawModId == null || modVersion == null || mavenGroup == null || modLicense == null || hasUnsupportedMetaOrDep) {
+            return finish()
         }
 
         val modId = FabricToNeoForge1211ProjectLayout.normalizeNeoForgeModId(rawModId)
         val archivesName = info.properties["archives_base_name"]?.takeIf { it.isNotBlank() } ?: modId
 
-        // 1. gradle-wrapper.properties -> Gradle 8.14.4 + normalize gradlew CRLF -> LF
+        // 1. gradle-wrapper.properties -> Gradle 8.14.4 (pinned SHA-256) + normalize gradlew CRLF -> LF
         val gradlewScript = root.resolve("gradlew")
         if (gradlewScript.isRegularFile()) {
-            val rawScript = gradlewScript.readText(UTF_8)
+            val rawScript = sdk.readProjectText(gradlewScript)
             if (rawScript.contains('\r')) {
                 val lfScript = rawScript.replace("\r\n", "\n").replace("\r", "\n")
                 changes.add(Change(gradlewScript, 1, "Normalize gradlew shell script line endings (CRLF -> LF)", "gradlew (CRLF)", "gradlew (LF)", Confidence.HIGH, "f2n.1211.gradle.wrapper"))
                 exec.match("f2n.1211.gradle.wrapper", gradlewScript, 1).accept()
-                if (write) {
-                    gradlewScript.writeText(lfScript, UTF_8)
-                    gradlewScript.toFile().setExecutable(true, false)
-                }
+                sdk.stageWrite(gradlewScript, lfScript, executable = true)
             }
         }
         val wrapperProps = root.resolve("gradle/wrapper/gradle-wrapper.properties")
         if (wrapperProps.isRegularFile()) {
-            val orig = wrapperProps.readText(UTF_8)
+            val orig = sdk.readProjectText(wrapperProps)
             val distRegex = Regex("""(?m)^(distributionUrl\s*=\s*).*$""")
             val updated = if (distRegex.containsMatchIn(orig)) {
                 distRegex.replace(orig) { m ->
@@ -142,13 +243,17 @@ internal class FabricToNeoForge1211GradlePass(
             } else {
                 orig
             }
-            val cleaned = updated.lineSequence()
-                .filterNot { it.trimStart().startsWith("distributionSha256Sum=") }
-                .joinToString("\n") + "\n"
-            if (cleaned != orig) {
-                changes.add(Change(wrapperProps, 1, "Upgrade Gradle wrapper to $TARGET_GRADLE_VERSION for ModDevGradle $TARGET_MODDEV_VERSION", "gradle-wrapper.properties (Fabric)", "gradle-$TARGET_GRADLE_VERSION-bin.zip", Confidence.HIGH, "f2n.1211.gradle.wrapper"))
+            val shaRegex = Regex("""(?m)^(distributionSha256Sum\s*=\s*).*$""")
+            val pinned = if (shaRegex.containsMatchIn(updated)) {
+                shaRegex.replace(updated) { m -> "${m.groupValues[1]}$TARGET_GRADLE_SHA256" }
+                    .trimEnd('\r', '\n') + "\n"
+            } else {
+                updated.trimEnd('\r', '\n') + "\ndistributionSha256Sum=$TARGET_GRADLE_SHA256\n"
+            }
+            if (pinned != orig) {
+                changes.add(Change(wrapperProps, 1, "Upgrade Gradle wrapper to $TARGET_GRADLE_VERSION (pinned SHA-256) for ModDevGradle $TARGET_MODDEV_VERSION", "gradle-wrapper.properties (Fabric)", "gradle-$TARGET_GRADLE_VERSION-bin.zip", Confidence.HIGH, "f2n.1211.gradle.wrapper"))
                 exec.match("f2n.1211.gradle.wrapper", wrapperProps, 1).accept()
-                if (write) wrapperProps.writeText(cleaned, UTF_8)
+                sdk.stageWrite(wrapperProps, pinned)
             }
         }
 
@@ -168,10 +273,10 @@ internal class FabricToNeoForge1211GradlePass(
             }
             rootProject.name = '$archivesName'
         """.trimIndent() + "\n"
-        if (settingsFile.isRegularFile() && settingsFile.readText(UTF_8) != settingsContent) {
+        if (settingsFile.isRegularFile() && sdk.readProjectText(settingsFile) != settingsContent) {
             changes.add(Change(settingsFile, 1, "Rewrite settings.gradle for NeoForged ModDevGradle", "settings.gradle (Fabric)", "settings.gradle (NeoForge)", Confidence.HIGH, "f2n.1211.gradle.settings"))
             exec.match("f2n.1211.gradle.settings", settingsFile, 1).accept()
-            if (write) settingsFile.writeText(settingsContent, UTF_8)
+            sdk.stageWrite(settingsFile, settingsContent)
         }
 
         // 3. gradle.properties -> NeoForge 21.1.230
@@ -186,10 +291,10 @@ internal class FabricToNeoForge1211GradlePass(
             appendLine("mod_group_id=$mavenGroup")
             appendLine("archives_base_name=$archivesName")
         }
-        if (propsFile.isRegularFile() && propsFile.readText(UTF_8) != propsContent) {
+        if (propsFile.isRegularFile() && sdk.readProjectText(propsFile) != propsContent) {
             changes.add(Change(propsFile, 1, "Rewrite gradle.properties for NeoForge $TARGET_NEOFORGE_VERSION", "gradle.properties (Fabric)", "gradle.properties (NeoForge)", Confidence.HIGH, "f2n.1211.gradle.properties"))
             exec.match("f2n.1211.gradle.properties", propsFile, 1).accept()
-            if (write) propsFile.writeText(propsContent, UTF_8)
+            sdk.stageWrite(propsFile, propsContent)
         }
 
         // 4. build.gradle -> ModDevGradle 2.0.140 (preserving extra / split-client sourceDirs)
@@ -269,13 +374,13 @@ internal class FabricToNeoForge1211GradlePass(
         if (buildFile.isRegularFile()) {
             changes.add(Change(buildFile, 1, "Rewrite build.gradle from Fabric Loom to NeoForged ModDevGradle $TARGET_MODDEV_VERSION", "build.gradle (Loom)", "build.gradle (ModDevGradle)", Confidence.HIGH, "f2n.1211.gradle.build-script"))
             exec.match("f2n.1211.gradle.build-script", buildFile, 1).accept()
-            if (write) buildFile.writeText(buildContent, UTF_8)
+            sdk.stageWrite(buildFile, buildContent)
         }
 
         // 5. Normalize Mixin configs (strip refmap, enforce JAVA_21, map client/server environment arrays)
         for (mx in info.mixinDeclarations) {
             val cfgPath = mx.configPath ?: continue
-            val origJson = cfgPath.readText(UTF_8)
+            val origJson = sdk.readProjectText(cfgPath)
             val parsed = runCatching { Json.parseToJsonElement(origJson).jsonObject }.getOrNull() ?: continue
             val updatedMap = parsed.toMutableMap()
             var changed = false
@@ -303,32 +408,184 @@ internal class FabricToNeoForge1211GradlePass(
                 val rendered = prettyJson.encodeToString(JsonObject(updatedMap)) + "\n"
                 changes.add(Change(cfgPath, 1, "Normalize Mixin config '${mx.configName}' for NeoForge 1.21.1 (no refmap, JAVA_21, dist arrays)", mx.configName, "normalized ${mx.configName}", Confidence.HIGH, "f2n.1211.meta.mixin-config-normalize"))
                 exec.match("f2n.1211.meta.mixin-config-normalize", cfgPath, 1).accept()
-                if (write) cfgPath.writeText(rendered, UTF_8)
+                sdk.stageWrite(cfgPath, rendered)
             }
         }
 
-        // 6. Generate META-INF/neoforge.mods.toml from fabric.mod.json
+        // 6. Generate META-INF/neoforge.mods.toml from fabric.mod.json (staged; flushed atomically at end!)
         val meta = info.metadata
         if (meta != null) {
+            val hasSynthesizedOrPresentMod = sdk.hasSynthesizedModAnnotation(root) ||
+                info.allJavaFiles.any { jf ->
+                    Regex("""@(?:net\.neoforged\.fml\.common\.)?Mod\s*\(""").containsMatchIn(sdk.readProjectText(jf))
+                }
             val tomlPath = info.primaryResourceRoot.resolve("META-INF/neoforge.mods.toml")
-            val tomlContent = buildNeoForgeModsToml(meta, modVersion, modLicense, info.mixinDeclarations)
+            val tomlContent = buildNeoForgeModsToml(meta, modVersion, modLicense, info.mixinDeclarations, hasSynthesizedOrPresentMod)
             changes.add(Change(tomlPath, 1, "Generate META-INF/neoforge.mods.toml from fabric.mod.json", "fabric.mod.json", "META-INF/neoforge.mods.toml", Confidence.HIGH, "f2n.1211.meta.neoforge-mods-toml"))
             exec.match("f2n.1211.meta.neoforge-mods-toml", tomlPath, 1).accept()
-            if (write) {
-                Files.createDirectories(tomlPath.parent)
-                tomlPath.writeText(tomlContent, UTF_8)
-                info.fabricModJson?.let { Files.deleteIfExists(it) }
-            }
+            sdk.stageWrite(tomlPath, tomlContent)
+            info.fabricModJson?.let { sdk.stageDelete(it) }
         }
 
-        return exec.recordIn(
-            PassResult(
-                passName = name,
-                changes = changes,
-                notes = notes,
-                registeredRuleIds = registeredRuleIds,
-            )
-        )
+        return finish()
+    }
+
+    private fun stripGroovyComments(text: String): String {
+        val sb = StringBuilder(text.length)
+        var i = 0
+        var inSingle = false
+        var inDouble = false
+        while (i < text.length) {
+            val c = text[i]
+            val next = text.getOrNull(i + 1)
+            when {
+                inSingle -> {
+                    sb.append(c)
+                    if (c == '\\' && next != null) { sb.append(next); i += 2; continue }
+                    if (c == '\'') inSingle = false
+                    i++
+                }
+                inDouble -> {
+                    sb.append(c)
+                    if (c == '\\' && next != null) { sb.append(next); i += 2; continue }
+                    if (c == '"') inDouble = false
+                    i++
+                }
+                c == '/' && next == '/' -> {
+                    while (i < text.length && text[i] != '\n') i++
+                }
+                c == '/' && next == '*' -> {
+                    i += 2
+                    while (i + 1 < text.length && !(text[i] == '*' && text[i + 1] == '/')) i++
+                    if (i + 1 < text.length) i += 2
+                }
+                c == '\'' -> { inSingle = true; sb.append(c); i++ }
+                c == '"' -> { inDouble = true; sb.append(c); i++ }
+                else -> { sb.append(c); i++ }
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun extractBraceBlocks(text: String, keyword: String): List<String> {
+        val blocks = mutableListOf<String>()
+        val headerRegex = Regex("""\b$keyword\s*\{""")
+        var searchStart = 0
+        while (searchStart < text.length) {
+            val match = headerRegex.find(text, searchStart) ?: break
+            val openIdx = match.range.last
+            var depth = 0
+            var i = openIdx
+            var inSingle = false
+            var inDouble = false
+            var closeIdx = -1
+            while (i < text.length) {
+                val c = text[i]
+                val next = text.getOrNull(i + 1)
+                when {
+                    inSingle -> {
+                        if (c == '\\' && next != null) { i += 2; continue }
+                        if (c == '\'') inSingle = false
+                    }
+                    inDouble -> {
+                        if (c == '\\' && next != null) { i += 2; continue }
+                        if (c == '"') inDouble = false
+                    }
+                    c == '\'' -> inSingle = true
+                    c == '"' -> inDouble = true
+                    c == '{' -> depth++
+                    c == '}' -> {
+                        depth--
+                        if (depth == 0) {
+                            closeIdx = i
+                            break
+                        }
+                    }
+                }
+                i++
+            }
+            if (closeIdx > openIdx) {
+                blocks.add(text.substring(openIdx + 1, closeIdx))
+                searchStart = closeIdx + 1
+            } else {
+                break
+            }
+        }
+        return blocks
+    }
+
+    private fun findUnmappedGradleDependencies(buildText: String): List<String> {
+        val cleaned = stripGroovyComments(buildText)
+        val depBlocks = extractBraceBlocks(cleaned, "dependencies")
+        if (depBlocks.isEmpty()) return emptyList()
+        val unmapped = mutableListOf<String>()
+        val stmtRegex = Regex("""^([A-Za-z_][A-Za-z0-9_]*)\s*(?:\(|\s+)(.+)$""")
+        val quotedRegex = Regex("""['"]([^'"]+)['"]""")
+        for (block in depBlocks) {
+            // Strip nested closure bodies inside dependencies { ... } (e.g., exclude blocks) before line scanning
+            val flatLines = mutableListOf<String>()
+            var nestedDepth = 0
+            for (rawLine in block.lineSequence()) {
+                val trimmed = rawLine.trim()
+                if (nestedDepth == 0 && trimmed.isNotEmpty()) {
+                    flatLines.add(trimmed)
+                }
+                var inS = false
+                var inD = false
+                var j = 0
+                while (j < trimmed.length) {
+                    val ch = trimmed[j]
+                    when {
+                        inS -> { if (ch == '\\') j++; else if (ch == '\'') inS = false }
+                        inD -> { if (ch == '\\') j++; else if (ch == '"') inD = false }
+                        ch == '\'' -> inS = true
+                        ch == '"' -> inD = true
+                        ch == '{' -> nestedDepth++
+                        ch == '}' && nestedDepth > 0 -> nestedDepth--
+                    }
+                    j++
+                }
+            }
+            for (line in flatLines) {
+                val m = stmtRegex.find(line) ?: continue
+                val cfg = m.groupValues[1]
+                if (cfg !in CHECKED_DEP_CONFIGS) continue
+                val rawArg = m.groupValues[2].trim()
+                // Ignore any inline trailing closure `{ exclude ... }` when extracting the coordinate string
+                val argExpr = stripUnquotedTrailingClosure(rawArg)
+                if (cfg == "include") {
+                    unmapped.add(line)
+                    continue
+                }
+                if (argExpr.startsWith("fabricApi.module")) continue
+                val quotes = quotedRegex.findAll(argExpr).map { it.groupValues[1].trim() }.toList()
+                val allAllowed = quotes.isNotEmpty() && quotes.all { coord ->
+                    ALLOWED_GRADLE_COORDS.any { prefix -> coord.startsWith(prefix) }
+                }
+                if (!allAllowed) {
+                    unmapped.add(line)
+                }
+            }
+        }
+        return unmapped
+    }
+
+    private fun stripUnquotedTrailingClosure(expr: String): String {
+        var inS = false
+        var inD = false
+        var i = 0
+        while (i < expr.length) {
+            val ch = expr[i]
+            when {
+                inS -> { if (ch == '\\') i++; else if (ch == '\'') inS = false }
+                inD -> { if (ch == '\\') i++; else if (ch == '"') inD = false }
+                ch == '\'' -> inS = true
+                ch == '"' -> inD = true
+                ch == '{' -> return expr.substring(0, i).trim()
+            }
+            i++
+        }
+        return expr
     }
 
     private fun extractBuildGradleStringProperty(
@@ -351,8 +608,10 @@ internal class FabricToNeoForge1211GradlePass(
         resolvedVersion: String,
         resolvedLicense: String,
         mixins: List<FabricToNeoForge1211ProjectLayout.MixinDeclaration>,
+        hasSynthesizedOrPresentMod: Boolean,
     ): String = buildString {
-        val hasCodeEntrypoint = meta.mainEntrypoints.isNotEmpty() ||
+        val hasCodeEntrypoint = hasSynthesizedOrPresentMod ||
+            meta.mainEntrypoints.isNotEmpty() ||
             meta.clientEntrypoints.isNotEmpty() ||
             meta.serverEntrypoints.isNotEmpty() ||
             !meta.otherEntrypoints["modmenu"].isNullOrEmpty()

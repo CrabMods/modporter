@@ -219,6 +219,11 @@ def main(argv: list[str] | None = None) -> int:
     if not args.source:
         _write_smoke_fixture(src_dir, repo_root)
 
+    cli_env = os.environ.copy()
+    existing_jto = cli_env.get("JAVA_TOOL_OPTIONS", "").strip()
+    if "-Duser.language=" not in existing_jto:
+        cli_env["JAVA_TOOL_OPTIONS"] = f"{existing_jto} -Duser.language=en -Duser.country=US".strip()
+
     subprocess.run(
         [
             _java_exe(jdk21_home),
@@ -239,6 +244,7 @@ def main(argv: list[str] | None = None) -> int:
             "--report",
             str(report),
         ],
+        env=cli_env,
         check=True,
     )
 
@@ -270,9 +276,8 @@ def main(argv: list[str] | None = None) -> int:
         "--no-daemon",
         "--max-workers=3",
         "--console=plain",
+        f"-Porg.gradle.java.installations.paths={jdk21_home}",
     ]
-    if not os.environ.get("MODPORTER_GATE_JAVA_21_HOME"):
-        gradle_cmd.append(f"-Porg.gradle.java.installations.paths={jdk21_home}")
     subprocess.run(gradle_cmd, cwd=str(out_dir), env=build_env, check=True)
 
     built_jars = _find_built_jars(out_dir)

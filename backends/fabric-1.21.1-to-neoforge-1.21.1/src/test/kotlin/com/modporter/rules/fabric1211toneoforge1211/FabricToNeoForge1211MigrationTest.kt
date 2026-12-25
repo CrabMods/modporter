@@ -1852,4 +1852,365 @@ class FabricToNeoForge1211MigrationTest {
             "Expected SneakyDataGen with static initializer block to be refused, got: ${badRes.refusals}"
         )
     }
+
+    @Test
+    fun `atomic staged pipeline rolls back all writes and preserves fabric mod json on refusal or analyze`() {
+        val sdkPair = createSyntheticSdkLock(tempDir)
+        val route = com.modporter.routes.MigrationRoutes.get("fabric-1.21.1-to-neoforge-1.21.1")!!
+        val migCtx = com.modporter.routes.MigrationContext(
+            route = route,
+            source = com.modporter.platforms.PlatformProfiles.get(route.source),
+            target = com.modporter.platforms.PlatformProfiles.get(route.target),
+        )
+        val provider = FabricToNeoForge1211RulePackProvider()
+
+        // Case A: analyze() never writes to disk or deletes fabric.mod.json
+        val dryProj = tempDir.resolve("atomic-dry")
+        val origGood = """
+            package com.example.demo;
+            import net.fabricmc.api.ModInitializer;
+            import net.minecraft.util.Identifier;
+            public class DemoMod implements ModInitializer {
+                public static final Identifier ID = Identifier.of("demo", "a");
+                @Override public void onInitialize() {}
+            }
+        """.trimIndent()
+        writeFabricProject(
+            dryProj,
+            fabricModJson = """{"schemaVersion":1,"id":"demo","version":"1.0.0","license":"MIT","entrypoints":{"main":["com.example.demo.DemoMod"]}}""",
+            javaFiles = mapOf("com/example/demo/DemoMod.java" to origGood),
+        )
+        val dryPasses = provider.create(migCtx, com.modporter.registry.PipelineOptions(sdkPair = sdkPair))
+        val dryResults = dryPasses.map { it.analyze(dryProj) }
+        assertTrue(dryResults.all { it.refusals.isEmpty() }, "Unexpected dry-run refusals: $dryResults")
+        assertEquals(origGood, dryProj.resolve("src/main/java/com/example/demo/DemoMod.java").readText(UTF_8))
+        assertTrue(dryProj.resolve("src/main/resources/fabric.mod.json").exists())
+        assertFalse(dryProj.resolve("src/main/resources/META-INF/neoforge.mods.toml").exists())
+
+        // Case B: refusal in Pass 2 (ApiPass) rolls back Pass 1 (MappingPass) edits and keeps fabric.mod.json
+        val apiFailProj = tempDir.resolve("atomic-api-refusal")
+        writeFabricProject(
+            apiFailProj,
+            fabricModJson = """{"schemaVersion":1,"id":"demo","version":"1.0.0","license":"MIT","entrypoints":{"main":["com.example.demo.DemoMod"]}}""",
+            javaFiles = mapOf(
+                "com/example/demo/DemoMod.java" to origGood,
+                "com/example/demo/Bad.java" to """
+                    package com.example.demo;
+                    import net.fabricmc.fabric.api.renderer.v1.Renderer;
+                    public class Bad { Renderer r; }
+                """.trimIndent(),
+            ),
+        )
+        val apiFailPasses = provider.create(migCtx, com.modporter.registry.PipelineOptions(sdkPair = sdkPair))
+        val apiFailResults = apiFailPasses.map { it.apply(apiFailProj) }
+        assertTrue(apiFailResults[1].refusals.isNotEmpty(), "Expected ApiPass refusal")
+        assertEquals(origGood, apiFailProj.resolve("src/main/java/com/example/demo/DemoMod.java").readText(UTF_8))
+        assertTrue(apiFailProj.resolve("src/main/resources/fabric.mod.json").exists())
+        assertFalse(apiFailProj.resolve("src/main/resources/META-INF/neoforge.mods.toml").exists())
+
+        // Case C: refusal in Pass 3 (GradlePass) rolls back Pass 1 + Pass 2 edits and keeps fabric.mod.json
+        val gradleFailProj = tempDir.resolve("atomic-gradle-refusal")
+        writeFabricProject(
+            gradleFailProj,
+            fabricModJson = """{"schemaVersion":1,"id":"demo","version":"1.0.0","license":"MIT","entrypoints":{"main":["com.example.demo.DemoMod"]},"depends":{"cloth-config":"*"}}""",
+            javaFiles = mapOf("com/example/demo/DemoMod.java" to origGood),
+        )
+        val gradleFailPasses = provider.create(migCtx, com.modporter.registry.PipelineOptions(sdkPair = sdkPair))
+        val gradleFailResults = gradleFailPasses.map { it.apply(gradleFailProj) }
+        assertTrue(gradleFailResults[2].refusals.isNotEmpty(), "Expected GradlePass refusal")
+        assertEquals(origGood, gradleFailProj.resolve("src/main/java/com/example/demo/DemoMod.java").readText(UTF_8))
+        assertTrue(gradleFailProj.resolve("src/main/resources/fabric.mod.json").exists())
+        assertFalse(gradleFailProj.resolve("src/main/resources/META-INF/neoforge.mods.toml").exists())
+
+        // Case D: clean 3-pass apply commits all staged writes and deletes fabric.mod.json
+        val okPasses = provider.create(migCtx, com.modporter.registry.PipelineOptions(sdkPair = sdkPair))
+        val okResults = okPasses.map { it.apply(dryProj) }
+        assertTrue(okResults.all { it.refusals.isEmpty() }, "Unexpected refusals: $okResults")
+        val migrated = dryProj.resolve("src/main/java/com/example/demo/DemoMod.java").readText(UTF_8)
+        assertTrue(migrated.contains("ResourceLocation.fromNamespaceAndPath"), migrated)
+        assertTrue(migrated.contains("@Mod(\"demo\")"), migrated)
+        assertFalse(dryProj.resolve("src/main/resources/fabric.mod.json").exists())
+        assertTrue(dryProj.resolve("src/main/resources/META-INF/neoforge.mods.toml").exists())
+    }
+
+    @Test
+    fun `hardens payload networking for client-only mods context escapes unsupported calls and codec checks`() {
+        val sdkPair = createSyntheticSdkLock(tempDir)
+        val sdk = FabricToNeoForge1211SdkContext(sdkPair)
+
+        // Positive: client-only mod (no main entrypoint) registering S2C payload & client receiver
+        val clientOnlyProj = tempDir.resolve("carbon-client-only-net")
+        writeFabricProject(
+            clientOnlyProj,
+            fabricModJson = """
+                {
+                  "schemaVersion": 1,
+                  "id": "clientnet",
+                  "version": "1.0.0",
+                  "license": "MIT",
+                  "entrypoints": { "client": ["com.example.demo.ClientOnlyNet"] }
+                }
+            """.trimIndent(),
+            javaFiles = mapOf(
+                "com/example/demo/ClientOnlyNet.java" to """
+                    package com.example.demo;
+                    import net.fabricmc.api.ClientModInitializer;
+                    import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+                    import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
+                    public class ClientOnlyNet implements ClientModInitializer {
+                        @Override
+                        public void onInitializeClient() {
+                            PayloadTypeRegistry.playS2C().register(null, null);
+                            ClientPlayNetworking.registerGlobalReceiver(null, (payload, ctx) -> {
+                                var mc = ctx.client();
+                                var pl = ctx.player();
+                            });
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val coRes = FabricToNeoForge1211ApiPass(sdk).apply(clientOnlyProj)
+        assertTrue(coRes.refusals.isEmpty(), "Unexpected client-only networking refusals: ${coRes.refusals}")
+        val coJava = clientOnlyProj.resolve("src/main/java/com/example/demo/ClientOnlyNet.java").readText(UTF_8)
+        assertTrue(coJava.contains("f2nRegisterPayloadS2C"), coJava)
+        assertTrue(coJava.contains("f2nRegisterClientPayloadHandler"), coJava)
+        assertTrue(coJava.contains("RegisterPayloadHandlersEvent"), coJava)
+        assertTrue(coJava.contains("Orphan Fabric C2S payload handler"), coJava)
+        assertTrue(coJava.contains("Orphan Fabric S2C payload handler"), coJava)
+        assertTrue(coJava.contains("Mismatched C2S/S2C StreamCodecs"), coJava)
+        assertFalse(coJava.contains("net.fabricmc."), coJava)
+
+        // Negative: context escapes (helper call, var alias, method ref, ctx.channel()) and unsupported ServerPlayNetworking/ClientPlayNetworking calls
+        val badNetProj = tempDir.resolve("carbon-bad-net-escapes")
+        writeFabricProject(
+            badNetProj,
+            javaFiles = mapOf(
+                "com/example/demo/DemoMod.java" to """
+                    package com.example.demo;
+                    import net.fabricmc.api.ModInitializer;
+                    import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+                    import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+                    public class DemoMod implements ModInitializer {
+                        private static void helper(Object p, Object ctx) {}
+                        @Override
+                        public void onInitialize() {
+                            ServerPlayNetworking.registerGlobalReceiver(null, (p, ctx) -> { helper(p, ctx); });
+                            ServerPlayNetworking.registerGlobalReceiver(null, (p, ctx) -> { var c = ctx; });
+                            ServerPlayNetworking.registerGlobalReceiver(null, (p, ctx) -> { java.util.function.Supplier<?> s = ctx::responseSender; });
+                            ServerPlayNetworking.registerGlobalReceiver(null, (p, ctx) -> { ctx.channel(); });
+                            ServerPlayNetworking.canSend(null, null);
+                            ClientPlayNetworking.unregisterGlobalReceiver(null);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val badRes = FabricToNeoForge1211ApiPass(sdk).apply(badNetProj)
+        val netRefusals = badRes.refusals.filter { it.ruleId == "f2n.1211.api.refusal-payload-networking" }
+        assertTrue(netRefusals.size >= 6, "Expected >= 6 payload-networking refusals, got (${netRefusals.size}): $netRefusals")
+    }
+
+    @Test
+    fun `prevents lowcodefml when Mod synthesized refuses custom entrypoints adapters jij unmapped deps and pins gradle sha256`() {
+        val sdkPair = createSyntheticSdkLock(tempDir)
+        val sdk = FabricToNeoForge1211SdkContext(sdkPair)
+
+        // Positive: fabric.mod.json omits entrypoints, but Java class implements ModInitializer -> ApiPass adds @Mod, GradlePass MUST emit javafml + pinned SHA-256!
+        val synthModProj = tempDir.resolve("carbon-no-ep-mod")
+        writeFabricProject(
+            synthModProj,
+            fabricModJson = """{"schemaVersion":1,"id":"synthmod","version":"1.0.0","license":"MIT"}""",
+            javaFiles = mapOf(
+                "com/example/demo/ImplicitMain.java" to """
+                    package com.example.demo;
+                    import net.fabricmc.api.ModInitializer;
+                    public class ImplicitMain implements ModInitializer {
+                        @Override public void onInitialize() {}
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val apiRes = FabricToNeoForge1211ApiPass(sdk).apply(synthModProj)
+        assertTrue(apiRes.refusals.isEmpty(), "Unexpected API refusals: ${apiRes.refusals}")
+        val gradRes = FabricToNeoForge1211GradlePass(sdk).apply(synthModProj)
+        assertTrue(gradRes.refusals.isEmpty(), "Unexpected Gradle refusals: ${gradRes.refusals}")
+        val toml = synthModProj.resolve("src/main/resources/META-INF/neoforge.mods.toml").readText(UTF_8)
+        assertTrue(toml.contains("modLoader=\"javafml\""), toml)
+        assertFalse(toml.contains("lowcodefml"), toml)
+        val wrapperProps = synthModProj.resolve("gradle/wrapper/gradle-wrapper.properties").readText(UTF_8)
+        assertTrue(wrapperProps.contains("distributionSha256Sum=${FabricToNeoForge1211GradlePass.TARGET_GRADLE_SHA256}"), wrapperProps)
+
+        // Negative: languageAdapters, jars, method-ref entrypoints, custom otherEntrypoints, unmapped meta.depends, and unmapped build.gradle deps/include
+        val badMetaProj = tempDir.resolve("carbon-bad-meta-deps")
+        writeFabricProject(
+            badMetaProj,
+            fabricModJson = """
+                {
+                  "schemaVersion": 1,
+                  "id": "badmeta",
+                  "version": "1.0.0",
+                  "license": "MIT",
+                  "languageAdapters": { "kotlin": "net.fabricmc.language.kotlin.KotlinAdapter" },
+                  "jars": [{ "file": "META-INF/jars/bundled.jar" }],
+                  "entrypoints": {
+                    "main": ["com.example.demo.DemoMod::init"],
+                    "emi": ["com.example.demo.EmiPlugin"]
+                  },
+                  "depends": {
+                    "fabricloader": ">=0.18.4",
+                    "minecraft": "1.21.1",
+                    "cloth-config": ">=15.0.0"
+                  }
+                }
+            """.trimIndent(),
+            javaFiles = mapOf("com/example/demo/DemoMod.java" to "package com.example.demo; public class DemoMod {}"),
+        )
+        badMetaProj.resolve("build.gradle").writeText(
+            """
+            plugins { id 'net.fabricmc.fabric-loom-remap' version '1.18.2' }
+            dependencies {
+                minecraft "com.mojang:minecraft:${'$'}{project.minecraft_version}"
+                mappings "net.fabricmc:yarn:${'$'}{project.yarn_mappings}:v2"
+                modImplementation "net.fabricmc:fabric-loader:${'$'}{project.loader_version}"
+                implementation "com.example.thirdparty:custom-lib:1.0.0"
+                modApi "me.shedaniel.cloth:cloth-config-fabric:15.0.127"
+                include "com.example.jij:nested-dep:2.0.0"
+            }
+            """.trimIndent() + "\n",
+            UTF_8,
+        )
+        val badGradle = FabricToNeoForge1211GradlePass(sdk).apply(badMetaProj)
+        val metaRefusals = badGradle.refusals.filter { it.ruleId == "f2n.1211.gradle.refusal-unsupported-metadata" }
+        val depRefusals = badGradle.refusals.filter { it.ruleId == "f2n.1211.gradle.refusal-unsupported-dependency" }
+        assertTrue(metaRefusals.size >= 4, "Expected >= 4 unsupported metadata refusals, got: $metaRefusals")
+        assertTrue(depRefusals.size >= 4, "Expected >= 4 unsupported dependency refusals (1 depends + 3 gradle), got: $depRefusals")
+        assertTrue(badMetaProj.resolve("src/main/resources/fabric.mod.json").exists(), "Refusal must not delete fabric.mod.json")
+    }
+
+    @Test
+    fun `enforces fqn residual checks menu screens forms explicit constructors datagen guards fuel single eval and exact callback rule ids`() {
+        val sdkPair = createSyntheticSdkLock(tempDir)
+        val sdk = FabricToNeoForge1211SdkContext(sdkPair)
+
+        // Positive: explicit 0-arg constructor, FQN/static MenuScreens.register, side-effecting FuelRegistry single-eval, and exact callback rule-IDs
+        val okProj = tempDir.resolve("carbon-m8-soundness-ok")
+        writeFabricProject(
+            okProj,
+            javaFiles = mapOf(
+                "com/example/demo/DemoMod.java" to """
+                    package com.example.demo;
+                    import net.fabricmc.api.ModInitializer;
+                    import net.fabricmc.fabric.api.registry.FuelRegistry;
+                    public class DemoMod implements ModInitializer {
+                        private boolean ready;
+                        public DemoMod() { this.ready = true; }
+                        private static Object pickFuel() { return null; }
+                        private static int pickTime() { return 300; }
+                        @Override
+                        public void onInitialize() {
+                            FuelRegistry.INSTANCE.add(pickFuel(), pickTime());
+                        }
+                    }
+                """.trimIndent(),
+                "com/example/demo/DemoClient.java" to """
+                    package com.example.demo;
+                    import net.fabricmc.api.ClientModInitializer;
+                    import static net.minecraft.client.gui.screens.MenuScreens.register;
+                    public class DemoClient implements ClientModInitializer {
+                        public DemoClient() {}
+                        @Override
+                        public void onInitializeClient() {
+                            net.minecraft.client.gui.screens.MenuScreens.register(null, null);
+                            register(null, null);
+                        }
+                    }
+                """.trimIndent(),
+                "com/example/demo/TipCb.java" to """
+                    package com.example.demo;
+                    import net.fabricmc.fabric.api.client.item.v1.ItemTooltipCallback;
+                    public class TipCb implements ItemTooltipCallback {
+                        @Override public void getTooltip(Object a, Object b, Object c, Object d) {}
+                    }
+                """.trimIndent(),
+                "com/example/demo/DeathCb.java" to """
+                    package com.example.demo;
+                    import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
+                    public class DeathCb implements ServerLivingEntityEvents.AfterDeath {
+                        @Override public void afterDeath(Object a, Object b) {}
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val okRes = FabricToNeoForge1211ApiPass(sdk).apply(okProj)
+        assertTrue(okRes.refusals.isEmpty(), "Unexpected refusals: ${okRes.refusals}")
+        val modJava = okProj.resolve("src/main/java/com/example/demo/DemoMod.java").readText(UTF_8)
+        assertTrue(modJava.contains("this.onInitialize();"), "Explicit 0-arg constructor must invoke onInitialize():\n$modJava")
+        assertTrue(modJava.contains("final Object _f2nFuel = pickFuel();"), modJava)
+        assertTrue(modJava.contains("final int _f2nBurnTime = pickTime();"), modJava)
+        assertTrue(modJava.contains("if (_f2nBurnTime < 0)") && modJava.contains("IllegalArgumentException"), modJava)
+        val clientJava = okProj.resolve("src/main/java/com/example/demo/DemoClient.java").readText(UTF_8)
+        assertTrue(clientJava.contains("this.onInitializeClient();"), clientJava)
+        assertEquals(2, Regex("DemoClient\\.f2nRegisterMenuScreen\\(").findAll(clientJava).count(), clientJava)
+        assertTrue(okRes.changes.any { it.file.fileName.toString() == "TipCb.java" && it.ruleId == "f2n.1211.api.item-tooltip-callback" })
+        assertTrue(okRes.changes.any { it.file.fileName.toString() == "DeathCb.java" && it.ruleId == "f2n.1211.api.server-living-entity-events" })
+        assertFalse(okRes.changes.any { it.file.fileName.toString() in setOf("TipCb.java", "DeathCb.java") && it.ruleId == "f2n.1211.api.server-world-events" })
+
+        // Negative: FQN net.fabricmc.* without imports, MenuScreens.register without owner, parameterized-only entrypoint ctor, negative FuelRegistry burn time, custom configureDataGeneration / same-file datagen ref
+        val badProj = tempDir.resolve("carbon-m8-soundness-bad")
+        writeFabricProject(
+            badProj,
+            extraBuildBlock = "fabricApi { configureDataGeneration { outputDirectory = file(\"src/generated/resources\") } }",
+            fabricModJson = """{"schemaVersion":1,"id":"demo","version":"1.0.0","license":"MIT"}""",
+            javaFiles = mapOf(
+                "com/example/demo/FqnBad.java" to """
+                    package com.example.demo;
+                    import net.fabricmc.fabric.api.registry.FuelRegistry;
+                    @net.fabricmc.api.CustomUnsupported
+                    public class FqnBad {
+                        net.fabricmc.fabric.api.renderer.v1.Renderer f;
+                        public void run() {
+                            net.fabricmc.fabric.api.biome.v1.BiomeModifications.addFeature(null);
+                            net.minecraft.client.gui.screens.MenuScreens.register(null, null);
+                            FuelRegistry.INSTANCE.add(null, -10);
+                        }
+                    }
+                """.trimIndent(),
+                "com/example/demo/CustomDg.java" to """
+                    package com.example.demo;
+                    import net.fabricmc.fabric.api.datagen.v1.DataGeneratorEntrypoint;
+                    import net.fabricmc.fabric.api.datagen.v1.FabricDataGenerator;
+                    public class CustomDg implements DataGeneratorEntrypoint {
+                        @Override public void onInitializeDataGenerator(FabricDataGenerator g) {}
+                    }
+                    class SameFileConsumer { Class<?> c = CustomDg.class; }
+                """.trimIndent(),
+            ),
+        )
+        val badRes = FabricToNeoForge1211ApiPass(sdk).apply(badProj)
+        assertTrue(badRes.refusals.any { it.ruleId == "f2n.1211.api.refusal-residual-fabric-import" && it.reason.contains("Renderer") }, "Expected FQN Renderer refusal: ${badRes.refusals}")
+        assertTrue(badRes.refusals.any { it.ruleId == "f2n.1211.api.refusal-residual-fabric-import" && it.reason.contains("BiomeModifications") }, "Expected FQN BiomeModifications refusal: ${badRes.refusals}")
+        assertTrue(badRes.refusals.any { it.ruleId == "f2n.1211.api.refusal-residual-fabric-import" && it.reason.contains("CustomUnsupported") }, "Expected FQN annotation refusal: ${badRes.refusals}")
+        assertTrue(badRes.refusals.any { it.ruleId == "f2n.1211.api.refusal-menu-screens-no-owner" }, "Expected MenuScreens no-owner refusal: ${badRes.refusals}")
+        assertTrue(badRes.refusals.any { it.ruleId == "f2n.1211.api.refusal-fuel-registry" && it.reason.contains("negative") }, "Expected negative fuel refusal: ${badRes.refusals}")
+        assertTrue(badRes.refusals.any { it.ruleId == "f2n.1211.api.refusal-residual-fabric-import" && it.reason.contains("DataGeneratorEntrypoint") }, "Expected CustomDg refusal: ${badRes.refusals}")
+
+        // Negative: parameterized-only entrypoint constructor MUST refuse
+        val badCtorProj = tempDir.resolve("carbon-bad-ctor")
+        writeFabricProject(
+            badCtorProj,
+            javaFiles = mapOf(
+                "com/example/demo/DemoMod.java" to """
+                    package com.example.demo;
+                    import net.fabricmc.api.ModInitializer;
+                    public class DemoMod implements ModInitializer {
+                        public DemoMod(int x) {}
+                        @Override public void onInitialize() {}
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val badCtorRes = FabricToNeoForge1211ApiPass(sdk).apply(badCtorProj)
+        assertTrue(badCtorRes.refusals.any { it.ruleId == "f2n.1211.api.refusal-entrypoint-constructor" }, "Expected bad constructor refusal: ${badCtorRes.refusals}")
+    }
 }

@@ -15,6 +15,7 @@ import java.util.jar.JarFile
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
+import kotlin.io.path.writeText
 
 /**
  * Paired SDK context for Fabric 1.21.1 (Yarn or Official) -> NeoForge 1.21.1 (Mojang).
@@ -22,7 +23,75 @@ import kotlin.io.path.readText
  * and bytecode class hierarchy from the pinned Yarn Minecraft SDK JAR into exact
  * class, method (arity & descriptor aware), field, and Mixin descriptor tables.
  */
-internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
+internal class FabricToNeoForge1211SdkContext(
+    val sdkPair: SdkPair? = null,
+    val stagedPipeline: Boolean = false,
+) {
+    private val stagedWrites = LinkedHashMap<Path, String>()
+    private val stagedExecutables = LinkedHashSet<Path>()
+    private val stagedDeletes = LinkedHashSet<Path>()
+    private var priorRefusal = false
+    private val synthesizedModAnnotationsByRoot = LinkedHashSet<Path>()
+
+    fun readProjectText(path: Path): String {
+        val norm = path.toAbsolutePath().normalize()
+        stagedWrites[norm]?.let { return it }
+        return norm.readText(UTF_8)
+    }
+
+    fun stageWrite(path: Path, content: String, executable: Boolean = false) {
+        val norm = path.toAbsolutePath().normalize()
+        stagedDeletes.remove(norm)
+        stagedWrites[norm] = content
+        if (executable) stagedExecutables.add(norm)
+    }
+
+    fun stageDelete(path: Path) {
+        val norm = path.toAbsolutePath().normalize()
+        stagedWrites.remove(norm)
+        stagedExecutables.remove(norm)
+        stagedDeletes.add(norm)
+    }
+
+    fun recordRefusal() {
+        priorRefusal = true
+    }
+
+    fun hasPriorRefusal(): Boolean = priorRefusal
+
+    fun markSynthesizedModAnnotation(root: Path) {
+        synthesizedModAnnotationsByRoot.add(root.toAbsolutePath().normalize())
+    }
+
+    fun hasSynthesizedModAnnotation(root: Path): Boolean =
+        root.toAbsolutePath().normalize() in synthesizedModAnnotationsByRoot
+
+    /**
+     * Atomically flushes staged writes/deletions strictly when `write && !priorRefusal`.
+     * Always clears staged buffers afterwards so no partial mutations or stale state leak.
+     */
+    fun flushOrDiscard(write: Boolean, clearModFlag: Boolean = true) {
+        try {
+            if (write && !priorRefusal) {
+                for ((target, content) in stagedWrites) {
+                    target.parent?.let { Files.createDirectories(it) }
+                    target.writeText(content, UTF_8)
+                    if (target in stagedExecutables) {
+                        target.toFile().setExecutable(true, false)
+                    }
+                }
+                for (del in stagedDeletes) {
+                    Files.deleteIfExists(del)
+                }
+            }
+        } finally {
+            stagedWrites.clear()
+            stagedExecutables.clear()
+            stagedDeletes.clear()
+            priorRefusal = false
+            if (clearModFlag) synthesizedModAnnotationsByRoot.clear()
+        }
+    }
 
     data class MethodSignature(
         val yarnOwnerDot: String,
