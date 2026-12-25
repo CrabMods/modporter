@@ -8,7 +8,13 @@ net.minecraftforge.eventbus.api.Cancelable	net.minecraftforge.fml.common.eventha
 net.minecraftforge.eventbus.api.Event	net.minecraftforge.fml.common.eventhandler.Event
 net.minecraftforge.eventbus.api.IEventListener	net.minecraftforge.fml.common.eventhandler.IEventListener
 net.minecraftforge.event.TickEvent	net.minecraftforge.fml.common.gameevent.TickEvent
-net.minecraftforge.event.entity.player.PlayerEvent	net.minecraftforge.fml.common.gameevent.PlayerEvent
+net.minecraftforge.event.entity.player.PlayerEvent.PlayerLoggedInEvent	net.minecraftforge.fml.common.gameevent.PlayerEvent.PlayerLoggedInEvent
+net.minecraftforge.event.entity.player.PlayerEvent.PlayerLoggedOutEvent	net.minecraftforge.fml.common.gameevent.PlayerEvent.PlayerLoggedOutEvent
+net.minecraftforge.event.entity.player.PlayerEvent.PlayerRespawnEvent	net.minecraftforge.fml.common.gameevent.PlayerEvent.PlayerRespawnEvent
+net.minecraftforge.event.entity.player.PlayerEvent.PlayerChangedDimensionEvent	net.minecraftforge.fml.common.gameevent.PlayerEvent.PlayerChangedDimensionEvent
+net.minecraftforge.event.entity.player.PlayerEvent.ItemCraftedEvent	net.minecraftforge.fml.common.gameevent.PlayerEvent.ItemCraftedEvent
+net.minecraftforge.event.entity.player.PlayerEvent.ItemSmeltedEvent	net.minecraftforge.fml.common.gameevent.PlayerEvent.ItemSmeltedEvent
+net.minecraftforge.event.entity.player.PlayerEvent.ItemPickupEvent	net.minecraftforge.fml.common.gameevent.PlayerEvent.ItemPickupEvent
 net.minecraftforge.client.event.InputEvent	net.minecraftforge.fml.common.gameevent.InputEvent
 net.minecraftforge.event.entity.player.PlayerXpEvent.PickupXp	net.minecraftforge.event.entity.player.PlayerPickupXpEvent
 net.minecraftforge.registries.ObjectHolder	net.minecraftforge.fml.common.registry.GameRegistry.ObjectHolder

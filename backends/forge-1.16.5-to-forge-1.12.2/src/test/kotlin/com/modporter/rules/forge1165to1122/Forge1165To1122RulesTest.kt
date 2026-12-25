@@ -621,4 +621,213 @@ class Forge1165To1122RulesTest {
         assertTrue(badErrs.any { "accesstransformer.cfg" in it }, badErrs.joinToString("\n"))
         assertTrue(badErrs.any { "conflicting modid" in it }, badErrs.joinToString("\n"))
     }
+
+    @Test
+    fun `fqn wildcard annotations unlowered effecttype itemparticle ownership and atomic disk refusal`() {
+        // 1. FQN static call, FQN constant, FQN annotation, FQN ModLoadingContext, and wildcard-imported unsupported APIs MUST all fail closed
+        val fqnCases = listOf(
+            "FqnGlfwCall.java" to """
+                package org.acme.bad;
+                public class FqnGlfwCall {
+                    void f() { org.lwjgl.glfw.GLFW.glfwSetCursorPos(0L, 0.0, 0.0); }
+                }
+            """.trimIndent(),
+            "FqnGlfwConst.java" to """
+                package org.acme.bad;
+                public class FqnGlfwConst {
+                    int c = org.lwjgl.glfw.GLFW.GLFW_CURSOR;
+                }
+            """.trimIndent(),
+            "FqnMixinAnn.java" to """
+                package org.acme.bad;
+                @org.spongepowered.asm.mixin.Mixin(Object.class)
+                public class FqnMixinAnn {}
+            """.trimIndent(),
+            "FqnModLoadingCtx.java" to """
+                package org.acme.bad;
+                public class FqnModLoadingCtx {
+                    Object f() { return net.minecraftforge.fml.ModLoadingContext.get(); }
+                }
+            """.trimIndent(),
+            "WildcardExtPoint.java" to """
+                package org.acme.bad;
+                import net.minecraftforge.fml.*;
+                public class WildcardExtPoint {
+                    Object f() { return ExtensionPoint.DISPLAYTEST; }
+                }
+            """.trimIndent(),
+            "WildcardRayTrace.java" to """
+                package org.acme.bad;
+                import net.minecraft.util.math.*;
+                public class WildcardRayTrace {
+                    EntityRayTraceResult hit;
+                }
+            """.trimIndent(),
+            "UnloweredEffectType.java" to """
+                package org.acme.bad;
+                import net.minecraft.potion.Effect;
+                import net.minecraft.potion.EffectType;
+                public class UnloweredEffectType extends Effect {
+                    public UnloweredEffectType(EffectType t, int c) { super(t, c); }
+                }
+            """.trimIndent(),
+            "StandaloneItemParticle.java" to """
+                package org.acme.bad;
+                import net.minecraft.item.ItemStack;
+                import net.minecraft.particles.ItemParticleData;
+                import net.minecraft.particles.ParticleTypes;
+                public class StandaloneItemParticle {
+                    Object make(ItemStack s) { return new ItemParticleData(ParticleTypes.ITEM, s); }
+                }
+            """.trimIndent(),
+            "NewUnsupportedApis.java" to """
+                package org.acme.bad;
+                import net.minecraft.client.renderer.RenderType;
+                import net.minecraft.fluid.Fluids;
+                import net.minecraft.item.SpawnEggItem;
+                import net.minecraft.entity.item.PaintingType;
+                import net.minecraftforge.fml.loading.FMLEnvironment;
+                public class NewUnsupportedApis {}
+            """.trimIndent(),
+        )
+        for ((fileName, src) in fqnCases) {
+            val (_, res) = runPipeline(
+                mapOf(
+                    "build.gradle" to baseBuildGradle(),
+                    "src/main/resources/META-INF/mods.toml" to baseModsToml(modId = "badmod"),
+                    "src/main/java/org/acme/bad/$fileName" to src,
+                )
+            )
+            assertTrue(res.totalErrors > 0, "Expected fail-closed refusal for $fileName, got 0 errors")
+        }
+
+        // 2. Native 7-arg addParticle(new ItemParticleData(ParticleTypes.ITEM, stack), ...) preserves stack item ID/damage
+        //    and Framebuffer.bindWrite requires proven Minecraft/Framebuffer ownership
+        val (okDir, okRes) = runPipeline(
+            mapOf(
+                "build.gradle" to baseBuildGradle(),
+                "src/main/resources/META-INF/mods.toml" to baseModsToml(modId = "goodmod"),
+                "src/main/java/org/acme/good/ParticleAndFb.java" to """
+                    package org.acme.good;
+                    import net.minecraft.client.Minecraft;
+                    import net.minecraft.client.shader.Framebuffer;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.particles.ItemParticleData;
+                    import net.minecraft.particles.ParticleTypes;
+                    import net.minecraft.world.World;
+                    public class ParticleAndFb {
+                        public void spawn(World w, ItemStack st, Framebuffer fb, Object other) {
+                            w.addParticle(new ItemParticleData(ParticleTypes.ITEM, st), 1, 2, 3, 0, 0, 0);
+                            Minecraft.getInstance().getMainRenderTarget().bindWrite(true);
+                            fb.bindWrite(false);
+                        }
+                    }
+                    class UnownedTarget {
+                        UnownedTarget getMainRenderTarget() { return this; }
+                        void bindWrite(boolean b) {}
+                        void test() { getMainRenderTarget().bindWrite(true); }
+                    }
+                """.trimIndent(),
+            )
+        )
+        assertEquals(0, okRes.totalErrors, okRes.passResults.flatMap { it.errors }.joinToString("\n"))
+        val pOut = okDir.resolve("src/main/java/org/acme/good/ParticleAndFb.java").readText()
+        assertTrue(
+            "w.spawnParticle(EnumParticleTypes.ITEM_CRACK, 1, 2, 3, 0, 0, 0, net.minecraft.item.Item.getIdFromItem(st.getItem()), st.getItemDamage())" in pOut,
+            pOut,
+        )
+        assertTrue("Minecraft.getMinecraft().getFramebuffer().bindFramebuffer(true);" in pOut, pOut)
+        assertTrue("fb.bindFramebuffer(false);" in pOut, pOut)
+        assertTrue("getMainRenderTarget().bindWrite(true);" in pOut, pOut)
+
+        // 3. Atomic refusal: when ANY file in the Java pass fails, ZERO dead shims are deleted and ZERO other Java files are mutated
+        val goodBefore = """
+            package org.acme.atomic;
+            import net.minecraft.entity.player.PlayerEntity;
+            public class GoodFile {
+                public double x(PlayerEntity p) { return p.getPosX(); }
+            }
+        """.trimIndent()
+        val (atomicDir, atomicRes) = runPipeline(
+            mapOf(
+                "build.gradle" to baseBuildGradle(),
+                "src/main/resources/META-INF/mods.toml" to baseModsToml(modId = "atomicmod"),
+                "src/main/java/org/acme/atomic/ModporterLegacyLoader.java" to "/* Zero-reflection compatibility */\npackage org.acme.atomic;\npublic class ModporterLegacyLoader {}\n",
+                "src/main/java/org/acme/atomic/GoodFile.java" to goodBefore,
+                "src/main/java/org/acme/atomic/BadFile.java" to "package org.acme.atomic;\npublic class BadFile { int x = org.lwjgl.glfw.GLFW.GLFW_CURSOR; }\n",
+            )
+        )
+        assertTrue(atomicRes.totalErrors > 0)
+        assertTrue(atomicDir.resolve("src/main/java/org/acme/atomic/ModporterLegacyLoader.java").exists())
+        assertEquals(goodBefore, atomicDir.resolve("src/main/java/org/acme/atomic/GoodFile.java").readText())
+    }
+
+    @Test
+    fun `lowers forge event bus addListener fml player events entity itemstack text and legacy config`() {
+        val (dir, res) = runPipeline(
+            mapOf(
+                "build.gradle" to baseBuildGradle(),
+                "src/main/resources/META-INF/mods.toml" to baseModsToml(modId = "m3mod", version = "1.2.3"),
+                "src/main/java/org/acme/m3/ModporterLegacyConfiguration.java" to "/* Reflection-free, file-backed compatibility adapter for Forge 1.12.2 Configuration calls. */\npackage org.acme.m3;\npublic class ModporterLegacyConfiguration { public ModporterLegacyConfiguration(java.io.File f) {} }\n",
+                "src/main/java/org/acme/m3/M3Mod.java" to """
+                    package org.acme.m3;
+                    import java.io.File;
+                    import net.minecraft.entity.Entity;
+                    import net.minecraft.entity.player.ServerPlayerEntity;
+                    import net.minecraft.entity.projectile.AbstractArrowEntity;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraftforge.common.MinecraftForge;
+                    import net.minecraftforge.event.entity.player.PlayerEvent.PlayerLoggedInEvent;
+                    import net.minecraftforge.event.entity.player.PlayerEvent.PlayerChangedDimensionEvent;
+                    import net.minecraftforge.fml.common.Mod;
+                    import net.minecraftforge.fml.common.Mod.EventBusSubscriber.Bus;
+                    @Mod("m3mod")
+                    @Mod.EventBusSubscriber(modid = "m3mod", bus = Bus.FORGE)
+                    public class M3Mod {
+                        private final ModporterLegacyConfiguration cfg = new ModporterLegacyConfiguration(new File("a.cfg"));
+                        public M3Mod() {
+                            MinecraftForge.EVENT_BUS.addListener(this::onLogin);
+                            MinecraftForge.EVENT_BUS.addListener(this::onDim);
+                        }
+                        private void onLogin(PlayerLoggedInEvent e) {
+                            ServerPlayerEntity p = (ServerPlayerEntity) e.getPlayer();
+                            p.getPersistentData().putFloat("hp", p.getHealth());
+                            String s = p.getDisplayName().getString();
+                            boolean sneak = p.isSecondaryUseActive();
+                        }
+                        private void onDim(PlayerChangedDimensionEvent e) {
+                            ServerPlayerEntity p = (ServerPlayerEntity) e.getPlayer();
+                            p.setExperienceLevels(p.experienceLevel);
+                        }
+                        public boolean check(AbstractArrowEntity arrow, ItemStack stack) {
+                            Entity shooter = arrow.getShooter();
+                            if (stack.isDamaged() && shooter.isAlive()) {
+                                float r = stack.getXpRepairRatio();
+                                stack.setDamage(stack.getDamage() - (int) r);
+                                return true;
+                            }
+                            return false;
+                        }
+                    }
+                """.trimIndent(),
+            )
+        )
+        assertEquals(0, res.totalErrors, res.passResults.flatMap { it.errors }.joinToString("\n"))
+        assertFalse(dir.resolve("src/main/java/org/acme/m3/ModporterLegacyConfiguration.java").exists())
+        val out = dir.resolve("src/main/java/org/acme/m3/M3Mod.java").readText()
+        assertTrue("MinecraftForge.EVENT_BUS.register(this);" in out, out)
+        assertTrue("@SubscribeEvent\n    public void onLogin(" in out, out)
+        assertTrue("@SubscribeEvent\n    public void onDim(" in out, out)
+        assertTrue("e.player;" in out, out)
+        assertTrue("p.getEntityData().setFloat(" in out, out)
+        assertTrue("p.getDisplayName().getUnformattedText()" in out, out)
+        assertTrue("p.isSneaking()" in out, out)
+        assertTrue("p.addExperienceLevel(0)" in out, out)
+        assertTrue("arrow.shootingEntity;" in out, out)
+        assertTrue("stack.isItemDamaged() && shooter.isEntityAlive()" in out, out)
+        assertTrue("float r = 2.0F;" in out, out)
+        assertTrue("stack.setItemDamage(stack.getItemDamage() - (int) r);" in out, out)
+        assertTrue("net.minecraftforge.common.config.Configuration" in out, out)
+        assertFalse("EventBusSubscriber.Bus" in out, out)
+    }
 }

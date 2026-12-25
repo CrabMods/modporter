@@ -69,6 +69,8 @@ internal class Forge1165To1122ResourcePass : Pass {
 
         val changes = mutableListOf<Change>()
         val errors = mutableListOf<String>()
+        val pendingWrites = mutableListOf<Pair<Path, String>>()
+        val pendingDeletes = mutableListOf<Path>()
 
         // 1. pack.mcmeta pack_format 6 -> 3
         val packMcmeta = resourcesRoot.resolve("pack.mcmeta")
@@ -92,7 +94,7 @@ internal class Forge1165To1122ResourcePass : Pass {
                     }
                 }
                 val after = prettyJson.encodeToString(JsonObject.serializer(), updatedRoot) + "\n"
-                if (apply) Files.writeString(packMcmeta, after, UTF_8)
+                pendingWrites += packMcmeta to after
                 changes += Change(
                     packMcmeta,
                     1,
@@ -134,10 +136,8 @@ internal class Forge1165To1122ResourcePass : Pass {
                             require(!Files.exists(dst, NOFOLLOW_LINKS)) {
                                 "Target legacy lang file already exists: ${project.relativize(dst)}"
                             }
-                            if (apply) {
-                                Files.writeString(dst, after, UTF_8)
-                                Files.delete(file)
-                            }
+                            pendingWrites += dst to after
+                            pendingDeletes.add(file)
                             convertedLangTargets.add(dst.normalize())
                             changes += Change(
                                 dst,
@@ -163,10 +163,7 @@ internal class Forge1165To1122ResourcePass : Pass {
             val enUsLang = resourcesRoot.resolve("assets/$provenModId/lang/en_us.lang").normalize()
             if (enUsLang !in convertedLangTargets && !Files.exists(enUsLang, NOFOLLOW_LINKS)) {
                 val stub = "# Empty Forge 1.12.2 language descriptor (source 1.16.5 mod had no en_us.json)\n"
-                if (apply) {
-                    Files.createDirectories(enUsLang.parent)
-                    Files.writeString(enUsLang, stub, UTF_8)
-                }
+                pendingWrites += enUsLang to stub
                 changes += Change(
                     enUsLang,
                     1,
@@ -206,11 +203,8 @@ internal class Forge1165To1122ResourcePass : Pass {
                                 require(!Files.exists(dst, NOFOLLOW_LINKS)) {
                                     "Target recipe already exists: ${project.relativize(dst)}"
                                 }
-                                if (apply) {
-                                    Files.createDirectories(dst.parent)
-                                    Files.writeString(dst, before, UTF_8)
-                                    Files.delete(file)
-                                }
+                                pendingWrites += dst to before
+                                pendingDeletes.add(file)
                                 changes += Change(
                                     dst,
                                     1,
@@ -228,7 +222,19 @@ internal class Forge1165To1122ResourcePass : Pass {
                         }
                     }
             }
-            if (apply && errors.isEmpty()) {
+        }
+
+        if (errors.isNotEmpty()) return PassResult(name, emptyList(), errors)
+
+        if (apply) {
+            for ((dst, content) in pendingWrites) {
+                dst.parent?.let { Files.createDirectories(it) }
+                Files.writeString(dst, content, UTF_8)
+            }
+            for (src in pendingDeletes) {
+                Files.deleteIfExists(src)
+            }
+            if (dataDir.isDirectory(NOFOLLOW_LINKS)) {
                 pruneEmptyDirs(dataDir)
             }
         }

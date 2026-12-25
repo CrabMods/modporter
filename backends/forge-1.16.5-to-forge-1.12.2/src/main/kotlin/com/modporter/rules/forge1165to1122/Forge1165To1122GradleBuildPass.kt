@@ -127,10 +127,11 @@ internal class Forge1165To1122GradleBuildPass : Pass {
                 throw IllegalArgumentException("MixinGradle build configuration has no verified automatic Forge 1.12.2 backport")
             }
             val atFile = project.resolve("src/main/resources/META-INF/accesstransformer.cfg")
+            var deleteDeadAt = false
             if (atFile.isRegularFile(NOFOLLOW_LINKS)) {
                 if (isDeadForwardBridgeAt(project, atFile)) {
                     val atBefore = atFile.readText(UTF_8)
-                    if (apply) Files.deleteIfExists(atFile)
+                    deleteDeadAt = true
                     changes += Change(
                         atFile,
                         1,
@@ -160,6 +161,11 @@ internal class Forge1165To1122GradleBuildPass : Pass {
             val versionVal = proveProjectVersion(bgClean, props)
             val modId = proveModId(project, bgClean, props)
             val archivesName = proveArchivesName(bgClean, props, modId)
+
+            // All validations succeeded — now safe to apply disk mutations
+            if (apply && deleteDeadAt) {
+                Files.deleteIfExists(atFile)
+            }
 
             // 1. gradle-wrapper.properties -> Gradle 4.9
             val desiredWrapper = renderWrapperProperties()
