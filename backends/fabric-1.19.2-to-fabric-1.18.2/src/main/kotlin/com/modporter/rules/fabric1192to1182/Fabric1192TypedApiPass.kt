@@ -62,10 +62,16 @@ internal class Fabric1192TypedApiPass(
         "fabric.1192.random.mc-to-java",
         "fabric.1192.random.mixin-target",
         "fabric.1192.mixin.private-inner-target",
+        "fabric.1192.mixin.world-renderer-process-world-event",
         "fabric.1192.dimension.record-accessors",
         "fabric.1192.game-options.getter-to-field",
         "fabric.1192.block-arg-parser",
         "fabric.1192.chunk.noise-config-sampler",
+        "fabric.1192.fapi.spawn-restriction",
+        "fabric.1192.entity.has-passenger-predicate",
+        "fabric.1192.math.helper-stream",
+        "fabric.1192.gui.entry-list-render-list",
+        "fabric.1192.gui.screen-clear-and-init",
         "fabric.1192.player.public-key-ctor",
         "fabric.1192.world.mixin-super-ctor",
         "fabric.1192.chat.send-message",
@@ -208,7 +214,6 @@ internal class Fabric1192TypedApiPass(
         private val METHOD_RENAMES = listOf(
             MethodRenameSpec("net.minecraft.entity.Entity", "canHit", 0, "collides"),
             MethodRenameSpec("net.minecraft.entity.Entity", "getHandItems", 0, "getItemsHand"),
-            MethodRenameSpec("net.minecraft.entity.Entity", "hasPassenger", 1, "hasPassengerType"),
             MethodRenameSpec("net.minecraft.entity.Entity", "getDefaultPortalCooldown", 0, "getDefaultNetherPortalCooldown"),
             MethodRenameSpec("net.minecraft.entity.Entity", "hasPortalCooldown", 0, "hasNetherPortalCooldown"),
             MethodRenameSpec("net.minecraft.entity.Entity", "resetPortalCooldown", 0, "resetNetherPortalCooldown"),
@@ -216,12 +221,42 @@ internal class Fabric1192TypedApiPass(
             MethodRenameSpec("net.minecraft.entity.Entity", "tickPortalCooldown", 0, "tickNetherPortalCooldown"),
             MethodRenameSpec("net.minecraft.entity.LivingEntity", "modifyAppliedDamage", 2, "applyEnchantmentsToDamage"),
             MethodRenameSpec("net.minecraft.server.world.ServerWorld", "getStructureTemplateManager", 0, "getStructureManager"),
+            MethodRenameSpec("net.minecraft.server.world.ServerWorld", "shouldTickBlockPos", 1, "shouldTick"),
             MethodRenameSpec("net.minecraft.server.network.ServerPlayerEntity", "sendChunkPacket", 2, "sendInitialChunkPackets"),
             MethodRenameSpec("net.minecraft.server.command.CommandManager", "executeWithPrefix", 2, "execute"),
             MethodRenameSpec("net.minecraft.command.argument.ItemPredicateArgumentType", "getItemStackPredicate", 2, "getItemPredicate", isStatic = true),
             MethodRenameSpec("net.minecraft.tag.TagKey", "codec", 1, "identifierCodec", isStatic = true),
             MethodRenameSpec("net.minecraft.tag.TagKey", "unprefixedCodec", 1, "stringCodec", isStatic = true),
         )
+
+        private const val MATH_HELPER_STREAM_BODY = """
+private static java.util.stream.IntStream __mpMathHelperStream(int seed, int lowerBound, int upperBound, int steps) {
+    if (lowerBound > upperBound) {
+        throw new IllegalArgumentException(String.format(java.util.Locale.ROOT, "upperbound %d expected to be > lowerBound %d", upperBound, lowerBound));
+    }
+    if (steps < 1) {
+        throw new IllegalArgumentException(String.format(java.util.Locale.ROOT, "steps expected to be >= 1, was %d", steps));
+    }
+    if (seed < lowerBound || seed > upperBound) {
+        return java.util.stream.IntStream.empty();
+    }
+    return java.util.stream.IntStream.iterate(seed, i -> {
+        int j = Math.abs(seed - i);
+        return seed - j >= lowerBound || seed + j <= upperBound;
+    }, i -> {
+        boolean bl = i <= seed;
+        int j = Math.abs(seed - i);
+        boolean bl2 = seed + j + steps <= upperBound;
+        if (!bl || !bl2) {
+            int k = seed - j - (bl ? steps : 0);
+            if (k >= lowerBound) {
+                return k;
+            }
+        }
+        return seed + j + steps;
+    });
+}
+"""
 
         /** 1.19.2-only Minecraft & Fabric API types with no lossless 1.18.2 counterpart. */
         private val NON_LOSSLESS_1192_ONLY_TYPES = mapOf(
@@ -241,6 +276,7 @@ internal class Fabric1192TypedApiPass(
             "net.minecraft.world.gen.structure.Structure" to "1.19.2 Structure codec hierarchy does not map losslessly to 1.18.2 StructureFeature.",
             "net.minecraft.world.gen.structure.StructureType" to "1.19.2 StructureType does not map losslessly to 1.18.2 StructureFeature.",
             "net.minecraft.structure.StructureSet" to "1.19.2 StructureSet API changed incompatibly from 1.18.2.",
+            "net.minecraft.world.poi.PointOfInterestTypes" to "1.19.2 PointOfInterestTypes registry class does not exist in 1.18.2 (POI registration changed incompatibly).",
             "net.fabricmc.fabric.api.loot.v2.LootTableEvents" to "Fabric LootTableEvents v2 does not exist in Fabric API 1.18.2; migrate manually to LootTableLoadingCallback v1.",
         )
     }
@@ -1009,6 +1045,71 @@ internal class Fabric1192TypedApiPass(
                     continue
                 }
 
+                // SpawnRestriction.register(entityType, loc, heightmap, pred) -> Fabric API SpawnRestrictionAccessor.callRegister(...)
+                if (mc.nameAsString == "register" && mc.arguments.size == 4 && sc != null &&
+                    resolver.resolveStaticTypeExpr(sc)?.replace('$', '.') == "net.minecraft.entity.SpawnRestriction"
+                ) {
+                    val before = mc.toString()
+                    val accessorScope = typeScopeExpr(mc, "net.fabricmc.fabric.mixin.object.builder.SpawnRestrictionAccessor", sc is FieldAccessExpr)
+                    mc.setScope(accessorScope)
+                    mc.setName("callRegister")
+                    mark("fabric.1192.fapi.spawn-restriction", line, "Backport public 1.19.2 SpawnRestriction.register(...) to Fabric API 1.18.2 SpawnRestrictionAccessor.callRegister(...)", before, mc.toString())
+                    continue
+                }
+
+                // Entity#hasPassenger(Predicate<Entity>) -> Entity#hasPassengerType(Predicate<Entity>) (leave Entity#hasPassenger(Entity) untouched!)
+                if (mc.nameAsString == "hasPassenger" && mc.arguments.size == 1 &&
+                    resolver.isSubtypeOf(scType, "net.minecraft.entity.Entity", sdkIdx)
+                ) {
+                    val arg0 = mc.arguments[0]
+                    val argType = resolver.resolveExprType(arg0, sdkIdx)?.replace('$', '.')
+                    val isPred = arg0 is LambdaExpr || arg0 is MethodReferenceExpr ||
+                        resolver.isSubtypeOf(argType, "java.util.function.Predicate", sdkIdx)
+                    if (isPred) {
+                        val before = mc.toString()
+                        mc.setName("hasPassengerType")
+                        mark("fabric.1192.entity.has-passenger-predicate", line, "Backport Entity#hasPassenger(Predicate) to Entity#hasPassengerType(Predicate)", before, mc.toString())
+                    }
+                    continue
+                }
+
+                // MathHelper.stream(seed, lo, hi[, step]) -> inline exact 1.19.2 bytecode helper __mpMathHelperStream(...)
+                if (mc.nameAsString == "stream" && (mc.arguments.size == 3 || mc.arguments.size == 4) && sc != null &&
+                    resolver.resolveStaticTypeExpr(sc)?.replace('$', '.') == "net.minecraft.util.math.MathHelper" &&
+                    (targetIdx == null || !targetIdx.hasMethod("net.minecraft.util.math.MathHelper", "stream"))
+                ) {
+                    val topCls = cu.types.filterIsInstance<ClassOrInterfaceDeclaration>().firstOrNull()
+                    if (topCls != null) {
+                        val before = mc.toString()
+                        if (topCls.methods.none { it.nameAsString == "__mpMathHelperStream" }) {
+                            topCls.addMember(StaticJavaParser.parseBodyDeclaration(MATH_HELPER_STREAM_BODY.trim()))
+                        }
+                        val callArgs = NodeList<Expression>(mc.arguments[0].clone(), mc.arguments[1].clone(), mc.arguments[2].clone())
+                        if (mc.arguments.size == 4) {
+                            callArgs.add(mc.arguments[3].clone())
+                        } else {
+                            callArgs.add(StaticJavaParser.parseExpression("1"))
+                        }
+                        val helperCall = MethodCallExpr(null, "__mpMathHelperStream", callArgs)
+                        mc.replace(helperCall)
+                        mark("fabric.1192.math.helper-stream", line, "Backport MathHelper.stream(...) to exact 1.19.2 bytecode helper __mpMathHelperStream(...)", before, helperCall.toString())
+                        continue
+                    }
+                }
+
+                // Screen#clearAndInit() -> { clearChildren(); setFocused(null); init(); } (exact 1.19.2 bytecode)
+                if (mc.nameAsString == "clearAndInit" && mc.arguments.isEmpty() && (sc == null || sc is ThisExpr)) {
+                    val parentStmt = mc.parentNode.orElse(null) as? ExpressionStmt
+                    if (parentStmt != null && resolver.isSubtypeOf(scType, "net.minecraft.client.gui.screen.Screen", sdkIdx)) {
+                        val before = parentStmt.toString()
+                        val recv = if (sc is ThisExpr) "this." else ""
+                        val block = StaticJavaParser.parseBlock("{ ${recv}clearChildren(); ${recv}setFocused(null); ${recv}init(); }")
+                        parentStmt.replace(block)
+                        mark("fabric.1192.gui.screen-clear-and-init", line, "Backport Screen#clearAndInit() to exact 1.18.2 sequence clearChildren(); setFocused(null); init();", before, block.toString())
+                        continue
+                    }
+                }
+
                 // Exact 1-to-1 inverse method renames
                 for (spec in METHOD_RENAMES) {
                     if (mc.nameAsString != spec.oldName || mc.arguments.size != spec.arity) continue
@@ -1027,10 +1128,81 @@ internal class Fabric1192TypedApiPass(
             }
 
             // -----------------------------------------------------------------
-            // 7. Override backport: AbstractBlock#onStacksDropped 5-arg -> 4-arg
+            // 7. Override & Mixin handler backports: WorldRenderer#processWorldEvent, AbstractBlock#onStacksDropped 5->4, EntryListWidget#renderList 4->6
             // -----------------------------------------------------------------
             for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                val targetsWorldRenderer = cls.annotations.any { ann ->
+                    val an = ann.nameAsString
+                    if (an != "Mixin" && an != "org.spongepowered.asm.mixin.Mixin") return@any false
+                    val ce = when (ann) {
+                        is SingleMemberAnnotationExpr -> ann.memberValue as? ClassExpr
+                        is NormalAnnotationExpr -> ann.pairs.firstOrNull { it.nameAsString == "value" }?.value as? ClassExpr
+                        else -> null
+                    }
+                    ce != null && resolver.resolveTypeFqn(ce.type)?.replace('$', '.') == "net.minecraft.client.render.WorldRenderer"
+                }
+                if (targetsWorldRenderer &&
+                    (targetIdx == null || targetIdx.hasMethod("net.minecraft.client.render.WorldRenderer", "processWorldEvent", "(Lnet/minecraft/entity/player/PlayerEntity;ILnet/minecraft/util/math/BlockPos;I)V"))
+                ) {
+                    for (md in cls.methods) {
+                        val hookAnn = md.annotations.filterIsInstance<NormalAnnotationExpr>().firstOrNull {
+                            it.nameAsString in setOf("Redirect", "Inject", "org.spongepowered.asm.mixin.injection.Redirect", "org.spongepowered.asm.mixin.injection.Inject")
+                        } ?: continue
+                        val methodPair = hookAnn.pairs.firstOrNull { it.nameAsString == "method" } ?: continue
+                        val methodRaw = extractConstString(methodPair.value) ?: continue
+                        if (methodRaw != "processWorldEvent" && methodRaw != "processWorldEvent(ILnet/minecraft/util/math/BlockPos;I)V") continue
+                        val line = md.begin.map { it.line }.orElse(1)
+                        val isInject = hookAnn.nameAsString.endsWith("Inject")
+                        if (methodRaw == "processWorldEvent(ILnet/minecraft/util/math/BlockPos;I)V") {
+                            methodPair.setValue(StringLiteralExpr("processWorldEvent(Lnet/minecraft/entity/player/PlayerEntity;ILnet/minecraft/util/math/BlockPos;I)V"))
+                        }
+                        val params = md.parameters
+                        val insertIdx: Int? = if (isInject && params.size >= 4) {
+                            val t0 = resolver.resolveTypeFqn(params[0].type)?.replace('$', '.')
+                            val t1 = resolver.resolveTypeFqn(params[1].type)?.replace('$', '.')
+                            val t2 = resolver.resolveTypeFqn(params[2].type)?.replace('$', '.')
+                            if (t0 == "int" && t1 == "net.minecraft.util.math.BlockPos" && t2 == "int") 0 else null
+                        } else if (!isInject && params.size >= 3) {
+                            val n = params.size
+                            val tm3 = resolver.resolveTypeFqn(params[n - 3].type)?.replace('$', '.')
+                            val tm2 = resolver.resolveTypeFqn(params[n - 2].type)?.replace('$', '.')
+                            val tm1 = resolver.resolveTypeFqn(params[n - 1].type)?.replace('$', '.')
+                            val prev = if (n >= 4) resolver.resolveTypeFqn(params[n - 4].type)?.replace('$', '.') else null
+                            if (tm3 == "int" && tm2 == "net.minecraft.util.math.BlockPos" && tm1 == "int" &&
+                                prev != "net.minecraft.entity.player.PlayerEntity"
+                            ) n - 3 else null
+                        } else null
+                        if (insertIdx != null) {
+                            val before = md.declarationAsString
+                            val playerType = classTypeNode(md, "net.minecraft.entity.player.PlayerEntity", false)
+                            params.add(insertIdx, Parameter(playerType, "__mpSourcePlayer"))
+                            mark("fabric.1192.mixin.world-renderer-process-world-event", line, "Insert 1.18.2 PlayerEntity leading parameter into WorldRenderer#processWorldEvent Mixin handler", before, md.declarationAsString)
+                        }
+                    }
+                }
                 val parents = resolver.collectHierarchyFqns(cls, sdkIdx)
+                if ("net.minecraft.client.gui.widget.EntryListWidget" in parents) {
+                    val has4ArgOverride = cls.methods.any { it.nameAsString == "renderList" && it.parameters.size == 4 }
+                    if (has4ArgOverride) {
+                        for (md in cls.methods) {
+                            if (md.nameAsString == "renderList" && md.parameters.size == 4) {
+                                val before = md.declarationAsString
+                                md.parameters.add(1, Parameter(PrimitiveType.intType(), "__mpRowLeft"))
+                                md.parameters.add(2, Parameter(PrimitiveType.intType(), "__mpRowTop"))
+                                mark("fabric.1192.gui.entry-list-render-list", md.begin.map { it.line }.orElse(1), "Backport 4-arg EntryListWidget#renderList override to 1.18.2 6-arg signature", before, md.declarationAsString)
+                            }
+                        }
+                        for (call in cls.findAll(MethodCallExpr::class.java)) {
+                            if (call.nameAsString != "renderList" || call.arguments.size != 4) continue
+                            val csc = call.scope.orElse(null)
+                            if (csc != null && csc !is ThisExpr && csc !is SuperExpr) continue
+                            val before = call.toString()
+                            call.arguments.add(1, StaticJavaParser.parseExpression("this.getRowLeft()"))
+                            call.arguments.add(2, StaticJavaParser.parseExpression("this.top + 4 - (int) this.getScrollAmount()"))
+                            mark("fabric.1192.gui.entry-list-render-list", call.begin.map { it.line }.orElse(1), "Backport 4-arg EntryListWidget#renderList call to 1.18.2 6-arg call", before, call.toString())
+                        }
+                    }
+                }
                 if ("net.minecraft.block.AbstractBlock" in parents || "net.minecraft.block.Block" in parents) {
                     for (md in cls.methods) {
                         if (md.nameAsString == "onStacksDropped" && md.parameters.size == 5) {

@@ -696,4 +696,147 @@ class Fabric1192MigrationTest {
         assertTrue(rSculk.refusals.any { it.ruleId == "fabric.1192.refusal.missing-target-member" && it.reason.contains("Items.SCULK") }, "${rSculk.refusals}")
         assertFalse(rSculk.refusals.any { it.reason.contains("Items.EMERALD") }, "${rSculk.refusals}")
     }
+
+    @Test
+    fun `backports SpawnRestriction register Entity hasPassenger overloads ServerWorld shouldTickBlockPos and PointOfInterestTypes refusal`() {
+        val proj = tempDir.resolve("m3-mob-world-proj")
+        writeSyntheticProject(
+            proj,
+            mapOf(
+                "com/synth/demo/MobAndWorld.java" to """
+                    package com.synth.demo;
+                    import java.util.function.Predicate;
+                    import net.minecraft.entity.Entity;
+                    import net.minecraft.entity.EntityType;
+                    import net.minecraft.entity.SpawnRestriction;
+                    import net.minecraft.entity.mob.MobEntity;
+                    import net.minecraft.server.world.ServerWorld;
+                    import net.minecraft.util.math.BlockPos;
+                    import net.minecraft.world.Heightmap;
+                    public class MobAndWorld {
+                        public void init(EntityType<MobEntity> type) {
+                            SpawnRestriction.register(type, SpawnRestriction.Location.ON_GROUND, Heightmap.Type.MOTION_BLOCKING_NO_LEAVES, MobEntity::canMobSpawn);
+                        }
+                        public boolean check(Entity vehicle, MobEntity rider, Predicate<Entity> pred, ServerWorld world, BlockPos pos) {
+                            return vehicle.hasPassenger(rider) && vehicle.hasPassenger(pred) && vehicle.hasPassenger(e -> e.isAlive()) && world.shouldTickBlockPos(pos);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val ctx = Fabric1192SdkContext(null)
+        val rApi = Fabric1192TypedApiPass(ctx).apply(proj)
+        assertEquals(0, rApi.errorCount, "Unexpected refusals: ${rApi.refusals}")
+        val java = proj.resolve("src/main/java/com/synth/demo/MobAndWorld.java").readText()
+        assertTrue(java.contains("SpawnRestrictionAccessor.callRegister("), java)
+        assertTrue(java.contains("vehicle.hasPassenger(rider)"), java)
+        assertTrue(java.contains("vehicle.hasPassengerType(pred)"), java)
+        assertTrue(java.contains("vehicle.hasPassengerType(e -> e.isAlive())"), java)
+        assertTrue(java.contains("world.shouldTick(pos)"), java)
+
+        val poiProj = tempDir.resolve("poi-refuse-proj")
+        writeSyntheticProject(
+            poiProj,
+            mapOf(
+                "com/synth/demo/PoiUse.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.world.poi.PointOfInterestTypes;
+                    public class PoiUse {
+                        public Object ref = PointOfInterestTypes.class;
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rPoi = Fabric1192TypedApiPass(ctx).analyze(poiProj)
+        assertTrue(rPoi.refusals.any { it.reason.contains("PointOfInterestTypes") && it.reason.contains("[NON_LOSSLESS_FEATURE]") }, "${rPoi.refusals}")
+    }
+
+    @Test
+    fun `backports MathHelper stream Screen clearAndInit and EntryListWidget renderList`() {
+        val proj = tempDir.resolve("m3-gui-math-proj")
+        writeSyntheticProject(
+            proj,
+            mapOf(
+                "com/synth/demo/DemoGuiAndMath.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.gui.screen.Screen;
+                    import net.minecraft.client.gui.widget.EntryListWidget;
+                    import net.minecraft.client.util.math.MatrixStack;
+                    import net.minecraft.util.math.MathHelper;
+                    public class DemoGuiAndMath {
+                        public int[] ys(int seed, int lo, int hi) {
+                            return MathHelper.stream(seed, lo, hi, 64).toArray();
+                        }
+                        public static class MyScreen extends Screen {
+                            public void refresh() {
+                                this.clearAndInit();
+                            }
+                        }
+                        public static class MyList extends EntryListWidget<MyList.Entry> {
+                            @Override
+                            public void render(MatrixStack matrices, int mouseX, int mouseY, float delta) {
+                                renderList(matrices, mouseX, mouseY, delta);
+                            }
+                            @Override
+                            protected void renderList(MatrixStack matrices, int mouseX, int mouseY, float delta) {
+                                super.renderList(matrices, mouseX, mouseY, delta);
+                            }
+                            public static class Entry extends EntryListWidget.Entry<Entry> {}
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val ctx = Fabric1192SdkContext(null)
+        val rApi = Fabric1192TypedApiPass(ctx).apply(proj)
+        assertEquals(0, rApi.errorCount, "Unexpected refusals: ${rApi.refusals}")
+        val java = proj.resolve("src/main/java/com/synth/demo/DemoGuiAndMath.java").readText()
+        assertTrue(java.contains("__mpMathHelperStream(seed, lo, hi, 64).toArray()"), java)
+        assertTrue(java.contains("private static java.util.stream.IntStream __mpMathHelperStream("), java)
+        assertTrue(java.contains("this.clearChildren();"), java)
+        assertTrue(java.contains("this.setFocused(null);"), java)
+        assertTrue(java.contains("this.init();"), java)
+        assertTrue(java.contains("protected void renderList(MatrixStack matrices, int __mpRowLeft, int __mpRowTop, int mouseX, int mouseY, float delta)"), java)
+        assertTrue(java.contains("renderList(matrices, this.getRowLeft(), this.top + 4 - (int) this.getScrollAmount(), mouseX, mouseY, delta);"), java)
+        assertTrue(java.contains("super.renderList(matrices, this.getRowLeft(), this.top + 4 - (int) this.getScrollAmount(), mouseX, mouseY, delta);"), java)
+    }
+
+    @Test
+    fun `backports WorldRenderer processWorldEvent Redirect and Inject Mixin handlers to 1_18_2 4-arg signature`() {
+        val proj = tempDir.resolve("world-renderer-mixin-proj")
+        writeSyntheticProject(
+            proj,
+            mapOf(
+                "com/synth/demo/MyWorldRendererMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.render.WorldRenderer;
+                    import net.minecraft.client.sound.SoundInstance;
+                    import net.minecraft.client.sound.SoundManager;
+                    import net.minecraft.util.math.BlockPos;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.Redirect;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(WorldRenderer.class)
+                    public class MyWorldRendererMixin {
+                        @Redirect(method = "processWorldEvent", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/sound/SoundManager;play(Lnet/minecraft/client/sound/SoundInstance;)V"))
+                        public void onPlay(SoundManager mgr, SoundInstance sound, int eventId, BlockPos pos, int data) {
+                            mgr.play(sound);
+                        }
+                        @Inject(method = "processWorldEvent(ILnet/minecraft/util/math/BlockPos;I)V", at = @At("HEAD"))
+                        private void onEvent(int eventId, BlockPos pos, int data, CallbackInfo ci) {}
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val ctx = Fabric1192SdkContext(null)
+        val rApi = Fabric1192TypedApiPass(ctx).apply(proj)
+        assertEquals(0, rApi.errorCount, "Unexpected refusals: ${rApi.refusals}")
+        val java = proj.resolve("src/main/java/com/synth/demo/MyWorldRendererMixin.java").readText()
+        assertTrue(java.contains("import net.minecraft.entity.player.PlayerEntity;"), java)
+        assertTrue(java.contains("onPlay(SoundManager mgr, SoundInstance sound, PlayerEntity __mpSourcePlayer, int eventId, BlockPos pos, int data)"), java)
+        assertTrue(java.contains("onEvent(PlayerEntity __mpSourcePlayer, int eventId, BlockPos pos, int data, CallbackInfo ci)"), java)
+        assertTrue(java.contains("processWorldEvent(Lnet/minecraft/entity/player/PlayerEntity;ILnet/minecraft/util/math/BlockPos;I)V"), java)
+    }
 }
