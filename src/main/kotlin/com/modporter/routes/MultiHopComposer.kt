@@ -203,6 +203,61 @@ data class MultiHopVerificationResult(
 )
 
 @Serializable
+enum class MultiHopVerificationErrorCode {
+    RECEIPT_NOT_FOUND_OR_SYMLINK,
+    MALFORMED_RECEIPT_JSON,
+    UNSUPPORTED_SCHEMA,
+    INCOMPLETE_OR_FAILED_RECEIPT,
+    PRODUCER_MISMATCH,
+    SDK_LOCK_MISMATCH,
+    PATH_TRAVERSAL_OR_ESCAPE,
+    SYMLINK_REFUSED,
+    MISSING_OR_EMPTY_DIRECTORY,
+    DUPLICATE_OR_FORKED_HOP,
+    BROKEN_CHAIN_LINK,
+    PROVENANCE_CHAIN_INVALID,
+    TAMPERED_INVENTORY,
+    TAMPERED_ARTIFACT,
+    INVALID_ROUTE_OR_LADDER,
+    VERIFICATION_FAILED
+}
+
+@Serializable
+data class MultiHopVerificationDiagnostic(
+    val code: MultiHopVerificationErrorCode,
+    val message: String,
+    val hopIndex: Int? = null,
+    val edgeId: String? = null
+)
+
+@Serializable
+data class MultiHopVerificationReport(
+    val schema: String = MultiHopComposer.VERIFICATION_SCHEMA,
+    val dryRun: Boolean = true,
+    val verified: Boolean,
+    val receiptPath: String,
+    val receiptSchema: String? = null,
+    val from: String? = null,
+    val to: String? = null,
+    val hops: Int = 0,
+    val producerSha256: String? = null,
+    val sourceInventorySha256: String? = null,
+    val finalOutputInventorySha256: String? = null,
+    val finalHopProvenanceSha256: String? = null,
+    val chainReopenChecked: Boolean = false,
+    val expectedSdkLockCount: Int = 0,
+    val diagnostics: List<MultiHopVerificationDiagnostic> = emptyList()
+)
+
+class MultiHopVerificationException(
+    val code: MultiHopVerificationErrorCode,
+    message: String,
+    val hopIndex: Int? = null,
+    val edgeId: String? = null,
+    cause: Throwable? = null
+) : IllegalArgumentException(message, cause)
+
+@Serializable
 data class MultiHopReceipt(
     val schema: String = MultiHopComposer.RECEIPT_SCHEMA,
     val status: String,
@@ -363,9 +418,14 @@ object SdkLockMap {
     private val json = Json { ignoreUnknownKeys = false }
 
     fun load(mapFile: Path, validRouteIds: Set<String>): Map<String, Path> {
+        if (Files.isSymbolicLink(mapFile)) {
+            throw MultiHopVerificationException(
+                MultiHopVerificationErrorCode.SYMLINK_REFUSED,
+                "SDK lock map symlink refused: $mapFile"
+            )
+        }
         require(Files.exists(mapFile, LinkOption.NOFOLLOW_LINKS) &&
-            !Files.isSymbolicLink(mapFile) &&
-            Files.isRegularFile(mapFile)) {
+            Files.isRegularFile(mapFile, LinkOption.NOFOLLOW_LINKS)) {
             "SDK lock map must be an existing regular file: $mapFile"
         }
         val realMap = mapFile.toRealPath()
@@ -382,9 +442,15 @@ object SdkLockMap {
             require(rawPath.isNotBlank()) { "SDK lock map path for route '$routeId' is blank" }
             val parsedPath = Path.of(rawPath)
             val candidate = (if (parsedPath.isAbsolute) parsedPath else baseDir.resolve(parsedPath)).normalize()
+            if (Files.isSymbolicLink(candidate)) {
+                throw MultiHopVerificationException(
+                    MultiHopVerificationErrorCode.SYMLINK_REFUSED,
+                    "SDK lock symlink refused for route '$routeId': $candidate",
+                    edgeId = routeId
+                )
+            }
             require(Files.exists(candidate, LinkOption.NOFOLLOW_LINKS) &&
-                !Files.isSymbolicLink(candidate) &&
-                Files.isRegularFile(candidate)) {
+                Files.isRegularFile(candidate, LinkOption.NOFOLLOW_LINKS)) {
                 "SDK lock file for route '$routeId' does not exist or is not a regular file: $candidate"
             }
             resolved[routeId] = candidate.toRealPath()
@@ -400,6 +466,7 @@ object SdkLockMap {
 object MultiHopComposer {
     const val RECEIPT_SCHEMA = "modporter.multihop-receipt.v1"
     const val PLAN_SCHEMA = "modporter.multihop-plan.v1"
+    const val VERIFICATION_SCHEMA = "modporter.multihop-verification.v1"
     const val STATUS_COMPLETED = "COMPLETED"
     const val STATUS_FAILED = "FAILED"
     const val HOP_STATUS_PASSED = "PASSED"
@@ -505,6 +572,21 @@ object MultiHopComposer {
         expectedSdkLockSha256ByEdge = expectedSdkLockSha256ByEdge
     )
 
+    fun verifyReceiptReport(
+        receiptPath: Path,
+        expectedProducerSha256: String? = null,
+        expectedSdkLockSha256ByEdge: Map<String, String> = emptyMap(),
+        expectedSdkLockMapFile: Path? = null
+    ): MultiHopVerificationReport = defaultRunner.verifyReceiptReport(
+        receiptPath = receiptPath,
+        expectedProducerSha256 = expectedProducerSha256,
+        expectedSdkLockSha256ByEdge = expectedSdkLockSha256ByEdge,
+        expectedSdkLockMapFile = expectedSdkLockMapFile
+    )
+
+    fun formatVerificationJson(report: MultiHopVerificationReport): String =
+        prettyJson.encodeToString(MultiHopVerificationReport.serializer(), report)
+
     /**
      * Deterministic per-hop chained provenance SHA-256 matching `scripts/verify_multihop_receipt.py`.
      * Binds hop identity, producer SHA-256, SDK lock SHA-256, rule pack revisions, input/output inventories,
@@ -561,17 +643,28 @@ object MultiHopComposer {
      * matching `scripts/verify_multihop_receipt.py` and `scripts/strict_artifacts.py`.
      */
     fun hashDirectoryInventory(root: Path, excludeProjectCopyIgnored: Boolean = false): String {
-        require(Files.exists(root, LinkOption.NOFOLLOW_LINKS) &&
-            !Files.isSymbolicLink(root) &&
-            Files.isDirectory(root)) {
-            "Expected an existing non-symlink directory for inventory hash: $root"
+        if (Files.isSymbolicLink(root)) {
+            throw MultiHopVerificationException(
+                MultiHopVerificationErrorCode.SYMLINK_REFUSED,
+                "Symbolic link directory refused for inventory hash: $root"
+            )
+        }
+        if (!Files.exists(root, LinkOption.NOFOLLOW_LINKS) ||
+            !Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
+            throw MultiHopVerificationException(
+                MultiHopVerificationErrorCode.MISSING_OR_EMPTY_DIRECTORY,
+                "Expected an existing non-symlink directory for inventory hash: $root"
+            )
         }
         val canonicalRoot = root.toRealPath()
         val entries = TreeMap<String, String>(CODEPOINT_COMPARATOR)
         Files.walkFileTree(canonicalRoot, object : SimpleFileVisitor<Path>() {
             override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
-                require(!attrs.isSymbolicLink && dir.toRealPath() == dir) {
-                    "Symbolic link or junction directory refused in inventory: $dir"
+                if (attrs.isSymbolicLink || dir.toRealPath() != dir) {
+                    throw MultiHopVerificationException(
+                        MultiHopVerificationErrorCode.SYMLINK_REFUSED,
+                        "Symbolic link or junction directory refused in inventory: $dir"
+                    )
                 }
                 if (excludeProjectCopyIgnored && dir != canonicalRoot) {
                     val parent = dir.parent
@@ -591,20 +684,38 @@ object MultiHopComposer {
             }
 
             override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-                require(!attrs.isSymbolicLink && file.toRealPath() == file) {
-                    "Symbolic link file refused in inventory: $file"
+                if (attrs.isSymbolicLink || file.toRealPath() != file) {
+                    throw MultiHopVerificationException(
+                        MultiHopVerificationErrorCode.SYMLINK_REFUSED,
+                        "Symbolic link file refused in inventory: $file"
+                    )
                 }
                 if (excludeProjectCopyIgnored && file.parent == canonicalRoot && file.fileName.toString() == ".git") {
                     return FileVisitResult.CONTINUE
                 }
-                require(attrs.isRegularFile) { "Non-regular file refused in inventory: $file" }
+                if (!attrs.isRegularFile) {
+                    throw MultiHopVerificationException(
+                        MultiHopVerificationErrorCode.TAMPERED_ARTIFACT,
+                        "Non-regular file refused in inventory: $file"
+                    )
+                }
                 val rel = canonicalRoot.relativize(file).toString().replace('\\', '/')
-                require(rel.none { it.code < 0x20 }) { "Control character in path refused: $rel" }
+                if (rel.any { it.code < 0x20 }) {
+                    throw MultiHopVerificationException(
+                        MultiHopVerificationErrorCode.PATH_TRAVERSAL_OR_ESCAPE,
+                        "Control character in path refused: $rel"
+                    )
+                }
                 entries[rel] = sha256File(file)
                 return FileVisitResult.CONTINUE
             }
         })
-        require(entries.isNotEmpty()) { "Directory inventory is empty: $root" }
+        if (entries.isEmpty()) {
+            throw MultiHopVerificationException(
+                MultiHopVerificationErrorCode.MISSING_OR_EMPTY_DIRECTORY,
+                "Directory inventory is empty: $root"
+            )
+        }
         val canonicalJson = compactJson.encodeToString(
             MapSerializer(String.serializer(), String.serializer()),
             entries
@@ -1333,9 +1444,14 @@ internal class MultiHopRunner(
         receiptPath: Path,
         expectedProducerSha256: String? = null
     ): MultiHopVerificationResult {
-        require(Files.exists(receiptPath, LinkOption.NOFOLLOW_LINKS) &&
-            !Files.isSymbolicLink(receiptPath) &&
-            Files.isRegularFile(receiptPath)) {
+        verifyRequire(!Files.isSymbolicLink(receiptPath), MultiHopVerificationErrorCode.SYMLINK_REFUSED) {
+            "Multi-hop receipt symlink refused: $receiptPath"
+        }
+        verifyRequire(
+            Files.exists(receiptPath, LinkOption.NOFOLLOW_LINKS) &&
+                Files.isRegularFile(receiptPath, LinkOption.NOFOLLOW_LINKS),
+            MultiHopVerificationErrorCode.RECEIPT_NOT_FOUND_OR_SYMLINK
+        ) {
             "Multi-hop receipt must be an existing regular file: $receiptPath"
         }
         val canonicalReceiptPath = receiptPath.toRealPath()
@@ -1343,73 +1459,120 @@ internal class MultiHopRunner(
         val receipt = try {
             MultiHopComposer.prettyJson.decodeFromString(MultiHopReceipt.serializer(), Files.readString(canonicalReceiptPath))
         } catch (error: Exception) {
-            throw IllegalArgumentException("Malformed multi-hop receipt JSON ($receiptPath): ${error.message}", error)
+            throw MultiHopVerificationException(
+                MultiHopVerificationErrorCode.MALFORMED_RECEIPT_JSON,
+                "Malformed multi-hop receipt JSON ($receiptPath): ${error.message}",
+                cause = error
+            )
         }
 
-        require(receipt.schema == MultiHopComposer.RECEIPT_SCHEMA) {
+        verifyRequire(receipt.schema == MultiHopComposer.RECEIPT_SCHEMA, MultiHopVerificationErrorCode.UNSUPPORTED_SCHEMA) {
             "Unsupported multi-hop receipt schema: '${receipt.schema}' (expected '${MultiHopComposer.RECEIPT_SCHEMA}')"
         }
-        require(receipt.status == MultiHopComposer.STATUS_COMPLETED) {
+        verifyRequire(receipt.status == MultiHopComposer.STATUS_COMPLETED, MultiHopVerificationErrorCode.INCOMPLETE_OR_FAILED_RECEIPT) {
             "Multi-hop receipt is not COMPLETED (status=${receipt.status}, failedAtHopIndex=${receipt.failedAtHopIndex}): ${receipt.failureReason ?: "incomplete chain"}"
         }
-        require(receipt.failedAtHopIndex == null && receipt.failureReason == null) {
+        verifyRequire(receipt.failedAtHopIndex == null && receipt.failureReason == null, MultiHopVerificationErrorCode.INCOMPLETE_OR_FAILED_RECEIPT) {
             "COMPLETED multi-hop receipt must not contain failure metadata"
         }
 
-        val producerSha = MultiHopComposer.requireValidSha256(receipt.producerSha256, "producerSha256")
+        val producerSha = verifySha256(receipt.producerSha256, "producerSha256", MultiHopVerificationErrorCode.PRODUCER_MISMATCH)
         if (expectedProducerSha256 != null) {
-            val expected = MultiHopComposer.requireValidSha256(expectedProducerSha256, "expectedProducerSha256")
-            require(producerSha == expected) {
+            val expected = verifySha256(expectedProducerSha256, "expectedProducerSha256", MultiHopVerificationErrorCode.PRODUCER_MISMATCH)
+            verifyRequire(producerSha == expected, MultiHopVerificationErrorCode.PRODUCER_MISMATCH) {
                 "Producer JAR SHA-256 mismatch: receipt=$producerSha, expected=$expected"
             }
         }
         if (receipt.producerJarPath != null) {
             val jarPath = resolveReceiptPath(receiptBase, receipt.producerJarPath)
-            require(Files.exists(jarPath, LinkOption.NOFOLLOW_LINKS) &&
-                !Files.isSymbolicLink(jarPath) &&
-                Files.isRegularFile(jarPath) &&
-                jarPath.name.endsWith(".jar")) {
+            verifyRequire(!Files.isSymbolicLink(jarPath), MultiHopVerificationErrorCode.SYMLINK_REFUSED) {
+                "Recorded producer JAR symlink refused: $jarPath"
+            }
+            verifyRequire(
+                Files.exists(jarPath, LinkOption.NOFOLLOW_LINKS) &&
+                    Files.isRegularFile(jarPath, LinkOption.NOFOLLOW_LINKS) &&
+                    jarPath.name.endsWith(".jar"),
+                MultiHopVerificationErrorCode.PRODUCER_MISMATCH
+            ) {
                 "Recorded producer JAR is missing or invalid: $jarPath"
             }
             val actualJarSha = MultiHopComposer.sha256File(jarPath)
-            require(actualJarSha == producerSha) {
+            verifyRequire(actualJarSha == producerSha, MultiHopVerificationErrorCode.PRODUCER_MISMATCH) {
                 "Recorded producer JAR SHA-256 mismatch on disk: actual=$actualJarSha, receipt=$producerSha"
             }
         }
 
-        val receiptFrom = PlatformCoordinate.parse(receipt.from)
-        val receiptTo = PlatformCoordinate.parse(receipt.to)
-        require(receiptFrom != receiptTo) { "Receipt source and target are identical: $receiptFrom" }
+        val receiptFrom = try {
+            PlatformCoordinate.parse(receipt.from)
+        } catch (error: IllegalArgumentException) {
+            throw MultiHopVerificationException(MultiHopVerificationErrorCode.INVALID_ROUTE_OR_LADDER, error.message ?: "Invalid from coordinate", cause = error)
+        }
+        val receiptTo = try {
+            PlatformCoordinate.parse(receipt.to)
+        } catch (error: IllegalArgumentException) {
+            throw MultiHopVerificationException(MultiHopVerificationErrorCode.INVALID_ROUTE_OR_LADDER, error.message ?: "Invalid to coordinate", cause = error)
+        }
+        verifyRequire(receiptFrom != receiptTo, MultiHopVerificationErrorCode.INVALID_ROUTE_OR_LADDER) {
+            "Receipt source and target are identical: $receiptFrom"
+        }
 
-        require(receipt.plannedEdges.size >= 2) {
+        verifyRequire(receipt.plannedEdges.size >= 2, MultiHopVerificationErrorCode.INVALID_ROUTE_OR_LADDER) {
             "Multi-hop receipt must plan at least 2 hops, found ${receipt.plannedEdges.size}"
         }
-        require(receipt.plannedEdges.distinct().size == receipt.plannedEdges.size) {
+        verifyRequire(receipt.plannedEdges.distinct().size == receipt.plannedEdges.size, MultiHopVerificationErrorCode.DUPLICATE_OR_FORKED_HOP) {
             "Multi-hop receipt plannedEdges contains duplicates: ${receipt.plannedEdges}"
         }
-        require(receipt.hops.size == receipt.plannedEdges.size) {
+
+        val seenHopIndices = linkedSetOf<Int>()
+        for (hop in receipt.hops) {
+            verifyRequire(
+                seenHopIndices.add(hop.hopIndex),
+                MultiHopVerificationErrorCode.DUPLICATE_OR_FORKED_HOP,
+                hopIndex = hop.hopIndex,
+                edgeId = hop.edgeId
+            ) {
+                "Duplicate or forked hopIndex ${hop.hopIndex} detected in receipt (edge '${hop.edgeId}')"
+            }
+        }
+        val seenHopEdges = linkedSetOf<String>()
+        for (hop in receipt.hops) {
+            verifyRequire(
+                seenHopEdges.add(hop.edgeId),
+                MultiHopVerificationErrorCode.DUPLICATE_OR_FORKED_HOP,
+                hopIndex = hop.hopIndex,
+                edgeId = hop.edgeId
+            ) {
+                "Duplicate or forked edgeId '${hop.edgeId}' detected in receipt hops"
+            }
+        }
+
+        verifyRequire(receipt.hops.size == receipt.plannedEdges.size, MultiHopVerificationErrorCode.BROKEN_CHAIN_LINK) {
             "Missing or extra hops in receipt: expected ${receipt.plannedEdges.size} (${receipt.plannedEdges}), found ${receipt.hops.size}"
         }
-        require(receipt.hops.map { it.edgeId } == receipt.plannedEdges) {
+        verifyRequire(receipt.hops.map { it.edgeId } == receipt.plannedEdges, MultiHopVerificationErrorCode.BROKEN_CHAIN_LINK) {
             "Executed hop edgeIds ${receipt.hops.map { it.edgeId }} do not match plannedEdges ${receipt.plannedEdges}"
         }
 
-        val sourceDir = requireExistingCanonicalDirectory(resolveReceiptPath(receiptBase, receipt.sourceDir), "sourceDir")
-        val intermediateRoot = requireExistingCanonicalDirectory(
-            resolveReceiptPath(receiptBase, receipt.intermediateRoot),
-            "intermediateRoot"
-        )
-        require(!intermediateRoot.startsWith(sourceDir) && !sourceDir.startsWith(intermediateRoot)) {
+        val rawSourceDir = resolveReceiptPath(receiptBase, receipt.sourceDir)
+        val sourceDir = requireExistingCanonicalDirectory(rawSourceDir, "sourceDir")
+        val rawIntermediateRoot = resolveReceiptPath(receiptBase, receipt.intermediateRoot)
+        val intermediateRoot = requireExistingCanonicalDirectory(rawIntermediateRoot, "intermediateRoot")
+        verifyRequire(!intermediateRoot.startsWith(sourceDir) && !sourceDir.startsWith(intermediateRoot), MultiHopVerificationErrorCode.PATH_TRAVERSAL_OR_ESCAPE) {
             "Receipt intermediateRoot and sourceDir overlap"
         }
+        val intermediateHasEntries = Files.list(intermediateRoot).use { it.findAny().isPresent }
+        verifyRequire(intermediateHasEntries, MultiHopVerificationErrorCode.MISSING_OR_EMPTY_DIRECTORY) {
+            "Receipt intermediateRoot directory is empty: $intermediateRoot"
+        }
 
-        val recordedSourceSha = MultiHopComposer.requireValidSha256(receipt.sourceInventorySha256, "sourceInventorySha256")
+        val recordedSourceSha = verifySha256(receipt.sourceInventorySha256, "sourceInventorySha256", MultiHopVerificationErrorCode.TAMPERED_INVENTORY)
         val actualSourceSha = MultiHopComposer.hashDirectoryInventory(sourceDir, excludeProjectCopyIgnored = true)
-        require(actualSourceSha == recordedSourceSha) {
+        verifyRequire(actualSourceSha == recordedSourceSha, MultiHopVerificationErrorCode.TAMPERED_INVENTORY) {
             "Source directory inventory tampered or changed: disk=$actualSourceSha, receipt=$recordedSourceSha"
         }
 
         val visitedCoords = linkedSetOf(receiptFrom)
+        val seenInputDirs = linkedSetOf<Path>()
         val seenOutputDirs = linkedSetOf<Path>()
         var expectedCoord = receiptFrom
         var expectedInputSha = recordedSourceSha
@@ -1420,43 +1583,123 @@ internal class MultiHopRunner(
 
         for ((index, hop) in receipt.hops.withIndex()) {
             val expectedIndex = index + 1
-            require(hop.hopIndex == expectedIndex) {
+            verifyRequire(
+                hop.hopIndex == expectedIndex,
+                MultiHopVerificationErrorCode.DUPLICATE_OR_FORKED_HOP,
+                hopIndex = hop.hopIndex,
+                edgeId = hop.edgeId
+            ) {
                 "Non-consecutive hopIndex at position $index: expected $expectedIndex, got ${hop.hopIndex}"
             }
             val registered = routesById[hop.edgeId]
-                ?: throw IllegalArgumentException("Receipt references unregistered edge '${hop.edgeId}'")
-            val hopFrom = PlatformCoordinate.parse(hop.from)
-            val hopTo = PlatformCoordinate.parse(hop.to)
-            require(hopFrom == registered.source && hopTo == registered.target) {
+                ?: throw MultiHopVerificationException(
+                    MultiHopVerificationErrorCode.INVALID_ROUTE_OR_LADDER,
+                    "Receipt references unregistered edge '${hop.edgeId}'",
+                    hopIndex = expectedIndex,
+                    edgeId = hop.edgeId
+                )
+            val hopFrom = try {
+                PlatformCoordinate.parse(hop.from)
+            } catch (error: IllegalArgumentException) {
+                throw MultiHopVerificationException(
+                    MultiHopVerificationErrorCode.INVALID_ROUTE_OR_LADDER,
+                    error.message ?: "Invalid hop source coordinate",
+                    hopIndex = expectedIndex,
+                    edgeId = hop.edgeId,
+                    cause = error
+                )
+            }
+            val hopTo = try {
+                PlatformCoordinate.parse(hop.to)
+            } catch (error: IllegalArgumentException) {
+                throw MultiHopVerificationException(
+                    MultiHopVerificationErrorCode.INVALID_ROUTE_OR_LADDER,
+                    error.message ?: "Invalid hop target coordinate",
+                    hopIndex = expectedIndex,
+                    edgeId = hop.edgeId,
+                    cause = error
+                )
+            }
+            verifyRequire(
+                hopFrom == registered.source && hopTo == registered.target,
+                MultiHopVerificationErrorCode.INVALID_ROUTE_OR_LADDER,
+                hopIndex = expectedIndex,
+                edgeId = hop.edgeId
+            ) {
                 "Hop $expectedIndex (${hop.edgeId}) endpoints ${hopFrom} -> ${hopTo} disagree with registered route ${registered.source} -> ${registered.target}"
             }
-            require(MinecraftVersionLadder.isAdjacent(hopFrom, hopTo)) {
+            verifyRequire(
+                MinecraftVersionLadder.isAdjacent(hopFrom, hopTo),
+                MultiHopVerificationErrorCode.INVALID_ROUTE_OR_LADDER,
+                hopIndex = expectedIndex,
+                edgeId = hop.edgeId
+            ) {
                 "Hop $expectedIndex (${hop.edgeId}) skips Minecraft versions (${hopFrom} -> ${hopTo})"
             }
-            require(hopFrom == expectedCoord) {
+            verifyRequire(
+                hopFrom == expectedCoord,
+                MultiHopVerificationErrorCode.BROKEN_CHAIN_LINK,
+                hopIndex = expectedIndex,
+                edgeId = hop.edgeId
+            ) {
                 "Discontiguous hop $expectedIndex (${hop.edgeId}): expected source $expectedCoord, got $hopFrom"
             }
-            require(visitedCoords.add(hopTo)) {
+            verifyRequire(
+                visitedCoords.add(hopTo),
+                MultiHopVerificationErrorCode.INVALID_ROUTE_OR_LADDER,
+                hopIndex = expectedIndex,
+                edgeId = hop.edgeId
+            ) {
                 "Cycle detected in receipt at hop $expectedIndex (${hop.edgeId}): coordinate $hopTo repeated"
             }
-            require(hop.routeStatus == registered.status.name) {
+            verifyRequire(
+                hop.routeStatus == registered.status.name,
+                MultiHopVerificationErrorCode.INVALID_ROUTE_OR_LADDER,
+                hopIndex = expectedIndex,
+                edgeId = hop.edgeId
+            ) {
                 "Hop $expectedIndex (${hop.edgeId}) routeStatus '${hop.routeStatus}' disagrees with registered '${registered.status.name}'"
             }
-            require(registered.status != RouteStatus.PLANNED) {
+            verifyRequire(
+                registered.status != RouteStatus.PLANNED,
+                MultiHopVerificationErrorCode.INVALID_ROUTE_OR_LADDER,
+                hopIndex = expectedIndex,
+                edgeId = hop.edgeId
+            ) {
                 "Hop $expectedIndex (${hop.edgeId}) uses a PLANNED route"
             }
-            require(registered.status == RouteStatus.AVAILABLE || receipt.allowExperimental) {
+            verifyRequire(
+                registered.status == RouteStatus.AVAILABLE || receipt.allowExperimental,
+                MultiHopVerificationErrorCode.INVALID_ROUTE_OR_LADDER,
+                hopIndex = expectedIndex,
+                edgeId = hop.edgeId
+            ) {
                 "Hop $expectedIndex (${hop.edgeId}) is EXPERIMENTAL but receipt allowExperimental=false"
             }
-            require(hop.status == MultiHopComposer.HOP_STATUS_PASSED) {
+            verifyRequire(
+                hop.status == MultiHopComposer.HOP_STATUS_PASSED,
+                MultiHopVerificationErrorCode.INCOMPLETE_OR_FAILED_RECEIPT,
+                hopIndex = expectedIndex,
+                edgeId = hop.edgeId
+            ) {
                 "Hop $expectedIndex (${hop.edgeId}) did not pass (status=${hop.status})"
             }
-            require(hop.errorCount == 0 && hop.refusalCount == 0 && hop.skippedCount == 0 && hop.changeCount >= 0) {
+            verifyRequire(
+                hop.errorCount == 0 && hop.refusalCount == 0 && hop.skippedCount == 0 && hop.changeCount >= 0,
+                MultiHopVerificationErrorCode.INCOMPLETE_OR_FAILED_RECEIPT,
+                hopIndex = expectedIndex,
+                edgeId = hop.edgeId
+            ) {
                 "Hop $expectedIndex (${hop.edgeId}) has blocking counts: errors=${hop.errorCount}, refusals=${hop.refusalCount}, skipped=${hop.skippedCount}"
             }
 
             val expectedPackRevisions = registered.rulePacks.associateWith { rulePackLookup(it).revision }
-            require(hop.rulePackRevisions == expectedPackRevisions) {
+            verifyRequire(
+                hop.rulePackRevisions == expectedPackRevisions,
+                MultiHopVerificationErrorCode.INVALID_ROUTE_OR_LADDER,
+                hopIndex = expectedIndex,
+                edgeId = hop.edgeId
+            ) {
                 "Hop $expectedIndex (${hop.edgeId}) rulePackRevisions mismatch: receipt=${hop.rulePackRevisions}, expected=$expectedPackRevisions"
             }
 
@@ -1464,13 +1707,29 @@ internal class MultiHopRunner(
             if (hasPerHopProducer == null) {
                 hasPerHopProducer = hopProducerPresent
             } else {
-                require(hopProducerPresent == hasPerHopProducer) {
+                verifyRequire(
+                    hopProducerPresent == hasPerHopProducer,
+                    MultiHopVerificationErrorCode.PRODUCER_MISMATCH,
+                    hopIndex = expectedIndex,
+                    edgeId = hop.edgeId
+                ) {
                     "Inconsistent per-hop producerSha256 binding at hop $expectedIndex (${hop.edgeId}); downstream chain invalidated"
                 }
             }
             val effectiveHopProducerSha = if (hop.producerSha256 != null) {
-                val hopProd = MultiHopComposer.requireValidSha256(hop.producerSha256, "hop[$expectedIndex].producerSha256")
-                require(hopProd == producerSha) {
+                val hopProd = verifySha256(
+                    hop.producerSha256,
+                    "hop[$expectedIndex].producerSha256",
+                    MultiHopVerificationErrorCode.PRODUCER_MISMATCH,
+                    hopIndex = expectedIndex,
+                    edgeId = hop.edgeId
+                )
+                verifyRequire(
+                    hopProd == producerSha,
+                    MultiHopVerificationErrorCode.PRODUCER_MISMATCH,
+                    hopIndex = expectedIndex,
+                    edgeId = hop.edgeId
+                ) {
                     "Hop $expectedIndex (${hop.edgeId}) producerSha256 mismatch: hop=$hopProd != receipt=$producerSha; downstream chain invalidated"
                 }
                 hopProd
@@ -1480,70 +1739,227 @@ internal class MultiHopRunner(
 
             val requiresSdk = registered.rulePacks.any { rulePackLookup(it).requiresSdkPair }
             if (requiresSdk) {
-                val recordedSdkSha = MultiHopComposer.requireValidSha256(hop.sdkLockSha256, "hop[$expectedIndex].sdkLockSha256")
+                val recordedSdkSha = verifySha256(
+                    hop.sdkLockSha256,
+                    "hop[$expectedIndex].sdkLockSha256",
+                    MultiHopVerificationErrorCode.SDK_LOCK_MISMATCH,
+                    hopIndex = expectedIndex,
+                    edgeId = hop.edgeId
+                )
                 if (hop.sdkLockPath != null) {
-                    val sdkPath = resolveReceiptPath(receiptBase, hop.sdkLockPath)
-                    require(Files.exists(sdkPath, LinkOption.NOFOLLOW_LINKS) &&
-                        !Files.isSymbolicLink(sdkPath) &&
-                        Files.isRegularFile(sdkPath)) {
+                    val sdkPath = resolveReceiptPath(receiptBase, hop.sdkLockPath, expectedIndex, hop.edgeId)
+                    verifyRequire(
+                        !Files.isSymbolicLink(sdkPath),
+                        MultiHopVerificationErrorCode.SYMLINK_REFUSED,
+                        hopIndex = expectedIndex,
+                        edgeId = hop.edgeId
+                    ) {
+                        "SDK lock symlink refused at hop $expectedIndex (${hop.edgeId}): $sdkPath; downstream chain invalidated"
+                    }
+                    verifyRequire(
+                        Files.exists(sdkPath, LinkOption.NOFOLLOW_LINKS) &&
+                            Files.isRegularFile(sdkPath, LinkOption.NOFOLLOW_LINKS),
+                        MultiHopVerificationErrorCode.SDK_LOCK_MISMATCH,
+                        hopIndex = expectedIndex,
+                        edgeId = hop.edgeId
+                    ) {
                         "Missing or invalid SDK lock file at hop $expectedIndex (${hop.edgeId}): $sdkPath; downstream chain invalidated"
                     }
                     val actualSdkSha = MultiHopComposer.sha256File(sdkPath.toRealPath())
-                    require(actualSdkSha == recordedSdkSha) {
+                    verifyRequire(
+                        actualSdkSha == recordedSdkSha,
+                        MultiHopVerificationErrorCode.SDK_LOCK_MISMATCH,
+                        hopIndex = expectedIndex,
+                        edgeId = hop.edgeId
+                    ) {
                         "Tampered or changed SDK lock at hop $expectedIndex (${hop.edgeId}): disk=$actualSdkSha, receipt=$recordedSdkSha; downstream chain invalidated"
                     }
                 }
             } else {
-                require(hop.sdkLockSha256 == null && hop.sdkLockPath == null) {
+                verifyRequire(
+                    hop.sdkLockSha256 == null && hop.sdkLockPath == null,
+                    MultiHopVerificationErrorCode.SDK_LOCK_MISMATCH,
+                    hopIndex = expectedIndex,
+                    edgeId = hop.edgeId
+                ) {
                     "Hop $expectedIndex (${hop.edgeId}) does not require an SDK lock, but receipt recorded sdkLockSha256=${hop.sdkLockSha256}, sdkLockPath=${hop.sdkLockPath}"
                 }
             }
 
-            val hopInputSha = MultiHopComposer.requireValidSha256(hop.inputInventorySha256, "hop[$expectedIndex].inputInventorySha256")
-            val hopOutputSha = MultiHopComposer.requireValidSha256(hop.outputInventorySha256, "hop[$expectedIndex].outputInventorySha256")
-            require(hopInputSha == expectedInputSha) {
-                "Broken chain link at hop $expectedIndex (${hop.edgeId}): inputInventorySha256=$hopInputSha != previous outputInventorySha256=$expectedInputSha"
+            val resolvedInputDir = resolveReceiptPath(receiptBase, hop.inputDir, expectedIndex, hop.edgeId)
+            if (index > 0 && resolvedInputDir != sourceDir && resolvedInputDir != rawSourceDir) {
+                requireContainedNoSymlinkComponents(
+                    resolved = resolvedInputDir,
+                    rawRoot = rawIntermediateRoot,
+                    canonicalRoot = intermediateRoot,
+                    label = "hop[$expectedIndex].inputDir",
+                    allowEqual = false,
+                    hopIndex = expectedIndex,
+                    edgeId = hop.edgeId
+                )
             }
-
-            val hopInputDir = requireExistingCanonicalDirectory(resolveReceiptPath(receiptBase, hop.inputDir), "hop[$expectedIndex].inputDir")
-            require(hopInputDir == expectedInputDir) {
+            val hopInputDir = requireExistingCanonicalDirectory(
+                resolvedInputDir,
+                "hop[$expectedIndex].inputDir",
+                hopIndex = expectedIndex,
+                edgeId = hop.edgeId
+            )
+            verifyRequire(
+                seenInputDirs.add(hopInputDir),
+                MultiHopVerificationErrorCode.DUPLICATE_OR_FORKED_HOP,
+                hopIndex = expectedIndex,
+                edgeId = hop.edgeId
+            ) {
+                "Forked hop $expectedIndex (${hop.edgeId}) reuses already-consumed inputDir: $hopInputDir"
+            }
+            verifyRequire(
+                hopInputDir == expectedInputDir,
+                MultiHopVerificationErrorCode.BROKEN_CHAIN_LINK,
+                hopIndex = expectedIndex,
+                edgeId = hop.edgeId
+            ) {
                 "Hop $expectedIndex (${hop.edgeId}) inputDir ($hopInputDir) does not match previous directory ($expectedInputDir)"
             }
 
-            val hopOutputDir = requireExistingCanonicalDirectory(resolveReceiptPath(receiptBase, hop.outputDir), "hop[$expectedIndex].outputDir")
-            require(hopOutputDir.startsWith(intermediateRoot) && hopOutputDir != intermediateRoot) {
-                "Hop $expectedIndex (${hop.edgeId}) outputDir escapes intermediateRoot: $hopOutputDir"
-            }
-            require(hopOutputDir != sourceDir && seenOutputDirs.add(hopOutputDir)) {
-                "Hop $expectedIndex (${hop.edgeId}) outputDir overlaps source or another hop: $hopOutputDir"
+            val hopInputSha = verifySha256(
+                hop.inputInventorySha256,
+                "hop[$expectedIndex].inputInventorySha256",
+                MultiHopVerificationErrorCode.BROKEN_CHAIN_LINK,
+                hopIndex = expectedIndex,
+                edgeId = hop.edgeId
+            )
+            val hopOutputSha = verifySha256(
+                hop.outputInventorySha256,
+                "hop[$expectedIndex].outputInventorySha256",
+                MultiHopVerificationErrorCode.TAMPERED_INVENTORY,
+                hopIndex = expectedIndex,
+                edgeId = hop.edgeId
+            )
+            verifyRequire(
+                hopInputSha == expectedInputSha,
+                MultiHopVerificationErrorCode.BROKEN_CHAIN_LINK,
+                hopIndex = expectedIndex,
+                edgeId = hop.edgeId
+            ) {
+                "Broken chain link at hop $expectedIndex (${hop.edgeId}): inputInventorySha256=$hopInputSha != previous outputInventorySha256=$expectedInputSha"
             }
 
-            val actualOutputSha = MultiHopComposer.hashDirectoryInventory(hopOutputDir, excludeProjectCopyIgnored = false)
-            require(actualOutputSha == hopOutputSha) {
+            val resolvedOutputDir = resolveReceiptPath(receiptBase, hop.outputDir, expectedIndex, hop.edgeId)
+            requireContainedNoSymlinkComponents(
+                resolved = resolvedOutputDir,
+                rawRoot = rawIntermediateRoot,
+                canonicalRoot = intermediateRoot,
+                label = "hop[$expectedIndex].outputDir",
+                allowEqual = false,
+                hopIndex = expectedIndex,
+                edgeId = hop.edgeId
+            )
+            val hopOutputDir = requireExistingCanonicalDirectory(
+                resolvedOutputDir,
+                "hop[$expectedIndex].outputDir",
+                hopIndex = expectedIndex,
+                edgeId = hop.edgeId
+            )
+            verifyRequire(
+                hopOutputDir.startsWith(intermediateRoot) && hopOutputDir != intermediateRoot,
+                MultiHopVerificationErrorCode.PATH_TRAVERSAL_OR_ESCAPE,
+                hopIndex = expectedIndex,
+                edgeId = hop.edgeId
+            ) {
+                "Hop $expectedIndex (${hop.edgeId}) outputDir escapes intermediateRoot: $hopOutputDir"
+            }
+            verifyRequire(
+                hopOutputDir != sourceDir,
+                MultiHopVerificationErrorCode.PATH_TRAVERSAL_OR_ESCAPE,
+                hopIndex = expectedIndex,
+                edgeId = hop.edgeId
+            ) {
+                "Hop $expectedIndex (${hop.edgeId}) outputDir overlaps sourceDir: $hopOutputDir"
+            }
+            verifyRequire(
+                seenOutputDirs.add(hopOutputDir),
+                MultiHopVerificationErrorCode.DUPLICATE_OR_FORKED_HOP,
+                hopIndex = expectedIndex,
+                edgeId = hop.edgeId
+            ) {
+                "Hop $expectedIndex (${hop.edgeId}) outputDir overlaps another hop: $hopOutputDir"
+            }
+
+            val actualOutputSha = try {
+                MultiHopComposer.hashDirectoryInventory(hopOutputDir, excludeProjectCopyIgnored = false)
+            } catch (error: MultiHopVerificationException) {
+                throw MultiHopVerificationException(
+                    error.code,
+                    "Hop $expectedIndex (${hop.edgeId}) output inventory failed: ${error.message}",
+                    hopIndex = expectedIndex,
+                    edgeId = hop.edgeId,
+                    cause = error
+                )
+            }
+            verifyRequire(
+                actualOutputSha == hopOutputSha,
+                MultiHopVerificationErrorCode.TAMPERED_INVENTORY,
+                hopIndex = expectedIndex,
+                edgeId = hop.edgeId
+            ) {
                 "Tampered intermediate inventory at hop $expectedIndex (${hop.edgeId}): disk=$actualOutputSha, receipt=$hopOutputSha"
             }
 
-            verifyBoundFile(receiptBase, intermediateRoot, hop.reportPath, hop.reportSha256, "hop[$expectedIndex].report")
-            verifyBoundFile(receiptBase, intermediateRoot, hop.ruleReportPath, hop.ruleReportSha256, "hop[$expectedIndex].ruleReport")
+            verifyBoundFile(
+                receiptBase,
+                rawIntermediateRoot,
+                intermediateRoot,
+                hop.reportPath,
+                hop.reportSha256,
+                "hop[$expectedIndex].report",
+                expectedIndex,
+                hop.edgeId
+            )
+            verifyBoundFile(
+                receiptBase,
+                rawIntermediateRoot,
+                intermediateRoot,
+                hop.ruleReportPath,
+                hop.ruleReportSha256,
+                "hop[$expectedIndex].ruleReport",
+                expectedIndex,
+                hop.edgeId
+            )
 
             val hopHasProvenance = hop.hopProvenanceSha256 != null || hop.previousHopProvenanceSha256 != null
             if (hasProvenanceChain == null) {
                 hasProvenanceChain = hopHasProvenance
             } else {
-                require(hopHasProvenance == hasProvenanceChain) {
+                verifyRequire(
+                    hopHasProvenance == hasProvenanceChain,
+                    MultiHopVerificationErrorCode.PROVENANCE_CHAIN_INVALID,
+                    hopIndex = expectedIndex,
+                    edgeId = hop.edgeId
+                ) {
                     "Inconsistent provenance chain binding at hop $expectedIndex (${hop.edgeId}); downstream chain invalidated"
                 }
             }
             if (hopHasProvenance) {
-                val recordedPrevProv = MultiHopComposer.requireValidSha256(
+                val recordedPrevProv = verifySha256(
                     hop.previousHopProvenanceSha256,
-                    "hop[$expectedIndex].previousHopProvenanceSha256"
+                    "hop[$expectedIndex].previousHopProvenanceSha256",
+                    MultiHopVerificationErrorCode.PROVENANCE_CHAIN_INVALID,
+                    hopIndex = expectedIndex,
+                    edgeId = hop.edgeId
                 )
-                val recordedHopProv = MultiHopComposer.requireValidSha256(
+                val recordedHopProv = verifySha256(
                     hop.hopProvenanceSha256,
-                    "hop[$expectedIndex].hopProvenanceSha256"
+                    "hop[$expectedIndex].hopProvenanceSha256",
+                    MultiHopVerificationErrorCode.PROVENANCE_CHAIN_INVALID,
+                    hopIndex = expectedIndex,
+                    edgeId = hop.edgeId
                 )
-                require(recordedPrevProv == expectedPrevProvenanceSha) {
+                verifyRequire(
+                    recordedPrevProv == expectedPrevProvenanceSha,
+                    MultiHopVerificationErrorCode.PROVENANCE_CHAIN_INVALID,
+                    hopIndex = expectedIndex,
+                    edgeId = hop.edgeId
+                ) {
                     "Broken provenance chain at hop $expectedIndex (${hop.edgeId}): " +
                         "previousHopProvenanceSha256=$recordedPrevProv != expected=$expectedPrevProvenanceSha; downstream chain invalidated"
                 }
@@ -1559,7 +1975,12 @@ internal class MultiHopRunner(
                     outputInventorySha256 = hopOutputSha,
                     previousHopProvenanceSha256 = recordedPrevProv
                 )
-                require(recordedHopProv == computedHopProv) {
+                verifyRequire(
+                    recordedHopProv == computedHopProv,
+                    MultiHopVerificationErrorCode.PROVENANCE_CHAIN_INVALID,
+                    hopIndex = expectedIndex,
+                    edgeId = hop.edgeId
+                ) {
                     "Provenance hash mismatch at hop $expectedIndex (${hop.edgeId}): " +
                         "recorded=$recordedHopProv != computed=$computedHopProv; downstream chain invalidated"
                 }
@@ -1571,27 +1992,40 @@ internal class MultiHopRunner(
             expectedInputDir = hopOutputDir
         }
 
-        require(expectedCoord == receiptTo) {
+        verifyRequire(expectedCoord == receiptTo, MultiHopVerificationErrorCode.BROKEN_CHAIN_LINK) {
             "Receipt final hop target $expectedCoord does not match receipt target $receiptTo"
         }
 
         if (receipt.finalOutputDir != null || receipt.finalOutputInventorySha256 != null) {
-            require(receipt.finalOutputDir != null && receipt.finalOutputInventorySha256 != null) {
-                "Receipt finalOutputDir and finalOutputInventorySha256 must either both be set or both be null"
+            val finalOutputDirRaw = receipt.finalOutputDir
+            val finalOutputShaRaw = receipt.finalOutputInventorySha256
+            if (finalOutputDirRaw == null || finalOutputShaRaw == null) {
+                throw MultiHopVerificationException(
+                    MultiHopVerificationErrorCode.BROKEN_CHAIN_LINK,
+                    "Receipt finalOutputDir and finalOutputInventorySha256 must either both be set or both be null"
+                )
             }
-            val finalRecordedSha = MultiHopComposer.requireValidSha256(
-                receipt.finalOutputInventorySha256,
-                "finalOutputInventorySha256"
+            val finalRecordedSha = verifySha256(
+                finalOutputShaRaw,
+                "finalOutputInventorySha256",
+                MultiHopVerificationErrorCode.TAMPERED_INVENTORY
             )
-            require(finalRecordedSha == expectedInputSha) {
+            verifyRequire(finalRecordedSha == expectedInputSha, MultiHopVerificationErrorCode.BROKEN_CHAIN_LINK) {
                 "Receipt finalOutputInventorySha256 ($finalRecordedSha) does not match final hop output ($expectedInputSha)"
             }
             val finalDir = requireExistingCanonicalDirectory(
-                resolveReceiptPath(receiptBase, receipt.finalOutputDir),
+                resolveReceiptPath(receiptBase, finalOutputDirRaw),
                 "finalOutputDir"
             )
+            verifyRequire(
+                !finalDir.startsWith(sourceDir) && !sourceDir.startsWith(finalDir) &&
+                    !finalDir.startsWith(intermediateRoot) && !intermediateRoot.startsWith(finalDir),
+                MultiHopVerificationErrorCode.PATH_TRAVERSAL_OR_ESCAPE
+            ) {
+                "Receipt finalOutputDir ($finalDir) overlaps sourceDir or intermediateRoot"
+            }
             val actualFinalSha = MultiHopComposer.hashDirectoryInventory(finalDir, excludeProjectCopyIgnored = false)
-            require(actualFinalSha == finalRecordedSha) {
+            verifyRequire(actualFinalSha == finalRecordedSha, MultiHopVerificationErrorCode.TAMPERED_INVENTORY) {
                 "Tampered final output inventory: disk=$actualFinalSha, receipt=$finalRecordedSha"
             }
         }
@@ -1607,15 +2041,126 @@ internal class MultiHopRunner(
         val verified = verifyReceipt(receiptPath, expectedProducerSha256)
         val hopsByEdge = verified.receipt.hops.associateBy { it.edgeId }
         for ((edgeId, expectedLockSha) in expectedSdkLockSha256ByEdge) {
-            val expected = MultiHopComposer.requireValidSha256(expectedLockSha, "expectedSdkLockSha256[$edgeId]")
+            val expected = verifySha256(
+                expectedLockSha,
+                "expectedSdkLockSha256[$edgeId]",
+                MultiHopVerificationErrorCode.SDK_LOCK_MISMATCH,
+                edgeId = edgeId
+            )
             val hop = hopsByEdge[edgeId]
-                ?: throw IllegalArgumentException("Chain reopen references edge '$edgeId' absent from receipt")
-            require(hop.sdkLockSha256 == expected) {
+                ?: throw MultiHopVerificationException(
+                    MultiHopVerificationErrorCode.SDK_LOCK_MISMATCH,
+                    "Chain reopen references edge '$edgeId' absent from receipt",
+                    edgeId = edgeId
+                )
+            verifyRequire(
+                hop.sdkLockSha256 == expected,
+                MultiHopVerificationErrorCode.SDK_LOCK_MISMATCH,
+                hopIndex = hop.hopIndex,
+                edgeId = edgeId
+            ) {
                 "Chain reopen SDK lock mismatch at hop ${hop.hopIndex} ($edgeId): " +
                     "receipt=${hop.sdkLockSha256}, expected=$expected; downstream chain invalidated"
             }
         }
         return verified
+    }
+
+    fun verifyReceiptReport(
+        receiptPath: Path,
+        expectedProducerSha256: String? = null,
+        expectedSdkLockSha256ByEdge: Map<String, String> = emptyMap(),
+        expectedSdkLockMapFile: Path? = null
+    ): MultiHopVerificationReport {
+        val displayReceiptPath = receiptPath.toAbsolutePath().normalize().toString().replace('\\', '/')
+        val combinedExpectedSdkLocks = linkedMapOf<String, String>()
+        val reopenRequested = expectedProducerSha256 != null ||
+            expectedSdkLockSha256ByEdge.isNotEmpty() ||
+            expectedSdkLockMapFile != null
+        try {
+            if (expectedSdkLockMapFile != null) {
+                val loaded = try {
+                    SdkLockMap.load(expectedSdkLockMapFile, routesById.keys)
+                } catch (error: MultiHopVerificationException) {
+                    throw error
+                } catch (error: IllegalArgumentException) {
+                    throw MultiHopVerificationException(
+                        MultiHopVerificationErrorCode.SDK_LOCK_MISMATCH,
+                        error.message ?: "Invalid expected SDK lock map: $expectedSdkLockMapFile",
+                        cause = error
+                    )
+                }
+                for ((edgeId, lockFile) in loaded) {
+                    combinedExpectedSdkLocks[edgeId] = MultiHopComposer.sha256File(lockFile)
+                }
+            }
+            for ((edgeId, sha) in expectedSdkLockSha256ByEdge) {
+                val existing = combinedExpectedSdkLocks[edgeId]
+                if (existing != null && existing != sha) {
+                    throw MultiHopVerificationException(
+                        MultiHopVerificationErrorCode.SDK_LOCK_MISMATCH,
+                        "Conflicting expected SDK lock SHA-256 for edge '$edgeId': map=$existing, explicit=$sha",
+                        edgeId = edgeId
+                    )
+                }
+                combinedExpectedSdkLocks[edgeId] = sha
+            }
+            val verified = verifyChainReopen(
+                receiptPath = receiptPath,
+                expectedProducerSha256 = expectedProducerSha256,
+                expectedSdkLockSha256ByEdge = combinedExpectedSdkLocks
+            )
+            val rec = verified.receipt
+            return MultiHopVerificationReport(
+                schema = MultiHopComposer.VERIFICATION_SCHEMA,
+                dryRun = true,
+                verified = true,
+                receiptPath = verified.receiptPath.toString().replace('\\', '/'),
+                receiptSchema = rec.schema,
+                from = rec.from,
+                to = rec.to,
+                hops = verified.verifiedHops,
+                producerSha256 = rec.producerSha256,
+                sourceInventorySha256 = rec.sourceInventorySha256,
+                finalOutputInventorySha256 = rec.finalOutputInventorySha256 ?: rec.hops.lastOrNull()?.outputInventorySha256,
+                finalHopProvenanceSha256 = rec.hops.lastOrNull()?.hopProvenanceSha256,
+                chainReopenChecked = reopenRequested,
+                expectedSdkLockCount = combinedExpectedSdkLocks.size,
+                diagnostics = emptyList()
+            )
+        } catch (error: MultiHopVerificationException) {
+            return MultiHopVerificationReport(
+                schema = MultiHopComposer.VERIFICATION_SCHEMA,
+                dryRun = true,
+                verified = false,
+                receiptPath = displayReceiptPath,
+                chainReopenChecked = reopenRequested,
+                expectedSdkLockCount = combinedExpectedSdkLocks.size,
+                diagnostics = listOf(
+                    MultiHopVerificationDiagnostic(
+                        code = error.code,
+                        message = error.message ?: "Multi-hop receipt verification failed",
+                        hopIndex = error.hopIndex,
+                        edgeId = error.edgeId
+                    )
+                )
+            )
+        } catch (error: IllegalArgumentException) {
+            return MultiHopVerificationReport(
+                schema = MultiHopComposer.VERIFICATION_SCHEMA,
+                dryRun = true,
+                verified = false,
+                receiptPath = displayReceiptPath,
+                chainReopenChecked = reopenRequested,
+                expectedSdkLockCount = combinedExpectedSdkLocks.size,
+                diagnostics = listOf(
+                    MultiHopVerificationDiagnostic(
+                        code = MultiHopVerificationErrorCode.VERIFICATION_FAILED,
+                        message = error.message ?: "Multi-hop receipt verification failed"
+                    )
+                )
+            )
+        }
     }
 
     private fun validatePlanAgainstRegistry(plan: MultiHopPlan) {
@@ -1680,26 +2225,123 @@ internal class MultiHopRunner(
         return path.takeIf { Files.isRegularFile(it) && it.name.endsWith(".jar") }
     }
 
+    private fun verifyRequire(
+        condition: Boolean,
+        code: MultiHopVerificationErrorCode,
+        hopIndex: Int? = null,
+        edgeId: String? = null,
+        message: () -> String
+    ) {
+        if (!condition) {
+            throw MultiHopVerificationException(code, message(), hopIndex = hopIndex, edgeId = edgeId)
+        }
+    }
+
+    private fun verifySha256(
+        value: String?,
+        label: String,
+        code: MultiHopVerificationErrorCode,
+        hopIndex: Int? = null,
+        edgeId: String? = null
+    ): String = try {
+        MultiHopComposer.requireValidSha256(value, label)
+    } catch (error: IllegalArgumentException) {
+        throw MultiHopVerificationException(code, error.message ?: "Invalid SHA-256 for $label", hopIndex, edgeId, error)
+    }
+
+    private fun requireContainedNoSymlinkComponents(
+        resolved: Path,
+        rawRoot: Path,
+        canonicalRoot: Path,
+        label: String,
+        allowEqual: Boolean = false,
+        hopIndex: Int? = null,
+        edgeId: String? = null
+    ) {
+        val matchedRoot = when {
+            resolved.startsWith(canonicalRoot) -> canonicalRoot
+            resolved.startsWith(rawRoot) -> rawRoot
+            else -> throw MultiHopVerificationException(
+                MultiHopVerificationErrorCode.PATH_TRAVERSAL_OR_ESCAPE,
+                "$label escapes intermediateRoot (path traversal refused): $resolved",
+                hopIndex = hopIndex,
+                edgeId = edgeId
+            )
+        }
+        if (!allowEqual) {
+            verifyRequire(
+                resolved != matchedRoot,
+                MultiHopVerificationErrorCode.PATH_TRAVERSAL_OR_ESCAPE,
+                hopIndex = hopIndex,
+                edgeId = edgeId
+            ) {
+                "$label must reside strictly inside intermediateRoot: $resolved"
+            }
+        }
+        val rel = matchedRoot.relativize(resolved)
+        var current = canonicalRoot
+        for (part in rel) {
+            val partStr = part.toString()
+            if (partStr.isEmpty() || partStr == ".") continue
+            current = current.resolve(part)
+            if (Files.isSymbolicLink(current)) {
+                throw MultiHopVerificationException(
+                    MultiHopVerificationErrorCode.SYMLINK_REFUSED,
+                    "Symbolic link component refused for $label: $current",
+                    hopIndex = hopIndex,
+                    edgeId = edgeId
+                )
+            }
+            if (Files.exists(current, LinkOption.NOFOLLOW_LINKS) && current.toRealPath() != current) {
+                throw MultiHopVerificationException(
+                    MultiHopVerificationErrorCode.SYMLINK_REFUSED,
+                    "Non-canonical or junction component refused for $label: $current",
+                    hopIndex = hopIndex,
+                    edgeId = edgeId
+                )
+            }
+        }
+    }
+
     private fun verifyBoundFile(
         receiptBase: Path,
+        rawIntermediateRoot: Path,
         intermediateRoot: Path,
         rawPath: String,
         expectedSha: String,
-        label: String
+        label: String,
+        hopIndex: Int,
+        edgeId: String
     ) {
-        val sha = MultiHopComposer.requireValidSha256(expectedSha, "${label}Sha256")
-        val resolved = resolveReceiptPath(receiptBase, rawPath)
-        require(Files.exists(resolved, LinkOption.NOFOLLOW_LINKS) &&
-            !Files.isSymbolicLink(resolved) &&
-            Files.isRegularFile(resolved)) {
+        val sha = verifySha256(expectedSha, "${label}Sha256", MultiHopVerificationErrorCode.TAMPERED_ARTIFACT, hopIndex, edgeId)
+        val resolved = resolveReceiptPath(receiptBase, rawPath, hopIndex, edgeId)
+        requireContainedNoSymlinkComponents(
+            resolved = resolved,
+            rawRoot = rawIntermediateRoot,
+            canonicalRoot = intermediateRoot,
+            label = label,
+            allowEqual = false,
+            hopIndex = hopIndex,
+            edgeId = edgeId
+        )
+        verifyRequire(!Files.isSymbolicLink(resolved), MultiHopVerificationErrorCode.SYMLINK_REFUSED, hopIndex, edgeId) {
+            "Symbolic link refused for $label file: $resolved"
+        }
+        verifyRequire(
+            Files.exists(resolved, LinkOption.NOFOLLOW_LINKS) &&
+                Files.isRegularFile(resolved, LinkOption.NOFOLLOW_LINKS),
+            MultiHopVerificationErrorCode.TAMPERED_ARTIFACT,
+            hopIndex,
+            edgeId
+        ) {
             "Missing or invalid $label file: $resolved"
         }
         val canonical = resolved.toRealPath()
-        require(canonical.startsWith(intermediateRoot)) {
+        verifyRequire(canonical.startsWith(intermediateRoot), MultiHopVerificationErrorCode.PATH_TRAVERSAL_OR_ESCAPE, hopIndex, edgeId) {
             "$label file escapes intermediateRoot: $canonical"
         }
         val actual = MultiHopComposer.sha256File(canonical)
-        require(actual == sha) {
+        verifyRequire(actual == sha, MultiHopVerificationErrorCode.TAMPERED_ARTIFACT, hopIndex, edgeId) {
             "Tampered $label file: disk=$actual, receipt=$sha"
         }
     }
@@ -1713,10 +2355,22 @@ internal class MultiHopRunner(
         return "hop-${hopNumber.toString().padStart(2, '0')}-$safeId"
     }
 
-    private fun requireExistingCanonicalDirectory(path: Path, label: String): Path {
-        require(Files.exists(path, LinkOption.NOFOLLOW_LINKS) &&
-            !Files.isSymbolicLink(path) &&
-            Files.isDirectory(path)) {
+    private fun requireExistingCanonicalDirectory(
+        path: Path,
+        label: String,
+        hopIndex: Int? = null,
+        edgeId: String? = null
+    ): Path {
+        verifyRequire(!Files.isSymbolicLink(path), MultiHopVerificationErrorCode.SYMLINK_REFUSED, hopIndex, edgeId) {
+            "Symbolic link directory refused for $label: $path"
+        }
+        verifyRequire(
+            Files.exists(path, LinkOption.NOFOLLOW_LINKS) &&
+                Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS),
+            MultiHopVerificationErrorCode.MISSING_OR_EMPTY_DIRECTORY,
+            hopIndex,
+            edgeId
+        ) {
             "Expected an existing non-symlink directory for $label: $path"
         }
         return path.toRealPath()
@@ -1740,9 +2394,29 @@ internal class MultiHopRunner(
         return existing.toRealPath().resolve(existing.relativize(absolute))
     }
 
-    private fun resolveReceiptPath(receiptBase: Path, raw: String): Path {
-        require(raw.isNotBlank()) { "Receipt contains a blank path" }
-        val parsed = Path.of(raw)
+    private fun resolveReceiptPath(
+        receiptBase: Path,
+        raw: String,
+        hopIndex: Int? = null,
+        edgeId: String? = null
+    ): Path {
+        verifyRequire(raw.isNotBlank(), MultiHopVerificationErrorCode.PATH_TRAVERSAL_OR_ESCAPE, hopIndex, edgeId) {
+            "Receipt contains a blank path"
+        }
+        verifyRequire(raw.none { it.code < 0x20 }, MultiHopVerificationErrorCode.PATH_TRAVERSAL_OR_ESCAPE, hopIndex, edgeId) {
+            "Receipt contains control character in path"
+        }
+        val parsed = try {
+            Path.of(raw)
+        } catch (error: Exception) {
+            throw MultiHopVerificationException(
+                MultiHopVerificationErrorCode.PATH_TRAVERSAL_OR_ESCAPE,
+                "Invalid path in receipt: $raw",
+                hopIndex = hopIndex,
+                edgeId = edgeId,
+                cause = error
+            )
+        }
         return (if (parsed.isAbsolute) parsed else receiptBase.resolve(parsed)).normalize()
     }
 
