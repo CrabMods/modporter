@@ -112,6 +112,17 @@
     "note": "Use --experimental and --sdk-lock with named 1.21.1 (Yarn or Official) and unobfuscated 26.1.2 Fabric SDKs."
   },
   {
+    "id": "neoforge-1.21.1-to-forge-1.20.1",
+    "from": "neoforge@1.21.1",
+    "to": "forge@1.20.1",
+    "rulePacks": [
+      "neoforge1211-forge1201"
+    ],
+    "validationProfile": "forge-1.20.1-backport-strict",
+    "status": "EXPERIMENTAL",
+    "note": "Second-hop NeoForge 1.21.1 to Forge 1.20.1 backport. Requires --experimental; custom DataComponentType, CustomPacketPayload, and AttachmentType without proof are rejected."
+  },
+  {
     "id": "neoforge-1.21.1-to-neoforge-26.1.2",
     "from": "neoforge@1.21.1",
     "to": "neoforge@26.1.2",

@@ -166,5 +166,22 @@
       "net.minecraft.resources.ResourceLocation",
       "PayloadTypeRegistry.playS2C"
     ]
+  },
+  {
+    "id": "neoforge1211-forge1201",
+    "revision": 1,
+    "from": "neoforge@1.21.1",
+    "to": "forge@1.20.1",
+    "previewOnProjectCopy": true,
+    "validationPatterns": [
+      "net.neoforged",
+      "NeoForge.EVENT_BUS",
+      "ModConfigSpec",
+      "DeferredRegister.Items",
+      "DeferredRegister.Blocks",
+      "DeferredHolder",
+      "DataComponentType",
+      "neoforge.mods.toml"
+    ]
   }
 ]
