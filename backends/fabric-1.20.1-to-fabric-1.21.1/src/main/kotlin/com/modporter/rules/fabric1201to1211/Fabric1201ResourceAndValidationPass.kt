@@ -41,12 +41,14 @@ internal class Fabric1201ResourceAndValidationPass(
 
     override val registeredRuleIds = setOf(
         "fabric.h1.emit-generated-java",
+        "fabric.h1.emit-generated-resource",
         "fabric.h1.fabric-mod-json",
         "fabric.h1.mixin-compat-level",
         "fabric.h1.optional-mixin-guard",
         "fabric.h1.pack-mcmeta",
         "fabric.h1.datapack-singular-dirs",
         "fabric.h1.recipe-json-schema",
+        "fabric.h1.loot-table-schema",
         "fabric.h1.validate-no-deleted-imports",
     )
 
@@ -66,6 +68,8 @@ internal class Fabric1201ResourceAndValidationPass(
         "net.minecraft.potion.PotionUtil",
         "net.minecraft.item.map.MapIcon",
         "net.minecraft.data.server.recipe.RecipeJsonProvider",
+        "net.minecraft.client.render.entity.feature.SnowmanPumpkinFeatureRenderer",
+        "net.minecraft.world.spawner.Spawner",
     )
 
     private val singularDataDirs = mapOf(
@@ -198,10 +202,10 @@ internal class Fabric1201ResourceAndValidationPass(
                     if (target.isRegularFile()) res.relPath else "(generated)",
                     res.relPath,
                     Confidence.HIGH,
-                    res.ruleId,
+                    "fabric.h1.emit-generated-resource",
                 )
             )
-            accepted.add(res.ruleId)
+            accepted.add("fabric.h1.emit-generated-resource")
             if (write) {
                 Files.createDirectories(target.parent)
                 target.writeText(contentToWrite)
@@ -723,12 +727,12 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
             }
         }
 
-        // 3d. Migrate 1.20.1 vanilla recipe JSON result schema to 1.21 (result.item -> result.id, cooking/stonecutting object result)
+        // 3d. Migrate 1.20.1 vanilla + migrated custom ShapedRecipe JSON result schema to 1.21 (result.item -> result.id, cooking/stonecutting object result)
         val objectResultRecipeTypes = setOf(
             "minecraft:crafting_shaped",
             "minecraft:crafting_shapeless",
             "minecraft:smithing_transform",
-        )
+        ) + sdk.migratedShapedRecipeTypeIds(root)
         val cookingRecipeTypes = setOf(
             "minecraft:smelting",
             "minecraft:blasting",
@@ -799,7 +803,7 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
                                 Change(
                                     rf,
                                     1,
-                                    "Migrate 1.20.1 vanilla recipe '$normType' result schema to 1.21 result.id format",
+                                    "Migrate 1.20.1 recipe '$normType' result schema to 1.21 result.id format",
                                     "result (1.20.1)",
                                     "result.id (1.21.1)",
                                     Confidence.HIGH,
@@ -808,6 +812,127 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
                             )
                             accepted.add("fabric.h1.recipe-json-schema")
                             if (write) rf.writeText(rendered)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3e. Migrate 1.20.1 loot table JSON functions to 1.21.1 (set_contents type -> component, copy_nbt -> copy_components)
+        run {
+            val blockEntityNbtToComponent = mapOf(
+                ("Lock" to "BlockEntityTag.Lock") to "minecraft:lock",
+                ("LootTable" to "BlockEntityTag.LootTable") to "minecraft:container_loot",
+                ("LootTableSeed" to "BlockEntityTag.LootTableSeed") to "minecraft:container_loot",
+                ("CustomName" to "BlockEntityTag.CustomName") to "minecraft:custom_name",
+                ("Items" to "BlockEntityTag.Items") to "minecraft:container",
+                ("Bees" to "BlockEntityTag.Bees") to "minecraft:bees",
+            )
+            for (resRoot in info.resourceRoots) {
+                val dataDir = resRoot.resolve("data")
+                if (!Files.isDirectory(dataDir)) continue
+                val namespaces = Files.list(dataDir).use { s -> s.filter { Files.isDirectory(it) }.sorted().toList() }
+                for (nsDir in namespaces) {
+                    val lootDirs = listOfNotNull(
+                        nsDir.resolve("loot_table").takeIf { Files.isDirectory(it) },
+                        nsDir.resolve("loot_tables").takeIf { !write && Files.isDirectory(it) },
+                    )
+                    for (lDir in lootDirs) {
+                        val jsonFiles = Files.walk(lDir).use { s ->
+                            s.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".json") }.sorted().toList()
+                        }
+                        for (lf in jsonFiles) {
+                            val rootObj = runCatching { Json.parseToJsonElement(lf.readText().removePrefix("\uFEFF")).jsonObject }.getOrNull() ?: continue
+                            var changed = false
+                            var refused = false
+                            fun transformEl(el: JsonElement): JsonElement = when (el) {
+                                is JsonArray -> JsonArray(el.map(::transformEl))
+                                is JsonObject -> {
+                                    val fnRaw = (el["function"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                                    val fnNorm = fnRaw?.let { if (':' in it) it else "minecraft:$it" }
+                                    when {
+                                        fnNorm == "minecraft:set_contents" && "type" in el && "component" !in el -> {
+                                            changed = true
+                                            val mapped = linkedMapOf<String, JsonElement>()
+                                            for ((k, v) in el) {
+                                                if (k == "type") {
+                                                    mapped["component"] = JsonPrimitive("minecraft:container")
+                                                } else {
+                                                    mapped[k] = transformEl(v)
+                                                }
+                                            }
+                                            JsonObject(mapped)
+                                        }
+                                        fnNorm == "minecraft:copy_nbt" -> {
+                                            val srcEl = el["source"]
+                                            val isBlockEntitySrc = when (srcEl) {
+                                                is JsonPrimitive -> srcEl.isString && srcEl.content == "block_entity"
+                                                is JsonObject -> (srcEl["type"] as? JsonPrimitive)?.content in setOf("minecraft:context", "context") &&
+                                                    (srcEl["target"] as? JsonPrimitive)?.content == "block_entity"
+                                                else -> false
+                                            }
+                                            val opsArr = el["ops"] as? JsonArray
+                                            val mappedComponents = linkedSetOf<String>()
+                                            var allOpsLossless = isBlockEntitySrc && opsArr != null && opsArr.isNotEmpty()
+                                            if (allOpsLossless && opsArr != null) {
+                                                for (opEl in opsArr) {
+                                                    val opObj = opEl as? JsonObject
+                                                    val opKind = (opObj?.get("op") as? JsonPrimitive)?.takeIf { it.isString }?.content
+                                                    val srcKey = (opObj?.get("source") as? JsonPrimitive)?.takeIf { it.isString }?.content
+                                                    val dstKey = (opObj?.get("target") as? JsonPrimitive)?.takeIf { it.isString }?.content
+                                                    val comp = if (opKind == "replace" && srcKey != null && dstKey != null) {
+                                                        blockEntityNbtToComponent[srcKey to dstKey]
+                                                    } else null
+                                                    if (comp == null) {
+                                                        allOpsLossless = false
+                                                        break
+                                                    }
+                                                    mappedComponents.add(comp)
+                                                }
+                                            }
+                                            if (allOpsLossless) {
+                                                changed = true
+                                                val mapped = linkedMapOf<String, JsonElement>()
+                                                mapped["function"] = JsonPrimitive("minecraft:copy_components")
+                                                mapped["source"] = JsonPrimitive("block_entity")
+                                                mapped["include"] = JsonArray(mappedComponents.map { JsonPrimitive(it) })
+                                                el["conditions"]?.let { mapped["conditions"] = transformEl(it) }
+                                                JsonObject(mapped)
+                                            } else {
+                                                refused = true
+                                                refusals.add(
+                                                    RuleRefusal(
+                                                        "fabric.h1.loot-table-schema",
+                                                        lf,
+                                                        1,
+                                                        "[NON_LOSSLESS_FEATURE] Loot table '${info.relativeUnix(lf)}' uses removed 1.20.1 minecraft:copy_nbt with non-vanilla source/ops that cannot be mapped losslessly to minecraft:copy_components."
+                                                    )
+                                                )
+                                                el
+                                            }
+                                        }
+                                        else -> JsonObject(el.mapValues { (_, v) -> transformEl(v) })
+                                    }
+                                }
+                                else -> el
+                            }
+                            val updated = transformEl(rootObj) as JsonObject
+                            if (changed && !refused && updated != rootObj) {
+                                val rendered = prettyJson.encodeToString(JsonObject.serializer(), updated) + "\n"
+                                changes.add(
+                                    Change(
+                                        lf,
+                                        1,
+                                        "Migrate 1.20.1 loot table functions (set_contents / copy_nbt) to 1.21.1 DataComponent schema",
+                                        "loot_table (1.20.1)",
+                                        "loot_table (1.21.1)",
+                                        Confidence.HIGH,
+                                        "fabric.h1.loot-table-schema",
+                                    )
+                                )
+                                accepted.add("fabric.h1.loot-table-schema")
+                                if (write) lf.writeText(rendered)
+                            }
                         }
                     }
                 }

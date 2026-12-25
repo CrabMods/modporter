@@ -2455,4 +2455,719 @@ class Fabric1201MigrationTest {
         assertTrue(rBad.refusals.any { it.ruleId == "fabric.h1.tool-item-ctor" }, "Expected refusal on side-effecting ToolMaterial expr: ${rBad.refusals}")
         assertTrue(rBad.refusals.any { it.ruleId == "fabric.h1.fabric-datagen" }, "Expected refusal on Consumer.andThen in FabricRecipeProvider: ${rBad.refusals}")
     }
+
+    @Test
+    fun `migrates SpecialCraftingRecipe, zero-field ShapedRecipe plus RecipeSerializer MapCodec PacketCodec, and CraftingRecipe Mixin with fail-closed refusals`() {
+        val proj = tempDir.resolve("wave8-recipes")
+        writeSyntheticProject(
+            proj,
+            mapOf(
+                "com/synth/demo/DemoColorRecipe.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.inventory.RecipeInputInventory;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.recipe.SpecialCraftingRecipe;
+                    import net.minecraft.recipe.book.CraftingRecipeCategory;
+                    import net.minecraft.registry.DynamicRegistryManager;
+                    import net.minecraft.util.Identifier;
+                    import net.minecraft.world.World;
+                    public class DemoColorRecipe extends SpecialCraftingRecipe {
+                        public DemoColorRecipe(Identifier id, CraftingRecipeCategory category) {
+                            super(id, category);
+                        }
+                        @Override
+                        public boolean matches(RecipeInputInventory inv, World world) {
+                            for (int i = 0; i < inv.size(); i++) {
+                                if (!inv.getStack(i).isEmpty()) return true;
+                            }
+                            return false;
+                        }
+                        @Override
+                        public ItemStack craft(RecipeInputInventory inv, DynamicRegistryManager reg) {
+                            return inv.getStack(0).copy();
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/DemoShapedRecipe.java" to """
+                    package com.synth.demo;
+                    import com.google.gson.JsonObject;
+                    import java.util.Map;
+                    import net.minecraft.inventory.RecipeInputInventory;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.nbt.NbtCompound;
+                    import net.minecraft.network.PacketByteBuf;
+                    import net.minecraft.recipe.Ingredient;
+                    import net.minecraft.recipe.RecipeSerializer;
+                    import net.minecraft.recipe.ShapedRecipe;
+                    import net.minecraft.recipe.book.CraftingRecipeCategory;
+                    import net.minecraft.registry.DynamicRegistryManager;
+                    import net.minecraft.util.Identifier;
+                    import net.minecraft.util.JsonHelper;
+                    import net.minecraft.util.collection.DefaultedList;
+                    public class DemoShapedRecipe extends ShapedRecipe {
+                        public DemoShapedRecipe(Identifier id, String group, CraftingRecipeCategory cat, int w, int h, DefaultedList<Ingredient> in, ItemStack out, boolean notif) {
+                            super(id, group, cat, w, h, in, out, notif);
+                        }
+                        public DemoShapedRecipe(Identifier id, String group, CraftingRecipeCategory cat, int w, int h, DefaultedList<Ingredient> in, ItemStack out) {
+                            this(id, group, cat, w, h, in, out, true);
+                        }
+                        @Override
+                        public ItemStack craft(RecipeInputInventory inv, DynamicRegistryManager reg) {
+                            ItemStack out = this.getOutput(reg).copy();
+                            NbtCompound nbt = inv.getStack(4).getNbt();
+                            if (nbt != null) {
+                                out.setNbt(nbt.copy());
+                            }
+                            return out;
+                        }
+                        static Map<String, Ingredient> readSymbols(JsonObject json) {
+                            Ingredient.fromJson(json);
+                            return Map.of();
+                        }
+                        public static class Serializer implements RecipeSerializer<DemoShapedRecipe> {
+                            @Override
+                            public DemoShapedRecipe read(Identifier id, JsonObject json) {
+                                String g = JsonHelper.getString(json, "group", "");
+                                readSymbols(JsonHelper.getObject(json, "key"));
+                                return new DemoShapedRecipe(id, g, CraftingRecipeCategory.MISC, 1, 1, DefaultedList.of(), ItemStack.EMPTY, true);
+                            }
+                            @Override
+                            public DemoShapedRecipe read(Identifier id, PacketByteBuf buf) {
+                                return new DemoShapedRecipe(id, "", CraftingRecipeCategory.MISC, 1, 1, DefaultedList.of(), buf.readItemStack(), true);
+                            }
+                            @Override
+                            public void write(PacketByteBuf buf, DemoShapedRecipe recipe) {
+                                buf.writeItemStack(recipe.getOutput(null));
+                            }
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/DemoColorMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.inventory.RecipeInputInventory;
+                    import net.minecraft.recipe.ShulkerBoxColoringRecipe;
+                    import net.minecraft.world.World;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+                    @Mixin(ShulkerBoxColoringRecipe.class)
+                    public class DemoColorMixin {
+                        @Inject(method = "matches", at = @At("HEAD"), cancellable = true)
+                        public void matches(RecipeInputInventory inv, World world, CallbackInfoReturnable<Boolean> cir) {
+                            if (inv.size() > 0 && inv.getStack(0).isEmpty()) cir.setReturnValue(false);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val ctx = Fabric1201SdkContext(null)
+        val r2 = Fabric1201TypedApiPass(ctx).apply(proj)
+        val r3 = Fabric1201ResourceAndValidationPass(ctx).apply(proj)
+        assertEquals(0, r2.errorCount, "Typed API errors: ${r2.refusals}")
+        assertEquals(0, r3.errorCount, "Resource errors: ${r3.refusals}")
+
+        val colorSrc = proj.resolve("java/com/synth/demo/DemoColorRecipe.java").readText()
+        assertTrue(colorSrc.contains("public DemoColorRecipe(CraftingRecipeCategory category)"), colorSrc)
+        assertTrue(colorSrc.contains("super(category);"), colorSrc)
+        assertTrue(colorSrc.contains("matches(CraftingRecipeInput inv, World world)"), colorSrc)
+        assertTrue(colorSrc.contains("inv.getSize()") && colorSrc.contains("inv.getStackInSlot("), colorSrc)
+        assertTrue(colorSrc.contains("craft(CraftingRecipeInput inv, net.minecraft.registry.RegistryWrapper.WrapperLookup reg)"), colorSrc)
+
+        val shapedSrc = proj.resolve("java/com/synth/demo/DemoShapedRecipe.java").readText()
+        assertTrue(shapedSrc.contains("RawShapedRecipe modporterRaw"), shapedSrc)
+        assertTrue(shapedSrc.contains("this.getResult(reg).copy()"), shapedSrc)
+        assertTrue(shapedSrc.contains("out.applyChanges(inv.getStackInSlot(4).getComponentChanges())"), shapedSrc)
+        assertTrue(shapedSrc.contains("ShapedRecipe.Serializer.CODEC.xmap"), shapedSrc)
+        assertTrue(shapedSrc.contains("ShapedRecipe.Serializer.PACKET_CODEC.xmap"), shapedSrc)
+        assertTrue(shapedSrc.contains("packetCodec()"), shapedSrc)
+        assertFalse(shapedSrc.contains("Ingredient.fromJson"), shapedSrc)
+
+        val mixinSrc = proj.resolve("java/com/synth/demo/DemoColorMixin.java").readText()
+        assertTrue(mixinSrc.contains("matches(CraftingRecipeInput inv, World world"), mixinSrc)
+        assertTrue(mixinSrc.contains("inv.getSize()") && mixinSrc.contains("inv.getStackInSlot(0)"), mixinSrc)
+
+        // Negative: stateful ShapedRecipe with instance field + custom JSON key + mutating inv.setStack must refuse
+        val badProj = tempDir.resolve("wave8-recipes-bad")
+        writeSyntheticProject(
+            badProj,
+            mapOf(
+                "com/synth/demo/BadStatefulRecipe.java" to """
+                    package com.synth.demo;
+                    import com.google.gson.JsonObject;
+                    import net.minecraft.inventory.RecipeInputInventory;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.network.PacketByteBuf;
+                    import net.minecraft.recipe.Ingredient;
+                    import net.minecraft.recipe.RecipeSerializer;
+                    import net.minecraft.recipe.ShapedRecipe;
+                    import net.minecraft.recipe.book.CraftingRecipeCategory;
+                    import net.minecraft.util.Identifier;
+                    import net.minecraft.util.JsonHelper;
+                    import net.minecraft.util.collection.DefaultedList;
+                    import net.minecraft.world.World;
+                    public class BadStatefulRecipe extends ShapedRecipe {
+                        private final int bonus;
+                        public BadStatefulRecipe(Identifier id, String g, CraftingRecipeCategory c, int w, int h, DefaultedList<Ingredient> in, ItemStack out, boolean n) {
+                            super(id, g, c, w, h, in, out, n);
+                            this.bonus = 5;
+                        }
+                        @Override
+                        public boolean matches(RecipeInputInventory inv, World world) {
+                            inv.setStack(0, ItemStack.EMPTY);
+                            return false;
+                        }
+                        public static class Serializer implements RecipeSerializer<BadStatefulRecipe> {
+                            @Override
+                            public BadStatefulRecipe read(Identifier id, JsonObject json) {
+                                JsonHelper.getInt(json, "custom_bonus", 1);
+                                return null;
+                            }
+                            @Override
+                            public BadStatefulRecipe read(Identifier id, PacketByteBuf buf) { return null; }
+                            @Override
+                            public void write(PacketByteBuf buf, BadStatefulRecipe recipe) {}
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rBad = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(badProj)
+        assertTrue(rBad.refusals.count { it.ruleId == "fabric.h1.recipe-codec-api" } >= 2, "Expected refusals on stateful serializer and inv.setStack: ${rBad.refusals}")
+    }
+
+    @Test
+    fun `migrates BlockWithEntity validateTicker, ShulkerEntity calculateBoundingBox, static-imported CauldronBehavior map, and AbstractCauldronBlockMixin`() {
+        val proj = tempDir.resolve("wave8-blocks-cauldron")
+        writeSyntheticProject(
+            proj,
+            mapOf(
+                "com/synth/demo/DemoShulkerBlock.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.block.BlockState;
+                    import net.minecraft.block.ShulkerBoxBlock;
+                    import net.minecraft.block.entity.BlockEntity;
+                    import net.minecraft.block.entity.BlockEntityTicker;
+                    import net.minecraft.block.entity.BlockEntityType;
+                    import net.minecraft.entity.mob.ShulkerEntity;
+                    import net.minecraft.util.DyeColor;
+                    import net.minecraft.util.math.Box;
+                    import net.minecraft.util.math.Direction;
+                    import net.minecraft.world.World;
+                    public class DemoShulkerBlock extends ShulkerBoxBlock {
+                        public DemoShulkerBlock(DyeColor color, Settings settings) { super(color, settings); }
+                        @Override
+                        public <T extends BlockEntity> BlockEntityTicker<T> getTicker(World world, BlockState state, BlockEntityType<T> type) {
+                            return checkType(type, BlockEntityType.SHULKER_BOX, null);
+                        }
+                        public Box openBox(Direction facing) {
+                            return ShulkerEntity.calculateBoundingBox(facing, 0.0F, 0.5F);
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/DemoStaticCauldron.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.block.cauldron.CauldronBehavior;
+                    import net.minecraft.item.Item;
+                    import net.minecraft.util.ActionResult;
+                    import static net.minecraft.block.cauldron.CauldronBehavior.WATER_CAULDRON_BEHAVIOR;
+                    public class DemoStaticCauldron {
+                        public static final CauldronBehavior ACT = (s, w, p, pl, h, st) -> ActionResult.success(w.isClient);
+                        public static void init(Item item) { WATER_CAULDRON_BEHAVIOR.put(item, ACT); }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/DemoCauldronMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.block.AbstractCauldronBlock;
+                    import net.minecraft.block.BlockState;
+                    import net.minecraft.entity.player.PlayerEntity;
+                    import net.minecraft.util.ActionResult;
+                    import net.minecraft.util.Hand;
+                    import net.minecraft.util.hit.BlockHitResult;
+                    import net.minecraft.util.math.BlockPos;
+                    import net.minecraft.world.World;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+                    @Mixin(AbstractCauldronBlock.class)
+                    public class DemoCauldronMixin {
+                        @Inject(method = "onUse", at = @At("HEAD"), cancellable = true)
+                        public void onUse(BlockState state, World world, BlockPos pos, PlayerEntity player, Hand hand, BlockHitResult hit, CallbackInfoReturnable<ActionResult> cir) {
+                            cir.setReturnValue(ActionResult.PASS);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val ctx = Fabric1201SdkContext(null)
+        val r2 = Fabric1201TypedApiPass(ctx).apply(proj)
+        val r3 = Fabric1201ResourceAndValidationPass(ctx).apply(proj)
+        assertEquals(0, r2.errorCount, "Typed API errors: ${r2.refusals}")
+        assertEquals(0, r3.errorCount, "Resource errors: ${r3.refusals}")
+
+        val blkSrc = proj.resolve("java/com/synth/demo/DemoShulkerBlock.java").readText()
+        assertTrue(blkSrc.contains("validateTicker(type, BlockEntityType.SHULKER_BOX, null)"), blkSrc)
+        assertTrue(blkSrc.contains("ShulkerEntity.calculateBoundingBox(1.0F, facing, 0.0F, 0.5F)"), blkSrc)
+
+        val scSrc = proj.resolve("java/com/synth/demo/DemoStaticCauldron.java").readText()
+        assertTrue(scSrc.contains("WATER_CAULDRON_BEHAVIOR.map().put(item, ACT)"), scSrc)
+        assertTrue(scSrc.contains("ItemActionResult.success(w.isClient)"), scSrc)
+
+        val cmSrc = proj.resolve("java/com/synth/demo/DemoCauldronMixin.java").readText()
+        assertTrue(cmSrc.contains("\"onUseWithItem\""), cmSrc)
+        assertTrue(cmSrc.contains("net.minecraft.item.ItemStack modporterStack"), cmSrc)
+        assertTrue(cmSrc.contains("CallbackInfoReturnable<net.minecraft.util.ItemActionResult>"), cmSrc)
+        assertTrue(cmSrc.contains("ItemActionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION"), cmSrc)
+    }
+
+    @Test
+    fun `migrates ItemStack damage break callback, FlowableFluid getMaxFlowDistance, and Snowman Spawner renames with fail-closed refusal`() {
+        val proj = tempDir.resolve("wave8-damage-fluid")
+        writeSyntheticProject(
+            proj,
+            mapOf(
+                "com/synth/demo/DemoDamageFluid.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.render.entity.feature.SnowmanPumpkinFeatureRenderer;
+                    import net.minecraft.entity.player.PlayerEntity;
+                    import net.minecraft.fluid.FlowableFluid;
+                    import net.minecraft.item.ItemUsageContext;
+                    import net.minecraft.world.WorldView;
+                    import net.minecraft.world.spawner.Spawner;
+                    public abstract class DemoDamageFluid extends FlowableFluid {
+                        public void useShovel(ItemUsageContext context, PlayerEntity player) {
+                            context.getStack().damage(1, player, p -> p.sendToolBreakStatus(context.getHand()));
+                        }
+                        @Override
+                        protected int getFlowSpeed(WorldView world) {
+                            return 4;
+                        }
+                        public Spawner spawnerRef;
+                        public Class<?> rendererRef() { return SnowmanPumpkinFeatureRenderer.class; }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val ctx = Fabric1201SdkContext(null)
+        val r2 = Fabric1201TypedApiPass(ctx).apply(proj)
+        val r3 = Fabric1201ResourceAndValidationPass(ctx).apply(proj)
+        assertEquals(0, r2.errorCount, "Typed API errors: ${r2.refusals}")
+        assertEquals(0, r3.errorCount, "Resource errors: ${r3.refusals}")
+
+        val src = proj.resolve("java/com/synth/demo/DemoDamageFluid.java").readText()
+        assertTrue(src.contains("context.getStack().damage(1, player, net.minecraft.entity.LivingEntity.getSlotForHand(context.getHand()))"), src)
+        assertTrue(src.contains("protected int getMaxFlowDistance(WorldView world)"), src)
+        assertTrue(src.contains("SpecialSpawner"), src)
+        assertTrue(src.contains("SnowGolemPumpkinFeatureRenderer"), src)
+
+        // Negative: custom side-effect callback in ItemStack.damage must refuse
+        val badProj = tempDir.resolve("wave8-damage-bad")
+        writeSyntheticProject(
+            badProj,
+            mapOf(
+                "com/synth/demo/BadDamage.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.entity.LivingEntity;
+                    import net.minecraft.item.ItemStack;
+                    public class BadDamage {
+                        public void hit(ItemStack stack, LivingEntity e) {
+                            stack.damage(1, e, p -> p.kill());
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rBad = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(badProj)
+        assertTrue(rBad.refusals.any { it.ruleId == "fabric.h1.item-stack-damage" }, "Expected refusal on custom ItemStack.damage callback: ${rBad.refusals}")
+    }
+
+    @Test
+    fun `migrates Wave 8b cauldron interact mixin, initDataTracker mixin, block loot datagen, HudRenderCallback, and ConcretePowderBlock shadow with strict refusals`() {
+        val proj = tempDir.resolve("wave8b-pos")
+        writeSyntheticProject(
+            proj,
+            mapOf(
+                "com/synth/demo/CauldronInteractMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.block.AbstractCauldronBlock;
+                    import net.minecraft.block.BlockState;
+                    import net.minecraft.block.cauldron.CauldronBehavior;
+                    import net.minecraft.entity.player.PlayerEntity;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.util.ActionResult;
+                    import net.minecraft.util.Hand;
+                    import net.minecraft.util.hit.BlockHitResult;
+                    import net.minecraft.util.math.BlockPos;
+                    import net.minecraft.world.World;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+                    @Mixin(AbstractCauldronBlock.class)
+                    public class CauldronInteractMixin {
+                        @Inject(method = "onUse", at = @At("HEAD"), cancellable = true)
+                        public void onUse(BlockState state, World world, BlockPos pos, PlayerEntity player, Hand hand, BlockHitResult hit, CallbackInfoReturnable<ActionResult> cir) {
+                            CauldronBehavior b = CauldronBehavior.CLEAN_SHULKER_BOX;
+                            ItemStack stack = player.getStackInHand(hand);
+                            cir.setReturnValue(b.interact(state, world, pos, player, hand, stack));
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/NoCodecMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.block.CarvedPumpkinBlock;
+                    import net.minecraft.block.HorizontalFacingBlock;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    @Mixin(CarvedPumpkinBlock.class)
+                    public class NoCodecMixin extends HorizontalFacingBlock {
+                        protected NoCodecMixin(Settings settings) { super(settings); }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/ShulkerBreakMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.block.BlockState;
+                    import net.minecraft.block.ShulkerBoxBlock;
+                    import net.minecraft.block.entity.BlockEntity;
+                    import net.minecraft.entity.player.PlayerEntity;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.util.math.BlockPos;
+                    import net.minecraft.world.World;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(ShulkerBoxBlock.class)
+                    public class ShulkerBreakMixin {
+                        @Inject(method = "onBreak", at = @At(value = "INVOKE", target = "Lnet/minecraft/block/entity/BlockEntity;setStackNbt(Lnet/minecraft/item/ItemStack;)V"))
+                        public void onBreak(World world, BlockPos pos, BlockState state, PlayerEntity player, CallbackInfo ci, BlockEntity be, ItemStack stack) {}
+                    }
+                """.trimIndent(),
+                "com/synth/demo/SnowGolemDataMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.entity.EntityType;
+                    import net.minecraft.entity.data.TrackedData;
+                    import net.minecraft.entity.passive.GolemEntity;
+                    import net.minecraft.entity.passive.SnowGolemEntity;
+                    import net.minecraft.world.World;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(SnowGolemEntity.class)
+                    public abstract class SnowGolemDataMixin extends GolemEntity {
+                        private static TrackedData<Boolean> FLAG;
+                        protected SnowGolemDataMixin(EntityType<? extends GolemEntity> t, World w) { super(t, w); }
+                        @Inject(method = "initDataTracker", at = @At("TAIL"))
+                        void onInit(CallbackInfo ci) {
+                            this.dataTracker.startTracking(FLAG, false);
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/DemoBlockLootGen.java" to """
+                    package com.synth.demo;
+                    import net.fabricmc.fabric.api.datagen.v1.FabricDataOutput;
+                    import net.fabricmc.fabric.api.datagen.v1.provider.FabricBlockLootTableProvider;
+                    public class DemoBlockLootGen extends FabricBlockLootTableProvider {
+                        public DemoBlockLootGen(FabricDataOutput output) { super(output); }
+                        @Override public void generate() {}
+                    }
+                """.trimIndent(),
+                "com/synth/demo/DemoHud.java" to """
+                    package com.synth.demo;
+                    import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
+                    import net.minecraft.client.gui.DrawContext;
+                    public class DemoHud implements HudRenderCallback {
+                        @Override
+                        public void onHudRender(DrawContext ctx, float tickDelta) {
+                            float d = tickDelta * 2.0F;
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/DemoConcreteMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.block.BlockState;
+                    import net.minecraft.block.ConcretePowderBlock;
+                    import org.spongepowered.asm.mixin.Final;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.Shadow;
+                    @Mixin(ConcretePowderBlock.class)
+                    public abstract class DemoConcreteMixin {
+                        @Shadow @Final private BlockState hardenedState;
+                        public BlockState fetch() { return hardenedState; }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val ctx = Fabric1201SdkContext(null)
+        val r2 = Fabric1201TypedApiPass(ctx).apply(proj)
+        val r3 = Fabric1201ResourceAndValidationPass(ctx).apply(proj)
+        assertEquals(0, r2.errorCount, "Typed API errors: ${r2.refusals}")
+        assertEquals(0, r3.errorCount, "Resource errors: ${r3.refusals}")
+
+        val caSrc = proj.resolve("java/com/synth/demo/CauldronInteractMixin.java").readText()
+        assertTrue(caSrc.contains("\"onUseWithItem\""), caSrc)
+        assertTrue(caSrc.contains("cir.setReturnValue(b.interact(state, world, pos, player, hand, stack));"), caSrc)
+        assertFalse(caSrc.contains("java.util.function.Function"), caSrc)
+
+        val ncSrc = proj.resolve("java/com/synth/demo/NoCodecMixin.java").readText()
+        assertFalse(ncSrc.contains("MODPORTER_CODEC"), ncSrc)
+        assertTrue(ncSrc.contains("public abstract class NoCodecMixin"), ncSrc)
+
+        val sbSrc = proj.resolve("java/com/synth/demo/ShulkerBreakMixin.java").readText()
+        assertTrue(sbSrc.contains("CallbackInfoReturnable<BlockState> ci"), sbSrc)
+        assertTrue(sbSrc.contains("Lnet/minecraft/item/ItemStack;applyComponentsFrom(Lnet/minecraft/component/ComponentMap;)V"), sbSrc)
+
+        val sgSrc = proj.resolve("java/com/synth/demo/SnowGolemDataMixin.java").readText()
+        assertTrue(sgSrc.contains("DataTracker.Builder builder, CallbackInfo ci"), sgSrc)
+        assertTrue(sgSrc.contains("builder.add(FLAG, false);"), sgSrc)
+
+        val lootSrc = proj.resolve("java/com/synth/demo/DemoBlockLootGen.java").readText()
+        assertTrue(lootSrc.contains("CompletableFuture<net.minecraft.registry.RegistryWrapper.WrapperLookup> registryLookup"), lootSrc)
+        assertTrue(lootSrc.contains("super(output, registryLookup);"), lootSrc)
+
+        val hudSrc = proj.resolve("java/com/synth/demo/DemoHud.java").readText()
+        assertTrue(hudSrc.contains("onHudRender(DrawContext ctx, RenderTickCounter tickDelta)"), hudSrc)
+        assertTrue(hudSrc.contains("tickDelta.getTickDelta(true) * 2.0F"), hudSrc)
+
+        val cpSrc = proj.resolve("java/com/synth/demo/DemoConcreteMixin.java").readText()
+        assertTrue(cpSrc.contains("private Block hardenedState;"), cpSrc)
+        assertTrue(cpSrc.contains("return hardenedState.getDefaultState();"), cpSrc)
+
+        // Negatives: startTracking outside initDataTracker + mutable ConcretePowderBlock.hardenedState + mutated HudRenderCallback tickDelta
+        val badProj = tempDir.resolve("wave8b-neg")
+        writeSyntheticProject(
+            badProj,
+            mapOf(
+                "com/synth/demo/BadStartTrackingMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.entity.EntityType;
+                    import net.minecraft.entity.data.TrackedData;
+                    import net.minecraft.entity.mob.HostileEntity;
+                    import net.minecraft.entity.mob.ZombieEntity;
+                    import net.minecraft.world.World;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    @Mixin(ZombieEntity.class)
+                    public abstract class BadStartTrackingMixin extends HostileEntity {
+                        private static TrackedData<Boolean> FLAG;
+                        protected BadStartTrackingMixin(EntityType<? extends HostileEntity> t, World w) { super(t, w); }
+                        private void initCustomGoals() {
+                            this.dataTracker.startTracking(FLAG, false);
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/BadHud.java" to """
+                    package com.synth.demo;
+                    import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
+                    import net.minecraft.client.gui.DrawContext;
+                    public class BadHud implements HudRenderCallback {
+                        @Override
+                        public void onHudRender(DrawContext ctx, float tickDelta) {
+                            tickDelta = 1.0F;
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/BadConcreteMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.block.BlockState;
+                    import net.minecraft.block.ConcretePowderBlock;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.Mutable;
+                    import org.spongepowered.asm.mixin.Shadow;
+                    @Mixin(ConcretePowderBlock.class)
+                    public abstract class BadConcreteMixin {
+                        @Shadow @Mutable private BlockState hardenedState;
+                    }
+                """.trimIndent(),
+                "com/synth/demo/BadOnBreakCancelMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.block.BlockState;
+                    import net.minecraft.block.ShulkerBoxBlock;
+                    import net.minecraft.entity.player.PlayerEntity;
+                    import net.minecraft.util.math.BlockPos;
+                    import net.minecraft.world.World;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(ShulkerBoxBlock.class)
+                    public class BadOnBreakCancelMixin {
+                        @Inject(method = "onBreak", at = @At("HEAD"), cancellable = true)
+                        public void onBreak(World world, BlockPos pos, BlockState state, PlayerEntity player, CallbackInfo ci) {
+                            ci.cancel();
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rBad = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(badProj)
+        assertTrue(rBad.refusals.any { it.ruleId == "fabric.h1.entity-data-tracker" }, "Expected startTracking refusal: ${rBad.refusals}")
+        assertTrue(rBad.refusals.any { it.ruleId == "fabric.h1.hud-render-callback" }, "Expected HudRenderCallback refusal: ${rBad.refusals}")
+        assertTrue(rBad.refusals.any { it.ruleId == "fabric.h1.concrete-powder-shadow" }, "Expected ConcretePowderBlock shadow refusal: ${rBad.refusals}")
+        assertTrue(rBad.refusals.any { it.ruleId == "fabric.h1.block-on-break-mixin" }, "Expected onBreak cancel refusal: ${rBad.refusals}")
+    }
+
+    @Test
+    fun `migrates recipe JSON result_id for custom ShapedRecipe serializers delegated to ShapedRecipe_Serializer_CODEC while leaving unrelated custom recipes untouched`() {
+        val proj = tempDir.resolve("wave8-custom-shaped-json")
+        writeSyntheticProject(
+            proj,
+            mapOf(
+                "com/synth/demo/CustomShaped.java" to """
+                    package com.synth.demo;
+                    import com.google.gson.JsonObject;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.network.PacketByteBuf;
+                    import net.minecraft.recipe.Ingredient;
+                    import net.minecraft.recipe.RecipeSerializer;
+                    import net.minecraft.recipe.ShapedRecipe;
+                    import net.minecraft.recipe.book.CraftingRecipeCategory;
+                    import net.minecraft.util.Identifier;
+                    import net.minecraft.util.collection.DefaultedList;
+                    public class CustomShaped extends ShapedRecipe {
+                        public CustomShaped(Identifier id, String group, CraftingRecipeCategory cat, int w, int h, DefaultedList<Ingredient> input, ItemStack out, boolean notif) {
+                            super(id, group, cat, w, h, input, out, notif);
+                        }
+                        public static class Serializer implements RecipeSerializer<CustomShaped> {
+                            @Override public CustomShaped read(Identifier id, JsonObject json) { return null; }
+                            @Override public CustomShaped read(Identifier id, PacketByteBuf buf) { return null; }
+                            @Override public void write(PacketByteBuf buf, CustomShaped recipe) {}
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/ModSerializers.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.recipe.Recipe;
+                    import net.minecraft.recipe.RecipeSerializer;
+                    import net.minecraft.registry.Registries;
+                    import net.minecraft.registry.Registry;
+                    import net.minecraft.util.Identifier;
+                    public class ModSerializers {
+                        public static final String MOD_ID = "demo";
+                        private static <S extends RecipeSerializer<T>, T extends Recipe<?>> S register(String id, S ser) {
+                            Identifier identifier = new Identifier(MOD_ID, id);
+                            return Registry.register(Registries.RECIPE_SERIALIZER, identifier, ser);
+                        }
+                        public static final RecipeSerializer<CustomShaped> CUSTOM = register("custom_shaped", new CustomShaped.Serializer());
+                    }
+                """.trimIndent(),
+            ),
+            extraResources = mapOf(
+                "data/demo/recipes/my_shaped.json" to """
+                    {
+                      "type": "demo:custom_shaped",
+                      "pattern": ["A"],
+                      "key": { "A": { "item": "minecraft:stick" } },
+                      "result": { "item": "minecraft:torch", "count": 2 }
+                    }
+                """.trimIndent(),
+                "data/demo/recipes/unrelated_machine.json" to """
+                    {
+                      "type": "demo:unmigrated_machine",
+                      "result": { "item": "minecraft:iron_ingot" }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val ctx = Fabric1201SdkContext(null)
+        val r2 = Fabric1201TypedApiPass(ctx).apply(proj)
+        val r3 = Fabric1201ResourceAndValidationPass(ctx).apply(proj)
+        assertEquals(0, r2.errorCount, "Typed API errors: ${r2.refusals}")
+        assertEquals(0, r3.errorCount, "Resource errors: ${r3.refusals}")
+
+        val migratedJson = proj.resolve("resources/data/demo/recipe/my_shaped.json").readText()
+        assertTrue(migratedJson.contains("\"id\": \"minecraft:torch\""), migratedJson)
+        assertFalse(migratedJson.contains("\"item\": \"minecraft:torch\""), migratedJson)
+
+        val untouchedJson = proj.resolve("resources/data/demo/recipe/unrelated_machine.json").readText()
+        assertTrue(untouchedJson.contains("\"item\": \"minecraft:iron_ingot\""), untouchedJson)
+        assertFalse(untouchedJson.contains("\"id\": \"minecraft:iron_ingot\""), untouchedJson)
+    }
+
+    @Test
+    fun `migrates 1_20_1 container loot table set_contents and block_entity copy_nbt while refusing custom copy_nbt`() {
+        val proj = tempDir.resolve("wave8-loot-table-pos")
+        writeSyntheticProject(
+            proj,
+            mapOf("com/synth/demo/Empty.java" to "package com.synth.demo; public class Empty {}"),
+            extraResources = mapOf(
+                "data/demo/loot_tables/blocks/box.json" to """
+                    {
+                      "type": "minecraft:block",
+                      "pools": [
+                        {
+                          "rolls": 1.0,
+                          "entries": [
+                            {
+                              "type": "minecraft:item",
+                              "name": "demo:box",
+                              "functions": [
+                                {
+                                  "function": "minecraft:copy_nbt",
+                                  "source": "block_entity",
+                                  "ops": [
+                                    { "source": "Lock", "target": "BlockEntityTag.Lock", "op": "replace" },
+                                    { "source": "LootTable", "target": "BlockEntityTag.LootTable", "op": "replace" },
+                                    { "source": "LootTableSeed", "target": "BlockEntityTag.LootTableSeed", "op": "replace" }
+                                  ]
+                                },
+                                {
+                                  "function": "minecraft:set_contents",
+                                  "type": "minecraft:shulker_box",
+                                  "entries": [{ "type": "minecraft:dynamic", "name": "minecraft:contents" }]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val r3 = Fabric1201ResourceAndValidationPass(Fabric1201SdkContext(null)).apply(proj)
+        assertEquals(0, r3.errorCount, "Unexpected loot table errors: ${r3.refusals}")
+        val outJson = proj.resolve("resources/data/demo/loot_table/blocks/box.json").readText()
+        assertTrue(outJson.contains("\"function\": \"minecraft:copy_components\""), outJson)
+        assertTrue(outJson.contains("\"minecraft:lock\""), outJson)
+        assertTrue(outJson.contains("\"minecraft:container_loot\""), outJson)
+        assertTrue(outJson.contains("\"component\": \"minecraft:container\""), outJson)
+        assertFalse(outJson.contains("minecraft:copy_nbt"), outJson)
+        assertFalse(outJson.contains("\"type\": \"minecraft:shulker_box\""), outJson)
+
+        val badProj = tempDir.resolve("wave8-loot-table-neg")
+        writeSyntheticProject(
+            badProj,
+            mapOf("com/synth/demo/Empty.java" to "package com.synth.demo; public class Empty {}"),
+            extraResources = mapOf(
+                "data/demo/loot_tables/blocks/custom.json" to """
+                    {
+                      "type": "minecraft:block",
+                      "pools": [
+                        {
+                          "rolls": 1.0,
+                          "entries": [
+                            {
+                              "type": "minecraft:item",
+                              "name": "demo:custom",
+                              "functions": [
+                                {
+                                  "function": "minecraft:copy_nbt",
+                                  "source": "block_entity",
+                                  "ops": [
+                                    { "source": "CustomEnergy", "target": "BlockEntityTag.CustomEnergy", "op": "replace" }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rBad = Fabric1201ResourceAndValidationPass(Fabric1201SdkContext(null)).apply(badProj)
+        assertTrue(rBad.refusals.any { it.ruleId == "fabric.h1.loot-table-schema" }, "Expected refusal on custom copy_nbt: ${rBad.refusals}")
+    }
 }

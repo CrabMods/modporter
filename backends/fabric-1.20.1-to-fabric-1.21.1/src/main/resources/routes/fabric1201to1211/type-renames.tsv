@@ -9,3 +9,5 @@ net.minecraft.text.LiteralTextContent	net.minecraft.text.PlainTextContent.Litera
 net.minecraft.util.math.BlockPointerImpl	net.minecraft.util.math.BlockPointer
 net.minecraft.world.MobSpawnerEntry	net.minecraft.block.spawner.MobSpawnerEntry
 net.minecraft.world.MobSpawnerLogic	net.minecraft.block.spawner.MobSpawnerLogic
+net.minecraft.client.render.entity.feature.SnowmanPumpkinFeatureRenderer	net.minecraft.client.render.entity.feature.SnowGolemPumpkinFeatureRenderer
+net.minecraft.world.spawner.Spawner	net.minecraft.world.spawner.SpecialSpawner

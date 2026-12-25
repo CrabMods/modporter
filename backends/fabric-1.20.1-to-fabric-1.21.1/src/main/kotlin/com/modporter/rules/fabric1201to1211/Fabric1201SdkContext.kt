@@ -371,6 +371,7 @@ internal class Fabric1201SdkContext(val sdkPair: SdkPair? = null) {
     private val addedMainEntrypoints = ConcurrentHashMap<Path, MutableSet<String>>()
     private val addedClientEntrypoints = ConcurrentHashMap<Path, MutableSet<String>>()
     private val addedClientMixins = ConcurrentHashMap<Path, MutableSet<String>>()
+    private val migratedShapedRecipeTypes = ConcurrentHashMap<Path, MutableSet<String>>()
 
     fun recordGeneratedJava(project: Path, item: GeneratedJava) {
         generatedJava.computeIfAbsent(project.toAbsolutePath().normalize()) { linkedMapOf() }[item.relPath] = item
@@ -406,4 +407,11 @@ internal class Fabric1201SdkContext(val sdkPair: SdkPair? = null) {
 
     fun clientMixins(project: Path): Set<String> =
         addedClientMixins[project.toAbsolutePath().normalize()].orEmpty()
+
+    fun recordMigratedShapedRecipeType(project: Path, recipeTypeId: String) {
+        migratedShapedRecipeTypes.computeIfAbsent(project.toAbsolutePath().normalize()) { linkedSetOf() }.add(recipeTypeId)
+    }
+
+    fun migratedShapedRecipeTypeIds(project: Path): Set<String> =
+        migratedShapedRecipeTypes[project.toAbsolutePath().normalize()].orEmpty()
 }
