@@ -39,6 +39,18 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
         data object NotFound : MemberResolution()
     }
 
+    data class ClassMetadata(
+        val parents: Map<String, Set<String>> = emptyMap(),
+        val methodReturnTypes: Map<Triple<String, String, Int>, Set<String>> = emptyMap(),
+        val methodParamTypes: Map<Triple<String, String, Int>, List<List<String>>> = emptyMap(),
+        val fieldTypes: Map<Pair<String, String>, String> = emptyMap(),
+        val samMethodParams: Map<String, List<String>> = emptyMap(),
+    ) {
+        companion object {
+            val EMPTY = ClassMetadata()
+        }
+    }
+
     data class MappingTables(
         /** Both dotted (Outer.Inner) and binary-$ (Outer$Inner) Yarn FQN -> Mojang FQN (dotted). */
         val yarnToMojangClass: Map<String, String>,
@@ -54,6 +66,16 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
         val yarnFieldAll: Map<Pair<String, String>, Set<String>>,
         /** Dotted Yarn class -> direct parent dotted Yarn classes (superclass + interfaces) from SDK JAR */
         val yarnClassToParents: Map<String, Set<String>>,
+        /** (yarnOwnerDot, yarnMethodName, arity) -> return type dot FQNs from Yarn SDK JAR + Yarn Tiny */
+        val yarnMethodReturnTypes: Map<Triple<String, String, Int>, Set<String>> = emptyMap(),
+        /** (yarnOwnerDot, yarnMethodName, arity) -> parameter type lists from Yarn SDK JAR + Yarn Tiny */
+        val yarnMethodParamTypes: Map<Triple<String, String, Int>, List<List<String>>> = emptyMap(),
+        /** (yarnOwnerDot, yarnFieldName) -> field type dot FQN from Yarn SDK JAR */
+        val yarnFieldTypes: Map<Pair<String, String>, String> = emptyMap(),
+        /** Single-abstract-method interface dot FQN -> SAM parameter types dot from Yarn SDK JAR */
+        val yarnSamParams: Map<String, List<String>> = emptyMap(),
+        /** Enclosing Yarn owner dot -> (simpleInnerName -> fullNestedYarnDot) */
+        val yarnNestedTypesByOwner: Map<String, Map<String, String>> = emptyMap(),
         val loaded: Boolean,
     ) {
         fun resolveClass(yarnFqn: String): String? {
@@ -117,7 +139,15 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
             }
             if (collected.isEmpty()) return MemberResolution.NotFound
 
-            var filtered = if (arity != null) collected.filter { it.paramCount == arity } else collected
+            var filtered = if (arity != null) {
+                val exact = collected.filter { it.paramCount == arity }
+                if (exact.isNotEmpty()) exact
+                else collected.filter { sig ->
+                    sig.paramTypesDot.lastOrNull()?.endsWith("[]") == true && arity >= sig.paramCount - 1
+                }
+            } else {
+                collected
+            }
             if (filtered.isEmpty()) return MemberResolution.NotFound
 
             val distinctNames = filtered.map { it.mojangName }.toSet()
@@ -127,16 +157,25 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
                 // JLS overload specificity ranking:
                 // Score 0 = exact non-Object match, 1 = non-Object subtype/unboxed match, 2 = Object erasure/wildcard match, -1 = incompatible
                 val scored = filtered.mapNotNull { sig ->
-                    if (sig.paramTypesDot.size != argTypesDot.size) return@mapNotNull null
-                    var worstTier = 0
-                    var totalPenalty = 0
-                    for (i in sig.paramTypesDot.indices) {
+                    val isVarargsCompat = sig.paramTypesDot.size != argTypesDot.size &&
+                        sig.paramTypesDot.lastOrNull()?.endsWith("[]") == true &&
+                        argTypesDot.size >= sig.paramTypesDot.size - 1
+                    if (sig.paramTypesDot.size != argTypesDot.size && !isVarargsCompat) return@mapNotNull null
+                    var worstTier = if (isVarargsCompat) 1 else 0
+                    var totalPenalty = if (isVarargsCompat) 1 else 0
+                    val varargsElem = if (isVarargsCompat) sig.paramTypesDot.last().removeSuffix("[]") else null
+                    for (i in argTypesDot.indices) {
                         val actual = argTypesDot[i]
                         if (actual == null) {
                             totalPenalty += 1
                             continue
                         }
-                        val tier = typeMatchTier(actual, sig.paramTypesDot[i])
+                        val expected = if (isVarargsCompat && i >= sig.paramTypesDot.size - 1) {
+                            varargsElem!!
+                        } else {
+                            sig.paramTypesDot[i]
+                        }
+                        val tier = typeMatchTier(actual, expected)
                         if (tier < 0) return@mapNotNull null
                         if (tier > worstTier) worstTier = tier
                         totalPenalty += tier
@@ -225,6 +264,52 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
                 if (all.size > 1) return MemberResolution.Ambiguous(all)
             }
             return MemberResolution.NotFound
+        }
+
+        fun resolveMethodReturnType(yarnOwnerFqn: String, methodName: String, arity: Int): String? {
+            for (owner in ancestorsOf(yarnOwnerFqn)) {
+                val rets = yarnMethodReturnTypes[Triple(owner, methodName, arity)]
+                    ?.filter { it != "void" && it != "java.lang.Object" }
+                    ?.distinct()
+                if (rets != null && rets.size == 1) return rets.single()
+                // Varargs fallback: check signatures with pCount <= arity + 1 whose last param is an array
+                val varargRets = linkedSetOf<String>()
+                for (pCount in 1..(arity + 1)) {
+                    val key = Triple(owner, methodName, pCount)
+                    val paramsList = yarnMethodParamTypes[key] ?: continue
+                    if (paramsList.any { it.lastOrNull()?.endsWith("[]") == true }) {
+                        yarnMethodReturnTypes[key]?.filter { it != "void" && it != "java.lang.Object" }?.let { varargRets.addAll(it) }
+                    }
+                }
+                if (varargRets.size == 1) return varargRets.single()
+            }
+            return null
+        }
+
+        fun resolveFieldType(yarnOwnerFqn: String, fieldName: String): String? {
+            for (owner in ancestorsOf(yarnOwnerFqn)) {
+                yarnFieldTypes[owner to fieldName]?.let { return it }
+            }
+            return null
+        }
+
+        fun resolveInheritedNestedType(enclosingYarnFqn: String, simpleName: String): String? {
+            for (owner in ancestorsOf(enclosingYarnFqn)) {
+                yarnNestedTypesByOwner[owner]?.get(simpleName)?.let { return it }
+            }
+            return null
+        }
+
+        fun resolveMethodLambdaParamTypes(yarnOwnerFqn: String, methodName: String, arity: Int, argIndex: Int): List<String>? {
+            for (owner in ancestorsOf(yarnOwnerFqn)) {
+                val sigs = yarnMethodParamTypes[Triple(owner, methodName, arity)] ?: continue
+                val candidates = sigs.mapNotNull { params ->
+                    val iface = params.getOrNull(argIndex) ?: return@mapNotNull null
+                    yarnSamParams[iface]
+                }.distinct()
+                if (candidates.size == 1) return candidates.single()
+            }
+            return null
         }
 
         fun remapJvmDescriptor(yarnDesc: String): String =
@@ -358,8 +443,8 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
         val interJar = findMappingFile("intermediary-1.21.1", ".jar") ?: return MappingTables.EMPTY
         val yarnJar = findMappingFile("yarn-1.21.1", ".jar") ?: return MappingTables.EMPTY
         val mojangTxt = findMappingFile("mojang-client-mappings-1.21.1", ".txt") ?: return MappingTables.EMPTY
-        val hierarchy = sdkPair?.source?.takeIf { it.isRegularFile() }?.let { readClassHierarchyFromJar(it) } ?: emptyMap()
-        return parseMappingJoin(interJar, yarnJar, mojangTxt.readText(UTF_8), hierarchy)
+        val meta = sdkPair?.source?.takeIf { it.isRegularFile() }?.let { readClassMetadataFromJar(it) } ?: ClassMetadata.EMPTY
+        return parseMappingJoin(interJar, yarnJar, mojangTxt.readText(UTF_8), meta)
     }
 
     fun createSourceSolver(info: FabricToNeoForge1211ProjectLayout.ProjectInfo): CombinedTypeSolver? {
@@ -414,8 +499,20 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
          * Reads exact JVM classfile headers (thisClass -> superClass + interfaces) from a JAR
          * with zero external bytecode library dependencies. Supports Java 8..25 classfile constant pools.
          */
-        fun readClassHierarchyFromJar(jarPath: Path): Map<String, Set<String>> {
-            val hierarchy = HashMap<String, MutableSet<String>>(8192)
+        fun readClassHierarchyFromJar(jarPath: Path): Map<String, Set<String>> =
+            readClassMetadataFromJar(jarPath).parents
+
+        /**
+         * Reads exact JVM classfile metadata (parents, field types, method return/param types,
+         * and SAM interface signatures) from a JAR with zero external bytecode library dependencies.
+         */
+        fun readClassMetadataFromJar(jarPath: Path): ClassMetadata {
+            val parents = HashMap<String, MutableSet<String>>(8192)
+            val methodReturns = HashMap<Triple<String, String, Int>, MutableSet<String>>(65536)
+            val methodParams = HashMap<Triple<String, String, Int>, MutableList<List<String>>>(65536)
+            val fieldTypes = HashMap<Pair<String, String>, String>(32768)
+            val samParams = HashMap<String, List<String>>(2048)
+
             runCatching {
                 JarFile(jarPath.toFile()).use { jf ->
                     val entries = jf.entries()
@@ -425,21 +522,50 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
                         if (entry.name == "module-info.class" || entry.name.endsWith("/package-info.class")) continue
                         runCatching {
                             jf.getInputStream(entry).buffered().use { raw ->
-                                parseClassParents(DataInputStream(raw))?.let { (cls, parents) ->
-                                    if (parents.isNotEmpty()) {
-                                        hierarchy.getOrPut(cls) { linkedSetOf() }.addAll(parents)
-                                    }
-                                }
+                                parseClassFileInfo(
+                                    DataInputStream(raw),
+                                    parents,
+                                    methodReturns,
+                                    methodParams,
+                                    fieldTypes,
+                                    samParams,
+                                )
                             }
                         }
                     }
                 }
             }
-            return hierarchy
+            return ClassMetadata(
+                parents = parents,
+                methodReturnTypes = methodReturns,
+                methodParamTypes = methodParams,
+                fieldTypes = fieldTypes,
+                samMethodParams = samParams,
+            )
         }
 
-        private fun parseClassParents(dis: DataInputStream): Pair<String, Set<String>>? {
-            if (dis.readInt() != 0xCAFEBABE.toInt()) return null
+        private fun skipFully(dis: DataInputStream, count: Int) {
+            var remaining = count
+            while (remaining > 0) {
+                val skipped = dis.skipBytes(remaining)
+                if (skipped > 0) {
+                    remaining -= skipped
+                } else {
+                    dis.readByte()
+                    remaining--
+                }
+            }
+        }
+
+        private fun parseClassFileInfo(
+            dis: DataInputStream,
+            parentsOut: MutableMap<String, MutableSet<String>>,
+            methodReturnsOut: MutableMap<Triple<String, String, Int>, MutableSet<String>>,
+            methodParamsOut: MutableMap<Triple<String, String, Int>, MutableList<List<String>>>,
+            fieldTypesOut: MutableMap<Pair<String, String>, String>,
+            samParamsOut: MutableMap<String, List<String>>,
+        ) {
+            if (dis.readInt() != 0xCAFEBABE.toInt()) return
             dis.readUnsignedShort() // minor
             dis.readUnsignedShort() // major
             val cpCount = dis.readUnsignedShort()
@@ -449,20 +575,20 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
             while (i < cpCount) {
                 when (dis.readUnsignedByte()) {
                     1 -> utf8[i] = dis.readUTF()
-                    3, 4 -> dis.skipBytes(4)
+                    3, 4 -> skipFully(dis, 4)
                     5, 6 -> {
-                        dis.skipBytes(8)
+                        skipFully(dis, 8)
                         i++ // Long & Double take two constant pool slots
                     }
                     7 -> classNameIdx[i] = dis.readUnsignedShort()
-                    8, 16, 19, 20 -> dis.skipBytes(2)
-                    9, 10, 11, 12, 17, 18 -> dis.skipBytes(4)
-                    15 -> dis.skipBytes(3)
-                    else -> return null
+                    8, 16, 19, 20 -> skipFully(dis, 2)
+                    9, 10, 11, 12, 17, 18 -> skipFully(dis, 4)
+                    15 -> skipFully(dis, 3)
+                    else -> return
                 }
                 i++
             }
-            dis.readUnsignedShort() // access_flags
+            val classAccess = dis.readUnsignedShort()
             val thisIdx = dis.readUnsignedShort()
             val superIdx = dis.readUnsignedShort()
             val ifaceCount = dis.readUnsignedShort()
@@ -472,13 +598,109 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
                 if (nameIdx <= 0 || nameIdx >= cpCount) return null
                 return utf8[nameIdx]?.replace('/', '.')?.replace('$', '.')
             }
-            val thisDot = resolveClassDot(thisIdx) ?: return null
-            val parents = linkedSetOf<String>()
-            resolveClassDot(superIdx)?.takeIf { it != "java.lang.Object" }?.let { parents.add(it) }
+            val thisDot = resolveClassDot(thisIdx) ?: return
+            val clsParents = linkedSetOf<String>()
+            resolveClassDot(superIdx)?.takeIf { it != "java.lang.Object" }?.let { clsParents.add(it) }
             repeat(ifaceCount) {
-                resolveClassDot(dis.readUnsignedShort())?.let { parents.add(it) }
+                resolveClassDot(dis.readUnsignedShort())?.let { clsParents.add(it) }
             }
-            return thisDot to parents
+            if (clsParents.isNotEmpty()) {
+                parentsOut.getOrPut(thisDot) { linkedSetOf() }.addAll(clsParents)
+            }
+
+            // Fields
+            val fieldCount = dis.readUnsignedShort()
+            repeat(fieldCount) {
+                dis.readUnsignedShort() // access_flags
+                val nameIdx = dis.readUnsignedShort()
+                val descIdx = dis.readUnsignedShort()
+                val attrCount = dis.readUnsignedShort()
+                repeat(attrCount) {
+                    dis.readUnsignedShort() // attr_name_index
+                    val attrLen = dis.readInt()
+                    skipFully(dis, attrLen)
+                }
+                val fName = utf8.getOrNull(nameIdx)
+                val fDesc = utf8.getOrNull(descIdx)
+                if (fName != null && fDesc != null) {
+                    parseSingleJvmType(fDesc)?.let { ft ->
+                        fieldTypesOut[thisDot to fName] = ft
+                    }
+                }
+            }
+
+            // Methods
+            val isInterface = (classAccess and 0x0200) != 0
+            val abstractSamCandidates = mutableListOf<List<String>>()
+            val methodCount = dis.readUnsignedShort()
+            repeat(methodCount) {
+                val mAccess = dis.readUnsignedShort()
+                val nameIdx = dis.readUnsignedShort()
+                val descIdx = dis.readUnsignedShort()
+                val attrCount = dis.readUnsignedShort()
+                repeat(attrCount) {
+                    dis.readUnsignedShort()
+                    val attrLen = dis.readInt()
+                    skipFully(dis, attrLen)
+                }
+                val mName = utf8.getOrNull(nameIdx) ?: return@repeat
+                val mDesc = utf8.getOrNull(descIdx) ?: return@repeat
+                if (mName == "<init>" || mName == "<clinit>") return@repeat
+                val params = parseMethodDescParams(mDesc)
+                val ret = parseMethodReturnType(mDesc)
+                val key = Triple(thisDot, mName, params.size)
+                if (ret != null) {
+                    methodReturnsOut.getOrPut(key) { linkedSetOf() }.add(ret)
+                }
+                methodParamsOut.getOrPut(key) { mutableListOf() }.add(params)
+
+                if (isInterface &&
+                    (mAccess and 0x0400) != 0 && // ACC_ABSTRACT
+                    (mAccess and 0x0008) == 0 && // !ACC_STATIC
+                    (mAccess and 0x1040) == 0 && // !SYNTHETIC && !BRIDGE
+                    mName !in setOf("equals", "hashCode", "toString")
+                ) {
+                    abstractSamCandidates.add(params)
+                }
+            }
+            if (isInterface && abstractSamCandidates.size == 1) {
+                samParamsOut[thisDot] = abstractSamCandidates.single()
+            }
+        }
+
+        internal fun parseSingleJvmType(desc: String): String? {
+            if (desc.isEmpty()) return null
+            var i = 0
+            var dims = 0
+            while (i < desc.length && desc[i] == '[') {
+                dims++
+                i++
+            }
+            if (i >= desc.length) return null
+            val base = when (desc[i]) {
+                'V' -> "void"
+                'Z' -> "boolean"
+                'B' -> "byte"
+                'C' -> "char"
+                'S' -> "short"
+                'I' -> "int"
+                'J' -> "long"
+                'F' -> "float"
+                'D' -> "double"
+                'L' -> {
+                    val semi = desc.indexOf(';', i + 1)
+                    if (semi < 0) return null
+                    desc.substring(i + 1, semi).replace('/', '.').replace('$', '.')
+                }
+                else -> return null
+            }
+            return base + "[]".repeat(dims)
+        }
+
+        internal fun parseMethodReturnType(desc: String): String? {
+            val close = desc.indexOf(')')
+            if (close < 0 || close + 1 >= desc.length) return null
+            return parseSingleJvmType(desc.substring(close + 1))
         }
 
         internal fun parseMethodDescParams(desc: String): List<String> {
@@ -571,7 +793,7 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
             interJar: Path,
             yarnJar: Path,
             mojangProguardText: String,
-            yarnHierarchy: Map<String, Set<String>> = emptyMap(),
+            yarnMeta: ClassMetadata = ClassMetadata.EMPTY,
         ): MappingTables {
             val interTiny = JarFile(interJar.toFile()).use { jf ->
                 jf.getInputStream(jf.getJarEntry("mappings/mappings.tiny")).bufferedReader(UTF_8).use { it.readText() }
@@ -579,7 +801,7 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
             val yarnTiny = JarFile(yarnJar.toFile()).use { jf ->
                 jf.getInputStream(jf.getJarEntry("mappings/mappings.tiny")).bufferedReader(UTF_8).use { it.readText() }
             }
-            return parseMappingJoinFromText(interTiny, yarnTiny, mojangProguardText, yarnHierarchy)
+            return parseMappingJoinFromText(interTiny, yarnTiny, mojangProguardText, yarnMeta.parents, yarnMeta)
         }
 
         fun parseMappingJoinFromText(
@@ -587,6 +809,7 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
             yarnTiny: String,
             mojangProguardText: String,
             yarnHierarchy: Map<String, Set<String>> = emptyMap(),
+            yarnMeta: ClassMetadata = ClassMetadata.EMPTY,
         ): MappingTables {
             // 1. Parse Mojang ProGuard mappings: mojClass -> obfClass, obfClass -> mojClass
             val mojToObfClass = HashMap<String, String>(16384)
@@ -755,6 +978,36 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
                 }
             }
 
+            val mergedReturns = HashMap<Triple<String, String, Int>, MutableSet<String>>(yarnMeta.methodReturnTypes.size + 4096)
+            for ((k, v) in yarnMeta.methodReturnTypes) mergedReturns[k] = v.toMutableSet()
+            val mergedParams = HashMap<Triple<String, String, Int>, MutableList<List<String>>>(yarnMeta.methodParamTypes.size + 4096)
+            for ((k, v) in yarnMeta.methodParamTypes) mergedParams[k] = v.toMutableList()
+
+            for ((ownerDot, byName) in yarnMethodsByOwner) {
+                for ((mName, sigs) in byName) {
+                    for (sig in sigs) {
+                        val key = Triple(ownerDot, mName, sig.paramCount)
+                        parseMethodReturnType(sig.yarnDesc)?.let { ret ->
+                            mergedReturns.getOrPut(key) { linkedSetOf() }.add(ret)
+                        }
+                        if (key !in mergedParams) {
+                            mergedParams.getOrPut(key) { mutableListOf() }.add(sig.paramTypesDot)
+                        }
+                    }
+                }
+            }
+
+            val nestedByOwner = HashMap<String, MutableMap<String, String>>(4096)
+            for (yarnSlash in yarnToMojBinaryClass.keys) {
+                val dollar = yarnSlash.lastIndexOf('$')
+                if (dollar <= 0 || dollar >= yarnSlash.length - 1) continue
+                val outerDot = yarnSlash.substring(0, dollar).replace('/', '.').replace('$', '.')
+                val simpleInner = yarnSlash.substring(dollar + 1)
+                if (simpleInner.all { it.isDigit() }) continue
+                val fullDot = "$outerDot.$simpleInner"
+                nestedByOwner.getOrPut(outerDot) { linkedMapOf() }[simpleInner] = fullDot
+            }
+
             return MappingTables(
                 yarnToMojangClass = yarnToMojClass,
                 yarnToMojangBinaryClass = yarnToMojBinaryClass,
@@ -763,6 +1016,11 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
                 yarnFieldUnique = yarnFieldUnique,
                 yarnFieldAll = yarnFieldAll,
                 yarnClassToParents = yarnHierarchy,
+                yarnMethodReturnTypes = mergedReturns,
+                yarnMethodParamTypes = mergedParams,
+                yarnFieldTypes = yarnMeta.fieldTypes,
+                yarnSamParams = yarnMeta.samMethodParams,
+                yarnNestedTypesByOwner = nestedByOwner,
                 loaded = yarnToMojClass.isNotEmpty(),
             )
         }
