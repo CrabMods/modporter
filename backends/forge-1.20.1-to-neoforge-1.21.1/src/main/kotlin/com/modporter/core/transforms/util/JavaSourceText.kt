@@ -173,21 +173,76 @@ object JavaSourceText {
     fun removeImport(source: String, importName: String): String =
         Regex("""(?m)^[ \t]*import\s+(?:static\s+)?${Regex.escape(importName)}(?:\.\*)?\s*;[ \t]*\r?\n?""").replace(source, "")
 
-    /** Every `src/<set>/java` root beside [srcDir] (`src/main/java`) except `references`, walked after it. */
+    /** Returns true when [srcDir] or any sibling/custom sourceSets Java root exists. */
+    fun hasJavaSourceRoots(srcDir: Path): Boolean = resolveJavaSourceRoots(srcDir).isNotEmpty()
+
+    /** Every `src/<set>/java` root beside [srcDir] (`src/main/java`) except `references`, plus custom `sourceSets.main.java.srcDirs` in `build.gradle(.kts)`. */
     fun walkJavaSourceRoots(srcDir: Path): Stream<Path> {
+        val roots = resolveJavaSourceRoots(srcDir)
+        if (roots.isEmpty()) return Stream.empty()
+        return roots.fold(Stream.empty<Path>()) { stream, root -> Stream.concat(stream, Files.walk(root)) }
+    }
+
+    private fun resolveJavaSourceRoots(srcDir: Path): Set<Path> {
         val setDir = srcDir.parent
         val src = setDir?.parent
-        if (srcDir.fileName?.toString() != "java" || setDir?.fileName?.toString() != "main" || src?.fileName?.toString() != "src") {
-            return Files.walk(srcDir)
+        val isStandardMainJava =
+            srcDir.fileName?.toString() == "java" && setDir?.fileName?.toString() == "main" && src?.fileName?.toString() == "src"
+        if (!isStandardMainJava) {
+            return if (Files.isDirectory(srcDir)) linkedSetOf(srcDir) else emptySet()
         }
-        val siblings = runCatching {
-            Files.list(src).use { sets ->
-                sets.filter { set ->
-                    set != setDir && set.fileName.toString() != "references" && Files.isDirectory(set.resolve("java"))
-                }.map { it.resolve("java") }.sorted().toList()
+        val roots = linkedSetOf<Path>()
+        if (Files.isDirectory(srcDir)) {
+            roots.add(srcDir)
+        }
+        if (src != null && Files.isDirectory(src)) {
+            runCatching {
+                Files.list(src).use { sets ->
+                    sets.filter { set ->
+                        set != setDir && set.fileName.toString() != "references" && Files.isDirectory(set.resolve("java"))
+                    }.map { it.resolve("java") }.sorted().toList()
+                }
+            }.getOrDefault(emptyList()).forEach { roots.add(it) }
+        }
+        val projectDir = src?.parent
+        if (projectDir != null && Files.isDirectory(projectDir)) {
+            val normalizedProject = projectDir.toAbsolutePath().normalize()
+            for (scriptName in listOf("build.gradle", "build.gradle.kts")) {
+                val script = projectDir.resolve(scriptName)
+                if (!Files.isRegularFile(script)) continue
+                val text = runCatching { Files.readString(script) }.getOrDefault("")
+                fun addRelDir(rel: String) {
+                    val trimmed = rel.trim()
+                    if (trimmed.isEmpty()) return
+                    val dir = projectDir.resolve(trimmed).toAbsolutePath().normalize()
+                    if (dir.startsWith(normalizedProject) && Files.isDirectory(dir)) {
+                        roots.add(dir)
+                    }
+                }
+                Regex("""sourceSets\.main\.java\.srcDirs?\s*(?:\+=|=|\()\s*(?:\[([^\]]+)\]|['"]([^'"]+)['"])""")
+                    .findAll(text)
+                    .forEach { m ->
+                        val listGroup = m.groupValues[1]
+                        if (listGroup.isNotEmpty()) {
+                            Regex("""['"]([^'"]+)['"]""").findAll(listGroup).forEach { addRelDir(it.groupValues[1]) }
+                        } else {
+                            addRelDir(m.groupValues[2])
+                        }
+                    }
+                // Also support nested `sourceSets { main { java { srcDirs = [...] / srcDir '...' } } }` blocks.
+                Regex("""(?s)\bjava\s*\{([^}]*)\}""")
+                    .findAll(text)
+                    .forEach { block ->
+                        Regex("""\bsrcDirs?\s*(?:\+=|=|\s)\s*(?:\[([^\]]+)\]|([^\r\n;]+))""")
+                            .findAll(block.groupValues[1])
+                            .forEach { sm ->
+                                val raw = sm.groupValues[1].ifEmpty { sm.groupValues[2] }
+                                Regex("""['"]([^'"]+)['"]""").findAll(raw).forEach { addRelDir(it.groupValues[1]) }
+                            }
+                    }
             }
-        }.getOrDefault(emptyList())
-        return siblings.fold(Files.walk(srcDir)) { stream, root -> Stream.concat(stream, Files.walk(root)) }
+        }
+        return roots
     }
 
     fun lineNumberAt(source: String, offset: Int): Int = source.take(offset).count { it == '\n' } + 1

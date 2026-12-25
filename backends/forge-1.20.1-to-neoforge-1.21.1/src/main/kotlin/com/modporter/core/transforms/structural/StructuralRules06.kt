@@ -4692,7 +4692,7 @@ internal fun StructuralRefactorPass.migrateCandleCakeByCandlePatternVariables(so
 
 internal fun StructuralRefactorPass.migrateDeprecatedLevelReaderHasChunksAtCalls(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val javaFiles = walkJavaSourceRoots(srcDir)
         .filter { it.extension == "java" }
         .toList()
@@ -4824,7 +4824,7 @@ internal data class EntityRendererMigrationResult(
 
 internal fun StructuralRefactorPass.migrateXlintCleanApiBridges(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val javaFiles = walkJavaSourceRoots(srcDir)
         .filter { it.extension == "java" }
         .filter { file ->
@@ -5693,7 +5693,7 @@ internal data class ClientColorMigration(
 
 internal fun StructuralRefactorPass.migrateDeprecatedClientColorRegistrations(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val mainFile = detectModMainClass(projectDir) ?: return emptyList()
     var mainText = mainFile.readText()
     val modBusVar = detectModBusVariable(mainText) ?: return emptyList()
@@ -5913,7 +5913,7 @@ internal data class RenderLayerModelMigration(val element: JsonObject, val chang
 
 internal fun StructuralRefactorPass.migrateDeprecatedRenderLayerRegistrations(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val javaFiles = walkJavaSourceRoots(srcDir)
         .filter { it.extension == "java" }
         .toList()

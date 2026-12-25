@@ -4357,7 +4357,7 @@ internal data class FluidTypeClientExtensionRegistration(
 
 internal fun StructuralRefactorPass.migrateFluidTypeClientExtensionRegistrations(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val javaFiles = walkJavaSourceRoots(srcDir)
         .filter { it.extension == "java" }
         .toList()
@@ -4592,7 +4592,7 @@ internal data class LivingDamageHelperCall(
 
 internal fun StructuralRefactorPass.migrateLivingDamageEventHelperBoundaries(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val javaFiles = walkJavaSourceRoots(srcDir)
         .filter { it.extension == "java" }
         .toList()

@@ -29,7 +29,7 @@ import kotlin.io.path.*
 
 internal fun StructuralRefactorPass.migrateProjectStructureStartLoadFromTagCalls(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val javaFiles = walkJavaSourceRoots(srcDir).filter { it.toString().endsWith(".java") }.toList()
     val sources = javaFiles.associateWith { it.readText() }
     val loadableStructureStarts = sources.values.flatMap { source ->
@@ -99,7 +99,7 @@ internal fun StructuralRefactorPass.migrateNullableGsonRecipeGetterNullSemantics
     after: String
 ): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val changes = mutableListOf<Change>()
     val methodPattern = Regex(
         """(?s)\b((?:public|protected|private)\s+)?((?:[A-Za-z_$][\w$]*\.)*${Regex.escape(targetSimpleType)})\s+([A-Za-z_$][\w$]*)\s*\(\s*\)\s*\{\s*return\s+(this\.)?([A-Za-z_$][\w$]*)\s*;\s*\}"""
@@ -162,7 +162,7 @@ internal fun StructuralRefactorPass.hasAnnotatedGsonRecipeField(executableSource
 
 internal fun StructuralRefactorPass.migrateProjectContainerHelperProviderMethods(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val javaFiles = walkJavaSourceRoots(srcDir).filter { it.toString().endsWith(".java") }.toList()
     if (javaFiles.isEmpty()) return emptyList()
     val javaInheritanceIndex = collectJavaInheritanceIndex(javaFiles)
@@ -317,7 +317,7 @@ internal fun StructuralRefactorPass.methodCallProviderEditsForSource(
  */
 internal fun StructuralRefactorPass.normalizeIntroducedJavaImports(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
 
     val changes = mutableListOf<Change>()
     walkJavaSourceRoots(srcDir)
@@ -359,7 +359,7 @@ internal fun StructuralRefactorPass.normalizeIntroducedJavaImports(projectDir: P
 internal fun StructuralRefactorPass.cleanupSimpleChannelRemnants(projectDir: Path, dryRun: Boolean): List<Change> {
     val changes = mutableListOf<Change>()
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return changes
+    if (!hasJavaSourceRoots(srcDir)) return changes
 
     walkJavaSourceRoots(srcDir)
         .filter { it.toString().endsWith(".java") }
@@ -368,9 +368,7 @@ internal fun StructuralRefactorPass.cleanupSimpleChannelRemnants(projectDir: Pat
 
             // Only process files where earlier passes removed SimpleChannel or where a
             // generated ModNetwork exists for this source tree.
-            val hasGeneratedNetwork = srcDir.resolve(srcDir.relativize(javaFile).parent ?: Path.of(""))
-                .resolve("ModNetwork.java")
-                .exists()
+            val hasGeneratedNetwork = javaFile.parent?.resolve("ModNetwork.java")?.exists() == true
             fun isLegacySimpleChannelCleanupComment(line: String): Boolean {
                 val trimmed = line.trimStart()
                 return trimmed.startsWith("//") &&
@@ -440,7 +438,7 @@ internal fun StructuralRefactorPass.cleanupSimpleChannelRemnants(projectDir: Pat
 internal fun StructuralRefactorPass.fixStaticEventBusRegistration(projectDir: Path, dryRun: Boolean): List<Change> {
     val changes = mutableListOf<Change>()
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return changes
+    if (!hasJavaSourceRoots(srcDir)) return changes
 
     walkJavaSourceRoots(srcDir)
         .filter { it.toString().endsWith(".java") }
@@ -532,7 +530,7 @@ internal fun StructuralRefactorPass.fixStaticEventBusRegistration(projectDir: Pa
 internal fun StructuralRefactorPass.migrateBlockUseMethod(projectDir: Path, dryRun: Boolean): List<Change> {
     val changes = mutableListOf<Change>()
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return changes
+    if (!hasJavaSourceRoots(srcDir)) return changes
     // Owner class -> whether its legacy use() became useItemOn (true) or useWithoutItem (false).
     val migratedHooks = linkedMapOf<String, Boolean>()
     val migratedTexts = linkedMapOf<Path, String>()
@@ -1176,7 +1174,7 @@ internal fun StructuralRefactorPass.removeDistExecutorImports(source: String): S
 
 internal fun StructuralRefactorPass.cleanupCommentedOutJavaLogicBlocks(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
 
     val changes = mutableListOf<Change>()
     walkJavaSourceRoots(srcDir).use { stream ->
@@ -1559,10 +1557,10 @@ internal fun StructuralRefactorPass.resolvePayloadHandlerLambda(
 internal fun StructuralRefactorPass.staticPacketCandidate(file: Path, content: String): PacketClassCandidate? {
     val executableCode = maskJavaCommentsAndLiterals(content)
     val encodeMatch = Regex(
-        """public\s+static\s+void\s+encode\s*\(\s*(\w+)\s+(\w+)\s*,\s*(RegistryFriendlyByteBuf|FriendlyByteBuf)\s+(\w+)\s*\)"""
+        """(?:public\s+)?static\s+void\s+encode\s*\(\s*(\w+)\s+(\w+)\s*,\s*(RegistryFriendlyByteBuf|FriendlyByteBuf)\s+(\w+)\s*\)"""
     ).find(executableCode) ?: return null
     val decodeMatch = Regex(
-        """public\s+static\s+(\w+)\s+decode\s*\(\s*(RegistryFriendlyByteBuf|FriendlyByteBuf)\s+\w+\s*\)"""
+        """(?:public\s+)?static\s+(\w+)\s+decode\s*\(\s*(RegistryFriendlyByteBuf|FriendlyByteBuf)\s+\w+\s*\)"""
     ).find(executableCode) ?: return null
     val className = encodeMatch.groupValues[1]
     if (className != decodeMatch.groupValues[1]) return null
@@ -2185,7 +2183,7 @@ internal fun StructuralRefactorPass.cleanupLegacyPayloadContextReferences(
 
 internal fun StructuralRefactorPass.migrateConfigResourceLocationListValidators(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val changes = mutableListOf<Change>()
 
     walkJavaSourceRoots(srcDir)
@@ -2441,7 +2439,7 @@ internal fun StructuralRefactorPass.generatedBlockAttachedEntityProcessorSource(
 
 internal fun StructuralRefactorPass.cleanupRecursiveRecipeDimensionAccessors(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val changes = mutableListOf<Change>()
     walkJavaSourceRoots(srcDir)
         .filter { it.extension == "java" }
@@ -2503,7 +2501,7 @@ internal fun StructuralRefactorPass.removeSelfRecursiveDuplicateAccessor(
 
 internal fun StructuralRefactorPass.migrateInstancePayloadContextHandlers(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val changes = mutableListOf<Change>()
     walkJavaSourceRoots(srcDir)
         .filter { it.extension == "java" }
@@ -2595,7 +2593,7 @@ internal fun StructuralRefactorPass.migrateInstancePayloadContextHandlersInSourc
 internal fun StructuralRefactorPass.migrateKnownNestedSimpleChannelNetworking(projectDir: Path, dryRun: Boolean): List<Change> {
     val changes = mutableListOf<Change>()
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return changes
+    if (!hasJavaSourceRoots(srcDir)) return changes
 
     walkJavaSourceRoots(srcDir)
         .filter { it.extension == "java" }
@@ -3100,7 +3098,7 @@ internal fun StructuralRefactorPass.inferModAccess(source: String): ModAccess? {
 internal fun StructuralRefactorPass.transformPacketClasses(projectDir: Path, dryRun: Boolean): List<Change> {
     val changes = mutableListOf<Change>()
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return changes
+    if (!hasJavaSourceRoots(srcDir)) return changes
 
     // Detect mod main class (for registering ModNetwork)
     val modMainClass = detectModMainClass(projectDir)
@@ -3374,7 +3372,8 @@ internal fun StructuralRefactorPass.transformPacketClasses(projectDir: Path, dry
 
     // 6. Generate ModNetwork.java
     val networkPkg = packetClasses.first().packageName
-    val networkDir = srcDir.resolve(networkPkg.replace('.', '/'))
+    val networkDir = packetClasses.first().file.parent ?: srcDir.resolve(networkPkg.replace('.', '/'))
+    if (!networkDir.exists()) networkDir.createDirectories()
     val networkFile = networkDir.resolve("ModNetwork.java")
     if (!networkFile.exists()) {
         val registrations = packetClasses.joinToString("\n\n") { info ->
@@ -3386,9 +3385,22 @@ internal fun StructuralRefactorPass.transformPacketClasses(projectDir: Path, dry
         );"""
         }
 
+        val extraImports = packetClasses
+            .mapNotNull { info ->
+                if (info.packageName.isNotBlank() && info.packageName != networkPkg && !info.referenceName.contains('.')) {
+                    "import ${info.packageName}.${info.className};"
+                } else {
+                    null
+                }
+            }
+            .distinct()
+            .sorted()
+            .joinToString("\n")
+        val extraImportBlock = if (extraImports.isNotEmpty()) "$extraImports\n" else ""
+
         val networkContent = """package $networkPkg;
 
-import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
+${extraImportBlock}import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 import net.neoforged.neoforge.network.registration.PayloadRegistrar;
 
 public class ModNetwork {
@@ -3879,7 +3891,7 @@ internal data class BasePacketPayloadInfo(
 
 internal fun StructuralRefactorPass.migrateBasePacketPayloads(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val modId = detectModId(projectDir) ?: return emptyList()
     val javaFiles = walkJavaSourceRoots(srcDir)
         .filter { it.extension == "java" }
@@ -4486,10 +4498,10 @@ internal fun StructuralRefactorPass.removeJavaStatementsMatching(source: String,
  */
 internal fun StructuralRefactorPass.detectModId(projectDir: Path): String? {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return null
+    if (!hasJavaSourceRoots(srcDir)) return null
     val candidates = linkedSetOf<String>()
     try {
-        val javaFiles = Files.walk(srcDir).filter { it.toString().endsWith(".java") }.toList()
+        val javaFiles = walkJavaSourceRoots(srcDir).filter { it.toString().endsWith(".java") }.toList()
         val texts = ArrayList<String>(javaFiles.size)
         for (file in javaFiles) {
             val text = file.readText()
@@ -4591,10 +4603,10 @@ internal fun StructuralRefactorPass.detectCrossFileModIds(sources: Collection<St
  */
 internal fun StructuralRefactorPass.detectModMainClass(projectDir: Path): Path? {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return null
+    if (!hasJavaSourceRoots(srcDir)) return null
     val candidates = mutableListOf<Path>()
     try {
-        val javaFiles = Files.walk(srcDir).filter { it.toString().endsWith(".java") }.toList()
+        val javaFiles = walkJavaSourceRoots(srcDir).filter { it.toString().endsWith(".java") }.toList()
         for (file in javaFiles) {
             val text = file.readText()
             if (Regex("""@Mod\s*\(""").containsMatchIn(maskJavaCommentsAndLiterals(text))) {
@@ -4607,7 +4619,7 @@ internal fun StructuralRefactorPass.detectModMainClass(projectDir: Path): Path? 
 
 internal fun StructuralRefactorPass.migrateMissingMappingsAliases(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val javaFiles = walkJavaSourceRoots(srcDir).filter { it.toString().endsWith(".java") }.toList()
     val registryFields = collectDeferredRegisterFields(javaFiles)
     if (registryFields.isEmpty()) return emptyList()
@@ -4705,7 +4717,7 @@ internal fun StructuralRefactorPass.collectDeferredRegisterFields(javaFiles: Lis
 
 internal fun StructuralRefactorPass.removeDataDrivenEnchantmentDeferredRegisterCalls(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val javaFiles = walkJavaSourceRoots(srcDir)
         .filter { it.extension == "java" }
         .toList()
@@ -5208,7 +5220,7 @@ internal val clientOnlyModBusEventTypeOwners = setOf(
 internal fun StructuralRefactorPass.removeEmptyEventBusRegistration(projectDir: Path, dryRun: Boolean): List<Change> {
     val changes = mutableListOf<Change>()
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return changes
+    if (!hasJavaSourceRoots(srcDir)) return changes
 
     walkJavaSourceRoots(srcDir)
         .filter { it.toString().endsWith(".java") }
@@ -5292,7 +5304,7 @@ internal fun StructuralRefactorPass.resolveJavaTypeReferenceFromImportsOrFqn(raw
 internal fun StructuralRefactorPass.migrateFMLJavaModLoadingContext(projectDir: Path, dryRun: Boolean): List<Change> {
     val changes = mutableListOf<Change>()
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return changes
+    if (!hasJavaSourceRoots(srcDir)) return changes
 
     walkJavaSourceRoots(srcDir)
         .filter { it.toString().endsWith(".java") }
@@ -5490,7 +5502,7 @@ internal data class StaticFmlModBusHelper(
 internal fun StructuralRefactorPass.migrateStaticFmlModEventBusHelperInitializers(projectDir: Path, dryRun: Boolean): List<Change> {
     val changes = mutableListOf<Change>()
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return changes
+    if (!hasJavaSourceRoots(srcDir)) return changes
     val staticGetter = Regex("""\bFMLJavaModLoadingContext\s*\.\s*get\s*\(\s*\)\s*\.\s*getModEventBus\s*\(\s*\)""")
     val helperMethods = mutableListOf<StaticFmlModBusHelper>()
     val javaFiles = walkJavaSourceRoots(srcDir)
@@ -5728,7 +5740,7 @@ internal data class RegisteredItemReference(
 internal fun StructuralRefactorPass.migrateFluidBucketItemCapabilities(projectDir: Path, dryRun: Boolean): List<Change> {
     val changes = mutableListOf<Change>()
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return changes
+    if (!hasJavaSourceRoots(srcDir)) return changes
 
     val javaFiles = walkJavaSourceRoots(srcDir)
         .filter { it.extension == "java" }
@@ -6252,7 +6264,7 @@ internal data class ItemStackHandlerItemCapabilityMigration(
 internal fun StructuralRefactorPass.migrateItemStackHandlerItemCapabilities(projectDir: Path, dryRun: Boolean): List<Change> {
     val changes = mutableListOf<Change>()
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return changes
+    if (!hasJavaSourceRoots(srcDir)) return changes
 
     val javaFiles = walkJavaSourceRoots(srcDir)
         .filter { it.extension == "java" }
@@ -6634,7 +6646,7 @@ internal fun StructuralRefactorPass.insertItemStackHandlerCapabilityRegistration
 internal fun StructuralRefactorPass.migrateDirectFluidHandlerItemStackCapabilities(projectDir: Path, dryRun: Boolean): List<Change> {
     val changes = mutableListOf<Change>()
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return changes
+    if (!hasJavaSourceRoots(srcDir)) return changes
 
     val javaFiles = walkJavaSourceRoots(srcDir)
         .filter { it.extension == "java" }
@@ -6820,7 +6832,7 @@ internal fun StructuralRefactorPass.uniqueJavaFieldName(source: String, baseName
 internal fun StructuralRefactorPass.migrateCustomFluidItemCapabilities(projectDir: Path, dryRun: Boolean): List<Change> {
     val changes = mutableListOf<Change>()
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return changes
+    if (!hasJavaSourceRoots(srcDir)) return changes
 
     val javaFiles = walkJavaSourceRoots(srcDir)
         .filter { it.extension == "java" }

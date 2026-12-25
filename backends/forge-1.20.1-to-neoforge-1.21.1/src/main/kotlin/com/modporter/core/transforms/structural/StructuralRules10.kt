@@ -336,7 +336,7 @@ internal fun StructuralRefactorPass.legacyRecipeOutputResultClassText(source: St
 
 internal fun StructuralRefactorPass.migrateDropExperienceBlockConstructorOrder(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val changes = mutableListOf<Change>()
     val javaFiles = walkJavaSourceRoots(srcDir)
         .filter { it.extension == "java" }
@@ -446,7 +446,7 @@ internal fun StructuralRefactorPass.looksLikeIntProviderExpression(expression: S
 
 internal fun StructuralRefactorPass.migrateStairBlockStateSupplierConstructors(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val changes = mutableListOf<Change>()
     val javaFiles = walkJavaSourceRoots(srcDir)
         .filter { it.extension == "java" }
@@ -540,7 +540,7 @@ internal fun StructuralRefactorPass.migrateStairBlockConstructorCallSitesSource(
 
 internal fun StructuralRefactorPass.migrateFlowerBlockMobEffectHolderConstructors(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val changes = mutableListOf<Change>()
     val javaFiles = walkJavaSourceRoots(srcDir)
         .filter { it.extension == "java" }
@@ -882,7 +882,7 @@ internal fun StructuralRefactorPass.migrateMenuScreensRegistration(projectDir: P
 
 internal fun StructuralRefactorPass.migrateSourceBackedAccessorCalls(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val javaFiles = walkJavaSourceRoots(srcDir)
         .filter { it.extension == "java" }
         .toList()
@@ -1177,7 +1177,7 @@ internal fun StructuralRefactorPass.migrateUseItemOnInteractionResultReturns(pro
 internal fun StructuralRefactorPass.extractClientOnlyEventMethods(projectDir: Path, dryRun: Boolean): List<Change> {
     val changes = mutableListOf<Change>()
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return changes
+    if (!hasJavaSourceRoots(srcDir)) return changes
     val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.BLEEDING_EDGE))
     val externalRegistrationTypes by lazy {
         val types = JavaProjectTypeIndex.build(srcDir)
@@ -1396,7 +1396,7 @@ private fun existingNativeStaticSubscriberLines(unit: CompilationUnit): Set<Int>
 internal fun StructuralRefactorPass.migrateCommonBusModEventListeners(projectDir: Path, dryRun: Boolean): List<Change> {
     val changes = mutableListOf<Change>()
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return changes
+    if (!hasJavaSourceRoots(srcDir)) return changes
 
     val modBusListenerRefs = collectModBusListenerRefs(srcDir)
     if (modBusListenerRefs.isEmpty()) return changes
@@ -1498,7 +1498,7 @@ internal fun StructuralRefactorPass.collectModBusListenerRefs(srcDir: Path): Set
 internal fun StructuralRefactorPass.migrateStaticModBusSubscribers(projectDir: Path, dryRun: Boolean): List<Change> {
     val changes = mutableListOf<Change>()
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return changes
+    if (!hasJavaSourceRoots(srcDir)) return changes
     val mainFile = detectModMainClass(projectDir) ?: return changes
     var mainText = mainFile.readText()
     val modBusVar = detectModBusVariable(mainText) ?: return changes
@@ -1726,7 +1726,7 @@ internal fun StructuralRefactorPass.mainConstructorIndent(source: String, eventB
 internal fun StructuralRefactorPass.removeEmptySubscriberClasses(projectDir: Path, dryRun: Boolean): List<Change> {
     val changes = mutableListOf<Change>()
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return changes
+    if (!hasJavaSourceRoots(srcDir)) return changes
 
     // Pattern to find @EventBusSubscriber annotated inner classes and their full body
     val innerClassPattern = Regex(
@@ -1842,7 +1842,7 @@ internal fun StructuralRefactorPass.arrayElementReceiverOwner(receiver: String, 
  */
 internal fun StructuralRefactorPass.migrateRegistryBufferParameters(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val files = walkJavaSourceRoots(srcDir).filter { it.extension == "java" }.toList()
     val sources = files.associateWith { runCatching { it.readText() }.getOrDefault("") }
         .filterValues { it.contains("FriendlyByteBuf") }
@@ -2046,7 +2046,7 @@ internal fun StructuralRefactorPass.migrateRegistryBufferParameters(projectDir: 
  */
 internal fun StructuralRefactorPass.migrateRecipeWrapperSubclassContainers(projectDir: Path, dryRun: Boolean, errors: MutableList<String>): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val files = walkJavaSourceRoots(srcDir).filter { it.extension == "java" }.toList()
     val index = com.modporter.core.transforms.util.JavaProjectIndex.build(files)
     val subclasses = index.subtypesOf("RecipeWrapper").filter { it.directSuper == "RecipeWrapper" }
@@ -2149,7 +2149,7 @@ internal fun StructuralRefactorPass.migrateItemCanBeDepletedOverrides(source: St
  */
 internal fun StructuralRefactorPass.migrateGuiOverlayMethodReferences(projectDir: Path, modId: String, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val changes = mutableListOf<Change>()
     val field = Regex("""\bIGuiOverlay\s+([A-Za-z_$][\w$]*)\s*=\s*([A-Za-z_$][\w$]*)::([A-Za-z_$][\w$]*)\s*;""")
     for (file in walkJavaSourceRoots(srcDir).filter { it.extension == "java" }) {

@@ -372,7 +372,7 @@ internal fun StructuralRefactorPass.migrateDeclaredCollectionGetSizeCalls(source
 
 internal fun StructuralRefactorPass.migrateDeclaredCollectionGetSizeCalls(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val changes = mutableListOf<Change>()
     walkJavaSourceRoots(srcDir)
         .filter { it.extension == "java" }
@@ -3558,7 +3558,7 @@ internal fun StructuralRefactorPass.firstIdBackedEntityBindingInsertion(original
 
 internal fun StructuralRefactorPass.migrateLegacyItemAttributeModifierOverrides(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val mainClass = detectModMainClass(projectDir)
     val mainText = mainClass?.readText().orEmpty()
     val javaFiles = walkJavaSourceRoots(srcDir)

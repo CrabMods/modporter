@@ -65,7 +65,6 @@ internal object DeferredHolderOptionalCalls {
 
     fun migrate(pass: StructuralRefactorPass, projectDir: Path, dryRun: Boolean): List<Change> {
         val srcDir = projectDir.resolve("src/main/java")
-        if (!Files.isDirectory(srcDir)) return emptyList()
         val files = JavaSourceText.walkJavaSourceRoots(srcDir).use { paths ->
             paths.filter { it.extension == "java" }.toList()
         }

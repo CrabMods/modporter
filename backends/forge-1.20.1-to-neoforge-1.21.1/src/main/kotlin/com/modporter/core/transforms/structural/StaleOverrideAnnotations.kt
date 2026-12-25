@@ -30,7 +30,7 @@ internal object StaleOverrideAnnotations {
 
     fun migrate(projectDir: Path, dryRun: Boolean): List<Change> {
         val srcDir = projectDir.resolve("src/main/java")
-        if (!srcDir.isDirectory()) return emptyList()
+        if (!hasJavaSourceRoots(srcDir)) return emptyList()
         val files = JavaSourceText.walkJavaSourceRoots(srcDir).use { paths -> paths.filter { it.extension == "java" }.toList() }
         val sources = files.associateWith { runCatching { it.readText() }.getOrDefault("") }
         val maskedSources = sources.mapValues { (_, source) -> JavaSourceText.maskCommentsAndLiterals(source) }

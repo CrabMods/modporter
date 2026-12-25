@@ -5191,7 +5191,7 @@ internal fun StructuralRefactorPass.migrateMapEntryValueGetCalls(source: String)
 
 internal fun StructuralRefactorPass.migrateProjectMapEntryValueGetCalls(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val changes = mutableListOf<Change>()
     walkJavaSourceRoots(srcDir)
         .filter { it.toString().endsWith(".java") }
@@ -5341,7 +5341,7 @@ internal data class JavaInheritanceType(
 
 internal fun StructuralRefactorPass.migrateEntityLevelAccessorCalls(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
 
     val javaFiles = walkJavaSourceRoots(srcDir)
         .filter { it.extension == "java" }
@@ -5694,7 +5694,7 @@ internal fun StructuralRefactorPass.makeSubscribeEventMethodsStatic(body: String
 internal fun StructuralRefactorPass.cleanupEventBusSubscriber(projectDir: Path, dryRun: Boolean): List<Change> {
     val changes = mutableListOf<Change>()
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return changes
+    if (!hasJavaSourceRoots(srcDir)) return changes
 
     walkJavaSourceRoots(srcDir)
         .filter { it.toString().endsWith(".java") }
@@ -6556,7 +6556,7 @@ internal data class NitrogenRecipeFactoryReference(
 
 internal fun StructuralRefactorPass.migrateNitrogenRecipeBuilders(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val changes = mutableListOf<Change>()
     val javaFiles = walkJavaSourceRoots(srcDir)
         .filter { it.extension == "java" }

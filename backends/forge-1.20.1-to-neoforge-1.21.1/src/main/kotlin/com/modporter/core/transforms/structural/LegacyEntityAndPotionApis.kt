@@ -5,6 +5,8 @@ import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AssignExpr
+import com.github.javaparser.ast.expr.CastExpr
+import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
@@ -51,10 +53,10 @@ internal object LegacyEntityAndPotionApis {
 
     fun migrate(pass: StructuralRefactorPass, projectDir: Path, dryRun: Boolean): List<Change> {
         val srcDir = projectDir.resolve("src/main/java")
-        if (!Files.isDirectory(srcDir)) return emptyList()
         val files = JavaSourceText.walkJavaSourceRoots(srcDir).use { paths ->
             paths.filter { it.extension == "java" }.toList()
         }
+        if (files.isEmpty()) return emptyList()
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.BLEEDING_EDGE))
         val changes = mutableListOf<Change>()
 
@@ -77,7 +79,11 @@ internal object LegacyEntityAndPotionApis {
             if (mayFinalize) {
                 for (call in unit.findAll(MethodCallExpr::class.java)) {
                     if (call.nameAsString != "finalizeSpawn" || call.arguments.size != 5) continue
-                    if (call.arguments[4] !is NullLiteralExpr) continue
+                    var tagArg: Expression = call.arguments[4]
+                    while (tagArg is CastExpr || tagArg is EnclosedExpr) {
+                        tagArg = if (tagArg is CastExpr) tagArg.expression else (tagArg as EnclosedExpr).inner
+                    }
+                    if (tagArg !is NullLiteralExpr) continue
                     val spawnTypeArg = call.arguments[2]
                     val hasMobSpawnType = isMobSpawnTypeExpr(spawnTypeArg, typing)
                     if (!hasMobSpawnType) continue

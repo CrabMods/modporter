@@ -1,6 +1,7 @@
 package com.modporter.core.transforms.structural
 
 import com.modporter.core.pipeline.*
+import com.modporter.core.transforms.util.JavaSourceText
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.CompilationUnit
@@ -2798,7 +2799,7 @@ internal fun StructuralRefactorPass.migrateLegacyItemConstructorsAndProperties(s
 
 internal fun StructuralRefactorPass.migrateLegacyBowlFoodItemSubclasses(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val javaFiles = walkJavaSourceRoots(srcDir)
         .filter { it.extension == "java" }
         .toList()
@@ -5513,7 +5514,7 @@ internal fun StructuralRefactorPass.holderLookupProviderExpressions(source: Stri
 internal fun StructuralRefactorPass.normalizeDuplicateHolderLookupConstructorArguments(projectDir: Path, dryRun: Boolean): List<Change> {
     val changes = mutableListOf<Change>()
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return changes
+    if (!hasJavaSourceRoots(srcDir)) return changes
     walkJavaSourceRoots(srcDir)
         .filter { it.toString().endsWith(".java") }
         .forEach { javaFile ->
@@ -7186,21 +7187,10 @@ internal fun StructuralRefactorPass.bucketPickupPlayerArgumentForEnclosingMethod
  * Java roots (`src/<set>/java`, e.g. game tests) are walked too, since the build compiles them
  * against the same migrated API. `src/references` is reference material, not mod source.
  */
-internal fun StructuralRefactorPass.walkJavaSourceRoots(srcDir: Path): java.util.stream.Stream<Path> {
-    val setDir = srcDir.parent
-    val src = setDir?.parent
-    if (srcDir.fileName?.toString() != "java" || setDir?.fileName?.toString() != "main" || src?.fileName?.toString() != "src") {
-        return Files.walk(srcDir)
-    }
-    val siblings = runCatching {
-        Files.list(src).use { sets ->
-            sets.filter { set ->
-                set != setDir && set.fileName.toString() != "references" && Files.isDirectory(set.resolve("java"))
-            }.map { it.resolve("java") }.sorted().toList()
-        }
-    }.getOrDefault(emptyList())
-    return siblings.fold(Files.walk(srcDir)) { stream, root -> java.util.stream.Stream.concat(stream, Files.walk(root)) }
-}
+internal fun hasJavaSourceRoots(srcDir: Path): Boolean = JavaSourceText.hasJavaSourceRoots(srcDir)
+
+internal fun StructuralRefactorPass.walkJavaSourceRoots(srcDir: Path): java.util.stream.Stream<Path> =
+    JavaSourceText.walkJavaSourceRoots(srcDir)
 
 internal fun StructuralRefactorPass.javaMethodParameterText(methodHeader: String): String? {
     val leadingAnnotations = Regex("""^\s*(?:@[\w.]+(?:\((?:[^()]|\([^()]*\))*\))?\s*)*""")

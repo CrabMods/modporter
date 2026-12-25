@@ -6979,7 +6979,12 @@ $body
         )) {
             if (pattern.containsMatchIn(content)) {
                 val match = pattern.find(content)!!
-                val replacement = "neo_forge_version=$targetNeoForgeVersion"
+                val isCamelCaseForgeVersion = match.value.trimStart().startsWith("forgeVersion")
+                val replacement = if (isCamelCaseForgeVersion) {
+                    "neo_forge_version=$targetNeoForgeVersion\nneoForgeVersion=$targetNeoForgeVersion"
+                } else {
+                    "neo_forge_version=$targetNeoForgeVersion"
+                }
                 changes.add(Change(
                     file = file, line = content.lineNumberAt(match.range.first),
                     description = "Replace forge/neoforge version with $replacement",

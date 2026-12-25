@@ -127,14 +127,13 @@ class StructuralRefactorPass : Pass {
         val moduleDir = GradleModLayout.modModule(projectDir)
         val mainJavaSourceRoot = moduleDir.resolve("src/main/java")
         val generatedCompatRoot = mainJavaSourceRoot.resolve("com/modporter/generated").toAbsolutePath().normalize()
-        val javaFiles = if (mainJavaSourceRoot.isDirectory()) {
-            walkJavaSourceRoots(mainJavaSourceRoot).use { paths ->
-                paths.filter { it.extension == "java" }
-                    .filter { !it.toAbsolutePath().normalize().startsWith(generatedCompatRoot) }
-                    .toList()
-            }
-        } else {
-            emptyList()
+        val javaFiles = walkJavaSourceRoots(mainJavaSourceRoot).use { paths ->
+            paths.filter { it.extension == "java" }
+                .filter { !it.toAbsolutePath().normalize().startsWith(generatedCompatRoot) }
+                .toList()
+        }
+        if (javaFiles.isEmpty() && !Files.isDirectory(mainJavaSourceRoot)) {
+            return PassResult(name, changes, errors, skipped)
         }
 
         try {

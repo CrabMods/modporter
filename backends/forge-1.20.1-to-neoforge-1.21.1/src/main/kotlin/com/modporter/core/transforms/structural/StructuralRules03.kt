@@ -31,7 +31,7 @@ internal fun StructuralRefactorPass.migrateCommonNeoForge121Apis(
 ): List<Change> {
     val changes = mutableListOf<Change>()
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return changes
+    if (!hasJavaSourceRoots(srcDir)) return changes
     val javaFiles = walkJavaSourceRoots(srcDir)
         .filter { it.toString().endsWith(".java") }
         .filter { !it.toString().replace('\\', '/').contains("/com/modporter/generated/") }
@@ -2265,7 +2265,7 @@ internal fun StructuralRefactorPass.legacyRaritySerializedName(modId: String, le
 
 internal fun StructuralRefactorPass.migrateLegacyRarityEnumExtensions(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val modId = detectModId(projectDir) ?: projectMetadataModId(projectDir) ?: return emptyList()
     val javaFiles = walkJavaSourceRoots(srcDir)
         .filter { it.toString().endsWith(".java") }
@@ -2487,7 +2487,7 @@ internal fun StructuralRefactorPass.tomlKeyIsInFirstModsTable(content: String, o
 internal fun StructuralRefactorPass.migrateLegacyRecipeBookCategoryEnumExtensions(projectDir: Path, dryRun: Boolean): List<Change> {
     val changes = mutableListOf<Change>()
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return changes
+    if (!hasJavaSourceRoots(srcDir)) return changes
     val modId = detectModId(projectDir) ?: projectMetadataModId(projectDir) ?: return changes
     val javaFiles = walkJavaSourceRoots(srcDir)
         .filter { it.toString().endsWith(".java") }
@@ -2609,7 +2609,7 @@ internal fun StructuralRefactorPass.migrateLegacyRecipeBookCategoryEnumExtension
 internal fun StructuralRefactorPass.migrateLegacyRecipeBookTypeEnumExtensions(projectDir: Path, dryRun: Boolean): List<Change> {
     val changes = mutableListOf<Change>()
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return changes
+    if (!hasJavaSourceRoots(srcDir)) return changes
     val modId = detectModId(projectDir) ?: projectMetadataModId(projectDir) ?: return changes
     val javaFiles = walkJavaSourceRoots(srcDir)
         .filter { it.toString().endsWith(".java") }
@@ -2684,7 +2684,7 @@ internal fun StructuralRefactorPass.migrateLegacyRecipeBookTypeEnumExtensions(pr
 
 internal fun StructuralRefactorPass.migrateCustomRecipeBookCategoryFinders(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val javaFiles = walkJavaSourceRoots(srcDir)
         .filter { it.toString().endsWith(".java") }
         .toList()
@@ -2981,7 +2981,7 @@ internal fun StructuralRefactorPass.recipeBookEnumExtensionJsonEntry(extension: 
 internal fun StructuralRefactorPass.migrateLegacyMobCategoryEnumExtensions(projectDir: Path, dryRun: Boolean): List<Change> {
     val changes = mutableListOf<Change>()
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return changes
+    if (!hasJavaSourceRoots(srcDir)) return changes
     val modId = detectModId(projectDir) ?: projectMetadataModId(projectDir) ?: return changes
     val javaFiles = walkJavaSourceRoots(srcDir)
         .filter { it.toString().endsWith(".java") }
@@ -3345,7 +3345,7 @@ internal data class MobCategoryDataKeyMigration(
 
 internal fun StructuralRefactorPass.migrateLegacyPathTypeCreateConstants(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val javaFiles = walkJavaSourceRoots(srcDir)
         .filter { it.toString().endsWith(".java") }
         .toList()
@@ -3512,7 +3512,7 @@ internal fun StructuralRefactorPass.legacyPathTypeConstantSetMalusPattern(consta
 internal fun StructuralRefactorPass.migrateLegacyImageButtonConstructors(projectDir: Path, dryRun: Boolean): List<Change> {
     val changes = mutableListOf<Change>()
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return changes
+    if (!hasJavaSourceRoots(srcDir)) return changes
     val helperPackages = mutableSetOf<String>()
     walkJavaSourceRoots(srcDir)
         .filter { it.toString().endsWith(".java") }
@@ -3668,7 +3668,7 @@ public class LegacyImageButton extends ImageButton {
 internal fun StructuralRefactorPass.migrateLegacyStateSwitchingButtonTextures(projectDir: Path, dryRun: Boolean): List<Change> {
     val changes = mutableListOf<Change>()
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return changes
+    if (!hasJavaSourceRoots(srcDir)) return changes
     val helperPackages = mutableSetOf<String>()
     walkJavaSourceRoots(srcDir)
         .filter { it.toString().endsWith(".java") }
@@ -3860,7 +3860,7 @@ public class LegacyStateSwitchingButton extends StateSwitchingButton {
 internal fun StructuralRefactorPass.migrateCuriosClientApi(projectDir: Path, dryRun: Boolean): List<Change> {
     val changes = mutableListOf<Change>()
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return changes
+    if (!hasJavaSourceRoots(srcDir)) return changes
     walkJavaSourceRoots(srcDir)
         .filter { it.toString().endsWith(".java") }
         .toList()
@@ -3966,7 +3966,7 @@ internal fun StructuralRefactorPass.firstNonWhitespaceIndex(source: String, star
 internal fun StructuralRefactorPass.migrateLegacyGrassColorModifierEnumExtensions(projectDir: Path, dryRun: Boolean): List<Change> {
     val changes = mutableListOf<Change>()
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return changes
+    if (!hasJavaSourceRoots(srcDir)) return changes
     val modId = detectModId(projectDir) ?: return changes
     val extensions = mutableListOf<LegacyGrassColorModifierExtension>()
 
@@ -4246,7 +4246,7 @@ internal data class DeferredRegisterField(
 
 internal fun StructuralRefactorPass.migrateDeferredRegisterListenerReferences(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val javaFiles = walkJavaSourceRoots(srcDir)
         .filter { it.toString().endsWith(".java") }
         .toList()
@@ -4294,7 +4294,7 @@ internal fun StructuralRefactorPass.migrateDeferredRegisterListenerReferencesSou
 
 internal fun StructuralRefactorPass.registerMissingDeferredRegisterFields(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val mainClass = detectModMainClass(projectDir) ?: return emptyList()
     val mainSource = mainClass.readText()
     val mainName = classNameOfJavaSource(mainSource) ?: return emptyList()

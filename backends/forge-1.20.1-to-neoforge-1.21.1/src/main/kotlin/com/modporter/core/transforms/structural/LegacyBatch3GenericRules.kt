@@ -10,6 +10,7 @@ import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.BinaryExpr
+import com.github.javaparser.ast.expr.BooleanLiteralExpr
 import com.github.javaparser.ast.expr.ConditionalExpr
 import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.Expression
@@ -74,6 +75,10 @@ internal object LegacyBatch3GenericRules {
     const val RULE_ENTRIES_SUPPLIER = "forge-1.20.1-to-neoforge-1.21.1.structural.deferred-entries-supplier-wildcard"
     const val RULE_RECIPE_CRITERION = "forge-1.20.1-to-neoforge-1.21.1.structural.recipe-provider-criterion-fields-and-save-advancement"
     const val RULE_RECIPE_HOLDER_ID = "forge-1.20.1-to-neoforge-1.21.1.structural.recipe-holder-id"
+    const val RULE_ITEM_STACK_IS_EDIBLE = "forge-1.20.1-to-neoforge-1.21.1.structural.item-stack-is-edible"
+    const val RULE_PROJECTILE_CROSSBOW = "forge-1.20.1-to-neoforge-1.21.1.structural.projectile-crossbow-121-apis"
+    const val RULE_MOD_BUS_INIT_HELPER = "forge-1.20.1-to-neoforge-1.21.1.structural.mod-bus-init-helper"
+    const val RULE_CONFIG_SPEC_SET_CONFIG = "forge-1.20.1-to-neoforge-1.21.1.structural.mod-config-spec-accept-config"
 
     data class Result(
         val changes: List<Change> = emptyList(),
@@ -84,7 +89,6 @@ internal object LegacyBatch3GenericRules {
 
     fun migrate(pass: StructuralRefactorPass, projectDir: Path, dryRun: Boolean): Result {
         val srcDir = projectDir.resolve("src/main/java")
-        if (!Files.isDirectory(srcDir)) return Result()
         val javaFiles = JavaSourceText.walkJavaSourceRoots(srcDir).use { stream ->
             stream.filter { it.extension == "java" }.toList()
         }
@@ -99,6 +103,9 @@ internal object LegacyBatch3GenericRules {
 
         val changes = mutableListOf<Change>()
         val errors = mutableListOf<String>()
+
+        // Project-level rule: thread IEventBus from @Mod constructor into 0-arg static init() helpers calling FMLJavaModLoadingContext.
+        applyModBusInitHelperThreading(pass, parser, javaFiles, dryRun, changes)
 
         for (file in javaFiles) {
             val original = runCatching { file.readText() }.getOrNull() ?: continue
@@ -116,6 +123,9 @@ internal object LegacyBatch3GenericRules {
             current = applyDeferredEntriesSupplierWildcard(parser, file, current, fileChanges)
             current = applyRecipeProviderCriterionAndSaveAdvancement(pass, parser, file, current, fileChanges)
             current = applyRecipeHolderId(parser, file, current, fileChanges)
+            current = applyItemStackIsEdible(parser, index, file, current, fileChanges)
+            current = applyProjectileAndCrossbowApis(pass, parser, index, file, current, fileChanges)
+            current = applyModConfigSpecSetConfig(parser, file, current, errors)
 
             if (current != original && fileChanges.isNotEmpty()) {
                 check(parser.parse(current).isSuccessful) { "LegacyBatch3GenericRules emitted invalid Java: $file" }
@@ -920,6 +930,335 @@ internal object LegacyBatch3GenericRules {
             ruleId = RULE_RECIPE_HOLDER_ID
         )
         return applyEdits(source, edits)
+    }
+
+    // 12. ItemStack#isEdible() -> stack.getFoodProperties(null) != null (SDK-verified IItemStackExtension#getFoodProperties)
+    private fun applyItemStackIsEdible(
+        parser: JavaParser,
+        index: JavaProjectIndex,
+        file: Path,
+        source: String,
+        changes: MutableList<Change>
+    ): String {
+        if (!source.contains(".isEdible()")) return source
+        val unit = parser.parse(source).result.orElse(null) ?: return source
+        val lineStarts = computeLineStartOffsets(source)
+        val edits = mutableListOf<Pair<IntRange, String>>()
+        var firstLine = Int.MAX_VALUE
+
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString != "isEdible" || call.arguments.isNotEmpty()) continue
+            val scope = call.scope.orElse(null) ?: continue
+            val isItemStack = when (scope) {
+                is NameExpr -> resolveLocalOrFieldType(call, scope.nameAsString)?.substringBefore('<')?.substringAfterLast('.') == "ItemStack"
+                is FieldAccessExpr -> {
+                    val fieldName = scope.nameAsString
+                    val recv = scope.scope
+                    if (recv is ThisExpr) {
+                        val enclosing = call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                        fieldName == "useItem" && enclosing != null && inheritsFromAny(enclosing, index, setOf("LivingEntity", "Mob", "PathfinderMob", "Monster", "Villager", "AbstractVillager", "Player")) ||
+                            resolveLocalOrFieldType(call, fieldName)?.substringBefore('<')?.substringAfterLast('.') == "ItemStack"
+                    } else {
+                        false
+                    }
+                }
+                else -> false
+            }
+            if (!isItemStack) continue
+            val range = call.range.orElse(null) ?: continue
+            val start = lineColToOffset(lineStarts, range.begin.line, range.begin.column) ?: continue
+            val end = lineColToOffset(lineStarts, range.end.line, range.end.column) ?: continue
+            val scopeText = sliceNode(source, lineStarts, scope) ?: scope.toString()
+            edits += (start..end) to "($scopeText.getFoodProperties(null) != null)"
+            if (range.begin.line < firstLine) firstLine = range.begin.line
+        }
+        if (edits.isEmpty()) return source
+        changes += Change(
+            file = file,
+            line = firstLine,
+            description = "Migrate removed ItemStack.isEdible() to (stack.getFoodProperties(null) != null)",
+            before = "stack.isEdible()",
+            after = "(stack.getFoodProperties(null) != null)",
+            confidence = Confidence.HIGH,
+            ruleId = RULE_ITEM_STACK_IS_EDIBLE
+        )
+        return applyEdits(source, edits)
+    }
+
+    // 13. ProjectileUtil.getMobArrow (3->4 args), CrossbowItem.performShooting (6->7 args),
+    //     CrossbowItem.setCharged(stack, false) -> DataComponents.CHARGED_PROJECTILES,
+    //     CrossbowItem.getChargeDuration(stack) -> getChargeDuration(stack, living)
+    private fun applyProjectileAndCrossbowApis(
+        pass: StructuralRefactorPass,
+        parser: JavaParser,
+        index: JavaProjectIndex,
+        file: Path,
+        source: String,
+        changes: MutableList<Change>
+    ): String {
+        if (!source.contains("getMobArrow(") &&
+            !source.contains("performShooting(") &&
+            !source.contains("setCharged(") &&
+            !source.contains("getChargeDuration(")
+        ) {
+            return source
+        }
+        val unit = parser.parse(source).result.orElse(null) ?: return source
+        val lineStarts = computeLineStartOffsets(source)
+        val edits = mutableListOf<Pair<IntRange, String>>()
+        var needsDataComponents = false
+        var needsChargedProjectiles = false
+        var firstLine = Int.MAX_VALUE
+
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            val scopeSimple = call.scope.map { it.toString().substringAfterLast('.') }.orElse("")
+            when {
+                call.nameAsString == "getMobArrow" && scopeSimple == "ProjectileUtil" && call.arguments.size == 3 -> {
+                    val lastRange = call.arguments[2].range.orElse(null) ?: continue
+                    val insertAt = lineColToOffset(lineStarts, lastRange.end.line, lastRange.end.column)?.plus(1) ?: continue
+                    edits += (insertAt until insertAt) to ", null"
+                    val line = call.begin.map { it.line }.orElse(1)
+                    if (line < firstLine) firstLine = line
+                }
+                call.nameAsString == "performShooting" && scopeSimple == "CrossbowItem" && call.arguments.size == 6 -> {
+                    val callRange = call.range.orElse(null) ?: continue
+                    val start = lineColToOffset(lineStarts, callRange.begin.line, callRange.begin.column) ?: continue
+                    val end = lineColToOffset(lineStarts, callRange.end.line, callRange.end.column) ?: continue
+                    val argsText = call.arguments.map { sliceNode(source, lineStarts, it) ?: it.toString() }
+                    val stackExpr = argsText[3]
+                    edits += (start..end) to "((CrossbowItem) $stackExpr.getItem()).performShooting(${argsText.joinToString(", ")}, null)"
+                    val line = call.begin.map { it.line }.orElse(1)
+                    if (line < firstLine) firstLine = line
+                }
+                call.nameAsString == "setCharged" && scopeSimple == "CrossbowItem" && call.arguments.size == 2 -> {
+                    val boolArg = call.arguments[1] as? BooleanLiteralExpr ?: continue
+                    if (boolArg.value) continue // only false -> ChargedProjectiles.EMPTY is lossless without projectile list
+                    val callRange = call.range.orElse(null) ?: continue
+                    val start = lineColToOffset(lineStarts, callRange.begin.line, callRange.begin.column) ?: continue
+                    val end = lineColToOffset(lineStarts, callRange.end.line, callRange.end.column) ?: continue
+                    val stackText = sliceNode(source, lineStarts, call.arguments[0]) ?: call.arguments[0].toString()
+                    edits += (start..end) to "$stackText.set(DataComponents.CHARGED_PROJECTILES, ChargedProjectiles.EMPTY)"
+                    needsDataComponents = true
+                    needsChargedProjectiles = true
+                    if (callRange.begin.line < firstLine) firstLine = callRange.begin.line
+                }
+                call.nameAsString == "getChargeDuration" && scopeSimple == "CrossbowItem" && call.arguments.size == 1 -> {
+                    val entityExpr = resolveUniqueLivingEntityInScope(call, index) ?: continue
+                    val argRange = call.arguments[0].range.orElse(null) ?: continue
+                    val insertAt = lineColToOffset(lineStarts, argRange.end.line, argRange.end.column)?.plus(1) ?: continue
+                    edits += (insertAt until insertAt) to ", $entityExpr"
+                    val line = call.begin.map { it.line }.orElse(1)
+                    if (line < firstLine) firstLine = line
+                }
+            }
+        }
+        if (edits.isEmpty()) return source
+        var updated = applyEdits(source, edits)
+        if (needsDataComponents) updated = pass.addImportIfMissing(updated, "net.minecraft.core.component.DataComponents")
+        if (needsChargedProjectiles) updated = pass.addImportIfMissing(updated, "net.minecraft.world.item.component.ChargedProjectiles")
+        changes += Change(
+            file = file,
+            line = firstLine,
+            description = "Migrate MC 1.21.1 ProjectileUtil.getMobArrow and CrossbowItem API signatures",
+            before = "ProjectileUtil.getMobArrow(3) / CrossbowItem.performShooting(6) / setCharged(false) / getChargeDuration(1)",
+            after = "MC 1.21.1 4-arg getMobArrow / 7-arg performShooting / CHARGED_PROJECTILES / 2-arg getChargeDuration",
+            confidence = Confidence.HIGH,
+            ruleId = RULE_PROJECTILE_CROSSBOW
+        )
+        return updated
+    }
+
+    private fun resolveUniqueLivingEntityInScope(call: MethodCallExpr, index: JavaProjectIndex): String? {
+        val enclosing = call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+        if (enclosing != null && inheritsFromAny(enclosing, index, setOf("LivingEntity", "Mob", "PathfinderMob", "Monster", "Player"))) {
+            return "this"
+        }
+        val candidates = linkedSetOf<String>()
+        val livingRoots = setOf("LivingEntity", "Mob", "PathfinderMob", "Monster", "Player", "CrossbowAttackMob", "RangedAttackMob")
+        val typeParamBounds = linkedSetOf<String>()
+        if (enclosing != null) {
+            for (tp in enclosing.typeParameters) {
+                if (tp.typeBound.any { b -> b.nameAsString in livingRoots }) {
+                    typeParamBounds += tp.nameAsString
+                }
+            }
+            for (field in enclosing.fields) {
+                val fType = field.elementType.asString().substringBefore('<').substringAfterLast('.')
+                if (fType in livingRoots || fType in typeParamBounds) {
+                    field.variables.forEach { candidates += it.nameAsString }
+                }
+            }
+        }
+        return candidates.singleOrNull()
+    }
+
+    // 14. Thread IEventBus from @Mod constructor into 0-arg static init() helper using FMLJavaModLoadingContext.get().getModEventBus()
+    private fun applyModBusInitHelperThreading(
+        pass: StructuralRefactorPass,
+        parser: JavaParser,
+        javaFiles: List<Path>,
+        dryRun: Boolean,
+        changes: MutableList<Change>
+    ) {
+        data class InitHelper(val file: Path, val className: String, val methodName: String, val busVarName: String)
+        val helpers = mutableListOf<InitHelper>()
+        val sources = linkedMapOf<Path, String>()
+        for (file in javaFiles) {
+            val text = runCatching { file.readText() }.getOrNull() ?: continue
+            sources[file] = text
+            if (!text.contains("FMLJavaModLoadingContext.get().getModEventBus()")) continue
+            val unit = parser.parse(text).result.orElse(null) ?: continue
+            val topCls = unit.types.firstOrNull { it is ClassOrInterfaceDeclaration } as? ClassOrInterfaceDeclaration ?: continue
+            for (m in topCls.methods) {
+                if (!m.isStatic || m.parameters.isNotEmpty() || !m.type.isVoidType) continue
+                val body = m.body.orElse(null) ?: continue
+                val firstStmt = body.statements.firstOrNull() as? ExpressionStmt ?: continue
+                val vde = firstStmt.expression as? VariableDeclarationExpr ?: continue
+                val v = vde.variables.singleOrNull() ?: continue
+                if (v.type.asString().substringAfterLast('.') != "IEventBus") continue
+                val initStr = v.initializer.map { it.toString().replace("\\s+".toRegex(), "") }.orElse("")
+                if (initStr != "FMLJavaModLoadingContext.get().getModEventBus()") continue
+                helpers += InitHelper(file, topCls.nameAsString, m.nameAsString, v.nameAsString)
+            }
+        }
+        if (helpers.isEmpty()) return
+
+        for (helper in helpers) {
+            val callPattern = Regex("""\b${Regex.escape(helper.className)}\.${Regex.escape(helper.methodName)}\s*\(\s*\)""")
+            data class ModCtorSite(val file: Path, val className: String, val busParamName: String, val needsInjectBusParam: Boolean)
+            val callSites = mutableListOf<ModCtorSite>()
+            var hasNonModCtorCaller = false
+
+            for ((file, src) in sources) {
+                if (!callPattern.containsMatchIn(src)) continue
+                val unit = parser.parse(src).result.orElse(null)
+                if (unit == null) {
+                    hasNonModCtorCaller = true
+                    break
+                }
+                val calls = unit.findAll(MethodCallExpr::class.java).filter { c ->
+                    c.nameAsString == helper.methodName &&
+                        c.arguments.isEmpty() &&
+                        c.scope.map { it.toString().substringAfterLast('.') }.orElse("") == helper.className
+                }
+                for (c in calls) {
+                    val ctor = c.findAncestor(com.github.javaparser.ast.body.ConstructorDeclaration::class.java).orElse(null)
+                    val cls = c.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                    val hasModAnnotation = cls?.annotations?.any { it.nameAsString == "Mod" } == true
+                    if (ctor != null && hasModAnnotation && cls != null) {
+                        val existingBusParam = ctor.parameters.firstOrNull { it.typeAsString.substringAfterLast('.') == "IEventBus" }?.nameAsString
+                        if (existingBusParam != null) {
+                            callSites += ModCtorSite(file, cls.nameAsString, existingBusParam, needsInjectBusParam = false)
+                        } else if (cls.constructors.size == 1) {
+                            callSites += ModCtorSite(file, cls.nameAsString, "modEventBus", needsInjectBusParam = true)
+                        } else {
+                            hasNonModCtorCaller = true
+                        }
+                    } else {
+                        hasNonModCtorCaller = true
+                    }
+                }
+            }
+            if (hasNonModCtorCaller || callSites.isEmpty()) continue
+
+            // Rewrite helper method: add `IEventBus <busVarName>` param and remove local FMLJavaModLoadingContext statement + import
+            var helperSrc = sources[helper.file] ?: continue
+            val sigRegex = Regex("""(\bstatic\s+void\s+${Regex.escape(helper.methodName)}\s*\()\s*(\)\s*\{)""")
+            val sigMatch = sigRegex.find(helperSrc) ?: continue
+            helperSrc = helperSrc.replaceRange(
+                sigMatch.range,
+                "${sigMatch.groupValues[1]}IEventBus ${helper.busVarName}${sigMatch.groupValues[2]}"
+            )
+            helperSrc = Regex("""(?m)^[ \t]*(?:final\s+)?IEventBus\s+${Regex.escape(helper.busVarName)}\s*=\s*FMLJavaModLoadingContext\.get\(\)\.getModEventBus\(\)\s*;\s*\r?\n?""")
+                .replace(helperSrc, "")
+            val helperWithoutImports = Regex("""(?m)^\s*import\s+[^;]+;\s*$""")
+                .replace(pass.maskJavaCommentsAndLiterals(helperSrc), "")
+            if (!helperWithoutImports.contains("FMLJavaModLoadingContext")) {
+                helperSrc = pass.removeImportIfPresent(helperSrc, "net.neoforged.fml.javafmlmod.FMLJavaModLoadingContext")
+                helperSrc = pass.removeImportIfPresent(helperSrc, "net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext")
+            }
+            if (!parser.parse(helperSrc).isSuccessful) continue
+
+            val updatedCallers = linkedMapOf<Path, String>()
+            var callersOk = true
+            for (site in callSites.distinct()) {
+                var modSrc = updatedCallers[site.file] ?: sources[site.file] ?: continue
+                if (site.needsInjectBusParam) {
+                    val ctorRegex = Regex("""(\b(?:public|protected|private)?\s*${Regex.escape(site.className)}\s*\()([^)]*)(\)\s*\{)""")
+                    val ctorMatch = ctorRegex.find(modSrc)
+                    if (ctorMatch == null) {
+                        callersOk = false
+                        break
+                    }
+                    val existingParams = ctorMatch.groupValues[2].trim()
+                    val newParams = if (existingParams.isEmpty()) {
+                        "IEventBus ${site.busParamName}"
+                    } else {
+                        "IEventBus ${site.busParamName}, $existingParams"
+                    }
+                    modSrc = modSrc.replaceRange(
+                        ctorMatch.range,
+                        "${ctorMatch.groupValues[1]}$newParams${ctorMatch.groupValues[3]}"
+                    )
+                    modSrc = pass.addImportIfMissing(modSrc, "net.neoforged.bus.api.IEventBus")
+                }
+                modSrc = callPattern.replace(modSrc, "${helper.className}.${helper.methodName}(${site.busParamName})")
+                if (!parser.parse(modSrc).isSuccessful) {
+                    callersOk = false
+                    break
+                }
+                updatedCallers[site.file] = modSrc
+            }
+            if (!callersOk) continue
+
+            if (!dryRun) {
+                helper.file.writeText(helperSrc)
+                updatedCallers.forEach { (p, txt) -> p.writeText(txt) }
+            }
+            sources[helper.file] = helperSrc
+            updatedCallers.forEach { (p, txt) -> sources[p] = txt }
+            changes += Change(
+                file = helper.file,
+                line = 1,
+                description = "Thread IEventBus from @Mod constructor into static init helper ${helper.className}.${helper.methodName}",
+                before = "${helper.className}.${helper.methodName}() calling FMLJavaModLoadingContext.get().getModEventBus()",
+                after = "${helper.className}.${helper.methodName}(IEventBus ${helper.busVarName})",
+                confidence = Confidence.HIGH,
+                ruleId = RULE_MOD_BUS_INIT_HELPER
+            )
+        }
+    }
+
+    // 15. ModConfigSpec#setConfig(...) has NO public lossless replacement in NeoForge 1.21.1:
+    //     `ModConfigSpec#acceptConfig(IConfigSpec.ILoadedConfig)` takes a sealed interface whose only
+    //     permitted implementation (`LoadedConfig`) is package-private in `net.neoforged.fml.config`.
+    //     Fail closed with `[UNSUPPORTED_LOADER_API]` on proven ModConfigSpec/ForgeConfigSpec receivers;
+    //     leave unrelated `.setConfig(...)` receivers untouched.
+    private fun applyModConfigSpecSetConfig(
+        parser: JavaParser,
+        file: Path,
+        source: String,
+        errors: MutableList<String>
+    ): String {
+        if (!source.contains(".setConfig(")) return source
+        val unit = parser.parse(source).result.orElse(null) ?: return source
+
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString != "setConfig" || call.arguments.size != 1) continue
+            val scope = call.scope.orElse(null) ?: continue
+            val scopeType = when (scope) {
+                is NameExpr -> resolveLocalOrFieldType(call, scope.nameAsString)
+                is FieldAccessExpr -> resolveLocalOrFieldType(call, scope.nameAsString)
+                else -> null
+            }?.substringBefore('<')?.substringAfterLast('.')
+            if (scopeType != "ModConfigSpec" && scopeType != "ForgeConfigSpec") continue
+
+            val line = call.begin.map { it.line }.orElse(1)
+            errors += "[UNSUPPORTED_LOADER_API] $RULE_CONFIG_SPEC_SET_CONFIG: $file:$line calls $scope.setConfig(${call.arguments[0]}); " +
+                "NeoForge 1.21.1 removed ModConfigSpec#setConfig and sealed IConfigSpec.ILoadedConfig to package-private LoadedConfig, " +
+                "so eager manual config binding has no public lossless replacement (use ModContainer#registerConfig)."
+        }
+        return source
     }
 
     // --- Shared AST helpers ---

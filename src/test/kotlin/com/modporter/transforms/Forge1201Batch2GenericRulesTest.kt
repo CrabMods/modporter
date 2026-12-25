@@ -1271,4 +1271,467 @@ class Forge1201Batch2GenericRulesTest {
             "Expected [NON_LOSSLESS_FEATURE] refusal, got: ${result.errors}"
         )
     }
+
+    @Test
+    fun `M3B rules handle custom sourceSets structural walk, cast-null finalizeSpawn, isEdible, crossbow APIs, and mod bus init helper`() {
+        directory.resolve("build.gradle").writeText(
+            """
+            sourceSets.main.java.srcDirs += 'java'
+            """.trimIndent()
+        )
+        val customTick = directory.resolve("java/example/CustomTick.java")
+        customTick.parent.createDirectories()
+        customTick.writeText(
+            """
+            package example;
+            import net.neoforged.neoforge.event.entity.living.LivingEvent;
+            public class CustomTick {
+                public void onLivingTickEvent(LivingEvent.LivingTickEvent event) {}
+            }
+            """.trimIndent()
+        )
+        val modMain = writeJava(
+            "example/ElevatorDemoMod.java",
+            """
+            package example;
+            import net.neoforged.fml.ModContainer;
+            import net.neoforged.fml.common.Mod;
+            @Mod("elevdemo")
+            public class ElevatorDemoMod {
+                public ElevatorDemoMod(ModContainer modContainer) {
+                    DemoRegistry.init();
+                }
+            }
+            """
+        )
+        val regFile = writeJava(
+            "example/DemoRegistry.java",
+            """
+            package example;
+            import net.neoforged.bus.api.IEventBus;
+            import net.neoforged.fml.javafmlmod.FMLJavaModLoadingContext;
+            public class DemoRegistry {
+                public static void init() {
+                    IEventBus bus = FMLJavaModLoadingContext.get().getModEventBus();
+                    bus.toString();
+                }
+            }
+            """
+        )
+        val combatFile = writeJava(
+            "example/GuardCombat.java",
+            """
+            package example;
+            import net.minecraft.nbt.CompoundTag;
+            import net.minecraft.world.InteractionHand;
+            import net.minecraft.world.entity.LivingEntity;
+            import net.minecraft.world.entity.Mob;
+            import net.minecraft.world.entity.MobSpawnType;
+            import net.minecraft.world.entity.PathfinderMob;
+            import net.minecraft.world.entity.projectile.ProjectileUtil;
+            import net.minecraft.world.item.CrossbowItem;
+            import net.minecraft.world.item.ItemStack;
+            public class GuardCombat extends PathfinderMob {
+                private LivingEntity mob;
+                protected GuardCombat() { super(null, null); }
+                boolean checkFood(ItemStack stack) {
+                    return stack.isEdible() || this.useItem.isEdible();
+                }
+                void shoot(Mob shooter, ItemStack arrow, ItemStack bow) {
+                    shooter.finalizeSpawn(null, null, MobSpawnType.CONVERSION, null, (CompoundTag) null);
+                    ProjectileUtil.getMobArrow(shooter, arrow, 1.0F);
+                    CrossbowItem.performShooting(shooter.level(), shooter, InteractionHand.MAIN_HAND, bow, 1.6F, 0.0F);
+                    int charge = CrossbowItem.getChargeDuration(bow);
+                    CrossbowItem.setCharged(bow, false);
+                }
+            }
+            """
+        )
+
+        val result = StructuralRefactorPass().apply(directory)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString("\n"))
+
+        assertTrue(customTick.readText().contains("EntityTickEvent.Post"), customTick.readText())
+        assertTrue(modMain.readText().contains("public ElevatorDemoMod(IEventBus modEventBus, ModContainer modContainer)"), modMain.readText())
+        assertTrue(modMain.readText().contains("DemoRegistry.init(modEventBus);"), modMain.readText())
+        assertTrue(regFile.readText().contains("public static void init(IEventBus bus)"), regFile.readText())
+        assertFalse(regFile.readText().contains("FMLJavaModLoadingContext"), regFile.readText())
+
+        val combatText = combatFile.readText()
+        assertTrue(combatText.contains("stack.has(DataComponents.FOOD)"), combatText)
+        assertTrue(combatText.contains("(this.useItem.getFoodProperties(null) != null)"), combatText)
+        assertTrue(combatText.contains("shooter.finalizeSpawn(null, null, MobSpawnType.CONVERSION, null);"), combatText)
+        assertTrue(combatText.contains("ProjectileUtil.getMobArrow(shooter, arrow, 1.0F, null)"), combatText)
+        assertTrue(combatText.contains("((CrossbowItem) bow.getItem()).performShooting(shooter.level(), shooter, InteractionHand.MAIN_HAND, bow, 1.6F, 0.0F, null)"), combatText)
+        assertTrue(combatText.contains("CrossbowItem.getChargeDuration(bow, this)"), combatText)
+        assertTrue(combatText.contains("bow.set(DataComponents.CHARGED_PROJECTILES, ChargedProjectiles.EMPTY)"), combatText)
+    }
+
+    @Test
+    fun `M3C rules migrate ModConfigSpec setConfig, custom sourceSets ModNetwork placement, package-private packet codecs, and camelCase forgeVersion`() {
+        directory.resolve("build.gradle").writeText(
+            """
+            plugins { id 'net.minecraftforge.gradle' version '[6.0,6.2)' }
+            sourceSets.main.java.srcDirs += 'java'
+            dependencies { minecraft "net.minecraftforge:forge:${'$'}{minecraft_version}-${'$'}{forgeVersion}" }
+            """.trimIndent()
+        )
+        directory.resolve("gradle.properties").writeText("minecraft_version=1.20.1\nforgeVersion=47.2.0\n")
+
+        val buildRes = BuildSystemPass().apply(directory)
+        assertTrue(buildRes.errors.isEmpty(), buildRes.errors.joinToString("\n"))
+        val propsText = directory.resolve("gradle.properties").readText()
+        assertTrue(propsText.contains("neo_forge_version=21.1.230"), propsText)
+        assertTrue(propsText.contains("neoForgeVersion=21.1.230"), propsText)
+
+        val netFile = directory.resolve("java/demo/net/DemoNet.java")
+        netFile.parent.createDirectories()
+        netFile.writeText(
+            """
+            package demo.net;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraftforge.network.NetworkRegistry;
+            import net.minecraftforge.network.simple.SimpleChannel;
+            public class DemoNet {
+                private static final String V = "1";
+                public static SimpleChannel CH = NetworkRegistry.ChannelBuilder
+                    .named(ResourceLocation.fromNamespaceAndPath("demomod", "main"))
+                    .clientAcceptedVersions(V::equals)
+                    .serverAcceptedVersions(V::equals)
+                    .networkProtocolVersion(() -> V)
+                    .simpleChannel();
+                public static void init() {
+                    int i = 0;
+                    CH.registerMessage(i++, PingPkt.class, PingPkt::encode, PingPkt::decode, PingPkt::handle);
+                }
+            }
+            """.trimIndent()
+        )
+        val pktFile = directory.resolve("java/demo/net/PingPkt.java")
+        pktFile.writeText(
+            """
+            package demo.net;
+            import java.util.function.Supplier;
+            import net.minecraft.network.FriendlyByteBuf;
+            import net.minecraftforge.network.NetworkEvent;
+            public class PingPkt {
+                static void encode(PingPkt msg, FriendlyByteBuf buf) {}
+                static PingPkt decode(FriendlyByteBuf buf) { return new PingPkt(); }
+                static void handle(PingPkt msg, Supplier<NetworkEvent.Context> ctx) {
+                    ctx.get().setPacketHandled(true);
+                }
+            }
+            """.trimIndent()
+        )
+        val subPkgPkt = directory.resolve("java/demo/net/client/SubPkt.java")
+        subPkgPkt.parent.createDirectories()
+        subPkgPkt.writeText(
+            """
+            package demo.net.client;
+            import java.util.function.Supplier;
+            import net.minecraft.network.FriendlyByteBuf;
+            import net.minecraftforge.network.NetworkEvent;
+            public class SubPkt {
+                public static void encode(SubPkt msg, FriendlyByteBuf buf) {}
+                public static SubPkt decode(FriendlyByteBuf buf) { return new SubPkt(); }
+                public static void handle(SubPkt msg, Supplier<NetworkEvent.Context> ctx) {
+                    ctx.get().setPacketHandled(true);
+                }
+            }
+            """.trimIndent()
+        )
+        netFile.writeText(
+            netFile.readText().replace(
+                "import net.minecraft.resources.ResourceLocation;",
+                "import demo.net.client.SubPkt;\nimport net.minecraft.resources.ResourceLocation;"
+            ).replace(
+                "CH.registerMessage(i++, PingPkt.class, PingPkt::encode, PingPkt::decode, PingPkt::handle);",
+                "CH.registerMessage(i++, PingPkt.class, PingPkt::encode, PingPkt::decode, PingPkt::handle);\n        CH.registerMessage(i++, SubPkt.class, SubPkt::encode, SubPkt::decode, SubPkt::handle);"
+            )
+        )
+        val unrelatedCfg = directory.resolve("java/demo/UnrelatedCfg.java")
+        unrelatedCfg.writeText(
+            """
+            package demo;
+            public class UnrelatedCfg {
+                public void setConfig(Object o) {}
+                public static void bind(UnrelatedCfg holder, Object o) {
+                    holder.setConfig(o);
+                }
+            }
+            """.trimIndent()
+        )
+
+        val structRes = StructuralRefactorPass().apply(directory)
+        assertTrue(structRes.errors.isEmpty(), structRes.errors.joinToString("\n"))
+        val generatedModNet = directory.resolve("java/demo/net/ModNetwork.java")
+        assertTrue(generatedModNet.exists(), "ModNetwork.java should be generated in custom java/ root")
+        assertTrue(generatedModNet.readText().contains("import demo.net.client.SubPkt;"), generatedModNet.readText())
+        assertTrue(pktFile.readText().contains("implements CustomPacketPayload"), pktFile.readText())
+        assertTrue(unrelatedCfg.readText().contains("holder.setConfig(o);"), unrelatedCfg.readText())
+    }
+
+    @Test
+    fun `ModConfigSpec setConfig fails closed with UNSUPPORTED_LOADER_API because ILoadedConfig is sealed`() {
+        val cfgFile = writeJava(
+            "example/CfgLoader.java",
+            """
+            package example;
+            import com.electronwill.nightconfig.core.file.CommentedFileConfig;
+            import net.neoforged.neoforge.common.ModConfigSpec;
+            public class CfgLoader {
+                public static void load(ModConfigSpec spec, CommentedFileConfig file) {
+                    file.load();
+                    spec.setConfig(file);
+                }
+            }
+            """
+        )
+        val res = StructuralRefactorPass().apply(directory)
+        assertTrue(
+            res.errors.any { it.contains("[UNSUPPORTED_LOADER_API]") && it.contains("mod-config-spec-accept-config") },
+            "Expected [UNSUPPORTED_LOADER_API] refusal, got: ${res.errors}"
+        )
+        assertFalse(cfgFile.readText().contains("new IConfigSpec.ILoadedConfig()"), cfgFile.readText())
+    }
+
+    @Test
+    fun `LegacySimplePacketWrapperMigration lowers MethodReferenceExpr protocol version and fails closed on unprovable supplier or unmatched threadsafe default body`() {
+        // Case 1 (positive): MethodReferenceExpr protocol version lowers losslessly without inventing "1"
+        val case1Dir = directory.resolve("case1")
+        fun writeCase(base: Path, rel: String, code: String): Path {
+            val f = base.resolve("src/main/java").resolve(rel)
+            f.parent.createDirectories()
+            f.writeText(code.trimIndent())
+            return f
+        }
+        writeCase(
+            case1Dir,
+            "demo/net/ISimplePacket.java",
+            """
+            package demo.net;
+            import java.util.function.Supplier;
+            import net.minecraft.network.FriendlyByteBuf;
+            import net.minecraftforge.network.NetworkEvent;
+            public interface ISimplePacket {
+                void encode(FriendlyByteBuf buf);
+                void handle(Supplier<NetworkEvent.Context> ctx);
+            }
+            """
+        )
+        writeCase(
+            case1Dir,
+            "demo/net/PingPacket.java",
+            """
+            package demo.net;
+            import java.util.function.Supplier;
+            import net.minecraft.network.FriendlyByteBuf;
+            import net.minecraftforge.network.NetworkEvent;
+            public class PingPacket implements ISimplePacket {
+                public PingPacket(FriendlyByteBuf buf) {}
+                @Override public void encode(FriendlyByteBuf buf) {}
+                @Override public void handle(Supplier<NetworkEvent.Context> ctx) { ctx.get().setPacketHandled(true); }
+            }
+            """
+        )
+        val wrapper1 = writeCase(
+            case1Dir,
+            "demo/net/MethodRefNetwork.java",
+            """
+            package demo.net;
+            import java.util.Optional;
+            import java.util.function.Function;
+            import net.minecraft.network.FriendlyByteBuf;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraftforge.network.NetworkDirection;
+            import net.minecraftforge.network.NetworkRegistry;
+            import net.minecraftforge.network.simple.SimpleChannel;
+            public class MethodRefNetwork {
+                private static final Integer PROTOCOL_VERSION = 7;
+                private final SimpleChannel network;
+                private int id = 0;
+                public MethodRefNetwork() {
+                    this.network = NetworkRegistry.ChannelBuilder
+                        .named(new ResourceLocation("demomod", "net"))
+                        .clientAcceptedVersions(v -> true)
+                        .serverAcceptedVersions(v -> true)
+                        .networkProtocolVersion(PROTOCOL_VERSION::toString)
+                        .simpleChannel();
+                }
+                public <T extends ISimplePacket> void registerPacket(Class<T> cls, Function<FriendlyByteBuf, T> decoder, NetworkDirection dir) {
+                    this.network.registerMessage(this.id++, cls, ISimplePacket::encode, decoder, ISimplePacket::handle, Optional.ofNullable(dir));
+                }
+                public void setup() {
+                    registerPacket(PingPacket.class, PingPacket::new, NetworkDirection.PLAY_TO_CLIENT);
+                }
+            }
+            """
+        )
+        val res1 = StructuralRefactorPass().apply(case1Dir)
+        assertTrue(res1.errors.isEmpty(), res1.errors.joinToString("\n"))
+        val migrated1 = wrapper1.readText()
+        assertTrue(migrated1.contains("event.registrar(PROTOCOL_VERSION.toString())"), migrated1)
+        assertFalse(migrated1.contains("event.registrar(\"1\")"), migrated1)
+        assertFalse(migrated1.contains("registerPacket("), migrated1)
+
+        // Case 2 (negative): Unprovable protocol version Supplier variable fails closed with [UNSUPPORTED_LOADER_API]
+        val case2Dir = directory.resolve("case2")
+        writeCase(
+            case2Dir,
+            "demo/net/ISimplePacket.java",
+            """
+            package demo.net;
+            import java.util.function.Supplier;
+            import net.minecraft.network.FriendlyByteBuf;
+            import net.minecraftforge.network.NetworkEvent;
+            public interface ISimplePacket {
+                void encode(FriendlyByteBuf buf);
+                void handle(Supplier<NetworkEvent.Context> ctx);
+            }
+            """
+        )
+        writeCase(
+            case2Dir,
+            "demo/net/PingPacket.java",
+            """
+            package demo.net;
+            import java.util.function.Supplier;
+            import net.minecraft.network.FriendlyByteBuf;
+            import net.minecraftforge.network.NetworkEvent;
+            public class PingPacket implements ISimplePacket {
+                public PingPacket(FriendlyByteBuf buf) {}
+                @Override public void encode(FriendlyByteBuf buf) {}
+                @Override public void handle(Supplier<NetworkEvent.Context> ctx) { ctx.get().setPacketHandled(true); }
+            }
+            """
+        )
+        val wrapper2 = writeCase(
+            case2Dir,
+            "demo/net/OpaqueVersionNetwork.java",
+            """
+            package demo.net;
+            import java.util.Optional;
+            import java.util.function.Function;
+            import java.util.function.Supplier;
+            import net.minecraft.network.FriendlyByteBuf;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraftforge.network.NetworkDirection;
+            import net.minecraftforge.network.NetworkRegistry;
+            import net.minecraftforge.network.simple.SimpleChannel;
+            public class OpaqueVersionNetwork {
+                private static final Supplier<String> VERSION_SUPPLIER = () -> "2";
+                private final SimpleChannel network;
+                private int id = 0;
+                public OpaqueVersionNetwork() {
+                    this.network = NetworkRegistry.ChannelBuilder
+                        .named(new ResourceLocation("demomod", "net"))
+                        .clientAcceptedVersions(v -> true)
+                        .serverAcceptedVersions(v -> true)
+                        .networkProtocolVersion(VERSION_SUPPLIER)
+                        .simpleChannel();
+                }
+                public <T extends ISimplePacket> void registerPacket(Class<T> cls, Function<FriendlyByteBuf, T> decoder, NetworkDirection dir) {
+                    this.network.registerMessage(this.id++, cls, ISimplePacket::encode, decoder, ISimplePacket::handle, Optional.ofNullable(dir));
+                }
+                public void setup() {
+                    registerPacket(PingPacket.class, PingPacket::new, NetworkDirection.PLAY_TO_CLIENT);
+                }
+            }
+            """
+        )
+        val origWrapper2 = wrapper2.readText()
+        val res2 = StructuralRefactorPass().apply(case2Dir)
+        assertTrue(
+            res2.errors.any { it.contains("[UNSUPPORTED_LOADER_API]") && it.contains("networkProtocolVersion") },
+            "Expected [UNSUPPORTED_LOADER_API] refusal for opaque protocol version supplier, got: ${res2.errors}"
+        )
+        assertTrue(wrapper2.readText().contains("networkProtocolVersion(VERSION_SUPPLIER)"), origWrapper2)
+
+        // Case 3 (negative): Threadsafe sub-interface whose default handle body lacks provable enqueueWork delegate fails closed
+        val case3Dir = directory.resolve("case3")
+        writeCase(
+            case3Dir,
+            "demo/net/ISimplePacket.java",
+            """
+            package demo.net;
+            import java.util.function.Supplier;
+            import net.minecraft.network.FriendlyByteBuf;
+            import net.minecraftforge.network.NetworkEvent;
+            public interface ISimplePacket {
+                void encode(FriendlyByteBuf buf);
+                void handle(Supplier<NetworkEvent.Context> ctx);
+            }
+            """
+        )
+        val weirdSub = writeCase(
+            case3Dir,
+            "demo/net/ICustomSubPacket.java",
+            """
+            package demo.net;
+            import java.util.function.Supplier;
+            import net.minecraftforge.network.NetworkEvent;
+            public interface ICustomSubPacket extends ISimplePacket {
+                @Override
+                default void handle(Supplier<NetworkEvent.Context> supplier) {
+                    NetworkEvent.Context ctx = supplier.get();
+                    runDirectly(ctx);
+                    ctx.setPacketHandled(true);
+                }
+                void runDirectly(NetworkEvent.Context ctx);
+            }
+            """
+        )
+        writeCase(
+            case3Dir,
+            "demo/net/SubPacket.java",
+            """
+            package demo.net;
+            import net.minecraft.network.FriendlyByteBuf;
+            import net.minecraftforge.network.NetworkEvent;
+            public class SubPacket implements ICustomSubPacket {
+                public SubPacket(FriendlyByteBuf buf) {}
+                @Override public void encode(FriendlyByteBuf buf) {}
+                @Override public void runDirectly(NetworkEvent.Context ctx) {}
+            }
+            """
+        )
+        writeCase(
+            case3Dir,
+            "demo/net/SubNetwork.java",
+            """
+            package demo.net;
+            import java.util.Optional;
+            import java.util.function.Function;
+            import net.minecraft.network.FriendlyByteBuf;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraftforge.network.NetworkDirection;
+            import net.minecraftforge.network.NetworkRegistry;
+            import net.minecraftforge.network.simple.SimpleChannel;
+            public class SubNetwork {
+                private final SimpleChannel network;
+                private int id = 0;
+                public SubNetwork() {
+                    this.network = NetworkRegistry.ChannelBuilder
+                        .named(new ResourceLocation("demomod", "net"))
+                        .clientAcceptedVersions(v -> true)
+                        .serverAcceptedVersions(v -> true)
+                        .networkProtocolVersion(() -> "1")
+                        .simpleChannel();
+                }
+                public <T extends ISimplePacket> void registerPacket(Class<T> cls, Function<FriendlyByteBuf, T> decoder, NetworkDirection dir) {
+                    this.network.registerMessage(this.id++, cls, ISimplePacket::encode, decoder, ISimplePacket::handle, Optional.ofNullable(dir));
+                }
+                public void setup() {
+                    registerPacket(SubPacket.class, SubPacket::new, NetworkDirection.PLAY_TO_CLIENT);
+                }
+            }
+            """
+        )
+        val res3 = StructuralRefactorPass().apply(case3Dir)
+        assertTrue(
+            res3.errors.any { it.contains("[UNSUPPORTED_LOADER_API]") && it.contains("enqueueWork") },
+            "Expected [UNSUPPORTED_LOADER_API] refusal for unmatched threadsafe sub-interface default handle body, got: ${res3.errors}"
+        )
+        assertFalse(weirdSub.readText().contains("handleThreadsafe"), weirdSub.readText())
+    }
 }

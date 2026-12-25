@@ -922,7 +922,7 @@ internal fun StructuralRefactorPass.migrateNameDerivedAttributeModifierIds(sourc
  */
 internal fun StructuralRefactorPass.migrateCuriosModifierIdentifiers(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val mainClass = detectModMainClass(projectDir) ?: return emptyList()
     val mainSource = mainClass.readText()
     val modAccess = inferModAccess(mainSource)?.let { access ->
@@ -980,7 +980,7 @@ internal fun StructuralRefactorPass.migrateCuriosModifierIdentifiers(source: Str
  */
 internal fun StructuralRefactorPass.migrateSimpleChannelPresenceChecks(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val javaFiles = walkJavaSourceRoots(srcDir).filter { it.extension == "java" }.toList()
     val presence = Regex("""\b((?:[A-Za-z_$][\w$]*\.)*[A-Za-z_$][\w$]*)\.isRemotePresent\(\s*((?:[^()]|\([^()]*\))+?)\s*\)""")
     val candidates = javaFiles.filter { presence.containsMatchIn(maskJavaCommentsAndLiterals(it.readText())) }
@@ -5028,7 +5028,7 @@ internal fun StructuralRefactorPass.resolveJavaSourceForTypeReference(
 
 internal fun StructuralRefactorPass.javaSourceForFqn(projectDir: Path, fqn: String): JavaSourceForType? {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return null
+    if (!hasJavaSourceRoots(srcDir)) return null
     val matches = mutableListOf<JavaSourceForType>()
     walkJavaSourceRoots(srcDir).use { files ->
         files.filter { it.extension == "java" }.forEach { file ->

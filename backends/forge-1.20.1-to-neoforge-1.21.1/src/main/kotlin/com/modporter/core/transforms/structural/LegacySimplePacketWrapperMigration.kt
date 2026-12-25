@@ -83,7 +83,6 @@ internal object LegacySimplePacketWrapperMigration {
 
     fun migrate(pass: StructuralRefactorPass, projectDir: Path, dryRun: Boolean): Result {
         val srcDir = projectDir.resolve("src/main/java")
-        if (!Files.isDirectory(srcDir)) return Result()
         val javaFiles = JavaSourceText.walkJavaSourceRoots(srcDir).use { stream ->
             stream.filter { it.extension == "java" }.toList()
         }
@@ -175,7 +174,8 @@ internal object LegacySimplePacketWrapperMigration {
         val namedArgs = extractChannelNamedArgs(wrapper.source, maskedWrapper) ?: return null
         val namespaceExpr = namedArgs.first
         val namespaceOwnerFqn = resolveNamespaceOwnerFqn(namespaceExpr, wrapper, parsedByFqn, parsedBySimple)
-        val protocolVersionExpr = extractProtocolVersionExpr(wrapper.unit) ?: "\"1\""
+        val protocolVersionExpr = extractProtocolVersionExpr(wrapper.unit)
+            ?: return null to "[UNSUPPORTED_LOADER_API] SimpleChannel wrapper ${wrapper.fqn} uses an unprovable networkProtocolVersion(...) supplier expression ($RULE_ID)"
 
         // Collect all concrete packet registrations calling registerMethodName(P.class, P::new, NetworkDirection.*)
         val registrationCalls = type.findAll(MethodCallExpr::class.java).filter { call ->
@@ -303,7 +303,11 @@ internal object LegacySimplePacketWrapperMigration {
         // 2. Migrate sub-interfaces (e.g. IThreadsafePacket)
         val delegateHandlerNames = linkedSetOf<String>()
         for (subIface in spec.subInterfaces) {
-            val (subSrc, delegateName) = migrateThreadsafeSubInterface(pass, subIface.source, spec)
+            val (subSrc, delegateName, subError) = migrateThreadsafeSubInterface(pass, subIface, spec)
+            if (subError != null) {
+                errors += subError
+                return
+            }
             if (delegateName != null) delegateHandlerNames += delegateName
             if (!parser.parse(subSrc).isSuccessful) {
                 errors += "[UNSUPPORTED_LOADER_API] Generated invalid Java for packet sub-interface ${subIface.fqn} ($RULE_ID)"
@@ -389,10 +393,10 @@ internal object LegacySimplePacketWrapperMigration {
 
     private fun migrateThreadsafeSubInterface(
         pass: StructuralRefactorPass,
-        source: String,
+        subIface: ParsedFile,
         spec: WrapperSpec
-    ): Pair<String, String?> {
-        var result = source
+    ): Triple<String, String?, String?> {
+        var result = subIface.source
         var delegateName: String? = null
         val defaultHandlePattern = Regex(
             """(?s)default\s+void\s+${Regex.escape(spec.handleMethodName)}\s*\(\s*(?:final\s+)?Supplier\s*<\s*(?:net\.minecraftforge\.network\.)?NetworkEvent\.Context\s*>\s+([A-Za-z_$][\w$]*)\s*\)\s*\{([^}]*)\}"""
@@ -402,9 +406,15 @@ internal object LegacySimplePacketWrapperMigration {
             val body = match.groupValues[2]
             val delegateMatch = Regex("""enqueueWork\s*\(\s*\(\s*\)\s*->\s*([A-Za-z_$][\w$]*)\s*\(""").find(body)
             delegateName = delegateMatch?.groupValues?.get(1)
-            val targetCall = delegateName ?: "handleThreadsafe"
+            if (delegateName == null) {
+                return Triple(
+                    subIface.source,
+                    null,
+                    "[UNSUPPORTED_LOADER_API] Packet sub-interface ${subIface.fqn} default ${spec.handleMethodName} body does not match provable enqueueWork(() -> delegate(context)) pattern ($RULE_ID)"
+                )
+            }
             val replacement = "default void ${spec.handleMethodName}(IPayloadContext context) {\n" +
-                "    context.enqueueWork(() -> $targetCall(context));\n" +
+                "    context.enqueueWork(() -> $delegateName(context));\n" +
                 "  }"
             result = result.replaceRange(match.range, replacement)
         }
@@ -415,7 +425,7 @@ internal object LegacySimplePacketWrapperMigration {
         if (!Regex("""\bSupplier\b""").containsMatchIn(pass.maskJavaCommentsAndLiterals(result))) {
             result = pass.removeImportIfPresent(result, "java.util.function.Supplier")
         }
-        return result to delegateName
+        return Triple(result, delegateName, null)
     }
 
     private fun migrateConcretePacket(
@@ -507,14 +517,14 @@ internal object LegacySimplePacketWrapperMigration {
         // 2. Remove `this.network = NetworkRegistry...simpleChannel();` statement
         result = removeStatementMatching(result, Regex("""(?:this\.)?$ch\s*=\s*NetworkRegistry\b"""))
 
-        // 3. Remove registerPacket(...) calls inside setup() or elsewhere
-        result = removeStatementMatching(result, Regex("""\b[A-Za-z_$][\w$]*\.${Regex.escape(spec.registerMethodName)}\s*\("""))
-
-        // 4. Remove registerPacket(...) helper method declarations and unreferenced send(PacketTarget, ...)
+        // 3. Remove registerPacket(...) helper method declarations and unreferenced send(PacketTarget, ...)
         result = removeMethodsMatching(result) { header ->
             Regex("""\b${Regex.escape(spec.registerMethodName)}\s*\(""").containsMatchIn(header) ||
                 (spec.hasPacketTargetSendMethod && header.contains("PacketTarget"))
         }
+
+        // 4. Remove registerPacket(...) call statements inside setup() or elsewhere
+        result = removeStatementMatching(result, Regex("""(?m)^[ \t]*(?:[A-Za-z_$][\w$]*\.)?${Regex.escape(spec.registerMethodName)}\s*\("""))
 
         // 5. Rewrite legacy sends inside wrapper methods
         // 5a. TRACKING_CHUNK: find enclosing method's ServerLevel parameter
@@ -778,10 +788,22 @@ $registrations
             .firstOrNull { it.nameAsString == "networkProtocolVersion" && it.arguments.size == 1 }
             ?: return null
         val arg = call.arguments[0]
-        return if (arg is LambdaExpr) {
-            arg.body.toString().trim().removeSuffix(";")
-        } else {
-            null
+        return when (arg) {
+            is LambdaExpr -> {
+                if (arg.parameters.isNotEmpty()) return null
+                when (val body = arg.body) {
+                    is com.github.javaparser.ast.stmt.ExpressionStmt -> body.expression.toString().trim()
+                    is com.github.javaparser.ast.stmt.BlockStmt -> {
+                        val single = body.statements.singleOrNull() as? com.github.javaparser.ast.stmt.ReturnStmt
+                        single?.expression?.map { it.toString().trim() }?.orElse(null)
+                    }
+                    else -> null
+                }
+            }
+            is MethodReferenceExpr -> {
+                if (arg.identifier == "new") null else "${arg.scope}.${arg.identifier}()"
+            }
+            else -> null
         }
     }
 
