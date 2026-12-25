@@ -1,0 +1,20 @@
+{
+  "id": "neoforge.neo1211backport.mod",
+  "route": "neoforge-1.21.1-to-forge-1.20.1",
+  "table": "api-types.json",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.neoforged.fml.common.Mod",
+  "to": "net.minecraftforge.fml.common.Mod",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "loader-api",
+    "type-reference-only"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}
