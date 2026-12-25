@@ -85,6 +85,8 @@ class RuleCatalogTest(unittest.TestCase):
     def test_same_version_same_loader_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "same-version cross-loader"):
             rules.check_adjacent_versions({"id": "noop", "from": "fabric@1.21.1", "to": "fabric@1.21.1"})
+        with self.assertRaisesRegex(ValueError, "same-version cross-loader"):
+            rules.check_adjacent_versions({"id": "diff-minor-same-step", "from": "forge@1.18.1", "to": "fabric@1.18.2"})
 
     def test_bidirectional_contracts_are_inspectable_not_executable(self):
         rows = []

@@ -20,14 +20,84 @@ class FabricToNeoForge1211MigrationTest {
     lateinit var tempDir: Path
 
     private fun writeJar(path: Path, entries: Map<String, String>) {
+        writeBinaryJar(path, entries.mapValues { it.value.toByteArray(UTF_8) })
+    }
+
+    private fun writeBinaryJar(path: Path, entries: Map<String, ByteArray>) {
         Files.createDirectories(path.parent)
         JarOutputStream(Files.newOutputStream(path)).use { jos ->
-            for ((name, text) in entries) {
+            for ((name, bytes) in entries) {
                 jos.putNextEntry(JarEntry(name))
-                jos.write(text.toByteArray(UTF_8))
+                jos.write(bytes)
                 jos.closeEntry()
             }
         }
+    }
+
+    /**
+     * Synthesizes a valid minimal JVM classfile for net/minecraft/client/Camera mirroring
+     * NeoForge 1.21.1's delegating overload patch:
+     *   setRotation(FF)V   -> invokevirtual net/minecraft/client/Camera.setRotation(FFF)V
+     *   setRotation(FFF)V  -> invokevirtual org/joml/Quaternionf.rotationYXZ(FFF)Lorg/joml/Quaternionf;
+     */
+    private fun buildSyntheticNeoForgeCameraClassBytes(): ByteArray {
+        val baos = java.io.ByteArrayOutputStream()
+        val dos = java.io.DataOutputStream(baos)
+        dos.writeInt(0xCAFEBABE.toInt())
+        dos.writeShort(0)
+        dos.writeShort(65)
+        dos.writeShort(17) // cp indices 1..16
+        dos.writeByte(1); dos.writeUTF("net/minecraft/client/Camera") // 1
+        dos.writeByte(7); dos.writeShort(1) // 2
+        dos.writeByte(1); dos.writeUTF("java/lang/Object") // 3
+        dos.writeByte(7); dos.writeShort(3) // 4
+        dos.writeByte(1); dos.writeUTF("org/joml/Quaternionf") // 5
+        dos.writeByte(7); dos.writeShort(5) // 6
+        dos.writeByte(1); dos.writeUTF("Code") // 7
+        dos.writeByte(1); dos.writeUTF("setRotation") // 8
+        dos.writeByte(1); dos.writeUTF("(FF)V") // 9
+        dos.writeByte(1); dos.writeUTF("(FFF)V") // 10
+        dos.writeByte(12); dos.writeShort(8); dos.writeShort(10) // 11
+        dos.writeByte(10); dos.writeShort(2); dos.writeShort(11) // 12: Camera.setRotation(FFF)V
+        dos.writeByte(1); dos.writeUTF("rotationYXZ") // 13
+        dos.writeByte(1); dos.writeUTF("(FFF)Lorg/joml/Quaternionf;") // 14
+        dos.writeByte(12); dos.writeShort(13); dos.writeShort(14) // 15
+        dos.writeByte(10); dos.writeShort(6); dos.writeShort(15) // 16: Quaternionf.rotationYXZ(FFF)Lorg/joml/Quaternionf;
+
+        dos.writeShort(0x0021) // public super
+        dos.writeShort(2) // this = Camera
+        dos.writeShort(4) // super = Object
+        dos.writeShort(0) // interfaces
+        dos.writeShort(0) // fields
+        dos.writeShort(2) // 2 methods
+
+        // Method 1: setRotation(FF)V -> aload_0; fload_1; fload_2; fconst_0; invokevirtual #12; return
+        val code1 = byteArrayOf(0x2A, 0x23, 0x24, 0x0B, 0xB6.toByte(), 0x00, 0x0C, 0xB1.toByte())
+        dos.writeShort(0x0004) // protected
+        dos.writeShort(8) // setRotation
+        dos.writeShort(9) // (FF)V
+        dos.writeShort(1) // 1 attribute (Code)
+        dos.writeShort(7) // "Code"
+        dos.writeInt(12 + code1.size) // max_stack(2)+max_locals(2)+code_len(4)+code+ex_len(2)+attr_count(2)
+        dos.writeShort(4); dos.writeShort(3)
+        dos.writeInt(code1.size); dos.write(code1)
+        dos.writeShort(0); dos.writeShort(0)
+
+        // Method 2: setRotation(FFF)V -> aconst_null; fload_1; fload_2; fload_3; invokevirtual #16; pop; return
+        val code2 = byteArrayOf(0x01, 0x23, 0x24, 0x25, 0xB6.toByte(), 0x00, 0x10, 0x57, 0xB1.toByte())
+        dos.writeShort(0x0004) // protected
+        dos.writeShort(8) // setRotation
+        dos.writeShort(10) // (FFF)V
+        dos.writeShort(1) // 1 attribute (Code)
+        dos.writeShort(7) // "Code"
+        dos.writeInt(12 + code2.size)
+        dos.writeShort(4); dos.writeShort(4)
+        dos.writeInt(code2.size); dos.write(code2)
+        dos.writeShort(0); dos.writeShort(0)
+
+        dos.writeShort(0) // class attributes
+        dos.flush()
+        return baos.toByteArray()
     }
 
     private fun createSyntheticSdkLock(root: Path): SdkPair {
@@ -67,6 +137,10 @@ class FabricToNeoForge1211MigrationTest {
             c	fhy	net/minecraft/class_329
             	m	(Lfhz;)V	a	method_1760
             c	fhz	net/minecraft/class_332
+            c	cam	net/minecraft/class_4184
+            	m	(FF)V	a	method_19325
+            c	sog	net/minecraft/class_8679
+            	m	()Z	b	method_52836
             c	ad	net/minecraft/class_156
             	f	Ljava/util/concurrent/ExecutorService;	c	field_18035
             	m	()Ljava/util/concurrent/ExecutorService;	g	method_18349
@@ -107,6 +181,9 @@ class FabricToNeoForge1211MigrationTest {
             c	net/minecraft/class_329	net/minecraft/client/gui/hud/InGameHud
             	m	(Lnet/minecraft/class_332;)V	method_1760	renderStatusBars
             c	net/minecraft/class_332	net/minecraft/client/gui/DrawContext
+            c	net/minecraft/class_4184	net/minecraft/client/render/Camera
+            	m	(FF)V	method_19325	setRotation
+            c	net/minecraft/class_8679	net/minecraft/client/render/ChunkRenderingDataPreparer
             c	net/minecraft/class_156	net/minecraft/util/Util
             	f	Ljava/util/concurrent/ExecutorService;	field_18035	MAIN_WORKER_EXECUTOR
             	m	()Ljava/util/concurrent/ExecutorService;	method_18349	getMainWorkerExecutor
@@ -147,6 +224,10 @@ class FabricToNeoForge1211MigrationTest {
             net.minecraft.client.gui.Gui -> fhy:
                 1:2:void renderPlayerHealth(net.minecraft.client.gui.GuiGraphics) -> a
             net.minecraft.client.gui.GuiGraphics -> fhz:
+            net.minecraft.client.Camera -> cam:
+                1:2:void setRotation(float,float) -> a
+            net.minecraft.client.renderer.SectionOcclusionGraph -> sog:
+                1:2:boolean consumeFrustumUpdate() -> b
             net.minecraft.Util -> ad:
                 java.util.concurrent.ExecutorService BACKGROUND_EXECUTOR -> c
                 1:2:java.util.concurrent.ExecutorService backgroundExecutor() -> g
@@ -165,7 +246,13 @@ class FabricToNeoForge1211MigrationTest {
         writeJar(yarnJar, mapOf("mappings/mappings.tiny" to yarnTiny))
         mojangFile.writeText(mojangTxt, UTF_8)
         writeJar(srcMcJar, mapOf("META-INF/fabric-source.marker" to "fabric@1.21.1"))
-        writeJar(dstMcJar, mapOf("META-INF/neoforge-target.marker" to "neoforge@1.21.1"))
+        writeBinaryJar(
+            dstMcJar,
+            mapOf(
+                "META-INF/neoforge-target.marker" to "neoforge@1.21.1".toByteArray(UTF_8),
+                "net/minecraft/client/Camera.class" to buildSyntheticNeoForgeCameraClassBytes(),
+            )
+        )
 
         fun sha256Hex(p: Path): String {
             val md = java.security.MessageDigest.getInstance("SHA-256")
@@ -303,6 +390,12 @@ class FabricToNeoForge1211MigrationTest {
         assertEquals(
             "Lnet/minecraft/client/Minecraft;gui:Lnet/minecraft/client/gui/Gui;",
             ctx.mappings.remapMixinSelector("Lnet/minecraft/client/MinecraftClient;inGameHud:Lnet/minecraft/client/gui/hud/InGameHud;")
+        )
+        assertEquals(
+            "net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents.Join",
+            FabricToNeoForge1211SdkContext.extractFirstGenericClassArg(
+                "Lnet/fabricmc/fabric/api/event/Event<Lnet/fabricmc/fabric/api/client/networking/v1/ClientPlayConnectionEvents\$Join;>;"
+            )
         )
     }
 
@@ -526,7 +619,11 @@ class FabricToNeoForge1211MigrationTest {
                     import net.fabricmc.fabric.api.renderer.v1.Renderer;
                     import net.fabricmc.fabric.api.transfer.v1.item.ItemVariant;
                     import net.fabricmc.fabric.api.biome.v1.BiomeModifications;
-                    public class Unsupported {}
+                    public class Unsupported {
+                        Renderer r;
+                        ItemVariant v;
+                        Object b = BiomeModifications.class;
+                    }
                 """.trimIndent()
             )
         )
@@ -935,5 +1032,272 @@ class FabricToNeoForge1211MigrationTest {
         proj.resolve("src/main/resources/fabric.mod.json").writeText("""{"schemaVersion":1,"id":"demo","version":"1.0.0"}""", UTF_8)
         val res = FabricToNeoForge1211GradlePass(sdk).apply(proj)
         assertTrue(res.refusals.any { it.ruleId == "f2n.1211.gradle.refusal-kotlin-dsl" && it.reason.startsWith("NON_LOSSLESS_FEATURE:") })
+    }
+
+    @Test
+    fun `explicitly refuses missing mod id missing version and missing maven group without guessing defaults`() {
+        val sdkPair = createSyntheticSdkLock(tempDir)
+        val sdk = FabricToNeoForge1211SdkContext(sdkPair)
+
+        // 1. Missing mod id -> refused by BOTH ApiPass and GradlePass
+        val noId = tempDir.resolve("no-id")
+        Files.createDirectories(noId.resolve("src/main/resources"))
+        Files.createDirectories(noId.resolve("src/main/java/com/example/noid"))
+        noId.resolve("build.gradle").writeText("plugins { id 'net.fabricmc.fabric-loom-remap' version '1.18.2' }\n", UTF_8)
+        noId.resolve("gradle.properties").writeText("mod_version=1.2.3\nmaven_group=com.example.noid\n", UTF_8)
+        noId.resolve("src/main/resources/fabric.mod.json").writeText("""{"schemaVersion":1,"version":"1.2.3"}""", UTF_8)
+        noId.resolve("src/main/java/com/example/noid/Main.java").writeText(
+            """
+            package com.example.noid;
+            import net.fabricmc.api.ModInitializer;
+            public class Main implements ModInitializer { @Override public void onInitialize() {} }
+            """.trimIndent(),
+            UTF_8
+        )
+        val noIdApi = FabricToNeoForge1211ApiPass(sdk).apply(noId)
+        assertTrue(
+            noIdApi.refusals.any { it.ruleId == "f2n.1211.api.refusal-missing-mod-id" && it.reason.startsWith("NON_LOSSLESS_FEATURE:") },
+            "Expected missing-mod-id refusal in ApiPass, got: ${noIdApi.refusals}"
+        )
+        val noIdGradle = FabricToNeoForge1211GradlePass(sdk).apply(noId)
+        assertTrue(
+            noIdGradle.refusals.any { it.ruleId == "f2n.1211.gradle.refusal-missing-metadata" && it.reason.contains("mod id") },
+            "Expected missing mod id refusal in GradlePass, got: ${noIdGradle.refusals}"
+        )
+
+        // 2. Unresolved version + missing maven group -> refused by GradlePass without guessing 1.0.0 or com.example.<id>
+        val noVerGroup = tempDir.resolve("no-ver-group")
+        Files.createDirectories(noVerGroup.resolve("src/main/resources"))
+        noVerGroup.resolve("build.gradle").writeText("plugins { id 'net.fabricmc.fabric-loom-remap' version '1.18.2' }\n", UTF_8)
+        noVerGroup.resolve("gradle.properties").writeText("minecraft_version=1.21.1\n", UTF_8)
+        noVerGroup.resolve("src/main/resources/fabric.mod.json").writeText(
+            """{"schemaVersion":1,"id":"demo","version":"${'$'}{version}"}""",
+            UTF_8
+        )
+        val noVerGroupGradle = FabricToNeoForge1211GradlePass(sdk).apply(noVerGroup)
+        assertTrue(
+            noVerGroupGradle.refusals.any { it.ruleId == "f2n.1211.gradle.refusal-missing-metadata" && it.reason.contains("mod version") },
+            "Expected missing mod version refusal, got: ${noVerGroupGradle.refusals}"
+        )
+        assertTrue(
+            noVerGroupGradle.refusals.any { it.ruleId == "f2n.1211.gradle.refusal-missing-metadata" && it.reason.contains("Maven group") },
+            "Expected missing Maven group refusal, got: ${noVerGroupGradle.refusals}"
+        )
+        assertFalse(noVerGroup.resolve("src/main/resources/META-INF/neoforge.mods.toml").exists())
+    }
+
+    @Test
+    fun `migrates AttackEntityCallback UseBlockCallback UseEntityCallback FabricDefaultAttributeRegistry and ItemGroupEvents method ref`() {
+        val sdkPair = createSyntheticSdkLock(tempDir)
+        val sdk = FabricToNeoForge1211SdkContext(sdkPair)
+        val proj = tempDir.resolve("m6-combat-and-attrs")
+        writeFabricProject(
+            proj,
+            javaFiles = mapOf(
+                "com/example/demo/DemoMod.java" to """
+                    package com.example.demo;
+                    import net.fabricmc.api.ModInitializer;
+                    import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
+                    import net.fabricmc.fabric.api.event.player.UseBlockCallback;
+                    import net.fabricmc.fabric.api.event.player.UseEntityCallback;
+                    import net.fabricmc.fabric.api.itemgroup.v1.FabricItemGroupEntries;
+                    import net.fabricmc.fabric.api.itemgroup.v1.ItemGroupEvents;
+                    import net.fabricmc.fabric.api.object.builder.v1.entity.FabricDefaultAttributeRegistry;
+                    import net.fabricmc.fabric.api.object.builder.v1.entity.FabricEntityTypeBuilder;
+                    public class DemoMod implements ModInitializer {
+                        private static Object onAttackRef(Object p, Object w, Object h, Object e, Object hit) { return null; }
+                        private static void addItems(FabricItemGroupEntries entries) { entries.add(null); }
+                        @Override
+                        public void onInitialize() {
+                            AttackEntityCallback.EVENT.register(DemoMod::onAttackRef);
+                            AttackEntityCallback.EVENT.register(new MyAttackCb());
+                            UseBlockCallback.EVENT.register((player, world, hand, hit) -> {
+                                return null;
+                            });
+                            UseEntityCallback.EVENT.register((player, world, hand, entity, hit) -> null);
+                            FabricDefaultAttributeRegistry.register(null, null);
+                            ItemGroupEvents.modifyEntriesEvent(null).register(DemoMod::addItems);
+                        }
+                    }
+                """.trimIndent(),
+                "com/example/demo/MyAttackCb.java" to """
+                    package com.example.demo;
+                    import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
+                    public class MyAttackCb implements AttackEntityCallback {
+                        @Override public Object interact(Object p, Object w, Object h, Object e, Object hit) { return null; }
+                    }
+                """.trimIndent(),
+            )
+        )
+        val res = FabricToNeoForge1211ApiPass(sdk).apply(proj)
+        assertTrue(res.refusals.isEmpty(), "Unexpected refusals: ${res.refusals}")
+        val modJava = proj.resolve("src/main/java/com/example/demo/DemoMod.java").readText(UTF_8)
+        assertTrue(modJava.contains("AttackEntityEvent"), modJava)
+        assertTrue(modJava.contains("PlayerInteractEvent.RightClickBlock"), modJava)
+        assertTrue(modJava.contains("PlayerInteractEvent.EntityInteract"), modJava)
+        assertTrue(modJava.contains("setCancellationResult"), modJava)
+        assertTrue(modJava.contains("f2nRegisterEntityAttributes(() -> null, () -> null)"), modJava)
+        assertTrue(modJava.contains("EntityAttributeCreationEvent"), modJava)
+        assertTrue(modJava.contains("addItems(BuildCreativeModeTabContentsEvent entries)"), modJava)
+        assertTrue(modJava.contains("entries.accept(null)"), modJava)
+        assertTrue(modJava.contains("f2nRegisterCreativeTab(null, DemoMod::addItems)"), modJava)
+        // Unused FabricEntityTypeBuilder dead import was stripped cleanly
+        assertFalse(modJava.contains("net.fabricmc."), modJava)
+
+        val cbJava = proj.resolve("src/main/java/com/example/demo/MyAttackCb.java").readText(UTF_8)
+        assertFalse(cbJava.contains("AttackEntityCallback"), cbJava)
+        assertFalse(cbJava.contains("@Override"), cbJava)
+
+        // Negative test: referenced FabricEntityTypeBuilder MUST still be refused!
+        val usedUnsupported = tempDir.resolve("m6-used-entity-builder")
+        writeFabricProject(
+            usedUnsupported,
+            javaFiles = mapOf(
+                "com/example/demo/Bad.java" to """
+                    package com.example.demo;
+                    import net.fabricmc.fabric.api.object.builder.v1.entity.FabricEntityTypeBuilder;
+                    public class Bad { Object x = FabricEntityTypeBuilder.class; }
+                """.trimIndent(),
+            )
+        )
+        val badRes = FabricToNeoForge1211ApiPass(sdk).apply(usedUnsupported)
+        assertTrue(
+            badRes.refusals.any { it.ruleId == "f2n.1211.api.refusal-unsupported-api" && it.reason.contains("FabricEntityTypeBuilder") },
+            "Expected FabricEntityTypeBuilder refusal when referenced, got: ${badRes.refusals}"
+        )
+    }
+
+    @Test
+    fun `migrates ClientPlayConnectionEvents and ClientCommandSource feedback while refusing PacketSender`() {
+        val sdkPair = createSyntheticSdkLock(tempDir)
+        val sdk = FabricToNeoForge1211SdkContext(sdkPair)
+        val proj = tempDir.resolve("m6-client-net")
+        writeFabricProject(
+            proj,
+            fabricModJson = """
+                {
+                  "schemaVersion": 1,
+                  "id": "my-client-mod",
+                  "version": "1.0.0",
+                  "entrypoints": { "client": ["com.example.demo.ClientNet"] }
+                }
+            """.trimIndent(),
+            javaFiles = mapOf(
+                "com/example/demo/ClientNet.java" to """
+                    package com.example.demo;
+                    import net.fabricmc.api.ClientModInitializer;
+                    import net.fabricmc.fabric.api.client.command.v2.ClientCommandManager;
+                    import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
+                    import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
+                    import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
+                    public class ClientNet implements ClientModInitializer {
+                        private static void send(FabricClientCommandSource src) {
+                            src.sendFeedback(null);
+                            src.sendError(null);
+                        }
+                        @Override
+                        public void onInitializeClient() {
+                            ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> {
+                                System.out.println(client);
+                            });
+                            ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
+                                System.out.println(handler);
+                            });
+                            ClientCommandRegistrationCallback.EVENT.register((d, a) -> {
+                                ClientCommandManager.literal("hi").executes(ctx -> {
+                                    ctx.getSource().sendFeedback(null);
+                                    return 1;
+                                });
+                            });
+                        }
+                    }
+                """.trimIndent(),
+            )
+        )
+        val apiRes = FabricToNeoForge1211ApiPass(sdk).apply(proj)
+        assertTrue(apiRes.refusals.isEmpty(), "Unexpected refusals: ${apiRes.refusals}")
+        val gradleRes = FabricToNeoForge1211GradlePass(sdk).apply(proj)
+        assertTrue(gradleRes.refusals.isEmpty(), "Unexpected gradle refusals: ${gradleRes.refusals}")
+
+        val clientJava = proj.resolve("src/main/java/com/example/demo/ClientNet.java").readText(UTF_8)
+        assertTrue(clientJava.contains("@Mod(value = \"my_client_mod\", dist = Dist.CLIENT)"), clientJava)
+        assertTrue(clientJava.contains("ClientPlayerNetworkEvent.LoggingIn"), clientJava)
+        assertTrue(clientJava.contains("ClientPlayerNetworkEvent.LoggingOut"), clientJava)
+        assertTrue(clientJava.contains("src.sendSystemMessage(null)"), clientJava)
+        assertTrue(clientJava.contains("src.sendFailure(null)"), clientJava)
+        assertTrue(clientJava.contains("ctx.getSource().sendSystemMessage(null)"), clientJava)
+        assertFalse(clientJava.contains("net.fabricmc."), clientJava)
+
+        val toml = proj.resolve("src/main/resources/META-INF/neoforge.mods.toml").readText(UTF_8)
+        assertTrue(toml.contains("modId=\"my_client_mod\""), toml)
+        assertTrue(toml.contains("[[dependencies.my_client_mod]]"), toml)
+
+        // Negative test: referencing PacketSender in ClientPlayConnectionEvents.JOIN MUST be refused!
+        val senderProj = tempDir.resolve("m6-packet-sender-refusal")
+        writeFabricProject(
+            senderProj,
+            javaFiles = mapOf(
+                "com/example/demo/SenderUse.java" to """
+                    package com.example.demo;
+                    import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
+                    public class SenderUse {
+                        public void init() {
+                            ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> {
+                                sender.sendPacket(null);
+                            });
+                        }
+                    }
+                """.trimIndent(),
+            )
+        )
+        val senderRes = FabricToNeoForge1211ApiPass(sdk).apply(senderProj)
+        assertTrue(
+            senderRes.refusals.any { it.ruleId == "f2n.1211.api.refusal-client-play-packet-sender" && it.reason.startsWith("UNSUPPORTED_LOADER_API:") },
+            "Expected PacketSender refusal, got: ${senderRes.refusals}"
+        )
+    }
+
+    @Test
+    fun `bridges Mixin Inject targeting NeoForge delegating overload via target SDK bytecode and remaps unnamed intermediary selectors`() {
+        val sdkPair = createSyntheticSdkLock(tempDir)
+        val sdk = FabricToNeoForge1211SdkContext(sdkPair)
+        val proj = tempDir.resolve("m6-mixin-overload-bridge")
+        writeFabricProject(
+            proj,
+            javaFiles = mapOf(
+                "com/example/demo/mixin/CameraMixin.java" to """
+                    package com.example.demo.mixin;
+                    import net.minecraft.client.render.Camera;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(Camera.class)
+                    public class CameraMixin {
+                        @Inject(method = "setRotation(FF)V",
+                                at = @At(value = "INVOKE", shift = At.Shift.AFTER, ordinal = 0, target = "Lorg/joml/Quaternionf;rotationYXZ(FFF)Lorg/joml/Quaternionf;", remap = false))
+                        private void onRotate(float yaw, float pitch, CallbackInfo info) {}
+
+                        @Inject(method = "setRotation(FF)V",
+                                at = @At(value = "INVOKE", target = "Lnet/minecraft/client/render/ChunkRenderingDataPreparer;method_52836()Z"))
+                        private void checkIntermediary(CallbackInfo info) {}
+                    }
+                """.trimIndent(),
+            )
+        )
+        // Also write a CRLF gradlew to verify GradlePass normalizes it to LF
+        proj.resolve("gradlew").writeText("#!/bin/sh\r\necho hi\r\n", UTF_8)
+
+        val mapRes = FabricToNeoForge1211MappingPass(sdk).apply(proj)
+        assertTrue(mapRes.refusals.isEmpty(), "Unexpected mapping refusals: ${mapRes.refusals}")
+        val camJava = proj.resolve("src/main/java/com/example/demo/mixin/CameraMixin.java").readText(UTF_8)
+        assertTrue(camJava.contains("import net.minecraft.client.Camera;"), camJava)
+        assertTrue(camJava.contains("method = \"setRotation(FFF)V\""), "Expected NeoForge overload bridge to setRotation(FFF)V:\n$camJava")
+        assertTrue(camJava.contains("private void onRotate(float yaw, float pitch, float _f2nExtra2, CallbackInfo info)"), "Expected extra float param inserted before CallbackInfo:\n$camJava")
+        assertTrue(camJava.contains("Lnet/minecraft/client/renderer/SectionOcclusionGraph;consumeFrustumUpdate()Z"), "Expected unnamed intermediary method_52836 remapped:\n$camJava")
+
+        val gradleRes = FabricToNeoForge1211GradlePass(sdk).apply(proj)
+        assertTrue(gradleRes.refusals.isEmpty(), "Unexpected gradle refusals: ${gradleRes.refusals}")
+        assertFalse(proj.resolve("gradlew").readText(UTF_8).contains('\r'), "gradlew must be LF-normalized")
     }
 }

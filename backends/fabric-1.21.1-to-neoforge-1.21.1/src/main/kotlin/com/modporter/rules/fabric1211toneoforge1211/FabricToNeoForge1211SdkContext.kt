@@ -44,6 +44,7 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
         val methodReturnTypes: Map<Triple<String, String, Int>, Set<String>> = emptyMap(),
         val methodParamTypes: Map<Triple<String, String, Int>, List<List<String>>> = emptyMap(),
         val fieldTypes: Map<Pair<String, String>, String> = emptyMap(),
+        val fieldGenericFirstArg: Map<Pair<String, String>, String> = emptyMap(),
         val samMethodParams: Map<String, List<String>> = emptyMap(),
     ) {
         companion object {
@@ -72,7 +73,9 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
         val yarnMethodParamTypes: Map<Triple<String, String, Int>, List<List<String>>> = emptyMap(),
         /** (yarnOwnerDot, yarnFieldName) -> field type dot FQN from Yarn SDK JAR */
         val yarnFieldTypes: Map<Pair<String, String>, String> = emptyMap(),
-        /** Single-abstract-method interface dot FQN -> SAM parameter types dot from Yarn SDK JAR */
+        /** (ownerDot, fieldName) -> first generic type arg dot FQN from Signature attr (e.g. Event<Join> -> Join) */
+        val yarnFieldGenericFirstArg: Map<Pair<String, String>, String> = emptyMap(),
+        /** Single-abstract-method interface dot FQN -> SAM parameter types dot from Yarn SDK / Fabric API JARs */
         val yarnSamParams: Map<String, List<String>> = emptyMap(),
         /** Enclosing Yarn owner dot -> (simpleInnerName -> fullNestedYarnDot) */
         val yarnNestedTypesByOwner: Map<String, Map<String, String>> = emptyMap(),
@@ -312,6 +315,14 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
             return null
         }
 
+        fun resolveEventRegisterLambdaParamTypes(eventOwnerFqn: String, eventFieldName: String): List<String>? {
+            for (owner in ancestorsOf(eventOwnerFqn)) {
+                val callbackIface = yarnFieldGenericFirstArg[owner to eventFieldName] ?: continue
+                yarnSamParams[callbackIface]?.let { return it }
+            }
+            return null
+        }
+
         fun remapJvmDescriptor(yarnDesc: String): String =
             remapDesc(yarnDesc, yarnToMojangBinaryClass)
 
@@ -418,6 +429,21 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
 
     val mappings: MappingTables by lazy { loadMappings() }
 
+    private val targetClassMethodInvokesCache =
+        java.util.concurrent.ConcurrentHashMap<String, Map<Pair<String, String>, Set<String>>>()
+
+    /**
+     * Lazily inspects a single class file inside the pinned target NeoForge Minecraft JAR
+     * and returns a map of (methodName, jvmDescriptor) -> set of directly invoked JVM targets
+     * ("LownerSlash;methodName(desc)ret"). Used for bytecode-proven Mixin overload verification.
+     */
+    fun getTargetClassMethodInvokes(mojangOwnerSlash: String): Map<Pair<String, String>, Set<String>> {
+        val jarPath = sdkPair?.target?.takeIf { it.isRegularFile() } ?: return emptyMap()
+        return targetClassMethodInvokesCache.computeIfAbsent(mojangOwnerSlash) { owner ->
+            readTargetClassMethodInvokes(jarPath, owner)
+        }
+    }
+
     private fun findMappingFile(prefix: String, extension: String): Path? {
         val pair = sdkPair ?: return null
         val candidates = (pair.sourceClasspath + listOf(pair.source)).flatMap { path ->
@@ -443,7 +469,13 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
         val interJar = findMappingFile("intermediary-1.21.1", ".jar") ?: return MappingTables.EMPTY
         val yarnJar = findMappingFile("yarn-1.21.1", ".jar") ?: return MappingTables.EMPTY
         val mojangTxt = findMappingFile("mojang-client-mappings-1.21.1", ".txt") ?: return MappingTables.EMPTY
-        val meta = sdkPair?.source?.takeIf { it.isRegularFile() }?.let { readClassMetadataFromJar(it) } ?: ClassMetadata.EMPTY
+        val jarsToScan = buildList {
+            sdkPair?.source?.takeIf { it.isRegularFile() }?.let { add(it) }
+            sdkPair?.sourceClasspath?.filter {
+                it.isRegularFile() && it.fileName.toString().startsWith("fabric-api-") && it.fileName.toString().endsWith(".jar")
+            }?.forEach { add(it) }
+        }
+        val meta = if (jarsToScan.isNotEmpty()) readClassMetadataFromJars(jarsToScan) else ClassMetadata.EMPTY
         return parseMappingJoin(interJar, yarnJar, mojangTxt.readText(UTF_8), meta)
     }
 
@@ -502,34 +534,73 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
         fun readClassHierarchyFromJar(jarPath: Path): Map<String, Set<String>> =
             readClassMetadataFromJar(jarPath).parents
 
+        fun readClassMetadataFromJar(jarPath: Path): ClassMetadata =
+            readClassMetadataFromJars(listOf(jarPath))
+
         /**
-         * Reads exact JVM classfile metadata (parents, field types, method return/param types,
-         * and SAM interface signatures) from a JAR with zero external bytecode library dependencies.
+         * Reads exact JVM classfile metadata (parents, field types, generic field Signature type args,
+         * method return/param types, and SAM interface signatures) from one or more JARs (including
+         * nested Fabric JiJ META-INF/jars modules) with zero external bytecode library dependencies.
          */
-        fun readClassMetadataFromJar(jarPath: Path): ClassMetadata {
+        fun readClassMetadataFromJars(jarPaths: List<Path>): ClassMetadata {
             val parents = HashMap<String, MutableSet<String>>(8192)
             val methodReturns = HashMap<Triple<String, String, Int>, MutableSet<String>>(65536)
             val methodParams = HashMap<Triple<String, String, Int>, MutableList<List<String>>>(65536)
             val fieldTypes = HashMap<Pair<String, String>, String>(32768)
+            val fieldGenericFirstArg = HashMap<Pair<String, String>, String>(4096)
             val samParams = HashMap<String, List<String>>(2048)
 
-            runCatching {
-                JarFile(jarPath.toFile()).use { jf ->
-                    val entries = jf.entries()
-                    while (entries.hasMoreElements()) {
-                        val entry = entries.nextElement()
-                        if (entry.isDirectory || !entry.name.endsWith(".class")) continue
-                        if (entry.name == "module-info.class" || entry.name.endsWith("/package-info.class")) continue
+            fun scanZipStream(zis: java.util.zip.ZipInputStream) {
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    if (!entry.isDirectory && entry.name.endsWith(".class") &&
+                        entry.name != "module-info.class" && !entry.name.endsWith("/package-info.class")
+                    ) {
+                        val bytes = zis.readBytes()
                         runCatching {
-                            jf.getInputStream(entry).buffered().use { raw ->
-                                parseClassFileInfo(
-                                    DataInputStream(raw),
-                                    parents,
-                                    methodReturns,
-                                    methodParams,
-                                    fieldTypes,
-                                    samParams,
-                                )
+                            parseClassFileInfo(
+                                DataInputStream(ByteArrayInputStream(bytes)),
+                                parents,
+                                methodReturns,
+                                methodParams,
+                                fieldTypes,
+                                fieldGenericFirstArg,
+                                samParams,
+                            )
+                        }
+                    }
+                }
+            }
+
+            for (jarPath in jarPaths) {
+                runCatching {
+                    JarFile(jarPath.toFile()).use { jf ->
+                        val entries = jf.entries()
+                        while (entries.hasMoreElements()) {
+                            val entry = entries.nextElement()
+                            if (entry.isDirectory) continue
+                            if (entry.name.startsWith("META-INF/jars/") && entry.name.endsWith(".jar")) {
+                                runCatching {
+                                    jf.getInputStream(entry).buffered().use { nestedRaw ->
+                                        java.util.zip.ZipInputStream(nestedRaw).use { zis -> scanZipStream(zis) }
+                                    }
+                                }
+                                continue
+                            }
+                            if (!entry.name.endsWith(".class")) continue
+                            if (entry.name == "module-info.class" || entry.name.endsWith("/package-info.class")) continue
+                            runCatching {
+                                jf.getInputStream(entry).buffered().use { raw ->
+                                    parseClassFileInfo(
+                                        DataInputStream(raw),
+                                        parents,
+                                        methodReturns,
+                                        methodParams,
+                                        fieldTypes,
+                                        fieldGenericFirstArg,
+                                        samParams,
+                                    )
+                                }
                             }
                         }
                     }
@@ -540,6 +611,7 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
                 methodReturnTypes = methodReturns,
                 methodParamTypes = methodParams,
                 fieldTypes = fieldTypes,
+                fieldGenericFirstArg = fieldGenericFirstArg,
                 samMethodParams = samParams,
             )
         }
@@ -557,12 +629,214 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
             }
         }
 
+        fun readTargetClassMethodInvokes(jarPath: Path, ownerSlash: String): Map<Pair<String, String>, Set<String>> {
+            val entryName = "$ownerSlash.class"
+            return runCatching {
+                JarFile(jarPath.toFile()).use { jf ->
+                    val entry = jf.getJarEntry(entryName) ?: return emptyMap()
+                    val bytes = jf.getInputStream(entry).use { it.readBytes() }
+                    readClassMethodInvokes(bytes)
+                }
+            }.getOrElse { emptyMap() }
+        }
+
+        /**
+         * Pure zero-dependency JVM bytecode Code-attribute scanner (JVMS 6.5).
+         * Returns (methodName, methodDesc) -> set of invoked "Lowner;name(desc)ret" targets.
+         */
+        fun readClassMethodInvokes(classBytes: ByteArray): Map<Pair<String, String>, Set<String>> {
+            val dis = DataInputStream(ByteArrayInputStream(classBytes))
+            if (dis.readInt() != 0xCAFEBABE.toInt()) return emptyMap()
+            dis.readUnsignedShort() // minor
+            dis.readUnsignedShort() // major
+            val cpCount = dis.readUnsignedShort()
+            val utf8 = arrayOfNulls<String>(cpCount)
+            val classNameIdx = IntArray(cpCount)
+            val refClassIdx = IntArray(cpCount)
+            val refNatIdx = IntArray(cpCount)
+            val natNameIdx = IntArray(cpCount)
+            val natDescIdx = IntArray(cpCount)
+            var i = 1
+            while (i < cpCount) {
+                when (dis.readUnsignedByte()) {
+                    1 -> utf8[i] = dis.readUTF()
+                    3, 4 -> skipFully(dis, 4)
+                    5, 6 -> {
+                        skipFully(dis, 8)
+                        i++
+                    }
+                    7 -> classNameIdx[i] = dis.readUnsignedShort()
+                    8, 16, 19, 20 -> skipFully(dis, 2)
+                    9, 10, 11 -> {
+                        refClassIdx[i] = dis.readUnsignedShort()
+                        refNatIdx[i] = dis.readUnsignedShort()
+                    }
+                    12 -> {
+                        natNameIdx[i] = dis.readUnsignedShort()
+                        natDescIdx[i] = dis.readUnsignedShort()
+                    }
+                    15 -> skipFully(dis, 3)
+                    17, 18 -> skipFully(dis, 4)
+                    else -> return emptyMap()
+                }
+                i++
+            }
+            fun resolveInvokeTarget(cpIdx: Int): String? {
+                if (cpIdx <= 0 || cpIdx >= cpCount) return null
+                val cIdx = refClassIdx[cpIdx]
+                val nIdx = refNatIdx[cpIdx]
+                if (cIdx <= 0 || cIdx >= cpCount || nIdx <= 0 || nIdx >= cpCount) return null
+                val owner = utf8.getOrNull(classNameIdx[cIdx]) ?: return null
+                val mName = utf8.getOrNull(natNameIdx[nIdx]) ?: return null
+                val mDesc = utf8.getOrNull(natDescIdx[nIdx]) ?: return null
+                return "L$owner;$mName$mDesc"
+            }
+
+            dis.readUnsignedShort() // access
+            dis.readUnsignedShort() // this
+            dis.readUnsignedShort() // super
+            val ifaceCount = dis.readUnsignedShort()
+            skipFully(dis, ifaceCount * 2)
+
+            val fieldCount = dis.readUnsignedShort()
+            repeat(fieldCount) {
+                skipFully(dis, 6)
+                val attrCount = dis.readUnsignedShort()
+                repeat(attrCount) {
+                    dis.readUnsignedShort()
+                    val len = dis.readInt()
+                    skipFully(dis, len)
+                }
+            }
+
+            val result = linkedMapOf<Pair<String, String>, Set<String>>()
+            val methodCount = dis.readUnsignedShort()
+            repeat(methodCount) {
+                dis.readUnsignedShort() // access
+                val nameIdx = dis.readUnsignedShort()
+                val descIdx = dis.readUnsignedShort()
+                val mName = utf8.getOrNull(nameIdx)
+                val mDesc = utf8.getOrNull(descIdx)
+                val attrCount = dis.readUnsignedShort()
+                val invokes = linkedSetOf<String>()
+                repeat(attrCount) {
+                    val attrNameIdx = dis.readUnsignedShort()
+                    val attrLen = dis.readInt()
+                    if (utf8.getOrNull(attrNameIdx) == "Code" && attrLen >= 8) {
+                        dis.readUnsignedShort() // max_stack
+                        dis.readUnsignedShort() // max_locals
+                        val codeLen = dis.readInt()
+                        if (codeLen >= 0 && 8 + codeLen <= attrLen) {
+                            val code = ByteArray(codeLen)
+                            dis.readFully(code)
+                            scanBytecodeInvokes(code, ::resolveInvokeTarget, invokes)
+                            skipFully(dis, attrLen - 8 - codeLen)
+                        } else {
+                            skipFully(dis, attrLen - 8)
+                        }
+                    } else {
+                        skipFully(dis, attrLen)
+                    }
+                }
+                if (mName != null && mDesc != null) {
+                    result[mName to mDesc] = invokes
+                }
+            }
+            return result
+        }
+
+        private fun readU2(code: ByteArray, pos: Int): Int =
+            ((code[pos].toInt() and 0xFF) shl 8) or (code[pos + 1].toInt() and 0xFF)
+
+        private fun readS4(code: ByteArray, pos: Int): Int =
+            ((code[pos].toInt() and 0xFF) shl 24) or
+                ((code[pos + 1].toInt() and 0xFF) shl 16) or
+                ((code[pos + 2].toInt() and 0xFF) shl 8) or
+                (code[pos + 3].toInt() and 0xFF)
+
+        private fun scanBytecodeInvokes(
+            code: ByteArray,
+            resolveTarget: (Int) -> String?,
+            out: MutableSet<String>,
+        ) {
+            var pc = 0
+            val n = code.size
+            while (pc < n) {
+                val op = code[pc].toInt() and 0xFF
+                when (op) {
+                    in 0x00..0x0F,
+                    in 0x1A..0x35,
+                    in 0x3B..0x83,
+                    in 0x85..0x98,
+                    in 0xAC..0xB1,
+                    0xBE, 0xBF,
+                    0xC2, 0xC3 -> pc += 1
+
+                    0x10, 0x12,
+                    in 0x15..0x19,
+                    in 0x36..0x3A,
+                    0xA9, 0xBC -> pc += 2
+
+                    0x11, 0x13, 0x14, 0x84,
+                    in 0x99..0xA8,
+                    in 0xB2..0xB5,
+                    0xBB, 0xBD, 0xC0, 0xC1, 0xC6, 0xC7 -> pc += 3
+
+                    0xB6, 0xB7, 0xB8 -> {
+                        if (pc + 2 < n) {
+                            resolveTarget(readU2(code, pc + 1))?.let { out.add(it) }
+                        }
+                        pc += 3
+                    }
+
+                    0xB9 -> {
+                        if (pc + 2 < n) {
+                            resolveTarget(readU2(code, pc + 1))?.let { out.add(it) }
+                        }
+                        pc += 5
+                    }
+
+                    0xBA, 0xC8, 0xC9 -> pc += 5
+                    0xC5 -> pc += 4
+
+                    0xAA -> {
+                        val pad = (4 - ((pc + 1) % 4)) % 4
+                        val base = pc + 1 + pad
+                        if (base + 12 > n) return
+                        val low = readS4(code, base + 4)
+                        val high = readS4(code, base + 8)
+                        val count = high - low + 1
+                        if (count < 0) return
+                        pc = base + 12 + count * 4
+                    }
+
+                    0xAB -> {
+                        val pad = (4 - ((pc + 1) % 4)) % 4
+                        val base = pc + 1 + pad
+                        if (base + 8 > n) return
+                        val npairs = readS4(code, base + 4)
+                        if (npairs < 0) return
+                        pc = base + 8 + npairs * 8
+                    }
+
+                    0xC4 -> {
+                        if (pc + 1 >= n) return
+                        val sub = code[pc + 1].toInt() and 0xFF
+                        pc += if (sub == 0x84) 6 else 4
+                    }
+
+                    else -> return
+                }
+            }
+        }
+
         private fun parseClassFileInfo(
             dis: DataInputStream,
             parentsOut: MutableMap<String, MutableSet<String>>,
             methodReturnsOut: MutableMap<Triple<String, String, Int>, MutableSet<String>>,
             methodParamsOut: MutableMap<Triple<String, String, Int>, MutableList<List<String>>>,
             fieldTypesOut: MutableMap<Pair<String, String>, String>,
+            fieldGenericFirstArgOut: MutableMap<Pair<String, String>, String>,
             samParamsOut: MutableMap<String, List<String>>,
         ) {
             if (dis.readInt() != 0xCAFEBABE.toInt()) return
@@ -615,16 +889,24 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
                 val nameIdx = dis.readUnsignedShort()
                 val descIdx = dis.readUnsignedShort()
                 val attrCount = dis.readUnsignedShort()
+                var fieldSig: String? = null
                 repeat(attrCount) {
-                    dis.readUnsignedShort() // attr_name_index
+                    val attrNameIdx = dis.readUnsignedShort()
                     val attrLen = dis.readInt()
-                    skipFully(dis, attrLen)
+                    if (utf8.getOrNull(attrNameIdx) == "Signature" && attrLen == 2) {
+                        fieldSig = utf8.getOrNull(dis.readUnsignedShort())
+                    } else {
+                        skipFully(dis, attrLen)
+                    }
                 }
                 val fName = utf8.getOrNull(nameIdx)
                 val fDesc = utf8.getOrNull(descIdx)
                 if (fName != null && fDesc != null) {
                     parseSingleJvmType(fDesc)?.let { ft ->
                         fieldTypesOut[thisDot to fName] = ft
+                    }
+                    fieldSig?.let { extractFirstGenericClassArg(it) }?.let { argDot ->
+                        fieldGenericFirstArgOut[thisDot to fName] = argDot
                     }
                 }
             }
@@ -666,6 +948,19 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
             if (isInterface && abstractSamCandidates.size == 1) {
                 samParamsOut[thisDot] = abstractSamCandidates.single()
             }
+        }
+
+        internal fun extractFirstGenericClassArg(sig: String): String? {
+            val lt = sig.indexOf('<')
+            if (lt < 0 || lt + 2 >= sig.length) return null
+            var i = lt + 1
+            while (i < sig.length && (sig[i] == '+' || sig[i] == '-')) i++
+            if (i >= sig.length || sig[i] != 'L') return null
+            val start = i + 1
+            var end = start
+            while (end < sig.length && sig[end] != ';' && sig[end] != '<') end++
+            if (end <= start) return null
+            return sig.substring(start, end).replace('/', '.').replace('$', '.')
         }
 
         internal fun parseSingleJvmType(desc: String): String? {
@@ -972,6 +1267,32 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
                 }
             }
 
+            // 4b. Index unnamed Intermediary methods/fields (e.g. method_52836 in Yarn Mixins) to exact Mojang names
+            for ((k, obfPair) in interMethodByInterDesc) {
+                val (interOwner, interName, interDesc) = k
+                val obfOwner = interToObfClass[interOwner] ?: continue
+                val mojName = obfMethodToMoj[ObfMemberKey(obfOwner, obfPair.first, obfPair.second)] ?: continue
+                val yarnOwnerDot = (interToYarnClass[interOwner] ?: interOwner).replace('/', '.').replace('$', '.')
+                val yarnDesc = remapDesc(interDesc, interToYarnClass)
+                val descKey = Triple(yarnOwnerDot, interName, yarnDesc)
+                if (descKey !in yarnMethodByDesc) {
+                    yarnMethodByDesc[descKey] = mojName
+                    val paramTypes = parseMethodDescParams(yarnDesc)
+                    val sig = MethodSignature(yarnOwnerDot, interName, yarnDesc, paramTypes.size, paramTypes, mojName)
+                    yarnMethodsByOwner
+                        .getOrPut(yarnOwnerDot) { mutableMapOf() }
+                        .getOrPut(interName) { mutableListOf() }
+                        .add(sig)
+                }
+            }
+            for ((k, obfField) in interFieldToObf) {
+                val (interOwner, interName) = k
+                val obfOwner = interToObfClass[interOwner] ?: continue
+                val mojField = obfFieldToMoj[obfOwner to obfField] ?: continue
+                val yarnOwnerDot = (interToYarnClass[interOwner] ?: interOwner).replace('/', '.').replace('$', '.')
+                yarnFieldAll.putIfAbsent(yarnOwnerDot to interName, linkedSetOf(mojField))
+            }
+
             for ((key, mojNames) in yarnFieldAll) {
                 if (mojNames.size == 1) {
                     yarnFieldUnique[key] = mojNames.single()
@@ -1008,6 +1329,25 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
                 nestedByOwner.getOrPut(outerDot) { linkedMapOf() }[simpleInner] = fullDot
             }
 
+            val interDotToYarnDot = HashMap<String, String>(interToYarnClass.size)
+            for ((interSlash, yarnSlash) in interToYarnClass) {
+                interDotToYarnDot[interSlash.replace('/', '.').replace('$', '.')] =
+                    yarnSlash.replace('/', '.').replace('$', '.')
+            }
+            fun remapInterDotType(t: String): String {
+                val base = t.removeSuffix("[]")
+                val arrSuffix = t.substring(base.length)
+                return (interDotToYarnDot[base] ?: base) + arrSuffix
+            }
+            val remappedSamParams = HashMap<String, List<String>>(yarnMeta.samMethodParams.size)
+            for ((iface, params) in yarnMeta.samMethodParams) {
+                remappedSamParams[remapInterDotType(iface)] = params.map { remapInterDotType(it) }
+            }
+            val remappedFieldGenericFirstArg = HashMap<Pair<String, String>, String>(yarnMeta.fieldGenericFirstArg.size)
+            for ((k, v) in yarnMeta.fieldGenericFirstArg) {
+                remappedFieldGenericFirstArg[remapInterDotType(k.first) to k.second] = remapInterDotType(v)
+            }
+
             return MappingTables(
                 yarnToMojangClass = yarnToMojClass,
                 yarnToMojangBinaryClass = yarnToMojBinaryClass,
@@ -1019,7 +1359,8 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
                 yarnMethodReturnTypes = mergedReturns,
                 yarnMethodParamTypes = mergedParams,
                 yarnFieldTypes = yarnMeta.fieldTypes,
-                yarnSamParams = yarnMeta.samMethodParams,
+                yarnFieldGenericFirstArg = remappedFieldGenericFirstArg,
+                yarnSamParams = remappedSamParams,
                 yarnNestedTypesByOwner = nestedByOwner,
                 loaded = yarnToMojClass.isNotEmpty(),
             )
