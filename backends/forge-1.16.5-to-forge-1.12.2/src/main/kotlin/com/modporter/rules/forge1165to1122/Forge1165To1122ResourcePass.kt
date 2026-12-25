@@ -108,6 +108,7 @@ internal class Forge1165To1122ResourcePass : Pass {
         }
 
         // 2. assets/<ns>/lang/*.json -> *.lang
+        val convertedLangTargets = mutableSetOf<Path>()
         val assetsDir = resourcesRoot.resolve("assets")
         if (assetsDir.isDirectory(NOFOLLOW_LINKS)) {
             Files.walk(assetsDir).use { stream ->
@@ -137,6 +138,7 @@ internal class Forge1165To1122ResourcePass : Pass {
                                 Files.writeString(dst, after, UTF_8)
                                 Files.delete(file)
                             }
+                            convertedLangTargets.add(dst.normalize())
                             changes += Change(
                                 dst,
                                 1,
@@ -150,6 +152,30 @@ internal class Forge1165To1122ResourcePass : Pass {
                             errors += "${project.relativize(file)}: ${e.message}"
                         }
                     }
+            }
+        }
+
+        // 2b. Forge 1.12.2 FMLModContainer checks for assets/<modid>/lang/en_us.lang on every loaded mod.
+        // When a proven Forge 1.16.5 mod had no en_us.json (valid on 1.16.5 for mods with zero custom lang keys),
+        // create an empty en_us.lang descriptor so FML loads cleanly without inventing any translation keys.
+        val provenModId = resolveProvenModIdForLang(project, resourcesRoot)
+        if (provenModId != null) {
+            val enUsLang = resourcesRoot.resolve("assets/$provenModId/lang/en_us.lang").normalize()
+            if (enUsLang !in convertedLangTargets && !Files.exists(enUsLang, NOFOLLOW_LINKS)) {
+                val stub = "# Empty Forge 1.12.2 language descriptor (source 1.16.5 mod had no en_us.json)\n"
+                if (apply) {
+                    Files.createDirectories(enUsLang.parent)
+                    Files.writeString(enUsLang, stub, UTF_8)
+                }
+                changes += Change(
+                    enUsLang,
+                    1,
+                    "Create empty assets/$provenModId/lang/en_us.lang descriptor required by Forge 1.12.2 FML",
+                    "",
+                    stub,
+                    Confidence.HIGH,
+                    RULE_LANG,
+                )
             }
         }
 
@@ -208,6 +234,24 @@ internal class Forge1165To1122ResourcePass : Pass {
         }
 
         return PassResult(name, changes, errors)
+    }
+
+    private fun resolveProvenModIdForLang(project: Path, resourcesRoot: Path): String? {
+        val mcmod = resourcesRoot.resolve("mcmod.info")
+        if (mcmod.isRegularFile(NOFOLLOW_LINKS)) {
+            val id = runCatching {
+                val arr = Json.parseToJsonElement(mcmod.readText(UTF_8)) as? kotlinx.serialization.json.JsonArray
+                val obj = arr?.singleOrNull() as? JsonObject
+                obj?.get("modid")?.jsonPrimitive?.contentOrNull?.trim()
+            }.getOrNull()
+            if (!id.isNullOrEmpty() && Regex("""^[a-z][a-z0-9_-]{1,63}$""").matches(id)) return id
+        }
+        val modsToml = resourcesRoot.resolve("META-INF/mods.toml")
+        if (modsToml.isRegularFile(NOFOLLOW_LINKS)) {
+            val id = runCatching { Forge1165To1122MetadataPass.parseModsToml(project, modsToml.readText(UTF_8)).modId }.getOrNull()
+            if (!id.isNullOrEmpty() && Regex("""^[a-z][a-z0-9_-]{1,63}$""").matches(id)) return id
+        }
+        return null
     }
 
     private fun translateLangKeyTo1122(key: String): String {

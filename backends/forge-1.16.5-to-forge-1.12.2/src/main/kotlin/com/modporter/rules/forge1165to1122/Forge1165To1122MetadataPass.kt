@@ -175,7 +175,9 @@ internal class Forge1165To1122MetadataPass : Pass {
                 if (raw == null) return ""
                 var current = raw
                 if (provenVersion != null) {
-                    current = current.replace("\${file.jarVersion}", provenVersion)
+                    current = current
+                        .replace("\${file.jarVersion}", provenVersion)
+                        .replace("\${version}", provenVersion)
                 }
                 return expandPlaceholders(current, props)
             }
@@ -235,8 +237,15 @@ internal class Forge1165To1122MetadataPass : Pass {
             val before = modsToml.readText(UTF_8)
             val info = parseModsToml(project, before)
             val mcmodInfo = project.resolve("src/main/resources/mcmod.info")
-            require(!Files.exists(mcmodInfo, NOFOLLOW_LINKS)) {
-                "Target src/main/resources/mcmod.info already exists; refusing overwrite"
+            if (Files.exists(mcmodInfo, NOFOLLOW_LINKS)) {
+                val existingModId = runCatching {
+                    val arr = Json.parseToJsonElement(mcmodInfo.readText(UTF_8))
+                    val first = (arr as? JsonArray)?.singleOrNull() as? kotlinx.serialization.json.JsonObject
+                    (first?.get("modid") as? JsonPrimitive)?.content
+                }.getOrNull()
+                require(existingModId == info.modId) {
+                    "Target src/main/resources/mcmod.info already exists with conflicting modid '${existingModId ?: "<unparseable>"}'; refusing overwrite"
+                }
             }
             val after = renderMcmodInfo(info)
             if (apply) {

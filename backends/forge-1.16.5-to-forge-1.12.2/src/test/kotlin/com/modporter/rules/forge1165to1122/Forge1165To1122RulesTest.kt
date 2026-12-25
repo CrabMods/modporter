@@ -379,7 +379,7 @@ class Forge1165To1122RulesTest {
         )
         assertTrue(cfgRes.totalErrors > 0 && cfgRes.passResults.flatMap { it.errors }.any { "ForgeConfigSpec" in it })
 
-        // 1.16.5 InterModComms / ExtensionPoint / EntityRayTraceResult fail closed (never leak to javac)
+        // 1.16.5 InterModComms / ExtensionPoint / EntityRayTraceResult / GLFW / Mixin fail closed (never leak to javac)
         val (_, imcRes) = runPipeline(
             mapOf(
                 "src/main/java/org/acme/Imc.java" to """
@@ -389,9 +389,24 @@ class Forge1165To1122RulesTest {
                     import net.minecraft.util.math.EntityRayTraceResult;
                     public class Imc { EntityRayTraceResult r; }
                 """.trimIndent(),
+                "src/main/java/org/acme/GlfwUse.java" to """
+                    package org.acme;
+                    import org.lwjgl.glfw.GLFW;
+                    public class GlfwUse { int k = GLFW.GLFW_CURSOR; }
+                """.trimIndent(),
+                "src/main/java/org/acme/MixinUse.java" to """
+                    package org.acme;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    @Mixin(Object.class)
+                    public class MixinUse {}
+                """.trimIndent(),
             )
         )
-        assertTrue(imcRes.totalErrors > 0 && imcRes.passResults.flatMap { it.errors }.any { "InterModComms" in it })
+        assertTrue(imcRes.totalErrors >= 3)
+        val imcErrs = imcRes.passResults.flatMap { it.errors }
+        assertTrue(imcErrs.any { "InterModComms" in it }, imcErrs.joinToString("\n"))
+        assertTrue(imcErrs.any { "LWJGL 3 GLFW" in it }, imcErrs.joinToString("\n"))
+        assertTrue(imcErrs.any { "Sponge Mixin" in it }, imcErrs.joinToString("\n"))
 
         // Datapack tags + tag-based recipe + smithing recipe
         val (_, resErr) = runPipeline(
@@ -437,5 +452,173 @@ class Forge1165To1122RulesTest {
         assertEquals(0, res.totalErrors, res.passResults.flatMap { it.errors }.joinToString("\n"))
         assertTrue("\"modid\": \"mdktest\"" in dir.resolve("src/main/resources/mcmod.info").readText())
         assertTrue("\"pack_format\": 3" in dir.resolve("src/main/resources/pack.mcmeta").readText())
+        assertTrue(dir.resolve("src/main/resources/assets/mdktest/lang/en_us.lang").exists())
+    }
+
+    @Test
+    fun `backports DeferredRegister potions, Effect subclasses, LivingEntity potion methods, and owned client ShaderGroup APIs`() {
+        val (dir, res) = runPipeline(
+            mapOf(
+                "build.gradle" to baseBuildGradle(),
+                "src/main/resources/META-INF/mods.toml" to baseModsToml(modId = "potmod", version = "\${version}"),
+                "src/main/java/org/acme/potmod/PotMod.java" to """
+                    package org.acme.potmod;
+                    import net.minecraft.entity.player.PlayerEntity;
+                    import net.minecraft.potion.Effect;
+                    import net.minecraft.potion.EffectInstance;
+                    import net.minecraft.potion.Effects;
+                    import net.minecraftforge.event.TickEvent.PlayerTickEvent;
+                    import net.minecraftforge.eventbus.api.IEventBus;
+                    import net.minecraftforge.fml.RegistryObject;
+                    import net.minecraftforge.fml.common.Mod;
+                    import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
+                    import net.minecraftforge.registries.DeferredRegister;
+                    import net.minecraftforge.registries.ForgeRegistries;
+                    @Mod("potmod")
+                    public class PotMod {
+                        public static final String MOD_ID = "potmod";
+                        public static final DeferredRegister<Effect> EFFECTS = DeferredRegister.create(ForgeRegistries.POTIONS, MOD_ID);
+                        public static final RegistryObject<Effect> TINT = EFFECTS.register("tint", () -> new CustomEffect());
+                        public PotMod() {
+                            IEventBus bus = FMLJavaModLoadingContext.get().getModEventBus();
+                            EFFECTS.register(bus);
+                        }
+                        public void tick(PlayerEntity player) {
+                            if (player.hasEffect(Effects.POISON)) {
+                                int d = player.getEffect(Effects.POISON).getDuration();
+                                player.removeEffectNoUpdate(Effects.POISON);
+                                player.addEffect(new EffectInstance(TINT.get(), d));
+                            }
+                        }
+                    }
+                """.trimIndent(),
+                "src/main/java/org/acme/potmod/CustomEffect.java" to """
+                    package org.acme.potmod;
+                    import net.minecraft.entity.LivingEntity;
+                    import net.minecraft.potion.Effect;
+                    import net.minecraft.potion.EffectType;
+                    public class CustomEffect extends Effect {
+                        public CustomEffect() { super(EffectType.NEUTRAL, 0x112233); }
+                        @Override public void applyEffectTick(LivingEntity entity, int amp) {}
+                        @Override public boolean isDurationEffectTick(int duration, int amp) { return false; }
+                    }
+                """.trimIndent(),
+                "src/main/java/org/acme/potmod/ClientFx.java" to """
+                    package org.acme.potmod;
+                    import net.minecraft.client.Minecraft;
+                    import net.minecraft.client.entity.player.ClientPlayerEntity;
+                    import net.minecraft.client.shader.ShaderGroup;
+                    import net.minecraftforge.api.distmarker.Dist;
+                    import net.minecraftforge.fml.common.Mod;
+                    @Mod.EventBusSubscriber(Dist.CLIENT)
+                    public class ClientFx {
+                        public static void draw(ShaderGroup sg, float pt) {
+                            Minecraft mc = Minecraft.getInstance();
+                            ClientPlayerEntity p = Minecraft.getInstance().player;
+                            if (p != null && p.hasEffect(PotMod.TINT.get())) {
+                                sg.resize(mc.getWindow().getWidth(), mc.getWindow().getHeight());
+                                sg.process(pt);
+                                Minecraft.getInstance().getMainRenderTarget().bindWrite(false);
+                            }
+                        }
+                    }
+                """.trimIndent(),
+            )
+        )
+        assertEquals(0, res.totalErrors, res.passResults.flatMap { it.errors }.joinToString("\n"))
+        val modOut = dir.resolve("src/main/java/org/acme/potmod/PotMod.java").readText()
+        assertTrue("import net.minecraftforge.fml.common.gameevent.TickEvent.PlayerTickEvent;" in modOut, modOut)
+        assertTrue("onRegisterPotions(RegistryEvent.Register<Potion> event)" in modOut, modOut)
+        assertTrue("player.isPotionActive(MobEffects.POISON)" in modOut, modOut)
+        assertTrue("player.getActivePotionEffect(MobEffects.POISON)" in modOut, modOut)
+        assertTrue("player.removeActivePotionEffect(MobEffects.POISON)" in modOut, modOut)
+        assertTrue("player.addPotionEffect(new PotionEffect(TINT, d))" in modOut, modOut)
+        val effOut = dir.resolve("src/main/java/org/acme/potmod/CustomEffect.java").readText()
+        assertTrue("super(false, 0x112233);" in effOut && "performEffect(" in effOut && "isReady(" in effOut, effOut)
+        assertFalse("EffectType" in effOut, effOut)
+        val fxOut = dir.resolve("src/main/java/org/acme/potmod/ClientFx.java").readText()
+        assertTrue("@Mod.EventBusSubscriber(Side.CLIENT)" in fxOut, fxOut)
+        assertTrue("Minecraft.getMinecraft()" in fxOut && "sg.createBindFramebuffers(mc.displayWidth, mc.displayHeight)" in fxOut, fxOut)
+        assertTrue("sg.render(pt)" in fxOut && "Minecraft.getMinecraft().getFramebuffer().bindFramebuffer(false)" in fxOut, fxOut)
+    }
+
+    @Test
+    fun `round-trip unwraps forward lifecycle task, prunes dead shims and shim AT, and still refuses custom AT or conflicting mcmod`() {
+        val (okDir, okRes) = runPipeline(
+            mapOf(
+                "build.gradle" to baseBuildGradle(),
+                "src/main/resources/META-INF/mods.toml" to baseModsToml(modId = "rtmod"),
+                "src/main/resources/mcmod.info" to """[{"modid":"rtmod","name":"RT","version":"1.0","mcversion":"1.12.2"}]""",
+                "src/main/resources/META-INF/accesstransformer.cfg" to "public net.minecraft.entity.Entity field_70146_Z # rand\n",
+                "src/main/java/org/acme/rt/ModporterLegacyLoader.java" to """
+                    package org.acme.rt;
+                    import net.minecraftforge.fml.ModLoadingContext;
+                    /** Zero-reflection compatibility wrapper around Forge 1.16.5 ModList and ModLoadingContext. */
+                    public final class ModporterLegacyLoader {}
+                """.trimIndent(),
+                "src/main/java/org/acme/rt/RtMod.java" to """
+                    package org.acme.rt;
+                    import net.minecraft.entity.player.PlayerEntity;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraftforge.common.MinecraftForge;
+                    import net.minecraftforge.event.entity.player.PlayerInteractEvent;
+                    import net.minecraftforge.fml.common.Mod;
+                    import net.minecraftforge.fml.event.lifecycle.FMLCommonSetupEvent;
+                    @Mod("rtmod")
+                    public class RtMod {
+                        public void init(net.minecraftforge.fml.event.lifecycle.FMLCommonSetupEvent evt) {
+                            final net.minecraftforge.fml.ModContainer modporterActiveContainer = net.minecraftforge.fml.ModLoadingContext.get().getActiveContainer();
+                            Runnable modporterLifecycleTask = () -> {
+                                System.setProperty("modporter.1165.loaderState", "INITIALIZATION");
+                                try {
+                                    MinecraftForge.EVENT_BUS.register(this);
+                                } catch (Throwable modporterLifecycleErr) {
+                                    throw new RuntimeException(modporterLifecycleErr);
+                                }
+                            };
+                            if (evt != null) { evt.enqueueWork(modporterLifecycleTask); } else { modporterLifecycleTask.run(); }
+                        }
+                        public RtMod() {
+                            net.minecraftforge.eventbus.api.IEventBus modEventBus = net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext.get().getModEventBus();
+                            modEventBus.addListener(net.minecraftforge.eventbus.api.EventPriority.LOW, this::init);
+                        }
+                        public double check(PlayerInteractEvent.RightClickBlock evt, ItemStack s) {
+                            PlayerEntity p = evt.getPlayer();
+                            Object e = net.minecraft.potion.Effects.REGENERATION;
+                            return p.getPosX() + p.getPosY() + p.getPosZ() + s.getDamage();
+                        }
+                        public void onFp(ModporterLegacyLoader.FMLFingerprintViolationEvent evt) {
+                            Object log = ModporterLegacyWorldCompat.FMLLog.log;
+                        }
+                    }
+                """.trimIndent(),
+            )
+        )
+        assertEquals(0, okRes.totalErrors, okRes.passResults.flatMap { it.errors }.joinToString("\n"))
+        assertFalse(okDir.resolve("src/main/resources/META-INF/accesstransformer.cfg").exists())
+        assertFalse(okDir.resolve("src/main/java/org/acme/rt/ModporterLegacyLoader.java").exists())
+        val rtOut = okDir.resolve("src/main/java/org/acme/rt/RtMod.java").readText()
+        assertTrue("@Mod.EventHandler" in rtOut && "MinecraftForge.EVENT_BUS.register(this);" in rtOut, rtOut)
+        assertTrue("net.minecraft.init.MobEffects.REGENERATION" in rtOut, rtOut)
+        assertTrue("net.minecraftforge.fml.common.event.FMLFingerprintViolationEvent" in rtOut, rtOut)
+        assertFalse(Regex("""@Mod\.EventHandler\s+public void onFp\(""").containsMatchIn(rtOut), rtOut)
+        assertTrue("net.minecraftforge.fml.common.FMLLog.log" in rtOut, rtOut)
+        assertTrue("EntityPlayer p = evt.getEntityPlayer();" in rtOut, rtOut)
+        assertTrue("p.posX + p.posY + p.posZ + s.getItemDamage()" in rtOut, rtOut)
+        assertFalse("modporterLifecycleTask" in rtOut, rtOut)
+
+        // Custom user AT and conflicting existing mcmod.info MUST still fail closed
+        val (_, badRes) = runPipeline(
+            mapOf(
+                "build.gradle" to baseBuildGradle(),
+                "src/main/resources/META-INF/mods.toml" to baseModsToml(modId = "rtmod"),
+                "src/main/resources/mcmod.info" to """[{"modid":"otherid","name":"Other","version":"1.0","mcversion":"1.12.2"}]""",
+                "src/main/resources/META-INF/accesstransformer.cfg" to "public net.minecraft.world.World field_custom\n",
+            )
+        )
+        assertTrue(badRes.totalErrors >= 2)
+        val badErrs = badRes.passResults.flatMap { it.errors }
+        assertTrue(badErrs.any { "accesstransformer.cfg" in it }, badErrs.joinToString("\n"))
+        assertTrue(badErrs.any { "conflicting modid" in it }, badErrs.joinToString("\n"))
     }
 }

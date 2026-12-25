@@ -49,6 +49,50 @@ internal class Forge1165To1122GradleBuildPass : Pass {
             "https://plugins.gradle.org/m2",
             "https://libraries.minecraft.net",
         )
+
+        // Exact boilerplate access transformer lines emitted exclusively by forward route forge-1.12.2-to-forge-1.16.5
+        // for its ModporterLegacy* 1.16.5 compatibility shims.
+        private val knownForwardBridgeAtSignatures = setOf(
+            "public-f net.minecraft.world.biome.Biome",
+            "public net.minecraft.world.biome.Biome <init>(Lnet/minecraft/world/biome/Biome\$Climate;Lnet/minecraft/world/biome/Biome\$Category;FFLnet/minecraft/world/biome/BiomeAmbience;Lnet/minecraft/world/biome/BiomeGenerationSettings;Lnet/minecraft/world/biome/MobSpawnInfo;)V",
+            "public net.minecraft.entity.Entity field_70146_Z",
+            "public-f net.minecraft.client.renderer.texture.AtlasTexture field_94252_e",
+            "public net.minecraft.world.server.ChunkManager func_223491_f()Ljava/lang/Iterable;",
+            "public net.minecraft.client.renderer.model.ModelRenderer\$ModelBox field_78254_i",
+            "public net.minecraft.client.renderer.model.ModelRenderer\$TexturedQuad",
+            "public net.minecraft.client.renderer.model.ModelRenderer\$PositionTextureVertex",
+            "public net.minecraft.client.renderer.BufferBuilder field_179001_a",
+            "public net.minecraft.client.renderer.BufferBuilder field_179006_k",
+            "public net.minecraft.client.renderer.BufferBuilder field_178997_d",
+            "public net.minecraft.client.renderer.BufferBuilder field_227821_i_",
+            "public net.minecraft.client.renderer.BufferBuilder field_227822_j_",
+            "public net.minecraft.client.renderer.BufferBuilder field_227823_k_",
+            "public net.minecraft.client.renderer.BufferBuilder field_227824_l_",
+            "public net.minecraft.client.renderer.BufferBuilder field_227825_m_",
+            "public-f net.minecraft.item.Item ister",
+            "public net.minecraft.client.gui.screen.Screen field_230706_i_",
+        )
+    }
+
+    private fun isDeadForwardBridgeAt(project: Path, atFile: Path): Boolean {
+        val rawLines = atFile.readText(UTF_8).lineSequence()
+            .map { it.substringBefore('#').trim() }
+            .filter { it.isNotEmpty() }
+            .toList()
+        if (rawLines.isEmpty() || !rawLines.all { it in knownForwardBridgeAtSignatures }) return false
+        val javaRoot = project.resolve("src/main/java")
+        if (!javaRoot.isDirectory(NOFOLLOW_LINKS)) return false
+        val javaFiles = Files.walk(javaRoot).use { s ->
+            s.filter { it.isRegularFile(NOFOLLOW_LINKS) && it.fileName.toString().endsWith(".java") }.toList()
+        }
+        val shims = javaFiles.filter { isGeneratedForwardBridgeShim(it) }
+        if (shims.isEmpty()) return false
+        val shimNames = shims.map { it.fileName.toString().removeSuffix(".java") }
+        val nonShimSources = javaFiles.filter { it !in shims }.map { stripNativeRestorableShimRefs(it.readText(UTF_8)) }
+        return shimNames.none { name ->
+            val re = Regex("""\b${Regex.escape(name)}\b""")
+            nonShimSources.any { re.containsMatchIn(it) }
+        }
     }
 
     override fun analyze(projectDir: Path): PassResult = run(projectDir, apply = false)
@@ -84,7 +128,21 @@ internal class Forge1165To1122GradleBuildPass : Pass {
             }
             val atFile = project.resolve("src/main/resources/META-INF/accesstransformer.cfg")
             if (atFile.isRegularFile(NOFOLLOW_LINKS)) {
-                throw IllegalArgumentException("Forge 1.16.5 META-INF/accesstransformer.cfg requires manual SRG verification for Forge 1.12.2")
+                if (isDeadForwardBridgeAt(project, atFile)) {
+                    val atBefore = atFile.readText(UTF_8)
+                    if (apply) Files.deleteIfExists(atFile)
+                    changes += Change(
+                        atFile,
+                        1,
+                        "Remove unreferenced forward-route ModporterLegacy access transformer",
+                        atBefore,
+                        "",
+                        Confidence.HIGH,
+                        RULE_BUILD,
+                    )
+                } else {
+                    throw IllegalArgumentException("Forge 1.16.5 META-INF/accesstransformer.cfg requires manual SRG verification for Forge 1.12.2")
+                }
             }
 
             // Validate settings.gradle pluginManagement repositories if present
