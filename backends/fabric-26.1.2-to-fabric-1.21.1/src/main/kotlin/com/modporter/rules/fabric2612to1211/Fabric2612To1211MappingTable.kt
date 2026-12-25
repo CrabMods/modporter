@@ -80,6 +80,42 @@ internal class Fabric2612To1211MappingTable(
         return MemberLookup.NotFound
     }
 
+    fun lookupExactMethod(ownerFqn: String, methodName: String, mojDesc: String, extraHierarchy: Map<String, Set<String>> = emptyMap()): String? {
+        val visited = mutableSetOf<String>()
+        val queue = ArrayDeque<String>()
+        queue.add(ownerFqn.replace('$', '.'))
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            if (!visited.add(cur)) continue
+            mojMethodExactDesc[Triple(cur, methodName, mojDesc)]?.let { return it }
+            sourceHierarchy[cur]?.forEach { queue.add(it) }
+            extraHierarchy[cur]?.forEach { queue.add(it) }
+        }
+        return null
+    }
+
+    fun lookupBareUniqueMethod(ownerFqn: String, methodName: String, extraHierarchy: Map<String, Set<String>> = emptyMap()): String? {
+        val visited = mutableSetOf<String>()
+        val queue = ArrayDeque<String>()
+        queue.add(ownerFqn.replace('$', '.'))
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            if (!visited.add(cur)) continue
+            val candidates = mojToYarnMethod.entries
+                .filter { it.key.first == cur && it.key.second == methodName }
+                .map { it.value }
+                .toSet()
+            val hasUnchanged = unchangedMethods.any { it.first == cur && it.second == methodName }
+            val hasAmbig = ambiguousMethods.any { it.first == cur && it.second == methodName }
+            if (hasAmbig) return null
+            if (candidates.size == 1 && !hasUnchanged) return candidates.single()
+            if (candidates.isNotEmpty() || hasUnchanged) return null
+            sourceHierarchy[cur]?.forEach { queue.add(it) }
+            extraHierarchy[cur]?.forEach { queue.add(it) }
+        }
+        return null
+    }
+
     fun lookupField(ownerFqn: String, fieldName: String, extraHierarchy: Map<String, Set<String>> = emptyMap()): MemberLookup {
         val visited = mutableSetOf<String>()
         val queue = ArrayDeque<String>()
@@ -159,6 +195,15 @@ internal class Fabric2612To1211MappingTable(
 
         fun load(sdkPair: SdkPair?): Fabric2612To1211MappingTable {
             val pair = sdkPair ?: return EMPTY
+            return load(pair.source, pair.target, pair.sourceClasspath, pair.targetClasspath)
+        }
+
+        fun load(
+            source: Path,
+            target: Path,
+            sourceClasspath: List<Path>,
+            targetClasspath: List<Path>,
+        ): Fabric2612To1211MappingTable {
 
             // 1. Read bytecode hierarchy & member types from source SDK + sourceClasspath
             val srcHierarchy = linkedMapOf<String, MutableSet<String>>()
@@ -167,23 +212,23 @@ internal class Fabric2612To1211MappingTable(
             val srcMethodRetConflicts = mutableSetOf<Pair<String, String>>()
             val srcMcClasses = linkedSetOf<String>()
 
-            indexBytecodeJar(pair.source, isPrimaryMc = true, srcHierarchy, srcFieldTypes, srcMethodRets, srcMethodRetConflicts, srcMcClasses)
-            for (cp in pair.sourceClasspath) {
+            indexBytecodeJar(source, isPrimaryMc = true, srcHierarchy, srcFieldTypes, srcMethodRets, srcMethodRetConflicts, srcMcClasses)
+            for (cp in sourceClasspath) {
                 indexBytecodeJar(cp, isPrimaryMc = false, srcHierarchy, srcFieldTypes, srcMethodRets, srcMethodRetConflicts, srcMcClasses)
             }
             srcMethodRetConflicts.forEach { srcMethodRets.remove(it) }
 
             // 2. Collect all target class names (both '$' and '.' forms) from target SDK + targetClasspath
             val tgtClasses = linkedSetOf<String>()
-            collectJarClassNames(pair.target, tgtClasses)
-            for (cp in pair.targetClasspath) {
+            collectJarClassNames(target, tgtClasses)
+            for (cp in targetClasspath) {
                 collectJarClassNames(cp, tgtClasses)
             }
 
             // 3. Join ProGuard 1.21.1 + Intermediary 1.21.1 + Yarn 1.21.1
-            val interJar = pair.targetClasspath.firstOrNull { it.fileName.toString().startsWith("intermediary-1.21.1") }
-            val yarnJar = pair.targetClasspath.firstOrNull { it.fileName.toString().startsWith("yarn-1.21.1") }
-            val mojangTxt = pair.targetClasspath.mapNotNull { it.parent }.distinct()
+            val interJar = targetClasspath.firstOrNull { it.fileName.toString().startsWith("intermediary-1.21.1") }
+            val yarnJar = targetClasspath.firstOrNull { it.fileName.toString().startsWith("yarn-1.21.1") }
+            val mojangTxt = targetClasspath.mapNotNull { it.parent }.distinct()
                 .map { it.resolve("mojang-client-mappings-1.21.1.txt") }
                 .firstOrNull { it.isRegularFile() }
             if (interJar == null || yarnJar == null || mojangTxt == null) {
@@ -238,13 +283,13 @@ internal class Fabric2612To1211MappingTable(
                             }
                         } else if (curObf.isNotEmpty() && line.startsWith("\tf\t")) {
                             val parts = line.split('\t')
-                            if (parts.size >= 4) {
-                                obfFieldToInter[Triple(curObf, parts[2], parts[1])] = parts[3]
+                            if (parts.size >= 5) {
+                                obfFieldToInter[Triple(curObf, parts[3], parts[2])] = parts[4]
                             }
                         } else if (curObf.isNotEmpty() && line.startsWith("\tm\t")) {
                             val parts = line.split('\t')
-                            if (parts.size >= 4) {
-                                obfMethodToInter[Triple(curObf, parts[2], parts[1])] = parts[3]
+                            if (parts.size >= 5) {
+                                obfMethodToInter[Triple(curObf, parts[3], parts[2])] = parts[4]
                             }
                         }
                     }
@@ -268,13 +313,13 @@ internal class Fabric2612To1211MappingTable(
                             }
                         } else if (curInter.isNotEmpty() && line.startsWith("\tf\t")) {
                             val parts = line.split('\t')
-                            if (parts.size >= 4) {
-                                interFieldToYarn[Triple(curInter, parts[2], parts[1])] = parts[3]
+                            if (parts.size >= 5) {
+                                interFieldToYarn[Triple(curInter, parts[3], parts[2])] = parts[4]
                             }
                         } else if (curInter.isNotEmpty() && line.startsWith("\tm\t")) {
                             val parts = line.split('\t')
-                            if (parts.size >= 4) {
-                                interMethodToYarn[Triple(curInter, parts[2], parts[1])] = parts[3]
+                            if (parts.size >= 5) {
+                                interMethodToYarn[Triple(curInter, parts[3], parts[2])] = parts[4]
                             }
                         }
                     }

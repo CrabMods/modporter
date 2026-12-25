@@ -342,13 +342,31 @@ internal class Fabric2612To1211GradleBuildPass(
                         }
                         continue
                     }
-                    val tgt = sdk.targetModsById[modId] ?: continue
+                    val tgt = sdk.targetModsById[modId]
+                    if (tgt == null) {
+                        if (sdk.sdkPair != null) {
+                            execution.match("fabric.b2612.dependency-coord", buildFile, 1).refuse(
+                                "[MISSING_TARGET_SDK] Missing target 1.21.1 SDK JAR for hardcoded dependency '${m.value}' (mod id '$modId')."
+                            )
+                        }
+                        continue
+                    }
                     val rep = "${m.groupValues[1]}$newGroupArt:${tgt.version}${m.groupValues[1]}"
                     if (rep != m.value) {
                         updated = updated.replace(m.value, rep)
                         changes.add(Change(buildFile, 1, "Update dependency coordinate for $modId from 1.21.1 SDK lock", m.value, rep, Confidence.HIGH, "fabric.b2612.dependency-coord"))
                         execution.match("fabric.b2612.dependency-coord", buildFile, 1).accept()
                     }
+                }
+            }
+
+            // Refuse opaque 26.1.2 maven.modrinth:* coordinates when SDK lock is active (cannot safely keep 26.1.2 JARs on 1.21.1)
+            if (sdk.sdkPair != null) {
+                val modrinthDepRx = Regex("""(?m)^[ \t]*(?:modImplementation|modApi|modCompileOnly|modRuntimeOnly|implementation|api|compileOnly|runtimeOnly)\s*(?:\(\s*)?['"](maven\.modrinth:[^'"]+)['"]""")
+                for (m in modrinthDepRx.findAll(updated)) {
+                    execution.match("fabric.b2612.dependency-coord", buildFile, 1).refuse(
+                        "[MISSING_TARGET_SDK] Opaque Modrinth Maven coordinate '${m.groupValues[1]}' pins a 26.1.2 artifact with no verified 1.21.1 coordinate in the SDK lock."
+                    )
                 }
             }
 

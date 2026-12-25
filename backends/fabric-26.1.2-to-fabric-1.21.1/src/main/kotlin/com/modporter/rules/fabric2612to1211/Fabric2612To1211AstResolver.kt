@@ -475,12 +475,12 @@ internal class Fabric2612To1211AstResolver(
             }
             is NameExpr -> {
                 findDeclaredVariableType(expr, expr.nameAsString)?.let { return it }
-                return resolveUnqualifiedType(expr.nameAsString, expr)
+                resolveUnqualifiedType(expr.nameAsString, expr)?.let { return it }
             }
             is FieldAccessExpr -> {
                 resolveStaticTypeExpr(expr)?.let { return it }
-                val scopeFqn = resolveExprType(expr.scope) ?: return null
-                lookupFieldType(scopeFqn, expr.nameAsString)?.let { return it }
+                val scopeFqn = resolveExprType(expr.scope)
+                if (scopeFqn != null) lookupFieldType(scopeFqn, expr.nameAsString)?.let { return it }
             }
             is MethodCallExpr -> {
                 val scopeOpt = expr.scope

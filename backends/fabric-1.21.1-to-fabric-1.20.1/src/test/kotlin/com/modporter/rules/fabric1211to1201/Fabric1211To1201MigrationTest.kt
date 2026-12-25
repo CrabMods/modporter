@@ -322,4 +322,57 @@ class Fabric1211To1201MigrationTest {
         val ktRes = Fabric1211To1201ValidationPass(ctx).apply(ktProj)
         assertTrue(ktRes.refusals.any { it.reason.contains("UNSUPPORTED_LOADER_API") && it.reason.contains("Kotlin") }, "${ktRes.refusals}")
     }
+
+    @Test
+    fun `parses Tiny v2 leading-tab Yarn 1_21_1 to 1_20_1 fields and methods accurately`() {
+        val jarsDir = tempDir.resolve("sdk-1211-1201/jars")
+        Files.createDirectories(jarsDir)
+        val dummySrc = jarsDir.resolve("minecraft-1.21.1-yarn.jar")
+        val dummyTgt = jarsDir.resolve("minecraft-1.20.1-yarn.jar")
+        val srcYarn = jarsDir.resolve("yarn-1.21.1+build.3-v2.jar")
+        val tgtYarn = jarsDir.resolve("yarn-1.20.1+build.10-v2.jar")
+        fun writeZip(p: Path, entries: Map<String, String>) {
+            java.util.zip.ZipOutputStream(Files.newOutputStream(p)).use { zos ->
+                for ((k, v) in entries) {
+                    zos.putNextEntry(java.util.zip.ZipEntry(k))
+                    zos.write(v.toByteArray())
+                    zos.closeEntry()
+                }
+            }
+        }
+        writeZip(dummySrc, emptyMap())
+        writeZip(dummyTgt, emptyMap())
+        writeZip(
+            srcYarn,
+            mapOf(
+                "mappings/mappings.tiny" to (
+                    "tiny\t2\t0\tintermediary\tnamed\n" +
+                        "c\tnet/minecraft/class_100\tnet/minecraft/NewName\n" +
+                        "\tf\tI\tfield_1\tnewField\n" +
+                        "\tm\t(I)V\tmethod_1\tnewMethod\n"
+                    )
+            ),
+        )
+        writeZip(
+            tgtYarn,
+            mapOf(
+                "mappings/mappings.tiny" to (
+                    "tiny\t2\t0\tintermediary\tnamed\n" +
+                        "c\tnet/minecraft/class_100\tnet/minecraft/OldName\n" +
+                        "\tf\tI\tfield_1\toldField\n" +
+                        "\tm\t(I)V\tmethod_1\toldMethod\n"
+                    )
+            ),
+        )
+        val table = Fabric1211To1201MappingTable.load(dummySrc, dummyTgt, listOf(srcYarn), listOf(tgtYarn))
+        assertEquals("net.minecraft.OldName", table.yarn1211To1201Class["net.minecraft.NewName"])
+        assertEquals(
+            Fabric1211To1201MappingTable.MemberLookup.Renamed("oldField"),
+            table.lookupField("net.minecraft.NewName", "newField"),
+        )
+        assertEquals(
+            Fabric1211To1201MappingTable.MemberLookup.Renamed("oldMethod"),
+            table.lookupMethod("net.minecraft.NewName", "newMethod", 1),
+        )
+    }
 }

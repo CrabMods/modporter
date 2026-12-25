@@ -171,16 +171,16 @@ internal class Fabric1211To1201MappingTable(
                             }
                         } else if (curInter.isNotEmpty() && line.startsWith("\tf\t")) {
                             val parts = line.split('\t')
-                            if (parts.size >= 4) {
-                                fields[curInter to parts[2]] = parts[3]
-                                fieldList.add(Triple(curInter, parts[2], parts[3]))
+                            if (parts.size >= 5) {
+                                fields[curInter to parts[3]] = parts[4]
+                                fieldList.add(Triple(curInter, parts[3], parts[4]))
                             }
                         } else if (curInter.isNotEmpty() && line.startsWith("\tm\t")) {
                             val parts = line.split('\t')
-                            if (parts.size >= 4) {
-                                val arity = countDescriptorParams(parts[1])
-                                methods[Triple(curInter, parts[2], arity)] = parts[3]
-                                methodList.add(Triple(curInter, parts[2], parts[3] to arity))
+                            if (parts.size >= 5) {
+                                val arity = countDescriptorParams(parts[2])
+                                methods[Triple(curInter, parts[3], arity)] = parts[4]
+                                methodList.add(Triple(curInter, parts[3], parts[4] to arity))
                             }
                         }
                     }
@@ -212,6 +212,15 @@ internal class Fabric1211To1201MappingTable(
 
         fun load(sdkPair: SdkPair?): Fabric1211To1201MappingTable {
             val pair = sdkPair ?: return EMPTY
+            return load(pair.source, pair.target, pair.sourceClasspath, pair.targetClasspath)
+        }
+
+        fun load(
+            source: Path,
+            target: Path,
+            sourceClasspath: List<Path>,
+            targetClasspath: List<Path>,
+        ): Fabric1211To1201MappingTable {
 
             val srcHierarchy = linkedMapOf<String, MutableSet<String>>()
             val srcFieldTypes = linkedMapOf<Pair<String, String>, String>()
@@ -219,20 +228,20 @@ internal class Fabric1211To1201MappingTable(
             val srcMethodRetConflicts = mutableSetOf<Pair<String, String>>()
             val srcMcClasses = linkedSetOf<String>()
 
-            indexBytecodeJar(pair.source, isPrimaryMc = true, srcHierarchy, srcFieldTypes, srcMethodRets, srcMethodRetConflicts, srcMcClasses)
-            for (cp in pair.sourceClasspath) {
+            indexBytecodeJar(source, isPrimaryMc = true, srcHierarchy, srcFieldTypes, srcMethodRets, srcMethodRetConflicts, srcMcClasses)
+            for (cp in sourceClasspath) {
                 indexBytecodeJar(cp, isPrimaryMc = false, srcHierarchy, srcFieldTypes, srcMethodRets, srcMethodRetConflicts, srcMcClasses)
             }
             srcMethodRetConflicts.forEach { srcMethodRets.remove(it) }
 
             val tgtClasses = linkedSetOf<String>()
-            collectJarClassNames(pair.target, tgtClasses)
-            for (cp in pair.targetClasspath) {
+            collectJarClassNames(target, tgtClasses)
+            for (cp in targetClasspath) {
                 collectJarClassNames(cp, tgtClasses)
             }
 
-            val srcYarnJar = pair.sourceClasspath.firstOrNull { it.fileName.toString().startsWith("yarn-1.21.1") }
-            val tgtYarnJar = pair.targetClasspath.firstOrNull { it.fileName.toString().startsWith("yarn-1.20.1") }
+            val srcYarnJar = sourceClasspath.firstOrNull { it.fileName.toString().startsWith("yarn-1.21.1") }
+            val tgtYarnJar = targetClasspath.firstOrNull { it.fileName.toString().startsWith("yarn-1.20.1") }
             val srcTiny = srcYarnJar?.let { parseTinyYarn(it) }
             val tgtTiny = tgtYarnJar?.let { parseTinyYarn(it) }
             if (srcTiny == null || tgtTiny == null) {

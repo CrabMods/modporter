@@ -36,6 +36,7 @@ internal class Fabric2612To1211ValidationPass(
         "net.minecraft.world.item.component.Consumable",
         "net.minecraft.world.item.component.TooltipDisplay",
         "net.fabricmc.fabric.api.client.rendering.v1.SpriteSourceRegistry",
+        "net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper",
         "me.shedaniel.autoconfig.AutoConfigClient",
     )
 

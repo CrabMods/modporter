@@ -102,6 +102,7 @@ internal class Fabric2612To1211ApiAndYarnPass(
         "net.minecraft.client.renderer.texture.SpriteContents" to "net.minecraft.client.texture.SpriteContents",
         "net.minecraft.client.renderer.texture.TextureManager" to "net.minecraft.client.texture.TextureManager",
         "net.minecraft.client.renderer.texture.atlas.SpriteSource" to "net.minecraft.client.texture.atlas.AtlasSource",
+        "net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper" to "net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper",
         "net.minecraft.client.renderer.texture.atlas.SpriteSourceType" to "net.minecraft.client.texture.atlas.AtlasSourceType",
         "com.mojang.blaze3d.platform.InputConstants" to "net.minecraft.client.util.InputUtil",
         "com.mojang.blaze3d.platform.Window" to "net.minecraft.client.util.Window",
@@ -213,6 +214,7 @@ internal class Fabric2612To1211ApiAndYarnPass(
             MethodRenameRule("openFile", "open", setOf("net.minecraft.util.Util.OS", "net.minecraft.util.Util\$OS"), setOf(1)),
             MethodRenameRule("nullToEmpty", "of", setOf("net.minecraft.network.chat.Component"), setOf(1)),
             MethodRenameRule("onResourceManagerReload", "reload", setOf("net.fabricmc.fabric.api.resource.SimpleSynchronousResourceReloadListener", "net.minecraft.server.packs.resources.ResourceManagerReloadListener"), setOf(1)),
+            MethodRenameRule("registerKeyMapping", "registerKeyBinding", setOf("net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper"), setOf(1)),
         )
     }
 
@@ -283,15 +285,22 @@ internal class Fabric2612To1211ApiAndYarnPass(
         return clean in alwaysUnsupported2612Types || alwaysUnsupported2612Prefixes.any { clean.startsWith(it) }
     }
 
+    private fun exprTextNoComments(expr: Expression): String {
+        val copy = expr.clone()
+        copy.removeComment()
+        copy.allContainedComments.forEach { it.remove() }
+        return copy.toString().trim()
+    }
+
     private fun isDefaultWhiteTint(expr: Expression): Boolean {
-        val s = expr.toString().trim().replace("_", "")
+        val s = exprTextNoComments(expr).replace("_", "")
         if (s == "-1" || s.equals("0xFFFFFFFF", ignoreCase = true)) return true
         if (s == "CommonColors.WHITE" || s == "net.minecraft.util.CommonColors.WHITE") return true
         // ARGB.white(1.0F) / ARGB.white(1f) / ARGB.white(1) is provably constant 0xFFFFFFFF
         if (expr is MethodCallExpr && expr.nameAsString == "white" && expr.arguments.size == 1) {
-            val sc = expr.scope.map { it.toString() }.orElse("")
+            val sc = expr.scope.map { exprTextNoComments(it) }.orElse("")
             if (sc == "ARGB" || sc == "net.minecraft.util.ARGB") {
-                val arg = expr.getArgument(0).toString().trim().lowercase()
+                val arg = exprTextNoComments(expr.getArgument(0)).lowercase()
                 if (arg in setOf("1", "1f", "1.0f", "1.0", "1d", "1.0d")) return true
             }
         }
@@ -356,6 +365,7 @@ internal class Fabric2612To1211ApiAndYarnPass(
             addAll(alwaysUnsupported2612Types)
             addAll(conditionallyReversible2612Types)
             addAll(table.sourceMinecraftClasses)
+            add("net.minecraft.client.KeyMapping.Category")
             add("net.minecraft.client.renderer.RenderPipelines")
             add("net.minecraft.world.item.component.TooltipDisplay")
             add("net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry")
@@ -599,8 +609,8 @@ internal class Fabric2612To1211ApiAndYarnPass(
                 val stackExpr = inner.scope.orElse(null) ?: continue
                 val stackType = r.resolveExprType(stackExpr) ?: continue
                 if (!r.isSubtypeOrEqual(stackType, setOf("net.minecraft.world.item.ItemStack", "net.minecraft.core.component.DataComponentHolder"))) continue
-                val arg0 = inner.getArgument(0).toString()
-                val arg1 = inner.getArgument(1).toString()
+                val arg0 = exprTextNoComments(inner.getArgument(0))
+                val arg1 = exprTextNoComments(inner.getArgument(1))
                 val isTooltipDisplayKey = arg0 == "DataComponents.TOOLTIP_DISPLAY" || arg0 == "net.minecraft.core.component.DataComponents.TOOLTIP_DISPLAY"
                 val isDefaultVal = arg1 == "TooltipDisplay.DEFAULT" || arg1 == "net.minecraft.world.item.component.TooltipDisplay.DEFAULT"
                 if (isTooltipDisplayKey && isDefaultVal) {
@@ -622,7 +632,7 @@ internal class Fabric2612To1211ApiAndYarnPass(
             for (mc in reversibleTooltipCalls) {
                 val inner = mc.scope.get() as MethodCallExpr
                 val stackExpr = inner.scope.get().clone()
-                val arg0Str = inner.getArgument(0).toString()
+                val arg0Str = exprTextNoComments(inner.getArgument(0))
                 val dcRef = if (arg0Str.startsWith("net.minecraft.")) "net.minecraft.component.DataComponentTypes" else "DataComponentTypes"
                 mc.replace(MethodCallExpr(stackExpr, "contains", NodeList<Expression>(FieldAccessExpr(r.buildQualifiedExpr(dcRef), "HIDE_TOOLTIP"))))
                 hitRules.add("fabric.b2612.tooltip-display-hide-tooltip")
@@ -660,7 +670,7 @@ internal class Fabric2612To1211ApiAndYarnPass(
                                     refuse(
                                         "fabric.b2612.refuse-unsupported-2612-feature",
                                         mc.begin.map { it.line }.orElse(1),
-                                        "[NON_LOSSLESS_FEATURE] GuiGraphicsExtractor.blit with non-default tint argument '${args[10]}' cannot be losslessly reversed to 1.21.1 DrawContext.drawTexture without altering render state.",
+                                        "[NON_LOSSLESS_FEATURE] GuiGraphicsExtractor.blit with non-default tint argument '${exprTextNoComments(args[10])}' cannot be losslessly reversed to 1.21.1 DrawContext.drawTexture without altering render state.",
                                     )
                                 }
                             }
@@ -685,7 +695,7 @@ internal class Fabric2612To1211ApiAndYarnPass(
                                 refuse(
                                     "fabric.b2612.refuse-unsupported-2612-feature",
                                     mc.begin.map { it.line }.orElse(1),
-                                    "[NON_LOSSLESS_FEATURE] GuiGraphicsExtractor.blitSprite with non-default tint argument '${args[6]}' cannot be losslessly reversed to 1.21.1.",
+                                    "[NON_LOSSLESS_FEATURE] GuiGraphicsExtractor.blitSprite with non-default tint argument '${exprTextNoComments(args[6])}' cannot be losslessly reversed to 1.21.1.",
                                 )
                             }
                         }
@@ -787,7 +797,7 @@ internal class Fabric2612To1211ApiAndYarnPass(
                 if (thenCall.nameAsString != "get" || thenCall.arguments.size != 1) continue
                 val grCall = thenCall.scope.orElse(null) as? MethodCallExpr ?: continue
                 if (grCall.nameAsString != "getGameRules" || grCall.arguments.isNotEmpty()) continue
-                if (ce.elseExpr.toString() != "true") continue
+                if (exprTextNoComments(ce.elseExpr) != "true") continue
                 val levelExpr = cond.expression.clone()
                 val argExpr = thenCall.getArgument(0).clone()
                 val unwrapped = MethodCallExpr(MethodCallExpr(levelExpr, "getGameRules"), "getBoolean", NodeList<Expression>(argExpr))
@@ -809,6 +819,77 @@ internal class Fabric2612To1211ApiAndYarnPass(
                         ensureImport(cu, "me.shedaniel.autoconfig.AutoConfig")
                     }
                     hitRules.add("fabric.b2612.cloth-autoconfig")
+                }
+            }
+
+            // 6. Reversible MC 26.1.2 KeyMapping.Category -> 1.21.1 String key category
+            val keyCatFqns = setOf("net.minecraft.client.KeyMapping.Category")
+            val builtinKeyCategories = mapOf(
+                "MOVEMENT" to "MOVEMENT_CATEGORY",
+                "MISC" to "MISC_CATEGORY",
+                "MULTIPLAYER" to "MULTIPLAYER_CATEGORY",
+                "GAMEPLAY" to "GAMEPLAY_CATEGORY",
+                "INVENTORY" to "INVENTORY_CATEGORY",
+                "CREATIVE" to "CREATIVE_CATEGORY",
+                "SPECTATOR" to "SPECTATOR_CATEGORY",
+            )
+            var rewroteKeyCat = false
+            var failedKeyCat = false
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                if (mc.nameAsString != "register" || mc.arguments.size != 1) continue
+                val sc = mc.scope.orElse(null) ?: continue
+                if (r.resolveStaticTypeExpr(sc)?.replace('$', '.') !in keyCatFqns) continue
+                val arg = mc.getArgument(0)
+                val catKey = extractConstantIdentifierKey(arg, r)
+                if (catKey != null) {
+                    mc.replace(StringLiteralExpr("key.category.$catKey"))
+                    rewroteKeyCat = true
+                    hitRules.add("fabric.b2612.official-to-yarn-member")
+                } else {
+                    failedKeyCat = true
+                    refuse(
+                        "fabric.b2612.refuse-unsupported-2612-feature",
+                        mc.begin.map { it.line }.orElse(1),
+                        "[NON_LOSSLESS_FEATURE] Non-constant KeyMapping.Category.register(${exprTextNoComments(arg)}) cannot be losslessly converted to a 1.21.1 String category.",
+                    )
+                }
+            }
+            for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+                if (r.resolveStaticTypeExpr(fa.scope)?.replace('$', '.') !in keyCatFqns) continue
+                val mappedField = builtinKeyCategories[fa.nameAsString]
+                if (mappedField != null) {
+                    val kbScope = if (fa.scope is FieldAccessExpr && (fa.scope as FieldAccessExpr).scope is FieldAccessExpr) {
+                        r.buildQualifiedExpr("net.minecraft.client.option.KeyBinding")
+                    } else {
+                        NameExpr("KeyBinding")
+                    }
+                    fa.replace(FieldAccessExpr(kbScope, mappedField))
+                    rewroteKeyCat = true
+                    hitRules.add("fabric.b2612.official-to-yarn-member")
+                } else {
+                    failedKeyCat = true
+                    refuse(
+                        "fabric.b2612.refuse-unsupported-2612-feature",
+                        fa.begin.map { it.line }.orElse(1),
+                        "[NON_LOSSLESS_FEATURE] Unsupported KeyMapping.Category.${fa.nameAsString} has no 1.21.1 KeyBinding category constant.",
+                    )
+                }
+            }
+            if (rewroteKeyCat && !failedKeyCat) {
+                for (t in cu.findAll(ClassOrInterfaceType::class.java).toList()) {
+                    if (r.resolveTypeFqn(t)?.replace('$', '.') in keyCatFqns) {
+                        t.replace(ClassOrInterfaceType(null, "String"))
+                    }
+                }
+            } else {
+                for (t in cu.findAll(ClassOrInterfaceType::class.java)) {
+                    if (r.resolveTypeFqn(t)?.replace('$', '.') in keyCatFqns) {
+                        refuse(
+                            "fabric.b2612.refuse-unsupported-2612-feature",
+                            t.begin.map { it.line }.orElse(1),
+                            "[MISSING_TARGET_SDK] 26.1.2 type 'net.minecraft.client.KeyMapping.Category' does not exist in Fabric 1.21.1.",
+                        )
+                    }
                 }
             }
 
@@ -925,13 +1006,23 @@ internal class Fabric2612To1211ApiAndYarnPass(
                     for (lit in ann.findAll(StringLiteralExpr::class.java)) {
                         var v = lit.value
                         val origV = v
-                        // 1. Exact descriptor lookup in SDK table BEFORE remapping descriptor types
+                        // 1. Exact descriptor lookup in SDK table BEFORE remapping descriptor types (walks hierarchy!)
                         val parenIdx = v.indexOf('(')
-                        if (parenIdx > 0 && table.mojMethodExactDesc.isNotEmpty()) {
+                        val semiIdx = v.indexOf(';')
+                        if (v.startsWith("L") && semiIdx > 1 && parenIdx > semiIdx && table.mojMethodExactDesc.isNotEmpty()) {
+                            // Qualified Mixin target: Lnet/minecraft/...;methodName(desc)ret
+                            val ownerDot = v.substring(1, semiIdx).replace('/', '.').replace('$', '.')
+                            val mName = v.substring(semiIdx + 1, parenIdx)
+                            val mDesc = v.substring(parenIdx)
+                            val exactYarn = table.lookupExactMethod(ownerDot, mName, mDesc, Fabric2612To1211AstResolver.OFFICIAL_HIERARCHY)
+                            if (exactYarn != null) {
+                                v = v.substring(0, semiIdx + 1) + exactYarn + mDesc
+                            }
+                        } else if (parenIdx > 0 && table.mojMethodExactDesc.isNotEmpty()) {
                             val mName = v.substring(0, parenIdx)
                             val mDesc = v.substring(parenIdx)
                             for (tgt in mixinTargets) {
-                                val exactYarn = table.mojMethodExactDesc[Triple(tgt.replace('$', '.'), mName, mDesc)]
+                                val exactYarn = table.lookupExactMethod(tgt, mName, mDesc, Fabric2612To1211AstResolver.OFFICIAL_HIERARCHY)
                                 if (exactYarn != null) {
                                     v = exactYarn + mDesc
                                     break
@@ -948,18 +1039,12 @@ internal class Fabric2612To1211ApiAndYarnPass(
                                 }
                             }
                         }
-                        // 3. Bare method name lookup via SDK table if unambiguous across all arities for target class
+                        // 3. Bare method name lookup via SDK table walking superclass hierarchy if unambiguous
                         if (v == origV && parenIdx < 0 && !v.contains('/') && !v.contains(':') && !v.contains('<') && table.mojToYarnMethod.isNotEmpty()) {
                             for (tgt in mixinTargets) {
-                                val tgtDot = tgt.replace('$', '.')
-                                val candidates = table.mojToYarnMethod.entries
-                                    .filter { it.key.first == tgtDot && it.key.second == v }
-                                    .map { it.value }
-                                    .toSet()
-                                val hasUnchanged = table.unchangedMethods.any { it.first == tgtDot && it.second == v }
-                                val hasAmbig = table.ambiguousMethods.any { it.first == tgtDot && it.second == v }
-                                if (candidates.size == 1 && !hasUnchanged && !hasAmbig) {
-                                    v = candidates.single()
+                                val uniqueYarn = table.lookupBareUniqueMethod(tgt, v, Fabric2612To1211AstResolver.OFFICIAL_HIERARCHY)
+                                if (uniqueYarn != null) {
+                                    v = uniqueYarn
                                     break
                                 }
                             }
@@ -1099,6 +1184,30 @@ internal class Fabric2612To1211ApiAndYarnPass(
             }
         }
         return execution.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+    }
+
+    private fun extractConstantIdentifierKey(expr: Expression, r: Fabric2612To1211AstResolver): String? {
+        val mc = expr as? MethodCallExpr ?: return null
+        val scopeFqn = mc.scope.map { r.resolveStaticTypeExpr(it)?.replace('$', '.') }.orElse(null)
+        if (scopeFqn != "net.minecraft.resources.Identifier" && scopeFqn != "net.minecraft.resources.ResourceLocation" && scopeFqn != "net.minecraft.util.Identifier") {
+            return null
+        }
+        return when {
+            (mc.nameAsString == "fromNamespaceAndPath" || mc.nameAsString == "of") && mc.arguments.size == 2 -> {
+                val ns = (mc.getArgument(0) as? StringLiteralExpr)?.value ?: return null
+                val path = (mc.getArgument(1) as? StringLiteralExpr)?.value ?: return null
+                "$ns.$path"
+            }
+            (mc.nameAsString == "parse" || mc.nameAsString == "of") && mc.arguments.size == 1 -> {
+                val raw = (mc.getArgument(0) as? StringLiteralExpr)?.value ?: return null
+                if (':' in raw) raw.replace(':', '.') else "minecraft.$raw"
+            }
+            mc.nameAsString == "withDefaultNamespace" && mc.arguments.size == 1 -> {
+                val path = (mc.getArgument(0) as? StringLiteralExpr)?.value ?: return null
+                "minecraft.$path"
+            }
+            else -> null
+        }
     }
 
     private fun directSuperTypes(td: TypeDeclaration<*>, r: Fabric2612To1211AstResolver): List<String> {

@@ -540,6 +540,7 @@ class Fabric2612To1211MigrationTest {
                 public void draw(GuiGraphicsExtractor g, Identifier id) {
                     g.text(null, "hi", 1, 2, 0xFFFFFF, false);
                     g.blit(RenderPipelines.GUI_TEXTURED, id, 0, 0, 0.0f, 0.0f, 9, 9, 256, 256, ARGB.white(1.0F));
+                    g.blit(RenderPipelines.GUI_TEXTURED, id, 1, 2, 0.0f, 0.0f, 9, 9, 256, 256, /* Opaque white tint */ 0xFFFFFFFF);
                 }
             }
             """.trimIndent()
@@ -552,6 +553,7 @@ class Fabric2612To1211MigrationTest {
         val hud = clientJava.readText()
         assertTrue(hud.contains("g.drawText(null, \"hi\", 1, 2, 0xFFFFFF, false);"), hud)
         assertTrue(hud.contains("g.drawTexture(id, 0, 0, 0, 0.0f, 0.0f, 9, 9, 256, 256);"), hud)
+        assertTrue(hud.contains("g.drawTexture(id, 1, 2, 0, 0.0f, 0.0f, 9, 9, 256, 256);"), hud)
 
         // Custom-mapped 26.1.2 (e.g. modern-yarn) MUST be refused fail-closed
         val customMapProj = tempDir.resolve("custom-mapped-2612")
@@ -578,5 +580,97 @@ class Fabric2612To1211MigrationTest {
         ktFile.writeText("package com.synth.demo\nclass DemoKtMod\n")
         val ktRes = Fabric2612To1211ValidationPass(ctx).apply(ktProj)
         assertTrue(ktRes.refusals.any { it.reason.contains("UNSUPPORTED_LOADER_API") && it.reason.contains("Kotlin") }, "${ktRes.refusals}")
+    }
+
+    @Test
+    fun `parses Tiny v2 leading-tab fields and methods and rewrites KeyMappingHelper and KeyMapping Category`() {
+        // 1. Verify Tiny v2 leading-tab (\tf\t and \tm\t) parsing joins ProGuard + Intermediary + Yarn accurately
+        val jarsDir = tempDir.resolve("sdk-test/jars")
+        Files.createDirectories(jarsDir)
+        val dummySrc = jarsDir.resolve("minecraft-26.1.2.jar")
+        val dummyTgt = jarsDir.resolve("minecraft-1.21.1-yarn.jar")
+        val interJar = jarsDir.resolve("intermediary-1.21.1-v2.jar")
+        val yarnJar = jarsDir.resolve("yarn-1.21.1+build.3-v2.jar")
+        val mojTxt = jarsDir.resolve("mojang-client-mappings-1.21.1.txt")
+        fun writeZip(p: Path, entries: Map<String, String>) {
+            java.util.zip.ZipOutputStream(Files.newOutputStream(p)).use { zos ->
+                for ((k, v) in entries) {
+                    zos.putNextEntry(java.util.zip.ZipEntry(k))
+                    zos.write(v.toByteArray())
+                    zos.closeEntry()
+                }
+            }
+        }
+        writeZip(dummySrc, emptyMap())
+        writeZip(dummyTgt, emptyMap())
+        writeZip(
+            interJar,
+            mapOf(
+                "mappings/mappings.tiny" to (
+                    "tiny\t2\t0\tofficial\tintermediary\n" +
+                        "c\tfgm\tnet/minecraft/class_304\n" +
+                        "\tf\tZ\tp\tfield_1653\n" +
+                        "\tm\t()Z\tg\tmethod_1436\n"
+                    )
+            ),
+        )
+        writeZip(
+            yarnJar,
+            mapOf(
+                "mappings/mappings.tiny" to (
+                    "tiny\t2\t0\tintermediary\tnamed\n" +
+                        "c\tnet/minecraft/class_304\tnet/minecraft/client/option/KeyBinding\n" +
+                        "\tf\tZ\tfield_1653\tpressed\n" +
+                        "\tm\t()Z\tmethod_1436\twasPressed\n"
+                    )
+            ),
+        )
+        mojTxt.writeText(
+            "net.minecraft.client.KeyMapping -> fgm:\n" +
+                "    boolean isDown -> p\n" +
+                "    113:117:boolean consumeClick() -> g\n"
+        )
+        val table = Fabric2612To1211MappingTable.load(dummySrc, dummyTgt, emptyList(), listOf(interJar, yarnJar))
+        assertEquals("net.minecraft.client.option.KeyBinding", table.mojToYarnClass["net.minecraft.client.KeyMapping"])
+        assertEquals(
+            Fabric2612To1211MappingTable.MemberLookup.Renamed("wasPressed"),
+            table.lookupMethod("net.minecraft.client.KeyMapping", "consumeClick", 0),
+        )
+        assertEquals(
+            Fabric2612To1211MappingTable.MemberLookup.Renamed("pressed"),
+            table.lookupField("net.minecraft.client.KeyMapping", "isDown"),
+        )
+        assertEquals("wasPressed", table.lookupExactMethod("net.minecraft.client.KeyMapping", "consumeClick", "()Z"))
+        assertEquals("wasPressed", table.lookupBareUniqueMethod("net.minecraft.client.KeyMapping", "consumeClick"))
+
+        // 2. Verify KeyMappingHelper + KeyMapping.Category backport
+        val kbProj = tempDir.resolve("keybinds-2612")
+        writeProject(
+            kbProj,
+            mapOf(
+                "com/synth/demo/MyKeys.java" to """
+                    package com.synth.demo;
+                    import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
+                    import net.minecraft.client.KeyMapping;
+                    import net.minecraft.resources.Identifier;
+                    public class MyKeys {
+                        public static KeyMapping openKey;
+                        public static void init() {
+                            KeyMapping.Category cat = KeyMapping.Category.register(Identifier.fromNamespaceAndPath("demo", "main"));
+                            openKey = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.demo.open", 79, cat));
+                            while (openKey.consumeClick()) {}
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val sdkCtx = Fabric2612To1211SdkContext(null, table)
+        val apiRes = Fabric2612To1211ApiAndYarnPass(sdkCtx).apply(kbProj)
+        assertEquals(0, apiRes.errorCount, "Unexpected refusals: ${apiRes.refusals}")
+        val out = kbProj.resolve("src/main/java/com/synth/demo/MyKeys.java").readText()
+        assertTrue(out.contains("import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;"), out)
+        assertTrue(out.contains("String cat = \"key.category.demo.main\";"), out)
+        assertTrue(out.contains("KeyBindingHelper.registerKeyBinding(new KeyBinding("), out)
+        assertTrue(out.contains("while (openKey.wasPressed())"), out)
     }
 }
