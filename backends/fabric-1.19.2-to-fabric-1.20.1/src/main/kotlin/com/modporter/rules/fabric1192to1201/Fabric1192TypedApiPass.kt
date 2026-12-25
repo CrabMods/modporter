@@ -77,6 +77,7 @@ internal class Fabric1192TypedApiPass(
         "fabric1192.worldgen-structure",
         "fabric1192.loot-context",
         "fabric1192.mixin-accessor-rename",
+        "fabric1192.mixin-inject-signature",
         "fabric1192.mixin-lvt-align",
         "fabric1192.damage-source",
         "fabric1192.advancement-predicate",
@@ -159,6 +160,72 @@ internal class Fabric1192TypedApiPass(
 
         private const val LOGIN_ACCESSOR_SIMPLE = "ModPorterLoginHandlerAccessor"
         private const val BIOME_BRIDGE_SIMPLE = "ModPorterBiomeBridge"
+
+        /**
+         * Parses the parameter JVM descriptors from a method descriptor such as `(Lfoo/Bar;[ID)Z`.
+         */
+        internal fun parseMethodParamDescriptors(methodDesc: String): List<String>? {
+            if (!methodDesc.startsWith("(")) return null
+            val end = methodDesc.indexOf(')')
+            if (end < 0) return null
+            val out = mutableListOf<String>()
+            var i = 1
+            while (i < end) {
+                val start = i
+                while (i < end && methodDesc[i] == '[') i++
+                if (i >= end) return null
+                when (methodDesc[i]) {
+                    'Z', 'B', 'C', 'S', 'I', 'J', 'F', 'D' -> {
+                        i++
+                        out.add(methodDesc.substring(start, i))
+                    }
+                    'L' -> {
+                        val semi = methodDesc.indexOf(';', i)
+                        if (semi < 0 || semi >= end) return null
+                        i = semi + 1
+                        out.add(methodDesc.substring(start, i))
+                    }
+                    else -> return null
+                }
+            }
+            return out
+        }
+
+        /**
+         * Verifies whether a 1.19.2 Mixin `@Inject` target parameter list aligns with a 1.20.1 target
+         * method's full parameter descriptor list. Allows ONLY an exact match or a single unique
+         * monotonic insertion gap preserving every existing parameter type and order; otherwise returns
+         * [LvtAlignment.Incompatible] for explicit refusal.
+         */
+        internal fun alignFullParamList(expected: List<String>, targetParams: List<String>): LvtAlignment {
+            if (expected == targetParams) return LvtAlignment.ExactMatch
+            if (expected.size >= targetParams.size) {
+                return LvtAlignment.Incompatible(
+                    "Mixin @Inject target parameter drift is non-lossless: expected=$expected vs target=$targetParams"
+                )
+            }
+            val delta = targetParams.size - expected.size
+            val matches = mutableListOf<Int>()
+            for (k in 0..expected.size) {
+                if (expected.subList(0, k) == targetParams.subList(0, k) &&
+                    expected.subList(k, expected.size) == targetParams.subList(k + delta, targetParams.size)
+                ) {
+                    matches.add(k)
+                }
+            }
+            return when (matches.size) {
+                1 -> {
+                    val k = matches.single()
+                    LvtAlignment.Insert(k, targetParams.subList(k, k + delta))
+                }
+                0 -> LvtAlignment.Incompatible(
+                    "Mixin @Inject target parameters cannot be losslessly aligned with 1.20.1 signature: expected=$expected vs target=$targetParams"
+                )
+                else -> LvtAlignment.Incompatible(
+                    "Ambiguous Mixin @Inject parameter insertion positions ($matches): expected=$expected vs target=$targetParams"
+                )
+            }
+        }
 
         /**
          * Verifies whether a 1.19.2 Mixin `LocalCapture` expected local descriptor list aligns with
@@ -1606,10 +1673,11 @@ internal class Fabric1192TypedApiPass(
                 }
             }
 
-            // 5b. Rule: fabric1192.mixin-lvt-align
-            //     Verify & uniquely align @Inject(..., locals = LocalCapture.CAPTURE_*) LVT against target 1.20.1 SDK bytecode
+            // 5b. Rule: fabric1192.mixin-inject-signature + fabric1192.mixin-lvt-align
+            //     Verify & uniquely align @Inject target parameter signatures and LocalCapture LVT against target 1.20.1 SDK bytecode
             if (targetIndex != null) {
-                alignMixinLocalCapturesInCu(cu, file, resolver, targetIndex, importsToAdd, refusals, ::mark)
+                alignMixinInjectSignaturesInCu(cu, file, resolver, sdk.sourceIndex, targetIndex, classRenames, importsToAdd, refusals, ::mark)
+                alignMixinLocalCapturesInCu(cu, file, resolver, targetIndex, classRenames, importsToAdd, refusals, ::mark)
             }
 
             for (imp in cu.imports.toList()) {
@@ -2051,11 +2119,13 @@ internal class Fabric1192TypedApiPass(
         return (mObj["package"] as? JsonPrimitive)?.content
     }
 
-    private fun alignMixinLocalCapturesInCu(
+    private fun alignMixinInjectSignaturesInCu(
         cu: CompilationUnit,
         file: Path,
         resolver: Fabric1192AstResolver,
+        sourceIndex: Fabric1192SdkContext.BytecodeIndex?,
         targetIndex: Fabric1192SdkContext.BytecodeIndex,
+        classRenames: Map<String, String>,
         importsToAdd: MutableSet<String>,
         refusals: MutableList<RuleRefusal>,
         mark: (String, Int, String, String, String) -> Unit,
@@ -2063,7 +2133,137 @@ internal class Fabric1192TypedApiPass(
         for (td in cu.findAll(com.github.javaparser.ast.body.TypeDeclaration::class.java)) {
             val targets = resolver.resolveMixinTargets(td)
             if (targets.size != 1) continue
-            val ownerFqn = targets.first()
+            val rawOwner = targets.first().replace('$', '.')
+            val ownerFqn = classRenames[rawOwner] ?: rawOwner
+            val sourceOwnerFqn = rawOwner
+            for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                val injectAnn = md.annotations.firstOrNull { it.nameAsString.substringAfterLast('.') == "Inject" } as? NormalAnnotationExpr
+                    ?: continue
+                val methodExpr = injectAnn.pairs.firstOrNull { it.nameAsString == "method" }?.value ?: continue
+                val methodLit = when (methodExpr) {
+                    is StringLiteralExpr -> methodExpr
+                    is ArrayInitializerExpr -> methodExpr.values.singleOrNull() as? StringLiteralExpr
+                    else -> null
+                } ?: continue
+                val rawMethod = methodLit.value
+                val methodName = rawMethod.substringBefore('(').substringAfterLast(';').substringAfterLast('.')
+                if (methodName.isEmpty()) continue
+                val explicitDesc = if ('(' in rawMethod) rawMethod.substring(rawMethod.indexOf('(')) else null
+
+                val ciIdx = md.parameters.indexOfFirst { p ->
+                    val fqn = resolver.resolveTypeFqn(p.type)?.replace('$', '.')
+                    fqn == "org.spongepowered.asm.mixin.injection.callback.CallbackInfo" ||
+                        fqn == "org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable" ||
+                        p.type.asString().startsWith("CallbackInfo")
+                }
+                if (ciIdx <= 0) continue
+
+                val handlerParams = md.parameters.subList(0, ciIdx)
+                val targetExpected = handlerParams.mapNotNull { p -> astTypeToJvmDescriptor(p.type, resolver, targetIndex, classRenames) }
+                if (targetExpected.size != handlerParams.size) continue
+
+                val targetSigs = if (methodName == "<init>") {
+                    targetIndex.getConstructorSignatures(ownerFqn)
+                } else {
+                    targetIndex.getMethodSignatures(ownerFqn, methodName)
+                }
+                if (targetSigs.isEmpty()) continue
+                val targetParamLists = targetSigs.mapNotNull { sig -> parseMethodParamDescriptors(sig)?.let { sig to it } }
+                if (targetParamLists.any { it.second == targetExpected }) continue
+
+                if (sourceIndex != null) {
+                    val sourceExpected = handlerParams.mapNotNull { p -> astTypeToJvmDescriptor(p.type, resolver, sourceIndex, emptyMap()) }
+                    val sourceSigs = if (methodName == "<init>") {
+                        sourceIndex.getConstructorSignatures(sourceOwnerFqn)
+                    } else {
+                        sourceIndex.getMethodSignatures(sourceOwnerFqn, methodName)
+                    }
+                    if (sourceExpected.size == handlerParams.size &&
+                        sourceSigs.isNotEmpty() &&
+                        sourceSigs.none { parseMethodParamDescriptors(it) == sourceExpected }
+                    ) {
+                        continue
+                    }
+                }
+
+                val insertMatches = targetParamLists.mapNotNull { (sig, tp) ->
+                    (alignFullParamList(targetExpected, tp) as? LvtAlignment.Insert)?.let { sig to it }
+                }
+                val line = md.begin.map { it.line }.orElse(1)
+                when {
+                    insertMatches.size == 1 -> {
+                        val (matchedSig, ins) = insertMatches.single()
+                        val resolvedTypes = ins.descriptors.map { desc ->
+                            jvmDescriptorToAstType(desc, md, resolver, importsToAdd)
+                        }
+                        if (resolvedTypes.any { it == null }) {
+                            refusals.add(
+                                RuleRefusal(
+                                    "fabric1192.mixin-inject-signature",
+                                    file,
+                                    line,
+                                    "[NON_LOSSLESS_FEATURE] Unable to synthesize parameter types ${ins.descriptors} for @Inject ${ownerFqn}.${methodName}"
+                                )
+                            )
+                            continue
+                        }
+                        val before = md.declarationAsString
+                        for ((offset, astType) in resolvedTypes.withIndex()) {
+                            val paramName = "modporter\$param${ins.insertAt + offset}"
+                            md.parameters.add(ins.insertAt + offset, Parameter(astType!!, paramName))
+                        }
+                        if (explicitDesc != null && explicitDesc != matchedSig) {
+                            val prefix = rawMethod.substring(0, rawMethod.indexOf('('))
+                            methodLit.setValue("$prefix$matchedSig")
+                        }
+                        mark(
+                            "fabric1192.mixin-inject-signature",
+                            line,
+                            "Align Mixin @Inject target parameters in ${md.nameAsString} with 1.20.1 ${ownerFqn}.${methodName} (${ins.descriptors.size} inserted)",
+                            before,
+                            md.declarationAsString,
+                        )
+                    }
+                    insertMatches.size > 1 -> {
+                        refusals.add(
+                            RuleRefusal(
+                                "fabric1192.mixin-inject-signature",
+                                file,
+                                line,
+                                "[AMBIGUOUS_TARGET] Multiple 1.20.1 overloads of ${ownerFqn}.${methodName} match @Inject parameter alignment: ${insertMatches.map { it.first }}"
+                            )
+                        )
+                    }
+                    else -> {
+                        refusals.add(
+                            RuleRefusal(
+                                "fabric1192.mixin-inject-signature",
+                                file,
+                                line,
+                                "[NON_LOSSLESS_FEATURE] Mixin @Inject ${md.nameAsString} parameters $targetExpected cannot be losslessly aligned with 1.20.1 ${ownerFqn}.${methodName} overloads $targetSigs"
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun alignMixinLocalCapturesInCu(
+        cu: CompilationUnit,
+        file: Path,
+        resolver: Fabric1192AstResolver,
+        targetIndex: Fabric1192SdkContext.BytecodeIndex,
+        classRenames: Map<String, String>,
+        importsToAdd: MutableSet<String>,
+        refusals: MutableList<RuleRefusal>,
+        mark: (String, Int, String, String, String) -> Unit,
+    ) {
+        for (td in cu.findAll(com.github.javaparser.ast.body.TypeDeclaration::class.java)) {
+            val targets = resolver.resolveMixinTargets(td)
+            if (targets.size != 1) continue
+            val rawOwner = targets.first().replace('$', '.')
+            val ownerFqn = classRenames[rawOwner] ?: rawOwner
             for (md in td.members.filterIsInstance<MethodDeclaration>()) {
                 val injectAnn = md.annotations.firstOrNull { it.nameAsString.substringAfterLast('.') == "Inject" } as? NormalAnnotationExpr
                     ?: continue
@@ -2100,7 +2300,7 @@ internal class Fabric1192TypedApiPass(
                 if (ciIdx < 0 || ciIdx + 1 >= md.parameters.size) continue
 
                 val capturedParams = md.parameters.subList(ciIdx + 1, md.parameters.size)
-                val expected = capturedParams.mapNotNull { p -> astTypeToJvmDescriptor(p.type, resolver, targetIndex) }
+                val expected = capturedParams.mapNotNull { p -> astTypeToJvmDescriptor(p.type, resolver, targetIndex, classRenames) }
                 if (expected.size != capturedParams.size) continue
                 when (val align = alignLocalCaptureLvt(expected, targetLvt)) {
                     is LvtAlignment.ExactMatch -> Unit
@@ -2139,6 +2339,7 @@ internal class Fabric1192TypedApiPass(
         type: com.github.javaparser.ast.type.Type,
         resolver: Fabric1192AstResolver,
         targetIndex: Fabric1192SdkContext.BytecodeIndex,
+        classRenames: Map<String, String> = emptyMap(),
     ): String? {
         if (type.isPrimitiveType) {
             return when (type.asPrimitiveType().type) {
@@ -2154,11 +2355,15 @@ internal class Fabric1192TypedApiPass(
             }
         }
         if (type.isArrayType) {
-            val comp = astTypeToJvmDescriptor(type.asArrayType().componentType, resolver, targetIndex) ?: return null
+            val comp = astTypeToJvmDescriptor(type.asArrayType().componentType, resolver, targetIndex, classRenames) ?: return null
             return "[$comp"
         }
         val fqn = resolver.resolveTypeFqn(type) ?: return null
-        val dot = fqn.replace('$', '.')
+        val rawDot = fqn.replace('$', '.')
+        val dot = classRenames[rawDot] ?: run {
+            val nested = classRenames.entries.firstOrNull { (oldOwner, _) -> rawDot.startsWith("$oldOwner.") }
+            if (nested != null) nested.value + rawDot.removePrefix(nested.key) else rawDot
+        }
         val internal = if (targetIndex.hasClass(dot)) {
             dot.replace('.', '/')
         } else {

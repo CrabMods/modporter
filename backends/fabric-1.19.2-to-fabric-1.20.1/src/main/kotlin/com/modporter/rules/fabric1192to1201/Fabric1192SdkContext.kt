@@ -132,6 +132,11 @@ internal class Fabric1192SdkContext(val sdkPair: SdkPair? = null) {
             return ct.declaredMethods.filter { it.name == methodName }.map { it.signature }
         }
 
+        fun getConstructorSignatures(ownerFqn: String): List<String> {
+            val ct = getClass(ownerFqn) ?: return emptyList()
+            return ct.declaredConstructors.map { it.signature }
+        }
+
         /**
          * Inspects target bytecode to return the ordered JVM descriptors of live local variables
          * (excluding `this` and method parameters) at the `ordinal`-th INVOKE matching `invokeTarget`

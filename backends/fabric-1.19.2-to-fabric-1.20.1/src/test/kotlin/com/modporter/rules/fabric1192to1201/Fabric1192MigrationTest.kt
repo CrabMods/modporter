@@ -1008,7 +1008,7 @@ class Fabric1192MigrationTest {
             ),
         )
         assertTrue(aligned is Fabric1192TypedApiPass.LvtAlignment.Insert, "Expected unique insertion alignment, got: $aligned")
-        assertEquals(2, (aligned as Fabric1192TypedApiPass.LvtAlignment.Insert).insertAt)
+        assertEquals(2, aligned.insertAt)
         assertEquals(5, aligned.descriptors.size)
 
         // Exact prefix match: no modification
@@ -1024,5 +1024,48 @@ class Fabric1192MigrationTest {
             targetLvt = listOf("Z", "D", "I", "D", "I"),
         )
         assertTrue(broken is Fabric1192TypedApiPass.LvtAlignment.Incompatible, "Expected incompatible refusal for ambiguous LVT, got: $broken")
+    }
+
+    @Test
+    fun `parses JVM method descriptors and aligns Mixin Inject parameter insertions while refusing drift`() {
+        val targetParams = Fabric1192TypedApiPass.parseMethodParamDescriptors(
+            "(Lnet/minecraft/registry/DynamicRegistryManager;Lnet/minecraft/recipe/Recipe;Lnet/minecraft/util/collection/DefaultedList;I)Z"
+        )
+        assertEquals(
+            listOf(
+                "Lnet/minecraft/registry/DynamicRegistryManager;",
+                "Lnet/minecraft/recipe/Recipe;",
+                "Lnet/minecraft/util/collection/DefaultedList;",
+                "I",
+            ),
+            targetParams,
+        )
+
+        // Positive: prepended DynamicRegistryManager parameter (AbstractFurnaceBlockEntity.craftRecipe)
+        val prepended = Fabric1192TypedApiPass.alignFullParamList(
+            expected = listOf("Lnet/minecraft/recipe/Recipe;", "Lnet/minecraft/util/collection/DefaultedList;", "I"),
+            targetParams = targetParams!!,
+        )
+        assertTrue(prepended is Fabric1192TypedApiPass.LvtAlignment.Insert, "Expected prepended DynamicRegistryManager insertion, got: $prepended")
+        assertEquals(0, prepended.insertAt)
+        assertEquals(listOf("Lnet/minecraft/registry/DynamicRegistryManager;"), prepended.descriptors)
+
+        // Exact match: no modification
+        val same = Fabric1192TypedApiPass.alignFullParamList(targetParams, targetParams)
+        assertTrue(same is Fabric1192TypedApiPass.LvtAlignment.ExactMatch)
+
+        // Negative: removed parameter must refuse
+        val removed = Fabric1192TypedApiPass.alignFullParamList(
+            expected = listOf("I", "Z"),
+            targetParams = listOf("I"),
+        )
+        assertTrue(removed is Fabric1192TypedApiPass.LvtAlignment.Incompatible)
+
+        // Negative: ambiguous duplicate parameter insertion must refuse
+        val ambiguous = Fabric1192TypedApiPass.alignFullParamList(
+            expected = listOf("I"),
+            targetParams = listOf("I", "I"),
+        )
+        assertTrue(ambiguous is Fabric1192TypedApiPass.LvtAlignment.Incompatible)
     }
 }
