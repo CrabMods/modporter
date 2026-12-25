@@ -402,6 +402,30 @@ class Neo262ScaffoldTest {
     }
 
     @Test
+    fun apiPassMigratesFullyQualifiedStaticFieldAndMethodScopesOnMovedClasses(@TempDir dir: Path) {
+        val pkg = dir.resolve("src/main/java/example").createDirectories()
+        val file = pkg.resolve("FqnScope.java")
+        file.writeText(
+            """
+            package example;
+            public class FqnScope {
+                public Object trigger() {
+                    return net.minecraft.advancements.CriteriaTriggers.SUMMONED_ENTITY;
+                }
+                public Object arg() {
+                    return net.minecraft.commands.arguments.ColorArgument.color();
+                }
+            }
+            """.trimIndent() + "\n"
+        )
+        val res = Neo262ApiPass(context()).apply(dir)
+        assertEquals(0, res.errorCount)
+        val out = file.readText()
+        assertTrue(out.contains("net.minecraft.advancements.triggers.CriteriaTriggers.SUMMONED_ENTITY"), out)
+        assertTrue(out.contains("net.minecraft.commands.arguments.TeamColorArgument.color()"), out)
+    }
+
+    @Test
     fun apiPassDoesNotRenameMobEffectMethodsOnUnrelatedClass(@TempDir dir: Path) {
         val pkg = dir.resolve("src/main/java/example").createDirectories()
         val file = pkg.resolve("UnrelatedEffect.java")

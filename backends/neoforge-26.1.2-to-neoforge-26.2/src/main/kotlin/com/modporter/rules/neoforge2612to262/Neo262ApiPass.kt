@@ -366,6 +366,20 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
             val scopeStr = fa.scope.toString()
             val fieldName = fa.nameAsString
 
+            // Fully-qualified static field access on a moved class (e.g. net.minecraft.advancements.CriteriaTriggers.SUMMONED_ENTITY)
+            val movedScope = typeRenamesByFqn[scopeStr]
+            if (movedScope != null) {
+                val targetScope = movedScope.to.replace('$', '.')
+                fa.setScope(parser.parseExpression<com.github.javaparser.ast.expr.Expression>(targetScope).result.get())
+                changed = true
+                changes += Change(
+                    file, fa.begin.map { it.line }.orElse(1),
+                    "Rename qualified type scope $scopeStr -> $targetScope",
+                    "$scopeStr.$fieldName", "$targetScope.$fieldName", Confidence.HIGH, RULE_TYPE_RENAME,
+                )
+                continue
+            }
+
             // VertexFormat.Mode -> PrimitiveTopology, VertexFormat.IndexType -> IndexType (expression scope)
             if (fieldName == "Mode" && ((scopeStr == "VertexFormat" && hasVertexFormatImport && "VertexFormat" !in locallyDeclared) || scopeStr == VERTEX_FORMAT_FQN)) {
                 val replacement = if (scopeStr == VERTEX_FORMAT_FQN) PRIMITIVE_TOPOLOGY_FQN else {
@@ -515,6 +529,21 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
             if (call.parentNode.isEmpty) continue
             val scope = call.scope.orElse(null) ?: continue
             val name = call.nameAsString
+
+            // Fully-qualified static call on a moved class (e.g. net.minecraft.commands.arguments.ColorArgument.color())
+            val scopeStr = scope.toString()
+            val movedCallScope = typeRenamesByFqn[scopeStr]
+            if (movedCallScope != null) {
+                val targetScope = movedCallScope.to.replace('$', '.')
+                call.setScope(parser.parseExpression<com.github.javaparser.ast.expr.Expression>(targetScope).result.get())
+                changed = true
+                changes += Change(
+                    file, call.begin.map { it.line }.orElse(1),
+                    "Rename qualified static call scope $scopeStr -> $targetScope",
+                    "$scopeStr.$name", "$targetScope.$name", Confidence.HIGH, RULE_TYPE_RENAME,
+                )
+                continue
+            }
 
             if ((name == "getCenter" || name == "getBottomCenter") && call.arguments.isEmpty() &&
                 isBlockPosReceiver(scope, call, fieldTypes, hasBlockPosImport, locallyDeclared)
