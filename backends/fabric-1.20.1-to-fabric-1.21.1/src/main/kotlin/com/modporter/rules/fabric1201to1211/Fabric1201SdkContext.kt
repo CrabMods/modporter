@@ -92,9 +92,35 @@ internal class Fabric1201SdkContext(val sdkPair: SdkPair? = null) {
             }
         }
 
-        fun hasClass(fqn: String): Boolean = fqn in loadedClassNames || runCatching { pool.getOrNull(fqn) != null }.getOrDefault(false)
+        private fun candidateJvmNames(fqn: String): List<String> {
+            val clean = fqn.trim()
+            if (clean.isEmpty()) return emptyList()
+            val out = linkedSetOf(clean)
+            if (!clean.contains('$') && clean.contains('.')) {
+                val parts = clean.split('.')
+                var idx = parts.size - 1
+                while (idx >= 1) {
+                    val outer = parts.subList(0, idx).joinToString(".")
+                    val inner = parts.subList(idx, parts.size).joinToString("$")
+                    out.add("$outer$$inner")
+                    idx--
+                }
+            }
+            return out.toList()
+        }
 
-        fun getClass(fqn: String): CtClass? = runCatching { pool.getOrNull(fqn) }.getOrNull()
+        fun hasClass(fqn: String): Boolean =
+            candidateJvmNames(fqn).any { name ->
+                name in loadedClassNames || runCatching { pool.getOrNull(name) != null }.getOrDefault(false)
+            }
+
+        fun getClass(fqn: String): CtClass? {
+            for (name in candidateJvmNames(fqn)) {
+                val ct = runCatching { pool.getOrNull(name) }.getOrNull()
+                if (ct != null) return ct
+            }
+            return null
+        }
 
         fun findMethods(ownerFqn: String, methodName: String): List<String> {
             val ct = getClass(ownerFqn) ?: return emptyList()

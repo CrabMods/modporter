@@ -4,3 +4,5 @@ net.minecraft.client.item.TooltipData	net.minecraft.item.tooltip.TooltipData
 net.minecraft.item.FoodComponent	net.minecraft.component.type.FoodComponent
 net.minecraft.block.enums.Instrument	net.minecraft.block.enums.NoteBlockInstrument
 net.minecraft.particle.DefaultParticleType	net.minecraft.particle.SimpleParticleType
+net.minecraft.client.util.Session	net.minecraft.client.session.Session
+net.minecraft.text.LiteralTextContent	net.minecraft.text.PlainTextContent.Literal

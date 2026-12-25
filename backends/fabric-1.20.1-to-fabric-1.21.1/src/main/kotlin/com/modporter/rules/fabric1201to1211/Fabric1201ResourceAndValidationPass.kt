@@ -53,10 +53,13 @@ internal class Fabric1201ResourceAndValidationPass(
 
     private val deleted1201Imports = listOf(
         "net.minecraft.network.packet.s2c.play.CustomPayloadS2CPacket",
+        "net.minecraft.network.packet.c2s.play.CustomPayloadC2SPacket",
         "net.minecraft.client.item.TooltipContext",
         "net.minecraft.client.item.TooltipData",
         "net.minecraft.block.enums.Instrument",
         "net.minecraft.particle.DefaultParticleType",
+        "net.minecraft.client.util.Session",
+        "net.minecraft.text.LiteralTextContent",
     )
 
     private val singularDataDirs = mapOf(

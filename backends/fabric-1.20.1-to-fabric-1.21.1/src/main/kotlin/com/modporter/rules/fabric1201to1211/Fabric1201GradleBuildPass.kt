@@ -243,15 +243,67 @@ internal class Fabric1201GradleBuildPass(
                 }
             }
 
-            // Java 17 -> 21 (Gradle 9 requires java.sourceCompatibility / java.targetCompatibility at top level,
-            // while indented assignments inside java { ... } keep their indentation without a double java. prefix)
+            // Java 17 -> 21: scope-aware rewrite for Gradle 9
+            // - Top-level: `java.sourceCompatibility = JavaVersion.VERSION_21`
+            // - Inside `java { ... }`: keep `sourceCompatibility = JavaVersion.VERSION_21`
+            // - Inside other blocks (e.g., legacy `jar { sourceCompatibility = ... }`): `project.java.sourceCompatibility = JavaVersion.VERSION_21`
+            run {
+                val lines = updated.split(Regex("""\r?\n""")).toMutableList()
+                var braceDepth = 0
+                var javaBlockDepth: Int? = null
+                val compatRx = Regex("""^([ \t]*)(?:project\.)?(?:java\.)?(sourceCompatibility|targetCompatibility)\s*=\s*JavaVersion\.VERSION_17\b(.*)$""")
+                var compatChanged = false
+                for (i in lines.indices) {
+                    val line = lines[i]
+                    val trimmed = line.trim()
+                    if (javaBlockDepth == null && Regex("""^java\s*\{""").containsMatchIn(trimmed)) {
+                        javaBlockDepth = braceDepth + 1
+                    }
+                    val m = compatRx.matchEntire(line)
+                    if (m != null) {
+                        val indent = m.groupValues[1]
+                        val prop = m.groupValues[2]
+                        val tail = m.groupValues[3]
+                        val replacement = when {
+                            javaBlockDepth != null && braceDepth >= javaBlockDepth -> "$indent$prop = JavaVersion.VERSION_$TARGET_JAVA$tail"
+                            braceDepth == 0 -> "${indent}java.$prop = JavaVersion.VERSION_$TARGET_JAVA$tail"
+                            else -> "${indent}project.java.$prop = JavaVersion.VERSION_$TARGET_JAVA$tail"
+                        }
+                        if (replacement != line) {
+                            lines[i] = replacement
+                            compatChanged = true
+                            changes.add(
+                                Change(
+                                    buildFile,
+                                    i + 1,
+                                    "Upgrade Java $prop to $TARGET_JAVA for Fabric 1.21.1 (Gradle 9 scope-safe)",
+                                    line.trim(),
+                                    replacement.trim(),
+                                    Confidence.HIGH,
+                                    "fabric.h1.java-release",
+                                )
+                            )
+                            accepted.add("fabric.h1.java-release")
+                        }
+                    }
+                    val stripped = line.replace(Regex("""//.*$"""), "")
+                    for (ch in stripped) {
+                        when (ch) {
+                            '{' -> braceDepth++
+                            '}' -> {
+                                braceDepth = (braceDepth - 1).coerceAtLeast(0)
+                                if (javaBlockDepth != null && braceDepth < javaBlockDepth) {
+                                    javaBlockDepth = null
+                                }
+                            }
+                        }
+                    }
+                }
+                if (compatChanged) {
+                    updated = lines.joinToString(nl)
+                }
+            }
             val javaUpdates = listOf(
-                Regex("""(?m)^sourceCompatibility\s*=\s*JavaVersion\.VERSION_17""") to { _: MatchResult -> "java.sourceCompatibility = JavaVersion.VERSION_$TARGET_JAVA" },
-                Regex("""(?m)^targetCompatibility\s*=\s*JavaVersion\.VERSION_17""") to { _: MatchResult -> "java.targetCompatibility = JavaVersion.VERSION_$TARGET_JAVA" },
-                Regex("""(?m)^([ \t]+)sourceCompatibility\s*=\s*JavaVersion\.VERSION_17""") to { m: MatchResult -> "${m.groupValues[1]}sourceCompatibility = JavaVersion.VERSION_$TARGET_JAVA" },
-                Regex("""(?m)^([ \t]+)targetCompatibility\s*=\s*JavaVersion\.VERSION_17""") to { m: MatchResult -> "${m.groupValues[1]}targetCompatibility = JavaVersion.VERSION_$TARGET_JAVA" },
-                Regex("""java\.sourceCompatibility\s*=\s*JavaVersion\.VERSION_17""") to { _: MatchResult -> "java.sourceCompatibility = JavaVersion.VERSION_$TARGET_JAVA" },
-                Regex("""java\.targetCompatibility\s*=\s*JavaVersion\.VERSION_17""") to { _: MatchResult -> "java.targetCompatibility = JavaVersion.VERSION_$TARGET_JAVA" },
                 Regex("""options\.release\s*=\s*17\b""") to { _: MatchResult -> "options.release = $TARGET_JAVA" },
                 Regex("""options\.release\.set\s*\(\s*17\s*\)""") to { _: MatchResult -> "options.release.set($TARGET_JAVA)" },
                 Regex("""JavaLanguageVersion\.of\s*\(\s*17\s*\)""") to { _: MatchResult -> "JavaLanguageVersion.of($TARGET_JAVA)" },

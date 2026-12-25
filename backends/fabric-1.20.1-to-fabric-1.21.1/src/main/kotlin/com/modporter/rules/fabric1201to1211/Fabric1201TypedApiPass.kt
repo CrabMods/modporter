@@ -68,7 +68,12 @@ internal class Fabric1201TypedApiPass(
         "fabric.h1.hud-atlas-bridge",
         "fabric.h1.screen-render-background",
         "fabric.h1.element-mouse-scrolled",
+        "fabric.h1.entity-teleport",
+        "fabric.h1.lootable-container-be",
+        "fabric.h1.block-on-use",
     )
+
+    private enum class PayloadKind { SINGLE_FLOAT, RAW_BUF }
 
     private data class PayloadChannel(
         val ownerFqn: String,
@@ -77,6 +82,9 @@ internal class Fabric1201TypedApiPass(
         val path: String,
         val recordSimpleName: String,
         val recordFqn: String,
+        val kind: PayloadKind = PayloadKind.SINGLE_FLOAT,
+        val s2c: Boolean = true,
+        val c2s: Boolean = false,
     )
 
     override fun isApplicable(projectDir: Path): Boolean = Fabric1201ProjectLayout.isFabricProject(projectDir)
@@ -124,13 +132,14 @@ internal class Fabric1201TypedApiPass(
         }
         val allTypes = Fabric1201AstResolver.collectProjectTypes(parsed)
 
-        // First scan project-wide CustomPayloadS2CPacket + ClientPlayNetworking float sync channels
-        val payloadDiscovery = discoverFloatPayloadChannels(parsed)
-        val payloadChannels = payloadDiscovery.channels
-        refusals.addAll(payloadDiscovery.refusals)
         val basePackage = discoverBasePackage(parsed)
         val mixinPackage = info.mixinDeclarations.firstOrNull { it.required }?.packageName
             ?: "$basePackage.mixin"
+
+        // First scan project-wide S2C/C2S CustomPayload channels (single-float & proven PacketByteBuf)
+        val payloadDiscovery = discoverPayloadChannels(parsed, allTypes, basePackage)
+        val payloadChannels = payloadDiscovery.channels
+        refusals.addAll(payloadDiscovery.refusals)
 
         var needsAtlasBridge = false
         var bridgeFqn: String? = null
@@ -202,15 +211,25 @@ internal class Fabric1201TypedApiPass(
 
         // Emit generated CustomPayload record classes + common ModInitializer if channels were found
         if (payloadChannels.isNotEmpty()) {
-            val netPkg = payloadChannels.first().recordFqn.substringBeforeLast('.')
+            val allSingleFloat = payloadChannels.all { it.kind == PayloadKind.SINGLE_FLOAT }
+            val netPkg = if (allSingleFloat) {
+                payloadChannels.first().recordFqn.substringBeforeLast('.')
+            } else {
+                "$basePackage.modporter_compat.net"
+            }
             val initSimple = "ModPorterPayloadInit"
             val initFqn = "$netPkg.$initSimple"
             for (ch in payloadChannels) {
+                val chPkg = ch.recordFqn.substringBeforeLast('.')
+                val src = when (ch.kind) {
+                    PayloadKind.SINGLE_FLOAT -> generateFloatPayloadRecord(chPkg, ch)
+                    PayloadKind.RAW_BUF -> generateRawBufPayloadRecord(chPkg, ch)
+                }
                 sdk.recordGeneratedJava(
                     root,
                     Fabric1201SdkContext.GeneratedJava(
                         relPath = ch.recordFqn.replace('.', '/') + ".java",
-                        source = generateFloatPayloadRecord(netPkg, ch),
+                        source = src,
                         description = "Generate type-safe CustomPayload record for ${ch.namespace}:${ch.path}",
                         ruleId = "fabric.h1.custom-payload",
                     )
@@ -221,7 +240,7 @@ internal class Fabric1201TypedApiPass(
                 Fabric1201SdkContext.GeneratedJava(
                     relPath = initFqn.replace('.', '/') + ".java",
                     source = generatePayloadInit(netPkg, initSimple, payloadChannels),
-                    description = "Generate common ModInitializer registering S2C CustomPayload codecs",
+                    description = "Generate common ModInitializer registering CustomPayload codecs",
                     ruleId = "fabric.h1.custom-payload",
                 )
             )
@@ -665,6 +684,154 @@ internal class Fabric1201TypedApiPass(
                 )
             }
 
+            // Rule: fabric.h1.entity-teleport
+            // Entity.teleport(double x, double y, double z) -> Entity.requestTeleport(double x, double y, double z)
+            val entityTargetOk = sdk.targetIndex?.hasMethod("net.minecraft.entity.Entity", "requestTeleport", "(DDD)V") ?: true
+            if (entityTargetOk) {
+                for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    if (mc.nameAsString != "teleport" || mc.arguments.size != 3) continue
+                    val scope = mc.scope.orElse(null)
+                    val isEntityReceiver = when (scope) {
+                        null, is ThisExpr, is SuperExpr -> {
+                            val td = mc.findAncestor(TypeDeclaration::class.java).orElse(null)
+                            if (td == null) false
+                            else {
+                                val candidates = buildSet {
+                                    add(resolver.typeDeclFqn(td))
+                                    addAll(resolver.resolveMixinTargets(td))
+                                }
+                                candidates.any { resolver.isSubtypeOrEqual(it, setOf("net.minecraft.entity.Entity")) }
+                            }
+                        }
+                        else -> {
+                            val fqn = resolver.resolveExprType(scope)?.replace('$', '.')
+                            fqn != null && resolver.isSubtypeOrEqual(fqn, setOf("net.minecraft.entity.Entity"))
+                        }
+                    }
+                    if (!isEntityReceiver) continue
+                    val before = mc.toString()
+                    mc.setName("requestTeleport")
+                    mark(
+                        "fabric.h1.entity-teleport",
+                        mc.begin.map { it.line }.orElse(1),
+                        "Replace removed Entity.teleport(double, double, double) with Entity.requestTeleport(double, double, double)",
+                        before,
+                        mc.toString(),
+                    )
+                }
+            }
+
+            // Rule: fabric.h1.lootable-container-be
+            // LootableContainerBlockEntity / LootableInventory:
+            //   checkLootInteraction(PlayerEntity) -> generateLoot(PlayerEntity)
+            //   getInvStackList() -> getHeldStacks()
+            //   setInvStackList(DefaultedList<ItemStack>) -> setHeldStacks(DefaultedList<ItemStack>)
+            val lootableOwners = setOf(
+                "net.minecraft.block.entity.LootableContainerBlockEntity",
+                "net.minecraft.block.entity.LockableContainerBlockEntity",
+                "net.minecraft.inventory.LootableInventory",
+            )
+            val heldStackOwners = setOf(
+                "net.minecraft.block.entity.LootableContainerBlockEntity",
+                "net.minecraft.block.entity.LockableContainerBlockEntity",
+            )
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                val targetName = when {
+                    mc.nameAsString == "checkLootInteraction" && mc.arguments.size == 1 -> "generateLoot"
+                    mc.nameAsString == "getInvStackList" && mc.arguments.isEmpty() -> "getHeldStacks"
+                    mc.nameAsString == "setInvStackList" && mc.arguments.size == 1 -> "setHeldStacks"
+                    else -> continue
+                }
+                val owners = if (targetName == "generateLoot") lootableOwners else heldStackOwners
+                val scope = mc.scope.orElse(null)
+                val isMatch = when (scope) {
+                    null, is ThisExpr, is SuperExpr -> {
+                        val td = mc.findAncestor(TypeDeclaration::class.java).orElse(null)
+                        if (td == null) false
+                        else {
+                            val candidates = buildSet {
+                                add(resolver.typeDeclFqn(td))
+                                addAll(resolver.resolveMixinTargets(td))
+                            }
+                            candidates.any { resolver.isSubtypeOrEqual(it, owners) }
+                        }
+                    }
+                    else -> {
+                        val fqn = resolver.resolveExprType(scope)?.replace('$', '.')
+                        fqn != null && resolver.isSubtypeOrEqual(fqn, owners)
+                    }
+                }
+                if (!isMatch) continue
+                val before = mc.toString()
+                mc.setName(targetName)
+                mark(
+                    "fabric.h1.lootable-container-be",
+                    mc.begin.map { it.line }.orElse(1),
+                    "Migrate LootableContainerBlockEntity method to 1.21.1 $targetName",
+                    before,
+                    mc.toString(),
+                )
+            }
+            for (method in cu.findAll(MethodDeclaration::class.java).toList()) {
+                val targetName = when {
+                    method.nameAsString == "getInvStackList" && method.parameters.isEmpty() -> "getHeldStacks"
+                    method.nameAsString == "setInvStackList" && method.parameters.size == 1 -> "setHeldStacks"
+                    else -> continue
+                }
+                val td = method.findAncestor(TypeDeclaration::class.java).orElse(null) ?: continue
+                if (!resolver.isSubtypeOrEqual(resolver.typeDeclFqn(td), heldStackOwners)) continue
+                val before = method.nameAsString
+                method.setName(targetName)
+                mark(
+                    "fabric.h1.lootable-container-be",
+                    method.begin.map { it.line }.orElse(1),
+                    "Rename LootableContainerBlockEntity override $before to $targetName",
+                    before,
+                    targetName,
+                )
+            }
+
+            // Rule: fabric.h1.block-on-use
+            // AbstractBlock.onUse(BlockState, World, BlockPos, PlayerEntity, Hand, BlockHitResult)
+            //   -> onUse(BlockState, World, BlockPos, PlayerEntity, BlockHitResult) when Hand param is unused (or only passed to super.onUse)
+            for (method in cu.findAll(MethodDeclaration::class.java).toList()) {
+                if (method.nameAsString != "onUse" || method.parameters.size != 6) continue
+                if (resolver.resolveTypeFqn(method.type)?.replace('$', '.') != "net.minecraft.util.ActionResult") continue
+                val pTypes = method.parameters.map { resolver.resolveTypeFqn(it.type)?.replace('$', '.') }
+                if (pTypes != listOf(
+                        "net.minecraft.block.BlockState",
+                        "net.minecraft.world.World",
+                        "net.minecraft.util.math.BlockPos",
+                        "net.minecraft.entity.player.PlayerEntity",
+                        "net.minecraft.util.Hand",
+                        "net.minecraft.util.hit.BlockHitResult",
+                    )
+                ) continue
+                val td = method.findAncestor(TypeDeclaration::class.java).orElse(null) ?: continue
+                if (!resolver.isSubtypeOrEqual(resolver.typeDeclFqn(td), setOf("net.minecraft.block.AbstractBlock"))) continue
+                val handName = method.parameters[4].nameAsString
+                val body = method.body.orElse(null)
+                val superOnUseCalls = body?.findAll(MethodCallExpr::class.java)
+                    ?.filter { it.nameAsString == "onUse" && it.arguments.size == 6 && it.scope.map { s -> s is SuperExpr }.orElse(false) }
+                    .orEmpty()
+                val superHandArgs = superOnUseCalls.map { it.getArgument(4) }.toSet()
+                val hasNonSuperHandUsage = body?.findAll(NameExpr::class.java)
+                    ?.any { ne -> ne.nameAsString == handName && ne !in superHandArgs } == true
+                if (hasNonSuperHandUsage) continue
+                val beforeSig = "onUse(BlockState, World, BlockPos, PlayerEntity, Hand, BlockHitResult)"
+                method.parameters.removeAt(4)
+                for (sc in superOnUseCalls) {
+                    sc.arguments.removeAt(4)
+                }
+                mark(
+                    "fabric.h1.block-on-use",
+                    method.begin.map { it.line }.orElse(1),
+                    "Remove unused Hand parameter from AbstractBlock.onUse override for 1.21.1",
+                    beforeSig,
+                    "onUse(BlockState, World, BlockPos, PlayerEntity, BlockHitResult)",
+                )
+            }
+
             // Rules: declarative 1-to-1 Yarn type renames (type-renames.tsv, verified against target SDK)
             val h1TypeRenames = Fabric1201TypeRenameTable.activeRenames(sdk)
             val importedTargets = mutableSetOf<String>()
@@ -691,14 +858,14 @@ internal class Fabric1201TypedApiPass(
                 mark(ruleId, line, "Migrate import $oldFqn to $newFqn", oldFqn, newFqn)
             }
 
-            // Rule: fabric.h1.custom-payload (rewrite server sender & client receiver)
+            // Rule: fabric.h1.custom-payload (rewrite S2C/C2S senders & receivers)
             if (payloadChannels.isNotEmpty()) {
-                val (matched, payRefusals) = rewritePayloadUsages(file, cu, payloadChannels, parser)
+                val (matched, payRefusals) = rewritePayloadUsages(file, cu, resolver, payloadChannels, parser)
                 refusals.addAll(payRefusals)
                 if (matched > 0) {
                     mark("fabric.h1.custom-payload", 1,
-                        "Migrate $matched CustomPayloadS2CPacket / ClientPlayNetworking usage(s) to type-safe CustomPayload",
-                        "CustomPayloadS2CPacket / Identifier receiver", "ServerPlayNetworking.send / CustomPayload receiver")
+                        "Migrate $matched CustomPayload / PlayNetworking usage(s) to 1.21.1 type-safe CustomPayload",
+                        "1.20.1 CustomPayload / Identifier PlayNetworking", "1.21.1 CustomPayload record / PlayNetworking")
                 }
             }
 
@@ -754,15 +921,42 @@ internal class Fabric1201TypedApiPass(
         return result
     }
 
+    private data class ConstIdDef(
+        val ownerFqn: String,
+        val ownerSimple: String,
+        val fieldName: String,
+        val namespace: String,
+        val path: String,
+    )
+
     private data class PayloadDiscovery(
         val channels: List<PayloadChannel>,
         val refusals: List<RuleRefusal>,
     )
 
-    private fun discoverFloatPayloadChannels(parsed: Map<Path, CompilationUnit>): PayloadDiscovery {
-        val channels = linkedMapOf<String, PayloadChannel>()
-        val refusals = mutableListOf<RuleRefusal>()
-        val idDefs = mutableMapOf<String, Pair<String, String>>() // OwnerSimple.FIELD -> (ns, path)
+    private fun collectConstantIdentifiers(parsed: Map<Path, CompilationUnit>): Map<String, ConstIdDef> {
+        val stringConsts = mutableMapOf<String, String>() // Cls.FIELD -> value, also per-file FIELD -> value
+        val stringConstsByFile = mutableMapOf<Path, MutableMap<String, String>>()
+        for ((file, cu) in parsed) {
+            val cls = typeNameOf(cu) ?: continue
+            val localMap = stringConstsByFile.computeIfAbsent(file) { mutableMapOf() }
+            for (fd in cu.findAll(FieldDeclaration::class.java)) {
+                if (!fd.isStatic) continue
+                for (v in fd.variables) {
+                    val lit = v.initializer.orElse(null) as? StringLiteralExpr ?: continue
+                    stringConsts["$cls.${v.nameAsString}"] = lit.asString()
+                    localMap[v.nameAsString] = lit.asString()
+                }
+            }
+        }
+        fun evalStringExpr(expr: Expression, file: Path): String? = when (expr) {
+            is StringLiteralExpr -> expr.asString()
+            is NameExpr -> stringConstsByFile[file]?.get(expr.nameAsString)
+            is FieldAccessExpr -> stringConsts["${expr.scope}.${expr.nameAsString}"]
+            else -> null
+        }
+
+        val defs = linkedMapOf<String, ConstIdDef>() // "OwnerSimple.FIELD" -> ConstIdDef
         for ((file, cu) in parsed) {
             val cls = typeNameOf(cu) ?: continue
             val pkg = cu.packageDeclaration.map { it.nameAsString }.orElse("")
@@ -770,45 +964,365 @@ internal class Fabric1201TypedApiPass(
             for (fd in cu.findAll(FieldDeclaration::class.java)) {
                 if (!fd.isStatic) continue
                 for (v in fd.variables) {
-                    val init = v.initializer.orElse(null)?.toString() ?: continue
-                    val m = Regex("""(?:new\s+)?Identifier(?:\.of)?\s*\(\s*"([^"]+)"\s*,\s*"([^"]+)"\s*\)""").find(init) ?: continue
-                    idDefs["$cls.${v.nameAsString}"] = m.groupValues[1] to m.groupValues[2]
+                    val init = v.initializer.orElse(null) ?: continue
+                    val pair: Pair<String, String>? = when (init) {
+                        is ObjectCreationExpr -> {
+                            val t = init.type.nameAsString
+                            if (t != "Identifier") null
+                            else when (init.arguments.size) {
+                                2 -> {
+                                    val ns = evalStringExpr(init.getArgument(0), file)
+                                    val p = evalStringExpr(init.getArgument(1), file)
+                                    if (ns != null && p != null) ns to p else null
+                                }
+                                1 -> {
+                                    val s = evalStringExpr(init.getArgument(0), file)
+                                    if (s == null) null
+                                    else if (':' in s) s.substringBefore(':') to s.substringAfter(':')
+                                    else "minecraft" to s
+                                }
+                                else -> null
+                            }
+                        }
+                        is MethodCallExpr -> {
+                            val sc = init.scope.orElse(null)?.toString()
+                            if (sc != "Identifier" && sc != "net.minecraft.util.Identifier") null
+                            else when {
+                                init.nameAsString == "of" && init.arguments.size == 2 -> {
+                                    val ns = evalStringExpr(init.getArgument(0), file)
+                                    val p = evalStringExpr(init.getArgument(1), file)
+                                    if (ns != null && p != null) ns to p else null
+                                }
+                                init.nameAsString == "of" && init.arguments.size == 1 -> {
+                                    val s = evalStringExpr(init.getArgument(0), file)
+                                    if (s == null) null
+                                    else if (':' in s) s.substringBefore(':') to s.substringAfter(':')
+                                    else "minecraft" to s
+                                }
+                                init.nameAsString == "ofVanilla" && init.arguments.size == 1 -> {
+                                    evalStringExpr(init.getArgument(0), file)?.let { "minecraft" to it }
+                                }
+                                else -> null
+                            }
+                        }
+                        else -> null
+                    }
+                    if (pair != null) {
+                        defs["$cls.${v.nameAsString}"] = ConstIdDef(fqn, cls, v.nameAsString, pair.first, pair.second)
+                    }
                 }
             }
-            // Verify single-float packet format before generating a float CustomPayload record
-            val sendsCustomPayload = cu.imports.any { it.nameAsString == "net.minecraft.network.packet.s2c.play.CustomPayloadS2CPacket" }
-            if (sendsCustomPayload) {
-                val packetOps = cu.findAll(ObjectCreationExpr::class.java)
-                    .filter { it.typeAsString == "CustomPayloadS2CPacket" }
-                val factories = cu.findAll(MethodDeclaration::class.java)
-                    .filter { it.typeAsString == "CustomPayloadS2CPacket" }
-                val isSingleFloatWriter = packetOps.isNotEmpty() && factories.isNotEmpty() && factories.all { fn ->
-                    val writes = fn.findAll(MethodCallExpr::class.java)
-                        .map { it.nameAsString }
-                        .filter { it.startsWith("write") }
-                    writes == listOf("writeFloat")
+        }
+        return defs
+    }
+
+    private fun resolveChannelConst(
+        expr: Expression,
+        cu: CompilationUnit,
+        idDefs: Map<String, ConstIdDef>,
+    ): ConstIdDef? {
+        val currentCls = typeNameOf(cu)
+        when (expr) {
+            is NameExpr -> {
+                val name = expr.nameAsString
+                if (currentCls != null) {
+                    idDefs["$currentCls.$name"]?.let { return it }
                 }
-                if (!isSingleFloatWriter) {
+                for (imp in cu.imports) {
+                    if (!imp.isStatic) continue
+                    val raw = imp.nameAsString
+                    if (!imp.isAsterisk && raw.endsWith(".$name")) {
+                        val ownerSimple = raw.substringBeforeLast('.').substringAfterLast('.')
+                        idDefs["$ownerSimple.$name"]?.let { return it }
+                    } else if (imp.isAsterisk) {
+                        val ownerSimple = raw.substringAfterLast('.')
+                        idDefs["$ownerSimple.$name"]?.let { return it }
+                    }
+                }
+                return null
+            }
+            is FieldAccessExpr -> {
+                val field = expr.nameAsString
+                val ownerSimple = expr.scope.toString().substringAfterLast('.')
+                return idDefs["$ownerSimple.$field"]
+            }
+            else -> return null
+        }
+    }
+
+    private fun discoverPayloadChannels(
+        parsed: Map<Path, CompilationUnit>,
+        allTypes: Map<String, TypeDeclaration<*>>,
+        basePackage: String,
+    ): PayloadDiscovery {
+        val channels = linkedMapOf<String, PayloadChannel>()
+        val refusals = mutableListOf<RuleRefusal>()
+        val idDefs = collectConstantIdentifiers(parsed)
+        val usedRecordNames = mutableSetOf<String>()
+
+        fun allocateRecordName(ns: String, path: String, singleFloat: Boolean): String {
+            val baseCamel = path.split('_', '-', '.', '/').filter { it.isNotEmpty() }
+                .joinToString("") { it.replaceFirstChar { c -> c.uppercaseChar() } }
+            val primary = "${baseCamel}Payload"
+            if (singleFloat || primary !in usedRecordNames) {
+                usedRecordNames.add(primary)
+                return primary
+            }
+            val nsCamel = ns.split('_', '-', '.', '/').filter { it.isNotEmpty() }
+                .joinToString("") { it.replaceFirstChar { c -> c.uppercaseChar() } }
+            var cand = "${nsCamel}${baseCamel}Payload"
+            var idx = 2
+            while (cand in usedRecordNames) {
+                cand = "${nsCamel}${baseCamel}Payload$idx"
+                idx++
+            }
+            usedRecordNames.add(cand)
+            return cand
+        }
+
+        // Phase 1: Detect proven single-float CustomPayloadS2CPacket factories (preserves exact AppleSkin Codec!)
+        val singleFloatFiles = mutableSetOf<Path>()
+        for ((file, cu) in parsed) {
+            val cls = typeNameOf(cu) ?: continue
+            val pkg = cu.packageDeclaration.map { it.nameAsString }.orElse("")
+            val fqn = if (pkg.isEmpty()) cls else "$pkg.$cls"
+            val sendsCustomPayload = cu.imports.any { it.nameAsString == "net.minecraft.network.packet.s2c.play.CustomPayloadS2CPacket" }
+            if (!sendsCustomPayload) continue
+            val packetOps = cu.findAll(ObjectCreationExpr::class.java)
+                .filter { it.typeAsString == "CustomPayloadS2CPacket" }
+            val factories = cu.findAll(MethodDeclaration::class.java)
+                .filter { it.typeAsString == "CustomPayloadS2CPacket" }
+            val isSingleFloatWriter = packetOps.isNotEmpty() && factories.isNotEmpty() && factories.all { fn ->
+                val writes = fn.findAll(MethodCallExpr::class.java)
+                    .map { it.nameAsString }
+                    .filter { it.startsWith("write") }
+                writes == listOf("writeFloat")
+            }
+            if (isSingleFloatWriter) {
+                singleFloatFiles.add(file)
+                for ((key, def) in idDefs) {
+                    if (def.ownerSimple == cls) {
+                        val recSimple = allocateRecordName(def.namespace, def.path, singleFloat = true)
+                        val recFqn = if (pkg.isEmpty()) recSimple else "$pkg.$recSimple"
+                        channels[key] = PayloadChannel(
+                            ownerFqn = fqn,
+                            fieldName = def.fieldName,
+                            namespace = def.namespace,
+                            path = def.path,
+                            recordSimpleName = recSimple,
+                            recordFqn = recFqn,
+                            kind = PayloadKind.SINGLE_FLOAT,
+                            s2c = true,
+                            c2s = false,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Phase 2: Detect general proven constant-channel PacketByteBuf S2C/C2S usages
+        val rawPkg = "$basePackage.modporter_compat.net"
+        fun registerRawChannel(def: ConstIdDef, s2c: Boolean, c2s: Boolean) {
+            val key = "${def.ownerSimple}.${def.fieldName}"
+            val existing = channels[key]
+            if (existing != null) {
+                if (existing.kind == PayloadKind.RAW_BUF) {
+                    channels[key] = existing.copy(s2c = existing.s2c || s2c, c2s = existing.c2s || c2s)
+                }
+                return
+            }
+            val recSimple = allocateRecordName(def.namespace, def.path, singleFloat = false)
+            channels[key] = PayloadChannel(
+                ownerFqn = def.ownerFqn,
+                fieldName = def.fieldName,
+                namespace = def.namespace,
+                path = def.path,
+                recordSimpleName = recSimple,
+                recordFqn = "$rawPkg.$recSimple",
+                kind = PayloadKind.RAW_BUF,
+                s2c = s2c,
+                c2s = c2s,
+            )
+        }
+
+        for ((file, cu) in parsed) {
+            if (file in singleFloatFiles) continue
+            val resolver = Fabric1201AstResolver(cu, allTypes)
+
+            // 2a. CustomPayloadS2CPacket(id, buf) and CustomPayloadC2SPacket(id, buf)
+            for (oce in cu.findAll(ObjectCreationExpr::class.java)) {
+                val fqn = resolver.resolveTypeFqn(oce.type)?.replace('$', '.') ?: continue
+                val isS2C = fqn == "net.minecraft.network.packet.s2c.play.CustomPayloadS2CPacket"
+                val isC2S = fqn == "net.minecraft.network.packet.c2s.play.CustomPayloadC2SPacket"
+                if (!isS2C && !isC2S) continue
+                val line = oce.begin.map { it.line }.orElse(1)
+                if (oce.arguments.size != 2) {
                     refusals.add(
                         RuleRefusal(
                             "fabric.h1.custom-payload",
                             file,
-                            packetOps.firstOrNull()?.begin?.map { it.line }?.orElse(1) ?: 1,
-                            "CustomPayloadS2CPacket wire format is not proven to be a single float; refusing to guess payload record codec."
+                            line,
+                            "[NON_LOSSLESS_FEATURE] Unexpected CustomPayload packet constructor arity (${oce.arguments.size}); refusing to guess."
                         )
                     )
                     continue
                 }
-                for ((key, pair) in idDefs) {
-                    val (ns, path) = pair
-                    val ownerSimple = key.substringBefore('.')
-                    if (ownerSimple == cls) {
-                        val fieldName = key.substringAfter('.')
-                        val camel = path.split('_', '-', '.', '/').filter { it.isNotEmpty() }
-                            .joinToString("") { it.replaceFirstChar { c -> c.uppercaseChar() } }
-                        val recordSimple = "${camel}Payload"
-                        val recordFqn = if (pkg.isEmpty()) recordSimple else "$pkg.$recordSimple"
-                        channels["$cls.$fieldName"] = PayloadChannel(fqn, fieldName, ns, path, recordSimple, recordFqn)
+                val def = resolveChannelConst(oce.getArgument(0), cu, idDefs)
+                if (def == null) {
+                    refusals.add(
+                        RuleRefusal(
+                            "fabric.h1.custom-payload",
+                            file,
+                            line,
+                            "[NON_LOSSLESS_FEATURE] CustomPayload packet channel '${oce.getArgument(0)}' is not a statically proven constant Identifier; refusing to guess payload record codec."
+                        )
+                    )
+                    continue
+                }
+                val enclosingMethod = oce.findAncestor(MethodDeclaration::class.java).orElse(null)
+                val usesWriteItemStack = (enclosingMethod ?: oce).findAll(MethodCallExpr::class.java)
+                    .any { it.nameAsString == "writeItemStack" }
+                if (usesWriteItemStack) {
+                    refusals.add(
+                        RuleRefusal(
+                            "fabric.h1.custom-payload",
+                            file,
+                            line,
+                            "[NON_LOSSLESS_FEATURE] PacketByteBuf.writeItemStack in channel ${def.namespace}:${def.path} requires RegistryByteBuf ItemStack.PACKET_CODEC migration."
+                        )
+                    )
+                    continue
+                }
+                registerRawChannel(def, s2c = isS2C, c2s = isC2S)
+            }
+
+            // 2b. ServerPlayNetworking.send(player, id, buf) / ClientPlayNetworking.send(id, buf)
+            //     and registerGlobalReceiver(id, lambda)
+            for (mc in cu.findAll(MethodCallExpr::class.java)) {
+                val scopeFqn = mc.scope.orElse(null)?.let { resolver.resolveStaticTypeExpr(it)?.replace('$', '.') }
+                val line = mc.begin.map { it.line }.orElse(1)
+                when {
+                    scopeFqn == "net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking" &&
+                        mc.nameAsString == "send" && mc.arguments.size == 3 -> {
+                        val def = resolveChannelConst(mc.getArgument(1), cu, idDefs)
+                        if (def == null) {
+                            refusals.add(
+                                RuleRefusal(
+                                    "fabric.h1.custom-payload",
+                                    file,
+                                    line,
+                                    "[NON_LOSSLESS_FEATURE] ServerPlayNetworking.send channel '${mc.getArgument(1)}' is not a statically proven constant Identifier."
+                                )
+                            )
+                            continue
+                        }
+                        registerRawChannel(def, s2c = true, c2s = false)
+                    }
+                    scopeFqn == "net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking" &&
+                        mc.nameAsString == "send" && mc.arguments.size == 2 -> {
+                        val def = resolveChannelConst(mc.getArgument(0), cu, idDefs)
+                        if (def == null) {
+                            refusals.add(
+                                RuleRefusal(
+                                    "fabric.h1.custom-payload",
+                                    file,
+                                    line,
+                                    "[NON_LOSSLESS_FEATURE] ClientPlayNetworking.send channel '${mc.getArgument(0)}' is not a statically proven constant Identifier."
+                                )
+                            )
+                            continue
+                        }
+                        registerRawChannel(def, s2c = false, c2s = true)
+                    }
+                    scopeFqn == "net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking" &&
+                        mc.nameAsString == "registerGlobalReceiver" && mc.arguments.size == 2 -> {
+                        val lambda = mc.getArgument(1) as? LambdaExpr
+                        if (lambda != null && lambda.parameters.size == 2) continue // Already 1.21.1 shape
+                        val def = resolveChannelConst(mc.getArgument(0), cu, idDefs)
+                        if (def == null) {
+                            refusals.add(
+                                RuleRefusal(
+                                    "fabric.h1.custom-payload",
+                                    file,
+                                    line,
+                                    "[NON_LOSSLESS_FEATURE] ClientPlayNetworking.registerGlobalReceiver channel '${mc.getArgument(0)}' is not a statically proven constant Identifier."
+                                )
+                            )
+                            continue
+                        }
+                        val key = "${def.ownerSimple}.${def.fieldName}"
+                        if (channels[key]?.kind == PayloadKind.SINGLE_FLOAT) continue
+                        if (lambda == null || lambda.parameters.size != 4) {
+                            refusals.add(
+                                RuleRefusal(
+                                    "fabric.h1.custom-payload",
+                                    file,
+                                    line,
+                                    "[NON_LOSSLESS_FEATURE] ClientPlayNetworking.registerGlobalReceiver handler for ${def.namespace}:${def.path} is not a 4-parameter lambda."
+                                )
+                            )
+                            continue
+                        }
+                        val bufParam = lambda.parameters[2].nameAsString
+                        if (lambda.body.findAll(MethodCallExpr::class.java).any {
+                                it.nameAsString == "readItemStack" && it.scope.map { s -> s.toString() == bufParam }.orElse(false)
+                            }
+                        ) {
+                            refusals.add(
+                                RuleRefusal(
+                                    "fabric.h1.custom-payload",
+                                    file,
+                                    line,
+                                    "[NON_LOSSLESS_FEATURE] ClientPlayNetworking receiver for ${def.namespace}:${def.path} calls removed readItemStack()."
+                                )
+                            )
+                            continue
+                        }
+                        registerRawChannel(def, s2c = true, c2s = false)
+                    }
+                    scopeFqn == "net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking" &&
+                        mc.nameAsString == "registerGlobalReceiver" && mc.arguments.size == 2 -> {
+                        val lambda = mc.getArgument(1) as? LambdaExpr
+                        if (lambda != null && lambda.parameters.size == 2) continue // Already 1.21.1 shape
+                        val def = resolveChannelConst(mc.getArgument(0), cu, idDefs)
+                        if (def == null) {
+                            refusals.add(
+                                RuleRefusal(
+                                    "fabric.h1.custom-payload",
+                                    file,
+                                    line,
+                                    "[NON_LOSSLESS_FEATURE] ServerPlayNetworking.registerGlobalReceiver channel '${mc.getArgument(0)}' is not a statically proven constant Identifier."
+                                )
+                            )
+                            continue
+                        }
+                        if (lambda == null || lambda.parameters.size != 5) {
+                            refusals.add(
+                                RuleRefusal(
+                                    "fabric.h1.custom-payload",
+                                    file,
+                                    line,
+                                    "[NON_LOSSLESS_FEATURE] ServerPlayNetworking.registerGlobalReceiver handler for ${def.namespace}:${def.path} is not a 5-parameter lambda."
+                                )
+                            )
+                            continue
+                        }
+                        val bufParam = lambda.parameters[3].nameAsString
+                        if (lambda.body.findAll(MethodCallExpr::class.java).any {
+                                it.nameAsString == "readItemStack" && it.scope.map { s -> s.toString() == bufParam }.orElse(false)
+                            }
+                        ) {
+                            refusals.add(
+                                RuleRefusal(
+                                    "fabric.h1.custom-payload",
+                                    file,
+                                    line,
+                                    "[NON_LOSSLESS_FEATURE] ServerPlayNetworking receiver for ${def.namespace}:${def.path} calls removed readItemStack()."
+                                )
+                            )
+                            continue
+                        }
+                        registerRawChannel(def, s2c = false, c2s = true)
                     }
                 }
             }
@@ -816,16 +1330,57 @@ internal class Fabric1201TypedApiPass(
         return PayloadDiscovery(channels.values.toList(), refusals)
     }
 
-    private fun rewritePayloadUsages(file: Path, cu: CompilationUnit, channels: List<PayloadChannel>, parser: JavaParser): Pair<Int, List<RuleRefusal>> {
+    private fun rewritePayloadUsages(
+        file: Path,
+        cu: CompilationUnit,
+        resolver: Fabric1201AstResolver,
+        channels: List<PayloadChannel>,
+        parser: JavaParser,
+    ): Pair<Int, List<RuleRefusal>> {
         var count = 0
         val refusals = mutableListOf<RuleRefusal>()
-        val byField = channels.associateBy { it.fieldName }
+        val currentCls = typeNameOf(cu)
         val byQualified = channels.associateBy { it.ownerFqn.substringAfterLast('.') + "." + it.fieldName }
+        val byField = channels.groupBy { it.fieldName }
 
-        val oldPacketImport = cu.imports.firstOrNull { it.nameAsString == "net.minecraft.network.packet.s2c.play.CustomPayloadS2CPacket" }
-        if (oldPacketImport != null) {
-            oldPacketImport.remove()
-            cu.imports.removeIf { it.nameAsString == "io.netty.buffer.Unpooled" || it.nameAsString == "net.minecraft.network.PacketByteBuf" }
+        fun lookupChannel(expr: Expression): PayloadChannel? {
+            return when (expr) {
+                is FieldAccessExpr -> {
+                    val ownerSimple = expr.scope.toString().substringAfterLast('.')
+                    byQualified["$ownerSimple.${expr.nameAsString}"]
+                }
+                is NameExpr -> {
+                    val name = expr.nameAsString
+                    if (currentCls != null) {
+                        byQualified["$currentCls.$name"]?.let { return it }
+                    }
+                    for (imp in cu.imports) {
+                        if (!imp.isStatic) continue
+                        val raw = imp.nameAsString
+                        if (!imp.isAsterisk && raw.endsWith(".$name")) {
+                            val ownerSimple = raw.substringBeforeLast('.').substringAfterLast('.')
+                            byQualified["$ownerSimple.$name"]?.let { return it }
+                        } else if (imp.isAsterisk) {
+                            val ownerSimple = raw.substringAfterLast('.')
+                            byQualified["$ownerSimple.$name"]?.let { return it }
+                        }
+                    }
+                    byField[name]?.singleOrNull()
+                }
+                else -> null
+            }
+        }
+
+        // 1. Single-float factory pattern (AppleSkin)
+        val hasSingleFloatFactory = cu.imports.any { it.nameAsString == "net.minecraft.network.packet.s2c.play.CustomPayloadS2CPacket" } &&
+            cu.findAll(MethodDeclaration::class.java).any { it.typeAsString == "CustomPayloadS2CPacket" } &&
+            channels.any { it.kind == PayloadKind.SINGLE_FLOAT && it.ownerFqn.substringAfterLast('.') == currentCls }
+        if (hasSingleFloatFactory) {
+            cu.imports.removeIf {
+                it.nameAsString == "net.minecraft.network.packet.s2c.play.CustomPayloadS2CPacket" ||
+                    it.nameAsString == "io.netty.buffer.Unpooled" ||
+                    it.nameAsString == "net.minecraft.network.PacketByteBuf"
+            }
             ensureImport(cu, "net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking")
             for (method in cu.findAll(MethodDeclaration::class.java).toList()) {
                 if (method.typeAsString == "CustomPayloadS2CPacket") {
@@ -837,8 +1392,8 @@ internal class Fabric1201TypedApiPass(
                 if (mc.nameAsString == "sendPacket" && mc.arguments.size == 1) {
                     val arg = mc.getArgument(0)
                     if (arg is MethodCallExpr && arg.arguments.size == 2) {
-                        val chName = arg.getArgument(0).toString()
-                        val ch = byField[chName] ?: byQualified[chName] ?: continue
+                        val ch = lookupChannel(arg.getArgument(0)) ?: continue
+                        if (ch.kind != PayloadKind.SINGLE_FLOAT) continue
                         val valueExpr = arg.getArgument(1).clone()
                         val netScope = mc.scope.orElse(null)
                         val playerExpr = if (netScope is FieldAccessExpr && netScope.nameAsString == "networkHandler") {
@@ -848,23 +1403,102 @@ internal class Fabric1201TypedApiPass(
                         }
                         val repl = MethodCallExpr(NameExpr("ServerPlayNetworking"), "send")
                             .addArgument(playerExpr)
-                            .addArgument(ObjectCreationExpr(null, ClassOrInterfaceType(null, ch.recordSimpleName), com.github.javaparser.ast.NodeList(valueExpr)))
+                            .addArgument(ObjectCreationExpr(null, ClassOrInterfaceType(null, ch.recordSimpleName), NodeList(valueExpr)))
                         mc.replace(repl)
+                        count++
+                    }
+                }
+            }
+        } else {
+            // 2. General direct CustomPayloadS2CPacket(CONST_ID, buf) and CustomPayloadC2SPacket(CONST_ID, buf)
+            var rewroteS2C = false
+            var rewroteC2S = false
+            for (oce in cu.findAll(ObjectCreationExpr::class.java).toList()) {
+                if (oce.arguments.size != 2) continue
+                val fqn = resolver.resolveTypeFqn(oce.type)?.replace('$', '.') ?: continue
+                val isS2C = fqn == "net.minecraft.network.packet.s2c.play.CustomPayloadS2CPacket"
+                val isC2S = fqn == "net.minecraft.network.packet.c2s.play.CustomPayloadC2SPacket"
+                if (!isS2C && !isC2S) continue
+                val ch = lookupChannel(oce.getArgument(0)) ?: continue
+                if (ch.kind != PayloadKind.RAW_BUF) continue
+                ensureImport(cu, ch.recordFqn)
+                val fromBufCall = MethodCallExpr(NameExpr(ch.recordSimpleName), "fromBuf")
+                    .addArgument(oce.getArgument(1).clone())
+                oce.setArguments(NodeList(fromBufCall))
+                if (isS2C) rewroteS2C = true
+                if (isC2S) rewroteC2S = true
+                count++
+            }
+            if (rewroteS2C) {
+                for (imp in cu.imports.toList()) {
+                    if (!imp.isStatic && !imp.isAsterisk && imp.nameAsString == "net.minecraft.network.packet.s2c.play.CustomPayloadS2CPacket") {
+                        imp.setName("net.minecraft.network.packet.s2c.common.CustomPayloadS2CPacket")
+                    }
+                }
+            }
+            if (rewroteC2S) {
+                for (imp in cu.imports.toList()) {
+                    if (!imp.isStatic && !imp.isAsterisk && imp.nameAsString == "net.minecraft.network.packet.c2s.play.CustomPayloadC2SPacket") {
+                        imp.setName("net.minecraft.network.packet.c2s.common.CustomPayloadC2SPacket")
+                    }
+                }
+            }
+            // Remove unused legacy CustomPayloadC2SPacket / CustomPayloadS2CPacket imports if nothing uses them
+            for (oldImp in listOf(
+                "net.minecraft.network.packet.s2c.play.CustomPayloadS2CPacket",
+                "net.minecraft.network.packet.c2s.play.CustomPayloadC2SPacket",
+            )) {
+                val simple = oldImp.substringAfterLast('.')
+                val hasImp = cu.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == oldImp }
+                if (hasImp) {
+                    val stillReferenced = cu.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == simple } ||
+                        cu.findAll(NameExpr::class.java).any { it.nameAsString == simple }
+                    if (!stillReferenced) {
+                        cu.imports.removeIf { !it.isStatic && !it.isAsterisk && it.nameAsString == oldImp }
                         count++
                     }
                 }
             }
         }
 
-        // ClientPlayNetworking.registerGlobalReceiver(Owner.FIELD, (clientParam, handlerParam, bufParam, senderParam) -> ...)
+        // 3. ServerPlayNetworking.send(player, CONST_ID, buf) & ClientPlayNetworking.send(CONST_ID, buf)
         for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
-            if (mc.nameAsString == "registerGlobalReceiver" && mc.arguments.size == 2) {
-                val idArg = mc.getArgument(0).toString()
-                val ch = byQualified[idArg] ?: byField[idArg] ?: continue
-                val lambda = mc.getArgument(1) as? LambdaExpr ?: continue
-                if (lambda.parameters.size == 4) {
-                    val clientParam = lambda.parameters[0].nameAsString
-                    val bufParam = lambda.parameters[2].nameAsString
+            val scopeFqn = mc.scope.orElse(null)?.let { resolver.resolveStaticTypeExpr(it)?.replace('$', '.') }
+            when {
+                scopeFqn == "net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking" &&
+                    mc.nameAsString == "send" && mc.arguments.size == 3 -> {
+                    val ch = lookupChannel(mc.getArgument(1)) ?: continue
+                    if (ch.kind != PayloadKind.RAW_BUF) continue
+                    ensureImport(cu, ch.recordFqn)
+                    val fromBufCall = MethodCallExpr(NameExpr(ch.recordSimpleName), "fromBuf")
+                        .addArgument(mc.getArgument(2).clone())
+                    mc.setArguments(NodeList(mc.getArgument(0).clone(), fromBufCall))
+                    count++
+                }
+                scopeFqn == "net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking" &&
+                    mc.nameAsString == "send" && mc.arguments.size == 2 -> {
+                    val ch = lookupChannel(mc.getArgument(0)) ?: continue
+                    if (ch.kind != PayloadKind.RAW_BUF) continue
+                    ensureImport(cu, ch.recordFqn)
+                    val fromBufCall = MethodCallExpr(NameExpr(ch.recordSimpleName), "fromBuf")
+                        .addArgument(mc.getArgument(1).clone())
+                    mc.setArguments(NodeList(fromBufCall))
+                    count++
+                }
+            }
+        }
+
+        // 4. ClientPlayNetworking.registerGlobalReceiver & ServerPlayNetworking.registerGlobalReceiver
+        for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+            if (mc.nameAsString != "registerGlobalReceiver" || mc.arguments.size != 2) continue
+            val ch = lookupChannel(mc.getArgument(0)) ?: continue
+            val lambda = mc.getArgument(1) as? LambdaExpr ?: continue
+            if (lambda.parameters.size == 4) {
+                val clientParam = lambda.parameters[0].nameAsString
+                val handlerParam = lambda.parameters[1].nameAsString
+                val bufParam = lambda.parameters[2].nameAsString
+                val senderParam = lambda.parameters[3].nameAsString
+                if (ch.kind == PayloadKind.SINGLE_FLOAT) {
                     val reads = lambda.body.findAll(MethodCallExpr::class.java)
                         .filter { it.scope.map { s -> s.toString() == bufParam }.orElse(false) && it.nameAsString.startsWith("read") }
                         .map { it.nameAsString }
@@ -874,7 +1508,7 @@ internal class Fabric1201TypedApiPass(
                                 "fabric.h1.custom-payload",
                                 file,
                                 mc.begin.map { it.line }.orElse(1),
-                                "ClientPlayNetworking receiver for $idArg does not match single readFloat() on '$bufParam' (found $reads)."
+                                "ClientPlayNetworking receiver for ${mc.getArgument(0)} does not match single readFloat() on '$bufParam' (found $reads)."
                             )
                         )
                         continue
@@ -899,7 +1533,71 @@ internal class Fabric1201TypedApiPass(
                     mc.setArgument(0, NameExpr("${ch.recordSimpleName}.ID"))
                     mc.setArgument(1, newLambda)
                     count++
+                } else {
+                    ensureImport(cu, ch.recordFqn)
+                    val usedNames = lambda.body.findAll(NameExpr::class.java).map { it.nameAsString }.toSet()
+                    val bindings = buildString {
+                        if (clientParam in usedNames) {
+                            append("net.minecraft.client.MinecraftClient $clientParam = modporterContext.client();\n")
+                        }
+                        if (handlerParam in usedNames) {
+                            append("net.minecraft.client.network.ClientPlayNetworkHandler $handlerParam = modporterContext.client().getNetworkHandler();\n")
+                        }
+                        if (bufParam in usedNames) {
+                            append("net.minecraft.network.PacketByteBuf $bufParam = modporterPayload.toBuf();\n")
+                        }
+                        if (senderParam in usedNames) {
+                            append("net.fabricmc.fabric.api.networking.v1.PacketSender $senderParam = modporterContext.responseSender();\n")
+                        }
+                    }
+                    val innerBody = if (lambda.body is BlockStmt) {
+                        (lambda.body as BlockStmt).statements.joinToString("\n") { it.toString() }
+                    } else {
+                        lambda.body.toString()
+                    }
+                    val newLambda = parser.parseExpression<Expression>(
+                        "(modporterPayload, modporterContext) -> {\n$bindings$innerBody\n}"
+                    ).result.orElseThrow { IllegalStateException("Failed to parse raw S2C payload receiver lambda") }
+                    mc.setArgument(0, NameExpr("${ch.recordSimpleName}.ID"))
+                    mc.setArgument(1, newLambda)
+                    count++
                 }
+            } else if (lambda.parameters.size == 5 && ch.kind == PayloadKind.RAW_BUF) {
+                val serverParam = lambda.parameters[0].nameAsString
+                val playerParam = lambda.parameters[1].nameAsString
+                val handlerParam = lambda.parameters[2].nameAsString
+                val bufParam = lambda.parameters[3].nameAsString
+                val senderParam = lambda.parameters[4].nameAsString
+                ensureImport(cu, ch.recordFqn)
+                val usedNames = lambda.body.findAll(NameExpr::class.java).map { it.nameAsString }.toSet()
+                val bindings = buildString {
+                    if (serverParam in usedNames) {
+                        append("net.minecraft.server.MinecraftServer $serverParam = modporterContext.server();\n")
+                    }
+                    if (playerParam in usedNames) {
+                        append("net.minecraft.server.network.ServerPlayerEntity $playerParam = modporterContext.player();\n")
+                    }
+                    if (handlerParam in usedNames) {
+                        append("net.minecraft.server.network.ServerPlayNetworkHandler $handlerParam = modporterContext.player().networkHandler;\n")
+                    }
+                    if (bufParam in usedNames) {
+                        append("net.minecraft.network.PacketByteBuf $bufParam = modporterPayload.toBuf();\n")
+                    }
+                    if (senderParam in usedNames) {
+                        append("net.fabricmc.fabric.api.networking.v1.PacketSender $senderParam = modporterContext.responseSender();\n")
+                    }
+                }
+                val innerBody = if (lambda.body is BlockStmt) {
+                    (lambda.body as BlockStmt).statements.joinToString("\n") { it.toString() }
+                } else {
+                    lambda.body.toString()
+                }
+                val newLambda = parser.parseExpression<Expression>(
+                    "(modporterPayload, modporterContext) -> {\n$bindings$innerBody\n}"
+                ).result.orElseThrow { IllegalStateException("Failed to parse raw C2S payload receiver lambda") }
+                mc.setArgument(0, NameExpr("${ch.recordSimpleName}.ID"))
+                mc.setArgument(1, newLambda)
+                count++
             }
         }
         return count to refusals
@@ -959,14 +1657,62 @@ public record ${ch.recordSimpleName}(float value) implements CustomPayload {
 }
 """
 
+    private fun generateRawBufPayloadRecord(pkg: String, ch: PayloadChannel): String = """package $pkg;
+
+import io.netty.buffer.Unpooled;
+import net.minecraft.network.PacketByteBuf;
+import net.minecraft.network.RegistryByteBuf;
+import net.minecraft.network.codec.PacketCodec;
+import net.minecraft.network.packet.CustomPayload;
+import net.minecraft.util.Identifier;
+
+public record ${ch.recordSimpleName}(byte[] data) implements CustomPayload {
+    public static final CustomPayload.Id<${ch.recordSimpleName}> ID =
+        new CustomPayload.Id<>(Identifier.of("${ch.namespace}", "${ch.path}"));
+    public static final PacketCodec<RegistryByteBuf, ${ch.recordSimpleName}> CODEC =
+        PacketCodec.of(
+            (payload, buf) -> buf.writeByteArray(payload.data()),
+            buf -> new ${ch.recordSimpleName}(buf.readByteArray())
+        );
+
+    @Override
+    public CustomPayload.Id<? extends CustomPayload> getId() {
+        return ID;
+    }
+
+    public static ${ch.recordSimpleName} fromBuf(PacketByteBuf buf) {
+        byte[] bytes = new byte[buf.readableBytes()];
+        buf.getBytes(buf.readerIndex(), bytes);
+        return new ${ch.recordSimpleName}(bytes);
+    }
+
+    public PacketByteBuf toBuf() {
+        return new PacketByteBuf(Unpooled.wrappedBuffer(this.data));
+    }
+}
+"""
+
     private fun generatePayloadInit(pkg: String, simpleName: String, channels: List<PayloadChannel>): String {
-        val regs = channels.joinToString("\n") { ch ->
-            "        PayloadTypeRegistry.playS2C().register(${ch.recordSimpleName}.ID, ${ch.recordSimpleName}.CODEC);"
-        }
+        val extraImports = channels
+            .filter { it.recordFqn.substringBeforeLast('.') != pkg }
+            .map { "import ${it.recordFqn};" }
+            .distinct()
+            .joinToString("\n")
+        val importBlock = if (extraImports.isEmpty()) "" else "\n$extraImports"
+        val regs = buildList {
+            for (ch in channels) {
+                if (ch.s2c) {
+                    add("        PayloadTypeRegistry.playS2C().register(${ch.recordSimpleName}.ID, ${ch.recordSimpleName}.CODEC);")
+                }
+                if (ch.c2s) {
+                    add("        PayloadTypeRegistry.playC2S().register(${ch.recordSimpleName}.ID, ${ch.recordSimpleName}.CODEC);")
+                }
+            }
+        }.joinToString("\n")
         return """package $pkg;
 
 import net.fabricmc.api.ModInitializer;
-import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
+import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;$importBlock
 
 public final class $simpleName implements ModInitializer {
     @Override

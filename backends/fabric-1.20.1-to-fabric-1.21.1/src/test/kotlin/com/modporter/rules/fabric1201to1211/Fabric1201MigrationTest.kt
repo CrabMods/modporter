@@ -1146,4 +1146,253 @@ class Fabric1201MigrationTest {
         assertTrue(rBad.refusals.any { it.ruleId == "fabric.h1.datapack-singular-dirs" }, "Expected dir collision refusal: ${rBad.refusals}")
         assertTrue(rBad.refusals.any { it.ruleId == "fabric.h1.recipe-json-schema" }, "Expected result.nbt refusal: ${rBad.refusals}")
     }
+
+    @Test
+    fun `migrates Wave 2 entity teleport, lootable container BE, block onUse, Session and LiteralTextContent, and jar-scoped sourceCompatibility`() {
+        val proj = tempDir.resolve("wave2-core-rules")
+        writeSyntheticProject(
+            proj,
+            mapOf(
+                "com/synth/demo/mixin/DemoLivingMixin.java" to """
+                    package com.synth.demo.mixin;
+                    import net.minecraft.entity.LivingEntity;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    @Mixin(LivingEntity.class)
+                    public abstract class DemoLivingMixin {
+                        private void goUp(double y) {
+                            Runnable r = () -> this.teleport(0.0, y, 0.0);
+                            r.run();
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/UnrelatedTeleport.java" to """
+                    package com.synth.demo;
+                    public class UnrelatedTeleport {
+                        public void teleport(double x, double y, double z) {}
+                        public void go() { this.teleport(1.0, 2.0, 3.0); }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/DemoBarrelBe.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.block.entity.BarrelBlockEntity;
+                    import net.minecraft.block.entity.ChestBlockEntity;
+                    import net.minecraft.entity.player.PlayerEntity;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.util.collection.DefaultedList;
+                    public class DemoBarrelBe extends BarrelBlockEntity {
+                        public void reset(DefaultedList<ItemStack> list, ChestBlockEntity other, PlayerEntity player) {
+                            this.setInvStackList(list);
+                            DefaultedList<ItemStack> cur = this.getInvStackList();
+                            other.checkLootInteraction(player);
+                        }
+                        @Override
+                        protected DefaultedList<ItemStack> getInvStackList() { return super.getInvStackList(); }
+                        @Override
+                        protected void setInvStackList(DefaultedList<ItemStack> list) { super.setInvStackList(list); }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/UnrelatedContainer.java" to """
+                    package com.synth.demo;
+                    public class UnrelatedContainer {
+                        public void setInvStackList(Object o) {}
+                        public void checkLootInteraction(Object p) {}
+                        public void test() { this.setInvStackList(null); this.checkLootInteraction(null); }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/DemoBarrelBlock.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.block.BarrelBlock;
+                    import net.minecraft.block.BlockState;
+                    import net.minecraft.entity.player.PlayerEntity;
+                    import net.minecraft.util.ActionResult;
+                    import net.minecraft.util.Hand;
+                    import net.minecraft.util.hit.BlockHitResult;
+                    import net.minecraft.util.math.BlockPos;
+                    import net.minecraft.world.World;
+                    public class DemoBarrelBlock extends BarrelBlock {
+                        public DemoBarrelBlock(Settings s) { super(s); }
+                        @Override
+                        public ActionResult onUse(BlockState state, World world, BlockPos pos, PlayerEntity player, Hand hand, BlockHitResult hit) {
+                            if (world.isClient) return ActionResult.SUCCESS;
+                            return super.onUse(state, world, pos, player, hand, hit);
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/HandUsingBlock.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.block.BarrelBlock;
+                    import net.minecraft.block.BlockState;
+                    import net.minecraft.entity.player.PlayerEntity;
+                    import net.minecraft.util.ActionResult;
+                    import net.minecraft.util.Hand;
+                    import net.minecraft.util.hit.BlockHitResult;
+                    import net.minecraft.util.math.BlockPos;
+                    import net.minecraft.world.World;
+                    public class HandUsingBlock extends BarrelBlock {
+                        public HandUsingBlock(Settings s) { super(s); }
+                        @Override
+                        public ActionResult onUse(BlockState state, World world, BlockPos pos, PlayerEntity player, Hand hand, BlockHitResult hit) {
+                            return hand == Hand.MAIN_HAND ? ActionResult.SUCCESS : ActionResult.PASS;
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/TypesCheck.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.util.Session;
+                    import net.minecraft.text.LiteralTextContent;
+                    public class TypesCheck {
+                        public Session s;
+                        public LiteralTextContent lit = new LiteralTextContent("ok");
+                    }
+                """.trimIndent(),
+            ),
+            buildGradleExtra = """
+                jar {
+                    from("LICENSE")
+                    sourceCompatibility = JavaVersion.VERSION_17
+                    targetCompatibility = JavaVersion.VERSION_17
+                }
+            """.trimIndent(),
+        )
+        val ctx = Fabric1201SdkContext(null)
+        val r1 = Fabric1201GradleBuildPass(ctx).apply(proj)
+        val r2 = Fabric1201TypedApiPass(ctx).apply(proj)
+        val r3 = Fabric1201ResourceAndValidationPass(ctx).apply(proj)
+        assertEquals(0, r1.errorCount, "Gradle errors: ${r1.refusals}")
+        assertEquals(0, r2.errorCount, "Typed API errors: ${r2.refusals}")
+        assertEquals(0, r3.errorCount, "Resource errors: ${r3.refusals}")
+
+        val build = proj.resolve("build.gradle").readText()
+        assertTrue(build.contains("project.java.sourceCompatibility = JavaVersion.VERSION_21"), build)
+        assertTrue(build.contains("project.java.targetCompatibility = JavaVersion.VERSION_21"), build)
+
+        val mixin = proj.resolve("java/com/synth/demo/mixin/DemoLivingMixin.java").readText()
+        assertTrue(mixin.contains("this.requestTeleport(0.0, y, 0.0)"), mixin)
+        val unrelatedTp = proj.resolve("java/com/synth/demo/UnrelatedTeleport.java").readText()
+        assertTrue(unrelatedTp.contains("this.teleport(1.0, 2.0, 3.0)"), unrelatedTp)
+
+        val be = proj.resolve("java/com/synth/demo/DemoBarrelBe.java").readText()
+        assertTrue(be.contains("this.setHeldStacks(list)"), be)
+        assertTrue(be.contains("this.getHeldStacks()"), be)
+        assertTrue(be.contains("other.generateLoot(player)"), be)
+        assertTrue(be.contains("protected DefaultedList<ItemStack> getHeldStacks()"), be)
+        assertTrue(be.contains("protected void setHeldStacks(DefaultedList<ItemStack> list)"), be)
+        val unrelatedBe = proj.resolve("java/com/synth/demo/UnrelatedContainer.java").readText()
+        assertTrue(unrelatedBe.contains("this.setInvStackList(null)"), unrelatedBe)
+        assertTrue(unrelatedBe.contains("this.checkLootInteraction(null)"), unrelatedBe)
+
+        val barrel = proj.resolve("java/com/synth/demo/DemoBarrelBlock.java").readText()
+        assertTrue(barrel.contains("onUse(BlockState state, World world, BlockPos pos, PlayerEntity player, BlockHitResult hit)"), barrel)
+        assertTrue(barrel.contains("super.onUse(state, world, pos, player, hit)"), barrel)
+        val handBlock = proj.resolve("java/com/synth/demo/HandUsingBlock.java").readText()
+        assertTrue(handBlock.contains("Hand hand"), "Hand-using onUse must not silently drop Hand: $handBlock")
+
+        val types = proj.resolve("java/com/synth/demo/TypesCheck.java").readText()
+        assertTrue(types.contains("import net.minecraft.client.session.Session;"), types)
+        assertTrue(types.contains("import net.minecraft.text.PlainTextContent.Literal;"), types)
+        assertTrue(types.contains("public Literal lit = new Literal(\"ok\");"), types)
+    }
+
+    @Test
+    fun `migrates multi-field S2C and C2S PacketByteBuf CustomPayload channels and refuses dynamic or ItemStack buf channels`() {
+        val proj = tempDir.resolve("wave2-raw-payloads")
+        writeSyntheticProject(
+            proj,
+            mapOf(
+                "com/synth/demo/net/DemoPackets.java" to """
+                    package com.synth.demo.net;
+                    import io.netty.buffer.Unpooled;
+                    import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+                    import net.minecraft.network.PacketByteBuf;
+                    import net.minecraft.network.packet.s2c.play.CustomPayloadS2CPacket;
+                    import net.minecraft.server.network.ServerPlayerEntity;
+                    import net.minecraft.util.Identifier;
+                    public class DemoPackets {
+                        public static final Identifier THIRST_SYNC = new Identifier("synthdemo", "thirst_sync");
+                        public static final Identifier BREATH_C2S = new Identifier("synthdemo", "breath_c2s");
+                        public static void sendS2C(ServerPlayerEntity player, int id, boolean flag) {
+                            PacketByteBuf buf = new PacketByteBuf(Unpooled.buffer());
+                            buf.writeInt(id);
+                            buf.writeBoolean(flag);
+                            player.networkHandler.sendPacket(new CustomPayloadS2CPacket(THIRST_SYNC, buf));
+                        }
+                        public static void initServer() {
+                            ServerPlayNetworking.registerGlobalReceiver(BREATH_C2S, (server, player, handler, buf, sender) -> {
+                                int power = buf.readInt();
+                                server.execute(() -> player.setAir(power));
+                            });
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/net/DemoClientPackets.java" to """
+                    package com.synth.demo.net;
+                    import io.netty.buffer.Unpooled;
+                    import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+                    import net.minecraft.network.PacketByteBuf;
+                    public class DemoClientPackets {
+                        public static void initClient() {
+                            ClientPlayNetworking.registerGlobalReceiver(DemoPackets.THIRST_SYNC, (client, handler, buffer, sender) -> {
+                                int id = buffer.readInt();
+                                boolean flag = buffer.readBoolean();
+                                client.execute(() -> { if (flag) System.out.println(id); });
+                            });
+                        }
+                        public static void sendBreath(int power) {
+                            PacketByteBuf b = new PacketByteBuf(Unpooled.buffer());
+                            b.writeInt(power);
+                            ClientPlayNetworking.send(DemoPackets.BREATH_C2S, b);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val ctx = Fabric1201SdkContext(null)
+        val r2 = Fabric1201TypedApiPass(ctx).apply(proj)
+        val r3 = Fabric1201ResourceAndValidationPass(ctx).apply(proj)
+        assertEquals(0, r2.errorCount, "Typed API errors: ${r2.refusals}")
+        assertEquals(0, r3.errorCount, "Resource errors: ${r3.refusals}")
+
+        val srv = proj.resolve("java/com/synth/demo/net/DemoPackets.java").readText()
+        assertTrue(srv.contains("import net.minecraft.network.packet.s2c.common.CustomPayloadS2CPacket;"), srv)
+        assertTrue(srv.contains("ThirstSyncPayload.fromBuf(buf)"), srv)
+        assertTrue(srv.contains("BreathC2sPayload.ID"), srv)
+        assertTrue(srv.contains("modporterPayload.toBuf()"), srv)
+        assertTrue(srv.contains("modporterContext.server()"), srv)
+        assertTrue(srv.contains("modporterContext.player()"), srv)
+
+        val cli = proj.resolve("java/com/synth/demo/net/DemoClientPackets.java").readText()
+        assertTrue(cli.contains("ThirstSyncPayload.ID"), cli)
+        assertTrue(cli.contains("ClientPlayNetworking.send(BreathC2sPayload.fromBuf(b))"), cli)
+
+        val initFile = proj.resolve("java/com/synth/demo/net/modporter_compat/net/ModPorterPayloadInit.java").readText()
+        assertTrue(initFile.contains("PayloadTypeRegistry.playS2C().register(ThirstSyncPayload.ID, ThirstSyncPayload.CODEC);"), initFile)
+        assertTrue(initFile.contains("PayloadTypeRegistry.playC2S().register(BreathC2sPayload.ID, BreathC2sPayload.CODEC);"), initFile)
+
+        // Negative: ItemStack read/write on raw PacketByteBuf must be explicitly refused
+        val badItemPkt = tempDir.resolve("wave2-refuse-itemstack-pkt")
+        writeSyntheticProject(
+            badItemPkt,
+            mapOf(
+                "com/synth/demo/net/BadItemPkt.java" to """
+                    package com.synth.demo.net;
+                    import io.netty.buffer.Unpooled;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.network.PacketByteBuf;
+                    import net.minecraft.network.packet.s2c.play.CustomPayloadS2CPacket;
+                    import net.minecraft.server.network.ServerPlayerEntity;
+                    import net.minecraft.util.Identifier;
+                    public class BadItemPkt {
+                        public static final Identifier ITEM_CH = new Identifier("synthdemo", "item_ch");
+                        public static void send(ServerPlayerEntity p, ItemStack stack) {
+                            PacketByteBuf b = new PacketByteBuf(Unpooled.buffer());
+                            b.writeItemStack(stack);
+                            p.networkHandler.sendPacket(new CustomPayloadS2CPacket(ITEM_CH, b));
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rBad = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(badItemPkt)
+        assertTrue(rBad.refusals.any { it.ruleId == "fabric.h1.custom-payload" }, "Expected refusal on writeItemStack: ${rBad.refusals}")
+    }
 }
