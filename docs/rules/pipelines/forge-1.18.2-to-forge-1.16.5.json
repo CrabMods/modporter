@@ -1,0 +1,23 @@
+{
+  "id": "forge-1.18.2-to-forge-1.16.5",
+  "packs": [
+    "forge1182-forge1165"
+  ],
+  "tables": {
+    "ambiguous-exclusions.tsv": "index",
+    "class-renames.tsv": "type-pairs",
+    "field-renames.tsv.gz": "mapping",
+    "method-renames.tsv.gz": "mapping"
+  },
+  "directionSpecific": [
+    "Forge1182BackportJavaLayout.kt",
+    "Forge1182BackportSdkContext.kt",
+    "Forge1182BackportSdkIndex.kt",
+    "Forge1182ToForge1165GradleBuildPass.kt",
+    "Forge1182ToForge1165Mappings.kt",
+    "Forge1182ToForge1165ResourcePass.kt",
+    "Forge1182ToForge1165RulePackProvider.kt",
+    "Forge1182ToForge1165TypedApiPass.kt",
+    "Forge1182ToForge1165ValidationPass.kt"
+  ]
+}

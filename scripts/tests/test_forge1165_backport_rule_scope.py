@@ -1,0 +1,75 @@
+"""Unit tests verifying forge-1.18.2-to-forge-1.16.5 component declarations and reverse mapping invariants."""
+
+from __future__ import annotations
+
+import gzip
+import json
+from pathlib import Path
+import sys
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+import components
+
+ROUTE_ID = "forge-1.18.2-to-forge-1.16.5"
+BACKEND_DIR = ROOT / "backends" / ROUTE_ID
+TABLES_DIR = BACKEND_DIR / "src" / "main" / "resources" / "routes" / "forge1182to1165"
+
+
+class Forge1165BackportRuleScopeTest(unittest.TestCase):
+    def test_component_registered_and_profiles_match_forward_route(self):
+        catalog = components.load(ROOT)
+        self.assertIn(ROUTE_ID, catalog.routes)
+        edge = catalog.routes[ROUTE_ID]
+        self.assertEqual(edge["from"], "forge@1.18.2")
+        self.assertEqual(edge["to"], "forge@1.16.5")
+        self.assertEqual(edge["status"], "EXPERIMENTAL")
+        self.assertTrue(catalog.packs["forge1182-forge1165"]["requiresSdkPair"])
+
+        fwd_spec = json.loads((ROOT / "backends" / "forge-1.16.5-to-forge-1.18.2" / "component.json").read_text("utf-8"))
+        bwd_spec = json.loads((BACKEND_DIR / "component.json").read_text("utf-8"))
+        fwd_profiles = {p["platform"]: p for p in fwd_spec["profiles"]}
+        bwd_profiles = {p["platform"]: p for p in bwd_spec["profiles"]}
+        self.assertEqual(bwd_profiles["forge@1.18.2"], fwd_profiles["forge@1.18.2"])
+        self.assertEqual(bwd_profiles["forge@1.16.5"], fwd_profiles["forge@1.16.5"])
+
+    def test_reverse_tables_have_zero_duplicate_keys_and_exclude_conflicts(self):
+        # Class table: unique 1.18.2 keys, no ambiguous or semantic-only targets
+        cls_rows = [l.split("\t") for l in (TABLES_DIR / "class-renames.tsv").read_text("utf-8").splitlines() if l.strip()]
+        cls_keys = [r[0] for r in cls_rows]
+        self.assertEqual(len(cls_keys), len(set(cls_keys)), "Duplicate keys in class-renames.tsv")
+        cls_map = {r[0]: r[1] for r in cls_rows}
+        self.assertEqual(cls_map["net.minecraft.core.BlockPos"], "net.minecraft.util.math.BlockPos")
+        self.assertEqual(cls_map["net.minecraft.world.level.Level"], "net.minecraft.world.World")
+        self.assertNotIn("net.minecraft.client.gui.components.AbstractWidget", cls_map)
+        self.assertNotIn("net.minecraft.server.packs.resources.ReloadableResourceManager", cls_map)
+        self.assertNotIn("net.minecraft.world.level.block.entity.BlockEntityTicker", cls_map)
+        self.assertNotIn("net.minecraft.tags.TagKey", cls_map)
+
+        # Method table: 6 columns (owner, moj, arity, mcp, desc, srg), unique (owner, moj, desc), conflict excluded
+        with gzip.open(TABLES_DIR / "method-renames.tsv.gz", "rt", encoding="utf-8") as f:
+            m_rows = [l.rstrip("\n").split("\t") for l in f if l.strip()]
+        self.assertTrue(all(len(r) == 6 for r in m_rows), "Expected 6 columns in method-renames.tsv.gz")
+        m_keys = [(r[0], r[1], r[4]) for r in m_rows]
+        self.assertEqual(len(m_keys), len(set(m_keys)), "Duplicate keys in method-renames.tsv.gz")
+        self.assertNotIn(
+            (
+                "net.minecraft.world.level.pathfinder.FlyNodeEvaluator",
+                "getBlockPathType",
+                "(Lnet/minecraft/world/level/BlockGetter;III)Lnet/minecraft/world/level/pathfinder/BlockPathTypes;",
+            ),
+            set(m_keys),
+        )
+
+        # Exclusion ledger records every omitted conflict
+        excl_rows = [l.split("\t") for l in (TABLES_DIR / "ambiguous-exclusions.tsv").read_text("utf-8").splitlines() if l.strip()]
+        excl_symbols = {r[1] for r in excl_rows}
+        self.assertIn("net.minecraft.client.gui.components.AbstractWidget", excl_symbols)
+        self.assertIn("net.minecraft.server.packs.resources.ReloadableResourceManager", excl_symbols)
+        self.assertIn("net.minecraft.world.level.block.entity.BlockEntityTicker", excl_symbols)
+        self.assertIn("net.minecraft.tags.TagKey", excl_symbols)
+
+
+if __name__ == "__main__":
+    unittest.main()

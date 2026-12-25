@@ -1,0 +1,79 @@
+{
+  "module": "backend-forge-1182-to-1165",
+  "api": 1,
+  "version": "1.0.0",
+  "order": 10,
+  "routes": [
+    {
+      "id": "forge-1.18.2-to-forge-1.16.5",
+      "from": "forge@1.18.2",
+      "to": "forge@1.16.5",
+      "rulePacks": [
+        "forge1182-forge1165"
+      ],
+      "validationProfile": "forge-1.16.5-backport-experimental",
+      "status": "EXPERIMENTAL",
+      "note": "Use --experimental and --sdk-lock with named 1.18.2 and 1.16.5 Forge development SDKs."
+    }
+  ],
+  "packs": [
+    {
+      "id": "forge1182-forge1165",
+      "revision": 1,
+      "requiresSdkPair": true,
+      "from": "forge@1.18.2",
+      "to": "forge@1.16.5",
+      "previewOnProjectCopy": true,
+      "validationPatterns": [
+        "net.minecraft.core.BlockPos",
+        "net.minecraft.world.level.block.entity.",
+        "net.minecraft.world.level.Level",
+        "net.minecraft.server.level.ServerLevel",
+        "net.minecraft.world.inventory.",
+        "net.minecraft.nbt.CompoundTag",
+        "net.minecraft.network.chat.Component",
+        "net.minecraftforge.registries.RegistryObject"
+      ]
+    }
+  ],
+  "profiles": [
+    {
+      "platform": "forge@1.18.2",
+      "javaRelease": 17,
+      "mappingMode": "mojang-mapped",
+      "loaderVersion": "40.3.0",
+      "gradleVersion": "8.8",
+      "buildPlugin": "net.minecraftforge.gradle",
+      "buildPluginVersion": "[6.0,6.2)",
+      "minecraftRange": "[1.18.2,1.19)",
+      "loaderRange": "[40,)",
+      "dataPackFormat": 9,
+      "resourcePackFormat": 8,
+      "gradleDistributionSha256": "a4b4158601f8636cdeeab09bd76afb640030bb5b144aafe261a5e8af027dc612"
+    },
+    {
+      "platform": "forge@1.16.5",
+      "javaRelease": 8,
+      "mappingMode": "mcp-srg",
+      "loaderVersion": "36.2.42",
+      "gradleVersion": "6.8.3",
+      "buildPlugin": "net.minecraftforge.gradle",
+      "buildPluginVersion": "4.1.+",
+      "minecraftRange": "[1.16.5]",
+      "dataPackFormat": 6,
+      "resourcePackFormat": 6
+    }
+  ],
+  "providers": {
+    "forge1182-forge1165": "com.modporter.rules.forge1182to1165.Forge1182ToForge1165RulePackProvider"
+  },
+  "smoke": {
+    "forge-1.18.2-to-forge-1.16.5": {
+      "adapter": "component",
+      "runner": "validation/smoke_runner.py"
+    }
+  },
+  "pythonTests": [
+    "test_forge1165_backport_rule_scope.py"
+  ]
+}
