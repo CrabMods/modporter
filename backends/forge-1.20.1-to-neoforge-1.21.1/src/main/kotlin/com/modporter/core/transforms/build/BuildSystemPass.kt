@@ -1329,6 +1329,10 @@ class BuildSystemPass(
             fgMatch = Regex("""fg\.deobf\(""").find(content)
         }
 
+        // 10-fg-repo. ForgeGradle exposed fg.repository inside repositories { exclusiveContent { forRepositories(fg.repository) } }.
+        // ModDevGradle does not define the fg extension; strip fg.repository entries from executable code only.
+        content = removeForgeGradleRepositoryReferences(content, changes, file)
+
         // 10a. ForgeGradle contributes mod* dependency configurations; ModDev does not. They also
         // appear nested inside wrappers (jarJar(modImplementation(...))), so the rename is not
         // anchored to the start of a line. Run the notation helper over the executable mask so
@@ -8591,6 +8595,84 @@ $nestedGroovy
                 Regex("""\b([A-Za-z_$][\w$]*)\s+fg\.deobf\s+("[^"]+"|'[^']+'|[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)"""),
                 "$1 $2"
             )
+
+    private fun removeForgeGradleRepositoryReferences(
+        content: String,
+        changes: MutableList<Change>,
+        file: Path
+    ): String {
+        if (!content.contains("fg.repository")) return content
+        var result = content
+        val edits = mutableListOf<Triple<IntRange, String, String>>()
+
+        // Case 1: forRepositories(...) call syntax (Groovy and Kotlin DSL)
+        val maskedCalls = maskJavaCommentsAndLiterals(result)
+        val callPattern = Regex("""\bforRepositories\s*\(""")
+        for (match in callPattern.findAll(maskedCalls)) {
+            val openParen = match.range.last
+            val closeParen = findClosing(maskedCalls, openParen, '(', ')')
+            if (closeParen <= openParen) continue
+            val rawArgs = result.substring(openParen + 1, closeParen)
+            val maskedArgs = maskedCalls.substring(openParen + 1, closeParen)
+            if (!Regex("""\bfg\.repository\b""").containsMatchIn(maskedArgs)) continue
+            val args = splitTopLevelArgs(rawArgs)
+            val remaining = args.filterNot { arg ->
+                Regex("""^\s*fg\.repository\s*$""").matches(maskJavaCommentsAndLiterals(arg))
+            }
+            if (remaining.size == args.size) continue
+            if (remaining.isEmpty()) {
+                val lineStart = result.lastIndexOf('\n', match.range.first).let { if (it < 0) 0 else it + 1 }
+                val lineEndExclusive = result.indexOf('\n', closeParen + 1).let { if (it < 0) result.length else it + 1 }
+                val prefix = maskedCalls.substring(lineStart, match.range.first).trim()
+                val suffix = maskedCalls.substring(closeParen + 1, lineEndExclusive).trim().removeSuffix(";").trim()
+                val range = if (prefix.isEmpty() && suffix.isEmpty()) lineStart until lineEndExclusive else match.range.first..(closeParen)
+                edits += Triple(range, result.substring(range).trim(), "")
+            } else {
+                val replacement = "forRepositories(${remaining.joinToString(", ")})"
+                edits += Triple(match.range.first..closeParen, result.substring(match.range.first..closeParen), replacement)
+            }
+        }
+        if (edits.isNotEmpty()) {
+            val firstOffset = edits.first().first.first
+            val before = edits.first().second
+            val after = edits.first().third.ifEmpty { "(removed ForgeGradle fg.repository)" }
+            result = edits.asReversed().fold(result) { text, (range, _, replacement) ->
+                text.replaceRange(range, replacement)
+            }
+            changes.add(Change(
+                file = file,
+                line = content.lineNumberAt(firstOffset),
+                description = "Remove ForgeGradle fg.repository reference from exclusiveContent repository filter",
+                before = before,
+                after = after,
+                confidence = Confidence.HIGH,
+                ruleId = "forge-1.20.1-to-neoforge-1.21.1.build.remove-fg-repository"
+            ))
+        }
+
+        // Case 2: Groovy paren-less `forRepositories fg.repository`
+        val maskedBare = maskJavaCommentsAndLiterals(result)
+        val barePattern = Regex("""(?m)^[ \t]*forRepositories[ \t]+fg\.repository[ \t]*;?[ \t]*\r?\n?""")
+        val bareMatches = barePattern.findAll(maskedBare).toList()
+        if (bareMatches.isNotEmpty()) {
+            val firstOffset = bareMatches.first().range.first
+            val before = result.substring(bareMatches.first().range).trim()
+            result = bareMatches.asReversed().fold(result) { text, match ->
+                text.replaceRange(match.range, "")
+            }
+            changes.add(Change(
+                file = file,
+                line = content.lineNumberAt(firstOffset),
+                description = "Remove ForgeGradle fg.repository reference from exclusiveContent repository filter",
+                before = before,
+                after = "(removed ForgeGradle fg.repository)",
+                confidence = Confidence.HIGH,
+                ruleId = "forge-1.20.1-to-neoforge-1.21.1.build.remove-fg-repository"
+            ))
+        }
+
+        return result
+    }
 
     private data class LegacyTreeGrower(
         val className: String,

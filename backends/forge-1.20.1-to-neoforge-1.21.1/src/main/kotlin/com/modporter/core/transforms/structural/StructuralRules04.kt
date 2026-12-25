@@ -5911,6 +5911,32 @@ internal fun StructuralRefactorPass.migrateLocalPoseNormalSetNormalCalls(source:
     return result
 }
 
+internal val VANILLA_GUI_OVERLAY_TO_LAYER: Map<String, String> = mapOf(
+    "HOTBAR" to "HOTBAR",
+    "MOUNT_HEALTH" to "VEHICLE_HEALTH",
+    "CROSSHAIR" to "CROSSHAIR",
+    "EXPERIENCE_BAR" to "EXPERIENCE_BAR",
+    "PLAYER_HEALTH" to "PLAYER_HEALTH",
+    "ARMOR_LEVEL" to "ARMOR_LEVEL",
+    "FOOD_LEVEL" to "FOOD_LEVEL",
+    "AIR_LEVEL" to "AIR_LEVEL",
+    "BOSS_EVENT_PROGRESS" to "BOSS_OVERLAY",
+    "BOSS_OVERLAY" to "BOSS_OVERLAY",
+    "CHAT_PANEL" to "CHAT",
+    "CHAT" to "CHAT",
+    "PLAYER_LIST" to "TAB_LIST",
+    "TAB_LIST" to "TAB_LIST",
+    "JUMP_BAR" to "JUMP_METER",
+    "ITEM_NAME" to "SELECTED_ITEM_NAME",
+    "POTION_ICONS" to "EFFECTS",
+    "RECORD_OVERLAY" to "OVERLAY_MESSAGE",
+    "SUBTITLES" to "SUBTITLE_OVERLAY",
+    "SCOREBOARD" to "SCOREBOARD_SIDEBAR",
+    "TITLE_TEXT" to "TITLE",
+    "SLEEP_FADE" to "SLEEP_OVERLAY",
+    "DEBUG_TEXT" to "DEBUG_OVERLAY"
+)
+
 internal fun StructuralRefactorPass.migrateLegacyGuiLayerRegistrationSource(source: String): String {
     if (!source.contains("VanillaGuiOverlay") && !source.contains("registerAbove(") && !source.contains("registerBelow(")) {
         return source
@@ -5919,20 +5945,7 @@ internal fun StructuralRefactorPass.migrateLegacyGuiLayerRegistrationSource(sour
     var result = source
     var needsVanillaGuiLayers = false
     var needsResourceLocation = false
-    val vanillaLayerNames = mapOf(
-        "HOTBAR" to "HOTBAR",
-        "MOUNT_HEALTH" to "VEHICLE_HEALTH",
-        "CROSSHAIR" to "CROSSHAIR",
-        "EXPERIENCE_BAR" to "EXPERIENCE_BAR",
-        "PLAYER_HEALTH" to "PLAYER_HEALTH",
-        "ARMOR_LEVEL" to "ARMOR_LEVEL",
-        "FOOD_LEVEL" to "FOOD_LEVEL",
-        "AIR_LEVEL" to "AIR_LEVEL",
-        "BOSS_OVERLAY" to "BOSS_OVERLAY",
-        "CHAT" to "CHAT",
-        "TAB_LIST" to "TAB_LIST"
-    )
-    for ((oldName, newName) in vanillaLayerNames) {
+    for ((oldName, newName) in VANILLA_GUI_OVERLAY_TO_LAYER) {
         val before = result
         result = result.replace("VanillaGuiOverlay.$oldName.id()", "VanillaGuiLayers.$newName")
         if (result != before) needsVanillaGuiLayers = true
@@ -6053,8 +6066,9 @@ internal fun StructuralRefactorPass.migrateRenderGuiLayerEventOverlayApis(source
         result,
         Regex("""\bVanillaGuiOverlay\.([A-Z0-9_]+)\.type\(\s*\)""")
     ) { match ->
+        val mapped = VANILLA_GUI_OVERLAY_TO_LAYER[match.groupValues[1]] ?: match.groupValues[1]
         needsVanillaGuiLayers = true
-        "VanillaGuiLayers.${match.groupValues[1]}"
+        "VanillaGuiLayers.$mapped"
     }
     result = replaceExecutableRegex(result, Regex("""\b([A-Za-z_$][\w$]*)\.getOverlay\(\s*\)""")) { match ->
         "${match.groupValues[1]}.getName()"

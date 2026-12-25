@@ -1530,6 +1530,32 @@ internal fun StructuralRefactorPass.payloadHandlerLambda(handlerExpression: Stri
     return "(payload, context) -> ${methodRef.groupValues[1]}.${methodRef.groupValues[2]}(payload, context)"
 }
 
+internal fun StructuralRefactorPass.resolvePayloadHandlerLambda(
+    handlerExpression: String,
+    packetClassName: String,
+    executablePacketContent: String
+): String {
+    val methodRef = Regex("""^([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)::([A-Za-z_$][\w$]*)$""")
+        .find(handlerExpression.trim())
+        ?: return handlerExpression
+    val ownerRef = methodRef.groupValues[1]
+    val methodName = methodRef.groupValues[2]
+    if (ownerRef.substringAfterLast('.') == packetClassName) {
+        val instanceHandlerPattern = Regex(
+            """(?m)\b(?:public|protected|private)?\s*(?!static\b)(?:final\s+)?(?:void|boolean)\s+${Regex.escape(methodName)}\s*\(\s*(?:(?:net\.neoforged\.neoforge\.network\.handling\.)?IPayloadContext|(?:java\.util\.function\.)?Supplier\s*<\s*(?:net\.minecraftforge\.network\.)?NetworkEvent\.Context\s*>)\s+[A-Za-z_$][\w$]*\s*\)"""
+        )
+        val staticHandlerPattern = Regex(
+            """\bstatic\s+(?:void|boolean)\s+${Regex.escape(methodName)}\s*\("""
+        )
+        if (instanceHandlerPattern.containsMatchIn(executablePacketContent) &&
+            !staticHandlerPattern.containsMatchIn(executablePacketContent)
+        ) {
+            return "(payload, context) -> payload.$methodName(context)"
+        }
+    }
+    return payloadHandlerLambda(handlerExpression)
+}
+
 internal fun StructuralRefactorPass.staticPacketCandidate(file: Path, content: String): PacketClassCandidate? {
     val executableCode = maskJavaCommentsAndLiterals(content)
     val encodeMatch = Regex(
@@ -1867,7 +1893,7 @@ internal fun StructuralRefactorPass.resourceLocationNamespaceExpression(expressi
         return null
     }
     resourceLocationFactoryNamespaceExpression(trimmed, ownerSource, srcDir)?.let { return it }
-    return usableSimpleChannelNamespaceExpression(trimmed, ownerSource)
+    return usableSimpleChannelNamespaceExpression(trimmed, ownerSource, srcDir)
 }
 
 internal fun StructuralRefactorPass.resourceLocationFactoryNamespaceExpression(expression: String, ownerSource: String, srcDir: Path): String? {
@@ -1960,7 +1986,11 @@ internal fun StructuralRefactorPass.resourceLocationCallNamespace(expression: St
     return args.firstOrNull()?.trim()?.takeIf { it.isNotBlank() }
 }
 
-internal fun StructuralRefactorPass.usableSimpleChannelNamespaceExpression(expression: String, ownerSource: String): String? {
+internal fun StructuralRefactorPass.usableSimpleChannelNamespaceExpression(
+    expression: String,
+    ownerSource: String,
+    srcDir: Path? = null
+): String? {
     val trimmed = expression.trim()
     if (Regex("\"[^\"]+\"").matches(trimmed)) return trimmed
     if (Regex("""(?:[a-z_][\w]*\.)+[A-Z_$][\w$]*\.(?:MOD_ID|MODID|ID)""").matches(trimmed)) {
@@ -1975,6 +2005,24 @@ internal fun StructuralRefactorPass.usableSimpleChannelNamespaceExpression(expre
             ?.groupValues
             ?.get(1)
             ?.let { return "$it.$field" }
+        val ownerPkg = packageNameOf(ownerSource)
+        if (classNameOfJavaSource(ownerSource) == owner) {
+            return if (ownerPkg.isBlank()) "$owner.$field" else "$ownerPkg.$owner.$field"
+        }
+        if (srcDir != null && ownerPkg.isNotBlank()) {
+            val samePackageFile = srcDir.resolve(ownerPkg.replace('.', '/') + "/$owner.java")
+            if (Files.exists(samePackageFile)) {
+                return "$ownerPkg.$owner.$field"
+            }
+        }
+        if (srcDir != null) {
+            for (wildPkg in javaNonStaticWildcardImports(ownerSource)) {
+                val candidate = srcDir.resolve(wildPkg.replace('.', '/') + "/$owner.java")
+                if (Files.exists(candidate)) {
+                    return "$wildPkg.$owner.$field"
+                }
+            }
+        }
     }
     return null
 }
@@ -2084,9 +2132,21 @@ internal fun StructuralRefactorPass.cleanupLegacyPayloadContextReferences(
 ): String {
     var result = content
     val original = result
-    val firstMatch = Regex("""\b\w+\.get\(\)\.(?:getDirection|getSender|setPacketHandled)\b""")
+    val firstMatch = Regex("""\b\w+\.get\(\)\.(?:getDirection|getSender|setPacketHandled)\b|\(\s*NetworkEvent\.Context\s*\)|\(\s*ServerPlayer\s*\)\s+\w+\.player\(\)\s*\.""")
         .find(maskJavaCommentsAndLiterals(content))
 
+    result = replaceExecutableRegex(
+        result,
+        Regex("""\(\s*\(\s*(?:net\.minecraftforge\.network\.)?NetworkEvent\.Context\s*\)\s*([A-Za-z_$][\w$]*)\.get\(\)\s*\)\.enqueueWork\s*\(""")
+    ) { match -> "${match.groupValues[1]}.enqueueWork(" }
+    result = replaceExecutableRegex(
+        result,
+        Regex("""\(\s*\(\s*(?:net\.minecraftforge\.network\.)?NetworkEvent\.Context\s*\)\s*([A-Za-z_$][\w$]*)\.get\(\)\s*\)\.getSender\(\)""")
+    ) { match -> "((ServerPlayer) ${match.groupValues[1]}.player())" }
+    result = replaceExecutableRegex(
+        result,
+        Regex("""(?m)^[ \t]*\(\s*\(\s*(?:net\.minecraftforge\.network\.)?NetworkEvent\.Context\s*\)\s*[A-Za-z_$][\w$]*\.get\(\)\s*\)\.setPacketHandled\(true\);\s*\r?\n""")
+    ) { "" }
     result = replaceExecutableRegex(
         result,
         Regex("""(?m)^[ \t]*if\s*\(\s*!\s*\w+\.get\(\)\.getDirection\(\)\.getReceptionSide\(\)\.is(?:Server|Client)\(\)\s*\)\s*return;\s*\r?\n""")
@@ -2099,7 +2159,15 @@ internal fun StructuralRefactorPass.cleanupLegacyPayloadContextReferences(
         result,
         Regex("""(?m)^[ \t]*\w+\.get\(\)\.setPacketHandled\(true\);\s*\r?\n""")
     ) { "" }
+    // Parenthesize `(ServerPlayer) ctx.player().member` so cast applies to player() instead of the member result.
+    result = replaceExecutableRegex(
+        result,
+        Regex("""(?<!\()\((?:net\.minecraft\.server\.level\.)?ServerPlayer\)\s+([A-Za-z_$][\w$]*)\.player\(\)\s*\.""")
+    ) { match -> "((ServerPlayer) ${match.groupValues[1]}.player())." }
     result = removeImportIfPresent(result, "java.util.function.Supplier")
+    if (!maskJavaCommentsAndLiterals(result).contains("NetworkEvent")) {
+        result = removeImportIfPresent(result, "net.minecraftforge.network.NetworkEvent")
+    }
 
     if (result != original) {
         changes.add(Change(
@@ -3083,7 +3151,7 @@ internal fun StructuralRefactorPass.transformPacketClasses(projectDir: Path, dry
                         ?: return@registrations
                     val packetContent = packetFile.readText()
                     val executablePacketContent = maskJavaCommentsAndLiterals(packetContent)
-                    val handlerRef = payloadHandlerLambda(args[4].trim())
+                    val handlerRef = resolvePayloadHandlerLambda(args[4].trim(), className, executablePacketContent)
                     val directionText = args.drop(5).joinToString(",")
                     val explicitRegistrationMethod = when {
                         directionText.contains("PLAY_TO_CLIENT") -> "playToClient"
@@ -3116,10 +3184,12 @@ internal fun StructuralRefactorPass.transformPacketClasses(projectDir: Path, dry
                         """public\s+${Regex.escape(className)}\s*\(\s*(RegistryFriendlyByteBuf|FriendlyByteBuf)\s+\w+\s*\)"""
                     ).find(executablePacketContent)?.groupValues?.get(1)
                         ?: return@registrations
-                    val encodeBufferType = Regex(
-                        """\bvoid\s+encode\s*\(\s*(RegistryFriendlyByteBuf|FriendlyByteBuf)\s+([A-Za-z_$][\w$]*)\s*\)"""
-                    ).find(executablePacketContent)?.groupValues?.get(1)
+                    val writerMatch = Regex(
+                        """\bvoid\s+(encode|write|toBytes)\s*\(\s*(RegistryFriendlyByteBuf|FriendlyByteBuf)\s+([A-Za-z_$][\w$]*)\s*\)"""
+                    ).find(executablePacketContent)
                         ?: return@registrations
+                    val writerMethodName = writerMatch.groupValues[1]
+                    val encodeBufferType = writerMatch.groupValues[2]
                     val bufferType = if (constructorBufferType == "RegistryFriendlyByteBuf" ||
                         encodeBufferType == "RegistryFriendlyByteBuf") {
                         "RegistryFriendlyByteBuf"
@@ -3141,7 +3211,7 @@ internal fun StructuralRefactorPass.transformPacketClasses(projectDir: Path, dry
                         handlerRef = handlerRef,
                         isPlayToClient = isPlayToClient,
                         bufferType = bufferType,
-                        streamCodecExpression = "StreamCodec.of((buf, packet) -> packet.encode(buf), $className::new)",
+                        streamCodecExpression = "StreamCodec.of((buf, packet) -> packet.$writerMethodName(buf), $className::new)",
                         namespaceExpression = namespaceExpression,
                         registrationMethod = registrationMethod
                     ))

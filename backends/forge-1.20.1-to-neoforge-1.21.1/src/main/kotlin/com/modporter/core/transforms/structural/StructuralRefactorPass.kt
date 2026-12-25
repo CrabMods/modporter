@@ -1452,6 +1452,20 @@ class StructuralRefactorPass : Pass {
             errors.add("Legacy Item string migration error: ${e.message}")
         }
 
+        try {
+            val damageCallback = LegacyItemDamageCallbackMigration.migrate(this, projectDir, dryRun)
+            changes.addAll(damageCallback.changes)
+            errors.addAll(damageCallback.errors)
+        } catch (e: Exception) {
+            errors.add("Legacy item damage callback migration error: ${e.message}")
+        }
+
+        try {
+            changes.addAll(DeferredHolderOptionalCalls.migrate(this, projectDir, dryRun))
+        } catch (e: Exception) {
+            errors.add("DeferredHolder optional-style call migration error: ${e.message}")
+        }
+
         return PassResult(name, changes, errors, skipped, notes)
     }
 
