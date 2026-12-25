@@ -8,8 +8,6 @@ import com.modporter.core.pipeline.RuleRefusal
 import com.modporter.routes.MigrationContext
 import java.nio.file.Path
 import kotlin.io.path.isRegularFile
-import kotlin.io.path.readText
-import kotlin.io.path.writeText
 
 /**
  * Backports a Yarn Fabric 1.19.2 Gradle build (Java 17) to Yarn Fabric 1.18.2
@@ -72,10 +70,11 @@ internal class Fabric1192GradleBuildPass(
 
     private fun execute(projectDir: Path, write: Boolean): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
-        val info = Fabric1192ProjectLayout.inspect(root)
+        val info = Fabric1192ProjectLayout.inspect(root, sdk::readEffectiveText)
         val changes = mutableListOf<Change>()
         val refusals = mutableListOf<RuleRefusal>()
         val accepted = mutableListOf<String>()
+        val pendingWrites = linkedMapOf<Path, String>()
 
         if (info.mappingMode == Fabric1192ProjectLayout.MappingMode.AMBIGUOUS) {
             refusals.add(
@@ -86,6 +85,7 @@ internal class Fabric1192GradleBuildPass(
                     "[AMBIGUOUS_TARGET] Ambiguous mapping configuration: both Yarn and officialMojangMappings declared."
                 )
             )
+            sdk.recordRefusal()
             return PassResult(name, changes, refusals = refusals, registeredRuleIds = registeredRuleIds)
         }
         if (info.mappingMode == Fabric1192ProjectLayout.MappingMode.OFFICIAL) {
@@ -97,13 +97,14 @@ internal class Fabric1192GradleBuildPass(
                     "[UNSUPPORTED_LOADER_API] This Yarn Fabric backend does not accept official Mojang-mapped Fabric 1.19.2 projects."
                 )
             )
+            sdk.recordRefusal()
             return PassResult(name, changes, refusals = refusals, registeredRuleIds = registeredRuleIds)
         }
 
         // 1. gradle-wrapper.properties
         val wrapperProps = root.resolve("gradle/wrapper/gradle-wrapper.properties")
         if (wrapperProps.isRegularFile()) {
-            val orig = wrapperProps.readText()
+            val orig = sdk.readEffectiveText(wrapperProps)
             var updated = orig
             val distRegex = Regex("""(?m)^(distributionUrl\s*=\s*).*$""")
             if (distRegex.containsMatchIn(updated)) {
@@ -132,14 +133,14 @@ internal class Fabric1192GradleBuildPass(
                     )
                 )
                 accepted.add("fabric.1192.gradle-wrapper")
-                if (write) wrapperProps.writeText(updated)
+                pendingWrites[wrapperProps.toAbsolutePath().normalize()] = updated
             }
         }
 
         // 2. gradle.properties
         val propsFile = root.resolve("gradle.properties")
         if (propsFile.isRegularFile()) {
-            val orig = propsFile.readText()
+            val orig = sdk.readEffectiveText(propsFile)
             val nl = if (orig.contains("\r\n")) "\r\n" else "\n"
             val updatedLines = orig.split(Regex("""\r?\n""")).toMutableList()
             var changed = false
@@ -193,13 +194,13 @@ internal class Fabric1192GradleBuildPass(
                     changed = true
                 }
             }
-            if (changed && write) propsFile.writeText(updatedLines.joinToString(nl))
+            if (changed) pendingWrites[propsFile.toAbsolutePath().normalize()] = updatedLines.joinToString(nl)
         }
 
         // 3. build.gradle / build.gradle.kts
         val buildFile = root.resolve(if (info.isKotlinDsl) "build.gradle.kts" else "build.gradle")
         if (buildFile.isRegularFile()) {
-            val orig = buildFile.readText()
+            val orig = sdk.readEffectiveText(buildFile)
             var updated = orig
 
             val loomRegex = if (info.isKotlinDsl) {
@@ -346,7 +347,14 @@ internal class Fabric1192GradleBuildPass(
                 }
             }
 
-            if (updated != orig && write) buildFile.writeText(updated)
+            if (updated != orig) pendingWrites[buildFile.toAbsolutePath().normalize()] = updated
+        }
+
+        if (refusals.isNotEmpty()) {
+            sdk.recordRefusal()
+        } else if (!sdk.hasPriorRefusal) {
+            for ((p, content) in pendingWrites) sdk.stageWrite(p, content)
+            if (write && !sdk.deferFlush) sdk.flushStagedWrites()
         }
 
         return PassResult(name, changes, refusals = refusals, acceptedMatches = accepted, registeredRuleIds = registeredRuleIds)

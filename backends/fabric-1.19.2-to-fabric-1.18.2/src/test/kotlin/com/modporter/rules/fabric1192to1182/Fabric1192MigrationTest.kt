@@ -169,6 +169,8 @@ class Fabric1192MigrationTest {
         val ctx = Fabric1192SdkContext(null)
         val rApi = Fabric1192TypedApiPass(ctx).apply(proj)
         assertEquals(0, rApi.errorCount, "Unexpected refusals: ${rApi.refusals}")
+        val rRes = Fabric1192ResourceAndValidationPass(ctx).apply(proj)
+        assertEquals(0, rRes.errorCount, "Unexpected validation refusals: ${rRes.refusals}")
         val java = proj.resolve("src/main/java/com/synth/demo/ShadowGuard.java").readText()
         assertTrue(java.contains("// Text.literal(\"comment\")"), java)
         assertTrue(java.contains("return Text.literal(\"not-mc\");"), java)
@@ -340,6 +342,8 @@ class Fabric1192MigrationTest {
         val ctx = Fabric1192SdkContext(null)
         val rApi = Fabric1192TypedApiPass(ctx).apply(proj)
         assertEquals(0, rApi.errorCount, "Unexpected api refusals: ${rApi.refusals}")
+        val rRes = Fabric1192ResourceAndValidationPass(ctx).apply(proj)
+        assertEquals(0, rRes.errorCount, "Unexpected validation refusals: ${rRes.refusals}")
 
         val playerJava = proj.resolve("src/main/java/com/synth/demo/FakePlayer.java").readText()
         assertTrue(playerJava.contains("super(world, pos, yaw, profile);"), playerJava)
@@ -494,6 +498,8 @@ class Fabric1192MigrationTest {
         val ctx = Fabric1192SdkContext(null)
         val rApi = Fabric1192TypedApiPass(ctx).apply(proj)
         assertEquals(0, rApi.errorCount, "Unexpected refusals: ${rApi.refusals}")
+        val rRes = Fabric1192ResourceAndValidationPass(ctx).apply(proj)
+        assertEquals(0, rRes.errorCount, "Unexpected validation refusals: ${rRes.refusals}")
         val java = proj.resolve("src/main/java/com/synth/demo/DemoClientAndWorld.java").readText()
         assertTrue(java.contains("options.gamma = 1.0;"), java)
         assertTrue(java.contains("options.viewDistance + options.mipmapLevels"), java)
@@ -534,6 +540,8 @@ class Fabric1192MigrationTest {
         val ctx = Fabric1192SdkContext(null)
         val rApi = Fabric1192TypedApiPass(ctx).apply(proj)
         assertEquals(0, rApi.errorCount, "Unexpected refusals: ${rApi.refusals}")
+        val rRes = Fabric1192ResourceAndValidationPass(ctx).apply(proj)
+        assertEquals(0, rRes.errorCount, "Unexpected validation refusals: ${rRes.refusals}")
         val java = proj.resolve("src/main/java/com/synth/demo/AttrLoader.java").readText()
         assertTrue(java.contains("for (Identifier __mpResId : manager.findResources(\"attrs\", id -> id.endsWith(\".json\")))"), java)
         assertTrue(java.contains("Identifier key = __mpResId;"), java)
@@ -585,6 +593,8 @@ class Fabric1192MigrationTest {
         val ctxNoSdk = Fabric1192SdkContext(null)
         val rBuild = Fabric1192GradleBuildPass(ctxNoSdk).apply(gradleProj)
         assertEquals(0, rBuild.errorCount, "Unexpected build refusals: ${rBuild.refusals}")
+        val rResSplit = Fabric1192ResourceAndValidationPass(ctxNoSdk).apply(gradleProj)
+        assertEquals(0, rResSplit.errorCount, "Unexpected resource refusals: ${rResSplit.refusals}")
         val bg = gradleProj.resolve("build.gradle").readText()
         assertTrue(bg.contains("fabricApi.module('fabric-command-api-v1'"), bg)
         assertTrue(bg.contains("archiveClassifier = \"sources\""), bg)
@@ -674,6 +684,8 @@ class Fabric1192MigrationTest {
         )
         val rBc = Fabric1192TypedApiPass(sdkCtx).apply(bcProj)
         assertEquals(0, rBc.errorCount, "Unexpected bytecode-rule refusals: ${rBc.refusals}")
+        val rBcRes = Fabric1192ResourceAndValidationPass(sdkCtx).apply(bcProj)
+        assertEquals(0, rBcRes.errorCount, "Unexpected bytecode-rule validation refusals: ${rBcRes.refusals}")
         val bcJava = bcProj.resolve("src/main/java/com/synth/demo/SaplingMixin.java").readText()
         assertTrue(bcJava.contains("@Mixin(targets = \"net.minecraft.village.TradeOffers\$EnchantBookFactory\")"), bcJava)
         assertTrue(bcJava.contains("(Ljava/util/Random;Z)Lnet/minecraft/util/registry/RegistryEntry;"), bcJava)
@@ -727,6 +739,8 @@ class Fabric1192MigrationTest {
         val ctx = Fabric1192SdkContext(null)
         val rApi = Fabric1192TypedApiPass(ctx).apply(proj)
         assertEquals(0, rApi.errorCount, "Unexpected refusals: ${rApi.refusals}")
+        val rRes = Fabric1192ResourceAndValidationPass(ctx).apply(proj)
+        assertEquals(0, rRes.errorCount, "Unexpected validation refusals: ${rRes.refusals}")
         val java = proj.resolve("src/main/java/com/synth/demo/MobAndWorld.java").readText()
         assertTrue(java.contains("SpawnRestrictionAccessor.callRegister("), java)
         assertTrue(java.contains("vehicle.hasPassenger(rider)"), java)
@@ -790,6 +804,8 @@ class Fabric1192MigrationTest {
         val ctx = Fabric1192SdkContext(null)
         val rApi = Fabric1192TypedApiPass(ctx).apply(proj)
         assertEquals(0, rApi.errorCount, "Unexpected refusals: ${rApi.refusals}")
+        val rRes = Fabric1192ResourceAndValidationPass(ctx).apply(proj)
+        assertEquals(0, rRes.errorCount, "Unexpected validation refusals: ${rRes.refusals}")
         val java = proj.resolve("src/main/java/com/synth/demo/DemoGuiAndMath.java").readText()
         assertTrue(java.contains("__mpMathHelperStream(seed, lo, hi, 64).toArray()"), java)
         assertTrue(java.contains("private static java.util.stream.IntStream __mpMathHelperStream("), java)
@@ -833,10 +849,474 @@ class Fabric1192MigrationTest {
         val ctx = Fabric1192SdkContext(null)
         val rApi = Fabric1192TypedApiPass(ctx).apply(proj)
         assertEquals(0, rApi.errorCount, "Unexpected refusals: ${rApi.refusals}")
+        val rRes = Fabric1192ResourceAndValidationPass(ctx).apply(proj)
+        assertEquals(0, rRes.errorCount, "Unexpected validation refusals: ${rRes.refusals}")
         val java = proj.resolve("src/main/java/com/synth/demo/MyWorldRendererMixin.java").readText()
         assertTrue(java.contains("import net.minecraft.entity.player.PlayerEntity;"), java)
         assertTrue(java.contains("onPlay(SoundManager mgr, SoundInstance sound, PlayerEntity __mpSourcePlayer, int eventId, BlockPos pos, int data)"), java)
         assertTrue(java.contains("onEvent(PlayerEntity __mpSourcePlayer, int eventId, BlockPos pos, int data, CallbackInfo ci)"), java)
         assertTrue(java.contains("processWorldEvent(Lnet/minecraft/entity/player/PlayerEntity;ILnet/minecraft/util/math/BlockPos;I)V"), java)
+    }
+
+    @Test
+    fun `refuses static imports and static field or method scopes of 1_19_2-only types including PointOfInterestTypes`() {
+        val proj = tempDir.resolve("static-poi-refuse")
+        writeSyntheticProject(
+            proj,
+            mapOf(
+                "com/synth/demo/StaticPoiImport.java" to """
+                    package com.synth.demo;
+                    import static net.minecraft.world.poi.PointOfInterestTypes.ARMORER;
+                    public class StaticPoiImport {
+                        public Object a() { return ARMORER; }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/StaticPoiFqn.java" to """
+                    package com.synth.demo;
+                    public class StaticPoiFqn {
+                        public Object a() { return net.minecraft.world.poi.PointOfInterestTypes.ARMORER; }
+                        public Object b() { return net.minecraft.world.poi.PointOfInterestTypes.register(null, null, null, 1, 1); }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val ctx = Fabric1192SdkContext(null)
+        val rApi = Fabric1192TypedApiPass(ctx).analyze(proj)
+        assertTrue(rApi.refusals.any { it.file.fileName.toString() == "StaticPoiImport.java" && it.reason.contains("PointOfInterestTypes") }, "${rApi.refusals}")
+        assertTrue(rApi.refusals.any { it.file.fileName.toString() == "StaticPoiFqn.java" && it.reason.contains("PointOfInterestTypes") }, "${rApi.refusals}")
+
+        // Validation pass directly also rejects lingering static imports/references in analyze()
+        val valCtx = Fabric1192SdkContext(null)
+        val rVal = Fabric1192ResourceAndValidationPass(valCtx).analyze(proj)
+        assertTrue(rVal.refusals.any { it.ruleId == "fabric.1192.validate-no-1192-only-imports" && it.reason.contains("PointOfInterestTypes") }, "${rVal.refusals}")
+    }
+
+    @Test
+    fun `stages cross-pass writes atomically and leaves zero disk edits on refusal or analyze dry-run`() {
+        // Case A: Pass 1 succeeds cleanly, Pass 2 modifies Clean.java AND refuses Bad.java -> zero disk writes anywhere
+        val projA = tempDir.resolve("atomic-pass2-refusal")
+        writeSyntheticProject(
+            projA,
+            mapOf(
+                "com/synth/demo/Clean.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.text.Text;
+                    public class Clean { public Text hi() { return Text.literal("hi"); } }
+                """.trimIndent(),
+                "com/synth/demo/Bad.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.entity.mob.WardenEntity;
+                    public class Bad { public WardenEntity w; }
+                """.trimIndent(),
+            ),
+        )
+        val beforePropsA = projA.resolve("gradle.properties").readText()
+        val beforeBuildA = projA.resolve("build.gradle").readText()
+        val beforeCleanA = projA.resolve("src/main/java/com/synth/demo/Clean.java").readText()
+        val beforeFmjA = projA.resolve("src/main/resources/fabric.mod.json").readText()
+
+        val ctxA = Fabric1192SdkContext(null)
+        assertEquals(0, Fabric1192GradleBuildPass(ctxA).apply(projA).errorCount)
+        assertTrue(ctxA.stagedWrites.isNotEmpty(), "Pass 1 should stage writes in memory without flushing")
+        assertEquals(beforePropsA, projA.resolve("gradle.properties").readText(), "Pass 1 must not flush to disk before Pass 3")
+        val rApiA = Fabric1192TypedApiPass(ctxA).apply(projA)
+        assertTrue(rApiA.errorCount > 0, "Pass 2 should refuse WardenEntity")
+        assertTrue(ctxA.hasPriorRefusal)
+        assertTrue(ctxA.stagedWrites.isEmpty(), "Refusal must clear all staged writes")
+        Fabric1192ResourceAndValidationPass(ctxA).apply(projA)
+
+        assertEquals(beforePropsA, projA.resolve("gradle.properties").readText())
+        assertEquals(beforeBuildA, projA.resolve("build.gradle").readText())
+        assertEquals(beforeCleanA, projA.resolve("src/main/java/com/synth/demo/Clean.java").readText())
+        assertEquals(beforeFmjA, projA.resolve("src/main/resources/fabric.mod.json").readText())
+
+        // Case B: Pass 1 & Pass 2 succeed cleanly, Pass 3 refuses invalid pack.mcmeta -> zero disk writes anywhere
+        val projB = tempDir.resolve("atomic-pass3-refusal")
+        writeSyntheticProject(
+            projB,
+            mapOf(
+                "com/synth/demo/Clean.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.text.Text;
+                    public class Clean { public Text hi() { return Text.literal("hi"); } }
+                """.trimIndent(),
+            ),
+            extraResources = mapOf("pack.mcmeta" to "{ not valid json"),
+        )
+        val beforePropsB = projB.resolve("gradle.properties").readText()
+        val beforeCleanB = projB.resolve("src/main/java/com/synth/demo/Clean.java").readText()
+        val beforeFmjB = projB.resolve("src/main/resources/fabric.mod.json").readText()
+
+        val ctxB = Fabric1192SdkContext(null)
+        assertEquals(0, Fabric1192GradleBuildPass(ctxB).apply(projB).errorCount)
+        assertEquals(0, Fabric1192TypedApiPass(ctxB).apply(projB).errorCount)
+        val rResB = Fabric1192ResourceAndValidationPass(ctxB).apply(projB)
+        assertTrue(rResB.errorCount > 0, "Pass 3 should refuse malformed pack.mcmeta")
+        assertEquals(beforePropsB, projB.resolve("gradle.properties").readText())
+        assertEquals(beforeCleanB, projB.resolve("src/main/java/com/synth/demo/Clean.java").readText())
+        assertEquals(beforeFmjB, projB.resolve("src/main/resources/fabric.mod.json").readText())
+
+        // Case C: analyze() dry-run validates staged post-transform Java AST without writing to disk
+        val projC = tempDir.resolve("atomic-dry-run")
+        writeSyntheticProject(
+            projC,
+            mapOf(
+                "com/synth/demo/Clean.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.util.math.random.Random;
+                    public class Clean { public Random r() { return Random.create(); } }
+                """.trimIndent(),
+            ),
+        )
+        val beforeCleanC = projC.resolve("src/main/java/com/synth/demo/Clean.java").readText()
+        val ctxC = Fabric1192SdkContext(null)
+        assertEquals(0, Fabric1192GradleBuildPass(ctxC).analyze(projC).errorCount)
+        assertEquals(0, Fabric1192TypedApiPass(ctxC).analyze(projC).errorCount)
+        val rResC = Fabric1192ResourceAndValidationPass(ctxC).analyze(projC)
+        assertEquals(0, rResC.errorCount, "Dry-run validation should pass against staged AST: ${rResC.refusals}")
+        assertTrue("fabric.1192.validate-no-1192-only-imports" in rResC.acceptedMatches)
+        assertTrue(ctxC.stagedWrites.isEmpty())
+        assertEquals(beforeCleanC, projC.resolve("src/main/java/com/synth/demo/Clean.java").readText())
+    }
+
+    @Test
+    fun `SpawnRestriction register enforces fabric-object-builder-api-v1 dependency and target SDK SpawnRestrictionAccessor bytecode`() {
+        fun writeJar(jarPath: Path, classes: List<Pair<String, ByteArray>>) {
+            JarOutputStream(Files.newOutputStream(jarPath)).use { jos ->
+                for ((name, bytes) in classes) {
+                    jos.putNextEntry(JarEntry(name.replace('.', '/') + ".class"))
+                    jos.write(bytes)
+                    jos.closeEntry()
+                }
+            }
+        }
+        val spawnJava = """
+            package com.synth.demo;
+            import net.minecraft.entity.EntityType;
+            import net.minecraft.entity.SpawnRestriction;
+            import net.minecraft.entity.mob.MobEntity;
+            import net.minecraft.world.Heightmap;
+            public class SpawnDemo {
+                public void init(EntityType<MobEntity> type) {
+                    SpawnRestriction.register(type, SpawnRestriction.Location.ON_GROUND, Heightmap.Type.MOTION_BLOCKING_NO_LEAVES, MobEntity::canMobSpawn);
+                }
+            }
+        """.trimIndent()
+
+        // Negative 1: split-module build.gradle omitting fabric-object-builder-api-v1 -> [UNSUPPORTED_LOADER_API]
+        val noObjDepProj = tempDir.resolve("spawn-no-obj-dep")
+        writeSyntheticProject(noObjDepProj, mapOf("com/synth/demo/SpawnDemo.java" to spawnJava))
+        noObjDepProj.resolve("build.gradle").writeText(
+            """
+            plugins { id 'fabric-loom' version '1.0-SNAPSHOT' }
+            dependencies {
+                minecraft "com.mojang:minecraft:${'$'}{project.minecraft_version}"
+                mappings "net.fabricmc:yarn:${'$'}{project.yarn_mappings}:v2"
+                modImplementation fabricApi.module('fabric-command-api-v2', project.fabric_version)
+            }
+            """.trimIndent() + "\n"
+        )
+        val beforeNoObj = noObjDepProj.resolve("src/main/java/com/synth/demo/SpawnDemo.java").readText()
+        val ctxNoObj = Fabric1192SdkContext(null)
+        val rNoObj = Fabric1192TypedApiPass(ctxNoObj).apply(noObjDepProj)
+        assertTrue(rNoObj.refusals.any { it.ruleId == "fabric.1192.fapi.spawn-restriction" && it.reason.contains("[UNSUPPORTED_LOADER_API]") }, "${rNoObj.refusals}")
+        assertEquals(beforeNoObj, noObjDepProj.resolve("src/main/java/com/synth/demo/SpawnDemo.java").readText())
+
+        // Negative 2: target SDK bytecode missing SpawnRestrictionAccessor#callRegister -> [MISSING_TARGET_SDK]
+        val missingPool = ClassPool(true)
+        val dummyCls = missingPool.makeClass("net.minecraft.entity.SpawnRestriction")
+        val missingTargetJar = tempDir.resolve("target-missing-accessor.jar")
+        writeJar(missingTargetJar, listOf(dummyCls.name to dummyCls.toBytecode()))
+        val missingSdkProj = tempDir.resolve("spawn-missing-sdk")
+        writeSyntheticProject(missingSdkProj, mapOf("com/synth/demo/SpawnDemo.java" to spawnJava))
+        val ctxMissingSdk = Fabric1192SdkContext(
+            sdkPair = null,
+            targetIndexOverride = Fabric1192SdkContext.BytecodeIndex(listOf(missingTargetJar)),
+        )
+        val rMissingSdk = Fabric1192TypedApiPass(ctxMissingSdk).apply(missingSdkProj)
+        assertTrue(rMissingSdk.refusals.any { it.ruleId == "fabric.1192.fapi.spawn-restriction" && it.reason.contains("[MISSING_TARGET_SDK]") }, "${rMissingSdk.refusals}")
+
+        // Positive: split fabric-object-builder-api-v1 + target SDK having SpawnRestrictionAccessor#callRegister -> PASS
+        val okPool = ClassPool(true)
+        val accessor = okPool.makeInterface("net.fabricmc.fabric.mixin.object.builder.SpawnRestrictionAccessor")
+        accessor.addMethod(CtNewMethod.make("public static void callRegister(Object a, Object b, Object c, Object d) {}", accessor))
+        val okTargetJar = tempDir.resolve("target-with-accessor.jar")
+        writeJar(okTargetJar, listOf(accessor.name to accessor.toBytecode()))
+        val okProj = tempDir.resolve("spawn-ok-split")
+        writeSyntheticProject(okProj, mapOf("com/synth/demo/SpawnDemo.java" to spawnJava))
+        okProj.resolve("build.gradle").writeText(
+            """
+            plugins { id 'fabric-loom' version '1.0-SNAPSHOT' }
+            dependencies {
+                minecraft "com.mojang:minecraft:${'$'}{project.minecraft_version}"
+                mappings "net.fabricmc:yarn:${'$'}{project.yarn_mappings}:v2"
+                modImplementation fabricApi.module('fabric-object-builder-api-v1', project.fabric_version)
+            }
+            """.trimIndent() + "\n"
+        )
+        val ctxOk = Fabric1192SdkContext(
+            sdkPair = null,
+            targetIndexOverride = Fabric1192SdkContext.BytecodeIndex(listOf(okTargetJar)),
+        )
+        assertEquals(0, Fabric1192TypedApiPass(ctxOk).apply(okProj).errorCount)
+        assertEquals(0, Fabric1192ResourceAndValidationPass(ctxOk).apply(okProj).errorCount)
+        assertTrue(okProj.resolve("src/main/java/com/synth/demo/SpawnDemo.java").readText().contains("SpawnRestrictionAccessor.callRegister("))
+    }
+
+    @Test
+    fun `refuses unknown datapack tag vanilla IDs and missing third-party fabric_mod_json dependencies fail-closed`() {
+        val pool = ClassPool(true)
+        val blocks = pool.makeClass("net.minecraft.block.Blocks")
+        blocks.addField(CtField.make("public static final Object GRAVEL = null;", blocks))
+        blocks.addField(CtField.make("public static final Object STONE = null;", blocks))
+        val items = pool.makeClass("net.minecraft.item.Items")
+        items.addField(CtField.make("public static final Object DIAMOND = null;", items))
+        val targetJar = tempDir.resolve("target-vanilla-ids.jar")
+        JarOutputStream(Files.newOutputStream(targetJar)).use { jos ->
+            for (c in listOf(blocks, items)) {
+                jos.putNextEntry(JarEntry(c.name.replace('.', '/') + ".class"))
+                jos.write(c.toBytecode())
+                jos.closeEntry()
+            }
+        }
+        val targetIdx = Fabric1192SdkContext.BytecodeIndex(listOf(targetJar))
+        val baseTargetMods = mapOf(
+            "fabric-api" to Fabric1192SdkContext.ModInfo("fabric-api", "0.77.0+1.18.2", targetJar),
+            "fabric-command-api-v1" to Fabric1192SdkContext.ModInfo("fabric-command-api-v1", "1.1.10+d7c144a860", targetJar),
+        )
+
+        // Negative 1: non-optional minecraft:suspicious_gravel in data/c/tags/items/gravel.json -> refused fail-closed, 0 disk writes
+        val badTagProj = tempDir.resolve("bad-tag-proj")
+        writeSyntheticProject(
+            badTagProj,
+            mapOf("com/synth/demo/Stub.java" to "package com.synth.demo; public class Stub {}"),
+            extraResources = mapOf(
+                "data/c/tags/items/gravel.json" to """{"replace":false,"values":["minecraft:gravel","minecraft:suspicious_gravel"]}""",
+            ),
+        )
+        val beforeTagFmj = badTagProj.resolve("src/main/resources/fabric.mod.json").readText()
+        val ctxBadTag = Fabric1192SdkContext(null, targetIndexOverride = targetIdx, targetModsOverride = baseTargetMods)
+        val rBadTag = Fabric1192ResourceAndValidationPass(ctxBadTag).apply(badTagProj)
+        assertTrue(rBadTag.refusals.any { it.ruleId == "fabric.1192.datapack-tags" && it.reason.contains("minecraft:suspicious_gravel") }, "${rBadTag.refusals}")
+        assertEquals(beforeTagFmj, badTagProj.resolve("src/main/resources/fabric.mod.json").readText())
+
+        // Positive 1: valid 1.18.2 tag entry + optional 1.20 entry (required=false) -> PASS
+        val okTagProj = tempDir.resolve("ok-tag-proj")
+        writeSyntheticProject(
+            okTagProj,
+            mapOf("com/synth/demo/Stub.java" to "package com.synth.demo; public class Stub {}"),
+            extraResources = mapOf(
+                "data/c/tags/items/gravel.json" to """{"replace":false,"values":["minecraft:gravel","minecraft:diamond",{"id":"minecraft:suspicious_gravel","required":false}]}""",
+            ),
+        )
+        val ctxOkTag = Fabric1192SdkContext(null, targetIndexOverride = targetIdx, targetModsOverride = baseTargetMods)
+        val rOkTag = Fabric1192ResourceAndValidationPass(ctxOkTag).apply(okTagProj)
+        assertEquals(0, rOkTag.errorCount, "Valid/optional tag entries should pass: ${rOkTag.refusals}")
+
+        // Negative 2: unported 3rd-party required dependency "sodium" in fabric.mod.json -> refused [MISSING_TARGET_SDK], 0 disk writes
+        val sodiumProj = tempDir.resolve("sodium-dep-proj")
+        writeSyntheticProject(sodiumProj, mapOf("com/synth/demo/Stub.java" to "package com.synth.demo; public class Stub {}"))
+        sodiumProj.resolve("src/main/resources/fabric.mod.json").writeText(
+            """{"schemaVersion":1,"id":"sodiumaddon","version":"1.0.0","depends":{"minecraft":"~1.19.2","sodium":"*"}}"""
+        )
+        val beforeSodiumFmj = sodiumProj.resolve("src/main/resources/fabric.mod.json").readText()
+        val ctxSodium = Fabric1192SdkContext(null, targetIndexOverride = targetIdx, targetModsOverride = baseTargetMods)
+        val rSodium = Fabric1192ResourceAndValidationPass(ctxSodium).apply(sodiumProj)
+        assertTrue(rSodium.refusals.any { it.ruleId == "fabric.1192.mod-json" && it.reason.contains("sodium") && it.reason.contains("[MISSING_TARGET_SDK]") }, "${rSodium.refusals}")
+        assertEquals(beforeSodiumFmj, sodiumProj.resolve("src/main/resources/fabric.mod.json").readText())
+    }
+
+    @Test
+    fun `backports MinecraftClient startIntegratedServer Inject when extra 1_19_2 params are unused and refuses when used`() {
+        val okProj = tempDir.resolve("mc-start-server-ok")
+        writeSyntheticProject(
+            okProj,
+            mapOf(
+                "com/synth/demo/ClientMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.MinecraftClient;
+                    import net.minecraft.resource.ResourcePackManager;
+                    import net.minecraft.server.SaveLoader;
+                    import net.minecraft.world.level.storage.LevelStorage;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(MinecraftClient.class)
+                    public class ClientMixin {
+                        @Inject(method = "startIntegratedServer", at = @At("HEAD"))
+                        private void preStart(String levelName, LevelStorage.Session session, ResourcePackManager dataPackManager, SaveLoader saveLoader, CallbackInfo ci) {
+                            System.out.println(levelName);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val ctxOk = Fabric1192SdkContext(null)
+        assertEquals(0, Fabric1192TypedApiPass(ctxOk).apply(okProj).errorCount)
+        assertEquals(0, Fabric1192ResourceAndValidationPass(ctxOk).apply(okProj).errorCount)
+        val okJava = okProj.resolve("src/main/java/com/synth/demo/ClientMixin.java").readText()
+        assertTrue(okJava.contains("private void preStart(String levelName, CallbackInfo ci)"), okJava)
+        assertFalse(okJava.contains("SaveLoader"), okJava)
+
+        val badProj = tempDir.resolve("mc-start-server-bad")
+        writeSyntheticProject(
+            badProj,
+            mapOf(
+                "com/synth/demo/ClientMixinBad.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.MinecraftClient;
+                    import net.minecraft.resource.ResourcePackManager;
+                    import net.minecraft.server.SaveLoader;
+                    import net.minecraft.world.level.storage.LevelStorage;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(MinecraftClient.class)
+                    public class ClientMixinBad {
+                        @Inject(method = "startIntegratedServer", at = @At("HEAD"))
+                        private void preStart(String levelName, LevelStorage.Session session, ResourcePackManager dataPackManager, SaveLoader saveLoader, CallbackInfo ci) {
+                            System.out.println(saveLoader);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val ctxBad = Fabric1192SdkContext(null)
+        val rBad = Fabric1192TypedApiPass(ctxBad).analyze(badProj)
+        assertTrue(rBad.refusals.any { it.ruleId == "fabric.1192.mixin.mc-start-integrated-server" && it.reason.contains("saveLoader") }, "${rBad.refusals}")
+    }
+
+    @Test
+    fun `backports ClientMain and IntegratedServer init Mixins while refusing ApiServices usage and preserves fabric_mod_json u0024 escapes`() {
+        val okProj = tempDir.resolve("stutter-style-ok")
+        writeSyntheticProject(
+            okProj,
+            mapOf(
+                "com/synth/demo/ClientMainMixin.java" to """
+                    package com.synth.demo;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(net.minecraft.client.main.Main.class)
+                    public class ClientMainMixin {
+                        @Inject(method = "main([Ljava/lang/String;Z)V", at = @At("HEAD"))
+                        private static void boost(CallbackInfo ci) {}
+                    }
+                """.trimIndent(),
+                "com/synth/demo/IntegratedServerMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.MinecraftClient;
+                    import net.minecraft.resource.ResourcePackManager;
+                    import net.minecraft.server.SaveLoader;
+                    import net.minecraft.server.WorldGenerationProgressListenerFactory;
+                    import net.minecraft.util.ApiServices;
+                    import net.minecraft.world.level.storage.LevelStorage;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(net.minecraft.server.integrated.IntegratedServer.class)
+                    public class IntegratedServerMixin {
+                        @Inject(method = "<init>", at = @At("RETURN"))
+                        public void onInit(Thread t, MinecraftClient client, LevelStorage.Session session, ResourcePackManager packs, SaveLoader loader, ApiServices apiServices, WorldGenerationProgressListenerFactory progress, CallbackInfo ci) {
+                            t.setPriority(7);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        okProj.resolve("src/main/resources/fabric.mod.json").writeText(
+            """{"schemaVersion":1,"id":"sleepdemo","version":"${'$'}{version}","entrypoints":{"main":["com.synth.demo.Outer\u0024Inner"]},"depends":{"minecraft":"1.19.2","fabric":"*"}}"""
+        )
+        val ctxOk = Fabric1192SdkContext(null)
+        assertEquals(0, Fabric1192TypedApiPass(ctxOk).apply(okProj).errorCount)
+        assertEquals(0, Fabric1192ResourceAndValidationPass(ctxOk).apply(okProj).errorCount)
+        val mainJava = okProj.resolve("src/main/java/com/synth/demo/ClientMainMixin.java").readText()
+        assertTrue(mainJava.contains("main([Ljava/lang/String;)V"), mainJava)
+        val srvJava = okProj.resolve("src/main/java/com/synth/demo/IntegratedServerMixin.java").readText()
+        assertTrue(srvJava.contains("MinecraftSessionService __mpSessionService"), srvJava)
+        assertTrue(srvJava.contains("GameProfileRepository __mpProfileRepo"), srvJava)
+        assertTrue(srvJava.contains("UserCache __mpUserCache"), srvJava)
+        assertFalse(srvJava.contains("ApiServices"), srvJava)
+        val fmj = okProj.resolve("src/main/resources/fabric.mod.json").readText()
+        assertTrue(fmj.contains("""Outer\u0024Inner"""), fmj)
+        assertTrue(fmj.contains("""${'$'}{version}"""), fmj)
+
+        val badProj = tempDir.resolve("api-services-used")
+        writeSyntheticProject(
+            badProj,
+            mapOf(
+                "com/synth/demo/BadApiUse.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.util.ApiServices;
+                    public class BadApiUse { public ApiServices services; }
+                """.trimIndent(),
+            ),
+        )
+        val ctxBad = Fabric1192SdkContext(null)
+        val rBad = Fabric1192TypedApiPass(ctxBad).analyze(badProj)
+        assertTrue(rBad.refusals.any { it.reason.contains("ApiServices") && it.reason.contains("[NON_LOSSLESS_FEATURE]") }, "${rBad.refusals}")
+    }
+
+    @Test
+    fun `backports BackgroundRenderer applyFog Inject when 1_19_2 tickDelta is unused and refuses when used`() {
+        val okProj = tempDir.resolve("bg-fog-ok")
+        writeSyntheticProject(
+            okProj,
+            mapOf(
+                "com/synth/demo/FogMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.render.BackgroundRenderer;
+                    import net.minecraft.client.render.BackgroundRenderer.FogType;
+                    import net.minecraft.client.render.Camera;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(BackgroundRenderer.class)
+                    public class FogMixin {
+                        @Inject(method = "applyFog", at = @At("HEAD"), cancellable = true)
+                        private static void onFog(Camera camera, FogType fogType, float viewDistance, boolean thickFog, float tickDelta, CallbackInfo ci) {
+                            if (thickFog) ci.cancel();
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val ctxOk = Fabric1192SdkContext(null)
+        assertEquals(0, Fabric1192TypedApiPass(ctxOk).apply(okProj).errorCount)
+        assertEquals(0, Fabric1192ResourceAndValidationPass(ctxOk).apply(okProj).errorCount)
+        val okJava = okProj.resolve("src/main/java/com/synth/demo/FogMixin.java").readText()
+        assertTrue(okJava.contains("onFog(Camera camera, FogType fogType, float viewDistance, boolean thickFog, CallbackInfo ci)"), okJava)
+        assertFalse(okJava.contains("tickDelta"), okJava)
+
+        val badProj = tempDir.resolve("bg-fog-bad")
+        writeSyntheticProject(
+            badProj,
+            mapOf(
+                "com/synth/demo/FogMixinBad.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.render.BackgroundRenderer;
+                    import net.minecraft.client.render.Camera;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(BackgroundRenderer.class)
+                    public class FogMixinBad {
+                        @Inject(method = "applyFog", at = @At("HEAD"))
+                        private static void onFog(Camera camera, BackgroundRenderer.FogType fogType, float viewDistance, boolean thickFog, float tickDelta, CallbackInfo ci) {
+                            System.out.println(tickDelta);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val ctxBad = Fabric1192SdkContext(null)
+        val rBad = Fabric1192TypedApiPass(ctxBad).analyze(badProj)
+        assertTrue(rBad.refusals.any { it.ruleId == "fabric.1192.mixin.background-renderer-apply-fog" && it.reason.contains("tickDelta") }, "${rBad.refusals}")
     }
 }

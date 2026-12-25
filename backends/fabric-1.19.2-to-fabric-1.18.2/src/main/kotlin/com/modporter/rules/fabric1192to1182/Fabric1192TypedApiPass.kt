@@ -42,7 +42,6 @@ import com.modporter.core.pipeline.RuleRefusal
 import com.modporter.routes.MigrationContext
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Path
-import kotlin.io.path.writeText
 
 /**
  * Type-safe JavaParser AST + paired-SDK bytecode backport pass for Yarn Fabric 1.19.2 -> Fabric 1.18.2.
@@ -63,6 +62,10 @@ internal class Fabric1192TypedApiPass(
         "fabric.1192.random.mixin-target",
         "fabric.1192.mixin.private-inner-target",
         "fabric.1192.mixin.world-renderer-process-world-event",
+        "fabric.1192.mixin.mc-start-integrated-server",
+        "fabric.1192.mixin.client-main",
+        "fabric.1192.mixin.integrated-server-init",
+        "fabric.1192.mixin.background-renderer-apply-fog",
         "fabric.1192.dimension.record-accessors",
         "fabric.1192.game-options.getter-to-field",
         "fabric.1192.block-arg-parser",
@@ -259,7 +262,7 @@ private static java.util.stream.IntStream __mpMathHelperStream(int seed, int low
 """
 
         /** 1.19.2-only Minecraft & Fabric API types with no lossless 1.18.2 counterpart. */
-        private val NON_LOSSLESS_1192_ONLY_TYPES = mapOf(
+        internal val NON_LOSSLESS_1192_ONLY_TYPES = mapOf(
             "net.minecraft.entity.mob.WardenEntity" to "WardenEntity was introduced in 1.19 (Wild Update) and does not exist in 1.18.2.",
             "net.minecraft.entity.passive.AllayEntity" to "AllayEntity was introduced in 1.19 (Wild Update) and does not exist in 1.18.2.",
             "net.minecraft.entity.passive.FrogEntity" to "FrogEntity was introduced in 1.19 (Wild Update) and does not exist in 1.18.2.",
@@ -277,6 +280,7 @@ private static java.util.stream.IntStream __mpMathHelperStream(int seed, int low
             "net.minecraft.world.gen.structure.StructureType" to "1.19.2 StructureType does not map losslessly to 1.18.2 StructureFeature.",
             "net.minecraft.structure.StructureSet" to "1.19.2 StructureSet API changed incompatibly from 1.18.2.",
             "net.minecraft.world.poi.PointOfInterestTypes" to "1.19.2 PointOfInterestTypes registry class does not exist in 1.18.2 (POI registration changed incompatibly).",
+            "net.minecraft.util.ApiServices" to "1.19.2 ApiServices bundle does not exist in 1.18.2 (replaced separate MinecraftSessionService, GameProfileRepository, UserCache).",
             "net.fabricmc.fabric.api.loot.v2.LootTableEvents" to "Fabric LootTableEvents v2 does not exist in Fabric API 1.18.2; migrate manually to LootTableLoadingCallback v1.",
         )
     }
@@ -294,14 +298,21 @@ private static java.util.stream.IntStream __mpMathHelperStream(int seed, int low
 
     private fun execute(projectDir: Path, write: Boolean): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
-        val info = Fabric1192ProjectLayout.inspect(root)
+        val info = Fabric1192ProjectLayout.inspect(root, sdk::readEffectiveText)
         val changes = mutableListOf<Change>()
         val refusals = mutableListOf<RuleRefusal>()
         val accepted = mutableListOf<String>()
+        val pendingWrites = linkedMapOf<Path, String>()
 
         if (info.mappingMode != Fabric1192ProjectLayout.MappingMode.YARN) {
             return PassResult(name, changes, refusals = refusals, registeredRuleIds = registeredRuleIds)
         }
+
+        val strippedBuild = info.buildGradleText?.let { Fabric1192ProjectLayout.stripBuildComments(it) }
+        val hasObjectBuilderDep = strippedBuild != null && (
+            Regex("""net\.fabricmc\.fabric-api:fabric-api:""").containsMatchIn(strippedBuild) ||
+                strippedBuild.contains("fabric-object-builder-api-v1")
+        )
 
         val parserCfg = ParserConfiguration()
             .setCharacterEncoding(UTF_8)
@@ -313,7 +324,7 @@ private static java.util.stream.IntStream __mpMathHelperStream(int seed, int low
 
         val parsed = linkedMapOf<Path, CompilationUnit>()
         for (file in info.allJavaFiles) {
-            val res = parser.parse(file)
+            val res = parser.parse(sdk.readEffectiveText(file))
             if (!res.isSuccessful || res.result.isEmpty) {
                 val msg = res.problems.joinToString("; ") { it.message }
                 refusals.add(RuleRefusal("fabric.1192.refusal.non-lossless", file, 1, "Failed to parse Java source: $msg"))
@@ -427,12 +438,109 @@ private static java.util.stream.IntStream __mpMathHelperStream(int seed, int low
             }
 
             // -----------------------------------------------------------------
+            // 0b. Backport @Mixin(IntegratedServer.class) @Inject(method = "<init>") dropping unused 1.19.2 ApiServices
+            //     BEFORE Section 1 non-lossless scan so genuine ApiServices uses still fail closed.
+            // -----------------------------------------------------------------
+            var strippedIntegratedServerApiServices = false
+            for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                val targetsIntegratedServer = cls.annotations.any { ann ->
+                    val an = ann.nameAsString
+                    if (an != "Mixin" && an != "org.spongepowered.asm.mixin.Mixin") return@any false
+                    val ce = when (ann) {
+                        is SingleMemberAnnotationExpr -> ann.memberValue as? ClassExpr
+                        is NormalAnnotationExpr -> ann.pairs.firstOrNull { it.nameAsString == "value" }?.value as? ClassExpr
+                        else -> null
+                    }
+                    ce != null && resolver.resolveTypeFqn(ce.type)?.replace('$', '.') == "net.minecraft.server.integrated.IntegratedServer"
+                }
+                if (!targetsIntegratedServer) continue
+                if (targetIdx != null && targetIdx.findConstructorsByArity("net.minecraft.server.integrated.IntegratedServer", 9).isEmpty()) continue
+                for (md in cls.methods) {
+                    val hookAnn = md.annotations.filterIsInstance<NormalAnnotationExpr>().firstOrNull {
+                        it.nameAsString == "Inject" || it.nameAsString == "org.spongepowered.asm.mixin.injection.Inject"
+                    } ?: continue
+                    val methodPair = hookAnn.pairs.firstOrNull { it.nameAsString == "method" } ?: continue
+                    val methodRaw = extractConstString(methodPair.value) ?: continue
+                    if (methodRaw != "<init>") continue
+                    val params = md.parameters
+                    if (params.size != 8) continue
+                    val t0 = resolver.resolveTypeFqn(params[0].type)?.replace('$', '.')
+                    val t1 = resolver.resolveTypeFqn(params[1].type)?.replace('$', '.')
+                    val t2 = resolver.resolveTypeFqn(params[2].type)?.replace('$', '.')
+                    val t3 = resolver.resolveTypeFqn(params[3].type)?.replace('$', '.')
+                    val t4 = resolver.resolveTypeFqn(params[4].type)?.replace('$', '.')
+                    val t5 = resolver.resolveTypeFqn(params[5].type)?.replace('$', '.')
+                    val t6 = resolver.resolveTypeFqn(params[6].type)?.replace('$', '.')
+                    val t7 = resolver.resolveTypeFqn(params[7].type)?.replace('$', '.')
+                    if (t0 != "java.lang.Thread" ||
+                        t1 != "net.minecraft.client.MinecraftClient" ||
+                        t2 != "net.minecraft.world.level.storage.LevelStorage.Session" ||
+                        t3 != "net.minecraft.resource.ResourcePackManager" ||
+                        t4 != "net.minecraft.server.SaveLoader" ||
+                        t5 != "net.minecraft.util.ApiServices" ||
+                        t6 != "net.minecraft.server.WorldGenerationProgressListenerFactory" ||
+                        t7?.endsWith("CallbackInfo") != true
+                    ) continue
+                    val line = md.begin.map { it.line }.orElse(1)
+                    val apiParamName = params[5].nameAsString
+                    val body = md.body.orElse(null)
+                    val usesApiServices = body?.findAll(NameExpr::class.java)?.any { it.nameAsString == apiParamName } == true
+                    if (usesApiServices) {
+                        addUniqueRefusal(
+                            "fabric.1192.mixin.integrated-server-init",
+                            line,
+                            "[NON_LOSSLESS_FEATURE] @Inject on IntegratedServer#<init> uses 1.19.2 ApiServices parameter '$apiParamName' unavailable in 1.18.2."
+                        )
+                    } else {
+                        val before = md.declarationAsString
+                        val sessType = classTypeNode(md, "com.mojang.authlib.minecraft.MinecraftSessionService", false)
+                        val repoType = classTypeNode(md, "com.mojang.authlib.GameProfileRepository", false)
+                        val cacheType = classTypeNode(md, "net.minecraft.util.UserCache", false)
+                        params.removeAt(5)
+                        params.add(5, Parameter(cacheType, "__mpUserCache"))
+                        params.add(5, Parameter(repoType, "__mpProfileRepo"))
+                        params.add(5, Parameter(sessType, "__mpSessionService"))
+                        strippedIntegratedServerApiServices = true
+                        mark(
+                            "fabric.1192.mixin.integrated-server-init",
+                            line,
+                            "Backport @Inject on IntegratedServer#<init> replacing unused ApiServices with 1.18.2 (MinecraftSessionService, GameProfileRepository, UserCache)",
+                            before,
+                            md.declarationAsString,
+                        )
+                    }
+                }
+            }
+            if (strippedIntegratedServerApiServices) {
+                val stillUsesApi = cu.findAll(ClassOrInterfaceType::class.java).any {
+                    resolver.resolveTypeFqn(it)?.replace('$', '.') == "net.minecraft.util.ApiServices"
+                }
+                if (!stillUsesApi) {
+                    cu.imports.filter { !it.isStatic && !it.isAsterisk && it.nameAsString == "net.minecraft.util.ApiServices" }
+                        .toList().forEach { it.remove() }
+                }
+            }
+
+            // -----------------------------------------------------------------
             // 1. Fail-closed refusals for 1.19.2-only types & custom TextContent implementations
             // -----------------------------------------------------------------
             for (imp in cu.imports) {
-                if (imp.isStatic || imp.isAsterisk) continue
-                NON_LOSSLESS_1192_ONLY_TYPES[imp.nameAsString]?.let { msg ->
-                    addUniqueRefusal("fabric.1192.refusal.non-lossless", imp.begin.map { it.line }.orElse(1), "[NON_LOSSLESS_FEATURE] ${imp.nameAsString}: $msg")
+                val impLine = imp.begin.map { it.line }.orElse(1)
+                if (!imp.isStatic && !imp.isAsterisk) {
+                    NON_LOSSLESS_1192_ONLY_TYPES[imp.nameAsString]?.let { msg ->
+                        addUniqueRefusal("fabric.1192.refusal.non-lossless", impLine, "[NON_LOSSLESS_FEATURE] ${imp.nameAsString}: $msg")
+                    }
+                } else if (imp.isStatic) {
+                    val candidates = if (imp.isAsterisk) {
+                        listOf(imp.nameAsString)
+                    } else {
+                        listOf(imp.nameAsString, imp.nameAsString.substringBeforeLast('.', ""))
+                    }
+                    for (cand in candidates) {
+                        NON_LOSSLESS_1192_ONLY_TYPES[cand]?.let { msg ->
+                            addUniqueRefusal("fabric.1192.refusal.non-lossless", impLine, "[NON_LOSSLESS_FEATURE] $cand: $msg")
+                        }
+                    }
                 }
             }
             for (cit in cu.findAll(ClassOrInterfaceType::class.java)) {
@@ -441,6 +549,22 @@ private static java.util.stream.IntStream __mpMathHelperStream(int seed, int low
                 val fqn = resolver.resolveTypeFqn(cit)?.replace('$', '.') ?: continue
                 NON_LOSSLESS_1192_ONLY_TYPES[fqn]?.let { msg ->
                     addUniqueRefusal("fabric.1192.refusal.non-lossless", cit.begin.map { it.line }.orElse(1), "[NON_LOSSLESS_FEATURE] $fqn: $msg")
+                }
+            }
+            for (fa in cu.findAll(FieldAccessExpr::class.java)) {
+                val faLine = fa.begin.map { it.line }.orElse(1)
+                for (expr in listOf(fa.scope, fa)) {
+                    val fqn = resolver.resolveStaticTypeExpr(expr)?.replace('$', '.') ?: continue
+                    NON_LOSSLESS_1192_ONLY_TYPES[fqn]?.let { msg ->
+                        addUniqueRefusal("fabric.1192.refusal.non-lossless", faLine, "[NON_LOSSLESS_FEATURE] $fqn: $msg")
+                    }
+                }
+            }
+            for (mc in cu.findAll(MethodCallExpr::class.java)) {
+                val sc = mc.scope.orElse(null) ?: continue
+                val fqn = resolver.resolveStaticTypeExpr(sc)?.replace('$', '.') ?: continue
+                NON_LOSSLESS_1192_ONLY_TYPES[fqn]?.let { msg ->
+                    addUniqueRefusal("fabric.1192.refusal.non-lossless", mc.begin.map { it.line }.orElse(1), "[NON_LOSSLESS_FEATURE] $fqn: $msg")
                 }
             }
             for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
@@ -1049,6 +1173,22 @@ private static java.util.stream.IntStream __mpMathHelperStream(int seed, int low
                 if (mc.nameAsString == "register" && mc.arguments.size == 4 && sc != null &&
                     resolver.resolveStaticTypeExpr(sc)?.replace('$', '.') == "net.minecraft.entity.SpawnRestriction"
                 ) {
+                    if (!hasObjectBuilderDep) {
+                        addUniqueRefusal(
+                            "fabric.1192.fapi.spawn-restriction",
+                            line,
+                            "[UNSUPPORTED_LOADER_API] Backporting SpawnRestriction.register(...) via SpawnRestrictionAccessor.callRegister(...) requires full fabric-api or fabric-object-builder-api-v1 in build.gradle."
+                        )
+                        continue
+                    }
+                    if (targetIdx != null && !targetIdx.hasMethod("net.fabricmc.fabric.mixin.object.builder.SpawnRestrictionAccessor", "callRegister")) {
+                        addUniqueRefusal(
+                            "fabric.1192.fapi.spawn-restriction",
+                            line,
+                            "[MISSING_TARGET_SDK] Target 1.18.2 SDK lock is missing net.fabricmc.fabric.mixin.object.builder.SpawnRestrictionAccessor#callRegister (fabric-object-builder-api-v1)."
+                        )
+                        continue
+                    }
                     val before = mc.toString()
                     val accessorScope = typeScopeExpr(mc, "net.fabricmc.fabric.mixin.object.builder.SpawnRestrictionAccessor", sc is FieldAccessExpr)
                     mc.setScope(accessorScope)
@@ -1180,6 +1320,192 @@ private static java.util.stream.IntStream __mpMathHelperStream(int seed, int low
                         }
                     }
                 }
+                val targetsMinecraftClient = cls.annotations.any { ann ->
+                    val an = ann.nameAsString
+                    if (an != "Mixin" && an != "org.spongepowered.asm.mixin.Mixin") return@any false
+                    val ce = when (ann) {
+                        is SingleMemberAnnotationExpr -> ann.memberValue as? ClassExpr
+                        is NormalAnnotationExpr -> ann.pairs.firstOrNull { it.nameAsString == "value" }?.value as? ClassExpr
+                        else -> null
+                    }
+                    ce != null && resolver.resolveTypeFqn(ce.type)?.replace('$', '.') == "net.minecraft.client.MinecraftClient"
+                }
+                if (targetsMinecraftClient &&
+                    (targetIdx == null || targetIdx.hasMethod("net.minecraft.client.MinecraftClient", "startIntegratedServer", "(Ljava/lang/String;)V"))
+                ) {
+                    val droppedImportCandidates = linkedSetOf<String>()
+                    for (md in cls.methods) {
+                        val hookAnn = md.annotations.filterIsInstance<NormalAnnotationExpr>().firstOrNull {
+                            it.nameAsString == "Inject" || it.nameAsString == "org.spongepowered.asm.mixin.injection.Inject"
+                        } ?: continue
+                        val methodPair = hookAnn.pairs.firstOrNull { it.nameAsString == "method" } ?: continue
+                        val methodRaw = extractConstString(methodPair.value) ?: continue
+                        val explicit1192Desc = "startIntegratedServer(Ljava/lang/String;Lnet/minecraft/world/level/storage/LevelStorage\$Session;Lnet/minecraft/resource/ResourcePackManager;Lnet/minecraft/server/SaveLoader;)V"
+                        if (methodRaw != "startIntegratedServer" && methodRaw != explicit1192Desc) continue
+                        val params = md.parameters
+                        if (params.size != 5) continue
+                        val t0 = resolver.resolveTypeFqn(params[0].type)?.replace('$', '.')
+                        val t1 = resolver.resolveTypeFqn(params[1].type)?.replace('$', '.')
+                        val t2 = resolver.resolveTypeFqn(params[2].type)?.replace('$', '.')
+                        val t3 = resolver.resolveTypeFqn(params[3].type)?.replace('$', '.')
+                        val t4 = resolver.resolveTypeFqn(params[4].type)?.replace('$', '.')
+                        if (t0 != "java.lang.String" ||
+                            t1 != "net.minecraft.world.level.storage.LevelStorage.Session" ||
+                            t2 != "net.minecraft.resource.ResourcePackManager" ||
+                            t3 != "net.minecraft.server.SaveLoader" ||
+                            t4?.endsWith("CallbackInfo") != true
+                        ) continue
+                        val line = md.begin.map { it.line }.orElse(1)
+                        val extraNames = listOf(params[1].nameAsString, params[2].nameAsString, params[3].nameAsString)
+                        val body = md.body.orElse(null)
+                        val usedExtra = extraNames.firstOrNull { pname ->
+                            body?.findAll(NameExpr::class.java)?.any { it.nameAsString == pname } == true
+                        }
+                        if (usedExtra != null) {
+                            addUniqueRefusal(
+                                "fabric.1192.mixin.mc-start-integrated-server",
+                                line,
+                                "[NON_LOSSLESS_FEATURE] @Inject on MinecraftClient#startIntegratedServer uses 1.19.2 parameter '$usedExtra' unavailable in 1.18.2 startIntegratedServer(String)."
+                            )
+                        } else {
+                            val before = md.declarationAsString
+                            if (methodRaw == explicit1192Desc) {
+                                methodPair.setValue(StringLiteralExpr("startIntegratedServer(Ljava/lang/String;)V"))
+                            }
+                            params.removeAt(3)
+                            params.removeAt(2)
+                            params.removeAt(1)
+                            droppedImportCandidates.addAll(
+                                listOf(
+                                    "net.minecraft.world.level.storage.LevelStorage",
+                                    "net.minecraft.resource.ResourcePackManager",
+                                    "net.minecraft.server.SaveLoader",
+                                )
+                            )
+                            mark(
+                                "fabric.1192.mixin.mc-start-integrated-server",
+                                line,
+                                "Backport @Inject on MinecraftClient#startIntegratedServer from 4-arg 1.19.2 signature to 1-arg 1.18.2 signature",
+                                before,
+                                md.declarationAsString,
+                            )
+                        }
+                    }
+                    for (impFqn in droppedImportCandidates) {
+                        val simple = impFqn.substringAfterLast('.')
+                        val stillReferenced = cu.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == simple } ||
+                            cu.findAll(NameExpr::class.java).any { it.nameAsString == simple }
+                        if (!stillReferenced) {
+                            cu.imports.filter { !it.isStatic && !it.isAsterisk && it.nameAsString == impFqn }
+                                .toList().forEach { it.remove() }
+                        }
+                    }
+                }
+                val targetsClientMain = cls.annotations.any { ann ->
+                    val an = ann.nameAsString
+                    if (an != "Mixin" && an != "org.spongepowered.asm.mixin.Mixin") return@any false
+                    val ce = when (ann) {
+                        is SingleMemberAnnotationExpr -> ann.memberValue as? ClassExpr
+                        is NormalAnnotationExpr -> ann.pairs.firstOrNull { it.nameAsString == "value" }?.value as? ClassExpr
+                        else -> null
+                    }
+                    ce != null && resolver.resolveTypeFqn(ce.type)?.replace('$', '.') == "net.minecraft.client.main.Main"
+                }
+                if (targetsClientMain &&
+                    (targetIdx == null || (
+                        targetIdx.hasMethod("net.minecraft.client.main.Main", "main", "([Ljava/lang/String;)V") &&
+                            !targetIdx.hasMethod("net.minecraft.client.main.Main", "main", "([Ljava/lang/String;Z)V")
+                        ))
+                ) {
+                    for (md in cls.methods) {
+                        val hookAnn = md.annotations.filterIsInstance<NormalAnnotationExpr>().firstOrNull {
+                            it.nameAsString == "Inject" || it.nameAsString == "org.spongepowered.asm.mixin.injection.Inject"
+                        } ?: continue
+                        val methodPair = hookAnn.pairs.firstOrNull { it.nameAsString == "method" } ?: continue
+                        val methodRaw = extractConstString(methodPair.value) ?: continue
+                        if (methodRaw != "main([Ljava/lang/String;Z)V") continue
+                        val line = md.begin.map { it.line }.orElse(1)
+                        val capturesRemovedBool = md.parameters.size >= 3 &&
+                            resolver.resolveTypeFqn(md.parameters[1].type)?.replace('$', '.') == "boolean"
+                        if (capturesRemovedBool) {
+                            addUniqueRefusal(
+                                "fabric.1192.mixin.client-main",
+                                line,
+                                "[NON_LOSSLESS_FEATURE] @Inject on Main#main([Ljava/lang/String;Z)V captures 1.19.2 boolean parameter absent in 1.18.2 Main#main([Ljava/lang/String;)V."
+                            )
+                        } else {
+                            methodPair.setValue(StringLiteralExpr("main([Ljava/lang/String;)V"))
+                            mark(
+                                "fabric.1192.mixin.client-main",
+                                line,
+                                "Backport @Inject target Main#main([Ljava/lang/String;Z)V to 1.18.2 Main#main([Ljava/lang/String;)V",
+                                "main([Ljava/lang/String;Z)V",
+                                "main([Ljava/lang/String;)V",
+                            )
+                        }
+                    }
+                }
+                val targetsBgRenderer = cls.annotations.any { ann ->
+                    val an = ann.nameAsString
+                    if (an != "Mixin" && an != "org.spongepowered.asm.mixin.Mixin") return@any false
+                    val ce = when (ann) {
+                        is SingleMemberAnnotationExpr -> ann.memberValue as? ClassExpr
+                        is NormalAnnotationExpr -> ann.pairs.firstOrNull { it.nameAsString == "value" }?.value as? ClassExpr
+                        else -> null
+                    }
+                    ce != null && resolver.resolveTypeFqn(ce.type)?.replace('$', '.') == "net.minecraft.client.render.BackgroundRenderer"
+                }
+                if (targetsBgRenderer &&
+                    (targetIdx == null || targetIdx.hasMethod("net.minecraft.client.render.BackgroundRenderer", "applyFog", "(Lnet/minecraft/client/render/Camera;Lnet/minecraft/client/render/BackgroundRenderer\$FogType;FZ)V"))
+                ) {
+                    for (md in cls.methods) {
+                        val hookAnn = md.annotations.filterIsInstance<NormalAnnotationExpr>().firstOrNull {
+                            it.nameAsString == "Inject" || it.nameAsString == "org.spongepowered.asm.mixin.injection.Inject"
+                        } ?: continue
+                        val methodPair = hookAnn.pairs.firstOrNull { it.nameAsString == "method" } ?: continue
+                        val methodRaw = extractConstString(methodPair.value) ?: continue
+                        val explicit1192Desc = "applyFog(Lnet/minecraft/client/render/Camera;Lnet/minecraft/client/render/BackgroundRenderer\$FogType;FZF)V"
+                        if (methodRaw != "applyFog" && methodRaw != explicit1192Desc) continue
+                        val params = md.parameters
+                        if (params.size != 6) continue
+                        val t0 = resolver.resolveTypeFqn(params[0].type)?.replace('$', '.')
+                        val t1 = resolver.resolveTypeFqn(params[1].type)?.replace('$', '.')
+                        val t2 = resolver.resolveTypeFqn(params[2].type)?.replace('$', '.')
+                        val t3 = resolver.resolveTypeFqn(params[3].type)?.replace('$', '.')
+                        val t4 = resolver.resolveTypeFqn(params[4].type)?.replace('$', '.')
+                        val t5 = resolver.resolveTypeFqn(params[5].type)?.replace('$', '.')
+                        if (t0 != "net.minecraft.client.render.Camera" ||
+                            t1 != "net.minecraft.client.render.BackgroundRenderer.FogType" ||
+                            t2 != "float" ||
+                            t3 != "boolean" ||
+                            t4 != "float" ||
+                            t5?.endsWith("CallbackInfo") != true
+                        ) continue
+                        val line = md.begin.map { it.line }.orElse(1)
+                        val tickDeltaName = params[4].nameAsString
+                        val usesTickDelta = md.body.orElse(null)?.findAll(NameExpr::class.java)?.any { it.nameAsString == tickDeltaName } == true
+                        if (usesTickDelta) {
+                            addUniqueRefusal(
+                                "fabric.1192.mixin.background-renderer-apply-fog",
+                                line,
+                                "[NON_LOSSLESS_FEATURE] @Inject on BackgroundRenderer#applyFog uses 1.19.2 float tickDelta parameter '$tickDeltaName' unavailable in 1.18.2."
+                            )
+                        } else {
+                            val before = md.declarationAsString
+                            if (methodRaw == explicit1192Desc) {
+                                methodPair.setValue(StringLiteralExpr("applyFog(Lnet/minecraft/client/render/Camera;Lnet/minecraft/client/render/BackgroundRenderer\$FogType;FZ)V"))
+                            }
+                            params.removeAt(4)
+                            mark(
+                                "fabric.1192.mixin.background-renderer-apply-fog",
+                                line,
+                                "Backport @Inject on BackgroundRenderer#applyFog dropping unused 1.19.2 float tickDelta parameter",
+                                before,
+                                md.declarationAsString,
+                            )
+                        }
+                    }
+                }
                 val parents = resolver.collectHierarchyFqns(cls, sdkIdx)
                 if ("net.minecraft.client.gui.widget.EntryListWidget" in parents) {
                     val has4ArgOverride = cls.methods.any { it.nameAsString == "renderList" && it.parameters.size == 4 }
@@ -1305,7 +1631,14 @@ private static java.util.stream.IntStream __mpMathHelperStream(int seed, int low
                 }
             }
 
-            if (modified && write) file.writeText(cu.toString())
+            if (modified) pendingWrites[file.toAbsolutePath().normalize()] = cu.toString()
+        }
+
+        if (refusals.isNotEmpty()) {
+            sdk.recordRefusal()
+        } else if (!sdk.hasPriorRefusal) {
+            for ((p, content) in pendingWrites) sdk.stageWrite(p, content)
+            if (write && !sdk.deferFlush) sdk.flushStagedWrites()
         }
 
         return PassResult(name, changes, refusals = refusals, acceptedMatches = accepted, registeredRuleIds = registeredRuleIds)

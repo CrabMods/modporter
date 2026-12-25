@@ -9,28 +9,64 @@ import com.modporter.registry.SdkPair
 import javassist.ClassPool
 import javassist.CtClass
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.ByteArrayInputStream
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.Locale
 import java.util.jar.JarFile
 import java.util.zip.ZipInputStream
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
+import kotlin.io.path.readText
+import kotlin.io.path.writeText
 
 /**
  * Shared paired SDK context for a single Fabric 1.19.2 -> Fabric 1.18.2 `--sdk-lock` run.
  * Uses Javassist bytecode indices (with Tiny v2 intermediary->named remapping), JavaParser
- * symbol solvers, and in-memory nested JiJ scanning while skipping raw obfuscated Mojang JARs.
+ * symbol solvers, in-memory nested JiJ scanning while skipping obfuscated Mojang classes,
+ * and atomic cross-pass staged writes.
  */
 internal class Fabric1192SdkContext(
     val sdkPair: SdkPair? = null,
     private val sourceIndexOverride: BytecodeIndex? = null,
     private val targetIndexOverride: BytecodeIndex? = null,
+    private val targetModsOverride: Map<String, ModInfo>? = null,
+    val deferFlush: Boolean = true,
 ) {
     data class ModInfo(val id: String, val version: String, val jar: Path)
+
+    val stagedWrites: LinkedHashMap<Path, String> = linkedMapOf()
+    var hasPriorRefusal: Boolean = false
+
+    fun stageWrite(path: Path, content: String) {
+        stagedWrites[path.toAbsolutePath().normalize()] = content
+    }
+
+    fun readEffectiveText(path: Path): String {
+        val norm = path.toAbsolutePath().normalize()
+        return stagedWrites[norm] ?: norm.readText()
+    }
+
+    fun recordRefusal() {
+        hasPriorRefusal = true
+        stagedWrites.clear()
+    }
+
+    fun flushStagedWrites() {
+        if (hasPriorRefusal) {
+            stagedWrites.clear()
+            return
+        }
+        for ((path, content) in stagedWrites) {
+            path.writeText(content)
+        }
+        stagedWrites.clear()
+    }
 
     class BytecodeIndex(jars: List<Path>) {
         private val pool = ClassPool(false).apply {
@@ -38,16 +74,20 @@ internal class Fabric1192SdkContext(
         }
         private val loadedClassNames = mutableSetOf<String>()
         private val intermediaryToNamed = hashMapOf<String, String>()
+        private val blockAssetIds = hashSetOf<String>()
+        private val itemAssetIds = hashSetOf<String>()
+        private val vanillaTagPaths = hashSetOf<String>()
+        private val vanillaIdsCache = hashMapOf<String, Set<String>>()
 
         init {
             for (jar in jars) {
                 if (!jar.isRegularFile()) continue
-                if (jar.fileName.toString().startsWith("mojang-client-")) continue
-                indexJar(jar)
+                val skipClasses = jar.fileName.toString().startsWith("mojang-client-")
+                indexJar(jar, skipClasses)
             }
         }
 
-        private fun indexJar(jar: Path) {
+        private fun indexJar(jar: Path, skipClasses: Boolean) {
             runCatching {
                 JarFile(jar.toFile()).use { jf ->
                     val entries = jf.entries()
@@ -55,6 +95,14 @@ internal class Fabric1192SdkContext(
                         val entry = entries.nextElement()
                         if (entry.isDirectory) continue
                         val name = entry.name
+                        if (name.startsWith("assets/minecraft/blockstates/") && name.endsWith(".json")) {
+                            blockAssetIds.add(name.removePrefix("assets/minecraft/blockstates/").removeSuffix(".json"))
+                        } else if (name.startsWith("assets/minecraft/models/item/") && name.endsWith(".json")) {
+                            itemAssetIds.add(name.removePrefix("assets/minecraft/models/item/").removeSuffix(".json"))
+                        } else if (name.startsWith("data/minecraft/tags/") && name.endsWith(".json")) {
+                            vanillaTagPaths.add(name.removePrefix("data/minecraft/tags/").removeSuffix(".json"))
+                        }
+                        if (skipClasses) continue
                         if (name.endsWith(".class") && !name.startsWith("META-INF/")) {
                             val clsName = name.removeSuffix(".class").replace('/', '.')
                             if (clsName !in loadedClassNames) {
@@ -291,6 +339,37 @@ internal class Fabric1192SdkContext(
             return false
         }
 
+        fun collectVanillaIds(holderFqn: String): Set<String> {
+            vanillaIdsCache[holderFqn]?.let { return it }
+            val ct = getClass(holderFqn) ?: return emptySet()
+            val out = hashSetOf<String>()
+            val idRx = Regex("""^[a-z0-9_]+$""")
+            for (f in ct.declaredFields) {
+                val lower = f.name.lowercase(Locale.ROOT)
+                if (idRx.matches(lower)) out.add(lower)
+            }
+            val cp = ct.classFile2.constPool
+            for (i in 1 until cp.size) {
+                if (cp.getTag(i) == javassist.bytecode.ConstPool.CONST_String) {
+                    val s = runCatching { cp.getStringInfo(i) }.getOrNull() ?: continue
+                    if (idRx.matches(s)) out.add(s)
+                }
+            }
+            vanillaIdsCache[holderFqn] = out
+            return out
+        }
+
+        fun vanillaBlockIds(): Set<String> = collectVanillaIds("net.minecraft.block.Blocks") + blockAssetIds
+
+        fun vanillaItemIds(): Set<String> =
+            collectVanillaIds("net.minecraft.item.Items") + collectVanillaIds("net.minecraft.block.Blocks") + itemAssetIds + blockAssetIds
+
+        fun vanillaEntityTypeIds(): Set<String> = collectVanillaIds("net.minecraft.entity.EntityType")
+
+        fun vanillaBiomeIds(): Set<String> = collectVanillaIds("net.minecraft.world.biome.BiomeKeys")
+
+        fun vanillaTags(): Set<String> = vanillaTagPaths
+
         fun parseMethodDescriptor(desc: String): Pair<List<String>, String>? {
             if (!desc.startsWith("(")) return null
             val close = desc.indexOf(')')
@@ -327,11 +406,13 @@ internal class Fabric1192SdkContext(
     }
 
     val targetModsById: Map<String, ModInfo> by lazy {
+        targetModsOverride?.let { return@lazy it }
         val pair = sdkPair ?: return@lazy emptyMap()
         val map = linkedMapOf<String, ModInfo>()
         for (jar in pair.targetClasspath) {
-            val info = readFabricModInfo(jar) ?: continue
-            map.putIfAbsent(info.id, info)
+            for (info in readFabricModInfos(jar)) {
+                map.putIfAbsent(info.id, info)
+            }
         }
         map
     }
@@ -341,18 +422,50 @@ internal class Fabric1192SdkContext(
         findYarnVersion(pair.targetClasspath)
     }
 
-    private fun readFabricModInfo(jar: Path): ModInfo? {
-        if (!jar.isRegularFile()) return null
-        return runCatching {
-            JarFile(jar.toFile()).use { jf ->
-                val entry = jf.getJarEntry("fabric.mod.json") ?: return null
-                val text = jf.getInputStream(entry).bufferedReader(UTF_8).use { it.readText() }
-                val obj = Json.parseToJsonElement(text).jsonObject
-                val id = obj["id"]?.jsonPrimitive?.content ?: return null
-                val version = obj["version"]?.jsonPrimitive?.content ?: return null
-                ModInfo(id, version, jar)
+    private fun parseModInfosFromJson(text: String, jar: Path): List<ModInfo> {
+        val obj = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return emptyList()
+        val id = obj["id"]?.jsonPrimitive?.content ?: return emptyList()
+        val version = obj["version"]?.jsonPrimitive?.content ?: return emptyList()
+        val out = mutableListOf(ModInfo(id, version, jar))
+        val provides = obj["provides"] as? JsonArray
+        if (provides != null) {
+            for (el in provides) {
+                val alias = (el as? JsonPrimitive)?.content
+                if (!alias.isNullOrBlank()) out.add(ModInfo(alias, version, jar))
             }
-        }.getOrNull()
+        }
+        return out
+    }
+
+    private fun readFabricModInfos(jar: Path): List<ModInfo> {
+        if (!jar.isRegularFile()) return emptyList()
+        val out = mutableListOf<ModInfo>()
+        runCatching {
+            JarFile(jar.toFile()).use { jf ->
+                jf.getJarEntry("fabric.mod.json")?.let { entry ->
+                    val text = jf.getInputStream(entry).bufferedReader(UTF_8).use { it.readText() }
+                    out.addAll(parseModInfosFromJson(text, jar))
+                }
+                val entries = jf.entries()
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    if (!entry.isDirectory && entry.name.startsWith("META-INF/jars/") && entry.name.endsWith(".jar")) {
+                        val nestedBytes = jf.getInputStream(entry).use { it.readBytes() }
+                        ZipInputStream(ByteArrayInputStream(nestedBytes)).use { zis ->
+                            var sub = zis.nextEntry
+                            while (sub != null) {
+                                if (!sub.isDirectory && sub.name == "fabric.mod.json") {
+                                    val nestedText = zis.readBytes().toString(UTF_8)
+                                    out.addAll(parseModInfosFromJson(nestedText, jar))
+                                }
+                                sub = zis.nextEntry
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return out
     }
 
     private fun findYarnVersion(jars: List<Path>): String? {

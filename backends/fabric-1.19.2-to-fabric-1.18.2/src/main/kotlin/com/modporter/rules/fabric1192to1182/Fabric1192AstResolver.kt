@@ -677,9 +677,33 @@ internal class Fabric1192AstResolver(
                     "net.fabricmc.fabric.api.loot.v2.LootTableEvents",
                     "net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking",
                     "net.fabricmc.fabric.api.networking.v1.ClientPlayNetworking",
+                    "net.fabricmc.fabric.mixin.object.builder.SpawnRestrictionAccessor",
+                    "net.minecraft.entity.SpawnRestriction",
+                    "net.minecraft.entity.mob.MobEntity",
+                    "net.minecraft.world.Heightmap",
+                    "net.minecraft.util.math.BlockPos",
+                    "net.minecraft.util.math.MathHelper",
+                    "net.minecraft.client.gui.screen.Screen",
+                    "net.minecraft.client.gui.widget.EntryListWidget",
+                    "net.minecraft.client.util.math.MatrixStack",
+                    "net.minecraft.client.render.WorldRenderer",
+                    "net.minecraft.client.render.BackgroundRenderer",
+                    "net.minecraft.client.render.Camera",
+                    "net.minecraft.server.world.ServerChunkManager",
+                    "net.minecraft.command.argument.BlockArgumentParser",
+                    "net.minecraft.world.level.storage.LevelStorage",
+                    "net.minecraft.resource.ResourcePackManager",
+                    "net.minecraft.server.SaveLoader",
+                    "net.minecraft.client.main.Main",
+                    "net.minecraft.server.integrated.IntegratedServer",
+                    "net.minecraft.server.WorldGenerationProgressListenerFactory",
+                    "com.mojang.authlib.minecraft.MinecraftSessionService",
+                    "com.mojang.authlib.GameProfileRepository",
+                    "net.minecraft.util.UserCache",
                     "org.spongepowered.asm.mixin.Mixin",
                 )
             )
+            addAll(Fabric1192TypedApiPass.NON_LOSSLESS_1192_ONLY_TYPES.keys)
             addAll(Fabric1192Mappings.classRenames.keys)
             addAll(Fabric1192Mappings.classRenames.values)
         }

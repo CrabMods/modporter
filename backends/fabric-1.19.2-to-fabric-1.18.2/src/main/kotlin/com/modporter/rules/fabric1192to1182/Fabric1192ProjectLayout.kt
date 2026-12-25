@@ -63,11 +63,11 @@ internal object Fabric1192ProjectLayout {
     )
     private val QUOTED_LITERAL = Regex("""['"]([^'"]+)['"]""")
 
-    fun parseProperties(projectDir: Path): Map<String, String> {
+    fun parseProperties(projectDir: Path, textProvider: (Path) -> String = { it.readText() }): Map<String, String> {
         val propsFile = projectDir.resolve("gradle.properties")
         if (!propsFile.isRegularFile()) return emptyMap()
         val result = linkedMapOf<String, String>()
-        for (raw in propsFile.readText().lineSequence()) {
+        for (raw in textProvider(propsFile).lineSequence()) {
             val line = raw.trim()
             if (line.isEmpty() || line.startsWith("#") || line.startsWith("!")) continue
             val eq = line.indexOf('=').takeIf { it >= 0 } ?: line.indexOf(':')
@@ -77,11 +77,14 @@ internal object Fabric1192ProjectLayout {
         return result
     }
 
-    fun detectMappingMode(buildText: String?): MappingMode {
-        if (buildText == null) return MappingMode.UNKNOWN
-        val stripped = buildText
+    fun stripBuildComments(buildText: String): String =
+        buildText
             .replace(Regex("""/\*.*?\*/""", RegexOption.DOT_MATCHES_ALL), "")
             .replace(Regex("""//[^\r\n]*"""), "")
+
+    fun detectMappingMode(buildText: String?): MappingMode {
+        if (buildText == null) return MappingMode.UNKNOWN
+        val stripped = stripBuildComments(buildText)
         val hasYarn = Regex("""\bmappings\s*\(?\s*['"]net\.fabricmc:yarn:""").containsMatchIn(stripped) ||
             Regex("""\byarn\s*\(\s*['"]""").containsMatchIn(stripped)
         val hasOfficial = Regex("""\bofficialMojangMappings\s*\(\s*\)""").containsMatchIn(stripped)
@@ -93,14 +96,14 @@ internal object Fabric1192ProjectLayout {
         }
     }
 
-    fun inspect(projectDir: Path): ProjectInfo {
+    fun inspect(projectDir: Path, textProvider: (Path) -> String = { it.readText() }): ProjectInfo {
         val root = projectDir.toAbsolutePath().normalize()
         val groovyBuild = root.resolve("build.gradle")
         val ktsBuild = root.resolve("build.gradle.kts")
         val isKotlinDsl = !groovyBuild.isRegularFile() && ktsBuild.isRegularFile()
         val buildText = when {
-            groovyBuild.isRegularFile() -> groovyBuild.readText()
-            ktsBuild.isRegularFile() -> ktsBuild.readText()
+            groovyBuild.isRegularFile() -> textProvider(groovyBuild)
+            ktsBuild.isRegularFile() -> textProvider(ktsBuild)
             else -> null
         }
 
@@ -126,7 +129,7 @@ internal object Fabric1192ProjectLayout {
         val mixins = mutableListOf<MixinDeclaration>()
 
         if (fabricModJson != null) {
-            val obj = runCatching { Json.parseToJsonElement(fabricModJson.readText()).jsonObject }.getOrNull()
+            val obj = runCatching { Json.parseToJsonElement(textProvider(fabricModJson)).jsonObject }.getOrNull()
             modId = obj?.get("id")?.jsonPrimitive?.content
             val mixinArray = obj?.get("mixins") as? JsonArray
             if (mixinArray != null) {
@@ -138,7 +141,7 @@ internal object Fabric1192ProjectLayout {
                         else -> continue
                     }
                     val cfgPath = resRoots.map { it.resolve(cfgName) }.firstOrNull { it.isRegularFile() }
-                    val cfgObj = cfgPath?.let { p -> runCatching { Json.parseToJsonElement(p.readText()).jsonObject }.getOrNull() }
+                    val cfgObj = cfgPath?.let { p -> runCatching { Json.parseToJsonElement(textProvider(p)).jsonObject }.getOrNull() }
                     val pkg = cfgObj?.get("package")?.jsonPrimitive?.content
                     val req = cfgObj?.get("required")?.jsonPrimitive?.booleanOrNull ?: true
                     val common = (cfgObj?.get("mixins") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty()
@@ -157,7 +160,7 @@ internal object Fabric1192ProjectLayout {
             modId = modId,
             mappingMode = detectMappingMode(buildText),
             mixinDeclarations = mixins,
-            properties = parseProperties(root),
+            properties = parseProperties(root, textProvider),
             buildGradleText = buildText,
             isKotlinDsl = isKotlinDsl,
         )

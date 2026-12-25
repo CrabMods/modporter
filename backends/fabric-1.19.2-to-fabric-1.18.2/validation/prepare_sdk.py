@@ -58,8 +58,8 @@ PINNED_MAVEN: list[tuple[str, str, str, str]] = [
     (
         "target",
         "fabric-api-0.77.0+1.18.2.jar",
-        "https://maven.fabricmc.net/net/fabricmc/fabric-api/fabric-api/0.77.0+1.18.2/fabric-api-0.77.0+1.18.2.jar",
-        "131c74c0409a004f5227781700de190e97630e0fe0a85dc9a3a88af2bbc5a38c",
+        "https://github.com/FabricMC/fabric/releases/download/0.77.0%2B1.18.2/fabric-api-0.77.0%2B1.18.2.jar",
+        "6f822fb5aa481b4a6c1cfb8612bbfecc62a58e69d2c792f61a0eafa580e75999",
     ),
     (
         "target",
@@ -244,6 +244,9 @@ tasks.register('exportClasspathSpec') {{
     env["JAVA_HOME"] = str(jdk_home.resolve())
     env["GRADLE_USER_HOME"] = str(gradle_home.resolve())
     env["PATH"] = f"{jdk_home.resolve() / 'bin'}{os.pathsep}{env.get('PATH', '')}"
+    existing_jto = env.get("JAVA_TOOL_OPTIONS", "").strip()
+    if "-Duser.language=" not in existing_jto:
+        env["JAVA_TOOL_OPTIONS"] = f"{existing_jto} -Duser.language=en -Duser.country=US".strip()
     print(f"[prepare_sdk] exporting {mc_version} Yarn SDK via fabric-loom:1.8.13 in {ws_dir}", flush=True)
     subprocess.run(
         [
