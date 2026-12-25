@@ -310,6 +310,19 @@ internal class Fabric1192AstResolver(
                 }
             }
             is MethodCallExpr -> {
+                // Brigadier CommandContext<S>.getSource() -> S (Brigadier is an external library jar)
+                if (expr.nameAsString == "getSource" && expr.arguments.isEmpty() && expr.scope.isPresent) {
+                    val sc = expr.scope.get()
+                    if (sc is NameExpr) {
+                        val rawType = findDeclaredVariableTypeNode(sc, sc.nameAsString) as? ClassOrInterfaceType
+                        if (rawType != null && rawType.nameAsString == "CommandContext") {
+                            val typeArg = rawType.typeArguments.orElse(null)?.firstOrNull()
+                            if (typeArg != null) {
+                                resolveTypeFqn(typeArg)?.let { return it }
+                            }
+                        }
+                    }
+                }
                 if (symbolSolverActive) {
                     runCatching { expr.calculateResolvedType().describe() }.getOrNull()?.let { desc ->
                         val clean = stripGenerics(desc)
@@ -612,6 +625,35 @@ internal class Fabric1192AstResolver(
         return null
     }
 
+    private fun findDeclaredVariableTypeNode(anchor: Node, varName: String): Type? {
+        var cur: Node? = anchor
+        while (cur != null) {
+            when (cur) {
+                is BlockStmt -> {
+                    val anchorPos = findChildContaining(cur, anchor)
+                    for (stmt in cur.statements) {
+                        if (anchorPos != null && stmt === anchorPos) break
+                        if (stmt.isExpressionStmt) {
+                            val expr = stmt.asExpressionStmt().expression
+                            if (expr is VariableDeclarationExpr) {
+                                expr.variables.firstOrNull { it.nameAsString == varName }?.let { return it.type }
+                            }
+                        }
+                    }
+                }
+                is ForEachStmt -> if (cur.variableDeclarator.nameAsString == varName) return cur.variableDeclarator.type
+                is CallableDeclaration<*> -> cur.parameters.firstOrNull { it.nameAsString == varName }?.let { return it.type }
+                is TypeDeclaration<*> -> {
+                    for (fd in cur.members.filterIsInstance<FieldDeclaration>()) {
+                        fd.variables.firstOrNull { it.nameAsString == varName }?.let { return it.type }
+                    }
+                }
+            }
+            cur = cur.parentNode.orElse(null)
+        }
+        return null
+    }
+
     private fun resolveVarDeclType(v: VariableDeclarator): String? {
         if (v.type.isVarType) return v.initializer.orElse(null)?.let { resolveExprType(it) }
         return resolveTypeFqn(v.type)
@@ -813,6 +855,8 @@ internal class Fabric1192AstResolver(
             "net.minecraft.loot.context.LootContextParameterSet",
             "net.minecraft.loot.context.LootContextParameterSet.Builder",
             "net.minecraft.world.biome.Biome",
+            "net.minecraft.enchantment.Enchantment",
+            "net.minecraft.enchantment.EnchantmentTarget",
             "net.minecraft.world.gen.chunk.ChunkGenerator",
             "net.minecraft.world.gen.chunk.placement.StructurePlacementCalculator",
             "net.minecraft.server.world.ServerChunkManager",

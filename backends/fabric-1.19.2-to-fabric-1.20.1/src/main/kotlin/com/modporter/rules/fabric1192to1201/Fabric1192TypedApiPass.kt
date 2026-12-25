@@ -140,12 +140,14 @@ internal class Fabric1192TypedApiPass(
             "net.minecraft.network.packet.s2c.play.PlayerPositionLookS2CPacket.Flag" to "net.minecraft.network.packet.s2c.play.PositionFlag",
         )
 
-        /** Verified 1.19.2 -> 1.20.1 Mixin @Accessor target field renames: (targetClassFqn, oldField) -> newField. */
-        private val MIXIN_ACCESSOR_FIELD_RENAMES = mapOf(
+        /** Verified 1.19.2 -> 1.20.1 Yarn field renames: (ownerClassFqn, oldField) -> newField. */
+        private val RENAMED_FIELDS = mapOf(
+            ("net.minecraft.enchantment.Enchantment" to "type") to "target",
             ("net.minecraft.network.packet.s2c.play.EntitySpawnS2CPacket" to "entityTypeId") to "entityType",
         )
 
         private const val LOGIN_ACCESSOR_SIMPLE = "ModPorterLoginHandlerAccessor"
+        private const val BIOME_BRIDGE_SIMPLE = "ModPorterBiomeBridge"
 
         /** 1.19.2 static DamageSource field -> 1.20.1 DamageSources zero-arg method name. */
         private val DAMAGE_SOURCE_STATIC_FIELDS = mapOf(
@@ -348,7 +350,10 @@ internal class Fabric1192TypedApiPass(
         )
 
         val mixinPkg = discoverPrimaryMixinPackage(info)
+        val basePkg = discoverBasePackage(parsed)
+        val biomeBridgeFqn = if (basePkg.isEmpty()) BIOME_BRIDGE_SIMPLE else "$basePkg.$BIOME_BRIDGE_SIMPLE"
         var needsLoginHandlerAccessor = false
+        var needsBiomeBridge = false
 
         for ((file, cu) in parsed) {
             var modified = file in projectModifiedFiles
@@ -1181,26 +1186,49 @@ internal class Fabric1192TypedApiPass(
                 }
             }
 
-            // 4e3. Rule: fabric1192.biome-api (Biome.getPrecipitation() -> Biome.getPrecipitation(BlockPos))
+            // 4e3. Rule: fabric1192.biome-api
+            //      - Biome.getPrecipitation() -> Biome.getPrecipitation(BlockPos)
+            //      - Biome.getDownfall() -> ModPorterBiomeBridge.getDownfall(biome) (via Fabric v2 AccessWidener)
+            //      - Biome.hasHighHumidity() -> (ModPorterBiomeBridge.getDownfall(biome) > 0.85F)
             val hasBiomePrecip1 = targetIndex == null ||
                 (targetIndex.hasMethodWithArity("net.minecraft.world.biome.Biome", "getPrecipitation", 1) &&
                     !targetIndex.hasMethodWithArity("net.minecraft.world.biome.Biome", "getPrecipitation", 0))
-            if (hasBiomePrecip1) {
-                for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
-                    if (mc.nameAsString != "getPrecipitation" || mc.arguments.isNotEmpty()) continue
-                    val scope = mc.scope.orElse(null) ?: continue
-                    val recvType = resolver.resolveExprType(scope)?.replace('$', '.') ?: continue
-                    if (recvType != "net.minecraft.world.biome.Biome") continue
-                    val line = mc.begin.map { it.line }.orElse(1)
-                    val before = mc.toString()
-                    val posArg = resolver.findNearestVarOfType(mc, setOf("net.minecraft.util.math.BlockPos")) ?: run {
-                        if (resolver.isSimpleNameSafeAt(mc, "BlockPos", "net.minecraft.util.math.BlockPos", willImportTarget = true)) {
-                            importsToAdd.add("net.minecraft.util.math.BlockPos")
-                            "BlockPos.ORIGIN"
-                        } else "net.minecraft.util.math.BlockPos.ORIGIN"
+            val hasBiomeDownfallWeather = targetIndex == null ||
+                (!targetIndex.hasMethod("net.minecraft.world.biome.Biome", "getDownfall") &&
+                    targetIndex.hasField("net.minecraft.world.biome.Biome", "weather") &&
+                    targetIndex.hasMethod("net.minecraft.world.biome.Biome\$Weather", "downfall"))
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                if (mc.arguments.isNotEmpty()) continue
+                val scope = mc.scope.orElse(null) ?: continue
+                val recvType = resolver.resolveExprType(scope)?.replace('$', '.') ?: continue
+                if (recvType != "net.minecraft.world.biome.Biome") continue
+                val line = mc.begin.map { it.line }.orElse(1)
+                val before = mc.toString()
+                when (mc.nameAsString) {
+                    "getPrecipitation" -> if (hasBiomePrecip1) {
+                        val posArg = resolver.findNearestVarOfType(mc, setOf("net.minecraft.util.math.BlockPos")) ?: run {
+                            if (resolver.isSimpleNameSafeAt(mc, "BlockPos", "net.minecraft.util.math.BlockPos", willImportTarget = true)) {
+                                importsToAdd.add("net.minecraft.util.math.BlockPos")
+                                "BlockPos.ORIGIN"
+                            } else "net.minecraft.util.math.BlockPos.ORIGIN"
+                        }
+                        mc.addArgument(parseExpr(posArg))
+                        mark("fabric1192.biome-api", line, "Migrate 0-arg Biome.getPrecipitation() -> getPrecipitation($posArg)", before, mc.toString())
                     }
-                    mc.addArgument(parseExpr(posArg))
-                    mark("fabric1192.biome-api", line, "Migrate 0-arg Biome.getPrecipitation() -> getPrecipitation($posArg)", before, mc.toString())
+                    "getDownfall" -> if (hasBiomeDownfallWeather) {
+                        val bRef = bridgeRef(resolver, mc, biomeBridgeFqn, BIOME_BRIDGE_SIMPLE, importsToAdd)
+                        val replSrc = "$bRef.getDownfall($scope)"
+                        mc.replace(parseExpr(replSrc))
+                        needsBiomeBridge = true
+                        mark("fabric1192.biome-api", line, "Migrate removed Biome.getDownfall() via $BIOME_BRIDGE_SIMPLE + AccessWidener", before, replSrc)
+                    }
+                    "hasHighHumidity" -> if (hasBiomeDownfallWeather) {
+                        val bRef = bridgeRef(resolver, mc, biomeBridgeFqn, BIOME_BRIDGE_SIMPLE, importsToAdd)
+                        val replSrc = "($bRef.getDownfall($scope) > 0.85F)"
+                        mc.replace(parseExpr(replSrc))
+                        needsBiomeBridge = true
+                        mark("fabric1192.biome-api", line, "Migrate removed Biome.hasHighHumidity() via $BIOME_BRIDGE_SIMPLE (> 0.85F)", before, replSrc)
+                    }
                 }
             }
 
@@ -1263,10 +1291,12 @@ internal class Fabric1192TypedApiPass(
                 }
             }
 
-            // 4e5. Rule: fabric1192.mixin-accessor-rename (SDK-verified 1.19.2 -> 1.20.1 @Accessor field renames)
+            // 4e5. Rule: fabric1192.mixin-accessor-rename
+            //      SDK-verified 1.19.2 -> 1.20.1 field renames for Mixin @Accessor, Mixin @Shadow, and direct field accesses
             for (td in cu.findAll(com.github.javaparser.ast.body.TypeDeclaration::class.java)) {
                 val targets = resolver.resolveMixinTargets(td)
                 if (targets.isEmpty()) continue
+                // @Accessor("oldField") -> @Accessor("newField")
                 for (md in td.members.filterIsInstance<MethodDeclaration>()) {
                     for (ann in md.annotations) {
                         val annName = ann.nameAsString.substringAfterLast('.')
@@ -1278,7 +1308,7 @@ internal class Fabric1192TypedApiPass(
                         } ?: continue
                         val oldField = strLit.value
                         for (tgt in targets) {
-                            val newField = MIXIN_ACCESSOR_FIELD_RENAMES[tgt to oldField] ?: continue
+                            val newField = RENAMED_FIELDS[tgt to oldField] ?: continue
                             val validInTarget = targetIndex == null ||
                                 (targetIndex.hasField(tgt, newField) && !targetIndex.hasField(tgt, oldField))
                             if (!validInTarget) continue
@@ -1288,6 +1318,53 @@ internal class Fabric1192TypedApiPass(
                             break
                         }
                     }
+                }
+                // @Shadow field oldField -> newField (+ references inside the Mixin class)
+                for (fd in td.members.filterIsInstance<FieldDeclaration>()) {
+                    val isShadow = fd.annotations.any { it.nameAsString.substringAfterLast('.') == "Shadow" }
+                    if (!isShadow) continue
+                    for (v in fd.variables) {
+                        val oldField = v.nameAsString
+                        for (tgt in targets) {
+                            val newField = RENAMED_FIELDS[tgt to oldField] ?: continue
+                            val validInTarget = targetIndex == null ||
+                                (targetIndex.hasField(tgt, newField) && !targetIndex.hasField(tgt, oldField))
+                            if (!validInTarget) continue
+                            val line = v.begin.map { it.line }.orElse(1)
+                            v.setName(newField)
+                            mark("fabric1192.mixin-accessor-rename", line, "Rename Mixin @Shadow field '$oldField' -> '$newField' on $tgt", oldField, newField)
+                            for (fa in td.findAll(FieldAccessExpr::class.java)) {
+                                if (fa.nameAsString == oldField && fa.scope is ThisExpr) {
+                                    fa.setName(newField)
+                                    mark("fabric1192.mixin-accessor-rename", fa.begin.map { it.line }.orElse(1), "Update this.$oldField -> this.$newField for renamed @Shadow", "this.$oldField", "this.$newField")
+                                }
+                            }
+                            for (ne in td.findAll(NameExpr::class.java)) {
+                                if (ne.nameAsString != oldField) continue
+                                if (resolver.hasLocalOrParamNamed(ne, oldField)) continue
+                                ne.setName(newField)
+                                mark("fabric1192.mixin-accessor-rename", ne.begin.map { it.line }.orElse(1), "Update $oldField -> $newField for renamed @Shadow", oldField, newField)
+                            }
+                            break
+                        }
+                    }
+                }
+            }
+            // Regular field accesses `<owner>.oldField` -> `<owner>.newField`
+            for (fa in cu.findAll(FieldAccessExpr::class.java)) {
+                if (resolver.resolveStaticTypeExpr(fa.scope) != null) continue
+                val recvType = resolver.resolveExprType(fa.scope)?.replace('$', '.') ?: continue
+                for ((pair, newField) in RENAMED_FIELDS) {
+                    val (ownerFqn, oldField) = pair
+                    if (fa.nameAsString != oldField) continue
+                    if (!resolver.isSubtypeOrEqual(recvType, setOf(ownerFqn))) continue
+                    val validInTarget = targetIndex == null ||
+                        (targetIndex.hasField(ownerFqn, newField) && !targetIndex.hasField(ownerFqn, oldField))
+                    if (!validInTarget) continue
+                    val before = fa.toString()
+                    fa.setName(newField)
+                    mark("fabric1192.mixin-accessor-rename", fa.begin.map { it.line }.orElse(1), "Rename $ownerFqn.$oldField -> $newField", before, fa.toString())
+                    break
                 }
             }
 
@@ -1556,6 +1633,22 @@ internal class Fabric1192TypedApiPass(
             }
         }
 
+        if (needsBiomeBridge) {
+            val relPath = (if (basePkg.isEmpty()) "" else basePkg.replace('.', '/') + "/") + "$BIOME_BRIDGE_SIMPLE.java"
+            sdk.recordGeneratedJava(
+                root,
+                Fabric1192SdkContext.GeneratedJava(
+                    relPath = relPath,
+                    source = generateBiomeBridgeSource(basePkg),
+                    description = "Generate Fabric 1.20.1 Biome.weather.downfall() bridge backed by Fabric v2 AccessWidener",
+                    ruleId = "fabric1192.biome-api",
+                )
+            )
+            sdk.addAccessWidenerEntry(root, "accessible class net/minecraft/world/biome/Biome\$Weather")
+            sdk.addAccessWidenerEntry(root, "accessible field net/minecraft/world/biome/Biome weather Lnet/minecraft/world/biome/Biome\$Weather;")
+            sdk.addAccessWidenerEntry(root, "accessible method net/minecraft/world/biome/Biome\$Weather downfall ()F")
+        }
+
         if (needsLoginHandlerAccessor && mixinPkg != null) {
             val relPath = (if (mixinPkg.isEmpty()) "" else mixinPkg.replace('.', '/') + "/") + "$LOGIN_ACCESSOR_SIMPLE.java"
             sdk.recordGeneratedJava(
@@ -1744,6 +1837,13 @@ internal class Fabric1192TypedApiPass(
                                             "build(Lnet/minecraft/loot/context/LootContextType;)Lnet/minecraft/loot/context/LootContext;",
                                             "build(Lnet/minecraft/loot/context/LootContextType;)Lnet/minecraft/loot/context/LootContextParameterSet;"
                                         ).replace(
+                                            "generateLoot(Lnet/minecraft/loot/context/LootContext;Ljava/util/function/Consumer;)V",
+                                            if (targetIndex == null || targetIndex.hasMethod("net.minecraft.loot.LootTable", "generateLoot", "(Lnet/minecraft/loot/context/LootContextParameterSet;JLjava/util/function/Consumer;)V")) {
+                                                "generateLoot(Lnet/minecraft/loot/context/LootContextParameterSet;JLjava/util/function/Consumer;)V"
+                                            } else {
+                                                "generateLoot(Lnet/minecraft/loot/context/LootContextParameterSet;Ljava/util/function/Consumer;)V"
+                                            }
+                                        ).replace(
                                             "generateLoot(Lnet/minecraft/loot/context/LootContext;",
                                             "generateLoot(Lnet/minecraft/loot/context/LootContextParameterSet;"
                                         )
@@ -1791,6 +1891,51 @@ internal class Fabric1192TypedApiPass(
         val mixinFile = info.resourceRoots.map { it.resolve(mixinConfigName) }.firstOrNull { it.isRegularFile() } ?: return null
         val mObj = runCatching { Json.parseToJsonElement(mixinFile.readText()).jsonObject }.getOrNull() ?: return null
         return (mObj["package"] as? JsonPrimitive)?.content
+    }
+
+    private fun discoverBasePackage(parsed: Map<Path, CompilationUnit>): String {
+        val pkgs = parsed.values.mapNotNull { cu -> cu.packageDeclaration.map { it.nameAsString }.orElse(null) }
+        if (pkgs.isEmpty()) return "com.modporter.generated"
+        return pkgs.minByOrNull { it.length } ?: "com.modporter.generated"
+    }
+
+    private fun bridgeRef(
+        resolver: Fabric1192AstResolver,
+        anchor: com.github.javaparser.ast.Node,
+        bridgeFqn: String,
+        simple: String,
+        importsToAdd: MutableSet<String>,
+    ): String {
+        val pkg = bridgeFqn.substringBeforeLast('.', "")
+        val cuPkg = anchor.findCompilationUnit().flatMap { it.packageDeclaration }.map { it.nameAsString }.orElse("")
+        return if (pkg == cuPkg) {
+            simple
+        } else if (resolver.isSimpleNameSafeAt(anchor, simple, bridgeFqn, willImportTarget = true)) {
+            importsToAdd.add(bridgeFqn)
+            simple
+        } else {
+            bridgeFqn
+        }
+    }
+
+    private fun generateBiomeBridgeSource(pkg: String): String {
+        val pkgLine = if (pkg.isEmpty()) "" else "package $pkg;\n\n"
+        return """
+            |${pkgLine}import net.minecraft.world.biome.Biome;
+            |
+            |/**
+            | * Generated by ModPorter (fabric-1.19.2-to-fabric-1.20.1).
+            | * Reads Biome.weather.downfall() widened via Fabric v2 accessWidener.
+            | */
+            |public final class $BIOME_BRIDGE_SIMPLE {
+            |    private $BIOME_BRIDGE_SIMPLE() {}
+            |
+            |    public static float getDownfall(Biome biome) {
+            |        return biome.weather.downfall();
+            |    }
+            |}
+            |
+        """.trimMargin()
     }
 
     private fun generateLoginHandlerAccessorSource(pkg: String): String {

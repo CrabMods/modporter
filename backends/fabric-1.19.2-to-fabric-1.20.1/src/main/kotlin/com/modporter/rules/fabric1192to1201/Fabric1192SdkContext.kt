@@ -95,7 +95,8 @@ internal class Fabric1192SdkContext(val sdkPair: SdkPair? = null) {
         fun hasMethodWithArity(ownerFqn: String, methodName: String, arity: Int): Boolean {
             val ct = getClass(ownerFqn) ?: return false
             return ct.declaredMethods.any { m ->
-                m.name == methodName && runCatching { m.parameterTypes.size == arity }.getOrDefault(false)
+                m.name == methodName &&
+                    runCatching { javassist.bytecode.Descriptor.numOfParameters(m.signature) == arity }.getOrDefault(false)
             }
         }
 
@@ -104,14 +105,14 @@ internal class Fabric1192SdkContext(val sdkPair: SdkPair? = null) {
             return ct.declaredMethods.any { m ->
                 m.name == methodName &&
                     javassist.Modifier.isProtected(m.modifiers) &&
-                    runCatching { m.parameterTypes.size == arity }.getOrDefault(false)
+                    runCatching { javassist.bytecode.Descriptor.numOfParameters(m.signature) == arity }.getOrDefault(false)
             }
         }
 
         fun hasConstructorWithArity(ownerFqn: String, arity: Int): Boolean {
             val ct = getClass(ownerFqn) ?: return false
             return ct.declaredConstructors.any { c ->
-                runCatching { c.parameterTypes.size == arity }.getOrDefault(false)
+                runCatching { javassist.bytecode.Descriptor.numOfParameters(c.signature) == arity }.getOrDefault(false)
             }
         }
 
@@ -241,6 +242,7 @@ internal class Fabric1192SdkContext(val sdkPair: SdkPair? = null) {
     private val addedMainEntrypoints = ConcurrentHashMap<Path, MutableSet<String>>()
     private val addedClientEntrypoints = ConcurrentHashMap<Path, MutableSet<String>>()
     private val addedMixinClasses = ConcurrentHashMap<Path, MutableSet<String>>()
+    private val addedAccessWidenerEntries = ConcurrentHashMap<Path, MutableSet<String>>()
 
     fun recordGeneratedJava(project: Path, item: GeneratedJava) {
         generatedJava.computeIfAbsent(project.toAbsolutePath().normalize()) { linkedMapOf() }[item.relPath] = item
@@ -269,4 +271,11 @@ internal class Fabric1192SdkContext(val sdkPair: SdkPair? = null) {
 
     fun mixinClasses(project: Path): Set<String> =
         addedMixinClasses[project.toAbsolutePath().normalize()].orEmpty()
+
+    fun addAccessWidenerEntry(project: Path, entry: String) {
+        addedAccessWidenerEntries.computeIfAbsent(project.toAbsolutePath().normalize()) { linkedSetOf() }.add(entry)
+    }
+
+    fun accessWidenerEntries(project: Path): Set<String> =
+        addedAccessWidenerEntries[project.toAbsolutePath().normalize()].orEmpty()
 }

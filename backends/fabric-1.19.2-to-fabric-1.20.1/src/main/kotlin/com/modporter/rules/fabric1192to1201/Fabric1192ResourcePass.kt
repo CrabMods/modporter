@@ -110,12 +110,60 @@ internal class Fabric1192ResourcePass(
             }
         }
 
-        // 2. Update fabric.mod.json
+        // 2. Update fabric.mod.json (+ generated accessWidener if requested)
+        val awEntries = sdk.accessWidenerEntries(root)
         val fmj = info.fabricModJson
         if (fmj != null && fmj.isRegularFile()) {
             val orig = fmj.readText()
             val obj = Json.parseToJsonElement(orig).jsonObject.toMutableMap()
             var changed = false
+
+            if (awEntries.isNotEmpty()) {
+                val existingAwName = (obj["accessWidener"] as? JsonPrimitive)?.content
+                val awName = existingAwName ?: "modporter-1192.accesswidener"
+                val awTarget = if (existingAwName != null) {
+                    info.resourceRoots.map { it.resolve(existingAwName) }.firstOrNull { it.isRegularFile() }
+                        ?: info.resourceRoots.first().resolve(existingAwName)
+                } else {
+                    info.resourceRoots.first().resolve(awName)
+                }
+                val existingText = if (awTarget.isRegularFile()) awTarget.readText() else "accessWidener v2 named\n"
+                val existingLines = existingText.lines().map { it.trim() }.toSet()
+                val missing = awEntries.filter { it.trim() !in existingLines }
+                if (missing.isNotEmpty() || !awTarget.isRegularFile()) {
+                    val updatedAw = buildString {
+                        append(existingText.trimEnd())
+                        append('\n')
+                        for (entry in missing) append(entry).append('\n')
+                    }
+                    changes.add(Change(awTarget, 1, "Emit Fabric v2 accessWidener entries for narrowed/internal 1.20.1 APIs", "(accessWidener)", missing.joinToString("; "), Confidence.HIGH, "fabric1192.emit-generated-java"))
+                    accepted.add("fabric1192.emit-generated-java")
+                    if (write) {
+                        Files.createDirectories(awTarget.parent)
+                        awTarget.writeText(updatedAw)
+                    }
+                }
+                if (existingAwName == null) {
+                    obj["accessWidener"] = JsonPrimitive(awName)
+                    changed = true
+                    val bf = info.buildGradleFile
+                    if (bf != null && bf.isRegularFile()) {
+                        val bOrig = bf.readText()
+                        if (awName !in bOrig) {
+                            val isKts = bf.fileName.toString().endsWith(".kts")
+                            val relAw = root.relativize(awTarget).toString().replace('\\', '/')
+                            val snippet = if (isKts) {
+                                "\nloom {\n    accessWidenerPath.set(file(\"$relAw\"))\n}\n"
+                            } else {
+                                "\nloom {\n    accessWidenerPath = file(\"$relAw\")\n}\n"
+                            }
+                            changes.add(Change(bf, 1, "Register generated accessWidener '$relAw' in Loom block", "(no accessWidenerPath)", relAw, Confidence.HIGH, "fabric1192.emit-generated-java"))
+                            accepted.add("fabric1192.emit-generated-java")
+                            if (write) bf.writeText(bOrig.trimEnd() + "\n" + snippet)
+                        }
+                    }
+                }
+            }
 
             val mainEntries = sdk.mainEntrypoints(root)
             val clientEntries = sdk.clientEntrypoints(root)

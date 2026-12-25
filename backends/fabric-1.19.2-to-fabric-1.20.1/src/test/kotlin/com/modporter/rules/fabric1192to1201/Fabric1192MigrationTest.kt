@@ -827,4 +827,96 @@ class Fabric1192MigrationTest {
         assertTrue(Files.isRegularFile(genAcc), "Expected generated ModPorterLoginHandlerAccessor.java")
         assertTrue(proj.resolve("src/main/resources/demo1192.mixins.json").readText().contains("ModPorterLoginHandlerAccessor"))
     }
+
+    @Test
+    fun `migrates Wave 5 Enchantment shadow field rename, CommandContext getSource sendFeedback, Biome downfall AccessWidener, and LivingEntity dropLoot Mixin descriptor`() {
+        val proj = tempDir.resolve("wave5-apis")
+        writeProject(
+            proj,
+            mapOf(
+                "com/demo/mixin/EnchMixin.java" to """
+                    package com.demo.mixin;
+                    import net.minecraft.enchantment.Enchantment;
+                    import net.minecraft.enchantment.EnchantmentTarget;
+                    import org.spongepowered.asm.mixin.Final;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.Shadow;
+                    @Mixin(Enchantment.class)
+                    public abstract class EnchMixin {
+                        @Shadow @Final public EnchantmentTarget type;
+                        public EnchantmentTarget read() {
+                            return type != null ? this.type : null;
+                        }
+                    }
+                """.trimIndent() + "\n",
+                "com/demo/mixin/DropLootMixin.java" to """
+                    package com.demo.mixin;
+                    import com.demo.LootHelper;
+                    import net.minecraft.entity.LivingEntity;
+                    import net.minecraft.loot.LootTable;
+                    import net.minecraft.loot.context.LootContext;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(LivingEntity.class)
+                    public abstract class DropLootMixin {
+                        @Inject(method = "dropLoot", at = @At(value = "INVOKE", target = "Lnet/minecraft/loot/LootTable;generateLoot(Lnet/minecraft/loot/context/LootContext;Ljava/util/function/Consumer;)V"))
+                        private void onDrop(CallbackInfo ci, LootTable table, LootContext.Builder builder) {
+                            LootHelper.extra(table, builder);
+                        }
+                    }
+                """.trimIndent() + "\n",
+                "com/demo/LootHelper.java" to """
+                    package com.demo;
+                    import com.mojang.brigadier.context.CommandContext;
+                    import net.minecraft.enchantment.Enchantment;
+                    import net.minecraft.loot.LootTable;
+                    import net.minecraft.loot.context.LootContext;
+                    import net.minecraft.loot.context.LootContextTypes;
+                    import net.minecraft.server.command.ServerCommandSource;
+                    import net.minecraft.text.Text;
+                    import net.minecraft.world.biome.Biome;
+                    public class LootHelper {
+                        public static void extra(LootTable table, LootContext.Builder builder) {
+                            table.generateLoot(builder.build(LootContextTypes.ENTITY));
+                        }
+                        public static void cmd(CommandContext<ServerCommandSource> ctx) {
+                            ctx.getSource().sendFeedback(Text.literal("done"), false);
+                        }
+                        public static boolean biomeAndEnch(Biome b, Enchantment e) {
+                            return b.getDownfall() > 0.5f && b.hasHighHumidity() && e.type != null;
+                        }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val sdk = Fabric1192SdkContext(null)
+        val apiRes = Fabric1192TypedApiPass(sdk).apply(proj)
+        val resRes = Fabric1192ResourcePass(sdk).apply(proj)
+
+        assertTrue(apiRes.refusals.isEmpty(), "Unexpected API refusals: ${apiRes.refusals}")
+        assertTrue(resRes.refusals.isEmpty(), "Unexpected resource refusals: ${resRes.refusals}")
+
+        val enchOut = proj.resolve("src/main/java/com/demo/mixin/EnchMixin.java").readText()
+        assertTrue(enchOut.contains("@Shadow") && enchOut.contains("public EnchantmentTarget target;"), enchOut)
+        assertTrue(enchOut.contains("return target != null ? this.target : null;"), enchOut)
+
+        val dropOut = proj.resolve("src/main/java/com/demo/mixin/DropLootMixin.java").readText()
+        assertTrue(dropOut.contains("generateLoot(Lnet/minecraft/loot/context/LootContextParameterSet;JLjava/util/function/Consumer;)V"), dropOut)
+        assertTrue(dropOut.contains("LootContextParameterSet.Builder builder"), dropOut)
+
+        val helperOut = proj.resolve("src/main/java/com/demo/LootHelper.java").readText()
+        assertTrue(helperOut.contains("ctx.getSource().sendFeedback(() -> Text.literal(\"done\"), false);"), helperOut)
+        assertTrue(helperOut.contains("ModPorterBiomeBridge.getDownfall(b) > 0.5f"), helperOut)
+        assertTrue(helperOut.contains("(ModPorterBiomeBridge.getDownfall(b) > 0.85F)"), helperOut)
+        assertTrue(helperOut.contains("e.target != null"), helperOut)
+
+        assertTrue(Files.isRegularFile(proj.resolve("src/main/java/com/demo/ModPorterBiomeBridge.java")))
+        val awFile = proj.resolve("src/main/resources/modporter-1192.accesswidener")
+        assertTrue(Files.isRegularFile(awFile), "Expected generated modporter-1192.accesswidener")
+        assertTrue(awFile.readText().contains("accessible field net/minecraft/world/biome/Biome weather Lnet/minecraft/world/biome/Biome\$Weather;"))
+        assertTrue(proj.resolve("src/main/resources/fabric.mod.json").readText().contains("\"accessWidener\": \"modporter-1192.accesswidener\""))
+        assertTrue(proj.resolve("build.gradle").readText().contains("accessWidenerPath = file(\"src/main/resources/modporter-1192.accesswidener\")"))
+    }
 }
