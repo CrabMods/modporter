@@ -310,7 +310,7 @@ checks remain the canonical build gate. The frozen 0.4.0 strict record remains
 historical evidence for its exact tool bytes; architecture tests do not refresh it.
 
 <!-- modporter:auto:arch-validation:start -->
-Current strict coverage across **12** registered routes (**41** mods in [tested-mods.json](tested-mods.json), milestone `v0.5.8`):
+Current strict coverage across **13** registered routes (**41** mods in [tested-mods.json](tested-mods.json), milestone `v0.5.8`):
 
 - `forge@1.7.10 -> forge@1.8.9` (`EXPERIMENTAL`): **7** mods ([v0.5.5](strict-0.5.5.json): `7/7`, `46` blocks, `114` items, `2` creatures)
 - `forge@1.8.9 -> forge@1.12.2` (`EXPERIMENTAL`): **13** mods ([v0.5.8](strict-0.5.8.json): `13/13`, `230` blocks, `385` items, `75` creatures)
