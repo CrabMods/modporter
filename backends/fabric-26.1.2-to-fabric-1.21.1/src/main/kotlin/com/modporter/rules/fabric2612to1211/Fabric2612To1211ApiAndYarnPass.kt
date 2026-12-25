@@ -215,6 +215,8 @@ internal class Fabric2612To1211ApiAndYarnPass(
             MethodRenameRule("nullToEmpty", "of", setOf("net.minecraft.network.chat.Component"), setOf(1)),
             MethodRenameRule("onResourceManagerReload", "reload", setOf("net.fabricmc.fabric.api.resource.SimpleSynchronousResourceReloadListener", "net.minecraft.server.packs.resources.ResourceManagerReloadListener"), setOf(1)),
             MethodRenameRule("registerKeyMapping", "registerKeyBinding", setOf("net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper"), setOf(1)),
+            MethodRenameRule("getIdentifier", "getId", setOf("net.minecraft.client.resources.sounds.SoundInstance", "net.minecraft.client.resources.sounds.AbstractSoundInstance"), setOf(0)),
+            MethodRenameRule("setTooltipForNextFrame", "drawTooltip", guiTypes, setOf(4)),
         )
     }
 

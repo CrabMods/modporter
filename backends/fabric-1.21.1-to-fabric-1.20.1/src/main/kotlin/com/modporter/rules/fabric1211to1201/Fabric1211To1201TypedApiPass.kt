@@ -53,6 +53,7 @@ internal class Fabric1211To1201TypedApiPass(
     override val registeredRuleIds = setOf(
         "fabric.b1211.identifier",
         "fabric.b1211.text-empty",
+        "fabric.b1211.mutable-text-with-color",
         "fabric.b1211.tooltip-type",
         "fabric.b1211.tooltip-data",
         "fabric.b1211.food-component",
@@ -404,6 +405,22 @@ internal class Fabric1211To1201TypedApiPass(
                 if (recvFqn != null && recvFqn != "net.minecraft.entity.effect.StatusEffectInstance") continue
                 mc.replace(inner.clone())
                 hitRules.add("fabric.b1211.status-effect-registry-entry")
+            }
+
+            // 4b. MutableText.withColor(int rgb) -> styled(style -> style.withColor(rgb)) (exact 1.21.1 vanilla implementation)
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                if (mc.nameAsString != "withColor" || mc.arguments.size != 1) continue
+                val recv = mc.scope.orElse(null) ?: continue
+                val recvFqn = r.resolveExprType(recv)?.replace('$', '.') ?: continue
+                if (!r.isSubtypeOrEqual(recvFqn, setOf("net.minecraft.text.MutableText"))) continue
+                val colorArg = mc.getArgument(0).clone()
+                val lambda = com.github.javaparser.ast.expr.LambdaExpr(
+                    com.github.javaparser.ast.body.Parameter(com.github.javaparser.ast.type.UnknownType(), "style"),
+                    MethodCallExpr(NameExpr("style"), "withColor", NodeList(colorArg)),
+                )
+                mc.setName("styled")
+                mc.setArguments(NodeList<Expression>(lambda))
+                hitRules.add("fabric.b1211.mutable-text-with-color")
             }
 
             // 5. FoodComponent method renames & StatusEffectEntry loop -> Pair<StatusEffectInstance, Float>

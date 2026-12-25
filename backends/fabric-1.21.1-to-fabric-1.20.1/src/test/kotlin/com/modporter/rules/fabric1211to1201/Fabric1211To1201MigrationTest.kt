@@ -71,12 +71,14 @@ class Fabric1211To1201MigrationTest {
                     import net.minecraft.item.tooltip.TooltipData;
                     import net.minecraft.item.tooltip.TooltipType;
                     import net.minecraft.text.PlainTextContent;
+                    import net.minecraft.text.Text;
                     import net.minecraft.util.Identifier;
                     public class DemoMod {
                         public static final Identifier ID = Identifier.of("demo1211", "ping");
                         public static final Identifier PARSED = Identifier.of("demo1211:pong");
                         public static final Identifier VANILLA = Identifier.ofVanilla("stone");
                         public Object empty() { return PlainTextContent.EMPTY; }
+                        public Text colored() { return Text.literal("err").withColor(0xFF0000); }
                         public boolean debugOn(MinecraftClient mc) { return mc.getDebugHud().shouldShowDebugHud(); }
                         public boolean isAdv(TooltipType t) { return t.isAdvanced(); }
                         public TooltipData passData(TooltipData d) { return d; }
@@ -134,6 +136,7 @@ class Fabric1211To1201MigrationTest {
         assertTrue(mod.contains("new Identifier(\"demo1211:pong\")"), mod)
         assertTrue(mod.contains("new Identifier(\"minecraft\", \"stone\")"), mod)
         assertTrue(mod.contains("TextContent.EMPTY"), mod)
+        assertTrue(mod.contains("Text.literal(\"err\").styled(style -> style.withColor(0xFF0000))"), mod)
         assertTrue(mod.contains("mc.options.debugEnabled"), mod)
         assertTrue(mod.contains("import net.minecraft.client.item.TooltipContext;"), mod)
         assertTrue(mod.contains("import net.minecraft.client.item.TooltipData;"), mod)

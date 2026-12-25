@@ -539,6 +539,7 @@ class Fabric2612To1211MigrationTest {
             public class ClientHud {
                 public void draw(GuiGraphicsExtractor g, Identifier id) {
                     g.text(null, "hi", 1, 2, 0xFFFFFF, false);
+                    g.setTooltipForNextFrame(null, null, 3, 4);
                     g.blit(RenderPipelines.GUI_TEXTURED, id, 0, 0, 0.0f, 0.0f, 9, 9, 256, 256, ARGB.white(1.0F));
                     g.blit(RenderPipelines.GUI_TEXTURED, id, 1, 2, 0.0f, 0.0f, 9, 9, 256, 256, /* Opaque white tint */ 0xFFFFFFFF);
                 }
@@ -552,6 +553,7 @@ class Fabric2612To1211MigrationTest {
         assertTrue(build.contains("useLegacyMixinAp.set(true)"), build)
         val hud = clientJava.readText()
         assertTrue(hud.contains("g.drawText(null, \"hi\", 1, 2, 0xFFFFFF, false);"), hud)
+        assertTrue(hud.contains("g.drawTooltip(null, null, 3, 4);"), hud)
         assertTrue(hud.contains("g.drawTexture(id, 0, 0, 0, 0.0f, 0.0f, 9, 9, 256, 256);"), hud)
         assertTrue(hud.contains("g.drawTexture(id, 1, 2, 0, 0.0f, 0.0f, 9, 9, 256, 256);"), hud)
 

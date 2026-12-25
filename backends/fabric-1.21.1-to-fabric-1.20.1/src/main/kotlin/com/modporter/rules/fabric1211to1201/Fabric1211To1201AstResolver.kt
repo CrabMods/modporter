@@ -747,6 +747,14 @@ internal class Fabric1211To1201AstResolver(
             ("net.minecraft.util.Identifier" to "of") to "net.minecraft.util.Identifier",
             ("net.minecraft.util.Identifier" to "ofVanilla") to "net.minecraft.util.Identifier",
             ("net.minecraft.util.Identifier" to "tryParse") to "net.minecraft.util.Identifier",
+            ("net.minecraft.text.Text" to "literal") to "net.minecraft.text.MutableText",
+            ("net.minecraft.text.Text" to "translatable") to "net.minecraft.text.MutableText",
+            ("net.minecraft.text.Text" to "empty") to "net.minecraft.text.MutableText",
+            ("net.minecraft.text.Text" to "copy") to "net.minecraft.text.MutableText",
+            ("net.minecraft.text.MutableText" to "append") to "net.minecraft.text.MutableText",
+            ("net.minecraft.text.MutableText" to "formatted") to "net.minecraft.text.MutableText",
+            ("net.minecraft.text.MutableText" to "styled") to "net.minecraft.text.MutableText",
+            ("net.minecraft.text.MutableText" to "withColor") to "net.minecraft.text.MutableText",
         )
     }
 }
