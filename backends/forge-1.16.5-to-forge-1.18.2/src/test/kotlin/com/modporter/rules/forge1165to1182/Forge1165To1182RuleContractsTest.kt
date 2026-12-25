@@ -19,10 +19,16 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class Forge1165To1182RuleContractsTest {
+    companion object {
+        // Forge1165SdkContext holds JarTypeSolver file handles open until JVM exit on Windows.
+        private val sdkTempRoot: Path =
+            Files.createTempDirectory("modporter-f1165-contracts-sdk-").also { it.toFile().deleteOnExit() }
+    }
+
     @TempDir lateinit var temp: Path
 
     @Test fun `rewrites reviewed 1_16_5 to 1_18_2 type contracts with paired synthetic SDK`() {
-        val sdkPair = buildSdkPair(temp.resolve("sdk-match"))
+        val sdkPair = buildSdkPair(sdkTempRoot.resolve("sdk-match"))
         val modDir = temp.resolve("match-mod").createDirectories()
         val pkg = modDir.resolve("src/main/java/com/example/contract").createDirectories()
         val sample = pkg.resolve("ContractTypes.java")
@@ -86,7 +92,7 @@ class Forge1165To1182RuleContractsTest {
     }
 
     @Test fun `leaves unrelated user symbols untouched and rejects surviving stale 1_16_5 imports`() {
-        val sdkPair = buildSdkPair(temp.resolve("sdk-neg"))
+        val sdkPair = buildSdkPair(sdkTempRoot.resolve("sdk-neg"))
         val modDir = temp.resolve("unrelated-mod").createDirectories()
         val customPkg = modDir.resolve("src/main/java/com/example/custom").createDirectories()
         customPkg.resolve("CompoundNBT.java").writeText("package com.example.custom; public class CompoundNBT {}")

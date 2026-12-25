@@ -21,10 +21,16 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class Forge1710To189RuleContractsTest {
+    companion object {
+        // LegacyTypedEngine holds JarTypeSolver file handles open until JVM exit on Windows.
+        private val sdkTempRoot: Path =
+            Files.createTempDirectory("modporter-f1710-contracts-sdk-").also { it.toFile().deleteOnExit() }
+    }
+
     @TempDir lateinit var temp: Path
 
     @Test fun `rewrites all reviewed vanilla and forge type contracts with paired synthetic SDK`() {
-        val sdkPair = buildSdkPair(temp.resolve("sdk-match"))
+        val sdkPair = buildSdkPair(sdkTempRoot.resolve("sdk-match"))
         val modDir = temp.resolve("match-mod").createDirectories()
         val pkg = modDir.resolve("src/main/java/com/example/contract").createDirectories()
         val sample = pkg.resolve("ContractTypes.java")
@@ -70,7 +76,7 @@ class Forge1710To189RuleContractsTest {
     }
 
     @Test fun `leaves unrelated user symbols with identical simple names untouched`() {
-        val sdkPair = buildSdkPair(temp.resolve("sdk-unrelated"))
+        val sdkPair = buildSdkPair(sdkTempRoot.resolve("sdk-unrelated"))
         val modDir = temp.resolve("unrelated-mod").createDirectories()
         val customPkg = modDir.resolve("src/main/java/com/example/custom").createDirectories()
         customPkg.resolve("ForgeDirection.java").writeText("package com.example.custom; public enum ForgeDirection { NORTH }")
@@ -144,7 +150,7 @@ class Forge1710To189RuleContractsTest {
             public class NoModAnnotation { public SlotFurnace slot; }
             """.trimIndent(),
         )
-        val noNsResult = Forge1710To189TypedApiPass(buildSdkPair(temp.resolve("sdk-nons"))).apply(noNamespaceMod)
+        val noNsResult = Forge1710To189TypedApiPass(buildSdkPair(sdkTempRoot.resolve("sdk-nons"))).apply(noNamespaceMod)
         assertTrue(noNsResult.errors.any { "@Mod" in it }, noNsResult.errors.toString())
     }
 

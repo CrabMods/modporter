@@ -131,7 +131,7 @@ Each of the 7 Forge backends now includes a self-contained JUnit rule-contract s
 - `backends/forge-1.19.2-to-forge-1.20.1/src/test/kotlin/com/modporter/rules/forge1192to1201/Forge1192ToForge1201BidirectionalContractsTest.kt`
 - `backends/forge-1.20.1-to-forge-1.19.2/src/test/kotlin/com/modporter/rules/forge1201to1192/Forge1201ToForge1192BidirectionalContractsTest.kt`
 
-## 6. Drift Remediation Catalog (Deferred Production Follow-Up Plan)
+## 6. Drift Remediation Catalog (Deferred Production Remediation Plan)
 
 The three table-vs-Kotlin drifts below were confirmed directly against `origin/main` (`e98de8eb9`). They are intentionally **not** modified in this non-invasive unification branch so production rewrite behavior and native `Strict` caches remain completely unaffected (`check_components.plan` `routes: []`). Each item below gives exact coordinates and a safe, standalone remediation plan for a dedicated backend PR.
 
@@ -164,7 +164,7 @@ The three table-vs-Kotlin drifts below were confirmed directly against `origin/m
   2. Add guarded contract `docs/rules/contracts/minecraft.forge1201backport.bamboo-block.json` (`operation: "rename-type"`, intentionally no 1:1 `reverse` unless `1.19.2 -> 1.20.1` adds a matching guarded `BambooBlock -> BambooStalkBlock` rename, since 1.20.1 split bamboo into `BambooBlock` + `BambooStalkBlock`).
   3. Re-verify `python3 -B scripts/rules.py check`, `:backend-forge-1201-to-1192:test`, and `forge-1.20.1-to-forge-1.19.2` `Strict` native gates.
 
-### 6.4 Additional Structural Hygiene Follow-Ups
+### 6.4 Additional Structural Hygiene Tasks
 - Resolve the `BlockDirectional -> BlockHorizontal` cross-table duplication and `IBakedModel` 4-way split across `forge189-1122-api.rules` and `forge189-1122-class-moves.tsv` (`forge-1.8.9-to-forge-1.12.2`).
 - Adopt `Pass.registeredRuleIds` on `forge-1.7.10-to-forge-1.8.9` and `forge-1.8.9-to-forge-1.12.2` passes, and unify structured `RuleRefusal` reporting across pre-backport Forge backends.
 - Extract declarative type/member tables for `fabric-1.20.1-to-fabric-1.21.1` and `fabric-1.21.1-to-fabric-26.1.2` once concurrent Fabric backend work stabilizes so Fabric routes can participate in `docs/rules/contracts/*.json`.

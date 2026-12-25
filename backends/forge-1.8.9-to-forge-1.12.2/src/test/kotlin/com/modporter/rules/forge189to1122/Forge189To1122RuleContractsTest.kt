@@ -19,10 +19,16 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class Forge189To1122RuleContractsTest {
+    companion object {
+        // Forge189TypedEngine holds JarTypeSolver file handles open until JVM exit on Windows.
+        private val sdkTempRoot: Path =
+            Files.createTempDirectory("modporter-f189-contracts-sdk-").also { it.toFile().deleteOnExit() }
+    }
+
     @TempDir lateinit var temp: Path
 
     @Test fun `rewrites reviewed class-moves and api-rules contracts with paired synthetic SDK`() {
-        val sdkPair = buildSdkPair(temp.resolve("sdk-match"))
+        val sdkPair = buildSdkPair(sdkTempRoot.resolve("sdk-match"))
         val modDir = temp.resolve("match-mod").createDirectories()
         val pkg = modDir.resolve("src/main/java/com/example/contract").createDirectories()
         val sample = pkg.resolve("ContractTypes.java")
@@ -76,7 +82,7 @@ class Forge189To1122RuleContractsTest {
     }
 
     @Test fun `leaves unrelated user symbols with identical simple names untouched`() {
-        val sdkPair = buildSdkPair(temp.resolve("sdk-unrelated"))
+        val sdkPair = buildSdkPair(sdkTempRoot.resolve("sdk-unrelated"))
         val modDir = temp.resolve("unrelated-mod").createDirectories()
         val customPkg = modDir.resolve("src/main/java/com/example/custom").createDirectories()
         customPkg.resolve("BlockPos.java").writeText("package com.example.custom; public class BlockPos {}")
