@@ -11,6 +11,7 @@ import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.RuleRefusal
@@ -336,7 +337,41 @@ internal object Fabric1192ItemGroupRewriter {
                 }
             }
 
-            // 5. Remove unused FabricItemGroupBuilder / ItemGroup imports
+            if (fileModified) {
+                for (rm in importsToRemove) {
+                    cu.imports.removeIf { !it.isStatic && !it.isAsterisk && it.nameAsString == rm }
+                }
+                for (add in importsToAdd) {
+                    if (cu.imports.none { !it.isStatic && !it.isAsterisk && it.nameAsString == add }) {
+                        cu.addImport(add)
+                    }
+                }
+            }
+        }
+
+        // 4b. Project-wide, overload-disambiguated, fixed-point propagation of ItemGroup -> RegistryKey<ItemGroup>
+        //     on helper method parameters whose bodies only forward the parameter to bridge.track(...) (directly
+        //     or transitively through other widened helpers) and whose callers only pass migrated ItemGroups.<CONST>.
+        propagateItemGroupHelperParams(
+            parsed = parsed,
+            allTypes = allTypes,
+            sourceSolver = sourceSolver,
+            hasSolver = hasSolver,
+            changes = changes,
+            accepted = accepted,
+            modifiedFiles = modifiedFiles,
+        )
+
+        // 5. Remove unused FabricItemGroupBuilder / ItemGroup imports across modified CUs
+        for ((file, cu) in parsed) {
+            var fileModified = false
+            val importsToRemove = linkedSetOf<String>()
+            fun mark(line: Int, desc: String, before: String, after: String) {
+                fileModified = true
+                modifiedFiles.add(file)
+                accepted.add(RULE_ID)
+                changes.add(Change(file, line.coerceAtLeast(1), desc, before, after, Confidence.HIGH, RULE_ID))
+            }
             for (imp in cu.imports.toList()) {
                 if (!imp.isStatic && !imp.isAsterisk && imp.nameAsString == ITEM_GROUP_BUILDER_FQN) {
                     val stillUsed = cu.findAll(com.github.javaparser.ast.expr.NameExpr::class.java)
@@ -357,15 +392,9 @@ internal object Fabric1192ItemGroupRewriter {
                     }
                 }
             }
-
             if (fileModified) {
                 for (rm in importsToRemove) {
                     cu.imports.removeIf { !it.isStatic && !it.isAsterisk && it.nameAsString == rm }
-                }
-                for (add in importsToAdd) {
-                    if (cu.imports.none { !it.isStatic && !it.isAsterisk && it.nameAsString == add }) {
-                        cu.addImport(add)
-                    }
                 }
             }
         }
@@ -399,6 +428,224 @@ internal object Fabric1192ItemGroupRewriter {
     }
 
     private data class BuilderChain(val idExpr: String, val iconExpr: String?, val appendItemsExpr: String?)
+
+    private class ItemGroupParamNode(
+        val file: Path,
+        val cu: CompilationUnit,
+        val clsFqn: String,
+        val md: MethodDeclaration,
+        val paramIdx: Int,
+        val resolver: Fabric1192AstResolver,
+    )
+
+    private fun propagateItemGroupHelperParams(
+        parsed: Map<Path, CompilationUnit>,
+        allTypes: Map<String, com.github.javaparser.ast.body.TypeDeclaration<*>>,
+        sourceSolver: com.github.javaparser.resolution.TypeSolver?,
+        hasSolver: Boolean,
+        changes: MutableList<Change>,
+        accepted: MutableList<String>,
+        modifiedFiles: MutableSet<Path>,
+    ) {
+        val resolvers = parsed.mapValues { (_, cu) ->
+            Fabric1192AstResolver(cu, allTypes, typeSolver = sourceSolver, symbolSolverActive = hasSolver)
+        }
+        val candidates = mutableListOf<ItemGroupParamNode>()
+        val nodeByMethodParam = linkedMapOf<Pair<MethodDeclaration, Int>, ItemGroupParamNode>()
+        for ((file, cu) in parsed) {
+            val resolver = resolvers[file]!!
+            for (cd in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                val clsFqn = resolver.typeDeclFqn(cd)
+                for (md in cd.methods) {
+                    for ((pIdx, param) in md.parameters.withIndex()) {
+                        val pFqn = resolver.resolveTypeFqn(param.type)?.replace('$', '.') ?: continue
+                        if (pFqn != "net.minecraft.item.ItemGroup") continue
+                        val node = ItemGroupParamNode(file, cu, clsFqn, md, pIdx, resolver)
+                        candidates.add(node)
+                        nodeByMethodParam[md to pIdx] = node
+                    }
+                }
+            }
+        }
+        if (candidates.isEmpty()) return
+
+        fun isItemGroupsKeyExpr(arg: Expression, callResolver: Fabric1192AstResolver): Boolean {
+            if (arg is FieldAccessExpr) {
+                val scStr = arg.scope.toString()
+                if (scStr == "ItemGroups" || scStr == "net.minecraft.item.ItemGroups") return true
+                if (callResolver.resolveStaticTypeExpr(arg.scope)?.replace('$', '.') == "net.minecraft.item.ItemGroups") return true
+            }
+            return callResolver.resolveExprType(arg)?.replace('$', '.') == "net.minecraft.registry.RegistryKey"
+        }
+
+        fun matchesOverload(mc: MethodCallExpr, target: ItemGroupParamNode, callResolver: Fabric1192AstResolver): Boolean {
+            if (mc.nameAsString != target.md.nameAsString || mc.arguments.size != target.md.parameters.size) return false
+            val callOwner = mc.scope.orElse(null)?.let { callResolver.resolveStaticTypeExpr(it) ?: callResolver.resolveExprType(it) }
+                ?: callResolver.findEnclosingType(mc)?.let { callResolver.typeDeclFqn(it) }
+                ?: return false
+            val cleanOwner = callOwner.replace('$', '.')
+            if (cleanOwner != target.clsFqn && !callResolver.isSubtypeOrEqual(cleanOwner, setOf(target.clsFqn))) return false
+            for (j in mc.arguments.indices) {
+                val arg = mc.arguments[j]
+                if (j == target.paramIdx) {
+                    if (isItemGroupsKeyExpr(arg, callResolver)) continue
+                    val argType = callResolver.resolveExprType(arg)?.replace('$', '.') ?: continue
+                    if (argType != "net.minecraft.item.ItemGroup" && argType != "net.minecraft.registry.RegistryKey") {
+                        return false
+                    }
+                } else {
+                    val argType = callResolver.resolveExprType(arg)?.replace('$', '.') ?: continue
+                    val paramType = target.resolver.resolveTypeFqn(target.md.parameters[j].type)?.replace('$', '.') ?: continue
+                    if (argType != paramType &&
+                        !callResolver.isSubtypeOrEqual(argType, setOf(paramType)) &&
+                        !target.resolver.isSubtypeOrEqual(paramType, setOf(argType))
+                    ) {
+                        return false
+                    }
+                }
+            }
+            return true
+        }
+
+        // Phase 1: Backward fixed point for sink safety (param only flows into ModPorterItemGroupBridge.track or another trackSafe param)
+        val trackSafe = linkedSetOf<ItemGroupParamNode>()
+        var progressed = true
+        var iter = 0
+        while (progressed && iter < 16) {
+            progressed = false
+            iter++
+            for (node in candidates) {
+                if (node in trackSafe) continue
+                val body = node.md.body.orElse(null) ?: continue
+                val pName = node.md.parameters[node.paramIdx].nameAsString
+                val shadowedByLocal = body.findAll(com.github.javaparser.ast.body.VariableDeclarator::class.java)
+                    .any { it.nameAsString == pName }
+                if (shadowedByLocal) continue
+                val refs = body.findAll(com.github.javaparser.ast.expr.NameExpr::class.java).filter { it.nameAsString == pName }
+                if (refs.isEmpty()) continue
+                val allSafe = refs.all { ne ->
+                    val mc = ne.parentNode.orElse(null) as? MethodCallExpr ?: return@all false
+                    if (mc.nameAsString == "track" && mc.arguments.firstOrNull() === ne &&
+                        mc.scope.orElse(null)?.toString()?.endsWith(BRIDGE_SIMPLE) == true
+                    ) {
+                        true
+                    } else {
+                        val argIdx = mc.arguments.indexOfFirst { it === ne }
+                        argIdx >= 0 && trackSafe.any { tgt -> tgt.paramIdx == argIdx && matchesOverload(mc, tgt, node.resolver) }
+                    }
+                }
+                if (allSafe) {
+                    trackSafe.add(node)
+                    progressed = true
+                }
+            }
+        }
+        if (trackSafe.isEmpty()) return
+
+        // Pre-index matching call sites for each trackSafe node
+        data class CallSite(val file: Path, val resolver: Fabric1192AstResolver, val mc: MethodCallExpr, val callerMd: MethodDeclaration?)
+        val callsByTarget = linkedMapOf<ItemGroupParamNode, MutableList<CallSite>>()
+        for (node in trackSafe) callsByTarget[node] = mutableListOf()
+        for ((file, cu) in parsed) {
+            val callResolver = resolvers[file]!!
+            for (mc in cu.findAll(MethodCallExpr::class.java)) {
+                val callerMd = mc.findAncestor(MethodDeclaration::class.java).orElse(null)
+                for (node in trackSafe) {
+                    if (matchesOverload(mc, node, callResolver)) {
+                        callsByTarget[node]!!.add(CallSite(file, callResolver, mc, callerMd))
+                    }
+                }
+            }
+        }
+
+        // Phase 2: Prune any node that has a caller passing something other than ItemGroups.<CONST>/RegistryKey or another canWiden param
+        val canWiden = trackSafe.toMutableSet()
+        progressed = true
+        iter = 0
+        while (progressed && iter < 16) {
+            progressed = false
+            iter++
+            for (node in canWiden.toList()) {
+                val calls = callsByTarget[node].orEmpty()
+                val allCallersCompatible = calls.all { cs ->
+                    val arg = cs.mc.arguments[node.paramIdx]
+                    if (isItemGroupsKeyExpr(arg, cs.resolver)) {
+                        true
+                    } else if (arg is com.github.javaparser.ast.expr.NameExpr && cs.callerMd != null) {
+                        val callerIdx = cs.callerMd.parameters.indexOfFirst { it.nameAsString == arg.nameAsString }
+                        val callerNode = if (callerIdx >= 0) nodeByMethodParam[cs.callerMd to callerIdx] else null
+                        callerNode != null && callerNode in canWiden
+                    } else {
+                        false
+                    }
+                }
+                if (!allCallersCompatible) {
+                    canWiden.remove(node)
+                    progressed = true
+                }
+            }
+        }
+        if (canWiden.isEmpty()) return
+
+        // Phase 3: Forward fixed point — keep only nodes reachable from at least one real ItemGroups.<CONST>/RegistryKey argument
+        val hasRkSource = linkedSetOf<ItemGroupParamNode>()
+        progressed = true
+        iter = 0
+        while (progressed && iter < 16) {
+            progressed = false
+            iter++
+            for (node in canWiden) {
+                if (node in hasRkSource) continue
+                val calls = callsByTarget[node].orEmpty()
+                val reachable = calls.any { cs ->
+                    val arg = cs.mc.arguments[node.paramIdx]
+                    if (isItemGroupsKeyExpr(arg, cs.resolver)) {
+                        true
+                    } else if (arg is com.github.javaparser.ast.expr.NameExpr && cs.callerMd != null) {
+                        val callerIdx = cs.callerMd.parameters.indexOfFirst { it.nameAsString == arg.nameAsString }
+                        val callerNode = if (callerIdx >= 0) nodeByMethodParam[cs.callerMd to callerIdx] else null
+                        callerNode != null && callerNode in hasRkSource
+                    } else {
+                        false
+                    }
+                }
+                if (reachable) {
+                    hasRkSource.add(node)
+                    progressed = true
+                }
+            }
+        }
+
+        // Phase 4: Rewrite verified helper parameters to RegistryKey<ItemGroup>
+        for (node in hasRkSource) {
+            val param = node.md.parameters[node.paramIdx]
+            val pName = param.nameAsString
+            val rkType = if (node.resolver.isSimpleNameSafeAt(param, "RegistryKey", "net.minecraft.registry.RegistryKey", willImportTarget = true)) {
+                if (node.cu.imports.none { !it.isStatic && !it.isAsterisk && it.nameAsString == "net.minecraft.registry.RegistryKey" }) {
+                    node.cu.addImport("net.minecraft.registry.RegistryKey")
+                }
+                ClassOrInterfaceType(null, "RegistryKey")
+            } else {
+                node.resolver.buildQualifiedType("net.minecraft.registry.RegistryKey")
+            }
+            rkType.setTypeArguments(com.github.javaparser.ast.NodeList(param.type.clone()))
+            val before = param.type.toString()
+            param.setType(rkType)
+            modifiedFiles.add(node.file)
+            accepted.add(RULE_ID)
+            changes.add(
+                Change(
+                    node.file,
+                    param.begin.map { it.line }.orElse(1),
+                    "Migrate ItemGroup helper parameter ${node.md.nameAsString}($pName) -> RegistryKey<ItemGroup>",
+                    before,
+                    rkType.toString(),
+                    Confidence.HIGH,
+                    RULE_ID,
+                )
+            )
+        }
+    }
 
     private fun extractBuilderChain(buildCall: MethodCallExpr, resolver: Fabric1192AstResolver): BuilderChain? {
         var cur: Expression? = buildCall.scope.orElse(null)

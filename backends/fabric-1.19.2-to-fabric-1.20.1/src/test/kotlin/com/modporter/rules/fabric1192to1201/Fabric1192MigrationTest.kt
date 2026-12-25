@@ -1374,4 +1374,358 @@ class Fabric1192MigrationTest {
         assertTrue(out.contains("return lt == ChunkLevelType.ENTITY_TICKING;"), out)
         assertTrue(out.contains("((ServerPlayerEntity) (Object) this).getServerWorld().getTime();"), out)
     }
+
+    @Test
+    fun `migrates Wave 12 ItemGroup helper param propagation, CommandRegistryWrapper, DamageTypeTags, Vec3d toVector3f, and Entity getLeashOffset`() {
+        val proj = tempDir.resolve("wave12")
+        writeProject(
+            proj,
+            mapOf(
+                "com/demo/Wave12Mod.java" to """
+                    package com.demo;
+                    import net.minecraft.block.Block;
+                    import net.minecraft.command.CommandRegistryWrapper;
+                    import net.minecraft.entity.Entity;
+                    import net.minecraft.entity.damage.DamageSource;
+                    import net.minecraft.item.BlockItem;
+                    import net.minecraft.item.Item;
+                    import net.minecraft.item.ItemGroup;
+                    import net.minecraft.util.math.Vec3d;
+                    import net.minecraft.util.math.Vec3f;
+                    import net.minecraft.util.registry.Registry;
+                    public class Wave12Mod {
+                        private static Item register(Block b, ItemGroup group) {
+                            return new BlockItem(b, new Item.Settings().group(group));
+                        }
+                        public static Item init(Block b) {
+                            return register(b, ItemGroup.DECORATIONS);
+                        }
+                        public Object wrap() {
+                            return CommandRegistryWrapper.of(Registry.ITEM);
+                        }
+                        public boolean checkDamage(DamageSource s) {
+                            return s.isExplosive() || s.isProjectile() || s.isFire();
+                        }
+                        public Vec3f toVec(Vec3d a, Vec3d b) {
+                            return new Vec3f(a.subtract(b));
+                        }
+                        public Vec3d leash(Entity e) {
+                            return e.getLeashOffset();
+                        }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val sdk = Fabric1192SdkContext(null)
+        val apiRes = Fabric1192TypedApiPass(sdk).apply(proj)
+        assertTrue(apiRes.refusals.isEmpty(), "Unexpected refusals: ${apiRes.refusals}")
+
+        val out = proj.resolve("src/main/java/com/demo/Wave12Mod.java").readText()
+        assertTrue(out.contains("private static Item register(Block b, RegistryKey<ItemGroup> group)"), out)
+        assertTrue(out.contains("register(b, ItemGroups.FUNCTIONAL)"), out)
+        assertTrue(out.contains("return Registries.ITEM.getReadOnlyWrapper();"), out)
+        assertFalse(out.contains("CommandRegistryWrapper"), out)
+        assertTrue(out.contains("s.isIn(DamageTypeTags.IS_EXPLOSION)"), out)
+        assertTrue(out.contains("s.isIn(DamageTypeTags.IS_PROJECTILE)"), out)
+        assertTrue(out.contains("s.isIn(DamageTypeTags.IS_FIRE)"), out)
+        assertTrue(out.contains("return a.subtract(b).toVector3f();"), out)
+        assertTrue(out.contains("return e.getLeashOffset(1.0F);"), out)
+
+        // Negative refusal: unsupported CommandRegistryWrapper static call
+        val negProj = tempDir.resolve("wave12-neg-crw")
+        writeProject(
+            negProj,
+            mapOf(
+                "com/demo/BadCrw.java" to """
+                    package com.demo;
+                    import net.minecraft.command.CommandRegistryWrapper;
+                    public class BadCrw {
+                        Object x() { return CommandRegistryWrapper.unsupported(); }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val negRes = Fabric1192TypedApiPass(sdk).apply(negProj)
+        assertTrue(
+            negRes.refusals.any { it.ruleId == "fabric1192.registry-move" && it.reason.contains("[NON_LOSSLESS_FEATURE]") },
+            "Expected fail-closed refusal on unsupported CommandRegistryWrapper call, got: ${negRes.refusals}",
+        )
+    }
+
+    @Test
+    fun `migrates Wave 13 overloaded and transitive ItemGroup helpers, TooltipComponent delegation and overlay, TextRenderer TextLayerType, and ItemStack getEquipSound`() {
+        val proj = tempDir.resolve("wave13")
+        writeProject(
+            proj,
+            mapOf(
+                "com/demo/OverloadedItems.java" to """
+                    package com.demo;
+                    import net.fabricmc.fabric.api.client.itemgroup.FabricItemGroupBuilder;
+                    import net.fabricmc.fabric.api.item.v1.FabricItemSettings;
+                    import net.minecraft.block.Block;
+                    import net.minecraft.item.BlockItem;
+                    import net.minecraft.item.Item;
+                    import net.minecraft.item.ItemGroup;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.util.Identifier;
+                    import net.minecraft.util.registry.Registry;
+                    public class OverloadedItems {
+                        public static final ItemGroup CUSTOM_TAB = FabricItemGroupBuilder.build(new Identifier("demo", "tab"), () -> ItemStack.EMPTY);
+                        private static Item register(Block block, ItemGroup group) {
+                            return register(new BlockItem(block, new Item.Settings().group(group)));
+                        }
+                        private static Item register(BlockItem item) {
+                            return register(item.getBlock(), (Item) item);
+                        }
+                        protected static Item register(Block block, Item item) {
+                            return register(Registry.BLOCK.getId(block), item);
+                        }
+                        private static Item register(Identifier id, Item item) {
+                            return Registry.register(Registry.ITEM, id, item);
+                        }
+                        private static Block registerBlock(String name, Block block, ItemGroup group) {
+                            registerBlockItem(name, block, group);
+                            return Registry.register(Registry.BLOCK, new Identifier("demo", name), block);
+                        }
+                        private static Item registerBlockItem(String name, Block block, ItemGroup group) {
+                            return Registry.register(Registry.ITEM, new Identifier("demo", name),
+                                new BlockItem(block, new FabricItemSettings().group(group)));
+                        }
+                        private static Item registerCustom(Block block, ItemGroup group) {
+                            return new BlockItem(block, new Item.Settings().group(group));
+                        }
+                        public static void init(Block b) {
+                            register(b, ItemGroup.DECORATIONS);
+                            registerBlock("comp", b, ItemGroup.BUILDING_BLOCKS);
+                            registerCustom(b, CUSTOM_TAB);
+                        }
+                    }
+                """.trimIndent() + "\n",
+                "com/demo/Wave13UiAndSound.java" to """
+                    package com.demo;
+                    import java.util.List;
+                    import net.minecraft.client.font.TextRenderer;
+                    import net.minecraft.client.gui.tooltip.TooltipComponent;
+                    import net.minecraft.client.render.VertexConsumerProvider;
+                    import net.minecraft.client.render.item.ItemRenderer;
+                    import net.minecraft.client.util.math.MatrixStack;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.sound.SoundEvent;
+                    import net.minecraft.util.math.Matrix4f;
+                    public class Wave13UiAndSound {
+                        private TextRenderer textRenderer;
+                        public void drawBer(String s, Matrix4f mat, VertexConsumerProvider vcp, boolean flag, int light) {
+                            this.textRenderer.draw(s, 0, 0, 0xFFFFFF, false, mat, vcp, false, 0, light);
+                            this.textRenderer.draw(s, 0, 0, 0xFFFFFF, false, mat, vcp, true, 0, light);
+                            this.textRenderer.draw(s, 0, 0, 0xFFFFFF, false, mat, vcp, flag, 0, light);
+                        }
+                        public SoundEvent equip(ItemStack stack) {
+                            return stack.getEquipSound();
+                        }
+                        public static class LayoutTip implements TooltipComponent {
+                            private List<TooltipComponent> children;
+                            @Override public int getHeight() { return 18; }
+                            @Override public int getWidth(TextRenderer tr) { return 18; }
+                            @Override
+                            public void drawItems(TextRenderer tr, int x, int y, MatrixStack matrices, ItemRenderer itemRenderer, int z) {
+                                for (TooltipComponent tc : children) {
+                                    tc.drawItems(tr, x, y, matrices, itemRenderer, z);
+                                }
+                            }
+                        }
+                        public static class StackTip implements TooltipComponent {
+                            private ItemStack stack;
+                            @Override public int getHeight() { return 18; }
+                            @Override public int getWidth(TextRenderer tr) { return 18; }
+                            @Override
+                            public void drawItems(TextRenderer tr, int x, int y, MatrixStack matrices, ItemRenderer itemRenderer, int z) {
+                                itemRenderer.renderInGui(stack, x, y);
+                                itemRenderer.renderGuiItemOverlay(tr, stack, x, y, "2");
+                            }
+                        }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val sdk = Fabric1192SdkContext(null)
+        val apiRes = Fabric1192TypedApiPass(sdk).apply(proj)
+        assertTrue(apiRes.refusals.isEmpty(), "Unexpected refusals: ${apiRes.refusals}")
+
+        val items = proj.resolve("src/main/java/com/demo/OverloadedItems.java").readText()
+        assertTrue(items.contains("private static Item register(Block block, RegistryKey<ItemGroup> group)"), items)
+        assertTrue(items.contains("protected static Item register(Block block, Item item)"), items)
+        assertTrue(items.contains("private static Block registerBlock(String name, Block block, RegistryKey<ItemGroup> group)"), items)
+        assertTrue(items.contains("private static Item registerBlockItem(String name, Block block, RegistryKey<ItemGroup> group)"), items)
+        assertTrue(items.contains("private static Item registerCustom(Block block, ItemGroup group)"), "Custom ItemGroup helper must NOT widen: $items")
+
+        val ui = proj.resolve("src/main/java/com/demo/Wave13UiAndSound.java").readText()
+        assertTrue(ui.contains("TextRenderer.TextLayerType.NORMAL"), ui)
+        assertTrue(ui.contains("TextRenderer.TextLayerType.SEE_THROUGH"), ui)
+        assertTrue(ui.contains("((flag) ? TextRenderer.TextLayerType.SEE_THROUGH : TextRenderer.TextLayerType.NORMAL)"), ui)
+        assertTrue(ui.contains("Optional.ofNullable(Equipment.fromStack(stack)).map(Equipment::getEquipSound).orElse(null)"), ui)
+        assertTrue(ui.contains("tc.drawItems(tr, x, y, matrices);"), ui)
+        assertTrue(ui.contains("matrices.drawItem(stack, x, y);"), ui)
+        assertTrue(ui.contains("matrices.drawItemInSlot(tr, stack, x, y, \"2\");"), ui)
+        assertFalse(ui.contains("ItemRenderer itemRenderer, int z"), ui)
+
+        // Negative refusal: TooltipComponent.drawItems referencing dropped z directly must refuse
+        val negTip = tempDir.resolve("wave13-neg-tip")
+        writeProject(
+            negTip,
+            mapOf(
+                "com/demo/BadTip.java" to """
+                    package com.demo;
+                    import net.minecraft.client.font.TextRenderer;
+                    import net.minecraft.client.gui.tooltip.TooltipComponent;
+                    import net.minecraft.client.render.item.ItemRenderer;
+                    import net.minecraft.client.util.math.MatrixStack;
+                    public class BadTip implements TooltipComponent {
+                        @Override public int getHeight() { return 10; }
+                        @Override public int getWidth(TextRenderer tr) { return 10; }
+                        @Override
+                        public void drawItems(TextRenderer tr, int x, int y, MatrixStack matrices, ItemRenderer itemRenderer, int z) {
+                            matrices.translate(0, 0, z);
+                        }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val negTipRes = Fabric1192TypedApiPass(sdk).apply(negTip)
+        assertTrue(
+            negTipRes.refusals.any { it.ruleId == "fabric1192.draw-context" && it.reason.contains("[NON_LOSSLESS_FEATURE]") },
+            "Expected fail-closed refusal when TooltipComponent.drawItems uses z directly, got: ${negTipRes.refusals}",
+        )
+    }
+
+    @Test
+    fun `migrates Wave 14 TameableEntity method_48926, LootContextParameterSet Builder add and seed-preserving random, and refuses removed 1192 chat signing types`() {
+        val proj = tempDir.resolve("wave14")
+        writeProject(
+            proj,
+            mapOf(
+                "com/demo/PetEntity.java" to """
+                    package com.demo;
+                    import java.util.List;
+                    import net.minecraft.entity.EntityType;
+                    import net.minecraft.entity.passive.TameableEntity;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.loot.LootTable;
+                    import net.minecraft.loot.LootTables;
+                    import net.minecraft.loot.context.LootContext;
+                    import net.minecraft.loot.context.LootContextParameters;
+                    import net.minecraft.loot.context.LootContextTypes;
+                    import net.minecraft.server.world.ServerWorld;
+                    import net.minecraft.util.math.random.Random;
+                    import net.minecraft.world.World;
+                    public class PetEntity extends TameableEntity {
+                        public PetEntity(EntityType<? extends PetEntity> type, World world) { super(type, world); }
+                        public List<ItemStack> gifts(Random random) {
+                            LootTable table = this.world.getServer().getLootManager().getTable(LootTables.CAT_MORNING_GIFT_GAMEPLAY);
+                            LootContext.Builder builder = (new LootContext.Builder((ServerWorld) this.world))
+                                .parameter(LootContextParameters.THIS_ENTITY, this)
+                                .optionalParameter(LootContextParameters.ORIGIN, this.getPos())
+                                .random(random);
+                            return table.generateLoot(builder.build(LootContextTypes.GIFT));
+                        }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val sdk = Fabric1192SdkContext(null)
+        val apiRes = Fabric1192TypedApiPass(sdk).apply(proj)
+        val resRes = Fabric1192ResourcePass(sdk).apply(proj)
+        assertTrue(apiRes.refusals.isEmpty(), "Unexpected API refusals: ${apiRes.refusals}")
+        assertTrue(resRes.refusals.isEmpty(), "Unexpected resource refusals: ${resRes.refusals}")
+
+        val pet = proj.resolve("src/main/java/com/demo/PetEntity.java").readText()
+        assertTrue(pet.contains("public EntityView method_48926()"), pet)
+        assertTrue(pet.contains("return this.getWorld();"), pet)
+        assertTrue(pet.contains("getLootManager().getLootTable("), pet)
+        assertTrue(pet.contains("LootContextParameterSet.Builder builder ="), pet)
+        assertTrue(pet.contains(".add(LootContextParameters.THIS_ENTITY, this)"), pet)
+        assertTrue(pet.contains(".addOptional(LootContextParameters.ORIGIN, this.getPos())"), pet)
+        assertFalse(pet.contains(".random(random)"), pet)
+        assertTrue(pet.contains("table.generateLoot(builder.build(LootContextTypes.GIFT), random.nextLong())"), pet)
+
+        // Negative 1: LootContext.Builder.random(...) without matching LootTable.generateLoot(...) must fail closed
+        val negLoot = tempDir.resolve("wave14-neg-loot")
+        writeProject(
+            negLoot,
+            mapOf(
+                "com/demo/LooseLoot.java" to """
+                    package com.demo;
+                    import net.minecraft.loot.context.LootContext;
+                    import net.minecraft.server.world.ServerWorld;
+                    import net.minecraft.util.math.random.Random;
+                    public class LooseLoot {
+                        LootContext.Builder make(ServerWorld sw, Random r) {
+                            return new LootContext.Builder(sw).random(r);
+                        }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val negLootRes = Fabric1192TypedApiPass(sdk).apply(negLoot)
+        assertTrue(
+            negLootRes.refusals.any { it.ruleId == "fabric1192.loot-context" && it.reason.contains("[NON_LOSSLESS_FEATURE]") },
+            "Expected fail-closed refusal on detached LootContext.Builder.random(...), got: ${negLootRes.refusals}",
+        )
+
+        // Negative 2: Wildcard-imported deleted 1.19.2 chat signing types must refuse cleanly at port time
+        val negChat = tempDir.resolve("wave14-neg-chat")
+        writeProject(
+            negChat,
+            mapOf(
+                "com/demo/OldChat.java" to """
+                    package com.demo;
+                    import net.minecraft.network.message.*;
+                    public class OldChat {
+                        Object make() { return new MessageMetadata(null, null, 0L); }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        Fabric1192TypedApiPass(sdk).apply(negChat)
+        val negChatRes = Fabric1192ResourcePass(sdk).apply(negChat)
+        assertTrue(
+            negChatRes.refusals.any { it.ruleId == "fabric1192.validate-no-deleted-imports" && it.reason.contains("MessageMetadata") },
+            "Expected fail-closed refusal on wildcard-imported MessageMetadata, got: ${negChatRes.refusals}",
+        )
+    }
+
+    @Test
+    fun `verifies BytecodeIndex first-jar-wins precedence and hasMethodInHierarchy across interfaces`() {
+        val pool1 = javassist.ClassPool(true)
+        val iface = pool1.makeInterface("com.demo.LookupIface")
+        iface.addMethod(javassist.CtNewMethod.make("public String getLootTable(String id) { return id; }", iface))
+        val impl = pool1.makeClass("com.demo.LookupImpl")
+        impl.addInterface(iface)
+        val main1 = pool1.makeClass("com.demo.MainClass")
+        main1.addMethod(javassist.CtNewMethod.make("public static void main(String[] a) {}", main1))
+        main1.addMethod(javassist.CtNewMethod.make("public static void main(String[] a, boolean b) {}", main1))
+
+        val pool2 = javassist.ClassPool(true)
+        val main2 = pool2.makeClass("com.demo.MainClass")
+        main2.addMethod(javassist.CtNewMethod.make("public static void main(String[] a) {}", main2))
+
+        fun writeJar(path: Path, vararg classes: javassist.CtClass) {
+            java.util.jar.JarOutputStream(Files.newOutputStream(path)).use { jos ->
+                for (c in classes) {
+                    jos.putNextEntry(java.util.jar.JarEntry(c.name.replace('.', '/') + ".class"))
+                    jos.write(c.toBytecode())
+                    jos.closeEntry()
+                }
+            }
+        }
+        val jar1 = tempDir.resolve("first.jar")
+        val jar2 = tempDir.resolve("second.jar")
+        writeJar(jar1, iface, impl, main1)
+        writeJar(jar2, main2)
+
+        val idx = Fabric1192SdkContext.BytecodeIndex(listOf(jar1, jar2))
+        val sigs = idx.getMethodSignatures("com.demo.MainClass", "main")
+        assertEquals(2, sigs.size, "First JAR must take precedence over later duplicate class in classpath: $sigs")
+        assertFalse(idx.hasMethod("com.demo.LookupImpl", "getLootTable"))
+        assertTrue(idx.hasMethodInHierarchy("com.demo.LookupImpl", "getLootTable"))
+    }
 }

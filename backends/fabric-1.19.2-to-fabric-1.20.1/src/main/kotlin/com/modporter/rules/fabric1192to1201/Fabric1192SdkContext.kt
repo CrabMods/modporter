@@ -76,6 +76,8 @@ internal class Fabric1192SdkContext(val sdkPair: SdkPair? = null) {
 
         private fun registerClassBytes(bytes: ByteArray) {
             runCatching {
+                val clsName = javassist.bytecode.ClassFile(java.io.DataInputStream(ByteArrayInputStream(bytes))).name
+                if (clsName in loadedClassNames) return
                 val ct = pool.makeClass(ByteArrayInputStream(bytes), false)
                 loadedClassNames.add(ct.name)
             }
@@ -90,6 +92,25 @@ internal class Fabric1192SdkContext(val sdkPair: SdkPair? = null) {
             return ct.declaredMethods.any { m ->
                 m.name == methodName && (descriptor == null || m.signature == descriptor)
             }
+        }
+
+        fun hasMethodInHierarchy(ownerFqn: String, methodName: String, descriptor: String? = null): Boolean {
+            val visited = hashSetOf<String>()
+            val queue = ArrayDeque<String>()
+            queue.add(ownerFqn)
+            var steps = 0
+            while (queue.isNotEmpty() && steps < 64) {
+                steps++
+                val cur = queue.removeFirst()
+                if (!visited.add(cur)) continue
+                val ct = getClass(cur) ?: continue
+                if (ct.declaredMethods.any { m -> m.name == methodName && (descriptor == null || m.signature == descriptor) }) {
+                    return true
+                }
+                runCatching { ct.superclass }.getOrNull()?.let { queue.add(it.name) }
+                runCatching { ct.interfaces }.getOrNull()?.forEach { queue.add(it.name) }
+            }
+            return false
         }
 
         fun hasMethodWithArity(ownerFqn: String, methodName: String, arity: Int): Boolean {
@@ -166,6 +187,60 @@ internal class Fabric1192SdkContext(val sdkPair: SdkPair? = null) {
                     val iName = iface.name
                     if (iName.replace('$', '.') == normSup) return true
                     queue.add(iName)
+                }
+            }
+            return false
+        }
+
+        /**
+         * Verifies whether the `ordinal`-th INVOKE instruction matching `invokeTarget`
+         * (supporting both JVM `Lowner/Class;name(args)ret` and Mixin dot `owner/Class.name(args)ret`
+         * syntax) exists in the bytecode of `ownerFqn.methodName` with descriptor `methodDesc`.
+         */
+        fun hasInvokeTarget(
+            ownerFqn: String,
+            methodName: String,
+            methodDesc: String?,
+            invokeTarget: String,
+            ordinal: Int = 0,
+        ): Boolean {
+            val ct = getClass(ownerFqn) ?: return false
+            val trimmed = invokeTarget.trim()
+            val jvmRx = Regex("""^L([^;]+);([^(\s]+)\s*(\(.+)$""")
+            val dotRx = Regex("""^([^.;(\s]+)\.([^(\s]+)\s*(\(.+)$""")
+            val tm = jvmRx.matchEntire(trimmed) ?: dotRx.matchEntire(trimmed) ?: return false
+            val wantOwner = tm.groupValues[1].replace('/', '.')
+            val wantName = tm.groupValues[2]
+            val wantDesc = tm.groupValues[3]
+
+            val candidates = ct.declaredMethods.filter { m ->
+                m.name == methodName && (methodDesc == null || m.signature == methodDesc)
+            }
+            if (candidates.size != 1) return false
+            val method = candidates.first()
+            val codeAttr = method.methodInfo.codeAttribute ?: return false
+            val cp = method.methodInfo.constPool
+            val iter = codeAttr.iterator()
+            var seen = 0
+            while (iter.hasNext()) {
+                val pc = iter.next()
+                val op = iter.byteAt(pc)
+                val (refOwner, refName, refDesc) = when (op) {
+                    javassist.bytecode.Opcode.INVOKEVIRTUAL,
+                    javassist.bytecode.Opcode.INVOKESPECIAL,
+                    javassist.bytecode.Opcode.INVOKESTATIC -> {
+                        val idx = iter.u16bitAt(pc + 1)
+                        Triple(cp.getMethodrefClassName(idx), cp.getMethodrefName(idx), cp.getMethodrefType(idx))
+                    }
+                    javassist.bytecode.Opcode.INVOKEINTERFACE -> {
+                        val idx = iter.u16bitAt(pc + 1)
+                        Triple(cp.getInterfaceMethodrefClassName(idx), cp.getInterfaceMethodrefName(idx), cp.getInterfaceMethodrefType(idx))
+                    }
+                    else -> continue
+                }
+                if (refOwner == wantOwner && refName == wantName && refDesc == wantDesc) {
+                    if (seen == ordinal) return true
+                    seen++
                 }
             }
             return false

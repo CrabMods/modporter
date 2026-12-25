@@ -53,6 +53,7 @@ internal class Fabric1192GradleBuildPass(
             "architectury_version" to "architectury",
             "arch_version" to "architectury",
             "reach_entity_attributes_version" to "reach-entity-attributes",
+            "trinkets_version" to "trinkets",
         )
 
         private val DEP_MOD_BY_COORD = listOf(
@@ -67,6 +68,13 @@ internal class Fabric1192GradleBuildPass(
             "net.fabricmc:fabric-loader:" to ("fabricloader" to "net.fabricmc:fabric-loader"),
             "me.lucko:fabric-permissions-api:" to ("fabric-permissions-api-v0" to "me.lucko:fabric-permissions-api"),
             "com.jamieswhiteshirt:reach-entity-attributes:" to ("reach-entity-attributes" to "com.jamieswhiteshirt:reach-entity-attributes"),
+            "eu.pb4:sgui:" to ("sgui" to "eu.pb4:sgui"),
+            "eu.pb4:player-data-api:" to ("player-data-api" to "eu.pb4:player-data-api"),
+            "fr.catcore:server-translations-api:" to ("server_translations_api" to "xyz.nucleoid:server-translations-api"),
+            "xyz.nucleoid:server-translations-api:" to ("server_translations_api" to "xyz.nucleoid:server-translations-api"),
+            "eu.pb4:placeholder-api:" to ("placeholder-api" to "eu.pb4:placeholder-api"),
+            "eu.pb4:hologram-api:" to ("hologram-api" to "eu.pb4:hologram-api"),
+            "dev.emi:trinkets:" to ("trinkets" to "dev.emi:trinkets"),
         )
     }
 

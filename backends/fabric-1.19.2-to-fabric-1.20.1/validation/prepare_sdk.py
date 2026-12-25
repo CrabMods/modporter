@@ -109,6 +109,36 @@ PINNED_COMPAT_TARGET: list[tuple[str, str, str]] = [
         "https://maven.jamieswhiteshirt.com/libs-release/com/jamieswhiteshirt/reach-entity-attributes/2.4.0/reach-entity-attributes-2.4.0.jar",
         "d16ea037da90cb788e34ca192d10e412b9b52be7508934728b591a7ef83d6303",
     ),
+    (
+        "sgui-1.2.2+1.20.jar",
+        "https://maven.nucleoid.xyz/eu/pb4/sgui/1.2.2+1.20/sgui-1.2.2+1.20.jar",
+        "5a9d333c2ec0dc668356e69695718778401a54f02f397c32c0fc6506287c5e99",
+    ),
+    (
+        "player-data-api-0.2.2+1.19.3.jar",
+        "https://maven.nucleoid.xyz/eu/pb4/player-data-api/0.2.2+1.19.3/player-data-api-0.2.2+1.19.3.jar",
+        "43b9662179501b4904a71770a3f64141d469a67544a94e4bb4ece5ce94cfa738",
+    ),
+    (
+        "server-translations-api-2.0.0+1.20.jar",
+        "https://maven.nucleoid.xyz/xyz/nucleoid/server-translations-api/2.0.0+1.20/server-translations-api-2.0.0+1.20.jar",
+        "a2eca4a7b3bcc489d37389bc8eb7a035ddbaf7bde43328a6af5c0df346d4d416",
+    ),
+    (
+        "placeholder-api-2.1.4+1.20.1.jar",
+        "https://maven.nucleoid.xyz/eu/pb4/placeholder-api/2.1.4+1.20.1/placeholder-api-2.1.4+1.20.1.jar",
+        "c9d5786d379cf574fb0607dcb8d93cddf2cde2d6e49e714a6597acbe34646708",
+    ),
+    (
+        "hologram-api-0.2.4+1.20.jar",
+        "https://maven.nucleoid.xyz/eu/pb4/hologram-api/0.2.4+1.20/hologram-api-0.2.4+1.20.jar",
+        "059d649f467c2247a23465f063f59529b297b8b5d7d0306fd9252b057c37c60f",
+    ),
+    (
+        "trinkets-3.7.2.jar",
+        "https://maven.terraformersmc.com/releases/dev/emi/trinkets/3.7.2/trinkets-3.7.2.jar",
+        "209147743c5e75d8fa22e91d65099de977bb735d35c09470c3bf5025d537c4ba",
+    ),
 ]
 
 PINNED_MOJANG_CLIENTS: list[tuple[str, str, str, str]] = [

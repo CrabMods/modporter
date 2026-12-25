@@ -333,6 +333,9 @@ internal class Fabric1192AstResolver(
                 if (expr.nameAsString == "currentScreenHandler" && isSubtypeOrEqual(scopeFqn, setOf("net.minecraft.entity.player.PlayerEntity"))) {
                     return "net.minecraft.screen.ScreenHandler"
                 }
+                if (expr.nameAsString == "world" && isSubtypeOrEqual(scopeFqn, setOf("net.minecraft.entity.Entity"))) {
+                    return "net.minecraft.world.World"
+                }
                 allTypes[scopeFqn]?.let { td ->
                     val targetCu = td.findCompilationUnit().orElse(null)
                     val targetResolver = if (targetCu != null && targetCu !== cu) {
@@ -366,6 +369,28 @@ internal class Fabric1192AstResolver(
                 }
                 val ownerFqn = (if (expr.scope.isPresent) resolveExprType(expr.scope.get())
                 else findEnclosingType(expr)?.let { resolveMixinTargets(it).firstOrNull() ?: typeDeclFqn(it) })?.replace('$', '.')
+                if (ownerFqn == "net.minecraft.util.math.Vec3d" &&
+                    expr.nameAsString in setOf("add", "subtract", "multiply", "normalize", "negate", "crossProduct", "lerp")
+                ) {
+                    return "net.minecraft.util.math.Vec3d"
+                }
+                if (ownerFqn != null && expr.arguments.isEmpty()) {
+                    if (expr.nameAsString == "getServer" && isSubtypeOrEqual(ownerFqn, setOf("net.minecraft.world.World"))) {
+                        return "net.minecraft.server.MinecraftServer"
+                    }
+                    if (expr.nameAsString == "getLootManager" && ownerFqn == "net.minecraft.server.MinecraftServer") {
+                        return "net.minecraft.loot.LootManager"
+                    }
+                    if (expr.nameAsString == "getWorld" && isSubtypeOrEqual(ownerFqn, setOf("net.minecraft.entity.Entity"))) {
+                        return "net.minecraft.world.World"
+                    }
+                }
+                if ((ownerFqn == "net.minecraft.loot.context.LootContext.Builder" ||
+                        ownerFqn == "net.minecraft.loot.context.LootContextParameterSet.Builder") &&
+                    expr.nameAsString in setOf("parameter", "optionalParameter", "add", "addOptional", "luck", "random", "addDynamicDrop", "putDrop")
+                ) {
+                    return ownerFqn
+                }
                 if (ownerFqn != null) {
                     val td = allTypes[ownerFqn]
                     if (td != null) {
@@ -946,6 +971,10 @@ internal class Fabric1192AstResolver(
             "net.minecraft.entity.damage.DamageSources",
             "net.minecraft.entity.damage.DamageType",
             "net.minecraft.entity.damage.DamageTypes",
+            "net.minecraft.registry.tag.DamageTypeTags",
+            "net.minecraft.command.CommandRegistryWrapper",
+            "net.minecraft.registry.RegistryWrapper",
+            "net.minecraft.registry.SimpleDefaultedRegistry",
             "net.minecraft.entity.damage.EntityDamageSource",
             "net.minecraft.entity.damage.ProjectileDamageSource",
             "net.minecraft.client.gui.tooltip.TooltipComponent",
@@ -1005,6 +1034,21 @@ internal class Fabric1192AstResolver(
             "net.minecraft.entity.projectile.PersistentProjectileEntity",
             "net.minecraft.entity.projectile.thrown.ThrownEntity",
             "net.minecraft.entity.projectile.thrown.ThrownItemEntity",
+            "net.minecraft.entity.Tameable",
+            "net.minecraft.entity.passive.AnimalEntity",
+            "net.minecraft.entity.passive.TameableEntity",
+            "net.minecraft.world.EntityView",
+            "net.minecraft.server.MinecraftServer",
+            "net.minecraft.loot.LootManager",
+            "net.minecraft.loot.LootTable",
+            "net.minecraft.loot.context.LootContext",
+            "net.minecraft.loot.context.LootContext.Builder",
+            "net.minecraft.loot.context.LootContextParameterSet",
+            "net.minecraft.loot.context.LootContextParameterSet.Builder",
+            "net.minecraft.util.math.random.Random",
+            "net.minecraft.network.message.MessageMetadata",
+            "net.minecraft.network.message.MessageHeader",
+            "net.minecraft.network.message.DecoratedContents",
             "net.fabricmc.fabric.api.object.builder.v1.block.FabricBlockSettings",
         )
 
@@ -1015,7 +1059,7 @@ internal class Fabric1192AstResolver(
             "net.minecraft.client.network.AbstractClientPlayerEntity" to setOf("net.minecraft.entity.player.PlayerEntity"),
             "net.minecraft.client.network.ClientPlayerEntity" to setOf("net.minecraft.client.network.AbstractClientPlayerEntity"),
             "net.minecraft.fluid.FlowableFluid" to setOf("net.minecraft.fluid.Fluid"),
-            "net.minecraft.world.World" to setOf("net.minecraft.world.WorldAccess"),
+            "net.minecraft.world.World" to setOf("net.minecraft.world.WorldAccess", "net.minecraft.world.EntityView"),
             "net.minecraft.entity.mob.MobEntity" to setOf("net.minecraft.entity.LivingEntity"),
             "net.minecraft.entity.ExperienceOrbEntity" to setOf("net.minecraft.entity.Entity"),
             "net.minecraft.entity.ItemEntity" to setOf("net.minecraft.entity.Entity"),
@@ -1024,6 +1068,7 @@ internal class Fabric1192AstResolver(
             "net.minecraft.entity.projectile.thrown.ThrownEntity" to setOf("net.minecraft.entity.projectile.ProjectileEntity"),
             "net.minecraft.entity.projectile.thrown.ThrownItemEntity" to setOf("net.minecraft.entity.projectile.thrown.ThrownEntity"),
             "net.minecraft.entity.passive.AnimalEntity" to setOf("net.minecraft.entity.mob.MobEntity"),
+            "net.minecraft.entity.passive.TameableEntity" to setOf("net.minecraft.entity.passive.AnimalEntity", "net.minecraft.entity.Tameable"),
             "net.minecraft.server.world.ServerWorld" to setOf("net.minecraft.world.World"),
             "net.minecraft.client.world.ClientWorld" to setOf("net.minecraft.world.World"),
             "net.minecraft.util.math.Vec3d" to setOf("net.minecraft.util.math.Position"),

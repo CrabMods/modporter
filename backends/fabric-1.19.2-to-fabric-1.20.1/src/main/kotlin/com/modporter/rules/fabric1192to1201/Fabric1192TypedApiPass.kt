@@ -489,7 +489,9 @@ internal class Fabric1192TypedApiPass(
             allTypes = allTypes,
             sourceSolver = sourceSolver,
             hasSolver = hasSolver,
+            parser = parser,
             changes = changes,
+            refusals = refusals,
             accepted = accepted,
             modifiedFiles = projectModifiedFiles,
         )
@@ -783,7 +785,62 @@ internal class Fabric1192TypedApiPass(
                 }
             }
 
+            // 2b. Rule: fabric1192.registry-move (CommandRegistryWrapper.of(registry) -> registry.getReadOnlyWrapper())
+            val hasReadOnlyWrapper = sdk.targetIndex == null ||
+                sdk.targetIndex!!.hasMethodWithArity("net.minecraft.registry.Registry", "getReadOnlyWrapper", 0)
+            if (hasReadOnlyWrapper) {
+                for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    val sc = mc.scope.orElse(null) ?: continue
+                    val owner = resolver.resolveStaticTypeExpr(sc)?.replace('$', '.') ?: continue
+                    if (owner != "net.minecraft.command.CommandRegistryWrapper") continue
+                    val line = mc.begin.map { it.line }.orElse(1)
+                    if (mc.nameAsString == "of" && mc.arguments.size == 1) {
+                        val before = mc.toString()
+                        val arg = mc.arguments[0]
+                        val recv = if (arg is NameExpr || arg is FieldAccessExpr || arg is MethodCallExpr) arg.toString() else "($arg)"
+                        val replSrc = "$recv.getReadOnlyWrapper()"
+                        mc.replace(parseExpr(replSrc))
+                        mark("fabric1192.registry-move", line, "Migrate CommandRegistryWrapper.of(...) -> getReadOnlyWrapper()", before, replSrc)
+                    } else {
+                        refusals.add(
+                            RuleRefusal(
+                                "fabric1192.registry-move",
+                                file,
+                                line,
+                                "[NON_LOSSLESS_FEATURE] Unsupported CommandRegistryWrapper.${mc.nameAsString} call has no provable 1.20.1 RegistryWrapper mapping."
+                            )
+                        )
+                    }
+                }
+                if (!stillReferencesFqn(cu, resolver, "net.minecraft.command.CommandRegistryWrapper")) {
+                    for (imp in cu.imports) {
+                        if (!imp.isStatic && !imp.isAsterisk && imp.nameAsString == "net.minecraft.command.CommandRegistryWrapper") {
+                            importsToRemove.add("net.minecraft.command.CommandRegistryWrapper")
+                            mark("fabric1192.registry-move", imp.begin.map { it.line }.orElse(1), "Remove deleted CommandRegistryWrapper import", imp.nameAsString, "(removed)")
+                        }
+                    }
+                }
+            }
+
             // 3. Rule: fabric1192.joml-math (Vec3f.POSITIVE_X.getDegreesQuaternion -> RotationAxis, Vec3f getters/scale/copy, Quaternion.IDENTITY)
+            val hasVec3dToVector3f = sdk.targetIndex == null ||
+                sdk.targetIndex!!.hasMethodWithArity("net.minecraft.util.math.Vec3d", "toVector3f", 0)
+            if (hasVec3dToVector3f) {
+                for (oce in cu.findAll(ObjectCreationExpr::class.java).toList()) {
+                    if (oce.anonymousClassBody.isPresent || oce.arguments.size != 1) continue
+                    val tFqn = resolver.resolveTypeFqn(oce.type)?.replace('$', '.') ?: continue
+                    if (tFqn != "net.minecraft.util.math.Vec3f" && tFqn != "org.joml.Vector3f") continue
+                    val arg = oce.arguments[0]
+                    val argType = resolver.resolveExprType(arg)?.replace('$', '.') ?: continue
+                    if (!resolver.isSubtypeOrEqual(argType, setOf("net.minecraft.util.math.Vec3d"))) continue
+                    val line = oce.begin.map { it.line }.orElse(1)
+                    val before = oce.toString()
+                    val recv = if (arg is NameExpr || arg is FieldAccessExpr || arg is MethodCallExpr) arg.toString() else "($arg)"
+                    val replSrc = "$recv.toVector3f()"
+                    oce.replace(parseExpr(replSrc))
+                    mark("fabric1192.joml-math", line, "Migrate new Vec3f(Vec3d) -> Vec3d.toVector3f()", before, replSrc)
+                }
+            }
             for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
                 val scope = call.scope.orElse(null) ?: continue
                 if ((call.nameAsString == "getDegreesQuaternion" || call.nameAsString == "getRadialQuaternion") &&
@@ -958,6 +1015,22 @@ internal class Fabric1192TypedApiPass(
                         val before = mc.toString()
                         mc.setName("getProjectileType")
                         mark("fabric1192.living-entity-api", line, "Migrate LivingEntity.getArrowType(...) -> getProjectileType(...)", before, mc.toString())
+                        continue
+                    }
+                }
+                if (mc.nameAsString == "getLeashOffset" && mc.arguments.isEmpty()) {
+                    val scope = mc.scope.orElse(null)
+                    if (scope != null && scope !is ThisExpr && scope !is SuperExpr) {
+                        val t = resolver.resolveExprType(scope)?.replace('$', '.')
+                        if (t != null && resolver.isSubtypeOrEqual(t, setOf("net.minecraft.entity.Entity"))) {
+                            val hasFloatLeash = targetIndex == null ||
+                                targetIndex.hasMethodWithArity("net.minecraft.entity.Entity", "getLeashOffset", 1)
+                            if (hasFloatLeash) {
+                                val before = mc.toString()
+                                mc.addArgument(parseExpr("1.0F"))
+                                mark("fabric1192.entity-world", line, "Migrate narrowed Entity.getLeashOffset() -> getLeashOffset(1.0F)", before, mc.toString())
+                            }
+                        }
                     }
                 }
             }
@@ -1191,21 +1264,41 @@ internal class Fabric1192TypedApiPass(
                             break
                         }
                     }
+                    val damageTagPredicates = mapOf(
+                        "isExplosive" to "IS_EXPLOSION",
+                        "isProjectile" to "IS_PROJECTILE",
+                        "isFire" to "IS_FIRE",
+                        "isFromFalling" to "IS_FALL",
+                        "bypassesArmor" to "BYPASSES_ARMOR",
+                        "bypassesProtection" to "BYPASSES_RESISTANCE",
+                    )
                     for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
-                        if (mc.nameAsString != "isOutOfWorld" || mc.arguments.isNotEmpty()) continue
+                        if (mc.arguments.isNotEmpty()) continue
                         val sc = mc.scope.orElse(null) ?: continue
                         val srcType = resolver.resolveExprType(sc)?.replace('$', '.') ?: continue
                         if (!resolver.isSubtypeOrEqual(srcType, setOf("net.minecraft.entity.damage.DamageSource"))) continue
-                        if (targetIndex != null && !targetIndex.hasField("net.minecraft.entity.damage.DamageTypes", "OUT_OF_WORLD")) continue
-                        val dtRef = if (resolver.isSimpleNameSafeAt(mc, "DamageTypes", "net.minecraft.entity.damage.DamageTypes", willImportTarget = true)) {
-                            importsToAdd.add("net.minecraft.entity.damage.DamageTypes")
-                            "DamageTypes"
-                        } else "net.minecraft.entity.damage.DamageTypes"
                         val line = mc.begin.map { it.line }.orElse(1)
                         val before = mc.toString()
-                        val replSrc = "$sc.isOf($dtRef.OUT_OF_WORLD)"
+                        if (mc.nameAsString == "isOutOfWorld") {
+                            if (targetIndex != null && !targetIndex.hasField("net.minecraft.entity.damage.DamageTypes", "OUT_OF_WORLD")) continue
+                            val dtRef = if (resolver.isSimpleNameSafeAt(mc, "DamageTypes", "net.minecraft.entity.damage.DamageTypes", willImportTarget = true)) {
+                                importsToAdd.add("net.minecraft.entity.damage.DamageTypes")
+                                "DamageTypes"
+                            } else "net.minecraft.entity.damage.DamageTypes"
+                            val replSrc = "$sc.isOf($dtRef.OUT_OF_WORLD)"
+                            mc.replace(parseExpr(replSrc))
+                            mark("fabric1192.damage-source", line, "Migrate DamageSource.isOutOfWorld() -> DamageSource.isOf(DamageTypes.OUT_OF_WORLD)", before, replSrc)
+                            continue
+                        }
+                        val tagField = damageTagPredicates[mc.nameAsString] ?: continue
+                        if (targetIndex != null && !targetIndex.hasField("net.minecraft.registry.tag.DamageTypeTags", tagField)) continue
+                        val dttRef = if (resolver.isSimpleNameSafeAt(mc, "DamageTypeTags", "net.minecraft.registry.tag.DamageTypeTags", willImportTarget = true)) {
+                            importsToAdd.add("net.minecraft.registry.tag.DamageTypeTags")
+                            "DamageTypeTags"
+                        } else "net.minecraft.registry.tag.DamageTypeTags"
+                        val replSrc = "$sc.isIn($dttRef.$tagField)"
                         mc.replace(parseExpr(replSrc))
-                        mark("fabric1192.damage-source", line, "Migrate DamageSource.isOutOfWorld() -> DamageSource.isOf(DamageTypes.OUT_OF_WORLD)", before, replSrc)
+                        mark("fabric1192.damage-source", line, "Migrate DamageSource.${mc.nameAsString}() -> DamageSource.isIn(DamageTypeTags.$tagField)", before, replSrc)
                     }
                 }
 
@@ -1788,6 +1881,111 @@ internal class Fabric1192TypedApiPass(
                 }
             }
 
+            // 4e3b. TextRenderer.draw(..., boolean seeThrough, int bgColor, int light[, boolean rtl])
+            //       -> TextRenderer.TextLayerType (NORMAL / SEE_THROUGH) in 1.19.4/1.20.1
+            val hasTextLayerType = targetIndex == null ||
+                targetIndex.hasClass("net.minecraft.client.font.TextRenderer\$TextLayerType")
+            if (hasTextLayerType) {
+                for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    if (mc.nameAsString != "draw" || mc.arguments.size !in 10..11) continue
+                    val sc = mc.scope.orElse(null) ?: continue
+                    val recvType = resolver.resolveExprType(sc)?.replace('$', '.') ?: continue
+                    if (!resolver.isSubtypeOrEqual(recvType, setOf("net.minecraft.client.font.TextRenderer"))) continue
+                    val arg7 = mc.arguments[7]
+                    val arg7Type = resolver.resolveExprType(arg7)?.replace('$', '.')
+                    val isBoolArg = arg7 is com.github.javaparser.ast.expr.BooleanLiteralExpr ||
+                        arg7Type == "boolean" || arg7Type == "java.lang.Boolean"
+                    if (!isBoolArg) continue
+                    val trRef = if (resolver.isSimpleNameSafeAt(mc, "TextRenderer", "net.minecraft.client.font.TextRenderer", willImportTarget = true)) {
+                        importsToAdd.add("net.minecraft.client.font.TextRenderer")
+                        "TextRenderer"
+                    } else "net.minecraft.client.font.TextRenderer"
+                    val replSrc = when (arg7) {
+                        is com.github.javaparser.ast.expr.BooleanLiteralExpr ->
+                            if (arg7.value) "$trRef.TextLayerType.SEE_THROUGH" else "$trRef.TextLayerType.NORMAL"
+                        else ->
+                            "(($arg7) ? $trRef.TextLayerType.SEE_THROUGH : $trRef.TextLayerType.NORMAL)"
+                    }
+                    val before = arg7.toString()
+                    mc.setArgument(7, parseExpr(replSrc))
+                    mark("fabric1192.draw-context", mc.begin.map { it.line }.orElse(1), "Migrate TextRenderer.draw boolean seeThrough -> TextRenderer.TextLayerType", before, replSrc)
+                }
+            }
+
+            // 4e3c. ItemStack.getEquipSound() (removed in 1.19.4) ->
+            //       Optional.ofNullable(Equipment.fromStack(stack)).map(Equipment::getEquipSound).orElse(null)
+            val hasEquipmentFromStack = targetIndex == null ||
+                (targetIndex.hasMethod("net.minecraft.item.Equipment", "fromStack") &&
+                    !targetIndex.hasMethod("net.minecraft.item.ItemStack", "getEquipSound"))
+            if (hasEquipmentFromStack) {
+                for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    if (mc.nameAsString != "getEquipSound" || mc.arguments.isNotEmpty()) continue
+                    val sc = mc.scope.orElse(null) ?: continue
+                    val recvType = resolver.resolveExprType(sc)?.replace('$', '.') ?: continue
+                    if (recvType != "net.minecraft.item.ItemStack") continue
+                    val optRef = if (resolver.isSimpleNameSafeAt(mc, "Optional", "java.util.Optional", willImportTarget = true)) {
+                        importsToAdd.add("java.util.Optional")
+                        "Optional"
+                    } else "java.util.Optional"
+                    val eqRef = if (resolver.isSimpleNameSafeAt(mc, "Equipment", "net.minecraft.item.Equipment", willImportTarget = true)) {
+                        importsToAdd.add("net.minecraft.item.Equipment")
+                        "Equipment"
+                    } else "net.minecraft.item.Equipment"
+                    val before = mc.toString()
+                    val replSrc = "$optRef.ofNullable($eqRef.fromStack($sc)).map($eqRef::getEquipSound).orElse(null)"
+                    mc.replace(parseExpr(replSrc))
+                    mark("fabric1192.sound-event", mc.begin.map { it.line }.orElse(1), "Migrate removed ItemStack.getEquipSound() -> Equipment.fromStack(...).getEquipSound()", before, replSrc)
+                }
+            }
+
+            // 4e3d. Concrete subclasses of TameableEntity in Yarn 1.20.1+build.10 must explicitly override
+            //       Tameable.method_48926() -> EntityView (TameableEntity's bytecode implementation is ACC_SYNTHETIC,
+            //       which javac ignores when checking interface contract satisfaction).
+            val needsTameableEntityView = targetIndex == null ||
+                targetIndex.hasMethod("net.minecraft.entity.Tameable", "method_48926", "()Lnet/minecraft/world/EntityView;")
+            if (needsTameableEntityView) {
+                for (cd in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                    if (cd.isInterface || cd.isAbstract) continue
+                    if (resolver.resolveMixinTargets(cd).isNotEmpty()) continue
+                    val clsFqn = resolver.typeDeclFqn(cd)
+                    if (!resolver.isSubtypeOrEqual(clsFqn, setOf("net.minecraft.entity.passive.TameableEntity"))) continue
+                    var alreadyDeclared = cd.methods.any { it.nameAsString == "method_48926" && it.parameters.isEmpty() }
+                    if (!alreadyDeclared) {
+                        var curExt = cd.extendedTypes.firstOrNull()?.let { resolver.resolveTypeFqn(it)?.replace('$', '.') }
+                        val seenSup = mutableSetOf<String>()
+                        while (curExt != null && seenSup.add(curExt)) {
+                            val supDecl = allTypes[curExt] as? ClassOrInterfaceDeclaration ?: break
+                            if (supDecl.methods.any { it.nameAsString == "method_48926" && it.parameters.isEmpty() }) {
+                                alreadyDeclared = true
+                                break
+                            }
+                            curExt = supDecl.extendedTypes.firstOrNull()?.let { extT ->
+                                val supCu = supDecl.findCompilationUnit().orElse(null)
+                                val supRes = if (supCu != null && supCu !== cu) {
+                                    Fabric1192AstResolver(supCu, allTypes, typeSolver = sourceSolver, symbolSolverActive = hasSolver)
+                                } else resolver
+                                supRes.resolveTypeFqn(extT)?.replace('$', '.')
+                            }
+                        }
+                    }
+                    if (alreadyDeclared) continue
+                    val evRef = if (resolver.isSimpleNameSafeAt(cd, "EntityView", "net.minecraft.world.EntityView", willImportTarget = true)) {
+                        importsToAdd.add("net.minecraft.world.EntityView")
+                        "EntityView"
+                    } else "net.minecraft.world.EntityView"
+                    val mDecl = parser.parseBodyDeclaration<MethodDeclaration>("@Override public $evRef method_48926() { return this.getWorld(); }")
+                        .result.orElseThrow()
+                    cd.addMember(mDecl)
+                    mark(
+                        "fabric1192.living-entity-api",
+                        cd.begin.map { it.line }.orElse(1),
+                        "Implement Tameable.method_48926() delegating to this.getWorld() on concrete TameableEntity subclass ${cd.nameAsString} (Yarn 1.20.1 synthetic bridge)",
+                        "class ${cd.nameAsString}",
+                        "public $evRef method_48926() { return this.getWorld(); }",
+                    )
+                }
+            }
+
             // 4e4. Rule: fabric1192.worldgen-structure
             //      - <chunkMgr>.getChunkGenerator().getStructurePlacement(entry, noiseCfg) -> <chunkMgr>.getStructurePlacementCalculator().getPlacements(entry)
             //      - <chunkMgr>.getChunkGenerator().getConcentricRingsStartChunks(placement, noiseCfg) -> <chunkMgr>.getStructurePlacementCalculator().getPlacementPositions(placement)
@@ -2287,7 +2485,9 @@ internal class Fabric1192TypedApiPass(
         allTypes: Map<String, com.github.javaparser.ast.body.TypeDeclaration<*>>,
         sourceSolver: com.github.javaparser.resolution.TypeSolver?,
         hasSolver: Boolean,
+        parser: JavaParser,
         changes: MutableList<Change>,
+        refusals: MutableList<RuleRefusal>,
         accepted: MutableList<String>,
         modifiedFiles: MutableSet<Path>,
     ) {
@@ -2297,14 +2497,18 @@ internal class Fabric1192TypedApiPass(
         val ruleId = "fabric1192.loot-context"
         val oldBuilderFqn = "net.minecraft.loot.context.LootContext.Builder"
         val newOuterFqn = "net.minecraft.loot.context.LootContextParameterSet"
+        val newBuilderFqn = "$newOuterFqn.Builder"
         val migratedParams = linkedSetOf<LootParamKey>()
+
+        fun parseExpr(src: String): Expression = parser.parseExpression<Expression>(src).result
+            .orElseThrow { IllegalStateException("Failed to parse expression: $src") }
 
         fun makeNewBuilderType(anchor: com.github.javaparser.ast.Node, resolver: Fabric1192AstResolver, importsToAdd: MutableSet<String>): ClassOrInterfaceType {
             return if (resolver.isSimpleNameSafeAt(anchor, "LootContextParameterSet", newOuterFqn, willImportTarget = true)) {
                 importsToAdd.add(newOuterFqn)
                 ClassOrInterfaceType(ClassOrInterfaceType(null, "LootContextParameterSet"), "Builder")
             } else {
-                resolver.buildQualifiedType("$newOuterFqn.Builder")
+                resolver.buildQualifiedType(newBuilderFqn)
             }
         }
 
@@ -2322,8 +2526,8 @@ internal class Fabric1192TypedApiPass(
                 changes.add(Change(file, line.coerceAtLeast(1), desc, before, after, Confidence.HIGH, ruleId))
             }
 
-            // LootManager.getTable(id) -> getLootTable(id)
-            if (targetIndex == null || targetIndex.hasMethod("net.minecraft.loot.LootManager", "getLootTable")) {
+            // LootManager.getTable(id) -> getLootTable(id) (inherited from LootDataLookup in 1.20.1)
+            if (targetIndex == null || targetIndex.hasMethodInHierarchy("net.minecraft.loot.LootManager", "getLootTable")) {
                 for (mc in cu.findAll(MethodCallExpr::class.java)) {
                     if (mc.nameAsString != "getTable" || mc.arguments.size != 1) continue
                     val scope = mc.scope.orElse(null) ?: continue
@@ -2413,6 +2617,104 @@ internal class Fabric1192TypedApiPass(
                     val nt = makeNewBuilderType(vd, resolver, importsToAdd)
                     vd.setType(nt)
                     mark(vd.begin.map { it.line }.orElse(1), "Migrate LootContext.Builder local variable -> LootContextParameterSet.Builder", before, nt.toString())
+                }
+            }
+
+            // Ensure LootContextParameterSet import is visible before resolving builder chain methods
+            for (add in importsToAdd) {
+                if (cu.imports.none { !it.isStatic && !it.isAsterisk && it.nameAsString == add }) cu.addImport(add)
+            }
+            val postResolver = Fabric1192AstResolver(cu, allTypes, typeSolver = sourceSolver, symbolSolverActive = hasSolver)
+
+            // Migrate LootContextParameterSet.Builder methods:
+            //   1. .parameter(k, v) -> .add(k, v) and .optionalParameter(k, v) -> .addOptional(k, v)
+            //   2. .random(seedOrRng) -> move seed to LootTable.generateLoot(params, seed) (fail-closed otherwise)
+            val hasBuilderAdd = targetIndex == null || targetIndex.hasMethod("net.minecraft.loot.context.LootContextParameterSet\$Builder", "add")
+            if (hasBuilderAdd) {
+                for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    if ((mc.nameAsString != "parameter" && mc.nameAsString != "optionalParameter") || mc.arguments.size != 2) continue
+                    val sc = mc.scope.orElse(null) ?: continue
+                    val scType = postResolver.resolveExprType(sc)?.replace('$', '.') ?: continue
+                    if (scType != newBuilderFqn) continue
+                    val line = mc.begin.map { it.line }.orElse(1)
+                    val before = mc.toString()
+                    if (mc.nameAsString == "parameter") {
+                        mc.setName("add")
+                        mark(line, "Migrate LootContextParameterSet.Builder.parameter -> add", before, mc.toString())
+                    } else {
+                        mc.setName("addOptional")
+                        mark(line, "Migrate LootContextParameterSet.Builder.optionalParameter -> addOptional", before, mc.toString())
+                    }
+                }
+                for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    if (mc.nameAsString != "random" || mc.arguments.size != 1) continue
+                    val sc = mc.scope.orElse(null) ?: continue
+                    val scType = postResolver.resolveExprType(sc)?.replace('$', '.') ?: continue
+                    if (scType != newBuilderFqn) continue
+                    val line = mc.begin.map { it.line }.orElse(1)
+                    val rngArg = mc.arguments[0]
+                    val rngType = postResolver.resolveExprType(rngArg)?.replace('$', '.')
+                    val seedExprStr = when (rngType) {
+                        "long", "java.lang.Long" -> rngArg.toString()
+                        "net.minecraft.util.math.random.Random", "java.util.Random" -> "$rngArg.nextLong()"
+                        else -> null
+                    }
+                    val enclosingMd = mc.findAncestor(MethodDeclaration::class.java).orElse(null)
+                    var targetGenLoot: MethodCallExpr? = null
+                    if (seedExprStr != null) {
+                        // Case A: chained directly into .build(...) inside lootTable.generateLoot(<build>)
+                        val parentBuild = mc.parentNode.orElse(null) as? MethodCallExpr
+                        val grandGen = parentBuild?.parentNode?.orElse(null) as? MethodCallExpr
+                        if (parentBuild != null && parentBuild.nameAsString == "build" && parentBuild.scope.orElse(null) === mc &&
+                            grandGen != null && grandGen.nameAsString == "generateLoot" && grandGen.arguments.size == 1 &&
+                            grandGen.arguments[0] === parentBuild
+                        ) {
+                            val ltScope = grandGen.scope.orElse(null)
+                            if (ltScope != null && postResolver.resolveExprType(ltScope)?.replace('$', '.') == "net.minecraft.loot.LootTable") {
+                                targetGenLoot = grandGen
+                            }
+                        }
+                        // Case B: assigned to local variable `builder` whose sole use is `lootTable.generateLoot(builder.build(...))`
+                        if (targetGenLoot == null && enclosingMd != null) {
+                            val vd = mc.findAncestor(VariableDeclarator::class.java).orElse(null)
+                            if (vd != null) {
+                                val vName = vd.nameAsString
+                                val refs = enclosingMd.body.map { b ->
+                                    b.findAll(NameExpr::class.java).filter { it.nameAsString == vName }
+                                }.orElse(emptyList())
+                                if (refs.size == 1) {
+                                    val buildCall = refs[0].parentNode.orElse(null) as? MethodCallExpr
+                                    val genCall = buildCall?.parentNode?.orElse(null) as? MethodCallExpr
+                                    if (buildCall != null && buildCall.nameAsString == "build" && buildCall.scope.orElse(null) === refs[0] &&
+                                        genCall != null && genCall.nameAsString == "generateLoot" && genCall.arguments.size == 1 &&
+                                        genCall.arguments[0] === buildCall
+                                    ) {
+                                        val ltScope = genCall.scope.orElse(null)
+                                        if (ltScope != null && postResolver.resolveExprType(ltScope)?.replace('$', '.') == "net.minecraft.loot.LootTable") {
+                                            targetGenLoot = genCall
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (targetGenLoot != null && seedExprStr != null) {
+                        val beforeRand = mc.toString()
+                        mc.replace(sc.clone())
+                        mark(line, "Move removed LootContextParameterSet.Builder.random(...) seed to LootTable.generateLoot(params, seed)", beforeRand, sc.toString())
+                        val beforeGen = targetGenLoot.toString()
+                        targetGenLoot.addArgument(parseExpr(seedExprStr))
+                        mark(targetGenLoot.begin.map { it.line }.orElse(line), "Pass preserved loot RNG seed to LootTable.generateLoot(params, seed)", beforeGen, targetGenLoot.toString())
+                    } else {
+                        refusals.add(
+                            RuleRefusal(
+                                ruleId,
+                                file,
+                                line,
+                                "[NON_LOSSLESS_FEATURE] LootContext.Builder.random(...) was removed from 1.20.1 LootContextParameterSet.Builder and could not be losslessly moved to LootTable.generateLoot(params, seed)."
+                            )
+                        )
+                    }
                 }
             }
 
@@ -2562,7 +2864,81 @@ internal class Fabric1192TypedApiPass(
                         fqn == "org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable" ||
                         p.type.asString().startsWith("CallbackInfo")
                 }
-                if (ciIdx <= 0) continue
+                if (ciIdx < 0) continue
+
+                // Zero-parameter @Inject handler (only CallbackInfo) with an explicit JVM descriptor
+                // whose 1.19.2 target signature changed in 1.20.1 (e.g. Main.main([Ljava/lang/String;Z)V -> main([Ljava/lang/String;)V):
+                // align descriptor only when target has a unique matching-return overload whose @At(INVOKE) target still exists in bytecode.
+                if (ciIdx == 0) {
+                    if (explicitDesc == null) continue
+                    val targetSigs0 = if (methodName == "<init>") {
+                        targetIndex.getConstructorSignatures(ownerFqn)
+                    } else {
+                        targetIndex.getMethodSignatures(ownerFqn, methodName)
+                    }
+                    if (targetSigs0.isEmpty() || explicitDesc in targetSigs0) continue
+                    if (sourceIndex != null) {
+                        val sourceSigs0 = if (methodName == "<init>") {
+                            sourceIndex.getConstructorSignatures(sourceOwnerFqn)
+                        } else {
+                            sourceIndex.getMethodSignatures(sourceOwnerFqn, methodName)
+                        }
+                        if (sourceSigs0.isNotEmpty() && explicitDesc !in sourceSigs0) continue
+                    }
+                    val oldRet = explicitDesc.substringAfter(')')
+                    val sameRet = targetSigs0.filter { it.substringAfter(')') == oldRet }
+                    val atExpr0 = injectAnn.pairs.firstOrNull { it.nameAsString == "at" }?.value
+                    val atAnn0 = when (atExpr0) {
+                        is NormalAnnotationExpr -> atExpr0
+                        is ArrayInitializerExpr -> atExpr0.values.singleOrNull() as? NormalAnnotationExpr
+                        else -> null
+                    }
+                    val atVal0 = (atAnn0?.pairs?.firstOrNull { it.nameAsString == "value" }?.value as? StringLiteralExpr)?.value
+                    val invTarget0 = if (atVal0 == "INVOKE") {
+                        (atAnn0.pairs.firstOrNull { it.nameAsString == "target" }?.value as? StringLiteralExpr)?.value
+                    } else null
+                    val ord0 = (atAnn0?.pairs?.firstOrNull { it.nameAsString == "ordinal" }?.value as? IntegerLiteralExpr)?.asNumber()?.toInt() ?: 0
+                    val verified0 = sameRet.filter { sig ->
+                        invTarget0 == null || targetIndex.hasInvokeTarget(ownerFqn, methodName, sig, invTarget0, ord0)
+                    }
+                    val line0 = md.begin.map { it.line }.orElse(1)
+                    when {
+                        verified0.size == 1 -> {
+                            val newSig = verified0.single()
+                            val prefix = rawMethod.substring(0, rawMethod.indexOf('('))
+                            val before = methodLit.value
+                            methodLit.setValue("$prefix$newSig")
+                            mark(
+                                "fabric1192.mixin-inject-signature",
+                                line0,
+                                "Align zero-param Mixin @Inject explicit descriptor on ${ownerFqn}.${methodName} to unique bytecode-verified 1.20.1 overload",
+                                before,
+                                "$prefix$newSig",
+                            )
+                        }
+                        verified0.size > 1 -> {
+                            refusals.add(
+                                RuleRefusal(
+                                    "fabric1192.mixin-inject-signature",
+                                    file,
+                                    line0,
+                                    "[AMBIGUOUS_TARGET] Multiple 1.20.1 overloads of ${ownerFqn}.${methodName} match zero-param @Inject descriptor alignment: $verified0"
+                                )
+                            )
+                        }
+                        else -> {
+                            refusals.add(
+                                RuleRefusal(
+                                    "fabric1192.mixin-inject-signature",
+                                    file,
+                                    line0,
+                                    "[NON_LOSSLESS_FEATURE] Zero-param Mixin @Inject target ${ownerFqn}.${methodName}$explicitDesc has no bytecode-verified 1.20.1 overload (available: $targetSigs0)"
+                                )
+                            )
+                        }
+                    }
+                    continue
+                }
 
                 val handlerParams = md.parameters.subList(0, ciIdx)
                 val targetExpected = handlerParams.mapNotNull { p -> astTypeToJvmDescriptor(p.type, resolver, targetIndex, classRenames) }

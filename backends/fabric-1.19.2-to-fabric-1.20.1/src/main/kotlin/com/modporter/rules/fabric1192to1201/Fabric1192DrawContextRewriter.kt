@@ -296,12 +296,45 @@ internal object Fabric1192DrawContextRewriter {
                         val zParam = md.parameters[5].nameAsString
                         md.body.ifPresent { body ->
                             for (mc in body.findAll(MethodCallExpr::class.java).toList()) {
-                                val sc = mc.scope.orElse(null) as? NameExpr ?: continue
-                                if (sc.nameAsString == irParam && mc.nameAsString == "renderGuiItemIcon" && mc.arguments.size == 3) {
+                                val sc = mc.scope.orElse(null)
+                                if (sc is NameExpr && sc.nameAsString == irParam &&
+                                    (mc.nameAsString == "renderGuiItemIcon" || mc.nameAsString == "renderInGui") &&
+                                    mc.arguments.size == 3
+                                ) {
                                     val before = mc.toString()
                                     val replSrc = "$ctxVar.drawItem(${mc.arguments[0]}, ${mc.arguments[1]}, ${mc.arguments[2]})"
                                     mc.replace(parseExpr(replSrc))
-                                    mark(mc.begin.map { it.line }.orElse(line), "Migrate TooltipComponent ItemRenderer.renderGuiItemIcon -> DrawContext.drawItem", before, replSrc)
+                                    mark(mc.begin.map { it.line }.orElse(line), "Migrate TooltipComponent ItemRenderer.${mc.nameAsString} -> DrawContext.drawItem", before, replSrc)
+                                    continue
+                                }
+                                if (sc is NameExpr && sc.nameAsString == irParam &&
+                                    mc.nameAsString == "renderGuiItemOverlay" &&
+                                    mc.arguments.size in 4..5
+                                ) {
+                                    val before = mc.toString()
+                                    val argsStr = mc.arguments.joinToString(", ") { it.toString() }
+                                    val replSrc = "$ctxVar.drawItemInSlot($argsStr)"
+                                    mc.replace(parseExpr(replSrc))
+                                    mark(mc.begin.map { it.line }.orElse(line), "Migrate TooltipComponent ItemRenderer.renderGuiItemOverlay -> DrawContext.drawItemInSlot", before, replSrc)
+                                    continue
+                                }
+                                if (mc.nameAsString == "drawItems" && mc.arguments.size == 6 &&
+                                    mc.arguments[3].toString() == ctxVar &&
+                                    mc.arguments[4].toString() == irParam &&
+                                    mc.arguments[5].toString() == zParam
+                                ) {
+                                    val isTooltipRecv = if (sc == null || sc is ThisExpr || sc.toString() == "super") {
+                                        true
+                                    } else {
+                                        val recvType = resolver.resolveExprType(sc)?.replace('$', '.')
+                                        recvType != null && resolver.isSubtypeOrEqual(recvType, setOf("net.minecraft.client.gui.tooltip.TooltipComponent"))
+                                    }
+                                    if (isTooltipRecv) {
+                                        val before = mc.toString()
+                                        mc.arguments.removeAt(5)
+                                        mc.arguments.removeAt(4)
+                                        mark(mc.begin.map { it.line }.orElse(line), "Migrate delegated TooltipComponent.drawItems 6-arg -> 4-arg 1.20.1 signature", before, mc.toString())
+                                    }
                                 }
                             }
                         }
@@ -683,14 +716,26 @@ internal object Fabric1192DrawContextRewriter {
                 mark(line, "Migrate Screen.renderTooltip -> DrawContext.drawTooltip", before, replSrc)
                 continue
             }
-            if (mc.nameAsString == "renderGuiItemIcon" && mc.arguments.size == 3 && sc != null) {
+            if ((mc.nameAsString == "renderGuiItemIcon" || mc.nameAsString == "renderInGui") && mc.arguments.size == 3 && sc != null) {
                 val scStr = sc.toString()
                 if (scStr == "this.itemRenderer" || scStr == "itemRenderer" ||
                     resolver.resolveExprType(sc)?.replace('$', '.') == "net.minecraft.client.render.item.ItemRenderer"
                 ) {
                     val replSrc = "$ctxVar.drawItem(${mc.arguments[0]}, ${mc.arguments[1]}, ${mc.arguments[2]})"
                     mc.replace(parseExpr(replSrc))
-                    mark(line, "Migrate ItemRenderer.renderGuiItemIcon -> DrawContext.drawItem", before, replSrc)
+                    mark(line, "Migrate ItemRenderer.${mc.nameAsString} -> DrawContext.drawItem", before, replSrc)
+                    continue
+                }
+            }
+            if (mc.nameAsString == "renderGuiItemOverlay" && mc.arguments.size in 4..5 && sc != null) {
+                val scStr = sc.toString()
+                if (scStr == "this.itemRenderer" || scStr == "itemRenderer" ||
+                    resolver.resolveExprType(sc)?.replace('$', '.') == "net.minecraft.client.render.item.ItemRenderer"
+                ) {
+                    val argsStr = mc.arguments.joinToString(", ") { it.toString() }
+                    val replSrc = "$ctxVar.drawItemInSlot($argsStr)"
+                    mc.replace(parseExpr(replSrc))
+                    mark(line, "Migrate ItemRenderer.renderGuiItemOverlay -> DrawContext.drawItemInSlot", before, replSrc)
                 }
             }
         }

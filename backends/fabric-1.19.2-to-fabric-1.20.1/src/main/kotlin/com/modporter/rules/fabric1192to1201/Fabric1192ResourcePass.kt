@@ -61,6 +61,9 @@ internal class Fabric1192ResourcePass(
         "net.minecraft.entity.damage.ProjectileDamageSource",
         "net.minecraft.util.registry.BuiltinRegistries",
         "net.minecraft.world.gen.structure.Structures",
+        "net.minecraft.network.message.MessageMetadata",
+        "net.minecraft.network.message.MessageHeader",
+        "net.minecraft.network.message.DecoratedContents",
         "net.fabricmc.fabric.api.client.itemgroup.FabricItemGroupBuilder",
         "net.fabricmc.fabric.api.event.client.ClientSpriteRegistryCallback",
     )
@@ -297,8 +300,9 @@ internal class Fabric1192ResourcePass(
                         )
                     }
                 }
+                val hasWildcards = cu.imports.any { !it.isStatic && it.isAsterisk }
                 for (t in cu.findAll(ClassOrInterfaceType::class.java)) {
-                    if (t.scope.isEmpty) continue
+                    if (t.scope.isEmpty && !hasWildcards) continue
                     val fqn = resolver.resolveTypeFqn(t)?.replace('$', '.') ?: continue
                     if (fqn in deletedSet) {
                         refusals.add(
@@ -306,7 +310,7 @@ internal class Fabric1192ResourcePass(
                                 "fabric1192.validate-no-deleted-imports",
                                 file,
                                 t.begin.map { it.line }.orElse(1),
-                                "[NON_LOSSLESS_FEATURE] Deleted 1.19.2 qualified type remains after migration: $fqn"
+                                "[NON_LOSSLESS_FEATURE] Deleted 1.19.2 type reference remains after migration: $fqn"
                             )
                         )
                     }
