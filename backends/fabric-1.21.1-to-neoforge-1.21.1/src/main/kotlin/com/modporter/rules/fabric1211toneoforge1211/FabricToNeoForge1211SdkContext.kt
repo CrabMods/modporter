@@ -124,15 +124,33 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
             if (distinctNames.size == 1) return MemberResolution.Unique(distinctNames.single())
 
             if (argTypesDot != null && argTypesDot.any { it != null }) {
-                val exactMatch = filtered.filter { sig ->
-                    sig.paramTypesDot.size == argTypesDot.size &&
-                        sig.paramTypesDot.indices.all { i ->
-                            val actual = argTypesDot[i] ?: return@all true
-                            typesCompatible(actual, sig.paramTypesDot[i])
+                // JLS overload specificity ranking:
+                // Score 0 = exact non-Object match, 1 = non-Object subtype/unboxed match, 2 = Object erasure/wildcard match, -1 = incompatible
+                val scored = filtered.mapNotNull { sig ->
+                    if (sig.paramTypesDot.size != argTypesDot.size) return@mapNotNull null
+                    var worstTier = 0
+                    var totalPenalty = 0
+                    for (i in sig.paramTypesDot.indices) {
+                        val actual = argTypesDot[i]
+                        if (actual == null) {
+                            totalPenalty += 1
+                            continue
                         }
+                        val tier = typeMatchTier(actual, sig.paramTypesDot[i])
+                        if (tier < 0) return@mapNotNull null
+                        if (tier > worstTier) worstTier = tier
+                        totalPenalty += tier
+                    }
+                    Triple(sig, worstTier, totalPenalty)
                 }
-                if (exactMatch.isNotEmpty()) {
-                    filtered = exactMatch
+                if (scored.isNotEmpty()) {
+                    val minTier = scored.minOf { it.second }
+                    val bestTier = scored.filter { it.second == minTier }
+                    val bestTierNames = bestTier.map { it.first.mojangName }.toSet()
+                    if (bestTierNames.size == 1) return MemberResolution.Unique(bestTierNames.single())
+                    val minPenalty = bestTier.minOf { it.third }
+                    val bestPenalty = bestTier.filter { it.third == minPenalty }
+                    filtered = bestPenalty.map { it.first }
                     val names = filtered.map { it.mojangName }.toSet()
                     if (names.size == 1) return MemberResolution.Unique(names.single())
                 }
@@ -150,16 +168,29 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
             return MemberResolution.Ambiguous(filtered.map { it.mojangName }.toSet())
         }
 
-        private fun typesCompatible(actualRaw: String, expectedRaw: String): Boolean {
+        private fun typeMatchTier(actualRaw: String, expectedRaw: String): Int {
             val actual = normalizeTypeName(actualRaw)
             val expected = normalizeTypeName(expectedRaw)
-            if (actual == expected) return true
-            if (unboxPrimitive(actual) == unboxPrimitive(expected)) return true
-            if (actual == "null" && expected !in PRIMITIVES) return true
-            if (expected == "java.lang.Object" && actual !in PRIMITIVES) return true
-            if (actual.substringAfterLast('.') == expected.substringAfterLast('.') && !actual.contains('.')) return true
-            if (expected in ancestorsOf(actual)) return true
-            return false
+            if (actual == expected) return 0
+            if (unboxPrimitive(actual) == unboxPrimitive(expected)) return 0
+            if (actual == "null") return if (expected !in PRIMITIVES) 2 else -1
+            if (expected == "java.lang.Object") return if (actual !in PRIMITIVES) 2 else 3
+            // Numeric primitive widening (JLS 5.1.2): byte -> short/int/long/float/double, int -> long/float/double, float -> double
+            if (actual in PRIMITIVES && expected in PRIMITIVES) {
+                return if (isPrimitiveWidening(actual, expected)) 1 else -1
+            }
+            if (actual.substringAfterLast('.') == expected.substringAfterLast('.') && !actual.contains('.')) return 1
+            if (expected in ancestorsOf(actual)) return 1
+            return -1
+        }
+
+        private fun isPrimitiveWidening(from: String, to: String): Boolean = when (from) {
+            "byte" -> to in setOf("short", "int", "long", "float", "double")
+            "short", "char" -> to in setOf("int", "long", "float", "double")
+            "int" -> to in setOf("long", "float", "double")
+            "long" -> to in setOf("float", "double")
+            "float" -> to == "double"
+            else -> false
         }
 
         private fun normalizeTypeName(raw: String): String {

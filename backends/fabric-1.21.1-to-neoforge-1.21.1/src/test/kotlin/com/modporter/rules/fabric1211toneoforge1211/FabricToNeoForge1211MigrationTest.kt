@@ -549,6 +549,112 @@ class FabricToNeoForge1211MigrationTest {
     }
 
     @Test
+    fun `migrates server entity chunk world events gamerules itemgroups hud and client commands`() {
+        val sdkPair = createSyntheticSdkLock(tempDir)
+        val sdk = FabricToNeoForge1211SdkContext(sdkPair)
+        val proj = tempDir.resolve("rich-api-proj")
+        writeFabricProject(
+            proj,
+            extraBuildBlock = "loom { splitEnvironmentSourceSets() }",
+            javaFiles = mapOf(
+                "com/example/demo/DemoMod.java" to """
+                    package com.example.demo;
+                    import net.fabricmc.api.ModInitializer;
+                    import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+                    import net.fabricmc.fabric.api.event.lifecycle.v1.ServerChunkEvents;
+                    import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents;
+                    import net.fabricmc.fabric.api.event.lifecycle.v1.ServerWorldEvents;
+                    import net.fabricmc.fabric.api.event.lifecycle.v1.ServerWorldEvents.Load;
+                    import net.fabricmc.fabric.api.gamerule.v1.GameRuleFactory;
+                    import net.fabricmc.fabric.api.gamerule.v1.GameRuleRegistry;
+                    import net.fabricmc.fabric.api.itemgroup.v1.FabricItemGroup;
+                    import net.fabricmc.fabric.api.object.builder.v1.block.entity.FabricBlockEntityTypeBuilder;
+                    public class DemoMod implements ModInitializer {
+                        public static final Object RULE = GameRuleRegistry.register("demoRule", null, GameRuleFactory.createBooleanRule(true));
+                        public static final Object TAB = FabricItemGroup.builder();
+                        public static final Object BE = FabricBlockEntityTypeBuilder.create(null, null).build();
+                        public static CommandRegistrationCallback getListener() {
+                            return (dispatcher, access, env) -> System.out.println(dispatcher);
+                        }
+                        @Override
+                        public void onInitialize() {
+                            Load wl = new MyWorldLoad();
+                            ServerWorldEvents.LOAD.register(wl);
+                            ServerEntityEvents.ENTITY_LOAD.register(new MyEntityLoad());
+                            ServerChunkEvents.CHUNK_LOAD.register(new MyChunkLoad());
+                            CommandRegistrationCallback.EVENT.register(getListener());
+                        }
+                    }
+                """.trimIndent(),
+                "com/example/demo/MyWorldLoad.java" to """
+                    package com.example.demo;
+                    import net.fabricmc.fabric.api.event.lifecycle.v1.ServerWorldEvents.Load;
+                    public class MyWorldLoad implements Load {
+                        @Override public void onWorldLoad(Object s, Object w) {}
+                    }
+                """.trimIndent(),
+                "com/example/demo/MyEntityLoad.java" to """
+                    package com.example.demo;
+                    import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents.Load;
+                    public class MyEntityLoad implements Load {
+                        @Override public void onLoad(Object e, Object w) {}
+                    }
+                """.trimIndent(),
+                "com/example/demo/MyChunkLoad.java" to """
+                    package com.example.demo;
+                    import net.fabricmc.fabric.api.event.lifecycle.v1.ServerChunkEvents.Load;
+                    public class MyChunkLoad implements Load {
+                        @Override public void onChunkLoad(Object w, Object c) {}
+                    }
+                """.trimIndent(),
+            ),
+            clientJavaFiles = mapOf(
+                "com/example/demo/DemoClient.java" to """
+                    package com.example.demo;
+                    import net.fabricmc.api.ClientModInitializer;
+                    import net.fabricmc.fabric.api.blockrenderlayer.v1.BlockRenderLayerMap;
+                    import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
+                    import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
+                    import net.fabricmc.fabric.api.client.rendering.v1.EntityRendererRegistry;
+                    import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
+                    public class DemoClient implements ClientModInitializer {
+                        @Override
+                        public void onInitializeClient() {
+                            BlockRenderLayerMap.INSTANCE.putBlock(null, null);
+                            EntityRendererRegistry.register(null, null);
+                            ClientCommandRegistrationCallback.EVENT.register((d, a) -> {
+                                java.util.function.BiConsumer<FabricClientCommandSource, Object> fn = FabricClientCommandSource::sendFeedback;
+                            });
+                            HudRenderCallback.EVENT.register((g, t) -> {});
+                        }
+                    }
+                """.trimIndent()
+            )
+        )
+        val res = FabricToNeoForge1211ApiPass(sdk).apply(proj)
+        assertTrue(res.refusals.isEmpty(), "Unexpected refusals: ${res.refusals}")
+        val modJava = proj.resolve("src/main/java/com/example/demo/DemoMod.java").readText(UTF_8)
+        assertTrue(modJava.contains("GameRules.register"), modJava)
+        assertTrue(modJava.contains("GameRules.BooleanValue.create(true)"), modJava)
+        assertTrue(modJava.contains("CreativeModeTab.builder()"), modJava)
+        assertTrue(modJava.contains("BlockEntityType.Builder.of(null, null).build(null)"), modJava)
+        assertTrue(modJava.contains("LevelEvent.Load"), modJava)
+        assertTrue(modJava.contains("EntityJoinLevelEvent"), modJava)
+        assertTrue(modJava.contains("ChunkEvent.Load"), modJava)
+        assertTrue(modJava.contains("Consumer<RegisterCommandsEvent>"), modJava)
+        assertTrue(modJava.contains("final var _f2nCb = new MyEntityLoad();"), modJava)
+        assertFalse(modJava.contains("net.fabricmc."), modJava)
+
+        val clientJava = proj.resolve("src/client/java/com/example/demo/DemoClient.java").readText(UTF_8)
+        assertTrue(clientJava.contains("ItemBlockRenderTypes.setRenderLayer"), clientJava)
+        assertTrue(clientJava.contains("f2nRegisterEntityRenderer"), clientJava)
+        assertTrue(clientJava.contains("RegisterClientCommandsEvent"), clientJava)
+        assertTrue(clientJava.contains("CommandSourceStack::sendSystemMessage"), clientJava)
+        assertTrue(clientJava.contains("RenderGuiEvent.Post"), clientJava)
+        assertFalse(clientJava.contains("net.fabricmc."), clientJava)
+    }
+
+    @Test
     fun `explicitly refuses kotlin dsl build script`() {
         val sdk = FabricToNeoForge1211SdkContext(null)
         val proj = tempDir.resolve("kts")

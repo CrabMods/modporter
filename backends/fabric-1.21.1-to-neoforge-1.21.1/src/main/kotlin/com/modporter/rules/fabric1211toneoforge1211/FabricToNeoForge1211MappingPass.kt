@@ -314,8 +314,20 @@ internal class FabricToNeoForge1211MappingPass(
                 }
                 if (ownerFqn == null) continue
                 val argTypes = call.arguments.map { arg ->
-                    if (arg.isNullLiteralExpr) "null"
-                    else runCatching { arg.calculateResolvedType().describe().substringBefore('<') }.getOrNull()
+                    when {
+                        arg.isNullLiteralExpr -> "null"
+                        arg.isBooleanLiteralExpr -> "boolean"
+                        arg.isCharLiteralExpr -> "char"
+                        arg.isStringLiteralExpr -> "java.lang.String"
+                        arg.isIntegerLiteralExpr -> "int"
+                        arg.isLongLiteralExpr -> "long"
+                        arg.isDoubleLiteralExpr -> {
+                            val raw = arg.asDoubleLiteralExpr().value
+                            if (raw.endsWith("f") || raw.endsWith("F")) "float" else "double"
+                        }
+                        else -> runCatching { arg.calculateResolvedType().describe().substringBefore('<') }.getOrNull()
+                            ?: resolveExprYarnType(arg)
+                    }
                 }
                 when (val res = tables.resolveMethodDetailed(ownerFqn, oldName, arity = call.arguments.size, argTypesDot = argTypes)) {
                     is FabricToNeoForge1211SdkContext.MemberResolution.Unique -> {
