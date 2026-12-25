@@ -40,9 +40,13 @@ internal object Fabric2612WorldAndItemRules {
         "fabric.h2.level-height-bounds",
         "fabric.h2.world-gen-options",
         "fabric.h2.item-use-interaction-result",
+        "fabric.h2.item-interaction-result",
         "fabric.h2.registry-properties-id",
         "fabric.h2.registry-api",
         "fabric.h2.server-and-player-api",
+        "fabric.h2.fabric-lifecycle-events",
+        "fabric.h2.level-random-and-particles",
+        "fabric.h2.nbt-api",
     )
 
     private const val LEVEL = "net.minecraft.world.level.Level"
@@ -56,6 +60,7 @@ internal object Fabric2612WorldAndItemRules {
     private const val PRIMARY_LEVEL_DATA = "net.minecraft.world.level.storage.PrimaryLevelData"
     private const val SERVER = "net.minecraft.server.MinecraftServer"
     private const val ENTITY = "net.minecraft.world.entity.Entity"
+    private const val PLAYER = "net.minecraft.world.entity.player.Player"
     private const val SERVER_PLAYER = "net.minecraft.server.level.ServerPlayer"
     private const val SERVER_GAME_PACKET_LISTENER = "net.minecraft.server.network.ServerGamePacketListenerImpl"
     private const val PLAYER_LIST = "net.minecraft.server.players.PlayerList"
@@ -63,8 +68,10 @@ internal object Fabric2612WorldAndItemRules {
     private const val ITEM = "net.minecraft.world.item.Item"
     private const val ITEM_PROPS = "net.minecraft.world.item.Item.Properties"
     private const val BLOCK = "net.minecraft.world.level.block.Block"
+    private const val BLOCK_BEHAVIOUR = "net.minecraft.world.level.block.state.BlockBehaviour"
     private const val BLOCK_PROPS = "net.minecraft.world.level.block.state.BlockBehaviour.Properties"
     private const val INTERACTION_RESULT_HOLDER = "net.minecraft.world.InteractionResultHolder"
+    private const val ITEM_INTERACTION_RESULT = "net.minecraft.world.ItemInteractionResult"
     private const val INTERACTION_RESULT = "net.minecraft.world.InteractionResult"
     private const val REGISTRY = "net.minecraft.core.Registry"
     private const val REGISTRY_ACCESS = "net.minecraft.core.RegistryAccess"
@@ -72,6 +79,13 @@ internal object Fabric2612WorldAndItemRules {
     private const val RESOURCE_LOCATION = "net.minecraft.resources.ResourceLocation"
     private const val IDENTIFIER = "net.minecraft.resources.Identifier"
     private const val BUILT_IN_REGISTRIES = "net.minecraft.core.registries.BuiltInRegistries"
+    private const val DUST_PARTICLE_OPTIONS = "net.minecraft.core.particles.DustParticleOptions"
+    private const val VECTOR3F = "org.joml.Vector3f"
+    private const val COMPOUND_TAG = "net.minecraft.nbt.CompoundTag"
+    private const val LIST_TAG = "net.minecraft.nbt.ListTag"
+    private const val NBT_TAG = "net.minecraft.nbt.Tag"
+    private const val CLIENT_TICK_EVENTS = "net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents"
+    private const val SERVER_TICK_EVENTS = "net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents"
 
     fun applyFileRules(
         file: Path,
@@ -81,6 +95,10 @@ internal object Fabric2612WorldAndItemRules {
         hitRules: MutableSet<String>,
         refusals: MutableList<RuleRefusal>,
         ensureImport: (CompilationUnit, String) -> Unit,
+        legacyRenderColorsFqn: String = "com.example.modporter_compat.LegacyRenderColors",
+        onNeedLegacyRenderColors: () -> Unit = {},
+        legacyNbtFqn: String = "com.example.modporter_compat.LegacyNbt",
+        onNeedLegacyNbt: () -> Unit = {},
     ) {
         fun parseExpr(src: String): Expression =
             parser.parseExpression<Expression>(src).result.orElseThrow { IllegalStateException("Failed to parse expr: $src") }
@@ -336,6 +354,111 @@ internal object Fabric2612WorldAndItemRules {
             }
         }
 
+        // 5b. BlockBehaviour.useItemOn(..., Level, ...): ItemInteractionResult -> InteractionResult (MC 1.21.2+)
+        var hadItemInteractionResultEdit = false
+        for (td in cu.findAll(TypeDeclaration::class.java)) {
+            if (!r.hasSuperType(td, setOf(BLOCK, BLOCK_BEHAVIOUR))) continue
+            for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                if (md.nameAsString != "useItemOn" || md.parameters.size != 7) continue
+                val retFqn = r.resolveTypeFqn(md.type)?.replace('$', '.') ?: continue
+                if (retFqn != ITEM_INTERACTION_RESULT) continue
+                val levelParam = md.parameters[2].nameAsString
+                val body = md.body.orElse(null) ?: continue
+
+                val plannedExprs = mutableListOf<Pair<Expression, Expression>>()
+                var failedMethod = false
+
+                // Reject unsupported instance calls on ItemInteractionResult (e.g. .result(), .equals(...))
+                for (call in body.findAll(MethodCallExpr::class.java)) {
+                    val scope = call.scope.orElse(null) ?: continue
+                    val staticOwner = r.resolveStaticTypeExpr(scope)?.replace('$', '.')
+                    if (staticOwner == ITEM_INTERACTION_RESULT) {
+                        val irRef = if (r.isSimpleNameSafeAt(call, "InteractionResult", INTERACTION_RESULT, willImportTarget = true, allowVarCollision = false)) {
+                            "InteractionResult"
+                        } else {
+                            INTERACTION_RESULT
+                        }
+                        if (call.nameAsString == "sidedSuccess" && call.arguments.size == 1) {
+                            val flag = call.getArgument(0)
+                            plannedExprs.add(call to parseExpr("((${flag.clone()}) ? $irRef.SUCCESS : $irRef.CONSUME)"))
+                        } else {
+                            failedMethod = true
+                            refusals.add(
+                                RuleRefusal(
+                                    "fabric.h2.item-interaction-result",
+                                    file,
+                                    call.begin.map { it.line }.orElse(1),
+                                    "[NON_LOSSLESS_FEATURE] Unsupported ItemInteractionResult static call '${call.nameAsString}': $call",
+                                )
+                            )
+                        }
+                    } else if (call.nameAsString in setOf("result", "consumesAction", "indicateItemUse", "shouldSwing")) {
+                        val exprType = r.resolveExprType(scope)?.replace('$', '.')
+                        if (exprType == ITEM_INTERACTION_RESULT) {
+                            failedMethod = true
+                            refusals.add(
+                                RuleRefusal(
+                                    "fabric.h2.item-interaction-result",
+                                    file,
+                                    call.begin.map { it.line }.orElse(1),
+                                    "[NON_LOSSLESS_FEATURE] ItemInteractionResult.${call.nameAsString}() cannot be converted losslessly to 26.1.2 InteractionResult without wrapper helper: $call",
+                                )
+                            )
+                        }
+                    }
+                }
+                for (fa in body.findAll(FieldAccessExpr::class.java)) {
+                    val scopeOwner = r.resolveStaticTypeExpr(fa.scope)?.replace('$', '.') ?: continue
+                    if (scopeOwner != ITEM_INTERACTION_RESULT) continue
+                    val irRef = if (r.isSimpleNameSafeAt(fa, "InteractionResult", INTERACTION_RESULT, willImportTarget = true, allowVarCollision = false)) {
+                        "InteractionResult"
+                    } else {
+                        INTERACTION_RESULT
+                    }
+                    val repl = when (fa.nameAsString) {
+                        "PASS_TO_DEFAULT_BLOCK_INTERACTION" -> parseExpr("$irRef.TRY_WITH_EMPTY_HAND")
+                        "SKIP_DEFAULT_BLOCK_INTERACTION" -> parseExpr("$irRef.PASS")
+                        "CONSUME" -> parseExpr("$irRef.CONSUME")
+                        "CONSUME_PARTIAL" -> parseExpr("$irRef.CONSUME.withoutItem()")
+                        "FAIL" -> parseExpr("$irRef.FAIL")
+                        "SUCCESS" -> parseExpr("($levelParam.isClientSide() ? $irRef.SUCCESS : $irRef.SUCCESS_SERVER)")
+                        else -> {
+                            failedMethod = true
+                            refusals.add(
+                                RuleRefusal(
+                                    "fabric.h2.item-interaction-result",
+                                    file,
+                                    fa.begin.map { it.line }.orElse(1),
+                                    "[NON_LOSSLESS_FEATURE] Unknown ItemInteractionResult constant '${fa.nameAsString}': $fa",
+                                )
+                            )
+                            null
+                        }
+                    }
+                    if (repl != null) plannedExprs.add(fa to repl)
+                }
+                if (failedMethod) continue
+                for ((orig, repl) in plannedExprs) orig.replace(repl)
+                val retTypeStr = if (r.isSimpleNameSafeAt(md, "InteractionResult", INTERACTION_RESULT, willImportTarget = true, allowVarCollision = true)) {
+                    usedInteractionResult = true
+                    "InteractionResult"
+                } else {
+                    INTERACTION_RESULT
+                }
+                md.setType(parseType(retTypeStr))
+                hadItemInteractionResultEdit = true
+                hitRules.add("fabric.h2.item-interaction-result")
+            }
+        }
+        if (usedInteractionResult) ensureImport(cu, INTERACTION_RESULT)
+        if (hadItemInteractionResultEdit) {
+            val stillReferenced = cu.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == "ItemInteractionResult" } ||
+                cu.findAll(NameExpr::class.java).any { it.nameAsString == "ItemInteractionResult" }
+            if (!stillReferenced) {
+                cu.imports.removeIf { !it.isStatic && it.nameAsString == ITEM_INTERACTION_RESULT }
+            }
+        }
+
         // 6. MC 26.1.2 RegistryAccess / Registry / ResourceKey API migrations (atomic Phase A -> Phase B swap!)
         val pendingRegistryRenames = mutableListOf<Pair<MethodCallExpr, String>>()
         for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
@@ -437,6 +560,29 @@ internal object Fabric2612WorldAndItemRules {
                     mc.setName("blockToSectionCoord")
                     hitRules.add("fabric.h2.server-and-player-api")
                 }
+                "displayClientMessage" -> if (mc.arguments.size == 2 && r.isSubtypeOrEqual(scopeFqn, setOf(PLAYER))) {
+                    if (r.isSubtypeOrEqual(scopeFqn, setOf(SERVER_PLAYER))) {
+                        // Verified via 1.21.1 ServerPlayer.displayClientMessage(Component, boolean) -> sendSystemMessage(Component, boolean)
+                        mc.setName("sendSystemMessage")
+                        hitRules.add("fabric.h2.server-and-player-api")
+                    } else {
+                        val overlayArg = unwrap(mc.getArgument(1))
+                        if (overlayArg is BooleanLiteralExpr) {
+                            mc.setName(if (overlayArg.value) "sendOverlayMessage" else "sendSystemMessage")
+                            mc.arguments.removeAt(1)
+                            hitRules.add("fabric.h2.server-and-player-api")
+                        } else {
+                            refusals.add(
+                                RuleRefusal(
+                                    "fabric.h2.server-and-player-api",
+                                    file,
+                                    mc.begin.map { it.line }.orElse(1),
+                                    "[NON_LOSSLESS_FEATURE] Player.displayClientMessage(Component, boolean) split into sendOverlayMessage(Component) / sendSystemMessage(Component) in 26.1.2 and requires a boolean literal on non-ServerPlayer receivers: $mc",
+                                )
+                            )
+                        }
+                    }
+                }
                 "teleport" -> if (mc.arguments.size == 6 && r.isSubtypeOrEqual(scopeFqn, setOf(SERVER_GAME_PACKET_LISTENER))) {
                     val relArg = mc.getArgument(5)
                     if (isProvenEmptySetExpr(relArg)) {
@@ -453,9 +599,193 @@ internal object Fabric2612WorldAndItemRules {
                         )
                     }
                 }
+                "addParticle" -> if (mc.arguments.size == 8 && r.isSubtypeOrEqual(scopeFqn, setOf(LEVEL))) {
+                    val arg1Type = r.resolveExprType(mc.getArgument(1))
+                    if (arg1Type == "boolean" || arg1Type == "java.lang.Boolean") {
+                        mc.arguments.add(2, BooleanLiteralExpr(false))
+                        hitRules.add("fabric.h2.level-random-and-particles")
+                    }
+                }
+            }
+        }
+
+        // 8. Fabric API 26.1.2 lifecycle tick event constant renames (WORLD_TICK -> LEVEL_TICK)
+        for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+            if (fa.nameAsString != "START_WORLD_TICK" && fa.nameAsString != "END_WORLD_TICK") continue
+            val ownerFqn = r.resolveStaticTypeExpr(fa.scope)?.replace('$', '.') ?: continue
+            if (ownerFqn == CLIENT_TICK_EVENTS || ownerFqn == SERVER_TICK_EVENTS) {
+                fa.setName(if (fa.nameAsString == "START_WORLD_TICK") "START_LEVEL_TICK" else "END_LEVEL_TICK")
+                hitRules.add("fabric.h2.fabric-lifecycle-events")
+            }
+        }
+
+        // 9. Level.random (became protected in 26.1.2) -> level.getRandom()
+        for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+            if (fa.nameAsString != "random") continue
+            val scopeFqn = r.resolveExprType(fa.scope) ?: continue
+            if (!r.isSubtypeOrEqual(scopeFqn, setOf(LEVEL))) continue
+            val parent = fa.parentNode.orElse(null)
+            if (parent is AssignExpr && parent.target === fa) {
+                refusals.add(
+                    RuleRefusal(
+                        "fabric.h2.level-random-and-particles",
+                        file,
+                        fa.begin.map { it.line }.orElse(1),
+                        "[NON_LOSSLESS_FEATURE] Level.random is protected final in 26.1.2 and cannot be assigned: $parent",
+                    )
+                )
+                continue
+            }
+            fa.replace(MethodCallExpr(fa.scope.clone(), "getRandom"))
+            hitRules.add("fabric.h2.level-random-and-particles")
+        }
+
+        // 10. new DustParticleOptions(Vector3f, float) -> LegacyRenderColors.dust(color, scale) (int RGB in 26.1.2)
+        for (oce in cu.findAll(ObjectCreationExpr::class.java).toList()) {
+            if (oce.arguments.size != 2 || oce.anonymousClassBody.isPresent) continue
+            val typeFqn = r.resolveTypeFqn(oce.type)?.replace('$', '.') ?: continue
+            if (typeFqn != DUST_PARTICLE_OPTIONS) continue
+            val arg0Type = r.resolveExprType(oce.getArgument(0))?.replace('$', '.') ?: continue
+            if (arg0Type != VECTOR3F) continue
+            onNeedLegacyRenderColors()
+            val helperRef = if (r.isSimpleNameSafeAt(oce, "LegacyRenderColors", legacyRenderColorsFqn, willImportTarget = true, allowVarCollision = false)) {
+                ensureImport(cu, legacyRenderColorsFqn)
+                "LegacyRenderColors"
+            } else {
+                legacyRenderColorsFqn
+            }
+            oce.replace(parseExpr("$helperRef.dust(${oce.getArgument(0).clone()}, ${oce.getArgument(1).clone()})"))
+            hitRules.add("fabric.h2.level-random-and-particles")
+        }
+
+        // 11. Remove strictly unused imports from removed MC 1.21.1 transitive dep org.apache.commons.logging.*
+        for (imp in cu.imports.toList()) {
+            if (imp.isStatic || imp.isAsterisk) continue
+            val fqn = imp.nameAsString
+            if (!fqn.startsWith("org.apache.commons.logging.")) continue
+            val simple = fqn.substringAfterLast('.')
+            val usedInAst = cu.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == simple } ||
+                cu.findAll(NameExpr::class.java).any { it.nameAsString == simple }
+            if (!usedInAst) {
+                imp.remove()
+                hitRules.add("fabric.h2.level-random-and-particles")
+            }
+        }
+
+        // 12. MC 1.21.5+ / 26.1.2 CompoundTag & ListTag API migrations (Optional getters -> *Or/*OrEmpty, contains(k,t), getList(k,t))
+        for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+            if (fa.nameAsString != "TAG_ANY_NUMERIC") continue
+            val owner = r.resolveStaticTypeExpr(fa.scope)?.replace('$', '.') ?: continue
+            if (owner == NBT_TAG) {
+                fa.replace(parseExpr("99"))
+                hitRules.add("fabric.h2.nbt-api")
+            }
+        }
+        val compoundDefaults = mapOf(
+            "getByte" to ("getByteOr" to "(byte) 0"),
+            "getShort" to ("getShortOr" to "(short) 0"),
+            "getInt" to ("getIntOr" to "0"),
+            "getLong" to ("getLongOr" to "0L"),
+            "getFloat" to ("getFloatOr" to "0.0F"),
+            "getDouble" to ("getDoubleOr" to "0.0D"),
+            "getBoolean" to ("getBooleanOr" to "false"),
+            "getString" to ("getStringOr" to "\"\""),
+        )
+        val listDefaults = mapOf(
+            "getShort" to ("getShortOr" to "(short) 0"),
+            "getInt" to ("getIntOr" to "0"),
+            "getFloat" to ("getFloatOr" to "0.0F"),
+            "getDouble" to ("getDoubleOr" to "0.0D"),
+            "getString" to ("getStringOr" to "\"\""),
+        )
+        for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+            val scope = mc.scope.orElse(null) ?: continue
+            val scopeFqn = r.resolveExprType(scope)?.replace('$', '.') ?: continue
+            if (scopeFqn == COMPOUND_TAG) {
+                val mName = mc.nameAsString
+                if (mc.arguments.size == 1 && mName in compoundDefaults) {
+                    val (newName, defArg) = compoundDefaults.getValue(mName)
+                    mc.setName(newName)
+                    mc.addArgument(parseExpr(defArg))
+                    hitRules.add("fabric.h2.nbt-api")
+                } else if (mc.arguments.size == 1 && mName == "getCompound") {
+                    mc.setName("getCompoundOrEmpty")
+                    hitRules.add("fabric.h2.nbt-api")
+                } else if (mc.arguments.isEmpty() && mName == "getAllKeys") {
+                    mc.setName("keySet")
+                    hitRules.add("fabric.h2.nbt-api")
+                } else if (mc.arguments.size == 2 && (mName == "contains" || mName == "getList")) {
+                    onNeedLegacyNbt()
+                    val helperRef = if (r.isSimpleNameSafeAt(mc, "LegacyNbt", legacyNbtFqn, willImportTarget = true, allowVarCollision = false)) {
+                        ensureImport(cu, legacyNbtFqn)
+                        "LegacyNbt"
+                    } else {
+                        legacyNbtFqn
+                    }
+                    mc.replace(parseExpr("$helperRef.$mName(${scope.clone()}, ${mc.getArgument(0).clone()}, ${mc.getArgument(1).clone()})"))
+                    hitRules.add("fabric.h2.nbt-api")
+                }
+            } else if (scopeFqn == LIST_TAG) {
+                val mName = mc.nameAsString
+                if (mc.arguments.size == 1 && mName in listDefaults) {
+                    val (newName, defArg) = listDefaults.getValue(mName)
+                    mc.setName(newName)
+                    mc.addArgument(parseExpr(defArg))
+                    hitRules.add("fabric.h2.nbt-api")
+                } else if (mc.arguments.size == 1 && mName == "getCompound") {
+                    mc.setName("getCompoundOrEmpty")
+                    hitRules.add("fabric.h2.nbt-api")
+                }
             }
         }
     }
+
+    fun generateLegacyNbtSource(fqn: String): String = """package ${fqn.substringBeforeLast('.')};
+
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.Tag;
+
+/** Evaluation-preserving 26.1.2 adapters for removed 1.21.1 CompoundTag.contains(k, type) and getList(k, type). */
+public final class LegacyNbt {
+    public static final int ANY_NUMERIC_TAG = 99;
+
+    private LegacyNbt() {}
+
+    public static boolean contains(CompoundTag tag, String key, int requestedType) {
+        Tag value = tag.get(key);
+        int actualType = value == null ? 0 : value.getId();
+        return actualType == requestedType || (requestedType == ANY_NUMERIC_TAG && actualType >= 1 && actualType <= 6);
+    }
+
+    public static ListTag getList(CompoundTag tag, String key, int elementType) {
+        Tag value = tag.get(key);
+        if (value instanceof ListTag list && (list.isEmpty() || list.stream().allMatch(entry -> entry.getId() == elementType))) {
+            return list;
+        }
+        return new ListTag();
+    }
+}
+"""
+
+    fun generateLegacyRenderColorsSource(fqn: String): String = """package ${fqn.substringBeforeLast('.')};
+
+import net.minecraft.core.particles.DustParticleOptions;
+import net.minecraft.util.Mth;
+import org.joml.Vector3f;
+
+/** Evaluation-preserving colour adapters for removed 1.21.1 DustParticleOptions(Vector3f, float). */
+public final class LegacyRenderColors {
+    private LegacyRenderColors() {}
+
+    public static DustParticleOptions dust(Vector3f color, float scale) {
+        int rgb = (Mth.floor(color.x() * 255.0F) & 255) << 16
+            | (Mth.floor(color.y() * 255.0F) & 255) << 8
+            | Mth.floor(color.z() * 255.0F) & 255;
+        return new DustParticleOptions(rgb, scale);
+    }
+}
+"""
 
     private fun isProvenEmptySetExpr(expr: Expression): Boolean {
         val unwrapped = if (expr is EnclosedExpr) expr.inner else expr

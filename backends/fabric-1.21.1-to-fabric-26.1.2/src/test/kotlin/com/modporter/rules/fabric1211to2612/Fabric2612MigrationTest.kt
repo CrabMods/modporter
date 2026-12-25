@@ -2101,4 +2101,554 @@ class Fabric2612MigrationTest {
         val negRes = Fabric2612GradleAndResourcePass(Fabric2612SdkContext(null)).apply(negProj)
         assertTrue(negRes.refusals.any { it.ruleId == "fabric.h2.recipe-json" && it.reason.contains("NON_LOSSLESS_FEATURE") }, negRes.refusals.toString())
     }
+
+    @Test
+    fun `migrates Yarn MethodReferenceExpr wildcard imports MC 26_1_2 class moves and interpolated defaultRefmapName blocks`() {
+        val proj = tempDir.resolve("m4-core-pos")
+        writeProject(
+            proj,
+            """
+            mappings "net.fabricmc:yarn:1.21.1+build.3:v2"
+            """.trimIndent(),
+            mapOf(
+                "com/synth/demo/M4Yarn.java" to """
+                    package com.synth.demo;
+                    import java.util.function.ToIntFunction;
+                    import net.minecraft.item.*;
+                    import net.minecraft.registry.Registries;
+                    import net.minecraft.world.entity.EntityType;
+                    import net.minecraft.world.level.block.BushBlock;
+                    import net.minecraft.world.entity.npc.VillagerType;
+                    import net.minecraft.world.entity.animal.AbstractGolem;
+                    import net.minecraft.world.entity.vehicle.AbstractMinecart;
+                    import net.minecraft.world.entity.MobSpawnType;
+                    import net.minecraft.advancements.critereon.ItemPredicate;
+                    public class M4Yarn {
+                        public int rawId(EntityType<?> t) {
+                            ToIntFunction<EntityType<?>> fn = Registries.ENTITY_TYPE::getRawId;
+                            return fn.applyAsInt(t) + Registries.ENTITY_TYPE.getRawId(t);
+                        }
+                        public Object refs(Item it, ItemStack st, BushBlock b, VillagerType vt, AbstractGolem g, AbstractMinecart m, MobSpawnType mt, ItemPredicate ip) {
+                            return it != null && st != null && b != null && vt != null && g != null && m != null && mt != null ? ip : null;
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        proj.resolve("build.gradle").writeText(
+            """
+            plugins {
+                id 'fabric-loom' version '1.10-SNAPSHOT'
+            }
+            dependencies {
+                minecraft "com.mojang:minecraft:1.21.1"
+                mappings "net.fabricmc:yarn:1.21.1+build.3:v2"
+                modCompileOnlyApi "mezz.jei:jei-1.21.1-common-api:19.0.0"
+            }
+            loom {
+                mixin {
+                    defaultRefmapName = "${'$'}{project.mod_id}.refmap.json"
+                }
+                accessWidenerPath = file("src/main/resources/${'$'}{project.mod_id}.accesswidener")
+            }
+            """.trimIndent() + "\n"
+        )
+        val sdkCtx = Fabric2612SdkContext(null)
+        val yarnRes = Fabric2612YarnToOfficialPass(sdkCtx).apply(proj)
+        assertTrue(yarnRes.refusals.isEmpty(), yarnRes.refusals.toString())
+        val apiRes = Fabric2612VanillaAndFabricApiPass(sdkCtx).apply(proj)
+        assertTrue(apiRes.refusals.isEmpty(), apiRes.refusals.toString())
+        val grRes = Fabric2612GradleAndResourcePass(sdkCtx).apply(proj)
+        assertTrue(grRes.refusals.isEmpty(), grRes.refusals.toString())
+
+        val src = proj.resolve("src/main/java/com/synth/demo/M4Yarn.java").readText()
+        assertTrue(src.contains("::getId"), src)
+        assertTrue(src.contains(".getId(t)"), src)
+        assertFalse(src.contains("import net.minecraft.item.*;"), src)
+        assertTrue(src.contains("import net.minecraft.world.item.Item;"), src)
+        assertTrue(src.contains("import net.minecraft.world.item.ItemStack;"), src)
+        assertTrue(src.contains("import net.minecraft.world.level.block.VegetationBlock;"), src)
+        assertTrue(src.contains("import net.minecraft.world.entity.npc.villager.VillagerType;"), src)
+        assertTrue(src.contains("import net.minecraft.world.entity.animal.golem.AbstractGolem;"), src)
+        assertTrue(src.contains("import net.minecraft.world.entity.vehicle.minecart.AbstractMinecart;"), src)
+        assertTrue(src.contains("import net.minecraft.world.entity.EntitySpawnReason;"), src)
+        assertTrue(src.contains("import net.minecraft.advancements.criterion.ItemPredicate;"), src)
+
+        val bg = proj.resolve("build.gradle").readText()
+        assertFalse(bg.contains("defaultRefmapName"), bg)
+        assertTrue(bg.contains("loom {"), bg)
+        assertTrue(bg.contains("accessWidenerPath = file("), bg)
+        assertTrue(bg.contains("compileOnlyApi"), bg)
+
+        // Also verify wildcard nested type + buildSrc Gradle 9 + uploadFile = remapJar
+        val proj2 = tempDir.resolve("m4-nested-wildcard")
+        writeProject(
+            proj2,
+            """mappings "net.fabricmc:yarn:1.21.1+build.3:v2"""",
+            mapOf(
+                "com/synth/demo/WildNested.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.util.*;
+                    public class WildNested {
+                        public Util.OperatingSystem os() { return Util.getOperatingSystem(); }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        Files.createDirectories(proj2.resolve("buildSrc"))
+        proj2.resolve("buildSrc/build.gradle").writeText("sourceCompatibility = JavaVersion.VERSION_17\ntargetCompatibility = JavaVersion.VERSION_17\n")
+        proj2.resolve("build.gradle").writeText(
+            """
+            plugins { id 'fabric-loom' version '1.7-SNAPSHOT' }
+            dependencies { minecraft "com.mojang:minecraft:1.21.1" }
+            modrinth { uploadFile = remapJar }
+            """.trimIndent() + "\n"
+        )
+        val y2 = Fabric2612YarnToOfficialPass(Fabric2612SdkContext(null)).apply(proj2)
+        assertTrue(y2.refusals.isEmpty(), y2.refusals.toString())
+        val g2 = Fabric2612GradleAndResourcePass(Fabric2612SdkContext(null)).apply(proj2)
+        assertTrue(g2.refusals.isEmpty(), g2.refusals.toString())
+        val wnSrc = proj2.resolve("src/main/java/com/synth/demo/WildNested.java").readText()
+        assertTrue(wnSrc.contains("Util.OS"), wnSrc)
+        assertTrue(proj2.resolve("build.gradle").readText().contains("uploadFile = jar"))
+        assertTrue(proj2.resolve("buildSrc/build.gradle").readText().contains("java.sourceCompatibility = JavaVersion.VERSION_17"))
+    }
+
+    @Test
+    fun `migrates Player displayClientMessage ItemInteractionResult Block Settings targetJavaVersion and shadow plugin with fail-closed refusals`() {
+        val proj = tempDir.resolve("m4-player-block-gradle")
+        writeProject(
+            proj,
+            """mappings loom.officialMojangMappings()""",
+            mapOf(
+                "com/synth/demo/M4PlayerAndBlock.java" to """
+                    package com.synth.demo;
+                    import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+                    import net.minecraft.client.player.LocalPlayer;
+                    import net.minecraft.core.BlockPos;
+                    import net.minecraft.network.chat.Component;
+                    import net.minecraft.server.level.ServerPlayer;
+                    import net.minecraft.world.InteractionHand;
+                    import net.minecraft.world.ItemInteractionResult;
+                    import net.minecraft.world.entity.player.Player;
+                    import net.minecraft.world.item.ItemStack;
+                    import net.minecraft.world.level.Level;
+                    import net.minecraft.world.level.block.Block;
+                    import net.minecraft.world.level.block.state.BlockState;
+                    import net.minecraft.world.phys.BlockHitResult;
+                    public class M4PlayerAndBlock extends Block {
+                        public M4PlayerAndBlock(Properties p) { super(p); }
+                        public void notifyPlayers(ServerPlayNetworking.Context ctx, ServerPlayer sp, Player p, LocalPlayer lp, boolean dynamicFlag) {
+                            ctx.player().displayClientMessage(Component.literal("srv"), false);
+                            sp.displayClientMessage(Component.literal("dyn"), dynamicFlag);
+                            p.displayClientMessage(Component.literal("bar"), true);
+                            lp.displayClientMessage(Component.literal("chat"), false);
+                        }
+                        @Override
+                        protected ItemInteractionResult useItemOn(ItemStack stack, BlockState state, Level level, BlockPos pos, Player player, InteractionHand hand, BlockHitResult hit) {
+                            if (stack.isEmpty()) return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
+                            if (player.isCrouching()) return ItemInteractionResult.SKIP_DEFAULT_BLOCK_INTERACTION;
+                            if (pos.getY() < 0) return ItemInteractionResult.CONSUME_PARTIAL;
+                            if (pos.getX() < 0) return ItemInteractionResult.FAIL;
+                            if (pos.getZ() < 0) return ItemInteractionResult.sidedSuccess(level.isClientSide);
+                            return ItemInteractionResult.SUCCESS;
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        proj.resolve("build.gradle").writeText(
+            """
+            plugins {
+                id 'fabric-loom' version '1.7-SNAPSHOT'
+                id 'com.github.johnrengelman.shadow' version '7.1.0'
+            }
+            def targetJavaVersion = 21
+            java {
+                def jv = JavaVersion.toVersion(21)
+            }
+            """.trimIndent() + "\n"
+        )
+        val sdkCtx = Fabric2612SdkContext(null)
+        val apiRes = Fabric2612VanillaAndFabricApiPass(sdkCtx).apply(proj)
+        assertTrue(apiRes.refusals.isEmpty(), apiRes.refusals.toString())
+        val grRes = Fabric2612GradleAndResourcePass(sdkCtx).apply(proj)
+        assertTrue(grRes.refusals.isEmpty(), grRes.refusals.toString())
+
+        val src = proj.resolve("src/main/java/com/synth/demo/M4PlayerAndBlock.java").readText()
+        assertTrue(src.contains("ctx.player().sendSystemMessage(Component.literal(\"srv\"), false)"), src)
+        assertTrue(src.contains("sp.sendSystemMessage(Component.literal(\"dyn\"), dynamicFlag)"), src)
+        assertTrue(src.contains("p.sendOverlayMessage(Component.literal(\"bar\"))"), src)
+        assertTrue(src.contains("lp.sendSystemMessage(Component.literal(\"chat\"))"), src)
+        assertFalse(src.contains("displayClientMessage"), src)
+        assertTrue(src.contains("protected InteractionResult useItemOn("), src)
+        assertTrue(src.contains("InteractionResult.TRY_WITH_EMPTY_HAND"), src)
+        assertTrue(src.contains("InteractionResult.PASS"), src)
+        assertTrue(src.contains("InteractionResult.CONSUME.withoutItem()"), src)
+        assertTrue(src.contains("InteractionResult.FAIL"), src)
+        assertTrue(src.contains("((level.isClientSide()) ? InteractionResult.SUCCESS : InteractionResult.CONSUME)"), src)
+        assertTrue(src.contains("(level.isClientSide() ? InteractionResult.SUCCESS : InteractionResult.SUCCESS_SERVER)"), src)
+        assertFalse(src.contains("ItemInteractionResult"), src)
+
+        val bg = proj.resolve("build.gradle").readText()
+        assertTrue(bg.contains("def targetJavaVersion = 25"), bg)
+        assertTrue(bg.contains("JavaVersion.toVersion(25)"), bg)
+        assertTrue(bg.contains("id 'com.gradleup.shadow' version '9.6.1'"), bg)
+
+        // Inherited nested Yarn type: Block.Settings -> BlockBehaviour.Properties
+        val yarnProj = tempDir.resolve("m4-block-settings")
+        writeProject(
+            yarnProj,
+            """mappings "net.fabricmc:yarn:1.21.1+build.3:v2"""",
+            mapOf(
+                "com/synth/demo/YarnBlock.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.block.*;
+                    public class YarnBlock {
+                        public Block.Settings mk() { return Block.Settings.create(); }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val yRes = Fabric2612YarnToOfficialPass(Fabric2612SdkContext(null)).apply(yarnProj)
+        assertTrue(yRes.refusals.isEmpty(), yRes.refusals.toString())
+        val ySrc = yarnProj.resolve("src/main/java/com/synth/demo/YarnBlock.java").readText()
+        assertTrue(ySrc.contains("BlockBehaviour.Properties"), ySrc)
+
+        // Negative fail-closed tests: dynamic overlay boolean on Player + unsupported ItemInteractionResult.result()
+        val badProj = tempDir.resolve("m4-player-block-refusal")
+        writeProject(
+            badProj,
+            """mappings loom.officialMojangMappings()""",
+            mapOf(
+                "com/synth/demo/BadCalls.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.core.BlockPos;
+                    import net.minecraft.network.chat.Component;
+                    import net.minecraft.world.InteractionHand;
+                    import net.minecraft.world.ItemInteractionResult;
+                    import net.minecraft.world.entity.player.Player;
+                    import net.minecraft.world.item.ItemStack;
+                    import net.minecraft.world.level.Level;
+                    import net.minecraft.world.level.block.Block;
+                    import net.minecraft.world.level.block.state.BlockState;
+                    import net.minecraft.world.phys.BlockHitResult;
+                    public class BadCalls extends Block {
+                        public BadCalls(Properties p) { super(p); }
+                        public void badMsg(Player p, boolean dyn) {
+                            p.displayClientMessage(Component.literal("x"), dyn);
+                        }
+                        @Override
+                        protected ItemInteractionResult useItemOn(ItemStack stack, BlockState state, Level level, BlockPos pos, Player player, InteractionHand hand, BlockHitResult hit) {
+                            ItemInteractionResult r = ItemInteractionResult.CONSUME;
+                            r.result();
+                            return r;
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val badRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(badProj)
+        assertTrue(badRes.refusals.any { it.ruleId == "fabric.h2.server-and-player-api" && it.reason.contains("NON_LOSSLESS_FEATURE") }, badRes.refusals.toString())
+        assertTrue(badRes.refusals.any { it.ruleId == "fabric.h2.item-interaction-result" && it.reason.contains("NON_LOSSLESS_FEATURE") }, badRes.refusals.toString())
+    }
+
+    @Test
+    fun `migrates split client source set Fabric lifecycle events Level random addParticle DustParticleOptions Gradle 9 exec and archivesBaseName interpolation`() {
+        val proj = tempDir.resolve("m4-split-lifecycle-particles")
+        writeProject(
+            proj,
+            """mappings loom.officialMojangMappings()""",
+            mapOf(
+                "com/synth/demo/CommonParticles.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.core.particles.DustParticleOptions;
+                    import net.minecraft.core.particles.ParticleTypes;
+                    import net.minecraft.world.item.UseAnim;
+                    import net.minecraft.world.level.Level;
+                    import net.fabricmc.fabric.api.event.lifecycle.v1.ServerWorldEvents;
+                    import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+                    import org.apache.commons.logging.impl.WeakHashtable;
+                    import org.joml.Vector3f;
+                    public class CommonParticles {
+                        public UseAnim anim() { return UseAnim.BOW; }
+                        public void spawn(Level level) {
+                            double y = level.random.nextDouble();
+                            level.addParticle(new DustParticleOptions(new Vector3f(1f, 0.5f, 0f), 1.0f), true, 0, y, 0, 0, 0, 0);
+                            level.addParticle(ParticleTypes.PORTAL, true, 0, y, 0, 0, -0.3, 0);
+                            ServerTickEvents.END_WORLD_TICK.register(srvLevel -> {
+                                srvLevel.random.nextInt();
+                            });
+                            ServerWorldEvents.LOAD.register((s, w) -> { w.random.nextInt(); });
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        // Add split-environment src/client/java file!
+        val clientFile = proj.resolve("src/client/java/com/synth/demo/SplitClient.java")
+        Files.createDirectories(clientFile.parent)
+        clientFile.writeText(
+            """
+            package com.synth.demo;
+            import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+            import net.fabricmc.fabric.api.client.rendering.v1.EntityModelLayerRegistry;
+            import net.minecraft.client.gui.GuiGraphics;
+            import net.minecraft.resources.ResourceLocation;
+            public class SplitClient {
+                public static final ResourceLocation TEX = ResourceLocation.fromNamespaceAndPath("demo", "tex");
+                public int drawAndCount(GuiGraphics g) {
+                    return g.drawString(null, "hi", 0, 0, 0xFFFFFF);
+                }
+                public void init() {
+                    ClientTickEvents.END_WORLD_TICK.register(world -> {
+                        world.random.nextDouble();
+                    });
+                    Object r = EntityModelLayerRegistry.class;
+                }
+            }
+            """.trimIndent()
+        )
+        proj.resolve("build.gradle").writeText(
+            """
+            plugins { id 'fabric-loom' version '1.7-SNAPSHOT' }
+            archivesBaseName = "demo"
+            dependencies {
+                minecraft "com.mojang:minecraft:1.21.1"
+                modClientImplementation "com.terraformersmc:modmenu:11.0.0"
+            }
+            task publishCF {
+                def f = file("${'$'}{project.buildDir}/libs/${'$'}{archivesBaseName}-${'$'}{version}.jar")
+            }
+            String gitTag() {
+                exec {
+                    commandLine 'git', 'describe'
+                }
+                return "0"
+            }
+            """.trimIndent() + "\n"
+        )
+
+        val sdkCtx = Fabric2612SdkContext(null)
+        val apiRes = Fabric2612VanillaAndFabricApiPass(sdkCtx).apply(proj)
+        assertTrue(apiRes.refusals.isEmpty(), apiRes.refusals.toString())
+        val grRes = Fabric2612GradleAndResourcePass(sdkCtx).apply(proj)
+        assertTrue(grRes.refusals.isEmpty(), grRes.refusals.toString())
+
+        val common = proj.resolve("src/main/java/com/synth/demo/CommonParticles.java").readText()
+        assertTrue(common.contains("ItemUseAnimation"), common)
+        assertTrue(common.contains("ServerLevelEvents"), common)
+        assertTrue(common.contains("ServerTickEvents.END_LEVEL_TICK"), common)
+        assertTrue(common.contains("level.getRandom().nextDouble()"), common)
+        assertTrue(common.contains("srvLevel.getRandom().nextInt()"), common)
+        assertTrue(common.contains("w.getRandom().nextInt()"), common)
+        assertTrue(common.contains("LegacyRenderColors.dust(new Vector3f(1f, 0.5f, 0f), 1.0f)"), common)
+        assertTrue(common.contains("true, false, 0, y, 0"), common)
+        assertFalse(common.contains("org.apache.commons.logging"), common)
+        assertTrue(Files.isRegularFile(proj.resolve("src/main/java/com/synth/demo/modporter_compat/LegacyRenderColors.java")))
+
+        val client = clientFile.readText()
+        assertTrue(client.contains("Identifier.fromNamespaceAndPath"), client)
+        assertTrue(client.contains("ClientTickEvents.END_LEVEL_TICK"), client)
+        assertTrue(client.contains("world.getRandom().nextDouble()"), client)
+        assertTrue(client.contains("ModelLayerRegistry"), client)
+        // Client-only generated helper MUST go to src/client/java in split-environment projects!
+        assertTrue(Files.isRegularFile(proj.resolve("src/client/java/com/synth/demo/modporter_compat/GuiDrawCompat.java")))
+        assertFalse(Files.isRegularFile(proj.resolve("src/main/java/com/synth/demo/modporter_compat/GuiDrawCompat.java")))
+
+        val bg = proj.resolve("build.gradle").readText()
+        assertTrue(bg.contains("clientImplementation"), bg)
+        assertTrue(bg.contains("\${base.archivesName.get()}"), bg)
+        assertTrue(bg.contains("project.services.get(org.gradle.process.ExecOperations).exec {"), bg)
+
+        // Negative fail-closed test: assigning to Level.random must refuse
+        val bad = tempDir.resolve("m4-level-random-write")
+        writeProject(
+            bad,
+            """mappings loom.officialMojangMappings()""",
+            mapOf(
+                "com/synth/demo/BadRandom.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.world.level.Level;
+                    public class BadRandom {
+                        public void mut(Level l) { l.random = null; }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val badRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(bad)
+        assertTrue(badRes.refusals.any { it.ruleId == "fabric.h2.level-random-and-particles" && it.reason.contains("NON_LOSSLESS_FEATURE") }, badRes.refusals.toString())
+    }
+
+    @Test
+    fun `migrates marker Accessor fields CompoundTag and ListTag 26_1_2 APIs and helper gradle exec scripts`() {
+        val proj = tempDir.resolve("m4-accessor-nbt-gradle")
+        writeProject(
+            proj,
+            """mappings "net.fabricmc:yarn:1.21.1+build.3:v2"""",
+            mapOf(
+                "com/synth/demo/ItemAgeAccessor.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.entity.ItemEntity;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.gen.Accessor;
+                    @Mixin(ItemEntity.class)
+                    public interface ItemAgeAccessor {
+                        @Accessor
+                        int getItemAge();
+                    }
+                """.trimIndent(),
+                "com/synth/demo/NbtHelper.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.nbt.CompoundTag;
+                    import net.minecraft.nbt.ListTag;
+                    import net.minecraft.nbt.Tag;
+                    public class NbtHelper {
+                        public CompoundTag read(CompoundTag tag) {
+                            if (tag.contains("sub", Tag.TAG_COMPOUND) && tag.contains("num", Tag.TAG_ANY_NUMERIC)) {
+                                int n = tag.getInt("num");
+                                String s = tag.getString("name");
+                                boolean b = tag.getBoolean("flag");
+                                ListTag list = tag.getList("items", Tag.TAG_COMPOUND);
+                                CompoundTag first = list.getCompound(0);
+                                int k = tag.getAllKeys().size();
+                                return tag.getCompound("sub");
+                            }
+                            return new CompoundTag();
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        Files.createDirectories(proj.resolve("gradle"))
+        proj.resolve("gradle/helper.gradle").writeText("def runGit() {\n    exec {\n        commandLine 'git', 'log'\n    }\n}\n")
+
+        val sdkCtx = Fabric2612SdkContext(null)
+        val yRes = Fabric2612YarnToOfficialPass(sdkCtx).apply(proj)
+        assertTrue(yRes.refusals.isEmpty(), yRes.refusals.toString())
+        val aRes = Fabric2612VanillaAndFabricApiPass(sdkCtx).apply(proj)
+        assertTrue(aRes.refusals.isEmpty(), aRes.refusals.toString())
+        val gRes = Fabric2612GradleAndResourcePass(sdkCtx).apply(proj)
+        assertTrue(gRes.refusals.isEmpty(), gRes.refusals.toString())
+
+        val acc = proj.resolve("src/main/java/com/synth/demo/ItemAgeAccessor.java").readText()
+        assertTrue(acc.contains("@Accessor(\"age\")"), acc)
+
+        val nbt = proj.resolve("src/main/java/com/synth/demo/NbtHelper.java").readText()
+        assertTrue(nbt.contains("LegacyNbt.contains(tag, \"sub\", Tag.TAG_COMPOUND)"), nbt)
+        assertTrue(nbt.contains("LegacyNbt.contains(tag, \"num\", 99)"), nbt)
+        assertTrue(nbt.contains("tag.getIntOr(\"num\", 0)"), nbt)
+        assertTrue(nbt.contains("tag.getStringOr(\"name\", \"\")"), nbt)
+        assertTrue(nbt.contains("tag.getBooleanOr(\"flag\", false)"), nbt)
+        assertTrue(nbt.contains("LegacyNbt.getList(tag, \"items\", Tag.TAG_COMPOUND)"), nbt)
+        assertTrue(nbt.contains("list.getCompoundOrEmpty(0)"), nbt)
+        assertTrue(nbt.contains("tag.keySet().size()"), nbt)
+        assertTrue(nbt.contains("tag.getCompoundOrEmpty(\"sub\")"), nbt)
+        assertTrue(Files.isRegularFile(proj.resolve("src/main/java/com/synth/demo/modporter_compat/LegacyNbt.java")))
+
+        val hf = proj.resolve("gradle/helper.gradle").readText()
+        assertTrue(hf.contains("project.services.get(org.gradle.process.ExecOperations).exec {"), hf)
+
+        // Fail-closed negative test: missing/invalid fabric.mod.json mod id MUST refuse instead of inventing "modporter" namespace
+        val badNsProj = tempDir.resolve("m4-invalid-modid-visuals")
+        writeProject(
+            badNsProj,
+            """mappings loom.officialMojangMappings()""",
+            mapOf(
+                "com/synth/demo/BadIdVisuals.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.renderer.item.ItemProperties;
+                    import net.minecraft.resources.ResourceLocation;
+                    import net.minecraft.world.item.Item;
+                    public class BadIdVisuals {
+                        public void reg(Item item) {
+                            ItemProperties.register(item, ResourceLocation.fromNamespaceAndPath("demo", "angle"), (s, l, e, seed) -> 0.5F);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        badNsProj.resolve("src/main/resources/fabric.mod.json").writeText(
+            """{"schemaVersion":1,"id":"INVALID_MOD_ID!","version":"1.0.0","depends":{"fabricloader":">=0.16.0","minecraft":"~1.21.1","java":">=21"}}"""
+        )
+        val ovModel = badNsProj.resolve("src/main/resources/assets/demo/models/item/my_compass.json")
+        Files.createDirectories(ovModel.parent)
+        ovModel.writeText("""{"parent":"item/generated","overrides":[{"predicate":{"angle":0.5},"model":"demo:item/my_compass_1"}]}""")
+
+        val badSdk = Fabric2612SdkContext(null)
+        val badApi = Fabric2612VanillaAndFabricApiPass(badSdk).apply(badNsProj)
+        assertTrue(badApi.refusals.any { it.ruleId == "fabric.h2.item-model-properties" && it.reason.contains("NON_LOSSLESS_FEATURE") }, badApi.refusals.toString())
+        assertTrue(badSdk.generatedJava(badNsProj).none { it.relPath.endsWith("LegacyItemVisuals.java") })
+
+        val badGr = Fabric2612GradleAndResourcePass(badSdk).apply(badNsProj)
+        assertTrue(badGr.refusals.any { it.ruleId == "fabric.h2.client-item-models" && it.reason.contains("NON_LOSSLESS_FEATURE") }, badGr.refusals.toString())
+        assertFalse(Files.exists(badNsProj.resolve("src/main/resources/assets/demo/items/my_compass.json")))
+    }
+
+    @Test
+    fun `prevents Accessor double remap migrates KeyBindingHelper KeyMapping Category and CurseGradle mainArtifact remapJar`() {
+        val proj = tempDir.resolve("m4-accessor-keymap-curse")
+        writeProject(
+            proj,
+            """mappings "net.fabricmc:yarn:1.21.1+build.3:v2"""",
+            mapOf(
+                "com/synth/demo/KeysClient.java" to """
+                    package com.synth.demo;
+                    import com.mojang.blaze3d.platform.InputConstants;
+                    import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+                    import net.minecraft.client.KeyMapping;
+                    public class KeysClient {
+                        public static final KeyMapping UP = KeyBindingHelper.registerKeyBinding(
+                            new KeyMapping("key.demo.up", InputConstants.Type.KEYSYM, 266, "category.demo.keys")
+                        );
+                        public Object cat() { return KeyMapping.CATEGORY_MOVEMENT; }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        proj.resolve("build.gradle").writeText(
+            """
+            plugins { id 'fabric-loom' version '1.7-SNAPSHOT' }
+            dependencies { minecraft "com.mojang:minecraft:1.21.1" }
+            curseforge { project { mainArtifact(remapJar) {} ; addArtifact(remapSourcesJar) } }
+            """.trimIndent() + "\n"
+        )
+        val sdkCtx = Fabric2612SdkContext(null)
+        val apiRes = Fabric2612VanillaAndFabricApiPass(sdkCtx).apply(proj)
+        assertTrue(apiRes.refusals.isEmpty(), apiRes.refusals.toString())
+        val grRes = Fabric2612GradleAndResourcePass(sdkCtx).apply(proj)
+        assertTrue(grRes.refusals.isEmpty(), grRes.refusals.toString())
+
+        val keys = proj.resolve("src/main/java/com/synth/demo/KeysClient.java").readText()
+        assertTrue(keys.contains("net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper"), keys)
+        assertTrue(keys.contains("KeyMappingHelper.registerKeyMapping"), keys)
+        assertTrue(keys.contains("LegacyKeyCategories.of(\"demo\", \"category.demo.keys\")"), keys)
+        assertTrue(keys.contains("KeyMapping.Category.MOVEMENT"), keys)
+        assertTrue(Files.isRegularFile(proj.resolve("src/main/java/com/synth/demo/modporter_compat/LegacyKeyCategories.java")))
+
+        val bg = proj.resolve("build.gradle").readText()
+        assertTrue(bg.contains("mainArtifact(jar)"), bg)
+        assertTrue(bg.contains("addArtifact(sourcesJar)"), bg)
+
+        // Fail-closed negative test: invalid modId with new KeyMapping(..., String) refuses without fallback
+        val badKeys = tempDir.resolve("m4-keymap-invalid-modid")
+        writeProject(
+            badKeys,
+            """mappings loom.officialMojangMappings()""",
+            mapOf(
+                "com/synth/demo/BadKeys.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.KeyMapping;
+                    public class BadKeys {
+                        public KeyMapping k() { return new KeyMapping("key.x", 1, "cat.x"); }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        badKeys.resolve("src/main/resources/fabric.mod.json").writeText(
+            """{"schemaVersion":1,"id":"BAD_ID!","version":"1.0.0"}"""
+        )
+        val badRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(badKeys)
+        assertTrue(badRes.refusals.any { it.ruleId == "fabric.h2.key-mapping-api" && it.reason.contains("NON_LOSSLESS_FEATURE") }, badRes.refusals.toString())
+    }
 }

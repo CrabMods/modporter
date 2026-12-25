@@ -444,10 +444,7 @@ internal class Fabric2612AstResolver(
         if (!clean.contains('.')) return resolveUnqualifiedType(clean, anchor)
         val head = clean.substringBefore('.')
         val tail = clean.substringAfter('.')
-        val headResolved = findLexicalType(head, anchor)
-            ?: cu.types.firstOrNull { it.nameAsString == head }?.let { typeDeclFqn(it) }
-            ?: explicitImports[head]
-            ?: (if (pkgName.isEmpty()) head else "$pkgName.$head").takeIf { it in allTypes }
+        val headResolved = resolveUnqualifiedType(head, anchor)
         if (headResolved != null && !headResolved.startsWith("<typevar>:")) {
             val cand = "$headResolved.$tail"
             if (isKnownType(cand)) return cand
@@ -461,6 +458,22 @@ internal class Fabric2612AstResolver(
                 }
                 if (ok) return cand
             }
+            // Inherited nested member type (e.g. Yarn Block.Settings -> AbstractBlock.Settings -> BlockBehaviour.Properties)
+            val visitedSupers = mutableSetOf(headResolved.replace('$', '.'))
+            val queue = ArrayDeque<String>()
+            superTypesOf(headResolved).forEach { queue.add(it.replace('$', '.')) }
+            val inheritedMatches = linkedSetOf<String>()
+            while (queue.isNotEmpty()) {
+                val sup = queue.removeFirst()
+                if (!visitedSupers.add(sup)) continue
+                val supCand = "$sup.$tail"
+                if (isKnownType(supCand)) {
+                    inheritedMatches.add(supCand)
+                } else {
+                    superTypesOf(sup).forEach { queue.add(it.replace('$', '.')) }
+                }
+            }
+            if (inheritedMatches.size == 1) return inheritedMatches.single()
         }
         if (isKnownType(clean)) return clean
         return null
@@ -626,6 +639,20 @@ internal class Fabric2612AstResolver(
                 resolveStaticTypeExpr(expr)?.let { return it }
                 val scopeFqn = resolveExprType(expr.scope) ?: return null
                 lookupFieldType(scopeFqn, expr.nameAsString)?.let { return it }
+            }
+            is com.github.javaparser.ast.expr.TypeExpr -> {
+                val t = expr.type
+                if (t is ClassOrInterfaceType && t.scope.isPresent) {
+                    val chain = extractTypeNameChain(t)
+                    resolveQualifiedTypeFqn(chain, expr)?.let { return it }
+                    val scopeChain = extractTypeNameChain(t.scope.get())
+                    val scopeFqn = (if (!scopeChain.contains('.')) findDeclaredVariableType(expr, scopeChain) else null)
+                        ?: resolveQualifiedTypeFqn(scopeChain, expr)
+                    if (scopeFqn != null) {
+                        lookupFieldType(scopeFqn, t.nameAsString)?.let { return it }
+                    }
+                }
+                resolveTypeFqn(t)?.let { return it }
             }
             is MethodCallExpr -> {
                 val scopeOpt = expr.scope
@@ -950,6 +977,20 @@ internal class Fabric2612AstResolver(
                             }
                         }
                         if (parentCall != null &&
+                            parentCall.nameAsString == "register" &&
+                            parentCall.arguments.size == 1 &&
+                            parentCall.getArgument(0) === cur
+                        ) {
+                            val eventExpr = parentCall.scope.orElse(null) as? FieldAccessExpr
+                            if (eventExpr != null) {
+                                val eventOwner = resolveStaticTypeExpr(eventExpr.scope)?.replace('$', '.')
+                                val eventField = eventExpr.nameAsString
+                                val isYarnMode = "net.minecraft.util.Identifier" in knownTypeFqns
+                                val inferred = inferFabricEventLambdaParam(eventOwner, eventField, paramIdx, isYarnMode)
+                                if (inferred != null) return inferred
+                            }
+                        }
+                        if (parentCall != null &&
                             parentCall.nameAsString in setOf("filter", "anyMatch", "allMatch", "noneMatch", "map", "flatMap", "forEach") &&
                             paramIdx == 0 &&
                             isTagStreamChain(parentCall.scope.orElse(null))
@@ -982,6 +1023,54 @@ internal class Fabric2612AstResolver(
             cur = cur.parentNode.orElse(null)
         }
         return null
+    }
+
+    private fun inferFabricEventLambdaParam(
+        eventOwner: String?,
+        eventField: String,
+        paramIdx: Int,
+        isYarn: Boolean,
+    ): String? {
+        if (eventOwner == null) return null
+        return when (eventOwner) {
+            "net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents" -> when (eventField) {
+                "START_WORLD_TICK", "END_WORLD_TICK", "START_LEVEL_TICK", "END_LEVEL_TICK" ->
+                    if (paramIdx == 0) (if (isYarn) "net.minecraft.client.world.ClientWorld" else "net.minecraft.client.multiplayer.ClientLevel") else null
+                "START_CLIENT_TICK", "END_CLIENT_TICK" ->
+                    if (paramIdx == 0) (if (isYarn) "net.minecraft.client.MinecraftClient" else "net.minecraft.client.Minecraft") else null
+                else -> null
+            }
+            "net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents" -> when (eventField) {
+                "START_WORLD_TICK", "END_WORLD_TICK", "START_LEVEL_TICK", "END_LEVEL_TICK" ->
+                    if (paramIdx == 0) (if (isYarn) "net.minecraft.server.world.ServerWorld" else "net.minecraft.server.level.ServerLevel") else null
+                "START_SERVER_TICK", "END_SERVER_TICK" ->
+                    if (paramIdx == 0) "net.minecraft.server.MinecraftServer" else null
+                else -> null
+            }
+            "net.fabricmc.fabric.api.event.lifecycle.v1.ServerWorldEvents",
+            "net.fabricmc.fabric.api.event.lifecycle.v1.ServerLevelEvents" -> when (paramIdx) {
+                0 -> "net.minecraft.server.MinecraftServer"
+                1 -> if (isYarn) "net.minecraft.server.world.ServerWorld" else "net.minecraft.server.level.ServerLevel"
+                else -> null
+            }
+            "net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientWorldEvents",
+            "net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLevelEvents" -> when (paramIdx) {
+                0 -> if (isYarn) "net.minecraft.client.MinecraftClient" else "net.minecraft.client.Minecraft"
+                1 -> if (isYarn) "net.minecraft.client.world.ClientWorld" else "net.minecraft.client.multiplayer.ClientLevel"
+                else -> null
+            }
+            "net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents" ->
+                if (paramIdx == 0) "net.minecraft.server.MinecraftServer" else null
+            "net.fabricmc.fabric.api.event.player.UseBlockCallback",
+            "net.fabricmc.fabric.api.event.player.AttackBlockCallback",
+            "net.fabricmc.fabric.api.event.player.UseItemCallback" -> when (paramIdx) {
+                0 -> if (isYarn) "net.minecraft.entity.player.PlayerEntity" else "net.minecraft.world.entity.player.Player"
+                1 -> if (isYarn) "net.minecraft.world.World" else "net.minecraft.world.level.Level"
+                2 -> if (isYarn) "net.minecraft.util.Hand" else "net.minecraft.world.InteractionHand"
+                else -> null
+            }
+            else -> null
+        }
     }
 
     private fun isTagStreamChain(expr: Expression?): Boolean {
@@ -1084,6 +1173,11 @@ internal class Fabric2612AstResolver(
             "net.minecraft.text.Text" to setOf("net.minecraft.text.StringVisitable"),
             "net.fabricmc.fabric.api.resource.SimpleSynchronousResourceReloadListener" to setOf("net.minecraft.resource.SynchronousResourceReloadListener"),
             "net.minecraft.item.ItemStack" to setOf("net.minecraft.component.ComponentHolder"),
+            "net.minecraft.registry.DefaultedRegistry" to setOf("net.minecraft.registry.Registry"),
+            "net.minecraft.registry.SimpleRegistry" to setOf("net.minecraft.registry.Registry"),
+            "net.minecraft.registry.SimpleDefaultedRegistry" to setOf("net.minecraft.registry.DefaultedRegistry", "net.minecraft.registry.SimpleRegistry"),
+            "net.minecraft.registry.Registry" to setOf("net.minecraft.util.collection.IndexedIterable"),
+            "net.minecraft.block.Block" to setOf("net.minecraft.block.AbstractBlock"),
         )
 
         val YARN_FIELD_TYPES: Map<Pair<String, String>, String> = mapOf(
@@ -1094,6 +1188,21 @@ internal class Fabric2612AstResolver(
             ("net.minecraft.client.MinecraftClient" to "options") to "net.minecraft.client.option.GameOptions",
             ("net.minecraft.client.MinecraftClient" to "IS_SYSTEM_MAC") to "boolean",
             ("net.minecraft.client.gui.screen.Screen" to "client") to "net.minecraft.client.MinecraftClient",
+            ("net.minecraft.registry.Registries" to "ITEM") to "net.minecraft.registry.DefaultedRegistry",
+            ("net.minecraft.registry.Registries" to "BLOCK") to "net.minecraft.registry.DefaultedRegistry",
+            ("net.minecraft.registry.Registries" to "ENTITY_TYPE") to "net.minecraft.registry.DefaultedRegistry",
+            ("net.minecraft.registry.Registries" to "FLUID") to "net.minecraft.registry.DefaultedRegistry",
+            ("net.minecraft.registry.Registries" to "BLOCK_ENTITY_TYPE") to "net.minecraft.registry.Registry",
+            ("net.minecraft.registry.Registries" to "SOUND_EVENT") to "net.minecraft.registry.Registry",
+            ("net.minecraft.registry.Registries" to "STATUS_EFFECT") to "net.minecraft.registry.Registry",
+            ("net.minecraft.registry.Registries" to "PARTICLE_TYPE") to "net.minecraft.registry.Registry",
+            ("net.minecraft.registry.Registries" to "RECIPE_TYPE") to "net.minecraft.registry.Registry",
+            ("net.minecraft.registry.Registries" to "RECIPE_SERIALIZER") to "net.minecraft.registry.Registry",
+            ("net.minecraft.registry.Registries" to "SCREEN_HANDLER") to "net.minecraft.registry.Registry",
+            ("net.minecraft.registry.Registries" to "DATA_COMPONENT_TYPE") to "net.minecraft.registry.Registry",
+            ("net.minecraft.registry.Registries" to "ITEM_GROUP") to "net.minecraft.registry.Registry",
+            ("net.minecraft.registry.Registries" to "POTION") to "net.minecraft.registry.Registry",
+            ("net.minecraft.registry.Registries" to "ATTRIBUTE") to "net.minecraft.registry.Registry",
         )
 
         val YARN_METHOD_RETURNS: Map<Pair<String, String>, String> = mapOf(
@@ -1137,6 +1246,7 @@ internal class Fabric2612AstResolver(
             "net.minecraft.client.multiplayer.ClientLevel" to setOf("net.minecraft.world.level.Level"),
             "net.minecraft.server.level.ServerLevel" to setOf("net.minecraft.world.level.Level"),
             "net.minecraft.world.level.Level" to setOf("net.minecraft.world.level.LevelHeightAccessor"),
+            "net.minecraft.world.level.block.Block" to setOf("net.minecraft.world.level.block.state.BlockBehaviour"),
             "net.minecraft.world.level.chunk.LevelChunk" to setOf("net.minecraft.world.level.chunk.ChunkAccess"),
             "net.minecraft.world.level.storage.PrimaryLevelData" to setOf("net.minecraft.world.level.storage.WorldData"),
             "net.minecraft.core.MappedRegistry" to setOf("net.minecraft.core.Registry"),

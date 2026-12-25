@@ -37,6 +37,7 @@ internal object Fabric2612ClientUiAndModelRules {
         "fabric.h2.screen-input-events",
         "fabric.h2.selection-list-api",
         "fabric.h2.item-model-properties",
+        "fabric.h2.key-mapping-api",
     )
 
     private const val GUI_GRAPHICS = "net.minecraft.client.gui.GuiGraphics"
@@ -58,6 +59,20 @@ internal object Fabric2612ClientUiAndModelRules {
     private const val CLAMPED_ITEM_PROP_FN = "net.minecraft.client.renderer.item.ClampedItemPropertyFunction"
     private const val ITEM_PROP_FN = "net.minecraft.client.renderer.item.ItemPropertyFunction"
     private const val ITEM_STACK = "net.minecraft.world.item.ItemStack"
+    private const val KEY_MAPPING = "net.minecraft.client.KeyMapping"
+    private const val KEY_BINDING_HELPER = "net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper"
+    private const val KEY_MAPPING_HELPER = "net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper"
+
+    private val KEY_CATEGORY_CONSTANTS = mapOf(
+        "CATEGORY_MOVEMENT" to "MOVEMENT",
+        "CATEGORY_MISC" to "MISC",
+        "CATEGORY_MULTIPLAYER" to "MULTIPLAYER",
+        "CATEGORY_GAMEPLAY" to "GAMEPLAY",
+        "CATEGORY_INVENTORY" to "INVENTORY",
+        "CATEGORY_CREATIVE" to "CREATIVE",
+        "CATEGORY_SPECTATOR" to "SPECTATOR",
+        "CATEGORY_DEBUG" to "DEBUG",
+    )
 
     private val LIST_TYPES = setOf(ABSTRACT_SELECTION_LIST, OBJECT_SELECTION_LIST, CONTAINER_OBJECT_SELECTION_LIST)
     private val ENTRY_TYPES = setOf(SELECTION_LIST_ENTRY, OBJECT_SELECTION_LIST_ENTRY, CONTAINER_SELECTION_LIST_ENTRY)
@@ -66,6 +81,7 @@ internal object Fabric2612ClientUiAndModelRules {
     data class ClientRuleState(
         var needGuiDrawCompat: Boolean = false,
         var needItemVisuals: Boolean = false,
+        var needKeyCategories: Boolean = false,
     )
 
     fun applyFileRules(
@@ -79,6 +95,8 @@ internal object Fabric2612ClientUiAndModelRules {
         hitRules: MutableSet<String>,
         refusals: MutableList<RuleRefusal>,
         ensureImport: (CompilationUnit, String) -> Unit,
+        keyCategoriesFqn: String = "com.example.modporter_compat.LegacyKeyCategories",
+        modIdForKeys: String? = null,
     ) {
         fun parseExpr(src: String): Expression =
             parser.parseExpression<Expression>(src).result.orElseThrow { IllegalStateException("Failed to parse expr: $src") }
@@ -150,8 +168,8 @@ internal object Fabric2612ClientUiAndModelRules {
         // 3. AbstractSelectionList / ObjectSelectionList & Entry 26.1.2 API migration
         migrateSelectionLists(file, cu, r, hitRules, refusals, ::parseExpr, ::parseMethod)
 
-        // 4. ItemProperties.register(...) -> LegacyItemVisuals.registerProperty(...)
-        migrateItemProperties(file, cu, r, itemVisualsFqn, state, hitRules, refusals, ensureImport, ::parseExpr)
+        // 4. ItemProperties.register(...) -> LegacyItemVisuals.registerProperty(...) + KeyMapping API
+        migrateItemProperties(file, cu, r, itemVisualsFqn, keyCategoriesFqn, modIdForKeys, state, hitRules, refusals, ensureImport, ::parseExpr)
     }
 
     private enum class InputKind(
@@ -495,6 +513,8 @@ internal object Fabric2612ClientUiAndModelRules {
         cu: CompilationUnit,
         r: Fabric2612AstResolver,
         itemVisualsFqn: String,
+        keyCategoriesFqn: String,
+        modIdForKeys: String?,
         state: ClientRuleState,
         hitRules: MutableSet<String>,
         refusals: MutableList<RuleRefusal>,
@@ -562,7 +582,104 @@ internal object Fabric2612ClientUiAndModelRules {
                 }
             }
         }
+
+        // 5. Fabric KeyBindingHelper.registerKeyBinding -> KeyMappingHelper.registerKeyMapping +
+        //    KeyMapping.CATEGORY_* -> KeyMapping.Category.* + new KeyMapping(..., String category) -> KeyMapping.Category
+        for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+            if (mc.nameAsString != "registerKeyBinding" || mc.arguments.size != 1) continue
+            val ownerFqn = mc.scope.map { r.resolveStaticTypeExpr(it)?.replace('$', '.') }.orElse(null)
+            if (ownerFqn == KEY_BINDING_HELPER || ownerFqn == KEY_MAPPING_HELPER) {
+                mc.setName("registerKeyMapping")
+                hitRules.add("fabric.h2.key-mapping-api")
+            }
+        }
+        for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+            val mappedConst = KEY_CATEGORY_CONSTANTS[fa.nameAsString] ?: continue
+            val ownerFqn = r.resolveStaticTypeExpr(fa.scope)?.replace('$', '.') ?: continue
+            if (ownerFqn == KEY_MAPPING) {
+                fa.replace(parseExpr("net.minecraft.client.KeyMapping.Category.$mappedConst"))
+                hitRules.add("fabric.h2.key-mapping-api")
+            }
+        }
+        for (oce in cu.findAll(ObjectCreationExpr::class.java).toList()) {
+            if (oce.arguments.size !in setOf(3, 4) || oce.anonymousClassBody.isPresent) continue
+            val typeFqn = r.resolveTypeFqn(oce.type)?.replace('$', '.') ?: continue
+            if (typeFqn != KEY_MAPPING) continue
+            val lastIdx = oce.arguments.size - 1
+            val catArg = oce.getArgument(lastIdx)
+            val catType = r.resolveExprType(catArg)?.replace('$', '.')
+            if (catType != "java.lang.String" && catArg !is com.github.javaparser.ast.expr.StringLiteralExpr) continue
+            if (modIdForKeys == null) {
+                refusals.add(
+                    RuleRefusal(
+                        "fabric.h2.key-mapping-api",
+                        file,
+                        oce.begin.map { it.line }.orElse(1),
+                        "[NON_LOSSLESS_FEATURE] KeyMapping(String category) -> KeyMapping.Category migration requires a valid fabric.mod.json mod id matching [a-z0-9_.-]+; refusing to invent a fallback namespace.",
+                    )
+                )
+                continue
+            }
+            state.needKeyCategories = true
+            val helperRef = if (r.isSimpleNameSafeAt(oce, "LegacyKeyCategories", keyCategoriesFqn, willImportTarget = true, allowVarCollision = false)) {
+                ensureImport(cu, keyCategoriesFqn)
+                "LegacyKeyCategories"
+            } else {
+                keyCategoriesFqn
+            }
+            oce.setArgument(lastIdx, parseExpr("$helperRef.of(\"$modIdForKeys\", ${catArg.clone()})"))
+            hitRules.add("fabric.h2.key-mapping-api")
+        }
     }
+
+    fun generateLegacyKeyCategoriesSource(fqn: String): String = """package ${fqn.substringBeforeLast('.')};
+
+import java.util.Locale;
+import java.util.concurrent.ConcurrentHashMap;
+import net.minecraft.client.KeyMapping;
+import net.minecraft.resources.Identifier;
+
+/** Generated 26.1.2 helper mapping legacy 1.21.1 String keybind categories to KeyMapping.Category. */
+public final class LegacyKeyCategories {
+    private static final ConcurrentHashMap<String, KeyMapping.Category> CACHE = new ConcurrentHashMap<>();
+
+    private LegacyKeyCategories() {}
+
+    public static KeyMapping.Category of(String defaultNamespace, String category) {
+        return switch (category) {
+            case "key.categories.movement" -> KeyMapping.Category.MOVEMENT;
+            case "key.categories.misc" -> KeyMapping.Category.MISC;
+            case "key.categories.multiplayer" -> KeyMapping.Category.MULTIPLAYER;
+            case "key.categories.gameplay" -> KeyMapping.Category.GAMEPLAY;
+            case "key.categories.inventory" -> KeyMapping.Category.INVENTORY;
+            case "key.categories.creative" -> KeyMapping.Category.CREATIVE;
+            case "key.categories.spectator" -> KeyMapping.Category.SPECTATOR;
+            case "key.categories.debug" -> KeyMapping.Category.DEBUG;
+            default -> CACHE.computeIfAbsent(category, key -> {
+                String clean = key.startsWith("key.categories.") ? key.substring("key.categories.".length())
+                    : (key.startsWith("key.") ? key.substring("key.".length()) : key);
+                String ns = defaultNamespace;
+                String path = clean;
+                int dot = clean.indexOf('.');
+                if (dot > 0 && dot < clean.length() - 1) {
+                    ns = clean.substring(0, dot);
+                    path = clean.substring(dot + 1);
+                }
+                ns = ns.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_.-]", "_");
+                path = path.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9/._-]", "_");
+                if (ns.isEmpty()) ns = defaultNamespace;
+                if (path.isEmpty()) path = "general";
+                Identifier id = Identifier.fromNamespaceAndPath(ns, path);
+                try {
+                    return KeyMapping.Category.register(id);
+                } catch (IllegalArgumentException ignored) {
+                    return new KeyMapping.Category(id);
+                }
+            });
+        };
+    }
+}
+"""
 
     fun generateGuiDrawCompatSource(fqn: String): String = """package ${fqn.substringBeforeLast('.')};
 

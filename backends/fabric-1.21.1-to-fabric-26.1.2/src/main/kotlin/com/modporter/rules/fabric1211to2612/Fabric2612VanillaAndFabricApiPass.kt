@@ -54,6 +54,7 @@ internal class Fabric2612VanillaAndFabricApiPass(
 
     override val registeredRuleIds = setOf(
         "fabric.h2.resource-location-to-identifier",
+        "fabric.h2.mc-class-moves",
         "fabric.h2.gui-graphics-extractor",
         "fabric.h2.gui-tint-state",
         "fabric.h2.client-tooltip-component",
@@ -126,15 +127,24 @@ internal class Fabric2612VanillaAndFabricApiPass(
         var needFoodDataAccessor = false
         var needGuiTintState = false
         var needFoodEffectsBridge = false
+        var needLegacyRenderColors = false
+        var needLegacyNbt = false
         val clientRuleState = Fabric2612ClientUiAndModelRules.ClientRuleState()
         val tintFqn = "$basePkg.modporter_compat.GuiTintState"
         val foodBridgeFqn = "$basePkg.modporter_compat.FoodConsumableEffectsBridge"
         val drawCompatFqn = "$basePkg.modporter_compat.GuiDrawCompat"
         val itemVisualsFqn = "$basePkg.modporter_compat.LegacyItemVisuals"
+        val renderColorsFqn = "$basePkg.modporter_compat.LegacyRenderColors"
+        val legacyNbtFqn = "$basePkg.modporter_compat.LegacyNbt"
+        val keyCategoriesFqn = "$basePkg.modporter_compat.LegacyKeyCategories"
+        val validModId = info.modId?.takeIf { it.matches(Regex("[a-z0-9_.-]+")) }
 
         val knownOfficialTypes = setOf(
             "net.minecraft.resources.ResourceLocation",
             "net.minecraft.resources.Identifier",
+            "net.minecraft.world.ItemInteractionResult",
+            "net.minecraft.world.InteractionResult",
+            "net.minecraft.world.InteractionResultHolder",
             "net.minecraft.client.gui.GuiGraphics",
             "net.minecraft.client.gui.GuiGraphicsExtractor",
             "com.mojang.blaze3d.vertex.PoseStack",
@@ -155,7 +165,23 @@ internal class Fabric2612VanillaAndFabricApiPass(
             "net.minecraft.client.gui.components.Button",
             "net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry",
             "net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking",
+            "net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking.Context",
             "net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking",
+            "net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking.Context",
+            "net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents",
+            "net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents",
+            "net.fabricmc.fabric.api.event.lifecycle.v1.ServerWorldEvents",
+            "net.fabricmc.fabric.api.event.lifecycle.v1.ServerLevelEvents",
+            "net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientWorldEvents",
+            "net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLevelEvents",
+            "net.minecraft.core.particles.DustParticleOptions",
+            "org.joml.Vector3f",
+            "net.minecraft.nbt.CompoundTag",
+            "net.minecraft.nbt.ListTag",
+            "net.minecraft.nbt.Tag",
+            "net.minecraft.client.KeyMapping",
+            "net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper",
+            "net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper",
             "com.mojang.blaze3d.systems.RenderSystem",
             "me.shedaniel.autoconfig.AutoConfig",
             "me.shedaniel.autoconfig.AutoConfigClient",
@@ -228,7 +254,7 @@ internal class Fabric2612VanillaAndFabricApiPass(
             "net.minecraft.server.WorldStem",
             "net.minecraft.server.Services",
             "org.lwjgl.opengl.GL11",
-        )
+        ) + Fabric2612Mappings.OFFICIAL_1211_TO_2612_CLASSES.keys + Fabric2612Mappings.OFFICIAL_1211_TO_2612_CLASSES.values
         val allTypes = Fabric2612AstResolver.collectProjectTypes(parsed)
         fun resolverFor(cu: CompilationUnit) = Fabric2612AstResolver(
             cu = cu,
@@ -329,9 +355,14 @@ internal class Fabric2612VanillaAndFabricApiPass(
 
             // 3b. Verified MC 1.21.1 -> 26.1.2 world/chunk/height/item-use + client GUI/input/selection-list/item-properties rules
             //     (runs BEFORE step 4's drawString -> text so value-returning drawString calls route to GuiDrawCompat!)
-            Fabric2612WorldAndItemRules.applyFileRules(file, cu, r, parser, hitRules, refusals, ::ensureImport)
+            Fabric2612WorldAndItemRules.applyFileRules(
+                file, cu, r, parser, hitRules, refusals, ::ensureImport,
+                renderColorsFqn, { needLegacyRenderColors = true },
+                legacyNbtFqn, { needLegacyNbt = true },
+            )
             Fabric2612ClientUiAndModelRules.applyFileRules(
                 file, cu, r, parser, drawCompatFqn, itemVisualsFqn, clientRuleState, hitRules, refusals, ::ensureImport,
+                keyCategoriesFqn, validModId,
             )
 
             // 4. GuiGraphics.drawString / blit / blitSprite (strictly GuiGraphics/GuiGraphicsExtractor!)
@@ -1077,7 +1108,26 @@ internal class Fabric2612VanillaAndFabricApiPass(
                 }
             }
             for (imp in cu.imports.toList()) {
-                if (imp.isStatic || imp.isAsterisk) continue
+                if (imp.isStatic) {
+                    val fqn = imp.nameAsString
+                    if (imp.isAsterisk) {
+                        val mapped = pass2FqnMap[fqn]
+                        if (mapped != null && mapped != fqn) {
+                            imp.setName(mapped)
+                            hitRules.add("fabric.h2.mc-class-moves")
+                        }
+                    } else if ('.' in fqn) {
+                        val owner = fqn.substringBeforeLast('.')
+                        val member = fqn.substringAfterLast('.')
+                        val mappedOwner = pass2FqnMap[owner]
+                        if (mappedOwner != null && mappedOwner != owner) {
+                            imp.setName("$mappedOwner.$member")
+                            hitRules.add("fabric.h2.mc-class-moves")
+                        }
+                    }
+                    continue
+                }
+                if (imp.isAsterisk) continue
                 val newFqn = pass2FqnMap[imp.nameAsString] ?: continue
                 val oldFqn = imp.nameAsString
                 if (cu.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == newFqn }) {
@@ -1095,6 +1145,7 @@ internal class Fabric2612VanillaAndFabricApiPass(
                     "net.fabricmc.fabric.api.itemgroup.v1.FabricItemGroup",
                     "net.fabricmc.fabric.api.itemgroup.v1.FabricItemGroupEntries",
                     -> hitRules.add("fabric.h2.creative-tab-api")
+                    else -> hitRules.add("fabric.h2.mc-class-moves")
                 }
             }
 
@@ -1129,19 +1180,69 @@ internal class Fabric2612VanillaAndFabricApiPass(
                     source = Fabric2612ClientUiAndModelRules.generateGuiDrawCompatSource(drawCompatFqn),
                     description = "Generate GuiDrawCompat preserving 1.21.1 GuiGraphics.drawString int x-advance return",
                     ruleId = "fabric.h2.gui-draw-compat",
+                    clientOnly = true,
                 )
             )
         }
 
         if (clientRuleState.needItemVisuals) {
-            val modIdForVisuals = info.modId?.takeIf { it.matches(Regex("[a-z0-9_.-]+")) } ?: "modporter"
+            val modIdForVisuals = info.modId?.takeIf { it.matches(Regex("[a-z0-9_.-]+")) }
+            if (modIdForVisuals == null) {
+                refusals.add(
+                    RuleRefusal(
+                        "fabric.h2.item-model-properties",
+                        info.fabricModJson ?: root,
+                        1,
+                        "[NON_LOSSLESS_FEATURE] LegacyItemVisuals property registration requires a valid fabric.mod.json mod id matching [a-z0-9_.-]+ (got '${info.modId ?: "<missing>"}'); refusing to invent a fallback namespace.",
+                    )
+                )
+            } else {
+                sdk.recordGeneratedJava(
+                    root,
+                    Fabric2612SdkContext.GeneratedJava(
+                        relPath = itemVisualsFqn.replace('.', '/') + ".java",
+                        source = Fabric2612ClientUiAndModelRules.generateLegacyItemVisualsSource(itemVisualsFqn, modIdForVisuals),
+                        description = "Generate LegacyItemVisuals bridging 1.21.1 ItemProperties to 26.1.2 RangeSelectItemModelProperty",
+                        ruleId = "fabric.h2.item-model-properties",
+                        clientOnly = true,
+                    )
+                )
+            }
+        }
+
+        if (clientRuleState.needKeyCategories) {
             sdk.recordGeneratedJava(
                 root,
                 Fabric2612SdkContext.GeneratedJava(
-                    relPath = itemVisualsFqn.replace('.', '/') + ".java",
-                    source = Fabric2612ClientUiAndModelRules.generateLegacyItemVisualsSource(itemVisualsFqn, modIdForVisuals),
-                    description = "Generate LegacyItemVisuals bridging 1.21.1 ItemProperties to 26.1.2 RangeSelectItemModelProperty",
-                    ruleId = "fabric.h2.item-model-properties",
+                    relPath = keyCategoriesFqn.replace('.', '/') + ".java",
+                    source = Fabric2612ClientUiAndModelRules.generateLegacyKeyCategoriesSource(keyCategoriesFqn),
+                    description = "Generate LegacyKeyCategories mapping 1.21.1 String keybind categories to 26.1.2 KeyMapping.Category",
+                    ruleId = "fabric.h2.key-mapping-api",
+                    clientOnly = true,
+                )
+            )
+        }
+
+        if (needLegacyRenderColors) {
+            sdk.recordGeneratedJava(
+                root,
+                Fabric2612SdkContext.GeneratedJava(
+                    relPath = renderColorsFqn.replace('.', '/') + ".java",
+                    source = Fabric2612WorldAndItemRules.generateLegacyRenderColorsSource(renderColorsFqn),
+                    description = "Generate LegacyRenderColors replacing removed 1.21.1 DustParticleOptions(Vector3f, float)",
+                    ruleId = "fabric.h2.level-random-and-particles",
+                )
+            )
+        }
+
+        if (needLegacyNbt) {
+            sdk.recordGeneratedJava(
+                root,
+                Fabric2612SdkContext.GeneratedJava(
+                    relPath = legacyNbtFqn.replace('.', '/') + ".java",
+                    source = Fabric2612WorldAndItemRules.generateLegacyNbtSource(legacyNbtFqn),
+                    description = "Generate LegacyNbt replacing removed 1.21.1 CompoundTag.contains(k, type) and getList(k, type)",
+                    ruleId = "fabric.h2.nbt-api",
                 )
             )
         }
@@ -1397,6 +1498,7 @@ public final class GuiTintState {
 """,
                     description = "Generate GuiTintState replacing removed RenderSystem.setShaderColor for 26.1.2 GUI tinting",
                     ruleId = "fabric.h2.gui-tint-state",
+                    clientOnly = true,
                 )
             )
         }

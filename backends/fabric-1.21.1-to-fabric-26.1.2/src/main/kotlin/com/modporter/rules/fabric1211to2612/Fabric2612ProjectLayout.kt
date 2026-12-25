@@ -40,6 +40,7 @@ internal object Fabric2612ProjectLayout {
         val buildGradleText: String?,
     ) {
         val primaryJavaRoot: Path get() = javaRoots.firstOrNull() ?: root.resolve("src/main/java")
+        val clientJavaRoot: Path get() = root.resolve("src/client/java").takeIf { it.isDirectory() } ?: primaryJavaRoot
         val primaryResourceRoot: Path get() = resourceRoots.firstOrNull() ?: root.resolve("src/main/resources")
         val allJavaFiles: List<Path>
             get() = javaRoots.filter { it.isDirectory() }.flatMap { dir ->
@@ -88,6 +89,8 @@ internal object Fabric2612ProjectLayout {
 
         val javaRels = linkedSetOf("src/main/java")
         val resRels = linkedSetOf("src/main/resources")
+        if (root.resolve("src/client/java").isDirectory()) javaRels.add("src/client/java")
+        if (root.resolve("src/client/resources").isDirectory()) resRels.add("src/client/resources")
         if (buildText != null) {
             for (m in SRC_DIR_PLUS_EQ.findAll(buildText)) {
                 val target = if (m.groupValues[1] == "java") javaRels else resRels

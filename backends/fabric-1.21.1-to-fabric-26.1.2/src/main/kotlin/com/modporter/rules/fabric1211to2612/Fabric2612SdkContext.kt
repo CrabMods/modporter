@@ -28,6 +28,7 @@ internal class Fabric2612SdkContext(val sdkPair: SdkPair? = null) {
         val source: String,
         val description: String,
         val ruleId: String,
+        val clientOnly: Boolean = false,
     )
 
     data class ModInfo(val id: String, val version: String, val jar: Path)

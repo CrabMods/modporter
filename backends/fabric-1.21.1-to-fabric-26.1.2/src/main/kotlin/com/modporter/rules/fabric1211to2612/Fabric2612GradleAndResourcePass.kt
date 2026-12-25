@@ -111,7 +111,8 @@ internal class Fabric2612GradleAndResourcePass(
         // 1. Emit generated Java accessors (e.g., FoodData exhaustion accessor) without overwriting differing user files
         val generatedRelLower = linkedSetOf<String>()
         for (gen in sdk.generatedJava(root)) {
-            val target = info.primaryJavaRoot.resolve(gen.relPath)
+            val javaBaseRoot = if (gen.clientOnly) info.clientJavaRoot else info.primaryJavaRoot
+            val target = javaBaseRoot.resolve(gen.relPath)
             val collides = Files.exists(target) && (!target.isRegularFile() || target.readText() != gen.source)
             if (collides) {
                 refusals.add(
@@ -295,6 +296,8 @@ internal class Fabric2612GradleAndResourcePass(
                 Regex("""options\.release\s*=\s*(?:17|21)\b""") to "options.release = $TARGET_JAVA",
                 Regex("""options\.release\.set\(\s*(?:17|21)\s*\)""") to "options.release.set($TARGET_JAVA)",
                 Regex("""JavaLanguageVersion\.of\(\s*(?:17|21)\s*\)""") to "JavaLanguageVersion.of($TARGET_JAVA)",
+                Regex("""JavaVersion\.toVersion\(\s*(?:17|21)\s*\)""") to "JavaVersion.toVersion($TARGET_JAVA)",
+                Regex("""\b((?:def|val|int)\s+targetJavaVersion\s*=\s*)(?:17|21)\b""") to "$1$TARGET_JAVA",
             )) {
                 if (rx.containsMatchIn(updated)) {
                     val before = rx.find(updated)!!.value
@@ -302,6 +305,19 @@ internal class Fabric2612GradleAndResourcePass(
                     changes.add(Change(buildFile, 1, "Upgrade Java release to $TARGET_JAVA for Fabric 26.1.2", before.trim(), rep.trim(), Confidence.HIGH, "fabric.h2.java-release"))
                     accepted.add("fabric.h2.java-release")
                 }
+            }
+            // Gradle 9 compatibility: com.github.johnrengelman.shadow removed Project.convention -> com.gradleup.shadow 9.6.1
+            val legacyShadowRx = if (isKtsBuild) {
+                Regex("""id\s*\(\s*"com\.github\.johnrengelman\.shadow"\s*\)\s+version\s+"[^"]+"""")
+            } else {
+                Regex("""id\s+(['"])com\.github\.johnrengelman\.shadow\1\s+version\s+(['"])[^'"]+\2""")
+            }
+            if (legacyShadowRx.containsMatchIn(updated)) {
+                val before = legacyShadowRx.find(updated)!!.value
+                val rep = if (isKtsBuild) """id("com.gradleup.shadow") version "9.6.1"""" else "id 'com.gradleup.shadow' version '9.6.1'"
+                updated = legacyShadowRx.replace(updated, rep)
+                changes.add(Change(buildFile, 1, "Migrate legacy Shadow plugin to Gradle 9-compatible com.gradleup.shadow 9.6.1", before, rep, Confidence.HIGH, "fabric.h2.unobf-configs"))
+                accepted.add("fabric.h2.unobf-configs")
             }
             val compatUpgraded = upgradeIndentedJavaCompatibility(updated, isKtsBuild, TARGET_JAVA)
             if (compatUpgraded != updated) {
@@ -324,10 +340,28 @@ internal class Fabric2612GradleAndResourcePass(
                 changes.add(Change(buildFile, 1, "Replace project.archivesBaseName with base.archivesName.get() (Gradle 9)", "project.archivesBaseName", "base.archivesName.get()", Confidence.HIGH, "fabric.h2.archives-base-name"))
                 accepted.add("fabric.h2.archives-base-name")
             }
+            if (updated.contains("\${archivesBaseName}")) {
+                updated = updated.replace("\${archivesBaseName}", "\${base.archivesName.get()}")
+                changes.add(Change(buildFile, 1, "Replace \${archivesBaseName} interpolation with \${base.archivesName.get()} (Gradle 9)", "\${archivesBaseName}", "\${base.archivesName.get()}", Confidence.HIGH, "fabric.h2.archives-base-name"))
+                accepted.add("fabric.h2.archives-base-name")
+            }
             if (Regex("""\bartifactId\s*=\s*archivesBaseName\b""").containsMatchIn(updated)) {
                 updated = updated.replace(Regex("""\bartifactId\s*=\s*archivesBaseName\b"""), "artifactId = base.archivesName.get()")
                 changes.add(Change(buildFile, 1, "Replace artifactId = archivesBaseName with base.archivesName.get() (Gradle 9)", "artifactId = archivesBaseName", "artifactId = base.archivesName.get()", Confidence.HIGH, "fabric.h2.archives-base-name"))
                 accepted.add("fabric.h2.archives-base-name")
+            }
+            // Gradle 9 removed Project.exec { ... } -> project.services.get(org.gradle.process.ExecOperations).exec { ... }
+            val legacyExecRx = Regex("""(?m)^([ \t]*)(?:project\.)?exec\s*\{""")
+            if (legacyExecRx.containsMatchIn(updated)) {
+                val before = legacyExecRx.find(updated)!!.value.trim()
+                val rep = if (isKtsBuild) {
+                    "$1project.services.get(org.gradle.process.ExecOperations::class.java).exec {"
+                } else {
+                    "$1project.services.get(org.gradle.process.ExecOperations).exec {"
+                }
+                updated = legacyExecRx.replace(updated, rep)
+                changes.add(Change(buildFile, 1, "Replace removed Gradle 9 Project.exec { } with ExecOperations.exec { }", before, "ExecOperations.exec {", Confidence.HIGH, "fabric.h2.unobf-configs"))
+                accepted.add("fabric.h2.unobf-configs")
             }
             // Remove mappings line or multi-line brace-balanced mappings { ... } block (unobfuscated 26.1.2 uses no mappings)
             val strippedMappings = stripMappingsDeclarations(updated)
@@ -336,21 +370,22 @@ internal class Fabric2612GradleAndResourcePass(
                 changes.add(Change(buildFile, 1, "Remove mappings declaration for unobfuscated 26.1.2", "mappings ...", "(removed)", Confidence.HIGH, "fabric.h2.unobf-configs"))
                 accepted.add("fabric.h2.unobf-configs")
             }
-            // Remove legacy mixin AP / defaultRefmapName blocks (obsolete in unobfuscated Loom 1.17.21)
-            val legacyMixinBlockRx = Regex("""(?ms)\r?\n?loom\s*\{\s*mixin\s*\{[^}]*(?:useLegacyMixinAp|defaultRefmapName)[^}]*\}\s*\}\s*""")
-            if (legacyMixinBlockRx.containsMatchIn(updated)) {
-                updated = legacyMixinBlockRx.replace(updated, "\n")
-                changes.add(Change(buildFile, 1, "Remove legacy Mixin AP/refmap block for unobfuscated 26.1.2", "loom { mixin { ... } }", "(removed)", Confidence.HIGH, "fabric.h2.unobf-configs"))
-                accepted.add("fabric.h2.unobf-configs")
-            }
-            val innerMixinRefmapRx = Regex("""(?ms)[ \t]*mixin\s*\{[^}]*(?:useLegacyMixinAp|defaultRefmapName)[^}]*\}\s*\r?\n?""")
-            if (innerMixinRefmapRx.containsMatchIn(updated)) {
-                updated = innerMixinRefmapRx.replace(updated, "")
+            // Remove legacy mixin AP / defaultRefmapName blocks using quote-aware brace balancing
+            // (safe even when lines contain Groovy interpolations like "${project.mod_id}.refmap.json"!)
+            val strippedLegacyMixin = stripLegacyMixinBlocks(updated)
+            if (strippedLegacyMixin != updated) {
+                updated = strippedLegacyMixin
                 changes.add(Change(buildFile, 1, "Remove legacy Loom mixin { defaultRefmapName/useLegacyMixinAp } block for unobfuscated 26.1.2", "mixin { ... }", "(removed)", Confidence.HIGH, "fabric.h2.unobf-configs"))
                 accepted.add("fabric.h2.unobf-configs")
             }
             // Convert modImplementation / modApi / modCompileOnly / modCompileOnlyApi / modRuntimeOnly / modLocalRuntime -> standard configs
             val configRenames = listOf(
+                Regex("""\bmodClientImplementation\b""") to "clientImplementation",
+                Regex("""\bmodClientApi\b""") to "clientApi",
+                Regex("""\bmodClientCompileOnlyApi\b""") to "clientCompileOnlyApi",
+                Regex("""\bmodClientCompileOnly\b""") to "clientCompileOnly",
+                Regex("""\bmodClientRuntimeOnly\b""") to "clientRuntimeOnly",
+                Regex("""\bmodClientLocalRuntime\b""") to "clientRuntimeOnly",
                 Regex("""\bmodImplementation\b""") to "implementation",
                 Regex("""\bmodApi\b""") to "api",
                 Regex("""\bmodCompileOnlyApi\b""") to "compileOnlyApi",
@@ -358,6 +393,10 @@ internal class Fabric2612GradleAndResourcePass(
                 Regex("""\bmodRuntimeOnly\b""") to "runtimeOnly",
                 Regex("""\bmodLocalRuntime\b""") to "runtimeOnly",
                 Regex("""\bartifact\(remapJar\)""") to "artifact(jar)",
+                Regex("""\bmainArtifact\(\s*remapJar\s*\)""") to "mainArtifact(jar)",
+                Regex("""\bmainArtifact\(\s*remapShadowJar\s*\)""") to "mainArtifact(shadowJar)",
+                Regex("""\baddArtifact\(\s*remapSourcesJar\s*\)""") to "addArtifact(sourcesJar)",
+                Regex("""\baddArtifact\(\s*remapJar\s*\)""") to "addArtifact(jar)",
                 Regex("""\bbuiltBy\s+remapJar\b""") to "builtBy jar",
                 Regex("""\bbuiltBy\s+remapSourcesJar\b""") to "builtBy sourcesJar",
                 Regex("""\bremapJar\.archiveFile\b""") to "jar.archiveFile",
@@ -366,6 +405,12 @@ internal class Fabric2612GradleAndResourcePass(
                 Regex("""\btasks\.remapSourcesJar\b""") to "tasks.sourcesJar",
                 Regex("""\bdependsOn\(\s*(['"])remapJar\1\s*\)""") to """dependsOn("jar")""",
                 Regex("""\bdependsOn\(\s*(['"])remapSourcesJar\1\s*\)""") to """dependsOn("sourcesJar")""",
+                Regex("""\b(uploadFile|file)\s*=\s*remapJar\b""") to "$1 = jar",
+                Regex("""\buploadFile\.set\(\s*remapJar\s*\)""") to "uploadFile.set(jar)",
+                Regex("""\bdependsOn\s+remapJar\b""") to "dependsOn jar",
+                Regex("""\bdependsOn\(\s*remapJar\s*\)""") to "dependsOn(jar)",
+                Regex("""\btasks\.named\(\s*(['"])remapJar\1\s*\)""") to """tasks.named("jar")""",
+                Regex("""\btasks\.named\(\s*(['"])remapSourcesJar\1\s*\)""") to """tasks.named("sourcesJar")""",
             )
             // Loom 1.17.21 unobfuscated stopped auto-applying the Gradle 'idea' plugin; add it if top-level idea { } is used in Kotlin DSL
             if (isKtsBuild && Regex("""(?m)^idea\s*\{""").containsMatchIn(updated) &&
@@ -411,6 +456,48 @@ internal class Fabric2612GradleAndResourcePass(
                 }
             }
             if (updated != orig && write) buildFile.writeText(updated)
+        }
+
+        // 4b. buildSrc/build.gradle Gradle 9 compatibility (top-level sourceCompatibility/targetCompatibility removed in Gradle 9)
+        val buildSrcGradle = root.resolve("buildSrc/build.gradle")
+        if (buildSrcGradle.isRegularFile()) {
+            val origBs = buildSrcGradle.readText()
+            var updBs = origBs
+            for ((rx, rep) in listOf(
+                Regex("""(?m)^sourceCompatibility\s*=\s*(.+)$""") to "java.sourceCompatibility = $1",
+                Regex("""(?m)^targetCompatibility\s*=\s*(.+)$""") to "java.targetCompatibility = $1",
+            )) {
+                if (rx.containsMatchIn(updBs)) {
+                    updBs = rx.replace(updBs, rep)
+                }
+            }
+            if (updBs != origBs) {
+                changes.add(Change(buildSrcGradle, 1, "Qualify top-level sourceCompatibility/targetCompatibility with java. in buildSrc/build.gradle for Gradle 9", "sourceCompatibility/targetCompatibility", "java.sourceCompatibility/targetCompatibility", Confidence.HIGH, "fabric.h2.java-release"))
+                accepted.add("fabric.h2.java-release")
+                if (write) buildSrcGradle.writeText(updBs)
+            }
+        }
+        val gradleScriptsDir = root.resolve("gradle")
+        if (Files.isDirectory(gradleScriptsDir)) {
+            val legacyExecHelperRx = Regex("""(?m)^([ \t]*)(?:project\.)?exec\s*\{""")
+            val helperFiles = Files.list(gradleScriptsDir).use { s ->
+                s.filter { it.isRegularFile() && it.fileName.toString().endsWith(".gradle") }.sorted().toList()
+            }
+            for (hf in helperFiles) {
+                val origHf = hf.readText()
+                var updatedHf = origHf
+                if (legacyExecHelperRx.containsMatchIn(updatedHf)) {
+                    updatedHf = legacyExecHelperRx.replace(updatedHf, "$1project.services.get(org.gradle.process.ExecOperations).exec {")
+                }
+                if (updatedHf.contains("\${archivesBaseName}")) {
+                    updatedHf = updatedHf.replace("\${archivesBaseName}", "\${base.archivesName.get()}")
+                }
+                if (updatedHf != origHf) {
+                    changes.add(Change(hf, 1, "Update Gradle 9 removed Project.exec / archivesBaseName in ${hf.fileName}", "exec / archivesBaseName", "ExecOperations / base.archivesName", Confidence.HIGH, "fabric.h2.unobf-configs"))
+                    accepted.add("fabric.h2.unobf-configs")
+                    if (write) hf.writeText(updatedHf)
+                }
+            }
         }
 
         // 5. fabric.mod.json depends: fabricloader, minecraft, java
@@ -885,7 +972,7 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
         }
 
         // 8. Generate 26.1.2 client item definitions (`assets/<ns>/items/<name>.json`) from 1.21.1 `models/item/*.json`
-        val modIdForVisuals = info.modId?.takeIf { it.matches(Regex("[a-z0-9_.-]+")) } ?: "modporter"
+        val modIdForVisuals = info.modId?.takeIf { it.matches(Regex("[a-z0-9_.-]+")) }
         for (resRoot in info.resourceRoots) {
             val assetsDir = resRoot.resolve("assets")
             if (!Files.isDirectory(assetsDir)) continue
@@ -938,6 +1025,17 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
                             entries.add(threshold to targetModel)
                         }
                         if (valid && predKeys.size == 1 && entries.isNotEmpty()) {
+                            if (modIdForVisuals == null) {
+                                refusals.add(
+                                    RuleRefusal(
+                                        "fabric.h2.client-item-models",
+                                        mf,
+                                        1,
+                                        "[NON_LOSSLESS_FEATURE] Range-dispatch item model overrides require a valid fabric.mod.json mod id matching [a-z0-9_.-]+ (got '${info.modId ?: "<missing>"}'); refusing to invent a fallback namespace.",
+                                    )
+                                )
+                                continue
+                            }
                             val predId = predKeys.single().let { if (it.contains(':')) it else "minecraft:$it" }
                             val defObj = buildJsonObject {
                                 put("model", buildJsonObject {
@@ -1197,6 +1295,35 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
             i++
         }
         return delta
+    }
+
+    private fun stripLegacyMixinBlocks(text: String): String {
+        val nl = if (text.contains("\r\n")) "\r\n" else "\n"
+        val trailingNl = text.endsWith("\n")
+        val lines = text.split(Regex("""\r?\n""")).let { if (trailingNl && it.isNotEmpty() && it.last().isEmpty()) it.dropLast(1) else it }
+        val out = mutableListOf<String>()
+        val mixinHeaderRx = Regex("""^\s*mixin\s*\{.*""")
+        var i = 0
+        while (i < lines.size) {
+            if (mixinHeaderRx.matches(lines[i])) {
+                var depth = braceDelta(lines[i])
+                var j = i + 1
+                while (j < lines.size && depth > 0) {
+                    depth += braceDelta(lines[j])
+                    j++
+                }
+                val blockBody = lines.subList(i, j).joinToString("\n")
+                if (blockBody.contains("useLegacyMixinAp") || blockBody.contains("defaultRefmapName")) {
+                    i = j
+                    continue
+                }
+            }
+            out.add(lines[i])
+            i++
+        }
+        // Clean up empty `loom { }` wrapper if removing `mixin { ... }` left it empty
+        val collapsed = out.joinToString(nl).replace(Regex("""(?ms)\r?\n?^[ \t]*loom\s*\{\s*\}\s*$"""), "")
+        return if (trailingNl && !collapsed.endsWith(nl)) "$collapsed$nl" else collapsed
     }
 
     private fun stripMappingsDeclarations(text: String): String {
