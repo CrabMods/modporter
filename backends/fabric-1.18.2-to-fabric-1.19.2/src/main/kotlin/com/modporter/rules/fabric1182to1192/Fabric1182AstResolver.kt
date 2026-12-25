@@ -291,7 +291,7 @@ internal class Fabric1182AstResolver(
                 return td.extendedTypes.firstOrNull()?.let { resolveTypeFqn(it) }
             }
             is NameExpr -> {
-                findDeclaredVariableType(expr, expr.nameAsString)?.let { return it }
+                findDeclaredVariableType(expr, expr.nameAsString, sdkIndex)?.let { return it }
                 // Also inspect inherited fields on enclosing Minecraft/project class
                 val enc = findEnclosingType(expr)
                 if (enc is ClassOrInterfaceDeclaration && sdkIndex != null) {
@@ -419,6 +419,26 @@ internal class Fabric1182AstResolver(
             else -> false
         }
 
+    fun isPureUuidExpression(expr: Expression, sdkIndex: Fabric1182SdkContext.BytecodeIndex? = null): Boolean {
+        if (isPureExpression(expr)) return true
+        if (expr is MethodCallExpr && expr.arguments.isEmpty()) {
+            val sc = expr.scope.orElse(null)
+            if (sc != null && isPureExpression(sc)) {
+                val scType = resolveExprType(sc, sdkIndex)?.replace('$', '.')
+                if (expr.nameAsString == "getUuid" && isSubtypeOf(scType, "net.minecraft.entity.Entity", sdkIndex)) return true
+                if (expr.nameAsString == "getId" && scType == "com.mojang.authlib.GameProfile") return true
+            }
+        }
+        return false
+    }
+
+    fun isPureFunctionRef(expr: Expression): Boolean =
+        when (expr) {
+            is com.github.javaparser.ast.expr.MethodReferenceExpr -> isPureExpression(expr.scope) || expr.scope is com.github.javaparser.ast.expr.TypeExpr
+            is LambdaExpr -> true
+            else -> isPureExpression(expr)
+        }
+
     fun isSimpleNameInVariableScope(anchor: Node, name: String): Boolean =
         findDeclaredVariableType(anchor, name) != null
 
@@ -470,7 +490,11 @@ internal class Fabric1182AstResolver(
         return null
     }
 
-    private fun findDeclaredVariableType(anchor: Node, varName: String): String? {
+    private fun findDeclaredVariableType(
+        anchor: Node,
+        varName: String,
+        sdkIndex: Fabric1182SdkContext.BytecodeIndex? = null,
+    ): String? {
         var cur: Node? = anchor
         while (cur != null) {
             when (cur) {
@@ -482,20 +506,20 @@ internal class Fabric1182AstResolver(
                             val expr = stmt.asExpressionStmt().expression
                             if (expr is VariableDeclarationExpr) {
                                 val v = expr.variables.firstOrNull { it.nameAsString == varName }
-                                if (v != null) return resolveVarDeclType(v)
+                                if (v != null) return resolveVarDeclType(v, sdkIndex)
                             }
                         }
                     }
                 }
                 is ForEachStmt -> {
                     val v = cur.variableDeclarator
-                    if (v.nameAsString == varName) return resolveVarDeclType(v)
+                    if (v.nameAsString == varName) return resolveVarDeclType(v, sdkIndex)
                 }
                 is ForStmt -> {
                     for (init in cur.initialization) {
                         if (init is VariableDeclarationExpr) {
                             val v = init.variables.firstOrNull { it.nameAsString == varName }
-                            if (v != null) return resolveVarDeclType(v)
+                            if (v != null) return resolveVarDeclType(v, sdkIndex)
                         }
                     }
                 }
@@ -503,7 +527,7 @@ internal class Fabric1182AstResolver(
                     for (res in cur.resources) {
                         if (res is VariableDeclarationExpr) {
                             val v = res.variables.firstOrNull { it.nameAsString == varName }
-                            if (v != null) return resolveVarDeclType(v)
+                            if (v != null) return resolveVarDeclType(v, sdkIndex)
                         }
                     }
                 }
@@ -515,7 +539,7 @@ internal class Fabric1182AstResolver(
                             val expr = stmt.asExpressionStmt().expression
                             if (expr is VariableDeclarationExpr) {
                                 val v = expr.variables.firstOrNull { it.nameAsString == varName }
-                                if (v != null) return resolveVarDeclType(v)
+                                if (v != null) return resolveVarDeclType(v, sdkIndex)
                             }
                         }
                     }
@@ -525,13 +549,24 @@ internal class Fabric1182AstResolver(
                     if (p != null) return resolveTypeFqn(p.type)
                 }
                 is LambdaExpr -> {
-                    val p = cur.parameters.firstOrNull { it.nameAsString == varName }
-                    if (p != null) return if (!p.type.isUnknownType) resolveTypeFqn(p.type) else null
+                    val idx = cur.parameters.indexOfFirst { it.nameAsString == varName }
+                    if (idx >= 0) {
+                        val p = cur.parameters[idx]
+                        if (!p.type.isUnknownType) return resolveTypeFqn(p.type)
+                        resolveInferredLambdaParamType(cur, idx, sdkIndex)?.let { return it }
+                        if (symbolSolverActive) {
+                            runCatching { p.resolve().type.describe() }.getOrNull()?.let { desc ->
+                                val clean = stripGenerics(desc)
+                                if (clean.contains('.') || clean in PRIMITIVES) return clean
+                            }
+                        }
+                        return null
+                    }
                 }
                 is TypeDeclaration<*> -> {
                     for (fd in cur.members.filterIsInstance<FieldDeclaration>()) {
                         val v = fd.variables.firstOrNull { it.nameAsString == varName }
-                        if (v != null) return resolveVarDeclType(v)
+                        if (v != null) return resolveVarDeclType(v, sdkIndex)
                     }
                 }
             }
@@ -540,8 +575,74 @@ internal class Fabric1182AstResolver(
         return null
     }
 
-    private fun resolveVarDeclType(v: VariableDeclarator): String? {
-        if (v.type.isVarType) return v.initializer.orElse(null)?.let { resolveExprType(it) }
+    private fun resolveInferredLambdaParamType(
+        lambda: LambdaExpr,
+        paramIdx: Int,
+        sdkIndex: Fabric1182SdkContext.BytecodeIndex?,
+    ): String? {
+        var argNode: Node = lambda
+        while (argNode.parentNode.orElse(null) is EnclosedExpr) {
+            argNode = argNode.parentNode.get()
+        }
+        val parent = argNode.parentNode.orElse(null) ?: return null
+        if (sdkIndex != null) {
+            val fiFqns: List<String> = when (parent) {
+                is CastExpr -> listOfNotNull(resolveTypeFqn(parent.type))
+                is VariableDeclarator -> if (!parent.type.isVarType) listOfNotNull(resolveTypeFqn(parent.type)) else emptyList()
+                is MethodCallExpr -> {
+                    val argIdx = parent.arguments.indexOfFirst { it === argNode }
+                    if (argIdx < 0) emptyList() else {
+                        val ownerType = parent.scope.orElse(null)?.let { sc ->
+                            resolveStaticTypeExpr(sc) ?: resolveExprType(sc, sdkIndex)
+                        } ?: findEnclosingType(parent)?.let { typeDeclFqn(it) }
+                        if (ownerType == null) emptyList() else {
+                            sdkIndex.findMethodsByArity(ownerType, parent.nameAsString, parent.arguments.size)
+                                .mapNotNull { sig -> descriptorToFqn(sig.paramTypes[argIdx]) }
+                                .distinct()
+                        }
+                    }
+                }
+                is ObjectCreationExpr -> {
+                    val argIdx = parent.arguments.indexOfFirst { it === argNode }
+                    val ownerType = resolveTypeFqn(parent.type)
+                    if (argIdx < 0 || ownerType == null) emptyList() else {
+                        sdkIndex.findConstructorsByArity(ownerType, parent.arguments.size)
+                            .mapNotNull { sig -> descriptorToFqn(sig.paramTypes[argIdx]) }
+                            .distinct()
+                    }
+                }
+                else -> emptyList()
+            }
+            if (fiFqns.isNotEmpty()) {
+                val paramTypes = fiFqns.mapNotNull { fi ->
+                    val sam = sdkIndex.findSingleAbstractMethod(fi, lambda.parameters.size) ?: return@mapNotNull null
+                    descriptorToFqn(sam.paramTypes[paramIdx])
+                }.distinct()
+                paramTypes.singleOrNull()?.takeIf { it != "java.lang.Object" }?.let { return it }
+            }
+        }
+        if (parent is MethodCallExpr) {
+            val argIdx = parent.arguments.indexOfFirst { it === argNode }
+            if (argIdx >= 0) {
+                val ownerType = parent.scope.orElse(null)?.let { sc ->
+                    resolveStaticTypeExpr(sc) ?: resolveExprType(sc, sdkIndex)
+                } ?: findEnclosingType(parent)?.let { typeDeclFqn(it) }
+                if (ownerType != null) {
+                    val knownParams = KNOWN_SAM_CALL_PARAMS[Triple(ownerType, parent.nameAsString, parent.arguments.size to argIdx)]
+                    if (knownParams != null && knownParams.size == lambda.parameters.size) {
+                        return knownParams[paramIdx]
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun resolveVarDeclType(
+        v: VariableDeclarator,
+        sdkIndex: Fabric1182SdkContext.BytecodeIndex? = null,
+    ): String? {
+        if (v.type.isVarType) return v.initializer.orElse(null)?.let { resolveExprType(it, sdkIndex) }
         return resolveTypeFqn(v.type)
     }
 
@@ -690,7 +791,17 @@ internal class Fabric1182AstResolver(
                     "net.minecraft.block.AbstractBlock",
                     "net.minecraft.block.Block",
                     "net.minecraft.screen.ScreenHandler",
+                    "net.minecraft.server.MinecraftServer",
+                    "net.minecraft.server.PlayerManager",
                     "net.minecraft.server.command.CommandManager",
+                    "net.minecraft.command.argument.BlockArgumentParser",
+                    "net.minecraft.util.registry.Registry",
+                    "net.minecraft.client.MinecraftClient",
+                    "net.minecraft.client.option.GameOptions",
+                    "net.minecraft.client.option.SimpleOption",
+                    "net.minecraft.resource.Resource",
+                    "org.spongepowered.asm.mixin.Mixin",
+                    "net.minecraft.util.StringIdentifiable",
                     "net.minecraft.tag.TagKey",
                     "net.minecraft.tag.Tag",
                     "net.minecraft.world.biome.Biome",
@@ -707,6 +818,14 @@ internal class Fabric1182AstResolver(
                     "net.minecraft.network.packet.s2c.play.VibrationS2CPacket",
                     "net.fabricmc.fabric.api.command.v1.CommandRegistrationCallback",
                     "net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback",
+                    "net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking",
+                    "net.fabricmc.fabric.api.networking.v1.ServerLoginNetworking",
+                    "net.fabricmc.fabric.api.networking.v1.ClientPlayNetworking",
+                    "net.fabricmc.fabric.api.networking.v1.PacketSender",
+                    "net.minecraft.server.network.ServerPlayNetworkHandler",
+                    "net.minecraft.server.network.ServerLoginNetworkHandler",
+                    "net.minecraft.client.network.ClientPlayNetworkHandler",
+                    "net.minecraft.network.PacketByteBuf",
                     "net.fabricmc.fabric.api.client.rendereregistry.v1.EntityRendererRegistry",
                     "net.fabricmc.fabric.api.client.rendereregistry.v1.BlockEntityRendererRegistry",
                     "net.fabricmc.fabric.api.client.rendering.v1.EntityRendererRegistry",
@@ -755,13 +874,67 @@ internal class Fabric1182AstResolver(
             Triple("net.minecraft.world.World", "getDimension", 0) to "net.minecraft.world.dimension.DimensionType",
             Triple("net.minecraft.world.World", "getRandom", 0) to "java.util.Random",
             Triple("net.minecraft.entity.Entity", "getRandom", 0) to "java.util.Random",
+            Triple("net.minecraft.client.MinecraftClient", "getInstance", 0) to "net.minecraft.client.MinecraftClient",
             Triple("net.minecraft.client.MinecraftClient", "getResourceManager", 0) to "net.minecraft.resource.ResourceManager",
+            Triple("net.minecraft.server.MinecraftServer", "getPlayerManager", 0) to "net.minecraft.server.PlayerManager",
+            Triple("net.minecraft.resource.ResourceFactory", "getResource", 1) to "net.minecraft.resource.Resource",
+            Triple("net.minecraft.resource.ResourceFactory", "getResourceOrThrow", 1) to "net.minecraft.resource.Resource",
         )
 
         val KNOWN_FIELD_TYPES: Map<Pair<String, String>, String> = mapOf(
             ("net.minecraft.world.World" to "random") to "java.util.Random",
             ("net.minecraft.entity.Entity" to "random") to "java.util.Random",
             ("net.minecraft.util.math.MathHelper" to "RANDOM") to "java.util.Random",
+            ("net.minecraft.client.MinecraftClient" to "options") to "net.minecraft.client.option.GameOptions",
+        )
+
+        /**
+         * Official Fabric API v1 networking callback SAM parameter types when Fabric API
+         * submodules are resolved via Maven POM rather than embedded in the umbrella JAR.
+         */
+        val KNOWN_SAM_CALL_PARAMS: Map<Triple<String, String, Pair<Int, Int>>, List<String>> = mapOf(
+            Triple("net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking", "registerGlobalReceiver", 2 to 1) to listOf(
+                "net.minecraft.server.MinecraftServer",
+                "net.minecraft.server.network.ServerPlayerEntity",
+                "net.minecraft.server.network.ServerPlayNetworkHandler",
+                "net.minecraft.network.PacketByteBuf",
+                "net.fabricmc.fabric.api.networking.v1.PacketSender",
+            ),
+            Triple("net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking", "registerReceiver", 3 to 2) to listOf(
+                "net.minecraft.server.MinecraftServer",
+                "net.minecraft.server.network.ServerPlayerEntity",
+                "net.minecraft.server.network.ServerPlayNetworkHandler",
+                "net.minecraft.network.PacketByteBuf",
+                "net.fabricmc.fabric.api.networking.v1.PacketSender",
+            ),
+            Triple("net.fabricmc.fabric.api.networking.v1.ServerLoginNetworking", "registerGlobalReceiver", 2 to 1) to listOf(
+                "net.minecraft.server.MinecraftServer",
+                "net.minecraft.server.network.ServerLoginNetworkHandler",
+                "boolean",
+                "net.minecraft.network.PacketByteBuf",
+                "net.fabricmc.fabric.api.networking.v1.ServerLoginNetworking.LoginSynchronizer",
+                "net.fabricmc.fabric.api.networking.v1.PacketSender",
+            ),
+            Triple("net.fabricmc.fabric.api.networking.v1.ServerLoginNetworking", "registerReceiver", 3 to 2) to listOf(
+                "net.minecraft.server.MinecraftServer",
+                "net.minecraft.server.network.ServerLoginNetworkHandler",
+                "boolean",
+                "net.minecraft.network.PacketByteBuf",
+                "net.fabricmc.fabric.api.networking.v1.ServerLoginNetworking.LoginSynchronizer",
+                "net.fabricmc.fabric.api.networking.v1.PacketSender",
+            ),
+            Triple("net.fabricmc.fabric.api.networking.v1.ClientPlayNetworking", "registerGlobalReceiver", 2 to 1) to listOf(
+                "net.minecraft.client.MinecraftClient",
+                "net.minecraft.client.network.ClientPlayNetworkHandler",
+                "net.minecraft.network.PacketByteBuf",
+                "net.fabricmc.fabric.api.networking.v1.PacketSender",
+            ),
+            Triple("net.fabricmc.fabric.api.networking.v1.ClientPlayNetworking", "registerReceiver", 2 to 1) to listOf(
+                "net.minecraft.client.MinecraftClient",
+                "net.minecraft.client.network.ClientPlayNetworkHandler",
+                "net.minecraft.network.PacketByteBuf",
+                "net.fabricmc.fabric.api.networking.v1.PacketSender",
+            ),
         )
 
         fun descriptorToFqn(desc: String): String? =

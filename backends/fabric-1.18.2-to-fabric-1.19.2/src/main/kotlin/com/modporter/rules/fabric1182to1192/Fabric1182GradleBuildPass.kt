@@ -239,6 +239,25 @@ internal class Fabric1182GradleBuildPass(
                 }
             }
 
+            // Remove legacy dev-only loom-quiltflower plugin (superseded natively by Loom 1.8.13)
+            val quiltflowerRegex = Regex("""(?m)^[ \t]*id\s*\(?\s*['"]io\.github\.juuxel\.loom-quiltflower['"]\s*\)?\s+version\s*\(?\s*['"][^'"]+['"]\s*\)?[ \t]*\r?\n?""")
+            if (quiltflowerRegex.containsMatchIn(updated)) {
+                val before = quiltflowerRegex.find(updated)!!.value.trim()
+                updated = quiltflowerRegex.replace(updated, "")
+                changes.add(
+                    Change(
+                        buildFile,
+                        1,
+                        "Remove obsolete dev-only io.github.juuxel.loom-quiltflower plugin incompatible with Loom $TARGET_LOOM_VERSION",
+                        before,
+                        "(removed)",
+                        Confidence.HIGH,
+                        "fabric.1182.loom-plugin",
+                    )
+                )
+                accepted.add("fabric.1182.loom-plugin")
+            }
+
             // Ensure Java 17 target if older source/target compatibility is present
             val javaUpdates = listOf(
                 Regex("""JavaVersion\.VERSION_(?:8|1_8|11|16)\b""") to "JavaVersion.VERSION_$TARGET_JAVA",

@@ -24,7 +24,11 @@ import kotlin.io.path.isRegularFile
  * Shared paired SDK context for a single Fabric 1.18.2 -> Fabric 1.19.2 `--sdk-lock` run.
  * Uses Javassist bytecode indices, JavaParser symbol solvers, and in-memory nested JiJ scanning.
  */
-internal class Fabric1182SdkContext(val sdkPair: SdkPair? = null) {
+internal class Fabric1182SdkContext(
+    val sdkPair: SdkPair? = null,
+    private val sourceIndexOverride: BytecodeIndex? = null,
+    private val targetIndexOverride: BytecodeIndex? = null,
+) {
     data class ModInfo(val id: String, val version: String, val jar: Path)
 
     class BytecodeIndex(jars: List<Path>) {
@@ -32,10 +36,14 @@ internal class Fabric1182SdkContext(val sdkPair: SdkPair? = null) {
             appendSystemPath()
         }
         private val loadedClassNames = mutableSetOf<String>()
+        private val intermediaryToNamed = hashMapOf<String, String>()
 
         init {
             for (jar in jars) {
                 if (!jar.isRegularFile()) continue
+                // Skip raw obfuscated Mojang client JARs so unobfuscated class names (e.g. MinecraftServer)
+                // never overwrite Yarn-mapped classes from pair.source / pair.target.
+                if (jar.fileName.toString().startsWith("mojang-client-")) continue
                 indexJar(jar)
             }
         }
@@ -49,15 +57,48 @@ internal class Fabric1182SdkContext(val sdkPair: SdkPair? = null) {
                         if (entry.isDirectory) continue
                         val name = entry.name
                         if (name.endsWith(".class") && !name.startsWith("META-INF/")) {
-                            val bytes = jf.getInputStream(entry).use { it.readBytes() }
-                            registerClassBytes(bytes)
+                            val clsName = name.removeSuffix(".class").replace('/', '.')
+                            if (clsName !in loadedClassNames) {
+                                val bytes = jf.getInputStream(entry).use { it.readBytes() }
+                                registerClassBytes(bytes)
+                            }
+                        } else if (name == "mappings/mappings.tiny") {
+                            jf.getInputStream(entry).bufferedReader(UTF_8).useLines { lines ->
+                                val it = lines.iterator()
+                                if (it.hasNext()) {
+                                    val header = it.next().split('\t')
+                                    if (header.size >= 5 && header[0] == "tiny" && header[1] == "2") {
+                                        val interCol = header.indexOf("intermediary")
+                                        val namedCol = header.indexOf("named")
+                                        if (interCol >= 3 && namedCol >= 3) {
+                                            val srcIdx = 1 + (interCol - 3)
+                                            val dstIdx = 1 + (namedCol - 3)
+                                            while (it.hasNext()) {
+                                                val line = it.next()
+                                                if (!line.startsWith("c\t")) continue
+                                                val parts = line.split('\t')
+                                                if (parts.size > maxOf(srcIdx, dstIdx)) {
+                                                    val inter = parts[srcIdx]
+                                                    val named = parts[dstIdx]
+                                                    if (inter.isNotEmpty() && named.isNotEmpty()) {
+                                                        intermediaryToNamed[inter.replace('/', '.')] = named.replace('/', '.')
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         } else if (name.startsWith("META-INF/jars/") && name.endsWith(".jar")) {
                             val nestedBytes = jf.getInputStream(entry).use { it.readBytes() }
                             ZipInputStream(ByteArrayInputStream(nestedBytes)).use { zis ->
                                 var sub = zis.nextEntry
                                 while (sub != null) {
                                     if (!sub.isDirectory && sub.name.endsWith(".class") && !sub.name.startsWith("META-INF/")) {
-                                        registerClassBytes(zis.readBytes())
+                                        val clsName = sub.name.removeSuffix(".class").replace('/', '.')
+                                        if (clsName !in loadedClassNames) {
+                                            registerClassBytes(zis.readBytes())
+                                        }
                                     }
                                     sub = zis.nextEntry
                                 }
@@ -102,6 +143,20 @@ internal class Fabric1182SdkContext(val sdkPair: SdkPair? = null) {
             return null
         }
 
+        fun mapClassName(fqn: String): String = intermediaryToNamed[fqn] ?: fqn
+
+        fun remapDescriptor(desc: String): String {
+            var i = 0
+            while (i < desc.length && desc[i] == '[') i++
+            if (i < desc.length && desc[i] == 'L' && desc.endsWith(";")) {
+                val prefix = desc.substring(0, i)
+                val dot = desc.substring(i + 1, desc.length - 1).replace('/', '.')
+                val mapped = intermediaryToNamed[dot]
+                if (mapped != null) return "${prefix}L${mapped.replace('.', '/')};"
+            }
+            return desc
+        }
+
         fun collectSuperTypes(fqn: String): Set<String> {
             superCache[fqn]?.let { return it }
             val visited = linkedSetOf<String>()
@@ -113,10 +168,16 @@ internal class Fabric1182SdkContext(val sdkPair: SdkPair? = null) {
                 if (!visited.add(curName)) continue
                 val ct = runCatching { pool.getOrNull(curName) }.getOrNull() ?: continue
                 runCatching { ct.classFile2.superclass }.getOrNull()?.let { sup ->
-                    if (sup.isNotBlank() && sup != "java.lang.Object") queue.addLast(sup)
+                    if (sup.isNotBlank() && sup != "java.lang.Object") {
+                        val mapped = mapClassName(sup)
+                        queue.addLast(if (runCatching { pool.getOrNull(mapped) != null }.getOrDefault(false)) mapped else sup)
+                    }
                 }
                 runCatching { ct.classFile2.interfaces }.getOrNull()?.forEach { iface ->
-                    if (iface.isNotBlank()) queue.addLast(iface)
+                    if (iface.isNotBlank()) {
+                        val mapped = mapClassName(iface)
+                        queue.addLast(if (runCatching { pool.getOrNull(mapped) != null }.getOrDefault(false)) mapped else iface)
+                    }
                 }
             }
             superCache[fqn] = visited
@@ -147,8 +208,8 @@ internal class Fabric1182SdkContext(val sdkPair: SdkPair? = null) {
                                 owner = owner,
                                 name = m.name,
                                 descriptor = m.signature,
-                                paramTypes = parsed.first,
-                                returnType = parsed.second,
+                                paramTypes = parsed.first.map(::remapDescriptor),
+                                returnType = remapDescriptor(parsed.second),
                                 isStatic = javassist.Modifier.isStatic(m.modifiers),
                             )
                         )
@@ -156,6 +217,50 @@ internal class Fabric1182SdkContext(val sdkPair: SdkPair? = null) {
                 }
             }
             return out
+        }
+
+        fun findSingleAbstractMethod(interfaceFqn: String, arity: Int): MethodSig? {
+            val concreteKeys = mutableSetOf<Pair<String, List<String>>>()
+            val abstractByKey = linkedMapOf<Pair<String, List<String>>, MethodSig>()
+            for (owner in collectSuperTypes(interfaceFqn)) {
+                val ct = runCatching { pool.getOrNull(owner) }.getOrNull() ?: continue
+                for (m in ct.declaredMethods) {
+                    val mods = m.modifiers
+                    if (javassist.Modifier.isStatic(mods)) continue
+                    val access = runCatching { m.methodInfo2.accessFlags }.getOrDefault(0)
+                    if ((access and 0x1040) != 0) continue // skip bridge/synthetic
+                    if ((m.name == "equals" && m.signature == "(Ljava/lang/Object;)Z") ||
+                        (m.name == "hashCode" && m.signature == "()I") ||
+                        (m.name == "toString" && m.signature == "()Ljava/lang/String;")
+                    ) {
+                        continue
+                    }
+                    val parsed = parseMethodDescriptor(m.signature) ?: continue
+                    val remappedParams = parsed.first.map(::remapDescriptor)
+                    val key = m.name to remappedParams
+                    if (javassist.Modifier.isAbstract(mods)) {
+                        if (key !in concreteKeys) {
+                            abstractByKey.putIfAbsent(
+                                key,
+                                MethodSig(
+                                    owner = owner,
+                                    name = m.name,
+                                    descriptor = m.signature,
+                                    paramTypes = remappedParams,
+                                    returnType = remapDescriptor(parsed.second),
+                                    isStatic = false,
+                                )
+                            )
+                        }
+                    } else {
+                        concreteKeys.add(key)
+                        abstractByKey.remove(key)
+                    }
+                }
+            }
+            if (abstractByKey.size != 1) return null
+            val sam = abstractByKey.values.single()
+            return if (sam.paramTypes.size == arity) sam else null
         }
 
         fun findConstructorsByArity(ownerFqn: String, arity: Int): List<MethodSig> {
@@ -169,7 +274,7 @@ internal class Fabric1182SdkContext(val sdkPair: SdkPair? = null) {
                             owner = ct.name,
                             name = "<init>",
                             descriptor = c.signature,
-                            paramTypes = parsed.first,
+                            paramTypes = parsed.first.map(::remapDescriptor),
                             returnType = "V",
                             isStatic = false,
                         )
@@ -183,7 +288,7 @@ internal class Fabric1182SdkContext(val sdkPair: SdkPair? = null) {
             for (owner in collectSuperTypes(ownerFqn)) {
                 val ct = runCatching { pool.getOrNull(owner) }.getOrNull() ?: continue
                 val f = runCatching { ct.getDeclaredField(fieldName) }.getOrNull()
-                if (f != null) return f.signature
+                if (f != null) return remapDescriptor(f.signature)
             }
             return null
         }
@@ -225,11 +330,13 @@ internal class Fabric1182SdkContext(val sdkPair: SdkPair? = null) {
     }
 
     val sourceIndex: BytecodeIndex? by lazy {
+        sourceIndexOverride?.let { return@lazy it }
         val pair = sdkPair ?: return@lazy null
         BytecodeIndex(listOf(pair.source) + pair.sourceClasspath)
     }
 
     val targetIndex: BytecodeIndex? by lazy {
+        targetIndexOverride?.let { return@lazy it }
         val pair = sdkPair ?: return@lazy null
         BytecodeIndex(listOf(pair.target) + pair.targetClasspath)
     }
@@ -292,6 +399,7 @@ internal class Fabric1182SdkContext(val sdkPair: SdkPair? = null) {
         }
         fun addJar(jar: Path) {
             if (!jar.isRegularFile()) return
+            if (jar.fileName.toString().startsWith("mojang-client-")) return
             runCatching {
                 Files.newInputStream(jar).use { solver.add(JarTypeSolver(it)) }
             }

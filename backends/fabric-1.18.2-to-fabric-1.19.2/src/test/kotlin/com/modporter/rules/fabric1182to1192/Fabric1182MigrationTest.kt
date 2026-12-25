@@ -560,4 +560,323 @@ class Fabric1182MigrationTest {
         val fmj = dataOnly.resolve("src/main/resources/fabric.mod.json").readText()
         assertTrue(fmj.contains("\"minecraft\": \">=1.18.2\""), fmj)
     }
+
+    @Test
+    fun `migrates PlayerManager broadcast, StringIdentifiable createCodec, and strips loom-quiltflower plugin with negative guards`() {
+        val proj = tempDir.resolve("m3-rules-proj")
+        writeSyntheticProject(
+            proj,
+            mapOf(
+                "com/synth/demo/BroadcastAndCodecDemo.java" to """
+                    package com.synth.demo;
+                    import com.mojang.serialization.Codec;
+                    import net.minecraft.network.MessageType;
+                    import net.minecraft.server.MinecraftServer;
+                    import net.minecraft.server.network.ServerPlayerEntity;
+                    import net.minecraft.text.LiteralText;
+                    import net.minecraft.text.Text;
+                    import net.minecraft.util.StringIdentifiable;
+                    import net.minecraft.util.Util;
+                    public class BroadcastAndCodecDemo {
+                        enum Mode implements StringIdentifiable {
+                            FAST;
+                            public static final Codec<Mode> CODEC = StringIdentifiable.createCodec(Mode::values, Mode::byName);
+                            public static Mode byName(String s) { return FAST; }
+                            @Override public String asString() { return "fast"; }
+                        }
+                        static class UnrelatedCodecFactory {
+                            static Object createCodec(Object a, Object b) { return a; }
+                        }
+                        public Object unrelated() { return UnrelatedCodecFactory.createCodec("a", "b"); }
+                        public void share(MinecraftServer server, ServerPlayerEntity player) {
+                            Text t = new LiteralText("shared");
+                            server.getPlayerManager().broadcast(t, MessageType.CHAT, player.getUuid());
+                            server.getPlayerManager().broadcast(t, p -> t, MessageType.GAME_INFO, Util.NIL_UUID);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val buildGradle = proj.resolve("build.gradle")
+        buildGradle.writeText(
+            buildGradle.readText().replace(
+                "id 'fabric-loom' version '0.12-SNAPSHOT'",
+                "id 'fabric-loom' version '0.11-SNAPSHOT'\n    id 'io.github.juuxel.loom-quiltflower' version '1.6.0'",
+            )
+        )
+        val ctx = Fabric1182SdkContext(null)
+        val rBuild = Fabric1182GradleBuildPass(ctx).apply(proj)
+        assertEquals(0, rBuild.errorCount, "Unexpected build refusals: ${rBuild.refusals}")
+        assertFalse(buildGradle.readText().contains("loom-quiltflower"), buildGradle.readText())
+
+        val rApi = Fabric1182TypedApiPass(ctx).apply(proj)
+        assertEquals(0, rApi.errorCount, "Unexpected api refusals: ${rApi.refusals}")
+        val java = proj.resolve("src/main/java/com/synth/demo/BroadcastAndCodecDemo.java").readText()
+        assertTrue(java.contains("StringIdentifiable.createCodec(Mode::values)"), java)
+        assertTrue(java.contains("UnrelatedCodecFactory.createCodec(\"a\", \"b\")"), java)
+        assertTrue(java.contains("server.getPlayerManager().broadcast(t, false);"), java)
+        assertTrue(java.contains("server.getPlayerManager().broadcast(t, p -> t, true);"), java)
+        assertFalse(java.contains("import net.minecraft.network.MessageType;"), java)
+
+        // Negative refusal checks for side-effectful broadcast UUID / lookup fn and dynamic MessageType
+        val bad = tempDir.resolve("m3-rules-refusal")
+        writeSyntheticProject(
+            bad,
+            mapOf(
+                "com/synth/demo/BadBroadcastAndCodec.java" to """
+                    package com.synth.demo;
+                    import java.util.UUID;
+                    import java.util.function.Function;
+                    import net.minecraft.network.MessageType;
+                    import net.minecraft.server.MinecraftServer;
+                    import net.minecraft.text.Text;
+                    import net.minecraft.util.StringIdentifiable;
+                    import net.minecraft.util.Util;
+                    public class BadBroadcastAndCodec {
+                        public Object badCodec() {
+                            return StringIdentifiable.createCodec(null, buildLookup());
+                        }
+                        public void badBroadcast(MinecraftServer s, MessageType dyn, Text t) {
+                            s.getPlayerManager().broadcast(t, dyn, Util.NIL_UUID);
+                            s.getPlayerManager().broadcast(t, MessageType.CHAT, sideEffectUuid());
+                        }
+                        private Function<String, ?> buildLookup() { return null; }
+                        private UUID sideEffectUuid() { return UUID.randomUUID(); }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rBad = Fabric1182TypedApiPass(ctx).apply(bad)
+        val reasons = rBad.refusals.map { "${it.ruleId}:${it.reason}" }
+        assertTrue(reasons.any { "fabric.1182.codec.string-identifiable" in it && "[EVALUATION_ORDER_UNSAFE]" in it }, reasons.toString())
+        assertTrue(reasons.any { "fabric.1182.chat.player-manager-broadcast" in it && "[NON_LOSSLESS_FEATURE]" in it }, reasons.toString())
+        assertTrue(reasons.any { "fabric.1182.chat.player-manager-broadcast" in it && "[EVALUATION_ORDER_UNSAFE]" in it }, reasons.toString())
+    }
+
+    @Test
+    fun `resolves untyped lambda parameters via SDK Tiny v2 intermediary mappings and SAM bytecode`() {
+        val jarPath = tempDir.resolve("synthetic-sdk.jar")
+        val pool = javassist.ClassPool(true)
+        val ctEntity = pool.makeClass("net.minecraft.entity.Entity")
+        val ctPlayer = pool.makeClass("net.minecraft.server.network.ServerPlayerEntity", ctEntity)
+        val ctPlayerMgr = pool.makeClass("net.minecraft.server.PlayerManager")
+        val ctServer = pool.makeClass("net.minecraft.server.MinecraftServer")
+        ctServer.addMethod(javassist.CtNewMethod.abstractMethod(ctPlayerMgr, "getPlayerManager", emptyArray(), emptyArray(), ctServer))
+        val ctInterServer = pool.makeClass("net.minecraft.class_3176")
+        val ctInterPlayer = pool.makeClass("net.minecraft.class_3222")
+        val ctHandler = pool.makeInterface("net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking\$PlayChannelHandler")
+        ctHandler.addMethod(
+            javassist.CtNewMethod.abstractMethod(
+                javassist.CtClass.voidType,
+                "receive",
+                arrayOf(ctInterServer, ctInterPlayer),
+                emptyArray(),
+                ctHandler,
+            )
+        )
+        val ctNetworking = pool.makeClass("net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking")
+        val ctId = pool.makeClass("net.minecraft.class_2960")
+        val regMethod = javassist.CtNewMethod.abstractMethod(
+            javassist.CtClass.booleanType,
+            "registerGlobalReceiver",
+            arrayOf(ctId, ctHandler),
+            emptyArray(),
+            ctNetworking,
+        )
+        regMethod.modifiers = regMethod.modifiers or javassist.Modifier.STATIC
+        ctNetworking.addMethod(regMethod)
+
+        java.util.jar.JarOutputStream(Files.newOutputStream(jarPath)).use { jos ->
+            fun addClass(ct: javassist.CtClass) {
+                jos.putNextEntry(java.util.jar.JarEntry(ct.name.replace('.', '/') + ".class"))
+                jos.write(ct.toBytecode())
+                jos.closeEntry()
+            }
+            listOf(ctEntity, ctPlayer, ctPlayerMgr, ctServer, ctHandler, ctNetworking).forEach(::addClass)
+            jos.putNextEntry(java.util.jar.JarEntry("mappings/mappings.tiny"))
+            jos.write(
+                (
+                    "tiny\t2\t0\tintermediary\tnamed\n" +
+                        "c\tnet/minecraft/class_3176\tnet/minecraft/server/MinecraftServer\n" +
+                        "c\tnet/minecraft/class_3222\tnet/minecraft/server/network/ServerPlayerEntity\n" +
+                        "c\tnet/minecraft/class_2960\tnet/minecraft/util/Identifier\n"
+                    ).toByteArray()
+            )
+            jos.closeEntry()
+        }
+
+        val srcIdx = Fabric1182SdkContext.BytecodeIndex(listOf(jarPath))
+        val ctx = Fabric1182SdkContext(sdkPair = null, sourceIndexOverride = srcIdx, targetIndexOverride = null)
+        val proj = tempDir.resolve("lambda-sam-proj")
+        writeSyntheticProject(
+            proj,
+            mapOf(
+                "com/synth/demo/NetReceiverDemo.java" to """
+                    package com.synth.demo;
+                    import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+                    import net.minecraft.network.MessageType;
+                    import net.minecraft.text.LiteralText;
+                    import net.minecraft.util.Identifier;
+                    public class NetReceiverDemo {
+                        public void init(Identifier id) {
+                            ServerPlayNetworking.registerGlobalReceiver(id, ((srv, plr) -> {
+                                srv.getPlayerManager().broadcast(new LiteralText("hi"), MessageType.CHAT, plr.getUuid());
+                            }));
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rApi = Fabric1182TypedApiPass(ctx).apply(proj)
+        assertEquals(0, rApi.errorCount, "Unexpected refusals: ${rApi.refusals}")
+        val java = proj.resolve("src/main/java/com/synth/demo/NetReceiverDemo.java").readText()
+        assertTrue(java.contains("srv.getPlayerManager().broadcast(Text.literal(\"hi\"), false);"), java)
+        assertFalse(java.contains("import net.minecraft.network.MessageType;"), java)
+
+        // Also verify 5-param Fabric API ServerPlayNetworking.registerGlobalReceiver untyped lambda without submodule bytecode
+        val proj5 = tempDir.resolve("lambda-fapi5-proj")
+        writeSyntheticProject(
+            proj5,
+            mapOf(
+                "com/synth/demo/FapiNet5Demo.java" to """
+                    package com.synth.demo;
+                    import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+                    import net.minecraft.network.MessageType;
+                    import net.minecraft.text.LiteralText;
+                    import net.minecraft.util.Identifier;
+                    public class FapiNet5Demo {
+                        public void init(Identifier id) {
+                            ServerPlayNetworking.registerGlobalReceiver(id, ((srv, plr, handler, buf, sender) -> {
+                                srv.execute(() -> {
+                                    srv.getPlayerManager().broadcast(new LiteralText("hi5"), MessageType.CHAT, plr.getUuid());
+                                });
+                            }));
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rApi5 = Fabric1182TypedApiPass(Fabric1182SdkContext(null)).apply(proj5)
+        assertEquals(0, rApi5.errorCount, "Unexpected refusals: ${rApi5.refusals}")
+        val java5 = proj5.resolve("src/main/java/com/synth/demo/FapiNet5Demo.java").readText()
+        assertTrue(java5.contains("srv.getPlayerManager().broadcast(Text.literal(\"hi5\"), false);"), java5)
+        assertFalse(java5.contains("import net.minecraft.network.MessageType;"), java5)
+    }
+
+    @Test
+    fun `migrates World Mixin ctor, BlockArgumentParser, GameOptions SimpleOption, and non-Closeable Resource try-with-resources with refusals`() {
+        val proj = tempDir.resolve("m3-batch2-proj")
+        writeSyntheticProject(
+            proj,
+            mapOf(
+                "com/synth/demo/WorldMixinDemo.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.util.profiler.Profiler;
+                    import net.minecraft.util.registry.RegistryEntry;
+                    import net.minecraft.util.registry.RegistryKey;
+                    import net.minecraft.world.MutableWorldProperties;
+                    import net.minecraft.world.World;
+                    import net.minecraft.world.dimension.DimensionType;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import java.util.function.Supplier;
+                    @Mixin(World.class)
+                    public abstract class WorldMixinDemo extends World {
+                        protected WorldMixinDemo(MutableWorldProperties p, RegistryKey<World> k, RegistryEntry<DimensionType> d, Supplier<Profiler> pr, boolean c, boolean dbg, long s) {
+                            super(p, k, d, pr, c, dbg, s);
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/ApiDemo.java" to """
+                    package com.synth.demo;
+                    import com.mojang.brigadier.StringReader;
+                    import java.io.IOException;
+                    import java.io.InputStream;
+                    import net.minecraft.block.BlockState;
+                    import net.minecraft.client.MinecraftClient;
+                    import net.minecraft.command.argument.BlockArgumentParser;
+                    import net.minecraft.resource.Resource;
+                    import net.minecraft.resource.ResourceManager;
+                    import net.minecraft.util.Identifier;
+                    public class ApiDemo {
+                        public BlockState parse(String s) throws Exception {
+                            return new BlockArgumentParser(new StringReader(s), false).parse(false).getBlockState();
+                        }
+                        public int dist() {
+                            return MinecraftClient.getInstance().options.getViewDistance();
+                        }
+                        public void load(ResourceManager manager, Identifier id) {
+                            try (
+                                Resource res = manager.getResource(id);
+                                InputStream in = res.getInputStream();
+                            ) {
+                                in.read();
+                                res.close();
+                            } catch (IOException ignored) {
+                            }
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val ctx = Fabric1182SdkContext(null)
+        val rApi = Fabric1182TypedApiPass(ctx).apply(proj)
+        assertEquals(0, rApi.errorCount, "Unexpected refusals: ${rApi.refusals}")
+
+        val worldJava = proj.resolve("src/main/java/com/synth/demo/WorldMixinDemo.java").readText()
+        assertTrue(worldJava.contains("int maxChainedNeighborUpdates"), worldJava)
+        assertTrue(worldJava.contains("super(p, k, d, pr, c, dbg, s, maxChainedNeighborUpdates);"), worldJava)
+
+        val apiJava = proj.resolve("src/main/java/com/synth/demo/ApiDemo.java").readText()
+        assertTrue(apiJava.contains("import net.minecraft.util.registry.Registry;"), apiJava)
+        assertTrue(apiJava.contains("BlockArgumentParser.block(Registry.BLOCK, new StringReader(s), false).blockState()"), apiJava)
+        assertTrue(apiJava.contains("MinecraftClient.getInstance().options.getViewDistance().getValue()"), apiJava)
+        assertTrue(apiJava.contains("Resource res = manager.getResourceOrThrow(id);"), apiJava)
+        assertTrue(apiJava.contains("try (InputStream in = res.getInputStream())"), apiJava)
+        assertFalse(apiJava.contains("res.close();"), apiJava)
+
+        // Negative refusal checks
+        val bad = tempDir.resolve("m3-batch2-refusal")
+        writeSyntheticProject(
+            bad,
+            mapOf(
+                "com/synth/demo/CustomWorld.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.world.World;
+                    public abstract class CustomWorld extends World {
+                        protected CustomWorld(Object a, Object b, Object c, Object d, boolean e, boolean f, long g) {
+                            super(null, null, null, null, e, f, g);
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/BadApis2.java" to """
+                    package com.synth.demo;
+                    import com.mojang.brigadier.StringReader;
+                    import java.io.IOException;
+                    import net.minecraft.command.argument.BlockArgumentParser;
+                    import net.minecraft.resource.Resource;
+                    import net.minecraft.resource.ResourceManager;
+                    import net.minecraft.util.Identifier;
+                    public class BadApis2 {
+                        public Object allowTag(String s) throws Exception {
+                            return new BlockArgumentParser(new StringReader(s), true).parse(false).getBlockState();
+                        }
+                        public void leakStream(ResourceManager m, Identifier id) throws IOException {
+                            try (Resource r = m.getResource(id)) {
+                                r.getInputStream().read();
+                            }
+                        }
+                        public void rawClose(Resource r) throws IOException {
+                            r.close();
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rBad = Fabric1182TypedApiPass(ctx).apply(bad)
+        val reasons = rBad.refusals.map { "${it.ruleId}:${it.reason}" }
+        assertTrue(reasons.any { "fabric.1182.world.mixin-super-ctor" in it && "[NON_LOSSLESS_FEATURE]" in it }, reasons.toString())
+        assertTrue(reasons.any { "fabric.1182.command.block-argument-parser" in it && "[NON_LOSSLESS_FEATURE]" in it }, reasons.toString())
+        assertTrue(reasons.any { "fabric.1182.resource.non-closeable" in it && "getInputStream()" in it }, reasons.toString())
+        assertTrue(reasons.any { "fabric.1182.resource.non-closeable" in it && "Resource#close()" in it }, reasons.toString())
+    }
 }

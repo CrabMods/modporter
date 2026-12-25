@@ -10,6 +10,7 @@ import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.expr.BooleanLiteralExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.InstanceOfExpr
@@ -21,8 +22,13 @@ import com.github.javaparser.ast.expr.NullLiteralExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.SuperExpr
+import com.github.javaparser.ast.expr.VariableDeclarationExpr
+import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
+import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.stmt.ForEachStmt
+import com.github.javaparser.ast.stmt.Statement
+import com.github.javaparser.ast.stmt.TryStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.UnknownType
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
@@ -57,10 +63,16 @@ internal class Fabric1182TypedApiPass(
         "fabric.1182.api.method-rename",
         "fabric.1182.dimension.record-accessors",
         "fabric.1182.player.public-key-ctor",
+        "fabric.1182.world.mixin-super-ctor",
+        "fabric.1182.command.block-argument-parser",
+        "fabric.1182.options.simple-option-getter",
         "fabric.1182.chat.send-system-message",
+        "fabric.1182.chat.player-manager-broadcast",
         "fabric.1182.chat.client-send-chat",
         "fabric.1182.chat.hud-api",
+        "fabric.1182.codec.string-identifiable",
         "fabric.1182.resource.manager-api",
+        "fabric.1182.resource.non-closeable",
         "fabric.1182.block.on-stacks-dropped",
         "fabric.1182.screen.transfer-slot",
         "fabric.1182.fapi.command-v2",
@@ -533,6 +545,115 @@ internal class Fabric1182TypedApiPass(
             }
 
             // -----------------------------------------------------------------
+            // 4b. World 7-arg -> 8-arg super(...) constructor (int maxChainedNeighborUpdates)
+            // -----------------------------------------------------------------
+            val worldCtorChanged = targetIdx == null ||
+                (targetIdx.findConstructorsByArity("net.minecraft.world.World", 7).isEmpty() &&
+                    targetIdx.findConstructorsByArity("net.minecraft.world.World", 8).isNotEmpty())
+            if (worldCtorChanged) {
+                for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                    val directSupers = cls.extendedTypes.mapNotNull { resolver.resolveTypeFqn(it)?.replace('$', '.') }
+                    if ("net.minecraft.world.World" !in directSupers) continue
+                    val isMixin = cls.annotations.any { ann ->
+                        val resolved = resolver.resolveUnqualifiedType(ann.nameAsString, ann)?.replace('$', '.')
+                        resolved == "org.spongepowered.asm.mixin.Mixin" || ann.nameAsString == "Mixin" || ann.nameAsString == "org.spongepowered.asm.mixin.Mixin"
+                    }
+                    for (ctor in cls.constructors) {
+                        val superCall = ctor.body.statements.firstOrNull() as? ExplicitConstructorInvocationStmt ?: continue
+                        if (superCall.isThis || superCall.arguments.size != 7) continue
+                        val line = superCall.begin.map { it.line }.orElse(1)
+                        if (isMixin) {
+                            val existingParamNames = ctor.parameters.map { it.nameAsString }.toSet()
+                            val paramName = if ("maxChainedNeighborUpdates" !in existingParamNames) {
+                                "maxChainedNeighborUpdates"
+                            } else {
+                                "_mpMaxChainedNeighborUpdates"
+                            }
+                            val before = superCall.toString()
+                            ctor.addParameter("int", paramName)
+                            superCall.addArgument(NameExpr(paramName))
+                            mark(
+                                "fabric.1182.world.mixin-super-ctor",
+                                line,
+                                "Add trailing int $paramName parameter to @Mixin World subclass constructor",
+                                before,
+                                superCall.toString(),
+                            )
+                        } else {
+                            addUniqueRefusal(
+                                "fabric.1182.world.mixin-super-ctor",
+                                line,
+                                "[NON_LOSSLESS_FEATURE] net.minecraft.world.World constructor gained 8th parameter 'int maxChainedNeighborUpdates' in 1.19.2; non-Mixin subclass '${cls.nameAsString}' must supply explicit value."
+                            )
+                        }
+                    }
+                }
+            }
+
+            // -----------------------------------------------------------------
+            // 4c. BlockArgumentParser 1.18.2 ctor -> 1.19.2 static BlockArgumentParser.block(...)
+            // -----------------------------------------------------------------
+            val bapApiChanged = targetIdx == null ||
+                (targetIdx.findConstructorsByArity("net.minecraft.command.argument.BlockArgumentParser", 2).isEmpty() &&
+                    targetIdx.findMethodsByArity("net.minecraft.command.argument.BlockArgumentParser", "block", 3).isNotEmpty())
+            if (bapApiChanged) {
+                val bapAccessors = mapOf(
+                    "getBlockState" to "blockState",
+                    "getBlockProperties" to "properties",
+                    "getNbtData" to "nbt",
+                )
+                for (oce in cu.findAll(ObjectCreationExpr::class.java).toList()) {
+                    val fqn = resolver.resolveTypeFqn(oce.type)?.replace('$', '.') ?: continue
+                    if (fqn != "net.minecraft.command.argument.BlockArgumentParser") continue
+                    val line = oce.begin.map { it.line }.orElse(1)
+                    val parseCall = oce.parentNode.orElse(null) as? MethodCallExpr
+                    val accessorCall = parseCall?.parentNode?.orElse(null) as? MethodCallExpr
+                    val allowTagFalse = oce.arguments.size == 2 && (oce.arguments[1] as? BooleanLiteralExpr)?.value == false
+                    val newAccessor = if (
+                        allowTagFalse &&
+                        oce.anonymousClassBody.isEmpty &&
+                        parseCall != null &&
+                        parseCall.scope.orElse(null) === oce &&
+                        parseCall.nameAsString == "parse" &&
+                        parseCall.arguments.size == 1 &&
+                        accessorCall != null &&
+                        accessorCall.scope.orElse(null) === parseCall &&
+                        accessorCall.arguments.isEmpty()
+                    ) {
+                        bapAccessors[accessorCall.nameAsString]
+                    } else {
+                        null
+                    }
+                    if (newAccessor != null && accessorCall != null && parseCall != null) {
+                        val before = accessorCall.toString()
+                        val bapScope = typeScopeExpr(accessorCall, "net.minecraft.command.argument.BlockArgumentParser", oce.type.scope.isPresent)
+                        val regScope = typeScopeExpr(accessorCall, "net.minecraft.util.registry.Registry", false)
+                        val regBlockExpr = FieldAccessExpr(regScope, "BLOCK")
+                        val blockCall = MethodCallExpr(
+                            bapScope,
+                            "block",
+                            NodeList(regBlockExpr, oce.arguments[0].clone(), parseCall.arguments[0].clone()),
+                        )
+                        val replacement = MethodCallExpr(blockCall, newAccessor)
+                        accessorCall.replace(replacement)
+                        mark(
+                            "fabric.1182.command.block-argument-parser",
+                            line,
+                            "Migrate new BlockArgumentParser(reader, false).parse(allowNbt).${accessorCall.nameAsString}() to BlockArgumentParser.block(Registry.BLOCK, reader, allowNbt).$newAccessor()",
+                            before,
+                            replacement.toString(),
+                        )
+                    } else {
+                        addUniqueRefusal(
+                            "fabric.1182.command.block-argument-parser",
+                            line,
+                            "[NON_LOSSLESS_FEATURE] 1.18.2 BlockArgumentParser constructor/instance API '$oce' was replaced by static BlockArgumentParser.block/blockOrTag in 1.19.2."
+                        )
+                    }
+                }
+            }
+
+            // -----------------------------------------------------------------
             // 5. Chat & Messaging APIs (sendSystemMessage, sendMessage with MessageType, ClientPlayerEntity.sendChatMessage, ChatHud)
             // -----------------------------------------------------------------
             var migratedMessageType = false
@@ -549,7 +670,7 @@ internal class Fabric1182TypedApiPass(
                     resolver.isSubtypeOf(scType, "net.minecraft.entity.Entity", sdkIdx)
                 ) {
                     val uuidArg = mc.arguments[1]
-                    if (!resolver.isPureExpression(uuidArg)) {
+                    if (!resolver.isPureUuidExpression(uuidArg, sdkIdx)) {
                         addUniqueRefusal(
                             "fabric.1182.chat.send-system-message",
                             line,
@@ -564,6 +685,51 @@ internal class Fabric1182TypedApiPass(
                         "fabric.1182.chat.send-system-message",
                         line,
                         "Migrate Entity#sendSystemMessage(Text, UUID) to Entity#sendMessage(Text)",
+                        before,
+                        mc.toString(),
+                    )
+                    continue
+                }
+
+                // PlayerManager#broadcast(Text, [Function,] MessageType, UUID) -> broadcast(Text, [Function,] boolean overlay)
+                if (mc.nameAsString == "broadcast" && (mc.arguments.size == 3 || mc.arguments.size == 4) &&
+                    resolver.isSubtypeOf(scType, "net.minecraft.server.PlayerManager", sdkIdx)
+                ) {
+                    val typeIdx = mc.arguments.size - 2
+                    val uuidIdx = mc.arguments.size - 1
+                    val typeArg = mc.arguments[typeIdx]
+                    val uuidArg = mc.arguments[uuidIdx]
+                    val msgTypeConst = (typeArg as? FieldAccessExpr)?.let { fa ->
+                        val s = resolver.resolveStaticTypeExpr(fa.scope)?.replace('$', '.')
+                        if (s == "net.minecraft.network.MessageType") fa.nameAsString else null
+                    }
+                    if (msgTypeConst !in setOf("GAME_INFO", "SYSTEM", "CHAT")) {
+                        addUniqueRefusal(
+                            "fabric.1182.chat.player-manager-broadcast",
+                            line,
+                            "[NON_LOSSLESS_FEATURE] PlayerManager#broadcast with dynamic MessageType '$typeArg' requires verified 1.19.2 overlay/chat mapping."
+                        )
+                        continue
+                    }
+                    if (!resolver.isPureUuidExpression(uuidArg, sdkIdx)) {
+                        addUniqueRefusal(
+                            "fabric.1182.chat.player-manager-broadcast",
+                            line,
+                            "[EVALUATION_ORDER_UNSAFE] Cannot drop non-pure UUID expression '$uuidArg' in PlayerManager#broadcast."
+                        )
+                        continue
+                    }
+                    val overlayBool = if (msgTypeConst == "GAME_INFO") "true" else "false"
+                    val before = mc.toString()
+                    val newArgs = NodeList<Expression>()
+                    for (i in 0 until typeIdx) newArgs.add(mc.arguments[i].clone())
+                    newArgs.add(StaticJavaParser.parseExpression(overlayBool))
+                    mc.setArguments(newArgs)
+                    migratedMessageType = true
+                    mark(
+                        "fabric.1182.chat.player-manager-broadcast",
+                        line,
+                        "Migrate PlayerManager#broadcast(..., MessageType.$msgTypeConst, UUID) to broadcast(..., $overlayBool)",
                         before,
                         mc.toString(),
                     )
@@ -588,7 +754,7 @@ internal class Fabric1182TypedApiPass(
                         )
                         continue
                     }
-                    if (!resolver.isPureExpression(uuidArg)) {
+                    if (!resolver.isPureUuidExpression(uuidArg, sdkIdx)) {
                         addUniqueRefusal(
                             "fabric.1182.chat.send-system-message",
                             line,
@@ -910,6 +1076,34 @@ internal class Fabric1182TypedApiPass(
                     }
                 }
 
+                // StringIdentifiable.createCodec(valuesSupplier, lookupFn) -> StringIdentifiable.createCodec(valuesSupplier)
+                if (mc.nameAsString == "createCodec" && mc.arguments.size == 2 && sc != null) {
+                    val staticOwner = resolver.resolveStaticTypeExpr(sc)?.replace('$', '.')
+                    if (staticOwner == "net.minecraft.util.StringIdentifiable" &&
+                        (targetIdx == null || targetIdx.findMethodsByArity("net.minecraft.util.StringIdentifiable", "createCodec", 1).isNotEmpty())
+                    ) {
+                        val lookupArg = mc.arguments[1]
+                        if (!resolver.isPureFunctionRef(lookupArg)) {
+                            addUniqueRefusal(
+                                "fabric.1182.codec.string-identifiable",
+                                line,
+                                "[EVALUATION_ORDER_UNSAFE] Cannot drop non-pure lookup expression '$lookupArg' in StringIdentifiable.createCodec(values, lookup)."
+                            )
+                        } else {
+                            val before = mc.toString()
+                            mc.setArguments(NodeList(mc.arguments[0].clone()))
+                            mark(
+                                "fabric.1182.codec.string-identifiable",
+                                line,
+                                "Migrate 2-arg StringIdentifiable.createCodec(values, lookup) to 1-arg createCodec(values)",
+                                before,
+                                mc.toString(),
+                            )
+                        }
+                        continue
+                    }
+                }
+
                 // LivingEntity#getXpToDrop(player) -> getXpToDrop()
                 if (mc.nameAsString == "getXpToDrop" && mc.arguments.size == 1) {
                     val scType = sc?.let { resolver.resolveExprType(it, sdkIdx)?.replace('$', '.') }
@@ -933,6 +1127,43 @@ internal class Fabric1182TypedApiPass(
                     }
                 }
 
+                // GameOptions 0-arg getter returning SimpleOption<T> in 1.19.2 -> append .getValue()
+                if (mc.arguments.isEmpty() && sc != null) {
+                    val scType = resolver.resolveExprType(sc, sdkIdx)?.replace('$', '.')
+                    if (resolver.isSubtypeOf(scType, "net.minecraft.client.option.GameOptions", sdkIdx)) {
+                        val parentCall = mc.parentNode.orElse(null) as? MethodCallExpr
+                        val alreadyUnwrapped = parentCall != null &&
+                            parentCall.scope.orElse(null) === mc &&
+                            (parentCall.nameAsString == "getValue" || parentCall.nameAsString == "setValue")
+                        if (!alreadyUnwrapped) {
+                            val becameSimpleOption = if (sdkIdx != null && targetIdx != null) {
+                                val srcRet = sdkIdx.findMethodsByArity("net.minecraft.client.option.GameOptions", mc.nameAsString, 0)
+                                    .map { it.returnType }.distinct().singleOrNull()
+                                val dstRet = targetIdx.findMethodsByArity("net.minecraft.client.option.GameOptions", mc.nameAsString, 0)
+                                    .map { it.returnType }.distinct().singleOrNull()
+                                srcRet != null &&
+                                    srcRet != "Lnet/minecraft/client/option/SimpleOption;" &&
+                                    dstRet == "Lnet/minecraft/client/option/SimpleOption;"
+                            } else {
+                                mc.nameAsString in setOf("getViewDistance", "getCloudRenderMode")
+                            }
+                            if (becameSimpleOption) {
+                                val before = mc.toString()
+                                val wrapped = MethodCallExpr(mc.clone(), "getValue")
+                                mc.replace(wrapped)
+                                mark(
+                                    "fabric.1182.options.simple-option-getter",
+                                    line,
+                                    "Unwrap 1.19.2 GameOptions#${mc.nameAsString}() SimpleOption via .getValue()",
+                                    before,
+                                    wrapped.toString(),
+                                )
+                                continue
+                            }
+                        }
+                    }
+                }
+
                 // Exact 1-to-1 method renames
                 for (spec in METHOD_RENAMES) {
                     if (mc.nameAsString != spec.oldName || mc.arguments.size != spec.arity) continue
@@ -950,6 +1181,121 @@ internal class Fabric1182TypedApiPass(
                         mc.setName(spec.newName)
                         mark("fabric.1182.api.method-rename", line, "Rename ${spec.ownerFqn.substringAfterLast('.')}#${spec.oldName} to ${spec.newName}", before, mc.toString())
                         break
+                    }
+                }
+            }
+
+            // -----------------------------------------------------------------
+            // 9b. net.minecraft.resource.Resource no longer implements Closeable in 1.19.2
+            // -----------------------------------------------------------------
+            val resourceNonCloseable = targetIdx == null ||
+                (!targetIdx.isSubtype("net.minecraft.resource.Resource", "java.lang.AutoCloseable") &&
+                    !targetIdx.hasMethod("net.minecraft.resource.Resource", "close", "()V"))
+            if (resourceNonCloseable) {
+                for (tryStmt in cu.findAll(TryStmt::class.java).toList().reversed()) {
+                    if (tryStmt.resources.isEmpty()) continue
+                    val isResourceFlags = tryStmt.resources.map { res ->
+                        when (res) {
+                            is VariableDeclarationExpr -> resolver.resolveTypeFqn(res.elementType)?.replace('$', '.') == "net.minecraft.resource.Resource"
+                            is NameExpr -> resolver.resolveExprType(res, sdkIdx)?.replace('$', '.') == "net.minecraft.resource.Resource"
+                            else -> false
+                        }
+                    }
+                    if (isResourceFlags.none { it }) continue
+                    val line = tryStmt.begin.map { it.line }.orElse(1)
+                    val prefixCount = isResourceFlags.takeWhile { it }.size
+                    if (isResourceFlags.drop(prefixCount).any { it }) {
+                        addUniqueRefusal(
+                            "fabric.1182.resource.non-closeable",
+                            line,
+                            "[EVALUATION_ORDER_UNSAFE] Resource entry in try-with-resources follows another closeable resource; hoisting would alter initialization/close order."
+                        )
+                        continue
+                    }
+                    val leadingResources = tryStmt.resources.take(prefixCount)
+                    val remResources = tryStmt.resources.drop(prefixCount)
+                    val resVarNames = linkedSetOf<String>()
+                    val hoistedStmts = mutableListOf<Statement>()
+                    for (res in leadingResources) {
+                        when (res) {
+                            is VariableDeclarationExpr -> {
+                                res.variables.forEach { resVarNames.add(it.nameAsString) }
+                                hoistedStmts.add(ExpressionStmt(res.clone()))
+                            }
+                            is NameExpr -> resVarNames.add(res.nameAsString)
+                        }
+                    }
+                    val hasUnclosedStreamInBody = tryStmt.tryBlock.findAll(MethodCallExpr::class.java).any { mc ->
+                        if (mc.nameAsString != "getInputStream" && mc.nameAsString != "getReader") return@any false
+                        val sc = mc.scope.orElse(null) as? NameExpr ?: return@any false
+                        if (sc.nameAsString !in resVarNames) return@any false
+                        if (resolver.isVariableShadowedBetween(tryStmt, mc, sc.nameAsString)) return@any false
+                        val inNestedTryResource = mc.findAncestor(TryStmt::class.java)
+                            .map { t -> t !== tryStmt && t.resources.any { r -> r === mc || mc.isDescendantOf(r) } }
+                            .orElse(false)
+                        !inNestedTryResource
+                    }
+                    if (hasUnclosedStreamInBody) {
+                        addUniqueRefusal(
+                            "fabric.1182.resource.non-closeable",
+                            line,
+                            "[NON_LOSSLESS_FEATURE] Resource#getInputStream()/getReader() inside try body relied on 1.18.2 Resource#close(); wrap the opened stream in try-with-resources explicitly in 1.19.2."
+                        )
+                        continue
+                    }
+                    val before = tryStmt.toString()
+                    val bodyClone = tryStmt.tryBlock.clone()
+                    for (es in bodyClone.findAll(ExpressionStmt::class.java).toList()) {
+                        val mc = es.expression as? MethodCallExpr ?: continue
+                        if (mc.nameAsString != "close" || mc.arguments.isNotEmpty()) continue
+                        val sc = mc.scope.orElse(null) as? NameExpr ?: continue
+                        if (sc.nameAsString in resVarNames) {
+                            es.remove()
+                        }
+                    }
+                    val outerStmts = NodeList<Statement>()
+                    hoistedStmts.forEach { outerStmts.add(it) }
+                    if (remResources.isNotEmpty()) {
+                        val innerTry = TryStmt()
+                        innerTry.setResources(NodeList(remResources.map { it.clone() }))
+                        innerTry.setTryBlock(bodyClone)
+                        outerStmts.add(innerTry)
+                    } else {
+                        bodyClone.statements.forEach { outerStmts.add(it.clone()) }
+                    }
+                    val hasCatchOrFinally = tryStmt.catchClauses.isNotEmpty() || tryStmt.finallyBlock.isPresent
+                    if (hasCatchOrFinally) {
+                        tryStmt.setResources(NodeList())
+                        tryStmt.setTryBlock(BlockStmt(outerStmts))
+                        mark(
+                            "fabric.1182.resource.non-closeable",
+                            line,
+                            "Hoist non-Closeable 1.19.2 Resource out of try-with-resources while preserving catch/finally",
+                            before,
+                            tryStmt.toString(),
+                        )
+                    } else {
+                        val replacement = BlockStmt(outerStmts)
+                        tryStmt.replace(replacement)
+                        mark(
+                            "fabric.1182.resource.non-closeable",
+                            line,
+                            "Hoist non-Closeable 1.19.2 Resource out of try-with-resources",
+                            before,
+                            replacement.toString(),
+                        )
+                    }
+                }
+                for (mc in cu.findAll(MethodCallExpr::class.java)) {
+                    if (mc.nameAsString != "close" || mc.arguments.isNotEmpty()) continue
+                    val sc = mc.scope.orElse(null) ?: continue
+                    val scType = resolver.resolveExprType(sc, sdkIdx)?.replace('$', '.')
+                    if (scType == "net.minecraft.resource.Resource") {
+                        addUniqueRefusal(
+                            "fabric.1182.resource.non-closeable",
+                            mc.begin.map { it.line }.orElse(1),
+                            "[NON_LOSSLESS_FEATURE] net.minecraft.resource.Resource#close() was removed in 1.19.2; close the opened InputStream/BufferedReader directly."
+                        )
                     }
                 }
             }
