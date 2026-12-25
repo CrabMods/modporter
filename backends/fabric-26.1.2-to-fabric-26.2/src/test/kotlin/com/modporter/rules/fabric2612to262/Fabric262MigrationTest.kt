@@ -956,6 +956,283 @@ class Fabric262MigrationTest {
     }
 
     @Test
+    fun `migrates Minecraft options hideGui reads to gui hud isHidden while refusing writes and detached Options reads and leaving shadowed classes untouched`() {
+        val projOk = tempDir.resolve("options-hide-gui-ok")
+        writeProject(
+            projOk,
+            javaFiles = mapOf(
+                "com/synth/demo/HudHelper.java" to """
+                    package com.synth.demo;
+
+                    import net.minecraft.client.Minecraft;
+
+                    public class HudHelper {
+                        public boolean hidden(Minecraft mc) {
+                            return mc.options.hideGui || Minecraft.getInstance().options.hideGui;
+                        }
+                    }
+                """.trimIndent() + "\n",
+                "com/synth/demo/Options.java" to """
+                    package com.synth.demo;
+                    public class Options {
+                        public boolean hideGui;
+                    }
+                """.trimIndent() + "\n",
+                "com/synth/demo/ShadowOptionsUser.java" to """
+                    package com.synth.demo;
+                    public class ShadowOptionsUser {
+                        public boolean check(Options opts) {
+                            opts.hideGui = false;
+                            return opts.hideGui;
+                        }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val ctx = Fabric262SdkContext(null)
+        val resOk = Fabric262ApiPass(ctx).apply(projOk)
+        assertEquals(0, resOk.refusals.size, "Unexpected refusals: ${resOk.refusals}")
+        val outHud = projOk.resolve("src/main/java/com/synth/demo/HudHelper.java").readText()
+        assertTrue(outHud.contains("mc.gui.hud.isHidden()"))
+        assertTrue(outHud.contains("Minecraft.getInstance().gui.hud.isHidden()"))
+        val outShadow = projOk.resolve("src/main/java/com/synth/demo/ShadowOptionsUser.java").readText()
+        assertTrue(outShadow.contains("opts.hideGui = false;"))
+        assertTrue(outShadow.contains("return opts.hideGui;"))
+
+        val projBad = tempDir.resolve("options-hide-gui-bad")
+        writeProject(
+            projBad,
+            javaFiles = mapOf(
+                "com/synth/demo/BadHideGui.java" to """
+                    package com.synth.demo;
+
+                    import net.minecraft.client.Minecraft;
+                    import net.minecraft.client.Options;
+
+                    public class BadHideGui {
+                        public boolean bad(Minecraft mc, Options opts) {
+                            mc.options.hideGui = true;
+                            return opts.hideGui;
+                        }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val resBad = Fabric262ApiPass(ctx).apply(projBad)
+        assertEquals(2, resBad.refusals.size, "Expected 2 refusals (write + detached read), got: ${resBad.refusals}")
+        assertTrue(resBad.refusals.all { it.ruleId == Fabric262ApiPass.RULE_OPTIONS_HIDE_GUI && it.reason.contains("[NON_LOSSLESS_FEATURE]") })
+    }
+
+    @Test
+    fun `migrates Mixin target method and At INVOKE names when method-renames table and paired SDK bytecode prove 1-to-1 rename`() {
+        val sdkDir = tempDir.resolve("sdk-mixin-method-rename")
+        Files.createDirectories(sdkDir)
+        val srcJar = sdkDir.resolve("src-26.1.2.jar")
+        val dstJar = sdkDir.resolve("dst-26.2.jar")
+
+        JarOutputStream(Files.newOutputStream(srcJar)).use { jos ->
+            jos.putNextEntry(JarEntry("net/minecraft/client/renderer/GameRenderer.class"))
+            jos.write(
+                minimalClassBytes(
+                    "net/minecraft/client/renderer/GameRenderer",
+                    emptyList(),
+                    listOf("getNightVisionScale", "renderLevel"),
+                    mapOf(
+                        "getNightVisionScale" to "(Ljava/lang/Object;F)F",
+                        "renderLevel" to "()V",
+                    ),
+                    mapOf(
+                        "renderLevel" to listOf(
+                            Triple("net/minecraft/client/renderer/GameRenderer", "getMainCamera", "()Ljava/lang/Object;"),
+                        )
+                    ),
+                )
+            )
+            jos.closeEntry()
+        }
+        JarOutputStream(Files.newOutputStream(dstJar)).use { jos ->
+            jos.putNextEntry(JarEntry("net/minecraft/client/renderer/GameRenderer.class"))
+            jos.write(
+                minimalClassBytes(
+                    "net/minecraft/client/renderer/GameRenderer",
+                    emptyList(),
+                    listOf("nightVisionScale", "renderLevel"),
+                    mapOf(
+                        "nightVisionScale" to "(Ljava/lang/Object;F)F",
+                        "renderLevel" to "()V",
+                    ),
+                    mapOf(
+                        "renderLevel" to listOf(
+                            Triple("net/minecraft/client/renderer/GameRenderer", "mainCamera", "()Ljava/lang/Object;"),
+                        )
+                    ),
+                )
+            )
+            jos.closeEntry()
+        }
+
+        val proj = tempDir.resolve("mixin-method-rename-ok")
+        writeProject(
+            proj,
+            javaFiles = mapOf(
+                "com/synth/demo/mixin/GameRendererMixin.java" to """
+                    package com.synth.demo.mixin;
+
+                    import net.minecraft.client.renderer.GameRenderer;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.Redirect;
+
+                    @Mixin(GameRenderer.class)
+                    public class GameRendererMixin {
+                        @Inject(method = "getNightVisionScale", at = @At("HEAD"))
+                        private void onNightVision() {}
+
+                        @Redirect(method = "renderLevel", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/GameRenderer;getMainCamera()Ljava/lang/Object;"))
+                        private Object onCam(GameRenderer self) { return null; }
+                    }
+                """.trimIndent() + "\n"
+            ),
+        )
+        val ctx = Fabric262SdkContext(sourceJarOverride = srcJar, targetJarOverride = dstJar)
+        val res = Fabric262ApiPass(ctx).apply(proj)
+        assertEquals(0, res.refusals.size, "Unexpected refusals: ${res.refusals}")
+        val out = proj.resolve("src/main/java/com/synth/demo/mixin/GameRendererMixin.java").readText()
+        assertTrue(out.contains("""method = "nightVisionScale""""))
+        assertTrue(out.contains("Lnet/minecraft/client/renderer/GameRenderer;mainCamera()Ljava/lang/Object;"))
+    }
+
+    @Test
+    fun `resolves inherited Screen minecraft field on subclasses while honoring local field shadowing`() {
+        val proj = tempDir.resolve("screen-inherited-mc")
+        writeProject(
+            proj,
+            javaFiles = mapOf(
+                "com/synth/demo/MyScreen.java" to """
+                    package com.synth.demo;
+
+                    import net.minecraft.client.gui.screens.Screen;
+
+                    public class MyScreen extends Screen {
+                        public void closeAndOpen() {
+                            minecraft.setScreen(null);
+                            boolean h = minecraft.options.hideGui;
+                        }
+                    }
+                """.trimIndent() + "\n",
+                "com/synth/demo/ShadowedScreen.java" to """
+                    package com.synth.demo;
+
+                    import net.minecraft.client.gui.screens.Screen;
+
+                    public class ShadowedScreen extends Screen {
+                        static class FakeMc { void setScreen(Object o) {} }
+                        private FakeMc minecraft;
+                        public void run() {
+                            minecraft.setScreen(null);
+                        }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val res = Fabric262ApiPass(Fabric262SdkContext(null)).apply(proj)
+        assertEquals(0, res.refusals.size, "Unexpected refusals: ${res.refusals}")
+        val outMine = proj.resolve("src/main/java/com/synth/demo/MyScreen.java").readText()
+        assertTrue(outMine.contains("minecraft.gui.setScreen(null);"))
+        assertTrue(outMine.contains("minecraft.gui.hud.isHidden();"))
+        val outShadow = proj.resolve("src/main/java/com/synth/demo/ShadowedScreen.java").readText()
+        assertTrue(outShadow.contains("minecraft.setScreen(null);"))
+        assertFalse(outShadow.contains("minecraft.gui.setScreen"))
+    }
+
+    @Test
+    fun `migrates BlockPos getCenter and getBottomCenter to Vec3 atCenterOf and atBottomCenterOf while ignoring unrelated types`() {
+        val proj = tempDir.resolve("blockpos-center")
+        writeProject(
+            proj,
+            javaFiles = mapOf(
+                "com/synth/demo/PosHelper.java" to """
+                    package com.synth.demo;
+
+                    import net.minecraft.core.BlockPos;
+
+                    public class PosHelper {
+                        public Object demo(BlockPos pos, BlockPos.MutableBlockPos mut) {
+                            Object a = pos.getCenter();
+                            Object b = mut.getBottomCenter();
+                            return a != null ? a : b;
+                        }
+                    }
+                """.trimIndent() + "\n",
+                "com/synth/demo/UnrelatedBox.java" to """
+                    package com.synth.demo;
+                    public class UnrelatedBox {
+                        public Object getCenter() { return this; }
+                        public Object use(UnrelatedBox b) { return b.getCenter(); }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val res = Fabric262ApiPass(Fabric262SdkContext(null)).apply(proj)
+        assertEquals(0, res.refusals.size, "Unexpected refusals: ${res.refusals}")
+        val outPos = proj.resolve("src/main/java/com/synth/demo/PosHelper.java").readText()
+        assertTrue(outPos.contains("import net.minecraft.world.phys.Vec3;"))
+        assertTrue(outPos.contains("Vec3.atCenterOf(pos)"))
+        assertTrue(outPos.contains("Vec3.atBottomCenterOf(mut)"))
+        val outBox = proj.resolve("src/main/java/com/synth/demo/UnrelatedBox.java").readText()
+        assertTrue(outBox.contains("b.getCenter()"))
+        assertFalse(outBox.contains("Vec3.atCenterOf"))
+    }
+
+    @Test
+    fun `refuses redesigned StructureProcessorType generic and StructureProcessor getType explicitly`() {
+        val proj = tempDir.resolve("spt-refusal")
+        writeProject(
+            proj,
+            javaFiles = mapOf(
+                "com/synth/demo/MyProcessor.java" to """
+                    package com.synth.demo;
+
+                    import net.minecraft.world.level.levelgen.structure.templatesystem.StructureProcessor;
+                    import net.minecraft.world.level.levelgen.structure.templatesystem.StructureProcessorType;
+
+                    public class MyProcessor extends StructureProcessor {
+                        public static final StructureProcessorType<MyProcessor> TYPE = StructureProcessorType.register("demo", null);
+                        @Override
+                        protected StructureProcessorType<?> getType() { return TYPE; }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val res = Fabric262ApiPass(Fabric262SdkContext(null)).apply(proj)
+        assertTrue(res.refusals.any { it.reason.contains("[NON_LOSSLESS_FEATURE]") && it.reason.contains("StructureProcessorType") })
+        assertTrue(res.refusals.any { it.reason.contains("[NON_LOSSLESS_FEATURE]") && it.reason.contains("StructureProcessor.getType()") })
+    }
+
+    @Test
+    fun `migrates bounded 26_1 minecraft SemVer ranges in fabric_mod_json while preserving open-ended ranges`() {
+        val projBounded = tempDir.resolve("bounded-range")
+        writeProject(projBounded, mcRange = ">=26.1.2 <26.2")
+        val ctx = Fabric262SdkContext(null)
+        assertEquals(0, Fabric262GradleAndResourcePass(ctx).apply(projBounded).errorCount)
+        val fmjBounded = projBounded.resolve("src/main/resources/fabric.mod.json").readText()
+        assertTrue(fmjBounded.contains(""""minecraft": ">=26.2 <26.3""""))
+
+        val projBounded2 = tempDir.resolve("bounded-range-261")
+        writeProject(projBounded2, mcRange = ">=26.1 <26.2")
+        assertEquals(0, Fabric262GradleAndResourcePass(ctx).apply(projBounded2).errorCount)
+        val fmjBounded2 = projBounded2.resolve("src/main/resources/fabric.mod.json").readText()
+        assertTrue(fmjBounded2.contains(""""minecraft": ">=26.2 <26.3""""))
+
+        val projOpen = tempDir.resolve("open-range")
+        writeProject(projOpen, mcRange = ">=26.1.2")
+        assertEquals(0, Fabric262GradleAndResourcePass(ctx).apply(projOpen).errorCount)
+        val fmjOpen = projOpen.resolve("src/main/resources/fabric.mod.json").readText()
+        assertTrue(fmjOpen.contains(""""minecraft":">=26.1.2"""") || fmjOpen.contains(""""minecraft": ">=26.1.2""""))
+    }
+
+    @Test
     fun `refuses unparseable Java source cleanly`() {
         val proj = tempDir.resolve("broken-java")
         writeProject(

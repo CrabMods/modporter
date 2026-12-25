@@ -71,6 +71,8 @@ internal class Fabric262ApiPass(
         RULE_I18N_EXISTS,
         RULE_CHAT_FORMATTING_HELPERS,
         RULE_MEMBER_DELEGATIONS,
+        RULE_OPTIONS_HIDE_GUI,
+        RULE_BLOCKPOS_CENTER,
         RULE_MIXIN_GUI_TO_HUD,
         RULE_MIXIN_INJECT_APPENDED_PARAMS,
         RULE_MIXIN_TARGET_VERIFICATION,
@@ -91,6 +93,8 @@ internal class Fabric262ApiPass(
         const val RULE_I18N_EXISTS = "fabric-26.1.2-to-fabric-26.2.api.i18n-exists"
         const val RULE_CHAT_FORMATTING_HELPERS = "fabric-26.1.2-to-fabric-26.2.api.chat-formatting-helpers"
         const val RULE_MEMBER_DELEGATIONS = "fabric-26.1.2-to-fabric-26.2.api.member-delegations"
+        const val RULE_OPTIONS_HIDE_GUI = "fabric-26.1.2-to-fabric-26.2.api.options-hide-gui"
+        const val RULE_BLOCKPOS_CENTER = "fabric-26.1.2-to-fabric-26.2.api.blockpos-center"
         const val RULE_MIXIN_GUI_TO_HUD = "fabric-26.1.2-to-fabric-26.2.mixin.gui-to-hud"
         const val RULE_MIXIN_INJECT_APPENDED_PARAMS = "fabric-26.1.2-to-fabric-26.2.mixin.inject-appended-params"
         const val RULE_MIXIN_TARGET_VERIFICATION = "fabric-26.1.2-to-fabric-26.2.mixin.target-verification"
@@ -207,6 +211,7 @@ internal class Fabric262ApiPass(
             addAll(collectionRewrites.keys.map { it.first })
             addAll(collectionRewrites.values.map { it.newOwnerFqn })
             add("net.minecraft.client.Minecraft")
+            add("net.minecraft.client.Options")
             add("net.minecraft.client.gui.Gui")
             add("net.minecraft.client.gui.Hud")
             add("net.minecraft.client.renderer.GameRenderer")
@@ -224,6 +229,12 @@ internal class Fabric262ApiPass(
             add("net.minecraft.world.level.storage.WorldData")
             add("net.minecraft.nbt.CompoundTag")
             add("net.minecraft.core.registries.BuiltInRegistries")
+            add("net.minecraft.core.BlockPos")
+            add("net.minecraft.core.BlockPos.MutableBlockPos")
+            add("net.minecraft.core.Vec3i")
+            add("net.minecraft.world.phys.Vec3")
+            add("net.minecraft.world.level.levelgen.structure.templatesystem.StructureProcessor")
+            add("net.minecraft.world.level.levelgen.structure.templatesystem.StructureProcessorType")
             add("net.minecraft.resources.Identifier")
             add("net.minecraft.client.resources.language.I18n")
             add("net.minecraft.locale.Language")
@@ -272,12 +283,15 @@ internal class Fabric262ApiPass(
             if (migrateInjectAppendedParams(file, cu, resolver, classRenames, exec, changes)) {
                 fileModified = true
             }
-            if (verifyAndMigrateMixinTargets(file, cu, resolver, allClassRenames, exec, changes)) {
+            if (verifyAndMigrateMixinTargets(file, cu, resolver, allClassRenames, methodRenames, exec, changes)) {
                 fileModified = true
             }
 
-            // C. Receiver delegations (Minecraft -> gui/hud/gameRenderer, Gui -> hud)
+            // C. Receiver delegations (Minecraft -> gui/hud/gameRenderer, Gui -> hud, mc.options.hideGui -> mc.gui.hud.isHidden())
             if (applyMemberDelegations(file, cu, resolver, delegations, exec, changes)) {
+                fileModified = true
+            }
+            if (applyOptionsHideGui(file, cu, resolver, exec, changes)) {
                 fileModified = true
             }
 
@@ -292,6 +306,9 @@ internal class Fabric262ApiPass(
                 potentiallyOrphanedImports.addAll(helperOrphans)
             }
             if (applyChatFormattingHelpers(file, cu, resolver, exec, changes)) {
+                fileModified = true
+            }
+            if (applyBlockPosCenter(file, cu, resolver, exec, changes)) {
                 fileModified = true
             }
 
@@ -382,6 +399,15 @@ internal class Fabric262ApiPass(
             UNSUPPORTED_FABRIC_TYPES[fqn]?.let { msg ->
                 refuseOnce(RULE_UNSUPPORTED_LOADER_REFUSAL, line, "[UNSUPPORTED_LOADER_API] $msg ($fqn)")
             }
+            if (fqn == "net.minecraft.world.level.levelgen.structure.templatesystem.StructureProcessorType" &&
+                t.typeArguments.isPresent
+            ) {
+                refuseOnce(
+                    RULE_NON_LOSSLESS_REFUSAL,
+                    line,
+                    "[NON_LOSSLESS_FEATURE] StructureProcessorType was stripped of generic parameter <P>, codec(), and register(...) in Minecraft 26.2 structure processor codec redesign."
+                )
+            }
         }
 
         // 3. Static & instance field accesses
@@ -408,6 +434,25 @@ internal class Fabric262ApiPass(
                 val scopeFqn = resolver.resolveExprType(fa.scope)?.replace('$', '.')
                 if (scopeFqn == "net.minecraft.client.Minecraft") {
                     refuseOnce(RULE_NON_LOSSLESS_REFUSAL, line, "[NON_LOSSLESS_FEATURE] Direct write assignment to Minecraft.screen has no lossless field equivalent in 26.2; review Minecraft.gui.setScreen(...).")
+                }
+            }
+            // Options.hideGui was removed in 26.2 (moved to Hud.isHidden() / Hud.toggle()):
+            // reads of <Minecraft>.options.hideGui migrate losslessly; writes and detached Options reads fail closed.
+            if (fa.nameAsString == "hideGui") {
+                val scopeFqn = resolver.resolveExprType(fa.scope)?.replace('$', '.')
+                if (scopeFqn == "net.minecraft.client.Options") {
+                    val optScope = fa.scope as? FieldAccessExpr
+                    val isDirectMinecraftOptionsRead = !isWriteTarget(fa) &&
+                        optScope != null &&
+                        optScope.nameAsString == "options" &&
+                        resolver.resolveExprType(optScope.scope)?.replace('$', '.') == "net.minecraft.client.Minecraft"
+                    if (!isDirectMinecraftOptionsRead) {
+                        refuseOnce(
+                            RULE_OPTIONS_HIDE_GUI,
+                            line,
+                            "[NON_LOSSLESS_FEATURE] Options.hideGui was removed in Minecraft 26.2 (moved to Minecraft.gui.hud.isHidden() / Hud.toggle()); writes and detached Options.hideGui accesses cannot be losslessly migrated."
+                        )
+                    }
                 }
             }
         }
@@ -513,12 +558,32 @@ internal class Fabric262ApiPass(
                         )
                     }
                 }
+                scopeFqn == "net.minecraft.world.level.levelgen.structure.templatesystem.StructureProcessorType" &&
+                    (mName == "register" || mName == "codec") -> {
+                    refuseOnce(
+                        RULE_NON_LOSSLESS_REFUSAL,
+                        line,
+                        "[NON_LOSSLESS_FEATURE] StructureProcessorType.$mName(...) was removed in Minecraft 26.2 structure processor codec redesign."
+                    )
+                }
             }
         }
 
-        // 5. Override of removed Block.updateEntityMovementAfterFallOn & WorldData missing setAllowCommands(boolean)
+        // 5. Override of removed Block.updateEntityMovementAfterFallOn, StructureProcessor.getType, & WorldData missing setAllowCommands(boolean)
         for (td in cu.findAll(TypeDeclaration::class.java)) {
             val tdFqn = resolver.resolveUnqualifiedType(td.nameAsString, td) ?: continue
+            if (resolver.isSubtypeOrEqual(tdFqn, setOf("net.minecraft.world.level.levelgen.structure.templatesystem.StructureProcessor"))) {
+                for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                    if (md.nameAsString == "getType" && md.parameters.isEmpty()) {
+                        val line = md.begin.map { it.line }.orElse(1)
+                        refuseOnce(
+                            RULE_NON_LOSSLESS_REFUSAL,
+                            line,
+                            "[NON_LOSSLESS_FEATURE] Overriding StructureProcessor.getType() is unsupported in Minecraft 26.2 (replaced by StructureProcessor.codec())."
+                        )
+                    }
+                }
+            }
             if (resolver.isSubtypeOrEqual(tdFqn, setOf("net.minecraft.world.level.block.Block"))) {
                 for (md in td.members.filterIsInstance<MethodDeclaration>()) {
                     if (md.nameAsString == "updateEntityMovementAfterFallOn" && md.parameters.size == 2) {
@@ -871,6 +936,7 @@ internal class Fabric262ApiPass(
         cu: CompilationUnit,
         resolver: Fabric262AstResolver,
         allClassRenames: Map<String, String>,
+        methodRenames: Map<Triple<String, String, Int>, String>,
         exec: RuleExecution,
         changes: MutableList<Change>,
     ): Boolean {
@@ -948,14 +1014,57 @@ internal class Fabric262ApiPass(
                         val srcDescs = srcMembers.methodDescriptors[methodName].orEmpty()
                         if (srcDescs.isEmpty()) continue
 
-                        val dstDescs = dstMembers.methodDescriptors[methodName].orEmpty()
+                        var activeMethodName = methodName
+                        var dstDescs = dstMembers.methodDescriptors[methodName].orEmpty()
                         if (dstDescs.isEmpty() && !sdk.hasMethodInTargetHierarchy(dstTarget, methodName)) {
-                            refuseOnce(
-                                annLine,
-                                "method:$methodName",
-                                "[MISSING_TARGET_SDK] Mixin @$annSimple target method '$rawSpec' on $dstTarget no longer exists in Minecraft 26.2 SDK."
+                            val renamedCandidate = findVerifiedRenamedMixinMethod(
+                                rawTarget = rawTarget,
+                                dstTarget = dstTarget,
+                                oldMethodName = methodName,
+                                srcDescs = srcDescs,
+                                explicitDesc = explicitDesc,
+                                dstMembers = dstMembers,
+                                allClassRenames = allClassRenames,
+                                methodRenames = methodRenames,
                             )
-                            continue
+                            if (renamedCandidate != null && litExpr != null) {
+                                val (newMethodName, newExplicitDesc) = renamedCandidate
+                                val before = litExpr.value
+                                val prefixOwner = if (';' in rawSpec.substringBefore('(')) {
+                                    rawSpec.substringBefore('(').substringBeforeLast(';') + ";"
+                                } else {
+                                    ""
+                                }
+                                val updated = if (newExplicitDesc != null) {
+                                    "$prefixOwner$newMethodName$newExplicitDesc"
+                                } else {
+                                    "$prefixOwner$newMethodName"
+                                }
+                                val match = exec.match(RULE_MIXIN_TARGET_VERIFICATION, file, annLine)
+                                litExpr.setString(updated)
+                                changes.add(
+                                    Change(
+                                        file,
+                                        annLine,
+                                        "Rename Mixin @$annSimple target method $dstTarget.$methodName -> $newMethodName verified in 26.2 SDK",
+                                        before,
+                                        updated,
+                                        Confidence.HIGH,
+                                        RULE_MIXIN_TARGET_VERIFICATION,
+                                    )
+                                )
+                                match.accept()
+                                changed = true
+                                activeMethodName = newMethodName
+                                dstDescs = dstMembers.methodDescriptors[newMethodName].orEmpty()
+                            } else {
+                                refuseOnce(
+                                    annLine,
+                                    "method:$methodName",
+                                    "[MISSING_TARGET_SDK] Mixin @$annSimple target method '$rawSpec' on $dstTarget no longer exists in Minecraft 26.2 SDK."
+                                )
+                                continue
+                            }
                         }
 
                         var activeDstDesc: String? = explicitDesc
@@ -964,14 +1073,14 @@ internal class Fabric262ApiPass(
                             if (explicitDesc !in dstDescs) {
                                 if (mappedDesc != explicitDesc && mappedDesc in dstDescs && litExpr != null) {
                                     val before = litExpr.value
-                                    val updated = "${rawSpec.substringBefore('(')}$mappedDesc"
+                                    val updated = "${litExpr.value.substringBefore('(')}$mappedDesc"
                                     val match = exec.match(RULE_MIXIN_TARGET_VERIFICATION, file, annLine)
                                     litExpr.setString(updated)
                                     changes.add(
                                         Change(
                                             file,
                                             annLine,
-                                            "Update Mixin @$annSimple explicit descriptor for $dstTarget.$methodName matching 26.2 SDK",
+                                            "Update Mixin @$annSimple explicit descriptor for $dstTarget.$activeMethodName matching 26.2 SDK",
                                             before,
                                             updated,
                                             Confidence.HIGH,
@@ -1002,9 +1111,9 @@ internal class Fabric262ApiPass(
                             srcDescs.map { "$methodName$it" }
                         }
                         val dstKeys = if (activeDstDesc != null) {
-                            listOf("$methodName$activeDstDesc")
+                            listOf("$activeMethodName$activeDstDesc")
                         } else {
-                            dstDescs.map { "$methodName$it" }
+                            dstDescs.map { "$activeMethodName$it" }
                         }
                         if (srcKeys.isEmpty() || dstKeys.isEmpty()) continue
                         if (!srcKeys.all { it in srcMembers.methodInvokes } || !dstKeys.all { it in dstMembers.methodInvokes }) continue
@@ -1035,20 +1144,25 @@ internal class Fabric262ApiPass(
                             if (matchesBytecodeTarget(dstRefs, owner, member, desc, isField)) continue
 
                             val mappedOwner = remapInternalOwner(owner, allClassRenames, dstTarget)
+                            val mappedMember = if (!isField) {
+                                remapMethodName(owner, member, desc, methodRenames)
+                            } else {
+                                member
+                            }
                             val mappedDesc = desc?.let { remapJvmDescriptor(it, allClassRenames) }
                             val atLine = atAnn.begin.map { it.line }.orElse(annLine)
 
-                            if ((mappedOwner != owner || mappedDesc != desc) &&
-                                matchesBytecodeTarget(dstRefs, mappedOwner, member, mappedDesc, isField)
+                            if ((mappedOwner != owner || mappedMember != member || mappedDesc != desc) &&
+                                matchesBytecodeTarget(dstRefs, mappedOwner, mappedMember, mappedDesc, isField)
                             ) {
-                                val updatedTarget = buildMixinAtTarget(mappedOwner, member, mappedDesc, isField)
+                                val updatedTarget = buildMixinAtTarget(mappedOwner, mappedMember, mappedDesc, isField)
                                 val match = exec.match(RULE_MIXIN_TARGET_VERIFICATION, file, atLine)
                                 targetLit.setString(updatedTarget)
                                 changes.add(
                                     Change(
                                         file,
                                         atLine,
-                                        "Update @At($atValue) target matching renamed 26.2 SDK class/descriptor",
+                                        "Update @At($atValue) target matching renamed 26.2 SDK class/method/descriptor",
                                         rawAtTarget,
                                         updatedTarget,
                                         Confidence.HIGH,
@@ -1061,7 +1175,7 @@ internal class Fabric262ApiPass(
                                 refuseOnce(
                                     atLine,
                                     "at:$atValue:$rawAtTarget",
-                                    "[MISSING_TARGET_SDK] Mixin @$annSimple target $dstTarget.$methodName no longer contains @At(value=\"$atValue\", target=\"$rawAtTarget\") in Minecraft 26.2 SDK bytecode."
+                                    "[MISSING_TARGET_SDK] Mixin @$annSimple target $dstTarget.$activeMethodName no longer contains @At(value=\"$atValue\", target=\"$rawAtTarget\") in Minecraft 26.2 SDK bytecode."
                                 )
                             }
                         }
@@ -1151,6 +1265,59 @@ internal class Fabric262ApiPass(
         val dotFqn = ownerInternal.replace('/', '.').replace('$', '.')
         val renamed = allClassRenames[dotFqn] ?: return ownerInternal
         return toJvmInternalName(renamed)
+    }
+
+    private fun findVerifiedRenamedMixinMethod(
+        rawTarget: String,
+        dstTarget: String,
+        oldMethodName: String,
+        srcDescs: List<String>,
+        explicitDesc: String?,
+        dstMembers: Fabric262SdkContext.ClassMembers,
+        allClassRenames: Map<String, String>,
+        methodRenames: Map<Triple<String, String, Int>, String>,
+    ): Pair<String, String?>? {
+        val relevantSrcDescs = if (explicitDesc != null) {
+            if (explicitDesc in srcDescs) listOf(explicitDesc) else return null
+        } else {
+            srcDescs
+        }
+        val mappedNames = linkedSetOf<String>()
+        for (sd in relevantSrcDescs) {
+            val arity = Fabric262SdkContext.parseMethodDescriptor(sd)?.paramTypes?.size ?: return null
+            val renamed = methodRenames[Triple(rawTarget, oldMethodName, arity)]
+                ?: methodRenames[Triple(dstTarget, oldMethodName, arity)]
+                ?: return null
+            mappedNames.add(renamed)
+        }
+        if (mappedNames.size != 1) return null
+        val newName = mappedNames.single()
+        val dstDescs = dstMembers.methodDescriptors[newName].orEmpty()
+        if (dstDescs.isEmpty()) return null
+        for (sd in relevantSrcDescs) {
+            val expectedDstDesc = remapJvmDescriptor(sd, allClassRenames)
+            if (expectedDstDesc !in dstDescs) return null
+        }
+        val newExplicit = explicitDesc?.let { remapJvmDescriptor(it, allClassRenames) }
+        return newName to newExplicit
+    }
+
+    private fun remapMethodName(
+        ownerInternal: String,
+        memberName: String,
+        desc: String?,
+        methodRenames: Map<Triple<String, String, Int>, String>,
+    ): String {
+        val ownerDot = ownerInternal.replace('/', '.').replace('$', '.')
+        if (desc != null) {
+            val arity = Fabric262SdkContext.parseMethodDescriptor(desc)?.paramTypes?.size ?: return memberName
+            return methodRenames[Triple(ownerDot, memberName, arity)] ?: memberName
+        }
+        val matches = methodRenames.entries
+            .filter { (k, _) -> k.first == ownerDot && k.second == memberName }
+            .map { it.value }
+            .toSet()
+        return if (matches.size == 1) matches.single() else memberName
     }
 
     private fun remapJvmDescriptor(desc: String, allClassRenames: Map<String, String>): String {
@@ -1297,6 +1464,46 @@ internal class Fabric262ApiPass(
             changed = true
         }
 
+        return changed
+    }
+
+    private fun applyOptionsHideGui(
+        file: Path,
+        cu: CompilationUnit,
+        resolver: Fabric262AstResolver,
+        exec: RuleExecution,
+        changes: MutableList<Change>,
+    ): Boolean {
+        var changed = false
+        for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+            if (fa.nameAsString != "hideGui" || isWriteTarget(fa)) continue
+            val optScope = fa.scope as? FieldAccessExpr ?: continue
+            if (optScope.nameAsString != "options") continue
+            val mcFqn = resolver.resolveExprType(optScope.scope)?.replace('$', '.') ?: continue
+            if (mcFqn != "net.minecraft.client.Minecraft") continue
+
+            val line = fa.begin.map { it.line }.orElse(1)
+            val before = fa.toString()
+            val match = exec.match(RULE_OPTIONS_HIDE_GUI, file, line)
+            val replacement = MethodCallExpr(
+                FieldAccessExpr(FieldAccessExpr(optScope.scope.clone(), "gui"), "hud"),
+                "isHidden",
+            )
+            fa.replace(replacement)
+            changes.add(
+                Change(
+                    file,
+                    line,
+                    "Migrate Minecraft.options.hideGui read to Minecraft.gui.hud.isHidden()",
+                    before,
+                    replacement.toString(),
+                    Confidence.HIGH,
+                    RULE_OPTIONS_HIDE_GUI,
+                )
+            )
+            match.accept()
+            changed = true
+        }
         return changed
     }
 
@@ -1617,6 +1824,58 @@ internal class Fabric262ApiPass(
                     changed = true
                 }
             }
+        }
+        return changed
+    }
+
+    private fun applyBlockPosCenter(
+        file: Path,
+        cu: CompilationUnit,
+        resolver: Fabric262AstResolver,
+        exec: RuleExecution,
+        changes: MutableList<Change>,
+    ): Boolean {
+        var changed = false
+        for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+            if (mc.arguments.isNotEmpty()) continue
+            val staticVec3Method = when (mc.nameAsString) {
+                "getCenter" -> "atCenterOf"
+                "getBottomCenter" -> "atBottomCenterOf"
+                else -> continue
+            }
+            val scopeExpr = mc.scope.orElse(null)
+            val argExpr: Expression
+            if (scopeExpr != null) {
+                val receiverFqn = resolver.resolveExprType(scopeExpr)?.replace('$', '.') ?: continue
+                if (!resolver.isSubtypeOrEqual(receiverFqn, setOf("net.minecraft.core.BlockPos"))) continue
+                argExpr = scopeExpr.clone()
+            } else {
+                val encl = resolver.findEnclosingTypeAndFqn(mc) ?: continue
+                val shadowedLocally = encl.first.members.filterIsInstance<MethodDeclaration>()
+                    .any { it.nameAsString == mc.nameAsString && it.parameters.isEmpty() }
+                if (shadowedLocally) continue
+                if (!resolver.isSubtypeOrEqual(encl.second.replace('$', '.'), setOf("net.minecraft.core.BlockPos"))) continue
+                argExpr = ThisExpr()
+            }
+            val line = mc.begin.map { it.line }.orElse(1)
+            val before = mc.toString()
+            val match = exec.match(RULE_BLOCKPOS_CENTER, file, line)
+            val vec3Scope = buildStaticOwnerScope(cu, resolver, mc, "net.minecraft.world.phys.Vec3")
+            val rep = MethodCallExpr(vec3Scope, staticVec3Method, NodeList(argExpr))
+            mc.replace(rep)
+            changes.add(
+                Change(
+                    file,
+                    line,
+                    "Inline removed BlockPos.${mc.nameAsString}() via Vec3.$staticVec3Method(...)",
+                    before,
+                    rep.toString(),
+                    Confidence.HIGH,
+                    RULE_BLOCKPOS_CENTER,
+                )
+            )
+            match.accept()
+            changed = true
         }
         return changed
     }

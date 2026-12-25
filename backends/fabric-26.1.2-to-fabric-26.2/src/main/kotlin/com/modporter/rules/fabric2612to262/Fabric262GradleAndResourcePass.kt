@@ -9,6 +9,7 @@ import com.modporter.routes.MigrationContext
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -196,8 +197,8 @@ internal class Fabric262GradleAndResourcePass(
                         TARGET_MC_VERSION
                     } else null
                     "loom_version", "fabric_loom_version" -> if (oldVal != TARGET_LOOM_VERSION) TARGET_LOOM_VERSION else null
-                    "minecraft_dependency" -> migrateMinecraftRange(oldVal)
-                    "supported_minecraft_versions", "minecraft_range" -> null
+                    "minecraft_dependency", "minecraft_range" -> migrateMinecraftRange(oldVal)
+                    "supported_minecraft_versions" -> null
                     else -> {
                         val modId = dynamicDepModByProp[key]
                         if (modId != null) {
@@ -373,6 +374,25 @@ internal class Fabric262GradleAndResourcePass(
                             deps["minecraft"] = JsonPrimitive(newMc)
                             fmjChanged = true
                         }
+                    } else if (mcEl is JsonArray && mcEl.all { it is JsonPrimitive && it.isString }) {
+                        val rawItems = mcEl.map { it.jsonPrimitive.content.trim() }
+                        val joined = rawItems.joinToString(" ")
+                        val migratedJoined = if (rawItems.size == 2) migrateMinecraftRange(joined) else null
+                        if (migratedJoined != null && migratedJoined == ">=26.2 <26.3") {
+                            deps["minecraft"] = buildJsonArray {
+                                add(JsonPrimitive(">=26.2"))
+                                add(JsonPrimitive("<26.3"))
+                            }
+                            fmjChanged = true
+                        } else {
+                            val mapped = rawItems.map { item -> migrateMinecraftRange(item) ?: item }
+                            if (mapped != rawItems) {
+                                deps["minecraft"] = buildJsonArray {
+                                    for (m in mapped) add(JsonPrimitive(m))
+                                }
+                                fmjChanged = true
+                            }
+                        }
                     }
                     val javaEl = deps["java"]
                     if (javaEl is JsonPrimitive && javaEl.isString) {
@@ -506,10 +526,17 @@ internal class Fabric262GradleAndResourcePass(
     }
 
     private fun migrateMinecraftRange(oldMc: String): String? {
-        if (oldMc == "26.1.x") return "26.2.x"
-        val exactOrTilde = Regex("""^(~|\^|=)?26\.1(?:\.[0-9]+)?$""").matchEntire(oldMc)
+        val trimmed = oldMc.trim()
+        if (trimmed == "26.1.x") return "26.2.x"
+        val exactOrTilde = Regex("""^(~|\^|=)?26\.1(?:\.[0-9]+)?$""").matchEntire(trimmed)
         if (exactOrTilde != null) {
             return "${exactOrTilde.groupValues[1]}$TARGET_MC_VERSION"
+        }
+        val boundedRange = Regex(
+            """^(>=|>)?26\.1(?:\.[0-9]+)?-?\s+(<26\.2-?|<=26\.1(?:\.[0-9]+|\.x)?)$"""
+        ).matchEntire(trimmed)
+        if (boundedRange != null) {
+            return ">=26.2 <26.3"
         }
         // Open-ended ranges like >=26.1, >=26.1-, >26.0, * already allow 26.2 verbatim
         return null

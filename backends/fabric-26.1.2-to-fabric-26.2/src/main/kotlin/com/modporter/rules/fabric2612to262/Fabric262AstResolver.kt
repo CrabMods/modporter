@@ -748,6 +748,17 @@ internal class Fabric262AstResolver(
                     return if (td.findCompilationUnit().orElse(null) == cu) resolveTypeFqn(v.type)
                     else resolveAcrossProject(td, v.type.asString())
                 }
+                if (td is ClassOrInterfaceDeclaration) {
+                    val sameCu = td.findCompilationUnit().orElse(null) == cu
+                    for (ext in td.extendedTypes) {
+                        val p = if (sameCu) resolveTypeFqn(ext) else resolveAcrossProject(td, ext.nameAsString)
+                        if (p != null) queue.add(p)
+                    }
+                    for (impl in td.implementedTypes) {
+                        val p = if (sameCu) resolveTypeFqn(impl) else resolveAcrossProject(td, impl.nameAsString)
+                        if (p != null) queue.add(p)
+                    }
+                }
             }
             KNOWN_ENUM_CONSTANTS[cur]?.let { consts ->
                 if (fieldName in consts) return cur
@@ -894,6 +905,13 @@ internal class Fabric262AstResolver(
                     for (fd in cur.members.filterIsInstance<FieldDeclaration>()) {
                         val v = fd.variables.firstOrNull { it.nameAsString == varName }
                         if (v != null) return resolveVarDeclType(v)
+                    }
+                    if (cur is ClassOrInterfaceDeclaration) {
+                        for (ext in cur.extendedTypes) {
+                            resolveTypeFqn(ext)?.let { sup ->
+                                lookupFieldType(sup, varName)?.let { return it }
+                            }
+                        }
                     }
                     for (tgt in resolveMixinTargets(cur)) {
                         lookupFieldType(tgt, varName)?.let { return it }
@@ -1103,6 +1121,8 @@ internal class Fabric262AstResolver(
             "net.minecraft.world.level.block.SpeleothemBlock" to setOf("net.minecraft.world.level.block.Block"),
             "net.minecraft.world.entity.monster.cubemob.Slime" to setOf("net.minecraft.world.entity.monster.cubemob.AbstractCubeMob"),
             "net.minecraft.world.entity.monster.cubemob.MagmaCube" to setOf("net.minecraft.world.entity.monster.cubemob.Slime"),
+            "net.minecraft.core.BlockPos.MutableBlockPos" to setOf("net.minecraft.core.BlockPos"),
+            "net.minecraft.core.BlockPos" to setOf("net.minecraft.core.Vec3i"),
             "net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider.BlockTagsProvider" to setOf("net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider"),
             "net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider.ItemTagsProvider" to setOf("net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider"),
             "net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider.EntityTypeTagsProvider" to setOf("net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider"),
@@ -1117,6 +1137,7 @@ internal class Fabric262AstResolver(
             ("net.minecraft.client.Minecraft" to "gameRenderer") to "net.minecraft.client.renderer.GameRenderer",
             ("net.minecraft.client.Minecraft" to "levelRenderer") to "net.minecraft.client.renderer.LevelRenderer",
             ("net.minecraft.client.Minecraft" to "screen") to "net.minecraft.client.gui.screens.Screen",
+            ("net.minecraft.client.Minecraft" to "options") to "net.minecraft.client.Options",
             ("net.minecraft.client.Minecraft" to "font") to "net.minecraft.client.gui.Font",
             ("net.minecraft.client.gui.Gui" to "hud") to "net.minecraft.client.gui.Hud",
             ("net.minecraft.client.gui.screens.Screen" to "minecraft") to "net.minecraft.client.Minecraft",
