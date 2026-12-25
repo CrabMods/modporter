@@ -26,6 +26,7 @@ import com.github.javaparser.ast.expr.UnaryExpr
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.stmt.IfStmt
 import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.PrimitiveType
@@ -55,6 +56,7 @@ internal object Forge1182SemanticRewriters {
     const val RULE_JETBRAINS_NULLABILITY = "forge1182-1165.api.jetbrains-nullability"
     const val RULE_ENTITY_FIELD_GETTERS = "forge1182-1165.api.entity-field-getters"
     const val RULE_WORLD_BUILD_HEIGHT = "forge1182-1165.api.world-build-height"
+    const val RULE_REGISTRY_UNFREEZE = "forge1182-1165.api.registry-unfreeze-backport"
     const val RULE_JAVA8_STDLIB = "forge1182-1165.java8.stdlib-downlevel"
 
     private val IMC_RECORD_TO_GETTER = mapOf(
@@ -69,8 +71,11 @@ internal object Forge1182SemanticRewriters {
         "net.minecraftforge.fml.IExtensionPoint.DisplayTest",
         "net.minecraftforge.client.event.EntityRenderersEvent",
         "net.minecraftforge.client.event.EntityRenderersEvent.RegisterRenderers",
+        "net.minecraft.client.renderer.entity.EntityRenderers",
         "net.minecraft.client.renderer.entity.EntityRendererProvider",
         "net.minecraft.client.renderer.entity.EntityRendererProvider.Context",
+        "net.minecraftforge.registries.GameData",
+        "net.minecraft.core.MappedRegistry",
     )
 
     private val BLOCK_FLAG_RENAMES = mapOf(
@@ -100,23 +105,34 @@ internal object Forge1182SemanticRewriters {
 
     /**
      * Phase 0 helper: identifies BlockEntity subclasses whose `(BlockPos, BlockState)` constructor
-     * only forwards `pos` and `state` to `super(type, pos, state)`, so they can be losslessly
-     * rewritten to 0-arg 1.16.5 `TileEntity` constructors.
+     * only forwards `pos` and `state` to `super(type, pos, state)` or to a 2-arg `super(pos, state)`
+     * whose 1.16.5 target superclass has a verified 0-arg `<init>()V` constructor (e.g. `SignTileEntity`),
+     * so they can be losslessly rewritten to 0-arg 1.16.5 `TileEntity` constructors.
      */
     fun findZeroArgBlockEntityCandidates(
         units: List<CompilationUnit>,
         ancestorsOf: (String) -> List<String>,
+        directSuperOf: (String) -> String?,
+        mappings: Forge1182ToForge1165Mappings,
+        targetIndex: Forge1182BackportSdkIndex,
         typeFqn: (CompilationUnit, ClassOrInterfaceDeclaration) -> String,
     ): Set<String> {
         val candidates = LinkedHashSet<String>()
-        for (cu in units) {
-            for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
-                val fqn = typeFqn(cu, cls)
-                if ("net.minecraft.world.level.block.entity.BlockEntity" !in ancestorsOf(fqn)) continue
-                for (ctor in cls.constructors) {
-                    if (isSimplePosStateBlockEntityCtor(ctor)) {
-                        candidates += fqn
-                        break
+        var changed = true
+        while (changed) {
+            changed = false
+            for (cu in units) {
+                for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                    val fqn = typeFqn(cu, cls)
+                    if (fqn in candidates) continue
+                    if ("net.minecraft.world.level.block.entity.BlockEntity" !in ancestorsOf(fqn)) continue
+                    val directSuper = directSuperOf(fqn)
+                    for (ctor in cls.constructors) {
+                        if (isSimplePosStateBlockEntityCtor(ctor, directSuper, candidates, mappings, targetIndex)) {
+                            candidates += fqn
+                            changed = true
+                            break
+                        }
                     }
                 }
             }
@@ -124,7 +140,13 @@ internal object Forge1182SemanticRewriters {
         return candidates
     }
 
-    internal fun isSimplePosStateBlockEntityCtor(ctor: ConstructorDeclaration): Boolean {
+    internal fun isSimplePosStateBlockEntityCtor(
+        ctor: ConstructorDeclaration,
+        directSuper1182: String? = null,
+        knownZeroArgModSupers: Set<String> = emptySet(),
+        mappings: Forge1182ToForge1165Mappings? = null,
+        targetIndex: Forge1182BackportSdkIndex? = null,
+    ): Boolean {
         if (ctor.parameters.size != 2) return false
         val p0Type = ctor.parameters[0].typeAsString.substringAfterLast('.')
         val p1Type = ctor.parameters[1].typeAsString.substringAfterLast('.')
@@ -133,8 +155,26 @@ internal object Forge1182SemanticRewriters {
         val p1Name = ctor.parameters[1].nameAsString
         val stmts = ctor.body.statements
         val firstSuper = stmts.firstOrNull() as? ExplicitConstructorInvocationStmt ?: return false
-        if (firstSuper.isThis || firstSuper.arguments.size != 3) return false
-        if (firstSuper.arguments[1].toString() != p0Name || firstSuper.arguments[2].toString() != p1Name) return false
+        if (firstSuper.isThis) return false
+        val validSuper = when (firstSuper.arguments.size) {
+            3 -> firstSuper.arguments[1].toString() == p0Name && firstSuper.arguments[2].toString() == p1Name
+            2 -> {
+                if (firstSuper.arguments[0].toString() != p0Name || firstSuper.arguments[1].toString() != p1Name) {
+                    false
+                } else if (directSuper1182 == null) {
+                    false
+                } else if (directSuper1182 in knownZeroArgModSupers) {
+                    true
+                } else if (mappings != null && targetIndex != null) {
+                    val targetSuper = mappings.mapClassName(directSuper1182, targetIndex)
+                    targetSuper != null && targetIndex.declaredMethods(targetSuper).any { it.name == "<init>" && it.arity == 0 }
+                } else {
+                    false
+                }
+            }
+            else -> false
+        }
+        if (!validSuper) return false
         // Ensure pos and state are NOT referenced anywhere else in the constructor body
         for (i in 1 until stmts.size) {
             val usedNames = stmts[i].findAll(NameExpr::class.java).map { it.nameAsString }.toSet()
@@ -171,6 +211,7 @@ internal object Forge1182SemanticRewriters {
         rewriteBlockEntityTypeValid(cu, rel, sourceIndex, targetIndex, resolveOwner, changes)
         rewriteEntityRemovalAndRenderers(cu, rel, simpleToOldFqn, sourceIndex, targetIndex, ancestorsOf, typeFqn, resolveOwner, neededImports, changes, errors)
         rewriteExtensionPointsAndImc(cu, rel, simpleToOldFqn, sourceIndex, targetIndex, resolveOwner, neededImports, changes, errors)
+        rewriteRegistryUnfreezeAndKeys(cu, rel, simpleToOldFqn, sourceIndex, targetIndex, resolveOwner, changes)
         rewriteBlockEntityMembers(cu, rel, simpleToOldFqn, targetIndex, ancestorsOf, typeFqn, zeroArgBlockEntities, neededImports, changes, errors)
         rewriteJava8StdlibCalls(cu, rel, simpleToOldFqn, neededImports, changes)
 
@@ -792,6 +833,24 @@ internal object Forge1182SemanticRewriters {
             }
         }
 
+        // EntityRenderers.register(type, provider) -> RenderingRegistry.registerEntityRenderingHandler(type, provider)
+        if (hasRenderReg) {
+            for (mc in cu.findAll(MethodCallExpr::class.java)) {
+                if (mc.nameAsString != "register" || mc.arguments.size != 2) continue
+                val scope = mc.scope.orElse(null) ?: continue
+                val scopeStr = scope.toString()
+                val isEntityRenderers = scopeStr == "net.minecraft.client.renderer.entity.EntityRenderers" ||
+                    (scopeStr == "EntityRenderers" && simpleToOldFqn["EntityRenderers"] == "net.minecraft.client.renderer.entity.EntityRenderers")
+                if (isEntityRenderers) {
+                    val line = mc.begin.map { it.line }.orElse(1)
+                    mc.setScope(NameExpr("RenderingRegistry"))
+                    mc.setName("registerEntityRenderingHandler")
+                    neededImports += "net.minecraftforge.fml.client.registry.RenderingRegistry"
+                    changes += Change(rel, line, "Backport EntityRenderers.register(...) to RenderingRegistry.registerEntityRenderingHandler(...)", "EntityRenderers.register", "RenderingRegistry.registerEntityRenderingHandler", Confidence.HIGH, RULE_ENTITY_RENDERER)
+                }
+            }
+        }
+
         // EntityRendererProvider.Context -> EntityRendererManager (only when ctx is only passed to super(ctx))
         if (targetIndex.has("net.minecraft.client.renderer.entity.EntityRendererManager")) {
             for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
@@ -831,6 +890,23 @@ internal object Forge1182SemanticRewriters {
         changes: MutableList<Change>,
         errors: MutableList<String>,
     ) {
+        // IExtensionPoint.DisplayTest.IGNORESERVERONLY / DisplayTest.IGNORESERVERONLY -> FMLNetworkConstants.IGNORESERVERONLY
+        if (targetIndex.findField("net.minecraftforge.fml.network.FMLNetworkConstants", "IGNORESERVERONLY") != null) {
+            for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+                if (fa.nameAsString != "IGNORESERVERONLY") continue
+                val scopeStr = fa.scope.toString()
+                val isDisplayTest = scopeStr == "IExtensionPoint.DisplayTest" ||
+                    scopeStr == "net.minecraftforge.fml.IExtensionPoint.DisplayTest" ||
+                    (scopeStr == "DisplayTest" && simpleToOldFqn["DisplayTest"] == "net.minecraftforge.fml.IExtensionPoint.DisplayTest")
+                if (isDisplayTest) {
+                    val line = fa.begin.map { it.line }.orElse(1)
+                    fa.replace(StaticJavaParser.parseExpression<Expression>("FMLNetworkConstants.IGNORESERVERONLY"))
+                    neededImports += "net.minecraftforge.fml.network.FMLNetworkConstants"
+                    changes += Change(rel, line, "Backport $scopeStr.IGNORESERVERONLY to FMLNetworkConstants.IGNORESERVERONLY", "$scopeStr.IGNORESERVERONLY", "FMLNetworkConstants.IGNORESERVERONLY", Confidence.HIGH, RULE_EXTENSION_POINT)
+                }
+            }
+        }
+
         // ModLoadingContext.get().registerExtensionPoint(DisplayTest.class, () -> new DisplayTest(a, b))
         // -> ModLoadingContext.get().registerExtensionPoint(ExtensionPoint.DISPLAYTEST, () -> Pair.of(a, b))
         if (targetIndex.findField("net.minecraftforge.fml.ExtensionPoint", "DISPLAYTEST") != null) {
@@ -911,6 +987,78 @@ internal object Forge1182SemanticRewriters {
         }
     }
 
+    private fun rewriteRegistryUnfreezeAndKeys(
+        cu: CompilationUnit,
+        rel: Path,
+        simpleToOldFqn: Map<String, String>,
+        sourceIndex: Forge1182BackportSdkIndex,
+        targetIndex: Forge1182BackportSdkIndex,
+        resolveOwner: (Expression) -> String?,
+        changes: MutableList<Change>,
+    ) {
+        // 1. GameData.unfreezeData(); -> no-op on 1.16.5 (Forge 1.16.5 registries are never frozen)
+        val noGameDataUnfreeze = targetIndex.has("net.minecraftforge.registries.GameData") &&
+            targetIndex.findMethodByArity("net.minecraftforge.registries.GameData", "unfreezeData", 0).isEmpty()
+        if (noGameDataUnfreeze) {
+            for (stmt in cu.findAll(ExpressionStmt::class.java).toList()) {
+                val mc = stmt.expression as? MethodCallExpr ?: continue
+                if (mc.nameAsString != "unfreezeData" || mc.arguments.isNotEmpty()) continue
+                val scopeStr = mc.scope.map { it.toString() }.orElse("")
+                val isGameData = scopeStr == "net.minecraftforge.registries.GameData" ||
+                    (scopeStr == "GameData" && simpleToOldFqn["GameData"] == "net.minecraftforge.registries.GameData")
+                if (isGameData) {
+                    val line = stmt.begin.map { it.line }.orElse(1)
+                    stmt.remove()
+                    changes += Change(rel, line, "Remove 1.18.2 GameData.unfreezeData() (1.16.5 registries are unfrozen)", "GameData.unfreezeData();", "", Confidence.HIGH, RULE_REGISTRY_UNFREEZE)
+                }
+            }
+        }
+
+        // 2. mapped.unfreeze(); on MappedRegistry -> no-op on 1.16.5 SimpleRegistry (also remove empty enclosing `if (reg instanceof MappedRegistry<?> mapped) {}`)
+        val noSimpleRegUnfreeze = targetIndex.has("net.minecraft.util.registry.SimpleRegistry") &&
+            targetIndex.findMethodByArity("net.minecraft.util.registry.SimpleRegistry", "unfreeze", 0).isEmpty()
+        if (noSimpleRegUnfreeze) {
+            for (stmt in cu.findAll(ExpressionStmt::class.java).toList()) {
+                val mc = stmt.expression as? MethodCallExpr ?: continue
+                if (mc.nameAsString != "unfreeze" || mc.arguments.isNotEmpty()) continue
+                val scope = mc.scope.orElse(null) ?: continue
+                val owner = resolveOwner(scope)
+                val isMappedReg = owner == "net.minecraft.core.MappedRegistry" ||
+                    (owner != null && sourceIndex.isSubtype(owner, "net.minecraft.core.MappedRegistry")) ||
+                    (scope is NameExpr && stmt.findAncestor(IfStmt::class.java).map { it.condition.toString().contains("MappedRegistry") }.orElse(false))
+                if (isMappedReg) {
+                    val line = stmt.begin.map { it.line }.orElse(1)
+                    val parentBlock = stmt.parentNode.orElse(null) as? BlockStmt
+                    val parentIf = parentBlock?.parentNode?.orElse(null) as? IfStmt
+                    stmt.remove()
+                    if (parentIf != null && !parentIf.elseStmt.isPresent && parentBlock.statements.isEmpty() && parentIf.condition.toString().contains("MappedRegistry")) {
+                        parentIf.remove()
+                    }
+                    changes += Change(rel, line, "Remove 1.18.2 MappedRegistry#unfreeze() (1.16.5 SimpleRegistry is never frozen)", "$scope.unfreeze();", "", Confidence.HIGH, RULE_REGISTRY_UNFREEZE)
+                }
+            }
+        }
+
+        // 3. Registry.register(registry, resourceKey, value) -> Registry.register(registry, resourceKey.getLocation(), value)
+        val hasRegKeyGetLoc = targetIndex.findMethodByArity("net.minecraft.util.RegistryKey", "getLocation", 0).isNotEmpty()
+        if (hasRegKeyGetLoc) {
+            for (mc in cu.findAll(MethodCallExpr::class.java)) {
+                if (mc.nameAsString != "register" || mc.arguments.size != 3) continue
+                val scopeStr = mc.scope.map { it.toString() }.orElse("")
+                val isRegistry = scopeStr == "net.minecraft.core.Registry" ||
+                    (scopeStr == "Registry" && simpleToOldFqn["Registry"] == "net.minecraft.core.Registry")
+                if (!isRegistry) continue
+                val keyArg = mc.arguments[1]
+                val keyOwner = resolveOwner(keyArg)
+                if (keyOwner == "net.minecraft.resources.ResourceKey") {
+                    val line = mc.begin.map { it.line }.orElse(1)
+                    mc.setArgument(1, MethodCallExpr(keyArg.clone(), "getLocation"))
+                    changes += Change(rel, line, "Backport Registry.register(reg, ResourceKey, val) to Registry.register(reg, key.getLocation(), val)", "Registry.register(reg, key, val)", "Registry.register(reg, key.getLocation(), val)", Confidence.HIGH, RULE_REGISTRY_UNFREEZE)
+                }
+            }
+        }
+    }
+
     private fun rewriteBlockEntityMembers(
         cu: CompilationUnit,
         rel: Path,
@@ -964,6 +1112,15 @@ internal object Forge1182SemanticRewriters {
                             changes += Change(rel, line, "Backport BlockEntity(BlockPos, BlockState) constructor and super(type, pos, state) to 1.16.5 TileEntity()", "super(type, pos, state)", "super(type)", Confidence.HIGH, RULE_BLOCK_ENTITY)
                         } else {
                             changes += Change(rel, line, "Backport super(type, pos, state) to 1.16.5 TileEntity super(type)", "super(type, pos, state)", "super(type)", Confidence.HIGH, RULE_BLOCK_ENTITY)
+                        }
+                    } else if (firstStmt != null && !firstStmt.isThis && firstStmt.arguments.size == 2 && fqn in zeroArgBlockEntities && ctor.parameters.size == 2) {
+                        val p0Name = ctor.parameters[0].nameAsString
+                        val p1Name = ctor.parameters[1].nameAsString
+                        if (firstStmt.arguments[0].toString() == p0Name && firstStmt.arguments[1].toString() == p1Name) {
+                            val line = firstStmt.begin.map { it.line }.orElse(1)
+                            firstStmt.arguments.clear()
+                            ctor.parameters.clear()
+                            changes += Change(rel, line, "Backport concrete BlockEntity(BlockPos, BlockState) constructor and super(pos, state) to 1.16.5 0-arg super()", "super(pos, state)", "super()", Confidence.HIGH, RULE_BLOCK_ENTITY)
                         }
                     }
                 }

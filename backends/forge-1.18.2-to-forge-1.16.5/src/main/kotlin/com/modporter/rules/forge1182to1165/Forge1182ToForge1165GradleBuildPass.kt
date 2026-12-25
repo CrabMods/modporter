@@ -205,6 +205,7 @@ internal class Forge1182ToForge1165GradleBuildPass(
         text = text.replace(Regex("""(?m)^[ \t]*id\s+['"]org\.parchmentmc\.librarian\.forgegradle['"][^\r\n]*\r?\n?"""), "")
         text = text.replace(Regex("""(?m)^[ \t]*apply\s+plugin\s*:\s*['"]org\.parchmentmc\.librarian\.forgegradle['"][^\r\n]*\r?\n?"""), "")
         text = text.replace(Regex("""(?m)^[ \t]*classpath\s+['"]org\.parchmentmc:librarian:[^'"]+['"][^\r\n]*\r?\n?"""), "")
+        text = text.replace(Regex("""(?m)^[ \t]*classpath\s+group\s*:\s*['"]org\.parchmentmc['"][^\r\n]*librarian[^\r\n]*\r?\n?"""), "")
 
         // Java 17 -> Java 8 toolchain / compatibility (remove --release flag which JDK 8 javac does not support)
         text = text.replace(Regex("""JavaLanguageVersion\.of\(\s*1[1-9]\s*\)"""), "JavaLanguageVersion.of(8)")
@@ -265,8 +266,18 @@ internal class Forge1182ToForge1165GradleBuildPass(
         text = text.replace(Regex("""(?m)^((?:mod_)?minecraft_version\s*=\s*).*$""")) { "${it.groupValues[1]}$TARGET_MC_VERSION" }
         text = text.replace(Regex("""(?m)^((?:mc|minecraft)Version\s*=\s*).*$""")) { "${it.groupValues[1]}$TARGET_MC_VERSION" }
         text = text.replace(Regex("""(?m)^(mc_version\s*=\s*).*$""")) { "${it.groupValues[1]}$TARGET_MC_VERSION" }
-        text = text.replace(Regex("""(?m)^(forge_version\s*=\s*).*$""")) { "${it.groupValues[1]}$TARGET_FORGE_VERSION" }
-        text = text.replace(Regex("""(?m)^(forgeVersion\s*=\s*).*$""")) { "${it.groupValues[1]}$TARGET_FORGE_VERSION" }
+        text = text.replace(Regex("""(?m)^(mc_version_range\s*=\s*).*$""")) { "${it.groupValues[1]}[1.16.5,1.17)" }
+        text = text.replace(Regex("""(?m)^(forge_version\s*=\s*)(.*)$""")) { m ->
+            val oldVal = m.groupValues[2].trim()
+            if (oldVal.startsWith("[")) m.value
+            else if (Regex("""^1\.1\d(?:\.\d+)?-""").containsMatchIn(oldVal)) "${m.groupValues[1]}$TARGET_MC_VERSION-$TARGET_FORGE_VERSION"
+            else "${m.groupValues[1]}$TARGET_FORGE_VERSION"
+        }
+        text = text.replace(Regex("""(?m)^(forgeVersion\s*=\s*)(.*)$""")) { m ->
+            val oldVal = m.groupValues[2].trim()
+            if (Regex("""^1\.1\d(?:\.\d+)?-""").containsMatchIn(oldVal)) "${m.groupValues[1]}$TARGET_MC_VERSION-$TARGET_FORGE_VERSION"
+            else "${m.groupValues[1]}$TARGET_FORGE_VERSION"
+        }
         text = text.replace(Regex("""(?m)^(mappings?_channel\s*=\s*).*$""")) { "${it.groupValues[1]}snapshot" }
         text = text.replace(Regex("""(?m)^(mappings?_version\s*=\s*).*$""")) { "${it.groupValues[1]}$TARGET_MCP_SNAPSHOT" }
         text = text.replace(Regex("""(?m)^((?:mod_)?minecraft_version_range\s*=\s*).*$""")) { "${it.groupValues[1]}[1.16.5,1.17)" }

@@ -96,6 +96,7 @@ internal class Forge1182ToForge1165TypedApiPass(
         Forge1182SemanticRewriters.RULE_JETBRAINS_NULLABILITY,
         Forge1182SemanticRewriters.RULE_ENTITY_FIELD_GETTERS,
         Forge1182SemanticRewriters.RULE_WORLD_BUILD_HEIGHT,
+        Forge1182SemanticRewriters.RULE_REGISTRY_UNFREEZE,
         Forge1182SemanticRewriters.RULE_JAVA8_STDLIB,
         Forge1182Java8Downleveler.RULE_RECORD_DOWNLEVEL,
         Forge1182Java8Downleveler.RULE_PATTERN_INSTANCEOF,
@@ -172,7 +173,7 @@ internal class Forge1182ToForge1165TypedApiPass(
             parsedFiles += Triple(file, rel, cu)
         }
 
-        val hierarchy = buildProjectHierarchy(parsedFiles.map { it.third }, sourceIndex)
+        val hierarchy = buildProjectHierarchy(parsedFiles.map { it.third }, sourceIndex, targetIndex)
 
         for ((file, rel, cu) in parsedFiles) {
             val fileChanges = mutableListOf<Change>()
@@ -195,6 +196,7 @@ internal class Forge1182ToForge1165TypedApiPass(
     private fun buildProjectHierarchy(
         units: List<CompilationUnit>,
         sourceIndex: Forge1182BackportSdkIndex,
+        targetIndex: Forge1182BackportSdkIndex,
     ): ProjectHierarchy {
         val directParents = LinkedHashMap<String, List<String>>()
         val declaredFields = LinkedHashMap<String, MutableSet<String>>()
@@ -238,6 +240,9 @@ internal class Forge1182ToForge1165TypedApiPass(
         val zeroArgBEs = Forge1182SemanticRewriters.findZeroArgBlockEntityCandidates(
             units = units,
             ancestorsOf = ::ancestorsOf,
+            directSuperOf = { fqn -> directParents[fqn]?.firstOrNull() },
+            mappings = sdkContext.mappings,
+            targetIndex = targetIndex,
             typeFqn = { cu, cls -> typeFqn(cu, cls) },
         )
 

@@ -163,6 +163,27 @@ class Forge1182ToForge1165Test {
                     "net.minecraft.world.level.block.entity.BlockEntityType",
                     methods = listOf("isValid" to "(Lnet/minecraft/world/level/block/state/BlockState;)Z"),
                 ),
+                "net.minecraft.core.Registry" to classBytes("net.minecraft.core.Registry"),
+                "net.minecraft.core.MappedRegistry" to classBytes(
+                    "net.minecraft.core.MappedRegistry",
+                    superFqn = "net.minecraft.core.Registry",
+                    methods = listOf("unfreeze" to "()Lnet/minecraft/core/Registry;"),
+                ),
+                "net.minecraft.resources.ResourceKey" to classBytes("net.minecraft.resources.ResourceKey"),
+                "net.minecraftforge.registries.GameData" to classBytes(
+                    "net.minecraftforge.registries.GameData",
+                    methods = listOf("unfreezeData" to "()V"),
+                ),
+                "net.minecraft.client.renderer.entity.EntityRenderers" to classBytes("net.minecraft.client.renderer.entity.EntityRenderers"),
+                "net.minecraft.world.level.block.entity.BlockEntityType\$Builder" to classBytes(
+                    "net.minecraft.world.level.block.entity.BlockEntityType\$Builder",
+                    methods = listOf("of" to "(Ljava/lang/Object;[Lnet/minecraft/world/level/block/Block;)Lnet/minecraft/world/level/block/entity/BlockEntityType\$Builder;"),
+                ),
+                "net.minecraft.world.level.block.entity.SignBlockEntity" to classBytes(
+                    "net.minecraft.world.level.block.entity.SignBlockEntity",
+                    superFqn = "net.minecraft.world.level.block.entity.BlockEntity",
+                    methods = listOf("<init>" to "(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;)V"),
+                ),
                 "net.minecraft.world.level.block.EntityBlock" to classBytes("net.minecraft.world.level.block.EntityBlock", isInterface = true),
                 "net.minecraftforge.common.extensions.IForgeBlock" to classBytes(
                     "net.minecraftforge.common.extensions.IForgeBlock",
@@ -426,6 +447,29 @@ class Forge1182ToForge1165Test {
                 "net.minecraft.tileentity.TileEntityType" to classBytes(
                     "net.minecraft.tileentity.TileEntityType",
                     methods = listOf("isValidBlock" to "(Lnet/minecraft/block/Block;)Z"),
+                ),
+                "net.minecraft.util.registry.Registry" to classBytes("net.minecraft.util.registry.Registry"),
+                "net.minecraft.util.registry.SimpleRegistry" to classBytes(
+                    "net.minecraft.util.registry.SimpleRegistry",
+                    superFqn = "net.minecraft.util.registry.Registry",
+                ),
+                "net.minecraft.util.RegistryKey" to classBytes(
+                    "net.minecraft.util.RegistryKey",
+                    methods = listOf("getLocation" to "()Lnet/minecraft/util/ResourceLocation;"),
+                ),
+                "net.minecraftforge.registries.GameData" to classBytes("net.minecraftforge.registries.GameData"),
+                "net.minecraftforge.fml.network.FMLNetworkConstants" to classBytes(
+                    "net.minecraftforge.fml.network.FMLNetworkConstants",
+                    fields = listOf("IGNORESERVERONLY" to "Ljava/lang/String;"),
+                ),
+                "net.minecraft.tileentity.TileEntityType\$Builder" to classBytes(
+                    "net.minecraft.tileentity.TileEntityType\$Builder",
+                    methods = listOf("create" to "(Ljava/util/function/Supplier;[Lnet/minecraft/block/Block;)Lnet/minecraft/tileentity/TileEntityType\$Builder;"),
+                ),
+                "net.minecraft.tileentity.SignTileEntity" to classBytes(
+                    "net.minecraft.tileentity.SignTileEntity",
+                    superFqn = "net.minecraft.tileentity.TileEntity",
+                    methods = listOf("<init>" to "()V"),
                 ),
                 "net.minecraft.block.ITileEntityProvider" to classBytes("net.minecraft.block.ITileEntityProvider", isInterface = true),
                 "net.minecraftforge.common.extensions.IForgeBlock" to classBytes(
@@ -1520,5 +1564,145 @@ class Forge1182ToForge1165Test {
         val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair))
         val result = pass.analyze(project)
         assertTrue(result.errors.any { "[EVALUATION_ORDER_UNSAFE]" in it && "isOutsideBuildHeight" in it }, result.errors.toString())
+    }
+
+    @Test
+    fun `concrete BlockEntity subclass with 2-arg super(pos, state) backports to 0-arg SignTileEntity constructor`() {
+        val pair = makeSdkPair()
+        val project = tempDir.resolve("mod-m6-sign-be")
+        val javaDir = project.resolve("src/main/java/com/example/m6sign")
+        Files.createDirectories(javaDir)
+        val beFile = javaDir.resolve("CustomSignBE.java")
+        Files.writeString(
+            beFile,
+            """
+            package com.example.m6sign;
+
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.level.block.entity.SignBlockEntity;
+            import net.minecraft.world.level.block.state.BlockState;
+
+            public class CustomSignBE extends SignBlockEntity {
+                public CustomSignBE(BlockPos pos, BlockState state) {
+                    super(pos, state);
+                }
+            }
+            """.trimIndent(),
+        )
+        val blkFile = javaDir.resolve("CustomSignBlock.java")
+        Files.writeString(
+            blkFile,
+            """
+            package com.example.m6sign;
+
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.world.level.block.EntityBlock;
+            import net.minecraft.world.level.block.entity.BlockEntity;
+            import net.minecraft.world.level.block.state.BlockState;
+
+            public class CustomSignBlock extends Block implements EntityBlock {
+                @Override
+                public BlockEntity newBlockEntity(BlockPos pos, BlockState state) {
+                    return new CustomSignBE(pos, state);
+                }
+            }
+            """.trimIndent(),
+        )
+        val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair))
+        val result = pass.apply(project)
+        assertTrue(result.errors.isEmpty(), "Unexpected errors: ${result.errors}")
+        val beOut = Files.readString(beFile)
+        assertTrue("public class CustomSignBE extends SignTileEntity" in beOut, beOut)
+        assertTrue("public CustomSignBE()" in beOut, beOut)
+        assertTrue("super();" in beOut, beOut)
+        val blkOut = Files.readString(blkFile)
+        assertTrue("public TileEntity createNewTileEntity(IBlockReader worldIn)" in blkOut, blkOut)
+        assertTrue("return new CustomSignBE();" in blkOut, blkOut)
+    }
+
+    @Test
+    fun `round-trip helpers, EntityRenderers, DisplayTest IGNORESERVERONLY, return instanceof and, combined forge_version, and 1_17 model and overlay refusals work cleanly`() {
+        val pair = makeSdkPair()
+        val gradlePass = Forge1182ToForge1165GradleBuildPass(Forge1182BackportSdkContext(pair))
+        val props = gradlePass.rewriteProperties("mc_version=1.18\nmc_version_range=[1.18,1.19)\nforge_version=1.18-38.0.8\nforge_version_range=[38,)\n")
+        assertTrue("mc_version=1.16.5" in props, props)
+        assertTrue("mc_version_range=[1.16.5,1.17)" in props, props)
+        assertTrue("forge_version=1.16.5-36.2.42" in props, props)
+        val build = gradlePass.rewriteBuildGradle("dependencies {\n    classpath group: 'org.parchmentmc', name: 'librarian', version: '1.+'\n}\n")
+        assertFalse("parchmentmc" in build, build)
+
+        val project = tempDir.resolve("mod-m6-rt")
+        val javaDir = project.resolve("src/main/java/com/example/m6rt")
+        Files.createDirectories(javaDir)
+        val file = javaDir.resolve("RoundTripDemo.java")
+        Files.writeString(
+            file,
+            """
+            package com.example.m6rt;
+
+            import net.minecraft.client.renderer.entity.EntityRenderers;
+            import net.minecraft.core.MappedRegistry;
+            import net.minecraft.core.Registry;
+            import net.minecraft.resources.ResourceKey;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.world.level.block.entity.BlockEntityType;
+            import net.minecraftforge.fml.IExtensionPoint;
+            import net.minecraftforge.fml.ModLoadingContext;
+            import net.minecraftforge.registries.GameData;
+
+            public class RoundTripDemo {
+                private final int id;
+                public RoundTripDemo(int id) { this.id = id; }
+
+                public static <V, T extends V> T reg(Registry<V> registry, ResourceKey<V> key, T value, Block b1, Block b2, Block b3) {
+                    GameData.unfreezeData();
+                    if (registry instanceof MappedRegistry<?> mapped) {
+                        mapped.unfreeze();
+                    }
+                    BlockEntityType.Builder.of(null, b1, b2, b3);
+                    EntityRenderers.register(null, null);
+                    ModLoadingContext.get().registerExtensionPoint(IExtensionPoint.DisplayTest.class, () -> new IExtensionPoint.DisplayTest(() -> IExtensionPoint.DisplayTest.IGNORESERVERONLY, (a, b) -> true));
+                    return Registry.register(registry, key, value);
+                }
+
+                @Override
+                public boolean equals(Object obj) {
+                    return obj instanceof RoundTripDemo other && other.id == this.id;
+                }
+            }
+            """.trimIndent(),
+        )
+        val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair))
+        val res = pass.apply(project)
+        assertTrue(res.errors.isEmpty(), "Unexpected errors: ${res.errors}")
+        val out = Files.readString(file)
+        assertFalse("unfreezeData" in out, out)
+        assertFalse("unfreeze()" in out, out)
+        assertFalse("MappedRegistry" in out, out)
+        assertTrue("TileEntityType.Builder.create(null, b1, b2, b3);" in out, out)
+        assertTrue("RenderingRegistry.registerEntityRenderingHandler(null, null);" in out, out)
+        assertTrue("FMLNetworkConstants.IGNORESERVERONLY" in out, out)
+        assertTrue("Registry.register(registry, key.getLocation(), value);" in out, out)
+        assertTrue("if (!(obj instanceof RoundTripDemo))" in out, out)
+        assertTrue("RoundTripDemo other = (RoundTripDemo) obj;" in out, out)
+        assertTrue("return other.id == this.id;" in out, out)
+
+        // Negative test: 1.17+ ModelLayerLocation and 1.18 OverlayRegistry must refuse at port time
+        val refuseProj = tempDir.resolve("mod-m6-refuse")
+        val refDir = refuseProj.resolve("src/main/java/com/example/m6ref")
+        Files.createDirectories(refDir)
+        Files.writeString(
+            refDir.resolve("Unsupported117Render.java"),
+            """
+            package com.example.m6ref;
+            import net.minecraft.client.model.geom.ModelLayerLocation;
+            import net.minecraftforge.client.gui.OverlayRegistry;
+            public class Unsupported117Render {}
+            """.trimIndent(),
+        )
+        val refRes = pass.analyze(refuseProj)
+        assertTrue(refRes.errors.any { "ModelLayerLocation" in it && "[NON_LOSSLESS_FEATURE]" in it }, refRes.errors.toString())
+        assertTrue(refRes.errors.any { "OverlayRegistry" in it && "[NON_LOSSLESS_FEATURE]" in it }, refRes.errors.toString())
     }
 }

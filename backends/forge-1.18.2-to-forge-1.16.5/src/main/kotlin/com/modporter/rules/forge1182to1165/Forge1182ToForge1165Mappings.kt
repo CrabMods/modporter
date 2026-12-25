@@ -128,6 +128,12 @@ internal class Forge1182ToForge1165Mappings private constructor(
                     return forgeTarget
                 }
             }
+            // Varargs BlockEntityType.Builder.of(supplier, Block...) -> TileEntityType.Builder.create(supplier, Block...)
+            if (anc1182 == "net.minecraft.world.level.block.entity.BlockEntityType\$Builder" && mojName == "of" && arity >= 2) {
+                if (targetIndex.findMethodByArity(targetOwner, "create", 2).isNotEmpty()) {
+                    return "create"
+                }
+            }
         }
 
         // Collect all distinct-descriptor reverse rename entries across all ancestors
@@ -621,6 +627,17 @@ internal class Forge1182ToForge1165Mappings private constructor(
             "net.minecraftforge.common.ToolAction" to "1.18.2 ToolAction capability API cannot be losslessly inverted to 1.16.5 ToolType",
             "net.minecraft.world.inventory.tooltip.TooltipComponent" to "1.17+ custom TooltipComponent API does not exist in Minecraft 1.16.5",
             "net.minecraft.client.gui.screens.inventory.tooltip.ClientTooltipComponent" to "1.17+ custom ClientTooltipComponent API does not exist in Minecraft 1.16.5",
+            "net.minecraft.client.model.geom.ModelLayerLocation" to "1.17+ ModelLayerLocation / LayerDefinition model baking API does not exist in Minecraft 1.16.5",
+            "net.minecraft.client.model.geom.builders.LayerDefinition" to "1.17+ LayerDefinition model builder API does not exist in Minecraft 1.16.5",
+            "net.minecraft.client.model.geom.builders.MeshDefinition" to "1.17+ MeshDefinition model builder API does not exist in Minecraft 1.16.5",
+            "net.minecraft.client.model.geom.builders.PartDefinition" to "1.17+ PartDefinition model builder API does not exist in Minecraft 1.16.5",
+            "net.minecraft.client.model.geom.builders.CubeListBuilder" to "1.17+ CubeListBuilder model builder API does not exist in Minecraft 1.16.5",
+            "net.minecraft.client.model.geom.PartPose" to "1.17+ PartPose model builder API does not exist in Minecraft 1.16.5",
+            "net.minecraft.client.model.geom.builders.CubeDeformation" to "1.17+ CubeDeformation model builder API does not exist in Minecraft 1.16.5",
+            "net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider" to "1.17+ BlockEntityRendererProvider context API has no drop-in equivalent in 1.16.5 TileEntityRendererDispatcher",
+            "net.minecraftforge.client.event.EntityRenderersEvent${'$'}RegisterLayerDefinitions" to "1.17+ EntityRenderersEvent.RegisterLayerDefinitions has no equivalent in Forge 1.16.5",
+            "net.minecraftforge.client.gui.OverlayRegistry" to "1.18 Forge OverlayRegistry HUD API has no drop-in equivalent in Forge 1.16.5 RenderGameOverlayEvent",
+            "net.minecraftforge.client.gui.IIngameOverlay" to "1.18 Forge IIngameOverlay HUD API has no drop-in equivalent in Forge 1.16.5 RenderGameOverlayEvent",
         )
 
         /** 1.17/1.18-only vanilla resource/block/item/entity IDs checked in data & asset JSON. */

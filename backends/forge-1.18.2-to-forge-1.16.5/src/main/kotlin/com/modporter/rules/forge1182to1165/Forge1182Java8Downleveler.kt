@@ -502,6 +502,54 @@ internal object Forge1182Java8Downleveler {
                 }
             }
 
+            // Case 4: `return expr instanceof Type v && restCond;` (classic Java 16 equals() idiom)
+            val andRestParts = mutableListOf<Expression>()
+            var andTop: Expression = inst
+            while (true) {
+                val p = andTop.parentNode.orElse(null)
+                if (p is BinaryExpr && p.operator == BinaryExpr.Operator.AND && p.left === andTop) {
+                    andRestParts += p.right.clone()
+                    andTop = p
+                } else {
+                    break
+                }
+            }
+            if (andRestParts.isNotEmpty()) {
+                val retStmt = andTop.parentNode.orElse(null) as? ReturnStmt
+                val enclosingBlock = retStmt?.parentNode?.orElse(null) as? BlockStmt
+                if (retStmt != null && enclosingBlock != null) {
+                    val restCond = andRestParts.reduce { acc, rhs -> BinaryExpr(acc, rhs, BinaryExpr.Operator.AND) }
+                    val idx = enclosingBlock.statements.indexOf(retStmt)
+                    if (isSideEffectFreeAccess(expr)) {
+                        val guardCheck = UnaryExpr(EnclosedExpr(InstanceOfExpr(expr.clone(), targetType.clone())), UnaryExpr.Operator.LOGICAL_COMPLEMENT)
+                        val guardIf = IfStmt(guardCheck, BlockStmt(NodeList(StaticJavaParser.parseStatement("return false;"))), null)
+                        val castDecl = makeCastDecl(targetType, varName, expr.clone())
+                        enclosingBlock.statements.add(idx, guardIf)
+                        enclosingBlock.statements.add(idx + 1, castDecl)
+                        retStmt.setExpression(restCond)
+                        changes += Change(rel, line, "Downlevel Java 16 'return $pattern && ...' to Java 8 guard + cast", "return ... instanceof $pattern && ...", "if (!(expr instanceof ${targetType.asString()})) return false; ...", Confidence.HIGH, RULE_PATTERN_INSTANCEOF)
+                        continue
+                    } else {
+                        val tmpName = "__mpInst${tempCounter++}"
+                        val tmpDecl = ExpressionStmt(
+                            VariableDeclarationExpr(
+                                NodeList(Modifier.finalModifier()),
+                                NodeList(VariableDeclarator(ClassOrInterfaceType(null, "Object"), tmpName, expr.clone())),
+                            ),
+                        )
+                        val guardCheck = UnaryExpr(EnclosedExpr(InstanceOfExpr(NameExpr(tmpName), targetType.clone())), UnaryExpr.Operator.LOGICAL_COMPLEMENT)
+                        val guardIf = IfStmt(guardCheck, BlockStmt(NodeList(StaticJavaParser.parseStatement("return false;"))), null)
+                        val castDecl = makeCastDecl(targetType, varName, NameExpr(tmpName))
+                        enclosingBlock.statements.add(idx, tmpDecl)
+                        enclosingBlock.statements.add(idx + 1, guardIf)
+                        enclosingBlock.statements.add(idx + 2, castDecl)
+                        retStmt.setExpression(restCond)
+                        changes += Change(rel, line, "Downlevel Java 16 'return $pattern && ...' with single-eval temp '$tmpName'", "return ... instanceof $pattern && ...", "if (!($tmpName instanceof ${targetType.asString()})) return false; ...", Confidence.HIGH, RULE_PATTERN_INSTANCEOF)
+                        continue
+                    }
+                }
+            }
+
             errors += "$rel:$line: [NON_LOSSLESS_FEATURE] Java 16+ pattern-matching instanceof '$pattern' cannot be auto-backported to Java 8"
         }
     }
