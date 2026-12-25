@@ -1892,4 +1892,327 @@ class NeoForgeToFabric1211Test {
         assertFalse(out.contains("should-not-copy.example.com"), out)
         assertFalse(out.contains("mezz.jei"), out)
     }
+
+    @Test
+    fun `evaluates source-backed Gradle version expression without guessing and fails closed when primaryModId is absent`() {
+        val build = """
+            plugins { id 'net.neoforged.moddev' version '1.0.14' }
+            version = (System.getenv("MODPORTER_TEST_UNSET_ENV") ?: "0.0.0-local") + "-${'$'}{minecraft_version}"
+            group = mod_group_id
+        """.trimIndent()
+        val resolved = NeoForgeToFabricProjectLayout.extractGradleVersionExpression(build, mapOf("minecraft_version" to "1.21.1"))
+        assertEquals("0.0.0-local-1.21.1", resolved)
+        assertNull(NeoForgeToFabricProjectLayout.extractGradleVersionExpression("version = computeDynamicVersion()", emptyMap()))
+
+        val noIdProj = tempDir.resolve("missing-modid-proj")
+        Files.createDirectories(noIdProj.resolve("src/main/java/com/example/noid"))
+        noIdProj.resolve("src/main/java/com/example/noid/Demo.java").writeText("package com.example.noid; public class Demo {}")
+        val sdk = NeoForgeToFabricSdkContext(null)
+        val apiRes = NeoForgeToFabricApiPass(sdk).apply(noIdProj)
+        assertTrue(apiRes.refusals.any { it.reason.contains("Missing explicit modId") }, "Expected ApiPass missing modId refusal: ${apiRes.refusals}")
+        val resRes = NeoForgeToFabricResourcePass(sdk).apply(noIdProj)
+        assertTrue(resRes.refusals.any { it.ruleId == "neo2fabric.res.refuse-missing-metadata" && it.reason.contains("Missing explicit modId") }, "Expected ResourcePass missing modId refusal: ${resRes.refusals}")
+    }
+
+    @Test
+    fun `maps EnumDeclaration StringRepresentable overrides, 1-arg DeferredRegister lambdas, and refuses IBlockExtension onDestroyedByPlayer`() {
+        val table = NeoForgeToFabricSdkContext.MappingTable.fromTexts(
+            """
+            net.minecraft.util.StringRepresentable -> azk:
+                java.lang.String getSerializedName() -> c
+            net.minecraft.world.level.block.Block -> dft:
+            """.trimIndent(),
+            """
+            tiny	2	0	official	intermediary
+            c	azk	net/minecraft/class_3542
+            	m	()Ljava/lang/String;	c	method_15434
+            c	dft	net/minecraft/class_2248
+            """.trimIndent(),
+            """
+            tiny	2	0	intermediary	named
+            c	net/minecraft/class_3542	net/minecraft/util/StringIdentifiable
+            	m	()Ljava/lang/String;	method_15434	asString
+            c	net/minecraft/class_2248	net/minecraft/block/Block
+            """.trimIndent(),
+        )
+        val proj = tempDir.resolve("enum-and-iblockext")
+        writeNeoForgeProject(
+            proj,
+            mapOf(
+                "com/example/demo/DemoBlock.java" to """
+                    package com.example.demo;
+                    import net.minecraft.util.StringRepresentable;
+                    import net.minecraft.world.level.block.Block;
+                    import net.neoforged.neoforge.registries.DeferredBlock;
+                    import net.neoforged.neoforge.registries.DeferredRegister;
+                    public class DemoBlock extends Block {
+                        public static final DeferredRegister.Blocks BLOCKS = DeferredRegister.createBlocks("demo_mod");
+                        public static final DeferredBlock<Block> DEMO = BLOCKS.register("demo", (id) -> new Block(null));
+                        enum State implements StringRepresentable {
+                            ON;
+                            @Override
+                            public String getSerializedName() { return "on"; }
+                        }
+                        @Override
+                        public boolean onDestroyedByPlayer(Object s, Object l, Object p, Object pl, boolean h, Object f) { return false; }
+                    }
+                """.trimIndent(),
+            )
+        )
+        val sdk = NeoForgeToFabricSdkContext(null, table)
+        val mapRes = NeoForgeToFabricMappingsPass(sdk).apply(proj)
+        assertTrue(
+            mapRes.refusals.any { it.ruleId == "neo2fabric.map.refuse-neoforge-extension" && it.reason.contains("onDestroyedByPlayer") },
+            "Expected refusal for IBlockExtension.onDestroyedByPlayer: ${mapRes.refusals}"
+        )
+        val apiRes = NeoForgeToFabricApiPass(sdk).apply(proj)
+        assertTrue(apiRes.refusals.isEmpty(), "Unexpected API refusals: ${apiRes.refusals}")
+        val out = proj.resolve("src/main/java/com/example/demo/DemoBlock.java").readText()
+        assertTrue(out.contains("enum State implements StringIdentifiable"), out)
+        assertTrue(out.contains("public String asString()"), out)
+        assertTrue(out.contains("Registry.register(Registries.BLOCK, Identifier.of(\"demo_mod\", \"demo\"), new Block(null))"), out)
+    }
+
+    @Test
+    fun `maps RecordDeclaration accessors, Optional lambda args, SDK BuiltInRegistries lookup, and strips addListener gatherData`() {
+        val table = NeoForgeToFabricSdkContext.MappingTable.fromTexts(
+            """
+            net.minecraft.util.valueproviders.IntProvider -> bpb:
+                int sample(net.minecraft.util.RandomSource) -> a
+            net.minecraft.util.RandomSource -> ayw:
+            net.minecraft.tags.TagKey -> awu:
+            net.minecraft.world.level.block.Block -> dft:
+            net.minecraft.world.level.block.state.BlockState -> dtd:
+                boolean is(net.minecraft.world.level.block.Block) -> a
+                boolean is(net.minecraft.tags.TagKey) -> a
+            net.minecraft.core.Registry -> jq:
+            net.minecraft.resources.ResourceKey -> akq:
+            net.minecraft.core.registries.BuiltInRegistries -> lt:
+                net.minecraft.core.Registry PLACEMENT_MODIFIER_TYPE -> Z
+            net.minecraft.core.registries.Registries -> mn:
+                net.minecraft.resources.ResourceKey PLACEMENT_MODIFIER_TYPE -> ax
+            """.trimIndent(),
+            """
+            tiny	2	0	official	intermediary
+            c	bpb	net/minecraft/class_6017
+            	m	(Layw;)I	a	method_35008
+            c	ayw	net/minecraft/class_5819
+            c	awu	net/minecraft/class_6862
+            c	dft	net/minecraft/class_2248
+            c	dtd	net/minecraft/class_2680
+            	m	(Ldft;)Z	a	method_27852
+            	m	(Lawu;)Z	a	method_26164
+            c	jq	net/minecraft/class_2378
+            c	akq	net/minecraft/class_5321
+            c	lt	net/minecraft/class_7923
+            	f	Ljq;	Z	field_41195
+            c	mn	net/minecraft/class_7924
+            	f	Lakq;	ax	field_41240
+            """.trimIndent(),
+            """
+            tiny	2	0	intermediary	named
+            c	net/minecraft/class_6017	net/minecraft/util/math/intprovider/IntProvider
+            	m	(Lnet/minecraft/class_5819;)I	method_35008	get
+            c	net/minecraft/class_5819	net/minecraft/util/math/random/Random
+            c	net/minecraft/class_6862	net/minecraft/registry/tag/TagKey
+            c	net/minecraft/class_2248	net/minecraft/block/Block
+            c	net/minecraft/class_2680	net/minecraft/block/BlockState
+            	m	(Lnet/minecraft/class_2248;)Z	method_27852	isOf
+            	m	(Lnet/minecraft/class_6862;)Z	method_26164	isIn
+            c	net/minecraft/class_7923	net/minecraft/registry/Registries
+            	f	Lnet/minecraft/class_2378;	field_41195	PLACEMENT_MODIFIER_TYPE
+            c	net/minecraft/class_7924	net/minecraft/registry/RegistryKeys
+            	f	Lnet/minecraft/class_5321;	field_41240	PLACEMENT_MODIFIER_TYPE
+            """.trimIndent(),
+        )
+        assertEquals("PLACEMENT_MODIFIER_TYPE", table.resolveBuiltInRegistryField("PLACEMENT_MODIFIER_TYPE"))
+
+        val proj = tempDir.resolve("record-and-gatherdata")
+        writeNeoForgeProject(
+            proj,
+            mapOf(
+                "com/example/demo/DemoConfig.java" to """
+                    package com.example.demo;
+                    import java.util.Optional;
+                    import net.minecraft.tags.TagKey;
+                    import net.minecraft.util.valueproviders.IntProvider;
+                    import net.minecraft.world.level.block.Block;
+                    public record DemoConfig(IntProvider radius, Optional<IntProvider> height, TagKey<Block> anchor) {
+                        public IntProvider fallbackRadius() { return radius; }
+                    }
+                """.trimIndent(),
+                "com/example/demo/DemoFeature.java" to """
+                    package com.example.demo;
+                    import net.minecraft.util.RandomSource;
+                    import net.minecraft.world.level.block.state.BlockState;
+                    public class DemoFeature {
+                        public boolean run(DemoConfig cfg, BlockState st, RandomSource rnd) {
+                            int r = cfg.radius().sample(rnd);
+                            int r2 = cfg.fallbackRadius().sample(rnd);
+                            int h = cfg.height().map(x -> x.sample(rnd)).orElse(r + r2);
+                            return h > 0 && st.is(cfg.anchor());
+                        }
+                    }
+                """.trimIndent(),
+                "com/example/demo/DemoMod.java" to """
+                    package com.example.demo;
+                    import com.example.demo.datagen.DemoBlockTags;
+                    import net.minecraft.core.registries.Registries;
+                    import net.neoforged.bus.api.IEventBus;
+                    import net.neoforged.fml.common.Mod;
+                    import net.neoforged.neoforge.data.event.GatherDataEvent;
+                    import net.neoforged.neoforge.registries.DeferredRegister;
+                    @Mod("demo_mod")
+                    public class DemoMod {
+                        public static final DeferredRegister<Object> MODS = DeferredRegister.create(Registries.PLACEMENT_MODIFIER_TYPE, "demo_mod");
+                        public DemoMod(IEventBus bus) {
+                            MODS.register(bus);
+                            bus.addListener(this::gatherData);
+                        }
+                        private void gatherData(GatherDataEvent event) {
+                            new DemoBlockTags();
+                        }
+                    }
+                """.trimIndent(),
+                "com/example/demo/datagen/DemoBlockTags.java" to """
+                    package com.example.demo.datagen;
+                    import net.neoforged.neoforge.common.data.BlockTagsProvider;
+                    public class DemoBlockTags extends BlockTagsProvider {}
+                """.trimIndent(),
+            )
+        )
+        Files.createDirectories(proj.resolve("src/generated/resources/data/demo_mod/tags/block"))
+        proj.resolve("src/generated/resources/data/demo_mod/tags/block/demo.json").writeText("{}")
+
+        val sdk = NeoForgeToFabricSdkContext(null, table)
+        val mapRes = NeoForgeToFabricMappingsPass(sdk).apply(proj)
+        assertTrue(mapRes.refusals.isEmpty(), "Unexpected map refusals: ${mapRes.refusals}")
+        val apiRes = NeoForgeToFabricApiPass(sdk).apply(proj)
+        assertTrue(apiRes.refusals.isEmpty(), "Unexpected API refusals: ${apiRes.refusals}")
+
+        val featOut = proj.resolve("src/main/java/com/example/demo/DemoFeature.java").readText()
+        assertTrue(featOut.contains("cfg.radius().get(rnd)"), featOut)
+        assertTrue(featOut.contains("cfg.fallbackRadius().get(rnd)"), featOut)
+        assertTrue(featOut.contains("x.get(rnd)"), featOut)
+        assertTrue(featOut.contains("st.isIn(cfg.anchor())"), featOut)
+
+        val modOut = proj.resolve("src/main/java/com/example/demo/DemoMod.java").readText()
+        assertFalse(modOut.contains("DemoBlockTags"), modOut)
+        assertFalse(modOut.contains("gatherData"), modOut)
+        assertFalse(proj.resolve("src/main/java/com/example/demo/datagen/DemoBlockTags.java").isRegularFile())
+    }
+
+    @Test
+    fun `maps bare Mixin @Accessor and @Invoker to explicit Yarn targets, unwraps MethodReferenceExpr and Supplier in DeferredRegister, and strips unused MDK imports`() {
+        val table = NeoForgeToFabricSdkContext.MappingTable.fromTexts(
+            """
+            net.minecraft.client.gui.components.EditBox -> fiv:
+                long focusedTime -> A
+                boolean isEditable -> B
+                void tick() -> a
+            """.trimIndent(),
+            """
+            tiny	2	0	official	intermediary
+            c	fiv	net/minecraft/class_342
+            	f	J	A	field_2100
+            	f	Z	B	field_2101
+            	m	()V	a	method_1865
+            """.trimIndent(),
+            """
+            tiny	2	0	intermediary	named
+            c	net/minecraft/class_342	net/minecraft/client/gui/widget/TextFieldWidget
+            	f	J	field_2100	lastSwitchFocusTime
+            	f	Z	field_2101	editable
+            	m	()V	method_1865	tickWidget
+            """.trimIndent(),
+        )
+        val proj = tempDir.resolve("bare-accessor-and-mref")
+        writeNeoForgeProject(
+            proj,
+            mapOf(
+                "com/example/demo/EditBoxAccessor.java" to """
+                    package com.example.demo;
+                    import net.minecraft.client.gui.components.EditBox;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.gen.Accessor;
+                    import org.spongepowered.asm.mixin.gen.Invoker;
+                    @Mixin(EditBox.class)
+                    public interface EditBoxAccessor {
+                        @Accessor
+                        long getFocusedTime();
+                        @Accessor
+                        boolean getIsEditable();
+                        @Invoker
+                        void callTick();
+                    }
+                """.trimIndent(),
+                "com/example/demo/DemoRegs.java" to """
+                    package com.example.demo;
+                    import java.util.function.Supplier;
+                    import net.neoforged.fml.config.ModConfig;
+                    import net.neoforged.fml.event.lifecycle.FMLCommonSetupEvent;
+                    import net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent;
+                    import net.neoforged.neoforge.registries.DeferredBlock;
+                    import net.neoforged.neoforge.registries.DeferredRegister;
+                    public class DemoRegs {
+                        public static final DeferredRegister.Blocks BLOCKS = DeferredRegister.createBlocks("demo_mod");
+                        public static final DeferredBlock<Object> B1 = BLOCKS.register("b1", Object::new);
+                        public static final DeferredBlock<Object> B2 = BLOCKS.register("b2", DemoRegs::makeObj);
+                        public static Object makeObj() { return new Object(); }
+                        public static Object regSup(Supplier<Object> s) { return BLOCKS.register("b3", s); }
+                    }
+                """.trimIndent(),
+            )
+        )
+        val sdk = NeoForgeToFabricSdkContext(null, table)
+        val mapRes = NeoForgeToFabricMappingsPass(sdk).apply(proj)
+        assertTrue(mapRes.refusals.isEmpty(), "Unexpected map refusals: ${mapRes.refusals}")
+        val apiRes = NeoForgeToFabricApiPass(sdk).apply(proj)
+        assertTrue(apiRes.refusals.isEmpty(), "Unexpected API refusals: ${apiRes.refusals}")
+
+        val accOut = proj.resolve("src/main/java/com/example/demo/EditBoxAccessor.java").readText()
+        assertTrue(accOut.contains("@Accessor(\"lastSwitchFocusTime\")"), accOut)
+        assertTrue(accOut.contains("@Accessor(\"editable\")"), accOut)
+        assertTrue(accOut.contains("@Invoker(\"tickWidget\")"), accOut)
+
+        val regOut = proj.resolve("src/main/java/com/example/demo/DemoRegs.java").readText()
+        assertTrue(regOut.contains("new Object()"), regOut)
+        assertTrue(regOut.contains("DemoRegs.makeObj()"), regOut)
+        assertTrue(regOut.contains("(s).get()"), regOut)
+        assertFalse(regOut.contains("ModConfig"), regOut)
+        assertFalse(regOut.contains("FMLCommonSetupEvent"), regOut)
+        assertFalse(regOut.contains("BuildCreativeModeTabContentsEvent"), regOut)
+    }
+
+    @Test
+    fun `writes SDK-diffed accesswidener into build gradle and fabric mod json and generates ModPorterConfigSpec save()`() {
+        val proj = tempDir.resolve("sdk-aw-and-save")
+        writeNeoForgeProject(
+            proj,
+            mapOf(
+                "com/example/demo/DemoMod.java" to """
+                    package com.example.demo;
+                    import net.neoforged.fml.common.Mod;
+                    @Mod("demo_mod")
+                    public class DemoMod {}
+                """.trimIndent(),
+            )
+        )
+        val sdk = NeoForgeToFabricSdkContext(null)
+        assertTrue(NeoForgeToFabricGradleBuildPass(sdk).apply(proj).refusals.isEmpty())
+        sdk.addAutoAccessWidenerEntry(proj, "accessible\tfield\tnet/minecraft/entity/mob/MobEntity\tgoalSelector\tLnet/minecraft/entity/ai/goal/GoalSelector;")
+        assertTrue(NeoForgeToFabricApiPass(sdk).apply(proj).refusals.isEmpty())
+        assertTrue(NeoForgeToFabricResourcePass(sdk).apply(proj).refusals.isEmpty())
+
+        val awFile = proj.resolve("src/main/resources/demo_mod.accesswidener")
+        assertTrue(awFile.isRegularFile(), "Expected generated accesswidener file")
+        assertTrue(awFile.readText().contains("accessible\tfield\tnet/minecraft/entity/mob/MobEntity\tgoalSelector"), awFile.readText())
+        val bgOut = proj.resolve("build.gradle").readText()
+        assertTrue(bgOut.contains("accessWidenerPath = file(\"src/main/resources/demo_mod.accesswidener\")"), bgOut)
+        val fmjOut = proj.resolve("src/main/resources/fabric.mod.json").readText()
+        assertTrue(fmjOut.contains("\"accessWidener\": \"demo_mod.accesswidener\""), fmjOut)
+
+        val cfgBridge = NeoForgeToFabricConfigBridgeGenerator.generate(proj.resolve("src/main/java"), "com.example.demo").readText()
+        assertTrue(cfgBridge.contains("public void save()"), cfgBridge)
+    }
 }

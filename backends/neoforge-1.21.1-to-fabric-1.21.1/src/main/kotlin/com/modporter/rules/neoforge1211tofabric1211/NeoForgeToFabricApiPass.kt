@@ -205,6 +205,8 @@ internal class NeoForgeToFabricApiPass(
         "STRUCTURE_TYPE" to "Registries.STRUCTURE_TYPE",
         "STRUCTURE_PIECE" to "Registries.STRUCTURE_PIECE",
         "STRUCTURE_PLACEMENT" to "Registries.STRUCTURE_PLACEMENT",
+        "PLACEMENT_MODIFIER_TYPE" to "Registries.PLACEMENT_MODIFIER_TYPE",
+        "PLACEMENT_MODIFIER_TYPES" to "Registries.PLACEMENT_MODIFIER_TYPE",
         "STRUCTURE_PROCESSOR" to "Registries.STRUCTURE_PROCESSOR",
     )
 
@@ -343,14 +345,16 @@ internal class NeoForgeToFabricApiPass(
             val datagenCandidates = units.filter { isBuildTimeOnlyDatagenUnit(it.cu) }
             val nonDatagenUnits = units.filter { it !in datagenCandidates }
 
-            // First strip @SubscribeEvent GatherDataEvent methods on hybrid runtime classes (e.g. EventListener)
+            // First strip GatherDataEvent methods and modEventBus.addListener(this::gatherData) calls on hybrid runtime classes
             for (rt in nonDatagenUnits) {
                 var strippedGather = false
                 for (td in rt.cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                    val strippedGatherNames = mutableSetOf<String>()
                     for (m in td.methods.toList()) {
                         val isGather = m.parameters.singleOrNull()?.typeAsString == "GatherDataEvent"
                         if (isGather) {
                             val line = m.begin.map { it.line }.orElse(1)
+                            strippedGatherNames.add(m.nameAsString)
                             m.remove()
                             strippedGather = true
                             rt.changed = true
@@ -370,6 +374,32 @@ internal class NeoForgeToFabricApiPass(
                             accepted.add("neo2fabric.api.strip-pregenerated-datagen")
                         }
                     }
+                    if (strippedGatherNames.isNotEmpty()) {
+                        for (es in td.findAll(com.github.javaparser.ast.stmt.ExpressionStmt::class.java).toList()) {
+                            val mc = es.expression as? MethodCallExpr ?: continue
+                            if (mc.nameAsString != "addListener" || mc.arguments.size != 1) continue
+                            val arg = mc.arguments[0]
+                            val matchesGather = (arg is MethodReferenceExpr && arg.identifier in strippedGatherNames) ||
+                                (arg is LambdaExpr && arg.parameters.singleOrNull()?.typeAsString == "GatherDataEvent")
+                            if (matchesGather) {
+                                val line = es.begin.map { it.line }.orElse(1)
+                                es.remove()
+                                rt.changed = true
+                                changes.add(
+                                    Change(
+                                        rt.file,
+                                        line,
+                                        "Strip build-time GatherDataEvent listener registration (pre-generated src/generated/resources present)",
+                                        mc.toString(),
+                                        "(stripped build-time datagen listener)",
+                                        Confidence.HIGH,
+                                        "neo2fabric.api.strip-pregenerated-datagen",
+                                    )
+                                )
+                                accepted.add("neo2fabric.api.strip-pregenerated-datagen")
+                            }
+                        }
+                    }
                 }
                 if (strippedGather) {
                     rt.cu.imports.removeIf { imp ->
@@ -383,14 +413,17 @@ internal class NeoForgeToFabricApiPass(
             }
 
             if (datagenCandidates.isNotEmpty()) {
-                val nonDatagenText = nonDatagenUnits.joinToString("\n") { it.cu.toString() }
+                val nonDatagenBodyText = nonDatagenUnits.joinToString("\n") { u -> u.cu.types.joinToString("\n") { it.toString() } }
+                val deletedDatagenFqns = mutableSetOf<String>()
                 for (dg in datagenCandidates) {
                     val primaryName = dg.cu.primaryTypeName.orElse(null)
                         ?: dg.cu.types.firstOrNull()?.nameAsString
                         ?: continue
-                    val referencedAtRuntime = Regex("""\b${Regex.escape(primaryName)}\b""").containsMatchIn(nonDatagenText)
+                    val referencedAtRuntime = Regex("""\b${Regex.escape(primaryName)}\b""").containsMatchIn(nonDatagenBodyText)
                     if (!referencedAtRuntime) {
                         dg.deletedDatagen = true
+                        val dgPkg = dg.cu.packageDeclaration.map { it.nameAsString }.orElse("")
+                        deletedDatagenFqns.add(if (dgPkg.isEmpty()) primaryName else "$dgPkg.$primaryName")
                         changes.add(
                             Change(
                                 dg.file,
@@ -404,7 +437,7 @@ internal class NeoForgeToFabricApiPass(
                         )
                         accepted.add("neo2fabric.api.strip-pregenerated-datagen")
                         if (write) Files.deleteIfExists(dg.file)
-                    } else if (!Regex("""\bnew\s+${Regex.escape(primaryName)}\b""").containsMatchIn(nonDatagenText)) {
+                    } else if (!Regex("""\bnew\s+${Regex.escape(primaryName)}\b""").containsMatchIn(nonDatagenBodyText)) {
                         // Hybrid tag/constants provider referenced ONLY for static constants (e.g. BlockTags.IGNORE):
                         // strip datagen superclass, constructors, and @Override methods while keeping static constants!
                         val stripped = stripDatagenInheritanceKeepConstants(dg)
@@ -424,6 +457,13 @@ internal class NeoForgeToFabricApiPass(
                         }
                     }
                 }
+                if (deletedDatagenFqns.isNotEmpty()) {
+                    for (rt in nonDatagenUnits) {
+                        if (rt.cu.imports.removeIf { imp -> imp.nameAsString in deletedDatagenFqns }) {
+                            rt.changed = true
+                        }
+                    }
+                }
             }
         }
 
@@ -436,7 +476,25 @@ internal class NeoForgeToFabricApiPass(
             }
         }
 
-        val defaultModId = sdk.cachedModsToml(root)?.mods?.firstOrNull()?.modId ?: info.primaryModId ?: "mod"
+        val defaultModId = sdk.cachedModsToml(root)?.mods?.firstOrNull()?.modId ?: info.primaryModId
+        if (defaultModId.isNullOrBlank()) {
+            refusals.add(
+                RuleRefusal(
+                    "neo2fabric.api.mod-entrypoint",
+                    info.modsToml ?: root,
+                    1,
+                    "[MISSING_SOURCE_METADATA] Missing explicit modId in neoforge.mods.toml and gradle.properties; refusing to guess a default mod id."
+                )
+            )
+            return PassResult(
+                passName = name,
+                changes = changes,
+                notes = notes,
+                refusals = refusals,
+                acceptedMatches = accepted,
+                registeredRuleIds = registeredRuleIds,
+            )
+        }
         val defaultModIdExpr = "\"$defaultModId\""
 
         // =========================================================================
@@ -1396,7 +1454,12 @@ public final class ModPorterServerHolder implements ModInitializer {
                 "net.neoforged.bus.api.SubscribeEvent",
                 "net.neoforged.fml.ModContainer",
                 "net.neoforged.fml.common.EventBusSubscriber",
+                "net.neoforged.fml.config.ModConfig",
                 "net.neoforged.fml.event.config.ModConfigEvent",
+                "net.neoforged.fml.event.lifecycle.FMLCommonSetupEvent",
+                "net.neoforged.fml.event.lifecycle.FMLClientSetupEvent",
+                "net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent",
+                "net.neoforged.neoforge.event.server.ServerStartingEvent",
                 "net.neoforged.neoforge.registries.DeferredBlock",
                 "net.neoforged.neoforge.registries.DeferredItem",
                 "net.neoforged.neoforge.registries.DeferredHolder",
@@ -1627,10 +1690,33 @@ public final class ModPorterServerHolder implements ModInitializer {
         return if (raw.startsWith("DeferredHolder<")) inside.substringAfterLast(',').trim() else inside.trim()
     }
 
+    private fun unwrapRegisterLambda(expr: Expression, idExpr: String): String {
+        if (expr is LambdaExpr && expr.parameters.size == 1) {
+            val pName = expr.parameters[0].nameAsString
+            val clonedBody = expr.body.clone()
+            for (ne in clonedBody.findAll(NameExpr::class.java).toList()) {
+                if (ne.nameAsString == pName) {
+                    ne.replace(Java21Parser.parseExpression(idExpr))
+                }
+            }
+            return when (clonedBody) {
+                is ExpressionStmt -> clonedBody.expression.toString()
+                is BlockStmt -> {
+                    val singleRet = clonedBody.statements.singleOrNull() as? ReturnStmt
+                    if (singleRet != null && singleRet.expression.isPresent) singleRet.expression.get().toString()
+                    else unwrapZeroArgLambda(expr.toString())
+                }
+                else -> unwrapZeroArgLambda(expr.toString())
+            }
+        }
+        return unwrapSupplierExpr(expr)
+    }
+
     private fun unwrapSupplierExpr(expr: Expression): String {
         return when {
             expr is LambdaExpr && expr.parameters.isEmpty() -> unwrapZeroArgLambda(expr.toString())
             expr is MethodReferenceExpr && expr.identifier == "new" -> "new ${expr.scope}()"
+            expr is MethodReferenceExpr -> "${expr.scope}.${expr.identifier}()"
             else -> "($expr).get()"
         }
     }
@@ -1662,7 +1748,9 @@ public final class ModPorterServerHolder implements ModInitializer {
                 "create" -> {
                     val firstArg = init.arguments.firstOrNull()?.toString().orEmpty()
                     val key = firstArg.substringAfterLast('.')
-                    val reg = registryFieldMap[key] ?: continue
+                    val reg = registryFieldMap[key]
+                        ?: sdk.mappingTable.resolveBuiltInRegistryField(key)?.let { "Registries.$it" }
+                        ?: continue
                     val modArg = init.arguments.getOrNull(1)?.toString() ?: defaultModIdExpr
                     reg to modArg
                 }
@@ -1689,7 +1777,7 @@ public final class ModPorterServerHolder implements ModInitializer {
             val valueExpr = when (init.nameAsString) {
                 "register" -> {
                     val supplierArg = init.arguments.getOrNull(1) ?: continue
-                    unwrapZeroArgLambda(supplierArg.toString())
+                    unwrapRegisterLambda(supplierArg, "Identifier.of(${regInfo.modIdExpr}, $entryNameExpr)")
                 }
                 "registerSimpleItem" -> {
                     addedImports.add("net.minecraft.item.Item")

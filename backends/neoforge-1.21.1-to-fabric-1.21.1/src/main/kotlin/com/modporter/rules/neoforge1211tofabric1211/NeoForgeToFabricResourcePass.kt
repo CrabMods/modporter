@@ -76,7 +76,25 @@ internal class NeoForgeToFabricResourcePass(
 
         val parsed = sdk.cachedModsToml(root) ?: info.parsedToml
         val primaryMod = parsed?.mods?.firstOrNull()
-        val modId = primaryMod?.modId ?: info.primaryModId ?: "mod"
+        val modId = primaryMod?.modId ?: info.primaryModId
+        if (modId.isNullOrBlank()) {
+            refusals.add(
+                RuleRefusal(
+                    "neo2fabric.res.refuse-missing-metadata",
+                    info.modsToml ?: root,
+                    1,
+                    "[MISSING_SOURCE_METADATA] Missing explicit modId in neoforge.mods.toml and gradle.properties; refusing to guess a default mod id."
+                )
+            )
+            return PassResult(
+                passName = name,
+                changes = changes,
+                notes = notes,
+                refusals = refusals,
+                acceptedMatches = accepted,
+                registeredRuleIds = registeredRuleIds,
+            )
+        }
 
         // 1. Access transformers -> *.accesswidener (lossless only; else explicit refusal!)
         val atSearchRoots = (info.resourceRoots + listOf(root.resolve("src/main/templates"))).distinct()
@@ -87,8 +105,9 @@ internal class NeoForgeToFabricResourcePass(
                 }
             ).distinct()
         var accessWidenerName: String? = null
-        if (resolvedAts.isNotEmpty()) {
-            val awLines = mutableListOf("accessWidener\tv2\tnamed")
+        val autoAwEntries = sdk.autoAccessWidenerEntries(root).sorted()
+        if (resolvedAts.isNotEmpty() || autoAwEntries.isNotEmpty()) {
+            val awLines = linkedSetOf("accessWidener\tv2\tnamed")
             var awRefused = false
             for (atFile in resolvedAts) {
                 for ((idx, rawLine) in atFile.readText(UTF_8).lineSequence().withIndex()) {
@@ -123,15 +142,19 @@ internal class NeoForgeToFabricResourcePass(
                     }
                 }
             }
+            for (autoEntry in autoAwEntries) {
+                awLines.add(autoEntry)
+            }
             if (!awRefused && awLines.size > 1) {
                 accessWidenerName = "$modId.accesswidener"
                 val awPath = info.primaryResourceRoot.resolve(accessWidenerName)
+                val awSourceLabel = if (resolvedAts.isNotEmpty()) "META-INF/accesstransformer.cfg" else "NeoForge SDK bytecode visibility diff"
                 changes.add(
                     Change(
                         awPath,
                         1,
-                        "Convert lossless NeoForge access transformer to Fabric v2 named accesswidener",
-                        "META-INF/accesstransformer.cfg",
+                        "Generate Fabric v2 named accesswidener from lossless AT / SDK bytecode visibility diff",
+                        awSourceLabel,
                         accessWidenerName,
                         Confidence.HIGH,
                         "neo2fabric.res.access-widener",
@@ -143,6 +166,22 @@ internal class NeoForgeToFabricResourcePass(
                     Files.createDirectories(awPath.parent)
                     awPath.writeText(awLines.joinToString("\n") + "\n", UTF_8)
                     resolvedAts.forEach { Files.deleteIfExists(it) }
+                    // Ensure build.gradle wires loom.accessWidenerPath when generated from SDK diff without an explicit AT file
+                    val buildGradleFile = root.resolve("build.gradle")
+                    if (buildGradleFile.isRegularFile()) {
+                        val bgTxt = buildGradleFile.readText(UTF_8)
+                        val awLine = "    accessWidenerPath = file(\"src/main/resources/$accessWidenerName\")"
+                        if (!bgTxt.contains("accessWidenerPath")) {
+                            val updated = if (bgTxt.contains("loom {\n")) {
+                                bgTxt.replaceFirst("loom {\n", "loom {\n$awLine\n")
+                            } else if (bgTxt.contains("loom {\r\n")) {
+                                bgTxt.replaceFirst("loom {\r\n", "loom {\r\n$awLine\r\n")
+                            } else {
+                                "$bgTxt\nloom {\n$awLine\n}\n"
+                            }
+                            buildGradleFile.writeText(updated, UTF_8)
+                        }
+                    }
                 }
             }
         }

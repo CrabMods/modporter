@@ -200,6 +200,29 @@ internal class NeoForgeToFabricSdkContext(
             return null
         }
 
+        /**
+         * Resolves a Mojang `Registries.<FIELD>` / `BuiltInRegistries.<FIELD>` or already-mapped Yarn
+         * `RegistryKeys.<FIELD>` / `Registries.<FIELD>` constant strictly against the paired SDK's
+         * `BuiltInRegistries` -> Yarn `Registries` mapping table. Fails closed (`null`) if unmapped.
+         */
+        fun resolveBuiltInRegistryField(yarnOrMojangFieldName: String): String? {
+            val builtInOwner = "net.minecraft.core.registries.BuiltInRegistries"
+            val keysOwner = "net.minecraft.core.registries.Registries"
+            for ((pair, fields) in fieldsByOwnerAndName) {
+                if (pair.first == builtInOwner) {
+                    fields.firstOrNull { it.yarnName == yarnOrMojangFieldName }?.let { return it.yarnName }
+                }
+            }
+            fieldsByOwnerAndName[builtInOwner to yarnOrMojangFieldName]?.singleOrNull()?.let { return it.yarnName }
+            val mojangKeyName = fieldsByOwnerAndName.entries
+                .firstOrNull { (pair, fields) -> pair.first == keysOwner && fields.any { it.yarnName == yarnOrMojangFieldName } }
+                ?.key?.second
+            if (mojangKeyName != null) {
+                fieldsByOwnerAndName[builtInOwner to mojangKeyName]?.singleOrNull()?.let { return it.yarnName }
+            }
+            return null
+        }
+
         companion object {
             val EMPTY = MappingTable(emptyMap(), emptyMap(), emptyMap(), emptyMap())
 
@@ -647,6 +670,42 @@ internal class NeoForgeToFabricSdkContext(
             }
             return false
         }
+
+        private fun visibilityRank(mods: Int): Int = when {
+            javassist.Modifier.isPublic(mods) -> 3
+            javassist.Modifier.isProtected(mods) -> 2
+            javassist.Modifier.isPrivate(mods) -> 0
+            else -> 1
+        }
+
+        fun fieldModifiers(ownerInternalOrFqn: String, fieldName: String, jvmDesc: String? = null): Int? {
+            val dotFqn = ownerInternalOrFqn.replace('/', '.')
+            val searchOrder = listOf(dotFqn) + supertypesOf(dotFqn)
+            for (clsName in searchOrder) {
+                val ct = getClass(clsName) ?: continue
+                val mods = runCatching {
+                    val f = ct.getDeclaredField(fieldName)
+                    if (jvmDesc == null || f.signature == jvmDesc) f.modifiers else null
+                }.getOrNull()
+                if (mods != null) return mods
+            }
+            return null
+        }
+
+        fun fieldVisibilityRank(ownerInternalOrFqn: String, fieldName: String, jvmDesc: String? = null): Int? =
+            fieldModifiers(ownerInternalOrFqn, fieldName, jvmDesc)?.let(::visibilityRank)
+
+        fun methodVisibilityRank(ownerInternalOrFqn: String, methodName: String, jvmDesc: String): Int? {
+            if (methodName.startsWith("<")) return null
+            val dotFqn = ownerInternalOrFqn.replace('/', '.')
+            val searchOrder = listOf(dotFqn) + supertypesOf(dotFqn)
+            for (clsName in searchOrder) {
+                val ct = getClass(clsName) ?: continue
+                val mods = runCatching { ct.getMethod(methodName, jvmDesc)?.modifiers }.getOrNull()
+                if (mods != null) return visibilityRank(mods)
+            }
+            return null
+        }
     }
 
     val mappingTable: MappingTable by lazy {
@@ -748,6 +807,7 @@ internal class NeoForgeToFabricSdkContext(
     private val serverEntrypoints = ConcurrentHashMap<Path, MutableSet<String>>()
     private val gametestEntrypoints = ConcurrentHashMap<Path, MutableSet<String>>()
     private val accessWidenerFiles = ConcurrentHashMap<Path, String>()
+    private val autoAccessWidenerEntries = ConcurrentHashMap<Path, MutableSet<String>>()
 
     fun cacheSourceMetadata(
         project: Path,
@@ -806,6 +866,13 @@ internal class NeoForgeToFabricSdkContext(
 
     fun accessWidener(project: Path): String? =
         accessWidenerFiles[project.toAbsolutePath().normalize()]
+
+    fun addAutoAccessWidenerEntry(project: Path, entry: String) {
+        autoAccessWidenerEntries.computeIfAbsent(project.toAbsolutePath().normalize()) { java.util.Collections.synchronizedSet(linkedSetOf()) }.add(entry)
+    }
+
+    fun autoAccessWidenerEntries(project: Path): Set<String> =
+        autoAccessWidenerEntries[project.toAbsolutePath().normalize()]?.toSet().orEmpty()
 }
 
 internal object Java21Parser {

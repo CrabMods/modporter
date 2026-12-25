@@ -53,6 +53,7 @@ import java.util.function.Supplier;
  */
 public final class ModPorterConfigSpec {
     private final List<ConfigValue<?>> values;
+    private volatile Path boundFile;
     private static final List<Consumer<ModConfigEvent.Loading>> LOADING_LISTENERS = new CopyOnWriteArrayList<>();
     private static final List<Consumer<ModConfigEvent.Reloading>> RELOADING_LISTENERS = new CopyOnWriteArrayList<>();
     private static final List<ModConfig> LOADED_CONFIGS = new CopyOnWriteArrayList<>();
@@ -63,6 +64,18 @@ public final class ModPorterConfigSpec {
 
     public boolean isLoaded() {
         return true;
+    }
+
+    public void save() {
+        Path file = this.boundFile;
+        if (file == null) return;
+        try {
+            if (file.getParent() != null) {
+                Files.createDirectories(file.getParent());
+            }
+            Files.writeString(file, renderToml(), StandardCharsets.UTF_8);
+        } catch (IOException ignored) {
+        }
     }
 
     public static void addLoadingListener(Consumer<ModConfigEvent.Loading> listener) {
@@ -94,6 +107,7 @@ public final class ModPorterConfigSpec {
     }
 
     private void loadOrWriteToml(Path file) {
+        this.boundFile = file;
         Map<String, String> parsed = new LinkedHashMap<>();
         boolean existed = Files.isRegularFile(file);
         if (existed) {

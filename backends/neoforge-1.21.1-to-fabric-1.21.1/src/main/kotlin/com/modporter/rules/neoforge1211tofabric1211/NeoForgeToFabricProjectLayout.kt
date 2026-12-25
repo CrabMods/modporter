@@ -66,6 +66,7 @@ internal object NeoForgeToFabricProjectLayout {
 
         val explicitBuildVersion: String?
             get() = extractGradleLiteralAssignment(buildGradleText, "version")
+                ?: extractGradleVersionExpression(buildGradleText, properties)
 
         val explicitBuildGroup: String?
             get() = extractGradleLiteralAssignment(buildGradleText, "group")
@@ -292,10 +293,176 @@ internal object NeoForgeToFabricProjectLayout {
         )
     }
 
+    private fun topLevelGradleLines(buildText: String): List<String> {
+        val out = mutableListOf<String>()
+        val cur = StringBuilder()
+        var braceDepth = 0
+        var inSingle = false
+        var inDouble = false
+        var inLineComment = false
+        var inBlockComment = false
+        var escaped = false
+        var i = 0
+        while (i < buildText.length) {
+            val c = buildText[i]
+            val next = if (i + 1 < buildText.length) buildText[i + 1] else '\u0000'
+            when {
+                inLineComment -> {
+                    if (c == '\n') {
+                        inLineComment = false
+                        out.add(cur.toString())
+                        cur.setLength(0)
+                    }
+                }
+                inBlockComment -> {
+                    if (c == '*' && next == '/') {
+                        inBlockComment = false
+                        i++
+                    } else if (c == '\n') {
+                        out.add(cur.toString())
+                        cur.setLength(0)
+                    }
+                }
+                inSingle -> {
+                    if (braceDepth == 0) cur.append(c)
+                    if (escaped) escaped = false
+                    else if (c == '\\') escaped = true
+                    else if (c == '\'') inSingle = false
+                }
+                inDouble -> {
+                    if (braceDepth == 0) cur.append(c)
+                    if (escaped) escaped = false
+                    else if (c == '\\') escaped = true
+                    else if (c == '"') inDouble = false
+                }
+                c == '/' && next == '/' -> {
+                    inLineComment = true
+                    i++
+                }
+                c == '/' && next == '*' -> {
+                    inBlockComment = true
+                    i++
+                }
+                c == '\'' -> {
+                    inSingle = true
+                    if (braceDepth == 0) cur.append(c)
+                }
+                c == '"' -> {
+                    inDouble = true
+                    if (braceDepth == 0) cur.append(c)
+                }
+                c == '{' -> braceDepth++
+                c == '}' -> if (braceDepth > 0) braceDepth--
+                c == '\n' -> {
+                    out.add(cur.toString())
+                    cur.setLength(0)
+                }
+                c == '\r' -> Unit
+                else -> if (braceDepth == 0) cur.append(c)
+            }
+            i++
+        }
+        if (cur.isNotEmpty()) out.add(cur.toString())
+        return out
+    }
+
     private fun extractGradleLiteralAssignment(buildText: String?, key: String): String? {
         if (buildText.isNullOrBlank()) return null
-        val rx = Regex("""(?m)^\s*(?:project\.)?${Regex.escape(key)}(?:\s*=\s*|\s+)['"]([^'"$\r\n]+)['"]""")
-        return rx.find(buildText)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
+        val rx = Regex("""^\s*(?:project\.)?${Regex.escape(key)}(?:\s*=\s*|\s+)['"]([^'"$\r\n]+)['"]\s*$""")
+        for (line in topLevelGradleLines(buildText)) {
+            val hit = rx.matchEntire(line)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
+            if (hit != null) return hit
+        }
+        return null
+    }
+
+    /**
+     * Deterministically evaluates source-declared top-level Gradle `version = <expr>` expressions
+     * composed strictly of string literals (with `${prop}` from gradle.properties),
+     * `(System.getenv("VAR") ?: "fallback")`, or declared property names joined with `+`.
+     * Returns null (failing closed) on any unknown/unprovable expression.
+     */
+    internal fun extractGradleVersionExpression(buildText: String?, props: Map<String, String>): String? {
+        if (buildText.isNullOrBlank()) return null
+        val assignRx = Regex("""^\s*(?:project\.)?version\s*=\s*(.+)$""")
+        val rhsRaw = topLevelGradleLines(buildText)
+            .firstNotNullOfOrNull { assignRx.matchEntire(it)?.groupValues?.getOrNull(1)?.trim()?.takeIf { s -> s.isNotEmpty() } }
+            ?: return null
+
+        val terms = splitTopLevelPlus(rhsRaw)
+        if (terms.isEmpty()) return null
+
+        val interpRx = Regex("""\$\{([A-Za-z0-9_.-]+)\}""")
+        fun interpolateStrict(s: String): String? {
+            val out = interpRx.replace(s) { m -> props[m.groupValues[1]] ?: m.value }
+            return out.takeUnless { it.contains('$') }
+        }
+
+        val getenvElvisRx = Regex("""^\(?\s*System\.getenv\(\s*['"]([A-Za-z0-9_]+)['"]\s*\)\s*\?:\s*['"]([^'"\r\n]+)['"]\s*\)?$""")
+        val quotedRx = Regex("""^(['"])(.*)\1$""")
+        val propRefRx = Regex("""^(?:project\.)?([A-Za-z_][A-Za-z0-9_]*)$""")
+
+        val out = StringBuilder()
+        for (rawTerm in terms) {
+            val term = rawTerm.trim()
+            val ge = getenvElvisRx.matchEntire(term)
+            if (ge != null) {
+                val envName = ge.groupValues[1]
+                val fallback = interpolateStrict(ge.groupValues[2]) ?: return null
+                val resolved = System.getenv(envName)?.takeIf { it.isNotBlank() } ?: fallback
+                out.append(resolved)
+                continue
+            }
+            val qm = quotedRx.matchEntire(term)
+            if (qm != null) {
+                val quote = qm.groupValues[1]
+                val body = qm.groupValues[2]
+                val resolved = if (quote == "\"") interpolateStrict(body) ?: return null else body
+                out.append(resolved)
+                continue
+            }
+            val pm = propRefRx.matchEntire(term)
+            if (pm != null) {
+                val propVal = props[pm.groupValues[1]]?.takeIf { it.isNotBlank() } ?: return null
+                out.append(propVal)
+                continue
+            }
+            return null
+        }
+        return out.toString().trim().takeIf { it.isNotEmpty() && !it.contains('$') }
+    }
+
+    private fun splitTopLevelPlus(expr: String): List<String> {
+        val parts = mutableListOf<String>()
+        val cur = StringBuilder()
+        var depth = 0
+        var inSingle = false
+        var inDouble = false
+        var i = 0
+        while (i < expr.length) {
+            val c = expr[i]
+            when {
+                c == '\\' && (inSingle || inDouble) && i + 1 < expr.length -> {
+                    cur.append(c).append(expr[i + 1])
+                    i += 2
+                    continue
+                }
+                c == '\'' && !inDouble -> inSingle = !inSingle
+                c == '"' && !inSingle -> inDouble = !inDouble
+                !inSingle && !inDouble && c == '(' -> depth++
+                !inSingle && !inDouble && c == ')' -> if (depth > 0) depth--
+                !inSingle && !inDouble && depth == 0 && c == '+' -> {
+                    parts.add(cur.toString())
+                    cur.clear()
+                    i++
+                    continue
+                }
+            }
+            cur.append(c)
+            i++
+        }
+        if (cur.isNotEmpty()) parts.add(cur.toString())
+        return parts
     }
 
     fun inspect(projectDir: Path): ProjectInfo {
