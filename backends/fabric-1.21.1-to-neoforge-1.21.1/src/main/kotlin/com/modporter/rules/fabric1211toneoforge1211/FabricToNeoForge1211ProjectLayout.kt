@@ -43,7 +43,7 @@ internal object FabricToNeoForge1211ProjectLayout {
         val name: String,
         val description: String,
         val authors: List<String>,
-        val license: String,
+        val license: String?,
         val homepage: String?,
         val sources: String?,
         val issues: String?,
@@ -200,9 +200,12 @@ internal object FabricToNeoForge1211ProjectLayout {
             }
         }.orEmpty()
         val license = when (val lic = obj["license"]) {
-            is JsonPrimitive -> resolvePropertyTemplate(lic.content, props)
-            is JsonArray -> lic.mapNotNull { (it as? JsonPrimitive)?.content }.joinToString(", ")
-            else -> "All Rights Reserved"
+            is JsonPrimitive -> resolvePropertyTemplate(lic.content, props).trim().takeIf { it.isNotEmpty() && !it.contains("\${") }
+            is JsonArray -> lic.mapNotNull { (it as? JsonPrimitive)?.content?.let { c -> resolvePropertyTemplate(c, props).trim() } }
+                .filter { it.isNotEmpty() && !it.contains("\${") }
+                .joinToString(", ")
+                .takeIf { it.isNotEmpty() }
+            else -> null
         }
         val contact = obj["contact"] as? JsonObject
         val homepage = contact?.get("homepage")?.jsonPrimitive?.content

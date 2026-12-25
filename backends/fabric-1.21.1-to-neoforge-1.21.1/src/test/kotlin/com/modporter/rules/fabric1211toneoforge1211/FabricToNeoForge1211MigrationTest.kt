@@ -1065,7 +1065,7 @@ class FabricToNeoForge1211MigrationTest {
             "Expected missing mod id refusal in GradlePass, got: ${noIdGradle.refusals}"
         )
 
-        // 2. Unresolved version + missing maven group -> refused by GradlePass without guessing 1.0.0 or com.example.<id>
+        // 2. Unresolved version + missing maven group + missing license -> refused by GradlePass without guessing defaults
         val noVerGroup = tempDir.resolve("no-ver-group")
         Files.createDirectories(noVerGroup.resolve("src/main/resources"))
         noVerGroup.resolve("build.gradle").writeText("plugins { id 'net.fabricmc.fabric-loom-remap' version '1.18.2' }\n", UTF_8)
@@ -1082,6 +1082,10 @@ class FabricToNeoForge1211MigrationTest {
         assertTrue(
             noVerGroupGradle.refusals.any { it.ruleId == "f2n.1211.gradle.refusal-missing-metadata" && it.reason.contains("Maven group") },
             "Expected missing Maven group refusal, got: ${noVerGroupGradle.refusals}"
+        )
+        assertTrue(
+            noVerGroupGradle.refusals.any { it.ruleId == "f2n.1211.gradle.refusal-missing-metadata" && it.reason.contains("mod license") },
+            "Expected missing mod license refusal, got: ${noVerGroupGradle.refusals}"
         )
         assertFalse(noVerGroup.resolve("src/main/resources/META-INF/neoforge.mods.toml").exists())
     }
@@ -1179,6 +1183,7 @@ class FabricToNeoForge1211MigrationTest {
                   "schemaVersion": 1,
                   "id": "my-client-mod",
                   "version": "1.0.0",
+                  "license": "MIT",
                   "entrypoints": { "client": ["com.example.demo.ClientNet"] }
                 }
             """.trimIndent(),

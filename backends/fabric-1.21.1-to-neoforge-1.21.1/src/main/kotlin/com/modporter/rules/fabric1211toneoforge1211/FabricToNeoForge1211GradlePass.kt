@@ -89,6 +89,8 @@ internal class FabricToNeoForge1211GradlePass(
             ?: info.properties["mod_group_id"]?.takeIf { it.isNotBlank() && !it.contains("\${") }
             ?: info.properties["mod_group"]?.takeIf { it.isNotBlank() && !it.contains("\${") }
             ?: extractBuildGradleStringProperty(info.buildGradleText, "group", info.properties)
+        val modLicense = info.metadata?.license?.takeIf { it.isNotBlank() && !it.contains("\${") }
+            ?: info.properties["mod_license"]?.takeIf { it.isNotBlank() && !it.contains("\${") }
 
         val metaAnchor = info.fabricModJson ?: root.resolve("gradle.properties")
         if (rawModId == null) {
@@ -103,7 +105,11 @@ internal class FabricToNeoForge1211GradlePass(
             exec.match("f2n.1211.gradle.refusal-missing-metadata", root.resolve("gradle.properties"), 1)
                 .refuse("NON_LOSSLESS_FEATURE: Missing explicit Maven group (maven_group / mod_group_id / build.gradle group).")
         }
-        if (rawModId == null || modVersion == null || mavenGroup == null) {
+        if (modLicense == null) {
+            exec.match("f2n.1211.gradle.refusal-missing-metadata", metaAnchor, 1)
+                .refuse("NON_LOSSLESS_FEATURE: Missing or unresolved mod license in fabric.mod.json and gradle.properties (mod_license).")
+        }
+        if (rawModId == null || modVersion == null || mavenGroup == null || modLicense == null) {
             return exec.recordIn(PassResult(name, changes, notes = notes, registeredRuleIds = registeredRuleIds))
         }
 
@@ -304,7 +310,7 @@ internal class FabricToNeoForge1211GradlePass(
         val meta = info.metadata
         if (meta != null) {
             val tomlPath = info.primaryResourceRoot.resolve("META-INF/neoforge.mods.toml")
-            val tomlContent = buildNeoForgeModsToml(meta, modVersion, info.mixinDeclarations)
+            val tomlContent = buildNeoForgeModsToml(meta, modVersion, modLicense, info.mixinDeclarations)
             changes.add(Change(tomlPath, 1, "Generate META-INF/neoforge.mods.toml from fabric.mod.json", "fabric.mod.json", "META-INF/neoforge.mods.toml", Confidence.HIGH, "f2n.1211.meta.neoforge-mods-toml"))
             exec.match("f2n.1211.meta.neoforge-mods-toml", tomlPath, 1).accept()
             if (write) {
@@ -342,11 +348,12 @@ internal class FabricToNeoForge1211GradlePass(
     private fun buildNeoForgeModsToml(
         meta: FabricToNeoForge1211ProjectLayout.FabricMetadata,
         resolvedVersion: String,
+        resolvedLicense: String,
         mixins: List<FabricToNeoForge1211ProjectLayout.MixinDeclaration>,
     ): String = buildString {
         appendLine("modLoader=\"javafml\"")
         appendLine("loaderVersion=\"[4,)\"")
-        appendLine("license=\"${tomlEscape(meta.license)}\"")
+        appendLine("license=\"${tomlEscape(resolvedLicense)}\"")
         if (!meta.issues.isNullOrBlank()) {
             appendLine("issueTrackerURL=\"${tomlEscape(meta.issues)}\"")
         }
