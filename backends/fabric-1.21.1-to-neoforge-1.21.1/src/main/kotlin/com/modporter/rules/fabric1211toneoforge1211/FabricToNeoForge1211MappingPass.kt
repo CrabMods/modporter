@@ -409,21 +409,39 @@ internal class FabricToNeoForge1211MappingPass(
                                 if (enclosingCall != null) {
                                     val argIdx = enclosingCall.arguments.indexOfFirst { it === node }
                                     if (argIdx >= 0) {
-                                        // Brigadier ArgumentBuilder.requires(source -> ...) -> ServerCommandSource
-                                        if (enclosingCall.nameAsString == "requires" && enclosingCall.arguments.size == 1 && pIdx == 0) {
+                                        // Brigadier ArgumentBuilder.requires(source -> ...) / executes(context -> ...) / suggests((context, builder) -> ...)
+                                        if ((enclosingCall.nameAsString == "requires" || enclosingCall.nameAsString == "executes" || enclosingCall.nameAsString == "suggests") &&
+                                            enclosingCall.arguments.size == 1 && pIdx == 0
+                                        ) {
+                                            var cmdSrcFqn: String? = null
                                             val encMethod = node.findAncestor(MethodDeclaration::class.java).orElse(null)
                                             val retType = encMethod?.type as? ClassOrInterfaceType
                                             val retFirstArg = retType?.typeArguments?.orElse(null)?.firstOrNull() as? ClassOrInterfaceType
                                             if (retFirstArg != null) {
-                                                resolveTypeNodeAnyFqn(retFirstArg)?.let { return it }
+                                                cmdSrcFqn = resolveTypeNodeAnyFqn(retFirstArg)
                                             }
-                                            var chainSc: Expression? = enclosingCall.scope.orElse(null)
-                                            while (chainSc is MethodCallExpr) {
-                                                val scName = chainSc.scope.map { it.toString() }.orElse("")
-                                                if (scName == "CommandManager" && (chainSc.nameAsString == "literal" || chainSc.nameAsString == "argument")) {
-                                                    return "net.minecraft.server.command.ServerCommandSource"
+                                            if (cmdSrcFqn == null) {
+                                                var curCall: MethodCallExpr? = enclosingCall
+                                                while (curCall != null) {
+                                                    var chainSc: Expression? = curCall.scope.orElse(null)
+                                                    while (chainSc is MethodCallExpr) {
+                                                        val scName = chainSc.scope.map { it.toString() }.orElse("")
+                                                        if (scName == "CommandManager" && (chainSc.nameAsString == "literal" || chainSc.nameAsString == "argument")) {
+                                                            cmdSrcFqn = "net.minecraft.server.command.ServerCommandSource"
+                                                            break
+                                                        }
+                                                        if (scName == "ClientCommandManager" && (chainSc.nameAsString == "literal" || chainSc.nameAsString == "argument")) {
+                                                            cmdSrcFqn = "net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource"
+                                                            break
+                                                        }
+                                                        chainSc = chainSc.scope.orElse(null)
+                                                    }
+                                                    if (cmdSrcFqn != null) break
+                                                    curCall = curCall.parentNode.orElse(null) as? MethodCallExpr
                                                 }
-                                                chainSc = chainSc.scope.orElse(null)
+                                            }
+                                            if (cmdSrcFqn != null) {
+                                                return if (enclosingCall.nameAsString == "requires") cmdSrcFqn else "__brigadier_cmd_ctx__:$cmdSrcFqn"
                                             }
                                         }
                                         val scExpr = enclosingCall.scope.orElse(null)
@@ -439,6 +457,9 @@ internal class FabricToNeoForge1211MappingPass(
                                         }
                                         val scFqn = scExpr?.let { resolveExprAnyType(it, depth + 1) }
                                         if (scFqn != null) {
+                                            // Check direct SDK/Fabric-API class first (e.g. ClientPlayNetworking.registerGlobalReceiver)
+                                            tables.resolveMethodLambdaParamTypes(scFqn, enclosingCall.nameAsString, enclosingCall.arguments.size, argIdx)
+                                                ?.getOrNull(pIdx)?.let { return it }
                                             for (yOwner in resolveToYarnOwners(scFqn)) {
                                                 val lamParams = tables.resolveMethodLambdaParamTypes(yOwner, enclosingCall.nameAsString, enclosingCall.arguments.size, argIdx)
                                                 if (lamParams != null && pIdx < lamParams.size) {
@@ -564,6 +585,11 @@ internal class FabricToNeoForge1211MappingPass(
                         if (expr.nameAsString == "orElse" && expr.arguments.size == 1) {
                             resolveExprAnyType(expr.arguments[0], depth + 1)?.let { return it }
                         }
+                        if (expr.nameAsString == "requireNonNull" && expr.arguments.size in 1..2 &&
+                            (scName == "Objects" || scName == "java.util.Objects")
+                        ) {
+                            resolveExprAnyType(expr.arguments[0], depth + 1)?.let { return it }
+                        }
                         if (expr.nameAsString == "get" && expr.arguments.size == 1) {
                             val arg0 = expr.arguments[0]
                             if (arg0 is FieldAccessExpr) {
@@ -581,9 +607,14 @@ internal class FabricToNeoForge1211MappingPass(
                             expr.findAncestor(TypeDeclaration::class.java).orElse(null)?.let { computeTypeDeclFqn(it, pkg) }
                         }
                         if (scType != null) {
+                            if (expr.nameAsString == "getSource" && expr.arguments.isEmpty() && scType.startsWith("__brigadier_cmd_ctx__:")) {
+                                return scType.removePrefix("__brigadier_cmd_ctx__:")
+                            }
                             if ((expr.nameAsString == "get" || expr.nameAsString == "getOrDefault") && expr.arguments.isNotEmpty()) {
                                 resolveFieldGenericTypeArg(expr.arguments[0])?.let { return it }
                             }
+                            // Check direct SDK/Fabric-API owner return type (e.g. ClientPlayNetworking.Context#client() -> MinecraftClient)
+                            tables.resolveMethodReturnType(scType, expr.nameAsString, expr.arguments.size)?.let { return it }
                             for (yOwner in resolveToYarnOwners(scType)) {
                                 tables.resolveMethodReturnType(yOwner, expr.nameAsString, expr.arguments.size)?.let { return it }
                             }
@@ -830,14 +861,30 @@ internal class FabricToNeoForge1211MappingPass(
                 val mixinTargets = resolveMixinTargets(td)
                 if (mixinTargets.isEmpty()) continue
 
+                fun extractConstString(expr: Expression): String? = when (expr) {
+                    is StringLiteralExpr -> expr.value
+                    is EnclosedExpr -> extractConstString(expr.inner)
+                    is com.github.javaparser.ast.expr.BinaryExpr ->
+                        if (expr.operator == com.github.javaparser.ast.expr.BinaryExpr.Operator.PLUS) {
+                            val l = extractConstString(expr.left)
+                            val r = extractConstString(expr.right)
+                            if (l != null && r != null) l + r else null
+                        } else null
+                    else -> null
+                }
+                fun collectAnnotationStringExprs(expr: Expression): List<Expression> = when (expr) {
+                    is ArrayInitializerExpr -> expr.values.toList()
+                    else -> listOf(expr)
+                }
+
                 // 5a. Remap string targets in @Mixin(targets = "...") preserving JVM binary '$' for inner/anonymous classes
                 for (ann in td.annotations) {
                     if (ann.nameAsString.substringAfterLast('.') != "Mixin") continue
                     if (ann is NormalAnnotationExpr) {
                         for (pair in ann.pairs) {
                             if (pair.nameAsString == "targets") {
-                                for (lit in pair.value.findAll(StringLiteralExpr::class.java)) {
-                                    val raw = lit.value.trim()
+                                for (strExpr in collectAnnotationStringExprs(pair.value)) {
+                                    val raw = extractConstString(strExpr)?.trim() ?: continue
                                     val isDesc = raw.startsWith("L") && raw.endsWith(";") && raw.length > 2
                                     val innerRaw = if (isDesc) raw.substring(1, raw.length - 1) else raw
                                     val slash = isDesc || innerRaw.contains('/')
@@ -846,8 +893,9 @@ internal class FabricToNeoForge1211MappingPass(
                                         val formatted = if (slash) mappedBinary else mappedBinary.replace('/', '.')
                                         val replacement = if (isDesc) "L$formatted;" else formatted
                                         if (replacement != raw) {
-                                            val line = lit.begin.map { it.line }.orElse(1)
-                                            lit.setString(replacement)
+                                            val line = strExpr.begin.map { it.line }.orElse(1)
+                                            if (strExpr is StringLiteralExpr) strExpr.setString(replacement)
+                                            else strExpr.replace(StringLiteralExpr(replacement))
                                             changes.add(Change(javaFile, line, "Remap @Mixin targets string '$raw' -> '$replacement'", raw, replacement, Confidence.HIGH, "f2n.1211.mapping.mixin-target-remap"))
                                             exec.match("f2n.1211.mapping.mixin-target-remap", javaFile, line).accept()
                                             fileModified = true
@@ -956,17 +1004,18 @@ internal class FabricToNeoForge1211MappingPass(
                     }
                 }
 
-                // 5d. Remap Mixin @Inject/@Redirect/... `method` and @At `target` selector strings
+                // 5d. Remap Mixin @Inject/@Redirect/... `method` and @At `target` selector strings (including '+' concatenated string expressions!)
                 for (ann in td.findAll(AnnotationExpr::class.java)) {
                     val annSimple = ann.nameAsString.substringAfterLast('.')
                     if (annSimple in MIXIN_METHOD_SELECTOR_ANNOTATIONS && ann is NormalAnnotationExpr) {
                         for (pair in ann.pairs) {
                             if (pair.nameAsString == "method") {
-                                for (lit in pair.value.findAll(StringLiteralExpr::class.java)) {
-                                    val remapped = tables.remapMixinSelector(lit.value, mixinTargets) ?: continue
-                                    val line = lit.begin.map { it.line }.orElse(1)
-                                    val oldVal = lit.value
-                                    lit.setString(remapped)
+                                for (strExpr in collectAnnotationStringExprs(pair.value)) {
+                                    val oldVal = extractConstString(strExpr) ?: continue
+                                    val remapped = tables.remapMixinSelector(oldVal, mixinTargets) ?: continue
+                                    val line = strExpr.begin.map { it.line }.orElse(1)
+                                    if (strExpr is StringLiteralExpr) strExpr.setString(remapped)
+                                    else strExpr.replace(StringLiteralExpr(remapped))
                                     changes.add(Change(javaFile, line, "Remap Mixin @$annSimple method selector '$oldVal' -> '$remapped'", oldVal, remapped, Confidence.HIGH, "f2n.1211.mapping.mixin-target-remap"))
                                     exec.match("f2n.1211.mapping.mixin-target-remap", javaFile, line).accept()
                                     fileModified = true
@@ -976,11 +1025,12 @@ internal class FabricToNeoForge1211MappingPass(
                     } else if (annSimple == "At" && ann is NormalAnnotationExpr) {
                         for (pair in ann.pairs) {
                             if (pair.nameAsString == "target") {
-                                for (lit in pair.value.findAll(StringLiteralExpr::class.java)) {
-                                    val remapped = tables.remapMixinSelector(lit.value, mixinTargets) ?: continue
-                                    val line = lit.begin.map { it.line }.orElse(1)
-                                    val oldVal = lit.value
-                                    lit.setString(remapped)
+                                for (strExpr in collectAnnotationStringExprs(pair.value)) {
+                                    val oldVal = extractConstString(strExpr) ?: continue
+                                    val remapped = tables.remapMixinSelector(oldVal, mixinTargets) ?: continue
+                                    val line = strExpr.begin.map { it.line }.orElse(1)
+                                    if (strExpr is StringLiteralExpr) strExpr.setString(remapped)
+                                    else strExpr.replace(StringLiteralExpr(remapped))
                                     changes.add(Change(javaFile, line, "Remap Mixin @At target '$oldVal' -> '$remapped'", oldVal, remapped, Confidence.HIGH, "f2n.1211.mapping.mixin-target-remap"))
                                     exec.match("f2n.1211.mapping.mixin-target-remap", javaFile, line).accept()
                                     fileModified = true

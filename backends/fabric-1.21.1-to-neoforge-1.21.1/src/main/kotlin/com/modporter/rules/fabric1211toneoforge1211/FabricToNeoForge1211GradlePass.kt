@@ -88,6 +88,7 @@ internal class FabricToNeoForge1211GradlePass(
         val mavenGroup = info.properties["maven_group"]?.takeIf { it.isNotBlank() && !it.contains("\${") }
             ?: info.properties["mod_group_id"]?.takeIf { it.isNotBlank() && !it.contains("\${") }
             ?: info.properties["mod_group"]?.takeIf { it.isNotBlank() && !it.contains("\${") }
+            ?: info.properties["group"]?.takeIf { it.isNotBlank() && !it.contains("\${") }
             ?: extractBuildGradleStringProperty(info.buildGradleText, "group", info.properties)
         val modLicense = info.metadata?.license?.takeIf { it.isNotBlank() && !it.contains("\${") }
             ?: info.properties["mod_license"]?.takeIf { it.isNotBlank() && !it.contains("\${") }
@@ -351,8 +352,12 @@ internal class FabricToNeoForge1211GradlePass(
         resolvedLicense: String,
         mixins: List<FabricToNeoForge1211ProjectLayout.MixinDeclaration>,
     ): String = buildString {
-        appendLine("modLoader=\"javafml\"")
-        appendLine("loaderVersion=\"[4,)\"")
+        val hasCodeEntrypoint = meta.mainEntrypoints.isNotEmpty() ||
+            meta.clientEntrypoints.isNotEmpty() ||
+            meta.serverEntrypoints.isNotEmpty() ||
+            !meta.otherEntrypoints["modmenu"].isNullOrEmpty()
+        appendLine("modLoader=\"${if (hasCodeEntrypoint) "javafml" else "lowcodefml"}\"")
+        appendLine("loaderVersion=\"${if (hasCodeEntrypoint) "[4,)" else "[1,)"}\"")
         appendLine("license=\"${tomlEscape(resolvedLicense)}\"")
         if (!meta.issues.isNullOrBlank()) {
             appendLine("issueTrackerURL=\"${tomlEscape(meta.issues)}\"")
