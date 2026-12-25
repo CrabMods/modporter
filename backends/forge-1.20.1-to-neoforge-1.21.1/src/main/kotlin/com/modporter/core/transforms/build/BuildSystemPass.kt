@@ -979,10 +979,8 @@ class BuildSystemPass(
         if (javaFiles.isEmpty()) return false
         val nonForgeImport = Regex("""(?m)^\s*import\s+(?:net\.fabricmc|org\.quiltmc|com\.terraformersmc\.modmenu)\.""")
         val forgeImport = Regex("""(?m)^\s*import\s+(?:net\.minecraftforge|net\.neoforged)\.""")
-        return javaFiles.all { f ->
-            val text = runCatching { f.readText() }.getOrDefault("")
-            nonForgeImport.containsMatchIn(text) && !forgeImport.containsMatchIn(text)
-        }
+        val texts = javaFiles.map { f -> runCatching { f.readText() }.getOrDefault("") }
+        return texts.any { nonForgeImport.containsMatchIn(it) } && texts.none { forgeImport.containsMatchIn(it) }
     }
 
     private fun mainSourceOrResourcePathExists(projectDir: Path, rawPattern: String): Boolean {

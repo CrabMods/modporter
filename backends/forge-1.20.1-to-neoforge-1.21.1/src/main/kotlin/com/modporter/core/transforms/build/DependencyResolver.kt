@@ -160,7 +160,7 @@ class DependencyResolver(
     private fun resolveUnknownOnline(coordinate: GradleDependencyCoordinate): DepResolution {
         val rawArtifact = coordinate.artifact.lowercase()
         val withoutCurseId = if (coordinate.group == "curse.maven") {
-            rawArtifact.replace(Regex("-\\d+$"), "")
+            Regex("""^([a-z0-9][a-z0-9._-]*?)-\d+$""").matchEntire(rawArtifact)?.groupValues?.get(1) ?: rawArtifact
         } else {
             rawArtifact
         }

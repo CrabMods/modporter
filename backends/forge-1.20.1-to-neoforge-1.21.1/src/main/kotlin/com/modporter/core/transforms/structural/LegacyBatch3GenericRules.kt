@@ -82,6 +82,7 @@ internal object LegacyBatch3GenericRules {
     const val RULE_CONFIG_SPEC_SET_CONFIG = "forge-1.20.1-to-neoforge-1.21.1.structural.mod-config-spec-accept-config"
     const val RULE_SCREEN_RENDER_DIRT_BG = "forge-1.20.1-to-neoforge-1.21.1.structural.screen-render-dirt-background"
     const val RULE_CONFIG_SCREEN_HELPER = "forge-1.20.1-to-neoforge-1.21.1.structural.config-screen-factory-helper"
+    const val RULE_MOD_CONFIG_UNLOADING_GUARD = "forge-1.20.1-to-neoforge-1.21.1.structural.mod-config-event-guard-unloading"
 
     data class Result(
         val changes: List<Change> = emptyList(),
@@ -131,6 +132,7 @@ internal object LegacyBatch3GenericRules {
             current = applyModConfigSpecSetConfig(parser, file, current, errors)
             current = applyScreenRenderDirtBackground(parser, index, file, current, fileChanges)
             current = applyConfigScreenFactoryHelper(pass, parser, file, current, fileChanges, errors)
+            current = applyModConfigEventUnloadingGuard(parser, file, current, fileChanges)
 
             if (current != original && fileChanges.isNotEmpty()) {
                 check(parser.parse(current).isSuccessful) { "LegacyBatch3GenericRules emitted invalid Java: $file" }
@@ -1398,6 +1400,68 @@ internal object LegacyBatch3GenericRules {
             ruleId = RULE_CONFIG_SCREEN_HELPER
         )
         return updated
+    }
+
+    // 18. Guard subscribed base `ModConfigEvent` listeners against `ModConfigEvent.Unloading`.
+    //     In NeoForge 1.21.1, `ModConfigEvent.Unloading` fires after `ModConfigSpec` clears its
+    //     loaded config, so reading `ConfigValue#get()` inside a base `ModConfigEvent` handler
+    //     throws `IllegalStateException: Cannot get config value before config is loaded` on shutdown.
+    private fun applyModConfigEventUnloadingGuard(
+        parser: JavaParser,
+        file: Path,
+        source: String,
+        changes: MutableList<Change>
+    ): String {
+        if (!source.contains("ModConfigEvent")) return source
+        val unit = parser.parse(source).result.orElse(null) ?: return source
+        val lineStarts = computeLineStartOffsets(source)
+        val edits = mutableListOf<Pair<IntRange, String>>()
+        var firstLine = Int.MAX_VALUE
+
+        val listenerRefs = unit.findAll(MethodCallExpr::class.java)
+            .filter { it.nameAsString == "addListener" }
+            .flatMap { call -> call.arguments.filterIsInstance<MethodReferenceExpr>() }
+            .map { it.identifier }
+            .toSet()
+
+        for (method in unit.findAll(MethodDeclaration::class.java)) {
+            if (method.parameters.size != 1 || !method.type.isVoidType) continue
+            val param = method.parameters[0]
+            val rawType = param.typeAsString.trim()
+            val isExactBaseModConfigEvent = rawType == "ModConfigEvent" ||
+                rawType == "net.neoforged.fml.event.config.ModConfigEvent" ||
+                rawType == "net.minecraftforge.fml.event.config.ModConfigEvent"
+            if (!isExactBaseModConfigEvent) continue
+
+            val hasSubscribeEvent = method.annotations.any { it.nameAsString == "SubscribeEvent" }
+            val isAddedListener = method.nameAsString in listenerRefs
+            if (!hasSubscribeEvent && !isAddedListener) continue
+
+            val body = method.body.orElse(null) ?: continue
+            if (body.statements.isEmpty()) continue
+            if (body.toString().contains("Unloading")) continue
+
+            val bodyRange = body.range.orElse(null) ?: continue
+            val openBraceOffset = lineColToOffset(lineStarts, bodyRange.begin.line, bodyRange.begin.column) ?: continue
+            if (openBraceOffset >= source.length || source[openBraceOffset] != '{') continue
+            val insertAt = openBraceOffset + 1
+            val paramName = param.nameAsString
+            val guardType = if (rawType.contains('.')) "$rawType.Unloading" else "ModConfigEvent.Unloading"
+            edits += (insertAt until insertAt) to "\n        if ($paramName instanceof $guardType) return;"
+            val line = method.begin.map { it.line }.orElse(1)
+            if (line < firstLine) firstLine = line
+        }
+        if (edits.isEmpty()) return source
+        changes += Change(
+            file = file,
+            line = firstLine,
+            description = "Guard base ModConfigEvent listener against ModConfigEvent.Unloading shutdown dispatch",
+            before = "ModConfigEvent handler reads config on all subtypes including Unloading",
+            after = "Early return when event instanceof ModConfigEvent.Unloading",
+            confidence = Confidence.HIGH,
+            ruleId = RULE_MOD_CONFIG_UNLOADING_GUARD
+        )
+        return applyEdits(source, edits)
     }
 
     // --- Shared AST helpers ---

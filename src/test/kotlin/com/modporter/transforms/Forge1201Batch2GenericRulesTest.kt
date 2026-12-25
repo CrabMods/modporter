@@ -1787,6 +1787,15 @@ class Forge1201Batch2GenericRulesTest {
             }
             """
         )
+        val fabricMixinFile = writeJava(
+            "demo/fabric/mixin/ScreenMixin.java",
+            """
+            package demo.fabric.mixin;
+            import org.spongepowered.asm.mixin.Mixin;
+            @Mixin(Object.class)
+            public class ScreenMixin {}
+            """
+        )
         val modMenuFile = writeJava(
             "demo/ModMenuApiImpl.java",
             """
@@ -1895,6 +1904,69 @@ class Forge1201Batch2GenericRulesTest {
         assertTrue(screenFile.readText().contains("this.renderMenuBackground(gg);"), screenFile.readText())
         assertTrue(nonScreenFile.readText().contains("this.renderDirtBackground(gg);"), nonScreenFile.readText())
         assertTrue(fabricFile.exists())
+        assertTrue(fabricMixinFile.exists())
+    }
+
+    @Test
+    fun `M4B rules fail closed on non-matching Modrinth versions and guard subscribed base ModConfigEvent handlers against Unloading`() {
+        // 1. DependencyResolver CurseMaven lookup stays strictly fail-closed when Modrinth has no exact neoforge+1.21.1 version
+        val resolver = com.modporter.core.transforms.build.DependencyResolver(offlineMode = false)
+        val wrongLoader = resolver.parseModrinthResponse(
+            "some-mod",
+            """[{"version_number":"1.0.0","loaders":["fabric"],"game_versions":["1.21.1"]}]""",
+            "implementation"
+        )
+        assertTrue(wrongLoader is com.modporter.core.transforms.build.DepResolution.Unavailable, "Fabric-only version must fail closed: $wrongLoader")
+        val wrongMc = resolver.parseModrinthResponse(
+            "some-mod",
+            """[{"version_number":"1.0.0","loaders":["neoforge"],"game_versions":["1.20.4"]}]""",
+            "implementation"
+        )
+        assertTrue(wrongMc is com.modporter.core.transforms.build.DepResolution.Unavailable, "Non-1.21.1 version must fail closed: $wrongMc")
+
+        // 2. ModConfigEvent.Unloading guard: applies to subscribed base ModConfigEvent, leaves Loading/guarded/unsubscribed untouched
+        val cfgMod = writeJava(
+            "example/CfgMod.java",
+            """
+            package example;
+            import net.neoforged.bus.api.IEventBus;
+            import net.neoforged.bus.api.SubscribeEvent;
+            import net.neoforged.fml.event.config.ModConfigEvent;
+            public class CfgMod {
+                public CfgMod(IEventBus bus) {
+                    bus.addListener(this::onConfig);
+                }
+                public void onConfig(ModConfigEvent event) {
+                    bake();
+                }
+                @SubscribeEvent
+                public static void onAnnotated(ModConfigEvent evt) {
+                    bake();
+                }
+                @SubscribeEvent
+                public static void onLoading(ModConfigEvent.Loading evt) {
+                    bake();
+                }
+                @SubscribeEvent
+                public static void onAlreadyGuarded(ModConfigEvent evt) {
+                    if (evt instanceof ModConfigEvent.Unloading) return;
+                    bake();
+                }
+                public void unsubscribedHelper(ModConfigEvent evt) {
+                    bake();
+                }
+                private static void bake() {}
+            }
+            """
+        )
+        val res = StructuralRefactorPass().apply(directory)
+        assertTrue(res.errors.isEmpty(), res.errors.joinToString("\n"))
+        val text = cfgMod.readText()
+        assertTrue(text.contains("public void onConfig(ModConfigEvent event) {\n        if (event instanceof ModConfigEvent.Unloading) return;"), text)
+        assertTrue(text.contains("public static void onAnnotated(ModConfigEvent evt) {\n        if (evt instanceof ModConfigEvent.Unloading) return;"), text)
+        assertFalse(text.contains("onLoading(ModConfigEvent.Loading evt) {\n        if"), text)
+        assertFalse(text.contains("unsubscribedHelper(ModConfigEvent evt) {\n        if"), text)
+        assertEquals(1, Regex("""onAlreadyGuarded[\s\S]*?instanceof ModConfigEvent\.Unloading""").findAll(text.substringBefore("unsubscribedHelper")).count(), text)
     }
 
     @Test
