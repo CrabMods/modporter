@@ -174,10 +174,11 @@ internal object Fabric1182RandomRewriter {
                     val scopeType = resolver.resolveExprType(expr.scope, targetIdx ?: sourceIdx)
                         ?: resolver.resolveStaticTypeExpr(expr.scope)
                     if (scopeType != null) {
-                        if (targetIdx != null && targetIdx.findFieldDescriptor(scopeType, expr.nameAsString) == MC_RANDOM_DESC) {
+                        val owners = resolver.expandHierarchy(scopeType, targetIdx ?: sourceIdx)
+                        if (targetIdx != null && owners.any { targetIdx.findFieldDescriptor(it, expr.nameAsString) == MC_RANDOM_DESC }) {
                             return true
                         }
-                        if (targetIdx == null && (scopeType to expr.nameAsString) in Fabric1182AstResolver.KNOWN_FIELD_TYPES) {
+                        if (targetIdx == null && owners.any { (it to expr.nameAsString) in Fabric1182AstResolver.KNOWN_FIELD_TYPES }) {
                             return true
                         }
                     }

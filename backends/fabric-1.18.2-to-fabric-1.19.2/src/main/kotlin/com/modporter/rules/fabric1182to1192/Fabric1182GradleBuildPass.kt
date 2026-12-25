@@ -258,6 +258,37 @@ internal class Fabric1182GradleBuildPass(
                 accepted.add("fabric.1182.loom-plugin")
             }
 
+            // Loom 0.11/0.12 implicitly applied Gradle's 'idea' plugin; Loom 1.8.13 does not.
+            // If build.gradle configures an `idea { ... }` block without applying the 'idea' plugin, add it.
+            val hasIdeaBlock = Regex("""(?m)^[ \t]*idea\s*\{""").containsMatchIn(updated)
+            val hasIdeaPlugin = Regex("""id\s*\(?\s*['"]idea['"]\s*\)?|apply\s+plugin\s*:\s*['"]idea['"]""").containsMatchIn(updated)
+            if (hasIdeaBlock && !hasIdeaPlugin) {
+                val pluginsOpen = Regex("""(?m)^([ \t]*plugins\s*\{[ \t]*\r?\n)""").find(updated)
+                val ideaDecl = if (info.isKotlinDsl) "    idea\n" else "    id 'idea'\n"
+                val replaced = if (pluginsOpen != null) {
+                    updated.replaceRange(pluginsOpen.range.last + 1, pluginsOpen.range.last + 1, ideaDecl)
+                } else if (!info.isKotlinDsl) {
+                    "apply plugin: 'idea'\n$updated"
+                } else {
+                    updated
+                }
+                if (replaced != updated) {
+                    updated = replaced
+                    changes.add(
+                        Change(
+                            buildFile,
+                            1,
+                            "Apply Gradle 'idea' plugin explicitly (no longer auto-applied by Loom $TARGET_LOOM_VERSION)",
+                            "idea { ... } (without idea plugin)",
+                            ideaDecl.trim(),
+                            Confidence.HIGH,
+                            "fabric.1182.loom-plugin",
+                        )
+                    )
+                    accepted.add("fabric.1182.loom-plugin")
+                }
+            }
+
             // Ensure Java 17 target if older source/target compatibility is present
             val javaUpdates = listOf(
                 Regex("""JavaVersion\.VERSION_(?:8|1_8|11|16)\b""") to "JavaVersion.VERSION_$TARGET_JAVA",

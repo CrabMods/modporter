@@ -305,24 +305,40 @@ internal class Fabric1182AstResolver(
             is FieldAccessExpr -> {
                 val scopeType = resolveExprType(expr.scope, sdkIndex)
                 if (scopeType != null) {
-                    if (sdkIndex != null) {
-                        val fDesc = sdkIndex.findFieldDescriptor(scopeType, expr.nameAsString)
-                        if (fDesc != null) descriptorToFqn(fDesc)?.let { return it }
+                    for (candOwner in expandHierarchy(scopeType, sdkIndex)) {
+                        if (sdkIndex != null) {
+                            val fDesc = sdkIndex.findFieldDescriptor(candOwner, expr.nameAsString)
+                            if (fDesc != null) descriptorToFqn(fDesc)?.let { return it }
+                        }
+                        KNOWN_FIELD_TYPES[candOwner to expr.nameAsString]?.let { return it }
                     }
-                    KNOWN_FIELD_TYPES[scopeType to expr.nameAsString]?.let { return it }
                 }
             }
             is MethodCallExpr -> {
-                val scopeType = expr.scope.orElse(null)?.let { resolveExprType(it, sdkIndex) }
+                val scopeType = expr.scope.orElse(null)?.let { resolveStaticTypeExpr(it) ?: resolveExprType(it, sdkIndex) }
                     ?: findEnclosingType(expr)?.let { typeDeclFqn(it) }
                 if (scopeType != null) {
+                    val owners = expandHierarchy(scopeType, sdkIndex)
                     if (sdkIndex != null) {
-                        val sigs = sdkIndex.findMethodsByArity(scopeType, expr.nameAsString, expr.arguments.size)
-                        val retFqns = sigs.mapNotNull { descriptorToFqn(it.returnType) }.distinct()
-                        if (retFqns.size == 1) return retFqns.single()
+                        for (candOwner in owners) {
+                            val sigs = sdkIndex.findMethodsByArity(candOwner, expr.nameAsString, expr.arguments.size)
+                            val retFqns = sigs.mapNotNull { descriptorToFqn(it.returnType) }.distinct()
+                            if (retFqns.size == 1) return retFqns.single()
+                        }
                     }
-                    // Also check well-known MC getters when running without SDK lock (unit tests)
-                    for (candOwner in expandKnownParents(scopeType, sdkIndex)) {
+                    for (candOwner in owners) {
+                        val projDecl = allTypes[candOwner] as? ClassOrInterfaceDeclaration
+                        if (projDecl != null) {
+                            val projCu = projDecl.findCompilationUnit().orElse(null)
+                            if (projCu != null) {
+                                val subResolver = if (projCu === cu) this else Fabric1182AstResolver(projCu, allTypes, knownTypeFqns, typeSolver, symbolSolverActive)
+                                val retFqns = projDecl.methods
+                                    .filter { it.nameAsString == expr.nameAsString && it.parameters.size == expr.arguments.size }
+                                    .mapNotNull { subResolver.resolveTypeFqn(it.type) }
+                                    .distinct()
+                                if (retFqns.size == 1) return retFqns.single()
+                            }
+                        }
                         KNOWN_METHOD_RETURN_TYPES[Triple(candOwner, expr.nameAsString, expr.arguments.size)]?.let { return it }
                     }
                 }
@@ -390,10 +406,12 @@ internal class Fabric1182AstResolver(
         return false
     }
 
-    private fun expandKnownParents(fqn: String, sdkIndex: Fabric1182SdkContext.BytecodeIndex?): Set<String> {
-        val out = linkedSetOf(fqn)
+    fun expandHierarchy(fqn: String, sdkIndex: Fabric1182SdkContext.BytecodeIndex?): Set<String> {
+        val out = linkedSetOf<String>()
         val queue = ArrayDeque<String>()
-        queue.addLast(fqn)
+        val start = fqn.replace('$', '.')
+        out.add(start)
+        queue.addLast(start)
         while (queue.isNotEmpty()) {
             val cur = queue.removeFirst()
             sdkIndex?.collectSuperTypes(cur)?.forEach { s ->
@@ -403,9 +421,23 @@ internal class Fabric1182AstResolver(
             KNOWN_SUPER_TYPES[cur]?.forEach { sup ->
                 if (out.add(sup)) queue.addLast(sup)
             }
+            val projDecl = allTypes[cur] as? ClassOrInterfaceDeclaration
+            if (projDecl != null) {
+                val projCu = projDecl.findCompilationUnit().orElse(null)
+                if (projCu != null) {
+                    val subResolver = if (projCu === cu) this else Fabric1182AstResolver(projCu, allTypes, knownTypeFqns, typeSolver, symbolSolverActive)
+                    for (t in projDecl.extendedTypes + projDecl.implementedTypes) {
+                        val sup = subResolver.resolveTypeFqn(t)?.replace('$', '.') ?: continue
+                        if (out.add(sup)) queue.addLast(sup)
+                    }
+                }
+            }
         }
         return out
     }
+
+    private fun expandKnownParents(fqn: String, sdkIndex: Fabric1182SdkContext.BytecodeIndex?): Set<String> =
+        expandHierarchy(fqn, sdkIndex)
 
     fun isPureExpression(expr: Expression): Boolean =
         when (expr) {
@@ -770,6 +802,18 @@ internal class Fabric1182AstResolver(
                     "net.minecraft.text.BlockNbtDataSource",
                     "net.minecraft.text.EntityNbtDataSource",
                     "net.minecraft.text.StorageNbtDataSource",
+                    "net.minecraft.text.TextContent",
+                    "net.minecraft.text.LiteralTextContent",
+                    "net.minecraft.text.TranslatableTextContent",
+                    "net.minecraft.text.KeybindTextContent",
+                    "net.minecraft.text.SelectorTextContent",
+                    "net.minecraft.text.ScoreTextContent",
+                    "net.minecraft.command.CommandRegistryAccess",
+                    "net.minecraft.command.argument.BlockStateArgumentType",
+                    "net.minecraft.command.argument.BlockPredicateArgumentType",
+                    "net.minecraft.command.argument.ItemStackArgumentType",
+                    "net.minecraft.command.argument.ItemPredicateArgumentType",
+                    "net.minecraft.tag.BiomeTags",
                     "net.minecraft.util.math.random.Random",
                     "java.util.Random",
                     "net.minecraft.world.dimension.DimensionType",
@@ -797,6 +841,10 @@ internal class Fabric1182AstResolver(
                     "net.minecraft.command.argument.BlockArgumentParser",
                     "net.minecraft.util.registry.Registry",
                     "net.minecraft.client.MinecraftClient",
+                    "net.minecraft.client.render.WorldRenderer",
+                    "net.minecraft.client.sound.SoundManager",
+                    "net.minecraft.client.sound.SoundInstance",
+                    "net.minecraft.util.math.BlockPos",
                     "net.minecraft.client.option.GameOptions",
                     "net.minecraft.client.option.SimpleOption",
                     "net.minecraft.resource.Resource",
@@ -877,6 +925,7 @@ internal class Fabric1182AstResolver(
             Triple("net.minecraft.client.MinecraftClient", "getInstance", 0) to "net.minecraft.client.MinecraftClient",
             Triple("net.minecraft.client.MinecraftClient", "getResourceManager", 0) to "net.minecraft.resource.ResourceManager",
             Triple("net.minecraft.server.MinecraftServer", "getPlayerManager", 0) to "net.minecraft.server.PlayerManager",
+            Triple("net.minecraft.text.Text", "of", 1) to "net.minecraft.text.Text",
             Triple("net.minecraft.resource.ResourceFactory", "getResource", 1) to "net.minecraft.resource.Resource",
             Triple("net.minecraft.resource.ResourceFactory", "getResourceOrThrow", 1) to "net.minecraft.resource.Resource",
         )

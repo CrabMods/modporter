@@ -6,11 +6,17 @@ import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.NodeList
+import com.github.javaparser.ast.body.CallableDeclaration
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.expr.ArrayInitializerExpr
+import com.github.javaparser.ast.expr.BinaryExpr
 import com.github.javaparser.ast.expr.BooleanLiteralExpr
+import com.github.javaparser.ast.expr.ClassExpr
+import com.github.javaparser.ast.expr.ConditionalExpr
+import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.InstanceOfExpr
@@ -18,10 +24,13 @@ import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.NormalAnnotationExpr
 import com.github.javaparser.ast.expr.NullLiteralExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.SuperExpr
+import com.github.javaparser.ast.expr.UnaryExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
@@ -59,12 +68,18 @@ internal class Fabric1182TypedApiPass(
         "fabric.1182.text-component-type",
         "fabric.1182.text-empty",
         "fabric.1182.text.shallow-copy",
+        "fabric.1182.text.as-string",
+        "fabric.1182.text.instanceof-content",
         "fabric.1182.api.class-rename",
         "fabric.1182.api.method-rename",
         "fabric.1182.dimension.record-accessors",
         "fabric.1182.player.public-key-ctor",
         "fabric.1182.world.mixin-super-ctor",
+        "fabric.1182.mixin.dropped-target-param",
         "fabric.1182.command.block-argument-parser",
+        "fabric.1182.command.registry-access-arg",
+        "fabric.1182.biome.exact-category-tag",
+        "fabric.1182.server.singleplayer-host",
         "fabric.1182.options.simple-option-getter",
         "fabric.1182.chat.send-system-message",
         "fabric.1182.chat.player-manager-broadcast",
@@ -111,6 +126,39 @@ internal class Fabric1182TypedApiPass(
             "net.minecraft.text.BaseText" to "net.minecraft.text.MutableText",
         )
 
+        private val TEXT_INSTANCEOF_TO_CONTENT = mapOf(
+            "net.minecraft.text.LiteralText" to "net.minecraft.text.LiteralTextContent",
+            "net.minecraft.text.TranslatableText" to "net.minecraft.text.TranslatableTextContent",
+            "net.minecraft.text.KeybindText" to "net.minecraft.text.KeybindTextContent",
+            "net.minecraft.text.SelectorText" to "net.minecraft.text.SelectorTextContent",
+            "net.minecraft.text.ScoreText" to "net.minecraft.text.ScoreTextContent",
+        )
+
+        /**
+         * Exact 1-to-1 vanilla Biome.Category -> 1.19.2 BiomeTags verified directly against
+         * data/minecraft/tags/worldgen/biome/is_*.json. Categories without an exact vanilla tag
+         * (PLAINS, DESERT, SWAMP, ICY, MUSHROOM, UNDERGROUND, NONE, FOREST, MOUNTAIN) stay refused.
+         */
+        private val EXACT_BIOME_CATEGORY_TO_TAG = mapOf(
+            "NETHER" to "IS_NETHER",
+            "THEEND" to "IS_END",
+            "OCEAN" to "IS_OCEAN",
+            "RIVER" to "IS_RIVER",
+            "BEACH" to "IS_BEACH",
+            "MESA" to "IS_BADLANDS",
+            "JUNGLE" to "IS_JUNGLE",
+            "SAVANNA" to "IS_SAVANNA",
+            "TAIGA" to "IS_TAIGA",
+            "EXTREME_HILLS" to "IS_HILL",
+        )
+
+        private val COMMAND_REGISTRY_ACCESS_FACTORIES = mapOf(
+            "net.minecraft.command.argument.BlockStateArgumentType" to "blockState",
+            "net.minecraft.command.argument.BlockPredicateArgumentType" to "blockPredicate",
+            "net.minecraft.command.argument.ItemStackArgumentType" to "itemStack",
+            "net.minecraft.command.argument.ItemPredicateArgumentType" to "itemPredicate",
+        )
+
         private val DIMENSION_TYPE_RECORD_ACCESSORS = mapOf(
             "getCoordinateScale" to "coordinateScale",
             "getEffects" to "effects",
@@ -146,6 +194,7 @@ internal class Fabric1182TypedApiPass(
             MethodRenameSpec("net.minecraft.server.world.ServerWorld", "getStructureManager", 0, "getStructureTemplateManager"),
             MethodRenameSpec("net.minecraft.server.network.ServerPlayerEntity", "sendInitialChunkPackets", 2, "sendChunkPacket"),
             MethodRenameSpec("net.minecraft.server.command.CommandManager", "execute", 2, "executeWithPrefix"),
+            MethodRenameSpec("net.minecraft.command.argument.ItemPredicateArgumentType", "getItemPredicate", 2, "getItemStackPredicate", isStatic = true),
             MethodRenameSpec("net.minecraft.tag.TagKey", "identifierCodec", 1, "codec", isStatic = true),
             MethodRenameSpec("net.minecraft.tag.TagKey", "stringCodec", 1, "unprefixedCodec", isStatic = true),
         )
@@ -238,6 +287,9 @@ internal class Fabric1182TypedApiPass(
             targetIdx == null || targetIdx.hasClass(target) || target.startsWith("net.fabricmc.")
         }
 
+        val modifiedFiles = linkedSetOf<Path>()
+        val resolversByFile = linkedMapOf<Path, Fabric1182AstResolver>()
+
         for ((file, cu) in parsed) {
             var modified = false
             val resolver = Fabric1182AstResolver(
@@ -246,6 +298,7 @@ internal class Fabric1182TypedApiPass(
                 typeSolver = sourceSolver,
                 symbolSolverActive = hasSymbolSolver,
             )
+            resolversByFile[file] = resolver
 
             fun mark(ruleId: String, line: Int, desc: String, before: String, after: String) {
                 modified = true
@@ -276,6 +329,95 @@ internal class Fabric1182TypedApiPass(
 
             fun textScopeExpr(anchor: Node, wasQualified: Boolean): Expression =
                 typeScopeExpr(anchor, "net.minecraft.text.Text", wasQualified)
+
+            // -----------------------------------------------------------------
+            // 0b. Provably lossless 1-to-1 Biome.Category boolean predicates -> BiomeTags
+            //     (runs before Section 1 refusal scan so non-lossless Biome.Category uses remain refused)
+            // -----------------------------------------------------------------
+            var migratedBiomeCategory = false
+            for (bin in cu.findAll(BinaryExpr::class.java).toList()) {
+                if (bin.operator != BinaryExpr.Operator.EQUALS && bin.operator != BinaryExpr.Operator.NOT_EQUALS) continue
+                fun extractGetCategoryEntry(e: Expression): Expression? {
+                    val mc = e as? MethodCallExpr ?: return null
+                    if (mc.nameAsString != "getCategory" || mc.arguments.size != 1) return null
+                    val sc = mc.scope.orElse(null) ?: return null
+                    if (resolver.resolveStaticTypeExpr(sc)?.replace('$', '.') != "net.minecraft.world.biome.Biome") return null
+                    return mc.arguments[0]
+                }
+                fun extractExactCategoryTag(e: Expression): String? {
+                    val fa = e as? FieldAccessExpr ?: return null
+                    if (resolver.resolveStaticTypeExpr(fa.scope)?.replace('$', '.') != "net.minecraft.world.biome.Biome.Category") return null
+                    return EXACT_BIOME_CATEGORY_TO_TAG[fa.nameAsString]
+                }
+                val (entryExpr, tagField) = extractGetCategoryEntry(bin.left)?.let { ent ->
+                    extractExactCategoryTag(bin.right)?.let { tag -> ent to tag }
+                } ?: extractGetCategoryEntry(bin.right)?.let { ent ->
+                    extractExactCategoryTag(bin.left)?.let { tag -> ent to tag }
+                } ?: continue
+                val line = bin.begin.map { it.line }.orElse(1)
+                val before = bin.toString()
+                val tagsScope = typeScopeExpr(bin, "net.minecraft.tag.BiomeTags", false)
+                val isInCall = MethodCallExpr(entryExpr.clone(), "isIn", NodeList(FieldAccessExpr(tagsScope, tagField)))
+                val replacement: Expression = if (bin.operator == BinaryExpr.Operator.NOT_EQUALS) {
+                    UnaryExpr(isInCall, UnaryExpr.Operator.LOGICAL_COMPLEMENT)
+                } else {
+                    isInCall
+                }
+                bin.replace(replacement)
+                migratedBiomeCategory = true
+                mark(
+                    "fabric.1182.biome.exact-category-tag",
+                    line,
+                    "Migrate exact 1-to-1 Biome.Category predicate to BiomeTags.$tagField",
+                    before,
+                    replacement.toString(),
+                )
+            }
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                if (mc.nameAsString != "categories" || mc.arguments.size != 1) continue
+                val sc = mc.scope.orElse(null) ?: continue
+                if (resolver.resolveStaticTypeExpr(sc)?.replace('$', '.') != "net.fabricmc.fabric.api.biome.v1.BiomeSelectors") continue
+                val fa = mc.arguments[0] as? FieldAccessExpr ?: continue
+                if (resolver.resolveStaticTypeExpr(fa.scope)?.replace('$', '.') != "net.minecraft.world.biome.Biome.Category") continue
+                val tagField = EXACT_BIOME_CATEGORY_TO_TAG[fa.nameAsString] ?: continue
+                val line = mc.begin.map { it.line }.orElse(1)
+                val before = mc.toString()
+                val tagsScope = typeScopeExpr(mc, "net.minecraft.tag.BiomeTags", false)
+                mc.setName("tag")
+                mc.setArguments(NodeList(FieldAccessExpr(tagsScope, tagField)))
+                migratedBiomeCategory = true
+                mark(
+                    "fabric.1182.biome.exact-category-tag",
+                    line,
+                    "Migrate exact 1-to-1 BiomeSelectors.categories(Biome.Category.${fa.nameAsString}) to BiomeSelectors.tag(BiomeTags.$tagField)",
+                    before,
+                    mc.toString(),
+                )
+            }
+            if (migratedBiomeCategory) {
+                val stillUsesCategory = cu.findAll(ClassOrInterfaceType::class.java).any {
+                    resolver.resolveTypeFqn(it)?.replace('$', '.') == "net.minecraft.world.biome.Biome.Category"
+                } || cu.findAll(FieldAccessExpr::class.java).any {
+                    resolver.resolveStaticTypeExpr(it.scope)?.replace('$', '.') == "net.minecraft.world.biome.Biome.Category" ||
+                        resolver.resolveStaticTypeExpr(it)?.replace('$', '.') == "net.minecraft.world.biome.Biome.Category"
+                } || cu.findAll(NameExpr::class.java).any {
+                    it.nameAsString == "Category" && resolver.resolveStaticTypeExpr(it)?.replace('$', '.') == "net.minecraft.world.biome.Biome.Category"
+                }
+                if (!stillUsesCategory) {
+                    for (imp in cu.imports.toList()) {
+                        if (!imp.isStatic && !imp.isAsterisk && imp.nameAsString == "net.minecraft.world.biome.Biome.Category") {
+                            imp.remove()
+                            mark(
+                                "fabric.1182.biome.exact-category-tag",
+                                imp.begin.map { it.line }.orElse(1),
+                                "Remove migrated import net.minecraft.world.biome.Biome.Category",
+                                "net.minecraft.world.biome.Biome.Category",
+                                "(removed)",
+                            )
+                        }
+                    }
+                }
+            }
 
             // -----------------------------------------------------------------
             // 1. Explicit refusals for non-lossless 1.19.2 removals & removed Fabric v0 APIs
@@ -358,14 +500,63 @@ internal class Fabric1182TypedApiPass(
                     }
                 }
             }
-            for (ioe in cu.findAll(InstanceOfExpr::class.java)) {
+            for (ioe in cu.findAll(InstanceOfExpr::class.java).toList()) {
                 val fqn = resolver.resolveTypeFqn(ioe.type)?.replace('$', '.') ?: continue
-                if (fqn in TEXT_SUBCLASSES_TO_MUTABLE || fqn == "net.minecraft.text.NbtText" || fqn.startsWith("net.minecraft.text.NbtText.")) {
+                if (fqn !in TEXT_SUBCLASSES_TO_MUTABLE && fqn != "net.minecraft.text.NbtText" && !fqn.startsWith("net.minecraft.text.NbtText.")) continue
+                val line = ioe.begin.map { it.line }.orElse(1)
+                val targetContentFqn = TEXT_INSTANCEOF_TO_CONTENT[fqn]
+                val exprType = resolver.resolveExprType(ioe.expression, sdkIdx)?.replace('$', '.')
+                val isTextExpr = resolver.isSubtypeOf(exprType, "net.minecraft.text.Text", sdkIdx)
+                if (targetContentFqn != null && ioe.pattern.isEmpty && isTextExpr) {
+                    if (!resolver.isPureExpression(ioe.expression)) {
+                        refusals.add(
+                            RuleRefusal(
+                                "fabric.1182.text.instanceof-content",
+                                file,
+                                line,
+                                "[EVALUATION_ORDER_UNSAFE] Cannot duplicate non-pure expression '${ioe.expression}' in '$ioe' when migrating to Text#getContent() instanceof."
+                            )
+                        )
+                    } else {
+                        val before = ioe.toString()
+                        val contentSimple = targetContentFqn.substringAfterLast('.')
+                        val canShorten = resolver.isSimpleNameSafeAt(ioe, contentSimple, targetContentFqn, willImportTarget = true, allowVarCollision = true)
+                        val contentType = if (canShorten) {
+                            ensureImport(cu, targetContentFqn)
+                            ClassOrInterfaceType(null, contentSimple)
+                        } else {
+                            resolver.buildQualifiedType(targetContentFqn)
+                        }
+                        val getContentCall = MethodCallExpr(ioe.expression.clone(), "getContent")
+                        val contentCheck: Expression = if (fqn == "net.minecraft.text.LiteralText") {
+                            val tcScope = typeScopeExpr(ioe, "net.minecraft.text.TextContent", false)
+                            EnclosedExpr(
+                                BinaryExpr(
+                                    InstanceOfExpr(getContentCall.clone(), contentType),
+                                    BinaryExpr(getContentCall, FieldAccessExpr(tcScope, "EMPTY"), BinaryExpr.Operator.EQUALS),
+                                    BinaryExpr.Operator.OR,
+                                )
+                            )
+                        } else {
+                            InstanceOfExpr(getContentCall, contentType)
+                        }
+                        val notNull = BinaryExpr(ioe.expression.clone(), NullLiteralExpr(), BinaryExpr.Operator.NOT_EQUALS)
+                        val replacement = EnclosedExpr(BinaryExpr(notNull, contentCheck, BinaryExpr.Operator.AND))
+                        ioe.replace(replacement)
+                        mark(
+                            "fabric.1182.text.instanceof-content",
+                            line,
+                            "Migrate pure '$fqn' instanceof check to Text#getContent() instanceof $contentSimple",
+                            before,
+                            replacement.toString(),
+                        )
+                    }
+                } else {
                     refusals.add(
                         RuleRefusal(
                             "fabric.1182.text-component-type",
                             file,
-                            ioe.begin.map { it.line }.orElse(1),
+                            line,
                             "[NON_LOSSLESS_FEATURE] instanceof check against removed 1.18.2 Text class '$fqn' has no lossless equivalent after merging into MutableText."
                         )
                     )
@@ -648,6 +839,127 @@ internal class Fabric1182TypedApiPass(
                             "fabric.1182.command.block-argument-parser",
                             line,
                             "[NON_LOSSLESS_FEATURE] 1.18.2 BlockArgumentParser constructor/instance API '$oce' was replaced by static BlockArgumentParser.block/blockOrTag in 1.19.2."
+                        )
+                    }
+                }
+            }
+
+            // -----------------------------------------------------------------
+            // 4d. @Mixin @Inject/@Redirect handlers targeting 1.18.2 methods that dropped a parameter in 1.19.2
+            //     (e.g. WorldRenderer#processWorldEvent(PlayerEntity, int, BlockPos, int) -> (int, BlockPos, int))
+            // -----------------------------------------------------------------
+            for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                val mixinAnn = cls.annotations.firstOrNull { ann ->
+                    val resolved = resolver.resolveUnqualifiedType(ann.nameAsString, ann)?.replace('$', '.')
+                    resolved == "org.spongepowered.asm.mixin.Mixin" || ann.nameAsString == "Mixin" || ann.nameAsString == "org.spongepowered.asm.mixin.Mixin"
+                } ?: continue
+                val targetClasses = mutableListOf<String>()
+                fun collectClassExprs(expr: Expression) {
+                    when (expr) {
+                        is ClassExpr -> resolver.resolveTypeFqn(expr.type)?.replace('$', '.')?.let { targetClasses.add(it) }
+                        is ArrayInitializerExpr -> expr.values.forEach(::collectClassExprs)
+                    }
+                }
+                when (mixinAnn) {
+                    is SingleMemberAnnotationExpr -> collectClassExprs(mixinAnn.memberValue)
+                    is NormalAnnotationExpr -> mixinAnn.pairs.firstOrNull { it.nameAsString == "value" }?.value?.let(::collectClassExprs)
+                }
+                if (targetClasses.size != 1) continue
+                val targetClassFqn = targetClasses.single()
+
+                for (md in cls.methods) {
+                    val handlerAnn = md.annotations.firstOrNull { ann ->
+                        ann.nameAsString in setOf(
+                            "Inject", "Redirect",
+                            "org.spongepowered.asm.mixin.injection.Inject",
+                            "org.spongepowered.asm.mixin.injection.Redirect",
+                        )
+                    } as? NormalAnnotationExpr ?: continue
+                    val isRedirect = handlerAnn.nameAsString.endsWith("Redirect")
+                    val methodPair = handlerAnn.pairs.firstOrNull { it.nameAsString == "method" } ?: continue
+                    val methodLits = when (val v = methodPair.value) {
+                        is StringLiteralExpr -> listOf(v)
+                        is ArrayInitializerExpr -> v.values.filterIsInstance<StringLiteralExpr>()
+                        else -> emptyList()
+                    }
+                    if (methodLits.size != 1) continue
+                    val methodLit = methodLits.single()
+                    val rawTarget = methodLit.value
+                    val methodName = rawTarget.substringBefore('(')
+                    val explicitDesc = if ('(' in rawTarget) rawTarget.substring(rawTarget.indexOf('(')) else null
+
+                    val diffInfo: Triple<List<String>, List<String>, Int>? = if (sdkIdx != null && targetIdx != null) {
+                        val srcAll = sdkIdx.findAllMethodSigs(targetClassFqn, methodName)
+                        val dstAll = targetIdx.findAllMethodSigs(targetClassFqn, methodName)
+                        val srcSig = if (explicitDesc != null) {
+                            srcAll.singleOrNull { it.descriptor == explicitDesc }
+                        } else {
+                            srcAll.singleOrNull()
+                        }
+                        val dstSig = dstAll.singleOrNull()
+                        if (srcSig != null && dstSig != null && srcSig.paramTypes.size == dstSig.paramTypes.size + 1) {
+                            val srcFqns = srcSig.paramTypes.map { Fabric1182AstResolver.descriptorToFqn(it) ?: it }
+                            val dstFqns = dstSig.paramTypes.map { Fabric1182AstResolver.descriptorToFqn(it) ?: it }
+                            val dropIndices = srcFqns.indices.filter { idx ->
+                                srcFqns.filterIndexed { i, _ -> i != idx } == dstFqns
+                            }
+                            if (dropIndices.size == 1) Triple(srcFqns, dstFqns, dropIndices.single()) else null
+                        } else {
+                            null
+                        }
+                    } else if (targetClassFqn == "net.minecraft.client.render.WorldRenderer" && methodName == "processWorldEvent") {
+                        Triple(
+                            listOf("net.minecraft.entity.player.PlayerEntity", "int", "net.minecraft.util.math.BlockPos", "int"),
+                            listOf("int", "net.minecraft.util.math.BlockPos", "int"),
+                            0,
+                        )
+                    } else {
+                        null
+                    }
+                    if (diffInfo == null) continue
+                    val (srcParamFqns, _, dropIdx) = diffInfo
+                    val offset = if (isRedirect) md.parameters.size - srcParamFqns.size else 0
+                    if (offset < 0 || offset + srcParamFqns.size > md.parameters.size) continue
+                    val allMatch = srcParamFqns.indices.all { i ->
+                        resolver.resolveTypeFqn(md.parameters[offset + i].type)?.replace('$', '.') == srcParamFqns[i]
+                    }
+                    if (!allMatch) continue
+
+                    val droppedParam = md.parameters[offset + dropIdx]
+                    val paramName = droppedParam.nameAsString
+                    val line = md.begin.map { it.line }.orElse(1)
+                    val usedInBody = md.body.map { b ->
+                        b.findAll(NameExpr::class.java).any { it.nameAsString == paramName }
+                    }.orElse(false)
+                    if (usedInBody) {
+                        addUniqueRefusal(
+                            "fabric.1182.mixin.dropped-target-param",
+                            line,
+                            "[NON_LOSSLESS_FEATURE] @Mixin(${targetClassFqn.substringAfterLast('.')}) handler '${md.nameAsString}' uses parameter '$paramName' of '$methodName', which was removed in 1.19.2."
+                        )
+                    } else {
+                        val before = md.declarationAsString
+                        val droppedTypeFqn = srcParamFqns[dropIdx]
+                        droppedParam.remove()
+                        if (explicitDesc != null && targetIdx != null) {
+                            targetIdx.findAllMethodSigs(targetClassFqn, methodName).singleOrNull()?.let { dstSig ->
+                                methodLit.setString("$methodName${dstSig.descriptor}")
+                            }
+                        }
+                        // Clean up unused import if dropped parameter type is no longer referenced in CU
+                        val droppedSimple = droppedTypeFqn.substringAfterLast('.')
+                        val stillRef = cu.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == droppedSimple } ||
+                            cu.findAll(NameExpr::class.java).any { it.nameAsString == droppedSimple }
+                        if (!stillRef) {
+                            cu.imports.filter { !it.isStatic && !it.isAsterisk && it.nameAsString == droppedTypeFqn }
+                                .toList().forEach { it.remove() }
+                        }
+                        mark(
+                            "fabric.1182.mixin.dropped-target-param",
+                            line,
+                            "Remove unused dropped 1.18.2 target parameter '$paramName' from @Mixin(${targetClassFqn.substringAfterLast('.')}) handler '${md.nameAsString}' for '$methodName'",
+                            before,
+                            md.declarationAsString,
                         )
                     }
                 }
@@ -1164,6 +1476,74 @@ internal class Fabric1182TypedApiPass(
                     }
                 }
 
+                // Text#asString() -> Text#getString()
+                if (mc.nameAsString == "asString" && mc.arguments.isEmpty() && sc != null) {
+                    val scType = resolver.resolveExprType(sc, sdkIdx)?.replace('$', '.')
+                    if (resolver.isSubtypeOf(scType, "net.minecraft.text.Text", sdkIdx)) {
+                        val before = mc.toString()
+                        mc.setName("getString")
+                        mark(
+                            "fabric.1182.text.as-string",
+                            line,
+                            "Migrate removed Text#asString() to Text#getString()",
+                            before,
+                            mc.toString(),
+                        )
+                        continue
+                    }
+                }
+
+                // MinecraftServer#getSinglePlayerName() -> (server.getHostProfile() != null ? server.getHostProfile().getName() : null)
+                if (mc.nameAsString == "getSinglePlayerName" && mc.arguments.isEmpty()) {
+                    val scType = sc?.let { resolver.resolveExprType(it, sdkIdx)?.replace('$', '.') }
+                        ?: mc.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)?.let { cls ->
+                            resolver.collectHierarchyFqns(cls, sdkIdx).firstOrNull { it.startsWith("net.minecraft.") }
+                        }
+                    if (resolver.isSubtypeOf(scType, "net.minecraft.server.MinecraftServer", sdkIdx)) {
+                        if (sc != null && !resolver.isPureExpression(sc)) {
+                            addUniqueRefusal(
+                                "fabric.1182.server.singleplayer-host",
+                                line,
+                                "[EVALUATION_ORDER_UNSAFE] Cannot duplicate non-pure MinecraftServer receiver '$sc' when migrating getSinglePlayerName() to getHostProfile()."
+                            )
+                        } else {
+                            val before = mc.toString()
+                            val profileCall1 = if (sc != null) MethodCallExpr(sc.clone(), "getHostProfile") else MethodCallExpr("getHostProfile")
+                            val profileCall2 = if (sc != null) MethodCallExpr(sc.clone(), "getHostProfile") else MethodCallExpr("getHostProfile")
+                            val replacement = EnclosedExpr(
+                                ConditionalExpr(
+                                    BinaryExpr(profileCall1, NullLiteralExpr(), BinaryExpr.Operator.NOT_EQUALS),
+                                    MethodCallExpr(profileCall2, "getName"),
+                                    NullLiteralExpr(),
+                                )
+                            )
+                            mc.replace(replacement)
+                            mark(
+                                "fabric.1182.server.singleplayer-host",
+                                line,
+                                "Migrate MinecraftServer#getSinglePlayerName() to null-safe getHostProfile().getName()",
+                                before,
+                                replacement.toString(),
+                            )
+                        }
+                        continue
+                    }
+                }
+                if (mc.nameAsString == "setSinglePlayerName" && mc.arguments.size == 1) {
+                    val scType = sc?.let { resolver.resolveExprType(it, sdkIdx)?.replace('$', '.') }
+                        ?: mc.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)?.let { cls ->
+                            resolver.collectHierarchyFqns(cls, sdkIdx).firstOrNull { it.startsWith("net.minecraft.") }
+                        }
+                    if (resolver.isSubtypeOf(scType, "net.minecraft.server.MinecraftServer", sdkIdx)) {
+                        addUniqueRefusal(
+                            "fabric.1182.server.singleplayer-host",
+                            line,
+                            "[NON_LOSSLESS_FEATURE] MinecraftServer#setSinglePlayerName(String) was replaced by setHostProfile(GameProfile) in 1.19.2."
+                        )
+                        continue
+                    }
+                }
+
                 // Exact 1-to-1 method renames
                 for (spec in METHOD_RENAMES) {
                     if (mc.nameAsString != spec.oldName || mc.arguments.size != spec.arity) continue
@@ -1473,8 +1853,215 @@ internal class Fabric1182TypedApiPass(
                 }
             }
 
-            if (modified && write) {
-                file.writeText(cu.toString())
+            if (modified) {
+                modifiedFiles.add(file)
+            }
+        }
+
+        // ---------------------------------------------------------------------
+        // 12. Cross-file CommandRegistryAccess threading for 1.19.2 command argument factories
+        //     (BlockStateArgumentType.blockState, BlockPredicateArgumentType.blockPredicate,
+        //      ItemStackArgumentType.itemStack, ItemPredicateArgumentType.itemPredicate)
+        // ---------------------------------------------------------------------
+        fun findInScopeCommandRegistryAccess(anchor: Node, r: Fabric1182AstResolver): String? {
+            var cur: Node? = anchor
+            while (cur != null) {
+                when (cur) {
+                    is CallableDeclaration<*> -> {
+                        val p = cur.parameters.firstOrNull {
+                            r.resolveTypeFqn(it.type)?.replace('$', '.') == "net.minecraft.command.CommandRegistryAccess"
+                        }
+                        if (p != null) return p.nameAsString
+                    }
+                    is LambdaExpr -> {
+                        if (cur.parameters.size == 3) {
+                            var argNode: Node = cur
+                            while (argNode.parentNode.orElse(null) is EnclosedExpr) {
+                                argNode = argNode.parentNode.get()
+                            }
+                            val parentCall = argNode.parentNode.orElse(null) as? MethodCallExpr
+                            if (parentCall != null && parentCall.nameAsString == "register" && parentCall.arguments.size == 1) {
+                                val fa = parentCall.scope.orElse(null) as? FieldAccessExpr
+                                if (fa != null && fa.nameAsString == "EVENT") {
+                                    val owner = r.resolveStaticTypeExpr(fa.scope)?.replace('$', '.')
+                                    if (owner == FAPI_CMD_V2 || owner == FAPI_CMD_V1) {
+                                        return cur.parameters[1].nameAsString
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                cur = cur.parentNode.orElse(null)
+            }
+            return null
+        }
+
+        data class HelperCallSite(
+            val callerFile: Path,
+            val call: MethodCallExpr,
+            val accessVarName: String?,
+        )
+
+        val upgradedHelpers = linkedMapOf<MethodDeclaration, String>()
+        for ((file, cu) in parsed) {
+            val r = resolversByFile[file] ?: continue
+            val factoryCalls = cu.findAll(MethodCallExpr::class.java).filter { mc ->
+                if (mc.arguments.isNotEmpty()) return@filter false
+                val sc = mc.scope.orElse(null) ?: return@filter false
+                val owner = r.resolveStaticTypeExpr(sc)?.replace('$', '.') ?: return@filter false
+                val expectedMethod = COMMAND_REGISTRY_ACCESS_FACTORIES[owner] ?: return@filter false
+                mc.nameAsString == expectedMethod &&
+                    (targetIdx == null || targetIdx.findMethodsByArity(owner, expectedMethod, 1).any {
+                        it.paramTypes.firstOrNull() == "Lnet/minecraft/command/CommandRegistryAccess;"
+                    })
+            }
+            if (factoryCalls.isEmpty()) continue
+
+            for (mc in factoryCalls) {
+                val line = mc.begin.map { it.line }.orElse(1)
+                val directAccess = findInScopeCommandRegistryAccess(mc, r)
+                if (directAccess != null) {
+                    val before = mc.toString()
+                    mc.addArgument(NameExpr(directAccess))
+                    modifiedFiles.add(file)
+                    accepted.add("fabric.1182.command.registry-access-arg")
+                    changes.add(
+                        Change(
+                            file,
+                            line,
+                            "Pass in-scope CommandRegistryAccess '$directAccess' to ${mc.nameAsString}(...)",
+                            before,
+                            mc.toString(),
+                            Confidence.HIGH,
+                            "fabric.1182.command.registry-access-arg",
+                        )
+                    )
+                    continue
+                }
+                val enclosingMd = mc.findAncestor(MethodDeclaration::class.java).orElse(null)
+                val enclosingCls = enclosingMd?.findAncestor(ClassOrInterfaceDeclaration::class.java)?.orElse(null)
+                if (enclosingMd != null && enclosingMd.isStatic && enclosingCls != null) {
+                    val alreadyParam = upgradedHelpers[enclosingMd]
+                    if (alreadyParam != null) {
+                        val before = mc.toString()
+                        mc.addArgument(NameExpr(alreadyParam))
+                        modifiedFiles.add(file)
+                        accepted.add("fabric.1182.command.registry-access-arg")
+                        changes.add(
+                            Change(
+                                file,
+                                line,
+                                "Pass threaded CommandRegistryAccess '$alreadyParam' to ${mc.nameAsString}(...)",
+                                before,
+                                mc.toString(),
+                                Confidence.HIGH,
+                                "fabric.1182.command.registry-access-arg",
+                            )
+                        )
+                        continue
+                    }
+                    val pkg = cu.packageDeclaration.map { it.nameAsString }.orElse("")
+                    val ownerFqn = if (pkg.isEmpty()) enclosingCls.nameAsString else "$pkg.${enclosingCls.nameAsString}"
+                    val targetName = enclosingMd.nameAsString
+                    val targetArity = enclosingMd.parameters.size
+                    val callSites = mutableListOf<HelperCallSite>()
+                    var hasMethodRef = false
+                    for ((cFile, cCu) in parsed) {
+                        val cr = resolversByFile[cFile] ?: continue
+                        for (mref in cCu.findAll(MethodReferenceExpr::class.java)) {
+                            if (mref.identifier != targetName) continue
+                            val mScope = cr.resolveStaticTypeExpr(mref.scope)?.replace('$', '.')
+                            if (mScope == ownerFqn) hasMethodRef = true
+                        }
+                        for (call in cCu.findAll(MethodCallExpr::class.java)) {
+                            if (call.nameAsString != targetName || call.arguments.size != targetArity) continue
+                            val callSc = call.scope.orElse(null)
+                            val matchesTarget = if (callSc != null) {
+                                cr.resolveStaticTypeExpr(callSc)?.replace('$', '.') == ownerFqn
+                            } else {
+                                cFile == file && call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) === enclosingCls
+                            }
+                            if (matchesTarget) {
+                                callSites.add(HelperCallSite(cFile, call, findInScopeCommandRegistryAccess(call, cr)))
+                            }
+                        }
+                    }
+                    if (callSites.isNotEmpty() && !hasMethodRef && callSites.all { it.accessVarName != null }) {
+                        val usedNames = enclosingMd.parameters.map { it.nameAsString }.toSet() +
+                            enclosingMd.findAll(VariableDeclarator::class.java).map { it.nameAsString }
+                        val paramName = if ("registryAccess" !in usedNames) "registryAccess" else "_mpRegistryAccess"
+                        val craFqn = "net.minecraft.command.CommandRegistryAccess"
+                        val canShorten = r.isSimpleNameSafeAt(enclosingMd, "CommandRegistryAccess", craFqn, willImportTarget = true, allowVarCollision = true)
+                        val craType = if (canShorten) {
+                            ensureImport(cu, craFqn)
+                            ClassOrInterfaceType(null, "CommandRegistryAccess")
+                        } else {
+                            r.buildQualifiedType(craFqn)
+                        }
+                        val beforeDecl = enclosingMd.declarationAsString
+                        enclosingMd.addParameter(Parameter(craType, paramName))
+                        upgradedHelpers[enclosingMd] = paramName
+                        modifiedFiles.add(file)
+                        accepted.add("fabric.1182.command.registry-access-arg")
+                        changes.add(
+                            Change(
+                                file,
+                                enclosingMd.begin.map { it.line }.orElse(1),
+                                "Thread CommandRegistryAccess parameter into static command helper ${enclosingCls.nameAsString}#$targetName",
+                                beforeDecl,
+                                enclosingMd.declarationAsString,
+                                Confidence.HIGH,
+                                "fabric.1182.command.registry-access-arg",
+                            )
+                        )
+                        for (site in callSites) {
+                            val beforeCall = site.call.toString()
+                            site.call.addArgument(NameExpr(site.accessVarName!!))
+                            modifiedFiles.add(site.callerFile)
+                            accepted.add("fabric.1182.command.registry-access-arg")
+                            changes.add(
+                                Change(
+                                    site.callerFile,
+                                    site.call.begin.map { it.line }.orElse(1),
+                                    "Forward CommandRegistryAccess '${site.accessVarName}' to ${enclosingCls.nameAsString}#$targetName",
+                                    beforeCall,
+                                    site.call.toString(),
+                                    Confidence.HIGH,
+                                    "fabric.1182.command.registry-access-arg",
+                                )
+                            )
+                        }
+                        val beforeMc = mc.toString()
+                        mc.addArgument(NameExpr(paramName))
+                        changes.add(
+                            Change(
+                                file,
+                                line,
+                                "Pass threaded CommandRegistryAccess '$paramName' to ${mc.nameAsString}(...)",
+                                beforeMc,
+                                mc.toString(),
+                                Confidence.HIGH,
+                                "fabric.1182.command.registry-access-arg",
+                            )
+                        )
+                        continue
+                    }
+                }
+                refusals.add(
+                    RuleRefusal(
+                        "fabric.1182.command.registry-access-arg",
+                        file,
+                        line,
+                        "[NON_LOSSLESS_FEATURE] 1.19.2 requires CommandRegistryAccess argument for '$mc', but no CommandRegistryAccess is in lexical scope or safely threadable from all callers."
+                    )
+                )
+            }
+        }
+
+        if (write) {
+            for (file in modifiedFiles) {
+                parsed[file]?.let { file.writeText(it.toString()) }
             }
         }
 

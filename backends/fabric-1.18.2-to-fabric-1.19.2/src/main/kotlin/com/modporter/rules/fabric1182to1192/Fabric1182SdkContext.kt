@@ -195,6 +195,32 @@ internal class Fabric1182SdkContext(
             return ct.declaredMethods.filter { it.name == methodName }.map { it.signature }.sorted()
         }
 
+        fun findAllMethodSigs(ownerFqn: String, methodName: String): List<MethodSig> {
+            val byParams = linkedMapOf<List<String>, MethodSig>()
+            for (owner in collectSuperTypes(ownerFqn)) {
+                val ct = runCatching { pool.getOrNull(owner) }.getOrNull() ?: continue
+                for (m in ct.declaredMethods) {
+                    if (m.name != methodName) continue
+                    val access = runCatching { m.methodInfo2.accessFlags }.getOrDefault(0)
+                    if ((access and 0x1040) != 0) continue
+                    val parsed = parseMethodDescriptor(m.signature) ?: continue
+                    val remappedParams = parsed.first.map(::remapDescriptor)
+                    byParams.putIfAbsent(
+                        remappedParams,
+                        MethodSig(
+                            owner = owner,
+                            name = m.name,
+                            descriptor = m.signature,
+                            paramTypes = remappedParams,
+                            returnType = remapDescriptor(parsed.second),
+                            isStatic = javassist.Modifier.isStatic(m.modifiers),
+                        )
+                    )
+                }
+            }
+            return byParams.values.toList()
+        }
+
         fun findMethodsByArity(ownerFqn: String, methodName: String, arity: Int): List<MethodSig> {
             val out = mutableListOf<MethodSig>()
             for (owner in collectSuperTypes(ownerFqn)) {

@@ -493,6 +493,7 @@ class Fabric1182MigrationTest {
                     import net.minecraft.network.MessageType;
                     import net.minecraft.server.network.ServerPlayerEntity;
                     import net.minecraft.tag.Tag;
+                    import net.minecraft.text.BaseText;
                     import net.minecraft.text.LiteralText;
                     import net.minecraft.text.NbtText;
                     import net.minecraft.text.Text;
@@ -503,8 +504,14 @@ class Fabric1182MigrationTest {
                         static class MyText extends LiteralText {
                             MyText(String s) { super(s); }
                         }
-                        public boolean isLit(Text t) {
-                            return t instanceof LiteralText;
+                        public boolean isBase(Text t) {
+                            return t instanceof BaseText;
+                        }
+                        public boolean isLitPattern(Text t) {
+                            return t instanceof LiteralText lt && !lt.getRawString().isEmpty();
+                        }
+                        public boolean isImpureLit() {
+                            return Text.of("x") instanceof LiteralText;
                         }
                         public Object nbt() {
                             return new NbtText.EntityNbtText("raw", false, "sel");
@@ -530,7 +537,9 @@ class Fabric1182MigrationTest {
         val rBad = Fabric1182TypedApiPass(ctx).apply(badCode)
         val reasons = rBad.refusals.map { "${it.ruleId}:${it.reason}" }
         assertTrue(reasons.any { "fabric.1182.text-component-type" in it && "extends removed" in it }, reasons.toString())
-        assertTrue(reasons.any { "fabric.1182.text-component-type" in it && "instanceof" in it }, reasons.toString())
+        assertTrue(reasons.any { "fabric.1182.text-component-type" in it && "BaseText" in it && "instanceof" in it }, reasons.toString())
+        assertTrue(reasons.any { "fabric.1182.text-component-type" in it && "LiteralText" in it && "instanceof" in it }, reasons.toString())
+        assertTrue(reasons.any { "fabric.1182.text.instanceof-content" in it && "[EVALUATION_ORDER_UNSAFE]" in it }, reasons.toString())
         assertTrue(reasons.any { "fabric.1182.text-component-factory" in it && "NbtText" in it }, reasons.toString())
         assertTrue(reasons.any { "fabric.1182.refusal.non-lossless" in it && "Biome.getCategory" in it }, reasons.toString())
         assertTrue(reasons.any { "fabric.1182.refusal.non-lossless" in it && "BiomeSelectors.categories" in it }, reasons.toString())
@@ -878,5 +887,197 @@ class Fabric1182MigrationTest {
         assertTrue(reasons.any { "fabric.1182.command.block-argument-parser" in it && "[NON_LOSSLESS_FEATURE]" in it }, reasons.toString())
         assertTrue(reasons.any { "fabric.1182.resource.non-closeable" in it && "getInputStream()" in it }, reasons.toString())
         assertTrue(reasons.any { "fabric.1182.resource.non-closeable" in it && "Resource#close()" in it }, reasons.toString())
+    }
+
+    @Test
+    fun `migrates idea plugin, Mixin Entity this_random, Text asString and pure instanceof, MinecraftServer singleplayer host, cross-file CommandRegistryAccess, and exact Biome Category tags`() {
+        val proj = tempDir.resolve("m4-rules-proj")
+        writeSyntheticProject(
+            proj,
+            mapOf(
+                "com/synth/demo/OneKeyMain.java" to """
+                    package com.synth.demo;
+                    import net.fabricmc.fabric.api.command.v1.CommandRegistrationCallback;
+                    public class OneKeyMain {
+                        public void init() {
+                            CommandRegistrationCallback.EVENT.register((dispatcher, dedicated) -> {
+                                ActionCmd.register(dispatcher);
+                            });
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/ActionCmd.java" to """
+                    package com.synth.demo;
+                    import com.mojang.brigadier.CommandDispatcher;
+                    import net.minecraft.command.argument.BlockStateArgumentType;
+                    import net.minecraft.server.command.ServerCommandSource;
+                    public class ActionCmd {
+                        public static void register(CommandDispatcher<ServerCommandSource> dispatcher) {
+                            Object arg = BlockStateArgumentType.blockState();
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/M4Apis.java" to """
+                    package com.synth.demo;
+                    import net.fabricmc.fabric.api.biome.v1.BiomeSelectors;
+                    import net.minecraft.entity.Entity;
+                    import net.minecraft.server.MinecraftServer;
+                    import net.minecraft.text.LiteralText;
+                    import net.minecraft.text.Text;
+                    import net.minecraft.text.TranslatableText;
+                    import net.minecraft.util.math.MathHelper;
+                    import net.minecraft.util.registry.RegistryEntry;
+                    import net.minecraft.world.biome.Biome;
+                    import net.minecraft.world.biome.Biome.Category;
+                    public abstract class M4Apis extends Entity {
+                        public int inheritedRandom() {
+                            return MathHelper.nextInt(this.random, 0, 5);
+                        }
+                        public String host(MinecraftServer server) {
+                            return server.getSinglePlayerName();
+                        }
+                        public String raw(Text t) {
+                            return t.asString();
+                        }
+                        public boolean checks(Text t) {
+                            return (t instanceof LiteralText) || (t instanceof TranslatableText);
+                        }
+                        public boolean isNetherOrNotOcean(RegistryEntry<Biome> entry) {
+                            Object sel = BiomeSelectors.categories(Category.THEEND);
+                            return Biome.getCategory(entry) == Biome.Category.NETHER || Biome.getCategory(entry) != Category.OCEAN;
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val buildGradle = proj.resolve("build.gradle")
+        buildGradle.writeText(
+            buildGradle.readText() + "\nidea {\n    module { downloadJavadoc = false }\n}\n"
+        )
+        val ctx = Fabric1182SdkContext(null)
+        val rBuild = Fabric1182GradleBuildPass(ctx).apply(proj)
+        assertEquals(0, rBuild.errorCount, "Unexpected build refusals: ${rBuild.refusals}")
+        assertTrue(buildGradle.readText().contains("id 'idea'"), buildGradle.readText())
+
+        val rApi = Fabric1182TypedApiPass(ctx).apply(proj)
+        assertEquals(0, rApi.errorCount, "Unexpected api refusals: ${rApi.refusals}")
+
+        val mainJava = proj.resolve("src/main/java/com/synth/demo/OneKeyMain.java").readText()
+        assertTrue(mainJava.contains("ActionCmd.register(dispatcher, registryAccess);"), mainJava)
+        val cmdJava = proj.resolve("src/main/java/com/synth/demo/ActionCmd.java").readText()
+        assertTrue(cmdJava.contains("import net.minecraft.command.CommandRegistryAccess;"), cmdJava)
+        assertTrue(cmdJava.contains("register(CommandDispatcher<ServerCommandSource> dispatcher, CommandRegistryAccess registryAccess)"), cmdJava)
+        assertTrue(cmdJava.contains("BlockStateArgumentType.blockState(registryAccess)"), cmdJava)
+
+        val apisJava = proj.resolve("src/main/java/com/synth/demo/M4Apis.java").readText()
+        assertTrue(apisJava.contains("MathHelper.nextInt(this.random, 0, 5)"), apisJava)
+        assertTrue(apisJava.contains("(server.getHostProfile() != null ? server.getHostProfile().getName() : null)"), apisJava)
+        assertTrue(apisJava.contains("t.getString()"), apisJava)
+        assertTrue(apisJava.contains("t.getContent() instanceof LiteralTextContent || t.getContent() == TextContent.EMPTY"), apisJava)
+        assertTrue(apisJava.contains("t.getContent() instanceof TranslatableTextContent"), apisJava)
+        assertTrue(apisJava.contains("BiomeSelectors.tag(BiomeTags.IS_END)"), apisJava)
+        assertTrue(apisJava.contains("entry.isIn(BiomeTags.IS_NETHER)"), apisJava)
+        assertTrue(apisJava.contains("!entry.isIn(BiomeTags.IS_OCEAN)"), apisJava)
+        assertFalse(apisJava.contains("import net.minecraft.world.biome.Biome.Category;"), apisJava)
+
+        // Negative refusal checks for M4 rules: non-exact SWAMP category, unthreadable BlockStateArgumentType, impure server receiver, setSinglePlayerName
+        val bad = tempDir.resolve("m4-rules-refusal")
+        writeSyntheticProject(
+            bad,
+            mapOf(
+                "com/synth/demo/BadM4.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.command.argument.BlockStateArgumentType;
+                    import net.minecraft.server.MinecraftServer;
+                    import net.minecraft.util.registry.RegistryEntry;
+                    import net.minecraft.world.biome.Biome;
+                    public class BadM4 {
+                        public Object unthreadable() {
+                            return BlockStateArgumentType.blockState();
+                        }
+                        public boolean swamp(RegistryEntry<Biome> entry) {
+                            return Biome.getCategory(entry) == Biome.Category.SWAMP;
+                        }
+                        public String impureHost() {
+                            return fetchServer().getSinglePlayerName();
+                        }
+                        public void setHost(MinecraftServer s) {
+                            s.setSinglePlayerName("alice");
+                        }
+                        private MinecraftServer fetchServer() { return null; }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rBad = Fabric1182TypedApiPass(ctx).apply(bad)
+        val reasons = rBad.refusals.map { "${it.ruleId}:${it.reason}" }
+        assertTrue(reasons.any { "fabric.1182.command.registry-access-arg" in it && "[NON_LOSSLESS_FEATURE]" in it }, reasons.toString())
+        assertTrue(reasons.any { "fabric.1182.refusal.non-lossless" in it && "Biome.getCategory" in it }, reasons.toString())
+        assertTrue(reasons.any { "fabric.1182.server.singleplayer-host" in it && "[EVALUATION_ORDER_UNSAFE]" in it }, reasons.toString())
+        assertTrue(reasons.any { "fabric.1182.server.singleplayer-host" in it && "setSinglePlayerName" in it }, reasons.toString())
+    }
+
+    @Test
+    fun `drops unused removed target param in Mixin Redirect and Inject and refuses when param is used`() {
+        val proj = tempDir.resolve("mixin-drop-ok")
+        writeSyntheticProject(
+            proj,
+            mapOf(
+                "com/synth/demo/WorldRendererMixinDemo.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.render.WorldRenderer;
+                    import net.minecraft.client.sound.SoundInstance;
+                    import net.minecraft.client.sound.SoundManager;
+                    import net.minecraft.entity.player.PlayerEntity;
+                    import net.minecraft.util.math.BlockPos;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Redirect;
+                    @Mixin(WorldRenderer.class)
+                    public class WorldRendererMixinDemo {
+                        @Redirect(method = "processWorldEvent", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/sound/SoundManager;play(Lnet/minecraft/client/sound/SoundInstance;)V"))
+                        public void onSound(SoundManager mgr, SoundInstance sound, PlayerEntity source, int eventId, BlockPos pos, int data) {
+                            if (eventId == 1032) {
+                                mgr.play(sound);
+                            }
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val ctx = Fabric1182SdkContext(null)
+        val rOk = Fabric1182TypedApiPass(ctx).apply(proj)
+        assertEquals(0, rOk.errorCount, "Unexpected refusals: ${rOk.refusals}")
+        val java = proj.resolve("src/main/java/com/synth/demo/WorldRendererMixinDemo.java").readText()
+        assertTrue(java.contains("public void onSound(SoundManager mgr, SoundInstance sound, int eventId, BlockPos pos, int data)"), java)
+        assertFalse(java.contains("import net.minecraft.entity.player.PlayerEntity;"), java)
+
+        val bad = tempDir.resolve("mixin-drop-used")
+        writeSyntheticProject(
+            bad,
+            mapOf(
+                "com/synth/demo/WorldRendererUsedMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.render.WorldRenderer;
+                    import net.minecraft.client.sound.SoundInstance;
+                    import net.minecraft.client.sound.SoundManager;
+                    import net.minecraft.entity.player.PlayerEntity;
+                    import net.minecraft.util.math.BlockPos;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Redirect;
+                    @Mixin(WorldRenderer.class)
+                    public class WorldRendererUsedMixin {
+                        @Redirect(method = "processWorldEvent", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/sound/SoundManager;play(Lnet/minecraft/client/sound/SoundInstance;)V"))
+                        public void onSound(SoundManager mgr, SoundInstance sound, PlayerEntity source, int eventId, BlockPos pos, int data) {
+                            if (source != null) mgr.play(sound);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rBad = Fabric1182TypedApiPass(ctx).apply(bad)
+        val reasons = rBad.refusals.map { "${it.ruleId}:${it.reason}" }
+        assertTrue(reasons.any { "fabric.1182.mixin.dropped-target-param" in it && "[NON_LOSSLESS_FEATURE]" in it && "source" in it }, reasons.toString())
     }
 }
