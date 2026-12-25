@@ -1,0 +1,71 @@
+{
+  "module": "backend-neoforge-262",
+  "api": 1,
+  "version": "1.0.0",
+  "order": 10,
+  "routes": [
+    {
+      "id": "neoforge-26.1.2-to-neoforge-26.2",
+      "from": "neoforge@26.1.2",
+      "to": "neoforge@26.2",
+      "rulePacks": [
+        "neoforge2612-neoforge262"
+      ],
+      "validationProfile": "neoforge-26.2",
+      "status": "EXPERIMENTAL",
+      "note": "Active implementation targeting NeoForge 26.2.0.95 (Java 25, unobfuscated, ModDevGradle 2.0.151). --experimental is required."
+    }
+  ],
+  "packs": [
+    {
+      "id": "neoforge2612-neoforge262",
+      "revision": 1,
+      "from": "neoforge@26.1.2",
+      "to": "neoforge@26.2"
+    }
+  ],
+  "profiles": [
+    {
+      "platform": "neoforge@26.1.2",
+      "javaRelease": 25,
+      "mappingMode": "unobfuscated",
+      "loaderVersion": "26.1.2.126",
+      "gradleVersion": "9.2.1",
+      "buildPlugin": "net.neoforged.moddev",
+      "buildPluginVersion": "2.0.148",
+      "minecraftRange": "[26.1.2]",
+      "loaderRange": "[26.1.2.126,)",
+      "dataPackFormat": 101,
+      "dataPackMinor": 1,
+      "resourcePackFormat": 84,
+      "resourcePackMinor": 0,
+      "gradleDistributionSha256": "72f44c9f8ebcb1af43838f45ee5c4aa9c5444898b3468ab3f4af7b6076c5bc3f"
+    },
+    {
+      "platform": "neoforge@26.2",
+      "javaRelease": 25,
+      "mappingMode": "unobfuscated",
+      "loaderVersion": "26.2.0.95",
+      "gradleVersion": "9.2.1",
+      "buildPlugin": "net.neoforged.moddev",
+      "buildPluginVersion": "2.0.151",
+      "minecraftRange": "[26.2]",
+      "loaderRange": "[26.2.0.95,)",
+      "dataPackFormat": 107,
+      "dataPackMinor": 1,
+      "resourcePackFormat": 88,
+      "resourcePackMinor": 0,
+      "gradleDistributionSha256": "72f44c9f8ebcb1af43838f45ee5c4aa9c5444898b3468ab3f4af7b6076c5bc3f"
+    }
+  ],
+  "providers": {
+    "neoforge2612-neoforge262": "com.modporter.rules.neoforge2612to262.Neo262RulePackProvider"
+  },
+  "smoke": {
+    "neoforge-26.1.2-to-neoforge-26.2": {
+      "adapter": "component",
+      "runner": "validation/smoke_runner.py"
+    }
+  },
+  "isolated": true
+}
