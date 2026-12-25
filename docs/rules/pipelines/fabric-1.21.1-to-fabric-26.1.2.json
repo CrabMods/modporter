@@ -10,6 +10,8 @@
     "Fabric2612AstResolver.kt",
     "Fabric2612SdkContext.kt",
     "Fabric2612YarnToOfficialPass.kt",
+    "Fabric2612WorldAndItemRules.kt",
+    "Fabric2612ClientUiAndModelRules.kt",
     "Fabric2612VanillaAndFabricApiPass.kt",
     "Fabric2612GradleAndResourcePass.kt",
     "Fabric2612ValidationPass.kt"

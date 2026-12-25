@@ -129,6 +129,8 @@ internal class Fabric2612YarnToOfficialPass(
         "net.minecraft.text.TextContent" to "net.minecraft.network.chat.ComponentContents",
         "net.minecraft.text.TextVisitFactory" to "net.minecraft.util.StringDecomposer",
         "net.minecraft.util.ApiServices" to "net.minecraft.server.Services",
+        "net.minecraft.client.resource.language.I18n" to "net.minecraft.client.resources.language.I18n",
+        "net.minecraft.util.TypedActionResult" to "net.minecraft.world.InteractionResultHolder",
         "net.minecraft.util.Identifier" to "net.minecraft.resources.ResourceLocation",
         "net.minecraft.util.Util" to "net.minecraft.util.Util",
         "net.minecraft.util.Util.OperatingSystem" to "net.minecraft.util.Util.OS",
@@ -192,6 +194,7 @@ internal class Fabric2612YarnToOfficialPass(
         FieldRenameRule("IS_SYSTEM_MAC", "ON_OSX", setOf("net.minecraft.client.MinecraftClient")),
         FieldRenameRule("NATURAL_REGENERATION", "RULE_NATURAL_REGENERATION", setOf("net.minecraft.world.GameRules")),
         FieldRenameRule("client", "minecraft", setOf("net.minecraft.client.gui.screen.Screen")),
+        FieldRenameRule("textRenderer", "font", setOf("net.minecraft.client.gui.screen.Screen")),
     )
 
     private val overrideRenameRules = listOf(
@@ -301,6 +304,7 @@ internal class Fabric2612YarnToOfficialPass(
                 symbolSolverActive = sourceSolver != null,
                 knownTypeFqns = knownYarnTypes,
                 typeSolver = sourceSolver,
+                mappings = mappings,
             )
 
             // Collect which Official target FQNs will be imported after Step 7 so Step 6 knows when simple names are safe
@@ -325,9 +329,10 @@ internal class Fabric2612YarnToOfficialPass(
             var fileChanged = false
 
             // 1. Resolve MethodCallExpr renames in Phase A (against unmodified Yarn 1.21.1 AST so chained calls
-            //    like DataComponentType.builder().codec(...).packetCodec(...) keep resolving via SymbolSolver!)
+            //    like DataComponentType.builder().codec(...).packetCodec(...) keep resolving via Tiny v2 + SymbolSolver!)
             val pendingMethodRenames = mutableListOf<Pair<MethodCallExpr, String>>()
             val pendingFieldRenames = mutableListOf<Pair<FieldAccessExpr, String>>()
+            val pendingInheritedNameRenames = mutableListOf<Pair<NameExpr, String>>()
             for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
                 val scopeOpt = mc.scope
                 val ownerFqn = if (scopeOpt.isPresent) {
@@ -356,7 +361,15 @@ internal class Fabric2612YarnToOfficialPass(
                         cleanOwner.startsWith("com.mojang.") ||
                         parents.any { it.startsWith("net.minecraft.") || it.startsWith("com.mojang.") }
                     if (isMcOwned) {
-                        matched = mappings.lookupMethod(cleanOwner, mc.nameAsString, mc.arguments.size) { resolver.superTypesOf(it) }
+                        val argTypes = mc.arguments.map { resolver.resolveExprType(it) }
+                        matched = mappings.lookupMethod(
+                            ownerFqn = cleanOwner,
+                            yarnMethodName = mc.nameAsString,
+                            arity = mc.arguments.size,
+                            parentsOf = { resolver.superTypesOf(it) },
+                            argTypes = argTypes,
+                            isSubtypeOf = { sub, sup -> resolver.isSubtypeOrEqual(sub, setOf(sup)) },
+                        )
                     }
                 }
                 if (matched != null && matched != mc.nameAsString) {
@@ -364,9 +377,13 @@ internal class Fabric2612YarnToOfficialPass(
                 }
             }
 
-            // 2. Resolve FieldAccessExpr renames in Phase A (against unmodified Yarn 1.21.1 AST)
+            // 2. Resolve FieldAccessExpr renames in Phase A (strictly respecting own-field shadowing!)
             for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
                 val ownerFqn = resolver.resolveExprType(fa.scope) ?: continue
+                val cleanOwner = Fabric2612AstResolver.stripGenerics(ownerFqn).replace('$', '.')
+                // If a project subclass declares its OWN field with this name (e.g. TransparentTextField.textRenderer),
+                // NEVER rename it to a superclass MC field (e.g. EditBox.font which may even be private!).
+                if (resolver.declaresOwnField(cleanOwner, fa.nameAsString)) continue
                 var matched: String? = null
                 for (rule in fieldRenameRules) {
                     if (fa.nameAsString == rule.yarnName && resolver.isSubtypeOrEqual(ownerFqn, rule.owners)) {
@@ -375,7 +392,6 @@ internal class Fabric2612YarnToOfficialPass(
                     }
                 }
                 if (matched == null && mappings.isLoaded) {
-                    val cleanOwner = Fabric2612AstResolver.stripGenerics(ownerFqn).replace('$', '.')
                     val parents = resolver.superTypesOf(cleanOwner)
                     val isMcOwned = cleanOwner.startsWith("net.minecraft.") ||
                         cleanOwner.startsWith("com.mojang.") ||
@@ -389,6 +405,37 @@ internal class Fabric2612YarnToOfficialPass(
                 }
             }
 
+            // 2b. Resolve unqualified inherited MC field NameExprs (e.g., `client`, `textRenderer` inside Screen subclasses),
+            //     strictly excluding local variables, parameters, own declared fields, and static type references!
+            for (ne in cu.findAll(NameExpr::class.java).toList()) {
+                val name = ne.nameAsString
+                if (resolver.isLocalOrParamOrOwnField(ne, name)) continue
+                if (resolver.isStaticTypeRef(ne)) continue
+                var matched: String? = null
+                for (encOwner in resolver.enclosingClassChain(ne)) {
+                    if (resolver.declaresOwnField(encOwner, name)) break
+                    for (rule in fieldRenameRules) {
+                        if (name == rule.yarnName && resolver.isSubtypeOrEqual(encOwner, rule.owners)) {
+                            matched = rule.officialName
+                            break
+                        }
+                    }
+                    if (matched == null && mappings.isLoaded) {
+                        val parents = resolver.superTypesOf(encOwner)
+                        val isMcOwned = encOwner.startsWith("net.minecraft.") ||
+                            encOwner.startsWith("com.mojang.") ||
+                            parents.any { it.startsWith("net.minecraft.") || it.startsWith("com.mojang.") }
+                        if (isMcOwned) {
+                            matched = mappings.lookupField(encOwner, name) { resolver.superTypesOf(it) }
+                        }
+                    }
+                    if (matched != null) break
+                }
+                if (matched != null && matched != name) {
+                    pendingInheritedNameRenames.add(ne to matched)
+                }
+            }
+
             // 3. Apply resolved method & field renames in Phase B
             for ((mc, officialName) in pendingMethodRenames) {
                 mc.setName(officialName)
@@ -397,6 +444,11 @@ internal class Fabric2612YarnToOfficialPass(
             }
             for ((fa, officialName) in pendingFieldRenames) {
                 fa.setName(officialName)
+                fileChanged = true
+                accepted.add("fabric.h2.yarn-to-official-member")
+            }
+            for ((ne, officialName) in pendingInheritedNameRenames) {
+                ne.setName(officialName)
                 fileChanged = true
                 accepted.add("fabric.h2.yarn-to-official-member")
             }

@@ -1317,7 +1317,271 @@ class Fabric2612MigrationTest {
         assertEquals("persistent", m.lookupMethod("net.minecraft.foo.YarnWidget", "codec", 1) { emptyList() })
         // Same-arity overload conflict (one keeps "ambig", one renames to "renamedAmbig") MUST fail closed!
         assertEquals(null, m.lookupMethod("net.minecraft.foo.YarnWidget", "ambig", 1) { emptyList() })
+        // Type-directed overload disambiguation resolves unambiguously when arg types are known
+        assertEquals("ambig", m.lookupMethod("net.minecraft.foo.YarnWidget", "ambig", 1, { emptyList() }, listOf("int")))
+        assertEquals("renamedAmbig", m.lookupMethod("net.minecraft.foo.YarnWidget", "ambig", 1, { emptyList() }, listOf("java.lang.String")))
         // Exact descriptor lookup still resolves unambiguously
         assertEquals("renamedAmbig", m.lookupMethodExact("net/minecraft/foo/YarnWidget", "ambig", "(Ljava/lang/String;)V"))
+        // Field type lookup works from Tiny v2 descriptors
+        assertEquals("int", m.lookupFieldType("net.minecraft.foo.YarnWidget", "YARN_CONST") { emptyList() })
+    }
+
+    @Test
+    fun `migrates world chunk height item use registry setId and refuses non-lossless pass stack swap`() {
+        val proj = tempDir.resolve("world-item-pos")
+        writeProject(
+            proj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/DemoMod.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.core.BlockPos;
+                    import net.minecraft.core.Registry;
+                    import net.minecraft.core.registries.BuiltInRegistries;
+                    import net.minecraft.resources.ResourceLocation;
+                    import net.minecraft.server.level.ServerLevel;
+                    import net.minecraft.world.level.ChunkPos;
+                    public class DemoMod {
+                        public static final String MODID = "demo";
+                        public static final DemoItem DEMO_ITEM = new DemoItem();
+                        public void init(ServerLevel level, BlockPos pos) {
+                            Registry.register(BuiltInRegistries.ITEM, ResourceLocation.fromNamespaceAndPath(MODID, "demo"), DEMO_ITEM);
+                            boolean gen = level.getServer().getWorldData().worldGenOptions().generateStructures();
+                            int minY = level.getMinBuildHeight();
+                            int maxY = level.getMaxBuildHeight();
+                            ChunkPos cp = new ChunkPos(pos);
+                            ChunkPos cp2 = new ChunkPos(0L);
+                            int sum = cp.x + cp.z + cp2.x + minY + maxY + (gen ? 1 : 0);
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/DemoItem.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.world.InteractionHand;
+                    import net.minecraft.world.InteractionResultHolder;
+                    import net.minecraft.world.entity.player.Player;
+                    import net.minecraft.world.item.Item;
+                    import net.minecraft.world.item.ItemStack;
+                    import net.minecraft.world.level.Level;
+                    public class DemoItem extends Item {
+                        public DemoItem() {
+                            super(new Properties().stacksTo(1));
+                        }
+                        @Override
+                        public InteractionResultHolder<ItemStack> use(Level world, Player player, InteractionHand hand) {
+                            if (world.isClientSide) {
+                                return InteractionResultHolder.pass(player.getItemInHand(hand));
+                            }
+                            return InteractionResultHolder.success(player.getItemInHand(hand));
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/UnrelatedPos.java" to """
+                    package com.synth.demo;
+                    public class UnrelatedPos {
+                        public int x;
+                        public int z;
+                        public boolean isClientSide;
+                        public int getMinBuildHeight() { return 0; }
+                        public int read(UnrelatedPos p) { return p.x + p.z + (p.isClientSide ? 1 : 0) + p.getMinBuildHeight(); }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val sdkCtx = Fabric2612SdkContext(null)
+        val res = Fabric2612VanillaAndFabricApiPass(sdkCtx).apply(proj)
+        assertTrue(res.refusals.isEmpty(), res.refusals.toString())
+
+        val modSrc = proj.resolve("src/main/java/com/synth/demo/DemoMod.java").readText()
+        assertTrue(modSrc.contains("level.getServer().getWorldGenSettings().options().generateStructures()"), modSrc)
+        assertTrue(modSrc.contains("level.getMinY()"), modSrc)
+        assertTrue(modSrc.contains("(level.getMaxY() + 1)"), modSrc)
+        assertTrue(modSrc.contains("ChunkPos.containing(pos)"), modSrc)
+        assertTrue(modSrc.contains("ChunkPos.unpack(0L)"), modSrc)
+        assertTrue(modSrc.contains("cp.x() + cp.z() + cp2.x()"), modSrc)
+
+        val itemSrc = proj.resolve("src/main/java/com/synth/demo/DemoItem.java").readText()
+        assertTrue(itemSrc.contains(".setId(net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.ITEM, net.minecraft.resources.Identifier.fromNamespaceAndPath(com.synth.demo.DemoMod.MODID, \"demo\")))"), itemSrc)
+        assertTrue(itemSrc.contains("public InteractionResult use(Level world, Player player, InteractionHand hand)"), itemSrc)
+        assertTrue(itemSrc.contains("if (world.isClientSide())"), itemSrc)
+        assertTrue(itemSrc.contains("return InteractionResult.PASS;"), itemSrc)
+        assertTrue(itemSrc.contains("world.isClientSide() ? InteractionResult.SUCCESS : InteractionResult.SUCCESS_SERVER"), itemSrc)
+        assertFalse(itemSrc.contains("InteractionResultHolder"), itemSrc)
+
+        val unrelSrc = proj.resolve("src/main/java/com/synth/demo/UnrelatedPos.java").readText()
+        assertTrue(unrelSrc.contains("p.x + p.z + (p.isClientSide ? 1 : 0) + p.getMinBuildHeight()"), unrelSrc)
+
+        // Negative: pass(transformedStack) MUST fail closed with NON_LOSSLESS_FEATURE refusal
+        val negProj = tempDir.resolve("world-item-neg")
+        writeProject(
+            negProj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/BadPassItem.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.world.InteractionHand;
+                    import net.minecraft.world.InteractionResultHolder;
+                    import net.minecraft.world.entity.player.Player;
+                    import net.minecraft.world.item.Item;
+                    import net.minecraft.world.item.ItemStack;
+                    import net.minecraft.world.level.Level;
+                    public class BadPassItem extends Item {
+                        public BadPassItem(Properties p) { super(p); }
+                        @Override
+                        public InteractionResultHolder<ItemStack> use(Level world, Player player, InteractionHand hand) {
+                            return InteractionResultHolder.pass(ItemStack.EMPTY);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val negRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(negProj)
+        assertTrue(negRes.refusals.any { it.ruleId == "fabric.h2.item-use-interaction-result" && it.reason.contains("NON_LOSSLESS_FEATURE") }, negRes.refusals.toString())
+    }
+
+    @Test
+    fun `migrates screen input events selection list gui draw compat item properties and client item json with fail-closed guards`() {
+        val proj = tempDir.resolve("client-ui-pos")
+        writeProject(
+            proj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/DemoScreen.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.gui.Font;
+                    import net.minecraft.client.gui.GuiGraphics;
+                    import net.minecraft.client.gui.screens.Screen;
+                    import net.minecraft.client.renderer.RenderType;
+                    import net.minecraft.network.chat.Component;
+                    public class DemoScreen extends Screen {
+                        protected DemoScreen(Component title) { super(title); }
+                        @Override
+                        public boolean keyPressed(int key, int scan, int mods) {
+                            return super.keyPressed(key, scan, mods);
+                        }
+                        @Override
+                        public boolean charTyped(char ch, int mods) {
+                            boolean ret = super.charTyped(ch, mods);
+                            return ret && ch != 'x';
+                        }
+                        public int paint(GuiGraphics g, Font f) {
+                            g.drawCenteredString(f, "hi", 10, 10, 0xFFFFFF);
+                            g.fill(RenderType.guiTextHighlight(), 0, 0, 5, 5, -1);
+                            return g.drawString(f, "adv", 1, 2, 0xFFFFFF);
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/DemoList.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.Minecraft;
+                    import net.minecraft.client.gui.GuiGraphics;
+                    import net.minecraft.client.gui.components.ObjectSelectionList;
+                    import net.minecraft.network.chat.Component;
+                    public class DemoList extends ObjectSelectionList<DemoList.Row> {
+                        public DemoList(Minecraft mc) { super(mc, 100, 100, 10, 20); }
+                        @Override
+                        protected int getDefaultScrollbarPosition() { return getX() + getWidth(); }
+                        @Override
+                        protected boolean isSelectedItem(int i) { return false; }
+                        public int metrics() {
+                            Row r = getEntry(0);
+                            return itemHeight + getMaxScroll() + (int) getScrollAmount() + getScrollbarPosition() + getMaxPosition() + (r == null ? 0 : 1);
+                        }
+                        public static class Row extends ObjectSelectionList.Entry<Row> {
+                            @Override
+                            public void render(GuiGraphics g, int idx, int top, int left, int w, int h, int mx, int my, boolean hov, float pt) {
+                                g.fill(left, top, left + w, top + h, -1);
+                            }
+                            @Override
+                            public Component getNarration() { return Component.empty(); }
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/DemoClient.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.multiplayer.ClientLevel;
+                    import net.minecraft.client.renderer.item.ClampedItemPropertyFunction;
+                    import net.minecraft.client.renderer.item.ItemProperties;
+                    import net.minecraft.resources.ResourceLocation;
+                    import net.minecraft.world.entity.LivingEntity;
+                    import net.minecraft.world.item.Item;
+                    import net.minecraft.world.item.ItemStack;
+                    public class DemoClient {
+                        public void reg(Item item) {
+                            ItemProperties.register(item, ResourceLocation.fromNamespaceAndPath("demo", "angle"), new ClampedItemPropertyFunction() {
+                                @Override
+                                public float unclampedCall(ItemStack stack, ClientLevel world, LivingEntity entity, int seed) {
+                                    if (entity == null && !stack.isFramed()) return 0.0F;
+                                    return stack.getFrame() != null ? 0.5F : 1.0F;
+                                }
+                            });
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val modelDir = proj.resolve("src/main/resources/assets/demo/models/item").also { Files.createDirectories(it) }
+        modelDir.resolve("compass.json").writeText(
+            """{"parent":"item/generated","overrides":[{"predicate":{"demo:angle":0.0},"model":"demo:item/compass_0"},{"predicate":{"demo:angle":0.5},"model":"demo:item/compass_1"}]}"""
+        )
+        modelDir.resolve("compass_0.json").writeText("""{"parent":"item/generated"}""")
+        modelDir.resolve("compass_1.json").writeText("""{"parent":"item/generated"}""")
+
+        val sdkCtx = Fabric2612SdkContext(null)
+        val apiRes = Fabric2612VanillaAndFabricApiPass(sdkCtx).apply(proj)
+        assertTrue(apiRes.refusals.isEmpty(), apiRes.refusals.toString())
+        val grRes = Fabric2612GradleAndResourcePass(sdkCtx).apply(proj)
+        assertTrue(grRes.refusals.isEmpty(), grRes.refusals.toString())
+
+        val scr = proj.resolve("src/main/java/com/synth/demo/DemoScreen.java").readText()
+        assertTrue(scr.contains("public boolean keyPressed(net.minecraft.client.input.KeyEvent"), scr)
+        assertTrue(scr.contains("public boolean charTyped(net.minecraft.client.input.CharacterEvent"), scr)
+        assertTrue(scr.contains("g.centeredText(f, \"hi\""), scr)
+        assertTrue(scr.contains("g.fill(RenderPipelines.GUI_TEXT_HIGHLIGHT,"), scr)
+        assertTrue(scr.contains("GuiDrawCompat.drawString(g, f, \"adv\""), scr)
+        assertFalse(scr.contains("import net.minecraft.client.renderer.RenderType"), scr)
+
+        val lst = proj.resolve("src/main/java/com/synth/demo/DemoList.java").readText()
+        assertTrue(lst.contains("protected int scrollBarX()"), lst)
+        assertTrue(lst.contains("children().get(0)"), lst)
+        assertTrue(lst.contains("defaultEntryHeight + maxScrollAmount() + (int) scrollAmount() + scrollBarX() + (contentHeight() - 4)"), lst)
+        assertTrue(lst.contains("public void extractContent(net.minecraft.client.gui.GuiGraphicsExtractor"), lst)
+
+        val cli = proj.resolve("src/main/java/com/synth/demo/DemoClient.java").readText()
+        assertTrue(cli.contains("LegacyItemVisuals.registerProperty("), cli)
+        assertTrue(cli.contains("LegacyItemVisuals.legacyFrame(stack)"), cli)
+        assertTrue(cli.contains("Mth.clamp("), cli)
+        assertFalse(cli.contains("ItemProperties"), cli)
+
+        val itemsDef = proj.resolve("src/main/resources/assets/demo/items/compass.json")
+        assertTrue(Files.exists(itemsDef))
+        val defTxt = itemsDef.readText()
+        assertTrue(defTxt.contains("minecraft:range_dispatch"), defTxt)
+        assertTrue(defTxt.contains("demo:modporter_legacy_property"), defTxt)
+        assertFalse(Files.exists(proj.resolve("src/main/resources/assets/demo/items/compass_0.json")))
+        assertFalse(modelDir.resolve("compass.json").readText().contains("\"overrides\""))
+
+        // Negative: charTyped reading modifier parameter outside super.charTyped MUST fail closed
+        val negProj = tempDir.resolve("client-ui-neg")
+        writeProject(
+            negProj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/BadCharScreen.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.gui.screens.Screen;
+                    import net.minecraft.network.chat.Component;
+                    public class BadCharScreen extends Screen {
+                        protected BadCharScreen(Component t) { super(t); }
+                        @Override
+                        public boolean charTyped(char ch, int mods) {
+                            return mods != 0;
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val negRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(negProj)
+        assertTrue(negRes.refusals.any { it.ruleId == "fabric.h2.screen-input-events" && it.reason.contains("NON_LOSSLESS_FEATURE") }, negRes.refusals.toString())
     }
 }

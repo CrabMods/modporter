@@ -73,7 +73,7 @@ internal class Fabric2612VanillaAndFabricApiPass(
         "fabric.h2.integrated-server-init",
         "fabric.h2.jei-render-helper-mixin",
         "fabric.h2.cloth-autoconfig-client",
-    )
+    ) + Fabric2612WorldAndItemRules.RULE_IDS + Fabric2612ClientUiAndModelRules.RULE_IDS
 
     private val removedRenderSystemCalls = setOf(
         "enableBlend", "disableBlend", "defaultBlendFunc",
@@ -96,14 +96,6 @@ internal class Fabric2612VanillaAndFabricApiPass(
         val changes = mutableListOf<Change>()
         val refusals = mutableListOf<RuleRefusal>()
         val accepted = mutableListOf<String>()
-        val mixinPkg = info.mixinDeclarations.firstOrNull { it.required }?.packageName ?: "com.example.mixin"
-        val basePkg = mixinPkg.removeSuffix(".mixin")
-        var needFoodDataAccessor = false
-        var needGuiTintState = false
-        var needFoodEffectsBridge = false
-        val tintFqn = "$basePkg.modporter_compat.GuiTintState"
-        val foodBridgeFqn = "$basePkg.modporter_compat.FoodConsumableEffectsBridge"
-
         val parserCfg = ParserConfiguration()
             .setCharacterEncoding(UTF_8)
             .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
@@ -126,6 +118,19 @@ internal class Fabric2612VanillaAndFabricApiPass(
             }
             parsed[file] = result.result.get()
         }
+
+        val mixinPkg = info.mixinDeclarations.firstOrNull { it.required }?.packageName
+            ?: parsed.values.mapNotNull { it.packageDeclaration.map { p -> p.nameAsString }.orElse(null) }.minByOrNull { it.length }?.let { "$it.mixin" }
+            ?: "com.example.mixin"
+        val basePkg = mixinPkg.removeSuffix(".mixin").removeSuffix(".mixins")
+        var needFoodDataAccessor = false
+        var needGuiTintState = false
+        var needFoodEffectsBridge = false
+        val clientRuleState = Fabric2612ClientUiAndModelRules.ClientRuleState()
+        val tintFqn = "$basePkg.modporter_compat.GuiTintState"
+        val foodBridgeFqn = "$basePkg.modporter_compat.FoodConsumableEffectsBridge"
+        val drawCompatFqn = "$basePkg.modporter_compat.GuiDrawCompat"
+        val itemVisualsFqn = "$basePkg.modporter_compat.LegacyItemVisuals"
 
         val knownOfficialTypes = setOf(
             "net.minecraft.resources.ResourceLocation",
@@ -169,6 +174,34 @@ internal class Fabric2612VanillaAndFabricApiPass(
             "net.minecraft.client.gui.components.DebugScreenOverlay",
             "net.minecraft.client.gui.screens.inventory.tooltip.ClientTooltipComponent",
             "net.minecraft.world.level.Level",
+            "net.minecraft.world.level.LevelHeightAccessor",
+            "net.minecraft.server.level.ServerLevel",
+            "net.minecraft.client.multiplayer.ClientLevel",
+            "net.minecraft.world.level.ChunkPos",
+            "net.minecraft.world.level.chunk.ChunkAccess",
+            "net.minecraft.world.level.storage.WorldData",
+            "net.minecraft.world.level.storage.PrimaryLevelData",
+            "net.minecraft.server.MinecraftServer",
+            "net.minecraft.world.item.Item",
+            "net.minecraft.world.item.Item.Properties",
+            "net.minecraft.world.level.block.Block",
+            "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+            "net.minecraft.world.InteractionResultHolder",
+            "net.minecraft.world.InteractionResult",
+            "net.minecraft.core.Registry",
+            "net.minecraft.core.registries.BuiltInRegistries",
+            "net.minecraft.client.renderer.RenderType",
+            "net.minecraft.client.renderer.rendertype.RenderType",
+            "net.minecraft.client.renderer.item.ItemProperties",
+            "net.minecraft.client.renderer.item.ClampedItemPropertyFunction",
+            "net.minecraft.client.renderer.item.ItemPropertyFunction",
+            "net.minecraft.client.gui.components.EditBox",
+            "net.minecraft.client.gui.components.AbstractSelectionList",
+            "net.minecraft.client.gui.components.ObjectSelectionList",
+            "net.minecraft.client.gui.components.AbstractSelectionList.Entry",
+            "net.minecraft.client.gui.components.ObjectSelectionList.Entry",
+            "net.minecraft.client.gui.components.events.GuiEventListener",
+            "net.minecraft.client.gui.components.events.ContainerEventHandler",
             "net.minecraft.util.Util",
             "net.minecraft.TracingExecutor",
             "net.minecraft.client.server.IntegratedServer",
@@ -278,6 +311,13 @@ internal class Fabric2612VanillaAndFabricApiPass(
                     }
                 }
             }
+
+            // 3b. Verified MC 1.21.1 -> 26.1.2 world/chunk/height/item-use + client GUI/input/selection-list/item-properties rules
+            //     (runs BEFORE step 4's drawString -> text so value-returning drawString calls route to GuiDrawCompat!)
+            Fabric2612WorldAndItemRules.applyFileRules(file, cu, r, parser, hitRules, refusals, ::ensureImport)
+            Fabric2612ClientUiAndModelRules.applyFileRules(
+                file, cu, r, parser, drawCompatFqn, itemVisualsFqn, clientRuleState, hitRules, refusals, ::ensureImport,
+            )
 
             // 4. GuiGraphics.drawString / blit / blitSprite (strictly GuiGraphics/GuiGraphicsExtractor!)
             var needPipelineImport = false
@@ -1034,6 +1074,45 @@ internal class Fabric2612VanillaAndFabricApiPass(
                 }
                 if (write) file.writeText(cu.toString())
             }
+        }
+
+        // Cross-file Registry.register(BuiltInRegistries.ITEM/BLOCK, id, ...) -> Properties.setId(ResourceKey)
+        val regIdTouched = linkedSetOf<Path>()
+        val regIdHits = linkedMapOf<Path, MutableSet<String>>()
+        Fabric2612WorldAndItemRules.applyRegistryPropertiesIds(
+            parsed, allTypes, ::resolverFor, parser, regIdTouched, regIdHits, ::ensureImport,
+        )
+        for (f in regIdTouched) {
+            for (ruleId in regIdHits[f].orEmpty()) {
+                changes.add(Change(f, 1, "Inject 26.1.2 Properties.setId(ResourceKey) for registered item/block", f.fileName.toString(), ruleId, Confidence.HIGH, ruleId))
+                accepted.add(ruleId)
+            }
+            if (write) f.writeText(parsed.getValue(f).toString())
+        }
+
+        if (clientRuleState.needGuiDrawCompat) {
+            sdk.recordGeneratedJava(
+                root,
+                Fabric2612SdkContext.GeneratedJava(
+                    relPath = drawCompatFqn.replace('.', '/') + ".java",
+                    source = Fabric2612ClientUiAndModelRules.generateGuiDrawCompatSource(drawCompatFqn),
+                    description = "Generate GuiDrawCompat preserving 1.21.1 GuiGraphics.drawString int x-advance return",
+                    ruleId = "fabric.h2.gui-draw-compat",
+                )
+            )
+        }
+
+        if (clientRuleState.needItemVisuals) {
+            val modIdForVisuals = info.modId?.takeIf { it.matches(Regex("[a-z0-9_.-]+")) } ?: "modporter"
+            sdk.recordGeneratedJava(
+                root,
+                Fabric2612SdkContext.GeneratedJava(
+                    relPath = itemVisualsFqn.replace('.', '/') + ".java",
+                    source = Fabric2612ClientUiAndModelRules.generateLegacyItemVisualsSource(itemVisualsFqn, modIdForVisuals),
+                    description = "Generate LegacyItemVisuals bridging 1.21.1 ItemProperties to 26.1.2 RangeSelectItemModelProperty",
+                    ruleId = "fabric.h2.item-model-properties",
+                )
+            )
         }
 
         // Rule 6c: Non-inline FoodProperties.effects() loops (triggered ONLY when any remain after inline step 6)

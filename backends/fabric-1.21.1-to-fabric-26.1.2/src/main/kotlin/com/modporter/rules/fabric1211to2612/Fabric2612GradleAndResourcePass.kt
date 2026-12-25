@@ -13,8 +13,12 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
@@ -43,6 +47,7 @@ internal class Fabric2612GradleAndResourcePass(
         "fabric.h2.optional-mixin-guard",
         "fabric.h2.access-widener",
         "fabric.h2.pack-mcmeta",
+        "fabric.h2.client-item-models",
         "fabric.h2.emit-generated-java",
     )
 
@@ -773,6 +778,111 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
                 )
                 accepted.add("fabric.h2.pack-mcmeta")
                 if (write) metadata.writeText(rendered)
+            }
+        }
+
+        // 8. Generate 26.1.2 client item definitions (`assets/<ns>/items/<name>.json`) from 1.21.1 `models/item/*.json`
+        val modIdForVisuals = info.modId?.takeIf { it.matches(Regex("[a-z0-9_.-]+")) } ?: "modporter"
+        for (resRoot in info.resourceRoots) {
+            val assetsDir = resRoot.resolve("assets")
+            if (!Files.isDirectory(assetsDir)) continue
+            val namespaces = Files.list(assetsDir).use { s -> s.filter { Files.isDirectory(it) }.toList() }
+            for (nsDir in namespaces) {
+                val ns = nsDir.fileName.toString()
+                val modelsItemDir = nsDir.resolve("models/item")
+                if (!Files.isDirectory(modelsItemDir)) continue
+                val itemsDir = nsDir.resolve("items")
+                val modelFiles = Files.list(modelsItemDir).use { s ->
+                    s.filter { it.isRegularFile() && it.fileName.toString().endsWith(".json") }.sorted().toList()
+                }
+                // Collect models referenced solely as override sub-models so we don't emit spurious item definitions for them
+                val overrideTargets = mutableSetOf<String>()
+                val parsedModels = linkedMapOf<Path, JsonObject>()
+                for (mf in modelFiles) {
+                    val obj = runCatching { Json.parseToJsonElement(mf.readText()).jsonObject }.getOrNull() ?: continue
+                    parsedModels[mf] = obj
+                    val overrides = obj["overrides"] as? JsonArray ?: continue
+                    for (ov in overrides) {
+                        val m = (ov as? JsonObject)?.get("model")?.jsonPrimitive?.content ?: continue
+                        overrideTargets.add(m)
+                    }
+                }
+                for ((mf, obj) in parsedModels) {
+                    val itemName = mf.fileName.toString().removeSuffix(".json")
+                    val targetDef = itemsDir.resolve("$itemName.json")
+                    if (Files.exists(targetDef)) continue
+                    val fullModelId = "$ns:item/$itemName"
+                    val overrides = obj["overrides"] as? JsonArray
+                    if (overrides != null && overrides.isNotEmpty()) {
+                        val predKeys = linkedSetOf<String>()
+                        val entries = mutableListOf<Pair<Double, String>>()
+                        var valid = true
+                        for (ovEl in overrides) {
+                            val ov = ovEl as? JsonObject
+                            val pred = ov?.get("predicate") as? JsonObject
+                            val targetModel = ov?.get("model")?.jsonPrimitive?.content
+                            if (ov == null || pred == null || targetModel == null || pred.size != 1) {
+                                valid = false
+                                break
+                            }
+                            val (k, vEl) = pred.entries.single()
+                            val threshold = (vEl as? JsonPrimitive)?.doubleOrNull
+                            if (threshold == null) {
+                                valid = false
+                                break
+                            }
+                            predKeys.add(k)
+                            entries.add(threshold to targetModel)
+                        }
+                        if (valid && predKeys.size == 1 && entries.isNotEmpty()) {
+                            val predId = predKeys.single().let { if (it.contains(':')) it else "minecraft:$it" }
+                            val defObj = buildJsonObject {
+                                put("model", buildJsonObject {
+                                    put("type", "minecraft:range_dispatch")
+                                    put("property", "$modIdForVisuals:modporter_legacy_property")
+                                    put("id", predId)
+                                    put("fallback", buildJsonObject {
+                                        put("type", "minecraft:model")
+                                        put("model", fullModelId)
+                                    })
+                                    putJsonArray("entries") {
+                                        for ((th, targetModel) in entries.sortedBy { it.first }) {
+                                            add(buildJsonObject {
+                                                put("threshold", th)
+                                                put("model", buildJsonObject {
+                                                    put("type", "minecraft:model")
+                                                    put("model", targetModel)
+                                                })
+                                            })
+                                        }
+                                    }
+                                })
+                            }
+                            val strippedModel = JsonObject(obj.filterKeys { it != "overrides" })
+                            changes.add(Change(targetDef, 1, "Generate 26.1.2 client item range_dispatch definition from 1.21.1 model overrides", mf.fileName.toString(), "items/$itemName.json", Confidence.HIGH, "fabric.h2.client-item-models"))
+                            changes.add(Change(mf, 1, "Remove obsolete 1.21.1 item model overrides migrated to items/$itemName.json", "overrides", "(migrated)", Confidence.HIGH, "fabric.h2.client-item-models"))
+                            accepted.add("fabric.h2.client-item-models")
+                            if (write) {
+                                Files.createDirectories(targetDef.parent)
+                                targetDef.writeText(prettyJson.encodeToString(JsonObject.serializer(), defObj) + "\n")
+                                mf.writeText(prettyJson.encodeToString(JsonObject.serializer(), strippedModel) + "\n")
+                            }
+                        }
+                    } else if (fullModelId !in overrideTargets) {
+                        val defObj = buildJsonObject {
+                            put("model", buildJsonObject {
+                                put("type", "minecraft:model")
+                                put("model", fullModelId)
+                            })
+                        }
+                        changes.add(Change(targetDef, 1, "Generate 26.1.2 client item definition for $fullModelId", mf.fileName.toString(), "items/$itemName.json", Confidence.HIGH, "fabric.h2.client-item-models"))
+                        accepted.add("fabric.h2.client-item-models")
+                        if (write) {
+                            Files.createDirectories(targetDef.parent)
+                            targetDef.writeText(prettyJson.encodeToString(JsonObject.serializer(), defObj) + "\n")
+                        }
+                    }
+                }
             }
         }
 

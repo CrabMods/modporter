@@ -13,15 +13,22 @@ import com.github.javaparser.ast.body.RecordDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.ArrayInitializerExpr
+import com.github.javaparser.ast.expr.BinaryExpr
+import com.github.javaparser.ast.expr.BooleanLiteralExpr
 import com.github.javaparser.ast.expr.CastExpr
+import com.github.javaparser.ast.expr.CharLiteralExpr
 import com.github.javaparser.ast.expr.ClassExpr
+import com.github.javaparser.ast.expr.DoubleLiteralExpr
 import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.IntegerLiteralExpr
 import com.github.javaparser.ast.expr.LambdaExpr
+import com.github.javaparser.ast.expr.LongLiteralExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.NormalAnnotationExpr
+import com.github.javaparser.ast.expr.NullLiteralExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
@@ -53,6 +60,7 @@ internal class Fabric2612AstResolver(
     private val symbolSolverActive: Boolean,
     private val knownTypeFqns: Set<String> = emptySet(),
     private val typeSolver: TypeSolver? = null,
+    private val mappings: Fabric2612Mappings? = null,
 ) {
     private val pkgName: String = cu.packageDeclaration.map { it.nameAsString }.orElse("")
 
@@ -265,24 +273,7 @@ internal class Fabric2612AstResolver(
             val cur = queue.removeFirst()
             if (!visited.add(cur)) continue
             if (cur in allowedOwners) return true
-            hierarchyParents[cur]?.forEach { queue.add(it) }
-            val td = allTypes[cur]
-            if (td is ClassOrInterfaceDeclaration) {
-                val isSameCu = td.findCompilationUnit().orElse(null) == cu
-                for (ext in td.extendedTypes) {
-                    val parentFqn = if (isSameCu) resolveTypeFqn(ext) else resolveAcrossProject(td, ext.nameAsString)
-                    if (parentFqn != null) queue.add(parentFqn)
-                }
-                for (impl in td.implementedTypes) {
-                    val parentFqn = if (isSameCu) resolveTypeFqn(impl) else resolveAcrossProject(td, impl.nameAsString)
-                    if (parentFqn != null) queue.add(parentFqn)
-                }
-            } else if (td is RecordDeclaration) {
-                for (impl in td.implementedTypes) {
-                    val parentFqn = resolveAcrossProject(td, impl.nameAsString)
-                    if (parentFqn != null) queue.add(parentFqn)
-                }
-            }
+            for (sup in superTypesOf(cur)) queue.add(sup)
         }
         return false
     }
@@ -542,11 +533,72 @@ internal class Fabric2612AstResolver(
         }
     }
 
+    fun isLocalOrParamOrOwnField(anchor: Node, name: String): Boolean =
+        findDeclaredVariableType(anchor, name) != null
+
+    fun enclosingClassChain(node: Node): List<String> {
+        val out = mutableListOf<String>()
+        var cur: Node? = node
+        while (cur != null) {
+            if (cur is TypeDeclaration<*>) {
+                val mixinTargets = resolveMixinTargets(cur)
+                if (mixinTargets.isNotEmpty()) out.addAll(mixinTargets)
+                out.add(typeDeclFqn(cur))
+            }
+            cur = cur.parentNode.orElse(null)
+        }
+        return out
+    }
+
+    fun declaresOwnField(ownerFqn: String, fieldName: String): Boolean {
+        val visited = mutableSetOf<String>()
+        val queue = ArrayDeque<String>()
+        queue.add(stripGenerics(ownerFqn).replace('$', '.'))
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            if (!visited.add(cur)) continue
+            val td = allTypes[cur] ?: continue
+            if (td.members.filterIsInstance<FieldDeclaration>().any { fd -> fd.variables.any { it.nameAsString == fieldName } }) {
+                return true
+            }
+            if (td is ClassOrInterfaceDeclaration) {
+                val isSameCu = td.findCompilationUnit().orElse(null) == cu
+                for (sup in td.extendedTypes) {
+                    val p = if (isSameCu) resolveTypeFqn(sup) else resolveAcrossProject(td, sup.nameAsString)
+                    if (p != null && p.replace('$', '.') in allTypes) queue.add(p.replace('$', '.'))
+                }
+            }
+        }
+        return false
+    }
+
     fun resolveExprType(expr: Expression): String? {
         when (expr) {
             is EnclosedExpr -> return resolveExprType(expr.inner)
             is CastExpr -> return resolveTypeFqn(expr.type)
             is ObjectCreationExpr -> return resolveTypeFqn(expr.type)
+            is StringLiteralExpr -> return "java.lang.String"
+            is IntegerLiteralExpr -> return "int"
+            is LongLiteralExpr -> return "long"
+            is DoubleLiteralExpr -> return if (expr.value.endsWith("f", ignoreCase = true)) "float" else "double"
+            is BooleanLiteralExpr -> return "boolean"
+            is CharLiteralExpr -> return "char"
+            is NullLiteralExpr -> return "<null>"
+            is BinaryExpr -> {
+                if (expr.operator in setOf(
+                        BinaryExpr.Operator.EQUALS, BinaryExpr.Operator.NOT_EQUALS,
+                        BinaryExpr.Operator.LESS, BinaryExpr.Operator.LESS_EQUALS,
+                        BinaryExpr.Operator.GREATER, BinaryExpr.Operator.GREATER_EQUALS,
+                        BinaryExpr.Operator.AND, BinaryExpr.Operator.OR,
+                    )
+                ) return "boolean"
+                val lt = resolveExprType(expr.left)
+                val rt = resolveExprType(expr.right)
+                if (expr.operator == BinaryExpr.Operator.PLUS && (lt == "java.lang.String" || rt == "java.lang.String")) {
+                    return "java.lang.String"
+                }
+                if (lt != null && rt == lt) return lt
+            }
             is ThisExpr -> {
                 val enclosingNode = findEnclosingTypeOrAnon(expr) ?: return null
                 if (enclosingNode is ObjectCreationExpr && enclosingNode.anonymousClassBody.isPresent) {
@@ -565,7 +617,10 @@ internal class Fabric2612AstResolver(
             }
             is NameExpr -> {
                 findDeclaredVariableType(expr, expr.nameAsString)?.let { return it }
-                return resolveUnqualifiedType(expr.nameAsString, expr)
+                resolveUnqualifiedType(expr.nameAsString, expr)?.let { return it }
+                for (enc in enclosingClassChain(expr)) {
+                    lookupFieldType(enc, expr.nameAsString)?.let { return it }
+                }
             }
             is FieldAccessExpr -> {
                 resolveStaticTypeExpr(expr)?.let { return it }
@@ -581,7 +636,7 @@ internal class Fabric2612AstResolver(
                     resolveMixinTargets(td).firstOrNull() ?: typeDeclFqn(td)
                 }
                 if (ownerFqn != null) {
-                    lookupMethodReturnType(ownerFqn, expr.nameAsString)?.let { return it }
+                    lookupMethodReturnType(ownerFqn, expr.nameAsString, expr.arguments.size)?.let { return it }
                 }
             }
         }
@@ -769,12 +824,15 @@ internal class Fabric2612AstResolver(
                     else resolveAcrossProject(td, v.type.asString())
                 }
             }
-            hierarchyParents[cur]?.forEach { queue.add(it) }
+            for (sup in superTypesOf(cur)) queue.add(sup)
+        }
+        if (mappings != null && mappings.isLoaded) {
+            mappings.lookupFieldType(ownerFqn, fieldName) { superTypesOf(it) }?.let { return it }
         }
         return null
     }
 
-    private fun lookupMethodReturnType(ownerFqn: String, methodName: String): String? {
+    private fun lookupMethodReturnType(ownerFqn: String, methodName: String, arity: Int): String? {
         val visited = mutableSetOf<String>()
         val queue = ArrayDeque<String>()
         queue.add(stripGenerics(ownerFqn).replace('$', '.'))
@@ -784,13 +842,16 @@ internal class Fabric2612AstResolver(
             knownMethodReturnTypes[cur to methodName]?.let { return it }
             allTypes[cur]?.let { td ->
                 for (md in td.members.filterIsInstance<MethodDeclaration>()) {
-                    if (md.nameAsString == methodName) {
+                    if (md.nameAsString == methodName && md.parameters.size == arity) {
                         return if (td.findCompilationUnit().orElse(null) == cu) resolveTypeFqn(md.type)
                         else resolveAcrossProject(td, md.type.asString())
                     }
                 }
             }
-            hierarchyParents[cur]?.forEach { queue.add(it) }
+            for (sup in superTypesOf(cur)) queue.add(sup)
+        }
+        if (mappings != null && mappings.isLoaded) {
+            mappings.lookupMethodReturnType(ownerFqn, methodName, arity) { superTypesOf(it) }?.let { return it }
         }
         return null
     }
@@ -1038,10 +1099,28 @@ internal class Fabric2612AstResolver(
             "net.minecraft.world.entity.LivingEntity" to setOf("net.minecraft.world.entity.Entity"),
             "net.minecraft.client.multiplayer.ClientLevel" to setOf("net.minecraft.world.level.Level"),
             "net.minecraft.server.level.ServerLevel" to setOf("net.minecraft.world.level.Level"),
+            "net.minecraft.world.level.Level" to setOf("net.minecraft.world.level.LevelHeightAccessor"),
+            "net.minecraft.world.level.chunk.LevelChunk" to setOf("net.minecraft.world.level.chunk.ChunkAccess"),
+            "net.minecraft.world.level.storage.PrimaryLevelData" to setOf("net.minecraft.world.level.storage.WorldData"),
             "net.minecraft.network.chat.MutableComponent" to setOf("net.minecraft.network.chat.Component"),
             "net.minecraft.network.chat.Component" to setOf("net.minecraft.network.chat.FormattedText"),
             "net.minecraft.client.gui.GuiGraphicsExtractor" to setOf("net.minecraft.client.gui.GuiGraphics"),
             "org.joml.Matrix3x2fStack" to setOf("com.mojang.blaze3d.vertex.PoseStack"),
+            "net.minecraft.client.gui.screens.Screen" to setOf("net.minecraft.client.gui.components.events.AbstractContainerEventHandler"),
+            "net.minecraft.client.gui.components.events.AbstractContainerEventHandler" to setOf("net.minecraft.client.gui.components.events.ContainerEventHandler"),
+            "net.minecraft.client.gui.components.events.ContainerEventHandler" to setOf("net.minecraft.client.gui.components.events.GuiEventListener"),
+            "net.minecraft.client.gui.components.AbstractWidget" to setOf("net.minecraft.client.gui.components.events.GuiEventListener"),
+            "net.minecraft.client.gui.components.EditBox" to setOf("net.minecraft.client.gui.components.AbstractWidget"),
+            "net.minecraft.client.gui.components.AbstractButton" to setOf("net.minecraft.client.gui.components.AbstractWidget"),
+            "net.minecraft.client.gui.components.Button" to setOf("net.minecraft.client.gui.components.AbstractButton"),
+            "net.minecraft.client.gui.components.AbstractScrollArea" to setOf("net.minecraft.client.gui.components.AbstractWidget"),
+            "net.minecraft.client.gui.components.AbstractContainerWidget" to setOf("net.minecraft.client.gui.components.AbstractScrollArea"),
+            "net.minecraft.client.gui.components.AbstractSelectionList" to setOf("net.minecraft.client.gui.components.AbstractContainerWidget"),
+            "net.minecraft.client.gui.components.ObjectSelectionList" to setOf("net.minecraft.client.gui.components.AbstractSelectionList"),
+            "net.minecraft.client.gui.components.ContainerObjectSelectionList" to setOf("net.minecraft.client.gui.components.AbstractSelectionList"),
+            "net.minecraft.client.gui.components.ObjectSelectionList.Entry" to setOf("net.minecraft.client.gui.components.AbstractSelectionList.Entry"),
+            "net.minecraft.client.gui.components.ContainerObjectSelectionList.Entry" to setOf("net.minecraft.client.gui.components.AbstractSelectionList.Entry"),
+            "net.minecraft.client.gui.components.AbstractSelectionList.Entry" to setOf("net.minecraft.client.gui.components.events.GuiEventListener"),
         )
 
         val OFFICIAL_FIELD_TYPES: Map<Pair<String, String>, String> = mapOf(
@@ -1061,6 +1140,9 @@ internal class Fabric2612AstResolver(
             ("net.minecraft.world.entity.player.Player" to "getFoodData") to "net.minecraft.world.food.FoodData",
             ("net.minecraft.world.entity.Entity" to "level") to "net.minecraft.world.level.Level",
             ("net.minecraft.world.level.Level" to "getGameRules") to "net.minecraft.world.level.GameRules",
+            ("net.minecraft.world.level.Level" to "getServer") to "net.minecraft.server.MinecraftServer",
+            ("net.minecraft.server.MinecraftServer" to "getWorldData") to "net.minecraft.world.level.storage.WorldData",
+            ("net.minecraft.world.level.storage.WorldData" to "overworldData") to "net.minecraft.world.level.storage.PrimaryLevelData",
             ("net.minecraft.world.food.FoodProperties.StatusEffectEntry" to "effect") to "net.minecraft.world.effect.MobEffectInstance",
             ("net.minecraft.world.food.FoodProperties.PossibleEffect" to "effect") to "net.minecraft.world.effect.MobEffectInstance",
             ("net.minecraft.client.gui.GuiGraphics" to "pose") to "com.mojang.blaze3d.vertex.PoseStack",

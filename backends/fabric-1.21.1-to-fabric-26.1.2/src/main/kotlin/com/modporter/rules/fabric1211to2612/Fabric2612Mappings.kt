@@ -20,6 +20,10 @@ internal class Fabric2612Mappings(
     val yarnToOfficialFieldByOwnerDesc: Map<Triple<String, String, String>, String>,
     val yarnToOfficialMethodByOwnerArity: Map<Triple<String, String, Int>, String>,
     val yarnToOfficialMethodByOwnerDesc: Map<Triple<String, String, String>, String>,
+    val yarnFieldTypeByOwner: Map<Pair<String, String>, String> = emptyMap(),
+    val yarnMethodReturnTypeByOwnerArity: Map<Triple<String, String, Int>, String> = emptyMap(),
+    val yarnMethodOverloadsByOwnerArity: Map<Triple<String, String, Int>, List<Pair<List<String>, String>>> = emptyMap(),
+    val yarnVarargsMethodByOwner: Map<Pair<String, String>, Pair<Int, String>> = emptyMap(),
 ) {
     val isLoaded: Boolean get() = yarnToOfficialClass.isNotEmpty()
 
@@ -42,7 +46,26 @@ internal class Fabric2612Mappings(
         return null
     }
 
-    fun lookupMethod(
+    fun lookupFieldType(
+        ownerFqn: String,
+        yarnFieldName: String,
+        parentsOf: (String) -> Iterable<String>,
+    ): String? {
+        val visited = mutableSetOf<String>()
+        val queue = ArrayDeque<String>()
+        queue.add(ownerFqn.replace('$', '.'))
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            if (!visited.add(cur)) continue
+            val hit = yarnFieldTypeByOwner[cur to yarnFieldName]
+            if (hit == AMBIGUOUS) return null
+            if (hit != null) return hit
+            for (parent in parentsOf(cur)) queue.add(parent.replace('$', '.'))
+        }
+        return null
+    }
+
+    fun lookupMethodReturnType(
         ownerFqn: String,
         yarnMethodName: String,
         arity: Int,
@@ -54,12 +77,81 @@ internal class Fabric2612Mappings(
         while (queue.isNotEmpty()) {
             val cur = queue.removeFirst()
             if (!visited.add(cur)) continue
-            val hit = yarnToOfficialMethodByOwnerArity[Triple(cur, yarnMethodName, arity)]
+            val hit = yarnMethodReturnTypeByOwnerArity[Triple(cur, yarnMethodName, arity)]
             if (hit == AMBIGUOUS) return null
             if (hit != null) return hit
             for (parent in parentsOf(cur)) queue.add(parent.replace('$', '.'))
         }
         return null
+    }
+
+    fun lookupMethod(
+        ownerFqn: String,
+        yarnMethodName: String,
+        arity: Int,
+        parentsOf: (String) -> Iterable<String>,
+    ): String? = lookupMethod(ownerFqn, yarnMethodName, arity, parentsOf, emptyList(), null)
+
+    fun lookupMethod(
+        ownerFqn: String,
+        yarnMethodName: String,
+        arity: Int,
+        parentsOf: (String) -> Iterable<String>,
+        argTypes: List<String?>,
+        isSubtypeOf: ((String, String) -> Boolean)? = null,
+    ): String? {
+        val visited = mutableSetOf<String>()
+        val queue = ArrayDeque<String>()
+        val hierarchyOrder = mutableListOf<String>()
+        queue.add(ownerFqn.replace('$', '.'))
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            if (!visited.add(cur)) continue
+            hierarchyOrder.add(cur)
+            val key = Triple(cur, yarnMethodName, arity)
+            val hit = yarnToOfficialMethodByOwnerArity[key]
+            if (hit == AMBIGUOUS) {
+                if (argTypes.size == arity && argTypes.any { it != null }) {
+                    val overloads = yarnMethodOverloadsByOwnerArity[key].orEmpty()
+                    val compatible = overloads.filter { (params, _) ->
+                        params.size == arity && params.indices.all { i ->
+                            val actual = argTypes[i] ?: return@all true
+                            isArgCompatible(actual, params[i], isSubtypeOf)
+                        }
+                    }
+                    val names = compatible.map { it.second }.distinct()
+                    if (names.size == 1) return names.single()
+                }
+                return null
+            }
+            if (hit != null) return hit
+            for (parent in parentsOf(cur)) queue.add(parent.replace('$', '.'))
+        }
+        // Fail-closed varargs fallback when no fixed-arity overload matched anywhere in the hierarchy
+        for (cur in hierarchyOrder) {
+            val va = yarnVarargsMethodByOwner[cur to yarnMethodName] ?: continue
+            if (va.second == AMBIGUOUS) return null
+            if (arity >= va.first) return va.second
+        }
+        return null
+    }
+
+    private fun isArgCompatible(
+        actualRaw: String,
+        paramRaw: String,
+        isSubtypeOf: ((String, String) -> Boolean)?,
+    ): Boolean {
+        val actual = Fabric2612AstResolver.stripGenerics(actualRaw).replace('$', '.')
+        val param = Fabric2612AstResolver.stripGenerics(paramRaw).replace('$', '.')
+        if (actual == param) return true
+        if (actual == "<null>") return param !in PRIMITIVE_TYPES
+        if (param == "java.lang.Object") return true
+        if (BOXING_MAP[actual] == param || BOXING_MAP[param] == actual) return true
+        if (actual in WIDENING_ORDER && param in WIDENING_ORDER &&
+            WIDENING_ORDER.indexOf(actual) <= WIDENING_ORDER.indexOf(param)
+        ) return true
+        if (isSubtypeOf != null && isSubtypeOf(actual, param)) return true
+        return false
     }
 
     fun lookupFieldExact(yarnOwnerInternal: String, yarnFieldName: String, yarnDesc: String): String? =
@@ -79,6 +171,7 @@ internal class Fabric2612Mappings(
         val OFFICIAL_1211_TO_2612_CLASSES: Map<String, String> = linkedMapOf(
             "net.minecraft.resources.ResourceLocation" to "net.minecraft.resources.Identifier",
             "net.minecraft.client.gui.GuiGraphics" to "net.minecraft.client.gui.GuiGraphicsExtractor",
+            "net.minecraft.client.renderer.RenderType" to "net.minecraft.client.renderer.rendertype.RenderType",
             "com.mojang.blaze3d.vertex.PoseStack" to "org.joml.Matrix3x2fStack",
             "net.minecraft.world.level.GameRules" to "net.minecraft.world.level.gamerules.GameRules",
             "net.minecraft.server.level.progress.ChunkProgressListenerFactory" to "net.minecraft.server.level.progress.LevelLoadListener",
@@ -311,17 +404,24 @@ internal class Fabric2612Mappings(
 
             val fieldByOwner = mutableMapOf<Pair<String, String>, String>()
             val fieldByOwnerDesc = mutableMapOf<Triple<String, String, String>, String>()
+            val fieldTypeByOwner = mutableMapOf<Pair<String, String>, String>()
             for ((interOwner, interDesc, interName, yarnName) in yarnFieldEntries) {
                 val yarnOwner = interToYarnClass[interOwner] ?: continue
+                val yarnDesc = interDescToYarn(interDesc)
+                val ownerDot = yarnOwner.replace('/', '.').replace('$', '.')
+                val key = ownerDot to yarnName
+                val fType = parseFieldTypeDot(yarnDesc)
+                if (fType != null) {
+                    val prevT = fieldTypeByOwner[key]
+                    if (prevT == null) fieldTypeByOwner[key] = fType
+                    else if (prevT != fType) fieldTypeByOwner[key] = AMBIGUOUS
+                }
                 val obfOwner = interToObfClass[interOwner] ?: continue
                 val (obfDesc, obfName) = interFieldToObf[Triple(interOwner, interName, interDesc)] ?: continue
                 val mojName = obfFieldToMoj[Triple(obfOwner, obfName, obfDesc)] ?: continue
-                val yarnDesc = interDescToYarn(interDesc)
                 if (mojName != yarnName) {
                     fieldByOwnerDesc[Triple(yarnOwner, yarnName, yarnDesc)] = mojName
                 }
-                val ownerDot = yarnOwner.replace('/', '.').replace('$', '.')
-                val key = ownerDot to yarnName
                 val prev = fieldByOwner[key]
                 if (prev == null) fieldByOwner[key] = mojName
                 else if (prev != mojName) fieldByOwner[key] = AMBIGUOUS
@@ -329,21 +429,39 @@ internal class Fabric2612Mappings(
 
             val methodByOwnerArity = mutableMapOf<Triple<String, String, Int>, String>()
             val methodByOwnerDesc = mutableMapOf<Triple<String, String, String>, String>()
+            val methodReturnByOwnerArity = mutableMapOf<Triple<String, String, Int>, String>()
+            val methodOverloadsByOwnerArity = mutableMapOf<Triple<String, String, Int>, MutableList<Pair<List<String>, String>>>()
+            val varargsMethodByOwner = mutableMapOf<Pair<String, String>, Pair<Int, String>>()
             for ((interOwner, interDesc, interName, yarnName) in yarnMethodEntries) {
                 val yarnOwner = interToYarnClass[interOwner] ?: continue
+                val yarnDesc = interDescToYarn(interDesc)
+                val ownerDot = yarnOwner.replace('/', '.').replace('$', '.')
+                val paramsDot = parseParamTypesDot(yarnDesc)
+                val arity = paramsDot.size
+                val key = Triple(ownerDot, yarnName, arity)
+                val retType = parseReturnTypeDot(yarnDesc)
+                if (retType != null) {
+                    val prevR = methodReturnByOwnerArity[key]
+                    if (prevR == null) methodReturnByOwnerArity[key] = retType
+                    else if (prevR != retType) methodReturnByOwnerArity[key] = AMBIGUOUS
+                }
                 val obfOwner = interToObfClass[interOwner] ?: continue
                 val (obfDesc, obfName) = interMethodToObf[Triple(interOwner, interName, interDesc)] ?: continue
                 val mojName = obfMethodToMoj[Triple(obfOwner, obfName, obfDesc)] ?: continue
-                val yarnDesc = interDescToYarn(interDesc)
                 if (mojName != yarnName) {
                     methodByOwnerDesc[Triple(yarnOwner, yarnName, yarnDesc)] = mojName
                 }
-                val ownerDot = yarnOwner.replace('/', '.').replace('$', '.')
-                val arity = countParams(interDesc)
-                val key = Triple(ownerDot, yarnName, arity)
+                methodOverloadsByOwnerArity.computeIfAbsent(key) { mutableListOf() }.add(paramsDot to mojName)
                 val prev = methodByOwnerArity[key]
                 if (prev == null) methodByOwnerArity[key] = mojName
                 else if (prev != mojName) methodByOwnerArity[key] = AMBIGUOUS
+                if (paramsDot.isNotEmpty() && paramsDot.last().endsWith("[]")) {
+                    val vaKey = ownerDot to yarnName
+                    val minArity = paramsDot.size - 1
+                    val prevVa = varargsMethodByOwner[vaKey]
+                    if (prevVa == null) varargsMethodByOwner[vaKey] = minArity to mojName
+                    else if (prevVa.second != mojName || prevVa.first != minArity) varargsMethodByOwner[vaKey] = -1 to AMBIGUOUS
+                }
             }
 
             return Fabric2612Mappings(
@@ -353,33 +471,79 @@ internal class Fabric2612Mappings(
                 yarnToOfficialFieldByOwnerDesc = fieldByOwnerDesc,
                 yarnToOfficialMethodByOwnerArity = methodByOwnerArity,
                 yarnToOfficialMethodByOwnerDesc = methodByOwnerDesc,
+                yarnFieldTypeByOwner = fieldTypeByOwner,
+                yarnMethodReturnTypeByOwnerArity = methodReturnByOwnerArity,
+                yarnMethodOverloadsByOwnerArity = methodOverloadsByOwnerArity,
+                yarnVarargsMethodByOwner = varargsMethodByOwner,
             )
         }
 
-        fun countParams(desc: String): Int {
-            val start = desc.indexOf('(')
-            val end = desc.indexOf(')')
-            if (start < 0 || end <= start) return 0
-            var i = start + 1
-            var count = 0
-            while (i < end) {
-                when (desc[i]) {
-                    '[' -> i++
-                    'L' -> {
-                        val semi = desc.indexOf(';', i)
-                        if (semi < 0) return count
-                        count++
-                        i = semi + 1
-                    }
-                    else -> {
-                        count++
-                        i++
-                    }
-                }
+        private fun parseSingleType(desc: String, startIdx: Int): Pair<String, Int>? {
+            if (startIdx >= desc.length) return null
+            var i = startIdx
+            var dims = 0
+            while (i < desc.length && desc[i] == '[') {
+                dims++
+                i++
             }
-            return count
+            if (i >= desc.length) return null
+            val (base, nextIdx) = when (desc[i]) {
+                'Z' -> "boolean" to (i + 1)
+                'B' -> "byte" to (i + 1)
+                'S' -> "short" to (i + 1)
+                'C' -> "char" to (i + 1)
+                'I' -> "int" to (i + 1)
+                'J' -> "long" to (i + 1)
+                'F' -> "float" to (i + 1)
+                'D' -> "double" to (i + 1)
+                'V' -> "void" to (i + 1)
+                'L' -> {
+                    val semi = desc.indexOf(';', i + 1)
+                    if (semi < 0) return null
+                    desc.substring(i + 1, semi).replace('/', '.').replace('$', '.') to (semi + 1)
+                }
+                else -> return null
+            }
+            return (base + "[]".repeat(dims)) to nextIdx
         }
 
+        fun parseFieldTypeDot(desc: String): String? =
+            parseSingleType(desc, 0)?.first?.takeIf { it != "void" }
+
+        fun parseParamTypesDot(desc: String): List<String> {
+            val start = desc.indexOf('(')
+            val end = desc.indexOf(')')
+            if (start < 0 || end <= start) return emptyList()
+            val out = mutableListOf<String>()
+            var i = start + 1
+            while (i < end) {
+                val parsed = parseSingleType(desc, i) ?: break
+                out.add(parsed.first)
+                i = parsed.second
+            }
+            return out
+        }
+
+        fun parseReturnTypeDot(desc: String): String? {
+            val end = desc.indexOf(')')
+            if (end < 0 || end + 1 >= desc.length) return null
+            return parseSingleType(desc, end + 1)?.first?.takeIf { it != "void" }
+        }
+
+        fun countParams(desc: String): Int = parseParamTypesDot(desc).size
+
+        private val PRIMITIVE_TYPES = setOf("boolean", "byte", "short", "char", "int", "long", "float", "double")
+        private val WIDENING_ORDER = listOf("byte", "short", "int", "long", "float", "double")
+        private val BOXING_MAP = mapOf(
+            "boolean" to "java.lang.Boolean",
+            "byte" to "java.lang.Byte",
+            "short" to "java.lang.Short",
+            "char" to "java.lang.Character",
+            "int" to "java.lang.Integer",
+            "long" to "java.lang.Long",
+            "float" to "java.lang.Float",
+            "double" to "java.lang.Double",
+        )
         private val LINE_PREFIX_RX = Regex("""^(?:\d+:)+""")
     }
 }
