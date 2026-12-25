@@ -37,9 +37,9 @@
       "reason": "Implements additive opt-in multi-hop compose CLI command and --plan-json dry-run planner."
     },
     "src/main/kotlin/com/modporter/routes/MultiHopComposer.kt": {
-      "blob": "d861798952a7b98d52662ac23284e325da643ff8",
+      "blob": "3d36ae2003b01f377d5c34832db6d86e3d5ca370",
       "routes": [],
-      "reason": "Additive opt-in multi-hop intermediate-artifact composition executor (not invoked by existing single-step routes)."
+      "reason": "Additive opt-in multi-hop intermediate-artifact composition executor with 26.2 ladder and same-version cross-loader adjacency (not invoked by existing single-step routes)."
     }
   }
 }

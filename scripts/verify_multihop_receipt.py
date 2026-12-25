@@ -11,8 +11,16 @@ if str(ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(ROOT / "scripts"))
 
 import components
-from rules import STEP_BY_VERSION
+from rules import MINECRAFT_STEPS as RULES_MINECRAFT_STEPS
 from strict_artifacts import fingerprint, sha256
+
+# Extends rules.MINECRAFT_STEPS with Wave 3 target 26.2, matching MinecraftVersionLadder.STEPS.
+MULTIHOP_MINECRAFT_STEPS = (
+    RULES_MINECRAFT_STEPS
+    if any("26.2" in step for step in RULES_MINECRAFT_STEPS)
+    else RULES_MINECRAFT_STEPS + (("26.2",),)
+)
+STEP_BY_VERSION = {version: idx for idx, step in enumerate(MULTIHOP_MINECRAFT_STEPS) for version in step}
 
 RECEIPT_SCHEMA = "modporter.multihop-receipt.v1"
 SHA256_RX = re.compile(r"^[a-f0-9]{64}$")
@@ -59,11 +67,15 @@ def _parse_coordinate(value: object, label: str) -> tuple[str, str]:
 
 
 def _is_adjacent_minecraft(from_coord: str, to_coord: str) -> bool:
-    _, from_mc = _parse_coordinate(from_coord, "from")
-    _, to_mc = _parse_coordinate(to_coord, "to")
+    from_loader, from_mc = _parse_coordinate(from_coord, "from")
+    to_loader, to_mc = _parse_coordinate(to_coord, "to")
     start = STEP_BY_VERSION.get(from_mc)
     end = STEP_BY_VERSION.get(to_mc)
-    return start is not None and end is not None and abs(start - end) == 1
+    if start is None or end is None:
+        return False
+    if start == end:
+        return from_mc == to_mc and from_loader != to_loader
+    return abs(start - end) == 1
 
 
 def _resolve_receipt_path(receipt_base: Path, raw: object, label: str) -> Path:

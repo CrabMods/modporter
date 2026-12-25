@@ -19,8 +19,18 @@ def _write_file(path: Path, text: str) -> Path:
     return path
 
 
-def _build_valid_chain(root: Path, edges: list[str], *, allow_experimental: bool = True, include_final_out: bool = True):
+def _build_valid_chain(
+    root: Path,
+    edges: list[str],
+    *,
+    allow_experimental: bool = True,
+    include_final_out: bool = True,
+    routes_by_id: dict | None = None,
+    packs_by_id: dict | None = None,
+):
     catalog = components.load(ROOT)
+    routes = catalog.routes if routes_by_id is None else routes_by_id
+    packs = catalog.packs if packs_by_id is None else packs_by_id
     src = root / "src-mod"
     _write_file(src / "gradle.properties", "minecraft_version=1.16.5\n")
     _write_file(src / "src/main/java/example/ModMain.java", "package example;\nclass ModMain { int stage = 0; }\n")
@@ -41,7 +51,7 @@ def _build_valid_chain(root: Path, edges: list[str], *, allow_experimental: bool
     hops = []
 
     for idx, edge_id in enumerate(edges, start=1):
-        edge = catalog.routes[edge_id]
+        edge = routes[edge_id]
         hop_dir = inter / f"hop-{idx:02d}-{edge_id}"
         proj = hop_dir / "project"
         _write_file(proj / "gradle.properties", f"minecraft_version={edge['to'].split('@')[1]}\n")
@@ -50,7 +60,7 @@ def _build_valid_chain(root: Path, edges: list[str], *, allow_experimental: bool
         rule_report = _write_file(hop_dir / "rule-report.json", json.dumps({"schemaVersion": 1, "route": edge_id}) + "\n")
         out_sha = vmr.compute_directory_inventory_sha256(proj, exclude_project_copy_ignored=False)
 
-        requires_sdk = any(catalog.packs[p].get("requiresSdkPair", False) for p in edge["rulePacks"])
+        requires_sdk = any(packs[p].get("requiresSdkPair", False) for p in edge["rulePacks"])
         sdk_lock_sha = None
         if requires_sdk:
             sdk_file = _write_file(root / f"sdk-{idx}.json", json.dumps({"route": edge_id}))
@@ -63,7 +73,7 @@ def _build_valid_chain(root: Path, edges: list[str], *, allow_experimental: bool
             "to": edge["to"],
             "routeStatus": edge["status"],
             "validationProfile": edge["validationProfile"],
-            "rulePackRevisions": {p: catalog.packs[p]["revision"] for p in edge["rulePacks"]},
+            "rulePackRevisions": {p: packs[p]["revision"] for p in edge["rulePacks"]},
             "sdkLockSha256": sdk_lock_sha,
             "inputDir": os.path.relpath(prev_dir, receipt_base).replace("\\", "/"),
             "outputDir": os.path.relpath(proj, receipt_base).replace("\\", "/"),
@@ -86,7 +96,7 @@ def _build_valid_chain(root: Path, edges: list[str], *, allow_experimental: bool
     final_sha = None
     if include_final_out:
         final_out_path = root / "final-out"
-        last_edge = catalog.routes[edges[-1]]
+        last_edge = routes[edges[-1]]
         _write_file(final_out_path / "gradle.properties", f"minecraft_version={last_edge['to'].split('@')[1]}\n")
         _write_file(
             final_out_path / "src/main/java/example/ModMain.java",
@@ -98,8 +108,8 @@ def _build_valid_chain(root: Path, edges: list[str], *, allow_experimental: bool
     receipt = {
         "schema": vmr.RECEIPT_SCHEMA,
         "status": "COMPLETED",
-        "from": catalog.routes[edges[0]]["from"],
-        "to": catalog.routes[edges[-1]]["to"],
+        "from": routes[edges[0]]["from"],
+        "to": routes[edges[-1]]["to"],
         "allowExperimental": allow_experimental,
         "plannedEdges": edges,
         "sourceDir": os.path.relpath(src, receipt_base).replace("\\", "/"),
@@ -349,6 +359,155 @@ class MultiHopReceiptVerifierTest(unittest.TestCase):
             self.assertEqual(vmr.main([str(receipt_path), "--expected-producer-sha256", prod]), 0)
             _write_file(inter / "hop-01-forge-1.20.1-to-neoforge-1.21.1/project/tamper.txt", "bad")
             self.assertEqual(vmr.main([str(receipt_path)]), 1)
+
+    def test_wave3_26_2_and_same_version_cross_loader_chains_and_refusals(self):
+        # 1. Direct adjacency checks on extended ladder
+        self.assertEqual(vmr.STEP_BY_VERSION["26.1.2"], 8)
+        self.assertEqual(vmr.STEP_BY_VERSION["26.2"], 9)
+        self.assertTrue(vmr._is_adjacent_minecraft("neoforge@26.1.2", "neoforge@26.2"))
+        self.assertTrue(vmr._is_adjacent_minecraft("neoforge@26.2", "neoforge@26.1.2"))
+        self.assertTrue(vmr._is_adjacent_minecraft("fabric@26.1.2", "fabric@26.2"))
+        self.assertTrue(vmr._is_adjacent_minecraft("neoforge@1.21.1", "fabric@1.21.1"))
+        self.assertTrue(vmr._is_adjacent_minecraft("fabric@1.21.1", "neoforge@1.21.1"))
+        self.assertTrue(vmr._is_adjacent_minecraft("neoforge@26.2", "fabric@26.2"))
+        self.assertFalse(vmr._is_adjacent_minecraft("neoforge@1.21.1", "neoforge@1.21.1"))
+        self.assertFalse(vmr._is_adjacent_minecraft("forge@1.18.1", "fabric@1.18.2"))
+        self.assertFalse(vmr._is_adjacent_minecraft("neoforge@1.21.1", "neoforge@26.2"))
+        self.assertFalse(vmr._is_adjacent_minecraft("forge@99.0", "fabric@99.0"))
+
+        catalog = components.load(ROOT)
+        routes = copy.deepcopy(catalog.routes)
+        packs = copy.deepcopy(catalog.packs)
+        packs.update({
+            "neoforge1211-fabric1211": {"id": "neoforge1211-fabric1211", "revision": 1, "requiresSdkPair": False},
+            "fabric1211-neoforge1211": {"id": "fabric1211-neoforge1211", "revision": 1, "requiresSdkPair": False},
+            "neoforge2612-neoforge262": {"id": "neoforge2612-neoforge262", "revision": 1, "requiresSdkPair": False},
+            "fabric2612-fabric262": {"id": "fabric2612-fabric262", "revision": 1, "requiresSdkPair": False},
+            "neoforge1211-neoforge262-skip": {"id": "neoforge1211-neoforge262-skip", "revision": 1, "requiresSdkPair": False},
+        })
+        routes.update({
+            "neoforge-1.21.1-to-fabric-1.21.1": {
+                "id": "neoforge-1.21.1-to-fabric-1.21.1",
+                "from": "neoforge@1.21.1",
+                "to": "fabric@1.21.1",
+                "status": "EXPERIMENTAL",
+                "rulePacks": ["neoforge1211-fabric1211"],
+                "validationProfile": "fabric-1.21.1",
+            },
+            "fabric-1.21.1-to-neoforge-1.21.1": {
+                "id": "fabric-1.21.1-to-neoforge-1.21.1",
+                "from": "fabric@1.21.1",
+                "to": "neoforge@1.21.1",
+                "status": "EXPERIMENTAL",
+                "rulePacks": ["fabric1211-neoforge1211"],
+                "validationProfile": "neoforge-1.21.1-strict11",
+            },
+            "neoforge-26.1.2-to-neoforge-26.2": {
+                "id": "neoforge-26.1.2-to-neoforge-26.2",
+                "from": "neoforge@26.1.2",
+                "to": "neoforge@26.2",
+                "status": "EXPERIMENTAL",
+                "rulePacks": ["neoforge2612-neoforge262"],
+                "validationProfile": "neoforge-26.2",
+            },
+            "fabric-26.1.2-to-fabric-26.2": {
+                "id": "fabric-26.1.2-to-fabric-26.2",
+                "from": "fabric@26.1.2",
+                "to": "fabric@26.2",
+                "status": "EXPERIMENTAL",
+                "rulePacks": ["fabric2612-fabric262"],
+                "validationProfile": "fabric-26.2",
+            },
+            "neoforge-1.21.1-to-neoforge-26.2-skip": {
+                "id": "neoforge-1.21.1-to-neoforge-26.2-skip",
+                "from": "neoforge@1.21.1",
+                "to": "neoforge@26.2",
+                "status": "AVAILABLE",
+                "rulePacks": ["neoforge1211-neoforge262-skip"],
+                "validationProfile": "neoforge-26.2",
+            },
+        })
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+
+            # 2. Positive cross-loader chain: forge@1.20.1 -> neoforge@1.21.1 -> fabric@1.21.1
+            r_xl, rec_xl, _, inter_xl, prod_xl = _build_valid_chain(
+                base / "xloader",
+                ["forge-1.20.1-to-neoforge-1.21.1", "neoforge-1.21.1-to-fabric-1.21.1"],
+                routes_by_id=routes,
+                packs_by_id=packs,
+            )
+            summary_xl = vmr.verify_multihop_receipt(
+                r_xl, expected_producer_sha256=prod_xl, routes_by_id=routes, packs_by_id=packs
+            )
+            self.assertEqual((summary_xl["from"], summary_xl["to"], summary_xl["hops"]), ("forge@1.20.1", "fabric@1.21.1", 2))
+            # Tampered intermediate rejected
+            tamper_xl = _write_file(inter_xl / "hop-02-neoforge-1.21.1-to-fabric-1.21.1/project/tamper.txt", "bad")
+            with self.assertRaisesRegex(ValueError, "Tampered intermediate inventory at hop 2"):
+                vmr.verify_multihop_receipt(r_xl, routes_by_id=routes, packs_by_id=packs)
+            tamper_xl.unlink()
+
+            # 3. Positive 26.2 chain: neoforge@1.21.1 -> neoforge@26.1.2 -> neoforge@26.2
+            r_262, rec_262, _, inter_262, prod_262 = _build_valid_chain(
+                base / "neo262",
+                ["neoforge-1.21.1-to-neoforge-26.1.2", "neoforge-26.1.2-to-neoforge-26.2"],
+                routes_by_id=routes,
+                packs_by_id=packs,
+            )
+            summary_262 = vmr.verify_multihop_receipt(
+                r_262, expected_producer_sha256=prod_262, routes_by_id=routes, packs_by_id=packs
+            )
+            self.assertEqual((summary_262["from"], summary_262["to"], summary_262["hops"]), ("neoforge@1.21.1", "neoforge@26.2", 2))
+            # Broken chain link rejected
+            broken = copy.deepcopy(rec_262)
+            broken["hops"][1]["inputInventorySha256"] = "e" * 64
+            p_broken = inter_262 / "broken-262.json"
+            p_broken.write_text(json.dumps(broken), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Broken chain link at hop 2"):
+                vmr.verify_multihop_receipt(p_broken, routes_by_id=routes, packs_by_id=packs)
+
+            # 4. Positive 3-hop combined cross-loader + 26.2: neoforge@1.21.1 -> fabric@1.21.1 -> fabric@26.1.2 -> fabric@26.2
+            r_comb, _, _, _, prod_comb = _build_valid_chain(
+                base / "combined-262",
+                [
+                    "neoforge-1.21.1-to-fabric-1.21.1",
+                    "fabric-1.21.1-to-fabric-26.1.2",
+                    "fabric-26.1.2-to-fabric-26.2",
+                ],
+                routes_by_id=routes,
+                packs_by_id=packs,
+            )
+            summary_comb = vmr.verify_multihop_receipt(
+                r_comb, expected_producer_sha256=prod_comb, routes_by_id=routes, packs_by_id=packs
+            )
+            self.assertEqual((summary_comb["from"], summary_comb["to"], summary_comb["hops"]), ("neoforge@1.21.1", "fabric@26.2", 3))
+
+            # 5. Negative: cross-loader cycle neoforge@1.21.1 -> fabric@1.21.1 -> neoforge@1.21.1 rejected!
+            r_cyc, rec_cyc, _, inter_cyc, _ = _build_valid_chain(
+                base / "xloader-cycle",
+                ["neoforge-1.21.1-to-fabric-1.21.1", "fabric-1.21.1-to-neoforge-1.21.1"],
+                routes_by_id=routes,
+                packs_by_id=packs,
+            )
+            with self.assertRaisesRegex(ValueError, "identical"):
+                vmr.verify_multihop_receipt(r_cyc, routes_by_id=routes, packs_by_id=packs)
+            forged_cyc = copy.deepcopy(rec_cyc)
+            forged_cyc["to"] = "neoforge@26.1.2"
+            p_forged_cyc = inter_cyc / "forged-xloader-cycle.json"
+            p_forged_cyc.write_text(json.dumps(forged_cyc), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Cycle detected"):
+                vmr.verify_multihop_receipt(p_forged_cyc, routes_by_id=routes, packs_by_id=packs)
+
+            # 6. Negative: non-adjacent skip directly to 26.2 rejected!
+            r_skip, _, _, _, _ = _build_valid_chain(
+                base / "skip-262",
+                ["forge-1.20.1-to-neoforge-1.21.1", "neoforge-1.21.1-to-neoforge-26.2-skip"],
+                routes_by_id=routes,
+                packs_by_id=packs,
+            )
+            with self.assertRaisesRegex(ValueError, "skips Minecraft versions"):
+                vmr.verify_multihop_receipt(r_skip, routes_by_id=routes, packs_by_id=packs)
 
 
 if __name__ == "__main__":

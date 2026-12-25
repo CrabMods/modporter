@@ -10,9 +10,11 @@ import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.PipelineResult
 import com.modporter.core.pipeline.RuleRefusal
 import com.modporter.platforms.PlatformCoordinate
+import com.modporter.platforms.PlatformProfile
 import com.modporter.platforms.PlatformProfiles
 import com.modporter.registry.PipelineOptions
 import com.modporter.registry.SdkPair
+import com.modporter.rules.RulePackDescriptor
 import com.modporter.rules.RulePacks
 import java.nio.file.Files
 import java.nio.file.Path
@@ -1364,5 +1366,365 @@ class MultiHopComposerTest {
         )
         assertFalse(skipReport.executable)
         assertTrue(skipReport.refusals.any { it.code == MultiHopRefusalCode.VERSION_SKIP_REJECTED })
+    }
+
+    private fun wave3TestContext(): Triple<List<MigrationRoute>, (PlatformCoordinate) -> PlatformProfile, (String) -> RulePackDescriptor> {
+        val neo262Coord = PlatformCoordinate("neoforge", "26.2")
+        val fab262Coord = PlatformCoordinate("fabric", "26.2")
+        val neo262Profile = PlatformProfiles.get(neo2612).copy(platform = neo262Coord.toString())
+        val fab262Profile = PlatformProfiles.get(fab2612).copy(platform = fab262Coord.toString())
+        val extraProfiles = mapOf(
+            neo262Coord to neo262Profile,
+            fab262Coord to fab262Profile
+        )
+        val profileLookup: (PlatformCoordinate) -> PlatformProfile = { coord ->
+            extraProfiles[coord] ?: PlatformProfiles.get(coord)
+        }
+
+        val extraPacks = mapOf(
+            "neoforge1211-fabric1211" to RulePackDescriptor(
+                id = "neoforge1211-fabric1211",
+                revision = 1,
+                from = "neoforge@1.21.1",
+                to = "fabric@1.21.1",
+                requiresSdkPair = false
+            ),
+            "fabric1211-neoforge1211" to RulePackDescriptor(
+                id = "fabric1211-neoforge1211",
+                revision = 1,
+                from = "fabric@1.21.1",
+                to = "neoforge@1.21.1",
+                requiresSdkPair = false
+            ),
+            "neoforge2612-neoforge262" to RulePackDescriptor(
+                id = "neoforge2612-neoforge262",
+                revision = 1,
+                from = "neoforge@26.1.2",
+                to = "neoforge@26.2",
+                requiresSdkPair = false
+            ),
+            "fabric2612-fabric262" to RulePackDescriptor(
+                id = "fabric2612-fabric262",
+                revision = 1,
+                from = "fabric@26.1.2",
+                to = "fabric@26.2",
+                requiresSdkPair = false
+            ),
+            "neoforge1211-neoforge262-skip" to RulePackDescriptor(
+                id = "neoforge1211-neoforge262-skip",
+                revision = 1,
+                from = "neoforge@1.21.1",
+                to = "neoforge@26.2",
+                requiresSdkPair = false
+            )
+        )
+        val packLookup: (String) -> RulePackDescriptor = { id ->
+            extraPacks[id] ?: RulePacks.descriptor(id)
+        }
+
+        val extraRoutes = listOf(
+            MigrationRoute(
+                id = "neoforge-1.21.1-to-fabric-1.21.1",
+                from = "neoforge@1.21.1",
+                to = "fabric@1.21.1",
+                rulePacks = listOf("neoforge1211-fabric1211"),
+                validationProfile = "fabric-1.21.1",
+                status = RouteStatus.EXPERIMENTAL
+            ),
+            MigrationRoute(
+                id = "fabric-1.21.1-to-neoforge-1.21.1",
+                from = "fabric@1.21.1",
+                to = "neoforge@1.21.1",
+                rulePacks = listOf("fabric1211-neoforge1211"),
+                validationProfile = "neoforge-1.21.1-strict11",
+                status = RouteStatus.EXPERIMENTAL
+            ),
+            MigrationRoute(
+                id = "neoforge-26.1.2-to-neoforge-26.2",
+                from = "neoforge@26.1.2",
+                to = "neoforge@26.2",
+                rulePacks = listOf("neoforge2612-neoforge262"),
+                validationProfile = "neoforge-26.2",
+                status = RouteStatus.EXPERIMENTAL
+            ),
+            MigrationRoute(
+                id = "fabric-26.1.2-to-fabric-26.2",
+                from = "fabric@26.1.2",
+                to = "fabric@26.2",
+                rulePacks = listOf("fabric2612-fabric262"),
+                validationProfile = "fabric-26.2",
+                status = RouteStatus.EXPERIMENTAL
+            )
+        )
+        return Triple(MigrationRoutes.all + extraRoutes, profileLookup, packLookup)
+    }
+
+    private fun wave3Runner(
+        routes: List<MigrationRoute>,
+        profileLookup: (PlatformCoordinate) -> PlatformProfile,
+        packLookup: (String) -> RulePackDescriptor,
+        invoked: MutableList<String> = mutableListOf()
+    ): MultiHopRunner {
+        return MultiHopRunner(
+            registeredRoutes = routes,
+            profileLookup = profileLookup,
+            rulePackLookup = packLookup,
+            sdkResolver = { lock, ctx ->
+                val requiresSdk = ctx.route.rulePacks.any { packLookup(it).requiresSdkPair }
+                if (!requiresSdk) {
+                    require(lock == null) { "Route ${ctx.route.id} does not consume --sdk-lock" }
+                    null
+                } else {
+                    SdkPair.resolve(lock, ctx)
+                }
+            },
+            hopExecutor = { projectDir, context, _ ->
+                invoked += context.route.id
+                val javaFile = projectDir.resolve("src/main/java/com/example/SampleMod.java")
+                val before = javaFile.readText()
+                val after = before.replace(
+                    Regex("""STAGE = "[^"]+""""),
+                    """STAGE = "${context.target.platform}""""
+                )
+                javaFile.writeText(after)
+                projectDir.resolve("gradle.properties").writeText("minecraft_version=${context.target.coordinate.minecraft}\n")
+                projectDir.resolve("hop-marker-${context.route.id}.txt").writeText("applied ${context.route.id}\n")
+                PipelineResult(
+                    passResults = listOf(
+                        PassResult(
+                            passName = "Synthetic ${context.route.id}",
+                            changes = listOf(
+                                Change(
+                                    file = javaFile,
+                                    line = 4,
+                                    description = "Advance stage to ${context.target.platform}",
+                                    before = "STAGE",
+                                    after = context.target.platform,
+                                    confidence = Confidence.HIGH,
+                                    ruleId = "synthetic.wave3.advance"
+                                )
+                            )
+                        )
+                    ),
+                    dryRun = false,
+                    pipelineName = context.route.id,
+                    migrationContext = context
+                )
+            },
+            reportWriter = { result, reportPath, ruleReportPath ->
+                reportPath.writeText("# ${result.pipelineName}\nchanges=${result.totalChanges}\n")
+                ruleReportPath.writeText("""{"schemaVersion":1,"route":"${result.migrationContext?.route?.id}"}""" + "\n")
+            }
+        )
+    }
+
+    @Test
+    fun `version ladder supports 26_2 and same-version cross-loader adjacency while rejecting skips and self-loops`() {
+        val neo262 = PlatformCoordinate("neoforge", "26.2")
+        val fab1211 = PlatformCoordinate("fabric", "1.21.1")
+        val fab262 = PlatformCoordinate("fabric", "26.2")
+
+        assertEquals(8, MinecraftVersionLadder.stepIndex("26.1.2"))
+        assertEquals(9, MinecraftVersionLadder.stepIndex("26.2"))
+        assertTrue(MinecraftVersionLadder.STEPS.any { "26.2" in it })
+
+        // Positive: adjacent 26.1.2 <-> 26.2
+        assertTrue(MinecraftVersionLadder.isAdjacent(neo2612, neo262))
+        assertTrue(MinecraftVersionLadder.isAdjacent(neo262, neo2612))
+        assertTrue(MinecraftVersionLadder.isAdjacent(fab2612, fab262))
+
+        // Positive: same-version cross-loader transitions on registered ladder versions
+        assertTrue(MinecraftVersionLadder.isAdjacent(neo1211, fab1211))
+        assertTrue(MinecraftVersionLadder.isAdjacent(fab1211, neo1211))
+        assertTrue(MinecraftVersionLadder.isAdjacent(f1201, fab1201))
+        assertTrue(MinecraftVersionLadder.isAdjacent(neo262, fab262))
+
+        // Negative: self-loops, same-step distinct versions, skips to 26.2, unknown versions
+        assertFalse(MinecraftVersionLadder.isAdjacent(neo1211, neo1211))
+        assertFalse(MinecraftVersionLadder.isAdjacent(neo262, neo262))
+        assertFalse(MinecraftVersionLadder.isAdjacent(PlatformCoordinate("forge", "1.18.1"), PlatformCoordinate("forge", "1.18.2")))
+        assertFalse(MinecraftVersionLadder.isAdjacent(PlatformCoordinate("forge", "1.18.1"), PlatformCoordinate("fabric", "1.18.2")))
+        assertFalse(MinecraftVersionLadder.isAdjacent(neo1211, neo262))
+        assertFalse(MinecraftVersionLadder.isAdjacent(fab1211, fab262))
+        assertFalse(MinecraftVersionLadder.isAdjacent(f1201, fab262))
+        assertFalse(MinecraftVersionLadder.isAdjacent(PlatformCoordinate("forge", "99.0"), PlatformCoordinate("fabric", "99.0")))
+    }
+
+    @Test
+    fun `wave3 cross-loader chain forge 1_20_1 to neoforge 1_21_1 to fabric 1_21_1 plans executes verifies and catches tampering`() {
+        val (routes, profileLookup, packLookup) = wave3TestContext()
+        val fab1211 = PlatformCoordinate("fabric", "1.21.1")
+        val invoked = mutableListOf<String>()
+        val runner = wave3Runner(routes, profileLookup, packLookup, invoked)
+
+        val planReport = runner.buildPlanReport(
+            MultiHopPlanRequest(from = f1201, to = fab1211, allowExperimental = true)
+        )
+        assertTrue(planReport.executable, "Expected executable cross-loader plan: ${planReport.refusals}")
+        assertEquals(
+            listOf("forge-1.20.1-to-neoforge-1.21.1", "neoforge-1.21.1-to-fabric-1.21.1"),
+            planReport.hops.map { it.edgeId }
+        )
+        assertEquals(listOf(1, 2), planReport.loaderTransitions.filter { it.changed }.map { it.hopIndex })
+        assertEquals("neoforge", planReport.loaderTransitions[1].from)
+        assertEquals("fabric", planReport.loaderTransitions[1].to)
+        assertEquals("mojang-mapped", planReport.mappingTransitions[1].from)
+        assertEquals("yarn", planReport.mappingTransitions[1].to)
+        assertTrue(planReport.mappingTransitions[1].changed)
+        assertFalse(planReport.javaTransitions[1].changed)
+
+        val src = createSampleMod("mod-wave3-xloader", "1.20.1", "forge@1.20.1")
+        val srcBefore = snapshot(src)
+        val (producerJar, producerSha) = createProducerJar("producer-wave3-xloader.jar")
+        val plan = runner.planShortest(f1201, fab1211, allowExperimental = true)
+        val inter = tempDir.resolve("inter-wave3-xloader")
+        val out = tempDir.resolve("out-wave3-xloader")
+
+        val outcome = runner.execute(
+            MultiHopExecutionRequest(
+                sourceDir = src,
+                intermediateRoot = inter,
+                plan = plan,
+                finalOutputDir = out,
+                producerJar = producerJar
+            )
+        )
+        assertEquals(listOf("forge-1.20.1-to-neoforge-1.21.1", "neoforge-1.21.1-to-fabric-1.21.1"), invoked)
+        assertEquals(srcBefore, snapshot(src))
+        assertTrue(out.resolve("src/main/java/com/example/SampleMod.java").readText().contains("fabric@1.21.1"))
+        assertEquals(2, runner.verifyReceipt(outcome.receiptPath, producerSha).verifiedHops)
+
+        // Tamper Hop 2 intermediate directory -> rejected.
+        val tamper = inter.resolve("hop-02-neoforge-1.21.1-to-fabric-1.21.1/project/tamper.txt")
+        tamper.writeText("evil\n")
+        assertFailsWith<IllegalArgumentException> {
+            runner.verifyReceipt(outcome.receiptPath, producerSha)
+        }.also { assertTrue(it.message!!.contains("Tampered intermediate inventory at hop 2"), it.message) }
+        tamper.deleteExisting()
+        assertEquals(2, runner.verifyReceipt(outcome.receiptPath, producerSha).verifiedHops)
+    }
+
+    @Test
+    fun `wave3 26_2 chains execute verify and reject skips cycles and tampered receipts`() {
+        val (routes, profileLookup, packLookup) = wave3TestContext()
+        val neo262 = PlatformCoordinate("neoforge", "26.2")
+        val fab262 = PlatformCoordinate("fabric", "26.2")
+        val invoked = mutableListOf<String>()
+        val runner = wave3Runner(routes, profileLookup, packLookup, invoked)
+
+        // 1. Positive 2-hop: neoforge@1.21.1 -> neoforge@26.1.2 -> neoforge@26.2
+        val planReport262 = runner.buildPlanReport(
+            MultiHopPlanRequest(from = neo1211, to = neo262, allowExperimental = true)
+        )
+        assertTrue(planReport262.executable, "Expected executable 26.2 plan: ${planReport262.refusals}")
+        assertEquals(
+            listOf("neoforge-1.21.1-to-neoforge-26.1.2", "neoforge-26.1.2-to-neoforge-26.2"),
+            planReport262.hops.map { it.edgeId }
+        )
+        assertEquals("mojang-mapped", planReport262.mappingTransitions[0].from)
+        assertEquals("unobfuscated", planReport262.mappingTransitions[0].to)
+        assertEquals("unobfuscated", planReport262.mappingTransitions[1].from)
+        assertEquals("unobfuscated", planReport262.mappingTransitions[1].to)
+        assertFalse(planReport262.mappingTransitions[1].changed)
+
+        val src = createSampleMod("mod-wave3-262", "1.21.1", "neoforge@1.21.1")
+        val srcBefore = snapshot(src)
+        val (producerJar, producerSha) = createProducerJar("producer-wave3-262.jar")
+        val plan262 = runner.planShortest(neo1211, neo262, allowExperimental = true)
+        val inter = tempDir.resolve("inter-wave3-262")
+        val out = tempDir.resolve("out-wave3-262")
+
+        val outcome = runner.execute(
+            MultiHopExecutionRequest(
+                sourceDir = src,
+                intermediateRoot = inter,
+                plan = plan262,
+                finalOutputDir = out,
+                producerJar = producerJar
+            )
+        )
+        assertEquals(listOf("neoforge-1.21.1-to-neoforge-26.1.2", "neoforge-26.1.2-to-neoforge-26.2"), invoked)
+        assertEquals(srcBefore, snapshot(src))
+        assertTrue(out.resolve("src/main/java/com/example/SampleMod.java").readText().contains("neoforge@26.2"))
+        assertEquals(2, runner.verifyReceipt(outcome.receiptPath, producerSha).verifiedHops)
+
+        // Broken chain link in 26.2 receipt -> rejected.
+        val brokenChainFile = outcome.receiptPath.parent.resolve("broken-262.json")
+        brokenChainFile.writeText(
+            MultiHopComposer.prettyJson.encodeToString(
+                MultiHopReceipt.serializer(),
+                outcome.receipt.copy(
+                    hops = listOf(
+                        outcome.receipt.hops[0],
+                        outcome.receipt.hops[1].copy(inputInventorySha256 = "d".repeat(64))
+                    )
+                )
+            )
+        )
+        assertFailsWith<IllegalArgumentException> {
+            runner.verifyReceipt(brokenChainFile, producerSha)
+        }.also { assertTrue(it.message!!.contains("Broken chain link"), it.message) }
+
+        // 2. Positive 3-hop combined cross-loader + 26.2: neoforge@1.21.1 -> fabric@1.21.1 -> fabric@26.1.2 -> fabric@26.2
+        val combinedPlan = runner.planExplicit(
+            listOf(
+                "neoforge-1.21.1-to-fabric-1.21.1",
+                "fabric-1.21.1-to-fabric-26.1.2",
+                "fabric-26.1.2-to-fabric-26.2"
+            ),
+            neo1211,
+            fab262,
+            allowExperimental = true
+        )
+        assertEquals(3, combinedPlan.steps.size)
+
+        // 3. Negative: cross-loader cycles refused!
+        val xloaderCycle2 = runner.buildPlanReport(
+            MultiHopPlanRequest(
+                explicitEdgeIds = listOf("neoforge-1.21.1-to-fabric-1.21.1", "fabric-1.21.1-to-neoforge-1.21.1"),
+                allowExperimental = true
+            )
+        )
+        assertFalse(xloaderCycle2.executable)
+        assertTrue(xloaderCycle2.refusals.any { it.code == MultiHopRefusalCode.CYCLE_DETECTED })
+        assertTrue(xloaderCycle2.refusals.any { it.code == MultiHopRefusalCode.IDENTICAL_ENDPOINTS })
+
+        assertFailsWith<IllegalArgumentException> {
+            runner.planExplicit(
+                listOf(
+                    "forge-1.20.1-to-neoforge-1.21.1",
+                    "neoforge-1.21.1-to-fabric-1.21.1",
+                    "fabric-1.21.1-to-neoforge-1.21.1"
+                ),
+                allowExperimental = true
+            )
+        }.also { assertTrue(it.message!!.contains("Cycle"), it.message) }
+
+        // 4. Negative: non-adjacent skip directly to 26.2 (neoforge@1.21.1 -> neoforge@26.2) refused!
+        val skipTo262Edge = MigrationRoute(
+            id = "neoforge-1.21.1-to-neoforge-26.2-skip",
+            from = "neoforge@1.21.1",
+            to = "neoforge@26.2",
+            rulePacks = listOf("neoforge1211-neoforge262-skip"),
+            validationProfile = "neoforge-26.2",
+            status = RouteStatus.AVAILABLE
+        )
+        val skipTo262Runner = wave3Runner(
+            routes = listOf(
+                assertNotNull(MigrationRoutes.get("forge-1.20.1-to-neoforge-1.21.1")),
+                skipTo262Edge
+            ),
+            profileLookup = profileLookup,
+            packLookup = packLookup
+        )
+        val skipTo262Err = assertFailsWith<IllegalArgumentException> {
+            skipTo262Runner.planShortest(f1201, neo262, allowExperimental = true)
+        }
+        assertTrue(skipTo262Err.message!!.contains("version-skipping"), skipTo262Err.message)
+        val skipTo262Report = skipTo262Runner.buildPlanReport(
+            MultiHopPlanRequest(from = f1201, to = neo262, allowExperimental = true)
+        )
+        assertFalse(skipTo262Report.executable)
+        assertTrue(skipTo262Report.refusals.any { it.code == MultiHopRefusalCode.VERSION_SKIP_REJECTED })
     }
 }
