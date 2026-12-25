@@ -284,7 +284,7 @@ class NeoForgeToFabric1211Test {
             resPass.convertAccessTransformerLine("public net.minecraft.world.item.Item", table)
         )
         assertEquals(
-            "mutable\tfield\tnet/minecraft/item/Item\tmaxCount\tI",
+            "accessible\tfield\tnet/minecraft/item/Item\tmaxCount\tI\nmutable\tfield\tnet/minecraft/item/Item\tmaxCount\tI",
             resPass.convertAccessTransformerLine("public-f net.minecraft.world.item.Item maxStackSize", table)
         )
         assertEquals(
@@ -527,5 +527,280 @@ class NeoForgeToFabric1211Test {
         val sdk = NeoForgeToFabricSdkContext(null)
         val apiRes = NeoForgeToFabricApiPass(sdk).apply(proj)
         assertTrue(apiRes.refusals.any { it.ruleId == "neo2fabric.api.refuse-unmapped-event" })
+    }
+
+    @Test
+    fun `maps Mixin @At target, @Slice, @Mixin targets, @Accessor, @Shadow, and unchanged-name field AT`() {
+        val table = NeoForgeToFabricSdkContext.MappingTable.fromTexts(
+            """
+            net.minecraft.world.item.Item -> cul:
+            net.minecraft.world.item.Item${'$'}Properties -> cul${'$'}a:
+                net.minecraft.world.item.Item${'$'}Properties stacksTo(int) -> a
+            net.minecraft.world.item.Items -> cun:
+            net.minecraft.world.item.PotionItem -> cvr:
+            net.minecraft.world.level.block.state.BlockBehaviour -> dtb:
+                boolean isRandomlyTicking -> aC
+            net.minecraft.world.level.block.state.properties.IntegerProperty -> duf:
+                int max -> c
+            net.minecraft.server.network.ServerLoginPacketListenerImpl -> arq:
+                java.lang.String authenticatedProfile -> h
+                void startClientVerification(java.lang.String) -> a
+            """.trimIndent(),
+            """
+            tiny	2	0	official	intermediary
+            c	cul	net/minecraft/class_1792
+            c	cul${'$'}a	net/minecraft/class_1792${'$'}class_1793
+            	m	(I)Lcul${'$'}a;	a	method_7889
+            c	cun	net/minecraft/class_1802
+            c	cvr	net/minecraft/class_1812
+            c	dtb	net/minecraft/class_4970
+            	f	Z	aC	field_23163
+            c	duf	net/minecraft/class_2758
+            	f	I	c	field_12611
+            c	arq	net/minecraft/class_3248
+            	f	Ljava/lang/String;	h	field_14160
+            	m	(Ljava/lang/String;)V	a	method_14380
+            """.trimIndent(),
+            """
+            tiny	2	0	intermediary	named
+            c	net/minecraft/class_1792	net/minecraft/item/Item
+            c	net/minecraft/class_1792${'$'}class_1793	net/minecraft/item/Item${'$'}Settings
+            	m	(I)Lnet/minecraft/class_1792${'$'}class_1793;	method_7889	maxCount
+            c	net/minecraft/class_1802	net/minecraft/item/Items
+            c	net/minecraft/class_1812	net/minecraft/item/PotionItem
+            c	net/minecraft/class_4970	net/minecraft/block/AbstractBlock
+            	f	Z	field_23163	randomTicks
+            c	net/minecraft/class_2758	net/minecraft/state/property/IntProperty
+            	f	I	field_12611	max
+            c	net/minecraft/class_3248	net/minecraft/server/network/ServerLoginNetworkHandler
+            	f	Ljava/lang/String;	field_14160	profile
+            	m	(Ljava/lang/String;)V	method_14380	startVerify
+            """.trimIndent(),
+        )
+        assertEquals(
+            "Lnet/minecraft/item/Item\$Settings;maxCount(I)Lnet/minecraft/item/Item\$Settings;",
+            table.mapMixinMemberTarget("Lnet/minecraft/world/item/Item\$Properties;stacksTo(I)Lnet/minecraft/world/item/Item\$Properties;")
+        )
+        assertEquals(
+            "Lnet/minecraft/item/PotionItem;",
+            table.mapMixinMemberTarget("Lnet/minecraft/world/item/PotionItem;")
+        )
+        // Unchanged field name (`max` -> `max`) still resolves descriptor `I` for Access Widener!
+        val resPass = NeoForgeToFabricResourcePass(NeoForgeToFabricSdkContext(null, table))
+        assertEquals(
+            "accessible\tfield\tnet/minecraft/state/property/IntProperty\tmax\tI",
+            resPass.convertAccessTransformerLine("public net.minecraft.world.level.block.state.properties.IntegerProperty max", table)
+        )
+
+        val proj = tempDir.resolve("mixin-ast-mod")
+        writeNeoForgeProject(
+            proj,
+            mapOf(
+                "com/example/demo/MyAccessor.java" to """
+                    package com.example.demo;
+                    import net.minecraft.world.level.block.state.BlockBehaviour;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.gen.Accessor;
+                    @Mixin(BlockBehaviour.class)
+                    public interface MyAccessor {
+                        @Accessor("isRandomlyTicking")
+                        void setTicking(boolean v);
+                    }
+                """.trimIndent(),
+                "com/example/demo/LoginMixin.java" to """
+                    package com.example.demo;
+                    import net.minecraft.server.network.ServerLoginPacketListenerImpl;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.Shadow;
+                    @Mixin(ServerLoginPacketListenerImpl.class)
+                    public class LoginMixin {
+                        @Shadow private String authenticatedProfile;
+                        @Shadow void startClientVerification(String p) {}
+                        void helper(String p) {
+                            authenticatedProfile = p;
+                            startClientVerification(authenticatedProfile);
+                        }
+                    }
+                """.trimIndent(),
+            )
+        )
+        val mapRes = NeoForgeToFabricMappingsPass(NeoForgeToFabricSdkContext(null, table)).apply(proj)
+        assertTrue(mapRes.refusals.isEmpty(), "Unexpected refusals: ${mapRes.refusals}")
+        val accTxt = proj.resolve("src/main/java/com/example/demo/MyAccessor.java").readText()
+        assertTrue(accTxt.contains("@Accessor(\"randomTicks\")"), accTxt)
+        val loginTxt = proj.resolve("src/main/java/com/example/demo/LoginMixin.java").readText()
+        assertTrue(loginTxt.contains("private String profile;"), loginTxt)
+        assertTrue(loginTxt.contains("void startVerify(String p)"), loginTxt)
+        assertTrue(loginTxt.contains("profile = p;"), loginTxt)
+        assertTrue(loginTxt.contains("startVerify(profile);"), loginTxt)
+    }
+
+    @Test
+    fun `converts DedicatedServer @Mod, FMLPaths, SimpleTier, convention Tags, and ModConfigSpec bridge`() {
+        val proj = tempDir.resolve("m3-features-mod")
+        writeNeoForgeProject(
+            proj,
+            mapOf(
+                "com/example/demo/ServerOnlyMod.java" to """
+                    package com.example.demo;
+                    import net.neoforged.api.distmarker.Dist;
+                    import net.neoforged.bus.api.IEventBus;
+                    import net.neoforged.fml.ModContainer;
+                    import net.neoforged.fml.common.Mod;
+                    import net.neoforged.fml.config.ModConfig;
+                    import net.neoforged.fml.loading.FMLPaths;
+                    import net.neoforged.neoforge.common.ModConfigSpec;
+                    import net.neoforged.neoforge.common.NeoForge;
+                    import net.neoforged.neoforge.common.SimpleTier;
+                    import net.neoforged.neoforge.common.Tags;
+                    import net.neoforged.neoforge.event.server.ServerAboutToStartEvent;
+
+                    @Mod(value = "demo_mod", dist = Dist.DEDICATED_SERVER)
+                    public class ServerOnlyMod {
+                        public static final ModConfigSpec SPEC = new ModConfigSpec.Builder().build();
+                        public ServerOnlyMod(IEventBus bus, ModContainer container) {
+                            container.registerConfig(ModConfig.Type.COMMON, SPEC);
+                            NeoForge.EVENT_BUS.addListener(ServerAboutToStartEvent.class, (event) -> {
+                                if (event.getServer() instanceof Object server) {
+                                    var dir = FMLPaths.GAMEDIR.get();
+                                }
+                            });
+                        }
+                        public static Object tagRef() { return Tags.Items.INGOTS_COPPER; }
+                        public static Object tierRef() {
+                            return new SimpleTier(null, 190, 5.0F, 1.5F, 10, () -> null);
+                        }
+                    }
+                """.trimIndent(),
+            )
+        )
+        val sdk = NeoForgeToFabricSdkContext(null)
+        assertTrue(NeoForgeToFabricGradleBuildPass(sdk).apply(proj).refusals.isEmpty())
+        val apiRes = NeoForgeToFabricApiPass(sdk).apply(proj)
+        assertTrue(apiRes.refusals.isEmpty(), "Unexpected API refusals: ${apiRes.refusals}")
+        val resRes = NeoForgeToFabricResourcePass(sdk).apply(proj)
+        assertTrue(resRes.refusals.isEmpty(), "Unexpected resource refusals: ${resRes.refusals}")
+
+        val javaTxt = proj.resolve("src/main/java/com/example/demo/ServerOnlyMod.java").readText()
+        assertTrue(javaTxt.contains("implements DedicatedServerModInitializer"), javaTxt)
+        assertTrue(javaTxt.contains("public void onInitializeServer()"), javaTxt)
+        assertTrue(javaTxt.contains("ServerLifecycleEvents.SERVER_STARTING.register("), javaTxt)
+        assertTrue(javaTxt.contains("FabricLoader.getInstance().getGameDir()"), javaTxt)
+        assertTrue(javaTxt.contains("ModPorterConfigSpec.register(\"demo_mod\", ModConfig.Type.COMMON, SPEC)"), javaTxt)
+        assertTrue(javaTxt.contains("TagKey.of(RegistryKeys.ITEM, Identifier.of(\"c\", \"ingots/copper\"))"), javaTxt)
+        assertTrue(javaTxt.contains("new ToolMaterial()"), javaTxt)
+        assertFalse(javaTxt.contains("net.neoforged."), javaTxt)
+        assertTrue(proj.resolve("src/main/java/com/example/demo/ModPorterConfigSpec.java").isRegularFile())
+
+        val fmj = proj.resolve("src/main/resources/fabric.mod.json").readText()
+        assertTrue(fmj.contains("\"environment\": \"server\""), fmj)
+        assertTrue(fmj.contains("\"server\": ["), fmj)
+        assertTrue(javaTxt.contains("_mpServer instanceof Object server"), javaTxt)
+    }
+
+    @Test
+    fun `preserves interpolated mod_id from original gradle properties after GradleBuildPass`() {
+        val proj = tempDir.resolve("interpolated-id-mod")
+        val templatesMeta = proj.resolve("src/main/templates/META-INF")
+        Files.createDirectories(templatesMeta)
+        Files.createDirectories(proj.resolve("gradle/wrapper"))
+        proj.resolve("gradle/wrapper/gradle-wrapper.properties").writeText(
+            "distributionUrl=https\\://services.gradle.org/distributions/gradle-8.14.4-bin.zip\n"
+        )
+        proj.resolve("gradle.properties").writeText(
+            "mod_id=interp_mod\nmod_name=Interp Mod\nmod_version=3.1.0\nmod_license=MIT\nmod_authors=Author\nmod_description=Hello\nneo_version=21.1.230\n"
+        )
+        proj.resolve("build.gradle").writeText(
+            "plugins { id 'net.neoforged.moddev' version '2.0.140' }\nneoForge { version = project.neo_version }\n"
+        )
+        templatesMeta.resolve("neoforge.mods.toml").writeText(
+            """
+            modLoader="javafml"
+            loaderVersion="[4,)"
+            license="${'$'}{mod_license}"
+            [[mods]]
+            modId="${'$'}{mod_id}"
+            version="${'$'}{mod_version}"
+            displayName="${'$'}{mod_name}"
+            authors="${'$'}{mod_authors}"
+            description='''${'$'}{mod_description}'''
+            """.trimIndent() + "\n"
+        )
+        val pkg = proj.resolve("src/main/java/com/example/interp")
+        Files.createDirectories(pkg)
+        pkg.resolve("InterpMod.java").writeText(
+            """
+            package com.example.interp;
+            import net.neoforged.fml.common.Mod;
+            @Mod("interp_mod")
+            public class InterpMod {}
+            """.trimIndent()
+        )
+        val sdk = NeoForgeToFabricSdkContext(null)
+        assertTrue(NeoForgeToFabricGradleBuildPass(sdk).apply(proj).refusals.isEmpty())
+        assertTrue(NeoForgeToFabricApiPass(sdk).apply(proj).refusals.isEmpty())
+        assertTrue(NeoForgeToFabricResourcePass(sdk).apply(proj).refusals.isEmpty())
+        val fmj = proj.resolve("src/main/resources/fabric.mod.json").readText()
+        assertTrue(fmj.contains("\"id\": \"interp_mod\""), fmj)
+        assertTrue(fmj.contains("\"name\": \"Interp Mod\""), fmj)
+        assertTrue(fmj.contains("\"license\": \"MIT\""), fmj)
+        assertFalse(fmj.contains("\${mod_id}"), fmj)
+    }
+
+    @Test
+    fun `converts interpolated accessTransformer filename after GradleBuildPass overwrites gradle properties`() {
+        val proj = tempDir.resolve("interp-at-mod")
+        val resMeta = proj.resolve("src/main/resources/META-INF")
+        Files.createDirectories(resMeta)
+        Files.createDirectories(proj.resolve("gradle/wrapper"))
+        proj.resolve("gradle/wrapper/gradle-wrapper.properties").writeText(
+            "distributionUrl=https\\://services.gradle.org/distributions/gradle-8.14.4-bin.zip\n"
+        )
+        proj.resolve("gradle.properties").writeText(
+            "mod_id=vel_demo\nmod_version=1.0.0\nneo_version=21.1.230\n"
+        )
+        proj.resolve("build.gradle").writeText(
+            "plugins { id 'net.neoforged.moddev' version '2.0.140' }\nneoForge { version = project.neo_version }\n"
+        )
+        resMeta.resolve("neoforge.mods.toml").writeText(
+            """
+            modLoader="javafml"
+            loaderVersion="[4,)"
+            license="MIT"
+            [[mods]]
+            modId="${'$'}{mod_id}"
+            version="${'$'}{mod_version}"
+            displayName="Vel Demo"
+            [[accessTransformers]]
+            file="${'$'}{mod_id}.accesstransformer.cfg"
+            """.trimIndent() + "\n"
+        )
+        proj.resolve("src/main/resources/vel_demo.accesstransformer.cfg").writeText(
+            "public net.minecraft.network.Connection address\n"
+        )
+        val table = NeoForgeToFabricSdkContext.MappingTable.fromTexts(
+            """
+            net.minecraft.network.Connection -> wd:
+                java.net.SocketAddress address -> o
+            """.trimIndent(),
+            """
+            tiny	2	0	official	intermediary
+            c	wd	net/minecraft/class_2535
+            	f	Ljava/net/SocketAddress;	o	field_11653
+            """.trimIndent(),
+            """
+            tiny	2	0	intermediary	named
+            c	net/minecraft/class_2535	net/minecraft/network/ClientConnection
+            	f	Ljava/net/SocketAddress;	field_11653	address
+            """.trimIndent(),
+        )
+        val sdk = NeoForgeToFabricSdkContext(null, table)
+        assertTrue(NeoForgeToFabricGradleBuildPass(sdk).apply(proj).refusals.isEmpty())
+        val resRes = NeoForgeToFabricResourcePass(sdk).apply(proj)
+        assertTrue(resRes.refusals.isEmpty(), "Unexpected refusals: ${resRes.refusals}")
+        val awFile = proj.resolve("src/main/resources/vel_demo.accesswidener")
+        assertTrue(awFile.isRegularFile(), "Expected accesswidener file to be generated")
+        assertTrue(awFile.readText().contains("accessible\tfield\tnet/minecraft/network/ClientConnection\taddress\tLjava/net/SocketAddress;"))
+        assertFalse(proj.resolve("src/main/resources/vel_demo.accesstransformer.cfg").isRegularFile())
     }
 }

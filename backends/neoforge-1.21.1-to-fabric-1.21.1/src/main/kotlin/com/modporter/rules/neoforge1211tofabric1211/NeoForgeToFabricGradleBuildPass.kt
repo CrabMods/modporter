@@ -58,6 +58,7 @@ internal class NeoForgeToFabricGradleBuildPass(
         val root = projectDir.toAbsolutePath().normalize()
         val info = NeoForgeToFabricProjectLayout.inspect(root)
         sdk.markMigratedProject(root)
+        sdk.cacheSourceMetadata(root, info.properties, info.parsedToml)
         val changes = mutableListOf<Change>()
         val refusals = mutableListOf<RuleRefusal>()
         val notes = mutableListOf<ReportNote>()
@@ -92,7 +93,12 @@ internal class NeoForgeToFabricGradleBuildPass(
         val modId = info.primaryModId ?: root.fileName.toString().lowercase().replace(Regex("[^a-z0-9_]"), "_")
         val modVersion = info.parsedToml?.mods?.firstOrNull()?.version
             ?: info.properties["mod_version"]
+            ?: info.properties["version"]
             ?: "1.0.0"
+        val usesJavaxAnnotations = info.allJavaFiles.any { jf ->
+            runCatching { jf.readText().contains("javax.annotation.") }.getOrDefault(false)
+        }
+        val jsr305Line = if (usesJavaxAnnotations) "\n    compileOnly \"com.google.code.findbugs:jsr305:3.0.2\"" else ""
         val modGroup = info.properties["mod_group_id"]
             ?: info.properties["maven_group"]
             ?: info.properties["group"]
@@ -256,7 +262,7 @@ dependencies {
     minecraft "com.mojang:minecraft:${'$'}{project.minecraft_version}"
     mappings "net.fabricmc:yarn:${'$'}{project.yarn_mappings}:v2"
     modImplementation "net.fabricmc:fabric-loader:${'$'}{project.loader_version}"
-    modImplementation "net.fabricmc.fabric-api:fabric-api:${'$'}{project.fabric_version}"
+    modImplementation "net.fabricmc.fabric-api:fabric-api:${'$'}{project.fabric_version}"$jsr305Line
 }
 
 tasks.withType(JavaCompile).configureEach {

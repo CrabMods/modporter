@@ -71,15 +71,23 @@ internal class NeoForgeToFabricResourcePass(
         val notes = mutableListOf<ReportNote>()
         val accepted = mutableListOf<String>()
 
-        val primaryMod = info.parsedToml?.mods?.firstOrNull()
+        val parsed = sdk.cachedModsToml(root) ?: info.parsedToml
+        val primaryMod = parsed?.mods?.firstOrNull()
         val modId = primaryMod?.modId ?: info.primaryModId ?: "mod"
 
         // 1. Access transformers -> *.accesswidener (lossless only; else explicit refusal!)
+        val atSearchRoots = (info.resourceRoots + listOf(root.resolve("src/main/templates"))).distinct()
+        val resolvedAts = (
+            info.accessTransformers +
+                parsed?.accessTransformers.orEmpty().mapNotNull { decl ->
+                    atSearchRoots.map { it.resolve(decl) }.firstOrNull { it.isRegularFile() }
+                }
+            ).distinct()
         var accessWidenerName: String? = null
-        if (info.accessTransformers.isNotEmpty()) {
+        if (resolvedAts.isNotEmpty()) {
             val awLines = mutableListOf("accessWidener\tv2\tnamed")
             var awRefused = false
-            for (atFile in info.accessTransformers) {
+            for (atFile in resolvedAts) {
                 for ((idx, rawLine) in atFile.readText(UTF_8).lineSequence().withIndex()) {
                     val lineNum = idx + 1
                     val line = rawLine.substringBefore('#').trim()
@@ -108,7 +116,7 @@ internal class NeoForgeToFabricResourcePass(
                         )
                         awRefused = true
                     } else {
-                        awLines.add(converted)
+                        converted.lineSequence().forEach { awLines.add(it) }
                     }
                 }
             }
@@ -131,19 +139,21 @@ internal class NeoForgeToFabricResourcePass(
                 if (write) {
                     Files.createDirectories(awPath.parent)
                     awPath.writeText(awLines.joinToString("\n") + "\n", UTF_8)
-                    info.accessTransformers.forEach { Files.deleteIfExists(it) }
+                    resolvedAts.forEach { Files.deleteIfExists(it) }
                 }
             }
         }
 
         // 2. META-INF/neoforge.mods.toml -> fabric.mod.json
-        val parsed = info.parsedToml
         val fmjPath = info.primaryResourceRoot.resolve("fabric.mod.json")
         if (parsed != null && primaryMod != null) {
             val loaderVersion = sdk.targetModsById["fabricloader"]?.version ?: NeoForgeToFabricGradleBuildPass.DEFAULT_LOADER
             val mainEps = sdk.mainEntrypoints(root).toList()
             val clientEps = sdk.clientEntrypoints(root).toList()
+            val serverEps = sdk.serverEntrypoints(root).toList()
+            val gametestEps = sdk.gameTestEntrypoints(root).toList()
             val mixinNames = info.mixinConfigs.map { it.fileName.toString() }.distinct()
+            val envStr = if (mainEps.isEmpty() && clientEps.isEmpty() && serverEps.isNotEmpty()) "server" else "*"
 
             val fmjObj = buildJsonObject {
                 put("schemaVersion", JsonPrimitive(1))
@@ -163,12 +173,16 @@ internal class NeoForgeToFabricResourcePass(
                     })
                 }
                 put("license", JsonPrimitive(primaryMod.license))
-                primaryMod.logoFile?.let { put("icon", JsonPrimitive(it)) }
-                put("environment", JsonPrimitive("*"))
-                if (mainEps.isNotEmpty() || clientEps.isNotEmpty()) {
+                primaryMod.logoFile?.takeIf { logo ->
+                    info.resourceRoots.any { it.resolve(logo).isRegularFile() }
+                }?.let { put("icon", JsonPrimitive(it)) }
+                put("environment", JsonPrimitive(envStr))
+                if (mainEps.isNotEmpty() || clientEps.isNotEmpty() || serverEps.isNotEmpty() || gametestEps.isNotEmpty()) {
                     put("entrypoints", buildJsonObject {
                         if (mainEps.isNotEmpty()) put("main", buildJsonArray { mainEps.forEach { add(JsonPrimitive(it)) } })
                         if (clientEps.isNotEmpty()) put("client", buildJsonArray { clientEps.forEach { add(JsonPrimitive(it)) } })
+                        if (serverEps.isNotEmpty()) put("server", buildJsonArray { serverEps.forEach { add(JsonPrimitive(it)) } })
+                        if (gametestEps.isNotEmpty()) put("fabric-gametest", buildJsonArray { gametestEps.forEach { add(JsonPrimitive(it)) } })
                     })
                 }
                 if (mixinNames.isNotEmpty()) {
@@ -319,10 +333,13 @@ internal class NeoForgeToFabricResourcePass(
             table.mapClassInternal(parts[1]) ?: return null
         }
 
-        // Class-level widener: `public net.minecraft.world.item.Item`
+        // Class-level widener: `public net.minecraft.world.item.Item` or `public-f ...`
         if (parts.size == 2) {
-            if (isFinalRemoved) return null // extendability differs from final removal
-            return "accessible\tclass\t$ownerYarnInternal"
+            return if (isFinalRemoved) {
+                "accessible\tclass\t$ownerYarnInternal\nextendable\tclass\t$ownerYarnInternal"
+            } else {
+                "accessible\tclass\t$ownerYarnInternal"
+            }
         }
 
         if (parts.size != 3) return null
@@ -341,14 +358,20 @@ internal class NeoForgeToFabricResourcePass(
                 "<init>"
             } else {
                 val arity = NeoForgeToFabricSdkContext.MappingTable.countDescriptorParams(mojDesc)
-                table.resolveUniqueMethod(ownerMojDot, mojName, arity)?.yarnName ?: mojName
+                val pTypes = NeoForgeToFabricSdkContext.MappingTable.descriptorParamTypes(mojDesc)
+                table.resolveUniqueMethod(ownerMojDot, mojName, arity, emptyList(), pTypes)?.yarnName ?: mojName
             }
             return "accessible\tmethod\t$ownerYarnInternal\t$yarnName\t$yarnDesc"
         } else {
             // Field widener requires field descriptor in Fabric AW v2!
             if (table.isEmpty) return null // cannot emit field descriptor without mapping table
             val mapped = table.resolveUniqueField(ownerMojDot, member) ?: return null
-            return "$awAccess\tfield\t$ownerYarnInternal\t${mapped.yarnName}\t${mapped.yarnDesc}"
+            return if (isFinalRemoved) {
+                "accessible\tfield\t$ownerYarnInternal\t${mapped.yarnName}\t${mapped.yarnDesc}\n" +
+                    "mutable\tfield\t$ownerYarnInternal\t${mapped.yarnName}\t${mapped.yarnDesc}"
+            } else {
+                "$awAccess\tfield\t$ownerYarnInternal\t${mapped.yarnName}\t${mapped.yarnDesc}"
+            }
         }
     }
 

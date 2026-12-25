@@ -146,7 +146,7 @@ internal object NeoForgeToFabricProjectLayout {
 
     fun parseModsToml(text: String, props: Map<String, String> = emptyMap()): ParsedNeoForgeModsToml {
         fun interpolate(value: String): String =
-            Regex("""\$\{([A-Za-z0-9_.-]+)}""").replace(value) { m -> props[m.groupValues[1]] ?: m.value }
+            Regex("""\$\{\s*([A-Za-z0-9_.-]+)\s*}""").replace(value) { m -> props[m.groupValues[1]] ?: m.value }
 
         var section = ""
         val rootFields = linkedMapOf<String, String>()
@@ -156,16 +156,18 @@ internal object NeoForgeToFabricProjectLayout {
         val ats = mutableListOf<String>()
 
         var multilineKey: String? = null
+        var multilineDelim: String? = null
         var multilineTarget: MutableMap<String, String>? = null
         val multilineBuf = StringBuilder()
 
         for (rawLine in text.lineSequence()) {
-            if (multilineKey != null) {
-                val endIdx = rawLine.indexOf("\"\"\"")
+            if (multilineKey != null && multilineDelim != null) {
+                val endIdx = rawLine.indexOf(multilineDelim)
                 if (endIdx >= 0) {
                     multilineBuf.append(rawLine.substring(0, endIdx))
                     multilineTarget?.put(multilineKey, interpolate(multilineBuf.toString().trim()))
                     multilineKey = null
+                    multilineDelim = null
                     multilineTarget = null
                     multilineBuf.setLength(0)
                 } else {
@@ -205,13 +207,19 @@ internal object NeoForgeToFabricProjectLayout {
                 else -> null
             }
 
-            if (rawVal.startsWith("\"\"\"")) {
+            val delim = when {
+                rawVal.startsWith("\"\"\"") -> "\"\"\""
+                rawVal.startsWith("'''") -> "'''"
+                else -> null
+            }
+            if (delim != null) {
                 val rest = rawVal.substring(3)
-                val close = rest.indexOf("\"\"\"")
+                val close = rest.indexOf(delim)
                 if (close >= 0) {
                     targetMap?.put(key, interpolate(rest.substring(0, close).trim()))
                 } else {
                     multilineKey = key
+                    multilineDelim = delim
                     multilineTarget = targetMap
                     multilineBuf.append(rest).append('\n')
                 }
@@ -239,8 +247,9 @@ internal object NeoForgeToFabricProjectLayout {
                 .orEmpty()
             ModTomlEntry(
                 modId = modId,
-                version = tbl["version"]?.takeIf { it.isNotBlank() && it != "\${file.jarVersion}" }
+                version = tbl["version"]?.takeIf { it.isNotBlank() && !it.contains("\${") }
                     ?: props["mod_version"]
+                    ?: props["version"]
                     ?: "1.0.0",
                 displayName = tbl["displayName"]?.takeIf { it.isNotBlank() } ?: modId,
                 description = tbl["description"] ?: "",

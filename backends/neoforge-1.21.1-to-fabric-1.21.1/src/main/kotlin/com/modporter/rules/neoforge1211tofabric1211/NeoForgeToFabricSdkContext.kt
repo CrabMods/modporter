@@ -62,8 +62,61 @@ internal class NeoForgeToFabricSdkContext(
         fun mapClass(mojangFqn: String): String? =
             mojangToYarnClass[mojangFqn] ?: mojangToYarnClass[mojangFqn.replace('$', '.')]
 
+        fun mapClassJvm(mojangJvmFqn: String): String? =
+            mojangToYarnClass[mojangJvmFqn]
+                ?: mojangToYarnClass[mojangJvmFqn.replace('$', '.')]
+
         fun mapClassInternal(mojangInternal: String): String? =
             mojangToYarnClass[mojangInternal.replace('/', '.')]?.replace('.', '/')
+
+        /**
+         * Maps a Mixin `@At(target = ...)` descriptor string from Mojang to Yarn:
+         * - `Lowner;method(args)ret` (INVOKE / constructor `<init>`)
+         * - `Lowner;field:desc` (FIELD)
+         * - `Lowner;` (NEW / class)
+         */
+        fun mapMixinMemberTarget(rawTarget: String, supertypesLookup: (String) -> List<String> = { emptyList() }): String? {
+            if (!rawTarget.startsWith("L")) {
+                // Bare internal class name e.g. net/minecraft/world/item/PotionItem
+                if (rawTarget.startsWith("net/minecraft/")) {
+                    return mapClassInternal(rawTarget)
+                }
+                return null
+            }
+            val semi = rawTarget.indexOf(';')
+            if (semi < 0) return null
+            val ownerInternal = rawTarget.substring(1, semi)
+            if (!ownerInternal.startsWith("net/minecraft/")) return null
+            val mappedOwner = mapClassInternal(ownerInternal) ?: ownerInternal
+            val rest = rawTarget.substring(semi + 1)
+            if (rest.isEmpty()) {
+                return "L$mappedOwner;"
+            }
+            val ownerDot = ownerInternal.replace('/', '.').replace('$', '.')
+            val lparen = rest.indexOf('(')
+            if (lparen >= 0) {
+                val mName = rest.substring(0, lparen)
+                val desc = rest.substring(lparen)
+                val mappedDesc = mapDescriptor(desc)
+                val mappedName = if (mName == "<init>" || mName == "<clinit>") {
+                    mName
+                } else {
+                    val arity = countDescriptorParams(desc)
+                    val pTypes = descriptorParamTypes(desc)
+                    resolveUniqueMethod(ownerDot, mName, arity, supertypesLookup(ownerDot), pTypes)?.yarnName ?: mName
+                }
+                return "L$mappedOwner;$mappedName$mappedDesc"
+            }
+            val colon = rest.indexOf(':')
+            if (colon >= 0) {
+                val fName = rest.substring(0, colon)
+                val fDesc = rest.substring(colon + 1)
+                val mappedFieldDesc = mapDescriptor(fDesc)
+                val mappedFieldName = resolveUniqueField(ownerDot, fName, supertypesLookup(ownerDot))?.yarnName ?: fName
+                return "L$mappedOwner;$mappedFieldName:$mappedFieldDesc"
+            }
+            return null
+        }
 
         fun mapDescriptor(mojangDesc: String): String {
             val out = StringBuilder(mojangDesc.length + 16)
@@ -436,11 +489,9 @@ internal class NeoForgeToFabricSdkContext(
                         val yarnName = interFieldByOwnerName[ownerInter to interName]
                             ?: interToYarnField[interName]
                             ?: interName
-                        if (yarnName != mojName) {
-                            val yarnDesc = descObfToYarn(obfDesc)
-                            val entry = MappedField(ownerMoj, mojName, yarnName, mojDesc, yarnDesc)
-                            fieldsByOwnerAndName.computeIfAbsent(ownerMoj to mojName) { mutableListOf() }.add(entry)
-                        }
+                        val yarnDesc = descObfToYarn(obfDesc)
+                        val entry = MappedField(ownerMoj, mojName, yarnName, mojDesc, yarnDesc)
+                        fieldsByOwnerAndName.computeIfAbsent(ownerMoj to mojName) { mutableListOf() }.add(entry)
                     }
                 }
 
@@ -539,6 +590,35 @@ internal class NeoForgeToFabricSdkContext(
             }
             return result.toList()
         }
+
+        fun hasMethod(ownerInternalOrFqn: String, methodName: String, jvmDesc: String): Boolean {
+            if (methodName == "<clinit>") return true
+            val dotFqn = ownerInternalOrFqn.replace('/', '.')
+            val searchOrder = listOf(dotFqn) + supertypesOf(dotFqn)
+            for (clsName in searchOrder) {
+                val ct = getClass(clsName) ?: continue
+                if (methodName == "<init>") {
+                    if (runCatching { ct.getConstructor(jvmDesc) != null }.getOrDefault(false)) return true
+                } else {
+                    if (runCatching { ct.getMethod(methodName, jvmDesc) != null }.getOrDefault(false)) return true
+                }
+            }
+            return false
+        }
+
+        fun hasField(ownerInternalOrFqn: String, fieldName: String, jvmDesc: String? = null): Boolean {
+            val dotFqn = ownerInternalOrFqn.replace('/', '.')
+            val searchOrder = listOf(dotFqn) + supertypesOf(dotFqn)
+            for (clsName in searchOrder) {
+                val ct = getClass(clsName) ?: continue
+                val matched = runCatching {
+                    val f = ct.getDeclaredField(fieldName)
+                    jvmDesc == null || f.signature == jvmDesc
+                }.getOrDefault(false)
+                if (matched) return true
+            }
+            return false
+        }
     }
 
     val mappingTable: MappingTable by lazy {
@@ -633,9 +713,29 @@ internal class NeoForgeToFabricSdkContext(
 
     // Per-project shared state accumulated across passes
     private val migratedProjects = ConcurrentHashMap.newKeySet<Path>()
+    private val cachedSourceProperties = ConcurrentHashMap<Path, Map<String, String>>()
+    private val cachedSourceModsToml = ConcurrentHashMap<Path, NeoForgeToFabricProjectLayout.ParsedNeoForgeModsToml>()
     private val mainEntrypoints = ConcurrentHashMap<Path, MutableSet<String>>()
     private val clientEntrypoints = ConcurrentHashMap<Path, MutableSet<String>>()
+    private val serverEntrypoints = ConcurrentHashMap<Path, MutableSet<String>>()
+    private val gametestEntrypoints = ConcurrentHashMap<Path, MutableSet<String>>()
     private val accessWidenerFiles = ConcurrentHashMap<Path, String>()
+
+    fun cacheSourceMetadata(
+        project: Path,
+        properties: Map<String, String>,
+        parsedToml: NeoForgeToFabricProjectLayout.ParsedNeoForgeModsToml?,
+    ) {
+        val key = project.toAbsolutePath().normalize()
+        cachedSourceProperties.putIfAbsent(key, properties)
+        if (parsedToml != null) cachedSourceModsToml.putIfAbsent(key, parsedToml)
+    }
+
+    fun cachedProperties(project: Path): Map<String, String>? =
+        cachedSourceProperties[project.toAbsolutePath().normalize()]
+
+    fun cachedModsToml(project: Path): NeoForgeToFabricProjectLayout.ParsedNeoForgeModsToml? =
+        cachedSourceModsToml[project.toAbsolutePath().normalize()]
 
     fun markMigratedProject(project: Path) {
         migratedProjects.add(project.toAbsolutePath().normalize())
@@ -658,10 +758,46 @@ internal class NeoForgeToFabricSdkContext(
     fun clientEntrypoints(project: Path): Set<String> =
         clientEntrypoints[project.toAbsolutePath().normalize()].orEmpty()
 
+    fun addServerEntrypoint(project: Path, fqn: String) {
+        serverEntrypoints.computeIfAbsent(project.toAbsolutePath().normalize()) { linkedSetOf() }.add(fqn)
+    }
+
+    fun serverEntrypoints(project: Path): Set<String> =
+        serverEntrypoints[project.toAbsolutePath().normalize()].orEmpty()
+
+    fun addGameTestEntrypoint(project: Path, fqn: String) {
+        gametestEntrypoints.computeIfAbsent(project.toAbsolutePath().normalize()) { linkedSetOf() }.add(fqn)
+    }
+
+    fun gameTestEntrypoints(project: Path): Set<String> =
+        gametestEntrypoints[project.toAbsolutePath().normalize()].orEmpty()
+
     fun setAccessWidener(project: Path, fileName: String) {
         accessWidenerFiles[project.toAbsolutePath().normalize()] = fileName
     }
 
     fun accessWidener(project: Path): String? =
         accessWidenerFiles[project.toAbsolutePath().normalize()]
+}
+
+internal object Java21Parser {
+    private val localParser = ThreadLocal.withInitial {
+        com.github.javaparser.JavaParser(
+            ParserConfiguration()
+                .setCharacterEncoding(UTF_8)
+                .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+        )
+    }
+
+    fun parseStatement(code: String): com.github.javaparser.ast.stmt.Statement =
+        localParser.get().parseStatement(code).result
+            .orElseThrow { IllegalArgumentException("Failed to parse Java 21 statement: $code") }
+
+    fun parseExpression(code: String): com.github.javaparser.ast.expr.Expression =
+        localParser.get().parseExpression<com.github.javaparser.ast.expr.Expression>(code).result
+            .orElseThrow { IllegalArgumentException("Failed to parse Java 21 expression: $code") }
+
+    fun parseClassOrInterfaceType(code: String): com.github.javaparser.ast.type.ClassOrInterfaceType =
+        localParser.get().parseClassOrInterfaceType(code).result
+            .orElseThrow { IllegalArgumentException("Failed to parse Java 21 type: $code") }
 }
