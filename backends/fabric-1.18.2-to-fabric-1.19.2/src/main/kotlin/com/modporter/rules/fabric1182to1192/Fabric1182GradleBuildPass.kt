@@ -42,7 +42,9 @@ internal class Fabric1182GradleBuildPass(
         /** Maps Gradle property keys used by Fabric projects to fabric.mod.json mod IDs. */
         private val DEP_MOD_BY_PROP = mapOf(
             "fabric_version" to "fabric-api",
+            "fabric_api_version" to "fabric-api",
             "loader_version" to "fabricloader",
+            "fabric_loader_version" to "fabricloader",
             "modmenu_version" to "modmenu",
             "cloth_version" to "cloth-config",
             "jei_version" to "jei",
@@ -85,7 +87,7 @@ internal class Fabric1182GradleBuildPass(
                     "fabric.1182.loom-plugin",
                     root.resolve(if (info.isKotlinDsl) "build.gradle.kts" else "build.gradle"),
                     1,
-                    "Ambiguous mapping configuration: both Yarn and officialMojangMappings declared."
+                    "[AMBIGUOUS_TARGET] Ambiguous mapping configuration: both Yarn and officialMojangMappings declared."
                 )
             )
             return PassResult(name, changes, refusals = refusals, registeredRuleIds = registeredRuleIds)
@@ -96,7 +98,7 @@ internal class Fabric1182GradleBuildPass(
                     "fabric.1182.loom-plugin",
                     root.resolve(if (info.isKotlinDsl) "build.gradle.kts" else "build.gradle"),
                     1,
-                    "This Yarn Fabric backend does not accept official Mojang-mapped Fabric 1.18.2 projects."
+                    "[UNSUPPORTED_LOADER_API] This Yarn Fabric backend does not accept official Mojang-mapped Fabric 1.18.2 projects."
                 )
             )
             return PassResult(name, changes, refusals = refusals, registeredRuleIds = registeredRuleIds)
@@ -155,8 +157,9 @@ internal class Fabric1182GradleBuildPass(
                 val oldVal = m.groupValues[4]
 
                 val newVal: String? = when (key) {
-                    "minecraft_version" -> "1.19.2"
-                    "yarn_mappings" -> sdk.targetYarnVersion
+                    "minecraft_version", "mc_version" -> "1.19.2"
+                    "yarn_mappings", "yarn_version" -> sdk.targetYarnVersion
+                    "loom_version" -> TARGET_LOOM_VERSION
                     else -> {
                         val modId = DEP_MOD_BY_PROP[key]
                         if (modId != null) {
@@ -168,7 +171,7 @@ internal class Fabric1182GradleBuildPass(
                                                 "fabric.1182.gradle-properties",
                                                 propsFile,
                                                 i + 1,
-                                                "Missing target SDK JAR for property '$key' (mod id '$modId')."
+                                                "[MISSING_TARGET_SDK] Missing target SDK JAR for property '$key' (mod id '$modId')."
                                             )
                                         )
                                     }
@@ -294,7 +297,7 @@ internal class Fabric1182GradleBuildPass(
                                     "fabric.1182.dependency-coord",
                                     buildFile,
                                     1,
-                                    "Missing target SDK JAR for dependency coordinate '$oldPrefix$oldVer' (mod id '$modId')."
+                                    "[MISSING_TARGET_SDK] Missing target SDK JAR for dependency coordinate '$oldPrefix$oldVer' (mod id '$modId')."
                                 )
                             )
                         }

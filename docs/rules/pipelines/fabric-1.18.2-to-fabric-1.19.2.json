@@ -3,11 +3,15 @@
   "packs": [
     "fabric1182-fabric1192"
   ],
-  "tables": {},
+  "tables": {
+    "class-renames.tsv": "type-pairs"
+  },
   "directionSpecific": [
     "Fabric1182ProjectLayout.kt",
     "Fabric1182AstResolver.kt",
     "Fabric1182SdkContext.kt",
+    "Fabric1182Mappings.kt",
+    "Fabric1182RandomRewriter.kt",
     "Fabric1182GradleBuildPass.kt",
     "Fabric1182TypedApiPass.kt",
     "Fabric1182ResourceAndValidationPass.kt"

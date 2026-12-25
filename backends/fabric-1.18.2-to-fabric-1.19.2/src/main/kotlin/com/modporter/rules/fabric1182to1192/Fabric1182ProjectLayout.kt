@@ -91,8 +91,12 @@ internal object Fabric1182ProjectLayout {
 
     fun detectMappingMode(buildText: String?): MappingMode {
         if (buildText == null) return MappingMode.UNKNOWN
-        val hasYarn = Regex("""\bmappings\s*\(?\s*['"]net\.fabricmc:yarn:""").containsMatchIn(buildText)
-        val hasOfficial = Regex("""\bmappings\s*\(?\s*loom\.officialMojangMappings\s*\(\s*\)""").containsMatchIn(buildText)
+        val stripped = buildText
+            .replace(Regex("""/\*.*?\*/""", RegexOption.DOT_MATCHES_ALL), "")
+            .replace(Regex("""//[^\r\n]*"""), "")
+        val hasYarn = Regex("""\bmappings\s*\(?\s*['"]net\.fabricmc:yarn:""").containsMatchIn(stripped) ||
+            Regex("""\byarn\s*\(\s*['"]""").containsMatchIn(stripped)
+        val hasOfficial = Regex("""\bofficialMojangMappings\s*\(\s*\)""").containsMatchIn(stripped)
         return when {
             hasYarn && hasOfficial -> MappingMode.AMBIGUOUS
             hasYarn -> MappingMode.YARN

@@ -75,26 +75,152 @@ internal class Fabric1182SdkContext(val sdkPair: SdkPair? = null) {
             }
         }
 
+        data class MethodSig(
+            val owner: String,
+            val name: String,
+            val descriptor: String,
+            val paramTypes: List<String>,
+            val returnType: String,
+            val isStatic: Boolean,
+        )
+
+        private val superCache = hashMapOf<String, Set<String>>()
+
         fun hasClass(fqn: String): Boolean =
             fqn in loadedClassNames || runCatching { pool.getOrNull(fqn) != null }.getOrDefault(false)
 
-        fun getClass(fqn: String): CtClass? = runCatching { pool.getOrNull(fqn) }.getOrNull()
+        fun getClass(fqn: String): CtClass? {
+            val direct = runCatching { pool.getOrNull(fqn) }.getOrNull()
+            if (direct != null) return direct
+            // Also try inner-class $ normalization for nested Yarn names
+            val parts = fqn.split('.')
+            for (splitIdx in parts.size - 1 downTo 1) {
+                val cand = parts.take(splitIdx).joinToString(".") + "$" + parts.drop(splitIdx).joinToString("$")
+                val found = runCatching { pool.getOrNull(cand) }.getOrNull()
+                if (found != null) return found
+            }
+            return null
+        }
+
+        fun collectSuperTypes(fqn: String): Set<String> {
+            superCache[fqn]?.let { return it }
+            val visited = linkedSetOf<String>()
+            val queue = ArrayDeque<String>()
+            val start = getClass(fqn) ?: return emptySet()
+            queue.addLast(start.name)
+            while (queue.isNotEmpty()) {
+                val curName = queue.removeFirst()
+                if (!visited.add(curName)) continue
+                val ct = runCatching { pool.getOrNull(curName) }.getOrNull() ?: continue
+                runCatching { ct.classFile2.superclass }.getOrNull()?.let { sup ->
+                    if (sup.isNotBlank() && sup != "java.lang.Object") queue.addLast(sup)
+                }
+                runCatching { ct.classFile2.interfaces }.getOrNull()?.forEach { iface ->
+                    if (iface.isNotBlank()) queue.addLast(iface)
+                }
+            }
+            superCache[fqn] = visited
+            return visited
+        }
+
+        fun isSubtype(subFqn: String, superFqn: String): Boolean {
+            if (subFqn == superFqn) return true
+            val normalizedSuper = getClass(superFqn)?.name ?: superFqn
+            return normalizedSuper in collectSuperTypes(subFqn)
+        }
 
         fun findMethods(ownerFqn: String, methodName: String): List<String> {
             val ct = getClass(ownerFqn) ?: return emptyList()
             return ct.declaredMethods.filter { it.name == methodName }.map { it.signature }.sorted()
         }
 
-        fun hasMethod(ownerFqn: String, methodName: String, descriptor: String? = null): Boolean {
-            val ct = getClass(ownerFqn) ?: return false
-            return ct.declaredMethods.any { m ->
-                m.name == methodName && (descriptor == null || m.signature == descriptor)
+        fun findMethodsByArity(ownerFqn: String, methodName: String, arity: Int): List<MethodSig> {
+            val out = mutableListOf<MethodSig>()
+            for (owner in collectSuperTypes(ownerFqn)) {
+                val ct = runCatching { pool.getOrNull(owner) }.getOrNull() ?: continue
+                for (m in ct.declaredMethods) {
+                    if (m.name != methodName) continue
+                    val parsed = parseMethodDescriptor(m.signature) ?: continue
+                    if (parsed.first.size == arity) {
+                        out.add(
+                            MethodSig(
+                                owner = owner,
+                                name = m.name,
+                                descriptor = m.signature,
+                                paramTypes = parsed.first,
+                                returnType = parsed.second,
+                                isStatic = javassist.Modifier.isStatic(m.modifiers),
+                            )
+                        )
+                    }
+                }
             }
+            return out
         }
 
-        fun hasField(ownerFqn: String, fieldName: String): Boolean {
-            val ct = getClass(ownerFqn) ?: return false
-            return runCatching { ct.getDeclaredField(fieldName) != null }.getOrDefault(false)
+        fun findConstructorsByArity(ownerFqn: String, arity: Int): List<MethodSig> {
+            val ct = getClass(ownerFqn) ?: return emptyList()
+            val out = mutableListOf<MethodSig>()
+            for (c in ct.declaredConstructors) {
+                val parsed = parseMethodDescriptor(c.signature) ?: continue
+                if (parsed.first.size == arity) {
+                    out.add(
+                        MethodSig(
+                            owner = ct.name,
+                            name = "<init>",
+                            descriptor = c.signature,
+                            paramTypes = parsed.first,
+                            returnType = "V",
+                            isStatic = false,
+                        )
+                    )
+                }
+            }
+            return out
+        }
+
+        fun findFieldDescriptor(ownerFqn: String, fieldName: String): String? {
+            for (owner in collectSuperTypes(ownerFqn)) {
+                val ct = runCatching { pool.getOrNull(owner) }.getOrNull() ?: continue
+                val f = runCatching { ct.getDeclaredField(fieldName) }.getOrNull()
+                if (f != null) return f.signature
+            }
+            return null
+        }
+
+        fun hasMethod(ownerFqn: String, methodName: String, descriptor: String? = null): Boolean {
+            for (owner in collectSuperTypes(ownerFqn)) {
+                val ct = runCatching { pool.getOrNull(owner) }.getOrNull() ?: continue
+                if (ct.declaredMethods.any { m -> m.name == methodName && (descriptor == null || m.signature == descriptor) }) {
+                    return true
+                }
+            }
+            return false
+        }
+
+        fun hasField(ownerFqn: String, fieldName: String): Boolean =
+            findFieldDescriptor(ownerFqn, fieldName) != null
+
+        fun parseMethodDescriptor(desc: String): Pair<List<String>, String>? {
+            if (!desc.startsWith("(")) return null
+            val close = desc.indexOf(')')
+            if (close < 0) return null
+            val params = mutableListOf<String>()
+            var i = 1
+            while (i < close) {
+                val start = i
+                while (i < close && desc[i] == '[') i++
+                if (i >= close) return null
+                if (desc[i] == 'L') {
+                    val semi = desc.indexOf(';', i)
+                    if (semi < 0 || semi > close) return null
+                    i = semi + 1
+                } else {
+                    i++
+                }
+                params.add(desc.substring(start, i))
+            }
+            return params to desc.substring(close + 1)
         }
     }
 

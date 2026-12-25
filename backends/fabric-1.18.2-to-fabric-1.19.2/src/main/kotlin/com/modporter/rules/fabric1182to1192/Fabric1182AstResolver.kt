@@ -277,9 +277,9 @@ internal class Fabric1182AstResolver(
         }
     }
 
-    fun resolveExprType(expr: Expression): String? {
+    fun resolveExprType(expr: Expression, sdkIndex: Fabric1182SdkContext.BytecodeIndex? = null): String? {
         when (expr) {
-            is EnclosedExpr -> return resolveExprType(expr.inner)
+            is EnclosedExpr -> return resolveExprType(expr.inner, sdkIndex)
             is CastExpr -> return resolveTypeFqn(expr.type)
             is ObjectCreationExpr -> return resolveTypeFqn(expr.type)
             is ThisExpr -> {
@@ -292,7 +292,40 @@ internal class Fabric1182AstResolver(
             }
             is NameExpr -> {
                 findDeclaredVariableType(expr, expr.nameAsString)?.let { return it }
+                // Also inspect inherited fields on enclosing Minecraft/project class
+                val enc = findEnclosingType(expr)
+                if (enc is ClassOrInterfaceDeclaration && sdkIndex != null) {
+                    for (sup in collectHierarchyFqns(enc, sdkIndex)) {
+                        val fDesc = sdkIndex.findFieldDescriptor(sup, expr.nameAsString) ?: continue
+                        descriptorToFqn(fDesc)?.let { return it }
+                    }
+                }
                 return resolveUnqualifiedType(expr.nameAsString, expr)
+            }
+            is FieldAccessExpr -> {
+                val scopeType = resolveExprType(expr.scope, sdkIndex)
+                if (scopeType != null) {
+                    if (sdkIndex != null) {
+                        val fDesc = sdkIndex.findFieldDescriptor(scopeType, expr.nameAsString)
+                        if (fDesc != null) descriptorToFqn(fDesc)?.let { return it }
+                    }
+                    KNOWN_FIELD_TYPES[scopeType to expr.nameAsString]?.let { return it }
+                }
+            }
+            is MethodCallExpr -> {
+                val scopeType = expr.scope.orElse(null)?.let { resolveExprType(it, sdkIndex) }
+                    ?: findEnclosingType(expr)?.let { typeDeclFqn(it) }
+                if (scopeType != null) {
+                    if (sdkIndex != null) {
+                        val sigs = sdkIndex.findMethodsByArity(scopeType, expr.nameAsString, expr.arguments.size)
+                        val retFqns = sigs.mapNotNull { descriptorToFqn(it.returnType) }.distinct()
+                        if (retFqns.size == 1) return retFqns.single()
+                    }
+                    // Also check well-known MC getters when running without SDK lock (unit tests)
+                    for (candOwner in expandKnownParents(scopeType, sdkIndex)) {
+                        KNOWN_METHOD_RETURN_TYPES[Triple(candOwner, expr.nameAsString, expr.arguments.size)]?.let { return it }
+                    }
+                }
             }
         }
         if (symbolSolverActive) {
@@ -302,6 +335,130 @@ internal class Fabric1182AstResolver(
             }
         }
         return null
+    }
+
+    fun collectHierarchyFqns(cls: ClassOrInterfaceDeclaration, sdkIndex: Fabric1182SdkContext.BytecodeIndex?): Set<String> {
+        val visited = linkedSetOf<String>()
+        val queue = ArrayDeque<String>()
+        fun enqueueType(t: ClassOrInterfaceType) {
+            resolveTypeFqn(t)?.replace('$', '.')?.let { queue.addLast(it) }
+        }
+        cls.extendedTypes.forEach(::enqueueType)
+        cls.implementedTypes.forEach(::enqueueType)
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            if (!visited.add(cur)) continue
+            sdkIndex?.collectSuperTypes(cur)?.forEach { s ->
+                val dot = s.replace('$', '.')
+                if (dot !in visited) visited.add(dot)
+            }
+            KNOWN_SUPER_TYPES[cur]?.forEach { sup ->
+                if (sup !in visited) queue.addLast(sup)
+            }
+            val projDecl = allTypes[cur] as? ClassOrInterfaceDeclaration
+            if (projDecl != null) {
+                val projCu = projDecl.findCompilationUnit().orElse(null)
+                if (projCu != null) {
+                    val subResolver = Fabric1182AstResolver(projCu, allTypes, knownTypeFqns, typeSolver, symbolSolverActive)
+                    projDecl.extendedTypes.forEach { ext ->
+                        subResolver.resolveTypeFqn(ext)?.replace('$', '.')?.let { if (it !in visited) queue.addLast(it) }
+                    }
+                    projDecl.implementedTypes.forEach { imp ->
+                        subResolver.resolveTypeFqn(imp)?.replace('$', '.')?.let { if (it !in visited) queue.addLast(it) }
+                    }
+                }
+            }
+        }
+        return visited
+    }
+
+    fun isSubtypeOf(typeFqn: String?, expectedSuperFqn: String, sdkIndex: Fabric1182SdkContext.BytecodeIndex?): Boolean {
+        if (typeFqn == null) return false
+        val clean = typeFqn.replace('$', '.')
+        if (clean == expectedSuperFqn) return true
+        if (sdkIndex != null && sdkIndex.isSubtype(clean, expectedSuperFqn)) return true
+        if (expectedSuperFqn in expandKnownParents(clean, sdkIndex)) return true
+        val projDecl = allTypes[clean] as? ClassOrInterfaceDeclaration
+        if (projDecl != null) {
+            val projCu = projDecl.findCompilationUnit().orElse(null)
+            if (projCu != null) {
+                val subResolver = Fabric1182AstResolver(projCu, allTypes, knownTypeFqns, typeSolver, symbolSolverActive)
+                val parents = subResolver.collectHierarchyFqns(projDecl, sdkIndex)
+                if (expectedSuperFqn in parents) return true
+            }
+        }
+        return false
+    }
+
+    private fun expandKnownParents(fqn: String, sdkIndex: Fabric1182SdkContext.BytecodeIndex?): Set<String> {
+        val out = linkedSetOf(fqn)
+        val queue = ArrayDeque<String>()
+        queue.addLast(fqn)
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            sdkIndex?.collectSuperTypes(cur)?.forEach { s ->
+                val d = s.replace('$', '.')
+                if (out.add(d)) queue.addLast(d)
+            }
+            KNOWN_SUPER_TYPES[cur]?.forEach { sup ->
+                if (out.add(sup)) queue.addLast(sup)
+            }
+        }
+        return out
+    }
+
+    fun isPureExpression(expr: Expression): Boolean =
+        when (expr) {
+            is NameExpr,
+            is com.github.javaparser.ast.expr.LiteralExpr,
+            is ThisExpr,
+            is SuperExpr -> true
+            is EnclosedExpr -> isPureExpression(expr.inner)
+            is CastExpr -> isPureExpression(expr.expression)
+            is FieldAccessExpr -> isPureExpression(expr.scope)
+            else -> false
+        }
+
+    fun isSimpleNameInVariableScope(anchor: Node, name: String): Boolean =
+        findDeclaredVariableType(anchor, name) != null
+
+    fun isVariableShadowedBetween(outerScope: Node, innerAnchor: Node, varName: String): Boolean {
+        var cur: Node? = innerAnchor
+        while (cur != null && cur !== outerScope) {
+            when (cur) {
+                is BlockStmt -> {
+                    val child = findChildContaining(cur, innerAnchor)
+                    for (stmt in cur.statements) {
+                        if (child != null && stmt === child) break
+                        if (stmt.isExpressionStmt) {
+                            val expr = stmt.asExpressionStmt().expression
+                            if (expr is VariableDeclarationExpr && expr.variables.any { it.nameAsString == varName }) {
+                                return true
+                            }
+                        }
+                    }
+                }
+                is ForEachStmt -> if (cur.variableDeclarator.nameAsString == varName) return true
+                is ForStmt -> {
+                    for (init in cur.initialization) {
+                        if (init is VariableDeclarationExpr && init.variables.any { it.nameAsString == varName }) {
+                            return true
+                        }
+                    }
+                }
+                is TryStmt -> {
+                    for (res in cur.resources) {
+                        if (res is VariableDeclarationExpr && res.variables.any { it.nameAsString == varName }) {
+                            return true
+                        }
+                    }
+                }
+                is CallableDeclaration<*> -> if (cur.parameters.any { it.nameAsString == varName }) return true
+                is LambdaExpr -> if (cur.parameters.any { it.nameAsString == varName }) return true
+            }
+            cur = cur.parentNode.orElse(null)
+        }
+        return false
     }
 
     private fun findEnclosingType(node: Node): TypeDeclaration<*>? {
@@ -493,23 +650,134 @@ internal class Fabric1182AstResolver(
             "RuntimeException", "IllegalStateException", "IllegalArgumentException", "Error",
         )
 
-        val DEFAULT_KNOWN_TYPES: Set<String> = setOf(
-            "net.minecraft.util.Identifier",
-            "net.minecraft.text.Text",
-            "net.minecraft.text.MutableText",
-            "net.minecraft.text.LiteralText",
-            "net.minecraft.text.TranslatableText",
-            "net.minecraft.text.KeybindText",
-            "net.minecraft.text.SelectorText",
-            "net.minecraft.text.ScoreText",
-            "net.minecraft.text.BaseText",
-            "net.minecraft.text.NbtText",
-            "net.minecraft.text.NbtText.EntityNbtText",
-            "net.minecraft.text.NbtText.BlockNbtText",
-            "net.minecraft.text.NbtText.StorageNbtText",
-            "net.minecraft.util.math.random.Random",
-            "java.util.Random",
+        val DEFAULT_KNOWN_TYPES: Set<String> = buildSet {
+            addAll(
+                listOf(
+                    "net.minecraft.util.Identifier",
+                    "net.minecraft.text.Text",
+                    "net.minecraft.text.MutableText",
+                    "net.minecraft.text.LiteralText",
+                    "net.minecraft.text.TranslatableText",
+                    "net.minecraft.text.KeybindText",
+                    "net.minecraft.text.SelectorText",
+                    "net.minecraft.text.ScoreText",
+                    "net.minecraft.text.BaseText",
+                    "net.minecraft.text.NbtText",
+                    "net.minecraft.text.NbtText.EntityNbtText",
+                    "net.minecraft.text.NbtText.BlockNbtText",
+                    "net.minecraft.text.NbtText.StorageNbtText",
+                    "net.minecraft.text.BlockNbtDataSource",
+                    "net.minecraft.text.EntityNbtDataSource",
+                    "net.minecraft.text.StorageNbtDataSource",
+                    "net.minecraft.util.math.random.Random",
+                    "java.util.Random",
+                    "net.minecraft.world.dimension.DimensionType",
+                    "net.minecraft.world.World",
+                    "net.minecraft.server.world.ServerWorld",
+                    "net.minecraft.client.world.ClientWorld",
+                    "net.minecraft.entity.Entity",
+                    "net.minecraft.entity.LivingEntity",
+                    "net.minecraft.entity.player.PlayerEntity",
+                    "net.minecraft.server.network.ServerPlayerEntity",
+                    "net.minecraft.client.network.AbstractClientPlayerEntity",
+                    "net.minecraft.client.network.ClientPlayerEntity",
+                    "net.minecraft.network.MessageType",
+                    "net.minecraft.client.gui.hud.ChatHud",
+                    "net.minecraft.client.MinecraftClient",
+                    "net.minecraft.resource.ResourceManager",
+                    "net.minecraft.resource.ResourceFactory",
+                    "net.minecraft.resource.Resource",
+                    "net.minecraft.block.AbstractBlock",
+                    "net.minecraft.block.Block",
+                    "net.minecraft.screen.ScreenHandler",
+                    "net.minecraft.server.command.CommandManager",
+                    "net.minecraft.tag.TagKey",
+                    "net.minecraft.tag.Tag",
+                    "net.minecraft.world.biome.Biome",
+                    "net.minecraft.world.biome.Biome.Category",
+                    "net.minecraft.world.gen.feature.StructureFeature",
+                    "net.minecraft.world.gen.feature.ConfiguredStructureFeature",
+                    "net.minecraft.client.option.Option",
+                    "net.minecraft.client.option.DoubleOption",
+                    "net.minecraft.client.option.CyclingOption",
+                    "net.minecraft.client.option.LogarithmicOption",
+                    "net.minecraft.client.option.FullscreenOption",
+                    "net.minecraft.network.packet.s2c.play.MobSpawnS2CPacket",
+                    "net.minecraft.network.packet.s2c.play.PaintingSpawnS2CPacket",
+                    "net.minecraft.network.packet.s2c.play.VibrationS2CPacket",
+                    "net.fabricmc.fabric.api.command.v1.CommandRegistrationCallback",
+                    "net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback",
+                    "net.fabricmc.fabric.api.client.rendereregistry.v1.EntityRendererRegistry",
+                    "net.fabricmc.fabric.api.client.rendereregistry.v1.BlockEntityRendererRegistry",
+                    "net.fabricmc.fabric.api.client.rendering.v1.EntityRendererRegistry",
+                    "net.fabricmc.fabric.api.client.rendering.v1.BlockEntityRendererRegistry",
+                    "net.fabricmc.fabric.api.biome.v1.BiomeSelectors",
+                    "net.fabricmc.fabric.api.transfer.v1.storage.Storage",
+                    "net.fabricmc.fabric.api.transfer.v1.storage.StorageUtil",
+                    "net.fabricmc.fabric.api.loot.v1.event.LootTableLoadingCallback",
+                    "net.fabricmc.fabric.api.network.ClientSidePacketRegistry",
+                    "net.fabricmc.fabric.api.network.ServerSidePacketRegistry",
+                    "net.fabricmc.fabric.api.network.PacketConsumer",
+                    "net.fabricmc.fabric.api.network.PacketContext",
+                    "net.fabricmc.fabric.api.network.PacketRegistry",
+                    "net.fabricmc.fabric.api.container.ContainerProviderRegistry",
+                    "net.fabricmc.fabric.api.container.ContainerFactory",
+                    "net.fabricmc.fabric.api.client.screen.ScreenProviderRegistry",
+                    "net.fabricmc.fabric.api.client.screen.ContainerScreenFactory",
+                    "net.fabricmc.fabric.api.registry.CommandRegistry",
+                    "net.fabricmc.fabric.api.server.PlayerStream",
+                )
+            )
+            addAll(Fabric1182Mappings.classRenames.keys)
+            addAll(Fabric1182Mappings.classRenames.values)
+        }
+
+        val KNOWN_SUPER_TYPES: Map<String, List<String>> = mapOf(
+            "net.minecraft.server.world.ServerWorld" to listOf("net.minecraft.world.World"),
+            "net.minecraft.client.world.ClientWorld" to listOf("net.minecraft.world.World"),
+            "net.minecraft.entity.LivingEntity" to listOf("net.minecraft.entity.Entity"),
+            "net.minecraft.entity.player.PlayerEntity" to listOf("net.minecraft.entity.LivingEntity"),
+            "net.minecraft.server.network.ServerPlayerEntity" to listOf("net.minecraft.entity.player.PlayerEntity"),
+            "net.minecraft.client.network.AbstractClientPlayerEntity" to listOf("net.minecraft.entity.player.PlayerEntity"),
+            "net.minecraft.client.network.ClientPlayerEntity" to listOf("net.minecraft.client.network.AbstractClientPlayerEntity"),
+            "net.minecraft.block.Block" to listOf("net.minecraft.block.AbstractBlock"),
+            "net.minecraft.resource.ResourceManager" to listOf("net.minecraft.resource.ResourceFactory"),
+            "net.minecraft.text.MutableText" to listOf("net.minecraft.text.Text"),
+            "net.minecraft.text.BaseText" to listOf("net.minecraft.text.MutableText"),
+            "net.minecraft.text.LiteralText" to listOf("net.minecraft.text.BaseText"),
+            "net.minecraft.text.TranslatableText" to listOf("net.minecraft.text.BaseText"),
+            "net.minecraft.text.KeybindText" to listOf("net.minecraft.text.BaseText"),
+            "net.minecraft.text.SelectorText" to listOf("net.minecraft.text.BaseText"),
+            "net.minecraft.text.ScoreText" to listOf("net.minecraft.text.BaseText"),
         )
+
+        val KNOWN_METHOD_RETURN_TYPES: Map<Triple<String, String, Int>, String> = mapOf(
+            Triple("net.minecraft.world.World", "getDimension", 0) to "net.minecraft.world.dimension.DimensionType",
+            Triple("net.minecraft.world.World", "getRandom", 0) to "java.util.Random",
+            Triple("net.minecraft.entity.Entity", "getRandom", 0) to "java.util.Random",
+            Triple("net.minecraft.client.MinecraftClient", "getResourceManager", 0) to "net.minecraft.resource.ResourceManager",
+        )
+
+        val KNOWN_FIELD_TYPES: Map<Pair<String, String>, String> = mapOf(
+            ("net.minecraft.world.World" to "random") to "java.util.Random",
+            ("net.minecraft.entity.Entity" to "random") to "java.util.Random",
+            ("net.minecraft.util.math.MathHelper" to "RANDOM") to "java.util.Random",
+        )
+
+        fun descriptorToFqn(desc: String): String? =
+            when {
+                desc.startsWith("L") && desc.endsWith(";") -> desc.substring(1, desc.length - 1).replace('/', '.').replace('$', '.')
+                desc == "Z" -> "boolean"
+                desc == "B" -> "byte"
+                desc == "S" -> "short"
+                desc == "C" -> "char"
+                desc == "I" -> "int"
+                desc == "J" -> "long"
+                desc == "F" -> "float"
+                desc == "D" -> "double"
+                desc == "V" -> "void"
+                else -> null
+            }
 
         fun stripGenerics(raw: String): String {
             val sb = StringBuilder(raw.length)

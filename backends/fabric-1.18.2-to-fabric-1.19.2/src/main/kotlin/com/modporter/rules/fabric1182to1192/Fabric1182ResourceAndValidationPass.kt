@@ -15,8 +15,11 @@ import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.io.path.isRegularFile
@@ -38,19 +41,30 @@ internal class Fabric1182ResourceAndValidationPass(
         "fabric.1182.fabric-mod-json",
         "fabric.1182.mixin-compat-level",
         "fabric.1182.pack-mcmeta",
+        "fabric.1182.worldgen-layout",
         "fabric.1182.validate-no-deleted-imports",
     )
 
     private val prettyJson = Json { prettyPrint = true; prettyPrintIndent = "  " }
 
-    private val deleted1182Types = setOf(
-        "net.minecraft.text.LiteralText",
-        "net.minecraft.text.TranslatableText",
-        "net.minecraft.text.KeybindText",
-        "net.minecraft.text.SelectorText",
-        "net.minecraft.text.ScoreText",
-        "net.minecraft.text.BaseText",
-    )
+    private val deleted1182Types: Set<String> by lazy {
+        setOf(
+            "net.minecraft.text.LiteralText",
+            "net.minecraft.text.TranslatableText",
+            "net.minecraft.text.KeybindText",
+            "net.minecraft.text.SelectorText",
+            "net.minecraft.text.ScoreText",
+            "net.minecraft.text.BaseText",
+            "net.fabricmc.fabric.api.command.v1.CommandRegistrationCallback",
+        ) + Fabric1182Mappings.classRenames.keys
+    }
+
+    private fun isPinned118Range(range: String): Boolean {
+        val r = range.trim()
+        if (r in setOf("1.18.2", "=1.18.2", "1.18.x", "~1.18.2", "~1.18", "~1.18.x", "1.18.*")) return true
+        if (r.contains("1.18") && (r.contains("<1.19") || r.contains("<=1.18"))) return true
+        return false
+    }
 
     override fun isApplicable(projectDir: Path): Boolean = Fabric1182ProjectLayout.isFabricProject(projectDir)
 
@@ -80,8 +94,11 @@ internal class Fabric1182ResourceAndValidationPass(
                 var changed = false
                 val depsMap = (obj["depends"] as? JsonObject)?.toMutableMap()
                 if (depsMap != null) {
-                    val mcRange = depsMap["minecraft"]?.jsonPrimitive?.content
-                    if (mcRange != null && (mcRange == "1.18.2" || mcRange == "1.18.x" || mcRange == "~1.18.2" || mcRange == "~1.18")) {
+                    val mcEl = depsMap["minecraft"]
+                    if (mcEl is JsonPrimitive && mcEl.isString && isPinned118Range(mcEl.content)) {
+                        depsMap["minecraft"] = JsonPrimitive("~1.19")
+                        changed = true
+                    } else if (mcEl is JsonArray && mcEl.isNotEmpty() && mcEl.all { it is JsonPrimitive && it.isString && isPinned118Range(it.content) }) {
                         depsMap["minecraft"] = JsonPrimitive("~1.19")
                         changed = true
                     }
@@ -187,6 +204,86 @@ internal class Fabric1182ResourceAndValidationPass(
                 )
                 accepted.add("fabric.1182.pack-mcmeta")
                 if (write) metadata.writeText(rendered)
+            }
+        }
+
+        // 3b. Relocate 1.18.2 configured_structure_feature datapack paths to 1.19.2 structure paths
+        for (resRoot in info.resourceRoots) {
+            val dataDir = resRoot.resolve("data")
+            if (!Files.isDirectory(dataDir)) continue
+            val jsonFiles = Files.walk(dataDir).use { stream ->
+                stream.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".json") }.sorted().toList()
+            }
+            for (file in jsonFiles) {
+                val rel = resRoot.relativize(file).toString().replace('\\', '/')
+                if ("/tags/worldgen/configured_structure_feature/" in rel) {
+                    val targetRel = rel.replace("/tags/worldgen/configured_structure_feature/", "/tags/worldgen/structure/")
+                    val targetFile = resRoot.resolve(targetRel)
+                    if (Files.exists(targetFile)) continue
+                    val content = file.readText()
+                    if (write) {
+                        Files.createDirectories(targetFile.parent)
+                        targetFile.writeText(content)
+                        Files.deleteIfExists(file)
+                    }
+                    changes.add(
+                        Change(
+                            targetFile,
+                            1,
+                            "Relocate configured_structure_feature tag to 1.19.2 tags/worldgen/structure",
+                            rel,
+                            targetRel,
+                            Confidence.HIGH,
+                            "fabric.1182.worldgen-layout",
+                        )
+                    )
+                    accepted.add("fabric.1182.worldgen-layout")
+                } else if ("/worldgen/configured_structure_feature/" in rel) {
+                    val targetRel = rel.replace("/worldgen/configured_structure_feature/", "/worldgen/structure/")
+                    val targetFile = resRoot.resolve(targetRel)
+                    if (Files.exists(targetFile)) continue
+                    val parsed = runCatching { Json.parseToJsonElement(file.readText()) as? JsonObject }.getOrNull() ?: continue
+                    val entries = LinkedHashMap<String, JsonElement>()
+                    for ((k, v) in parsed) {
+                        when (k) {
+                            "config" -> if (v is JsonObject) {
+                                for ((ck, cv) in v) entries[ck] = cv
+                            }
+                            "adapt_noise" -> {
+                                val adapt = (v as? JsonPrimitive)?.content == "true"
+                                entries["terrain_adaptation"] = JsonPrimitive(if (adapt) "beard_thin" else "none")
+                            }
+                            else -> entries[k] = v
+                        }
+                    }
+                    entries.putIfAbsent("step", JsonPrimitive("surface_structures"))
+                    entries.putIfAbsent("terrain_adaptation", JsonPrimitive("none"))
+                    entries.putIfAbsent("spawn_overrides", buildJsonObject {})
+                    if (entries.containsKey("start_pool")) {
+                        entries.putIfAbsent("start_height", buildJsonObject { put("absolute", JsonPrimitive(0)) })
+                        entries.putIfAbsent("project_start_to_heightmap", JsonPrimitive("WORLD_SURFACE_WG"))
+                        entries.putIfAbsent("max_distance_from_center", JsonPrimitive(80))
+                        entries.putIfAbsent("use_expansion_hack", JsonPrimitive(false))
+                    }
+                    val rendered = prettyJson.encodeToString(JsonObject.serializer(), JsonObject(entries)) + "\n"
+                    if (write) {
+                        Files.createDirectories(targetFile.parent)
+                        targetFile.writeText(rendered)
+                        Files.deleteIfExists(file)
+                    }
+                    changes.add(
+                        Change(
+                            targetFile,
+                            1,
+                            "Relocate and flatten 1.18.2 configured_structure_feature JSON to 1.19.2 worldgen/structure",
+                            rel,
+                            targetRel,
+                            Confidence.HIGH,
+                            "fabric.1182.worldgen-layout",
+                        )
+                    )
+                    accepted.add("fabric.1182.worldgen-layout")
+                }
             }
         }
 
