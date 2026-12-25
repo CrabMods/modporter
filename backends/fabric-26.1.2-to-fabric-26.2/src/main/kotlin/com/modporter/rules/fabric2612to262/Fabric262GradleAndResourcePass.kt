@@ -81,6 +81,9 @@ internal class Fabric262GradleAndResourcePass(
             "cloth_config_version" to "cloth-config",
             "jei_version" to "jei",
             "rei_version" to "roughlyenoughitems",
+            "placeholder_api_version" to "placeholder-api",
+            "player_data_api_version" to "player-data-api",
+            "predicate_api_version" to "predicate-api",
         )
 
         private val DEP_MOD_BY_COORD = listOf(
@@ -91,6 +94,9 @@ internal class Fabric262GradleAndResourcePass(
             "com.terraformersmc:modmenu:" to ("modmenu" to "com.terraformersmc:modmenu"),
             "me.shedaniel.cloth:cloth-config-fabric:" to ("cloth-config" to "me.shedaniel.cloth:cloth-config-fabric"),
             "me.shedaniel:RoughlyEnoughItems-fabric:" to ("roughlyenoughitems" to "me.shedaniel:RoughlyEnoughItems-fabric"),
+            "eu.pb4:placeholder-api:" to ("placeholder-api" to "eu.pb4:placeholder-api"),
+            "eu.pb4:player-data-api:" to ("player-data-api" to "eu.pb4:player-data-api"),
+            "eu.pb4:predicate-api:" to ("predicate-api" to "eu.pb4:predicate-api"),
         )
     }
 
@@ -189,7 +195,8 @@ internal class Fabric262GradleAndResourcePass(
                     "minecraft_version" -> if (oldVal == SOURCE_MC_VERSION || oldVal == "26.1" || oldVal == "26.1.1") {
                         TARGET_MC_VERSION
                     } else null
-                    "loom_version" -> if (oldVal != TARGET_LOOM_VERSION) TARGET_LOOM_VERSION else null
+                    "loom_version", "fabric_loom_version" -> if (oldVal != TARGET_LOOM_VERSION) TARGET_LOOM_VERSION else null
+                    "minecraft_dependency" -> migrateMinecraftRange(oldVal)
                     "supported_minecraft_versions", "minecraft_range" -> null
                     else -> {
                         val modId = dynamicDepModByProp[key]

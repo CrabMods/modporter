@@ -34,6 +34,7 @@ import com.github.javaparser.ast.stmt.ForStmt
 import com.github.javaparser.ast.stmt.LocalClassDeclarationStmt
 import com.github.javaparser.ast.stmt.SwitchEntry
 import com.github.javaparser.ast.stmt.TryStmt
+import com.github.javaparser.ast.type.ArrayType
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.Type
 import com.github.javaparser.resolution.TypeSolver
@@ -467,6 +468,10 @@ internal class Fabric262AstResolver(
     fun resolveTypeFqn(type: Type): String? {
         if (type.isPrimitiveType) return type.asString()
         if (type.isVoidType) return "void"
+        if (type is ArrayType) {
+            val elem = resolveTypeFqn(type.componentType) ?: return null
+            return "$elem[]"
+        }
         if (type !is ClassOrInterfaceType) return null
         val scope = type.scope.orElse(null)
         if (scope == null) {
@@ -744,6 +749,22 @@ internal class Fabric262AstResolver(
                     else resolveAcrossProject(td, v.type.asString())
                 }
             }
+            KNOWN_ENUM_CONSTANTS[cur]?.let { consts ->
+                if (fieldName in consts) return cur
+            }
+            for (solver in listOfNotNull(sourceSolver, targetSolver)) {
+                val solved = runCatching { solver.tryToSolveType(cur) }.getOrNull() ?: continue
+                if (solved.isSolved) {
+                    val decl = solved.correspondingDeclaration
+                    if (decl.isEnum && decl.asEnum().enumConstants.any { it.name == fieldName }) {
+                        return cur
+                    }
+                    val field = runCatching { decl.getField(fieldName) }.getOrNull()
+                    if (field != null) {
+                        return runCatching { stripGenerics(field.type.describe()) }.getOrNull()
+                    }
+                }
+            }
             hierarchyParents[cur]?.forEach { queue.add(it) }
         }
         return null
@@ -808,7 +829,13 @@ internal class Fabric262AstResolver(
                 }
                 is ForEachStmt -> {
                     val v = cur.variableDeclarator
-                    if (v.nameAsString == varName) return resolveVarDeclType(v)
+                    if (v.nameAsString == varName) {
+                        return if (v.type.isVarType) {
+                            resolveForEachElementType(cur.iterable)
+                        } else {
+                            resolveTypeFqn(v.type)
+                        }
+                    }
                 }
                 is ForStmt -> {
                     for (init in cur.initialization) {
@@ -847,6 +874,14 @@ internal class Fabric262AstResolver(
                     val p: Parameter? = cur.parameters.firstOrNull { it.nameAsString == varName }
                     if (p != null) {
                         if (!p.type.isUnknownType) return resolveTypeFqn(p.type)
+                        val pIdx = cur.parameters.indexOf(p)
+                        resolveEventLambdaParamType(cur, pIdx)?.let { return it }
+                        if (sourceSolver != null || targetSolver != null) {
+                            runCatching { p.resolve().type.describe() }.getOrNull()?.let { desc ->
+                                val clean = stripGenerics(desc)
+                                if (clean.contains('.') || clean in PRIMITIVES) return clean
+                            }
+                        }
                         return null
                     }
                 }
@@ -872,6 +907,116 @@ internal class Fabric262AstResolver(
         return resolveTypeFqn(v.type)
     }
 
+    /**
+     * Resolves an untyped lambda parameter passed to any Fabric `Event<Callback>.register(...)`
+     * call by inspecting the `Event<T>` field's generic callback type and its single abstract
+     * method (SAM) directly in the paired SDK symbol solver.
+     */
+    private fun resolveEventLambdaParamType(lambda: LambdaExpr, paramIndex: Int): String? {
+        if (paramIndex < 0) return null
+        val parentCall = lambda.parentNode.orElse(null) as? MethodCallExpr ?: return null
+        if (parentCall.nameAsString != "register") return null
+        val argIdx = parentCall.arguments.indexOfFirst { it === lambda }
+        if (argIdx < 0 || argIdx != parentCall.arguments.size - 1) return null
+        val scopeFa = parentCall.scope.orElse(null) as? FieldAccessExpr ?: return null
+        val ownerFqn = resolveStaticTypeExpr(scopeFa.scope)?.replace('$', '.') ?: return null
+        val fieldName = scopeFa.nameAsString
+
+        for (solver in listOfNotNull(sourceSolver, targetSolver)) {
+            val solvedOwner = runCatching { solver.tryToSolveType(ownerFqn) }.getOrNull() ?: continue
+            if (!solvedOwner.isSolved) continue
+            val fieldDecl = runCatching { solvedOwner.correspondingDeclaration.getField(fieldName) }.getOrNull() ?: continue
+            val fieldType = runCatching { fieldDecl.type }.getOrNull() ?: continue
+            if (!fieldType.isReferenceType) continue
+            val tpVals = runCatching { fieldType.asReferenceType().typeParametersValues() }.getOrNull() ?: continue
+            if (tpVals.size != 1 || !tpVals[0].isReferenceType) continue
+            val cbDecl = runCatching { tpVals[0].asReferenceType().typeDeclaration.orElse(null) }.getOrNull() ?: continue
+            val abstractMethods = cbDecl.declaredMethods.filter { !it.isStatic && it.isAbstract }
+            if (abstractMethods.size == 1) {
+                val sam = abstractMethods[0]
+                if (paramIndex in 0 until sam.numberOfParams) {
+                    val pDesc = runCatching { stripGenerics(sam.getParam(paramIndex).type.describe()) }.getOrNull()
+                    if (pDesc != null && (pDesc.contains('.') || pDesc in PRIMITIVES)) {
+                        return pDesc
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun resolveForEachElementType(iterable: Expression): String? {
+        if (iterable is MethodCallExpr && iterable.nameAsString == "values" && iterable.arguments.isEmpty()) {
+            val sc = iterable.scope.orElse(null)
+            if (sc != null) {
+                resolveStaticTypeExpr(sc)?.let { return it }
+            }
+        }
+        if (iterable is NameExpr) {
+            val declType = findDeclaredAstType(iterable, iterable.nameAsString)
+            if (declType != null) {
+                extractElementTypeFromAstType(declType)?.let { return it }
+            }
+        }
+        if (sourceSolver != null || targetSolver != null) {
+            runCatching { iterable.calculateResolvedType() }.getOrNull()?.let { rt ->
+                if (rt.isArray) {
+                    val elem = stripGenerics(rt.asArrayType().componentType.describe())
+                    if (elem.contains('.') || elem in PRIMITIVES) return elem
+                } else if (rt.isReferenceType) {
+                    val tpVals = rt.asReferenceType().typeParametersValues()
+                    if (tpVals.size == 1) {
+                        val elem = stripGenerics(tpVals[0].describe())
+                        if (elem.contains('.') || elem in PRIMITIVES) return elem
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun extractElementTypeFromAstType(t: Type): String? = when (t) {
+        is ArrayType -> resolveTypeFqn(t.componentType)
+        is ClassOrInterfaceType -> {
+            val args = t.typeArguments.orElse(null)
+            if (args != null && args.size == 1) resolveTypeFqn(args[0]) else null
+        }
+        else -> null
+    }
+
+    private fun findDeclaredAstType(anchor: Node, varName: String): Type? {
+        var cur: Node? = anchor
+        while (cur != null) {
+            when (cur) {
+                is BlockStmt -> {
+                    val anchorPos = findChildContaining(cur, anchor)
+                    for (stmt in cur.statements) {
+                        if (anchorPos != null && stmt === anchorPos) break
+                        if (stmt.isExpressionStmt) {
+                            val expr = stmt.asExpressionStmt().expression
+                            if (expr is VariableDeclarationExpr) {
+                                val v = expr.variables.firstOrNull { it.nameAsString == varName }
+                                if (v != null && !v.type.isVarType) return v.type
+                            }
+                        }
+                    }
+                }
+                is CallableDeclaration<*> -> {
+                    val p = cur.parameters.firstOrNull { it.nameAsString == varName }
+                    if (p != null) return p.type
+                }
+                is TypeDeclaration<*> -> {
+                    for (fd in cur.members.filterIsInstance<FieldDeclaration>()) {
+                        val v = fd.variables.firstOrNull { it.nameAsString == varName }
+                        if (v != null && !v.type.isVarType) return v.type
+                    }
+                }
+            }
+            cur = cur.parentNode.orElse(null)
+        }
+        return null
+    }
+
     private fun findChildContaining(parent: Node, descendant: Node): Node? {
         var cur: Node? = descendant
         while (cur != null && cur.parentNode.orElse(null) !== parent) {
@@ -885,7 +1030,9 @@ internal class Fabric262AstResolver(
 
         private val JAVA_LANG_TYPES = setOf(
             "Object", "String", "Class", "System", "Math", "Integer", "Long", "Float", "Double",
-            "Boolean", "Byte", "Short", "Character", "StringBuilder", "Throwable", "Exception",
+            "Boolean", "Byte", "Short", "Character", "StringBuilder", "StringBuffer", "CharSequence",
+            "Number", "Enum", "Void", "Record", "Thread", "Runnable", "Comparable", "Iterable",
+            "AutoCloseable", "ClassLoader", "StackTraceElement", "Throwable", "Exception",
             "RuntimeException", "IllegalStateException", "IllegalArgumentException", "Error",
         )
 
@@ -921,6 +1068,21 @@ internal class Fabric262AstResolver(
             }
             return out
         }
+
+        val KNOWN_ENUM_CONSTANTS: Map<String, Set<String>> = mapOf(
+            "net.minecraft.world.entity.EntitySpawnReason" to setOf(
+                "NATURAL", "CHUNK_GENERATION", "SPAWNER", "STRUCTURE", "BREEDING",
+                "MOB_SUMMONED", "JOCKEY", "EVENT", "CONVERSION", "REINFORCEMENT",
+                "TRIGGERED", "BUCKET", "SPAWN_ITEM_USE", "COMMAND", "DISPENSER",
+                "PATROL", "TRIAL_SPAWNER", "LOAD", "DIMENSION_TRAVEL",
+            ),
+            "net.minecraft.ChatFormatting" to setOf(
+                "BLACK", "DARK_BLUE", "DARK_GREEN", "DARK_AQUA", "DARK_RED", "DARK_PURPLE",
+                "GOLD", "GRAY", "DARK_GRAY", "BLUE", "GREEN", "AQUA", "RED", "LIGHT_PURPLE",
+                "YELLOW", "WHITE", "OBFUSCATED", "BOLD", "STRIKETHROUGH", "UNDERLINE",
+                "ITALIC", "RESET",
+            ),
+        )
 
         val OFFICIAL_HIERARCHY: Map<String, Set<String>> = mapOf(
             "net.minecraft.client.player.LocalPlayer" to setOf("net.minecraft.client.player.AbstractClientPlayer"),

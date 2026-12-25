@@ -26,11 +26,23 @@ import kotlin.io.path.isRegularFile
  */
 internal class Fabric262SdkContext(
     val sdkPair: SdkPair? = null,
+    private val sourceJarOverride: Path? = null,
     private val targetJarOverride: Path? = null,
 ) {
     data class ModInfo(val id: String, val version: String, val jar: Path)
-    data class ClassMembers(val fields: Set<String>, val methods: Set<String>)
+    data class ClassMembers(
+        val fields: Set<String>,
+        val methods: Set<String>,
+        val methodDescriptors: Map<String, List<String>> = emptyMap(),
+    )
+    data class ParsedMethodDescriptor(
+        val raw: String,
+        val paramTypes: List<String>,
+        val rawParamJvmTypes: List<String>,
+        val returnType: String,
+    )
 
+    private val sourceMemberCache = mutableMapOf<String, ClassMembers?>()
     private val targetMemberCache = mutableMapOf<String, ClassMembers?>()
 
     val targetModsById: Map<String, ModInfo> by lazy {
@@ -64,9 +76,26 @@ internal class Fabric262SdkContext(
     }
 
     /**
+     * Returns ALL declared field/method names and exact JVM method descriptors
+     * for [fqnOrInternal] from the source 26.1.2 SDK JAR, or `null` if unavailable.
+     */
+    fun declaredMembersInSource(fqnOrInternal: String): ClassMembers? {
+        val sourceJar = sourceJarOverride ?: sdkPair?.source ?: return null
+        val sourceCp = sdkPair?.sourceClasspath.orEmpty()
+        val internal = fqnOrInternal.replace('.', '/')
+        return sourceMemberCache.getOrPut(internal) {
+            val entryName = "$internal.class"
+            val bytes = readClassEntry(sourceJar, entryName)
+                ?: sourceCp.firstNotNullOfOrNull { readClassEntry(it, entryName, includeJij = true) }
+                ?: return@getOrPut null
+            parseClassMembers(bytes)
+        }
+    }
+
+    /**
      * Returns ALL declared field and method names (including private/package-private)
-     * for [fqnOrInternal] from the target 26.2 SDK JAR, or `null` if no SDK pair is
-     * attached or the class does not exist in target SDK.
+     * and exact JVM method descriptors for [fqnOrInternal] from the target 26.2 SDK JAR,
+     * or `null` if no SDK pair is attached or the class does not exist in target SDK.
      */
     fun declaredMembersInTarget(fqnOrInternal: String): ClassMembers? {
         val targetJar = targetJarOverride ?: sdkPair?.target ?: return null
@@ -164,16 +193,81 @@ internal class Fabric262SdkContext(
             }
 
             val methods = linkedSetOf<String>()
+            val methodDescriptors = linkedMapOf<String, MutableList<String>>()
             val methodCount = dis.readUnsignedShort()
             repeat(methodCount) {
                 dis.skipBytes(2) // access
                 val nameIdx = dis.readUnsignedShort()
-                dis.skipBytes(2) // desc
+                val descIdx = dis.readUnsignedShort()
                 skipAttrs()
-                utf8.getOrNull(nameIdx)?.let { methods.add(it) }
+                val mName = utf8.getOrNull(nameIdx)
+                val mDesc = utf8.getOrNull(descIdx)
+                if (mName != null) {
+                    methods.add(mName)
+                    if (mDesc != null) {
+                        methodDescriptors.getOrPut(mName) { mutableListOf() }.add(mDesc)
+                    }
+                }
             }
-            ClassMembers(fields = fields, methods = methods)
+            ClassMembers(fields = fields, methods = methods, methodDescriptors = methodDescriptors)
         }.getOrNull()
+    }
+
+    companion object {
+        fun parseMethodDescriptor(desc: String): ParsedMethodDescriptor? {
+            if (!desc.startsWith("(")) return null
+            val close = desc.indexOf(')')
+            if (close < 1) return null
+            val params = mutableListOf<String>()
+            val rawJvmParams = mutableListOf<String>()
+            var idx = 1
+            while (idx < close) {
+                val parsed = readDescriptorType(desc, idx) ?: return null
+                params.add(parsed.first.replace('$', '.'))
+                rawJvmParams.add(parsed.first)
+                idx = parsed.second
+            }
+            val ret = readDescriptorType(desc, close + 1) ?: return null
+            return ParsedMethodDescriptor(
+                raw = desc,
+                paramTypes = params,
+                rawParamJvmTypes = rawJvmParams,
+                returnType = ret.first.replace('$', '.'),
+            )
+        }
+
+        private fun readDescriptorType(desc: String, start: Int): Pair<String, Int>? {
+            if (start >= desc.length) return null
+            var dims = 0
+            var i = start
+            while (i < desc.length && desc[i] == '[') {
+                dims++
+                i++
+            }
+            if (i >= desc.length) return null
+            val base: String
+            val next: Int
+            when (desc[i]) {
+                'B' -> { base = "byte"; next = i + 1 }
+                'C' -> { base = "char"; next = i + 1 }
+                'D' -> { base = "double"; next = i + 1 }
+                'F' -> { base = "float"; next = i + 1 }
+                'I' -> { base = "int"; next = i + 1 }
+                'J' -> { base = "long"; next = i + 1 }
+                'S' -> { base = "short"; next = i + 1 }
+                'Z' -> { base = "boolean"; next = i + 1 }
+                'V' -> { base = "void"; next = i + 1 }
+                'L' -> {
+                    val semi = desc.indexOf(';', i + 1)
+                    if (semi < 0) return null
+                    base = desc.substring(i + 1, semi).replace('/', '.')
+                    next = semi + 1
+                }
+                else -> return null
+            }
+            val suffix = "[]".repeat(dims)
+            return (base + suffix) to next
+        }
     }
 
     private fun buildSolver(info: Fabric262ProjectLayout.ProjectInfo, jars: List<Path>): CombinedTypeSolver {

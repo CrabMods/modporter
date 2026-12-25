@@ -85,13 +85,19 @@ class Fabric262MigrationTest {
         }
     }
 
-    /** Builds a minimal valid JVM .class byte array declaring exact field and method names for SDK bytecode tests. */
-    private fun minimalClassBytes(internalName: String, fields: List<String>, methods: List<String>): ByteArray {
+    /** Builds a minimal valid JVM .class byte array declaring exact field/method names & descriptors for SDK bytecode tests. */
+    private fun minimalClassBytes(
+        internalName: String,
+        fields: List<String>,
+        methods: List<String>,
+        methodDescs: Map<String, String> = emptyMap(),
+    ): ByteArray {
         val baos = ByteArrayOutputStream()
         val dos = DataOutputStream(baos)
         val utf8s = linkedSetOf(internalName, "java/lang/Object", "I", "()V")
         utf8s.addAll(fields)
         utf8s.addAll(methods)
+        utf8s.addAll(methodDescs.values)
         val utf8List = utf8s.toList()
         val utf8Idx = utf8List.withIndex().associate { (i, s) -> s to (i + 1) }
         val thisClassIdx = utf8List.size + 1
@@ -126,7 +132,7 @@ class Fabric262MigrationTest {
         for (m in methods) {
             dos.writeShort(0x0002) // private
             dos.writeShort(utf8Idx.getValue(m))
-            dos.writeShort(utf8Idx.getValue("()V"))
+            dos.writeShort(utf8Idx.getValue(methodDescs[m] ?: "()V"))
             dos.writeShort(0)
         }
         dos.writeShort(0) // class attributes
@@ -471,7 +477,8 @@ class Fabric262MigrationTest {
                             Object b = FabricEntityTypeBuilder.create();
                             Object bed = BlockEntityType.BED;
                             mc.screen = null;
-                            boolean c = fmt.isColor();
+                            ChatFormatting parsed = ChatFormatting.getByName("red");
+                            Integer col = fmt.getColor();
                             e.knockback(1.0, 0.0, 0.0);
                         }
                     }
@@ -483,8 +490,116 @@ class Fabric262MigrationTest {
         assertTrue(res.refusals.any { it.reason.contains("[UNSUPPORTED_LOADER_API]") && it.reason.contains("FabricEntityTypeBuilder") })
         assertTrue(res.refusals.any { it.reason.contains("[NON_LOSSLESS_FEATURE]") && it.reason.contains("BlockEntityType.BED") })
         assertTrue(res.refusals.any { it.reason.contains("[NON_LOSSLESS_FEATURE]") && it.reason.contains("Minecraft.screen") })
-        assertTrue(res.refusals.any { it.reason.contains("[NON_LOSSLESS_FEATURE]") && it.reason.contains("ChatFormatting.isColor") })
+        assertTrue(res.refusals.any { it.reason.contains("[NON_LOSSLESS_FEATURE]") && it.reason.contains("ChatFormatting.getByName") })
+        assertTrue(res.refusals.any { it.reason.contains("[NON_LOSSLESS_FEATURE]") && it.reason.contains("ChatFormatting.getColor") })
         assertTrue(res.refusals.any { it.reason.contains("[NON_LOSSLESS_FEATURE]") && it.reason.contains("LivingEntity.knockback") })
+    }
+
+    @Test
+    fun `migrates BlockTags CONCRETE_POWDER, EntitySpawnRequest, EntityType byString, I18n exists, and ChatFormatting helpers`() {
+        val proj = tempDir.resolve("m3-rules")
+        writeProject(
+            proj,
+            javaFiles = mapOf(
+                "com/synth/demo/M3Showcase.java" to """
+                    package com.synth.demo;
+
+                    import java.util.Optional;
+                    import net.minecraft.ChatFormatting;
+                    import net.minecraft.client.resources.language.I18n;
+                    import net.minecraft.nbt.CompoundTag;
+                    import net.minecraft.tags.BlockTags;
+                    import net.minecraft.world.entity.Entity;
+                    import net.minecraft.world.entity.EntityProcessor;
+                    import net.minecraft.world.entity.EntitySpawnReason;
+                    import net.minecraft.world.entity.EntityType;
+                    import net.minecraft.world.level.Level;
+                    import net.minecraft.world.level.storage.ValueInput;
+
+                    public class M3Showcase {
+                        public void demo(ValueInput input, CompoundTag tag, Level level, EntityProcessor proc) {
+                            Object powder = BlockTags.CONCRETE_POWDER;
+                            Optional<Entity> e1 = EntityType.create(input, level, EntitySpawnReason.LOAD);
+                            Entity e2 = EntityType.loadEntityRecursive(tag, level, EntitySpawnReason.COMMAND, proc);
+                            Entity e3 = EntityType.loadEntityRecursive(input, level, EntitySpawnReason.LOAD, proc);
+                            Optional<EntityType<?>> et = EntityType.byString("minecraft:pig");
+                            boolean hasKey = I18n.exists("demo.key");
+                            for (var fmt : ChatFormatting.values()) {
+                                String n1 = fmt.getName();
+                                String n2 = fmt.getSerializedName();
+                                boolean c = !fmt.isColor();
+                                boolean f = fmt.isFormat();
+                                char ch = fmt.getChar();
+                            }
+                        }
+                    }
+                """.trimIndent() + "\n"
+            ),
+        )
+        val ctx = Fabric262SdkContext(null)
+        val apiRes = Fabric262ApiPass(ctx).apply(proj)
+        assertEquals(0, apiRes.refusals.size, "Unexpected refusals: ${apiRes.refusals}")
+        val valRes = Fabric262ValidationPass(ctx).apply(proj)
+        assertEquals(0, valRes.refusals.size, "Unexpected validation refusals: ${valRes.refusals}")
+
+        val out = proj.resolve("src/main/java/com/synth/demo/M3Showcase.java").readText()
+        assertTrue(out.contains("BlockTags.CONCRETE_POWDERS"))
+        assertTrue(out.contains("EntityType.create(input, level, new EntitySpawnRequest(EntitySpawnReason.LOAD, false))"))
+        assertTrue(out.contains("EntityType.loadEntityRecursive(tag, level, new EntitySpawnRequest(EntitySpawnReason.COMMAND, false), proc)"))
+        // ValueInput overload still takes EntitySpawnReason directly in 26.2 and must NOT be wrapped
+        assertTrue(out.contains("EntityType.loadEntityRecursive(input, level, EntitySpawnReason.LOAD, proc)"))
+        assertTrue(out.contains("BuiltInRegistries.ENTITY_TYPE.getOptional(Identifier.tryParse(\"minecraft:pig\"))"))
+        assertTrue(out.contains("Language.getInstance().has(\"demo.key\")"))
+        assertTrue(out.contains("fmt.name().toLowerCase(Locale.ROOT)"))
+        assertTrue(out.contains("!(fmt.ordinal() < 16)"))
+        assertTrue(out.contains("(fmt.ordinal() >= 16 && fmt.ordinal() < 21)"))
+        assertTrue(out.contains("fmt.toString().charAt(1)"))
+        assertTrue(out.contains("import net.minecraft.world.entity.EntitySpawnRequest;"))
+        assertTrue(out.contains("import net.minecraft.locale.Language;"))
+        assertTrue(out.contains("import java.util.Locale;"))
+        assertFalse(out.contains("import net.minecraft.client.resources.language.I18n;"))
+    }
+
+    @Test
+    fun `refuses impure ChatFormatting isFormat with EVALUATION_ORDER_UNSAFE and incomplete WorldData implementer`() {
+        val proj = tempDir.resolve("m3-refusals")
+        writeProject(
+            proj,
+            javaFiles = mapOf(
+                "com/synth/demo/ImpureAndWorldData.java" to """
+                    package com.synth.demo;
+
+                    import net.minecraft.ChatFormatting;
+                    import net.minecraft.world.level.storage.WorldData;
+
+                    public abstract class ImpureAndWorldData {
+                        abstract ChatFormatting nextFmt();
+                        boolean check() {
+                            return nextFmt().isFormat();
+                        }
+                    }
+
+                    class DummyData implements WorldData {
+                        public boolean isAllowCommands() { return false; }
+                    }
+                """.trimIndent() + "\n"
+            ),
+        )
+        val res = Fabric262ApiPass(Fabric262SdkContext(null)).apply(proj)
+        assertTrue(
+            res.refusals.any {
+                it.ruleId == Fabric262ApiPass.RULE_CHAT_FORMATTING_HELPERS &&
+                    it.reason.contains("[EVALUATION_ORDER_UNSAFE]")
+            },
+            "Expected EVALUATION_ORDER_UNSAFE refusal, got: ${res.refusals}"
+        )
+        assertTrue(
+            res.refusals.any {
+                it.ruleId == Fabric262ApiPass.RULE_NON_LOSSLESS_REFUSAL &&
+                    it.reason.contains("setAllowCommands")
+            },
+            "Expected WorldData.setAllowCommands refusal, got: ${res.refusals}"
+        )
     }
 
     @Test
@@ -500,6 +615,103 @@ class Fabric262MigrationTest {
                 it.ruleId == Fabric262GradleAndResourcePass.RULE_PACK_MCMETA &&
                     it.reason.contains("[NON_LOSSLESS_FEATURE]")
             }
+        )
+    }
+
+    @Test
+    fun `migrates Inject handler when target method uniquely appends trailing parameters in 26_2 SDK and refuses incompatible changes`() {
+        val sdkDir = tempDir.resolve("sdk-inject")
+        Files.createDirectories(sdkDir)
+        val srcJar = sdkDir.resolve("src-26.1.2.jar")
+        val dstJar = sdkDir.resolve("dst-26.2.jar")
+        JarOutputStream(Files.newOutputStream(srcJar)).use { jos ->
+            jos.putNextEntry(JarEntry("net/minecraft/server/dedicated/DedicatedServer.class"))
+            jos.write(
+                minimalClassBytes(
+                    "net/minecraft/server/dedicated/DedicatedServer",
+                    emptyList(),
+                    listOf("<init>", "incompatibleMethod"),
+                    mapOf(
+                        "<init>" to "(Ljava/lang/Thread;Ljava/lang/String;)V",
+                        "incompatibleMethod" to "(Ljava/lang/String;I)V",
+                    ),
+                )
+            )
+            jos.closeEntry()
+        }
+        JarOutputStream(Files.newOutputStream(dstJar)).use { jos ->
+            jos.putNextEntry(JarEntry("net/minecraft/server/dedicated/DedicatedServer.class"))
+            jos.write(
+                minimalClassBytes(
+                    "net/minecraft/server/dedicated/DedicatedServer",
+                    emptyList(),
+                    listOf("<init>", "incompatibleMethod"),
+                    mapOf(
+                        "<init>" to "(Ljava/lang/Thread;Ljava/lang/String;Lnet/minecraft/server/jsonrpc/ManagementServer;Lnet/minecraft/server/notifications/NotificationManager;)V",
+                        "incompatibleMethod" to "(I)V",
+                    ),
+                )
+            )
+            jos.closeEntry()
+        }
+
+        val projOk = tempDir.resolve("inject-append-ok")
+        writeProject(
+            projOk,
+            javaFiles = mapOf(
+                "com/synth/demo/mixin/ServerMixin.java" to """
+                    package com.synth.demo.mixin;
+
+                    import net.minecraft.server.dedicated.DedicatedServer;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+                    @Mixin(DedicatedServer.class)
+                    public class ServerMixin {
+                        @Inject(method = "<init>", at = @At("TAIL"))
+                        private void onInit(Thread t, String name, CallbackInfo ci) {}
+                    }
+                """.trimIndent() + "\n"
+            ),
+        )
+        val ctx = Fabric262SdkContext(sourceJarOverride = srcJar, targetJarOverride = dstJar)
+        val resOk = Fabric262ApiPass(ctx).apply(projOk)
+        assertEquals(0, resOk.refusals.size, "Unexpected refusals: ${resOk.refusals}")
+        val outOk = projOk.resolve("src/main/java/com/synth/demo/mixin/ServerMixin.java").readText()
+        assertTrue(outOk.contains("import net.minecraft.server.jsonrpc.ManagementServer;"))
+        assertTrue(outOk.contains("import net.minecraft.server.notifications.NotificationManager;"))
+        assertTrue(outOk.contains("ManagementServer mpAppendedArg0, NotificationManager mpAppendedArg1, CallbackInfo ci"))
+
+        val projBad = tempDir.resolve("inject-incompat")
+        writeProject(
+            projBad,
+            javaFiles = mapOf(
+                "com/synth/demo/mixin/BadServerMixin.java" to """
+                    package com.synth.demo.mixin;
+
+                    import net.minecraft.server.dedicated.DedicatedServer;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+                    @Mixin(DedicatedServer.class)
+                    public class BadServerMixin {
+                        @Inject(method = "incompatibleMethod", at = @At("HEAD"))
+                        private void onBad(String s, int n, CallbackInfo ci) {}
+                    }
+                """.trimIndent() + "\n"
+            ),
+        )
+        val resBad = Fabric262ApiPass(ctx).apply(projBad)
+        assertTrue(
+            resBad.refusals.any {
+                it.ruleId == Fabric262ApiPass.RULE_MIXIN_INJECT_APPENDED_PARAMS &&
+                    it.reason.contains("[NON_LOSSLESS_FEATURE]")
+            },
+            "Expected incompatible @Inject refusal, got: ${resBad.refusals}"
         )
     }
 

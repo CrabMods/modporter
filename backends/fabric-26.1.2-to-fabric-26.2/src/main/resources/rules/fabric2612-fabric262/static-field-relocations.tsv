@@ -212,3 +212,6 @@ net.minecraft.world.level.block.entity.BlockEntityType	VAULT	net.minecraft.world
 
 # --- Client HUD constant relocation ---
 net.minecraft.client.gui.Gui	NAUSEA_LOCATION	net.minecraft.client.gui.Hud	NAUSEA_LOCATION
+
+# --- BlockTags rename (verified in net.minecraft.tags.BlockTags 26.1.2 -> 26.2) ---
+net.minecraft.tags.BlockTags	CONCRETE_POWDER	net.minecraft.tags.BlockTags	CONCRETE_POWDERS
