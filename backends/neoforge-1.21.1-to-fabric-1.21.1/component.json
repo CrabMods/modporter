@@ -2,7 +2,7 @@
   "module": "backend-neoforge-to-fabric-1211",
   "api": 1,
   "version": "1.0.0",
-  "order": 10,
+  "order": 17,
   "routes": [
     {
       "id": "neoforge-1.21.1-to-fabric-1.21.1",

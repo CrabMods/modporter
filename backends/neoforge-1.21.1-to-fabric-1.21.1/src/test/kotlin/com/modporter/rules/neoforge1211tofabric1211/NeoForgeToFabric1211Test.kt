@@ -708,7 +708,7 @@ class NeoForgeToFabric1211Test {
             "distributionUrl=https\\://services.gradle.org/distributions/gradle-8.14.4-bin.zip\n"
         )
         proj.resolve("gradle.properties").writeText(
-            "mod_id=interp_mod\nmod_name=Interp Mod\nmod_version=3.1.0\nmod_license=MIT\nmod_authors=Author\nmod_description=Hello\nneo_version=21.1.230\n"
+            "mod_id=interp_mod\nmod_name=Interp Mod\nmod_version=3.1.0\nmod_group_id=com.example.interp\nmod_license=MIT\nmod_authors=Author\nmod_description=Hello\nneo_version=21.1.230\n"
         )
         proj.resolve("build.gradle").writeText(
             "plugins { id 'net.neoforged.moddev' version '2.0.140' }\nneoForge { version = project.neo_version }\n"
@@ -757,7 +757,7 @@ class NeoForgeToFabric1211Test {
             "distributionUrl=https\\://services.gradle.org/distributions/gradle-8.14.4-bin.zip\n"
         )
         proj.resolve("gradle.properties").writeText(
-            "mod_id=vel_demo\nmod_version=1.0.0\nneo_version=21.1.230\n"
+            "mod_id=vel_demo\nmod_version=1.0.0\nmod_group_id=com.example.vel\nneo_version=21.1.230\n"
         )
         proj.resolve("build.gradle").writeText(
             "plugins { id 'net.neoforged.moddev' version '2.0.140' }\nneoForge { version = project.neo_version }\n"
@@ -1589,5 +1589,307 @@ class NeoForgeToFabric1211Test {
         val out = proj.resolve("src/main/java/com/example/demo/WandHelper.java").readText()
         assertTrue(out.contains("living.velocityDirty = true;"), out)
         assertTrue(out.contains("return s.isOf(ModItems.RUNE);"), out)
+    }
+
+    @Test
+    fun `bridges Play RegisterPayloadHandlersEvent, IPayloadContext, PacketDistributor and refuses configuration payloads or unsupported IPayloadContext members`() {
+        val proj = tempDir.resolve("networking-mod")
+        writeNeoForgeProject(
+            proj,
+            mapOf(
+                "com/example/demo/NetMod.java" to """
+                    package com.example.demo;
+                    import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+                    import net.minecraft.server.level.ServerPlayer;
+                    import net.neoforged.bus.api.IEventBus;
+                    import net.neoforged.fml.common.Mod;
+                    import net.neoforged.neoforge.network.PacketDistributor;
+                    import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
+                    import net.neoforged.neoforge.network.handling.IPayloadContext;
+                    import net.neoforged.neoforge.network.registration.PayloadRegistrar;
+                    @Mod("demo_mod")
+                    public class NetMod {
+                        public NetMod(IEventBus bus) {
+                            bus.addListener(this::registerPayloads);
+                        }
+                        private void registerPayloads(final RegisterPayloadHandlersEvent event) {
+                            final PayloadRegistrar registrar = event.registrar("1").optional();
+                            registrar.playToServer(MyPacket.TYPE, MyPacket.CODEC, NetMod::handleServer);
+                            registrar.playToClient(MyPacket.TYPE, MyPacket.CODEC, NetMod::handleClient);
+                        }
+                        public static void handleServer(MyPacket pkt, IPayloadContext ctx) {
+                            ctx.enqueueWork(() -> {
+                                if (ctx.player() instanceof ServerPlayer sp) {
+                                    PacketDistributor.sendToPlayer(sp, pkt);
+                                    PacketDistributor.sendToAllPlayers(pkt);
+                                }
+                            });
+                        }
+                        public static void handleClient(MyPacket pkt, IPayloadContext ctx) {
+                            ctx.enqueueWork(() -> PacketDistributor.sendToServer(pkt));
+                        }
+                    }
+                """.trimIndent(),
+            )
+        )
+        val sdk = NeoForgeToFabricSdkContext(null)
+        val res = NeoForgeToFabricApiPass(sdk).apply(proj)
+        assertTrue(res.refusals.isEmpty(), "Unexpected refusals: ${res.refusals}")
+        val out = proj.resolve("src/main/java/com/example/demo/NetMod.java").readText()
+        assertTrue(out.contains("ModPorterPayloadContext.registerPlayToServer(MyPacket.TYPE, MyPacket.CODEC, NetMod::handleServer);"), out)
+        assertTrue(out.contains("ModPorterPayloadContext.registerPlayToClient(MyPacket.TYPE, MyPacket.CODEC, NetMod::handleClient);"), out)
+        assertTrue(out.contains("handleServer(MyPacket pkt, ModPorterPayloadContext ctx)"), out)
+        assertTrue(out.contains("ModPorterPacketDistributor.sendToPlayer(sp, pkt)"), out)
+        assertTrue(out.contains("ModPorterPacketDistributor.sendToAllPlayers(pkt)"), out)
+        assertTrue(out.contains("ModPorterPacketDistributor.sendToServer(pkt)"), out)
+        assertFalse(out.contains("net.neoforged."), out)
+        assertTrue(proj.resolve("src/main/java/com/example/demo/ModPorterPayloadContext.java").isRegularFile())
+        assertTrue(proj.resolve("src/main/java/com/example/demo/ModPorterClientNetworking.java").isRegularFile())
+        assertTrue(proj.resolve("src/main/java/com/example/demo/ModPorterPacketDistributor.java").isRegularFile())
+        assertTrue(proj.resolve("src/main/java/com/example/demo/ModPorterServerHolder.java").isRegularFile())
+
+        // Negative test 1: configurationToClient payload must be explicitly refused
+        val badConfigProj = tempDir.resolve("bad-config-net-mod")
+        writeNeoForgeProject(
+            badConfigProj,
+            mapOf(
+                "com/example/demo/BadNet.java" to """
+                    package com.example.demo;
+                    import net.neoforged.bus.api.IEventBus;
+                    import net.neoforged.fml.common.Mod;
+                    import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
+                    @Mod("demo_mod")
+                    public class BadNet {
+                        public BadNet(IEventBus bus) { bus.addListener(this::reg); }
+                        private void reg(RegisterPayloadHandlersEvent event) {
+                            event.registrar("1").configurationToClient(null, null, null);
+                        }
+                    }
+                """.trimIndent(),
+            )
+        )
+        val badCfgRes = NeoForgeToFabricApiPass(NeoForgeToFabricSdkContext(null)).apply(badConfigProj)
+        assertTrue(badCfgRes.refusals.any { it.ruleId == "neo2fabric.api.refuse-networking" && it.reason.contains("configurationToClient") }, "Expected refusal: ${badCfgRes.refusals}")
+
+        // Negative test 2: unsupported IPayloadContext.flow() must be explicitly refused
+        val badCtxProj = tempDir.resolve("bad-ctx-net-mod")
+        writeNeoForgeProject(
+            badCtxProj,
+            mapOf(
+                "com/example/demo/BadCtx.java" to """
+                    package com.example.demo;
+                    import net.neoforged.neoforge.network.handling.IPayloadContext;
+                    public class BadCtx {
+                        public static void handle(Object p, IPayloadContext ctx) {
+                            Object f = ctx.flow();
+                        }
+                    }
+                """.trimIndent(),
+            )
+        )
+        val badCtxRes = NeoForgeToFabricApiPass(NeoForgeToFabricSdkContext(null)).apply(badCtxProj)
+        assertTrue(badCtxRes.refusals.any { it.ruleId == "neo2fabric.api.refuse-networking" && it.reason.contains("IPayloadContext.flow") }, "Expected refusal: ${badCtxRes.refusals}")
+    }
+
+    @Test
+    fun `bridges RegisterMenuScreensEvent to HandledScreens register and explicitly refuses IMenuTypeExtension`() {
+        val proj = tempDir.resolve("menu-screen-mod")
+        writeNeoForgeProject(
+            proj,
+            mapOf(
+                "com/example/demo/MenuClient.java" to """
+                    package com.example.demo;
+                    import net.neoforged.api.distmarker.Dist;
+                    import net.neoforged.bus.api.SubscribeEvent;
+                    import net.neoforged.fml.common.EventBusSubscriber;
+                    import net.neoforged.neoforge.client.event.RegisterMenuScreensEvent;
+                    @EventBusSubscriber(modid = "demo_mod", value = Dist.CLIENT)
+                    public class MenuClient {
+                        @SubscribeEvent
+                        public static void registerScreens(RegisterMenuScreensEvent event) {
+                            event.register(ModMenus.MY_MENU, MyScreen::new);
+                        }
+                    }
+                """.trimIndent(),
+            )
+        )
+        val okRes = NeoForgeToFabricApiPass(NeoForgeToFabricSdkContext(null)).apply(proj)
+        assertTrue(okRes.refusals.isEmpty(), "Unexpected refusals: ${okRes.refusals}")
+        val out = proj.resolve("src/main/java/com/example/demo/MenuClient.java").readText()
+        assertTrue(out.contains("import net.minecraft.client.gui.screen.ingame.HandledScreens;"), out)
+        assertTrue(out.contains("HandledScreens.register(ModMenus.MY_MENU, MyScreen::new);"), out)
+        assertFalse(out.contains("net.neoforged."), out)
+
+        // Negative test: IMenuTypeExtension raw buffer opening data must be explicitly refused
+        val badMenuProj = tempDir.resolve("bad-extended-menu-mod")
+        writeNeoForgeProject(
+            badMenuProj,
+            mapOf(
+                "com/example/demo/BadMenu.java" to """
+                    package com.example.demo;
+                    import net.neoforged.neoforge.common.extensions.IMenuTypeExtension;
+                    public class BadMenu {
+                        public static Object make() { return IMenuTypeExtension.create(null); }
+                    }
+                """.trimIndent(),
+            )
+        )
+        val badMenuRes = NeoForgeToFabricApiPass(NeoForgeToFabricSdkContext(null)).apply(badMenuProj)
+        assertTrue(badMenuRes.refusals.any { it.ruleId == "neo2fabric.api.refuse-extended-menu" }, "Expected refusal: ${badMenuRes.refusals}")
+    }
+
+    @Test
+    fun `explicitly refuses missing mod version, missing maven group, and missing license instead of guessing defaults`() {
+        val proj = tempDir.resolve("missing-metadata-mod")
+        val resDir = proj.resolve("src/main/resources/META-INF")
+        Files.createDirectories(resDir)
+        Files.createDirectories(proj.resolve("gradle/wrapper"))
+        proj.resolve("gradle/wrapper/gradle-wrapper.properties").writeText(
+            "distributionUrl=https\\://services.gradle.org/distributions/gradle-8.14.4-bin.zip\n"
+        )
+        proj.resolve("gradle.properties").writeText(
+            """
+            mod_id=missing_meta
+            neo_version=21.1.230
+            minecraft_version=1.21.1
+            """.trimIndent() + "\n"
+        )
+        proj.resolve("build.gradle").writeText(
+            """
+            plugins {
+                id 'net.neoforged.moddev' version '2.0.140'
+            }
+            neoForge {
+                version = project.neo_version
+            }
+            """.trimIndent() + "\n"
+        )
+        resDir.resolve("neoforge.mods.toml").writeText(
+            """
+            modLoader="javafml"
+            loaderVersion="[4,)"
+
+            [[mods]]
+            modId="missing_meta"
+            displayName="Missing Meta"
+            """.trimIndent() + "\n"
+        )
+
+        val parsed = NeoForgeToFabricProjectLayout.parseModsToml(resDir.resolve("neoforge.mods.toml").readText(), emptyMap())
+        assertNull(parsed.license)
+        assertNull(parsed.mods.single().version)
+        assertNull(parsed.mods.single().license)
+
+        val sdk = NeoForgeToFabricSdkContext(null)
+        val gradleRes = NeoForgeToFabricGradleBuildPass(sdk).apply(proj)
+        assertTrue(
+            gradleRes.refusals.any { it.ruleId == "neo2fabric.gradle.refuse-missing-metadata" && it.reason.contains("version") },
+            "Expected missing version refusal: ${gradleRes.refusals}"
+        )
+        assertTrue(
+            gradleRes.refusals.any { it.ruleId == "neo2fabric.gradle.refuse-missing-metadata" && it.reason.contains("Maven group") },
+            "Expected missing group refusal: ${gradleRes.refusals}"
+        )
+
+        val resRes = NeoForgeToFabricResourcePass(sdk).apply(proj)
+        assertTrue(
+            resRes.refusals.any { it.ruleId == "neo2fabric.res.refuse-missing-metadata" && it.reason.contains("version") },
+            "Expected resource missing version refusal: ${resRes.refusals}"
+        )
+        assertTrue(
+            resRes.refusals.any { it.ruleId == "neo2fabric.res.refuse-missing-metadata" && it.reason.contains("license") },
+            "Expected resource missing license refusal: ${resRes.refusals}"
+        )
+        assertFalse(proj.resolve("src/main/resources/fabric.mod.json").isRegularFile())
+    }
+
+    @Test
+    fun `maps varargs Mojang methods like Shapes or to VoxelShapes union and bridges ClientPlayerNetworkEvent LoggingOut`() {
+        val table = NeoForgeToFabricSdkContext.MappingTable.fromTexts(
+            """
+            net.minecraft.world.phys.shapes.VoxelShape -> exv:
+            net.minecraft.world.phys.shapes.Shapes -> exs:
+                net.minecraft.world.phys.shapes.VoxelShape or(net.minecraft.world.phys.shapes.VoxelShape,net.minecraft.world.phys.shapes.VoxelShape[]) -> a
+            """.trimIndent(),
+            """
+            tiny	2	0	official	intermediary
+            c	exv	net/minecraft/class_265
+            c	exs	net/minecraft/class_259
+            	m	(Lexv;[Lexv;)Lexv;	a	method_17786
+            """.trimIndent(),
+            """
+            tiny	2	0	intermediary	named
+            c	net/minecraft/class_265	net/minecraft/util/shape/VoxelShape
+            c	net/minecraft/class_259	net/minecraft/util/shape/VoxelShapes
+            	m	(Lnet/minecraft/class_265;[Lnet/minecraft/class_265;)Lnet/minecraft/class_265;	method_17786	union
+            """.trimIndent(),
+        )
+        val proj = tempDir.resolve("varargs-and-client-conn")
+        writeNeoForgeProject(
+            proj,
+            mapOf(
+                "com/example/demo/ShapeAndClient.java" to """
+                    package com.example.demo;
+                    import net.minecraft.world.phys.shapes.Shapes;
+                    import net.minecraft.world.phys.shapes.VoxelShape;
+                    import net.neoforged.api.distmarker.Dist;
+                    import net.neoforged.bus.api.SubscribeEvent;
+                    import net.neoforged.fml.common.EventBusSubscriber;
+                    import net.neoforged.neoforge.registries.NeoForgeRegistries;
+                    @EventBusSubscriber(modid = "demo_mod", value = Dist.CLIENT)
+                    public class ShapeAndClient {
+                        public static VoxelShape combine(VoxelShape a, VoxelShape b, VoxelShape c) {
+                            return Shapes.or(a, b, c);
+                        }
+                        @SubscribeEvent
+                        public static void onDisconnect(net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent.LoggingOut event) {
+                            System.out.println("bye");
+                        }
+                    }
+                """.trimIndent(),
+            )
+        )
+        val sdk = NeoForgeToFabricSdkContext(null, table)
+        assertTrue(NeoForgeToFabricMappingsPass(sdk).apply(proj).refusals.isEmpty())
+        val apiRes = NeoForgeToFabricApiPass(sdk).apply(proj)
+        assertTrue(apiRes.refusals.isEmpty(), "Unexpected refusals: ${apiRes.refusals}")
+        val out = proj.resolve("src/main/java/com/example/demo/ShapeAndClient.java").readText()
+        assertTrue(out.contains("return VoxelShapes.union(a, b, c);"), out)
+        assertTrue(out.contains("ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> onDisconnect());"), out)
+        assertFalse(out.contains("net.neoforged."), out)
+    }
+
+    @Test
+    fun `preserves uncommented third-party Maven repositories and pure-Java dependency coordinates while skipping commented and publishing blocks`() {
+        val proj = tempDir.resolve("extra-maven-dep-mod")
+        writeNeoForgeProject(proj, emptyMap())
+        proj.resolve("build.gradle").writeText(
+            """
+            plugins { id 'net.neoforged.moddev' version '2.0.140' }
+            repositories {
+                mavenLocal()
+                maven { url 'https://repo.bluecolored.de/releases' }
+                // maven { url 'https://commented.example.com/maven' }
+            }
+            dependencies {
+                implementation 'de.bluecolored:bluemap-api:2.7.4'
+                // compileOnly 'mezz.jei:jei-1.21.1-common-api:19.0.0'
+            }
+            publishing {
+                repositories {
+                    maven { url 'https://should-not-copy.example.com/repo' }
+                }
+            }
+            """.trimIndent() + "\n"
+        )
+        val sdk = NeoForgeToFabricSdkContext(null)
+        val res = NeoForgeToFabricGradleBuildPass(sdk).apply(proj)
+        assertTrue(res.refusals.isEmpty(), "Unexpected refusals: ${res.refusals}")
+        val out = proj.resolve("build.gradle").readText()
+        assertTrue(out.contains("maven { url = 'https://repo.bluecolored.de/releases' }"), out)
+        assertTrue(out.contains("implementation \"de.bluecolored:bluemap-api:2.7.4\""), out)
+        assertFalse(out.contains("commented.example.com"), out)
+        assertFalse(out.contains("should-not-copy.example.com"), out)
+        assertFalse(out.contains("mezz.jei"), out)
     }
 }

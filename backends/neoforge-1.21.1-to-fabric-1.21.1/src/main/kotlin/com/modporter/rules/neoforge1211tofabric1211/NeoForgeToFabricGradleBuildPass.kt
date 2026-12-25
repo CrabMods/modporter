@@ -30,6 +30,7 @@ internal class NeoForgeToFabricGradleBuildPass(
         "neo2fabric.gradle.properties",
         "neo2fabric.gradle.build-script",
         "neo2fabric.gradle.unsupported-build",
+        "neo2fabric.gradle.refuse-missing-metadata",
     )
 
     companion object {
@@ -90,28 +91,80 @@ internal class NeoForgeToFabricGradleBuildPass(
         )
         }
 
-        val modId = info.primaryModId ?: root.fileName.toString().lowercase().replace(Regex("[^a-z0-9_]"), "_")
+        val modId = info.primaryModId
+        if (modId.isNullOrBlank()) {
+            refusals.add(
+                RuleRefusal(
+                    "neo2fabric.gradle.refuse-missing-metadata",
+                    info.modsToml ?: info.buildGradle ?: root,
+                    1,
+                    "[MISSING_SOURCE_METADATA] Missing explicit mod_id in neoforge.mods.toml and gradle.properties; refusing to guess a default mod id."
+                )
+            )
+        }
         val modVersion = info.parsedToml?.mods?.firstOrNull()?.version
-            ?: info.properties["mod_version"]
-            ?: info.properties["version"]
-            ?: "1.0.0"
+            ?: info.properties["mod_version"]?.takeIf { it.isNotBlank() }
+            ?: info.properties["version"]?.takeIf { it.isNotBlank() }
+            ?: info.explicitBuildVersion
+        if (modVersion.isNullOrBlank()) {
+            refusals.add(
+                RuleRefusal(
+                    "neo2fabric.gradle.refuse-missing-metadata",
+                    info.modsToml ?: info.buildGradle ?: root,
+                    1,
+                    "[MISSING_SOURCE_METADATA] Missing explicit mod version in neoforge.mods.toml, gradle.properties, and build.gradle; refusing to guess a default version."
+                )
+            )
+        }
         val usesJavaxAnnotations = info.allJavaFiles.any { jf ->
             runCatching { jf.readText().contains("javax.annotation.") }.getOrDefault(false)
         }
         val usesLombok = info.allJavaFiles.any { jf ->
             runCatching { jf.readText().contains("import lombok.") }.getOrDefault(false)
         }
+        val extraMavenUrls = extractExtraMavenUrls(buildText)
+        val extraJavaDeps = extractExtraJavaDeps(buildText, info.properties)
         val extraCompileDeps = buildString {
-            if (usesJavaxAnnotations) append("\n    compileOnly \"com.google.code.findbugs:jsr305:3.0.2\"")
+            if (usesJavaxAnnotations) append("\n    compileOnly \"com.google.code.findbugs:jsr305:305\"")
             if (usesLombok) {
                 append("\n    compileOnly \"org.projectlombok:lombok:1.18.42\"")
                 append("\n    annotationProcessor \"org.projectlombok:lombok:1.18.42\"")
             }
+            for ((cfg, coord) in extraJavaDeps) {
+                append("\n    $cfg \"$coord\"")
+            }
+        }.replace("jsr305:305", "jsr305:3.0.2")
+        val extraRepoLines = buildString {
+            for (url in extraMavenUrls) {
+                append("\n    maven { url = '$url' }")
+            }
         }
-        val modGroup = info.properties["mod_group_id"]
-            ?: info.properties["maven_group"]
-            ?: info.properties["group"]
-            ?: "com.example.$modId"
+        val modGroup = info.properties["mod_group_id"]?.takeIf { it.isNotBlank() }
+            ?: info.properties["maven_group"]?.takeIf { it.isNotBlank() }
+            ?: info.properties["mod_group"]?.takeIf { it.isNotBlank() }
+            ?: info.properties["modGroup"]?.takeIf { it.isNotBlank() }
+            ?: info.properties["group"]?.takeIf { it.isNotBlank() }
+            ?: info.explicitBuildGroup
+        if (modGroup.isNullOrBlank()) {
+            refusals.add(
+                RuleRefusal(
+                    "neo2fabric.gradle.refuse-missing-metadata",
+                    info.buildGradle ?: root.resolve("gradle.properties"),
+                    1,
+                    "[MISSING_SOURCE_METADATA] Missing explicit Maven group (mod_group_id/maven_group/group) in gradle.properties and build.gradle; refusing to guess a default group."
+                )
+            )
+        }
+        if (refusals.isNotEmpty() || modId.isNullOrBlank() || modVersion.isNullOrBlank() || modGroup.isNullOrBlank()) {
+            return PassResult(
+                passName = name,
+                changes = changes,
+                notes = notes,
+                refusals = refusals,
+                acceptedMatches = accepted,
+                registeredRuleIds = registeredRuleIds,
+            )
+        }
         val archivesName = info.properties["archives_base_name"] ?: modId
         val targetYarn = sdk.targetYarnVersion ?: DEFAULT_YARN
         val targetLoader = sdk.targetModsById["fabricloader"]?.version ?: DEFAULT_LOADER
@@ -262,7 +315,7 @@ rootProject.name = '$archivesName'
 
 repositories {
     mavenCentral()
-    maven { name = 'Mojang'; url = 'https://libraries.minecraft.net/' }
+    maven { name = 'Mojang'; url = 'https://libraries.minecraft.net/' }$extraRepoLines
     withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
         if (repo.url?.host == 'maven.fabricmc.net') {
             repo.content {
@@ -320,5 +373,105 @@ tasks.withType(JavaCompile).configureEach {
             acceptedMatches = accepted,
             registeredRuleIds = registeredRuleIds,
         )
+    }
+
+    private fun stripGroovyComments(src: String): String {
+        val noBlock = Regex("""/\*[\s\S]*?\*/""").replace(src, "")
+        return noBlock.lineSequence().map { line ->
+            // Avoid stripping `//` inside URLs (`https://...`)
+            val idx = findLineCommentStart(line)
+            if (idx >= 0) line.substring(0, idx) else line
+        }.joinToString("\n")
+    }
+
+    private fun findLineCommentStart(line: String): Int {
+        var inSingle = false
+        var inDouble = false
+        var i = 0
+        while (i < line.length - 1) {
+            val c = line[i]
+            when {
+                c == '\\' && (inSingle || inDouble) -> i += 2
+                c == '\'' && !inDouble -> { inSingle = !inSingle; i++ }
+                c == '"' && !inSingle -> { inDouble = !inDouble; i++ }
+                !inSingle && !inDouble && c == '/' && line[i + 1] == '/' -> return i
+                else -> i++
+            }
+        }
+        return -1
+    }
+
+    private fun extractTopLevelBlocks(cleaned: String, blockName: String): List<String> {
+        val blocks = mutableListOf<String>()
+        val rx = Regex("""(?m)^\s*${Regex.escape(blockName)}\s*\{""")
+        var pos = 0
+        while (pos < cleaned.length) {
+            val m = rx.find(cleaned, pos) ?: break
+            // Verify brace depth before match is 0 (top-level only, skips publishing { repositories { ... } })
+            var depth = 0
+            for (k in 0 until m.range.first) {
+                when (cleaned[k]) {
+                    '{' -> depth++
+                    '}' -> if (depth > 0) depth--
+                }
+            }
+            if (depth != 0) {
+                pos = m.range.last + 1
+                continue
+            }
+            var curDepth = 1
+            var end = m.range.last + 1
+            while (end < cleaned.length && curDepth > 0) {
+                when (cleaned[end]) {
+                    '{' -> curDepth++
+                    '}' -> curDepth--
+                }
+                end++
+            }
+            if (curDepth == 0) {
+                blocks.add(cleaned.substring(m.range.last + 1, end - 1))
+            }
+            pos = end
+        }
+        return blocks
+    }
+
+    private fun extractExtraMavenUrls(buildText: String): List<String> {
+        if (buildText.isBlank()) return emptyList()
+        val cleaned = stripGroovyComments(buildText)
+        val urls = linkedSetOf<String>()
+        val urlRx = Regex("""url\s*(?:=|\s)\s*['"](https?://[^'"\s]+)['"]""")
+        val skipHosts = listOf("maven.neoforged.net", "maven.fabricmc.net", "libraries.minecraft.net", "repo1.maven.org", "repo.maven.apache.org")
+        for (block in extractTopLevelBlocks(cleaned, "repositories")) {
+            for (m in urlRx.findAll(block)) {
+                val u = m.groupValues[1].trim()
+                if (skipHosts.none { u.contains(it, ignoreCase = true) }) {
+                    urls.add(u)
+                }
+            }
+        }
+        return urls.toList()
+    }
+
+    private fun extractExtraJavaDeps(buildText: String, props: Map<String, String>): List<Pair<String, String>> {
+        if (buildText.isBlank()) return emptyList()
+        val cleaned = stripGroovyComments(buildText)
+        val out = linkedSetOf<Pair<String, String>>()
+        val depRx = Regex("""(?m)^\s*(compileOnly|implementation|api|annotationProcessor)\s*(?:\(\s*)?['"]([^'"\r\n]+)['"]\s*\)?""")
+        val skipPrefixes = listOf("net.neoforged:", "net.minecraftforge:", "com.mojang:", "org.projectlombok:", "com.google.code.findbugs:")
+        val interpRx = Regex("""\$\{([A-Za-z0-9_.-]+)\}""")
+        for (block in extractTopLevelBlocks(cleaned, "dependencies")) {
+            for (m in depRx.findAll(block)) {
+                val cfg = m.groupValues[1]
+                val rawCoord = m.groupValues[2].trim()
+                val coord = interpRx.replace(rawCoord) { im -> props[im.groupValues[1]] ?: im.value }
+                if (coord.contains('$')) continue
+                val parts = coord.split(':')
+                if (parts.size < 3 || parts[0].isBlank() || parts[1].isBlank() || parts[2].isBlank()) continue
+                if (skipPrefixes.any { coord.startsWith(it, ignoreCase = true) }) continue
+                out.add(cfg to coord)
+            }
+        }
+        return out.toList()
     }
 }

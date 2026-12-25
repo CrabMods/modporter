@@ -159,7 +159,15 @@ internal class NeoForgeToFabricSdkContext(
                 val candidates = methodsByOwnerAndName[normalized to mojangName]
                     ?: methodsByOwnerAndName[owner to mojangName]
                     ?: continue
-                val filtered = if (paramCount == null) candidates else candidates.filter { it.paramCount == paramCount }
+                val exactArity = if (paramCount == null) candidates else candidates.filter { it.paramCount == paramCount }
+                val filtered = if (exactArity.isNotEmpty() || paramCount == null) {
+                    exactArity
+                } else {
+                    candidates.filter { cand ->
+                        val pTypes = descriptorParamTypes(cand.mojangDesc)
+                        pTypes.isNotEmpty() && pTypes.last().endsWith("[]") && paramCount >= cand.paramCount - 1
+                    }
+                }
                 if (filtered.isEmpty()) continue
                 val distinctNames = filtered.map { it.yarnName }.distinct()
                 if (distinctNames.size == 1) return filtered.first()

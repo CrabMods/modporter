@@ -45,6 +45,7 @@ internal class NeoForgeToFabricResourcePass(
         "neo2fabric.res.refuse-biome-modifier",
         "neo2fabric.res.mixin-compat",
         "neo2fabric.res.refuse-access-transformer",
+        "neo2fabric.res.refuse-missing-metadata",
         "neo2fabric.res.validate-clean-imports",
     )
 
@@ -278,96 +279,125 @@ internal class NeoForgeToFabricResourcePass(
         // 2. META-INF/neoforge.mods.toml -> fabric.mod.json
         val fmjPath = info.primaryResourceRoot.resolve("fabric.mod.json")
         if (parsed != null && primaryMod != null) {
-            val loaderVersion = sdk.targetModsById["fabricloader"]?.version ?: NeoForgeToFabricGradleBuildPass.DEFAULT_LOADER
-            val mainEps = sdk.mainEntrypoints(root).toList()
-            val clientEps = sdk.clientEntrypoints(root).toList()
-            val serverEps = sdk.serverEntrypoints(root).toList()
-            val gametestEps = sdk.gameTestEntrypoints(root).toList()
-            val mixinNames = info.mixinConfigs.map { it.fileName.toString() }.distinct()
-            val envStr = if (mainEps.isEmpty() && clientEps.isEmpty() && serverEps.isNotEmpty()) "server" else "*"
-
-            val fmjObj = buildJsonObject {
-                put("schemaVersion", JsonPrimitive(1))
-                put("id", JsonPrimitive(primaryMod.modId))
-                put("version", JsonPrimitive(primaryMod.version))
-                put("name", JsonPrimitive(primaryMod.displayName))
-                if (primaryMod.description.isNotBlank()) {
-                    put("description", JsonPrimitive(primaryMod.description))
-                }
-                if (primaryMod.authors.isNotEmpty()) {
-                    put("authors", buildJsonArray { primaryMod.authors.forEach { add(JsonPrimitive(it)) } })
-                }
-                if (!primaryMod.displayUrl.isNullOrBlank() || !primaryMod.issueTrackerUrl.isNullOrBlank()) {
-                    put("contact", buildJsonObject {
-                        primaryMod.displayUrl?.takeIf { it.isNotBlank() }?.let { put("homepage", JsonPrimitive(it)) }
-                        primaryMod.issueTrackerUrl?.takeIf { it.isNotBlank() }?.let { put("issues", JsonPrimitive(it)) }
-                    })
-                }
-                put("license", JsonPrimitive(primaryMod.license))
-                primaryMod.logoFile?.takeIf { logo ->
-                    info.resourceRoots.any { it.resolve(logo).isRegularFile() }
-                }?.let { put("icon", JsonPrimitive(it)) }
-                put("environment", JsonPrimitive(envStr))
-                if (mainEps.isNotEmpty() || clientEps.isNotEmpty() || serverEps.isNotEmpty() || gametestEps.isNotEmpty()) {
-                    put("entrypoints", buildJsonObject {
-                        if (mainEps.isNotEmpty()) put("main", buildJsonArray { mainEps.forEach { add(JsonPrimitive(it)) } })
-                        if (clientEps.isNotEmpty()) put("client", buildJsonArray { clientEps.forEach { add(JsonPrimitive(it)) } })
-                        if (serverEps.isNotEmpty()) put("server", buildJsonArray { serverEps.forEach { add(JsonPrimitive(it)) } })
-                        if (gametestEps.isNotEmpty()) put("fabric-gametest", buildJsonArray { gametestEps.forEach { add(JsonPrimitive(it)) } })
-                    })
-                }
-                if (mixinNames.isNotEmpty()) {
-                    put("mixins", buildJsonArray { mixinNames.forEach { add(JsonPrimitive(it)) } })
-                }
-                if (accessWidenerName != null) {
-                    put("accessWidener", JsonPrimitive(accessWidenerName))
-                }
-                put("depends", buildJsonObject {
-                    put("fabricloader", JsonPrimitive(">=$loaderVersion"))
-                    put("minecraft", JsonPrimitive("~1.21.1"))
-                    put("java", JsonPrimitive(">=21"))
-                    put("fabric-api", JsonPrimitive("*"))
-                    for (dep in parsed.dependenciesByMod[primaryMod.modId].orEmpty()) {
-                        if (dep.modId in setOf("neoforge", "minecraft", "forge")) continue
-                        if (dep.type == "required") {
-                            put(dep.modId, JsonPrimitive(dep.versionRange?.let(::mavenRangeToSemver) ?: "*"))
-                        }
-                    }
-                })
-                val recommends = parsed.dependenciesByMod[primaryMod.modId].orEmpty().filter { it.type == "optional" && it.modId !in setOf("neoforge", "minecraft") }
-                if (recommends.isNotEmpty()) {
-                    put("suggests", buildJsonObject {
-                        for (dep in recommends) {
-                            put(dep.modId, JsonPrimitive(dep.versionRange?.let(::mavenRangeToSemver) ?: "*"))
-                        }
-                    })
-                }
-                val breaks = parsed.dependenciesByMod[primaryMod.modId].orEmpty().filter { it.type == "incompatible" }
-                if (breaks.isNotEmpty()) {
-                    put("breaks", buildJsonObject {
-                        for (dep in breaks) {
-                            put(dep.modId, JsonPrimitive(dep.versionRange?.let(::mavenRangeToSemver) ?: "*"))
-                        }
-                    })
-                }
-            }
-            val rendered = prettyJson.encodeToString(JsonObject.serializer(), fmjObj) + "\n"
-            changes.add(
-                Change(
-                    fmjPath,
-                    1,
-                    "Generate fabric.mod.json from META-INF/neoforge.mods.toml",
-                    "META-INF/neoforge.mods.toml",
-                    "fabric.mod.json (${primaryMod.modId} ${primaryMod.version})",
-                    Confidence.HIGH,
-                    "neo2fabric.res.fabric-mod-json",
+            val cachedProps = sdk.cachedProperties(root) ?: info.properties
+            val resolvedVersion = primaryMod.version?.takeIf { it.isNotBlank() }
+                ?: cachedProps["mod_version"]?.takeIf { it.isNotBlank() }
+                ?: cachedProps["version"]?.takeIf { it.isNotBlank() }
+                ?: info.explicitBuildVersion
+            val resolvedLicense = primaryMod.license?.takeIf { it.isNotBlank() }
+                ?: parsed.license?.takeIf { it.isNotBlank() }
+            if (resolvedVersion.isNullOrBlank()) {
+                refusals.add(
+                    RuleRefusal(
+                        "neo2fabric.res.refuse-missing-metadata",
+                        info.modsToml ?: fmjPath,
+                        1,
+                        "[MISSING_SOURCE_METADATA] Missing explicit mod version in neoforge.mods.toml / gradle.properties; refusing to guess a default version for fabric.mod.json."
+                    )
                 )
-            )
-            accepted.add("neo2fabric.res.fabric-mod-json")
-            if (write) {
-                Files.createDirectories(fmjPath.parent)
-                fmjPath.writeText(rendered, UTF_8)
-                info.modsToml?.let { Files.deleteIfExists(it) }
+            }
+            if (resolvedLicense.isNullOrBlank()) {
+                refusals.add(
+                    RuleRefusal(
+                        "neo2fabric.res.refuse-missing-metadata",
+                        info.modsToml ?: fmjPath,
+                        1,
+                        "[MISSING_SOURCE_METADATA] Missing explicit license in neoforge.mods.toml; refusing to guess a default license for fabric.mod.json."
+                    )
+                )
+            }
+            if (!resolvedVersion.isNullOrBlank() && !resolvedLicense.isNullOrBlank()) {
+                val loaderVersion = sdk.targetModsById["fabricloader"]?.version ?: NeoForgeToFabricGradleBuildPass.DEFAULT_LOADER
+                val mainEps = sdk.mainEntrypoints(root).toList()
+                val clientEps = sdk.clientEntrypoints(root).toList()
+                val serverEps = sdk.serverEntrypoints(root).toList()
+                val gametestEps = sdk.gameTestEntrypoints(root).toList()
+                val mixinNames = info.mixinConfigs.map { it.fileName.toString() }.distinct()
+                val envStr = if (mainEps.isEmpty() && clientEps.isEmpty() && serverEps.isNotEmpty()) "server" else "*"
+
+                val fmjObj = buildJsonObject {
+                    put("schemaVersion", JsonPrimitive(1))
+                    put("id", JsonPrimitive(primaryMod.modId))
+                    put("version", JsonPrimitive(resolvedVersion))
+                    put("name", JsonPrimitive(primaryMod.displayName))
+                    if (primaryMod.description.isNotBlank()) {
+                        put("description", JsonPrimitive(primaryMod.description))
+                    }
+                    if (primaryMod.authors.isNotEmpty()) {
+                        put("authors", buildJsonArray { primaryMod.authors.forEach { add(JsonPrimitive(it)) } })
+                    }
+                    if (!primaryMod.displayUrl.isNullOrBlank() || !primaryMod.issueTrackerUrl.isNullOrBlank()) {
+                        put("contact", buildJsonObject {
+                            primaryMod.displayUrl?.takeIf { it.isNotBlank() }?.let { put("homepage", JsonPrimitive(it)) }
+                            primaryMod.issueTrackerUrl?.takeIf { it.isNotBlank() }?.let { put("issues", JsonPrimitive(it)) }
+                        })
+                    }
+                    put("license", JsonPrimitive(resolvedLicense))
+                    primaryMod.logoFile?.takeIf { logo ->
+                        info.resourceRoots.any { it.resolve(logo).isRegularFile() }
+                    }?.let { put("icon", JsonPrimitive(it)) }
+                    put("environment", JsonPrimitive(envStr))
+                    if (mainEps.isNotEmpty() || clientEps.isNotEmpty() || serverEps.isNotEmpty() || gametestEps.isNotEmpty()) {
+                        put("entrypoints", buildJsonObject {
+                            if (mainEps.isNotEmpty()) put("main", buildJsonArray { mainEps.forEach { add(JsonPrimitive(it)) } })
+                            if (clientEps.isNotEmpty()) put("client", buildJsonArray { clientEps.forEach { add(JsonPrimitive(it)) } })
+                            if (serverEps.isNotEmpty()) put("server", buildJsonArray { serverEps.forEach { add(JsonPrimitive(it)) } })
+                            if (gametestEps.isNotEmpty()) put("fabric-gametest", buildJsonArray { gametestEps.forEach { add(JsonPrimitive(it)) } })
+                        })
+                    }
+                    if (mixinNames.isNotEmpty()) {
+                        put("mixins", buildJsonArray { mixinNames.forEach { add(JsonPrimitive(it)) } })
+                    }
+                    if (accessWidenerName != null) {
+                        put("accessWidener", JsonPrimitive(accessWidenerName))
+                    }
+                    put("depends", buildJsonObject {
+                        put("fabricloader", JsonPrimitive(">=$loaderVersion"))
+                        put("minecraft", JsonPrimitive("~1.21.1"))
+                        put("java", JsonPrimitive(">=21"))
+                        put("fabric-api", JsonPrimitive("*"))
+                        for (dep in parsed.dependenciesByMod[primaryMod.modId].orEmpty()) {
+                            if (dep.modId in setOf("neoforge", "minecraft", "forge")) continue
+                            if (dep.type == "required") {
+                                put(dep.modId, JsonPrimitive(dep.versionRange?.let(::mavenRangeToSemver) ?: "*"))
+                            }
+                        }
+                    })
+                    val recommends = parsed.dependenciesByMod[primaryMod.modId].orEmpty().filter { it.type == "optional" && it.modId !in setOf("neoforge", "minecraft") }
+                    if (recommends.isNotEmpty()) {
+                        put("suggests", buildJsonObject {
+                            for (dep in recommends) {
+                                put(dep.modId, JsonPrimitive(dep.versionRange?.let(::mavenRangeToSemver) ?: "*"))
+                            }
+                        })
+                    }
+                    val breaks = parsed.dependenciesByMod[primaryMod.modId].orEmpty().filter { it.type == "incompatible" }
+                    if (breaks.isNotEmpty()) {
+                        put("breaks", buildJsonObject {
+                            for (dep in breaks) {
+                                put(dep.modId, JsonPrimitive(dep.versionRange?.let(::mavenRangeToSemver) ?: "*"))
+                            }
+                        })
+                    }
+                }
+                val rendered = prettyJson.encodeToString(JsonObject.serializer(), fmjObj) + "\n"
+                changes.add(
+                    Change(
+                        fmjPath,
+                        1,
+                        "Generate fabric.mod.json from META-INF/neoforge.mods.toml",
+                        "META-INF/neoforge.mods.toml",
+                        "fabric.mod.json (${primaryMod.modId} $resolvedVersion)",
+                        Confidence.HIGH,
+                        "neo2fabric.res.fabric-mod-json",
+                    )
+                )
+                accepted.add("neo2fabric.res.fabric-mod-json")
+                if (write) {
+                    Files.createDirectories(fmjPath.parent)
+                    fmjPath.writeText(rendered, UTF_8)
+                    info.modsToml?.let { Files.deleteIfExists(it) }
+                }
             }
         }
 

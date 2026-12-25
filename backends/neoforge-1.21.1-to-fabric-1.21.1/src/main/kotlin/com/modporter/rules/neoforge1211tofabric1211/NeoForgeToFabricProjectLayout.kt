@@ -15,11 +15,11 @@ import kotlin.io.path.relativeTo
 internal object NeoForgeToFabricProjectLayout {
     data class ModTomlEntry(
         val modId: String,
-        val version: String,
+        val version: String?,
         val displayName: String,
         val description: String,
         val authors: List<String>,
-        val license: String,
+        val license: String?,
         val logoFile: String?,
         val issueTrackerUrl: String?,
         val displayUrl: String?,
@@ -33,7 +33,7 @@ internal object NeoForgeToFabricProjectLayout {
     )
 
     data class ParsedNeoForgeModsToml(
-        val license: String,
+        val license: String?,
         val issueTrackerUrl: String?,
         val displayUrl: String?,
         val mods: List<ModTomlEntry>,
@@ -63,6 +63,12 @@ internal object NeoForgeToFabricProjectLayout {
 
         val primaryModId: String?
             get() = parsedToml?.mods?.firstOrNull()?.modId ?: properties["mod_id"]
+
+        val explicitBuildVersion: String?
+            get() = extractGradleLiteralAssignment(buildGradleText, "version")
+
+        val explicitBuildGroup: String?
+            get() = extractGradleLiteralAssignment(buildGradleText, "group")
 
         val allJavaFiles: List<Path>
             get() = javaRoots.filter { it.isDirectory() }.flatMap { dir ->
@@ -234,7 +240,7 @@ internal object NeoForgeToFabricProjectLayout {
             }
         }
 
-        val rootLicense = rootFields["license"] ?: "All Rights Reserved"
+        val rootLicense = rootFields["license"]?.takeIf { it.isNotBlank() && !it.contains("\${") }
         val rootIssueUrl = rootFields["issueTrackerURL"]
         val rootDisplayUrl = rootFields["displayURL"]
 
@@ -248,13 +254,12 @@ internal object NeoForgeToFabricProjectLayout {
             ModTomlEntry(
                 modId = modId,
                 version = tbl["version"]?.takeIf { it.isNotBlank() && !it.contains("\${") }
-                    ?: props["mod_version"]
-                    ?: props["version"]
-                    ?: "1.0.0",
+                    ?: props["mod_version"]?.takeIf { it.isNotBlank() }
+                    ?: props["version"]?.takeIf { it.isNotBlank() },
                 displayName = tbl["displayName"]?.takeIf { it.isNotBlank() } ?: modId,
                 description = tbl["description"] ?: "",
                 authors = authors,
-                license = tbl["license"] ?: rootLicense,
+                license = tbl["license"]?.takeIf { it.isNotBlank() && !it.contains("\${") } ?: rootLicense,
                 logoFile = tbl["logoFile"]?.takeIf { it.isNotBlank() },
                 issueTrackerUrl = tbl["issueTrackerURL"] ?: rootIssueUrl,
                 displayUrl = tbl["displayURL"] ?: rootDisplayUrl,
@@ -285,6 +290,12 @@ internal object NeoForgeToFabricProjectLayout {
             mixins = mixins.distinct(),
             accessTransformers = ats.distinct(),
         )
+    }
+
+    private fun extractGradleLiteralAssignment(buildText: String?, key: String): String? {
+        if (buildText.isNullOrBlank()) return null
+        val rx = Regex("""(?m)^\s*(?:project\.)?${Regex.escape(key)}(?:\s*=\s*|\s+)['"]([^'"$\r\n]+)['"]""")
+        return rx.find(buildText)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
     }
 
     fun inspect(projectDir: Path): ProjectInfo {
