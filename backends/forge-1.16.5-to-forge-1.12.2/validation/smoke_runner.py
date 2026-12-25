@@ -203,12 +203,17 @@ def main(argv: list[str] | None = None) -> int:
         if not all(f"**Total {m}**: 0" in report_text for m in ("errors", "skipped")):
             raise RuntimeError(f"Port report recorded errors in {rep}")
 
-        assert (out / "src/main/resources/mcmod.info").is_file()
-        assert not (out / "src/main/resources/META-INF/mods.toml").exists()
-        assert (out / "src/main/resources/assets/smoke1165/lang/en_us.lang").is_file()
-        assert (out / "src/main/resources/assets/smoke1165/recipes/probe.json").is_file()
+        if not (out / "src/main/resources/mcmod.info").is_file():
+            raise RuntimeError("Missing generated src/main/resources/mcmod.info")
+        if (out / "src/main/resources/META-INF/mods.toml").exists():
+            raise RuntimeError("Residual src/main/resources/META-INF/mods.toml was not removed")
+        if args.source is None:
+            if not (out / "src/main/resources/assets/smoke1165/lang/en_us.lang").is_file():
+                raise RuntimeError("Missing backported en_us.lang in smoke fixture")
+            if not (out / "src/main/resources/assets/smoke1165/recipes/probe.json").is_file():
+                raise RuntimeError("Missing relocated probe.json recipe in smoke fixture")
 
-        rule_scope = repo_root / "scripts/verify_forge1165_backport_rule_scope.py"
+        rule_scope = repo_root / "scripts/verify_forge1122_backport_rule_scope.py"
         if rule_scope.is_file():
             subprocess.run(
                 [sys.executable, "-B", str(rule_scope), "--repo", str(repo_root),
@@ -220,6 +225,9 @@ def main(argv: list[str] | None = None) -> int:
         env8 = os.environ.copy()
         env8["JAVA_HOME"] = str(jdk8)
         env8["PATH"] = f"{jdk8 / 'bin'}{os.pathsep}{env8.get('PATH', '')}"
+        existing_tool_opts = env8.get("JAVA_TOOL_OPTIONS", "").strip()
+        extra_opts = "-Duser.language=en -Duser.country=US -Dfile.encoding=UTF-8"
+        env8["JAVA_TOOL_OPTIONS"] = f"{existing_tool_opts} {extra_opts}".strip()
         gradle_home = args.gradle_home.resolve() if args.gradle_home is not None else (work / "gradle-4")
         gradle_home.mkdir(parents=True, exist_ok=True)
         env8["GRADLE_USER_HOME"] = str(gradle_home)
@@ -233,9 +241,17 @@ def main(argv: list[str] | None = None) -> int:
             cwd=str(out), env=env8, check=True, timeout=1800,
         )
         libs = out / "build/libs"
-        built_jars = [p for p in sorted(libs.glob("*.jar")) if p.is_file() and not p.name.endswith(("-sources.jar", "-javadoc.jar"))]
+        excluded_suffixes = ("-sources.jar", "-javadoc.jar", "-dev.jar", "-deobf.jar", "-api.jar")
+        built_jars = [p for p in sorted(libs.glob("*.jar")) if p.is_file() and not p.name.endswith(excluded_suffixes)]
         if not built_jars or not all(zipfile.is_zipfile(b) for b in built_jars):
             raise RuntimeError(f"Missing or invalid Forge 1.12.2 JAR under {libs}")
+        if args.source is None:
+            with zipfile.ZipFile(built_jars[0]) as zf:
+                bridge_bytes = zf.read("com/example/smoke1165/Smoke1165Mod$ModPorterRegistryBridge.class")
+                if b"func_77625_d" not in bridge_bytes or b"func_77637_a" not in bridge_bytes:
+                    raise RuntimeError(
+                        f"Built Forge 1.12.2 JAR {built_jars[0].name} is NOT SRG-reobfuscated (missing func_77625_d/func_77637_a)"
+                    )
 
         receipt = {
             "smoke": ROUTE_ID,

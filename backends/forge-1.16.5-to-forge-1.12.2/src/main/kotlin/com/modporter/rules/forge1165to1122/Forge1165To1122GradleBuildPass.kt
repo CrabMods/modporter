@@ -188,7 +188,8 @@ internal class Forge1165To1122GradleBuildPass : Pass {
 
     private fun validateRepositories(cleanText: String, props: Map<String, String>, fileLabel: String): Boolean {
         var hasMavenLocal = false
-        for (block in extractNamedBlocks(cleanText, "repositories")) {
+        val depRepoScope = removeNamedBlocks(cleanText, "publishing")
+        for (block in extractNamedBlocks(depRepoScope, "repositories")) {
             if ("mavenLocal()" in block) hasMavenLocal = true
             // Inspect maven { ... } declarations
             for (mavenBody in extractNamedBlocks(block, "maven")) {
@@ -313,6 +314,10 @@ archivesBaseName = '$archivesName'
 
 sourceCompatibility = targetCompatibility = compileJava.sourceCompatibility = compileJava.targetCompatibility = '1.8'
 
+tasks.withType(JavaCompile) {
+    options.encoding = 'UTF-8'
+}
+
 repositories {
     mavenCentral()$mavenLocalLine
 }
@@ -353,6 +358,8 @@ jar {
         ])
     }
 }
+
+jar.finalizedBy('reobfJar')
 """
     }
 }

@@ -147,6 +147,7 @@ internal class Forge1165To1122TypedApiPass : Pass {
     private data class OffsetEdit(val start: Int, val end: Int, val replacement: String)
 
     private data class DeferredFieldInfo(
+        val ownerPackage: String,
         val ownerClass: String,
         val fieldName: String,
         val registryKind: String, // "BLOCK" or "ITEM"
@@ -154,7 +155,9 @@ internal class Forge1165To1122TypedApiPass : Pass {
         val regName: String,
         val modIdExpr: String,
         val supplierExpr: String,
-    )
+    ) {
+        val ownerFqn: String get() = if (ownerPackage.isEmpty()) ownerClass else "$ownerPackage.$ownerClass"
+    }
 
     private val parser = JavaParser(
         ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_8).setTabSize(1)
@@ -189,14 +192,13 @@ internal class Forge1165To1122TypedApiPass : Pass {
         }
         if (errors.isNotEmpty()) return PassResult(name, emptyList(), errors)
 
-        // Pre-scan all RegistryObject fields across project so `.get()` calls in sibling files can be unwrapped cleanly
-        val globalRegistryObjects = linkedMapOf<String, DeferredFieldInfo>()
+        // Pre-scan all RegistryObject fields across project keyed strictly by (ownerFqn, fieldName)
+        val globalRegistryObjects = linkedMapOf<Pair<String, String>, DeferredFieldInfo>()
         for ((file, pair) in parsed) {
             val (_, cu) = pair
             try {
                 collectDeferredRegistrations(cu, modMeta).forEach { info ->
-                    globalRegistryObjects["${info.ownerClass}.${info.fieldName}"] = info
-                    globalRegistryObjects[info.fieldName] = info
+                    globalRegistryObjects[info.ownerFqn to info.fieldName] = info
                 }
             } catch (e: IllegalArgumentException) {
                 errors += "${project.relativize(file)}: ${e.message}"
@@ -325,8 +327,18 @@ internal class Forge1165To1122TypedApiPass : Pass {
                         }
                         else -> throw IllegalArgumentException("Unsupported RegistryObject supplier body on '${v.nameAsString}'")
                     }
-                    val resolvedModId = modIdExpr.ifBlank { "\"${modMeta?.modId ?: ""}\"" }
+                    val resolvedModId = if (modIdExpr.isNotBlank()) {
+                        modIdExpr
+                    } else {
+                        val provenId = modMeta?.modId?.takeIf { it.isNotBlank() }
+                            ?: throw IllegalArgumentException(
+                                "RegistryObject '${v.nameAsString}' has blank DeferredRegister modId and no proven mods.toml/mcmod.info modId"
+                            )
+                        "\"$provenId\""
+                    }
+                    val ownerPkg = cu.packageDeclaration.map { it.nameAsString }.orElse("")
                     found += DeferredFieldInfo(
+                        ownerPackage = ownerPkg,
                         ownerClass = cls.nameAsString,
                         fieldName = v.nameAsString,
                         registryKind = kind,
@@ -345,7 +357,7 @@ internal class Forge1165To1122TypedApiPass : Pass {
         source: String,
         unit: CompilationUnit,
         modMeta: Forge1165ModInfo?,
-        globalRegistryObjects: Map<String, DeferredFieldInfo>,
+        globalRegistryObjects: Map<Pair<String, String>, DeferredFieldInfo>,
     ): String {
         val lineStarts = computeLineStarts(source)
         fun bounds(node: Node): Pair<Int, Int> {
@@ -628,15 +640,57 @@ internal class Forge1165To1122TypedApiPass : Pass {
             }
         }
 
-        // Unwrap `REGISTRY_OBJECT.get()` -> `REGISTRY_OBJECT` for lowered RegistryObject fields
+        // Unwrap `REGISTRY_OBJECT.get()` -> `REGISTRY_OBJECT` strictly within proven owner/import scope (never globally)
         if (globalRegistryObjects.isNotEmpty()) {
+            val unitPkg = unit.packageDeclaration.map { it.nameAsString }.orElse("")
+            val staticFieldOwners = linkedMapOf<String, String>()
+            val staticWildcardOwners = linkedSetOf<String>()
+            for (imp in unit.imports) {
+                if (!imp.isStatic) continue
+                val fqn = imp.nameAsString
+                if (imp.isAsterisk) {
+                    staticWildcardOwners += fqn
+                } else {
+                    val lastDot = fqn.lastIndexOf('.')
+                    if (lastDot > 0) {
+                        staticFieldOwners[fqn.substring(lastDot + 1)] = fqn.substring(0, lastDot)
+                    }
+                }
+            }
             for (mc in unit.findAll(MethodCallExpr::class.java)) {
                 if (mc.nameAsString != "get" || mc.arguments.isNotEmpty()) continue
+                if (isInsideRemovedDeferredField(mc, localDeferred)) continue
                 val scope = mc.scope.orElse(null) ?: continue
-                val scopeStr = scope.toString()
-                if (scopeStr in globalRegistryObjects) {
+                val matches = when (scope) {
+                    is NameExpr -> {
+                        val fname = scope.nameAsString
+                        if (isShadowedByLocalOrParam(mc, fname)) {
+                            false
+                        } else {
+                            val enclosingCls = mc.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                            val enclosingFqn = enclosingCls?.let {
+                                if (unitPkg.isEmpty()) it.nameAsString else "$unitPkg.${it.nameAsString}"
+                            }
+                            (enclosingFqn != null && (enclosingFqn to fname) in globalRegistryObjects) ||
+                                (staticFieldOwners[fname]?.let { (it to fname) in globalRegistryObjects } == true) ||
+                                staticWildcardOwners.any { (it to fname) in globalRegistryObjects }
+                        }
+                    }
+                    is FieldAccessExpr -> {
+                        val fname = scope.nameAsString
+                        val ownerExpr = scope.scope.toString()
+                        val resolvedOwner = if ('.' in ownerExpr) {
+                            ownerExpr
+                        } else {
+                            importsBySimple[ownerExpr] ?: if (unitPkg.isEmpty()) ownerExpr else "$unitPkg.$ownerExpr"
+                        }
+                        (resolvedOwner to fname) in globalRegistryObjects
+                    }
+                    else -> false
+                }
+                if (matches) {
                     val (cs, ce) = bounds(mc)
-                    addEdit(cs, ce, scopeStr)
+                    addEdit(cs, ce, scope.toString())
                 }
             }
         }
@@ -869,6 +923,33 @@ internal class Forge1165To1122TypedApiPass : Pass {
         }
 
         return applyNonOverlappingEdits(source, edits)
+    }
+
+    private fun isShadowedByLocalOrParam(node: Node, name: String): Boolean {
+        var cur: Node? = node.parentNode.orElse(null)
+        while (cur != null) {
+            when (val curNode = cur) {
+                is LambdaExpr -> if (curNode.parameters.any { it.nameAsString == name }) return true
+                is MethodDeclaration -> {
+                    if (curNode.parameters.any { it.nameAsString == name }) return true
+                    val body = curNode.body.orElse(null)
+                    val methodCls = curNode.findAncestor(ClassOrInterfaceDeclaration::class.java)
+                    if (body != null && body.findAll(com.github.javaparser.ast.body.VariableDeclarator::class.java)
+                            .any { it.nameAsString == name && it.findAncestor(ClassOrInterfaceDeclaration::class.java) == methodCls }
+                    ) return true
+                    return false
+                }
+                is com.github.javaparser.ast.body.ConstructorDeclaration -> {
+                    if (curNode.parameters.any { it.nameAsString == name }) return true
+                    if (curNode.body.findAll(com.github.javaparser.ast.body.VariableDeclarator::class.java)
+                            .any { it.nameAsString == name }
+                    ) return true
+                    return false
+                }
+            }
+            cur = cur.parentNode.orElse(null)
+        }
+        return false
     }
 
     private fun isInsideRemovedDeferredField(node: Node, localDeferred: List<DeferredFieldInfo>): Boolean {

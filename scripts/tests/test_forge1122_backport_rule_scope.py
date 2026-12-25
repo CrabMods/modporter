@@ -6,10 +6,10 @@ from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
-import verify_forge1165_backport_rule_scope as scope
+import verify_forge1122_backport_rule_scope as scope
 
 
-class Forge1165BackportRuleScopeTest(unittest.TestCase):
+class Forge1122BackportRuleScopeTest(unittest.TestCase):
     def test_production_backend_is_clean(self):
         self.assertEqual(list(scope.findings(ROOT)), [])
 

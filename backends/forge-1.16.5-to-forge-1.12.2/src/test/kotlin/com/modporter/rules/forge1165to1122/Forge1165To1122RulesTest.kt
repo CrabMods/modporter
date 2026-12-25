@@ -191,6 +191,8 @@ class Forge1165To1122RulesTest {
         assertTrue("net.minecraftforge:forge:1.12.2-14.23.5.2860" in bg, bg)
         assertTrue("group = 'org.acme.samplemod'" in bg, bg)
         assertTrue("version = '1.2.3'" in bg, bg)
+        assertTrue("jar.finalizedBy('reobfJar')" in bg, bg)
+        assertTrue("options.encoding = 'UTF-8'" in bg, bg)
         val wrapper = dir.resolve("gradle/wrapper/gradle-wrapper.properties").readText()
         assertTrue("gradle-4.9-bin.zip" in wrapper, wrapper)
 
@@ -312,6 +314,46 @@ class Forge1165To1122RulesTest {
     }
 
     @Test
+    fun `registry object get unwrapping respects owner scope and local shadowing`() {
+        val (dir, res) = runPipeline(
+            mapOf(
+                "build.gradle" to baseBuildGradle(),
+                "src/main/resources/META-INF/mods.toml" to baseModsToml(),
+                "src/main/java/org/acme/samplemod/ModItems.java" to """
+                    package org.acme.samplemod;
+                    import net.minecraft.item.Item;
+                    import net.minecraftforge.fml.RegistryObject;
+                    import net.minecraftforge.registries.DeferredRegister;
+                    import net.minecraftforge.registries.ForgeRegistries;
+                    public class ModItems {
+                        public static final DeferredRegister<Item> ITEMS = DeferredRegister.create(ForgeRegistries.ITEMS, "samplemod");
+                        public static final RegistryObject<Item> TOKEN = ITEMS.register("token", () -> new Item(new Item.Properties()));
+                        public Object sameOwner() { return TOKEN.get(); }
+                        public Object shadowedParam(java.util.function.Supplier<String> TOKEN) { return TOKEN.get(); }
+                    }
+                """.trimIndent(),
+                "src/main/java/org/acme/other/UnrelatedHolder.java" to """
+                    package org.acme.other;
+                    import java.util.function.Supplier;
+                    import org.acme.samplemod.ModItems;
+                    public class UnrelatedHolder {
+                        private final Supplier<String> TOKEN = () -> "keep";
+                        public String unrelatedUnqualified() { return TOKEN.get(); }
+                        public Object qualifiedModItem() { return ModItems.TOKEN.get(); }
+                    }
+                """.trimIndent(),
+            )
+        )
+        assertEquals(0, res.totalErrors, res.passResults.flatMap { it.errors }.joinToString("\n"))
+        val itemsOut = dir.resolve("src/main/java/org/acme/samplemod/ModItems.java").readText()
+        assertTrue("public Object sameOwner() { return TOKEN; }" in itemsOut, itemsOut)
+        assertTrue("public Object shadowedParam(java.util.function.Supplier<String> TOKEN) { return TOKEN.get(); }" in itemsOut, itemsOut)
+        val otherOut = dir.resolve("src/main/java/org/acme/other/UnrelatedHolder.java").readText()
+        assertTrue("public String unrelatedUnqualified() { return TOKEN.get(); }" in otherOut, otherOut)
+        assertTrue("public Object qualifiedModItem() { return ModItems.TOKEN; }" in otherOut, otherOut)
+    }
+
+    @Test
     fun `explicitly refuses unsupported 1_16_5 APIs and datapack resources`() {
         // Brigadier commands
         val (_, brigRes) = runPipeline(
@@ -346,5 +388,40 @@ class Forge1165To1122RulesTest {
             )
         )
         assertEquals(3, resErr.totalErrors, resErr.passResults.flatMap { it.errors }.joinToString("\n"))
+    }
+
+    @Test
+    fun `handles Forge MDK publishing repo block, inline TOML comments, and 1_16_x pack_format 4 to 6`() {
+        val (dir, res) = runPipeline(
+            mapOf(
+                "build.gradle" to baseBuildGradle() + """
+                    publishing {
+                        repositories {
+                            maven { url "file://${'$'}{project.projectDir}/mcmodsrepo" }
+                        }
+                    }
+                """.trimIndent(),
+                "src/main/resources/META-INF/mods.toml" to """
+                    modLoader="javafml" #mandatory
+                    loaderVersion="[36,)" #mandatory
+                    license="MIT"
+                    [[mods]] #mandatory
+                    modId="mdktest" #mandatory
+                    version="${'$'}{file.jarVersion}" #mandatory
+                    displayName="MDK Test" #mandatory
+                    description='''Inline triple quoted''' #mandatory
+                    [[dependencies.mdktest]] #optional
+                    modId="forge" #mandatory
+                    mandatory=true
+                    versionRange="[36,)"
+                    ordering="NONE"
+                    side="BOTH"
+                """.trimIndent(),
+                "src/main/resources/pack.mcmeta" to """{"pack":{"description":"MDK","pack_format":4}}""",
+            )
+        )
+        assertEquals(0, res.totalErrors, res.passResults.flatMap { it.errors }.joinToString("\n"))
+        assertTrue("\"modid\": \"mdktest\"" in dir.resolve("src/main/resources/mcmod.info").readText())
+        assertTrue("\"pack_format\": 3" in dir.resolve("src/main/resources/pack.mcmeta").readText())
     }
 }

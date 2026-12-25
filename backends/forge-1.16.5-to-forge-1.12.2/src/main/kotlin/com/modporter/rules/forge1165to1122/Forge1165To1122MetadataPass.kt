@@ -73,7 +73,7 @@ internal class Forge1165To1122MetadataPass : Pass {
                 if (trimmed.startsWith("[[mixins]]")) {
                     throw IllegalArgumentException("Unsupported [[mixins]] entry in META-INF/mods.toml")
                 }
-                if (trimmed == "[[mods]]") {
+                if (Regex("""^\[\[mods\]\]\s*(?:#.*)?$""").matches(trimmed)) {
                     if (inDep && depModId != null && depMandatory == true && depModId !in setOf("forge", "minecraft")) {
                         unsupportedDeps += depModId
                     }
@@ -88,7 +88,7 @@ internal class Forge1165To1122MetadataPass : Pass {
                     idx++
                     continue
                 }
-                if (trimmed.startsWith("[[dependencies.")) {
+                if (Regex("""^\[\[dependencies\.[^\]]+\]\]\s*(?:#.*)?$""").matches(trimmed)) {
                     if (inDep && depModId != null && depMandatory == true && depModId !in setOf("forge", "minecraft")) {
                         unsupportedDeps += depModId
                     }
@@ -111,15 +111,16 @@ internal class Forge1165To1122MetadataPass : Pass {
                     continue
                 }
 
-                // Multi-line triple-quoted string support ('''...''' or """...""")
+                // Multi-line triple-quoted string support ('''...''' or """..."""), allowing trailing comments
                 val kvMulti = Regex("""^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*('''|\"\"\")(.*)$""").matchEntire(trimmed)
                 if (kvMulti != null) {
                     val key = kvMulti.groupValues[1]
                     val delim = kvMulti.groupValues[2]
                     val rest = kvMulti.groupValues[3]
                     val buf = StringBuilder()
-                    if (rest.endsWith(delim) && rest.length >= delim.length) {
-                        buf.append(rest.removeSuffix(delim))
+                    val inlineEnd = rest.indexOf(delim)
+                    if (inlineEnd >= 0) {
+                        buf.append(rest.substring(0, inlineEnd))
                     } else {
                         if (rest.isNotEmpty()) buf.append(rest).append('\n')
                         idx++

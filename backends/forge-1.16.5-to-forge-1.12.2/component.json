@@ -72,6 +72,6 @@
     }
   },
   "pythonTests": [
-    "test_forge1165_backport_rule_scope.py"
+    "test_forge1122_backport_rule_scope.py"
   ]
 }

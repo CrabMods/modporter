@@ -20,7 +20,7 @@ SCANS = {
     "forge-1.18.2-to-forge-1.19.2": "forge1192",
     "forge-1.19.2-to-forge-1.20.1": "forge1201",
     "forge-1.20.1-to-forge-1.19.2": "forge1192_backport",
-    "forge-1.16.5-to-forge-1.12.2": "forge1165_backport",
+    "forge-1.16.5-to-forge-1.12.2": "forge1122_backport",
 }
 
 

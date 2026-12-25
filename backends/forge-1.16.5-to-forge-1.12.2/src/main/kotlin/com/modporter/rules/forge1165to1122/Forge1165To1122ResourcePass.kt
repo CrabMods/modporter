@@ -80,7 +80,7 @@ internal class Forge1165To1122ResourcePass : Pass {
                     ?: throw IllegalArgumentException("pack.mcmeta missing 'pack' object")
                 val fmt = packObj["pack_format"]?.jsonPrimitive?.intOrNull
                     ?: throw IllegalArgumentException("pack.mcmeta missing integer 'pack_format'")
-                require(fmt == 6) { "Expected Forge 1.16.5 pack_format 6 in pack.mcmeta (got $fmt)" }
+                require(fmt in 4..6) { "Expected Forge 1.16.x pack_format in 4..6 in pack.mcmeta (got $fmt)" }
                 val updatedPack = buildJsonObject {
                     for ((k, v) in packObj) {
                         if (k == "pack_format") put("pack_format", 3) else put(k, v)
