@@ -93,8 +93,16 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
             return null
         }
 
-        fun resolveBinaryClass(yarnSlash: String): String? =
-            yarnToMojangBinaryClass[yarnSlash]
+        fun resolveBinaryClass(yarnSlashOrDot: String): String? {
+            val slash = yarnSlashOrDot.replace('.', '/')
+            yarnToMojangBinaryClass[slash]?.let { return it }
+            val parts = slash.split('/')
+            for (i in parts.size - 1 downTo 1) {
+                val candidate = parts.subList(0, i).joinToString("/") + "$" + parts.subList(i, parts.size).joinToString("$")
+                yarnToMojangBinaryClass[candidate]?.let { return it }
+            }
+            return null
+        }
 
         fun ancestorsOf(yarnFqn: String): List<String> {
             val start = yarnFqn.replace('$', '.')
@@ -270,21 +278,32 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
         }
 
         fun resolveMethodReturnType(yarnOwnerFqn: String, methodName: String, arity: Int): String? {
+            fun selectMostSpecific(candidates: Collection<String>): String? {
+                val clean = candidates.filter { it != "void" && it != "java.lang.Object" }.distinct()
+                if (clean.isEmpty()) return null
+                if (clean.size == 1) return clean.single()
+                // Covariant return types (e.g. LootPool.Builder overrides LootConditionConsumingBuilder):
+                // prefer the unique most-specific subtype whose ancestor set contains all other return candidates.
+                val mostSpecific = clean.filter { cand ->
+                    val anc = ancestorsOf(cand).toSet()
+                    clean.all { it in anc }
+                }
+                return if (mostSpecific.size == 1) mostSpecific.single() else null
+            }
             for (owner in ancestorsOf(yarnOwnerFqn)) {
-                val rets = yarnMethodReturnTypes[Triple(owner, methodName, arity)]
-                    ?.filter { it != "void" && it != "java.lang.Object" }
-                    ?.distinct()
-                if (rets != null && rets.size == 1) return rets.single()
+                yarnMethodReturnTypes[Triple(owner, methodName, arity)]?.let { rets ->
+                    selectMostSpecific(rets)?.let { return it }
+                }
                 // Varargs fallback: check signatures with pCount <= arity + 1 whose last param is an array
                 val varargRets = linkedSetOf<String>()
                 for (pCount in 1..(arity + 1)) {
                     val key = Triple(owner, methodName, pCount)
                     val paramsList = yarnMethodParamTypes[key] ?: continue
                     if (paramsList.any { it.lastOrNull()?.endsWith("[]") == true }) {
-                        yarnMethodReturnTypes[key]?.filter { it != "void" && it != "java.lang.Object" }?.let { varargRets.addAll(it) }
+                        yarnMethodReturnTypes[key]?.let { varargRets.addAll(it) }
                     }
                 }
-                if (varargRets.size == 1) return varargRets.single()
+                selectMostSpecific(varargRets)?.let { return it }
             }
             return null
         }
@@ -928,6 +947,8 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
                 val mName = utf8.getOrNull(nameIdx) ?: return@repeat
                 val mDesc = utf8.getOrNull(descIdx) ?: return@repeat
                 if (mName == "<init>" || mName == "<clinit>") return@repeat
+                // Skip JVM synthetic/bridge methods so covariant fluent builders keep their concrete Self return type
+                if ((mAccess and 0x1040) != 0) return@repeat
                 val params = parseMethodDescParams(mDesc)
                 val ret = parseMethodReturnType(mDesc)
                 val key = Triple(thisDot, mName, params.size)
@@ -939,7 +960,6 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
                 if (isInterface &&
                     (mAccess and 0x0400) != 0 && // ACC_ABSTRACT
                     (mAccess and 0x0008) == 0 && // !ACC_STATIC
-                    (mAccess and 0x1040) == 0 && // !SYNTHETIC && !BRIDGE
                     mName !in setOf("equals", "hashCode", "toString")
                 ) {
                     abstractSamCandidates.add(params)

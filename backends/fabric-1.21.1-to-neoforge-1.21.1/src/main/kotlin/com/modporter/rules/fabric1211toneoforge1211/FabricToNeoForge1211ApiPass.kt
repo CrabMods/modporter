@@ -80,6 +80,9 @@ internal class FabricToNeoForge1211ApiPass(
         "f2n.1211.api.fabric-item-group",
         "f2n.1211.api.fabric-block-entity-builder",
         "f2n.1211.api.entity-default-attributes",
+        "f2n.1211.api.color-provider-registry",
+        "f2n.1211.api.loot-table-events",
+        "f2n.1211.api.empty-datagen-stub-strip",
         "f2n.1211.api.block-render-layer-map",
         "f2n.1211.api.block-entity-renderer-registry",
         "f2n.1211.api.entity-renderer-registry",
@@ -91,6 +94,7 @@ internal class FabricToNeoForge1211ApiPass(
         "f2n.1211.api.registry-register-deferred",
         "f2n.1211.api.unused-fabric-import-cleanup",
         "f2n.1211.api.refusal-client-play-packet-sender",
+        "f2n.1211.api.refusal-loot-table-events",
         "f2n.1211.api.refusal-eager-registry-use",
         "f2n.1211.api.refusal-missing-mod-id",
         "f2n.1211.api.refusal-unsupported-api",
@@ -250,6 +254,8 @@ internal class FabricToNeoForge1211ApiPass(
         var needsClientBlockEntityRendererQueue = false
         var needsClientModelLayerQueue = false
         var needsClientRenderLayerQueue = false
+        var needsClientItemColorQueue = false
+        var needsClientBlockColorQueue = false
         val modifiedFiles = linkedSetOf<Path>()
 
         for ((javaFile, cu) in parsedFiles) {
@@ -1317,6 +1323,130 @@ internal class FabricToNeoForge1211ApiPass(
                 }
             }
 
+            // 9e3. ColorProviderRegistry.ITEM / BLOCK -> RegisterColorHandlersEvent.Item / Block
+            if (clientTargetOwner != null && cu.imports.any { it.nameAsString == "net.fabricmc.fabric.api.client.rendering.v1.ColorProviderRegistry" }) {
+                for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    if (call.nameAsString != "register" || call.arguments.size < 2) continue
+                    val sc = call.scope.map { it.toString() }.orElse("")
+                    val line = call.begin.map { it.line }.orElse(1)
+                    val providerExpr = call.arguments[0].toString()
+                    val targetsStr = call.arguments.drop(1).joinToString(", ") { it.toString() }
+                    when (sc) {
+                        "ColorProviderRegistry.ITEM" -> {
+                            call.replace(parseExpr("$clientTargetOwner.f2nRegisterItemColor($providerExpr, () -> new net.minecraft.world.level.ItemLike[]{ $targetsStr })"))
+                            needsClientItemColorQueue = true
+                            changes.add(Change(javaFile, line, "Convert ColorProviderRegistry.ITEM.register to RegisterColorHandlersEvent.Item", "ColorProviderRegistry.ITEM.register(...)", "f2nRegisterItemColor(...)", Confidence.HIGH, "f2n.1211.api.color-provider-registry"))
+                            exec.match("f2n.1211.api.color-provider-registry", javaFile, line).accept()
+                            modified = true
+                        }
+                        "ColorProviderRegistry.BLOCK" -> {
+                            call.replace(parseExpr("$clientTargetOwner.f2nRegisterBlockColor($providerExpr, () -> new net.minecraft.world.level.block.Block[]{ $targetsStr })"))
+                            needsClientBlockColorQueue = true
+                            changes.add(Change(javaFile, line, "Convert ColorProviderRegistry.BLOCK.register to RegisterColorHandlersEvent.Block", "ColorProviderRegistry.BLOCK.register(...)", "f2nRegisterBlockColor(...)", Confidence.HIGH, "f2n.1211.api.color-provider-registry"))
+                            exec.match("f2n.1211.api.color-provider-registry", javaFile, line).accept()
+                            modified = true
+                        }
+                    }
+                }
+            }
+
+            // 9e4. LootTableEvents.MODIFY.register((key, tableBuilder, source, registries) -> ...) -> LootTableLoadEvent
+            val hasLootTableEvents = cu.imports.any {
+                it.nameAsString == "net.fabricmc.fabric.api.loot.v3.LootTableEvents" ||
+                    it.nameAsString == "net.fabricmc.fabric.api.loot.v2.LootTableEvents"
+            }
+            if (hasLootTableEvents) {
+                for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    if (call.nameAsString != "register" || call.arguments.size != 1) continue
+                    val scope = call.scope.orElse(null) as? FieldAccessExpr ?: continue
+                    if (scope.scope.toString() != "LootTableEvents") continue
+                    val line = call.begin.map { it.line }.orElse(1)
+                    if (scope.nameAsString != "MODIFY") {
+                        exec.match("f2n.1211.api.refusal-loot-table-events", javaFile, line)
+                            .refuse("UNSUPPORTED_LOADER_API: LootTableEvents.${scope.nameAsString} has no automated lossless NeoForge LootTableLoadEvent mapping.")
+                        continue
+                    }
+                    val lam = call.arguments[0] as? LambdaExpr
+                    if (lam == null || lam.parameters.size !in 3..4) {
+                        exec.match("f2n.1211.api.refusal-loot-table-events", javaFile, line)
+                            .refuse("UNSUPPORTED_LOADER_API: Non-inline LootTableEvents.MODIFY handler has no automated lossless NeoForge LootTableLoadEvent mapping.")
+                        continue
+                    }
+                    val keyP = lam.parameters[0].nameAsString
+                    val tbP = lam.parameters[1].nameAsString
+                    val srcP = lam.parameters[2].nameAsString
+                    val regP = lam.parameters.getOrNull(3)?.nameAsString
+
+                    val clonedLam = lam.clone()
+                    val tbUses = clonedLam.body.findAll(NameExpr::class.java).filter { it.nameAsString == tbP }
+                    val tbAllPoolCalls = tbUses.all { ne ->
+                        val p = ne.parentNode.orElse(null) as? MethodCallExpr
+                        p != null && p.scope.orElse(null) === ne &&
+                            (p.nameAsString == "withPool" || p.nameAsString == "pool") &&
+                            p.arguments.size == 1
+                    }
+                    val srcUses = clonedLam.body.findAll(NameExpr::class.java).filter { it.nameAsString == srcP }
+                    val srcAllIsBuiltin = srcUses.all { ne ->
+                        val p = ne.parentNode.orElse(null) as? MethodCallExpr
+                        p != null && p.scope.orElse(null) === ne &&
+                            p.nameAsString == "isBuiltin" &&
+                            p.arguments.isEmpty()
+                    }
+                    if (!tbAllPoolCalls || !srcAllIsBuiltin) {
+                        exec.match("f2n.1211.api.refusal-loot-table-events", javaFile, line)
+                            .refuse("UNSUPPORTED_LOADER_API: LootTableEvents.MODIFY uses tableBuilder/source operations beyond addPool/isBuiltin that have no lossless NeoForge LootTableLoadEvent mapping.")
+                        continue
+                    }
+                    for (ne in tbUses.toList()) {
+                        val mc = ne.parentNode.orElse(null) as MethodCallExpr
+                        val poolArg = mc.arguments[0].toString()
+                        mc.replace(parseExpr("_f2nEv.getTable().addPool(($poolArg).build())"))
+                    }
+                    for (ne in srcUses.toList()) {
+                        val mc = ne.parentNode.orElse(null) as MethodCallExpr
+                        mc.replace(parseExpr("true"))
+                    }
+                    val regDecl = if (regP != null && clonedLam.body.findAll(NameExpr::class.java).any { it.nameAsString == regP }) {
+                        "var $regP = _f2nEv.getRegistries(); "
+                    } else ""
+                    val keyDecl = if (clonedLam.body.findAll(NameExpr::class.java).any { it.nameAsString == keyP }) {
+                        "var $keyP = _f2nEv.getKey(); "
+                    } else ""
+                    call.replace(
+                        parseExpr("NeoForge.EVENT_BUS.addListener((LootTableLoadEvent _f2nEv) -> { $keyDecl$regDecl${wrapLambdaBodyAsBlock(clonedLam)} })")
+                    )
+                    cu.addImport("net.neoforged.neoforge.common.NeoForge")
+                    cu.addImport("net.neoforged.neoforge.event.LootTableLoadEvent")
+                    changes.add(Change(javaFile, line, "Convert LootTableEvents.MODIFY to NeoForge LootTableLoadEvent", "LootTableEvents.MODIFY.register(...)", "LootTableLoadEvent", Confidence.HIGH, "f2n.1211.api.loot-table-events"))
+                    exec.match("f2n.1211.api.loot-table-events", javaFile, line).accept()
+                    modified = true
+                }
+            }
+
+            // 9e5. Strip empty Fabric template DataGeneratorEntrypoint no-op stubs (fail-closed: non-empty datagen stays refused!)
+            if (cu.imports.any { it.nameAsString == "net.fabricmc.fabric.api.datagen.v1.DataGeneratorEntrypoint" }) {
+                for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                    val isDataGen = cls.implementedTypes.any { it.nameAsString == "DataGeneratorEntrypoint" }
+                    if (!isDataGen) continue
+                    val fieldsEmpty = cls.fields.isEmpty()
+                    val methods = cls.methods
+                    val initMethod = methods.singleOrNull { it.nameAsString == "onInitializeDataGenerator" && it.parameters.size == 1 }
+                    val isEmptyBody = initMethod?.body?.map { it.statements.isEmpty() }?.orElse(false) == true
+                    if (fieldsEmpty && methods.size == 1 && isEmptyBody) {
+                        val line = cls.begin.map { it.line }.orElse(1)
+                        cls.implementedTypes.removeIf { it.nameAsString == "DataGeneratorEntrypoint" }
+                        cls.members.remove(initMethod)
+                        cu.imports.removeIf {
+                            it.nameAsString == "net.fabricmc.fabric.api.datagen.v1.DataGeneratorEntrypoint" ||
+                                it.nameAsString == "net.fabricmc.fabric.api.datagen.v1.FabricDataGenerator"
+                        }
+                        changes.add(Change(javaFile, line, "Strip empty Fabric template DataGeneratorEntrypoint no-op stub", "implements DataGeneratorEntrypoint (empty)", "empty class", Confidence.HIGH, "f2n.1211.api.empty-datagen-stub-strip"))
+                        exec.match("f2n.1211.api.empty-datagen-stub-strip", javaFile, line).accept()
+                        modified = true
+                    }
+                }
+            }
+
             // 9f. GameRuleRegistry.register + GameRuleFactory.createBooleanRule/createIntRule -> GameRules.register / BooleanValue.create / IntegerValue.create
             if (cu.imports.any { it.nameAsString == "net.fabricmc.fabric.api.gamerule.v1.GameRuleRegistry" || it.nameAsString == "net.fabricmc.fabric.api.gamerule.v1.GameRuleFactory" }) {
                 for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
@@ -1473,6 +1603,33 @@ internal class FabricToNeoForge1211ApiPass(
 
                     // Case C: Standalone statement (`Registry.register(BuiltInRegistries.*, id, val);`)
                     if (parent is ExpressionStmt) {
+                        // Case C2: Eager static field in the SAME class registered inside a method
+                        // e.g. `public static final MyBlock B = new MyBlock(...);` + `Registry.register(BuiltInRegistries.BLOCK, id, B);`
+                        val valNameExpr = call.arguments[2] as? NameExpr
+                        val ownerCls = call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                        val matchingField = if (valNameExpr != null && ownerCls != null && regShortName in intrusiveRegistries) {
+                            ownerCls.fields.firstOrNull { fd ->
+                                fd.isStatic && fd.variables.size == 1 &&
+                                    fd.variables[0].nameAsString == valNameExpr.nameAsString &&
+                                    fd.variables[0].initializer.isPresent
+                            }
+                        } else null
+                        if (matchingField != null && ownerCls != null) {
+                            val vd = matchingField.variables[0]
+                            val fName = vd.nameAsString
+                            val origInit = vd.initializer.get().toString()
+                            matchingField.removeModifier(Modifier.Keyword.FINAL)
+                            vd.removeInitializer()
+                            call.replace(
+                                parseExpr("$primaryMainFqn.f2nRegisterDeferredLazy($regArg, () -> $idArg, () -> { var _f2nVal = $origInit; ${ownerCls.nameAsString}.$fName = _f2nVal; return _f2nVal; })")
+                            )
+                            needsModBusRegistrationHelper = true
+                            changes.add(Change(javaFile, line, "Defer static field '$fName' construction & registration on $regArg to NeoForge RegisterEvent", "Registry.register($regArg, ..., $fName)", "f2nRegisterDeferredLazy(...)", Confidence.HIGH, "f2n.1211.api.registry-register-deferred"))
+                            exec.match("f2n.1211.api.registry-register-deferred", javaFile, line).accept()
+                            modified = true
+                            continue
+                        }
+
                         call.replace(
                             parseExpr("$primaryMainFqn.f2nRegisterDeferredLazy($regArg, () -> $idArg, () -> $valArg)")
                         )
@@ -1481,6 +1638,66 @@ internal class FabricToNeoForge1211ApiPass(
                         exec.match("f2n.1211.api.registry-register-deferred", javaFile, line).accept()
                         modified = true
                         continue
+                    }
+
+                    // Case E: Static helper wrapper (`public static T register(T val, String id) { ... return Registry.register(BuiltInRegistries.*, id, val); }`)
+                    // called exclusively by static field initializers inside the same class!
+                    if (parent is ReturnStmt) {
+                        val helperMd = call.findAncestor(MethodDeclaration::class.java).orElse(null)
+                        val ownerCls = helperMd?.findAncestor(ClassOrInterfaceDeclaration::class.java)?.orElse(null)
+                        val valNameExpr = call.arguments[2] as? NameExpr
+                        if (helperMd != null && helperMd.isStatic && ownerCls != null && valNameExpr != null) {
+                            val pName = valNameExpr.nameAsString
+                            val valParamIdx = helperMd.parameters.indexOfFirst { it.nameAsString == pName }
+                            val pUsesInHelper = helperMd.findAll(NameExpr::class.java).filter { it.nameAsString == pName }
+                            if (valParamIdx >= 0 && pUsesInHelper.size == 1) {
+                                val helperName = helperMd.nameAsString
+                                val helperArity = helperMd.parameters.size
+                                val allProjectCalls = parsedFiles.values.flatMap { otherCu ->
+                                    otherCu.findAll(MethodCallExpr::class.java).filter { mc ->
+                                        mc.nameAsString == helperName && mc.arguments.size == helperArity && (
+                                            (otherCu === cu && mc.scope.isEmpty) ||
+                                                mc.scope.map { it.toString() == ownerCls.nameAsString }.orElse(false)
+                                            )
+                                    }
+                                }
+                                val allAreSameClassStaticFields = allProjectCalls.isNotEmpty() && allProjectCalls.all { mc ->
+                                    val vd = mc.parentNode.orElse(null) as? VariableDeclarator
+                                    val fd = vd?.parentNode?.orElse(null) as? FieldDeclaration
+                                    fd != null && fd.isStatic && fd.variables.size == 1 && fd.parentNode.orElse(null) === ownerCls
+                                }
+                                if (allAreSameClassStaticFields) {
+                                    val origParamType = helperMd.parameters[valParamIdx].typeAsString
+                                    helperMd.parameters[valParamIdx].setType(parseTyp("java.util.function.Supplier<$origParamType>"))
+                                    helperMd.parameters[valParamIdx].setName("_f2nValSup")
+                                    helperMd.addParameter(parseTyp("java.util.function.Consumer<$origParamType>"), "_f2nSetter")
+                                    helperMd.setType(parseTyp("void"))
+                                    parent.replace(
+                                        parseStmt("$primaryMainFqn.f2nRegisterDeferredLazy($regArg, () -> $idArg, () -> { var _f2nVal = _f2nValSup.get(); _f2nSetter.accept(_f2nVal); return _f2nVal; });")
+                                    )
+                                    for (mc in allProjectCalls) {
+                                        val vd = mc.parentNode.orElse(null) as VariableDeclarator
+                                        val fd = vd.parentNode.orElse(null) as FieldDeclaration
+                                        val fName = vd.nameAsString
+                                        val fType = vd.typeAsString
+                                        val callArgs = mc.arguments.mapIndexed { idx, a ->
+                                            if (idx == valParamIdx) "() -> $a" else a.toString()
+                                        }.toMutableList()
+                                        val assignExpr = if (fType != origParamType) "($fType) _f2nV" else "_f2nV"
+                                        callArgs.add("_f2nV -> ${ownerCls.nameAsString}.$fName = $assignExpr")
+                                        fd.removeModifier(Modifier.Keyword.FINAL)
+                                        vd.removeInitializer()
+                                        val stmtCode = "$helperName(${callArgs.joinToString(", ")});"
+                                        deferredStaticDeclsByClass.getOrPut(ownerCls) { mutableListOf() }.add(fName to stmtCode)
+                                    }
+                                    needsModBusRegistrationHelper = true
+                                    changes.add(Change(javaFile, line, "Defer static registration helper '$helperName' and its ${allProjectCalls.size} field(s) on $regArg to NeoForge RegisterEvent", "return Registry.register(...)", "deferred Supplier/Consumer helper $helperName", Confidence.HIGH, "f2n.1211.api.registry-register-deferred"))
+                                    exec.match("f2n.1211.api.registry-register-deferred", javaFile, line).accept()
+                                    modified = true
+                                    continue
+                                }
+                            }
+                        }
                     }
 
                     // Case D: Non-intrusive expression return value (fallback to eager value + deferred registration)
@@ -1548,6 +1765,9 @@ internal class FabricToNeoForge1211ApiPass(
                 "net.fabricmc.fabric.api.blockrenderlayer.v1.BlockRenderLayerMap" to "BlockRenderLayerMap",
                 "net.fabricmc.fabric.api.client.rendering.v1.EntityRendererRegistry" to "EntityRendererRegistry",
                 "net.fabricmc.fabric.api.client.rendering.v1.EntityModelLayerRegistry" to "EntityModelLayerRegistry",
+                "net.fabricmc.fabric.api.client.rendering.v1.ColorProviderRegistry" to "ColorProviderRegistry",
+                "net.fabricmc.fabric.api.loot.v3.LootTableEvents" to "LootTableEvents",
+                "net.fabricmc.fabric.api.loot.v2.LootTableEvents" to "LootTableEvents",
                 "net.fabricmc.fabric.api.gamerule.v1.GameRuleRegistry" to "GameRuleRegistry",
                 "net.fabricmc.fabric.api.gamerule.v1.GameRuleFactory" to "GameRuleFactory",
                 "net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper" to "KeyBindingHelper",
@@ -1587,8 +1807,24 @@ internal class FabricToNeoForge1211ApiPass(
                     val line = cls.begin.map { it.line }.orElse(1)
                     cls.implementedTypes.removeIf { it.nameAsString == "ModInitializer" }
                     cu.imports.removeIf { it.nameAsString == "net.fabricmc.api.ModInitializer" }
+                    val envDist = when (info.metadata?.environment?.lowercase()) {
+                        "client" -> "Dist.CLIENT"
+                        "server" -> "Dist.DEDICATED_SERVER"
+                        else -> null
+                    }
                     if (!cls.isAnnotationPresent("Mod")) {
-                        cls.addAnnotation(SingleMemberAnnotationExpr(Name("Mod"), StringLiteralExpr(modId)))
+                        if (envDist != null) {
+                            cls.addAnnotation(
+                                NormalAnnotationExpr().apply {
+                                    setName("Mod")
+                                    addPair("value", StringLiteralExpr(modId))
+                                    addPair("dist", NameExpr(envDist))
+                                }
+                            )
+                            cu.addImport("net.neoforged.api.distmarker.Dist")
+                        } else {
+                            cls.addAnnotation(SingleMemberAnnotationExpr(Name("Mod"), StringLiteralExpr(modId)))
+                        }
                         cu.addImport("net.neoforged.fml.common.Mod")
                     }
                     val onInit = cls.getMethodsByName("onInitialize").firstOrNull { it.parameters.isEmpty() }
@@ -1599,7 +1835,8 @@ internal class FabricToNeoForge1211ApiPass(
                             ctor.createBody().addStatement("this.onInitialize();")
                         }
                     }
-                    changes.add(Change(javaFile, line, "Convert Fabric ModInitializer '$fqn' to NeoForge @Mod(\"$modId\")", "implements ModInitializer", "@Mod(\"$modId\")", Confidence.HIGH, "f2n.1211.api.entrypoint-main"))
+                    val annLabel = if (envDist != null) "@Mod(value = \"$modId\", dist = $envDist)" else "@Mod(\"$modId\")"
+                    changes.add(Change(javaFile, line, "Convert Fabric ModInitializer '$fqn' to NeoForge $annLabel", "implements ModInitializer", annLabel, Confidence.HIGH, "f2n.1211.api.entrypoint-main"))
                     exec.match("f2n.1211.api.entrypoint-main", javaFile, line).accept()
                     modified = true
                 }
@@ -1727,9 +1964,12 @@ internal class FabricToNeoForge1211ApiPass(
             (needsClientEntityRendererQueue && primaryClientFqn == null) ||
             (needsClientBlockEntityRendererQueue && primaryClientFqn == null) ||
             (needsClientModelLayerQueue && primaryClientFqn == null) ||
-            (needsClientRenderLayerQueue && primaryClientFqn == null)
+            (needsClientRenderLayerQueue && primaryClientFqn == null) ||
+            (needsClientItemColorQueue && primaryClientFqn == null) ||
+            (needsClientBlockColorQueue && primaryClientFqn == null)
         val needsClientModBusHelper = (needsClientKeyMappingQueue || needsClientEntityRendererQueue ||
-            needsClientBlockEntityRendererQueue || needsClientModelLayerQueue || needsClientRenderLayerQueue) &&
+            needsClientBlockEntityRendererQueue || needsClientModelLayerQueue || needsClientRenderLayerQueue ||
+            needsClientItemColorQueue || needsClientBlockColorQueue) &&
             primaryClientFqn != null
 
         if (needsMainModBusHelper || needsClientModBusHelper) {
@@ -1752,6 +1992,8 @@ internal class FabricToNeoForge1211ApiPass(
                         addBlockEntityRenderers = needsClientBlockEntityRendererQueue && primaryClientFqn == null,
                         addModelLayers = needsClientModelLayerQueue && primaryClientFqn == null,
                         addBlockRenderLayers = needsClientRenderLayerQueue && primaryClientFqn == null,
+                        addItemColors = needsClientItemColorQueue && primaryClientFqn == null,
+                        addBlockColors = needsClientBlockColorQueue && primaryClientFqn == null,
                         modifiedFiles = modifiedFiles,
                     )
                 }
@@ -1769,6 +2011,8 @@ internal class FabricToNeoForge1211ApiPass(
                         addBlockEntityRenderers = needsClientBlockEntityRendererQueue,
                         addModelLayers = needsClientModelLayerQueue,
                         addBlockRenderLayers = needsClientRenderLayerQueue,
+                        addItemColors = needsClientItemColorQueue,
+                        addBlockColors = needsClientBlockColorQueue,
                         modifiedFiles = modifiedFiles,
                     )
                 }
@@ -1841,6 +2085,8 @@ internal class FabricToNeoForge1211ApiPass(
         addBlockEntityRenderers: Boolean,
         addModelLayers: Boolean,
         addBlockRenderLayers: Boolean,
+        addItemColors: Boolean,
+        addBlockColors: Boolean,
         modifiedFiles: MutableSet<Path>,
     ) {
         if (targetFqn == null) return
@@ -2086,6 +2332,48 @@ internal class FabricToNeoForge1211ApiPass(
                 )
                 ctor.body.addStatement(
                     parseStmt("$busParam.addListener((net.neoforged.fml.event.lifecycle.FMLClientSetupEvent _ev) -> { _ev.enqueueWork(() -> { if (F2N_BLOCK_RENDER_LAYERS != null) { for (var _r : F2N_BLOCK_RENDER_LAYERS) { _r.run(); } } }); });")
+                )
+            }
+            if (addItemColors) {
+                cls.members.add(
+                    0,
+                    parseDecl(
+                        "private static java.util.List<java.util.function.Consumer<net.neoforged.neoforge.client.event.RegisterColorHandlersEvent.Item>> F2N_ITEM_COLORS;"
+                    )
+                )
+                cls.addMember(
+                    parseDecl(
+                        """
+                        public static void f2nRegisterItemColor(net.minecraft.client.color.item.ItemColor provider, java.util.function.Supplier<net.minecraft.world.level.ItemLike[]> itemsSupplier) {
+                            if (F2N_ITEM_COLORS == null) F2N_ITEM_COLORS = new java.util.ArrayList<>();
+                            F2N_ITEM_COLORS.add(event -> event.register(provider, itemsSupplier.get()));
+                        }
+                        """.trimIndent()
+                    )
+                )
+                ctor.body.addStatement(
+                    parseStmt("$busParam.addListener((net.neoforged.neoforge.client.event.RegisterColorHandlersEvent.Item _ev) -> { if (F2N_ITEM_COLORS != null) { for (var _fn : F2N_ITEM_COLORS) { _fn.accept(_ev); } } });")
+                )
+            }
+            if (addBlockColors) {
+                cls.members.add(
+                    0,
+                    parseDecl(
+                        "private static java.util.List<java.util.function.Consumer<net.neoforged.neoforge.client.event.RegisterColorHandlersEvent.Block>> F2N_BLOCK_COLORS;"
+                    )
+                )
+                cls.addMember(
+                    parseDecl(
+                        """
+                        public static void f2nRegisterBlockColor(net.minecraft.client.color.block.BlockColor provider, java.util.function.Supplier<net.minecraft.world.level.block.Block[]> blocksSupplier) {
+                            if (F2N_BLOCK_COLORS == null) F2N_BLOCK_COLORS = new java.util.ArrayList<>();
+                            F2N_BLOCK_COLORS.add(event -> event.register(provider, blocksSupplier.get()));
+                        }
+                        """.trimIndent()
+                    )
+                )
+                ctor.body.addStatement(
+                    parseStmt("$busParam.addListener((net.neoforged.neoforge.client.event.RegisterColorHandlersEvent.Block _ev) -> { if (F2N_BLOCK_COLORS != null) { for (var _fn : F2N_BLOCK_COLORS) { _fn.accept(_ev); } } });")
                 )
             }
             modifiedFiles.add(path)
