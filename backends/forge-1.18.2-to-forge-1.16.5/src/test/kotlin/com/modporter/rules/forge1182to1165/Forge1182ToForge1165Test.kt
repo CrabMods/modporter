@@ -116,7 +116,41 @@ class Forge1182ToForge1165Test {
                 "net.minecraft.Util" to classBytes("net.minecraft.Util", fields = listOf("NIL_UUID" to "Ljava/util/UUID;")),
                 "net.minecraft.world.entity.Entity" to classBytes(
                     "net.minecraft.world.entity.Entity",
-                    methods = listOf("getLevel" to "()Lnet/minecraft/world/level/Level;"),
+                    methods = listOf(
+                        "getLevel" to "()Lnet/minecraft/world/level/Level;",
+                        "discard" to "()V",
+                    ),
+                ),
+                "net.minecraft.world.entity.player.Player" to classBytes(
+                    "net.minecraft.world.entity.player.Player",
+                    superFqn = "net.minecraft.world.entity.Entity",
+                    methods = listOf(
+                        "getReachDistance" to "()D",
+                        "getAttackRange" to "()D",
+                    ),
+                ),
+                "net.minecraft.client.renderer.entity.EntityRenderer" to classBytes("net.minecraft.client.renderer.entity.EntityRenderer"),
+                "net.minecraftforge.fml.InterModComms\$IMCMessage" to classBytes(
+                    "net.minecraftforge.fml.InterModComms\$IMCMessage",
+                    methods = listOf("messageSupplier" to "()Ljava/util/function/Supplier;"),
+                ),
+                "net.minecraft.server.level.ServerPlayer" to classBytes(
+                    "net.minecraft.server.level.ServerPlayer",
+                    superFqn = "net.minecraft.world.entity.Entity",
+                    methods = listOf("getLevel" to "()Lnet/minecraft/server/level/ServerLevel;"),
+                ),
+                "net.minecraft.server.level.ServerLevel" to classBytes("net.minecraft.server.level.ServerLevel"),
+                "com.mojang.blaze3d.systems.RenderSystem" to classBytes(
+                    "com.mojang.blaze3d.systems.RenderSystem",
+                    methods = listOf(
+                        "setShaderColor" to "(FFFF)V",
+                        "setShaderTexture" to "(ILnet/minecraft/resources/ResourceLocation;)V",
+                    ),
+                ),
+                "net.minecraft.resources.ResourceLocation" to classBytes("net.minecraft.resources.ResourceLocation"),
+                "net.minecraft.data.recipes.ShapedRecipeBuilder" to classBytes(
+                    "net.minecraft.data.recipes.ShapedRecipeBuilder",
+                    methods = listOf("save" to "(Ljava/util/function/Consumer;Lnet/minecraft/resources/ResourceLocation;)V"),
                 ),
                 "net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket" to classBytes(
                     "net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket",
@@ -174,7 +208,55 @@ class Forge1182ToForge1165Test {
                 "net.minecraft.util.Util" to classBytes("net.minecraft.util.Util", fields = listOf("DUMMY_UUID" to "Ljava/util/UUID;")),
                 "net.minecraft.entity.Entity" to classBytes(
                     "net.minecraft.entity.Entity",
-                    methods = listOf("getEntityWorld" to "()Lnet/minecraft/world/World;"),
+                    methods = listOf(
+                        "getEntityWorld" to "()Lnet/minecraft/world/World;",
+                        "remove" to "()V",
+                    ),
+                ),
+                "net.minecraft.entity.LivingEntity" to classBytes(
+                    "net.minecraft.entity.LivingEntity",
+                    superFqn = "net.minecraft.entity.Entity",
+                    methods = listOf("getAttributeValue" to "(Ljava/lang/Object;)D"),
+                ),
+                "net.minecraft.entity.player.PlayerEntity" to classBytes(
+                    "net.minecraft.entity.player.PlayerEntity",
+                    superFqn = "net.minecraft.entity.LivingEntity",
+                ),
+                "net.minecraft.client.renderer.entity.EntityRenderer" to classBytes("net.minecraft.client.renderer.entity.EntityRenderer"),
+                "net.minecraft.client.renderer.entity.EntityRendererManager" to classBytes("net.minecraft.client.renderer.entity.EntityRendererManager"),
+                "net.minecraftforge.common.ForgeMod" to classBytes(
+                    "net.minecraftforge.common.ForgeMod",
+                    fields = listOf("REACH_DISTANCE" to "Ljava/lang/Object;"),
+                ),
+                "net.minecraftforge.fml.ExtensionPoint" to classBytes(
+                    "net.minecraftforge.fml.ExtensionPoint",
+                    fields = listOf("DISPLAYTEST" to "Ljava/lang/Object;"),
+                ),
+                "net.minecraftforge.fml.InterModComms\$IMCMessage" to classBytes(
+                    "net.minecraftforge.fml.InterModComms\$IMCMessage",
+                    methods = listOf("getMessageSupplier" to "()Ljava/util/function/Supplier;"),
+                ),
+                "net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent" to classBytes("net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent"),
+                "net.minecraftforge.fml.client.registry.RenderingRegistry" to classBytes("net.minecraftforge.fml.client.registry.RenderingRegistry"),
+                "net.minecraftforge.fml.client.registry.ClientRegistry" to classBytes("net.minecraftforge.fml.client.registry.ClientRegistry"),
+                "net.minecraft.entity.player.ServerPlayerEntity" to classBytes(
+                    "net.minecraft.entity.player.ServerPlayerEntity",
+                    superFqn = "net.minecraft.entity.Entity",
+                    methods = listOf("getServerWorld" to "()Lnet/minecraft/world/server/ServerWorld;"),
+                ),
+                "net.minecraft.world.server.ServerWorld" to classBytes("net.minecraft.world.server.ServerWorld"),
+                "com.mojang.blaze3d.systems.RenderSystem" to classBytes(
+                    "com.mojang.blaze3d.systems.RenderSystem",
+                    methods = listOf("color4f" to "(FFFF)V"),
+                ),
+                "net.minecraft.client.renderer.texture.TextureManager" to classBytes(
+                    "net.minecraft.client.renderer.texture.TextureManager",
+                    methods = listOf("bindTexture" to "(Lnet/minecraft/util/ResourceLocation;)V"),
+                ),
+                "net.minecraft.util.ResourceLocation" to classBytes("net.minecraft.util.ResourceLocation"),
+                "net.minecraft.data.ShapedRecipeBuilder" to classBytes(
+                    "net.minecraft.data.ShapedRecipeBuilder",
+                    methods = listOf("build" to "(Ljava/util/function/Consumer;Lnet/minecraft/util/ResourceLocation;)V"),
                 ),
                 "net.minecraft.network.play.server.SUpdateTileEntityPacket" to classBytes("net.minecraft.network.play.server.SUpdateTileEntityPacket"),
                 "net.minecraftforge.common.util.Constants\$BlockFlags" to classBytes(
@@ -236,11 +318,18 @@ class Forge1182ToForge1165Test {
         assertTrue("mappings channel: 'snapshot', version: '20210309-1.16.5'" in fgTarget, fgTarget)
         assertTrue("net.minecraftforge:forge:1.16.5-36.2.42" in fgTarget, fgTarget)
 
-        val props = pass.rewriteProperties("minecraft_version=1.18.2\nforge_version=40.3.0\nmapping_channel=official\nmapping_version=1.18.2\n")
+        val props = pass.rewriteProperties("minecraft_version=1.18.2\nmod_minecraft_version=1.18.2\nmod_loader_version=[40,)\nmod_forge_version=[40.0.1,)\nforge_version=40.3.0\nmapping_channel=official\nmapping_version=1.18.2\n")
         assertTrue("minecraft_version=1.16.5" in props)
+        assertTrue("mod_minecraft_version=1.16.5" in props, props)
+        assertTrue("mod_loader_version=[36,)" in props, props)
+        assertTrue("mod_forge_version=[36,)" in props, props)
         assertTrue("forge_version=36.2.42" in props)
         assertTrue("mapping_channel=snapshot" in props)
         assertTrue("mapping_version=20210309-1.16.5" in props)
+
+        val legacyJarTask = pass.rewriteBuildGradle("task deobfJar(type: Jar) {\n    classifier 'deobf'\n}\nshadowJar {\n    classifier \"\"\n}\n")
+        assertTrue("archiveClassifier = 'deobf'" in legacyJarTask, legacyJarTask)
+        assertTrue("archiveClassifier = \"\"" in legacyJarTask, legacyJarTask)
 
         val wrapper = pass.rewriteWrapperProperties("distributionUrl=https\\://services.gradle.org/distributions/gradle-7.4.2-bin.zip\n")
         assertTrue("gradle-8.8-bin.zip" in wrapper, wrapper)
@@ -349,7 +438,7 @@ class Forge1182ToForge1165Test {
     }
 
     @Test
-    fun `typed ast pass refuses java 17 syntax, ambiguous mappings, and 1_17_1_18 features`() {
+    fun `typed ast pass refuses non-lossless java 17 syntax, ambiguous mappings, and 1_17_1_18 features`() {
         val pair = makeSdkPair()
         val project = tempDir.resolve("mod-refuse")
         val javaDir = project.resolve("src/main/java/com/example/refuse")
@@ -365,23 +454,26 @@ class Forge1182ToForge1165Test {
             import net.minecraft.world.level.pathfinder.FlyNodeEvaluator;
 
             public sealed class RefusedMod permits RefusedSub {
-                public record Pair(int x, int y) {}
-                public int check(Object o, LevelHeightAccessor h, FlyNodeEvaluator eval) {
-                    if (o instanceof String s) {
-                        return switch (s.length()) {
-                            case 1 -> 10;
-                            default -> h.getMinBuildHeight();
-                        };
+                public record CompactPair(int x, int y) {
+                    public CompactPair {
+                        if (x < 0) throw new IllegalArgumentException();
                     }
+                }
+                public int check(Object o, LevelHeightAccessor h, FlyNodeEvaluator eval) {
+                    boolean b = (o instanceof String s) || o == null;
+                    int val = 1 + switch (o.hashCode()) {
+                        case 1 -> 10;
+                        default -> h.getMinBuildHeight();
+                    };
                     eval.getBlockPathType(null, 0, 0, 0);
-                    return 0;
+                    return b ? val : 0;
                 }
             }
             """.trimIndent(),
         )
         val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair))
         val result = pass.analyze(project)
-        assertTrue(result.errors.any { "record" in it }, result.errors.toString())
+        assertTrue(result.errors.any { "compact constructor" in it }, result.errors.toString())
         assertTrue(result.errors.any { "sealed" in it }, result.errors.toString())
         assertTrue(result.errors.any { "pattern-matching instanceof" in it }, result.errors.toString())
         assertTrue(result.errors.any { "switch expression" in it }, result.errors.toString())
@@ -389,6 +481,84 @@ class Forge1182ToForge1165Test {
         assertTrue(result.errors.any { "BlockEntityTicker" in it }, result.errors.toString())
         assertTrue(result.errors.any { "getMinBuildHeight" in it }, result.errors.toString())
         assertTrue(result.errors.any { "getBlockPathType" in it }, result.errors.toString())
+    }
+
+    @Test
+    fun `java 8 downleveler handles clean records, pattern instanceof, switches, foreach var, srg-only methods, serverplayer and rendersystem`() {
+        val pair = makeSdkPair()
+        val project = tempDir.resolve("mod-java8-dl")
+        val javaDir = project.resolve("src/main/java/com/example/dl")
+        Files.createDirectories(javaDir)
+        val file = javaDir.resolve("PacketRecord.java")
+        Files.writeString(
+            file,
+            """
+            package com.example.dl;
+
+            import com.mojang.blaze3d.systems.RenderSystem;
+            import java.util.List;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.data.recipes.ShapedRecipeBuilder;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraft.server.level.ServerLevel;
+            import net.minecraft.server.level.ServerPlayer;
+
+            public record PacketRecord(boolean flag, BlockPos pos) {
+                private static Object fetch() { return null; }
+
+                public static int demo(ServerPlayer player, Object x, List<BlockPos> list, ShapedRecipeBuilder b, ResourceLocation id) {
+                    ServerLevel srv = player.getLevel();
+                    b.save(null, id);
+                    RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
+                    RenderSystem.setShaderTexture(0, id);
+                    for (var p : list) {
+                        BlockPos below = p.below();
+                        if (below == null) continue;
+                    }
+                    if (x instanceof String s && !s.isEmpty()) {
+                        int k = s.length();
+                        switch (k) {
+                            case 1, 2 -> k += 1;
+                            default -> k = 0;
+                        }
+                    }
+                    if (fetch() instanceof BlockPos bp) {
+                        BlockPos d = bp.below();
+                        if (d == null) return 0;
+                    }
+                    if (!(x instanceof String guardStr)) {
+                        return -1;
+                    }
+                    return switch (guardStr.length()) {
+                        case 1 -> 10;
+                        default -> srv != null ? 20 : 30;
+                    };
+                }
+            }
+            """.trimIndent(),
+        )
+        val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair))
+        val result = pass.apply(project)
+        assertTrue(result.errors.isEmpty(), "Unexpected errors: ${result.errors}")
+        val out = Files.readString(file)
+        assertTrue("public final class PacketRecord" in out, out)
+        assertTrue("private final boolean flag;" in out, out)
+        assertTrue("private final BlockPos pos;" in out, out)
+        assertTrue("public PacketRecord(boolean flag, BlockPos pos)" in out, out)
+        assertTrue("public BlockPos pos()" in out, out)
+        assertTrue("ServerWorld srv = player.getServerWorld();" in out, out)
+        assertTrue("b.build(null, id);" in out, out)
+        assertTrue("RenderSystem.color4f(1.0F, 1.0F, 1.0F, 1.0F);" in out, out)
+        assertTrue("Minecraft.getInstance().getTextureManager().bindTexture(id);" in out, out)
+        assertTrue("for (BlockPos p : list)" in out, out)
+        assertTrue("final Object __mpInst0 = fetch();" in out, out)
+        assertTrue("if (__mpInst0 instanceof BlockPos)" in out, out)
+        assertTrue("BlockPos bp = (BlockPos) __mpInst0;" in out, out)
+        assertTrue("String guardStr = (String) x;" in out, out)
+        assertTrue("case 1:" in out && "case 2:" in out, out)
+        assertTrue("return 10;" in out, out)
+        assertFalse("record PacketRecord" in out, out)
+        assertFalse("->" in out, out)
     }
 
     @Test
@@ -581,5 +751,122 @@ class Forge1182ToForge1165Test {
         val result = pass.analyze(project)
         assertTrue(result.errors.any { "[EVALUATION_ORDER_UNSAFE]" in it }, result.errors.toString())
         assertTrue(result.errors.any { "[NON_LOSSLESS_FEATURE]" in it && "newBlockEntity" in it }, result.errors.toString())
+    }
+
+    @Test
+    fun `semantic backport handles entity removal, entity renderers, extension points, imc, player reach, and right-hand pattern instanceof`() {
+        val pair = makeSdkPair()
+        val project = tempDir.resolve("mod-m3-rules")
+        val javaDir = project.resolve("src/main/java/com/example/m3")
+        Files.createDirectories(javaDir)
+        val file = javaDir.resolve("M3Demo.java")
+        Files.writeString(
+            file,
+            """
+            package com.example.m3;
+
+            import java.util.List;
+            import java.util.function.Function;
+            import java.util.function.Supplier;
+            import net.minecraft.client.renderer.entity.EntityRenderer;
+            import net.minecraft.client.renderer.entity.EntityRendererProvider;
+            import net.minecraft.world.entity.Entity;
+            import net.minecraft.world.entity.player.Player;
+            import net.minecraftforge.client.event.EntityRenderersEvent;
+            import net.minecraftforge.fml.IExtensionPoint;
+            import net.minecraftforge.fml.IExtensionPoint.DisplayTest;
+            import net.minecraftforge.fml.InterModComms;
+            import net.minecraftforge.fml.ModLoadingContext;
+
+            public class M3Demo extends Entity {
+                private static Object lookup() { return null; }
+
+                public void setup(Player player, List<? extends String> names) {
+                    discard();
+                    double r = Math.max(player.getReachDistance(), player.getAttackRange());
+                    for (var s : names) {
+                        if (r > 0 && lookup() instanceof String str) {
+                            if (str.equals(s)) return;
+                        }
+                    }
+                    ModLoadingContext.get().registerExtensionPoint(DisplayTest.class, () -> new IExtensionPoint.DisplayTest(() -> "ANY", (a, b) -> true));
+                    Function<InterModComms.IMCMessage, Supplier<?>> f = InterModComms.IMCMessage::messageSupplier;
+                    if (f == null) return;
+                }
+
+                @Override
+                public void remove(RemovalReason reason) {
+                    super.remove(reason);
+                }
+
+                public static void onReg(EntityRenderersEvent.RegisterRenderers event) {
+                    event.registerEntityRenderer(null, DemoRenderer::new);
+                }
+
+                public static class DemoRenderer extends EntityRenderer<M3Demo> {
+                    protected DemoRenderer(EntityRendererProvider.Context ctx) {
+                        super(ctx);
+                    }
+                }
+            }
+            """.trimIndent(),
+        )
+        val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair))
+        val result = pass.apply(project)
+        assertTrue(result.errors.isEmpty(), "Unexpected errors: ${result.errors}")
+        val out = Files.readString(file)
+        assertTrue("remove();" in out, out)
+        assertTrue("public void remove()" in out, out)
+        assertTrue("super.remove();" in out, out)
+        assertTrue("player.getAttributeValue(ForgeMod.REACH_DISTANCE.get())" in out, out)
+        assertTrue("(player.isCreative() ? 5.0D : 3.0D)" in out, out)
+        assertTrue("for (String s : names)" in out, out)
+        assertTrue("final Object __mpInst0 = lookup();" in out, out)
+        assertTrue("ExtensionPoint.DISPLAYTEST" in out, out)
+        assertTrue("Pair.of(" in out, out)
+        assertTrue("InterModComms.IMCMessage::getMessageSupplier" in out, out)
+        assertTrue("FMLClientSetupEvent event" in out, out)
+        assertTrue("RenderingRegistry.registerEntityRenderingHandler" in out, out)
+        assertTrue("EntityRendererManager ctx" in out, out)
+        assertFalse("IExtensionPoint" in out, out)
+        assertFalse("EntityRenderersEvent" in out, out)
+        assertFalse("EntityRendererProvider" in out, out)
+    }
+
+    @Test
+    fun `semantic backport refuses reason-inspecting remove and ctx-using entity renderer`() {
+        val pair = makeSdkPair()
+        val project = tempDir.resolve("mod-m3-refuse")
+        val javaDir = project.resolve("src/main/java/com/example/m3ref")
+        Files.createDirectories(javaDir)
+        Files.writeString(
+            javaDir.resolve("RefuseM3.java"),
+            """
+            package com.example.m3ref;
+
+            import net.minecraft.client.renderer.entity.EntityRenderer;
+            import net.minecraft.client.renderer.entity.EntityRendererProvider;
+            import net.minecraft.world.entity.Entity;
+
+            public class RefuseM3 extends Entity {
+                @Override
+                public void remove(RemovalReason reason) {
+                    super.remove(reason);
+                    if (reason != null) return;
+                }
+
+                public static class BadRenderer extends EntityRenderer<RefuseM3> {
+                    protected BadRenderer(EntityRendererProvider.Context ctx) {
+                        super(ctx);
+                        ctx.toString();
+                    }
+                }
+            }
+            """.trimIndent(),
+        )
+        val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair))
+        val result = pass.analyze(project)
+        assertTrue(result.errors.any { "RemovalReason" in it && "[NON_LOSSLESS_FEATURE]" in it }, result.errors.toString())
+        assertTrue(result.errors.any { "EntityRendererProvider.Context" in it && "[NON_LOSSLESS_FEATURE]" in it }, result.errors.toString())
     }
 }

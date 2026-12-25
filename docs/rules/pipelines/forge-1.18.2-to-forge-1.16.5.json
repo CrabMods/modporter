@@ -13,6 +13,7 @@
     "Forge1182BackportJavaLayout.kt",
     "Forge1182BackportSdkContext.kt",
     "Forge1182BackportSdkIndex.kt",
+    "Forge1182Java8Downleveler.kt",
     "Forge1182SemanticRewriters.kt",
     "Forge1182ToForge1165GradleBuildPass.kt",
     "Forge1182ToForge1165Mappings.kt",

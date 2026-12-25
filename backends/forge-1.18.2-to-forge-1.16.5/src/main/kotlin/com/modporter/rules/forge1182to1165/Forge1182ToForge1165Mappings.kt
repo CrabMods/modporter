@@ -91,9 +91,10 @@ internal class Forge1182ToForge1165Mappings private constructor(
         for (anc1182 in sourceIndex.ancestors(owner1182)) {
             if ("$anc1182#$mojName" in excludedEntries) return null
             val rev = fieldRenames[anc1182 to mojName]
-            if (rev != null && rev.mcpName.isNotEmpty()) {
-                if (targetIndex.findField(targetOwner, rev.mcpName) != null) {
-                    return rev.mcpName
+            if (rev != null) {
+                val targetName = rev.mcpName.ifEmpty { rev.srgName }
+                if (targetName.isNotEmpty() && targetIndex.findField(targetOwner, targetName) != null) {
+                    return targetName
                 }
             }
         }
@@ -122,8 +123,9 @@ internal class Forge1182ToForge1165Mappings private constructor(
             for ((desc, rev) in entries) {
                 if (Forge1182BackportSdkIndex.descriptorArity(desc) != arity) continue
                 if ("$anc1182#$mojName$desc" in excludedEntries) return null
-                if (rev.mcpName.isNotEmpty()) {
-                    matchedEntries += desc to rev
+                val targetName = rev.mcpName.ifEmpty { rev.srgName }
+                if (targetName.isNotEmpty()) {
+                    matchedEntries += desc to ReverseMember(targetName, rev.srgName)
                 }
             }
             val uniqueNames = matchedEntries.mapTo(LinkedHashSet()) { it.second.mcpName }
@@ -170,7 +172,8 @@ internal class Forge1182ToForge1165Mappings private constructor(
             val entries = methodsByOwnerName[anc1182 to mojName].orEmpty()
             for ((desc, rev) in entries) {
                 if ("$anc1182#$mojName$desc" in excludedEntries) return null
-                if (rev.mcpName.isNotEmpty()) candidates += rev.mcpName
+                val targetName = rev.mcpName.ifEmpty { rev.srgName }
+                if (targetName.isNotEmpty()) candidates += targetName
             }
             if (candidates.size > 1) return null
             if (candidates.size == 1) {
@@ -389,6 +392,8 @@ internal class Forge1182ToForge1165Mappings private constructor(
             "net.minecraft.world.item.BundleItem" to "Bundle was added in Minecraft 1.17",
             "net.minecraft.world.level.LevelHeightAccessor" to "1.17/1.18 variable/negative world height API (minBuildHeight/maxBuildHeight) does not exist in 1.16.5",
             "net.minecraftforge.common.ToolAction" to "1.18.2 ToolAction capability API cannot be losslessly inverted to 1.16.5 ToolType",
+            "net.minecraft.world.inventory.tooltip.TooltipComponent" to "1.17+ custom TooltipComponent API does not exist in Minecraft 1.16.5",
+            "net.minecraft.client.gui.screens.inventory.tooltip.ClientTooltipComponent" to "1.17+ custom ClientTooltipComponent API does not exist in Minecraft 1.16.5",
         )
 
         /** 1.17/1.18-only vanilla resource/block/item/entity IDs checked in data & asset JSON. */
@@ -466,7 +471,12 @@ internal class Forge1182ToForge1165Mappings private constructor(
                 if (line.isBlank()) return@forEach
                 val parts = line.split('\t')
                 if (parts.size >= 4) {
-                    exclusions[parts[1]] = ExclusionRecord(parts[0], parts[1], parts[2], parts[3])
+                    val kind = parts[0]
+                    // Only block on real MCP/class ambiguities; historical SRG-only multiplicity
+                    // does not make a unique 1.16.5 MCP snapshot source name ambiguous.
+                    if (kind != "METHOD_SRG_CONFLICT" && kind != "FIELD_SRG_CONFLICT") {
+                        exclusions[parts[1]] = ExclusionRecord(kind, parts[1], parts[2], parts[3])
+                    }
                 }
             }
             return Forge1182ToForge1165Mappings(classes, fields, methods, byOwnerName, exclusions)

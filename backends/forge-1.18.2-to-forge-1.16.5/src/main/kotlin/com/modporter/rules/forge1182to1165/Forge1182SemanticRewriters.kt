@@ -10,7 +10,9 @@ import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.SuperExpr
@@ -33,7 +35,29 @@ internal object Forge1182SemanticRewriters {
     const val RULE_CONSTANTS = "forge1182-1165.api.block-nbt-constants"
     const val RULE_BLOCK_ENTITY = "forge1182-1165.api.block-entity-backport"
     const val RULE_COMMON_IDIOMS = "forge1182-1165.api.common-backport-idioms"
+    const val RULE_BLAZE3D = "forge1182-1165.api.blaze3d-rendersystem"
+    const val RULE_ENTITY_REMOVAL = "forge1182-1165.api.entity-removal"
+    const val RULE_ENTITY_RENDERER = "forge1182-1165.api.entity-renderer-backport"
+    const val RULE_EXTENSION_POINT = "forge1182-1165.api.extension-point"
+    const val RULE_IMC_MESSAGE = "forge1182-1165.api.imc-message"
+    const val RULE_PLAYER_REACH = "forge1182-1165.api.forge-player-reach"
     const val RULE_JAVA8_STDLIB = "forge1182-1165.java8.stdlib-downlevel"
+
+    private val IMC_RECORD_TO_GETTER = mapOf(
+        "messageSupplier" to "getMessageSupplier",
+        "senderModId" to "getSenderModId",
+        "modId" to "getModId",
+        "method" to "getMethod",
+    )
+
+    internal val REMOVED_SEMANTIC_IMPORTS = setOf(
+        "net.minecraftforge.fml.IExtensionPoint",
+        "net.minecraftforge.fml.IExtensionPoint.DisplayTest",
+        "net.minecraftforge.client.event.EntityRenderersEvent",
+        "net.minecraftforge.client.event.EntityRenderersEvent.RegisterRenderers",
+        "net.minecraft.client.renderer.entity.EntityRendererProvider",
+        "net.minecraft.client.renderer.entity.EntityRendererProvider.Context",
+    )
 
     private val BLOCK_FLAG_RENAMES = mapOf(
         "UPDATE_NEIGHBORS" to "NOTIFY_NEIGHBORS",
@@ -126,7 +150,9 @@ internal object Forge1182SemanticRewriters {
 
         rewriteLoggingCalls(cu, rel, simpleToOldFqn, changes)
         rewriteBlockAndNbtConstants(cu, rel, simpleToOldFqn, targetIndex, resolveOwner, neededImports, changes)
-        rewriteCommonIdioms(cu, rel, simpleToOldFqn, sourceIndex, targetIndex, resolveOwner, changes, errors)
+        rewriteCommonIdioms(cu, rel, simpleToOldFqn, sourceIndex, targetIndex, resolveOwner, neededImports, changes, errors)
+        rewriteEntityRemovalAndRenderers(cu, rel, simpleToOldFqn, sourceIndex, targetIndex, ancestorsOf, typeFqn, resolveOwner, neededImports, changes, errors)
+        rewriteExtensionPointsAndImc(cu, rel, simpleToOldFqn, sourceIndex, targetIndex, resolveOwner, neededImports, changes, errors)
         rewriteBlockEntityMembers(cu, rel, simpleToOldFqn, targetIndex, ancestorsOf, typeFqn, zeroArgBlockEntities, neededImports, changes, errors)
         rewriteJava8StdlibCalls(cu, rel, simpleToOldFqn, neededImports, changes)
 
@@ -236,6 +262,7 @@ internal object Forge1182SemanticRewriters {
         sourceIndex: Forge1182BackportSdkIndex,
         targetIndex: Forge1182BackportSdkIndex,
         resolveOwner: (Expression) -> String?,
+        neededImports: MutableSet<String>,
         changes: MutableList<Change>,
         errors: MutableList<String>,
     ) {
@@ -254,16 +281,49 @@ internal object Forge1182SemanticRewriters {
             }
         }
 
-        // Entity#getLevel() -> Entity#getEntityWorld()
-        if (targetIndex.findMethodByArity("net.minecraft.entity.Entity", "getEntityWorld", 0).isNotEmpty()) {
+        // ServerPlayer#getLevel() -> ServerPlayerEntity#getServerWorld(), Entity#getLevel() -> Entity#getEntityWorld()
+        val hasServerWorld = targetIndex.findMethodByArity("net.minecraft.entity.player.ServerPlayerEntity", "getServerWorld", 0).isNotEmpty()
+        val hasEntityWorld = targetIndex.findMethodByArity("net.minecraft.entity.Entity", "getEntityWorld", 0).isNotEmpty()
+        if (hasServerWorld || hasEntityWorld) {
             for (mc in cu.findAll(MethodCallExpr::class.java)) {
                 if (mc.nameAsString != "getLevel" || mc.arguments.isNotEmpty()) continue
                 val scope = mc.scope.orElse(null) ?: continue
                 val owner = resolveOwner(scope) ?: continue
-                if (owner == "net.minecraft.world.entity.Entity" || sourceIndex.isSubtype(owner, "net.minecraft.world.entity.Entity")) {
-                    val line = mc.begin.map { it.line }.orElse(1)
+                val line = mc.begin.map { it.line }.orElse(1)
+                if (hasServerWorld && (owner == "net.minecraft.server.level.ServerPlayer" || sourceIndex.isSubtype(owner, "net.minecraft.server.level.ServerPlayer"))) {
+                    mc.setName("getServerWorld")
+                    changes += Change(rel, line, "Backport ServerPlayer#getLevel() to ServerPlayerEntity#getServerWorld()", "getLevel", "getServerWorld", Confidence.HIGH, RULE_COMMON_IDIOMS)
+                } else if (hasEntityWorld && (owner == "net.minecraft.world.entity.Entity" || sourceIndex.isSubtype(owner, "net.minecraft.world.entity.Entity"))) {
                     mc.setName("getEntityWorld")
                     changes += Change(rel, line, "Backport Entity#getLevel() to Entity#getEntityWorld()", "getLevel", "getEntityWorld", Confidence.HIGH, RULE_COMMON_IDIOMS)
+                }
+            }
+        }
+
+        // Blaze3D RenderSystem backports: setShaderColor -> color4f, setShaderTexture(0, loc) -> Minecraft.getInstance().getTextureManager().bindTexture(loc)
+        val hasColor4f = targetIndex.findMethodByArity("com.mojang.blaze3d.systems.RenderSystem", "color4f", 4).isNotEmpty()
+        val hasBindTexture = targetIndex.findMethodByArity("net.minecraft.client.renderer.texture.TextureManager", "bindTexture", 1).isNotEmpty()
+        if (hasColor4f || hasBindTexture) {
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                val scope = mc.scope.orElse(null) ?: continue
+                val owner = resolveOwner(scope)
+                val isRenderSystem = owner == "com.mojang.blaze3d.systems.RenderSystem" ||
+                    ((scope as? NameExpr)?.nameAsString == "RenderSystem" && simpleToOldFqn["RenderSystem"] == "com.mojang.blaze3d.systems.RenderSystem")
+                if (!isRenderSystem) continue
+                val line = mc.begin.map { it.line }.orElse(1)
+                if (hasColor4f && mc.nameAsString == "setShaderColor" && mc.arguments.size == 4) {
+                    mc.setName("color4f")
+                    changes += Change(rel, line, "Backport RenderSystem.setShaderColor to RenderSystem.color4f", "setShaderColor", "color4f", Confidence.HIGH, RULE_BLAZE3D)
+                } else if (hasBindTexture && mc.nameAsString == "setShaderTexture" && mc.arguments.size == 2) {
+                    val unit = mc.arguments[0].toString().trim()
+                    if (unit == "0") {
+                        val locExpr = mc.arguments[1].clone()
+                        mc.replace(StaticJavaParser.parseExpression<Expression>("Minecraft.getInstance().getTextureManager().bindTexture($locExpr)"))
+                        neededImports += "net.minecraft.client.Minecraft"
+                        changes += Change(rel, line, "Backport RenderSystem.setShaderTexture(0, ...) to TextureManager#bindTexture", "setShaderTexture", "bindTexture", Confidence.HIGH, RULE_BLAZE3D)
+                    } else {
+                        errors += "$rel:$line: [NON_LOSSLESS_FEATURE] RenderSystem.setShaderTexture with non-zero texture unit '$unit' has no lossless 1.16.5 bindTexture equivalent"
+                    }
                 }
             }
         }
@@ -298,6 +358,230 @@ internal object Forge1182SemanticRewriters {
                     Confidence.HIGH,
                     RULE_BLOCK_ENTITY,
                 )
+            }
+        }
+    }
+
+    private fun rewriteEntityRemovalAndRenderers(
+        cu: CompilationUnit,
+        rel: Path,
+        simpleToOldFqn: Map<String, String>,
+        sourceIndex: Forge1182BackportSdkIndex,
+        targetIndex: Forge1182BackportSdkIndex,
+        ancestorsOf: (String) -> List<String>,
+        typeFqn: (CompilationUnit, ClassOrInterfaceDeclaration) -> String,
+        resolveOwner: (Expression) -> String?,
+        neededImports: MutableSet<String>,
+        changes: MutableList<Change>,
+        errors: MutableList<String>,
+    ) {
+        val hasEntityRemove = targetIndex.findMethodByArity("net.minecraft.entity.Entity", "remove", 0).isNotEmpty()
+        if (hasEntityRemove) {
+            // Qualified entity.discard() -> entity.remove()
+            for (mc in cu.findAll(MethodCallExpr::class.java)) {
+                if (mc.nameAsString != "discard" || mc.arguments.isNotEmpty()) continue
+                val scope = mc.scope.orElse(null)
+                val isEntity = if (scope != null) {
+                    val owner = resolveOwner(scope)
+                    owner == "net.minecraft.world.entity.Entity" || (owner != null && sourceIndex.isSubtype(owner, "net.minecraft.world.entity.Entity"))
+                } else {
+                    val enclCls = mc.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                    enclCls != null && "net.minecraft.world.entity.Entity" in ancestorsOf(typeFqn(cu, enclCls))
+                }
+                if (isEntity) {
+                    val line = mc.begin.map { it.line }.orElse(1)
+                    mc.setName("remove")
+                    changes += Change(rel, line, "Backport Entity#discard() to 1.16.5 Entity#remove()", "discard", "remove", Confidence.HIGH, RULE_ENTITY_REMOVAL)
+                }
+            }
+
+            // @Override public void remove(RemovalReason reason) -> public void remove() (only if reason is only forwarded to super.remove(reason))
+            for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                if ("net.minecraft.world.entity.Entity" !in ancestorsOf(typeFqn(cu, cls))) continue
+                for (md in cls.methods) {
+                    if (md.nameAsString != "remove" || md.parameters.size != 1) continue
+                    val pType = md.parameters[0].typeAsString.substringAfterLast('.')
+                    if (pType != "RemovalReason") continue
+                    val line = md.begin.map { it.line }.orElse(1)
+                    val pName = md.parameters[0].nameAsString
+                    val body = md.body.orElse(null) ?: continue
+                    val superRemoveCalls = body.findAll(MethodCallExpr::class.java).filter {
+                        it.nameAsString == "remove" && it.scope.orElse(null) is SuperExpr && it.arguments.size == 1 && it.arguments[0].toString() == pName
+                    }
+                    val totalParamUses = body.findAll(NameExpr::class.java).count { it.nameAsString == pName }
+                    if (totalParamUses > superRemoveCalls.size) {
+                        errors += "$rel:$line: [NON_LOSSLESS_FEATURE] Entity#remove(RemovalReason) inspects '$pName' beyond super.remove($pName); 1.16.5 Entity#remove() has no RemovalReason"
+                        continue
+                    }
+                    md.parameters.clear()
+                    for (sc in superRemoveCalls) sc.arguments.clear()
+                    changes += Change(rel, line, "Backport Entity#remove(RemovalReason) to 1.16.5 Entity#remove()", "remove(RemovalReason)", "remove()", Confidence.HIGH, RULE_ENTITY_REMOVAL)
+                }
+            }
+        }
+
+        // EntityRenderersEvent.RegisterRenderers -> FMLClientSetupEvent + RenderingRegistry / ClientRegistry
+        val hasClientSetup = targetIndex.has("net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent")
+        val hasRenderReg = targetIndex.has("net.minecraftforge.fml.client.registry.RenderingRegistry")
+        val hasClientReg = targetIndex.has("net.minecraftforge.fml.client.registry.ClientRegistry")
+        if (hasClientSetup) {
+            for (md in cu.findAll(MethodDeclaration::class.java)) {
+                if (md.parameters.size != 1) continue
+                val param = md.parameters[0]
+                val pTypeStr = param.typeAsString
+                val isRegRenderers = pTypeStr == "EntityRenderersEvent.RegisterRenderers" ||
+                    (pTypeStr == "RegisterRenderers" && simpleToOldFqn["RegisterRenderers"] == "net.minecraftforge.client.event.EntityRenderersEvent.RegisterRenderers")
+                if (!isRegRenderers) continue
+                val line = md.begin.map { it.line }.orElse(1)
+                val pName = param.nameAsString
+                val body = md.body.orElse(null) ?: continue
+                val eventCalls = body.findAll(MethodCallExpr::class.java).filter {
+                    (it.scope.orElse(null) as? NameExpr)?.nameAsString == pName
+                }
+                val unsupported = eventCalls.firstOrNull {
+                    it.nameAsString != "registerEntityRenderer" && it.nameAsString != "registerBlockEntityRenderer"
+                }
+                if (unsupported != null) {
+                    errors += "$rel:$line: [NON_LOSSLESS_FEATURE] EntityRenderersEvent.RegisterRenderers#${unsupported.nameAsString} has no lossless 1.16.5 equivalent"
+                    continue
+                }
+                var allSupported = true
+                for (ec in eventCalls) {
+                    if (ec.nameAsString == "registerEntityRenderer" && ec.arguments.size == 2 && hasRenderReg) {
+                        ec.setScope(NameExpr("RenderingRegistry"))
+                        ec.setName("registerEntityRenderingHandler")
+                        neededImports += "net.minecraftforge.fml.client.registry.RenderingRegistry"
+                    } else if (ec.nameAsString == "registerBlockEntityRenderer" && ec.arguments.size == 2 && hasClientReg) {
+                        ec.setScope(NameExpr("ClientRegistry"))
+                        ec.setName("bindTileEntityRenderer")
+                        neededImports += "net.minecraftforge.fml.client.registry.ClientRegistry"
+                    } else {
+                        allSupported = false
+                    }
+                }
+                if (allSupported) {
+                    param.setType(ClassOrInterfaceType(null, "FMLClientSetupEvent"))
+                    neededImports += "net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent"
+                    changes += Change(rel, line, "Backport EntityRenderersEvent.RegisterRenderers to FMLClientSetupEvent + RenderingRegistry/ClientRegistry", pTypeStr, "FMLClientSetupEvent", Confidence.HIGH, RULE_ENTITY_RENDERER)
+                }
+            }
+        }
+
+        // EntityRendererProvider.Context -> EntityRendererManager (only when ctx is only passed to super(ctx))
+        if (targetIndex.has("net.minecraft.client.renderer.entity.EntityRendererManager")) {
+            for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                if ("net.minecraft.client.renderer.entity.EntityRenderer" !in ancestorsOf(typeFqn(cu, cls))) continue
+                for (ctor in cls.constructors) {
+                    if (ctor.parameters.size != 1) continue
+                    val p = ctor.parameters[0]
+                    val pTypeStr = p.typeAsString
+                    val isProviderCtx = pTypeStr == "EntityRendererProvider.Context" ||
+                        (pTypeStr == "Context" && simpleToOldFqn["Context"] == "net.minecraft.client.renderer.entity.EntityRendererProvider.Context")
+                    if (!isProviderCtx) continue
+                    val line = ctor.begin.map { it.line }.orElse(1)
+                    val pName = p.nameAsString
+                    val superCalls = ctor.body.findAll(ExplicitConstructorInvocationStmt::class.java)
+                        .filter { !it.isThis && it.arguments.size == 1 && it.arguments[0].toString() == pName }
+                    val uses = ctor.body.findAll(NameExpr::class.java).count { it.nameAsString == pName }
+                    if (uses > superCalls.size) {
+                        errors += "$rel:$line: [NON_LOSSLESS_FEATURE] EntityRendererProvider.Context parameter '$pName' is used beyond super($pName); 1.16.5 EntityRendererManager lacks 1.17+ model layer/context APIs"
+                        continue
+                    }
+                    p.setType(ClassOrInterfaceType(null, "EntityRendererManager"))
+                    neededImports += "net.minecraft.client.renderer.entity.EntityRendererManager"
+                    changes += Change(rel, line, "Backport EntityRendererProvider.Context to 1.16.5 EntityRendererManager", pTypeStr, "EntityRendererManager", Confidence.HIGH, RULE_ENTITY_RENDERER)
+                }
+            }
+        }
+    }
+
+    private fun rewriteExtensionPointsAndImc(
+        cu: CompilationUnit,
+        rel: Path,
+        simpleToOldFqn: Map<String, String>,
+        sourceIndex: Forge1182BackportSdkIndex,
+        targetIndex: Forge1182BackportSdkIndex,
+        resolveOwner: (Expression) -> String?,
+        neededImports: MutableSet<String>,
+        changes: MutableList<Change>,
+        errors: MutableList<String>,
+    ) {
+        // ModLoadingContext.get().registerExtensionPoint(DisplayTest.class, () -> new DisplayTest(a, b))
+        // -> ModLoadingContext.get().registerExtensionPoint(ExtensionPoint.DISPLAYTEST, () -> Pair.of(a, b))
+        if (targetIndex.findField("net.minecraftforge.fml.ExtensionPoint", "DISPLAYTEST") != null) {
+            for (mc in cu.findAll(MethodCallExpr::class.java)) {
+                if (mc.nameAsString != "registerExtensionPoint" || mc.arguments.size != 2) continue
+                val arg0 = mc.arguments[0].toString().trim()
+                if (arg0 != "DisplayTest.class" && arg0 != "IExtensionPoint.DisplayTest.class") continue
+                val lambda = mc.arguments[1] as? LambdaExpr ?: continue
+                val bodyExpr = lambda.expressionBody.orElse(null) as? ObjectCreationExpr ?: continue
+                val ctorType = bodyExpr.type.asString()
+                if ((ctorType == "DisplayTest" || ctorType == "IExtensionPoint.DisplayTest") && bodyExpr.arguments.size == 2) {
+                    val line = mc.begin.map { it.line }.orElse(1)
+                    val a = bodyExpr.arguments[0].clone()
+                    val b = bodyExpr.arguments[1].clone()
+                    mc.setArgument(0, StaticJavaParser.parseExpression("ExtensionPoint.DISPLAYTEST"))
+                    bodyExpr.replace(StaticJavaParser.parseExpression<Expression>("Pair.of($a, $b)"))
+                    neededImports += "net.minecraftforge.fml.ExtensionPoint"
+                    neededImports += "org.apache.commons.lang3.tuple.Pair"
+                    changes += Change(rel, line, "Backport IExtensionPoint.DisplayTest to 1.16.5 ExtensionPoint.DISPLAYTEST", arg0, "ExtensionPoint.DISPLAYTEST", Confidence.HIGH, RULE_EXTENSION_POINT)
+                }
+            }
+        }
+
+        // InterModComms.IMCMessage record accessors -> 1.16.5 get*()
+        val imcCls = "net.minecraftforge.fml.InterModComms\$IMCMessage"
+        if (targetIndex.has(imcCls)) {
+            for (mr in cu.findAll(MethodReferenceExpr::class.java)) {
+                val mapped = IMC_RECORD_TO_GETTER[mr.identifier] ?: continue
+                val scopeStr = mr.scope.toString()
+                val isImc = scopeStr == "InterModComms.IMCMessage" ||
+                    (scopeStr == "IMCMessage" && simpleToOldFqn["IMCMessage"] == "net.minecraftforge.fml.InterModComms.IMCMessage")
+                if (isImc && targetIndex.findMethodByArity(imcCls, mapped, 0).isNotEmpty()) {
+                    val line = mr.begin.map { it.line }.orElse(1)
+                    val old = mr.identifier
+                    mr.setIdentifier(mapped)
+                    changes += Change(rel, line, "Backport IMCMessage::$old to IMCMessage::$mapped", old, mapped, Confidence.HIGH, RULE_IMC_MESSAGE)
+                }
+            }
+            for (mc in cu.findAll(MethodCallExpr::class.java)) {
+                if (mc.arguments.isNotEmpty()) continue
+                val mapped = IMC_RECORD_TO_GETTER[mc.nameAsString] ?: continue
+                val scope = mc.scope.orElse(null) ?: continue
+                val owner = resolveOwner(scope)
+                if (owner == imcCls && targetIndex.findMethodByArity(imcCls, mapped, 0).isNotEmpty()) {
+                    val line = mc.begin.map { it.line }.orElse(1)
+                    val old = mc.nameAsString
+                    mc.setName(mapped)
+                    changes += Change(rel, line, "Backport IMCMessage#$old() to IMCMessage#$mapped()", old, mapped, Confidence.HIGH, RULE_IMC_MESSAGE)
+                }
+            }
+        }
+
+        // Forge 1.18.2 IForgePlayer#getReachDistance() / getAttackRange()
+        val hasForgeReach = targetIndex.findField("net.minecraftforge.common.ForgeMod", "REACH_DISTANCE") != null &&
+            targetIndex.findMethodByArity("net.minecraft.entity.LivingEntity", "getAttributeValue", 1).isNotEmpty()
+        if (hasForgeReach) {
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                if (mc.arguments.isNotEmpty()) continue
+                val name = mc.nameAsString
+                if (name != "getReachDistance" && name != "getAttackRange") continue
+                val scope = mc.scope.orElse(null) ?: continue
+                val owner = resolveOwner(scope) ?: continue
+                if (owner != "net.minecraft.world.entity.player.Player" && !sourceIndex.isSubtype(owner, "net.minecraft.world.entity.player.Player")) continue
+                val line = mc.begin.map { it.line }.orElse(1)
+                if (name == "getReachDistance") {
+                    mc.replace(StaticJavaParser.parseExpression<Expression>("${scope}.getAttributeValue(ForgeMod.REACH_DISTANCE.get())"))
+                    neededImports += "net.minecraftforge.common.ForgeMod"
+                    changes += Change(rel, line, "Backport Player#getReachDistance() to ForgeMod.REACH_DISTANCE attribute value", "getReachDistance()", "getAttributeValue(ForgeMod.REACH_DISTANCE.get())", Confidence.HIGH, RULE_PLAYER_REACH)
+                } else {
+                    if (scope !is NameExpr) {
+                        errors += "$rel:$line: [EVALUATION_ORDER_UNSAFE] Player#getAttackRange() on non-simple receiver '$scope' cannot preserve single evaluation"
+                        continue
+                    }
+                    mc.replace(StaticJavaParser.parseExpression<Expression>("(${scope}.isCreative() ? 5.0D : 3.0D)"))
+                    changes += Change(rel, line, "Backport Player#getAttackRange() to 1.16.5 vanilla player attack reach (5.0D creative / 3.0D survival)", "getAttackRange()", "(isCreative() ? 5.0D : 3.0D)", Confidence.HIGH, RULE_PLAYER_REACH)
+                }
             }
         }
     }

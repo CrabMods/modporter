@@ -3,18 +3,15 @@ package com.modporter.rules.forge1182to1165
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.CompilationUnit
-import com.github.javaparser.ast.Modifier
 import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.ConstructorDeclaration
 import com.github.javaparser.ast.body.EnumDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
-import com.github.javaparser.ast.body.RecordDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
-import com.github.javaparser.ast.expr.InstanceOfExpr
 import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.MethodReferenceExpr
@@ -22,14 +19,12 @@ import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.SuperExpr
-import com.github.javaparser.ast.expr.SwitchExpr
 import com.github.javaparser.ast.expr.TextBlockLiteralExpr
 import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.expr.TypeExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.CatchClause
 import com.github.javaparser.ast.stmt.ForEachStmt
-import com.github.javaparser.ast.stmt.SwitchEntry
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.VarType
 import com.github.javaparser.resolution.types.ResolvedReferenceType
@@ -74,7 +69,17 @@ internal class Forge1182ToForge1165TypedApiPass(
         Forge1182SemanticRewriters.RULE_CONSTANTS,
         Forge1182SemanticRewriters.RULE_BLOCK_ENTITY,
         Forge1182SemanticRewriters.RULE_COMMON_IDIOMS,
+        Forge1182SemanticRewriters.RULE_BLAZE3D,
+        Forge1182SemanticRewriters.RULE_ENTITY_REMOVAL,
+        Forge1182SemanticRewriters.RULE_ENTITY_RENDERER,
+        Forge1182SemanticRewriters.RULE_EXTENSION_POINT,
+        Forge1182SemanticRewriters.RULE_IMC_MESSAGE,
+        Forge1182SemanticRewriters.RULE_PLAYER_REACH,
         Forge1182SemanticRewriters.RULE_JAVA8_STDLIB,
+        Forge1182Java8Downleveler.RULE_RECORD_DOWNLEVEL,
+        Forge1182Java8Downleveler.RULE_PATTERN_INSTANCEOF,
+        Forge1182Java8Downleveler.RULE_SWITCH_DOWNLEVEL,
+        Forge1182Java8Downleveler.RULE_FOREACH_VAR,
     )
 
     companion object {
@@ -251,35 +256,7 @@ internal class Forge1182ToForge1165TypedApiPass(
         val mappings = sdkContext.mappings
         val pkg = cu.packageDeclaration.map { it.nameAsString }.orElse("")
 
-        // 1. Detect unsupported Java 9-17 syntax that cannot be losslessly downleveled to Java 8
-        for (rec in cu.findAll(RecordDeclaration::class.java)) {
-            val line = rec.begin.map { it.line }.orElse(1)
-            errors += "$rel:$line: [NON_LOSSLESS_FEATURE] Java 16+ record '${rec.nameAsString}' cannot be losslessly auto-backported to Java 8"
-        }
-        for (mod in cu.findAll(Modifier::class.java)) {
-            if (mod.keyword == Modifier.Keyword.SEALED || mod.keyword == Modifier.Keyword.NON_SEALED) {
-                val line = mod.begin.map { it.line }.orElse(1)
-                errors += "$rel:$line: [NON_LOSSLESS_FEATURE] Java 17 sealed class/interface modifier cannot be backported to Java 8"
-            }
-        }
-        for (inst in cu.findAll(InstanceOfExpr::class.java)) {
-            if (inst.pattern.isPresent) {
-                val line = inst.begin.map { it.line }.orElse(1)
-                errors += "$rel:$line: [NON_LOSSLESS_FEATURE] Java 16+ pattern-matching instanceof '${inst.pattern.get()}' cannot be auto-backported to Java 8"
-            }
-        }
-        for (sw in cu.findAll(SwitchExpr::class.java)) {
-            val line = sw.begin.map { it.line }.orElse(1)
-            errors += "$rel:$line: [NON_LOSSLESS_FEATURE] Java 14+ switch expression cannot be auto-backported to Java 8"
-        }
-        for (entry in cu.findAll(SwitchEntry::class.java)) {
-            if (entry.type != SwitchEntry.Type.STATEMENT_GROUP) {
-                val line = entry.begin.map { it.line }.orElse(1)
-                errors += "$rel:$line: [NON_LOSSLESS_FEATURE] Java 14+ arrow switch entry cannot be auto-backported to Java 8"
-            }
-        }
-
-        // 2. Collect original 1.18.2 imports BEFORE mutating AST so symbol solver resolves source types cleanly.
+        // 1. Collect original 1.18.2 imports BEFORE mutating AST so symbol solver resolves source types cleanly.
         val simpleToOldFqn = buildSimpleImportMap(cu)
         val simpleToNewFqn = LinkedHashMap<String, String>()
 
@@ -446,10 +423,12 @@ internal class Forge1182ToForge1165TypedApiPass(
             }
         }
 
-        // 5. Java 10 `var` local variable type inference (resolved against intact 1.18.2 AST)
+        // 5. Java 10 `var` local variable & enhanced-for type inference (resolved against intact 1.18.2 AST)
+        val forEachVarEdits = Forge1182Java8Downleveler.planForEachVarEdits(cu, rel, mappings, targetIndex, neededImports, errors)
         val varEdits = mutableListOf<Pair<VariableDeclarationExpr, String>>()
         for (vde in cu.findAll(VariableDeclarationExpr::class.java)) {
             if (vde.elementType !is VarType) continue
+            if (vde.parentNode.orElse(null) is ForEachStmt) continue
             val line = vde.begin.map { it.line }.orElse(1)
             val init = vde.variables.singleOrNull()?.initializer?.orElse(null)
             if (init == null) {
@@ -457,24 +436,14 @@ internal class Forge1182ToForge1165TypedApiPass(
                 continue
             }
             val resolvedType = runCatching { init.calculateResolvedType() }.getOrNull()
-            if (resolvedType == null || (!resolvedType.isReferenceType && !resolvedType.isPrimitive)) {
+            if (resolvedType == null) {
                 errors += "$rel:$line: [NON_LOSSLESS_FEATURE] Java 10 'var' type for '${vde.variables.firstOrNull()?.nameAsString}' could not be unambiguously resolved for Java 8"
                 continue
             }
-            val typeDesc = resolvedType.describe()
-            val mappedDesc = if (resolvedType is ResolvedReferenceType) {
-                val mappedRaw = mappings.mapClassName(resolvedType.qualifiedName, targetIndex, dotInner = true)
-                if (mappedRaw != null) {
-                    if (!mappedRaw.startsWith("java.lang.")) neededImports += mappedRaw
-                    mappedRaw.substringAfterLast('.')
-                } else {
-                    if (!resolvedType.qualifiedName.startsWith("java.lang.") && resolvedType.qualifiedName.contains('.')) {
-                        neededImports += resolvedType.qualifiedName
-                    }
-                    resolvedType.qualifiedName.substringAfterLast('.')
-                }
-            } else {
-                typeDesc
+            val mappedDesc = Forge1182Java8Downleveler.formatResolvedTypeFor1165(resolvedType, mappings, targetIndex, neededImports)
+            if (mappedDesc == null) {
+                errors += "$rel:$line: [NON_LOSSLESS_FEATURE] Java 10 'var' type for '${vde.variables.firstOrNull()?.nameAsString}' resolved to non-denotable Java 8 type"
+                continue
             }
             varEdits += vde to mappedDesc
         }
@@ -517,6 +486,11 @@ internal class Forge1182ToForge1165TypedApiPass(
             mr.setIdentifier(mappedMethod)
             changes += Change(rel, line, "Reverse-map method reference $owner1182::$oldName -> $mappedMethod", oldName, mappedMethod, Confidence.HIGH, RULE_METHOD_REF_RENAME)
         }
+        for ((vde, mappedDesc) in forEachVarEdits) {
+            val line = vde.begin.map { it.line }.orElse(1)
+            vde.variables.forEach { it.setType(mappedDesc) }
+            changes += Change(rel, line, "Downlevel Java 10 enhanced-for 'var' to explicit Java 8 type '$mappedDesc'", "var", mappedDesc, Confidence.HIGH, Forge1182Java8Downleveler.RULE_FOREACH_VAR)
+        }
         for ((vde, mappedDesc) in varEdits) {
             val line = vde.begin.map { it.line }.orElse(1)
             vde.variables.forEach { it.setType(mappedDesc) }
@@ -530,6 +504,9 @@ internal class Forge1182ToForge1165TypedApiPass(
             tb.replace(literal)
             changes += Change(rel, line, "Downlevel Java 15 text block to Java 8 string literal", "\"\"\"...\"\"\"", "\"...\"", Confidence.HIGH, RULE_JAVA17_TEXT_BLOCK)
         }
+
+        // 6b. Downlevel provably-lossless Java 14-16 syntax (records, pattern instanceof, switches) BEFORE import/type rewrites
+        Forge1182Java8Downleveler.downlevelJava17Syntax(cu, rel, neededImports, changes, errors)
 
         // 7. Inspect and rewrite imports (refuse unsupported/ambiguous 1.18.2 classes)
         val seenImportsAfter = HashSet<String>()
@@ -546,6 +523,17 @@ internal class Forge1182ToForge1165TypedApiPass(
                     }
                 }
                 continue
+            }
+
+            // Drop 1.18.2-only imports replaced by semantic rewriters when no longer referenced
+            if (!imp.isStatic && fqn in Forge1182SemanticRewriters.REMOVED_SEMANTIC_IMPORTS) {
+                val impSimple = fqn.substringAfterLast('.')
+                val stillReferenced = cu.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == impSimple } ||
+                    cu.findAll(NameExpr::class.java).any { it.nameAsString == impSimple }
+                if (!stillReferenced) {
+                    imp.remove()
+                    continue
+                }
             }
 
             // SLF4J / LogUtils -> Log4j2 import rewrite
@@ -763,12 +751,64 @@ internal class Forge1182ToForge1165TypedApiPass(
             if (mapped != null) {
                 return sourceIndex.resolveBinaryName(mapped) ?: mapped
             }
+            // Infer untyped lambda parameter type (e.g. EntitySelector.NO_CREATIVE_OR_SPECTATOR.and(e -> e.isPickable()))
+            inferLambdaParamType(expr, simpleToOldFqn, sourceIndex, enclosingTypeAncestors)?.let { return it }
         }
         if (expr is FieldAccessExpr) {
             val outer = resolveOwnerType(expr.scope, simpleToOldFqn, sourceIndex, enclosingTypeAncestors)
             if (outer != null) {
                 val innerCand = "$outer\$${expr.nameAsString}"
                 sourceIndex.resolveBinaryName(innerCand)?.let { return it }
+                // Field access returning a reference type via SDK bytecode descriptor
+                val field = sourceIndex.findField(outer, expr.nameAsString)
+                if (field != null) {
+                    descriptorObjectClass(field.desc)?.let { return sourceIndex.resolveBinaryName(it) ?: it }
+                }
+            }
+        }
+        if (expr is MethodCallExpr) {
+            val scope = expr.scope.orElse(null)
+            if (scope != null) {
+                val scopeOwner = resolveOwnerType(scope, simpleToOldFqn, sourceIndex, enclosingTypeAncestors)
+                if (scopeOwner != null) {
+                    val binOwner = sourceIndex.resolveBinaryName(scopeOwner) ?: scopeOwner
+                    val matches = sourceIndex.findMethodByArity(binOwner, expr.nameAsString, expr.arguments.size)
+                    val retTypes = matches.mapNotNull { descriptorObjectClass(it.returnType) }.distinct()
+                    if (retTypes.size == 1) {
+                        val rt = retTypes.single()
+                        return sourceIndex.resolveBinaryName(rt) ?: rt
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun descriptorObjectClass(desc: String): String? {
+        if (!desc.startsWith("L") || !desc.endsWith(";")) return null
+        return desc.substring(1, desc.length - 1).replace('/', '.')
+    }
+
+    private fun inferLambdaParamType(
+        ne: NameExpr,
+        simpleToOldFqn: Map<String, String>,
+        sourceIndex: Forge1182BackportSdkIndex,
+        enclosingTypeAncestors: (Node) -> Pair<String?, List<String>>,
+    ): String? {
+        val lambda = ne.findAncestor(LambdaExpr::class.java).orElse(null) ?: return null
+        val param = lambda.parameters.singleOrNull { it.nameAsString == ne.nameAsString } ?: return null
+        if (!param.type.isUnknownType) return null
+        val parentCall = lambda.parentNode.orElse(null) as? MethodCallExpr ?: return null
+        val callScope = parentCall.scope.orElse(null) ?: return null
+        // Extract generic type arg from Predicate<T>.and(t -> ...) / or(t -> ...) on an SDK field (e.g. EntitySelector.NO_CREATIVE_OR_SPECTATOR)
+        if (parentCall.nameAsString in setOf("and", "or") && callScope is FieldAccessExpr) {
+            val fieldOwner = resolveOwnerType(callScope.scope, simpleToOldFqn, sourceIndex, enclosingTypeAncestors) ?: return null
+            val binOwner = sourceIndex.resolveBinaryName(fieldOwner) ?: fieldOwner
+            val sig = sourceIndex.findField(binOwner, callScope.nameAsString)?.signature ?: return null
+            val m = Regex("""Ljava/util/function/Predicate<L([^;<>]+);>;""").find(sig)
+            if (m != null) {
+                val target = m.groupValues[1].replace('/', '.')
+                return sourceIndex.resolveBinaryName(target) ?: target
             }
         }
         return null
