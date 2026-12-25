@@ -41,16 +41,25 @@ internal object Fabric2612WorldAndItemRules {
         "fabric.h2.world-gen-options",
         "fabric.h2.item-use-interaction-result",
         "fabric.h2.registry-properties-id",
+        "fabric.h2.registry-api",
+        "fabric.h2.server-and-player-api",
     )
 
     private const val LEVEL = "net.minecraft.world.level.Level"
     private const val LEVEL_HEIGHT_ACCESSOR = "net.minecraft.world.level.LevelHeightAccessor"
+    private const val LEVEL_DATA = "net.minecraft.world.level.storage.LevelData"
     private const val CHUNK_POS = "net.minecraft.world.level.ChunkPos"
     private const val BLOCK_POS = "net.minecraft.core.BlockPos"
+    private const val SECTION_POS = "net.minecraft.core.SectionPos"
     private const val CHUNK_ACCESS = "net.minecraft.world.level.chunk.ChunkAccess"
     private const val WORLD_DATA = "net.minecraft.world.level.storage.WorldData"
     private const val PRIMARY_LEVEL_DATA = "net.minecraft.world.level.storage.PrimaryLevelData"
     private const val SERVER = "net.minecraft.server.MinecraftServer"
+    private const val ENTITY = "net.minecraft.world.entity.Entity"
+    private const val SERVER_PLAYER = "net.minecraft.server.level.ServerPlayer"
+    private const val SERVER_GAME_PACKET_LISTENER = "net.minecraft.server.network.ServerGamePacketListenerImpl"
+    private const val PLAYER_LIST = "net.minecraft.server.players.PlayerList"
+    private const val GAME_PROFILE = "com.mojang.authlib.GameProfile"
     private const val ITEM = "net.minecraft.world.item.Item"
     private const val ITEM_PROPS = "net.minecraft.world.item.Item.Properties"
     private const val BLOCK = "net.minecraft.world.level.block.Block"
@@ -58,6 +67,10 @@ internal object Fabric2612WorldAndItemRules {
     private const val INTERACTION_RESULT_HOLDER = "net.minecraft.world.InteractionResultHolder"
     private const val INTERACTION_RESULT = "net.minecraft.world.InteractionResult"
     private const val REGISTRY = "net.minecraft.core.Registry"
+    private const val REGISTRY_ACCESS = "net.minecraft.core.RegistryAccess"
+    private const val RESOURCE_KEY = "net.minecraft.resources.ResourceKey"
+    private const val RESOURCE_LOCATION = "net.minecraft.resources.ResourceLocation"
+    private const val IDENTIFIER = "net.minecraft.resources.Identifier"
     private const val BUILT_IN_REGISTRIES = "net.minecraft.core.registries.BuiltInRegistries"
 
     fun applyFileRules(
@@ -80,7 +93,11 @@ internal object Fabric2612WorldAndItemRules {
             val scopeFqn = r.resolveExprType(fa.scope) ?: continue
             if (!r.isSubtypeOrEqual(scopeFqn, setOf(LEVEL))) continue
             val parent = fa.parentNode.orElse(null)
-            if ((parent is AssignExpr && parent.target === fa) || parent is UnaryExpr) {
+            val isMutatingUnary = parent is UnaryExpr && parent.operator in setOf(
+                UnaryExpr.Operator.POSTFIX_INCREMENT, UnaryExpr.Operator.POSTFIX_DECREMENT,
+                UnaryExpr.Operator.PREFIX_INCREMENT, UnaryExpr.Operator.PREFIX_DECREMENT,
+            )
+            if ((parent is AssignExpr && parent.target === fa) || isMutatingUnary) {
                 refusals.add(
                     RuleRefusal(
                         "fabric.h2.level-is-client-side",
@@ -101,7 +118,11 @@ internal object Fabric2612WorldAndItemRules {
             val scopeFqn = r.resolveExprType(fa.scope)?.replace('$', '.') ?: continue
             if (scopeFqn != CHUNK_POS) continue
             val parent = fa.parentNode.orElse(null)
-            if ((parent is AssignExpr && parent.target === fa) || parent is UnaryExpr) {
+            val isMutatingUnary = parent is UnaryExpr && parent.operator in setOf(
+                UnaryExpr.Operator.POSTFIX_INCREMENT, UnaryExpr.Operator.POSTFIX_DECREMENT,
+                UnaryExpr.Operator.PREFIX_INCREMENT, UnaryExpr.Operator.PREFIX_DECREMENT,
+            )
+            if ((parent is AssignExpr && parent.target === fa) || isMutatingUnary) {
                 refusals.add(
                     RuleRefusal(
                         "fabric.h2.chunk-pos-record",
@@ -314,6 +335,159 @@ internal object Fabric2612WorldAndItemRules {
                 cu.imports.removeIf { !it.isStatic && it.nameAsString == INTERACTION_RESULT_HOLDER }
             }
         }
+
+        // 6. MC 26.1.2 RegistryAccess / Registry / ResourceKey API migrations (atomic Phase A -> Phase B swap!)
+        val pendingRegistryRenames = mutableListOf<Pair<MethodCallExpr, String>>()
+        for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+            val scope = mc.scope.orElse(null) ?: continue
+            val scopeFqn = r.resolveExprType(scope)?.replace('$', '.')
+            if (scopeFqn != null && r.isSubtypeOrEqual(scopeFqn, setOf(REGISTRY_ACCESS))) {
+                when (mc.nameAsString) {
+                    "registryOrThrow" -> if (mc.arguments.size == 1) pendingRegistryRenames.add(mc to "lookupOrThrow")
+                    "registry" -> if (mc.arguments.size == 1) pendingRegistryRenames.add(mc to "lookup")
+                }
+            } else if (scopeFqn != null && r.isSubtypeOrEqual(scopeFqn, setOf(REGISTRY))) {
+                when (mc.nameAsString) {
+                    "get" -> if (mc.arguments.size == 1) {
+                        val argType = r.resolveExprType(mc.getArgument(0))?.replace('$', '.')
+                        if (argType in setOf(RESOURCE_LOCATION, IDENTIFIER, RESOURCE_KEY)) {
+                            pendingRegistryRenames.add(mc to "getValue")
+                        }
+                    }
+                    "getOrThrow" -> if (mc.arguments.size == 1) {
+                        val argType = r.resolveExprType(mc.getArgument(0))?.replace('$', '.')
+                        if (argType == RESOURCE_KEY) pendingRegistryRenames.add(mc to "getValueOrThrow")
+                    }
+                    "getHolder" -> if (mc.arguments.size == 1) pendingRegistryRenames.add(mc to "get")
+                    "getHolderOrThrow" -> if (mc.arguments.size == 1) pendingRegistryRenames.add(mc to "getOrThrow")
+                    "getTagNames" -> if (mc.arguments.isEmpty()) pendingRegistryRenames.add(mc to "listTagIds")
+                    "holders" -> if (mc.arguments.isEmpty()) pendingRegistryRenames.add(mc to "listElements")
+                }
+            } else if (mc.nameAsString == "location" && mc.arguments.isEmpty()) {
+                val isResourceKey = scopeFqn == RESOURCE_KEY ||
+                    (scope is MethodCallExpr && scope.nameAsString == "getKey" && scope.arguments.isEmpty() &&
+                        isMapEntryOfResourceKey(scope.scope.orElse(null), cu))
+                if (isResourceKey) {
+                    pendingRegistryRenames.add(mc to "identifier")
+                }
+            }
+        }
+        for ((mc, newName) in pendingRegistryRenames) {
+            mc.setName(newName)
+            hitRules.add("fabric.h2.registry-api")
+        }
+
+        // 7. MC 26.1.2 Server / Entity / PlayerList / RespawnData / SectionPos migrations
+        for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+            val scope = mc.scope.orElse(null)
+            val scopeFqn = if (scope != null) r.resolveExprType(scope)?.replace('$', '.') else {
+                mc.findAncestor(TypeDeclaration::class.java).orElse(null)?.let { td ->
+                    r.resolveMixinTargets(td).firstOrNull() ?: r.resolveTypeName(td.nameAsString, td)
+                }
+            }
+            if (scopeFqn == null) continue
+            when (mc.nameAsString) {
+                "getServer" -> if (mc.arguments.isEmpty() && r.isSubtypeOrEqual(scopeFqn, setOf(ENTITY))) {
+                    val recv = scope?.clone() ?: com.github.javaparser.ast.expr.ThisExpr()
+                    mc.replace(MethodCallExpr(MethodCallExpr(recv, "level"), "getServer"))
+                    hitRules.add("fabric.h2.server-and-player-api")
+                }
+                "serverLevel" -> if (mc.arguments.isEmpty() && r.isSubtypeOrEqual(scopeFqn, setOf(SERVER_PLAYER))) {
+                    mc.setName("level")
+                    hitRules.add("fabric.h2.server-and-player-api")
+                }
+                "isOp", "op", "deop" -> if (mc.arguments.size == 1 && r.isSubtypeOrEqual(scopeFqn, setOf(PLAYER_LIST))) {
+                    val arg0 = mc.getArgument(0)
+                    val argType = r.resolveExprType(arg0)?.replace('$', '.')
+                    val looksLikeProfile = argType == GAME_PROFILE ||
+                        (arg0 is MethodCallExpr && arg0.nameAsString == "getGameProfile" && arg0.arguments.isEmpty())
+                    if (looksLikeProfile) {
+                        mc.setArgument(0, parseExpr("new net.minecraft.server.players.NameAndId(${arg0.clone()})"))
+                        hitRules.add("fabric.h2.server-and-player-api")
+                    }
+                }
+                "getSharedSpawnPos" -> if (mc.arguments.isEmpty() && r.isSubtypeOrEqual(scopeFqn, setOf(LEVEL))) {
+                    val recv = scope?.clone() ?: com.github.javaparser.ast.expr.ThisExpr()
+                    mc.replace(MethodCallExpr(MethodCallExpr(recv, "getRespawnData"), "pos"))
+                    hitRules.add("fabric.h2.server-and-player-api")
+                }
+                "getSpawnPos" -> if (mc.arguments.isEmpty() && r.isSubtypeOrEqual(scopeFqn, setOf(LEVEL_DATA))) {
+                    val recv = scope?.clone() ?: com.github.javaparser.ast.expr.ThisExpr()
+                    mc.replace(MethodCallExpr(MethodCallExpr(recv, "getRespawnData"), "pos"))
+                    hitRules.add("fabric.h2.server-and-player-api")
+                }
+                "getSpawnAngle" -> if (mc.arguments.isEmpty() && r.isSubtypeOrEqual(scopeFqn, setOf(LEVEL_DATA))) {
+                    val recv = scope?.clone() ?: com.github.javaparser.ast.expr.ThisExpr()
+                    mc.replace(MethodCallExpr(MethodCallExpr(recv, "getRespawnData"), "yaw"))
+                    hitRules.add("fabric.h2.server-and-player-api")
+                }
+                "moveTo" -> if (mc.arguments.size in setOf(1, 3, 5) && r.isSubtypeOrEqual(scopeFqn, setOf(ENTITY))) {
+                    mc.setName("snapTo")
+                    hitRules.add("fabric.h2.server-and-player-api")
+                }
+                "absMoveTo" -> if (mc.arguments.size in setOf(3, 5) && r.isSubtypeOrEqual(scopeFqn, setOf(ENTITY))) {
+                    mc.setName("absSnapTo")
+                    hitRules.add("fabric.h2.server-and-player-api")
+                }
+                "absRotateTo" -> if (mc.arguments.size == 2 && r.isSubtypeOrEqual(scopeFqn, setOf(ENTITY))) {
+                    mc.setName("absSnapRotationTo")
+                    hitRules.add("fabric.h2.server-and-player-api")
+                }
+                "getSectionCoord" -> if (mc.arguments.size == 1 && scopeFqn == SECTION_POS) {
+                    mc.setName("blockToSectionCoord")
+                    hitRules.add("fabric.h2.server-and-player-api")
+                }
+                "teleport" -> if (mc.arguments.size == 6 && r.isSubtypeOrEqual(scopeFqn, setOf(SERVER_GAME_PACKET_LISTENER))) {
+                    val relArg = mc.getArgument(5)
+                    if (isProvenEmptySetExpr(relArg)) {
+                        mc.arguments.removeAt(5)
+                        hitRules.add("fabric.h2.server-and-player-api")
+                    } else {
+                        refusals.add(
+                            RuleRefusal(
+                                "fabric.h2.server-and-player-api",
+                                file,
+                                mc.begin.map { it.line }.orElse(1),
+                                "[NON_LOSSLESS_FEATURE] ServerGamePacketListenerImpl.teleport(x,y,z,yRot,xRot,Set<RelativeMovement>) with non-empty relative set requires PositionMoveRotation + Set<Relative> in 26.1.2: $mc",
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun isProvenEmptySetExpr(expr: Expression): Boolean {
+        val unwrapped = if (expr is EnclosedExpr) expr.inner else expr
+        val call = unwrapped as? MethodCallExpr ?: return false
+        val owner = call.scope.orElse(null)?.toString()?.substringAfterLast('.') ?: return false
+        return when (call.nameAsString) {
+            "emptySet" -> owner == "Collections" && call.arguments.isEmpty()
+            "of" -> (owner == "Set" || owner == "ImmutableSet") && call.arguments.isEmpty()
+            "noneOf" -> owner == "EnumSet" && call.arguments.size == 1
+            else -> false
+        }
+    }
+
+    private fun isMapEntryOfResourceKey(expr: Expression?, cu: CompilationUnit): Boolean {
+        val name = (expr as? NameExpr)?.nameAsString ?: return false
+        fun matchesType(ts: String): Boolean =
+            ts.contains("Entry") && (ts.contains("ResourceKey") || ts.contains("RegistryKey"))
+        var cur: Node? = expr
+        while (cur != null) {
+            if (cur is com.github.javaparser.ast.body.CallableDeclaration<*>) {
+                val p = cur.parameters.firstOrNull { it.nameAsString == name }
+                if (p != null) return matchesType(p.typeAsString)
+            } else if (cur is com.github.javaparser.ast.expr.LambdaExpr) {
+                val p = cur.parameters.firstOrNull { it.nameAsString == name }
+                if (p != null) return matchesType(p.typeAsString)
+            }
+            cur = cur.parentNode.orElse(null)
+        }
+        for (vd in cu.findAll(VariableDeclarator::class.java)) {
+            if (vd.nameAsString == name && matchesType(vd.typeAsString)) return true
+        }
+        return false
     }
 
     private data class RegBinding(

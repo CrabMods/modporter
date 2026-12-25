@@ -110,21 +110,25 @@ internal class Fabric2612Mappings(
             hierarchyOrder.add(cur)
             val key = Triple(cur, yarnMethodName, arity)
             val hit = yarnToOfficialMethodByOwnerArity[key]
-            if (hit == AMBIGUOUS) {
-                if (argTypes.size == arity && argTypes.any { it != null }) {
-                    val overloads = yarnMethodOverloadsByOwnerArity[key].orEmpty()
-                    val compatible = overloads.filter { (params, _) ->
-                        params.size == arity && params.indices.all { i ->
-                            val actual = argTypes[i] ?: return@all true
-                            isArgCompatible(actual, params[i], isSubtypeOf)
-                        }
+            val overloads = yarnMethodOverloadsByOwnerArity[key].orEmpty()
+            val hasArgTypes = argTypes.size == arity && argTypes.any { it != null }
+            if (overloads.isNotEmpty() && hasArgTypes) {
+                val compatible = overloads.filter { (params, _) ->
+                    params.size == arity && params.indices.all { i ->
+                        val actual = argTypes[i] ?: return@all true
+                        isArgCompatible(actual, params[i], isSubtypeOf)
                     }
-                    val names = compatible.map { it.second }.distinct()
-                    if (names.size == 1) return names.single()
                 }
-                return null
+                if (compatible.isNotEmpty()) {
+                    val names = compatible.map { it.second }.distinct()
+                    return if (names.size == 1) names.single() else null
+                }
+                // None of cur's declared overloads accept argTypes; continue walking superclasses
+                // (e.g. ServerPlayerEntity declares an unrelated 1-arg overload while Entity declares setOnGround(boolean)).
+            } else {
+                if (hit == AMBIGUOUS) return null
+                if (hit != null) return hit
             }
-            if (hit != null) return hit
             for (parent in parentsOf(cur)) queue.add(parent.replace('$', '.'))
         }
         // Fail-closed varargs fallback when no fixed-arity overload matched anywhere in the hierarchy
@@ -144,7 +148,10 @@ internal class Fabric2612Mappings(
         val actual = Fabric2612AstResolver.stripGenerics(actualRaw).replace('$', '.')
         val param = Fabric2612AstResolver.stripGenerics(paramRaw).replace('$', '.')
         if (actual == param) return true
-        if (actual == "<null>") return param !in PRIMITIVE_TYPES
+        val actualNorm = yarnToOfficialClass[actual] ?: actual
+        val paramNorm = yarnToOfficialClass[param] ?: param
+        if (actualNorm == paramNorm) return true
+        if (actual == "<null>" || actual.startsWith("<typevar>:")) return param !in PRIMITIVE_TYPES
         if (param == "java.lang.Object") return true
         if (BOXING_MAP[actual] == param || BOXING_MAP[param] == actual) return true
         if (actual in WIDENING_ORDER && param in WIDENING_ORDER &&
@@ -160,12 +167,172 @@ internal class Fabric2612Mappings(
     fun lookupMethodExact(yarnOwnerInternal: String, yarnMethodName: String, yarnDesc: String): String? =
         yarnToOfficialMethodByOwnerDesc[Triple(yarnOwnerInternal, yarnMethodName, yarnDesc)]
 
+    fun dotToYarnInternal(fqnDot: String): String {
+        val slash = fqnDot.replace('.', '/')
+        if (slash in yarnToOfficialClassInternal) return slash
+        // Handle inner classes (e.g. a/b/Outer.Inner -> a/b/Outer$Inner)
+        var cur = slash
+        while (true) {
+            val lastSlash = cur.lastIndexOf('/')
+            if (lastSlash <= 0) break
+            cur = cur.substring(0, lastSlash) + '$' + cur.substring(lastSlash + 1)
+            if (cur in yarnToOfficialClassInternal) return cur
+        }
+        return slash
+    }
+
+    fun lookupMethodExactWithSuper(
+        yarnOwnerDot: String,
+        yarnMethodName: String,
+        yarnDesc: String,
+        parentsOf: (String) -> Iterable<String>,
+    ): String? {
+        val visited = mutableSetOf<String>()
+        val queue = ArrayDeque<String>()
+        queue.add(yarnOwnerDot.replace('$', '.'))
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            if (!visited.add(cur)) continue
+            val internal = dotToYarnInternal(cur)
+            val hit = yarnToOfficialMethodByOwnerDesc[Triple(internal, yarnMethodName, yarnDesc)]
+            if (hit != null) return hit
+            for (parent in parentsOf(cur)) queue.add(parent.replace('$', '.'))
+        }
+        return null
+    }
+
+    fun lookupFieldExactWithSuper(
+        yarnOwnerDot: String,
+        yarnFieldName: String,
+        yarnDesc: String,
+        parentsOf: (String) -> Iterable<String>,
+    ): String? {
+        val visited = mutableSetOf<String>()
+        val queue = ArrayDeque<String>()
+        queue.add(yarnOwnerDot.replace('$', '.'))
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            if (!visited.add(cur)) continue
+            val internal = dotToYarnInternal(cur)
+            val hit = yarnToOfficialFieldByOwnerDesc[Triple(internal, yarnFieldName, yarnDesc)]
+            if (hit != null) return hit
+            for (parent in parentsOf(cur)) queue.add(parent.replace('$', '.'))
+        }
+        return null
+    }
+
+    fun lookupMethodNameUnambiguous(
+        yarnOwnerDot: String,
+        yarnMethodName: String,
+        parentsOf: (String) -> Iterable<String>,
+    ): String? {
+        val visited = mutableSetOf<String>()
+        val queue = ArrayDeque<String>()
+        queue.add(yarnOwnerDot.replace('$', '.'))
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            if (!visited.add(cur)) continue
+            val matches = yarnToOfficialMethodByOwnerArity.entries
+                .filter { it.key.first == cur && it.key.second == yarnMethodName }
+                .map { it.value }
+            if (matches.isNotEmpty()) {
+                if (matches.any { it == AMBIGUOUS }) return null
+                val distinct = matches.distinct()
+                return if (distinct.size == 1) distinct.single() else null
+            }
+            for (parent in parentsOf(cur)) queue.add(parent.replace('$', '.'))
+        }
+        return null
+    }
+
+    /**
+     * Remaps a Yarn 1.21.1 Mixin target/method/accessor/invoker string literal to Official 1.21.1
+     * using exact Tiny v2 <-> ProGuard joins (fails closed on overload ambiguity).
+     */
+    fun remapMixinTargetString(
+        raw: String,
+        mixinTargetsDot: Set<String>,
+        isAccessor: Boolean,
+        isMethodAttr: Boolean,
+        parentsOf: (String) -> Iterable<String>,
+        fallbackClassInternal: Map<String, String> = emptyMap(),
+    ): String {
+        fun mapCls(clsInternal: String): String =
+            yarnToOfficialClassInternal[clsInternal] ?: fallbackClassInternal[clsInternal] ?: clsInternal
+
+        fun mapDesc(desc: String): String = remapInternalDescriptor(desc, ::mapCls)
+
+        // 1. Full JVM method reference: Lowner;name(params)ret
+        FULL_METHOD_REF_RX.matchEntire(raw)?.let { m ->
+            val yOwner = m.groupValues[1]
+            val yName = m.groupValues[2]
+            val yDesc = m.groupValues[3]
+            val oOwner = mapCls(yOwner)
+            val oName = if (yName == "<init>" || yName == "<clinit>") yName else {
+                lookupMethodExactWithSuper(yOwner.replace('/', '.').replace('$', '.'), yName, yDesc, parentsOf) ?: yName
+            }
+            return "L$oOwner;$oName${mapDesc(yDesc)}"
+        }
+
+        // 2. Full JVM field reference: Lowner;name:desc
+        FULL_FIELD_REF_RX.matchEntire(raw)?.let { m ->
+            val yOwner = m.groupValues[1]
+            val yName = m.groupValues[2]
+            val yDesc = m.groupValues[3]
+            val oOwner = mapCls(yOwner)
+            val oName = lookupFieldExactWithSuper(yOwner.replace('/', '.').replace('$', '.'), yName, yDesc, parentsOf) ?: yName
+            return "L$oOwner;$oName:${mapDesc(yDesc)}"
+        }
+
+        // 3. Owner-implicit method + descriptor: name(params)ret
+        IMPLICIT_METHOD_REF_RX.matchEntire(raw)?.let { m ->
+            val yName = m.groupValues[1]
+            val yDesc = m.groupValues[2]
+            val oName = if (yName == "<init>" || yName == "<clinit>") {
+                yName
+            } else {
+                val resolved = mixinTargetsDot.mapNotNull { tgt ->
+                    lookupMethodExactWithSuper(tgt, yName, yDesc, parentsOf)
+                }.distinct()
+                if (resolved.size == 1) resolved.single() else yName
+            }
+            return "$oName${mapDesc(yDesc)}"
+        }
+
+        // 4. Bare method or field name (strictly gated on attribute kind & non-keyword)
+        if (BARE_IDENT_RX.matches(raw) && raw !in MIXIN_KEYWORDS) {
+            if (isAccessor) {
+                val resolved = mixinTargetsDot.mapNotNull { tgt ->
+                    lookupField(tgt, raw, parentsOf)
+                }.distinct()
+                if (resolved.size == 1) return resolved.single()
+            } else if (isMethodAttr) {
+                val resolved = mixinTargetsDot.mapNotNull { tgt ->
+                    lookupMethodNameUnambiguous(tgt, raw, parentsOf)
+                }.distinct()
+                if (resolved.size == 1) return resolved.single()
+            }
+        }
+
+        // 5. Fallback: remap any L...; descriptors present in the literal
+        return if (raw.contains('L') && raw.contains(';')) mapDesc(raw) else raw
+    }
+
     fun remapInternalDescriptor(desc: String, mapInternal: (String) -> String): String =
         DESC_TYPE_RX.replace(desc) { m -> "L${mapInternal(m.groupValues[1])};" }
 
     companion object {
         private const val AMBIGUOUS = "\u0000AMBIGUOUS"
         private val DESC_TYPE_RX = Regex("""L([^;]+);""")
+        private val FULL_METHOD_REF_RX = Regex("""^L([A-Za-z0-9_/$]+);([A-Za-z0-9_$<>]+)(\([^)]*\).+)$""")
+        private val FULL_FIELD_REF_RX = Regex("""^L([A-Za-z0-9_/$]+);([A-Za-z0-9_$]+):(.+)$""")
+        private val IMPLICIT_METHOD_REF_RX = Regex("""^([A-Za-z0-9_$<>]+)(\([^)]*\).+)$""")
+        private val BARE_IDENT_RX = Regex("""^[A-Za-z_][A-Za-z0-9_$]*$""")
+        private val MIXIN_KEYWORDS = setOf(
+            "HEAD", "TAIL", "RETURN", "INVOKE", "INVOKE_ASSIGN", "INVOKE_STRING",
+            "FIELD", "NEW", "CONSTANT", "JUMP", "STORE", "LOAD",
+            "BEFORE", "AFTER", "SHIFT", "BY", "NONE", "ALL", "DEFAULT",
+        )
 
         /** Official 1.21.1 -> unobfuscated Fabric 26.1.2 dotted class renames (single source of truth). */
         val OFFICIAL_1211_TO_2612_CLASSES: Map<String, String> = linkedMapOf(

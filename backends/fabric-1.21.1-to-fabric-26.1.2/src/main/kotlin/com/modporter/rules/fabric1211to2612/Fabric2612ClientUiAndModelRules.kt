@@ -434,6 +434,14 @@ internal object Fabric2612ClientUiAndModelRules {
             }
 
             if (isEntry) {
+                val tdFqn = r.resolveTypeName(td.nameAsString, td)
+                val projectAncestorHas10ArgRender = tdFqn != null && r.superTypesOf(tdFqn).any { sup ->
+                    val supTd = r.allTypes[sup.replace('$', '.')] ?: return@any false
+                    supTd.members.filterIsInstance<MethodDeclaration>().any { m ->
+                        !m.isStatic && m.nameAsString == "render" && m.parameters.size == 10
+                    }
+                }
+                if (projectAncestorHas10ArgRender) continue
                 for (md in td.members.filterIsInstance<MethodDeclaration>().toList()) {
                     if (md.isStatic || md.nameAsString != "render" || md.parameters.size != 10) continue
                     val p0Fqn = r.resolveTypeFqn(md.parameters[0].type)?.replace('$', '.') ?: continue

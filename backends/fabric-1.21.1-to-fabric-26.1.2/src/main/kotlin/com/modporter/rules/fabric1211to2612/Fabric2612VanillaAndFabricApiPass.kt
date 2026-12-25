@@ -151,7 +151,11 @@ internal class Fabric2612VanillaAndFabricApiPass(
             "net.fabricmc.fabric.api.creativetab.v1.FabricCreativeModeTabOutput",
             "net.minecraft.client.gui.screens.Screen",
             "net.minecraft.client.gui.components.AbstractWidget",
+            "net.minecraft.client.gui.components.AbstractButton",
+            "net.minecraft.client.gui.components.Button",
             "net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry",
+            "net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking",
+            "net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking",
             "com.mojang.blaze3d.systems.RenderSystem",
             "me.shedaniel.autoconfig.AutoConfig",
             "me.shedaniel.autoconfig.AutoConfigClient",
@@ -189,7 +193,18 @@ internal class Fabric2612VanillaAndFabricApiPass(
             "net.minecraft.world.InteractionResultHolder",
             "net.minecraft.world.InteractionResult",
             "net.minecraft.core.Registry",
+            "net.minecraft.core.RegistryAccess",
             "net.minecraft.core.registries.BuiltInRegistries",
+            "net.minecraft.core.SectionPos",
+            "net.minecraft.resources.ResourceKey",
+            "net.minecraft.tags.TagKey",
+            "net.minecraft.server.players.PlayerList",
+            "net.minecraft.server.level.ServerPlayer",
+            "net.minecraft.server.network.ServerGamePacketListenerImpl",
+            "net.minecraft.world.entity.Entity",
+            "net.minecraft.world.entity.player.Player",
+            "com.mojang.authlib.GameProfile",
+            "net.minecraft.world.level.storage.LevelData",
             "net.minecraft.client.renderer.RenderType",
             "net.minecraft.client.renderer.rendertype.RenderType",
             "net.minecraft.client.renderer.item.ItemProperties",
@@ -621,13 +636,15 @@ internal class Fabric2612VanillaAndFabricApiPass(
                 }
             }
 
-            // 9c. MC 26.1.2 Screen / AbstractWidget extract* renames (strictly on proven subclasses)
+            // 9c. MC 26.1.2 Screen / AbstractWidget / AbstractButton extract* renames (strictly on proven subclasses)
             val screenTypes = setOf("net.minecraft.client.gui.screens.Screen")
+            val buttonTypes = setOf("net.minecraft.client.gui.components.AbstractButton")
             val widgetTypes = setOf("net.minecraft.client.gui.components.AbstractWidget")
             for (td in cu.findAll(TypeDeclaration::class.java)) {
                 val isScreen = r.hasSuperType(td, screenTypes)
-                val isWidget = r.hasSuperType(td, widgetTypes)
-                if (!isScreen && !isWidget) continue
+                val isButton = r.hasSuperType(td, buttonTypes)
+                val isWidget = !isButton && r.hasSuperType(td, widgetTypes)
+                if (!isScreen && !isButton && !isWidget) continue
                 for (md in td.members.filterIsInstance<MethodDeclaration>()) {
                     if (isScreen && md.nameAsString == "render" && md.parameters.size == 4) {
                         md.setName("extractRenderState")
@@ -646,6 +663,16 @@ internal class Fabric2612VanillaAndFabricApiPass(
                                 call.scope.map { it is com.github.javaparser.ast.expr.SuperExpr }.orElse(false)
                             ) {
                                 call.setName("extractBackground")
+                            }
+                        }
+                        hitRules.add("fabric.h2.screen-extract-api")
+                    } else if (isButton && md.nameAsString == "renderWidget" && md.parameters.size == 4) {
+                        md.setName("extractContents")
+                        md.findAll(MethodCallExpr::class.java).forEach { call ->
+                            if (call.nameAsString == "renderWidget" && call.arguments.size == 4 &&
+                                call.scope.map { it is com.github.javaparser.ast.expr.SuperExpr }.orElse(false)
+                            ) {
+                                call.setName("extractContents")
                             }
                         }
                         hitRules.add("fabric.h2.screen-extract-api")
@@ -1039,9 +1066,13 @@ internal class Fabric2612VanillaAndFabricApiPass(
                 for (ann in td.findAll(AnnotationExpr::class.java)) {
                     for (lit in ann.findAll(StringLiteralExpr::class.java)) {
                         var v = lit.value
-                        v = v.replace("Lnet/minecraft/resources/ResourceLocation;", "Lnet/minecraft/resources/Identifier;")
-                        v = v.replace("Lnet/minecraft/client/gui/GuiGraphics;", "Lnet/minecraft/client/gui/GuiGraphicsExtractor;")
-                        if (v != lit.value) lit.setString(v)
+                        for ((oldInt, newInt) in Fabric2612Mappings.OFFICIAL_1211_TO_2612_INTERNAL) {
+                            v = v.replace("L$oldInt;", "L$newInt;")
+                        }
+                        if (v != lit.value) {
+                            lit.setString(v)
+                            hitRules.add("fabric.h2.gui-and-debug-mixins")
+                        }
                     }
                 }
             }

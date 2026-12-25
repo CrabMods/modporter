@@ -48,6 +48,7 @@ internal class Fabric2612GradleAndResourcePass(
         "fabric.h2.access-widener",
         "fabric.h2.pack-mcmeta",
         "fabric.h2.client-item-models",
+        "fabric.h2.recipe-json",
         "fabric.h2.emit-generated-java",
     )
 
@@ -63,9 +64,13 @@ internal class Fabric2612GradleAndResourcePass(
 
         private val DEP_MOD_BY_PROP = mapOf(
             "fabric_version" to "fabric-api",
+            "fabric_api_version" to "fabric-api",
             "loader_version" to "fabricloader",
+            "fabric_loader_version" to "fabricloader",
             "modmenu_version" to "modmenu",
+            "mod_menu_version" to "modmenu",
             "cloth_version" to "cloth-config",
+            "cloth_config_version" to "cloth-config",
             "jei_version" to "jei",
             "rei_version" to "roughlyenoughitems",
         )
@@ -74,6 +79,10 @@ internal class Fabric2612GradleAndResourcePass(
             "me.shedaniel:RoughlyEnoughItems-fabric:" to ("roughlyenoughitems" to "me.shedaniel:RoughlyEnoughItems-fabric"),
             "mezz.jei:jei-1.21.1-fabric:" to ("jei" to "mezz.jei:jei-26.1.2-fabric"),
             "mezz.jei:jei-1.21-fabric:" to ("jei" to "mezz.jei:jei-26.1.2-fabric"),
+            "mezz.jei:jei-1.21.1-common-api:" to ("jei" to "mezz.jei:jei-26.1.2-common-api"),
+            "mezz.jei:jei-1.21-common-api:" to ("jei" to "mezz.jei:jei-26.1.2-common-api"),
+            "mezz.jei:jei-1.21.1-fabric-api:" to ("jei" to "mezz.jei:jei-26.1.2-fabric-api"),
+            "mezz.jei:jei-1.21-fabric-api:" to ("jei" to "mezz.jei:jei-26.1.2-fabric-api"),
             "com.terraformersmc:modmenu:" to ("modmenu" to "com.terraformersmc:modmenu"),
             "me.shedaniel.cloth:cloth-config-fabric:" to ("cloth-config" to "me.shedaniel.cloth:cloth-config-fabric"),
             "net.fabricmc.fabric-api:fabric-api:" to ("fabric-api" to "net.fabricmc.fabric-api:fabric-api"),
@@ -145,8 +154,10 @@ internal class Fabric2612GradleAndResourcePass(
             }
         }
 
-        // 3. gradle.properties (remove yarn_mappings, update versions from target SDK lock + dynamic build.gradle property map)
-        val buildFile = root.resolve("build.gradle")
+        // 3. gradle.properties (remove yarn_mappings, update versions from target SDK lock + dynamic build.gradle[.kts] property map)
+        val buildFile = root.resolve("build.gradle").takeIf { it.isRegularFile() }
+            ?: root.resolve("build.gradle.kts")
+        val isKtsBuild = buildFile.fileName.toString().endsWith(".kts")
         val origBuildText = if (buildFile.isRegularFile()) buildFile.readText() else ""
         // Strip single-line // comments and block /* */ comments when checking whether a gradle.properties key is actually referenced
         val activeBuildText = origBuildText
@@ -187,12 +198,18 @@ internal class Fabric2612GradleAndResourcePass(
                 }
                 val newVal: String? = when (key) {
                     "minecraft_version" -> "26.1.2"
+                    "loom_version" -> TARGET_LOOM_VERSION
+                    "java_version" -> if (oldVal in setOf("8", "16", "17", "21")) TARGET_JAVA.toString() else null
+                    "game_version_range", "minecraft_version_range" ->
+                        if (Regex("""^(?:~|\^|>=|=)?1\.21(?:\.1|\.x)?(?:\s*<=?\s*1\.21(?:\.\d+)?)?$""").matches(oldVal.trim())) ">=26.1.2" else null
                     else -> {
                         val modId = dynamicDepModByProp[key]
                         if (modId != null) {
                             sdk.targetModsById[modId]?.version ?: run {
                                 val isReferenced = Regex("""\$\{(?:project\.)?${Regex.escape(key)}\}""").containsMatchIn(activeBuildText) ||
-                                    Regex("""\bproject\.${Regex.escape(key)}\b""").containsMatchIn(activeBuildText)
+                                    Regex("""\bproject\.${Regex.escape(key)}\b""").containsMatchIn(activeBuildText) ||
+                                    Regex("""property\(\s*"${Regex.escape(key)}"\s*\)""").containsMatchIn(activeBuildText) ||
+                                    Regex("""project\[\s*['"]${Regex.escape(key)}['"]\s*\]""").containsMatchIn(activeBuildText)
                                 if (sdk.sdkPair != null && isReferenced) {
                                     refusals.add(RuleRefusal("fabric.h2.gradle-properties", propsFile, idx + 1, "Missing target 26.1.2 SDK JAR for property '$key' (mod id '$modId')."))
                                 }
@@ -213,23 +230,71 @@ internal class Fabric2612GradleAndResourcePass(
             if (changed && write) propsFile.writeText(outLines.joinToString(nl))
         }
 
-        // 4. build.gradle -> unobfuscated Loom 1.17.21, Java 25, standard configs, no mappings/legacy refmap
+        // 3b. settings.gradle[.kts] pluginManagement loom plugin ID/version
+        val settingsFile = listOf(root.resolve("settings.gradle.kts"), root.resolve("settings.gradle")).firstOrNull { it.isRegularFile() }
+        if (settingsFile != null) {
+            val origSettings = settingsFile.readText()
+            var updatedSettings = origSettings
+            val settingsLoomWithVer = Regex("""id\s*\(?\s*(['"])(?:net\.fabricmc\.fabric-loom-remap|fabric-loom)\1\s*\)?(?:\s+version\s+(['"])[^'"]+\2|\.version\(\s*(['"])[^'"]+\3\s*\))""")
+            val settingsLoomIdOnly = Regex("""(id\s*\(?\s*['"])(?:net\.fabricmc\.fabric-loom-remap|fabric-loom)(['"]\s*\)?)""")
+            if (settingsLoomWithVer.containsMatchIn(updatedSettings)) {
+                val before = settingsLoomWithVer.find(updatedSettings)!!.value
+                val rep = if (settingsFile.fileName.toString().endsWith(".kts")) {
+                    """id("$TARGET_LOOM_PLUGIN") version "$TARGET_LOOM_VERSION""""
+                } else {
+                    "id '$TARGET_LOOM_PLUGIN' version '$TARGET_LOOM_VERSION'"
+                }
+                updatedSettings = settingsLoomWithVer.replace(updatedSettings, rep)
+                changes.add(Change(settingsFile, 1, "Switch settings pluginManagement to unobfuscated $TARGET_LOOM_PLUGIN $TARGET_LOOM_VERSION", before, rep, Confidence.HIGH, "fabric.h2.loom-plugin"))
+                accepted.add("fabric.h2.loom-plugin")
+            } else if (settingsLoomIdOnly.containsMatchIn(updatedSettings)) {
+                val before = settingsLoomIdOnly.find(updatedSettings)!!.value
+                updatedSettings = settingsLoomIdOnly.replace(updatedSettings) { m -> "${m.groupValues[1]}$TARGET_LOOM_PLUGIN${m.groupValues[2]}" }
+                changes.add(Change(settingsFile, 1, "Switch settings pluginManagement Loom plugin ID to $TARGET_LOOM_PLUGIN", before, TARGET_LOOM_PLUGIN, Confidence.HIGH, "fabric.h2.loom-plugin"))
+                accepted.add("fabric.h2.loom-plugin")
+            }
+            if (updatedSettings != origSettings && write) settingsFile.writeText(updatedSettings)
+        }
+
+        // 4. build.gradle[.kts] -> unobfuscated Loom 1.17.21, Java 25, standard configs, no mappings/legacy refmap
         if (buildFile.isRegularFile()) {
             val orig = origBuildText
             var updated = orig
-            val loomRx = Regex("""id\s+(['"])(?:net\.fabricmc\.fabric-loom-remap|fabric-loom)\1\s+version\s+(['"])[^'"]+\2""")
+            val loomRx = if (isKtsBuild) {
+                Regex("""id\s*\(\s*"(?:net\.fabricmc\.fabric-loom-remap|fabric-loom)"\s*\)(?:\s+version\s+"[^"]+"|\.version\(\s*"[^"]+"\s*\))""")
+            } else {
+                Regex("""id\s+(['"])(?:net\.fabricmc\.fabric-loom-remap|fabric-loom)\1\s+version\s+(['"])[^'"]+\2""")
+            }
+            val loomIdOnlyRx = if (isKtsBuild) {
+                Regex("""id\s*\(\s*"(?:net\.fabricmc\.fabric-loom-remap|fabric-loom)"\s*\)""")
+            } else {
+                Regex("""id\s+(['"])(?:net\.fabricmc\.fabric-loom-remap|fabric-loom)\1""")
+            }
             if (loomRx.containsMatchIn(updated)) {
                 val before = loomRx.find(updated)!!.value
-                updated = loomRx.replace(updated, "id '$TARGET_LOOM_PLUGIN' version '$TARGET_LOOM_VERSION'")
-                changes.add(Change(buildFile, 1, "Switch to unobfuscated $TARGET_LOOM_PLUGIN $TARGET_LOOM_VERSION", before, "id '$TARGET_LOOM_PLUGIN' version '$TARGET_LOOM_VERSION'", Confidence.HIGH, "fabric.h2.loom-plugin"))
+                val rep = if (isKtsBuild) {
+                    """id("$TARGET_LOOM_PLUGIN") version "$TARGET_LOOM_VERSION""""
+                } else {
+                    "id '$TARGET_LOOM_PLUGIN' version '$TARGET_LOOM_VERSION'"
+                }
+                updated = loomRx.replace(updated, rep)
+                changes.add(Change(buildFile, 1, "Switch to unobfuscated $TARGET_LOOM_PLUGIN $TARGET_LOOM_VERSION", before, rep, Confidence.HIGH, "fabric.h2.loom-plugin"))
+                accepted.add("fabric.h2.loom-plugin")
+            } else if (loomIdOnlyRx.containsMatchIn(updated)) {
+                val before = loomIdOnlyRx.find(updated)!!.value
+                val rep = if (isKtsBuild) """id("$TARGET_LOOM_PLUGIN")""" else "id '$TARGET_LOOM_PLUGIN'"
+                updated = loomIdOnlyRx.replace(updated, rep)
+                changes.add(Change(buildFile, 1, "Switch versionless Loom plugin ID to $TARGET_LOOM_PLUGIN", before, rep, Confidence.HIGH, "fabric.h2.loom-plugin"))
                 accepted.add("fabric.h2.loom-plugin")
             }
             for ((rx, rep) in listOf(
-                Regex("""(?m)^sourceCompatibility\s*=\s*JavaVersion\.VERSION_21""") to "java.sourceCompatibility = JavaVersion.VERSION_$TARGET_JAVA",
-                Regex("""(?m)^targetCompatibility\s*=\s*JavaVersion\.VERSION_21""") to "java.targetCompatibility = JavaVersion.VERSION_$TARGET_JAVA",
-                Regex("""java\.sourceCompatibility\s*=\s*JavaVersion\.VERSION_21""") to "java.sourceCompatibility = JavaVersion.VERSION_$TARGET_JAVA",
-                Regex("""java\.targetCompatibility\s*=\s*JavaVersion\.VERSION_21""") to "java.targetCompatibility = JavaVersion.VERSION_$TARGET_JAVA",
-                Regex("""options\.release\s*=\s*21\b""") to "options.release = $TARGET_JAVA",
+                Regex("""(?m)^sourceCompatibility\s*=\s*JavaVersion\.VERSION_(?:17|21)""") to "java.sourceCompatibility = JavaVersion.VERSION_$TARGET_JAVA",
+                Regex("""(?m)^targetCompatibility\s*=\s*JavaVersion\.VERSION_(?:17|21)""") to "java.targetCompatibility = JavaVersion.VERSION_$TARGET_JAVA",
+                Regex("""java\.sourceCompatibility\s*=\s*JavaVersion\.VERSION_(?:17|21)""") to "java.sourceCompatibility = JavaVersion.VERSION_$TARGET_JAVA",
+                Regex("""java\.targetCompatibility\s*=\s*JavaVersion\.VERSION_(?:17|21)""") to "java.targetCompatibility = JavaVersion.VERSION_$TARGET_JAVA",
+                Regex("""options\.release\s*=\s*(?:17|21)\b""") to "options.release = $TARGET_JAVA",
+                Regex("""options\.release\.set\(\s*(?:17|21)\s*\)""") to "options.release.set($TARGET_JAVA)",
+                Regex("""JavaLanguageVersion\.of\(\s*(?:17|21)\s*\)""") to "JavaLanguageVersion.of($TARGET_JAVA)",
             )) {
                 if (rx.containsMatchIn(updated)) {
                     val before = rx.find(updated)!!.value
@@ -238,16 +303,11 @@ internal class Fabric2612GradleAndResourcePass(
                     accepted.add("fabric.h2.java-release")
                 }
             }
-            for ((rx, key) in listOf(
-                Regex("""(?m)^([ \t]+)sourceCompatibility\s*=\s*JavaVersion\.VERSION_21""") to "sourceCompatibility",
-                Regex("""(?m)^([ \t]+)targetCompatibility\s*=\s*JavaVersion\.VERSION_21""") to "targetCompatibility",
-            )) {
-                if (rx.containsMatchIn(updated)) {
-                    val before = rx.find(updated)!!.value.trim()
-                    updated = rx.replace(updated) { m -> "${m.groupValues[1]}$key = JavaVersion.VERSION_$TARGET_JAVA" }
-                    changes.add(Change(buildFile, 1, "Upgrade Java release to $TARGET_JAVA for Fabric 26.1.2", before, "$key = JavaVersion.VERSION_$TARGET_JAVA", Confidence.HIGH, "fabric.h2.java-release"))
-                    accepted.add("fabric.h2.java-release")
-                }
+            val compatUpgraded = upgradeIndentedJavaCompatibility(updated, isKtsBuild, TARGET_JAVA)
+            if (compatUpgraded != updated) {
+                updated = compatUpgraded
+                changes.add(Change(buildFile, 1, "Upgrade indented sourceCompatibility/targetCompatibility to Java $TARGET_JAVA for Gradle 9", "source/targetCompatibility", "JavaVersion.VERSION_$TARGET_JAVA", Confidence.HIGH, "fabric.h2.java-release"))
+                accepted.add("fabric.h2.java-release")
             }
             // Gradle 9 compatibility: archivesBaseName -> base.archivesName
             val abnAssign = Regex("""(?m)^(\s*)archivesBaseName\s*=\s*(.+?)\s*$""")
@@ -269,30 +329,56 @@ internal class Fabric2612GradleAndResourcePass(
                 changes.add(Change(buildFile, 1, "Replace artifactId = archivesBaseName with base.archivesName.get() (Gradle 9)", "artifactId = archivesBaseName", "artifactId = base.archivesName.get()", Confidence.HIGH, "fabric.h2.archives-base-name"))
                 accepted.add("fabric.h2.archives-base-name")
             }
-            // Remove mappings line (unobfuscated 26.1.2 uses no mappings)
-            val mappingsLineRx = Regex("""(?m)^\s*mappings\s+.*\r?\n""")
-            if (mappingsLineRx.containsMatchIn(updated)) {
-                updated = mappingsLineRx.replace(updated, "")
+            // Remove mappings line or multi-line brace-balanced mappings { ... } block (unobfuscated 26.1.2 uses no mappings)
+            val strippedMappings = stripMappingsDeclarations(updated)
+            if (strippedMappings != updated) {
+                updated = strippedMappings
                 changes.add(Change(buildFile, 1, "Remove mappings declaration for unobfuscated 26.1.2", "mappings ...", "(removed)", Confidence.HIGH, "fabric.h2.unobf-configs"))
                 accepted.add("fabric.h2.unobf-configs")
             }
-            // Remove loom { mixin { useLegacyMixinAp... } } block if present
-            val legacyMixinBlockRx = Regex("""(?ms)\r?\n?loom\s*\{\s*mixin\s*\{[^}]*useLegacyMixinAp[^}]*\}\s*\}\s*""")
+            // Remove legacy mixin AP / defaultRefmapName blocks (obsolete in unobfuscated Loom 1.17.21)
+            val legacyMixinBlockRx = Regex("""(?ms)\r?\n?loom\s*\{\s*mixin\s*\{[^}]*(?:useLegacyMixinAp|defaultRefmapName)[^}]*\}\s*\}\s*""")
             if (legacyMixinBlockRx.containsMatchIn(updated)) {
                 updated = legacyMixinBlockRx.replace(updated, "\n")
                 changes.add(Change(buildFile, 1, "Remove legacy Mixin AP/refmap block for unobfuscated 26.1.2", "loom { mixin { ... } }", "(removed)", Confidence.HIGH, "fabric.h2.unobf-configs"))
                 accepted.add("fabric.h2.unobf-configs")
             }
-            // Convert modImplementation / modApi / modCompileOnly / modRuntimeOnly -> standard configs
+            val innerMixinRefmapRx = Regex("""(?ms)[ \t]*mixin\s*\{[^}]*(?:useLegacyMixinAp|defaultRefmapName)[^}]*\}\s*\r?\n?""")
+            if (innerMixinRefmapRx.containsMatchIn(updated)) {
+                updated = innerMixinRefmapRx.replace(updated, "")
+                changes.add(Change(buildFile, 1, "Remove legacy Loom mixin { defaultRefmapName/useLegacyMixinAp } block for unobfuscated 26.1.2", "mixin { ... }", "(removed)", Confidence.HIGH, "fabric.h2.unobf-configs"))
+                accepted.add("fabric.h2.unobf-configs")
+            }
+            // Convert modImplementation / modApi / modCompileOnly / modCompileOnlyApi / modRuntimeOnly / modLocalRuntime -> standard configs
             val configRenames = listOf(
                 Regex("""\bmodImplementation\b""") to "implementation",
                 Regex("""\bmodApi\b""") to "api",
+                Regex("""\bmodCompileOnlyApi\b""") to "compileOnlyApi",
                 Regex("""\bmodCompileOnly\b""") to "compileOnly",
                 Regex("""\bmodRuntimeOnly\b""") to "runtimeOnly",
+                Regex("""\bmodLocalRuntime\b""") to "runtimeOnly",
                 Regex("""\bartifact\(remapJar\)""") to "artifact(jar)",
                 Regex("""\bbuiltBy\s+remapJar\b""") to "builtBy jar",
                 Regex("""\bbuiltBy\s+remapSourcesJar\b""") to "builtBy sourcesJar",
+                Regex("""\bremapJar\.archiveFile\b""") to "jar.archiveFile",
+                Regex("""\bremapSourcesJar\.archiveFile\b""") to "sourcesJar.archiveFile",
+                Regex("""\btasks\.remapJar\b""") to "tasks.jar",
+                Regex("""\btasks\.remapSourcesJar\b""") to "tasks.sourcesJar",
+                Regex("""\bdependsOn\(\s*(['"])remapJar\1\s*\)""") to """dependsOn("jar")""",
+                Regex("""\bdependsOn\(\s*(['"])remapSourcesJar\1\s*\)""") to """dependsOn("sourcesJar")""",
             )
+            // Loom 1.17.21 unobfuscated stopped auto-applying the Gradle 'idea' plugin; add it if top-level idea { } is used in Kotlin DSL
+            if (isKtsBuild && Regex("""(?m)^idea\s*\{""").containsMatchIn(updated) &&
+                !Regex("""\bid\s*\(\s*"idea"\s*\)|\bidea\b(?=\s*$)""").containsMatchIn(updated.substringBefore("idea {"))
+            ) {
+                val pluginsOpen = Regex("""(?m)^(plugins\s*\{\s*\r?\n)""")
+                val pm = pluginsOpen.find(updated)
+                if (pm != null) {
+                    updated = updated.replaceRange(pm.range, "${pm.groupValues[1]}    id(\"idea\")\n")
+                    changes.add(Change(buildFile, 1, "Add explicit id(\"idea\") plugin for Gradle 9 / unobfuscated Loom 1.17.21", "idea { ... }", "id(\"idea\")", Confidence.HIGH, "fabric.h2.unobf-configs"))
+                    accepted.add("fabric.h2.unobf-configs")
+                }
+            }
             for ((rx, rep) in configRenames) {
                 if (rx.containsMatchIn(updated)) {
                     updated = rx.replace(updated, rep)
@@ -343,18 +429,35 @@ internal class Fabric2612GradleAndResourcePass(
                         fmjChanged = true
                     }
                 }
+                // Fabric API 26.1.2 dropped the legacy "fabric" provides alias (id is strictly "fabric-api").
+                if (deps.containsKey("fabric")) {
+                    val legacyVal = deps.remove("fabric")
+                    if (!deps.containsKey("fabric-api") && legacyVal != null) {
+                        deps["fabric-api"] = legacyVal
+                    }
+                    fmjChanged = true
+                }
                 val mcEl = deps["minecraft"]
                 if (mcEl is JsonPrimitive && mcEl.isString) {
                     val oldMc = mcEl.content.trim()
-                    val mcMatch = Regex("""^(~|\^|>=|=)?1\.21(?:\.1)?$""").matchEntire(oldMc)
-                    if (mcMatch != null) {
-                        val prefix = mcMatch.groupValues[1]
-                        val newMc = "${prefix}26.1.2"
-                        if (newMc != oldMc) {
-                            deps["minecraft"] = JsonPrimitive(newMc)
-                            fmjChanged = true
+                    val mcMatch = Regex("""^(~|\^|>=|=)?1\.21(?:\.1|\.x)?$""").matchEntire(oldMc)
+                    val newMc = when {
+                        mcMatch != null -> {
+                            val prefix = mcMatch.groupValues[1].ifEmpty { if (oldMc.endsWith(".x")) "~" else "" }
+                            "${prefix}26.1.2"
                         }
+                        Regex("""^>=1\.21(?:\.0)?\s*<=?\s*1\.21(?:\.\d+)?$""").matches(oldMc) -> ">=26.1.2"
+                        else -> oldMc
                     }
+                    if (newMc != oldMc) {
+                        deps["minecraft"] = JsonPrimitive(newMc)
+                        fmjChanged = true
+                    }
+                } else if (mcEl is JsonArray && mcEl.isNotEmpty() &&
+                    mcEl.all { it is JsonPrimitive && it.isString && Regex("""^1\.21(?:\.0|\.1)?$""").matches(it.content.trim()) }
+                ) {
+                    deps["minecraft"] = JsonPrimitive("26.1.2")
+                    fmjChanged = true
                 }
                 val javaEl = deps["java"]
                 if (javaEl is JsonPrimitive && javaEl.isString) {
@@ -886,6 +989,269 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
             }
         }
 
+        // 10. MC 1.21.1 -> 26.1.2 Vanilla recipe JSON ingredient format migration
+        //     26.1.2 Ingredient.CODEC uses HolderSet strings ("minecraft:item", "#minecraft:tag", or ["id1", "id2"])
+        //     instead of 1.21.1 {"item": "..."} / {"tag": "..."} objects.
+        for (resRoot in info.resourceRoots) {
+            val dataDir = resRoot.resolve("data")
+            if (!Files.isDirectory(dataDir)) continue
+            val nsDirs = Files.list(dataDir).use { s -> s.filter { Files.isDirectory(it) }.toList() }
+            for (nsDir in nsDirs) {
+                val recipeDir = nsDir.resolve("recipe")
+                if (!Files.isDirectory(recipeDir)) continue
+                val recipeFiles = Files.walk(recipeDir).use { s ->
+                    s.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".json") }.toList()
+                }
+                for (rf in recipeFiles) {
+                    val orig = runCatching { rf.readText() }.getOrNull() ?: continue
+                    val parsedEl = runCatching { Json.parseToJsonElement(orig) }.getOrNull() as? JsonObject ?: continue
+                    val migrated = migrateVanillaRecipeJson(parsedEl, rf, refusals) ?: continue
+                    if (migrated != parsedEl) {
+                        changes.add(Change(rf, 1, "Migrate 1.21.1 recipe JSON ingredients to 26.1.2 HolderSet format", rf.fileName.toString(), "26.1.2 recipe JSON", Confidence.HIGH, "fabric.h2.recipe-json"))
+                        accepted.add("fabric.h2.recipe-json")
+                        if (write) rf.writeText(prettyJson.encodeToString(JsonObject.serializer(), migrated) + "\n")
+                    }
+                }
+            }
+        }
+
         return PassResult(name, changes, refusals = refusals, acceptedMatches = accepted, registeredRuleIds = registeredRuleIds)
+    }
+
+    private fun migrateVanillaRecipeJson(
+        recipe: JsonObject,
+        file: Path,
+        refusals: MutableList<RuleRefusal>,
+    ): JsonObject? {
+        val rawType = (recipe["type"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
+        val type = if (':' in rawType) rawType else "minecraft:$rawType"
+        val mapKeys: List<String>
+        val listKeys: List<String>
+        val singleKeys: List<String>
+        val optionalKeys: List<String>
+        when (type) {
+            "minecraft:crafting_shaped" -> {
+                mapKeys = listOf("key"); listKeys = emptyList(); singleKeys = emptyList(); optionalKeys = emptyList()
+            }
+            "minecraft:crafting_shapeless" -> {
+                mapKeys = emptyList(); listKeys = listOf("ingredients"); singleKeys = emptyList(); optionalKeys = emptyList()
+            }
+            "minecraft:smelting", "minecraft:blasting", "minecraft:smoking",
+            "minecraft:campfire_cooking", "minecraft:stonecutting" -> {
+                mapKeys = emptyList(); listKeys = emptyList(); singleKeys = listOf("ingredient"); optionalKeys = emptyList()
+            }
+            "minecraft:smithing_transform" -> {
+                mapKeys = emptyList(); listKeys = emptyList(); singleKeys = listOf("base"); optionalKeys = listOf("template", "addition")
+            }
+            "minecraft:smithing_trim" -> {
+                mapKeys = emptyList(); listKeys = emptyList(); singleKeys = listOf("template", "base", "addition"); optionalKeys = emptyList()
+            }
+            else -> return null
+        }
+
+        fun normalizeItemId(raw: String): String {
+            val full = if (':' in raw) raw else "minecraft:$raw"
+            return if (full == "minecraft:chain") "minecraft:iron_chain" else raw
+        }
+
+        fun normalizeTagId(raw: String): String {
+            val clean = raw.removePrefix("#")
+            return if (':' in clean) "#$clean" else "#minecraft:$clean"
+        }
+
+        fun migrateIngredient(el: kotlinx.serialization.json.JsonElement, fieldLabel: String): kotlinx.serialization.json.JsonElement? {
+            return when (el) {
+                is JsonPrimitive -> {
+                    if (el.isString) {
+                        val s = el.content
+                        if (s.startsWith("#")) el else JsonPrimitive(normalizeItemId(s))
+                    } else null
+                }
+                is JsonObject -> {
+                    if (el.containsKey("fabric:type")) return el
+                    val itemEl = el["item"] as? JsonPrimitive
+                    val tagEl = el["tag"] as? JsonPrimitive
+                    when {
+                        el.keys == setOf("item") && itemEl != null && itemEl.isString ->
+                            JsonPrimitive(normalizeItemId(itemEl.content))
+                        el.keys == setOf("tag") && tagEl != null && tagEl.isString ->
+                            JsonPrimitive(normalizeTagId(tagEl.content))
+                        else -> {
+                            refusals.add(
+                                RuleRefusal(
+                                    "fabric.h2.recipe-json",
+                                    file,
+                                    1,
+                                    "[NON_LOSSLESS_FEATURE] Unsupported 1.21.1 recipe ingredient object in '$fieldLabel': $el",
+                                )
+                            )
+                            null
+                        }
+                    }
+                }
+                is JsonArray -> {
+                    if (el.isEmpty()) {
+                        refusals.add(
+                            RuleRefusal(
+                                "fabric.h2.recipe-json",
+                                file,
+                                1,
+                                "[NON_LOSSLESS_FEATURE] Empty ingredient array '[]' in '$fieldLabel' has no 26.1.2 HolderSet representation.",
+                            )
+                        )
+                        return null
+                    }
+                    val migratedItems = mutableListOf<JsonPrimitive>()
+                    for ((i, child) in el.withIndex()) {
+                        val m = migrateIngredient(child, "$fieldLabel[$i]") as? JsonPrimitive ?: return null
+                        migratedItems.add(m)
+                    }
+                    if (migratedItems.size == 1) return migratedItems.single()
+                    if (migratedItems.any { it.content.startsWith("#") }) {
+                        refusals.add(
+                            RuleRefusal(
+                                "fabric.h2.recipe-json",
+                                file,
+                                1,
+                                "[NON_LOSSLESS_FEATURE] Multi-entry ingredient array containing tag reference in '$fieldLabel' cannot be represented as a vanilla 26.1.2 HolderSet list: $el",
+                            )
+                        )
+                        return null
+                    }
+                    JsonArray(migratedItems)
+                }
+                else -> null
+            }
+        }
+
+        val out = recipe.toMutableMap()
+        var failed = false
+        for (k in singleKeys) {
+            val v = recipe[k] ?: continue
+            val mv = migrateIngredient(v, k)
+            if (mv == null) failed = true else out[k] = mv
+        }
+        for (k in optionalKeys) {
+            val v = recipe[k] ?: continue
+            if (v is JsonArray && v.isEmpty()) {
+                out.remove(k)
+            } else {
+                val mv = migrateIngredient(v, k)
+                if (mv == null) failed = true else out[k] = mv
+            }
+        }
+        for (k in listKeys) {
+            val arr = recipe[k] as? JsonArray ?: continue
+            val newArr = mutableListOf<kotlinx.serialization.json.JsonElement>()
+            for ((i, elem) in arr.withIndex()) {
+                val mv = migrateIngredient(elem, "$k[$i]")
+                if (mv == null) failed = true else newArr.add(mv)
+            }
+            if (!failed) out[k] = JsonArray(newArr)
+        }
+        for (k in mapKeys) {
+            val mapObj = recipe[k] as? JsonObject ?: continue
+            val newMap = linkedMapOf<String, kotlinx.serialization.json.JsonElement>()
+            for ((sym, elem) in mapObj) {
+                val mv = migrateIngredient(elem, "$k.$sym")
+                if (mv == null) failed = true else newMap[sym] = mv
+            }
+            if (!failed) out[k] = JsonObject(newMap)
+        }
+        val resObj = recipe["result"] as? JsonObject
+        val resId = (resObj?.get("id") as? JsonPrimitive)?.takeIf { it.isString }?.content
+        if (resObj != null && resId != null) {
+            val normRes = normalizeItemId(resId)
+            if (normRes != resId) {
+                out["result"] = JsonObject(resObj + ("id" to JsonPrimitive(normRes)))
+            }
+        }
+        return if (failed) null else JsonObject(out)
+    }
+
+    private fun braceDelta(line: String): Int {
+        var delta = 0
+        var inSingle = false
+        var inDouble = false
+        var escaped = false
+        var i = 0
+        while (i < line.length) {
+            val c = line[i]
+            if (escaped) {
+                escaped = false
+                i++
+                continue
+            }
+            if (!inSingle && !inDouble && c == '/' && i + 1 < line.length && line[i + 1] == '/') break
+            if (c == '\\' && (inSingle || inDouble)) {
+                escaped = true
+                i++
+                continue
+            }
+            if (c == '\'' && !inDouble) inSingle = !inSingle
+            else if (c == '"' && !inSingle) inDouble = !inDouble
+            else if (!inSingle && !inDouble) {
+                if (c == '{') delta++
+                else if (c == '}') delta--
+            }
+            i++
+        }
+        return delta
+    }
+
+    private fun stripMappingsDeclarations(text: String): String {
+        val nl = if (text.contains("\r\n")) "\r\n" else "\n"
+        val trailingNl = text.endsWith("\n")
+        val lines = text.split(Regex("""\r?\n""")).let { if (trailingNl && it.isNotEmpty() && it.last().isEmpty()) it.dropLast(1) else it }
+        val out = mutableListOf<String>()
+        var skipDepth = 0
+        val startRx = Regex("""^\s*mappings(?:\s*\(|\s+).*""")
+        for (line in lines) {
+            if (skipDepth > 0) {
+                skipDepth += braceDelta(line)
+                continue
+            }
+            if (startRx.matches(line)) {
+                val d = braceDelta(line)
+                if (d > 0) skipDepth = d
+                continue
+            }
+            out.add(line)
+        }
+        val rendered = out.joinToString(nl)
+        return if (trailingNl) "$rendered$nl" else rendered
+    }
+
+    private fun upgradeIndentedJavaCompatibility(text: String, isKts: Boolean, targetJava: Int): String {
+        val nl = if (text.contains("\r\n")) "\r\n" else "\n"
+        val trailingNl = text.endsWith("\n")
+        val lines = text.split(Regex("""\r?\n""")).let { if (trailingNl && it.isNotEmpty() && it.last().isEmpty()) it.dropLast(1) else it }
+        val out = mutableListOf<String>()
+        var depth = 0
+        var javaBlockStartDepth: Int? = null
+        val javaStartRx = Regex("""^\s*java\s*\{""")
+        val compatRx = Regex("""^([ \t]+)(sourceCompatibility|targetCompatibility)\s*=\s*JavaVersion\.VERSION_(?:17|21)\s*$""")
+        for (line in lines) {
+            val prevDepth = depth
+            if (javaBlockStartDepth == null && prevDepth == 0 && javaStartRx.containsMatchIn(line)) {
+                javaBlockStartDepth = prevDepth
+            }
+            val inJavaBlock = javaBlockStartDepth != null
+            val m = compatRx.matchEntire(line)
+            if (m != null) {
+                val indent = m.groupValues[1]
+                val key = m.groupValues[2]
+                val prefix = if (!isKts && !inJavaBlock) "project.java." else ""
+                out.add("$indent$prefix$key = JavaVersion.VERSION_$targetJava")
+            } else {
+                out.add(line)
+            }
+            depth += braceDelta(line)
+            if (javaBlockStartDepth != null && depth <= javaBlockStartDepth) {
+                javaBlockStartDepth = null
+            }
+        }
+        val rendered = out.joinToString(nl)
+        return if (trailingNl) "$rendered$nl" else rendered
     }
 }

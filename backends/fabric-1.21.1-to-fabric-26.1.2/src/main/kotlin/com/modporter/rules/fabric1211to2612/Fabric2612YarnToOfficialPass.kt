@@ -111,6 +111,8 @@ internal class Fabric2612YarnToOfficialPass(
         "net.minecraft.network.packet.CustomPayload" to "net.minecraft.network.protocol.common.custom.CustomPacketPayload",
         "net.minecraft.network.packet.CustomPayload.Id" to "net.minecraft.network.protocol.common.custom.CustomPacketPayload.Type",
         "net.minecraft.network.packet.CustomPayload.Type" to "net.minecraft.network.protocol.common.custom.CustomPacketPayload.TypeAndCodec",
+        "net.minecraft.registry.entry.RegistryEntry" to "net.minecraft.core.Holder",
+        "net.minecraft.registry.tag.TagKey" to "net.minecraft.tags.TagKey",
         "net.minecraft.resource.ResourceManager" to "net.minecraft.server.packs.resources.ResourceManager",
         "net.minecraft.resource.ResourcePackManager" to "net.minecraft.server.packs.repository.PackRepository",
         "net.minecraft.resource.ResourceType" to "net.minecraft.server.packs.PackType",
@@ -135,6 +137,7 @@ internal class Fabric2612YarnToOfficialPass(
         "net.minecraft.util.Util" to "net.minecraft.util.Util",
         "net.minecraft.util.Util.OperatingSystem" to "net.minecraft.util.Util.OS",
         "net.minecraft.util.Util\$OperatingSystem" to "net.minecraft.util.Util\$OS",
+        "net.minecraft.util.math.ChunkSectionPos" to "net.minecraft.core.SectionPos",
         "net.minecraft.util.math.MathHelper" to "net.minecraft.util.Mth",
         "net.minecraft.world.Difficulty" to "net.minecraft.world.Difficulty",
         "net.minecraft.world.GameRules" to "net.minecraft.world.level.GameRules",
@@ -186,6 +189,8 @@ internal class Fabric2612YarnToOfficialPass(
         MethodRenameRule("getOperatingSystem", "getPlatform", setOf("net.minecraft.util.Util"), setOf(0)),
         MethodRenameRule("open", "openFile", setOf("net.minecraft.util.Util.OperatingSystem", "net.minecraft.util.Util\$OperatingSystem", "net.minecraft.util.Util.OS", "net.minecraft.util.Util\$OS"), setOf(1)),
         MethodRenameRule("of", "nullToEmpty", setOf("net.minecraft.text.Text"), setOf(1)),
+        MethodRenameRule("id", "location", setOf("net.minecraft.registry.tag.TagKey"), setOf(0)),
+        MethodRenameRule("getSectionCoord", "blockToSectionCoord", setOf("net.minecraft.util.math.ChunkSectionPos"), setOf(1)),
         MethodRenameRule("reload", "onResourceManagerReload", setOf("net.fabricmc.fabric.api.resource.SimpleSynchronousResourceReloadListener", "net.minecraft.resource.SynchronousResourceReloadListener"), setOf(1)),
     )
 
@@ -286,13 +291,34 @@ internal class Fabric2612YarnToOfficialPass(
             addAll(Fabric2612AstResolver.YARN_METHOD_RETURNS.keys.map { it.first })
             addAll(Fabric2612AstResolver.YARN_FIELD_TYPES.keys.map { it.first })
         }
+        val curatedInternal = linkedMapOf<String, String>()
         val descMap = linkedMapOf<String, String>()
         for ((y, o) in curatedCoreTypes) {
-            val yDesc = "L${y.replace('.', '/')};"
-            val oDesc = "L${o.replace('.', '/')};"
-            if (yDesc != oDesc) descMap[yDesc] = oDesc
+            val yi = y.replace('.', '/')
+            val oi = o.replace('.', '/')
+            if (yi != oi) {
+                curatedInternal[yi] = oi
+                descMap["L$yi;"] = "L$oi;"
+            }
         }
         val descRx = Regex(descMap.keys.sortedByDescending { it.length }.joinToString("|") { Regex.escape(it) })
+
+        // Project-wide two-phase Yarn -> Official migration:
+        // Phase 1 resolves ALL member/override renames across ALL files while every CompilationUnit in `parsed`
+        // still has pure unmodified Yarn 1.21.1 types & imports (prevents cross-file type-name skew when
+        // File A's static field type is queried while migrating File B!).
+        // Phase 2 applies member renames, mixin renames, type reference rewrites, and import updates.
+        data class PlannedFileWork(
+            val file: Path,
+            val cu: CompilationUnit,
+            val resolver: Fabric2612AstResolver,
+            val importedTargets: Set<String>,
+            val methodRenames: List<Pair<MethodCallExpr, String>>,
+            val fieldRenames: List<Pair<FieldAccessExpr, String>>,
+            val inheritedNameRenames: List<Pair<NameExpr, String>>,
+            val overrideRenames: List<Pair<MethodDeclaration, String>>,
+        )
+        val plannedFiles = mutableListOf<PlannedFileWork>()
 
         for ((file, cu) in parsed) {
             val resolver = Fabric2612AstResolver(
@@ -307,7 +333,7 @@ internal class Fabric2612YarnToOfficialPass(
                 mappings = mappings,
             )
 
-            // Collect which Official target FQNs will be imported after Step 7 so Step 6 knows when simple names are safe
+            // Collect which Official target FQNs will be imported after Step 6 so Step 5 knows when simple names are safe
             val importedTargets = linkedSetOf<String>()
             for (imp in cu.imports) {
                 if (imp.isStatic) continue
@@ -326,13 +352,11 @@ internal class Fabric2612YarnToOfficialPass(
                 }
             }
 
-            var fileChanged = false
-
-            // 1. Resolve MethodCallExpr renames in Phase A (against unmodified Yarn 1.21.1 AST so chained calls
-            //    like DataComponentType.builder().codec(...).packetCodec(...) keep resolving via Tiny v2 + SymbolSolver!)
+            // 1. Resolve MethodCallExpr renames against pure unmodified Yarn 1.21.1 project AST
             val pendingMethodRenames = mutableListOf<Pair<MethodCallExpr, String>>()
             val pendingFieldRenames = mutableListOf<Pair<FieldAccessExpr, String>>()
             val pendingInheritedNameRenames = mutableListOf<Pair<NameExpr, String>>()
+            val pendingOverrideRenames = mutableListOf<Pair<MethodDeclaration, String>>()
             for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
                 val scopeOpt = mc.scope
                 val ownerFqn = if (scopeOpt.isPresent) {
@@ -370,6 +394,22 @@ internal class Fabric2612YarnToOfficialPass(
                             argTypes = argTypes,
                             isSubtypeOf = { sub, sup -> resolver.isSubtypeOrEqual(sub, setOf(sup)) },
                         )
+                        // Disambiguate Yarn Registry.getEntry(RegistryKey/Identifier/int) -> getHolder(...)
+                        // when arg is Optional<RegistryKey>.get() whose generic T isn't resolved by erased lookup
+                        if (matched == null && mc.nameAsString == "getEntry" && mc.arguments.size == 1 &&
+                            resolver.isSubtypeOrEqual(cleanOwner, setOf("net.minecraft.registry.Registry"))
+                        ) {
+                            val arg0 = mc.getArgument(0)
+                            val argType0 = argTypes[0]?.replace('$', '.')
+                            val isKeyLookup = argType0 in setOf("net.minecraft.registry.RegistryKey", "net.minecraft.util.Identifier", "int", "java.lang.Integer") ||
+                                (arg0 is MethodCallExpr && arg0.nameAsString == "get" && arg0.arguments.isEmpty() &&
+                                    arg0.scope.map { sc ->
+                                        (sc is MethodCallExpr && sc.nameAsString == "getKey" && sc.arguments.size == 1) ||
+                                            sc.toString().contains("getKey(") ||
+                                            isOptionalOfRegistryKey(sc, cu)
+                                    }.orElse(false))
+                            if (isKeyLookup) matched = "getHolder"
+                        }
                     }
                 }
                 if (matched != null && matched != mc.nameAsString) {
@@ -377,7 +417,7 @@ internal class Fabric2612YarnToOfficialPass(
                 }
             }
 
-            // 2. Resolve FieldAccessExpr renames in Phase A (strictly respecting own-field shadowing!)
+            // 2. Resolve FieldAccessExpr renames (strictly respecting own-field shadowing!)
             for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
                 val ownerFqn = resolver.resolveExprType(fa.scope) ?: continue
                 val cleanOwner = Fabric2612AstResolver.stripGenerics(ownerFqn).replace('$', '.')
@@ -436,24 +476,7 @@ internal class Fabric2612YarnToOfficialPass(
                 }
             }
 
-            // 3. Apply resolved method & field renames in Phase B
-            for ((mc, officialName) in pendingMethodRenames) {
-                mc.setName(officialName)
-                fileChanged = true
-                accepted.add("fabric.h2.yarn-to-official-member")
-            }
-            for ((fa, officialName) in pendingFieldRenames) {
-                fa.setName(officialName)
-                fileChanged = true
-                accepted.add("fabric.h2.yarn-to-official-member")
-            }
-            for ((ne, officialName) in pendingInheritedNameRenames) {
-                ne.setName(officialName)
-                fileChanged = true
-                accepted.add("fabric.h2.yarn-to-official-member")
-            }
-
-            // 3b. Override MethodDeclaration renames gated strictly by proven superclass/interface
+            // 2c. Resolve Override MethodDeclaration renames gated strictly by proven superclass/interface
             for (md in cu.findAll(MethodDeclaration::class.java).toList()) {
                 val td = md.findAncestor(TypeDeclaration::class.java).orElse(null) ?: continue
                 var matched: String? = null
@@ -476,10 +499,45 @@ internal class Fabric2612YarnToOfficialPass(
                     }
                 }
                 if (matched != null && matched != md.nameAsString) {
-                    md.setName(matched)
-                    fileChanged = true
-                    accepted.add("fabric.h2.yarn-to-official-member")
+                    pendingOverrideRenames.add(md to matched)
                 }
+            }
+
+            plannedFiles.add(
+                PlannedFileWork(
+                    file, cu, resolver, importedTargets,
+                    pendingMethodRenames, pendingFieldRenames, pendingInheritedNameRenames, pendingOverrideRenames,
+                )
+            )
+        }
+
+        // Phase 2: apply all planned member renames, mixin rewrites, type rewrites, and import updates
+        for (plan in plannedFiles) {
+            val file = plan.file
+            val cu = plan.cu
+            val resolver = plan.resolver
+            var fileChanged = false
+
+            // 3. Apply resolved method, field & override renames
+            for ((mc, officialName) in plan.methodRenames) {
+                mc.setName(officialName)
+                fileChanged = true
+                accepted.add("fabric.h2.yarn-to-official-member")
+            }
+            for ((fa, officialName) in plan.fieldRenames) {
+                fa.setName(officialName)
+                fileChanged = true
+                accepted.add("fabric.h2.yarn-to-official-member")
+            }
+            for ((ne, officialName) in plan.inheritedNameRenames) {
+                ne.setName(officialName)
+                fileChanged = true
+                accepted.add("fabric.h2.yarn-to-official-member")
+            }
+            for ((md, officialName) in plan.overrideRenames) {
+                md.setName(officialName)
+                fileChanged = true
+                accepted.add("fabric.h2.yarn-to-official-member")
             }
 
             // 4. Mixin annotation string literals & verified @Shadow member renames ONLY inside proven @Mixin types
@@ -538,23 +596,42 @@ internal class Fabric2612YarnToOfficialPass(
                     }
                 }
                 for (ann in td.findAll(AnnotationExpr::class.java)) {
-                    if (ann.nameAsString.substringAfterLast('.') !in mixinAnnotationNames) continue
+                    val annSimple = ann.nameAsString.substringAfterLast('.')
+                    if (annSimple !in mixinAnnotationNames) continue
                     for (lit in ann.findAll(StringLiteralExpr::class.java)) {
-                        var v = lit.value
-                        val origV = v
-                        v = descRx.replace(v) { m -> descMap[m.value] ?: m.value }
-                        for ((targetFqn, oldName, newName) in mixinTargetMethodRenames) {
-                            if (targetFqn in mixinTargets) {
-                                if (oldName.endsWith("(")) {
-                                    if (v.startsWith(oldName)) v = newName + v.substring(oldName.length)
-                                } else if (v == oldName) {
-                                    v = newName
+                        val origV = lit.value
+                        val pairName = lit.findAncestor(com.github.javaparser.ast.expr.MemberValuePair::class.java)
+                            .map { it.nameAsString }.orElse(null)
+                        val isAccessor = annSimple == "Accessor" && (pairName == null || pairName == "value")
+                        val isMethodAttr = (annSimple == "Invoker" && (pairName == null || pairName == "value")) ||
+                            (annSimple in setOf("Inject", "Redirect", "ModifyArg", "ModifyArgs", "ModifyVariable", "ModifyConstant", "ModifyExpressionValue", "WrapOperation", "WrapWithCondition") && pairName == "method")
+                        var v = if (mappings.isLoaded) {
+                            mappings.remapMixinTargetString(
+                                raw = origV,
+                                mixinTargetsDot = mixinTargets,
+                                isAccessor = isAccessor,
+                                isMethodAttr = isMethodAttr,
+                                parentsOf = { resolver.superTypesOf(it) },
+                                fallbackClassInternal = curatedInternal,
+                            )
+                        } else {
+                            descRx.replace(origV) { m -> descMap[m.value] ?: m.value }
+                        }
+                        if (v.substringBefore('(') == origV.substringBefore('(')) {
+                            for ((targetFqn, oldName, newName) in mixinTargetMethodRenames) {
+                                if (targetFqn in mixinTargets) {
+                                    if (oldName.endsWith("(")) {
+                                        if (v.startsWith(oldName)) v = newName + v.substring(oldName.length)
+                                    } else if (v == oldName) {
+                                        v = newName
+                                    }
                                 }
                             }
                         }
                         if (v != origV) {
                             lit.setString(v)
                             fileChanged = true
+                            accepted.add("fabric.h2.yarn-to-official-member")
                         }
                     }
                 }
@@ -563,7 +640,7 @@ internal class Fabric2612YarnToOfficialPass(
             // 5. Rewrite ALL resolved Yarn type/static-type references atomically in one bottom-up pass
             //    (handles CustomPayload.Id -> CustomPacketPayload.Type without double-renaming, generic type args,
             //     both imported & unimported FQNs, JLS lexical shadowing, nested classes, and target-name collisions)
-            if (resolver.rewriteTypeReferences(fullMap, importedTargets) > 0) {
+            if (resolver.rewriteTypeReferences(fullMap, plan.importedTargets) > 0) {
                 fileChanged = true
             }
 
@@ -593,5 +670,16 @@ internal class Fabric2612YarnToOfficialPass(
             }
         }
         return PassResult(name, changes, refusals = refusals, acceptedMatches = accepted, registeredRuleIds = registeredRuleIds)
+    }
+
+    private fun isOptionalOfRegistryKey(expr: com.github.javaparser.ast.expr.Expression, cu: CompilationUnit): Boolean {
+        val name = (expr as? NameExpr)?.nameAsString ?: return false
+        for (vd in cu.findAll(com.github.javaparser.ast.body.VariableDeclarator::class.java)) {
+            if (vd.nameAsString == name) {
+                val ts = vd.typeAsString
+                if (ts.contains("RegistryKey") || ts.contains("ResourceKey")) return true
+            }
+        }
+        return false
     }
 }

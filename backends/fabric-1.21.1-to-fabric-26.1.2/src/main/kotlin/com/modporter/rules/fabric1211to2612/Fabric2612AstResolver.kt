@@ -53,7 +53,7 @@ import com.github.javaparser.resolution.TypeSolver
  */
 internal class Fabric2612AstResolver(
     private val cu: CompilationUnit,
-    private val allTypes: Map<String, TypeDeclaration<*>>,
+    val allTypes: Map<String, TypeDeclaration<*>>,
     private val knownMethodReturnTypes: Map<Pair<String, String>, String>,
     private val knownFieldTypes: Map<Pair<String, String>, String>,
     private val hierarchyParents: Map<String, Set<String>>,
@@ -939,12 +939,32 @@ internal class Fabric2612AstResolver(
                             parentCall.nameAsString == "registerGlobalReceiver" &&
                             parentCall.arguments.size == 2 &&
                             parentCall.getArgument(1) === cur &&
-                            parentCall.scope.map {
-                                resolveExprType(it) == "net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking"
-                            }.orElse(false) &&
                             paramIdx == 1
                         ) {
-                            return "net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking.Context"
+                            val netScope = parentCall.scope.map { resolveExprType(it) }.orElse(null)
+                            when (netScope) {
+                                "net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking" ->
+                                    return "net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking.Context"
+                                "net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking" ->
+                                    return "net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking.Context"
+                            }
+                        }
+                        if (parentCall != null &&
+                            parentCall.nameAsString in setOf("filter", "anyMatch", "allMatch", "noneMatch", "map", "flatMap", "forEach") &&
+                            paramIdx == 0 &&
+                            isTagStreamChain(parentCall.scope.orElse(null))
+                        ) {
+                            return if ("net.minecraft.util.Identifier" in knownTypeFqns) {
+                                "net.minecraft.registry.tag.TagKey"
+                            } else {
+                                "net.minecraft.tags.TagKey"
+                            }
+                        }
+                        if (symbolSolverActive) {
+                            runCatching { p.resolve().type.describe() }.getOrNull()?.let { desc ->
+                                val clean = stripGenerics(desc)
+                                if (clean.contains('.') || clean in PRIMITIVES) return clean
+                            }
                         }
                         return null
                     }
@@ -962,6 +982,19 @@ internal class Fabric2612AstResolver(
             cur = cur.parentNode.orElse(null)
         }
         return null
+    }
+
+    private fun isTagStreamChain(expr: Expression?): Boolean {
+        var cur: Expression? = expr
+        while (cur is MethodCallExpr) {
+            if (cur.nameAsString in setOf("tags", "streamTags") && cur.arguments.isEmpty()) return true
+            if (cur.nameAsString in setOf("filter", "distinct", "sorted", "limit", "skip", "peek", "parallel", "sequential")) {
+                cur = cur.scope.orElse(null)
+            } else {
+                break
+            }
+        }
+        return false
     }
 
     private fun resolveVarDeclType(v: VariableDeclarator): String? {
@@ -1006,6 +1039,7 @@ internal class Fabric2612AstResolver(
         )
 
         fun stripGenerics(raw: String): String {
+            if (raw == "<null>" || raw.startsWith("<typevar>:")) return raw
             val sb = StringBuilder(raw.length)
             var depth = 0
             for (c in raw) {
@@ -1089,6 +1123,9 @@ internal class Fabric2612AstResolver(
             ("net.fabricmc.loader.api.entrypoint.EntrypointContainer" to "getProvider") to "net.fabricmc.loader.api.ModContainer",
             ("net.fabricmc.loader.api.ModContainer" to "getMetadata") to "net.fabricmc.loader.api.metadata.ModMetadata",
             ("net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking.Context" to "client") to "net.minecraft.client.MinecraftClient",
+            ("net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking.Context" to "player") to "net.minecraft.client.network.ClientPlayerEntity",
+            ("net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking.Context" to "player") to "net.minecraft.server.network.ServerPlayerEntity",
+            ("net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking.Context" to "server") to "net.minecraft.server.MinecraftServer",
         )
 
         val OFFICIAL_HIERARCHY: Map<String, Set<String>> = mapOf(
@@ -1102,6 +1139,10 @@ internal class Fabric2612AstResolver(
             "net.minecraft.world.level.Level" to setOf("net.minecraft.world.level.LevelHeightAccessor"),
             "net.minecraft.world.level.chunk.LevelChunk" to setOf("net.minecraft.world.level.chunk.ChunkAccess"),
             "net.minecraft.world.level.storage.PrimaryLevelData" to setOf("net.minecraft.world.level.storage.WorldData"),
+            "net.minecraft.core.MappedRegistry" to setOf("net.minecraft.core.Registry"),
+            "net.minecraft.core.DefaultedRegistry" to setOf("net.minecraft.core.Registry"),
+            "net.minecraft.core.DefaultedMappedRegistry" to setOf("net.minecraft.core.DefaultedRegistry", "net.minecraft.core.MappedRegistry"),
+            "net.minecraft.core.RegistryAccess.Frozen" to setOf("net.minecraft.core.RegistryAccess"),
             "net.minecraft.network.chat.MutableComponent" to setOf("net.minecraft.network.chat.Component"),
             "net.minecraft.network.chat.Component" to setOf("net.minecraft.network.chat.FormattedText"),
             "net.minecraft.client.gui.GuiGraphicsExtractor" to setOf("net.minecraft.client.gui.GuiGraphics"),
@@ -1130,6 +1171,21 @@ internal class Fabric2612AstResolver(
             ("net.minecraft.client.Minecraft" to "font") to "net.minecraft.client.gui.Font",
             ("net.minecraft.client.Minecraft" to "ON_OSX") to "boolean",
             ("net.minecraft.client.gui.screens.Screen" to "minecraft") to "net.minecraft.client.Minecraft",
+            ("net.minecraft.server.level.ServerPlayer" to "connection") to "net.minecraft.server.network.ServerGamePacketListenerImpl",
+            ("net.minecraft.core.registries.BuiltInRegistries" to "ITEM") to "net.minecraft.core.DefaultedRegistry",
+            ("net.minecraft.core.registries.BuiltInRegistries" to "BLOCK") to "net.minecraft.core.DefaultedRegistry",
+            ("net.minecraft.core.registries.BuiltInRegistries" to "ENTITY_TYPE") to "net.minecraft.core.DefaultedRegistry",
+            ("net.minecraft.core.registries.BuiltInRegistries" to "BLOCK_ENTITY_TYPE") to "net.minecraft.core.Registry",
+            ("net.minecraft.core.registries.BuiltInRegistries" to "DATA_COMPONENT_TYPE") to "net.minecraft.core.Registry",
+            ("net.minecraft.core.registries.BuiltInRegistries" to "MENU") to "net.minecraft.core.Registry",
+            ("net.minecraft.core.registries.BuiltInRegistries" to "RECIPE_TYPE") to "net.minecraft.core.Registry",
+            ("net.minecraft.core.registries.BuiltInRegistries" to "RECIPE_SERIALIZER") to "net.minecraft.core.Registry",
+            ("net.minecraft.core.registries.BuiltInRegistries" to "SOUND_EVENT") to "net.minecraft.core.Registry",
+            ("net.minecraft.core.registries.BuiltInRegistries" to "PARTICLE_TYPE") to "net.minecraft.core.Registry",
+            ("net.minecraft.core.registries.BuiltInRegistries" to "MOB_EFFECT") to "net.minecraft.core.Registry",
+            ("net.minecraft.core.registries.BuiltInRegistries" to "FLUID") to "net.minecraft.core.DefaultedRegistry",
+            ("net.minecraft.core.registries.BuiltInRegistries" to "POTION") to "net.minecraft.core.Registry",
+            ("net.minecraft.core.registries.BuiltInRegistries" to "CREATIVE_MODE_TAB") to "net.minecraft.core.Registry",
         )
 
         val OFFICIAL_METHOD_RETURNS: Map<Pair<String, String>, String> = mapOf(
@@ -1141,7 +1197,16 @@ internal class Fabric2612AstResolver(
             ("net.minecraft.world.entity.Entity" to "level") to "net.minecraft.world.level.Level",
             ("net.minecraft.world.level.Level" to "getGameRules") to "net.minecraft.world.level.GameRules",
             ("net.minecraft.world.level.Level" to "getServer") to "net.minecraft.server.MinecraftServer",
+            ("net.minecraft.world.level.Level" to "dimension") to "net.minecraft.resources.ResourceKey",
+            ("net.minecraft.world.level.Level" to "registryAccess") to "net.minecraft.core.RegistryAccess",
+            ("net.minecraft.core.RegistryAccess" to "registryOrThrow") to "net.minecraft.core.Registry",
+            ("net.minecraft.core.RegistryAccess" to "lookupOrThrow") to "net.minecraft.core.Registry",
             ("net.minecraft.server.MinecraftServer" to "getWorldData") to "net.minecraft.world.level.storage.WorldData",
+            ("net.minecraft.server.MinecraftServer" to "getPlayerList") to "net.minecraft.server.players.PlayerList",
+            ("net.minecraft.world.entity.player.Player" to "getGameProfile") to "com.mojang.authlib.GameProfile",
+            ("net.minecraft.server.level.ServerPlayer" to "level") to "net.minecraft.server.level.ServerLevel",
+            ("net.minecraft.server.level.ServerPlayer" to "serverLevel") to "net.minecraft.server.level.ServerLevel",
+            ("net.minecraft.world.entity.Entity" to "getServer") to "net.minecraft.server.MinecraftServer",
             ("net.minecraft.world.level.storage.WorldData" to "overworldData") to "net.minecraft.world.level.storage.PrimaryLevelData",
             ("net.minecraft.world.food.FoodProperties.StatusEffectEntry" to "effect") to "net.minecraft.world.effect.MobEffectInstance",
             ("net.minecraft.world.food.FoodProperties.PossibleEffect" to "effect") to "net.minecraft.world.effect.MobEffectInstance",
@@ -1149,11 +1214,19 @@ internal class Fabric2612AstResolver(
             ("net.minecraft.client.gui.GuiGraphicsExtractor" to "pose") to "org.joml.Matrix3x2fStack",
             ("net.minecraft.resources.ResourceLocation" to "fromNamespaceAndPath") to "net.minecraft.resources.ResourceLocation",
             ("net.minecraft.resources.ResourceLocation" to "parse") to "net.minecraft.resources.ResourceLocation",
+            ("net.minecraft.resources.ResourceLocation" to "tryParse") to "net.minecraft.resources.ResourceLocation",
+            ("net.minecraft.resources.ResourceLocation" to "withDefaultNamespace") to "net.minecraft.resources.ResourceLocation",
             ("net.minecraft.resources.Identifier" to "fromNamespaceAndPath") to "net.minecraft.resources.Identifier",
             ("net.minecraft.resources.Identifier" to "parse") to "net.minecraft.resources.Identifier",
+            ("net.minecraft.resources.Identifier" to "tryParse") to "net.minecraft.resources.Identifier",
+            ("net.minecraft.resources.Identifier" to "withDefaultNamespace") to "net.minecraft.resources.Identifier",
+            ("net.minecraft.resources.ResourceKey" to "create") to "net.minecraft.resources.ResourceKey",
             ("net.minecraft.util.Util" to "getPlatform") to "net.minecraft.util.Util.OS",
             ("net.minecraft.client.renderer.texture.TextureManager" to "getTexture") to "net.minecraft.client.renderer.texture.AbstractTexture",
             ("net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking.Context" to "client") to "net.minecraft.client.Minecraft",
+            ("net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking.Context" to "player") to "net.minecraft.client.player.LocalPlayer",
+            ("net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking.Context" to "player") to "net.minecraft.server.level.ServerPlayer",
+            ("net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking.Context" to "server") to "net.minecraft.server.MinecraftServer",
         )
     }
 }

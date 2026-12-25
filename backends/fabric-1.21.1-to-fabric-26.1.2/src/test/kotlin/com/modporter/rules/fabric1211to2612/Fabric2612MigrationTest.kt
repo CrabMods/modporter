@@ -1584,4 +1584,521 @@ class Fabric2612MigrationTest {
         val negRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(negProj)
         assertTrue(negRes.refusals.any { it.ruleId == "fabric.h2.screen-input-events" && it.reason.contains("NON_LOSSLESS_FEATURE") }, negRes.refusals.toString())
     }
+
+    @Test
+    fun `migrates negated isClientSide registry server player abstractButton and sectionPos rules with fail-closed guards`() {
+        val proj = tempDir.resolve("m3-world-reg-pos")
+        writeProject(
+            proj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/M3Rules.java" to """
+                    package com.synth.demo;
+                    import java.util.Map;
+                    import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+                    import net.minecraft.core.BlockPos;
+                    import net.minecraft.core.Registry;
+                    import net.minecraft.core.SectionPos;
+                    import net.minecraft.core.registries.BuiltInRegistries;
+                    import net.minecraft.core.registries.Registries;
+                    import net.minecraft.resources.ResourceKey;
+                    import net.minecraft.resources.ResourceLocation;
+                    import net.minecraft.server.MinecraftServer;
+                    import net.minecraft.server.level.ServerLevel;
+                    import net.minecraft.server.level.ServerPlayer;
+                    import net.minecraft.world.entity.Entity;
+                    import net.minecraft.world.level.ChunkPos;
+                    import net.minecraft.world.level.Level;
+                    import net.minecraft.world.level.storage.LevelData;
+                    public class M3Rules {
+                        public int run(Level world, ServerPlayer sp, Entity ent, MinecraftServer srv, LevelData ld, ChunkPos cp, ResourceKey<Object> rk, ResourceLocation id, Map.Entry<ResourceKey<Object>, Object> entry) {
+                            if (!world.isClientSide) {
+                                int negX = -cp.x;
+                                Registry<Object> reg = world.registryAccess().registryOrThrow(Registries.BIOME);
+                                Object v1 = reg.get(id);
+                                Object v2 = BuiltInRegistries.ITEM.get(ResourceLocation.parse("minecraft:stone"));
+                                Object h1 = reg.getHolder(rk);
+                                Object v3 = reg.getOrThrow(rk);
+                                Object h2 = reg.getHolderOrThrow(rk);
+                                Object tags = reg.getTagNames();
+                                Object els = reg.holders();
+                                Object opt = world.registryAccess().registry(Registries.BIOME);
+                                Object d1 = world.dimension().location();
+                                Object d2 = entry.getKey().location();
+                                MinecraftServer s1 = ent.getServer();
+                                ServerLevel sl = sp.serverLevel();
+                                boolean op = srv.getPlayerList().isOp(sp.getGameProfile());
+                                BlockPos p1 = world.getSharedSpawnPos();
+                                BlockPos p2 = ld.getSpawnPos();
+                                float ang = ld.getSpawnAngle();
+                                ent.moveTo(1.0, 2.0, 3.0);
+                                int sc = SectionPos.getSectionCoord(16);
+                                ServerPlayNetworking.registerGlobalReceiver(null, (payload, ctx) -> {
+                                    ctx.player().getServer();
+                                });
+                                return negX + sc + (op && v1 != null && v2 != null && h1 != null && v3 != null && h2 != null && tags != null && els != null && opt != null && d1 != null && d2 != null && s1 != null && sl != null && p1 != null && p2 != null && ang >= 0 ? 1 : 0);
+                            }
+                            return 0;
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/CustomButton.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.gui.GuiGraphics;
+                    import net.minecraft.client.gui.components.Button;
+                    import net.minecraft.network.chat.Component;
+                    public class CustomButton extends Button {
+                        public CustomButton(int x, int y, int w, int h, Component msg, OnPress p) {
+                            super(x, y, w, h, msg, p, DEFAULT_NARRATION);
+                        }
+                        @Override
+                        protected void renderWidget(GuiGraphics g, int mx, int my, float pt) {
+                            g.fill(0, 0, 10, 10, -1);
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/CustomEditBox.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.gui.Font;
+                    import net.minecraft.client.gui.GuiGraphics;
+                    import net.minecraft.client.gui.components.EditBox;
+                    import net.minecraft.network.chat.Component;
+                    public class CustomEditBox extends EditBox {
+                        public CustomEditBox(Font f, int x, int y, int w, int h, Component msg) {
+                            super(f, x, y, w, h, msg);
+                        }
+                        @Override
+                        public void renderWidget(GuiGraphics g, int mx, int my, float pt) {
+                            g.fill(0, 0, 10, 10, -1);
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/UnrelatedApi.java" to """
+                    package com.synth.demo;
+                    public class UnrelatedApi {
+                        public Object get(Object k) { return k; }
+                        public String location() { return "local"; }
+                        public void use(UnrelatedApi u, Object k) {
+                            Object a = u.get(k);
+                            String b = u.location();
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val res = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(proj)
+        assertTrue(res.refusals.isEmpty(), res.refusals.toString())
+
+        val m3Src = proj.resolve("src/main/java/com/synth/demo/M3Rules.java").readText()
+        assertTrue(m3Src.contains("if (!world.isClientSide())"), m3Src)
+        assertTrue(m3Src.contains("int negX = -cp.x();"), m3Src)
+        assertTrue(m3Src.contains("world.registryAccess().lookupOrThrow(Registries.BIOME)"), m3Src)
+        assertTrue(m3Src.contains("world.registryAccess().lookup(Registries.BIOME)"), m3Src)
+        assertTrue(m3Src.contains("Object v1 = reg.getValue(id);"), m3Src)
+        assertTrue(m3Src.contains("BuiltInRegistries.ITEM.getValue(Identifier.parse(\"minecraft:stone\"))"), m3Src)
+        assertTrue(m3Src.contains("Object h1 = reg.get(rk);"), m3Src)
+        assertTrue(m3Src.contains("Object v3 = reg.getValueOrThrow(rk);"), m3Src)
+        assertTrue(m3Src.contains("Object h2 = reg.getOrThrow(rk);"), m3Src)
+        assertTrue(m3Src.contains("reg.listTagIds()"), m3Src)
+        assertTrue(m3Src.contains("reg.listElements()"), m3Src)
+        assertTrue(m3Src.contains("world.dimension().identifier()"), m3Src)
+        assertTrue(m3Src.contains("entry.getKey().identifier()"), m3Src)
+        assertTrue(m3Src.contains("ent.level().getServer()"), m3Src)
+        assertTrue(m3Src.contains("sp.level()"), m3Src)
+        assertTrue(m3Src.contains("srv.getPlayerList().isOp(new net.minecraft.server.players.NameAndId(sp.getGameProfile()))"), m3Src)
+        assertTrue(m3Src.contains("world.getRespawnData().pos()"), m3Src)
+        assertTrue(m3Src.contains("ld.getRespawnData().pos()"), m3Src)
+        assertTrue(m3Src.contains("ld.getRespawnData().yaw()"), m3Src)
+        assertTrue(m3Src.contains("ent.snapTo(1.0, 2.0, 3.0)"), m3Src)
+        assertTrue(m3Src.contains("SectionPos.blockToSectionCoord(16)"), m3Src)
+        assertTrue(m3Src.contains("ctx.player().level().getServer()"), m3Src)
+
+        val btnSrc = proj.resolve("src/main/java/com/synth/demo/CustomButton.java").readText()
+        assertTrue(btnSrc.contains("protected void extractContents(GuiGraphicsExtractor g"), btnSrc)
+        assertFalse(btnSrc.contains("extractWidgetRenderState"), btnSrc)
+
+        val boxSrc = proj.resolve("src/main/java/com/synth/demo/CustomEditBox.java").readText()
+        assertTrue(boxSrc.contains("public void extractWidgetRenderState(GuiGraphicsExtractor g"), boxSrc)
+
+        val unrelSrc = proj.resolve("src/main/java/com/synth/demo/UnrelatedApi.java").readText()
+        assertTrue(unrelSrc.contains("Object a = u.get(k);"), unrelSrc)
+        assertTrue(unrelSrc.contains("String b = u.location();"), unrelSrc)
+
+        // Negative: mutating isClientSide or ChunkPos.x++ MUST still fail closed!
+        val negProj = tempDir.resolve("m3-world-reg-neg")
+        writeProject(
+            negProj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/BadMut.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.world.level.ChunkPos;
+                    import net.minecraft.world.level.Level;
+                    public class BadMut {
+                        public void bad(Level world, ChunkPos cp) {
+                            world.isClientSide = true;
+                            cp.x++;
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val negRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(negProj)
+        assertTrue(negRes.refusals.any { it.ruleId == "fabric.h2.level-is-client-side" && it.reason.contains("NON_LOSSLESS_FEATURE") }, negRes.refusals.toString())
+        assertTrue(negRes.refusals.any { it.ruleId == "fabric.h2.chunk-pos-record" && it.reason.contains("NON_LOSSLESS_FEATURE") }, negRes.refusals.toString())
+    }
+
+    @Test
+    fun `migrates Yarn TagKey stream lambda and Kotlin DSL build gradle kts`() {
+        val proj = tempDir.resolve("m3-kts-yarn")
+        Files.createDirectories(proj.resolve("src/main/java/com/synth/demo"))
+        Files.createDirectories(proj.resolve("src/main/resources"))
+        proj.resolve("gradle.properties").writeText(
+            """
+            minecraft_version=1.21.1
+            yarn_mappings=1.21.1+build.3
+            loader_version=0.16.5
+            fabric_version=0.105.0+1.21.1
+            """.trimIndent() + "\n"
+        )
+        proj.resolve("build.gradle.kts").writeText(
+            """
+            plugins {
+                id("fabric-loom") version "1.7-SNAPSHOT"
+            }
+            java {
+                toolchain.languageVersion.set(JavaLanguageVersion.of(21))
+            }
+            tasks.withType<JavaCompile>().configureEach {
+                options.release.set(21)
+            }
+            dependencies {
+                minecraft("com.mojang:minecraft:1.21.1")
+                mappings("net.fabricmc:yarn:1.21.1+build.3:v2")
+                modImplementation("net.fabricmc:fabric-loader:0.16.5")
+                modImplementation("net.fabricmc.fabric-api:fabric-api:0.105.0+1.21.1")
+            }
+            """.trimIndent() + "\n"
+        )
+        proj.resolve("src/main/resources/fabric.mod.json").writeText(
+            """{"schemaVersion":1,"id":"synthdemo","version":"1.0.0","depends":{"fabricloader":">=0.16.5","minecraft":"~1.21.1","java":">=21"}}"""
+        )
+        proj.resolve("src/main/java/com/synth/demo/TagCheck.java").writeText(
+            """
+            package com.synth.demo;
+            import net.minecraft.registry.entry.RegistryEntry;
+            import net.minecraft.util.Identifier;
+            import net.minecraft.util.math.ChunkSectionPos;
+            public class TagCheck {
+                public boolean check(RegistryEntry<?> entry, Identifier target) {
+                    int s = ChunkSectionPos.getSectionCoord(32);
+                    return s > 0 && entry.streamTags().anyMatch(tag -> tag.id().equals(target));
+                }
+            }
+            """.trimIndent()
+        )
+        val sdkCtx = Fabric2612SdkContext(null)
+        val yarnRes = Fabric2612YarnToOfficialPass(sdkCtx).apply(proj)
+        assertTrue(yarnRes.refusals.isEmpty(), yarnRes.refusals.toString())
+        val apiRes = Fabric2612VanillaAndFabricApiPass(sdkCtx).apply(proj)
+        assertTrue(apiRes.refusals.isEmpty(), apiRes.refusals.toString())
+        val grRes = Fabric2612GradleAndResourcePass(sdkCtx).apply(proj)
+        assertTrue(grRes.refusals.isEmpty(), grRes.refusals.toString())
+
+        val javaSrc = proj.resolve("src/main/java/com/synth/demo/TagCheck.java").readText()
+        assertTrue(javaSrc.contains("SectionPos.blockToSectionCoord(32)"), javaSrc)
+        assertTrue(javaSrc.contains("tag.location().equals(target)"), javaSrc)
+
+        val kts = proj.resolve("build.gradle.kts").readText()
+        assertTrue(kts.contains("""id("net.fabricmc.fabric-loom") version "1.17.21""""), kts)
+        assertTrue(kts.contains("JavaLanguageVersion.of(25)"), kts)
+        assertTrue(kts.contains("options.release.set(25)"), kts)
+        assertFalse(kts.contains("mappings("), kts)
+        assertFalse(kts.contains("modImplementation"), kts)
+        assertTrue(kts.contains("""implementation("net.fabricmc:fabric-loader:0.16.5")"""), kts)
+    }
+
+    @Test
+    fun `migrates ServerGamePacketListenerImpl teleport multi-line mappings settings loom java_version and fabric depends alias with fail-closed guards`() {
+        val proj = tempDir.resolve("m3b-gradle-tp-pos")
+        Files.createDirectories(proj.resolve("src/main/java/com/synth/demo"))
+        Files.createDirectories(proj.resolve("src/main/resources"))
+        proj.resolve("gradle.properties").writeText(
+            """
+            minecraft_version=1.21.1
+            loom_version=1.7-SNAPSHOT
+            java_version=21
+            game_version_range=>=1.21 <=1.21.1
+            """.trimIndent() + "\n"
+        )
+        proj.resolve("settings.gradle.kts").writeText(
+            """
+            pluginManagement {
+                plugins {
+                    id ("fabric-loom") version settings["loom_version"]
+                }
+            }
+            """.trimIndent() + "\n"
+        )
+        proj.resolve("build.gradle").writeText(
+            """
+            plugins {
+                id 'fabric-loom'
+            }
+            dependencies {
+                minecraft "com.mojang:minecraft:${'$'}{project.minecraft_version}"
+                mappings loom.layered() {
+                    it.officialMojangMappings {
+                        setNameSyntheticMembers(false)
+                    }
+                    it.parchment("org.parchmentmc.data:parchment-1.21.1")
+                }
+                modLocalRuntime "com.terraformersmc:modmenu:11.0.2"
+            }
+            java {
+                sourceCompatibility = JavaVersion.VERSION_17
+                targetCompatibility = JavaVersion.VERSION_17
+            }
+            jar {
+                sourceCompatibility = JavaVersion.VERSION_21
+                targetCompatibility = JavaVersion.VERSION_21
+            }
+            publishMods {
+                file = remapJar.archiveFile
+            }
+            """.trimIndent() + "\n"
+        )
+        proj.resolve("src/main/resources/fabric.mod.json").writeText(
+            """{"schemaVersion":1,"id":"synthdemo","version":"1.0.0","depends":{"fabricloader":">=0.16.5","fabric":"*","minecraft":"1.21.x","java":">=17"}}"""
+        )
+        proj.resolve("src/main/java/com/synth/demo/TpHelper.java").writeText(
+            """
+            package com.synth.demo;
+            import java.util.Collections;
+            import net.minecraft.server.level.ServerPlayer;
+            public class TpHelper {
+                public void tp(ServerPlayer player, double x, double y, double z) {
+                    player.connection.teleport(x, y, z, player.getYRot(), player.getXRot(), Collections.emptySet());
+                }
+            }
+            """.trimIndent()
+        )
+        val sdkCtx = Fabric2612SdkContext(null)
+        val apiRes = Fabric2612VanillaAndFabricApiPass(sdkCtx).apply(proj)
+        assertTrue(apiRes.refusals.isEmpty(), apiRes.refusals.toString())
+        val grRes = Fabric2612GradleAndResourcePass(sdkCtx).apply(proj)
+        assertTrue(grRes.refusals.isEmpty(), grRes.refusals.toString())
+
+        val tpSrc = proj.resolve("src/main/java/com/synth/demo/TpHelper.java").readText()
+        assertTrue(tpSrc.contains("player.connection.teleport(x, y, z, player.getYRot(), player.getXRot());"), tpSrc)
+
+        val props = proj.resolve("gradle.properties").readText()
+        assertTrue(props.contains("loom_version=1.17.21"), props)
+        assertTrue(props.contains("java_version=25"), props)
+        assertTrue(props.contains("game_version_range=>=26.1.2"), props)
+
+        val settings = proj.resolve("settings.gradle.kts").readText()
+        assertTrue(settings.contains("""id ("net.fabricmc.fabric-loom")"""), settings)
+
+        val bg = proj.resolve("build.gradle").readText()
+        assertTrue(bg.contains("id 'net.fabricmc.fabric-loom'"), bg)
+        assertFalse(bg.contains("parchment"), bg)
+        assertFalse(bg.contains("officialMojangMappings"), bg)
+        assertTrue(bg.contains("runtimeOnly \"com.terraformersmc:modmenu:11.0.2\""), bg)
+        assertTrue(bg.contains("    sourceCompatibility = JavaVersion.VERSION_25"), bg)
+        assertTrue(bg.contains("    project.java.sourceCompatibility = JavaVersion.VERSION_25"), bg)
+        assertTrue(bg.contains("file = jar.archiveFile"), bg)
+
+        val fmj = proj.resolve("src/main/resources/fabric.mod.json").readText()
+        assertTrue(fmj.contains("\"fabric-api\": \"*\""), fmj)
+        assertFalse(fmj.contains("\"fabric\":"), fmj)
+        assertTrue(fmj.contains("\"minecraft\": \"~26.1.2\""), fmj)
+        assertTrue(fmj.contains("\"java\": \">=25\""), fmj)
+
+        // Negative: non-empty relative teleport set MUST fail closed
+        val negProj = tempDir.resolve("m3b-tp-neg")
+        writeProject(
+            negProj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/BadTp.java" to """
+                    package com.synth.demo;
+                    import java.util.Set;
+                    import net.minecraft.server.level.ServerPlayer;
+                    public class BadTp {
+                        public void tp(ServerPlayer player, Set rel) {
+                            player.connection.teleport(1, 2, 3, 0f, 0f, rel);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val negRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(negProj)
+        assertTrue(negRes.refusals.any { it.ruleId == "fabric.h2.server-and-player-api" && it.reason.contains("NON_LOSSLESS_FEATURE") }, negRes.refusals.toString())
+    }
+
+    @Test
+    fun `type-checked hierarchy overload lookup skips incompatible subclass overload and resolves superclass method`() {
+        val mappings = Fabric2612Mappings(
+            yarnToOfficialClass = emptyMap(),
+            yarnToOfficialClassInternal = emptyMap(),
+            yarnToOfficialFieldByOwner = emptyMap(),
+            yarnToOfficialFieldByOwnerDesc = emptyMap(),
+            yarnToOfficialMethodByOwnerArity = mapOf(
+                Triple("net.minecraft.server.network.ServerPlayerEntity", "setOnGround", 1) to "setKnownMovement",
+                Triple("net.minecraft.entity.Entity", "setOnGround", 1) to "setOnGround",
+            ),
+            yarnToOfficialMethodByOwnerDesc = emptyMap(),
+            yarnMethodOverloadsByOwnerArity = mapOf(
+                Triple("net.minecraft.server.network.ServerPlayerEntity", "setOnGround", 1) to listOf(listOf("net.minecraft.util.math.Vec3d") to "setKnownMovement"),
+                Triple("net.minecraft.entity.Entity", "setOnGround", 1) to listOf(listOf("boolean") to "setOnGround"),
+            ),
+        )
+        val parents: (String) -> Iterable<String> = {
+            if (it == "net.minecraft.server.network.ServerPlayerEntity") listOf("net.minecraft.entity.Entity") else emptyList()
+        }
+        assertEquals("setOnGround", mappings.lookupMethod("net.minecraft.server.network.ServerPlayerEntity", "setOnGround", 1, parents, listOf("boolean")))
+        assertEquals("setKnownMovement", mappings.lookupMethod("net.minecraft.server.network.ServerPlayerEntity", "setOnGround", 1, parents, listOf("net.minecraft.util.math.Vec3d")))
+        // Type variable & null args match unique reference-typed overload without false rejection
+        assertEquals("setKnownMovement", mappings.lookupMethod("net.minecraft.server.network.ServerPlayerEntity", "setOnGround", 1, parents, listOf("<typevar>:T")))
+        assertEquals("setKnownMovement", mappings.lookupMethod("net.minecraft.server.network.ServerPlayerEntity", "setOnGround", 1, parents, listOf("<null>")))
+    }
+
+    @Test
+    fun `remaps Yarn Mixin targets descriptors and polymorphic selection list entry subclasses cleanly`() {
+        val mappings = Fabric2612Mappings(
+            yarnToOfficialClass = mapOf(
+                "net.minecraft.server.MinecraftServer" to "net.minecraft.server.MinecraftServer",
+                "net.minecraft.client.gui.DrawContext" to "net.minecraft.client.gui.GuiGraphics",
+                "net.minecraft.client.font.TextRenderer" to "net.minecraft.client.gui.Font",
+                "net.minecraft.client.MinecraftClient" to "net.minecraft.client.Minecraft",
+                "net.minecraft.client.gui.hud.InGameHud" to "net.minecraft.client.gui.Gui",
+            ),
+            yarnToOfficialClassInternal = mapOf(
+                "net/minecraft/server/MinecraftServer" to "net/minecraft/server/MinecraftServer",
+                "net/minecraft/client/gui/DrawContext" to "net/minecraft/client/gui/GuiGraphics",
+                "net/minecraft/client/font/TextRenderer" to "net/minecraft/client/gui/Font",
+                "net/minecraft/client/MinecraftClient" to "net/minecraft/client/Minecraft",
+                "net/minecraft/client/gui/hud/InGameHud" to "net/minecraft/client/gui/Gui",
+            ),
+            yarnToOfficialFieldByOwner = mapOf(
+                ("net.minecraft.client.MinecraftClient" to "inGameHud") to "gui",
+            ),
+            yarnToOfficialFieldByOwnerDesc = mapOf(
+                Triple("net/minecraft/client/MinecraftClient", "inGameHud", "Lnet/minecraft/client/gui/hud/InGameHud;") to "gui",
+            ),
+            yarnToOfficialMethodByOwnerArity = mapOf(
+                Triple("net.minecraft.server.MinecraftServer", "tick", 1) to "tickServer",
+                Triple("net.minecraft.server.MinecraftServer", "ambig", 1) to "fooA",
+                Triple("net.minecraft.server.MinecraftServer", "ambig", 2) to "fooB",
+            ),
+            yarnToOfficialMethodByOwnerDesc = mapOf(
+                Triple("net/minecraft/server/MinecraftServer", "tick", "(Ljava/util/function/BooleanSupplier;)V") to "tickServer",
+                Triple("net/minecraft/client/gui/DrawContext", "drawTextWithShadow", "(Lnet/minecraft/client/font/TextRenderer;Ljava/lang/String;II)I") to "drawString",
+            ),
+        )
+        val noParents: (String) -> Iterable<String> = { emptyList() }
+        assertEquals(
+            "tickServer(Ljava/util/function/BooleanSupplier;)V",
+            mappings.remapMixinTargetString("tick(Ljava/util/function/BooleanSupplier;)V", setOf("net.minecraft.server.MinecraftServer"), false, true, noParents),
+        )
+        assertEquals(
+            "Lnet/minecraft/client/gui/GuiGraphics;drawString(Lnet/minecraft/client/gui/Font;Ljava/lang/String;II)I",
+            mappings.remapMixinTargetString("Lnet/minecraft/client/gui/DrawContext;drawTextWithShadow(Lnet/minecraft/client/font/TextRenderer;Ljava/lang/String;II)I", setOf("net.minecraft.server.MinecraftServer"), false, false, noParents),
+        )
+        assertEquals(
+            "Lnet/minecraft/client/Minecraft;gui:Lnet/minecraft/client/gui/Gui;",
+            mappings.remapMixinTargetString("Lnet/minecraft/client/MinecraftClient;inGameHud:Lnet/minecraft/client/gui/hud/InGameHud;", setOf("net.minecraft.client.MinecraftClient"), false, false, noParents),
+        )
+        assertEquals("gui", mappings.remapMixinTargetString("inGameHud", setOf("net.minecraft.client.MinecraftClient"), true, false, noParents))
+        assertEquals("tickServer", mappings.remapMixinTargetString("tick", setOf("net.minecraft.server.MinecraftServer"), false, true, noParents))
+        assertEquals("HEAD", mappings.remapMixinTargetString("HEAD", setOf("net.minecraft.server.MinecraftServer"), false, true, noParents))
+        // Ambiguous bare method across arities fails closed (unchanged)
+        assertEquals("ambig", mappings.remapMixinTargetString("ambig", setOf("net.minecraft.server.MinecraftServer"), false, true, noParents))
+
+        // Polymorphic selection list entry subclass forwarding index to super.render must NOT be refused
+        val proj = tempDir.resolve("poly-entry-pos")
+        writeProject(
+            proj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/BaseEntry.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.gui.GuiGraphics;
+                    import net.minecraft.client.gui.components.ObjectSelectionList;
+                    import net.minecraft.network.chat.Component;
+                    public class BaseEntry extends ObjectSelectionList.Entry<BaseEntry> {
+                        @Override
+                        public void render(GuiGraphics g, int index, int top, int left, int w, int h, int mx, int my, boolean hov, float pt) {
+                            g.fill(left, top, left + w, top + h, -1);
+                        }
+                        @Override
+                        public Component getNarration() { return Component.empty(); }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/SubEntry.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.gui.GuiGraphics;
+                    public class SubEntry extends BaseEntry {
+                        @Override
+                        public void render(GuiGraphics g, int index, int top, int left, int w, int h, int mx, int my, boolean hov, float pt) {
+                            super.render(g, index, top, left, w, h, mx, my, hov, pt);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val res = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(proj)
+        assertTrue(res.refusals.isEmpty(), res.refusals.toString())
+        val baseSrc = proj.resolve("src/main/java/com/synth/demo/BaseEntry.java").readText()
+        val subSrc = proj.resolve("src/main/java/com/synth/demo/SubEntry.java").readText()
+        assertTrue(baseSrc.contains("public void extractContent("), baseSrc)
+        assertFalse(subSrc.contains("extractContent"), subSrc)
+        assertTrue(subSrc.contains("@Override"), subSrc)
+    }
+
+    @Test
+    fun `migrates 1_21_1 vanilla recipe JSON ingredients to 26_1_2 HolderSet strings and fails closed on mixed tag arrays`() {
+        val proj = tempDir.resolve("recipe-json-pos")
+        writeProject(proj, "mappings loom.officialMojangMappings()", emptyMap())
+        val recDir = proj.resolve("src/main/resources/data/demo/recipe").also { Files.createDirectories(it) }
+        recDir.resolve("shaped.json").writeText(
+            """{"type":"crafting_shaped","pattern":["SLS","LCL","SLS"],"key":{"S":{"tag":"saplings"},"L":{"tag":"minecraft:logs"},"C":{"item":"minecraft:compass"}},"result":{"id":"demo:compass"}}"""
+        )
+        recDir.resolve("shapeless.json").writeText(
+            """{"type":"minecraft:crafting_shapeless","ingredients":[{"item":"demo:compass"},{"item":"minecraft:chain"},[{"item":"minecraft:stick"},{"item":"minecraft:blaze_rod"}]],"result":{"id":"demo:compass"}}"""
+        )
+        recDir.resolve("smelt.json").writeText(
+            """{"type":"minecraft:smelting","ingredient":{"item":"minecraft:cobblestone"},"result":{"id":"minecraft:stone"}}"""
+        )
+
+        val res = Fabric2612GradleAndResourcePass(Fabric2612SdkContext(null)).apply(proj)
+        assertTrue(res.refusals.isEmpty(), res.refusals.toString())
+
+        val shaped = recDir.resolve("shaped.json").readText()
+        assertTrue(shaped.contains("\"#minecraft:saplings\""), shaped)
+        assertTrue(shaped.contains("\"#minecraft:logs\""), shaped)
+        assertTrue(shaped.contains("\"minecraft:compass\""), shaped)
+        assertFalse(shaped.contains("\"tag\""), shaped)
+        assertFalse(shaped.contains("\"item\""), shaped)
+
+        val shapeless = recDir.resolve("shapeless.json").readText()
+        assertTrue(shapeless.contains("\"demo:compass\""), shapeless)
+        assertTrue(shapeless.contains("\"minecraft:iron_chain\""), shapeless)
+        assertTrue(shapeless.contains("\"minecraft:stick\""), shapeless)
+        assertTrue(shapeless.contains("\"minecraft:blaze_rod\""), shapeless)
+
+        val smelt = recDir.resolve("smelt.json").readText()
+        assertTrue(smelt.contains("\"ingredient\": \"minecraft:cobblestone\""), smelt)
+
+        // Negative: multi-entry array containing a tag MUST fail closed with NON_LOSSLESS_FEATURE refusal
+        val negProj = tempDir.resolve("recipe-json-neg")
+        writeProject(negProj, "mappings loom.officialMojangMappings()", emptyMap())
+        val negRecDir = negProj.resolve("src/main/resources/data/demo/recipe").also { Files.createDirectories(it) }
+        negRecDir.resolve("mixed.json").writeText(
+            """{"type":"minecraft:crafting_shapeless","ingredients":[[{"tag":"minecraft:logs"},{"item":"minecraft:stick"}]],"result":{"id":"demo:out"}}"""
+        )
+        val negRes = Fabric2612GradleAndResourcePass(Fabric2612SdkContext(null)).apply(negProj)
+        assertTrue(negRes.refusals.any { it.ruleId == "fabric.h2.recipe-json" && it.reason.contains("NON_LOSSLESS_FEATURE") }, negRes.refusals.toString())
+    }
 }
