@@ -1,0 +1,282 @@
+package com.modporter.rules.fabric1201to1192
+
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.io.path.readText
+import kotlin.io.path.writeText
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+class Fabric1201To1192MigrationTest {
+    @TempDir
+    lateinit var tempDir: Path
+
+    private fun writeProject(dir: Path, javaSources: Map<String, String>) {
+        Files.createDirectories(dir.resolve("gradle/wrapper"))
+        Files.createDirectories(dir.resolve("src/main/resources"))
+        dir.resolve("gradle/wrapper/gradle-wrapper.properties").writeText(
+            "distributionUrl=https\\://services.gradle.org/distributions/gradle-8.10.2-bin.zip\n"
+        )
+        dir.resolve("gradle.properties").writeText(
+            "minecraft_version=1.20.1\nyarn_mappings=1.20.1+build.10\nloader_version=0.16.10\nfabric_version=0.92.6+1.20.1\n"
+        )
+        dir.resolve("build.gradle").writeText(
+            """
+            plugins {
+                id 'fabric-loom' version '1.8.13'
+            }
+            dependencies {
+                minecraft "com.mojang:minecraft:${'$'}{project.minecraft_version}"
+                mappings "net.fabricmc:yarn:${'$'}{project.yarn_mappings}:v2"
+                modImplementation "net.fabricmc:fabric-loader:${'$'}{project.loader_version}"
+                modImplementation "net.fabricmc.fabric-api:fabric-api:${'$'}{project.fabric_version}"
+            }
+            """.trimIndent() + "\n"
+        )
+        dir.resolve("src/main/resources/fabric.mod.json").writeText(
+            """
+            {
+              "schemaVersion": 1,
+              "id": "demo1201",
+              "version": "1.0.0",
+              "depends": {
+                "fabricloader": ">=0.16.10",
+                "minecraft": "~1.20.1",
+                "java": ">=17"
+              }
+            }
+            """.trimIndent() + "\n"
+        )
+        for ((rel, code) in javaSources) {
+            val f = dir.resolve("src/main/java/$rel")
+            Files.createDirectories(f.parent)
+            f.writeText(code)
+        }
+    }
+
+    @Test
+    fun `backports Registries RegistryKeys SoundEvent BlockPos command feedback class renames and datapack cleanly`() {
+        val proj = tempDir.resolve("ok-1201-to-1192")
+        writeProject(
+            proj,
+            mapOf(
+                "com/synth/demo1201/DemoMod.java" to """
+                    package com.synth.demo1201;
+                    import net.fabricmc.api.ModInitializer;
+                    import net.minecraft.block.ExperienceDroppingBlock;
+                    import net.minecraft.registry.Registries;
+                    import net.minecraft.registry.Registry;
+                    import net.minecraft.registry.RegistryKey;
+                    import net.minecraft.registry.RegistryKeys;
+                    import net.minecraft.registry.tag.BlockTags;
+                    import net.minecraft.registry.tag.TagKey;
+                    import net.minecraft.server.command.ServerCommandSource;
+                    import net.minecraft.sound.SoundEvent;
+                    import net.minecraft.text.Text;
+                    import net.minecraft.util.Identifier;
+                    import net.minecraft.util.math.BlockPos;
+                    import net.minecraft.item.Item;
+                    public class DemoMod implements ModInitializer {
+                        public static final SoundEvent PING = SoundEvent.of(new Identifier("demo1201", "ping"));
+                        public static final TagKey<Item> TAG = TagKey.of(RegistryKeys.ITEM, new Identifier("demo1201", "demo"));
+                        public Object lookup(Identifier id) {
+                            BlockPos p = BlockPos.ofFloored(1.2, 2.3, 3.4);
+                            return Registries.ITEM.get(id).toString() + p + BlockTags.LOGS + ExperienceDroppingBlock.class;
+                        }
+                        public void notify(ServerCommandSource src) {
+                            src.sendFeedback(() -> Text.literal("ok"), false);
+                        }
+                        @Override public void onInitialize() {
+                            Registry.register(Registries.SOUND_EVENT, new Identifier("demo1201", "ping"), PING);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        proj.resolve("src/main/resources/pack.mcmeta").writeText(
+            """{"pack":{"pack_format":15,"description":"Demo"}}"""
+        )
+        val loot = proj.resolve("src/main/resources/data/demo1201/loot_tables/blocks/demo.json")
+        Files.createDirectories(loot.parent)
+        loot.writeText("""{"pools":[{"conditions":[{"condition":"minecraft:any_of","terms":[]}]}]}""")
+
+        val ctx = Fabric1201To1192SdkContext(null)
+        assertEquals(0, Fabric1201To1192GradleBuildPass(ctx).apply(proj).errorCount)
+        assertEquals(0, Fabric1201To1192TypedApiPass(ctx).apply(proj).errorCount)
+        assertEquals(0, Fabric1201To1192ValidationPass(ctx).apply(proj).errorCount)
+
+        val props = proj.resolve("gradle.properties").readText()
+        assertTrue(props.contains("minecraft_version=1.19.2"), props)
+        assertTrue(props.contains("yarn_mappings=1.19.2+build.28"), props)
+        val fmj = proj.resolve("src/main/resources/fabric.mod.json").readText()
+        assertTrue(fmj.contains("\"~1.19.2\""), fmj)
+        val pack = proj.resolve("src/main/resources/pack.mcmeta").readText().replace(Regex("\\s+"), "")
+        assertTrue(pack.contains("\"pack_format\":10"), pack)
+        assertTrue(loot.readText().contains("\"minecraft:alternative\""), loot.readText())
+
+        val javaOut = proj.resolve("src/main/java/com/synth/demo1201/DemoMod.java").readText()
+        assertFalse(javaOut.contains("net.minecraft.registry.Registries"), javaOut)
+        assertFalse(javaOut.contains("net.minecraft.registry.RegistryKeys"), javaOut)
+        assertTrue(javaOut.contains("import net.minecraft.util.registry.Registry;"), javaOut)
+        assertTrue(javaOut.contains("import net.minecraft.util.registry.RegistryKey;"), javaOut)
+        assertTrue(javaOut.contains("import net.minecraft.tag.BlockTags;"), javaOut)
+        assertTrue(javaOut.contains("import net.minecraft.tag.TagKey;"), javaOut)
+        assertTrue(javaOut.contains("import net.minecraft.block.OreBlock;"), javaOut)
+        assertTrue(javaOut.contains("new SoundEvent(new Identifier(\"demo1201\", \"ping\"))"), javaOut)
+        assertTrue(javaOut.contains("TagKey.of(Registry.ITEM_KEY"), javaOut)
+        assertTrue(javaOut.contains("new BlockPos(1.2, 2.3, 3.4)"), javaOut)
+        assertTrue(javaOut.contains("Registry.ITEM.get(id)"), javaOut)
+        assertTrue(javaOut.contains("src.sendFeedback(Text.literal(\"ok\"), false);"), javaOut)
+        assertTrue(javaOut.contains("Registry.register(Registry.SOUND_EVENT"), javaOut)
+    }
+
+    @Test
+    fun `preserves unrelated user shadowed symbols comments and strings`() {
+        val proj = tempDir.resolve("guard-1201-to-1192")
+        writeProject(
+            proj,
+            mapOf(
+                "com/synth/demo1201/ShadowGuard.java" to """
+                    package com.synth.demo1201;
+                    public class ShadowGuard {
+                        static class SoundEvent { static SoundEvent of(String s) { return new SoundEvent(); } }
+                        static class Registries { static final String ITEM = "mine"; }
+                        // Registries.ITEM and SoundEvent.of("ignored")
+                        public String test() {
+                            return Registries.ITEM + SoundEvent.of("x") + "BlockPos.ofFloored(1,2,3)";
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val ctx = Fabric1201To1192SdkContext(null)
+        assertEquals(0, Fabric1201To1192TypedApiPass(ctx).apply(proj).errorCount)
+        val out = proj.resolve("src/main/java/com/synth/demo1201/ShadowGuard.java").readText()
+        assertTrue(out.contains("return Registries.ITEM + SoundEvent.of(\"x\") + \"BlockPos.ofFloored(1,2,3)\";"), out)
+    }
+
+    @Test
+    fun `explicitly refuses non-lossless 1_20_1 APIs block settings create smithing templates missing SDK deps and Kotlin`() {
+        val ctx = Fabric1201To1192SdkContext(null)
+
+        // 1. DrawContext, ItemGroupEvents, DamageTypes, AbstractBlock.Settings.create(), SoundEvent.of(id, range), JOML
+        val badApi = tempDir.resolve("bad-api-1201")
+        writeProject(
+            badApi,
+            mapOf(
+                "com/synth/demo1201/BadApi.java" to """
+                    package com.synth.demo1201;
+                    import net.fabricmc.fabric.api.itemgroup.v1.ItemGroupEvents;
+                    import net.minecraft.block.AbstractBlock;
+                    import net.minecraft.client.gui.DrawContext;
+                    import net.minecraft.entity.damage.DamageTypes;
+                    import net.minecraft.registry.Registries;
+                    import net.minecraft.sound.SoundEvent;
+                    import net.minecraft.util.Identifier;
+                    import org.joml.Vector3f;
+                    public class BadApi {
+                        public Object f(DrawContext dc, Vector3f v) {
+                            Object s = AbstractBlock.Settings.create();
+                            Object g = Registries.ITEM_GROUP;
+                            Object snd = SoundEvent.of(new Identifier("a", "b"), 32.0f);
+                            return "" + dc + v + s + g + snd + DamageTypes.GENERIC + ItemGroupEvents.class;
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val apiRes = Fabric1201To1192TypedApiPass(ctx).apply(badApi)
+        assertTrue(apiRes.refusals.any { it.reason.contains("DrawContext") && it.reason.contains("NON_LOSSLESS_FEATURE") }, "${apiRes.refusals}")
+        assertTrue(apiRes.refusals.any { it.reason.contains("ItemGroupEvents") }, "${apiRes.refusals}")
+        assertTrue(apiRes.refusals.any { it.reason.contains("DamageTypes") }, "${apiRes.refusals}")
+        assertTrue(apiRes.refusals.any { it.reason.contains("AbstractBlock.Settings.create()") }, "${apiRes.refusals}")
+        assertTrue(apiRes.refusals.any { it.reason.contains("Registries.ITEM_GROUP") }, "${apiRes.refusals}")
+        assertTrue(apiRes.refusals.any { it.reason.contains("SoundEvent.of(id, range)") }, "${apiRes.refusals}")
+        assertTrue(apiRes.refusals.any { it.reason.contains("org.joml.Vector3f") }, "${apiRes.refusals}")
+
+        // 2. Smithing transform recipe, damage_type datapack, overlays, officialMojangMappings
+        val badData = tempDir.resolve("bad-data-1201")
+        writeProject(badData, emptyMap())
+        badData.resolve("src/main/resources/pack.mcmeta").writeText("""{"pack":{"pack_format":15,"description":"x"},"overlays":{"entries":[]}}""")
+        val smith = badData.resolve("src/main/resources/data/demo/recipes/upgrade.json")
+        Files.createDirectories(smith.parent)
+        smith.writeText("""{"type":"minecraft:smithing_transform"}""")
+        val dmg = badData.resolve("src/main/resources/data/demo/damage_type/zap.json")
+        Files.createDirectories(dmg.parent)
+        dmg.writeText("""{"exhaustion":0.1,"message_id":"zap","scaling":"never"}""")
+        val gRes = Fabric1201To1192GradleBuildPass(ctx).apply(badData)
+        assertTrue(gRes.refusals.any { it.ruleId == "fabric.b1201.pack-mcmeta" }, "${gRes.refusals}")
+        assertTrue(gRes.refusals.any { it.ruleId == "fabric.b1201.refuse-unsupported-1201-datapack" && it.reason.contains("smithing_transform") }, "${gRes.refusals}")
+        assertTrue(gRes.refusals.any { it.ruleId == "fabric.b1201.refuse-unsupported-1201-datapack" && it.reason.contains("damage_type") }, "${gRes.refusals}")
+
+        // 3. Missing hardcoded 1.19.2 SDK dependency + opaque maven.modrinth:* refusal
+        val badDeps = tempDir.resolve("bad-deps-1201")
+        writeProject(badDeps, emptyMap())
+        badDeps.resolve("build.gradle").writeText(
+            """
+            plugins { id 'fabric-loom' version '1.8.13' }
+            dependencies {
+                minecraft "com.mojang:minecraft:1.20.1"
+                mappings "net.fabricmc:yarn:1.20.1+build.10:v2"
+                modImplementation "com.terraformersmc:modmenu:7.2.2"
+                modImplementation "maven.modrinth:example:1.0.0"
+            }
+            """.trimIndent() + "\n"
+        )
+        val sdkCtx = Fabric1201To1192SdkContext(
+            sdkPair = null,
+            targetModsOverride = mapOf("fabricloader" to Fabric1201To1192SdkContext.ModInfo("fabricloader", "0.16.10", badDeps.resolve("loader.jar"))),
+        )
+        val depRes = Fabric1201To1192GradleBuildPass(sdkCtx).apply(badDeps)
+        assertTrue(depRes.refusals.any { it.ruleId == "fabric.b1201.dependency-coord" && it.reason.contains("MISSING_TARGET_SDK") && it.reason.contains("modmenu") }, "${depRes.refusals}")
+        assertTrue(depRes.refusals.any { it.ruleId == "fabric.b1201.dependency-coord" && it.reason.contains("maven.modrinth:example:1.0.0") }, "${depRes.refusals}")
+
+        // 4. officialMojangMappings + Kotlin .kt refusal
+        val badOfficial = tempDir.resolve("bad-official-1201")
+        writeProject(badOfficial, emptyMap())
+        badOfficial.resolve("build.gradle").writeText("plugins { id 'fabric-loom' version '1.8.13' }\ndependencies { mappings loom.officialMojangMappings() }\n")
+        assertTrue(Fabric1201To1192GradleBuildPass(ctx).apply(badOfficial).refusals.any { it.reason.contains("UNSUPPORTED_LOADER_API") })
+
+        val badKt = tempDir.resolve("bad-kt-1201")
+        writeProject(badKt, emptyMap())
+        val ktFile = badKt.resolve("src/main/kotlin/com/synth/demo1201/Demo.kt")
+        Files.createDirectories(ktFile.parent)
+        ktFile.writeText("package com.synth.demo1201\nclass Demo\n")
+        assertTrue(Fabric1201To1192ValidationPass(ctx).apply(badKt).refusals.any { it.reason.contains("UNSUPPORTED_LOADER_API") && it.reason.contains("Kotlin") })
+    }
+
+    @Test
+    fun `parses Tiny v2 leading-tab Yarn 1_20_1 to 1_19_2 fields and methods and verifies injective class renames`() {
+        val ctx = Fabric1201To1192SdkContext(null)
+        assertTrue(ctx.classRenames.size >= 45)
+        assertEquals("net.minecraft.util.registry.Registry", ctx.classRenames["net.minecraft.registry.Registry"])
+        assertEquals(ctx.classRenames.size, ctx.classRenames.values.toSet().size, "class-renames.tsv must be injective")
+
+        val jarsDir = tempDir.resolve("sdk-1201-1192/jars")
+        Files.createDirectories(jarsDir)
+        val dummySrc = jarsDir.resolve("minecraft-1.20.1-yarn.jar")
+        val dummyTgt = jarsDir.resolve("minecraft-1.19.2-yarn.jar")
+        val srcYarn = jarsDir.resolve("yarn-1.20.1+build.10-v2.jar")
+        val tgtYarn = jarsDir.resolve("yarn-1.19.2+build.28-v2.jar")
+        fun writeZip(p: Path, entries: Map<String, String>) {
+            java.util.zip.ZipOutputStream(Files.newOutputStream(p)).use { zos ->
+                for ((k, v) in entries) {
+                    zos.putNextEntry(java.util.zip.ZipEntry(k))
+                    zos.write(v.toByteArray())
+                    zos.closeEntry()
+                }
+            }
+        }
+        writeZip(dummySrc, emptyMap())
+        writeZip(dummyTgt, emptyMap())
+        writeZip(srcYarn, mapOf("mappings/mappings.tiny" to "tiny\t2\t0\tintermediary\tnamed\nc\tnet/minecraft/class_100\tnet/minecraft/NewCls\n\tf\tI\tfield_1\tnewF\n\tm\t(I)V\tmethod_1\tnewM\n"))
+        writeZip(tgtYarn, mapOf("mappings/mappings.tiny" to "tiny\t2\t0\tintermediary\tnamed\nc\tnet/minecraft/class_100\tnet/minecraft/OldCls\n\tf\tI\tfield_1\toldF\n\tm\t(I)V\tmethod_1\toldM\n"))
+        val table = Fabric1201To1192MappingTable.load(dummySrc, dummyTgt, listOf(srcYarn), listOf(tgtYarn))
+        assertEquals("net.minecraft.OldCls", table.yarn1201To1192Class["net.minecraft.NewCls"])
+        assertEquals(Fabric1201To1192MappingTable.MemberLookup.Renamed("oldF"), table.lookupField("net.minecraft.NewCls", "newF"))
+        assertEquals(Fabric1201To1192MappingTable.MemberLookup.Renamed("oldM"), table.lookupMethod("net.minecraft.NewCls", "newM", 1))
+    }
+}

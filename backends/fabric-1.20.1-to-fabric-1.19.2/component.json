@@ -1,0 +1,77 @@
+{
+  "module": "backend-fabric-1201-to-1192",
+  "api": 1,
+  "version": "1.0.0",
+  "order": 25,
+  "routes": [
+    {
+      "id": "fabric-1.20.1-to-fabric-1.19.2",
+      "from": "fabric@1.20.1",
+      "to": "fabric@1.19.2",
+      "rulePacks": [
+        "fabric1201-fabric1192"
+      ],
+      "validationProfile": "fabric-1.19.2",
+      "status": "EXPERIMENTAL",
+      "note": "Use --experimental and --sdk-lock with named 1.20.1 and 1.19.2 Yarn Fabric development SDKs."
+    }
+  ],
+  "packs": [
+    {
+      "id": "fabric1201-fabric1192",
+      "revision": 1,
+      "requiresSdkPair": true,
+      "from": "fabric@1.20.1",
+      "to": "fabric@1.19.2",
+      "previewOnProjectCopy": true,
+      "validationPatterns": [
+        "net.minecraft.registry.Registries",
+        "net.minecraft.registry.RegistryKeys",
+        "net.minecraft.client.gui.DrawContext",
+        "net.fabricmc.fabric.api.itemgroup.v1.ItemGroupEvents",
+        "net.minecraft.entity.damage.DamageTypes",
+        "net.minecraft.loot.context.LootContextParameterSet"
+      ]
+    }
+  ],
+  "profiles": [
+    {
+      "platform": "fabric@1.20.1",
+      "javaRelease": 17,
+      "mappingMode": "yarn",
+      "loaderVersion": "0.16.10",
+      "gradleVersion": "8.10.2",
+      "buildPlugin": "fabric-loom",
+      "buildPluginVersion": "1.8.13",
+      "minecraftRange": "1.20.1",
+      "loaderRange": ">=0.14.21",
+      "dataPackFormat": 15,
+      "resourcePackFormat": 15,
+      "gradleDistributionSha256": "31c55713e40233a8303827ceb42ca48a47267a0ad4bab9177123121e71524c26"
+    },
+    {
+      "platform": "fabric@1.19.2",
+      "javaRelease": 17,
+      "mappingMode": "yarn",
+      "loaderVersion": "0.16.10",
+      "gradleVersion": "8.10.2",
+      "buildPlugin": "fabric-loom",
+      "buildPluginVersion": "1.8.13",
+      "minecraftRange": "1.19.2",
+      "loaderRange": ">=0.14.10",
+      "dataPackFormat": 10,
+      "resourcePackFormat": 9,
+      "gradleDistributionSha256": "31c55713e40233a8303827ceb42ca48a47267a0ad4bab9177123121e71524c26"
+    }
+  ],
+  "providers": {
+    "fabric1201-fabric1192": "com.modporter.rules.fabric1201to1192.Fabric1201To1192RulePackProvider"
+  },
+  "pythonTests": ["test_fabric_runtime_evidence.py"],
+  "smoke": {
+    "fabric-1.20.1-to-fabric-1.19.2": {
+      "adapter": "component",
+      "runner": "validation/smoke_runner.py"
+    }
+  }
+}

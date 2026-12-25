@@ -1,0 +1,581 @@
+package com.modporter.rules.fabric1201to1192
+
+import com.github.javaparser.JavaParser
+import com.github.javaparser.ParserConfiguration
+import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.NodeList
+import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.body.TypeDeclaration
+import com.github.javaparser.ast.expr.AnnotationExpr
+import com.github.javaparser.ast.expr.Expression
+import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.LambdaExpr
+import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.StringLiteralExpr
+import com.github.javaparser.ast.stmt.BlockStmt
+import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.stmt.ReturnStmt
+import com.github.javaparser.ast.type.ClassOrInterfaceType
+import com.github.javaparser.symbolsolver.JavaSymbolSolver
+import com.modporter.core.pipeline.Change
+import com.modporter.core.pipeline.Confidence
+import com.modporter.core.pipeline.Pass
+import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.RuleExecution
+import com.modporter.routes.MigrationContext
+import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.Path
+import kotlin.io.path.writeText
+
+/**
+ * Type-safe JavaParser AST + SDK-backed backport pass for Yarn Fabric 1.20.1 -> Fabric 1.19.2.
+ *
+ * Performs:
+ *   1. Explicit fail-closed refusals (`[NON_LOSSLESS_FEATURE]`, `[AMBIGUOUS_TARGET]`) for
+ *      1.19.3+/1.20.1-only APIs without provably lossless 1.19.2 equivalents (DrawContext,
+ *      ItemGroupEvents/FabricItemGroup, DamageTypes/DamageSources, BlockSetType, ArmorTrims,
+ *      LootContextParameterSet, FeatureFlags, RegistryWrapper, JOML math, AbstractBlock.Settings.create).
+ *   2. Proven reversible 1.20.1 -> 1.19.2 API backports (`Registries.* -> Registry.*`,
+ *      `RegistryKeys.* -> Registry.*_KEY`, `SoundEvent.of(id) -> new SoundEvent(id)`,
+ *      `BlockPos.ofFloored(...) -> new BlockPos(...)`, `ServerCommandSource.sendFeedback(() -> text, b)`).
+ *   3. Collect-then-apply SDK Tiny v2 Yarn 1.20.1 -> Yarn 1.19.2 member, override, and Mixin
+ *      descriptor renames, plus atomic injective class/import rewrites.
+ */
+internal class Fabric1201To1192TypedApiPass(
+    private val sdk: Fabric1201To1192SdkContext,
+) : Pass {
+    override val name = "Fabric 1.20.1 -> 1.19.2 Typed Java API"
+    override val order = 20
+
+    override val registeredRuleIds = setOf(
+        "fabric.b1201.class-renames",
+        "fabric.b1201.registries-to-registry",
+        "fabric.b1201.registry-keys-to-registry",
+        "fabric.b1201.sound-event-of",
+        "fabric.b1201.blockpos-of-floored",
+        "fabric.b1201.command-feedback-supplier",
+        "fabric.b1201.yarn-member-rename",
+        "fabric.b1201.refuse-unsupported-1201-feature",
+    )
+
+    companion object {
+        private val SUPPORTED_1192_REGISTRY_FIELDS = setOf(
+            "SOUND_EVENT", "FLUID", "STATUS_EFFECT", "BLOCK", "ENCHANTMENT", "ENTITY_TYPE",
+            "ITEM", "POTION", "PARTICLE_TYPE", "BLOCK_ENTITY_TYPE", "PAINTING_VARIANT",
+            "CUSTOM_STAT", "CHUNK_STATUS", "RULE_TEST", "POS_RULE_TEST", "SCREEN_HANDLER",
+            "RECIPE_TYPE", "RECIPE_SERIALIZER", "ATTRIBUTE", "GAME_EVENT", "POSITION_SOURCE_TYPE",
+            "COMMAND_ARGUMENT_TYPE", "STAT_TYPE", "VILLAGER_TYPE", "VILLAGER_PROFESSION",
+            "POINT_OF_INTEREST_TYPE", "MEMORY_MODULE_TYPE", "SENSOR_TYPE", "SCHEDULE", "ACTIVITY",
+            "LOOT_POOL_ENTRY_TYPE", "LOOT_FUNCTION_TYPE", "LOOT_CONDITION_TYPE",
+            "LOOT_NUMBER_PROVIDER_TYPE", "LOOT_NBT_PROVIDER_TYPE", "LOOT_SCORE_PROVIDER_TYPE",
+            "FLOAT_PROVIDER_TYPE", "INT_PROVIDER_TYPE", "HEIGHT_PROVIDER_TYPE",
+            "BLOCK_PREDICATE_TYPE", "CARVER", "FEATURE", "STRUCTURE_PLACEMENT", "STRUCTURE_PIECE",
+            "STRUCTURE_TYPE", "PLACEMENT_MODIFIER_TYPE", "BLOCK_STATE_PROVIDER_TYPE",
+            "FOLIAGE_PLACER_TYPE", "TRUNK_PLACER_TYPE", "ROOT_PLACER_TYPE", "TREE_DECORATOR_TYPE",
+            "FEATURE_SIZE_TYPE", "BIOME_SOURCE", "CHUNK_GENERATOR", "MATERIAL_CONDITION",
+            "MATERIAL_RULE", "DENSITY_FUNCTION_TYPE", "STRUCTURE_PROCESSOR",
+            "STRUCTURE_POOL_ELEMENT", "CAT_VARIANT", "FROG_VARIANT", "BANNER_PATTERN", "INSTRUMENT",
+        )
+
+        private val SUPPORTED_1192_REGISTRY_KEY_FIELDS = mapOf(
+            "SOUND_EVENT" to "SOUND_EVENT_KEY",
+            "FLUID" to "FLUID_KEY",
+            "STATUS_EFFECT" to "STATUS_EFFECT_KEY",
+            "BLOCK" to "BLOCK_KEY",
+            "ENCHANTMENT" to "ENCHANTMENT_KEY",
+            "ENTITY_TYPE" to "ENTITY_TYPE_KEY",
+            "ITEM" to "ITEM_KEY",
+            "POTION" to "POTION_KEY",
+            "PARTICLE_TYPE" to "PARTICLE_TYPE_KEY",
+            "BLOCK_ENTITY_TYPE" to "BLOCK_ENTITY_TYPE_KEY",
+            "PAINTING_VARIANT" to "PAINTING_VARIANT_KEY",
+            "CUSTOM_STAT" to "CUSTOM_STAT_KEY",
+            "CHUNK_STATUS" to "CHUNK_STATUS_KEY",
+            "RULE_TEST" to "RULE_TEST_KEY",
+            "POS_RULE_TEST" to "POS_RULE_TEST_KEY",
+            "SCREEN_HANDLER" to "SCREEN_HANDLER_KEY",
+            "RECIPE_TYPE" to "RECIPE_TYPE_KEY",
+            "RECIPE_SERIALIZER" to "RECIPE_SERIALIZER_KEY",
+            "ATTRIBUTE" to "ATTRIBUTE_KEY",
+            "GAME_EVENT" to "GAME_EVENT_KEY",
+            "POSITION_SOURCE_TYPE" to "POSITION_SOURCE_TYPE_KEY",
+            "STAT_TYPE" to "STAT_TYPE_KEY",
+            "VILLAGER_TYPE" to "VILLAGER_TYPE_KEY",
+            "VILLAGER_PROFESSION" to "VILLAGER_PROFESSION_KEY",
+            "POINT_OF_INTEREST_TYPE" to "POINT_OF_INTEREST_TYPE_KEY",
+            "MEMORY_MODULE_TYPE" to "MEMORY_MODULE_TYPE_KEY",
+            "SENSOR_TYPE" to "SENSOR_TYPE_KEY",
+            "SCHEDULE" to "SCHEDULE_KEY",
+            "ACTIVITY" to "ACTIVITY_KEY",
+            "BIOME" to "BIOME_KEY",
+            "WORLD" to "WORLD_KEY",
+            "DIMENSION" to "DIMENSION_KEY",
+            "DIMENSION_TYPE" to "DIMENSION_TYPE_KEY",
+            "STRUCTURE" to "STRUCTURE_KEY",
+            "STRUCTURE_SET" to "STRUCTURE_SET_KEY",
+            "TEMPLATE_POOL" to "STRUCTURE_POOL_KEY",
+            "CONFIGURED_FEATURE" to "CONFIGURED_FEATURE_KEY",
+            "PLACED_FEATURE" to "PLACED_FEATURE_KEY",
+            "BANNER_PATTERN" to "BANNER_PATTERN_KEY",
+            "INSTRUMENT" to "INSTRUMENT_KEY",
+            "CAT_VARIANT" to "CAT_VARIANT_KEY",
+            "FROG_VARIANT" to "FROG_VARIANT_KEY",
+        )
+
+        private val ALWAYS_UNSUPPORTED_1201_PREFIXES = listOf(
+            "net.minecraft.item.trim.",
+            "net.minecraft.resource.featuretoggle.",
+        )
+
+        private val ALWAYS_UNSUPPORTED_1201_TYPES = setOf(
+            "net.minecraft.client.gui.DrawContext",
+            "net.fabricmc.fabric.api.itemgroup.v1.ItemGroupEvents",
+            "net.fabricmc.fabric.api.itemgroup.v1.FabricItemGroup",
+            "net.minecraft.entity.damage.DamageTypes",
+            "net.minecraft.entity.damage.DamageType",
+            "net.minecraft.entity.damage.DamageSources",
+            "net.minecraft.block.BlockSetType",
+            "net.minecraft.loot.context.LootContextParameterSet",
+            "net.minecraft.registry.RegistryWrapper",
+            "net.minecraft.registry.RegistryEntryLookup",
+            "net.minecraft.block.entity.HangingSignBlockEntity",
+            "net.minecraft.block.entity.BrushableBlockEntity",
+            "net.minecraft.block.entity.ChiseledBookshelfBlockEntity",
+            "net.minecraft.block.entity.DecoratedPotBlockEntity",
+            "org.joml.Matrix3f",
+            "org.joml.Matrix4f",
+            "org.joml.Quaternionf",
+            "org.joml.Vector3f",
+            "org.joml.Vector4f",
+            "org.joml.Vector3d",
+        )
+
+        private val MIXIN_ANNOTATION_NAMES = setOf(
+            "Inject", "Redirect", "ModifyArg", "ModifyArgs", "ModifyVariable",
+            "ModifyConstant", "ModifyExpressionValue", "WrapOperation", "WrapWithCondition",
+            "At", "Slice", "Accessor", "Invoker",
+        )
+    }
+
+    override fun isApplicable(projectDir: Path): Boolean = Fabric1201To1192ProjectLayout.isFabricProject(projectDir)
+
+    override fun isApplicable(projectDir: Path, context: MigrationContext): Boolean =
+        context.source.platform == "fabric@1.20.1" &&
+            context.target.platform == "fabric@1.19.2" &&
+            isApplicable(projectDir)
+
+    override fun analyze(projectDir: Path): PassResult = execute(projectDir, write = false)
+    override fun apply(projectDir: Path): PassResult = execute(projectDir, write = true)
+
+    private fun isAlwaysUnsupported(fqn: String): Boolean {
+        val clean = fqn.replace('$', '.')
+        return clean in ALWAYS_UNSUPPORTED_1201_TYPES || ALWAYS_UNSUPPORTED_1201_PREFIXES.any { clean.startsWith(it) }
+    }
+
+    private fun execute(projectDir: Path, write: Boolean): PassResult {
+        val root = projectDir.toAbsolutePath().normalize()
+        val info = Fabric1201To1192ProjectLayout.inspect(root)
+        val changes = mutableListOf<Change>()
+        val execution = RuleExecution()
+        val refusedFiles = mutableSetOf<Path>()
+
+        val parserCfg = ParserConfiguration()
+            .setCharacterEncoding(UTF_8)
+            .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17)
+        val sourceSolver = sdk.createSourceSolver(info)
+        if (sourceSolver != null) parserCfg.setSymbolResolver(JavaSymbolSolver(sourceSolver))
+        val parser = JavaParser(parserCfg)
+
+        val parsed = linkedMapOf<Path, CompilationUnit>()
+        for (file in info.allJavaFiles) {
+            val result = parser.parse(file)
+            if (!result.isSuccessful || result.result.isEmpty) {
+                val msg = result.problems.joinToString("; ") { it.message }
+                refusedFiles.add(file)
+                execution.match("fabric.b1201.refuse-unsupported-1201-feature", file, 1).refuse(
+                    "[NON_LOSSLESS_FEATURE] Failed to parse Java 17 AST: $msg"
+                )
+                continue
+            }
+            parsed[file] = result.result.get()
+        }
+
+        val table = sdk.mappingTable
+        val allTypes = Fabric1201To1192AstResolver.collectProjectTypes(parsed)
+        val mergedHierarchy = buildMap<String, Set<String>> {
+            putAll(table.sourceHierarchy)
+            for ((k, v) in Fabric1201To1192AstResolver.YARN_1201_HIERARCHY) put(k, this[k].orEmpty() + v)
+        }
+        val mergedMethodRets = table.sourceMethodReturnTypes + Fabric1201To1192AstResolver.YARN_1201_METHOD_RETURNS
+        val mergedFieldTypes = table.sourceFieldTypes + Fabric1201To1192AstResolver.YARN_1201_FIELD_TYPES
+
+        val combinedClassMap = buildMap<String, String> {
+            for ((k, v) in table.yarn1201To1192Class) put(k.replace('$', '.'), v.replace('$', '.'))
+            for ((k, v) in sdk.classRenames) put(k.replace('$', '.'), v.replace('$', '.'))
+        }
+
+        val knownTypes = buildSet {
+            addAll(combinedClassMap.keys)
+            addAll(combinedClassMap.values)
+            addAll(ALWAYS_UNSUPPORTED_1201_TYPES)
+            addAll(table.sourceMinecraftClasses)
+            add("net.minecraft.registry.Registries")
+            add("net.minecraft.registry.RegistryKeys")
+            add("net.minecraft.sound.SoundEvent")
+            add("net.minecraft.util.math.BlockPos")
+            add("net.minecraft.block.AbstractBlock")
+            add("net.minecraft.block.AbstractBlock.Settings")
+            add("net.fabricmc.fabric.api.object.builder.v1.block.FabricBlockSettings")
+            add("net.minecraft.server.command.ServerCommandSource")
+            addAll(mergedHierarchy.keys)
+            addAll(mergedMethodRets.keys.map { it.first })
+            addAll(mergedFieldTypes.keys.map { it.first })
+        }
+
+        for ((file, cu) in parsed) {
+            val r = Fabric1201To1192AstResolver(
+                cu = cu,
+                allTypes = allTypes,
+                knownMethodReturnTypes = mergedMethodRets,
+                knownFieldTypes = mergedFieldTypes,
+                hierarchyParents = mergedHierarchy,
+                symbolSolverActive = sourceSolver != null,
+                knownTypeFqns = knownTypes,
+                typeSolver = sourceSolver,
+                functionalSamParams = table.functionalSamParams,
+                fabricEventCallbackTypes = table.fabricEventCallbackTypes,
+            )
+            val projectHierarchy = r.buildProjectHierarchy()
+            val hitRules = linkedSetOf<String>()
+
+            fun refuse(ruleId: String, line: Int, reason: String) {
+                refusedFiles.add(file)
+                execution.match(ruleId, file, line).refuse(reason)
+            }
+
+            // === PHASE A: Explicit refusals for 1.19.3+/1.20.1-only APIs ===
+            for (imp in cu.imports) {
+                val fqn = imp.nameAsString
+                val line = imp.begin.map { it.line }.orElse(1)
+                if (isAlwaysUnsupported(fqn) ||
+                    (imp.isAsterisk && (fqn == "net.minecraft.item.trim" || fqn == "net.minecraft.resource.featuretoggle"))
+                ) {
+                    refuse(
+                        "fabric.b1201.refuse-unsupported-1201-feature",
+                        line,
+                        "[NON_LOSSLESS_FEATURE] 1.20.1 API '$fqn' has no provable lossless equivalent on Fabric 1.19.2.",
+                    )
+                }
+            }
+            for (t in cu.findAll(ClassOrInterfaceType::class.java)) {
+                val fqn = r.resolveTypeFqn(t)?.replace('$', '.') ?: continue
+                if (isAlwaysUnsupported(fqn)) {
+                    refuse(
+                        "fabric.b1201.refuse-unsupported-1201-feature",
+                        t.begin.map { it.line }.orElse(1),
+                        "[NON_LOSSLESS_FEATURE] 1.20.1 type '$fqn' has no provable lossless equivalent on Fabric 1.19.2.",
+                    )
+                }
+            }
+
+            // Refuse AbstractBlock.Settings.create() / FabricBlockSettings.create() (cannot guess removed Material)
+            for (mc in cu.findAll(MethodCallExpr::class.java)) {
+                if (mc.nameAsString != "create" || mc.arguments.isNotEmpty()) continue
+                val scFqn = mc.scope.map { r.resolveStaticTypeExpr(it)?.replace('$', '.') }.orElse(null)
+                if (scFqn == "net.minecraft.block.AbstractBlock.Settings" ||
+                    scFqn == "net.fabricmc.fabric.api.object.builder.v1.block.FabricBlockSettings"
+                ) {
+                    refuse(
+                        "fabric.b1201.refuse-unsupported-1201-feature",
+                        mc.begin.map { it.line }.orElse(1),
+                        "[NON_LOSSLESS_FEATURE] $scFqn.create() omits Minecraft 1.19.2 Material; refusing to guess a default Material.",
+                    )
+                }
+            }
+
+            // === PHASE B: Reversible 1.20.1 -> 1.19.2 AST rewrites ===
+            var needUtilRegistryImport = false
+
+            // 1. Registries.<FIELD> -> Registry.<FIELD> (strictly validated against 1.19.2 Registry fields)
+            for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+                val scFqn = r.resolveStaticTypeExpr(fa.scope)?.replace('$', '.') ?: continue
+                if (scFqn != "net.minecraft.registry.Registries") continue
+                val fieldName = fa.nameAsString
+                if (fieldName in SUPPORTED_1192_REGISTRY_FIELDS) {
+                    val wasQualified = fa.scope is FieldAccessExpr
+                    if (wasQualified || !r.isSimpleNameSafeAt(fa, "Registry", "net.minecraft.util.registry.Registry", willImportTarget = true, allowVarCollision = false, fqnRenameMap = combinedClassMap)) {
+                        fa.setScope(r.buildQualifiedExpr("net.minecraft.util.registry.Registry"))
+                    } else {
+                        fa.setScope(NameExpr("Registry"))
+                        needUtilRegistryImport = true
+                    }
+                    hitRules.add("fabric.b1201.registries-to-registry")
+                } else {
+                    refuse(
+                        "fabric.b1201.refuse-unsupported-1201-feature",
+                        fa.begin.map { it.line }.orElse(1),
+                        "[NON_LOSSLESS_FEATURE] Registries.$fieldName does not exist as a static Registry field on Fabric 1.19.2.",
+                    )
+                }
+            }
+
+            // 2. RegistryKeys.<FIELD> -> Registry.<FIELD>_KEY (strictly validated against 1.19.2 Registry keys)
+            for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+                val scFqn = r.resolveStaticTypeExpr(fa.scope)?.replace('$', '.') ?: continue
+                if (scFqn != "net.minecraft.registry.RegistryKeys") continue
+                val fieldName = fa.nameAsString
+                val targetKey = SUPPORTED_1192_REGISTRY_KEY_FIELDS[fieldName]
+                if (targetKey != null) {
+                    val wasQualified = fa.scope is FieldAccessExpr
+                    if (wasQualified || !r.isSimpleNameSafeAt(fa, "Registry", "net.minecraft.util.registry.Registry", willImportTarget = true, allowVarCollision = false, fqnRenameMap = combinedClassMap)) {
+                        fa.setScope(r.buildQualifiedExpr("net.minecraft.util.registry.Registry"))
+                    } else {
+                        fa.setScope(NameExpr("Registry"))
+                        needUtilRegistryImport = true
+                    }
+                    fa.setName(targetKey)
+                    hitRules.add("fabric.b1201.registry-keys-to-registry")
+                } else {
+                    refuse(
+                        "fabric.b1201.refuse-unsupported-1201-feature",
+                        fa.begin.map { it.line }.orElse(1),
+                        "[NON_LOSSLESS_FEATURE] RegistryKeys.$fieldName has no verified 1.19.2 Registry.*_KEY equivalent.",
+                    )
+                }
+            }
+
+            // 3. SoundEvent.of(id) -> new SoundEvent(id); refuse 2-arg fixed-range SoundEvent.of(id, range)
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                if (mc.nameAsString != "of") continue
+                val scFqn = mc.scope.map { r.resolveStaticTypeExpr(it)?.replace('$', '.') }.orElse(null)
+                if (scFqn != "net.minecraft.sound.SoundEvent") continue
+                when (mc.arguments.size) {
+                    1 -> {
+                        val wasQualified = mc.scope.map { it is FieldAccessExpr }.orElse(false)
+                        val seType = if (wasQualified) r.buildQualifiedType("net.minecraft.sound.SoundEvent") else ClassOrInterfaceType(null, "SoundEvent")
+                        mc.replace(ObjectCreationExpr(null, seType, NodeList<Expression>(mc.getArgument(0).clone())))
+                        hitRules.add("fabric.b1201.sound-event-of")
+                    }
+                    2 -> {
+                        refuse(
+                            "fabric.b1201.refuse-unsupported-1201-feature",
+                            mc.begin.map { it.line }.orElse(1),
+                            "[NON_LOSSLESS_FEATURE] Fixed-range SoundEvent.of(id, range) was added in MC 1.19.3 and has no lossless 1.19.2 constructor.",
+                        )
+                    }
+                }
+            }
+
+            // 4. BlockPos.ofFloored(x, y, z) / BlockPos.ofFloored(pos) -> new BlockPos(...)
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                if (mc.nameAsString != "ofFloored" || mc.arguments.size !in setOf(1, 3)) continue
+                val scFqn = mc.scope.map { r.resolveStaticTypeExpr(it)?.replace('$', '.') }.orElse(null)
+                if (scFqn != "net.minecraft.util.math.BlockPos") continue
+                val wasQualified = mc.scope.map { it is FieldAccessExpr }.orElse(false)
+                val bpType = if (wasQualified) r.buildQualifiedType("net.minecraft.util.math.BlockPos") else ClassOrInterfaceType(null, "BlockPos")
+                mc.replace(ObjectCreationExpr(null, bpType, NodeList(mc.arguments.map { it.clone() })))
+                hitRules.add("fabric.b1201.blockpos-of-floored")
+            }
+
+            // 5. ServerCommandSource.sendFeedback(() -> text, broadcast) -> sendFeedback(text, broadcast)
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                if (mc.nameAsString != "sendFeedback" || mc.arguments.size != 2) continue
+                val ownerFqn = mc.scope.map { r.resolveExprType(it) }.orElse(null) ?: continue
+                if (!r.isSubtypeOrEqual(ownerFqn, setOf("net.minecraft.server.command.ServerCommandSource"))) continue
+                val arg0 = mc.getArgument(0)
+                if (arg0 is LambdaExpr && arg0.parameters.isEmpty()) {
+                    val unwrapped = extractZeroArgLambdaExpr(arg0)
+                    if (unwrapped != null) {
+                        mc.setArgument(0, unwrapped.clone())
+                        hitRules.add("fabric.b1201.command-feedback-supplier")
+                    } else {
+                        refuse(
+                            "fabric.b1201.refuse-unsupported-1201-feature",
+                            mc.begin.map { it.line }.orElse(1),
+                            "[NON_LOSSLESS_FEATURE] Multi-statement Supplier<Text> lambda in ServerCommandSource.sendFeedback cannot be unwrapped cleanly.",
+                        )
+                    }
+                } else {
+                    val a0Type = r.resolveExprType(arg0)?.replace('$', '.')
+                    if (a0Type == "java.util.function.Supplier") {
+                        mc.setArgument(0, MethodCallExpr(arg0.clone(), "get"))
+                        hitRules.add("fabric.b1201.command-feedback-supplier")
+                    }
+                }
+            }
+
+            // === PHASE C: Collect-then-apply SDK Yarn 1.20.1 -> Yarn 1.19.2 member/override/mixin renames ===
+            val pendingMethodRenames = mutableListOf<Pair<MethodCallExpr, String>>()
+            val pendingFieldRenames = mutableListOf<Pair<FieldAccessExpr, String>>()
+            val pendingOverrideRenames = mutableListOf<Pair<MethodDeclaration, String>>()
+
+            if (table.yarn1201To1192Method.isNotEmpty()) {
+                for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    val scopeOpt = mc.scope
+                    val ownerFqn = if (scopeOpt.isPresent) {
+                        r.resolveExprType(scopeOpt.get())
+                    } else {
+                        val td = mc.findAncestor(TypeDeclaration::class.java).orElse(null)
+                        if (td != null) r.resolveMixinTargets(td).firstOrNull() ?: r.resolveTypeName(td.nameAsString, mc) else null
+                    } ?: continue
+                    when (val res = table.lookupMethod(ownerFqn, mc.nameAsString, mc.arguments.size, projectHierarchy)) {
+                        is Fabric1201To1192MappingTable.MemberLookup.Renamed -> {
+                            pendingMethodRenames.add(mc to res.targetName)
+                            hitRules.add("fabric.b1201.yarn-member-rename")
+                        }
+                        is Fabric1201To1192MappingTable.MemberLookup.Ambiguous -> {
+                            refuse(
+                                "fabric.b1201.yarn-member-rename",
+                                mc.begin.map { it.line }.orElse(1),
+                                "[AMBIGUOUS_TARGET] Ambiguous Yarn 1.20.1->1.19.2 overload for '${res.owner}.${res.member}' (arity ${mc.arguments.size}); refusing to guess.",
+                            )
+                        }
+                        else -> Unit
+                    }
+                }
+            }
+
+            if (table.yarn1201To1192Field.isNotEmpty()) {
+                for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+                    val ownerFqn = r.resolveExprType(fa.scope) ?: continue
+                    when (val res = table.lookupField(ownerFqn, fa.nameAsString, projectHierarchy)) {
+                        is Fabric1201To1192MappingTable.MemberLookup.Renamed -> {
+                            pendingFieldRenames.add(fa to res.targetName)
+                            hitRules.add("fabric.b1201.yarn-member-rename")
+                        }
+                        is Fabric1201To1192MappingTable.MemberLookup.Ambiguous -> {
+                            refuse(
+                                "fabric.b1201.yarn-member-rename",
+                                fa.begin.map { it.line }.orElse(1),
+                                "[AMBIGUOUS_TARGET] Ambiguous Yarn 1.20.1->1.19.2 field mapping for '${res.owner}.${res.member}'; refusing to guess.",
+                            )
+                        }
+                        else -> Unit
+                    }
+                }
+            }
+
+            if (table.yarn1201To1192Method.isNotEmpty()) {
+                for (md in cu.findAll(MethodDeclaration::class.java).toList()) {
+                    val td = md.findAncestor(TypeDeclaration::class.java).orElse(null) ?: continue
+                    val directSupers = directSuperTypes(td, r)
+                    if (directSupers.isEmpty()) continue
+                    when (val res = table.lookupOverride(directSupers, md.nameAsString, md.parameters.size, projectHierarchy)) {
+                        is Fabric1201To1192MappingTable.MemberLookup.Renamed -> {
+                            pendingOverrideRenames.add(md to res.targetName)
+                            hitRules.add("fabric.b1201.yarn-member-rename")
+                        }
+                        is Fabric1201To1192MappingTable.MemberLookup.Ambiguous -> {
+                            refuse(
+                                "fabric.b1201.yarn-member-rename",
+                                md.begin.map { it.line }.orElse(1),
+                                "[AMBIGUOUS_TARGET] Ambiguous Yarn 1.20.1->1.19.2 override for '${res.owner}.${res.member}' (arity ${md.parameters.size}); refusing to guess.",
+                            )
+                        }
+                        else -> Unit
+                    }
+                }
+            }
+
+            for ((mc, tgt) in pendingMethodRenames) mc.setName(tgt)
+            for ((fa, tgt) in pendingFieldRenames) fa.setName(tgt)
+            for ((md, tgt) in pendingOverrideRenames) md.setName(tgt)
+
+            // Mixin descriptor remapping inside @Mixin classes
+            for (td in cu.findAll(TypeDeclaration::class.java)) {
+                val mixinTargets = r.resolveMixinTargets(td)
+                if (mixinTargets.isEmpty()) continue
+                for (ann in td.findAll(AnnotationExpr::class.java)) {
+                    if (ann.nameAsString.substringAfterLast('.') !in MIXIN_ANNOTATION_NAMES) continue
+                    for (lit in ann.findAll(StringLiteralExpr::class.java)) {
+                        val remapped = table.remapDescriptorString(lit.value, combinedClassMap)
+                        if (remapped != lit.value) {
+                            lit.setString(remapped)
+                            hitRules.add("fabric.b1201.yarn-member-rename")
+                        }
+                    }
+                }
+            }
+
+            // === PHASE D: Atomic type & import rewrites ===
+            val importedTargets = linkedSetOf<String>()
+            if (needUtilRegistryImport) importedTargets.add("net.minecraft.util.registry.Registry")
+            for (imp in cu.imports) {
+                if (imp.isStatic || imp.isAsterisk) continue
+                val fqn = imp.nameAsString
+                importedTargets.add(combinedClassMap[fqn] ?: fqn)
+            }
+            if (r.rewriteTypeReferences(combinedClassMap, importedTargets) > 0) {
+                hitRules.add("fabric.b1201.class-renames")
+            }
+
+            if (needUtilRegistryImport) ensureImport(cu, "net.minecraft.util.registry.Registry")
+            for (imp in cu.imports.toList()) {
+                if (imp.isStatic || imp.isAsterisk) continue
+                val fqn = imp.nameAsString
+                if (fqn == "net.minecraft.registry.Registries" &&
+                    cu.findAll(FieldAccessExpr::class.java).none { r.resolveStaticTypeExpr(it.scope)?.replace('$', '.') == fqn } &&
+                    cu.findAll(ClassOrInterfaceType::class.java).none { it.nameAsString == "Registries" }
+                ) {
+                    imp.remove()
+                    continue
+                }
+                if (fqn == "net.minecraft.registry.RegistryKeys" &&
+                    cu.findAll(FieldAccessExpr::class.java).none { r.resolveStaticTypeExpr(it.scope)?.replace('$', '.') == fqn } &&
+                    cu.findAll(ClassOrInterfaceType::class.java).none { it.nameAsString == "RegistryKeys" }
+                ) {
+                    imp.remove()
+                    continue
+                }
+                val mapped = combinedClassMap[fqn]
+                if (mapped != null && mapped != fqn) {
+                    if (cu.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == mapped }) {
+                        imp.remove()
+                    } else {
+                        imp.setName(mapped)
+                    }
+                    hitRules.add("fabric.b1201.class-renames")
+                }
+            }
+
+            if (hitRules.isNotEmpty()) {
+                for (ruleId in hitRules) {
+                    changes.add(Change(file, 1, "Backport Fabric 1.20.1 -> 1.19.2 rule $ruleId", file.fileName.toString(), ruleId, Confidence.HIGH, ruleId))
+                    execution.match(ruleId, file, 1).accept()
+                }
+                if (write && file !in refusedFiles) {
+                    file.writeText(cu.toString())
+                }
+            }
+        }
+        return execution.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+    }
+
+    private fun extractZeroArgLambdaExpr(lambda: LambdaExpr): Expression? {
+        val body = lambda.body
+        if (body is ExpressionStmt) return body.expression
+        if (body is BlockStmt && body.statements.size == 1) {
+            val single = body.statements[0]
+            if (single is ReturnStmt && single.expression.isPresent) return single.expression.get()
+        }
+        return null
+    }
+
+    private fun directSuperTypes(td: TypeDeclaration<*>, r: Fabric1201To1192AstResolver): List<String> {
+        val supers = when (td) {
+            is com.github.javaparser.ast.body.ClassOrInterfaceDeclaration -> td.extendedTypes + td.implementedTypes
+            is com.github.javaparser.ast.body.RecordDeclaration -> td.implementedTypes.toList()
+            is com.github.javaparser.ast.body.EnumDeclaration -> td.implementedTypes.toList()
+            else -> emptyList()
+        }
+        return supers.mapNotNull { r.resolveTypeFqn(it)?.replace('$', '.') }
+    }
+
+    private fun ensureImport(cu: CompilationUnit, fqn: String) {
+        if (cu.imports.none { !it.isStatic && !it.isAsterisk && it.nameAsString == fqn }) {
+            cu.addImport(fqn)
+        }
+    }
+}
