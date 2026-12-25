@@ -4,10 +4,12 @@ from pathlib import Path
 import json
 
 from components import require
-from rule_inventory import fields
+from rule_inventory import (UNIFIED_GUARDS, fields, symbol_signature_key)
 
 
 def type_pair(role, kind, value):
+    if role == "unified-v2" and value.get("kind") == "TYPE_RENAME" and value.get("target"):
+        return value["source"]["owner"], value["target"]["owner"]
     if role == "api" and kind in {"candidate", "collision", "constraints", "generated-helper"}:
         return value["from"], value["to"]
     if role == "type-pairs":
@@ -22,6 +24,13 @@ def type_pair(role, kind, value):
 def member_pair(item):
     """Expose declared names, not inferred descriptor or overload equivalence."""
     role, row = item["role"], item["value"]
+    if role == "unified-v2" and row.get("kind") in {
+            "MEMBER_RENAME", "CALL_APPEND_LITERAL", "CALL_REMOVE_LITERAL", "CALL_REWRITE"}:
+        src = row["source"]
+        dst = row.get("target")
+        origin = src["owner"] + "#" + src["member"]
+        target = (dst["owner"] + "#" + dst["member"]) if (dst and dst.get("member")) else None
+        return origin, target, src.get("parameters")
     if role == "api" and item["kind"] in {"method", "field"}:
         origin = row["owner"] + "#" + row["name"]
         owner = row.get("targetOwner", row.get("targetScope"))
@@ -51,9 +60,27 @@ class Relations:
         self.origins = defaultdict(list)
         self.calls = defaultdict(list)
         self.members = [] if include_members else None
+        self.unified_rules = []
+        self.unified_by_contract = defaultdict(list)
 
     def observe(self, item):
         role, kind, value = item["role"], item["kind"], item["value"]
+        if role == "unified-v2":
+            self.unified_rules.append(item)
+            if value.get("contractId"):
+                self.unified_by_contract[value["contractId"]].append(item)
+            if value["kind"] == "TYPE_RENAME" and value.get("target"):
+                target = value["target"]["owner"]
+                for src in [value["source"], *value.get("additionalSources", ())]:
+                    self.types[src["owner"]].append(item)
+                    self.origins[target].append(src["owner"])
+            if value["kind"] in {"CALL_APPEND_LITERAL", "CALL_REMOVE_LITERAL"}:
+                src = value["source"]
+                self.calls[src["owner"], src["member"], tuple(src.get("parameters", ()))].append(item)
+            member = member_pair(item)
+            if member and self.members is not None:
+                self.members.append((member, item))
+            return
         pair = type_pair(role, kind, value)
         if pair:
             source, target = pair
@@ -97,20 +124,41 @@ class Relations:
         """A binding must still describe the same table operation at both ends."""
         key = spec["id"]
         op = spec["operation"]
+        table = spec.get("table")
+        def same_table(row):
+            return table is not None and "path" in row and Path(row["path"]).name == table
         if op == "append-literal":
             signature = (spec["owner"], spec["from"], tuple(spec["parameters"]))
-            matches = self.calls.get(signature, [])
+            all_matches = self.calls.get(signature, [])
+            matches = [row for row in all_matches if same_table(row)] or all_matches
             require(len(matches) == 1, f"{key}: expected one source signature")
-            call = matches[0]["value"]
-            require(call.keys() <= {"owner", "name", "parameters", "targetName", "appendArguments",
-                                    "targetSource", "targetSourceSha256"}
-                    and call["targetName"] == spec["to"]
-                    and call["appendArguments"] == [json.dumps(spec["literal"]["value"])],
-                    f"{key}: changed call shape or default")
+            row = matches[0]
+            call = row["value"]
+            if row["role"] == "unified-v2":
+                require(call["kind"] == "CALL_APPEND_LITERAL"
+                        and call["target"]["owner"] == spec["owner"]
+                        and call["target"]["member"] == spec["to"]
+                        and call["literal"] == spec["literal"]
+                        and call["target"]["parameters"] == spec["parameters"] + [spec["literal"]["type"]],
+                        f"{key}: changed unified-v2 call shape or default")
+            else:
+                require(call.keys() <= {"owner", "name", "parameters", "targetName", "appendArguments",
+                                        "targetSource", "targetSourceSha256"}
+                        and call["targetName"] == spec["to"]
+                        and call["appendArguments"] == [json.dumps(spec["literal"]["value"])],
+                        f"{key}: changed call shape or default")
         else:
             sources = spec["from"] if op == "merge-types" else [spec["from"]]
-            matches = [row for source in sources for row in self.types.get(source, [])]
-            require(sorted(self.origins.get(spec["to"], [])) == sorted(sources)
+            scoped = [row for source in sources for row in self.types.get(source, []) if same_table(row)]
+            matches = scoped or [row for source in sources for row in self.types.get(source, [])]
+            scoped_origins = [
+                src
+                for src, rows in self.types.items()
+                for r in rows
+                if same_table(r) and type_pair(r["role"], r["kind"], r["value"])[1] == spec["to"]
+            ]
+            origins = scoped_origins if scoped else self.origins.get(spec["to"], [])
+            require(sorted(origins) == sorted(sources)
                     and len(matches) == len(sources)
                     and all(type_pair(x["role"], x["kind"], x["value"])[1] == spec["to"] for x in matches),
                     f"{key}: missing, changed or ambiguous type mapping")
@@ -211,3 +259,223 @@ def classify(projection, owner_matches, proven, *, trailing_literal=None):
     if projection["operation"] == "remove-proven-literal" and trailing_literal != projection["literal"]:
         return "REJECT"
     return "MATCH"
+
+
+CONTRACT_REJECT_TO_UNIFIED = {
+    "shadowed-owner": {"SHADOWED_OWNER"},
+    "missing-target": {"MISSING_TARGET_SDK"},
+    "ambiguous-target": {"AMBIGUOUS_TARGET"},
+    "nonempty-default": {"NON_LOSSLESS_FEATURE", "EVALUATION_ORDER_UNSAFE"},
+    "side-effect": {"EVALUATION_ORDER_UNSAFE"},
+    "method-reference": {"EVALUATION_ORDER_UNSAFE", "NON_LOSSLESS_FEATURE"},
+}
+
+
+def check_contract_drift(specs, relations_by_route, edges):
+    """
+    Detect drift between reviewed contracts, legacy rule tables, and unified-v2 rule sets.
+    Returns (checked_records, drift_findings). Any non-empty drift_findings blocks checks.
+    """
+    specs_by_id = {spec["id"]: spec for spec in specs}
+    checked = []
+    findings = []
+
+    def add_finding(code, route, reason, *, contract_id=None, rule_id=None, path=None):
+        findings.append({
+            "status": "DRIFT",
+            "code": code,
+            "route": route,
+            "contractId": contract_id,
+            "ruleId": rule_id,
+            "path": path,
+            "reason": reason,
+        })
+
+    # 1. Contract-to-live-table alignment check
+    for spec in specs:
+        route = spec["route"]
+        rel = relations_by_route.get(route)
+        if rel is None:
+            continue
+        try:
+            sources = rel.bind(spec)
+        except ValueError as exc:
+            add_finding("CONTRACT_TABLE_DRIFT", route, str(exc), contract_id=spec["id"])
+        else:
+            checked.append({
+                "status": "OK",
+                "surface": "contract-to-table",
+                "route": route,
+                "contractId": spec["id"],
+                "table": spec["table"],
+                "sources": sources,
+            })
+
+    # 2. Unified-v2 rule alignment, cross-table consistency, and reverse projection checks
+    for route, rel in sorted(relations_by_route.items()):
+        if not rel.unified_rules:
+            continue
+        edge = edges[route]
+        reverse_targets_by_set = defaultdict(lambda: defaultdict(list))
+
+        for item in rel.unified_rules:
+            rule = item["value"]
+            rid = rule["id"]
+            meta = rule.get("_ruleSet", {})
+            path = item["path"]
+
+            if (meta.get("routeId") != route or meta.get("from") != edge["from"]
+                    or meta.get("to") != edge["to"]):
+                add_finding("ENDPOINT_DRIFT", route,
+                            f"unified-v2 rule set endpoints {meta} do not match route {route} ({edge['from']} -> {edge['to']})",
+                            rule_id=rid, path=path)
+
+            # Reverse projection collision check for invertible rules within the same rule set
+            if rule["reversibility"] in {"EXACT", "GUARDED"} and rule.get("target"):
+                inv_kind = ("CALL_REMOVE_LITERAL" if rule["kind"] == "CALL_APPEND_LITERAL"
+                            else "CALL_APPEND_LITERAL" if rule["kind"] == "CALL_REMOVE_LITERAL"
+                            else rule["kind"])
+                reverse_targets_by_set[meta.get("id", path)][(inv_kind, symbol_signature_key(rule["target"]))].append(rid)
+
+            # Contract-to-unified-v2 alignment check
+            cid = rule.get("contractId")
+            if cid:
+                spec = specs_by_id.get(cid)
+                if spec is None:
+                    add_finding("UNKNOWN_CONTRACT_REFERENCE", route,
+                                f"unified-v2 rule {rid} references unknown contract {cid!r}",
+                                contract_id=cid, rule_id=rid, path=path)
+                else:
+                    fwd, rev = project(spec, edges)
+                    if route == spec["route"]:
+                        proj = fwd
+                    elif spec.get("reverse", {}).get("route") == route:
+                        proj = rev
+                    else:
+                        proj = None
+                        add_finding("ROUTE_CONTRACT_MISMATCH", route,
+                                    f"unified-v2 rule {rid} on route {route} does not match contract {cid} ({spec['route']})",
+                                    contract_id=cid, rule_id=rid, path=path)
+                    if proj is not None:
+                        _check_unified_against_projection(rule, spec, proj, route, path, add_finding, checked)
+
+            # Cross-table drift check against legacy tables on the same route
+            _check_cross_table_drift(rel, item, route, add_finding)
+
+        for set_id, target_map in reverse_targets_by_set.items():
+            for (inv_kind, inv_sig), owners in target_map.items():
+                if len(owners) > 1:
+                    add_finding("REVERSE_PROJECTION_COLLISION", route,
+                                f"unified-v2 set {set_id}: invertible rules {owners} collide on inverse {inv_kind} {inv_sig}",
+                                rule_id=",".join(owners))
+
+    return checked, findings
+
+
+def _check_unified_against_projection(rule, spec, proj, route, path, add_finding, checked):
+    rid = rule["id"]
+    cid = spec["id"]
+    op = proj["operation"]
+    before_errors = []
+
+    def fail(code, reason):
+        before_errors.append(code)
+        add_finding(code, route, reason, contract_id=cid, rule_id=rid, path=path)
+
+    if op == "reject-ambiguous":
+        fail("FORBIDDEN_REVERSE_INVERSION",
+             f"ONE_WAY merge contract {cid} forbids inverse unified-v2 rule {rid}")
+        return
+
+    if spec["kind"] == "ONE_WAY" and rule["reversibility"] != "ONE_WAY":
+        fail("REVERSIBILITY_DRIFT",
+             f"Contract {cid} is ONE_WAY, but unified-v2 rule {rid} claims {rule['reversibility']}")
+
+    expected_kind = {
+        "rename-type": "TYPE_RENAME",
+        "merge-types": "TYPE_RENAME",
+        "append-literal": "CALL_APPEND_LITERAL",
+        "remove-proven-literal": "CALL_REMOVE_LITERAL",
+    }[op]
+    if rule["kind"] != expected_kind:
+        fail("RULE_KIND_DRIFT", f"Contract {cid} ({op}) expects {expected_kind}, got {rule['kind']}")
+
+    if op in {"rename-type", "merge-types"}:
+        expected_sources = sorted(proj["match"] if isinstance(proj["match"], list) else [proj["match"]])
+        actual_sources = sorted(s["owner"] for s in [rule["source"], *rule.get("additionalSources", ())])
+        actual_target = rule["target"]["owner"] if rule.get("target") else None
+        if actual_sources != expected_sources or actual_target != proj["result"]:
+            fail("SYMBOL_DRIFT",
+                 f"Contract {cid} maps {expected_sources} -> {proj['result']}, unified-v2 rule {rid} maps {actual_sources} -> {actual_target}")
+    else:
+        src = rule["source"]
+        dst = rule.get("target") or {}
+        if (src["owner"] != proj["owner"] or src.get("member") != proj["match"]
+                or src.get("parameters", []) != proj["parameters"]
+                or dst.get("owner") != proj["owner"] or dst.get("member") != proj["result"]):
+            fail("SYMBOL_DRIFT", f"Call signature mismatch between contract {cid} and unified-v2 rule {rid}")
+        if rule.get("literal") != proj["literal"]:
+            fail("LITERAL_DRIFT",
+                 f"Literal mismatch on {cid}: contract has {proj['literal']}, unified-v2 rule {rid} has {rule.get('literal')}")
+
+    rule_guards = {UNIFIED_GUARDS[g] for g in rule["guards"]}
+    missing_guards = sorted(set(proj["requires"]) - rule_guards)
+    if missing_guards:
+        fail("GUARD_WEAKENING_DRIFT",
+             f"unified-v2 rule {rid} weakens contract {cid} by omitting guards {missing_guards}")
+
+    rule_refusals = set(rule["refusalPolicies"].keys())
+    for rej in proj["reject"]:
+        needed = CONTRACT_REJECT_TO_UNIFIED.get(rej, set())
+        if needed and not (rule_refusals & needed):
+            fail("REFUSAL_POLICY_DRIFT",
+                 f"unified-v2 rule {rid} omits refusal policy covering contract rejection {rej!r} (expected one of {sorted(needed)})")
+
+    if not before_errors:
+        checked.append({
+            "status": "OK",
+            "surface": "contract-to-unified-v2",
+            "route": route,
+            "contractId": cid,
+            "ruleId": rid,
+            "path": path,
+        })
+
+
+def _check_cross_table_drift(rel, unified_item, route, add_finding):
+    rule = unified_item["value"]
+    rid = rule["id"]
+    path = unified_item["path"]
+    if rule["kind"] == "TYPE_RENAME" and rule.get("target"):
+        unified_target = rule["target"]["owner"]
+        for src in [rule["source"], *rule.get("additionalSources", ())]:
+            legacy_rows = [r for r in rel.types.get(src["owner"], []) if r["role"] != "unified-v2"]
+            for legacy in legacy_rows:
+                _, legacy_target = type_pair(legacy["role"], legacy["kind"], legacy["value"])
+                if legacy_target != unified_target:
+                    add_finding(
+                        "CROSS_TABLE_DRIFT",
+                        route,
+                        f"Type {src['owner']} maps to {unified_target} in unified-v2 ({rid}) but {legacy_target} in {legacy['path']}:{legacy['location']}",
+                        contract_id=rule.get("contractId"),
+                        rule_id=rid,
+                        path=path,
+                    )
+    elif rule["kind"] == "CALL_APPEND_LITERAL" and rule.get("target") and rule.get("literal"):
+        src = rule["source"]
+        sig = (src["owner"], src["member"], tuple(src.get("parameters", ())))
+        legacy_calls = [r for r in rel.calls.get(sig, []) if r["role"] != "unified-v2"]
+        expected_append = [json.dumps(rule["literal"]["value"])]
+        for legacy in legacy_calls:
+            call = legacy["value"]
+            if (call.get("targetName") != rule["target"]["member"]
+                    or call.get("appendArguments") != expected_append):
+                add_finding(
+                    "CROSS_TABLE_DRIFT",
+                    route,
+                    f"Call {sig} maps to {rule['target']['member']}{expected_append} in unified-v2 ({rid}) "
+                    f"but {call.get('targetName')}{call.get('appendArguments')} in {legacy['path']}:{legacy['location']}",
+                    contract_id=rule.get("contractId"),
+                    rule_id=rid,
+                    path=path,
+                )

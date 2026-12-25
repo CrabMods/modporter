@@ -9,12 +9,12 @@ import sys
 
 import components
 from components import require
-from rule_contracts import Relations, project
+from rule_contracts import Relations, check_contract_drift, project
 from rule_inventory import (backend_files, declarations, fields, inventory, read_json,
                             snapshot_files)
 
 ROOT = Path(__file__).resolve().parents[1]
-ROLES = {"type-pairs", "class-names", "mapping", "index", "dsl", "api", "text"}
+ROLES = {"type-pairs", "class-names", "mapping", "index", "dsl", "api", "text", "unified-v2"}
 # Both 1.18 inputs lead to 1.19.2. They retain separate SDKs and rule packs.
 MINECRAFT_STEPS = (
     ("1.7.10",), ("1.8.9",), ("1.12.2",), ("1.16.5",), ("1.18.1", "1.18.2"),
@@ -100,6 +100,11 @@ def check_backend(root, catalog, spec, visit=None, *, include_members=False):
             yield path, data
 
     for item in inventory(sources(), key, spec["tables"]):
+        if item["role"] == "unified-v2":
+            meta = item["value"]["_ruleSet"]
+            require(meta["routeId"] == key and meta["from"] == edge["from"] and meta["to"] == edge["to"]
+                    and meta["packId"] in spec["packs"],
+                    f"unified-v2 rule set metadata mismatch in {item['path']} for route {key}")
         counts[item["kind"]] += 1
         relations.observe(item)
         if visit:
@@ -160,6 +165,7 @@ def review(root, *, snapshots=False, route=None, emit=None, action="check"):
                 require(signature not in owners, f"Competing contract for {signature}")
                 owners.add(signature)
     results = []
+    relations_by_route = {}
     for key, spec in live.items():
         binding = [c for c in specs if c["route"] == key]
         if route and route != key and not any(c.get("reverse", {}).get("route") == route for c in binding):
@@ -167,6 +173,8 @@ def review(root, *, snapshots=False, route=None, emit=None, action="check"):
         selected = not route or route == key
         relations, summary = check_backend(root, catalog, spec, emit if selected and action == "index" else None,
                                            include_members=action == "candidates" and selected)
+        if selected:
+            relations_by_route[key] = relations
         require(binding or spec["directionSpecific"], f"{key}: no reviewed contract or directional decision")
         for contract in binding:
             rev = contract.get("reverse")
@@ -199,6 +207,16 @@ def review(root, *, snapshots=False, route=None, emit=None, action="check"):
         if action == "candidates" and route:
             raise ValueError("Type candidate extraction requires a registered backend")
         results.append(row)
+    if action in {"check", "drift"} and relations_by_route:
+        checked_drift, drift_findings = check_contract_drift(specs, relations_by_route, edges)
+        if action == "drift" and emit:
+            for row in checked_drift:
+                emit(row)
+            for row in drift_findings:
+                emit(row)
+        require(not drift_findings,
+                "Contract-to-rule-table drift detected: " + "; ".join(
+                    f"[{f['code']}] {f['route']}: {f['reason']}" for f in drift_findings))
     if action == "list" and not route:
         results.extend({"id": key, "intakeOnly": True, "packs": spec["packs"]} for key, spec in intake.items())
     return results
@@ -206,7 +224,7 @@ def review(root, *, snapshots=False, route=None, emit=None, action="check"):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("check", "list", "index", "contracts", "candidates", "intake"))
+    parser.add_argument("action", choices=("check", "list", "index", "contracts", "candidates", "intake", "drift"))
     parser.add_argument("--route", help="Exact route id")
     parser.add_argument("--find", help="Case-insensitive substring in the emitted record")
     parser.add_argument("--snapshots", action="store_true", help="Also inspect pinned local Git objects")
