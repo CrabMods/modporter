@@ -3,14 +3,24 @@ package com.modporter.rules.fabric2612to1211
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.NodeList
+import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.expr.AnnotationExpr
+import com.github.javaparser.ast.expr.AssignExpr
+import com.github.javaparser.ast.expr.ConditionalExpr
+import com.github.javaparser.ast.expr.DoubleLiteralExpr
+import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.InstanceOfExpr
+import com.github.javaparser.ast.expr.IntegerLiteralExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
@@ -18,20 +28,19 @@ import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
-import com.modporter.core.pipeline.RuleRefusal
+import com.modporter.core.pipeline.RuleExecution
 import com.modporter.routes.MigrationContext
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Path
-import java.util.jar.JarFile
-import kotlin.io.path.isRegularFile
-import kotlin.io.path.readText
 import kotlin.io.path.writeText
 
 /**
  * Pure JavaParser AST + symbol-ownership pass performing:
- *   1. Explicit refusals for 26.1.2-only APIs/Java 25 features with no provable lossless 1.21.1 mapping.
- *   2. Reversible Official 26.1.2 -> Official 1.21.1 semantic transformations.
- *   3. Official 1.21.1 -> Yarn 1.21.1 normalization backed by the pinned ProGuard + Tiny v2 join.
+ *   1. Reversible 26.1.2 -> 1.21.1 semantic transformations (strictly AST/ownership-proven).
+ *   2. Explicit refusals (`[NON_LOSSLESS_FEATURE]`, `[AMBIGUOUS_TARGET]`, `[MISSING_TARGET_SDK]`)
+ *      for 26.1.2-only / Java 22-25 features without provable lossless 1.21.1 equivalents.
+ *   3. Full SDK-backed Official 1.21.1 -> Yarn 1.21.1 class, field, method, override, and Mixin
+ *      descriptor normalization joined directly from pinned ProGuard + Intermediary + Yarn artifacts.
  * Zero raw text/regex source rewriting; comments, string literals, shadowed types, and unrelated
  * user methods/types (java.util.Map, java.util.Stack, ModMetadata) are strictly untouched.
  */
@@ -51,12 +60,12 @@ internal class Fabric2612To1211ApiAndYarnPass(
         "fabric.b2612.tooltip-display-hide-tooltip",
         "fabric.b2612.cloth-autoconfig",
         "fabric.b2612.util-platform",
+        "fabric.b2612.util-tracing-executor",
+        "fabric.b2612.integrated-server-init",
         "fabric.b2612.official-to-yarn-class",
         "fabric.b2612.official-to-yarn-member",
         "fabric.b2612.refuse-unsupported-2612-feature",
     )
-
-    data class ClassTable(val mojangToYarnClass: Map<String, String>)
 
     private data class MethodRenameRule(
         val officialName: String,
@@ -78,60 +87,6 @@ internal class Fabric2612To1211ApiAndYarnPass(
         val superTypes: Set<String>,
         val arity: Int,
     )
-
-    private val classTable: ClassTable by lazy { loadTable() }
-
-    private fun loadTable(): ClassTable {
-        val pair = sdk.sdkPair ?: return ClassTable(emptyMap())
-        val interJar = pair.targetClasspath.firstOrNull { it.fileName.toString().startsWith("intermediary-1.21.1") }
-        val yarnJar = pair.targetClasspath.firstOrNull { it.fileName.toString().startsWith("yarn-1.21.1") }
-        val mojangTxt = pair.targetClasspath.mapNotNull { it.parent }.distinct()
-            .map { it.resolve("mojang-client-mappings-1.21.1.txt") }
-            .firstOrNull { it.isRegularFile() }
-        if (interJar == null || yarnJar == null || mojangTxt == null) {
-            return ClassTable(emptyMap())
-        }
-        val obfToInter = mutableMapOf<String, String>()
-        JarFile(interJar.toFile()).use { jf ->
-            val text = jf.getInputStream(jf.getJarEntry("mappings/mappings.tiny")).bufferedReader(UTF_8).use { it.readText() }
-            for (line in text.lineSequence()) {
-                if (line.startsWith("c\t")) {
-                    val parts = line.split('\t')
-                    if (parts.size >= 3) obfToInter[parts[1]] = parts[2]
-                }
-            }
-        }
-        val interToMoj = mutableMapOf<String, String>()
-        for (line in mojangTxt.readText().lineSequence()) {
-            if (line.isEmpty() || line.startsWith("#") || line[0].isWhitespace()) continue
-            val parts = line.split(" -> ")
-            if (parts.size == 2) {
-                val obf = parts[1].trimEnd(':').replace('.', '/')
-                val inter = obfToInter[obf] ?: continue
-                interToMoj[inter] = parts[0].replace('.', '/')
-            }
-        }
-        val mojToYarn = mutableMapOf<String, String>()
-        val conflicts = mutableSetOf<String>()
-        JarFile(yarnJar.toFile()).use { jf ->
-            val text = jf.getInputStream(jf.getJarEntry("mappings/mappings.tiny")).bufferedReader(UTF_8).use { it.readText() }
-            for (line in text.lineSequence()) {
-                if (line.startsWith("c\t")) {
-                    val parts = line.split('\t')
-                    if (parts.size >= 3) {
-                        val moj = interToMoj[parts[1]]?.replace('/', '.') ?: continue
-                        val yarn = parts[2].replace('/', '.')
-                        val prev = mojToYarn.putIfAbsent(moj, yarn)
-                        if (prev != null && prev != yarn) {
-                            conflicts.add(moj)
-                        }
-                    }
-                }
-            }
-        }
-        conflicts.forEach { mojToYarn.remove(it) }
-        return ClassTable(mojToYarn)
-    }
 
     private val curatedOfficialToYarn = mapOf(
         "net.minecraft.client.Minecraft" to "net.minecraft.client.MinecraftClient",
@@ -202,6 +157,16 @@ internal class Fabric2612To1211ApiAndYarnPass(
         "net.minecraft.world.level.storage.LevelStorageSource\$LevelStorageAccess" to "net.minecraft.world.level.storage.LevelStorage\$Session",
     )
 
+    private val guiTypes = setOf(
+        "net.minecraft.client.gui.GuiGraphicsExtractor",
+        "net.minecraft.client.gui.GuiGraphics",
+    )
+
+    private val matrixTypes = setOf(
+        "org.joml.Matrix3x2fStack",
+        "com.mojang.blaze3d.vertex.PoseStack",
+    )
+
     private val officialToYarnMethods by lazy {
         listOf(
             MethodRenameRule("showDebugScreen", "shouldShowDebugHud", setOf("net.minecraft.client.gui.components.DebugScreenOverlay"), setOf(0)),
@@ -224,7 +189,8 @@ internal class Fabric2612To1211ApiAndYarnPass(
             MethodRenameRule("getWindow", "getHandle", setOf("com.mojang.blaze3d.platform.Window"), setOf(0)),
             MethodRenameRule("getGuiScaledWidth", "getScaledWidth", setOf("com.mojang.blaze3d.platform.Window"), setOf(0)),
             MethodRenameRule("getGuiScaledHeight", "getScaledHeight", setOf("com.mojang.blaze3d.platform.Window"), setOf(0)),
-            MethodRenameRule("drawString", "drawTextWithShadow", guiTypes),
+            MethodRenameRule("drawString", "drawTextWithShadow", guiTypes, setOf(5)),
+            MethodRenameRule("drawString", "drawText", guiTypes, setOf(6)),
             MethodRenameRule("blit", "drawTexture", guiTypes),
             MethodRenameRule("blitSprite", "drawGuiTexture", guiTypes),
             MethodRenameRule("pose", "getMatrices", guiTypes, setOf(0)),
@@ -291,22 +257,15 @@ internal class Fabric2612To1211ApiAndYarnPass(
     )
 
     private val alwaysUnsupported2612Types = setOf(
-        "net.minecraft.TracingExecutor",
         "net.minecraft.world.item.component.Consumable",
-        "net.minecraft.server.level.progress.LevelLoadListener",
         "java.lang.StableValue",
         "java.lang.ScopedValue",
         "java.lang.IO",
     )
 
-    private val guiTypes = setOf(
-        "net.minecraft.client.gui.GuiGraphicsExtractor",
-        "net.minecraft.client.gui.GuiGraphics",
-    )
-
-    private val matrixTypes = setOf(
-        "org.joml.Matrix3x2fStack",
-        "com.mojang.blaze3d.vertex.PoseStack",
+    private val conditionallyReversible2612Types = setOf(
+        "net.minecraft.TracingExecutor",
+        "net.minecraft.server.level.progress.LevelLoadListener",
     )
 
     override fun isApplicable(projectDir: Path): Boolean = Fabric2612To1211ProjectLayout.isFabricProject(projectDir)
@@ -319,22 +278,32 @@ internal class Fabric2612To1211ApiAndYarnPass(
     override fun analyze(projectDir: Path): PassResult = execute(projectDir, write = false)
     override fun apply(projectDir: Path): PassResult = execute(projectDir, write = true)
 
-    private fun isUnsupported2612Type(fqn: String): Boolean {
+    private fun isAlwaysUnsupported2612Type(fqn: String): Boolean {
         val clean = fqn.replace('$', '.')
         return clean in alwaysUnsupported2612Types || alwaysUnsupported2612Prefixes.any { clean.startsWith(it) }
     }
 
     private fun isDefaultWhiteTint(expr: Expression): Boolean {
         val s = expr.toString().trim().replace("_", "")
-        return s.equals("-1") || s.equals("0xFFFFFFFF", ignoreCase = true)
+        if (s == "-1" || s.equals("0xFFFFFFFF", ignoreCase = true)) return true
+        if (s == "CommonColors.WHITE" || s == "net.minecraft.util.CommonColors.WHITE") return true
+        // ARGB.white(1.0F) / ARGB.white(1f) / ARGB.white(1) is provably constant 0xFFFFFFFF
+        if (expr is MethodCallExpr && expr.nameAsString == "white" && expr.arguments.size == 1) {
+            val sc = expr.scope.map { it.toString() }.orElse("")
+            if (sc == "ARGB" || sc == "net.minecraft.util.ARGB") {
+                val arg = expr.getArgument(0).toString().trim().lowercase()
+                if (arg in setOf("1", "1f", "1.0f", "1.0", "1d", "1.0d")) return true
+            }
+        }
+        return false
     }
 
     private fun execute(projectDir: Path, write: Boolean): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
         val info = Fabric2612To1211ProjectLayout.inspect(root)
         val changes = mutableListOf<Change>()
-        val refusals = mutableListOf<RuleRefusal>()
-        val accepted = mutableListOf<String>()
+        val execution = RuleExecution()
+        val refusedFiles = mutableSetOf<Path>()
 
         val parserCfg = ParserConfiguration()
             .setCharacterEncoding(UTF_8)
@@ -348,14 +317,27 @@ internal class Fabric2612To1211ApiAndYarnPass(
             val result = parser.parse(file)
             if (!result.isSuccessful || result.result.isEmpty) {
                 val msg = result.problems.joinToString("; ") { it.message }
-                refusals.add(RuleRefusal("fabric.b2612.refuse-unsupported-2612-feature", file, 1, "Failed to parse Java AST: $msg"))
+                refusedFiles.add(file)
+                execution.match("fabric.b2612.refuse-unsupported-2612-feature", file, 1).refuse(
+                    "[NON_LOSSLESS_FEATURE] Failed to parse Java 21 AST (Java 22-25 syntax such as unnamed variable '_' is unsupported on Java 21): $msg"
+                )
                 continue
             }
             parsed[file] = result.result.get()
         }
 
+        val table = sdk.mappingTable
         val allTypes = Fabric2612To1211AstResolver.collectProjectTypes(parsed)
-        val rawMap = if (classTable.mojangToYarnClass.isNotEmpty()) classTable.mojangToYarnClass + curatedOfficialToYarn else curatedOfficialToYarn
+        val mergedHierarchy = buildMap<String, Set<String>> {
+            putAll(table.sourceHierarchy)
+            for ((k, v) in Fabric2612To1211AstResolver.OFFICIAL_HIERARCHY) {
+                put(k, (this[k].orEmpty() + v))
+            }
+        }
+        val mergedMethodRets = table.sourceMethodReturnTypes + Fabric2612To1211AstResolver.OFFICIAL_METHOD_RETURNS
+        val mergedFieldTypes = table.sourceFieldTypes + Fabric2612To1211AstResolver.OFFICIAL_FIELD_TYPES
+
+        val rawMap = if (table.mojToYarnClass.isNotEmpty()) table.mojToYarnClass + curatedOfficialToYarn else curatedOfficialToYarn
         val fullOfficialToYarn = buildMap<String, String> {
             for ((k, v) in rawMap) put(k.replace('$', '.'), v.replace('$', '.'))
         }
@@ -372,66 +354,238 @@ internal class Fabric2612To1211ApiAndYarnPass(
             addAll(official2612To1211.keys)
             addAll(official2612To1211.values)
             addAll(alwaysUnsupported2612Types)
+            addAll(conditionallyReversible2612Types)
+            addAll(table.sourceMinecraftClasses)
             add("net.minecraft.client.renderer.RenderPipelines")
             add("net.minecraft.world.item.component.TooltipDisplay")
             add("net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry")
             add("me.shedaniel.autoconfig.AutoConfig")
             add("me.shedaniel.autoconfig.AutoConfigClient")
-            addAll(Fabric2612To1211AstResolver.OFFICIAL_HIERARCHY.keys)
-            addAll(Fabric2612To1211AstResolver.OFFICIAL_METHOD_RETURNS.keys.map { it.first })
-            addAll(Fabric2612To1211AstResolver.OFFICIAL_FIELD_TYPES.keys.map { it.first })
+            addAll(mergedHierarchy.keys)
+            addAll(mergedMethodRets.keys.map { it.first })
+            addAll(mergedFieldTypes.keys.map { it.first })
         }
 
-        val descMap = linkedMapOf<String, String>()
-        descMap["Lnet/minecraft/resources/Identifier;"] = "Lnet/minecraft/util/Identifier;"
-        descMap["Lnet/minecraft/client/gui/GuiGraphicsExtractor;"] = "Lnet/minecraft/client/gui/DrawContext;"
-        descMap["Lorg/joml/Matrix3x2fStack;"] = "Lnet/minecraft/client/util/math/MatrixStack;"
+        val extraDescMap = linkedMapOf<String, String>()
+        extraDescMap["net.minecraft.resources.Identifier"] = "net.minecraft.util.Identifier"
+        extraDescMap["net.minecraft.client.gui.GuiGraphicsExtractor"] = "net.minecraft.client.gui.DrawContext"
+        extraDescMap["org.joml.Matrix3x2fStack"] = "net.minecraft.client.util.math.MatrixStack"
         for ((o, y) in curatedOfficialToYarn) {
-            val oDesc = "L${o.replace('.', '/')};"
-            val yDesc = "L${y.replace('.', '/')};"
-            if (oDesc != yDesc) descMap[oDesc] = yDesc
+            extraDescMap[o.replace('$', '.')] = y.replace('$', '.')
         }
-        val descRx = Regex(descMap.keys.sortedByDescending { it.length }.joinToString("|") { Regex.escape(it) })
 
         for ((file, cu) in parsed) {
             val r = Fabric2612To1211AstResolver(
                 cu = cu,
                 allTypes = allTypes,
-                knownMethodReturnTypes = Fabric2612To1211AstResolver.OFFICIAL_METHOD_RETURNS,
-                knownFieldTypes = Fabric2612To1211AstResolver.OFFICIAL_FIELD_TYPES,
-                hierarchyParents = Fabric2612To1211AstResolver.OFFICIAL_HIERARCHY,
+                knownMethodReturnTypes = mergedMethodRets,
+                knownFieldTypes = mergedFieldTypes,
+                hierarchyParents = mergedHierarchy,
                 symbolSolverActive = sourceSolver != null,
                 knownTypeFqns = knownTypes,
                 typeSolver = sourceSolver,
             )
             val hitRules = linkedSetOf<String>()
 
+            fun refuse(ruleId: String, line: Int, reason: String) {
+                refusedFiles.add(file)
+                execution.match(ruleId, file, line).refuse(reason)
+            }
+
+            // === PHASE A0: Reversible @Mixin(Util.class) TracingExecutor & @Mixin(IntegratedServer.class) <init> ===
+            val reversedTracingNodes = mutableSetOf<Node>()
+            val reversedLevelLoadNodes = mutableSetOf<Node>()
+            var reversedTracingInCu = false
+            var reversedLevelLoadInCu = false
+
+            for (td in cu.findAll(TypeDeclaration::class.java)) {
+                val mixinTargets = r.resolveMixinTargets(td)
+                if ("net.minecraft.util.Util" in mixinTargets) {
+                    val tracingFields = mapOf(
+                        "BACKGROUND_EXECUTOR" to "MAIN_WORKER_EXECUTOR",
+                        "IO_POOL" to "IO_WORKER_EXECUTOR",
+                    )
+                    // Fail closed if the mixin invokes any TracingExecutor-specific methods (.service(), .forName(), etc.)
+                    val hasTracingSpecificCalls = td.findAll(MethodCallExpr::class.java).any { mc ->
+                        mc.nameAsString in setOf("service", "forName", "named") &&
+                            mc.scope.map { sc ->
+                                val scFqn = r.resolveExprType(sc)?.replace('$', '.')
+                                scFqn == "net.minecraft.TracingExecutor" || (sc is NameExpr && sc.nameAsString in tracingFields)
+                            }.orElse(false)
+                    }
+                    val shadowedRenamedFields = mutableMapOf<String, String>()
+                    var utilMutated = false
+                    if (!hasTracingSpecificCalls) {
+                    for (fd in td.members.filterIsInstance<FieldDeclaration>()) {
+                        if (fd.annotations.none { it.nameAsString.substringAfterLast('.') == "Shadow" }) continue
+                        for (v in fd.variables) {
+                            val yarnField = tracingFields[v.nameAsString] ?: continue
+                            val tFqn = r.resolveTypeFqn(v.type)?.replace('$', '.')
+                            if (tFqn == "net.minecraft.TracingExecutor") {
+                                reversedTracingNodes.add(v.type)
+                                v.setType(ClassOrInterfaceType(null, "ExecutorService"))
+                                ensureImport(cu, "java.util.concurrent.ExecutorService")
+                                shadowedRenamedFields[v.nameAsString] = yarnField
+                                v.setName(yarnField)
+                                utilMutated = true
+                            }
+                        }
+                    }
+                    // Unwrap BACKGROUND_EXECUTOR / IO_POOL = new TracingExecutor(<rhs>)
+                    for (ae in td.findAll(AssignExpr::class.java).toList()) {
+                        val targetName = (ae.target as? NameExpr)?.nameAsString ?: continue
+                        val mappedTarget = shadowedRenamedFields[targetName] ?: continue
+                        val rhs = ae.value
+                        if (rhs is ObjectCreationExpr &&
+                            r.resolveTypeFqn(rhs.type)?.replace('$', '.') == "net.minecraft.TracingExecutor" &&
+                            rhs.arguments.size == 1
+                        ) {
+                            reversedTracingNodes.add(rhs.type)
+                            ae.setTarget(NameExpr(mappedTarget))
+                            ae.setValue(rhs.getArgument(0).clone())
+                            utilMutated = true
+                        }
+                    }
+                    // Rename remaining bare NameExpr references to renamed shadow fields inside mixin
+                    if (shadowedRenamedFields.isNotEmpty()) {
+                        for (ne in td.findAll(NameExpr::class.java)) {
+                            val mapped = shadowedRenamedFields[ne.nameAsString] ?: continue
+                            ne.setName(mapped)
+                            utilMutated = true
+                        }
+                    }
+                    // Rewrite @Shadow onThreadException -> uncaughtExceptionHandler
+                    var renamedOnThreadEx = false
+                    for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                        if (md.annotations.any { it.nameAsString.substringAfterLast('.') == "Shadow" } && md.nameAsString == "onThreadException") {
+                            md.setName("uncaughtExceptionHandler")
+                            renamedOnThreadEx = true
+                            utilMutated = true
+                        }
+                    }
+                    if (renamedOnThreadEx) {
+                        for (mc in td.findAll(MethodCallExpr::class.java)) {
+                            if (mc.scope.isEmpty && mc.nameAsString == "onThreadException") {
+                                mc.setName("uncaughtExceptionHandler")
+                                utilMutated = true
+                            }
+                        }
+                        for (mr in td.findAll(MethodReferenceExpr::class.java)) {
+                            if (mr.identifier == "onThreadException") {
+                                mr.setIdentifier("uncaughtExceptionHandler")
+                                utilMutated = true
+                            }
+                        }
+                    }
+                    // Rewrite @Inject(method = "backgroundExecutor"|"ioPool") CallbackInfoReturnable<TracingExecutor> -> ExecutorService
+                    for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                        val targetsTracingGetter = md.annotations.any { ann ->
+                            ann.nameAsString.substringAfterLast('.') == "Inject" &&
+                                ann.findAll(StringLiteralExpr::class.java).any {
+                                    it.value == "backgroundExecutor" || it.value == "ioPool" || it.value == "nonCriticalIoPool"
+                                }
+                        }
+                        if (!targetsTracingGetter) continue
+                        for (p in md.parameters) {
+                            val pt = p.type as? ClassOrInterfaceType ?: continue
+                            if (pt.nameAsString != "CallbackInfoReturnable") continue
+                            pt.typeArguments.ifPresent { args ->
+                                if (args.size == 1 && r.resolveTypeFqn(args[0])?.replace('$', '.') == "net.minecraft.TracingExecutor") {
+                                    reversedTracingNodes.add(args[0])
+                                    args[0] = ClassOrInterfaceType(null, "ExecutorService")
+                                    ensureImport(cu, "java.util.concurrent.ExecutorService")
+                                    utilMutated = true
+                                }
+                            }
+                        }
+                    }
+                    if (utilMutated) {
+                        reversedTracingInCu = true
+                        hitRules.add("fabric.b2612.util-tracing-executor")
+                    }
+                    }
+                }
+
+                if ("net.minecraft.client.server.IntegratedServer" in mixinTargets) {
+                    for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                        val isCtorInject = md.annotations.any { ann ->
+                            ann.nameAsString.substringAfterLast('.') == "Inject" &&
+                                ann.findAll(StringLiteralExpr::class.java).any { it.value == "<init>" }
+                        }
+                        if (!isCtorInject) continue
+                        val params = md.parameters
+                        if (params.size == 9 && params[8].typeAsString.substringAfterLast('.') == "CallbackInfo") {
+                            val p4 = r.resolveTypeFqn(params[4].type)?.replace('$', '.')
+                            val p5 = r.resolveTypeFqn(params[5].type)?.replace('$', '.')
+                            val p6 = r.resolveTypeFqn(params[6].type)?.replace('$', '.')
+                            val p7 = r.resolveTypeFqn(params[7].type)?.replace('$', '.')
+                            if (p4 == "net.minecraft.server.WorldStem" &&
+                                p5 == "java.util.Optional" &&
+                                p6 == "net.minecraft.server.Services" &&
+                                p7 == "net.minecraft.server.level.progress.LevelLoadListener"
+                            ) {
+                                val grName = params[5].nameAsString
+                                val llName = params[7].nameAsString
+                                val bodyNames = md.body.map { b -> b.findAll(NameExpr::class.java).map { it.nameAsString }.toSet() }.orElse(emptySet())
+                                if (grName in bodyNames || llName in bodyNames) {
+                                    refuse(
+                                        "fabric.b2612.refuse-unsupported-2612-feature",
+                                        md.begin.map { it.line }.orElse(1),
+                                        "[NON_LOSSLESS_FEATURE] @Mixin(IntegratedServer) <init> body references 26.1.2-only Optional<GameRules> ('$grName') or LevelLoadListener ('$llName'); no lossless Fabric 1.21.1 equivalent.",
+                                    )
+                                } else {
+                                    reversedLevelLoadNodes.add(params[7].type)
+                                    params[7].setType(ClassOrInterfaceType(null, "WorldGenerationProgressListenerFactory"))
+                                    params.removeAt(5)
+                                    ensureImport(cu, "net.minecraft.server.WorldGenerationProgressListenerFactory")
+                                    reversedLevelLoadInCu = true
+                                    hitRules.add("fabric.b2612.integrated-server-init")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // === PHASE A: Explicit refusals for unsupported 26.1.2-only & Java 25-only features ===
             for (imp in cu.imports) {
                 val fqn = imp.nameAsString
                 val line = imp.begin.map { it.line }.orElse(1)
-                if (isUnsupported2612Type(fqn) || (imp.isAsterisk && fqn == "net.minecraft.world.item.consume_effects")) {
-                    refusals.add(
-                        RuleRefusal(
-                            "fabric.b2612.refuse-unsupported-2612-feature",
-                            file,
-                            line,
-                            "26.1.2/Java 25 API '$fqn' has no provable lossless equivalent on Fabric 1.21.1 (Java 21).",
-                        )
+                if (isAlwaysUnsupported2612Type(fqn) || (imp.isAsterisk && fqn == "net.minecraft.world.item.consume_effects")) {
+                    refuse(
+                        "fabric.b2612.refuse-unsupported-2612-feature",
+                        line,
+                        "[NON_LOSSLESS_FEATURE] 26.1.2/Java 25 API '$fqn' has no provable lossless equivalent on Fabric 1.21.1 (Java 21).",
                     )
                 }
             }
             for (t in cu.findAll(ClassOrInterfaceType::class.java)) {
+                if (t in reversedTracingNodes || t in reversedLevelLoadNodes) continue
                 val fqn = r.resolveTypeFqn(t)?.replace('$', '.') ?: continue
-                if (isUnsupported2612Type(fqn)) {
+                if (isAlwaysUnsupported2612Type(fqn) || fqn in conditionallyReversible2612Types) {
                     val line = t.begin.map { it.line }.orElse(1)
-                    refusals.add(
-                        RuleRefusal(
-                            "fabric.b2612.refuse-unsupported-2612-feature",
-                            file,
-                            line,
-                            "26.1.2/Java 25 type '$fqn' has no provable lossless equivalent on Fabric 1.21.1 (Java 21).",
-                        )
+                    refuse(
+                        "fabric.b2612.refuse-unsupported-2612-feature",
+                        line,
+                        "[NON_LOSSLESS_FEATURE] 26.1.2/Java 25 type '$fqn' has no provable lossless equivalent on Fabric 1.21.1 (Java 21).",
+                    )
+                }
+            }
+            // Refuse bare TracingExecutor / LevelLoadListener imports when NOT reversed above
+            for (imp in cu.imports) {
+                if (imp.isStatic || imp.isAsterisk) continue
+                val fqn = imp.nameAsString
+                if (fqn == "net.minecraft.TracingExecutor" && !reversedTracingInCu) {
+                    refuse(
+                        "fabric.b2612.refuse-unsupported-2612-feature",
+                        imp.begin.map { it.line }.orElse(1),
+                        "[NON_LOSSLESS_FEATURE] 26.1.2 API 'net.minecraft.TracingExecutor' has no provable lossless equivalent on Fabric 1.21.1 outside reversible @Mixin(Util) executor wrapping.",
+                    )
+                } else if (fqn == "net.minecraft.server.level.progress.LevelLoadListener" && !reversedLevelLoadInCu) {
+                    refuse(
+                        "fabric.b2612.refuse-unsupported-2612-feature",
+                        imp.begin.map { it.line }.orElse(1),
+                        "[NON_LOSSLESS_FEATURE] 26.1.2 API 'net.minecraft.server.level.progress.LevelLoadListener' has no provable lossless equivalent on Fabric 1.21.1 outside unused @Mixin(IntegratedServer) <init> parameter.",
                     )
                 }
             }
@@ -453,20 +607,16 @@ internal class Fabric2612To1211ApiAndYarnPass(
                     reversibleTooltipCalls.add(mc)
                 }
             }
-            // Refuse any non-reversible TooltipDisplay usage
             for (fa in cu.findAll(FieldAccessExpr::class.java)) {
                 val scopeFqn = r.resolveStaticTypeExpr(fa.scope)?.replace('$', '.') ?: continue
                 if (scopeFqn != "net.minecraft.world.item.component.TooltipDisplay") continue
                 val parentMc = fa.parentNode.orElse(null) as? MethodCallExpr
                 val outerMc = parentMc?.parentNode?.orElse(null) as? MethodCallExpr
                 if (outerMc != null && outerMc in reversibleTooltipCalls) continue
-                refusals.add(
-                    RuleRefusal(
-                        "fabric.b2612.refuse-unsupported-2612-feature",
-                        file,
-                        fa.begin.map { it.line }.orElse(1),
-                        "Non-reversible TooltipDisplay.${fa.nameAsString} usage has no lossless Fabric 1.21.1 equivalent.",
-                    )
+                refuse(
+                    "fabric.b2612.refuse-unsupported-2612-feature",
+                    fa.begin.map { it.line }.orElse(1),
+                    "[NON_LOSSLESS_FEATURE] Non-reversible TooltipDisplay.${fa.nameAsString} usage has no lossless Fabric 1.21.1 equivalent.",
                 )
             }
             for (mc in reversibleTooltipCalls) {
@@ -491,7 +641,7 @@ internal class Fabric2612To1211ApiAndYarnPass(
                                 safePipelineArgs.add(args[0])
                                 mc.setArguments(NodeList<Expression>(
                                     args[1].clone(), args[2].clone(), args[3].clone(),
-                                    com.github.javaparser.ast.expr.IntegerLiteralExpr("0"),
+                                    IntegerLiteralExpr("0"),
                                     args[4].clone(), args[5].clone(),
                                     args[6].clone(), args[7].clone(), args[8].clone(), args[9].clone(),
                                 ))
@@ -501,19 +651,16 @@ internal class Fabric2612To1211ApiAndYarnPass(
                                     safePipelineArgs.add(args[0])
                                     mc.setArguments(NodeList<Expression>(
                                         args[1].clone(), args[2].clone(), args[3].clone(),
-                                        com.github.javaparser.ast.expr.IntegerLiteralExpr("0"),
+                                        IntegerLiteralExpr("0"),
                                         args[4].clone(), args[5].clone(),
                                         args[6].clone(), args[7].clone(), args[8].clone(), args[9].clone(),
                                     ))
                                     hitRules.add("fabric.b2612.gui-graphics-extractor-to-draw-context")
                                 } else {
-                                    refusals.add(
-                                        RuleRefusal(
-                                            "fabric.b2612.refuse-unsupported-2612-feature",
-                                            file,
-                                            mc.begin.map { it.line }.orElse(1),
-                                            "GuiGraphicsExtractor.blit with non-default tint argument '${args[10]}' cannot be losslessly reversed to 1.21.1 DrawContext.drawTexture without altering render state.",
-                                        )
+                                    refuse(
+                                        "fabric.b2612.refuse-unsupported-2612-feature",
+                                        mc.begin.map { it.line }.orElse(1),
+                                        "[NON_LOSSLESS_FEATURE] GuiGraphicsExtractor.blit with non-default tint argument '${args[10]}' cannot be losslessly reversed to 1.21.1 DrawContext.drawTexture without altering render state.",
                                     )
                                 }
                             }
@@ -535,43 +682,33 @@ internal class Fabric2612To1211ApiAndYarnPass(
                                 ))
                                 hitRules.add("fabric.b2612.gui-graphics-extractor-to-draw-context")
                             } else if (args.size == 7) {
-                                refusals.add(
-                                    RuleRefusal(
-                                        "fabric.b2612.refuse-unsupported-2612-feature",
-                                        file,
-                                        mc.begin.map { it.line }.orElse(1),
-                                        "GuiGraphicsExtractor.blitSprite with non-default tint argument '${args[6]}' cannot be losslessly reversed to 1.21.1.",
-                                    )
+                                refuse(
+                                    "fabric.b2612.refuse-unsupported-2612-feature",
+                                    mc.begin.map { it.line }.orElse(1),
+                                    "[NON_LOSSLESS_FEATURE] GuiGraphicsExtractor.blitSprite with non-default tint argument '${args[6]}' cannot be losslessly reversed to 1.21.1.",
                                 )
                             }
                         }
                     }
                 }
             }
-            // Refuse any remaining RenderPipelines references (custom/non-GUI_TEXTURED pipelines)
             for (fa in cu.findAll(FieldAccessExpr::class.java)) {
                 if (fa in safePipelineArgs) continue
                 val scopeFqn = r.resolveStaticTypeExpr(fa.scope)?.replace('$', '.') ?: continue
                 if (scopeFqn == "net.minecraft.client.renderer.RenderPipelines") {
-                    refusals.add(
-                        RuleRefusal(
-                            "fabric.b2612.refuse-unsupported-2612-feature",
-                            file,
-                            fa.begin.map { it.line }.orElse(1),
-                            "RenderPipelines.${fa.nameAsString} has no lossless Fabric 1.21.1 equivalent outside standard GUI_TEXTURED blit.",
-                        )
+                    refuse(
+                        "fabric.b2612.refuse-unsupported-2612-feature",
+                        fa.begin.map { it.line }.orElse(1),
+                        "[NON_LOSSLESS_FEATURE] RenderPipelines.${fa.nameAsString} has no lossless Fabric 1.21.1 equivalent outside standard GUI_TEXTURED blit.",
                     )
                 }
             }
             if (cu.findAll(MethodCallExpr::class.java).none { it.nameAsString == "blit" || it.nameAsString == "blitSprite" }) {
                 if (cu.imports.any { !it.isStatic && it.nameAsString == "net.minecraft.client.renderer.RenderPipelines" }) {
-                    refusals.add(
-                        RuleRefusal(
-                            "fabric.b2612.refuse-unsupported-2612-feature",
-                            file,
-                            1,
-                            "RenderPipelines import is used outside a reversible blit/blitSprite call.",
-                        )
+                    refuse(
+                        "fabric.b2612.refuse-unsupported-2612-feature",
+                        1,
+                        "[NON_LOSSLESS_FEATURE] RenderPipelines import is used outside a reversible blit/blitSprite call.",
                     )
                 }
             }
@@ -591,22 +728,26 @@ internal class Fabric2612To1211ApiAndYarnPass(
                         hitRules.add("fabric.b2612.matrix3x2f-to-matrix-stack")
                     }
                     "translate" -> if (mc.arguments.size == 2) {
-                        mc.addArgument(com.github.javaparser.ast.expr.DoubleLiteralExpr("0.0"))
+                        mc.addArgument(DoubleLiteralExpr("0.0"))
                         hitRules.add("fabric.b2612.matrix3x2f-to-matrix-stack")
                     }
                     "scale" -> if (mc.arguments.size == 2) {
-                        mc.addArgument(com.github.javaparser.ast.expr.DoubleLiteralExpr("1.0F"))
+                        mc.addArgument(DoubleLiteralExpr("1.0F"))
                         hitRules.add("fabric.b2612.matrix3x2f-to-matrix-stack")
                     }
                 }
             }
 
-            // 2. GuiGraphicsExtractor.text -> drawTextWithShadow
+            // 2. GuiGraphicsExtractor.text -> drawTextWithShadow (5 args) / drawText (6 args with boolean shadow)
             for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
                 val scopeFqn = mc.scope.map { r.resolveExprType(it) }.orElse(null) ?: continue
                 if (!r.isSubtypeOrEqual(scopeFqn, guiTypes)) continue
                 if (mc.nameAsString == "text") {
-                    mc.setName("drawTextWithShadow")
+                    if (mc.arguments.size == 6) {
+                        mc.setName("drawText")
+                    } else {
+                        mc.setName("drawTextWithShadow")
+                    }
                     hitRules.add("fabric.b2612.gui-graphics-extractor-to-draw-context")
                 }
             }
@@ -628,7 +769,7 @@ internal class Fabric2612To1211ApiAndYarnPass(
                 }
             }
 
-            // 4. GameRules.NATURAL_HEALTH_REGENERATION -> GameRules.NATURAL_REGENERATION
+            // 4. GameRules.NATURAL_HEALTH_REGENERATION -> GameRules.NATURAL_REGENERATION + unwrap ServerLevel guard
             for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
                 val scopeFqn = r.resolveStaticTypeExpr(fa.scope)?.replace('$', '.')
                 if (fa.nameAsString == "NATURAL_HEALTH_REGENERATION" &&
@@ -637,6 +778,22 @@ internal class Fabric2612To1211ApiAndYarnPass(
                     fa.setName("NATURAL_REGENERATION")
                     hitRules.add("fabric.b2612.game-rules")
                 }
+            }
+            for (ce in cu.findAll(ConditionalExpr::class.java).toList()) {
+                val cond = ce.condition as? InstanceOfExpr ?: continue
+                val condType = r.resolveTypeFqn(cond.type)?.replace('$', '.') ?: continue
+                if (condType != "net.minecraft.server.level.ServerLevel") continue
+                val thenCall = ce.thenExpr as? MethodCallExpr ?: continue
+                if (thenCall.nameAsString != "get" || thenCall.arguments.size != 1) continue
+                val grCall = thenCall.scope.orElse(null) as? MethodCallExpr ?: continue
+                if (grCall.nameAsString != "getGameRules" || grCall.arguments.isNotEmpty()) continue
+                if (ce.elseExpr.toString() != "true") continue
+                val levelExpr = cond.expression.clone()
+                val argExpr = thenCall.getArgument(0).clone()
+                val unwrapped = MethodCallExpr(MethodCallExpr(levelExpr, "getGameRules"), "getBoolean", NodeList<Expression>(argExpr))
+                val targetNode: Node = (ce.parentNode.orElse(null) as? EnclosedExpr) ?: ce
+                targetNode.replace(unwrapped)
+                hitRules.add("fabric.b2612.game-rules")
             }
 
             // 5. AutoConfigClient.getConfigScreen/getGuiRegistry -> AutoConfig.*
@@ -655,7 +812,7 @@ internal class Fabric2612To1211ApiAndYarnPass(
                 }
             }
 
-            // === PHASE C: Official 1.21.1 -> Yarn 1.21.1 member/field/override/mixin rewrites ===
+            // === PHASE C: Official 1.21.1 -> Yarn 1.21.1 member/field/override/mixin rewrites (Curated + Full SDK Join) ===
             for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
                 val scopeOpt = mc.scope
                 val ownerFqn = if (scopeOpt.isPresent) {
@@ -664,6 +821,8 @@ internal class Fabric2612To1211ApiAndYarnPass(
                     val td = mc.findAncestor(TypeDeclaration::class.java).orElse(null)
                     if (td != null) r.resolveMixinTargets(td).firstOrNull() ?: r.resolveTypeName(td.nameAsString) else null
                 } ?: continue
+
+                var handled = false
                 for (rule in officialToYarnMethods) {
                     if (mc.nameAsString != rule.officialName) continue
                     if (rule.arities.isNotEmpty() && mc.arguments.size !in rule.arities) continue
@@ -674,29 +833,85 @@ internal class Fabric2612To1211ApiAndYarnPass(
                     if (r.isSubtypeOrEqual(ownerFqn, rule.owners)) {
                         mc.setName(rule.yarnName)
                         hitRules.add("fabric.b2612.official-to-yarn-member")
+                        handled = true
                         break
+                    }
+                }
+                if (!handled && table.mojToYarnMethod.isNotEmpty()) {
+                    when (val res = table.lookupMethod(ownerFqn, mc.nameAsString, mc.arguments.size, Fabric2612To1211AstResolver.OFFICIAL_HIERARCHY)) {
+                        is Fabric2612To1211MappingTable.MemberLookup.Renamed -> {
+                            mc.setName(res.yarnName)
+                            hitRules.add("fabric.b2612.official-to-yarn-member")
+                        }
+                        is Fabric2612To1211MappingTable.MemberLookup.Ambiguous -> {
+                            refuse(
+                                "fabric.b2612.official-to-yarn-member",
+                                mc.begin.map { it.line }.orElse(1),
+                                "[AMBIGUOUS_TARGET] Ambiguous Official->Yarn overload for '${res.owner}.${res.member}' (arity ${mc.arguments.size}); refusing to guess.",
+                            )
+                        }
+                        else -> Unit
                     }
                 }
             }
 
             for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
                 val ownerFqn = r.resolveExprType(fa.scope) ?: continue
+                var handled = false
                 for (rule in officialToYarnFields) {
                     if (fa.nameAsString == rule.officialName && r.isSubtypeOrEqual(ownerFqn, rule.owners)) {
                         fa.setName(rule.yarnName)
                         hitRules.add("fabric.b2612.official-to-yarn-member")
+                        handled = true
                         break
+                    }
+                }
+                if (!handled && table.mojToYarnField.isNotEmpty()) {
+                    when (val res = table.lookupField(ownerFqn, fa.nameAsString, Fabric2612To1211AstResolver.OFFICIAL_HIERARCHY)) {
+                        is Fabric2612To1211MappingTable.MemberLookup.Renamed -> {
+                            fa.setName(res.yarnName)
+                            hitRules.add("fabric.b2612.official-to-yarn-member")
+                        }
+                        is Fabric2612To1211MappingTable.MemberLookup.Ambiguous -> {
+                            refuse(
+                                "fabric.b2612.official-to-yarn-member",
+                                fa.begin.map { it.line }.orElse(1),
+                                "[AMBIGUOUS_TARGET] Ambiguous Official->Yarn field mapping for '${res.owner}.${res.member}'; refusing to guess.",
+                            )
+                        }
+                        else -> Unit
                     }
                 }
             }
 
             for (md in cu.findAll(MethodDeclaration::class.java).toList()) {
                 val td = md.findAncestor(TypeDeclaration::class.java).orElse(null) ?: continue
+                var handled = false
                 for (rule in officialToYarnOverrides) {
                     if (md.nameAsString == rule.officialName && md.parameters.size == rule.arity && r.hasSuperType(td, rule.superTypes)) {
                         md.setName(rule.yarnName)
                         hitRules.add("fabric.b2612.official-to-yarn-member")
+                        handled = true
                         break
+                    }
+                }
+                if (!handled && table.mojToYarnMethod.isNotEmpty()) {
+                    val directSupers = directSuperTypes(td, r)
+                    if (directSupers.isNotEmpty()) {
+                        when (val res = table.lookupOverride(directSupers, md.nameAsString, md.parameters.size, Fabric2612To1211AstResolver.OFFICIAL_HIERARCHY)) {
+                            is Fabric2612To1211MappingTable.MemberLookup.Renamed -> {
+                                md.setName(res.yarnName)
+                                hitRules.add("fabric.b2612.official-to-yarn-member")
+                            }
+                            is Fabric2612To1211MappingTable.MemberLookup.Ambiguous -> {
+                                refuse(
+                                    "fabric.b2612.official-to-yarn-member",
+                                    md.begin.map { it.line }.orElse(1),
+                                    "[AMBIGUOUS_TARGET] Ambiguous Official->Yarn override mapping for '${res.owner}.${res.member}' (arity ${md.parameters.size}); refusing to guess.",
+                                )
+                            }
+                            else -> Unit
+                        }
                     }
                 }
             }
@@ -710,7 +925,20 @@ internal class Fabric2612To1211ApiAndYarnPass(
                     for (lit in ann.findAll(StringLiteralExpr::class.java)) {
                         var v = lit.value
                         val origV = v
-                        v = descRx.replace(v) { m -> descMap[m.value] ?: m.value }
+                        // 1. Exact descriptor lookup in SDK table BEFORE remapping descriptor types
+                        val parenIdx = v.indexOf('(')
+                        if (parenIdx > 0 && table.mojMethodExactDesc.isNotEmpty()) {
+                            val mName = v.substring(0, parenIdx)
+                            val mDesc = v.substring(parenIdx)
+                            for (tgt in mixinTargets) {
+                                val exactYarn = table.mojMethodExactDesc[Triple(tgt.replace('$', '.'), mName, mDesc)]
+                                if (exactYarn != null) {
+                                    v = exactYarn + mDesc
+                                    break
+                                }
+                            }
+                        }
+                        // 2. Curated 26.1.2-specific Mixin method renames
                         for ((targetFqn, oldName, newName) in mixinTargetMethodRenames) {
                             if (targetFqn in mixinTargets) {
                                 if (oldName.endsWith("(")) {
@@ -720,6 +948,24 @@ internal class Fabric2612To1211ApiAndYarnPass(
                                 }
                             }
                         }
+                        // 3. Bare method name lookup via SDK table if unambiguous across all arities for target class
+                        if (v == origV && parenIdx < 0 && !v.contains('/') && !v.contains(':') && !v.contains('<') && table.mojToYarnMethod.isNotEmpty()) {
+                            for (tgt in mixinTargets) {
+                                val tgtDot = tgt.replace('$', '.')
+                                val candidates = table.mojToYarnMethod.entries
+                                    .filter { it.key.first == tgtDot && it.key.second == v }
+                                    .map { it.value }
+                                    .toSet()
+                                val hasUnchanged = table.unchangedMethods.any { it.first == tgtDot && it.second == v }
+                                val hasAmbig = table.ambiguousMethods.any { it.first == tgtDot && it.second == v }
+                                if (candidates.size == 1 && !hasUnchanged && !hasAmbig) {
+                                    v = candidates.single()
+                                    break
+                                }
+                            }
+                        }
+                        // 4. Remap all Lnet/minecraft/...; descriptors via full SDK class table
+                        v = table.remapDescriptorString(v, extraDescMap)
                         if (v != origV) {
                             lit.setString(v)
                             hitRules.add("fabric.b2612.official-to-yarn-member")
@@ -757,6 +1003,34 @@ internal class Fabric2612To1211ApiAndYarnPass(
             for (imp in cu.imports.toList()) {
                 if (imp.isStatic) continue
                 val fqn = imp.nameAsString
+                if (!imp.isAsterisk && fqn == "net.minecraft.TracingExecutor" && reversedTracingInCu &&
+                    cu.findAll(ClassOrInterfaceType::class.java).none { r.resolveTypeFqn(it)?.replace('$', '.') == "net.minecraft.TracingExecutor" }
+                ) {
+                    imp.remove()
+                    continue
+                }
+                if (!imp.isAsterisk && fqn == "net.minecraft.server.level.progress.LevelLoadListener" && reversedLevelLoadInCu &&
+                    cu.findAll(ClassOrInterfaceType::class.java).none { r.resolveTypeFqn(it)?.replace('$', '.') == "net.minecraft.server.level.progress.LevelLoadListener" }
+                ) {
+                    imp.remove()
+                    continue
+                }
+                if (!imp.isAsterisk && fqn == "net.minecraft.world.level.gamerules.GameRules" && reversedLevelLoadInCu &&
+                    cu.findAll(ClassOrInterfaceType::class.java).none { it.nameAsString == "GameRules" } &&
+                    cu.findAll(NameExpr::class.java).none { it.nameAsString == "GameRules" }
+                ) {
+                    imp.remove()
+                    continue
+                }
+                if (!imp.isAsterisk && (fqn == "net.minecraft.util.ARGB" || fqn == "net.minecraft.util.CommonColors")) {
+                    val simple = fqn.substringAfterLast('.')
+                    if (cu.findAll(NameExpr::class.java).none { it.nameAsString == simple } &&
+                        cu.findAll(ClassOrInterfaceType::class.java).none { it.nameAsString == simple }
+                    ) {
+                        imp.remove()
+                        continue
+                    }
+                }
                 if (!imp.isAsterisk && fqn == "net.minecraft.client.renderer.RenderPipelines") {
                     if (cu.findAll(FieldAccessExpr::class.java).none {
                             it !in safePipelineArgs && r.resolveStaticTypeExpr(it.scope)?.replace('$', '.') == "net.minecraft.client.renderer.RenderPipelines"
@@ -817,14 +1091,24 @@ internal class Fabric2612To1211ApiAndYarnPass(
             if (hitRules.isNotEmpty()) {
                 for (ruleId in hitRules) {
                     changes.add(Change(file, 1, "Backport 26.1.2 -> 1.21.1 Yarn rule $ruleId", file.fileName.toString(), ruleId, Confidence.HIGH, ruleId))
-                    accepted.add(ruleId)
+                    execution.match(ruleId, file, 1).accept()
                 }
-                if (write && refusals.none { it.file == file }) {
+                if (write && file !in refusedFiles) {
                     file.writeText(cu.toString())
                 }
             }
         }
-        return PassResult(name, changes, refusals = refusals, acceptedMatches = accepted, registeredRuleIds = registeredRuleIds)
+        return execution.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+    }
+
+    private fun directSuperTypes(td: TypeDeclaration<*>, r: Fabric2612To1211AstResolver): List<String> {
+        val supers = when (td) {
+            is com.github.javaparser.ast.body.ClassOrInterfaceDeclaration -> td.extendedTypes + td.implementedTypes
+            is com.github.javaparser.ast.body.RecordDeclaration -> td.implementedTypes.toList()
+            is com.github.javaparser.ast.body.EnumDeclaration -> td.implementedTypes.toList()
+            else -> emptyList()
+        }
+        return supers.mapNotNull { r.resolveTypeFqn(it)?.replace('$', '.') }
     }
 
     private fun isGuiTexturedPipelineArg(expr: Expression, r: Fabric2612To1211AstResolver): Boolean {

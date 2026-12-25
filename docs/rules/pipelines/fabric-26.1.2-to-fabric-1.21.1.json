@@ -7,6 +7,7 @@
   "directionSpecific": [
     "Fabric2612To1211ProjectLayout.kt",
     "Fabric2612To1211AstResolver.kt",
+    "Fabric2612To1211MappingTable.kt",
     "Fabric2612To1211SdkContext.kt",
     "Fabric2612To1211GradleBuildPass.kt",
     "Fabric2612To1211ApiAndYarnPass.kt",

@@ -9,7 +9,7 @@ import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.ReportNote
-import com.modporter.core.pipeline.RuleRefusal
+import com.modporter.core.pipeline.RuleExecution
 import com.modporter.routes.MigrationContext
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Path
@@ -22,6 +22,7 @@ internal class Fabric2612To1211ValidationPass(
 
     override val registeredRuleIds = setOf(
         "fabric.b2612.validate-no-2612-only-apis",
+        "fabric.b2612.validate-target-sdk-types",
     )
 
     private val forbiddenImports = setOf(
@@ -51,8 +52,7 @@ internal class Fabric2612To1211ValidationPass(
     private fun execute(projectDir: Path): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
         val info = Fabric2612To1211ProjectLayout.inspect(root)
-        val refusals = mutableListOf<RuleRefusal>()
-        val accepted = mutableListOf<String>()
+        val execution = RuleExecution()
         val parser = JavaParser(
             ParserConfiguration()
                 .setCharacterEncoding(UTF_8)
@@ -63,14 +63,18 @@ internal class Fabric2612To1211ValidationPass(
         for (file in info.allJavaFiles) {
             val result = parser.parse(file)
             if (!result.isSuccessful || result.result.isEmpty) {
-                refusals.add(RuleRefusal("fabric.b2612.validate-no-2612-only-apis", file, 1, "Failed to parse Java AST during validation."))
+                execution.match("fabric.b2612.validate-no-2612-only-apis", file, 1).refuse(
+                    "[NON_LOSSLESS_FEATURE] Failed to parse Java 21 AST during validation."
+                )
                 continue
             }
             parsed[file] = result.result.get()
         }
         val allTypes = Fabric2612To1211AstResolver.collectProjectTypes(parsed)
         val knownValidationTypes = forbiddenImports + setOf("net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry")
+        val targetClasses = sdk.mappingTable.targetClasses
 
+        var hadFailure = false
         for ((file, cu) in parsed) {
             val resolver = Fabric2612To1211AstResolver(
                 cu = cu,
@@ -82,39 +86,64 @@ internal class Fabric2612To1211ValidationPass(
                 knownTypeFqns = knownValidationTypes,
             )
             for (imp in cu.imports) {
-                if (!imp.isStatic && !imp.isAsterisk && imp.nameAsString in forbiddenImports) {
-                    val line = imp.begin.map { it.line }.orElse(1)
-                    refusals.add(RuleRefusal("fabric.b2612.validate-no-2612-only-apis", file, line, "26.1.2-only import remains after backport: ${imp.nameAsString}"))
+                if (imp.isStatic || imp.isAsterisk) continue
+                val fqn = imp.nameAsString
+                val line = imp.begin.map { it.line }.orElse(1)
+                if (fqn in forbiddenImports) {
+                    hadFailure = true
+                    execution.match("fabric.b2612.validate-no-2612-only-apis", file, line).refuse(
+                        "[NON_LOSSLESS_FEATURE] 26.1.2-only import remains after backport: $fqn"
+                    )
+                } else if (targetClasses.isNotEmpty() &&
+                    (fqn.startsWith("net.minecraft.") || fqn.startsWith("com.mojang.blaze3d.")) &&
+                    fqn !in targetClasses
+                ) {
+                    hadFailure = true
+                    execution.match("fabric.b2612.validate-target-sdk-types", file, line).refuse(
+                        "[MISSING_TARGET_SDK] Mapped Minecraft/Blaze3D type '$fqn' does not exist in target Fabric 1.21.1 Yarn SDK."
+                    )
                 }
             }
             for (t in cu.findAll(ClassOrInterfaceType::class.java)) {
                 if (t.scope.isEmpty) continue
                 val fqn = resolver.resolveTypeFqn(t)?.replace('$', '.') ?: continue
                 if (fqn in forbiddenImports) {
+                    hadFailure = true
                     val line = t.begin.map { it.line }.orElse(1)
-                    refusals.add(RuleRefusal("fabric.b2612.validate-no-2612-only-apis", file, line, "26.1.2-only qualified type reference remains after backport: $fqn"))
+                    execution.match("fabric.b2612.validate-no-2612-only-apis", file, line).refuse(
+                        "[NON_LOSSLESS_FEATURE] 26.1.2-only qualified type reference remains after backport: $fqn"
+                    )
                 }
             }
             for (fa in cu.findAll(FieldAccessExpr::class.java)) {
                 val fqn = resolver.resolveStaticTypeExpr(fa)?.replace('$', '.') ?: continue
                 if (fqn in forbiddenImports) {
+                    hadFailure = true
                     val line = fa.begin.map { it.line }.orElse(1)
-                    refusals.add(RuleRefusal("fabric.b2612.validate-no-2612-only-apis", file, line, "26.1.2-only qualified static reference remains after backport: $fqn"))
+                    execution.match("fabric.b2612.validate-no-2612-only-apis", file, line).refuse(
+                        "[NON_LOSSLESS_FEATURE] 26.1.2-only qualified static reference remains after backport: $fqn"
+                    )
                 }
             }
             for (mc in cu.findAll(MethodCallExpr::class.java)) {
                 if (mc.nameAsString != "clientboundPlay" && mc.nameAsString != "serverboundPlay") continue
                 val scopeFqn = mc.scope.map { resolver.resolveStaticTypeExpr(it)?.replace('$', '.') }.orElse(null)
                 if (scopeFqn == "net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry") {
+                    hadFailure = true
                     val line = mc.begin.map { it.line }.orElse(1)
-                    refusals.add(RuleRefusal("fabric.b2612.validate-no-2612-only-apis", file, line, "26.1.2-only Fabric API PayloadTypeRegistry.${mc.nameAsString}() call remains."))
+                    execution.match("fabric.b2612.validate-no-2612-only-apis", file, line).refuse(
+                        "[NON_LOSSLESS_FEATURE] 26.1.2-only Fabric API PayloadTypeRegistry.${mc.nameAsString}() call remains."
+                    )
                 }
             }
         }
-        val notes = if (refusals.isEmpty()) {
-            accepted.add("fabric.b2612.validate-no-2612-only-apis")
-            listOf(ReportNote("Validation", "Verified zero 26.1.2-only imports, qualified refs, or removed Fabric API calls across ${info.allJavaFiles.size} Java files."))
+        val notes = if (!hadFailure && parsed.size == info.allJavaFiles.size) {
+            execution.match("fabric.b2612.validate-no-2612-only-apis", root, 1).accept()
+            if (targetClasses.isNotEmpty()) {
+                execution.match("fabric.b2612.validate-target-sdk-types", root, 1).accept()
+            }
+            listOf(ReportNote("Validation", "Verified zero 26.1.2-only imports, qualified refs, or missing target 1.21.1 SDK types across ${info.allJavaFiles.size} Java files."))
         } else emptyList()
-        return PassResult(name, emptyList(), notes = notes, refusals = refusals, acceptedMatches = accepted, registeredRuleIds = registeredRuleIds)
+        return execution.recordIn(PassResult(name, emptyList(), notes = notes, registeredRuleIds = registeredRuleIds))
     }
 }

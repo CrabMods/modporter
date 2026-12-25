@@ -15,6 +15,8 @@ import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
 
 internal object Fabric2612To1211ProjectLayout {
+    enum class SourceMappingMode { UNOBFUSCATED, NON_UNOBFUSCATED_CUSTOM_MAPPINGS }
+
     data class MixinDeclaration(
         val configName: String,
         val environment: String,
@@ -34,7 +36,10 @@ internal object Fabric2612To1211ProjectLayout {
         val modId: String?,
         val mixinDeclarations: List<MixinDeclaration>,
         val properties: Map<String, String>,
+        val buildGradlePath: Path?,
         val buildGradleText: String?,
+        val isKotlinDsl: Boolean,
+        val sourceMappingMode: SourceMappingMode,
     ) {
         val primaryJavaRoot: Path get() = javaRoots.firstOrNull() ?: root.resolve("src/main/java")
         val primaryResourceRoot: Path get() = resourceRoots.firstOrNull() ?: root.resolve("src/main/resources")
@@ -67,11 +72,20 @@ internal object Fabric2612To1211ProjectLayout {
 
     fun inspect(projectDir: Path): ProjectInfo {
         val root = projectDir.toAbsolutePath().normalize()
-        val buildFile = root.resolve("build.gradle")
-        val buildText = if (buildFile.isRegularFile()) buildFile.readText() else null
+        val groovyBuild = root.resolve("build.gradle")
+        val kotlinBuild = root.resolve("build.gradle.kts")
+        val buildFile = when {
+            groovyBuild.isRegularFile() -> groovyBuild
+            kotlinBuild.isRegularFile() -> kotlinBuild
+            else -> null
+        }
+        val isKotlinDsl = buildFile != null && buildFile.fileName.toString().endsWith(".kts")
+        val buildText = buildFile?.readText()
 
         val javaRels = linkedSetOf("src/main/java")
         val resRels = linkedSetOf("src/main/resources")
+        if (root.resolve("src/client/java").isDirectory()) javaRels.add("src/client/java")
+        if (root.resolve("src/client/resources").isDirectory()) resRels.add("src/client/resources")
         if (buildText != null) {
             for (m in SRC_DIR_PLUS_EQ.findAll(buildText)) {
                 val target = if (m.groupValues[1] == "java") javaRels else resRels
@@ -85,6 +99,15 @@ internal object Fabric2612To1211ProjectLayout {
             .ifEmpty { listOf(root.resolve("src/main/java")) }
         val resRoots = resRels.map { root.resolve(it) }.filter { it.isDirectory() }
             .ifEmpty { listOf(root.resolve("src/main/resources")) }
+
+        // Detect non-unobfuscated custom mappings on 26.1.2 inputs (e.g. fabric-loom-remap + modern-yarn)
+        val hasRemapPlugin = buildText != null && Regex("""net\.fabricmc\.fabric-loom-remap""").containsMatchIn(buildText)
+        val hasMappingsDecl = buildText != null && Regex("""(?m)^\s*mappings(?:\s+|\s*\()""").containsMatchIn(buildText)
+        val sourceMappingMode = if (hasRemapPlugin || hasMappingsDecl) {
+            SourceMappingMode.NON_UNOBFUSCATED_CUSTOM_MAPPINGS
+        } else {
+            SourceMappingMode.UNOBFUSCATED
+        }
 
         val fmj = resRoots.map { it.resolve("fabric.mod.json") }.firstOrNull { it.isRegularFile() }
         var modId: String? = null
@@ -120,7 +143,7 @@ internal object Fabric2612To1211ProjectLayout {
                 }
             }
         }
-        return ProjectInfo(root, javaRoots, resRoots, fmj, modId, mixins, parseProperties(root), buildText)
+        return ProjectInfo(root, javaRoots, resRoots, fmj, modId, mixins, parseProperties(root), buildFile, buildText, isKotlinDsl, sourceMappingMode)
     }
 
     fun isFabricProject(projectDir: Path): Boolean {

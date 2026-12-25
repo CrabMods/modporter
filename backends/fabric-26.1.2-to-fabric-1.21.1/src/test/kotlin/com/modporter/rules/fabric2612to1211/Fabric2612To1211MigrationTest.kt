@@ -381,4 +381,193 @@ class Fabric2612To1211MigrationTest {
         val vRes = Fabric2612To1211ValidationPass(ctx).apply(proj)
         assertTrue(vRes.refusals.size >= 2, "Expected refusals for leftover Identifier and clientboundPlay: ${vRes.refusals}")
     }
+
+    @Test
+    fun `reverses proven Util TracingExecutor and unused IntegratedServer init mixins while refusing non-lossless uses`() {
+        val ctx = Fabric2612To1211SdkContext(null)
+
+        // Positive case: reversible @Mixin(Util.class) and unused @Mixin(IntegratedServer.class) <init>
+        val okProj = tempDir.resolve("reversible-mixins")
+        writeProject(
+            okProj,
+            mapOf(
+                "com/synth/demo/mixin/UtilMixin.java" to """
+                    package com.synth.demo.mixin;
+                    import java.util.concurrent.ExecutorService;
+                    import net.minecraft.TracingExecutor;
+                    import net.minecraft.util.Mth;
+                    import net.minecraft.util.Util;
+                    import org.spongepowered.asm.mixin.Final;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.Mutable;
+                    import org.spongepowered.asm.mixin.Shadow;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+                    @Mixin(Util.class)
+                    public abstract class UtilMixin {
+                        @Shadow @Final @Mutable private static TracingExecutor BACKGROUND_EXECUTOR;
+                        @Shadow @Final @Mutable private static TracingExecutor IO_POOL;
+                        @Shadow private static void onThreadException(Thread t, Throwable ex) {}
+                        @Inject(method = "backgroundExecutor", at = @At("HEAD"))
+                        private static void onBg(CallbackInfoReturnable<TracingExecutor> ci) {
+                            BACKGROUND_EXECUTOR = new TracingExecutor(makePool());
+                        }
+                        @Inject(method = "ioPool", at = @At("HEAD"))
+                        private static void onIo(CallbackInfoReturnable<TracingExecutor> ci) {
+                            IO_POOL = new TracingExecutor(makePool());
+                        }
+                        private static ExecutorService makePool() {
+                            int x = Mth.clamp(2, 1, 4);
+                            Runnable r = () -> onThreadException(null, null);
+                            return null;
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/mixin/IntegratedServerMixin.java" to """
+                    package com.synth.demo.mixin;
+                    import java.util.Optional;
+                    import net.minecraft.client.Minecraft;
+                    import net.minecraft.client.server.IntegratedServer;
+                    import net.minecraft.server.Services;
+                    import net.minecraft.server.WorldStem;
+                    import net.minecraft.server.level.progress.LevelLoadListener;
+                    import net.minecraft.server.packs.repository.PackRepository;
+                    import net.minecraft.world.level.gamerules.GameRules;
+                    import net.minecraft.world.level.storage.LevelStorageSource;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(IntegratedServer.class)
+                    public class IntegratedServerMixin {
+                        @Inject(method = "<init>", at = @At("RETURN"))
+                        public void onInit(Thread t, Minecraft c, LevelStorageSource.LevelStorageAccess s, PackRepository p, WorldStem w, Optional<GameRules> gr, Services svc, LevelLoadListener ll, CallbackInfo ci) {
+                            t.setPriority(5);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val aRes = Fabric2612To1211ApiAndYarnPass(ctx).apply(okProj)
+        assertEquals(0, aRes.errorCount, "Expected clean backport for reversible mixins: ${aRes.refusals}")
+        val vRes = Fabric2612To1211ValidationPass(ctx).apply(okProj)
+        assertEquals(0, vRes.errorCount, "Expected clean validation for reversible mixins: ${vRes.refusals}")
+
+        val utilOut = okProj.resolve("src/main/java/com/synth/demo/mixin/UtilMixin.java").readText()
+        assertFalse(utilOut.contains("TracingExecutor"), utilOut)
+        assertTrue(utilOut.contains("MAIN_WORKER_EXECUTOR = makePool();"), utilOut)
+        assertTrue(utilOut.contains("IO_WORKER_EXECUTOR = makePool();"), utilOut)
+        assertTrue(utilOut.contains("method = \"getMainWorkerExecutor\""), utilOut)
+        assertTrue(utilOut.contains("method = \"getIoWorkerExecutor\""), utilOut)
+        assertTrue(utilOut.contains("CallbackInfoReturnable<ExecutorService>"), utilOut)
+        assertTrue(utilOut.contains("uncaughtExceptionHandler("), utilOut)
+        assertTrue(utilOut.contains("MathHelper.clamp("), utilOut)
+
+        val isOut = okProj.resolve("src/main/java/com/synth/demo/mixin/IntegratedServerMixin.java").readText()
+        assertFalse(isOut.contains("LevelLoadListener"), isOut)
+        assertFalse(isOut.contains("GameRules"), isOut)
+        assertTrue(isOut.contains("WorldGenerationProgressListenerFactory ll"), isOut)
+        assertTrue(isOut.contains("SaveLoader w, ApiServices svc"), isOut)
+
+        // Negative case: IntegratedServer.<init> mixin actually uses LevelLoadListener in body -> MUST REFUSE
+        val badIsProj = tempDir.resolve("bad-integrated-server")
+        writeProject(
+            badIsProj,
+            mapOf(
+                "com/synth/demo/mixin/BadIntegratedServerMixin.java" to """
+                    package com.synth.demo.mixin;
+                    import java.util.Optional;
+                    import net.minecraft.client.Minecraft;
+                    import net.minecraft.client.server.IntegratedServer;
+                    import net.minecraft.server.Services;
+                    import net.minecraft.server.WorldStem;
+                    import net.minecraft.server.level.progress.LevelLoadListener;
+                    import net.minecraft.server.packs.repository.PackRepository;
+                    import net.minecraft.world.level.gamerules.GameRules;
+                    import net.minecraft.world.level.storage.LevelStorageSource;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(IntegratedServer.class)
+                    public class BadIntegratedServerMixin {
+                        @Inject(method = "<init>", at = @At("RETURN"))
+                        public void onInit(Thread t, Minecraft c, LevelStorageSource.LevelStorageAccess s, PackRepository p, WorldStem w, Optional<GameRules> gr, Services svc, LevelLoadListener ll, CallbackInfo ci) {
+                            System.out.println(ll);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        assertTrue(
+            Fabric2612To1211ApiAndYarnPass(ctx).apply(badIsProj).refusals
+                .any { it.ruleId == "fabric.b2612.refuse-unsupported-2612-feature" && it.reason.contains("NON_LOSSLESS_FEATURE") }
+        )
+    }
+
+    @Test
+    fun `handles split client sourcesets fabricApi module 6-arg text ARGB white and refuses custom-mapped 26_1_2`() {
+        val ctx = Fabric2612To1211SdkContext(null)
+
+        val splitProj = tempDir.resolve("split-client")
+        writeProject(splitProj, emptyMap())
+        splitProj.resolve("gradle.properties").writeText(
+            "minecraft_version=26.1.2\nloader_version=0.19.5\nloom_version=1.17.21\nfabric_api_version=0.155.5+26.1.2\n"
+        )
+        splitProj.resolve("build.gradle").writeText(
+            """
+            plugins {
+                id 'net.fabricmc.fabric-loom' version "${'$'}{loom_version}"
+            }
+            dependencies {
+                minecraft "com.mojang:minecraft:${'$'}{project.minecraft_version}"
+                implementation "net.fabricmc:fabric-loader:${'$'}{project.loader_version}"
+                implementation fabricApi.module("fabric-resource-loader-v0", project.fabric_api_version)
+            }
+            """.trimIndent() + "\n"
+        )
+        val clientJava = splitProj.resolve("src/client/java/com/synth/demo/ClientHud.java")
+        Files.createDirectories(clientJava.parent)
+        clientJava.writeText(
+            """
+            package com.synth.demo;
+            import net.minecraft.client.gui.GuiGraphicsExtractor;
+            import net.minecraft.client.renderer.RenderPipelines;
+            import net.minecraft.resources.Identifier;
+            import net.minecraft.util.ARGB;
+            public class ClientHud {
+                public void draw(GuiGraphicsExtractor g, Identifier id) {
+                    g.text(null, "hi", 1, 2, 0xFFFFFF, false);
+                    g.blit(RenderPipelines.GUI_TEXTURED, id, 0, 0, 0.0f, 0.0f, 9, 9, 256, 256, ARGB.white(1.0F));
+                }
+            }
+            """.trimIndent()
+        )
+        assertEquals(0, Fabric2612To1211GradleBuildPass(ctx).apply(splitProj).errorCount)
+        assertEquals(0, Fabric2612To1211ApiAndYarnPass(ctx).apply(splitProj).errorCount)
+        val build = splitProj.resolve("build.gradle").readText()
+        assertTrue(build.contains("modImplementation fabricApi.module("), build)
+        assertTrue(build.contains("useLegacyMixinAp.set(true)"), build)
+        val hud = clientJava.readText()
+        assertTrue(hud.contains("g.drawText(null, \"hi\", 1, 2, 0xFFFFFF, false);"), hud)
+        assertTrue(hud.contains("g.drawTexture(id, 0, 0, 0, 0.0f, 0.0f, 9, 9, 256, 256);"), hud)
+
+        // Custom-mapped 26.1.2 (e.g. modern-yarn) MUST be refused fail-closed
+        val customMapProj = tempDir.resolve("custom-mapped-2612")
+        writeProject(customMapProj, emptyMap())
+        customMapProj.resolve("build.gradle").writeText(
+            """
+            plugins {
+                id 'net.fabricmc.fabric-loom-remap' version '1.15-SNAPSHOT'
+            }
+            dependencies {
+                minecraft "com.mojang:minecraft:26.1.2"
+                mappings "org.relativitymc:modern-yarn:26.1.2+build.1:v2"
+            }
+            """.trimIndent() + "\n"
+        )
+        val customRes = Fabric2612To1211GradleBuildPass(ctx).apply(customMapProj)
+        assertTrue(customRes.refusals.any { it.reason.contains("UNSUPPORTED_LOADER_API") }, "${customRes.refusals}")
+    }
 }

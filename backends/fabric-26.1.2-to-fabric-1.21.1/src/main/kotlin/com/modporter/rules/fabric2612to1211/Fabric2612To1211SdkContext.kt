@@ -25,6 +25,10 @@ import kotlin.io.path.isRegularFile
 internal class Fabric2612To1211SdkContext(val sdkPair: SdkPair? = null) {
     data class ModInfo(val id: String, val version: String, val jar: Path)
 
+    val mappingTable: Fabric2612To1211MappingTable by lazy {
+        Fabric2612To1211MappingTable.load(sdkPair)
+    }
+
     val targetModsById: Map<String, ModInfo> by lazy {
         val pair = sdkPair ?: return@lazy emptyMap()
         val map = linkedMapOf<String, ModInfo>()
