@@ -292,6 +292,13 @@ internal class Forge1192ToForge1182GradleBuildPass(
         text = text.replace(Regex("""(?m)^[ \t]*id\s*\(?\s*['"]org\.parchmentmc\.librarian\.forgegradle['"]\s*\)?\s+version\s+['"][^'"]+['"][ \t]*\r?\n?"""), "")
         text = text.replace(Regex("""(?m)^[ \t]*apply\s+plugin\s*:\s*['"]org\.parchmentmc\.librarian\.forgegradle['"][ \t]*\r?\n?"""), "")
         text = text.replace(Regex("""(?m)^[ \t]*classpath\s+['"]org\.parchmentmc:librarian:[^'"]+['"][ \t]*\r?\n?"""), "")
+        text = text.replace(Regex("""(?m)^[ \t]*jcenter\(\)[ \t]*\r?\n?"""), "")
+        text = text.replace(
+            Regex("""(?m)^([ \t]*)classifier(?:\s*=\s*|\s+)(['"][^'"\r\n]*['"])[ \t]*(?=\r?$)"""),
+            "${'$'}1archiveClassifier.set(${'$'}2)",
+        )
+        text = text.replace(Regex("""\bsetClassifier\("""), "archiveClassifier.set(")
+        text = text.replace(Regex("""(?m)^([ \t]*)archivesBaseName\s*=\s*([^\r\n]+)$"""), "${'$'}1base.archivesName = ${'$'}2")
         text = text.replace(
             Regex("""url(?:\s*=\s*|\s+)['"]https?://(?:files\.minecraftforge\.net/maven|maven\.minecraftforge\.net)/?['"]"""),
             "url = 'https://maven.minecraftforge.net/'",
@@ -309,6 +316,87 @@ internal class Forge1192ToForge1182GradleBuildPass(
                 Regex("""(?m)^[ \t]*classpath\s+['"]net\.minecraftforge\.gradle:ForgeGradle:[^'"]+['"][ \t]*\r?\n?"""),
                 "",
             )
+        }
+        text = adaptConfigTimeResourceCopyTasks(text)
+        return text
+    }
+
+    private fun adaptConfigTimeResourceCopyTasks(source: String): String {
+        val nl = if ("\r\n" in source) "\r\n" else "\n"
+        var text = source
+        val headerRegex = Regex("""(?m)^[ \t]*task\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{""")
+        val adaptedTasks = mutableListOf<String>()
+        var searchFrom = 0
+        while (searchFrom < text.length) {
+            val m = headerRegex.find(text, searchFrom) ?: break
+            val startIdx = m.range.first
+            val openBrace = m.range.last
+            var depth = 0
+            var pos = openBrace
+            var inSingle = false
+            var inDouble = false
+            var inLineComment = false
+            var inBlockComment = false
+            while (pos < text.length) {
+                val c = text[pos]
+                val next = text.getOrNull(pos + 1)
+                when {
+                    inLineComment -> if (c == '\n') inLineComment = false
+                    inBlockComment -> if (c == '*' && next == '/') { inBlockComment = false; pos++ }
+                    inSingle -> if (c == '\\') pos++ else if (c == '\'') inSingle = false
+                    inDouble -> if (c == '\\') pos++ else if (c == '"') inDouble = false
+                    c == '/' && next == '/' -> { inLineComment = true; pos++ }
+                    c == '/' && next == '*' -> { inBlockComment = true; pos++ }
+                    c == '\'' -> inSingle = true
+                    c == '"' -> inDouble = true
+                    c == '{' -> depth++
+                    c == '}' -> {
+                        depth--
+                        if (depth == 0) {
+                            pos++
+                            break
+                        }
+                    }
+                }
+                pos++
+            }
+            if (depth != 0) break
+            val closeBrace = pos - 1
+            val taskName = m.groupValues[1]
+            val body = text.substring(openBrace + 1, closeBrace)
+            val isConfigCopy = Regex("""\bcopy\s*\{""").containsMatchIn(body) &&
+                "processResources.destinationDir" in body &&
+                !Regex("""\bdo(?:Last|First)\b""").containsMatchIn(body)
+            if (!isConfigCopy) {
+                searchFrom = closeBrace + 1
+                continue
+            }
+            val cleanedBody = body
+                .replace(Regex("""(?m)^[ \t]*outputs\.upToDateWhen\s*\{\s*false\s*\}[ \t]*\r?\n?"""), "")
+                .trim('\r', '\n')
+            val indent = text.substring(startIdx, openBrace).takeWhile { it == ' ' || it == '\t' }
+            val header = text.substring(startIdx, openBrace + 1)
+            val replacement = buildString {
+                append(header).append(nl)
+                append(indent).append("    outputs.upToDateWhen { false }").append(nl)
+                append(indent).append("    mustRunAfter processResources").append(nl)
+                append(indent).append("    doLast {").append(nl)
+                if (cleanedBody.isNotEmpty()) {
+                    for (line in cleanedBody.lines()) {
+                        append(if (line.isBlank()) "" else "    $line").append(nl)
+                    }
+                }
+                append(indent).append("    }").append(nl)
+                append(indent).append("}")
+            }
+            text = text.substring(0, startIdx) + replacement + text.substring(closeBrace + 1)
+            adaptedTasks += taskName
+            searchFrom = startIdx + replacement.length
+        }
+        for (tn in adaptedTasks.distinct()) {
+            if (!Regex("""\b(?:classes|jar)\.dependsOn\s*[( ]?\s*['"]?${Regex.escape(tn)}['"]?""").containsMatchIn(text)) {
+                text += "${nl}classes.dependsOn '$tn'${nl}"
+            }
         }
         return text
     }
@@ -352,16 +440,22 @@ internal class Forge1192ToForge1182GradleBuildPass(
                 return@mapNotNull null
             }
             val newVal = when {
-                lower in setOf("minecraft_version", "mc_version", "minecraftversion", "mcversion") -> TARGET_MC_VERSION
-                lower in setOf("minecraft_version_range", "mc_version_range") -> "[1.18.2,1.19)"
+                lower in setOf("minecraft_version", "mc_version", "minecraftversion", "mcversion", "minecraft_base_version") -> TARGET_MC_VERSION
+                lower in setOf("minecraft_version_range", "mc_version_range", "minecraft_range", "mc_range") -> "[1.18.2,1.19)"
+                lower in setOf("forge_version", "forgeversion") && Regex("""^1\.19(?:\.\d+)?-4[1-3]\.""").containsMatchIn(trimmedVal) ->
+                    "$TARGET_MC_VERSION-$TARGET_FORGE_VERSION"
                 lower in setOf("forge_version", "forgeversion") -> TARGET_FORGE_VERSION
-                lower in setOf("forge_version_range", "loader_version_range") -> "[40,)"
+                lower in setOf("forge_version_range", "loader_version_range", "forge_range", "loader_range", "forge_dependency", "forge_loader_range") -> "[40,)"
+                lower == "fml" && Regex("""^4[1-3](?:\.|$)""").containsMatchIn(trimmedVal) -> "40"
+                lower in setOf("forgegradle_version", "forge_gradle_version") -> TARGET_FORGE_GRADLE_VERSION
+                lower in setOf("mixingradle_version", "mixin_gradle_version") -> TARGET_MIXIN_GRADLE_VERSION
                 lower in setOf("mapping_channel", "mappings_channel", "mcp_channel") &&
                     trimmedVal in setOf("official", "parchment", "sugarcane") -> "official"
-                lower in setOf("mapping_version", "mappings_version", "mcp_mappings") && "1.19" in trimmedVal -> TARGET_MC_VERSION
+                lower in setOf("mapping_version", "mappings_version", "mcp_mappings", "mcp_mappings_version") && "1.19" in trimmedVal -> TARGET_MC_VERSION
                 lower == "mod_version" && trimmedVal.startsWith("1.19.2-") -> "$TARGET_MC_VERSION-${trimmedVal.removePrefix("1.19.2-")}"
                 lower == "mod_version" && trimmedVal.endsWith("-1.19.2") -> "${trimmedVal.removeSuffix("-1.19.2")}-$TARGET_MC_VERSION"
                 trimmedVal == "1.19.2" && ("version" in lower || "mc" in lower) -> TARGET_MC_VERSION
+                Regex("""^1\.19(?:\.\d+)?-4[1-3]\.""").containsMatchIn(trimmedVal) && "forge" in lower -> "$TARGET_MC_VERSION-$TARGET_FORGE_VERSION"
                 Regex("""^4[1-3]\.""").containsMatchIn(trimmedVal) && "forge" in lower -> TARGET_FORGE_VERSION
                 else -> rawVal
             }
@@ -429,15 +523,15 @@ internal class Forge1192ToForge1182GradleBuildPass(
     internal fun rewriteModsToml(source: String): String {
         var text = source
         text = text.replace(
-            Regex("""(?m)^([ \t]*loaderVersion[ \t]*=[ \t]*["'])\[4[1-3],[^"']*(["'])"""),
+            Regex("""(?m)^([ \t]*loaderVersion[ \t]*=[ \t]*["'])\[4[1-3][^"'\r\n]*(["'])"""),
             "${'$'}1[40,)${'$'}2",
         )
         text = text.replace(
-            Regex("""(?m)^([ \t]*versionRange[ \t]*=[ \t]*["'])\[1\.19(?:\.[0-9]+)?,[^"']*(["'])"""),
+            Regex("""(?m)^([ \t]*versionRange[ \t]*=[ \t]*["'])\[1\.19(?:\.[0-9]+)?,\s*[^"'\r\n]*(["'])"""),
             "${'$'}1[1.18.2,1.19)${'$'}2",
         )
         text = text.replace(
-            Regex("""(?m)^([ \t]*versionRange[ \t]*=[ \t]*["'])\[4[1-3][^"']*(["'])"""),
+            Regex("""(?m)^([ \t]*versionRange[ \t]*=[ \t]*["'])\[4[1-3][^"'\r\n]*(["'])"""),
             "${'$'}1[40,)${'$'}2",
         )
         return text

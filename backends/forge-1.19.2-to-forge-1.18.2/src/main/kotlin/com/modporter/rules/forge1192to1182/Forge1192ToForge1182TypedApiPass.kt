@@ -2,42 +2,43 @@ package com.modporter.rules.forge1192to1182
 
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
+import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.ImportDeclaration
-import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.NodeList
-import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
-import com.github.javaparser.ast.body.EnumDeclaration
-import com.github.javaparser.ast.body.FieldDeclaration
-import com.github.javaparser.ast.body.MethodDeclaration
-import com.github.javaparser.ast.body.RecordDeclaration
-import com.github.javaparser.ast.body.TypeDeclaration
-import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.type.ClassOrInterfaceType
-import com.github.javaparser.ast.type.TypeParameter
-import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.ProjectScopedPass
+import com.modporter.core.pipeline.RuleRefusal
+import com.modporter.rules.forge1192to1182.Forge1192BackportNameResolution.CAT_MISSING_TARGET_SDK
+import com.modporter.rules.forge1192to1182.Forge1192BackportNameResolution.CAT_NON_LOSSLESS_FEATURE
+import com.modporter.rules.forge1192to1182.Forge1192BackportNameResolution.CAT_SHADOWED_OWNER
+import com.modporter.rules.forge1192to1182.Forge1192BackportNameResolution.CAT_UNSUPPORTED_LOADER_API
+import com.modporter.rules.forge1192to1182.Forge1192BackportNameResolution.isTypeShadowed
+import com.modporter.rules.forge1192to1182.Forge1192BackportNameResolution.lineOf
+import com.modporter.rules.forge1192to1182.Forge1192BackportNameResolution.refusal
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 import java.nio.file.Path
 
 /**
  * Type-aware JavaParser 17 AST migration pass for Forge 1.19.2 -> Forge 1.18.2.
- * Implements generic, lexical-scope-guarded rewrites for:
+ * Orchestrates generic, lexical-scope-guarded, SDK-verified rewriters for:
  * - Component.literal/translatable/empty/keybind/score/selector -> 1.18.2 *Component classes
  * - RandomSource -> java.util.Random (with explicit refusal for non-lossless methods/factories)
+ * - Registries, ForgeCapabilities, RegisterEvent, MissingMappingsEvent, color/particle/accessor events
+ * - ModelData, QuadTransformers, BakedModel, ModelEvent, IClientItemExtensions, RegisterKeyMappingsEvent, gameplay APIs
  * - Strictly 1-to-1 reversible class renames from routes/forge1192to1182/class-renames.tsv
- * - Explicit refusals for 1.19-only features (RegisterEvent, warden/allay/frog/sculk/mangrove,
- *   chat signing, and SDK-proven missing vanilla constants)
+ * - Explicit refusals for 1.19-only features (warden/allay/frog/sculk/mangrove, chat signing,
+ *   FluidType, ChunkRenderTypeSet, getAppearance, animation keyframes, and SDK-proven missing vanilla constants)
  */
 internal class Forge1192ToForge1182TypedApiPass(
     private val sdkContext: Forge1192BackportSdkContext,
@@ -57,7 +58,7 @@ internal class Forge1192ToForge1182TypedApiPass(
             RULE_RANDOM_SOURCE,
             RULE_CLASS_RENAMES,
             RULE_UNSUPPORTED_119_FEATURE,
-        )
+        ) + Forge1192RegistryAndEventRewriters.ALL_RULE_IDS + Forge1192ClientAndGameplayRewriters.ALL_RULE_IDS
 
         private const val COMPONENT_FQN = "net.minecraft.network.chat.Component"
         private const val TEXT_COMPONENT_FQN = "net.minecraft.network.chat.TextComponent"
@@ -80,31 +81,37 @@ internal class Forge1192ToForge1182TypedApiPass(
         )
 
         private val UNSUPPORTED_119_EXACT_IMPORTS = mapOf(
-            "net.minecraftforge.registries.RegisterEvent" to "RegisterEvent has no lossless 1.18.2 auto-lowering (use DeferredRegister or RegistryEvent)",
-            "net.minecraft.network.chat.ChatType" to "1.19 ChatType chat-signing API has no 1.18.2 equivalent",
-            "net.minecraft.network.chat.PlayerChatMessage" to "1.19 chat signing (PlayerChatMessage) has no 1.18.2 equivalent",
-            "net.minecraft.network.chat.MessageSignature" to "1.19 chat signing (MessageSignature) has no 1.18.2 equivalent",
-            "net.minecraft.network.chat.SignedMessageChain" to "1.19 chat signing (SignedMessageChain) has no 1.18.2 equivalent",
-            "net.minecraft.network.chat.LastSeenMessages" to "1.19 chat signing (LastSeenMessages) has no 1.18.2 equivalent",
-            "net.minecraft.world.level.block.SculkCatalystBlock" to "1.19 deep-dark sculk catalyst block has no 1.18.2 equivalent",
-            "net.minecraft.world.level.block.SculkShriekerBlock" to "1.19 deep-dark sculk shrieker block has no 1.18.2 equivalent",
-            "net.minecraft.world.level.block.MangrovePropaguleBlock" to "1.19 mangrove propagule block has no 1.18.2 equivalent",
-            "net.minecraft.world.level.block.MudBlock" to "1.19 mud block has no 1.18.2 equivalent",
-            "net.minecraft.world.item.InstrumentItem" to "1.19 goat horn InstrumentItem has no 1.18.2 equivalent",
-            "net.minecraftforge.common.world.BiomeModifier" to "1.19 Forge BiomeModifier has no lossless 1.18.2 auto-lowering",
+            "net.minecraft.network.chat.PlayerChatMessage" to (CAT_NON_LOSSLESS_FEATURE to "1.19 chat signing (PlayerChatMessage) has no 1.18.2 equivalent"),
+            "net.minecraft.network.chat.MessageSignature" to (CAT_NON_LOSSLESS_FEATURE to "1.19 chat signing (MessageSignature) has no 1.18.2 equivalent"),
+            "net.minecraft.network.chat.SignedMessageChain" to (CAT_NON_LOSSLESS_FEATURE to "1.19 chat signing (SignedMessageChain) has no 1.18.2 equivalent"),
+            "net.minecraft.network.chat.LastSeenMessages" to (CAT_NON_LOSSLESS_FEATURE to "1.19 chat signing (LastSeenMessages) has no 1.18.2 equivalent"),
+            "net.minecraft.world.entity.player.ProfilePublicKey" to (CAT_NON_LOSSLESS_FEATURE to "1.19 ProfilePublicKey chat-signing API has no 1.18.2 equivalent"),
+            "net.minecraft.world.level.block.SculkCatalystBlock" to (CAT_MISSING_TARGET_SDK to "1.19 deep-dark sculk catalyst block has no 1.18.2 equivalent"),
+            "net.minecraft.world.level.block.SculkShriekerBlock" to (CAT_MISSING_TARGET_SDK to "1.19 deep-dark sculk shrieker block has no 1.18.2 equivalent"),
+            "net.minecraft.world.level.block.SculkBlock" to (CAT_MISSING_TARGET_SDK to "1.19 deep-dark sculk block has no 1.18.2 equivalent"),
+            "net.minecraft.world.level.block.SculkBehaviour" to (CAT_MISSING_TARGET_SDK to "1.19 deep-dark SculkBehaviour has no 1.18.2 equivalent"),
+            "net.minecraft.world.level.block.SculkSpreader" to (CAT_MISSING_TARGET_SDK to "1.19 deep-dark SculkSpreader has no 1.18.2 equivalent"),
+            "net.minecraft.world.level.block.MangrovePropaguleBlock" to (CAT_MISSING_TARGET_SDK to "1.19 mangrove propagule block has no 1.18.2 equivalent"),
+            "net.minecraft.world.level.block.MudBlock" to (CAT_MISSING_TARGET_SDK to "1.19 mud block has no 1.18.2 equivalent"),
+            "net.minecraft.world.item.InstrumentItem" to (CAT_MISSING_TARGET_SDK to "1.19 goat horn InstrumentItem has no 1.18.2 equivalent"),
+            "net.minecraft.world.entity.vehicle.ChestBoat" to (CAT_MISSING_TARGET_SDK to "1.19 ChestBoat entity has no 1.18.2 equivalent"),
+            "net.minecraft.world.entity.AnimationState" to (CAT_MISSING_TARGET_SDK to "1.19 entity AnimationState has no 1.18.2 equivalent"),
+            "net.minecraftforge.common.world.BiomeModifier" to (CAT_UNSUPPORTED_LOADER_API to "1.19 Forge BiomeModifier has no lossless 1.18.2 auto-lowering"),
+            "net.minecraftforge.fluids.FluidType" to (CAT_NON_LOSSLESS_FEATURE to "1.19 Forge FluidType API has no lossless 1.18.2 FluidAttributes auto-lowering"),
+            "net.minecraftforge.event.level.ChunkTicketLevelUpdatedEvent" to (CAT_MISSING_TARGET_SDK to "1.19 ChunkTicketLevelUpdatedEvent does not exist in Forge 1.18.2"),
         )
 
         private val UNSUPPORTED_119_PREFIXES = listOf(
             "net.minecraft.world.entity.monster.warden." to "1.19 Warden entity",
             "net.minecraft.world.entity.animal.allay." to "1.19 Allay entity",
             "net.minecraft.world.entity.animal.frog." to "1.19 Frog/Tadpole entity",
-            "net.minecraft.network.chat.contents." to "1.19 chat component contents API",
+            "net.minecraft.client.animation." to "1.19 keyframe animation API",
         )
 
         internal data class FileOutcome(
             val updatedSource: String?,
             val changes: List<Change>,
-            val refusals: List<String>,
+            val refusals: List<RuleRefusal>,
         )
 
         internal fun rewriteUnit(
@@ -113,39 +120,18 @@ internal class Forge1192ToForge1182TypedApiPass(
             sdkContext: Forge1192BackportSdkContext,
         ): FileOutcome {
             val changes = mutableListOf<Change>()
-            val refusals = mutableListOf<String>()
+            val refusals = mutableListOf<RuleRefusal>()
             val neededImports = linkedSetOf<String>()
             val removableImports = linkedSetOf<String>()
             val mappings = sdkContext.mappings
 
             val explicitImports = cu.imports
                 .filter { !it.isStatic && !it.isAsterisk }
-                .associateBy { it.name.identifier }
+                .associate { it.name.identifier to it.nameAsString }
             val wildcardPackages = cu.imports
                 .filter { !it.isStatic && it.isAsterisk }
                 .map { it.nameAsString }
                 .toSet()
-
-            fun isTypeShadowed(node: Node, simpleName: String): Boolean {
-                var cur: Node? = node.parentNode.orElse(null)
-                while (cur != null) {
-                    when (cur) {
-                        is TypeDeclaration<*> -> {
-                            if (cur.nameAsString == simpleName) return true
-                            if (cur.members.any { it is TypeDeclaration<*> && it.nameAsString == simpleName }) return true
-                            val tps = when (cur) {
-                                is ClassOrInterfaceDeclaration -> cur.typeParameters
-                                is RecordDeclaration -> cur.typeParameters
-                                else -> emptyList()
-                            }
-                            if (tps.any { it.nameAsString == simpleName }) return true
-                        }
-                        is MethodDeclaration -> if (cur.typeParameters.any { it.nameAsString == simpleName }) return true
-                    }
-                    cur = cur.parentNode.orElse(null)
-                }
-                return false
-            }
 
             fun hasTopLevelCollision(simpleName: String): Boolean =
                 cu.types.any { it.nameAsString == simpleName } ||
@@ -154,14 +140,20 @@ internal class Forge1192ToForge1182TypedApiPass(
             // 1. Explicit refusals for 1.19-only unsupported imports
             for (imp in cu.imports) {
                 val fqn = imp.nameAsString
-                val exactReason = UNSUPPORTED_119_EXACT_IMPORTS[fqn]
-                if (exactReason != null) {
-                    refusals += "${file.fileName}:${imp.begin.map { it.line }.orElse(1)}: [$RULE_UNSUPPORTED_119_FEATURE] $fqn: $exactReason"
+                val exactHit = UNSUPPORTED_119_EXACT_IMPORTS[fqn]
+                if (exactHit != null) {
+                    refusals += refusal(RULE_UNSUPPORTED_119_FEATURE, file, imp, exactHit.first, "$fqn: ${exactHit.second}")
+                    continue
+                }
+                if (fqn.startsWith("net.minecraft.network.chat.contents.") &&
+                    fqn != "net.minecraft.network.chat.contents.TranslatableFormatException"
+                ) {
+                    refusals += refusal(RULE_UNSUPPORTED_119_FEATURE, file, imp, CAT_NON_LOSSLESS_FEATURE, "$fqn: 1.19 chat component contents API has no 1.18.2 equivalent")
                     continue
                 }
                 val prefixHit = UNSUPPORTED_119_PREFIXES.firstOrNull { fqn.startsWith(it.first) }
                 if (prefixHit != null) {
-                    refusals += "${file.fileName}:${imp.begin.map { it.line }.orElse(1)}: [$RULE_UNSUPPORTED_119_FEATURE] $fqn: ${prefixHit.second} has no 1.18.2 equivalent"
+                    refusals += refusal(RULE_UNSUPPORTED_119_FEATURE, file, imp, CAT_MISSING_TARGET_SDK, "$fqn: ${prefixHit.second} has no 1.18.2 equivalent")
                 }
             }
 
@@ -187,23 +179,49 @@ internal class Forge1192ToForge1182TypedApiPass(
                     val entry = missingBySimple[simple] ?: continue
                     val (ownerFqn, missingFields) = entry
                     if (missingFields.isEmpty()) continue
-                    val owned = scopeName == ownerFqn || explicitImports[simple]?.nameAsString == ownerFqn
+                    val owned = scopeName == ownerFqn || explicitImports[simple] == ownerFqn
                     if (!owned) continue
                     val fldLower = fa.nameAsString.lowercase()
                     if (fldLower in missingFields) {
-                        refusals += "${file.fileName}:${fa.begin.map { it.line }.orElse(1)}: [$RULE_UNSUPPORTED_119_FEATURE] $ownerFqn.${fa.nameAsString} is present in 1.19.2 SDK but absent in 1.18.2 SDK"
+                        refusals += refusal(RULE_UNSUPPORTED_119_FEATURE, file, fa, CAT_MISSING_TARGET_SDK, "$ownerFqn.${fa.nameAsString} is present in 1.19.2 SDK but absent in 1.18.2 SDK")
                     }
                 }
             }
 
-            // 3. Component.* static factory rewrites -> 1.18.2 *Component classes
-            val hasComponentImport = explicitImports["Component"]?.nameAsString == COMPONENT_FQN ||
+            // 3. Registry, ForgeCapabilities, RegisterEvent, MissingMappingsEvent, color/particle/accessor event rewriters
+            Forge1192RegistryAndEventRewriters.rewrite(
+                file, cu, sdkContext, explicitImports, wildcardPackages,
+                neededImports, removableImports, changes, refusals,
+            )
+
+            // 4. Client rendering (ModelData, QuadTransformers, BakedModel, ModelEvent, ItemExtensions, KeyMappings) & gameplay APIs
+            Forge1192ClientAndGameplayRewriters.rewrite(
+                file, cu, sdkContext, explicitImports, wildcardPackages,
+                neededImports, removableImports, changes, refusals,
+            )
+
+            // 5. Component.* static factory rewrites -> 1.18.2 *Component classes
+            val hasComponentImport = explicitImports["Component"] == COMPONENT_FQN ||
                 "net.minecraft.network.chat" in wildcardPackages
-            for (mref in cu.findAll(MethodReferenceExpr::class.java)) {
+            for (mref in cu.findAll(MethodReferenceExpr::class.java).toList()) {
                 val scopeStr = mref.scope.toString()
                 val isComponentRef = scopeStr == COMPONENT_FQN || (scopeStr == "Component" && hasComponentImport)
-                if (isComponentRef && mref.identifier in setOf("literal", "translatable", "empty", "keybind", "score", "selector")) {
-                    refusals += "${file.fileName}:${mref.begin.map { it.line }.orElse(1)}: [$RULE_TEXT_COMPONENTS] Method reference $scopeStr::${mref.identifier} cannot be rewritten losslessly to a constructor reference without extra proof"
+                if (!isComponentRef) continue
+                if (scopeStr == "Component" && isTypeShadowed(mref, "Component")) {
+                    refusals += refusal(RULE_TEXT_COMPONENTS, file, mref, CAT_SHADOWED_OWNER, "Shadowed Component qualifier on Component::${mref.identifier}; refusing unsafe rewrite")
+                    continue
+                }
+                when (mref.identifier) {
+                    "literal" -> {
+                        val ref = targetTypeRef(TEXT_COMPONENT_FQN, "TextComponent", ::hasTopLevelCollision, neededImports)
+                        val before = mref.toString()
+                        val repl = StaticJavaParser.parseExpression<MethodReferenceExpr>("$ref::new")
+                        mref.replace(repl)
+                        changes += Change(file, lineOf(repl), "Rewrite Component::literal to $ref::new", before, repl.toString(), Confidence.HIGH, RULE_TEXT_COMPONENTS)
+                    }
+                    "translatable", "empty", "keybind", "score", "selector" -> {
+                        refusals += refusal(RULE_TEXT_COMPONENTS, file, mref, CAT_NON_LOSSLESS_FEATURE, "Method reference $scopeStr::${mref.identifier} cannot be rewritten losslessly to a constructor reference without extra proof")
+                    }
                 }
             }
 
@@ -215,10 +233,10 @@ internal class Forge1192ToForge1182TypedApiPass(
                 val isSimple = scopeStr == "Component" && hasComponentImport
                 if (!isFqn && !isSimple) continue
                 if (isSimple && isTypeShadowed(call, "Component")) {
-                    refusals += "${file.fileName}:${call.begin.map { it.line }.orElse(1)}: [$RULE_TEXT_COMPONENTS] Shadowed Component qualifier on Component.${call.nameAsString}(...); refusing unsafe rewrite"
+                    refusals += refusal(RULE_TEXT_COMPONENTS, file, call, CAT_SHADOWED_OWNER, "Shadowed Component qualifier on Component.${call.nameAsString}(...); refusing unsafe rewrite")
                     continue
                 }
-                val line = call.begin.map { it.line }.orElse(1)
+                val line = lineOf(call)
                 val args = call.arguments
                 when (call.nameAsString) {
                     "literal" -> if (args.size == 1) {
@@ -260,13 +278,13 @@ internal class Forge1192ToForge1182TypedApiPass(
                 }
             }
 
-            // 4. RandomSource -> java.util.Random (lossless subset; refuse non-lossless methods/factories)
-            val hasRandomSourceImport = explicitImports["RandomSource"]?.nameAsString == RANDOM_SOURCE_FQN ||
+            // 6. RandomSource -> java.util.Random (lossless subset; refuse non-lossless methods/factories)
+            val hasRandomSourceImport = explicitImports["RandomSource"] == RANDOM_SOURCE_FQN ||
                 "net.minecraft.util" in wildcardPackages
             if (hasRandomSourceImport || cu.findAll(ClassOrInterfaceType::class.java).any { it.toString().substringBefore('<') == RANDOM_SOURCE_FQN }) {
                 val shadowedTopLevel = cu.types.any { it.nameAsString == "RandomSource" }
                 if (shadowedTopLevel) {
-                    refusals += "${file.fileName}:1: [$RULE_RANDOM_SOURCE] Top-level declaration RandomSource clashes with import $RANDOM_SOURCE_FQN"
+                    refusals += refusal(RULE_RANDOM_SOURCE, file, null, CAT_SHADOWED_OWNER, "Top-level declaration RandomSource clashes with import $RANDOM_SOURCE_FQN")
                 } else {
                     val hasUserRandom = cu.imports.any { !it.isStatic && !it.isAsterisk && it.name.identifier == "Random" && it.nameAsString != JAVA_RANDOM_FQN } ||
                         cu.types.any { it.nameAsString == "Random" }
@@ -274,7 +292,6 @@ internal class Forge1192ToForge1182TypedApiPass(
                         neededImports += JAVA_RANDOM_FQN
                         "Random"
                     }
-                    // Refuse lossy RandomSource calls first
                     for (call in cu.findAll(MethodCallExpr::class.java)) {
                         if (call.nameAsString in LOSSY_RANDOM_SOURCE_METHODS) {
                             val scopeStr = call.scope.orElse(null)?.toString()
@@ -283,69 +300,124 @@ internal class Forge1192ToForge1182TypedApiPass(
                                 call.scope.orElse(null)?.calculateResolvedType()?.describe() == RANDOM_SOURCE_FQN
                             }.getOrDefault(false)
                             if (isResolvedRs || (call.nameAsString in setOf("fork", "forkPositional", "consumeCount", "nextIntBetweenInclusive") && hasRandomSourceImport)) {
-                                refusals += "${file.fileName}:${call.begin.map { it.line }.orElse(1)}: [$RULE_RANDOM_SOURCE] RandomSource.${call.nameAsString}(...) has no lossless java.util.Random equivalent"
+                                refusals += refusal(RULE_RANDOM_SOURCE, file, call, CAT_NON_LOSSLESS_FEATURE, "RandomSource.${call.nameAsString}(...) has no lossless java.util.Random equivalent")
                             }
                         }
                     }
-                    // Rewrite RandomSource.create() / RandomSource.create(seed) -> new Random(...)
                     for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
                         val scopeStr = call.scope.orElse(null)?.toString() ?: continue
                         val isRs = scopeStr == RANDOM_SOURCE_FQN || (scopeStr == "RandomSource" && hasRandomSourceImport)
                         if (!isRs || call.nameAsString != "create") continue
                         if (call.arguments.size > 1) {
-                            refusals += "${file.fileName}:${call.begin.map { it.line }.orElse(1)}: [$RULE_RANDOM_SOURCE] RandomSource.create with ${call.arguments.size} arguments has no lossless java.util.Random equivalent"
+                            refusals += refusal(RULE_RANDOM_SOURCE, file, call, CAT_NON_LOSSLESS_FEATURE, "RandomSource.create with ${call.arguments.size} arguments has no lossless java.util.Random equivalent")
                             continue
                         }
                         if (scopeStr == "RandomSource" && isTypeShadowed(call, "RandomSource")) {
-                            refusals += "${file.fileName}:${call.begin.map { it.line }.orElse(1)}: [$RULE_RANDOM_SOURCE] Shadowed RandomSource qualifier"
+                            refusals += refusal(RULE_RANDOM_SOURCE, file, call, CAT_SHADOWED_OWNER, "Shadowed RandomSource qualifier")
                             continue
                         }
                         val repl = ObjectCreationExpr(null, ClassOrInterfaceType(null, randomRef), NodeList(call.arguments.map { it.clone() }))
                         call.replace(repl)
                         changes += Change(
-                            file, call.begin.map { it.line }.orElse(1),
+                            file, lineOf(call),
                             "Rewrite RandomSource.create(...) to new Random(...)",
                             "RandomSource.create", "new $randomRef", Confidence.HIGH, RULE_RANDOM_SOURCE,
                         )
                     }
-                    // Rewrite type references RandomSource -> Random
                     for (t in cu.findAll(ClassOrInterfaceType::class.java).toList()) {
                         val raw = if (t.scope.isPresent) "${t.scope.get()}.${t.nameAsString}" else t.nameAsString
                         if (raw == RANDOM_SOURCE_FQN) {
                             t.setScope(null)
                             t.setName(randomRef)
-                            changes += Change(file, t.begin.map { it.line }.orElse(1), "Rewrite $RANDOM_SOURCE_FQN to $randomRef", raw, randomRef, Confidence.HIGH, RULE_RANDOM_SOURCE)
+                            changes += Change(file, lineOf(t), "Rewrite $RANDOM_SOURCE_FQN to $randomRef", raw, randomRef, Confidence.HIGH, RULE_RANDOM_SOURCE)
                         } else if (raw == "RandomSource" && hasRandomSourceImport) {
                             if (isTypeShadowed(t, "RandomSource")) {
-                                refusals += "${file.fileName}:${t.begin.map { it.line }.orElse(1)}: [$RULE_RANDOM_SOURCE] Shadowed RandomSource type reference"
+                                refusals += refusal(RULE_RANDOM_SOURCE, file, t, CAT_SHADOWED_OWNER, "Shadowed RandomSource type reference")
                                 continue
                             }
                             t.setName(randomRef)
-                            changes += Change(file, t.begin.map { it.line }.orElse(1), "Rewrite RandomSource to $randomRef", raw, randomRef, Confidence.HIGH, RULE_RANDOM_SOURCE)
+                            changes += Change(file, lineOf(t), "Rewrite RandomSource to $randomRef", raw, randomRef, Confidence.HIGH, RULE_RANDOM_SOURCE)
                         }
                     }
-                    if (refusals.none { RULE_RANDOM_SOURCE in it }) {
+                    if (refusals.none { it.ruleId == RULE_RANDOM_SOURCE }) {
                         removableImports += RANDOM_SOURCE_FQN
                     }
                 }
             }
 
-            // 5. Strictly 1-to-1 reversible class renames from class-renames.tsv
+            // 7. Strictly 1-to-1 reversible class renames from class-renames.tsv (including outer-imported nested classes like ModelEvent.BakingCompleted)
             if (mappings.classRenames.isNotEmpty()) {
+                val handledNested = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<ClassOrInterfaceType, Boolean>())
+                val remappedNestedOuters = linkedSetOf<String>()
+                for (cit in cu.findAll(ClassOrInterfaceType::class.java).sortedByDescending { it.nameWithScope.length }) {
+                    if (cit in handledNested || cit.scope.isEmpty) continue
+                    val raw = cit.nameWithScope.substringBefore('<')
+                    val first = raw.substringBefore('.')
+                    val rest = raw.substringAfter('.')
+                    val outerFqn = explicitImports[first] ?: continue
+                    val binaryKey = "$outerFqn\$${rest.replace('.', '$')}"
+                    val mappedDollar = mappings.classRenames[binaryKey] ?: continue
+                    val mappedDots = mappedDollar.replace('$', '.')
+                    val before = cit.toString()
+                    val renderedType = if ('$' in mappedDollar) {
+                        val targetOuter = mappedDollar.substringBefore('$')
+                        val targetInner = mappedDollar.substringAfter('$').replace('$', '.')
+                        val outerRef = Forge1192BackportNameResolution.targetTypeRef(cu, targetOuter, neededImports)
+                        "$outerRef.$targetInner"
+                    } else {
+                        Forge1192BackportNameResolution.targetTypeRef(cu, mappedDots, neededImports)
+                    }
+                    val replacement = StaticJavaParser.parseClassOrInterfaceType(renderedType)
+                    cit.typeArguments.ifPresent { replacement.setTypeArguments(NodeList(it.map { a -> a.clone() })) }
+                    var walk: ClassOrInterfaceType? = cit.scope.orElse(null)
+                    while (walk != null) {
+                        handledNested += walk
+                        walk = walk.scope.orElse(null)
+                    }
+                    cit.replace(replacement)
+                    remappedNestedOuters += outerFqn
+                    changes += Change(
+                        file, lineOf(replacement),
+                        "Rename nested Forge 1.19.2 class $binaryKey to 1.18.2 $mappedDots",
+                        before, replacement.toString(), Confidence.HIGH, RULE_CLASS_RENAMES,
+                    )
+                }
+                for (outerFqn in remappedNestedOuters) {
+                    val outerSimple = outerFqn.substringAfterLast('.')
+                    val stillUsed = cu.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == outerSimple } ||
+                        cu.findAll(NameExpr::class.java).any { it.nameAsString == outerSimple }
+                    if (!stillUsed && outerFqn !in mappings.classRenames) {
+                        removableImports += outerFqn
+                    }
+                }
+
+                fun lookupClassRename(importFqn: String): String? {
+                    mappings.classRenames[importFqn]?.let { return it }
+                    var cand = importFqn
+                    while (true) {
+                        val dot = cand.lastIndexOf('.')
+                        if (dot <= 0) return null
+                        val tail = cand.substring(dot + 1)
+                        if (tail.isEmpty() || !tail[0].isUpperCase()) return null
+                        cand = cand.substring(0, dot) + '$' + tail
+                        mappings.classRenames[cand]?.let { return it }
+                    }
+                }
+
                 for (imp in cu.imports.toList()) {
                     if (imp.isStatic || imp.isAsterisk) continue
                     val orig = imp.nameAsString
-                    val mappedDollar = mappings.classRenames[orig] ?: continue
+                    val mappedDollar = lookupClassRename(orig) ?: continue
                     val mapped = mappedDollar.replace('$', '.')
                     val oldSimple = orig.substringAfterLast('.')
                     val newSimple = mapped.substringAfterLast('.')
                     if (cu.types.any { it.nameAsString == oldSimple }) {
-                        refusals += "${file.fileName}:${imp.begin.map { it.line }.orElse(1)}: [$RULE_CLASS_RENAMES] Top-level declaration '$oldSimple' clashes with import $orig"
+                        refusals += refusal(RULE_CLASS_RENAMES, file, imp, CAT_SHADOWED_OWNER, "Top-level declaration '$oldSimple' clashes with import $orig")
                         continue
                     }
                     if (oldSimple != newSimple) {
                         if (cu.types.any { it.nameAsString == newSimple }) {
-                            refusals += "${file.fileName}:${imp.begin.map { it.line }.orElse(1)}: [$RULE_CLASS_RENAMES] Target simple name '$newSimple' clashes with top-level declaration"
+                            refusals += refusal(RULE_CLASS_RENAMES, file, imp, CAT_SHADOWED_OWNER, "Target simple name '$newSimple' clashes with top-level declaration")
                             continue
                         }
                         for (t in cu.findAll(ClassOrInterfaceType::class.java)) {
@@ -361,7 +433,7 @@ internal class Forge1192ToForge1182TypedApiPass(
                     }
                     imp.setName(mapped)
                     changes += Change(
-                        file, imp.begin.map { it.line }.orElse(1),
+                        file, lineOf(imp),
                         "Rename Forge 1.19.2 class $orig to 1.18.2 $mapped",
                         orig, mapped, Confidence.HIGH, RULE_CLASS_RENAMES,
                     )
@@ -434,6 +506,7 @@ internal class Forge1192ToForge1182TypedApiPass(
             )
             val allChanges = mutableListOf<Change>()
             val allErrors = mutableListOf<String>()
+            val allRefusals = mutableListOf<RuleRefusal>()
             val accepted = mutableListOf<String>()
             for (file in javaFiles) {
                 val raw = Forge1192BackportJavaLayout.readUtf8(file)
@@ -444,15 +517,15 @@ internal class Forge1192ToForge1182TypedApiPass(
                 }
                 val outcome = rewriteUnit(file, cu, sdkContext)
                 allChanges += outcome.changes
-                allErrors += outcome.refusals
+                allRefusals += outcome.refusals
                 if (apply && outcome.refusals.isEmpty() && outcome.updatedSource != null) {
                     Files.writeString(file, outcome.updatedSource, UTF_8)
                 }
             }
-            if (allErrors.isEmpty()) {
+            if (allErrors.isEmpty() && allRefusals.isEmpty()) {
                 accepted += RULE_UNSUPPORTED_119_FEATURE
             }
-            PassResult(name, allChanges, allErrors, acceptedMatches = accepted, registeredRuleIds = registeredRuleIds)
+            PassResult(name, allChanges, allErrors, refusals = allRefusals, acceptedMatches = accepted, registeredRuleIds = registeredRuleIds)
         }
     }
 }

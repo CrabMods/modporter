@@ -80,11 +80,24 @@ internal class Forge1192BackportSdkIndex private constructor(
         return seen.toList()
     }
 
+    fun isSubtype(sub: String, ancestor: String): Boolean {
+        val binSub = resolveBinaryName(sub) ?: sub
+        val binAnc = resolveBinaryName(ancestor) ?: ancestor
+        if (binSub == binAnc) return true
+        return binAnc in ancestors(binSub)
+    }
+
     fun findMethod(owner: String, name: String, params: String): Member? =
         ancestors(owner).firstNotNullOfOrNull { type -> methods[type]?.firstOrNull { it.name == name && it.params == params } }
 
     fun findMethodsByName(owner: String, name: String): List<Member> =
         ancestors(owner).flatMap { type -> methods[type].orEmpty().filter { it.name == name } }
+
+    fun findMethodByArity(owner: String, name: String, arity: Int): List<Member> =
+        ancestors(owner).flatMap { type -> methods[type].orEmpty().filter { it.name == name && it.arity == arity } }
+
+    fun constructors(owner: String): List<Member> =
+        declaredMethods(owner).filter { it.name == "<init>" }
 
     fun findField(owner: String, name: String): Member? =
         ancestors(owner).firstNotNullOfOrNull { type -> fields[type]?.firstOrNull { it.name == name } }

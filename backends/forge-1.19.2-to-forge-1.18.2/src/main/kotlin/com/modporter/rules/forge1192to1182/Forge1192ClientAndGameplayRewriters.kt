@@ -1,0 +1,874 @@
+package com.modporter.rules.forge1192to1182
+
+import com.github.javaparser.StaticJavaParser
+import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.NodeList
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.expr.BooleanLiteralExpr
+import com.github.javaparser.ast.expr.Expression
+import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.MethodReferenceExpr
+import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.NullLiteralExpr
+import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
+import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.stmt.IfStmt
+import com.github.javaparser.ast.type.ClassOrInterfaceType
+import com.modporter.core.pipeline.Change
+import com.modporter.core.pipeline.Confidence
+import com.modporter.core.pipeline.RuleRefusal
+import com.modporter.rules.forge1192to1182.Forge1192BackportNameResolution.CAT_AMBIGUOUS_TARGET
+import com.modporter.rules.forge1192to1182.Forge1192BackportNameResolution.CAT_MISSING_TARGET_SDK
+import com.modporter.rules.forge1192to1182.Forge1192BackportNameResolution.CAT_NON_LOSSLESS_FEATURE
+import com.modporter.rules.forge1192to1182.Forge1192BackportNameResolution.isClassExtendingSdk
+import com.modporter.rules.forge1192to1182.Forge1192BackportNameResolution.isSubtypeOf
+import com.modporter.rules.forge1192to1182.Forge1192BackportNameResolution.isTypeShadowed
+import com.modporter.rules.forge1192to1182.Forge1192BackportNameResolution.lineOf
+import com.modporter.rules.forge1192to1182.Forge1192BackportNameResolution.matchesTypeRef
+import com.modporter.rules.forge1192to1182.Forge1192BackportNameResolution.refusal
+import com.modporter.rules.forge1192to1182.Forge1192BackportNameResolution.resolveExprTypeFqn
+import com.modporter.rules.forge1192to1182.Forge1192BackportNameResolution.targetTypeRef
+import java.nio.file.Path
+
+/**
+ * SDK-verified Forge 1.19.2 -> Forge 1.18.2 client rendering and gameplay API rewriters.
+ */
+internal object Forge1192ClientAndGameplayRewriters {
+    const val RULE_MODEL_DATA = "forge1192-1182.client.model-data"
+    const val RULE_QUAD_TRANSFORMER = "forge1192-1182.client.quad-transformer"
+    const val RULE_BAKED_MODEL = "forge1192-1182.client.baked-model"
+    const val RULE_MODEL_EVENTS = "forge1192-1182.client.model-events"
+    const val RULE_ITEM_EXTENSIONS = "forge1192-1182.client.item-extensions"
+    const val RULE_KEY_MAPPINGS = "forge1192-1182.client.key-mappings"
+    const val RULE_GAMEPLAY_APIS = "forge1192-1182.gameplay.apis"
+
+    val ALL_RULE_IDS = setOf(
+        RULE_MODEL_DATA,
+        RULE_QUAD_TRANSFORMER,
+        RULE_BAKED_MODEL,
+        RULE_MODEL_EVENTS,
+        RULE_ITEM_EXTENSIONS,
+        RULE_KEY_MAPPINGS,
+        RULE_GAMEPLAY_APIS,
+    )
+
+    private const val MODEL_DATA_FQN = "net.minecraftforge.client.model.data.ModelData"
+    private const val IMODEL_DATA_FQN = "net.minecraftforge.client.model.data.IModelData"
+    private const val MODEL_DATA_MAP_FQN = "net.minecraftforge.client.model.data.ModelDataMap"
+    private const val EMPTY_MODEL_DATA_FQN = "net.minecraftforge.client.model.data.EmptyModelData"
+    private const val IQUAD_TRANSFORMER_FQN = "net.minecraftforge.client.model.IQuadTransformer"
+    private const val QUAD_TRANSFORMERS_FQN = "net.minecraftforge.client.model.QuadTransformers"
+    private const val QUAD_TRANSFORMER_FQN = "net.minecraftforge.client.model.QuadTransformer"
+    private const val CHUNK_RENDER_TYPE_SET_FQN = "net.minecraftforge.client.ChunkRenderTypeSet"
+    private const val ICLIENT_ITEM_EXT_FQN = "net.minecraftforge.client.extensions.common.IClientItemExtensions"
+    private const val IITEM_RENDER_PROPS_FQN = "net.minecraftforge.client.IItemRenderProperties"
+    private const val RENDER_PROPS_FQN = "net.minecraftforge.client.RenderProperties"
+    private const val REGISTER_KEY_MAPPINGS_FQN = "net.minecraftforge.client.event.RegisterKeyMappingsEvent"
+    private const val FML_CLIENT_SETUP_FQN = "net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent"
+    private const val CLIENT_REGISTRY_FQN = "net.minecraftforge.client.ClientRegistry"
+
+    fun rewrite(
+        file: Path,
+        cu: CompilationUnit,
+        sdkContext: Forge1192BackportSdkContext,
+        explicitImports: Map<String, String>,
+        wildcardPackages: Set<String>,
+        neededImports: MutableSet<String>,
+        removableImports: MutableSet<String>,
+        changes: MutableList<Change>,
+        refusals: MutableList<RuleRefusal>,
+    ) {
+        rewriteModelData(file, cu, sdkContext, explicitImports, wildcardPackages, neededImports, removableImports, changes)
+        rewriteQuadTransformer(file, cu, sdkContext, explicitImports, wildcardPackages, neededImports, removableImports, changes, refusals)
+        rewriteBakedModelAndAppearance(file, cu, sdkContext, explicitImports, wildcardPackages, neededImports, changes, refusals)
+        rewriteModelEvents(file, cu, sdkContext, explicitImports, wildcardPackages, neededImports, changes)
+        rewriteItemExtensions(file, cu, sdkContext, explicitImports, wildcardPackages, neededImports, changes)
+        rewriteKeyMappings(file, cu, explicitImports, wildcardPackages, neededImports, removableImports, changes, refusals)
+        rewriteGameplayApis(file, cu, sdkContext, explicitImports, wildcardPackages, neededImports, changes, refusals)
+    }
+
+    private fun rewriteModelData(
+        file: Path,
+        cu: CompilationUnit,
+        sdkContext: Forge1192BackportSdkContext,
+        explicitImports: Map<String, String>,
+        wildcardPackages: Set<String>,
+        neededImports: MutableSet<String>,
+        removableImports: MutableSet<String>,
+        changes: MutableList<Change>,
+    ) {
+        val hasMd = explicitImports["ModelData"] == MODEL_DATA_FQN ||
+            "net.minecraftforge.client.model.data" in wildcardPackages ||
+            cu.findAll(ClassOrInterfaceType::class.java).any { it.nameWithScope.substringBefore('<').startsWith(MODEL_DATA_FQN) }
+        if (!hasMd) return
+
+        // 1. ModelData.EMPTY -> EmptyModelData.INSTANCE
+        for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+            if (fa.nameAsString != "EMPTY") continue
+            val scStr = fa.scope.toString()
+            val isMd = scStr == MODEL_DATA_FQN ||
+                (scStr == "ModelData" && !isTypeShadowed(fa, "ModelData"))
+            if (!isMd) continue
+            val before = fa.toString()
+            val emptyRef = targetTypeRef(cu, EMPTY_MODEL_DATA_FQN, neededImports)
+            val rep = StaticJavaParser.parseExpression<Expression>("$emptyRef.INSTANCE")
+            fa.replace(rep)
+            changes += Change(file, lineOf(rep), "Rewrite ModelData.EMPTY to $emptyRef.INSTANCE", before, rep.toString(), Confidence.HIGH, RULE_MODEL_DATA)
+        }
+
+        // 2. ModelData.builder().with(k, v)... -> new ModelDataMap.Builder().withInitial(k, v)...
+        fun isMdBuilderChain(expr: Expression): Boolean {
+            if (expr is ObjectCreationExpr && expr.type.nameWithScope.endsWith("ModelDataMap.Builder")) return true
+            if (expr is MethodCallExpr) {
+                val sc = expr.scope.orElse(null) ?: return false
+                if (expr.nameAsString == "builder" && expr.arguments.isEmpty()) {
+                    val s = sc.toString()
+                    return s == MODEL_DATA_FQN || (s == "ModelData" && !isTypeShadowed(expr, "ModelData"))
+                }
+                if (expr.nameAsString in setOf("with", "withInitial") && expr.arguments.size == 2) {
+                    return isMdBuilderChain(sc)
+                }
+            }
+            val t = resolveExprTypeFqn(expr, cu, explicitImports, wildcardPackages, sdkContext)?.replace('$', '.')
+            return t == "$MODEL_DATA_FQN.Builder" || t == "$MODEL_DATA_MAP_FQN.Builder"
+        }
+
+        for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+            if (mc.nameAsString == "with" && mc.arguments.size == 2) {
+                val sc = mc.scope.orElse(null) ?: continue
+                if (isMdBuilderChain(sc)) {
+                    val before = mc.toString()
+                    mc.setName("withInitial")
+                    changes += Change(file, lineOf(mc), "Rewrite ModelData.Builder#with(...) to ModelDataMap.Builder#withInitial(...)", before, mc.toString(), Confidence.HIGH, RULE_MODEL_DATA)
+                }
+            }
+        }
+        for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+            if (mc.nameAsString == "builder" && mc.arguments.isEmpty()) {
+                val scStr = mc.scope.map { it.toString() }.orElse("")
+                val isMd = scStr == MODEL_DATA_FQN || (scStr == "ModelData" && !isTypeShadowed(mc, "ModelData"))
+                if (!isMd) continue
+                val before = mc.toString()
+                val mapRef = targetTypeRef(cu, MODEL_DATA_MAP_FQN, neededImports)
+                val rep = StaticJavaParser.parseExpression<Expression>("new $mapRef.Builder()")
+                mc.replace(rep)
+                changes += Change(file, lineOf(rep), "Rewrite ModelData.builder() to new $mapRef.Builder()", before, rep.toString(), Confidence.HIGH, RULE_MODEL_DATA)
+            }
+        }
+
+        // 3. modelData.get(prop) -> modelData.getData(prop)
+        for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+            if (mc.nameAsString != "get" || mc.arguments.size != 1) continue
+            val sc = mc.scope.orElse(null) ?: continue
+            val scFqn = resolveExprTypeFqn(sc, cu, explicitImports, wildcardPackages, sdkContext)?.replace('$', '.')
+            if (scFqn == MODEL_DATA_FQN || scFqn == IMODEL_DATA_FQN || scFqn == MODEL_DATA_MAP_FQN) {
+                val before = mc.toString()
+                mc.setName("getData")
+                changes += Change(file, lineOf(mc), "Rewrite ModelData#get(...) to IModelData#getData(...)", before, mc.toString(), Confidence.HIGH, RULE_MODEL_DATA)
+            }
+        }
+
+        // 4. Type references ModelData.Builder -> ModelDataMap.Builder, ModelData -> IModelData
+        for (cit in cu.findAll(ClassOrInterfaceType::class.java).sortedByDescending { it.nameWithScope.length }) {
+            val raw = cit.nameWithScope.substringBefore('<')
+            if (matchesTypeRef(raw, "$MODEL_DATA_FQN\$Builder", explicitImports, wildcardPackages)) {
+                val before = cit.toString()
+                val mapRef = targetTypeRef(cu, MODEL_DATA_MAP_FQN, neededImports)
+                cit.replace(StaticJavaParser.parseClassOrInterfaceType("$mapRef.Builder"))
+                changes += Change(file, lineOf(cit), "Rewrite ModelData.Builder type to $mapRef.Builder", before, "$mapRef.Builder", Confidence.HIGH, RULE_MODEL_DATA)
+            } else if (matchesTypeRef(raw, MODEL_DATA_FQN, explicitImports, wildcardPackages)) {
+                if (raw == "ModelData" && isTypeShadowed(cit, "ModelData")) continue
+                val before = cit.toString()
+                val imdRef = targetTypeRef(cu, IMODEL_DATA_FQN, neededImports)
+                cit.removeScope()
+                cit.setName(imdRef)
+                changes += Change(file, lineOf(cit), "Rewrite ModelData type to $imdRef", before, imdRef, Confidence.HIGH, RULE_MODEL_DATA)
+            }
+        }
+        removableImports += MODEL_DATA_FQN
+    }
+
+    private fun rewriteQuadTransformer(
+        file: Path,
+        cu: CompilationUnit,
+        sdkContext: Forge1192BackportSdkContext,
+        explicitImports: Map<String, String>,
+        wildcardPackages: Set<String>,
+        neededImports: MutableSet<String>,
+        removableImports: MutableSet<String>,
+        changes: MutableList<Change>,
+        refusals: MutableList<RuleRefusal>,
+    ) {
+        val hasIqt = explicitImports["IQuadTransformer"] == IQUAD_TRANSFORMER_FQN ||
+            explicitImports["QuadTransformers"] == QUAD_TRANSFORMERS_FQN ||
+            "net.minecraftforge.client.model" in wildcardPackages
+        if (!hasIqt) return
+
+        val quadVars = linkedSetOf<String>()
+        for (vd in cu.findAll(VariableDeclarator::class.java)) {
+            val raw = vd.typeAsString.substringBefore('<')
+            if (matchesTypeRef(raw, IQUAD_TRANSFORMER_FQN, explicitImports, wildcardPackages)) {
+                quadVars += vd.nameAsString
+            }
+        }
+
+        // QuadTransformers.applying(t) -> new QuadTransformer(t)
+        for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+            if (mc.nameAsString == "applying" && mc.arguments.size == 1) {
+                val scStr = mc.scope.map { it.toString() }.orElse("")
+                val isQt = scStr == QUAD_TRANSFORMERS_FQN ||
+                    (scStr == "QuadTransformers" && !isTypeShadowed(mc, "QuadTransformers"))
+                if (!isQt) continue
+                val before = mc.toString()
+                val qtRef = targetTypeRef(cu, QUAD_TRANSFORMER_FQN, neededImports)
+                val rep = ObjectCreationExpr(null, StaticJavaParser.parseClassOrInterfaceType(qtRef), NodeList(mc.arguments[0].clone()))
+                mc.replace(rep)
+                changes += Change(file, lineOf(rep), "Rewrite QuadTransformers.applying(...) to new $qtRef(...)", before, rep.toString(), Confidence.HIGH, RULE_QUAD_TRANSFORMER)
+                continue
+            }
+            if (mc.nameAsString in setOf("process", "processInPlace") && mc.arguments.size == 1) {
+                val sc = mc.scope.orElse(null) ?: continue
+                val scName = (sc as? NameExpr)?.nameAsString
+                val scFqn = resolveExprTypeFqn(sc, cu, explicitImports, wildcardPackages, sdkContext)
+                val isQuadRecv = (scName != null && scName in quadVars) ||
+                    scFqn == IQUAD_TRANSFORMER_FQN || scFqn == QUAD_TRANSFORMER_FQN
+                if (!isQuadRecv) continue
+                val arg = mc.arguments[0]
+                val argFqn = resolveExprTypeFqn(arg, cu, explicitImports, wildcardPackages, sdkContext)
+                val isSingleQuad = argFqn == "net.minecraft.client.renderer.block.model.BakedQuad"
+                val isList = argFqn == "java.util.List" || argFqn == "java.util.ArrayList" ||
+                    (arg is MethodCallExpr && arg.nameAsString == "getQuads")
+                if (!isSingleQuad && !isList) {
+                    refusals += refusal(
+                        RULE_QUAD_TRANSFORMER, file, mc, CAT_AMBIGUOUS_TARGET,
+                        "Cannot prove whether IQuadTransformer#${mc.nameAsString} argument '$arg' is a BakedQuad or List<BakedQuad>",
+                    )
+                    continue
+                }
+                val newName = when {
+                    mc.nameAsString == "process" && isSingleQuad -> "processOne"
+                    mc.nameAsString == "process" -> "processMany"
+                    isSingleQuad -> "processOneInPlace"
+                    else -> "processManyInPlace"
+                }
+                val before = mc.toString()
+                mc.setName(newName)
+                changes += Change(file, lineOf(mc), "Rewrite IQuadTransformer#${before.substringAfterLast('.').substringBefore('(')} to QuadTransformer#$newName", before, mc.toString(), Confidence.HIGH, RULE_QUAD_TRANSFORMER)
+            }
+        }
+
+        for (cit in cu.findAll(ClassOrInterfaceType::class.java).toList()) {
+            if (matchesTypeRef(cit.nameWithScope, IQUAD_TRANSFORMER_FQN, explicitImports, wildcardPackages)) {
+                if (cit.nameAsString == "IQuadTransformer" && isTypeShadowed(cit, "IQuadTransformer")) continue
+                val before = cit.toString()
+                val qtRef = targetTypeRef(cu, QUAD_TRANSFORMER_FQN, neededImports)
+                cit.removeScope()
+                cit.setName(qtRef)
+                changes += Change(file, lineOf(cit), "Rewrite IQuadTransformer type to $qtRef", before, qtRef, Confidence.HIGH, RULE_QUAD_TRANSFORMER)
+            }
+        }
+        removableImports += IQUAD_TRANSFORMER_FQN
+        removableImports += QUAD_TRANSFORMERS_FQN
+    }
+
+    private fun rewriteBakedModelAndAppearance(
+        file: Path,
+        cu: CompilationUnit,
+        sdkContext: Forge1192BackportSdkContext,
+        explicitImports: Map<String, String>,
+        wildcardPackages: Set<String>,
+        neededImports: MutableSet<String>,
+        changes: MutableList<Change>,
+        refusals: MutableList<RuleRefusal>,
+    ) {
+        // Explicit refusal for ChunkRenderTypeSet (Forge 1.19 per-BakedModel render layers)
+        for (imp in cu.imports) {
+            if (imp.nameAsString == CHUNK_RENDER_TYPE_SET_FQN) {
+                refusals += refusal(
+                    RULE_BAKED_MODEL, file, imp, CAT_NON_LOSSLESS_FEATURE,
+                    "$CHUNK_RENDER_TYPE_SET_FQN (Forge 1.19 BakedModel#getRenderTypes) has no lossless 1.18.2 BakedModel equivalent (1.18.2 uses static ItemBlockRenderTypes.setRenderLayer)",
+                )
+            }
+        }
+
+        // Explicit refusal for IForgeBlock#getAppearance / IForgeBlockState#getAppearance (Forge 1.19-only)
+        for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+            if (isClassExtendingSdk(cls, "net.minecraft.world.level.block.Block", cu, explicitImports, wildcardPackages, sdkContext)) {
+                for (md in cls.methods) {
+                    if (md.nameAsString == "getAppearance" && md.parameters.size == 6) {
+                        refusals += refusal(
+                            RULE_BAKED_MODEL, file, md, CAT_MISSING_TARGET_SDK,
+                            "IForgeBlock#getAppearance (6-arg connected-textures appearance hook) was introduced in Forge 1.19 and does not exist in Forge 1.18.2",
+                        )
+                    }
+                }
+            }
+            if (isClassExtendingSdk(cls, "net.minecraft.client.resources.model.BakedModel", cu, explicitImports, wildcardPackages, sdkContext)) {
+                for (md in cls.methods) {
+                    if (md.nameAsString == "getRenderTypes" && md.parameters.size == 3) {
+                        refusals += refusal(
+                            RULE_BAKED_MODEL, file, md, CAT_NON_LOSSLESS_FEATURE,
+                            "IForgeBakedModel#getRenderTypes(BlockState, RandomSource, ModelData) has no lossless 1.18.2 BakedModel equivalent",
+                        )
+                        continue
+                    }
+                    // 5-param getQuads(state, side, rand, data, renderType) -> 4-param + MinecraftForgeClient.getRenderType()
+                    if (md.nameAsString == "getQuads" && md.parameters.size == 5) {
+                        val p4Type = md.parameters[4].typeAsString.substringBefore('<').substringAfterLast('.')
+                        if (p4Type == "RenderType") {
+                            val before = md.declarationAsString
+                            val rtParamName = md.parameters[4].nameAsString
+                            md.parameters.removeAt(4)
+                            md.body.ifPresent { body ->
+                                val usedInBody = body.findAll(NameExpr::class.java).any { it.nameAsString == rtParamName }
+                                if (usedInBody) {
+                                    val mfcRef = targetTypeRef(cu, "net.minecraftforge.client.MinecraftForgeClient", neededImports)
+                                    val rtRef = targetTypeRef(cu, "net.minecraft.client.renderer.RenderType", neededImports)
+                                    body.statements.addFirst(StaticJavaParser.parseStatement("$rtRef $rtParamName = $mfcRef.getRenderType();"))
+                                }
+                            }
+                            changes += Change(file, lineOf(md), "Lower 5-arg BakedModel#getQuads to 4-arg with MinecraftForgeClient.getRenderType()", before, md.declarationAsString, Confidence.HIGH, RULE_BAKED_MODEL)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5-arg model.getQuads(state, side, rand, data, rt) -> 4-arg + ItemBlockRenderTypes.getRenderLayers(s).contains(rt)
+        for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+            if (mc.nameAsString == "getQuads" && mc.arguments.size == 5) {
+                val sc = mc.scope.orElse(null) ?: continue
+                val scFqn = resolveExprTypeFqn(sc, cu, explicitImports, wildcardPackages, sdkContext)
+                if (isSubtypeOf(scFqn, "net.minecraft.client.resources.model.BakedModel", sdkContext)) {
+                    val before = mc.toString()
+                    mc.arguments.removeAt(4)
+                    changes += Change(file, lineOf(mc), "Drop 5th RenderType argument from BakedModel#getQuads", before, mc.toString(), Confidence.HIGH, RULE_BAKED_MODEL)
+                }
+            } else if (mc.nameAsString == "contains" && mc.arguments.size == 1) {
+                val scCall = mc.scope.orElse(null) as? MethodCallExpr ?: continue
+                if (scCall.nameAsString == "getRenderLayers" && scCall.arguments.size == 1) {
+                    val ibrtScope = scCall.scope.map { it.toString() }.orElse("")
+                    val isIbrt = ibrtScope == "net.minecraft.client.renderer.ItemBlockRenderTypes" ||
+                        (ibrtScope == "ItemBlockRenderTypes" &&
+                            (explicitImports["ItemBlockRenderTypes"] == "net.minecraft.client.renderer.ItemBlockRenderTypes" ||
+                                "net.minecraft.client.renderer" in wildcardPackages))
+                    if (isIbrt) {
+                        val before = mc.toString()
+                        val stateArg = scCall.arguments[0].clone()
+                        val layerArg = mc.arguments[0].clone()
+                        val rep = MethodCallExpr(scCall.scope.get().clone(), "canRenderInLayer", NodeList(stateArg, layerArg))
+                        mc.replace(rep)
+                        changes += Change(file, lineOf(rep), "Rewrite ItemBlockRenderTypes.getRenderLayers(s).contains(rt) to canRenderInLayer(s, rt)", before, rep.toString(), Confidence.HIGH, RULE_BAKED_MODEL)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun rewriteModelEvents(
+        file: Path,
+        cu: CompilationUnit,
+        sdkContext: Forge1192BackportSdkContext,
+        explicitImports: Map<String, String>,
+        wildcardPackages: Set<String>,
+        neededImports: MutableSet<String>,
+        changes: MutableList<Change>,
+    ) {
+        for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+            val sc = mc.scope.orElse(null) ?: continue
+            if (mc.nameAsString == "register" && mc.arguments.size == 1) {
+                val scFqn = resolveExprTypeFqn(sc, cu, explicitImports, wildcardPackages, sdkContext)?.replace('$', '.')
+                if (scFqn == "net.minecraftforge.client.event.ModelEvent.RegisterAdditional" ||
+                    scFqn == "net.minecraftforge.client.event.ModelRegistryEvent"
+                ) {
+                    val before = mc.toString()
+                    val fmbRef = targetTypeRef(cu, "net.minecraftforge.client.model.ForgeModelBakery", neededImports)
+                    mc.setScope(StaticJavaParser.parseExpression(fmbRef))
+                    mc.setName("addSpecialModel")
+                    changes += Change(file, lineOf(mc), "Rewrite ModelEvent.RegisterAdditional#register to $fmbRef.addSpecialModel", before, mc.toString(), Confidence.HIGH, RULE_MODEL_EVENTS)
+                }
+            } else if (mc.nameAsString == "getModels" && mc.arguments.isEmpty()) {
+                val scFqn = resolveExprTypeFqn(sc, cu, explicitImports, wildcardPackages, sdkContext)?.replace('$', '.')
+                if (scFqn == "net.minecraftforge.client.event.ModelEvent.BakingCompleted" ||
+                    scFqn == "net.minecraftforge.client.event.ModelBakeEvent"
+                ) {
+                    val before = mc.toString()
+                    mc.setName("getModelRegistry")
+                    changes += Change(file, lineOf(mc), "Rewrite ModelEvent.BakingCompleted#getModels() to ModelBakeEvent#getModelRegistry()", before, mc.toString(), Confidence.HIGH, RULE_MODEL_EVENTS)
+                }
+            }
+        }
+    }
+
+    private fun rewriteItemExtensions(
+        file: Path,
+        cu: CompilationUnit,
+        sdkContext: Forge1192BackportSdkContext,
+        explicitImports: Map<String, String>,
+        wildcardPackages: Set<String>,
+        neededImports: MutableSet<String>,
+        changes: MutableList<Change>,
+    ) {
+        val hasExt = explicitImports["IClientItemExtensions"] == ICLIENT_ITEM_EXT_FQN ||
+            "net.minecraftforge.client.extensions.common" in wildcardPackages ||
+            cu.findAll(ClassOrInterfaceType::class.java).any { it.nameWithScope.substringBefore('<') == ICLIENT_ITEM_EXT_FQN }
+        if (!hasExt) return
+
+        for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+            if (fa.nameAsString == "DEFAULT") {
+                val scStr = fa.scope.toString()
+                if (scStr == ICLIENT_ITEM_EXT_FQN || (scStr == "IClientItemExtensions" && !isTypeShadowed(fa, "IClientItemExtensions"))) {
+                    val before = fa.toString()
+                    val ref = targetTypeRef(cu, IITEM_RENDER_PROPS_FQN, neededImports)
+                    val rep = StaticJavaParser.parseExpression<Expression>("$ref.DUMMY")
+                    fa.replace(rep)
+                    changes += Change(file, lineOf(rep), "Rewrite IClientItemExtensions.DEFAULT to $ref.DUMMY", before, rep.toString(), Confidence.HIGH, RULE_ITEM_EXTENSIONS)
+                }
+            }
+        }
+        for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+            val sc = mc.scope.orElse(null) ?: continue
+            if (mc.nameAsString == "of" && mc.arguments.size == 1) {
+                val scStr = sc.toString()
+                if (scStr == ICLIENT_ITEM_EXT_FQN || (scStr == "IClientItemExtensions" && !isTypeShadowed(mc, "IClientItemExtensions"))) {
+                    val before = mc.toString()
+                    val ref = targetTypeRef(cu, RENDER_PROPS_FQN, neededImports)
+                    mc.setScope(StaticJavaParser.parseExpression(ref))
+                    mc.setName("get")
+                    changes += Change(file, lineOf(mc), "Rewrite IClientItemExtensions.of(...) to $ref.get(...)", before, mc.toString(), Confidence.HIGH, RULE_ITEM_EXTENSIONS)
+                }
+            } else if (mc.nameAsString == "getCustomRenderer" && mc.arguments.isEmpty()) {
+                val scFqn = resolveExprTypeFqn(sc, cu, explicitImports, wildcardPackages, sdkContext)
+                if (scFqn == ICLIENT_ITEM_EXT_FQN || scFqn == IITEM_RENDER_PROPS_FQN) {
+                    val before = mc.toString()
+                    mc.setName("getItemStackRenderer")
+                    changes += Change(file, lineOf(mc), "Rename IClientItemExtensions#getCustomRenderer() to getItemStackRenderer()", before, mc.toString(), Confidence.HIGH, RULE_ITEM_EXTENSIONS)
+                }
+            } else if (mc.nameAsString == "getHumanoidArmorModel" && mc.arguments.size == 4) {
+                val scFqn = resolveExprTypeFqn(sc, cu, explicitImports, wildcardPackages, sdkContext)
+                if (scFqn == ICLIENT_ITEM_EXT_FQN || scFqn == IITEM_RENDER_PROPS_FQN) {
+                    val before = mc.toString()
+                    mc.setName("getArmorModel")
+                    changes += Change(file, lineOf(mc), "Rename IClientItemExtensions#getHumanoidArmorModel to getArmorModel", before, mc.toString(), Confidence.HIGH, RULE_ITEM_EXTENSIONS)
+                }
+            }
+        }
+        for (md in cu.findAll(MethodDeclaration::class.java)) {
+            val inExt = md.findAncestor(ObjectCreationExpr::class.java).map {
+                matchesTypeRef(it.type.nameWithScope, ICLIENT_ITEM_EXT_FQN, explicitImports, wildcardPackages)
+            }.orElse(false) || md.findAncestor(ClassOrInterfaceDeclaration::class.java).map { cls ->
+                cls.implementedTypes.any { matchesTypeRef(it.nameWithScope, ICLIENT_ITEM_EXT_FQN, explicitImports, wildcardPackages) }
+            }.orElse(false)
+            if (!inExt) continue
+            if (md.nameAsString == "getCustomRenderer" && md.parameters.isEmpty()) {
+                val before = md.declarationAsString
+                md.setName("getItemStackRenderer")
+                changes += Change(file, lineOf(md), "Rename override getCustomRenderer() to getItemStackRenderer()", before, md.declarationAsString, Confidence.HIGH, RULE_ITEM_EXTENSIONS)
+            } else if (md.nameAsString == "getHumanoidArmorModel" && md.parameters.size == 4) {
+                val before = md.declarationAsString
+                md.setName("getArmorModel")
+                changes += Change(file, lineOf(md), "Rename override getHumanoidArmorModel to getArmorModel", before, md.declarationAsString, Confidence.HIGH, RULE_ITEM_EXTENSIONS)
+            }
+        }
+    }
+
+    private fun rewriteKeyMappings(
+        file: Path,
+        cu: CompilationUnit,
+        explicitImports: Map<String, String>,
+        wildcardPackages: Set<String>,
+        neededImports: MutableSet<String>,
+        removableImports: MutableSet<String>,
+        changes: MutableList<Change>,
+        refusals: MutableList<RuleRefusal>,
+    ) {
+        val hasKm = explicitImports["RegisterKeyMappingsEvent"] == REGISTER_KEY_MAPPINGS_FQN ||
+            "net.minecraftforge.client.event" in wildcardPackages &&
+            cu.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == "RegisterKeyMappingsEvent" }
+        if (!hasKm) return
+
+        val handlers = cu.findAll(MethodDeclaration::class.java).filter { md ->
+            md.parameters.any { p -> matchesTypeRef(p.typeAsString, REGISTER_KEY_MAPPINGS_FQN, explicitImports, wildcardPackages) }
+        }
+        if (handlers.isEmpty()) {
+            val anchor = cu.imports.firstOrNull { it.nameAsString == REGISTER_KEY_MAPPINGS_FQN }
+            refusals += refusal(RULE_KEY_MAPPINGS, file, anchor, CAT_NON_LOSSLESS_FEATURE, "RegisterKeyMappingsEvent usage outside a @SubscribeEvent handler cannot be lowered automatically")
+            return
+        }
+
+        var allOk = true
+        for (md in handlers) {
+            val hasSub = md.annotations.any { it.nameAsString.substringAfterLast('.') == "SubscribeEvent" }
+            val ownerName = md.findAncestor(ClassOrInterfaceDeclaration::class.java).map { it.nameAsString }.orElse(null)
+            val hasAddListener = !hasSub && cu.findAll(MethodCallExpr::class.java).any { call ->
+                call.nameAsString == "addListener" && call.arguments.any { arg ->
+                    arg is MethodReferenceExpr && arg.identifier == md.nameAsString &&
+                        (arg.scope.toString() == "this" || arg.scope.toString() == ownerName)
+                }
+            }
+            val body = md.body.orElse(null)
+            if ((!hasSub && !hasAddListener) || md.parameters.size != 1 || body == null || body.statements.isEmpty()) {
+                refusals += refusal(RULE_KEY_MAPPINGS, file, md, CAT_NON_LOSSLESS_FEATURE, "RegisterKeyMappingsEvent handler '${md.nameAsString}' is not a single-parameter @SubscribeEvent or addListener method")
+                allOk = false
+                continue
+            }
+            val evName = md.parameters[0].nameAsString
+            val crRef = targetTypeRef(cu, CLIENT_REGISTRY_FQN, neededImports)
+            val loweredStmts = mutableListOf<String>()
+            var ok = true
+            var sawRegister = false
+            for (stmt in body.statements) {
+                val call = (stmt as? ExpressionStmt)?.expression as? MethodCallExpr
+                if (call != null && call.nameAsString == "register" && call.arguments.size == 1 &&
+                    call.scope.map { it.toString() }.orElse("") == evName
+                ) {
+                    loweredStmts += "    $crRef.registerKeyBinding(${call.arguments[0]});"
+                    sawRegister = true
+                    continue
+                }
+                val referencesEvent = stmt.findAll(NameExpr::class.java).any { it.nameAsString == evName }
+                if (!referencesEvent) {
+                    loweredStmts += "    ${stmt.toString().trim()}"
+                    continue
+                }
+                refusals += refusal(RULE_KEY_MAPPINGS, file, stmt, CAT_NON_LOSSLESS_FEATURE, "RegisterKeyMappingsEvent body statement '${stmt.toString().trim()}' is not a direct $evName.register(...) call")
+                ok = false
+                break
+            }
+            if (!ok || !sawRegister) {
+                allOk = false
+                continue
+            }
+            val setupRef = targetTypeRef(cu, FML_CLIENT_SETUP_FQN, neededImports)
+            val before = md.declarationAsString
+            md.parameters[0].setType(StaticJavaParser.parseType(setupRef))
+            val innerStmts = loweredStmts.joinToString("\n")
+            md.setBody(StaticJavaParser.parseBlock("{\n    $evName.enqueueWork(() -> {\n$innerStmts\n    });\n}"))
+            changes += Change(file, lineOf(md), "Lower RegisterKeyMappingsEvent handler to $setupRef + $crRef.registerKeyBinding", before, md.declarationAsString, Confidence.HIGH, RULE_KEY_MAPPINGS)
+        }
+        if (allOk) {
+            removableImports += REGISTER_KEY_MAPPINGS_FQN
+        }
+    }
+
+    private fun rewriteGameplayApis(
+        file: Path,
+        cu: CompilationUnit,
+        sdkContext: Forge1192BackportSdkContext,
+        explicitImports: Map<String, String>,
+        wildcardPackages: Set<String>,
+        neededImports: MutableSet<String>,
+        changes: MutableList<Change>,
+        refusals: MutableList<RuleRefusal>,
+    ) {
+        for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+            val mName = mc.nameAsString
+            val scope = mc.scope.orElse(null)
+
+            // NetworkHooks.openScreen(...) -> NetworkHooks.openGui(...)
+            if (mName == "openScreen" && scope != null) {
+                val scStr = scope.toString()
+                val isNh = scStr == "net.minecraftforge.network.NetworkHooks" ||
+                    (scStr == "NetworkHooks" &&
+                        (explicitImports["NetworkHooks"] == "net.minecraftforge.network.NetworkHooks" ||
+                            "net.minecraftforge.network" in wildcardPackages) &&
+                        !isTypeShadowed(mc, "NetworkHooks"))
+                if (isNh) {
+                    val before = mc.toString()
+                    mc.setName("openGui")
+                    changes += Change(file, lineOf(mc), "Rewrite NetworkHooks.openScreen to NetworkHooks.openGui", before, mc.toString(), Confidence.HIGH, RULE_GAMEPLAY_APIS)
+                    continue
+                }
+            }
+
+            // SimpleChannel.MessageBuilder#consumerNetworkThread(...) -> consumer(...)
+            if (mName == "consumerNetworkThread" && mc.arguments.size == 1 && scope != null) {
+                val scFqn = resolveExprTypeFqn(scope, cu, explicitImports, wildcardPackages, sdkContext)?.replace('$', '.')
+                val isMsgBuilder = scFqn == "net.minecraftforge.network.simple.SimpleChannel.MessageBuilder" ||
+                    ("messageBuilder(" in scope.toString() &&
+                        (explicitImports["SimpleChannel"] == "net.minecraftforge.network.simple.SimpleChannel" ||
+                            "net.minecraftforge.network.simple" in wildcardPackages))
+                if (isMsgBuilder) {
+                    val before = mc.toString()
+                    mc.setName("consumer")
+                    changes += Change(file, lineOf(mc), "Rewrite SimpleChannel.MessageBuilder#consumerNetworkThread to consumer", before, mc.toString(), Confidence.HIGH, RULE_GAMEPLAY_APIS)
+                    continue
+                }
+            }
+
+            // Entity/Player/ServerPlayer#sendSystemMessage(comp[, actionBar])
+            if (mName == "sendSystemMessage" && mc.arguments.size in 1..2) {
+                val isEntity = if (scope != null) {
+                    val scFqn = resolveExprTypeFqn(scope, cu, explicitImports, wildcardPackages, sdkContext)
+                    isSubtypeOf(scFqn, "net.minecraft.world.entity.Entity", sdkContext)
+                } else {
+                    val enc = mc.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                    enc != null && isClassExtendingSdk(enc, "net.minecraft.world.entity.Entity", cu, explicitImports, wildcardPackages, sdkContext)
+                }
+                if (isEntity) {
+                    val before = mc.toString()
+                    if (mc.arguments.size == 1) {
+                        val utilRef = targetTypeRef(cu, "net.minecraft.Util", neededImports)
+                        mc.setName("sendMessage")
+                        mc.addArgument(StaticJavaParser.parseExpression("$utilRef.NIL_UUID"))
+                        changes += Change(file, lineOf(mc), "Rewrite Entity#sendSystemMessage(Component) to sendMessage(Component, $utilRef.NIL_UUID)", before, mc.toString(), Confidence.HIGH, RULE_GAMEPLAY_APIS)
+                    } else {
+                        mc.setName("displayClientMessage")
+                        changes += Change(file, lineOf(mc), "Rewrite ServerPlayer#sendSystemMessage(Component, boolean) to displayClientMessage(Component, boolean)", before, mc.toString(), Confidence.HIGH, RULE_GAMEPLAY_APIS)
+                    }
+                    continue
+                }
+            }
+
+            // Item/ItemStack getCraftingRemainingItem / hasCraftingRemainingItem -> getContainerItem / hasContainerItem
+            if (mName == "getCraftingRemainingItem" || mName == "hasCraftingRemainingItem") {
+                val isItemOrStack = if (scope != null) {
+                    val scFqn = resolveExprTypeFqn(scope, cu, explicitImports, wildcardPackages, sdkContext)
+                    scFqn == "net.minecraft.world.item.ItemStack" || isSubtypeOf(scFqn, "net.minecraft.world.item.Item", sdkContext)
+                } else {
+                    val enc = mc.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                    enc != null && isClassExtendingSdk(enc, "net.minecraft.world.item.Item", cu, explicitImports, wildcardPackages, sdkContext)
+                }
+                if (isItemOrStack) {
+                    val before = mc.toString()
+                    mc.setName(if (mName == "getCraftingRemainingItem") "getContainerItem" else "hasContainerItem")
+                    changes += Change(file, lineOf(mc), "Rewrite $mName to ${mc.nameAsString}", before, mc.toString(), Confidence.HIGH, RULE_GAMEPLAY_APIS)
+                    continue
+                }
+            }
+
+            // Entity#getLightLevelDependentMagicValue() -> getBrightness()
+            if (mName == "getLightLevelDependentMagicValue" && mc.arguments.isEmpty()) {
+                val isEntity = if (scope != null) {
+                    val scFqn = resolveExprTypeFqn(scope, cu, explicitImports, wildcardPackages, sdkContext)
+                    isSubtypeOf(scFqn, "net.minecraft.world.entity.Entity", sdkContext)
+                } else {
+                    val enc = mc.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                    enc != null && isClassExtendingSdk(enc, "net.minecraft.world.entity.Entity", cu, explicitImports, wildcardPackages, sdkContext)
+                }
+                if (isEntity) {
+                    val before = mc.toString()
+                    mc.setName("getBrightness")
+                    changes += Change(file, lineOf(mc), "Rewrite Entity#getLightLevelDependentMagicValue() to getBrightness()", before, mc.toString(), Confidence.HIGH, RULE_GAMEPLAY_APIS)
+                    continue
+                }
+            }
+
+            // Minecraft#getEntityRenderDispatcher().getItemInHandRenderer() -> Minecraft#getItemInHandRenderer()
+            if (mName == "getItemInHandRenderer" && mc.arguments.isEmpty() && scope is MethodCallExpr &&
+                scope.nameAsString == "getEntityRenderDispatcher" && scope.arguments.isEmpty() && scope.scope.isPresent
+            ) {
+                val innerSc = scope.scope.get()
+                val innerFqn = resolveExprTypeFqn(innerSc, cu, explicitImports, wildcardPackages, sdkContext)
+                if (innerFqn == "net.minecraft.client.Minecraft" || innerSc.toString().endsWith("Minecraft.getInstance()")) {
+                    val before = mc.toString()
+                    mc.setScope(innerSc.clone())
+                    changes += Change(file, lineOf(mc), "Route getEntityRenderDispatcher().getItemInHandRenderer() directly to Minecraft#getItemInHandRenderer()", before, mc.toString(), Confidence.HIGH, RULE_GAMEPLAY_APIS)
+                    continue
+                }
+            }
+
+            // DataGenerator#addProvider(boolean, provider) -> addProvider(provider) / if (cond) addProvider(provider)
+            if (mName == "addProvider" && mc.arguments.size == 2 && scope != null) {
+                val scFqn = resolveExprTypeFqn(scope, cu, explicitImports, wildcardPackages, sdkContext)
+                if (scFqn == "net.minecraft.data.DataGenerator") {
+                    val cond = mc.arguments[0]
+                    val provider = mc.arguments[1].clone()
+                    val before = mc.toString()
+                    if (cond is BooleanLiteralExpr && cond.value) {
+                        mc.setArguments(NodeList(provider))
+                        changes += Change(file, lineOf(mc), "Rewrite DataGenerator#addProvider(true, provider) to addProvider(provider)", before, mc.toString(), Confidence.HIGH, RULE_GAMEPLAY_APIS)
+                    } else {
+                        val stmt = mc.parentNode.orElse(null) as? ExpressionStmt
+                        if (stmt != null) {
+                            val newCall = MethodCallExpr(scope.clone(), "addProvider", NodeList(provider))
+                            val ifStmt = IfStmt(cond.clone(), ExpressionStmt(newCall), null)
+                            stmt.replace(ifStmt)
+                            changes += Change(file, lineOf(ifStmt), "Guard DataGenerator#addProvider(cond, provider) with if (cond)", before, ifStmt.toString(), Confidence.HIGH, RULE_GAMEPLAY_APIS)
+                        } else {
+                            refusals += refusal(RULE_GAMEPLAY_APIS, file, mc, CAT_NON_LOSSLESS_FEATURE, "Non-statement DataGenerator#addProvider(cond, provider) cannot be lowered cleanly")
+                        }
+                    }
+                    continue
+                }
+            }
+
+            // BlockRenderDispatcher#renderSingleBlock(7 args with null trailing RenderType) -> 6 args
+            if (mName == "renderSingleBlock" && mc.arguments.size == 7 && scope != null) {
+                val scFqn = resolveExprTypeFqn(scope, cu, explicitImports, wildcardPackages, sdkContext)
+                if (scFqn == "net.minecraft.client.renderer.block.BlockRenderDispatcher") {
+                    if (mc.arguments[6] is NullLiteralExpr) {
+                        val before = mc.toString()
+                        mc.arguments.removeAt(6)
+                        changes += Change(file, lineOf(mc), "Drop trailing null RenderType from BlockRenderDispatcher#renderSingleBlock", before, mc.toString(), Confidence.HIGH, RULE_GAMEPLAY_APIS)
+                    } else {
+                        refusals += refusal(RULE_GAMEPLAY_APIS, file, mc, CAT_NON_LOSSLESS_FEATURE, "BlockRenderDispatcher#renderSingleBlock with non-null RenderType has no lossless 1.18.2 6-arg equivalent")
+                    }
+                    continue
+                }
+            }
+
+            // VertexConsumer#putBulkData(9 args with false trailing readExistingColor) -> 8 args
+            if (mName == "putBulkData" && mc.arguments.size == 9 && scope != null) {
+                val scFqn = resolveExprTypeFqn(scope, cu, explicitImports, wildcardPackages, sdkContext)
+                if (isSubtypeOf(scFqn, "com.mojang.blaze3d.vertex.VertexConsumer", sdkContext)) {
+                    val last = mc.arguments[8]
+                    if (last is BooleanLiteralExpr && !last.value) {
+                        val before = mc.toString()
+                        mc.arguments.removeAt(8)
+                        changes += Change(file, lineOf(mc), "Drop trailing false readExistingColor from VertexConsumer#putBulkData", before, mc.toString(), Confidence.HIGH, RULE_GAMEPLAY_APIS)
+                    } else {
+                        refusals += refusal(RULE_GAMEPLAY_APIS, file, mc, CAT_NON_LOSSLESS_FEATURE, "VertexConsumer#putBulkData with non-false readExistingColor has no lossless 1.18.2 8-arg equivalent")
+                    }
+                    continue
+                }
+            }
+
+            // ResourceManager#getResource(rl).isPresent() -> hasResource(rl)
+            if (mName == "isPresent" && mc.arguments.isEmpty() && scope is MethodCallExpr &&
+                scope.nameAsString == "getResource" && scope.arguments.size == 1 && scope.scope.isPresent
+            ) {
+                val rmExpr = scope.scope.get()
+                val rmFqn = resolveExprTypeFqn(rmExpr, cu, explicitImports, wildcardPackages, sdkContext)
+                if (isSubtypeOf(rmFqn, "net.minecraft.server.packs.resources.ResourceManager", sdkContext)) {
+                    val before = mc.toString()
+                    val rep = MethodCallExpr(rmExpr.clone(), "hasResource", NodeList(scope.arguments[0].clone()))
+                    mc.replace(rep)
+                    changes += Change(file, lineOf(rep), "Rewrite ResourceManager#getResource(rl).isPresent() to hasResource(rl)", before, rep.toString(), Confidence.HIGH, RULE_GAMEPLAY_APIS)
+                    continue
+                }
+            }
+
+            // ResourceManager#getResource(rl).orElseThrow().open() -> getResource(rl).getInputStream()
+            if (mName == "open" && mc.arguments.isEmpty() && scope is MethodCallExpr &&
+                scope.nameAsString == "orElseThrow" && scope.arguments.isEmpty() && scope.scope.isPresent
+            ) {
+                val getRes = scope.scope.get() as? MethodCallExpr
+                if (getRes != null && getRes.nameAsString == "getResource" && getRes.arguments.size == 1 && getRes.scope.isPresent) {
+                    val rmExpr = getRes.scope.get()
+                    val rmFqn = resolveExprTypeFqn(rmExpr, cu, explicitImports, wildcardPackages, sdkContext)
+                    if (isSubtypeOf(rmFqn, "net.minecraft.server.packs.resources.ResourceProvider", sdkContext) ||
+                        isSubtypeOf(rmFqn, "net.minecraft.server.packs.resources.ResourceManager", sdkContext)
+                    ) {
+                        val before = mc.toString()
+                        val rep = MethodCallExpr(getRes.clone(), "getInputStream")
+                        mc.replace(rep)
+                        changes += Change(file, lineOf(rep), "Rewrite ResourceManager#getResource(rl).orElseThrow().open() to getResource(rl).getInputStream()", before, rep.toString(), Confidence.HIGH, RULE_GAMEPLAY_APIS)
+                        continue
+                    }
+                }
+            }
+
+            // ICondition#test(ICondition.IContext.EMPTY) -> test()
+            if (mName == "test" && mc.arguments.size == 1 && scope != null) {
+                val scFqn = resolveExprTypeFqn(scope, cu, explicitImports, wildcardPackages, sdkContext)
+                if (isSubtypeOf(scFqn, "net.minecraftforge.common.crafting.conditions.ICondition", sdkContext)) {
+                    val argStr = mc.arguments[0].toString()
+                    if (argStr.endsWith("IContext.EMPTY")) {
+                        val before = mc.toString()
+                        mc.arguments.clear()
+                        changes += Change(file, lineOf(mc), "Rewrite ICondition#test(IContext.EMPTY) to test()", before, mc.toString(), Confidence.HIGH, RULE_GAMEPLAY_APIS)
+                    }
+                }
+            }
+        }
+
+        // Override method renames on Item subclasses & ICondition subclasses
+        for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+            if (isClassExtendingSdk(cls, "net.minecraft.world.item.Item", cu, explicitImports, wildcardPackages, sdkContext)) {
+                for (md in cls.methods) {
+                    if (md.nameAsString == "getCraftingRemainingItem" || md.nameAsString == "hasCraftingRemainingItem") {
+                        val before = md.declarationAsString
+                        md.setName(if (md.nameAsString == "getCraftingRemainingItem") "getContainerItem" else "hasContainerItem")
+                        changes += Change(file, lineOf(md), "Rename Item override ${before.substringBefore('(')} to ${md.nameAsString}", before, md.declarationAsString, Confidence.HIGH, RULE_GAMEPLAY_APIS)
+                    }
+                }
+            }
+            if (isClassExtendingSdk(cls, "net.minecraftforge.common.crafting.conditions.ICondition", cu, explicitImports, wildcardPackages, sdkContext)) {
+                for (md in cls.methods) {
+                    if (md.nameAsString == "test" && md.parameters.size == 1 && "IContext" in md.parameters[0].typeAsString) {
+                        val pName = md.parameters[0].nameAsString
+                        val body = md.body.orElse(null)
+                        val usedNonForwarding = body?.findAll(NameExpr::class.java)?.any { ne ->
+                            if (ne.nameAsString != pName) return@any false
+                            val parentCall = ne.parentNode.orElse(null) as? MethodCallExpr
+                            val isForwarding = parentCall != null && parentCall.nameAsString == "test" && parentCall.arguments.size == 1
+                            !isForwarding
+                        } == true
+                        if (usedNonForwarding) {
+                            refusals += refusal(RULE_GAMEPLAY_APIS, file, md, CAT_NON_LOSSLESS_FEATURE, "ICondition#test(IContext) reads IContext parameter '$pName' which does not exist in Forge 1.18.2")
+                        } else {
+                            val before = md.declarationAsString
+                            body?.findAll(MethodCallExpr::class.java)?.forEach { inner ->
+                                if (inner.nameAsString == "test" && inner.arguments.size == 1 && inner.arguments[0].toString() == pName) {
+                                    inner.arguments.clear()
+                                }
+                            }
+                            md.parameters.clear()
+                            changes += Change(file, lineOf(md), "Lower ICondition#test(IContext) override to 0-arg test()", before, md.declarationAsString, Confidence.HIGH, RULE_GAMEPLAY_APIS)
+                        }
+                    }
+                }
+            }
+            // AbstractTickableSoundInstance / AbstractSoundInstance 3-arg super(sound, source, rand) -> 2-arg
+            val isSoundSub = cls.extendedTypes.any {
+                val n = it.nameWithScope.substringBefore('<').substringAfterLast('.')
+                n == "AbstractTickableSoundInstance" || n == "AbstractSoundInstance"
+            }
+            if (isSoundSub) {
+                for (ctor in cls.constructors) {
+                    val sup = ctor.findAll(ExplicitConstructorInvocationStmt::class.java)
+                        .firstOrNull { !it.isThis && it.arguments.size == 3 } ?: continue
+                    val before = sup.toString()
+                    sup.arguments.removeAt(2)
+                    changes += Change(file, lineOf(sup), "Drop 3rd RandomSource arg from sound instance super(...)", before, sup.toString(), Confidence.HIGH, RULE_GAMEPLAY_APIS)
+                }
+            }
+
+            // Slot#initialize(ItemStack) was introduced in 1.19 (defaulting to set(ItemStack)); strip @Override when lossless
+            val isSlotSub = isClassExtendingSdk(cls, "net.minecraft.world.inventory.Slot", cu, explicitImports, wildcardPackages, sdkContext)
+            if (isSlotSub) {
+                val initMethod = cls.methods.firstOrNull {
+                    it.nameAsString == "initialize" && it.parameters.size == 1 &&
+                        it.parameters[0].typeAsString.substringAfterLast('.') == "ItemStack" &&
+                        it.annotations.any { ann -> ann.nameAsString.substringAfterLast('.') == "Override" }
+                }
+                if (initMethod != null) {
+                    val setMethod = cls.methods.firstOrNull {
+                        it.nameAsString == "set" && it.parameters.size == 1 &&
+                            it.parameters[0].typeAsString.substringAfterLast('.') == "ItemStack"
+                    }
+                    val initBodyNorm = initMethod.body.map { it.toString().replace(Regex("""\s+"""), " ").trim() }.orElse("")
+                    val setBodyNorm = setMethod?.body?.map { it.toString().replace(Regex("""\s+"""), " ").trim() }?.orElse("") ?: ""
+                    val initParam = initMethod.parameters[0].nameAsString
+                    val delegatesToSet = initBodyNorm == "{ set($initParam); }" || initBodyNorm == "{ this.set($initParam); }"
+                    if ((setMethod != null && initBodyNorm == setBodyNorm) || delegatesToSet) {
+                        val before = initMethod.declarationAsString
+                        initMethod.annotations.removeIf { it.nameAsString.substringAfterLast('.') == "Override" }
+                        changes += Change(file, lineOf(initMethod), "Remove @Override from 1.19 Slot#initialize(ItemStack) whose behavior matches set(ItemStack)", before, initMethod.declarationAsString, Confidence.HIGH, RULE_GAMEPLAY_APIS)
+                    } else {
+                        refusals += refusal(RULE_GAMEPLAY_APIS, file, initMethod, CAT_NON_LOSSLESS_FEATURE, "Slot#initialize(ItemStack) override diverges from Slot#set(ItemStack) and has no 1.18.2 hook")
+                    }
+                }
+            }
+        }
+
+        // Constructor rewrites: ItemInHandLayer(parent, renderer) -> (parent), AbstractSoundInstance 3-arg -> 2-arg
+        for (oce in cu.findAll(ObjectCreationExpr::class.java).toList()) {
+            val simple = oce.type.nameWithScope.substringBefore('<').substringAfterLast('.')
+            if (simple == "ItemInHandLayer" && oce.arguments.size == 2) {
+                val before = oce.toString()
+                oce.arguments.removeAt(1)
+                changes += Change(file, lineOf(oce), "Drop 2nd ItemInHandRenderer arg from ItemInHandLayer constructor", before, oce.toString(), Confidence.HIGH, RULE_GAMEPLAY_APIS)
+            } else if ((simple == "AbstractTickableSoundInstance" || simple == "AbstractSoundInstance") && oce.arguments.size == 3) {
+                val before = oce.toString()
+                oce.arguments.removeAt(2)
+                changes += Change(file, lineOf(oce), "Drop 3rd RandomSource arg from $simple constructor", before, oce.toString(), Confidence.HIGH, RULE_GAMEPLAY_APIS)
+            }
+        }
+    }
+}

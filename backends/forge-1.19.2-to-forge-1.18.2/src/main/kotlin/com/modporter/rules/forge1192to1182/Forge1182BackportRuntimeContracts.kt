@@ -37,11 +37,13 @@ internal class Forge1182BackportRuntimeContracts(
 
         val modRoot = Forge1192BackportJavaLayout.forgeModuleRoot(project)
         val buildGradle = modRoot.resolve("build.gradle")
+        val combinedPropsText = listOf(project.resolve("gradle.properties"), modRoot.resolve("gradle.properties"))
+            .distinct()
+            .filter { Files.isRegularFile(it) }
+            .joinToString("\n") { Files.readString(it, UTF_8) }
         if (Files.isRegularFile(buildGradle)) {
             val text = Files.readString(buildGradle, UTF_8)
-            val props = modRoot.resolve("gradle.properties")
-            val propsText = if (Files.isRegularFile(props)) Files.readString(props, UTF_8) else ""
-            val has1182 = "1.18.2-" in text || "'1.18.2'" in text || "\"1.18.2\"" in text || "1.18.2" in propsText
+            val has1182 = "1.18.2-" in text || "'1.18.2'" in text || "\"1.18.2\"" in text || "1.18.2" in combinedPropsText
             val hasFloatingFg = Regex("""net\.minecraftforge\.gradle['"]\s+version\s+['"]\[6\.0,6\.2\)""").containsMatchIn(text)
             if (has1182 && !hasFloatingFg) {
                 accepted += RULE_GRADLE_TARGET
@@ -56,11 +58,13 @@ internal class Forge1182BackportRuntimeContracts(
             .firstOrNull { Files.isRegularFile(it) }
         if (modsToml != null) {
             val toml = Files.readString(modsToml, UTF_8)
-            val okLoader = Regex("""loaderVersion\s*=\s*["'](?:\[40,|\[\s*4,|\$\{loader_version_range\})""").containsMatchIn(toml)
+            val loaderMatch = Regex("""(?m)^[ \t]*loaderVersion[ \t]*=[ \t]*["']([^"'\r\n]+)["']""").find(toml)
+            val loaderVal = loaderMatch?.groupValues?.get(1)?.trim()
+            val okLoader = loaderVal != null && acceptsForge1182LoaderRange(loaderVal, combinedPropsText)
             if (okLoader) {
                 accepted += RULE_MODS_TOML_CONTRACT
             } else {
-                errors += "${project.relativize(modsToml)}: expected Forge 1.18.2 FML loaderVersion [40,)"
+                errors += "${project.relativize(modsToml)}: expected Forge 1.18.2 FML loaderVersion [40,) (found ${loaderVal ?: "missing"})"
             }
         }
 
@@ -97,5 +101,24 @@ internal class Forge1182BackportRuntimeContracts(
             acceptedMatches = accepted,
             registeredRuleIds = registeredRuleIds,
         )
+    }
+
+    private fun acceptsForge1182LoaderRange(rawRange: String, combinedPropsText: String): Boolean {
+        val resolved = Regex("""\$\{([A-Za-z0-9_.-]+)\}""").replace(rawRange) { m ->
+            val key = m.groupValues[1]
+            val propLine = Regex("""(?m)^[ \t]*${Regex.escape(key)}[ \t]*=[ \t]*(.*)$""").find(combinedPropsText)
+            propLine?.groupValues?.get(1)?.trim() ?: m.value
+        }.trim()
+        if (resolved == "*") return true
+        if ("\${" in resolved) return true
+        val rangeMatch = Regex("""^([\[(])\s*(\d*)(?:\.\d+)*\s*,\s*(\d*)(?:\.\d+)*\s*([\])])$""").matchEntire(resolved)
+        if (rangeMatch != null) {
+            val (openBr, minStr, maxStr, closeBr) = rangeMatch.destructured
+            val minOk = minStr.isEmpty() || (minStr.toIntOrNull()?.let { if (openBr == "[") it <= 40 else it < 40 } == true)
+            val maxOk = maxStr.isEmpty() || (maxStr.toIntOrNull()?.let { if (closeBr == "]") it >= 40 else it > 40 } == true)
+            return minOk && maxOk
+        }
+        val exactMajor = Regex("""^(\d+)(?:\.\d+)*$""").matchEntire(resolved)?.groupValues?.get(1)?.toIntOrNull()
+        return exactMajor == 40
     }
 }

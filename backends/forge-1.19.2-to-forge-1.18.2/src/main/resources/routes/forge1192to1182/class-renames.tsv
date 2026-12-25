@@ -1,8 +1,5 @@
 net.minecraft.client.multiplayer.chat.ChatListener	net.minecraft.client.gui.chat.ChatListener
-net.minecraft.network.chat.MutableComponent	net.minecraft.network.chat.BaseComponent
 net.minecraft.network.chat.contents.TranslatableFormatException	net.minecraft.network.chat.TranslatableFormatException
-net.minecraft.tags.BiomeTags	net.minecraft.world.level.biome.Biome$BiomeCategory
-net.minecraft.world.level.StructureManager	net.minecraft.world.level.levelgen.structure.templatesystem.StructureManager
 net.minecraft.world.level.levelgen.structure.structures.BuriedTreasurePieces	net.minecraft.world.level.levelgen.structure.BuriedTreasurePieces
 net.minecraft.world.level.levelgen.structure.structures.BuriedTreasurePieces$BuriedTreasurePiece	net.minecraft.world.level.levelgen.structure.BuriedTreasurePieces$BuriedTreasurePiece
 net.minecraft.world.level.levelgen.structure.structures.DesertPyramidPiece	net.minecraft.world.level.levelgen.structure.DesertPyramidPiece
@@ -83,13 +80,15 @@ net.minecraftforge.client.event.InputEvent$Key	net.minecraftforge.client.event.I
 net.minecraftforge.client.event.InputEvent$MouseButton$Post	net.minecraftforge.client.event.InputEvent$MouseInputEvent
 net.minecraftforge.client.event.InputEvent$MouseButton$Pre	net.minecraftforge.client.event.InputEvent$RawMouseEvent
 net.minecraftforge.client.event.InputEvent$MouseScrollingEvent	net.minecraftforge.client.event.InputEvent$MouseScrollEvent
+net.minecraftforge.client.event.ModelEvent$BakingCompleted	net.minecraftforge.client.event.ModelBakeEvent
+net.minecraftforge.client.event.ModelEvent$RegisterAdditional	net.minecraftforge.client.event.ModelRegistryEvent
 net.minecraftforge.client.event.RegisterColorHandlersEvent	net.minecraftforge.client.event.ColorHandlerEvent
 net.minecraftforge.client.event.RegisterColorHandlersEvent$Block	net.minecraftforge.client.event.ColorHandlerEvent$Block
 net.minecraftforge.client.event.RegisterColorHandlersEvent$Item	net.minecraftforge.client.event.ColorHandlerEvent$Item
 net.minecraftforge.client.event.RegisterParticleProvidersEvent	net.minecraftforge.client.event.ParticleFactoryRegisterEvent
 net.minecraftforge.client.event.RenderGuiOverlayEvent	net.minecraftforge.client.event.RenderGameOverlayEvent
-net.minecraftforge.client.event.RenderGuiOverlayEvent$Post	net.minecraftforge.client.event.RenderGameOverlayEvent$Post
-net.minecraftforge.client.event.RenderGuiOverlayEvent$Pre	net.minecraftforge.client.event.RenderGameOverlayEvent$Pre
+net.minecraftforge.client.event.RenderGuiOverlayEvent$Post	net.minecraftforge.client.event.RenderGameOverlayEvent$PostLayer
+net.minecraftforge.client.event.RenderGuiOverlayEvent$Pre	net.minecraftforge.client.event.RenderGameOverlayEvent$PreLayer
 net.minecraftforge.client.event.RenderHighlightEvent	net.minecraftforge.client.event.DrawSelectionEvent
 net.minecraftforge.client.event.RenderHighlightEvent$Block	net.minecraftforge.client.event.DrawSelectionEvent$HighlightBlock
 net.minecraftforge.client.event.RenderHighlightEvent$Entity	net.minecraftforge.client.event.DrawSelectionEvent$HighlightEntity
@@ -124,8 +123,12 @@ net.minecraftforge.client.event.ScreenEvent$Render$Pre	net.minecraftforge.client
 net.minecraftforge.client.event.ViewportEvent	net.minecraftforge.client.event.EntityViewRenderEvent
 net.minecraftforge.client.event.ViewportEvent$ComputeCameraAngles	net.minecraftforge.client.event.EntityViewRenderEvent$CameraSetup
 net.minecraftforge.client.event.ViewportEvent$ComputeFogColor	net.minecraftforge.client.event.EntityViewRenderEvent$FogColors
-net.minecraftforge.client.event.ViewportEvent$ComputeFov	net.minecraftforge.client.event.EntityViewRenderEvent$FOVModifier
+net.minecraftforge.client.event.ViewportEvent$ComputeFov	net.minecraftforge.client.event.EntityViewRenderEvent$FieldOfView
 net.minecraftforge.client.event.ViewportEvent$RenderFog	net.minecraftforge.client.event.EntityViewRenderEvent$RenderFogEvent
+net.minecraftforge.client.extensions.common.IClientBlockExtensions	net.minecraftforge.client.IBlockRenderProperties
+net.minecraftforge.client.extensions.common.IClientItemExtensions	net.minecraftforge.client.IItemRenderProperties
+net.minecraftforge.client.gui.overlay.ForgeGui	net.minecraftforge.client.gui.ForgeIngameGui
+net.minecraftforge.client.gui.overlay.IGuiOverlay	net.minecraftforge.client.gui.IIngameOverlay
 net.minecraftforge.client.gui.widget.ScrollPanel	net.minecraftforge.client.gui.ScrollPanel
 net.minecraftforge.client.model.IDynamicBakedModel	net.minecraftforge.client.model.data.IDynamicBakedModel
 net.minecraftforge.common.util.TransformationHelper	net.minecraftforge.common.model.TransformationHelper
@@ -140,7 +143,6 @@ net.minecraftforge.event.entity.living.MobEffectEvent$Added	net.minecraftforge.e
 net.minecraftforge.event.entity.living.MobEffectEvent$Applicable	net.minecraftforge.event.entity.living.PotionEvent$PotionApplicableEvent
 net.minecraftforge.event.entity.living.MobEffectEvent$Expired	net.minecraftforge.event.entity.living.PotionEvent$PotionExpiryEvent
 net.minecraftforge.event.entity.living.MobEffectEvent$Remove	net.minecraftforge.event.entity.living.PotionEvent$PotionRemoveEvent
-net.minecraftforge.event.entity.player.SleepingLocationCheckEvent	net.minecraftforge.event.world.SleepLocationCheckEvent
 net.minecraftforge.event.level.BlockEvent	net.minecraftforge.event.world.BlockEvent
 net.minecraftforge.event.level.BlockEvent$BlockToolModificationEvent	net.minecraftforge.event.world.BlockEvent$BlockToolModificationEvent
 net.minecraftforge.event.level.BlockEvent$BreakEvent	net.minecraftforge.event.world.BlockEvent$BreakEvent
@@ -160,7 +162,6 @@ net.minecraftforge.event.level.ChunkDataEvent$Save	net.minecraftforge.event.worl
 net.minecraftforge.event.level.ChunkEvent	net.minecraftforge.event.world.ChunkEvent
 net.minecraftforge.event.level.ChunkEvent$Load	net.minecraftforge.event.world.ChunkEvent$Load
 net.minecraftforge.event.level.ChunkEvent$Unload	net.minecraftforge.event.world.ChunkEvent$Unload
-net.minecraftforge.event.level.ChunkTicketLevelUpdatedEvent	net.minecraftforge.event.world.ChunkTicketLevelUpdatedEvent
 net.minecraftforge.event.level.ChunkWatchEvent	net.minecraftforge.event.world.ChunkWatchEvent
 net.minecraftforge.event.level.ChunkWatchEvent$UnWatch	net.minecraftforge.event.world.ChunkWatchEvent$UnWatch
 net.minecraftforge.event.level.ChunkWatchEvent$Watch	net.minecraftforge.event.world.ChunkWatchEvent$Watch
@@ -184,5 +185,3 @@ net.minecraftforge.event.level.PistonEvent$Post	net.minecraftforge.event.world.P
 net.minecraftforge.event.level.PistonEvent$Pre	net.minecraftforge.event.world.PistonEvent$Pre
 net.minecraftforge.event.level.SaplingGrowTreeEvent	net.minecraftforge.event.world.SaplingGrowTreeEvent
 net.minecraftforge.event.level.SleepFinishedTimeEvent	net.minecraftforge.event.world.SleepFinishedTimeEvent
-net.minecraftforge.fluids.FluidType	net.minecraftforge.fluids.FluidAttributes
-net.minecraftforge.registries.MissingMappingsEvent	net.minecraftforge.event.RegistryEvent$MissingMappings
