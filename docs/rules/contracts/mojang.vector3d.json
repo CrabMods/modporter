@@ -1,0 +1,27 @@
+{
+  "id": "mojang.vector3d",
+  "route": "forge-1.19.2-to-forge-1.20.1",
+  "table": "class-renames.tsv",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "com.mojang.math.Vector3d",
+  "to": "org.joml.Vector3d",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ],
+  "reverse": {
+    "route": "forge-1.20.1-to-forge-1.19.2",
+    "source": "Forge1201TypeAndMemberRewriters.kt",
+    "evidence": [
+      "\"org.joml.Vector3d\" to \"com.mojang.math.Vector3d\"",
+      "analyzeSourceReferences"
+    ]
+  }
+}

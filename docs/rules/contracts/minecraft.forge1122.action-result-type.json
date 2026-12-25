@@ -1,0 +1,20 @@
+{
+  "id": "minecraft.forge1122.action-result-type",
+  "route": "forge-1.12.2-to-forge-1.16.5",
+  "table": "class-renames.tsv",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.util.EnumActionResult",
+  "to": "net.minecraft.util.ActionResultType",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only",
+    "shared-enum-domain"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

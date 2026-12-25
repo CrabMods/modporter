@@ -205,13 +205,17 @@ class RuleCatalogTest(unittest.TestCase):
         summary = result[0]
         self.assertEqual(summary["existingFallback"], [])
         self.assertEqual(summary["ambiguousDestinations"], 0)
-        self.assertEqual(
-            sorted(summary["contracts"]),
-            ["forge.transformation-extension", "minecraft.gui-renderable", "minecraft.map-color"],
+        self.assertTrue(
+            {"forge.transformation-extension", "minecraft.gui-renderable", "minecraft.map-color"}
+            <= set(summary["contracts"])
         )
         rows = []
         rules.review(ROOT, route=route_id, emit=rows.append, action="contracts")
-        self.assertEqual(len(rows), 6)
+        backport_reverse_count = sum(
+            1 for c in self.specs.values()
+            if c["route"] == backport_id and c.get("reverse", {}).get("route") == route_id
+        )
+        self.assertEqual(len(rows), 2 * len(summary["contracts"]) + backport_reverse_count)
         self.assertTrue(all(r["reviewOnly"] for r in rows))
         for cid in summary["contracts"]:
             fwd, rev = contracts.project(self.specs[cid], self.edges)
@@ -223,7 +227,12 @@ class RuleCatalogTest(unittest.TestCase):
                 self.assertEqual(contracts.classify(fwd, True, {**known, guard: False}), "REJECT")
             self.assertEqual(rev["from"], fwd["to"])
             self.assertEqual(rev["to"], fwd["from"])
-            self.assertEqual(self.specs[cid]["reverse"]["route"], backport_id)
+            if "reverse" in self.specs[cid]:
+                self.assertEqual(self.specs[cid]["reverse"]["route"], backport_id)
+        backport_result = rules.review(ROOT, route=backport_id)
+        self.assertEqual(len(backport_result), 1)
+        self.assertIn("minecraft.item-display-context", backport_result[0]["contracts"])
+        self.assertEqual(self.specs["minecraft.item-display-context"]["reverse"]["route"], route_id)
 
     def test_forge1182_contracts_project_guarded_and_one_way_inverses(self):
         route = "forge-1.18.2-to-forge-1.19.2"
@@ -232,24 +241,23 @@ class RuleCatalogTest(unittest.TestCase):
         by_id = {}
         for row in rows:
             by_id.setdefault(row["contract"], []).append(row)
-        self.assertEqual(set(by_id), {
+        self.assertTrue({
             "minecraft.mutable-component",
             "forge.entity-join-level-event",
             "minecraft.structure",
             "forge.client-item-extensions",
-        })
-        for guarded_id in ("minecraft.mutable-component", "forge.entity-join-level-event"):
-            fwd, rev = by_id[guarded_id]
-            self.assertEqual(fwd["operation"], "rename-type")
-            self.assertEqual(rev["operation"], "rename-type")
-            self.assertEqual(fwd["match"], rev["result"])
+        } <= set(by_id))
+        for cid, pair in by_id.items():
+            fwd, rev = pair
             self.assertTrue(fwd["reviewOnly"] and rev["reviewOnly"])
-        for one_way_id in ("minecraft.structure", "forge.client-item-extensions"):
-            fwd, rev = by_id[one_way_id]
-            self.assertEqual(fwd["operation"], "merge-types")
-            self.assertEqual(rev["operation"], "reject-ambiguous")
-            self.assertNotIn("result", rev)
-            self.assertTrue(fwd["reviewOnly"] and rev["reviewOnly"])
+            if self.specs[cid]["operation"] == "rename-type":
+                self.assertEqual(fwd["operation"], "rename-type")
+                self.assertEqual(rev["operation"], "rename-type")
+                self.assertEqual(fwd["match"], rev["result"])
+            else:
+                self.assertEqual(fwd["operation"], "merge-types")
+                self.assertEqual(rev["operation"], "reject-ambiguous")
+                self.assertNotIn("result", rev)
 
     def test_catalog_edits_do_not_invalidate_native_results(self):
         paths = ["scripts/rules.py", "scripts/rule_inventory.py", "scripts/rule_contracts.py",
@@ -280,6 +288,91 @@ class RuleCatalogTest(unittest.TestCase):
         self.assertEqual([r["operation"] for r in one_way], ["merge-types", "reject-ambiguous"])
         self.assertNotIn("result", one_way[1])
         self.assertEqual(contracts.classify(one_way[1], True, dict.fromkeys(one_way[1]["requires"], True)), "REJECT")
+
+    def test_all_seven_legacy_forge_routes_have_verified_contracts_and_policies(self):
+        legacy_forge_routes = (
+            "forge-1.7.10-to-forge-1.8.9",
+            "forge-1.8.9-to-forge-1.12.2",
+            "forge-1.12.2-to-forge-1.16.5",
+            "forge-1.16.5-to-forge-1.18.2",
+            "forge-1.18.2-to-forge-1.19.2",
+            "forge-1.19.2-to-forge-1.20.1",
+            "forge-1.20.1-to-forge-1.19.2",
+        )
+        self.assertGreaterEqual(len(self.specs), 120)
+        summary_by_route = {row["id"]: row for row in rules.review(ROOT) if "contracts" in row}
+        for route_id in legacy_forge_routes:
+            with self.subTest(route=route_id):
+                cids = summary_by_route[route_id]["contracts"]
+                self.assertTrue(cids, f"Expected reviewed contracts on {route_id}")
+                for cid in cids:
+                    spec = self.specs[cid]
+                    fwd, rev = contracts.project(spec, self.edges)
+                    self.assertTrue(fwd["reviewOnly"] and rev["reviewOnly"])
+                    fwd_known = dict.fromkeys(fwd["requires"], True)
+                    self.assertEqual(contracts.classify(fwd, True, fwd_known), "MATCH")
+                    self.assertEqual(contracts.classify(fwd, False, fwd_known), "UNRELATED")
+                    self.assertEqual(contracts.classify(fwd, None, fwd_known), "REJECT")
+                    for guard in fwd_known:
+                        self.assertEqual(contracts.classify(fwd, True, {**fwd_known, guard: False}), "REJECT")
+                    if spec["operation"] == "merge-types":
+                        self.assertEqual(rev["operation"], "reject-ambiguous")
+                        self.assertNotIn("result", rev)
+                        self.assertEqual(contracts.classify(rev, True, dict.fromkeys(rev["requires"], True)), "REJECT")
+                    else:
+                        self.assertEqual(fwd["match"], rev["result"])
+                        self.assertEqual(fwd["result"], rev["match"])
+                        rev_known = dict.fromkeys(rev["requires"], True)
+                        self.assertEqual(contracts.classify(rev, True, rev_known), "MATCH")
+                        self.assertEqual(contracts.classify(rev, False, rev_known), "UNRELATED")
+                        self.assertEqual(contracts.classify(rev, None, rev_known), "REJECT")
+        paired_1192_1201 = [
+            c for c in self.specs.values()
+            if {c["route"], c.get("reverse", {}).get("route")} == {
+                "forge-1.19.2-to-forge-1.20.1", "forge-1.20.1-to-forge-1.19.2"
+            }
+        ]
+        self.assertEqual(len(paired_1192_1201), 12)
+
+    def test_all_table_backed_routes_have_250_plus_verified_contracts(self):
+        self.assertGreaterEqual(len(self.specs), 250)
+        table_backed_routes = (
+            "forge-1.7.10-to-forge-1.8.9",
+            "forge-1.8.9-to-forge-1.12.2",
+            "forge-1.12.2-to-forge-1.16.5",
+            "forge-1.16.5-to-forge-1.18.2",
+            "forge-1.18.2-to-forge-1.19.2",
+            "forge-1.19.2-to-forge-1.20.1",
+            "forge-1.20.1-to-forge-1.19.2",
+            "forge-1.20.1-to-neoforge-1.21.1",
+            "neoforge-1.21.1-to-neoforge-26.1.2",
+        )
+        summary_by_route = {row["id"]: row for row in rules.review(ROOT) if "contracts" in row}
+        self.assertEqual(len(summary_by_route["forge-1.20.1-to-neoforge-1.21.1"]["contracts"]), 53)
+        self.assertGreaterEqual(len(summary_by_route["neoforge-1.21.1-to-neoforge-26.1.2"]["contracts"]), 55)
+        self.assertIn("minecraft.neo2612.tag-appender", summary_by_route["neoforge-1.21.1-to-neoforge-26.1.2"]["contracts"])
+        for fabric_route in ("fabric-1.20.1-to-fabric-1.21.1", "fabric-1.21.1-to-fabric-26.1.2"):
+            self.assertEqual(self.live[fabric_route]["tables"], {})
+            self.assertEqual(summary_by_route[fabric_route]["contracts"], [])
+        for route_id in table_backed_routes:
+            for cid in summary_by_route[route_id]["contracts"]:
+                spec = self.specs[cid]
+                fwd, rev = contracts.project(spec, self.edges)
+                self.assertTrue(fwd["reviewOnly"] and rev["reviewOnly"])
+                fwd_known = dict.fromkeys(fwd["requires"], True)
+                self.assertEqual(contracts.classify(fwd, True, fwd_known), "MATCH")
+                self.assertEqual(contracts.classify(fwd, False, fwd_known), "UNRELATED")
+                self.assertEqual(contracts.classify(fwd, None, fwd_known), "REJECT")
+                if spec["operation"] == "merge-types":
+                    self.assertEqual(rev["operation"], "reject-ambiguous")
+                    self.assertEqual(contracts.classify(rev, True, dict.fromkeys(rev["requires"], True)), "REJECT")
+                elif spec["operation"] == "rename-type":
+                    self.assertEqual(fwd["match"], rev["result"])
+                    self.assertEqual(fwd["result"], rev["match"])
+                    rev_known = dict.fromkeys(rev["requires"], True)
+                    self.assertEqual(contracts.classify(rev, True, rev_known), "MATCH")
+                    self.assertEqual(contracts.classify(rev, False, rev_known), "UNRELATED")
+                    self.assertEqual(contracts.classify(rev, None, rev_known), "REJECT")
 
 
 if __name__ == "__main__":

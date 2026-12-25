@@ -1,0 +1,19 @@
+{
+  "id": "minecraft.neo2612.item-transform",
+  "route": "neoforge-1.21.1-to-neoforge-26.1.2",
+  "table": "api-types.json",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.client.renderer.block.model.ItemTransform",
+  "to": "net.minecraft.client.resources.model.cuboid.ItemTransform",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "id": "minecraft.forge1122.follow-owner-goal",
+  "route": "forge-1.12.2-to-forge-1.16.5",
+  "table": "class-renames.tsv",
+  "kind": "ONE_WAY",
+  "operation": "merge-types",
+  "from": [
+    "net.minecraft.entity.ai.EntityAIFollowOwner",
+    "net.minecraft.entity.ai.EntityAIFollowOwnerFlying"
+  ],
+  "to": "net.minecraft.entity.ai.goal.FollowOwnerGoal",
+  "requires": [
+    "resolved-owner",
+    "target-sdk"
+  ],
+  "reject": [
+    "ambiguous-target",
+    "missing-target",
+    "shadowed-owner"
+  ]
+}

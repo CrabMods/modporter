@@ -1,0 +1,20 @@
+{
+  "id": "minecraft.forge189.ray-trace-type",
+  "route": "forge-1.8.9-to-forge-1.12.2",
+  "table": "forge189-1122-api.rules",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.util.MovingObjectPosition$MovingObjectType",
+  "to": "net.minecraft.util.math.RayTraceResult$Type",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only",
+    "shared-enum-domain"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "id": "minecraft.forge1122.snow-block",
+  "route": "forge-1.12.2-to-forge-1.16.5",
+  "table": "class-renames.tsv",
+  "kind": "ONE_WAY",
+  "operation": "merge-types",
+  "from": [
+    "net.minecraft.block.BlockSnow",
+    "net.minecraft.block.BlockSnowBlock"
+  ],
+  "to": "net.minecraft.block.SnowBlock",
+  "requires": [
+    "resolved-owner",
+    "target-sdk"
+  ],
+  "reject": [
+    "ambiguous-target",
+    "missing-target",
+    "shadowed-owner"
+  ]
+}
