@@ -295,17 +295,18 @@ internal object NeoForgeToFabricProjectLayout {
         val resRoots = listOf(root.resolve("src/main/resources"), root.resolve("src/generated/resources"))
             .filter { it.isDirectory() }
             .ifEmpty { listOf(root.resolve("src/main/resources")) }
+        val metadataSearchRoots = (resRoots + listOf(root.resolve("src/main/templates"))).distinct()
 
-        val modsToml = resRoots.map { it.resolve("META-INF/neoforge.mods.toml") }.firstOrNull { it.isRegularFile() }
+        val modsToml = metadataSearchRoots.map { it.resolve("META-INF/neoforge.mods.toml") }.firstOrNull { it.isRegularFile() }
         val parsedToml = modsToml?.let { parseModsToml(it.readText(), props) }
 
         val ats = linkedSetOf<Path>()
         for (decl in parsedToml?.accessTransformers.orEmpty()) {
-            resRoots.map { it.resolve(decl) }.firstOrNull { it.isRegularFile() }?.let { ats.add(it) }
+            metadataSearchRoots.map { it.resolve(decl) }.firstOrNull { it.isRegularFile() }?.let { ats.add(it) }
         }
-        resRoots.map { it.resolve("META-INF/accesstransformer.cfg") }.firstOrNull { it.isRegularFile() }?.let { ats.add(it) }
+        metadataSearchRoots.map { it.resolve("META-INF/accesstransformer.cfg") }.firstOrNull { it.isRegularFile() }?.let { ats.add(it) }
 
-        val coremods = resRoots.map { it.resolve("META-INF/coremods.json") }.firstOrNull { it.isRegularFile() }
+        val coremods = metadataSearchRoots.map { it.resolve("META-INF/coremods.json") }.firstOrNull { it.isRegularFile() }
 
         return ProjectInfo(
             root = root,

@@ -57,6 +57,7 @@ internal class NeoForgeToFabricGradleBuildPass(
     private fun execute(projectDir: Path, write: Boolean): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
         val info = NeoForgeToFabricProjectLayout.inspect(root)
+        sdk.markMigratedProject(root)
         val changes = mutableListOf<Change>()
         val refusals = mutableListOf<RuleRefusal>()
         val notes = mutableListOf<ReportNote>()
@@ -171,7 +172,10 @@ rootProject.name = '$archivesName'
             )
         )
         accepted.add("neo2fabric.gradle.settings")
-        if (write) settingsFile.writeText(newSettings)
+        if (write) {
+            settingsFile.writeText(newSettings)
+            java.nio.file.Files.deleteIfExists(root.resolve("settings.gradle.kts"))
+        }
 
         // 3. gradle.properties
         val propsFile = root.resolve("gradle.properties")
@@ -273,7 +277,10 @@ tasks.withType(JavaCompile).configureEach {
             )
         )
         accepted.add("neo2fabric.gradle.build-script")
-        if (write) outBuild.writeText(newBuild)
+        if (write) {
+            outBuild.writeText(newBuild)
+            java.nio.file.Files.deleteIfExists(root.resolve("build.gradle.kts"))
+        }
 
         return PassResult(
             passName = name,

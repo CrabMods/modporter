@@ -27,7 +27,10 @@ import kotlin.io.path.readText
  * Joins official Mojang ProGuard mappings, Intermediary Tiny v2, and Yarn Tiny v2 strictly from
  * the verified SDK lock directory (zero hardcoded guesses or blind regex tables).
  */
-internal class NeoForgeToFabricSdkContext(val sdkPair: SdkPair? = null) {
+internal class NeoForgeToFabricSdkContext(
+    val sdkPair: SdkPair? = null,
+    private val overrideMappingTable: MappingTable? = null,
+) {
     data class ModInfo(val id: String, val version: String, val jar: Path)
 
     data class MappedMethod(
@@ -95,6 +98,7 @@ internal class NeoForgeToFabricSdkContext(val sdkPair: SdkPair? = null) {
             mojangName: String,
             paramCount: Int?,
             supertypes: List<String> = emptyList(),
+            paramTypeFqns: List<String>? = null,
         ): MappedMethod? {
             val searchOrder = listOf(ownerMojang) + supertypes
             for (owner in searchOrder) {
@@ -106,6 +110,11 @@ internal class NeoForgeToFabricSdkContext(val sdkPair: SdkPair? = null) {
                 if (filtered.isEmpty()) continue
                 val distinctNames = filtered.map { it.yarnName }.distinct()
                 if (distinctNames.size == 1) return filtered.first()
+                if (paramTypeFqns != null && paramTypeFqns.size == paramCount) {
+                    val exactMatches = filtered.filter { m -> descriptorParamTypes(m.mojangDesc) == paramTypeFqns }
+                    val exactNames = exactMatches.map { it.yarnName }.distinct()
+                    if (exactNames.size == 1) return exactMatches.first()
+                }
                 // Ambiguous overload mapping for this arity — fail closed!
                 return null
             }
@@ -132,6 +141,42 @@ internal class NeoForgeToFabricSdkContext(val sdkPair: SdkPair? = null) {
 
         companion object {
             val EMPTY = MappingTable(emptyMap(), emptyMap(), emptyMap(), emptyMap())
+
+            fun descriptorParamTypes(desc: String): List<String> {
+                val start = desc.indexOf('(')
+                val end = desc.indexOf(')')
+                if (start < 0 || end <= start) return emptyList()
+                val out = mutableListOf<String>()
+                var i = start + 1
+                while (i < end) {
+                    var dims = 0
+                    while (i < end && desc[i] == '[') {
+                        dims++
+                        i++
+                    }
+                    if (i >= end) break
+                    val base = when (desc[i]) {
+                        'Z' -> { i++; "boolean" }
+                        'B' -> { i++; "byte" }
+                        'S' -> { i++; "short" }
+                        'C' -> { i++; "char" }
+                        'I' -> { i++; "int" }
+                        'J' -> { i++; "long" }
+                        'F' -> { i++; "float" }
+                        'D' -> { i++; "double" }
+                        'L' -> {
+                            val semi = desc.indexOf(';', i + 1)
+                            if (semi < 0 || semi >= end) return out
+                            val internal = desc.substring(i + 1, semi)
+                            i = semi + 1
+                            internal.replace('/', '.').replace('$', '.')
+                        }
+                        else -> { i++; "?" }
+                    }
+                    out.add(base + "[]".repeat(dims))
+                }
+                return out
+            }
 
             fun countDescriptorParams(desc: String): Int {
                 val start = desc.indexOf('(')
@@ -464,8 +509,16 @@ internal class NeoForgeToFabricSdkContext(val sdkPair: SdkPair? = null) {
                 fqn.replace('$', '.') in loadedClassNames ||
                 runCatching { pool.getOrNull(fqn) != null }.getOrDefault(false)
 
-        fun getClass(fqn: String): CtClass? =
-            runCatching { pool.getOrNull(fqn) ?: pool.getOrNull(fqn.replace('.', '$')) }.getOrNull()
+        fun getClass(fqn: String): CtClass? {
+            runCatching { pool.getOrNull(fqn) }.getOrNull()?.let { return it }
+            var candidate = fqn
+            while (candidate.contains('.')) {
+                val lastDot = candidate.lastIndexOf('.')
+                candidate = candidate.substring(0, lastDot) + '$' + candidate.substring(lastDot + 1)
+                runCatching { pool.getOrNull(candidate) }.getOrNull()?.let { return it }
+            }
+            return null
+        }
 
         fun supertypesOf(fqn: String): List<String> {
             val result = linkedSetOf<String>()
@@ -476,11 +529,12 @@ internal class NeoForgeToFabricSdkContext(val sdkPair: SdkPair? = null) {
                 val cur = queue.removeFirst()
                 if (!visited.add(cur)) continue
                 val ct = getClass(cur) ?: continue
-                runCatching { ct.superclass }.getOrNull()?.name?.let { sup ->
+                runCatching { ct.superclass }.getOrNull()?.name?.replace('$', '.')?.let { sup ->
                     if (sup != "java.lang.Object" && result.add(sup)) queue.add(sup)
                 }
                 runCatching { ct.interfaces }.getOrNull()?.forEach { iface ->
-                    if (result.add(iface.name)) queue.add(iface.name)
+                    val name = iface.name.replace('$', '.')
+                    if (result.add(name)) queue.add(name)
                 }
             }
             return result.toList()
@@ -488,6 +542,7 @@ internal class NeoForgeToFabricSdkContext(val sdkPair: SdkPair? = null) {
     }
 
     val mappingTable: MappingTable by lazy {
+        overrideMappingTable?.let { return@lazy it }
         val pair = sdkPair ?: return@lazy MappingTable.EMPTY
         val allJars = pair.sourceClasspath + pair.targetClasspath
         val interJar = allJars.firstOrNull { it.fileName.toString().startsWith("intermediary-1.21.1") }
@@ -577,9 +632,17 @@ internal class NeoForgeToFabricSdkContext(val sdkPair: SdkPair? = null) {
     }
 
     // Per-project shared state accumulated across passes
+    private val migratedProjects = ConcurrentHashMap.newKeySet<Path>()
     private val mainEntrypoints = ConcurrentHashMap<Path, MutableSet<String>>()
     private val clientEntrypoints = ConcurrentHashMap<Path, MutableSet<String>>()
     private val accessWidenerFiles = ConcurrentHashMap<Path, String>()
+
+    fun markMigratedProject(project: Path) {
+        migratedProjects.add(project.toAbsolutePath().normalize())
+    }
+
+    fun isMigratedProject(project: Path): Boolean =
+        project.toAbsolutePath().normalize() in migratedProjects
 
     fun addMainEntrypoint(project: Path, fqn: String) {
         mainEntrypoints.computeIfAbsent(project.toAbsolutePath().normalize()) { linkedSetOf() }.add(fqn)

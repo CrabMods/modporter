@@ -46,11 +46,14 @@ internal class NeoForgeToFabricResourcePass(
         "neo2fabric.res.validate-clean-imports",
     )
 
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     private val prettyJson = Json { prettyPrint = true; prettyPrintIndent = "  " }
 
     override fun isApplicable(projectDir: Path): Boolean =
-        NeoForgeToFabricProjectLayout.isNeoForgeProject(projectDir) ||
-            projectDir.toAbsolutePath().normalize().resolve("src/main/resources/META-INF/neoforge.mods.toml").isRegularFile()
+        sdk.isMigratedProject(projectDir) ||
+            NeoForgeToFabricProjectLayout.isNeoForgeProject(projectDir) ||
+            projectDir.toAbsolutePath().normalize().resolve("src/main/resources/META-INF/neoforge.mods.toml").isRegularFile() ||
+            projectDir.toAbsolutePath().normalize().resolve("src/main/templates/META-INF/neoforge.mods.toml").isRegularFile()
 
     override fun isApplicable(projectDir: Path, context: MigrationContext): Boolean =
         context.source.platform == "neoforge@1.21.1" &&

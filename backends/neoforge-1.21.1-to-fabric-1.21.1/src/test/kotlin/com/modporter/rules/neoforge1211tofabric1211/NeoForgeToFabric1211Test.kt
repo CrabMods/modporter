@@ -306,4 +306,226 @@ class NeoForgeToFabric1211Test {
         assertTrue(result.refusals.any { it.ruleId == "neo2fabric.res.refuse-access-transformer" })
         assertFalse(proj.resolve("src/main/resources/demo_mod.accesswidener").isRegularFile())
     }
+
+    @Test
+    fun `maps nested Mojang types such as Item Properties to Yarn Item Settings`() {
+        val mojangProguard = """
+            net.minecraft.world.item.Item -> cul:
+                int maxStackSize -> c
+            net.minecraft.world.item.Item${'$'}Properties -> cul${'$'}a:
+                int maxStackSize -> a
+            net.minecraft.world.level.block.state.BlockBehaviour -> dtb:
+            net.minecraft.world.level.block.state.BlockBehaviour${'$'}Properties -> dtb${'$'}d:
+        """.trimIndent()
+        val intermediaryTiny = """
+            tiny	2	0	official	intermediary
+            c	cul	net/minecraft/class_1792
+            c	cul${'$'}a	net/minecraft/class_1792${'$'}class_1793
+            c	dtb	net/minecraft/class_4970
+            c	dtb${'$'}d	net/minecraft/class_4970${'$'}class_2251
+        """.trimIndent()
+        val yarnTiny = """
+            tiny	2	0	intermediary	named
+            c	net/minecraft/class_1792	net/minecraft/item/Item
+            c	net/minecraft/class_1792${'$'}class_1793	net/minecraft/item/Item${'$'}Settings
+            c	net/minecraft/class_4970	net/minecraft/block/AbstractBlock
+            c	net/minecraft/class_4970${'$'}class_2251	net/minecraft/block/AbstractBlock${'$'}Settings
+        """.trimIndent()
+        val table = NeoForgeToFabricSdkContext.MappingTable.fromTexts(mojangProguard, intermediaryTiny, yarnTiny)
+        assertEquals(
+            "net.minecraft.item.Item.Settings",
+            table.mapClass("net.minecraft.world.item.Item.Properties")
+        )
+        assertEquals(
+            "net.minecraft.block.AbstractBlock.Settings",
+            table.mapClass("net.minecraft.world.level.block.state.BlockBehaviour.Properties")
+        )
+
+        // End-to-end AST test: nested constructor, static nested receiver, and shadowed class preservation
+        val proj = tempDir.resolve("nested-ast-mod")
+        writeNeoForgeProject(
+            proj,
+            mapOf(
+                "com/example/demo/NestedDemo.java" to """
+                    package com.example.demo;
+                    import net.minecraft.world.item.Item;
+                    import net.minecraft.world.level.block.state.BlockBehaviour;
+
+                    public class NestedDemo {
+                        public Object mkItem() {
+                            return new Item.Properties();
+                        }
+                        public Object mkBlockSettings() {
+                            return BlockBehaviour.Properties.of();
+                        }
+                    }
+                """.trimIndent(),
+                "com/example/demo/Item.java" to """
+                    package com.example.demo;
+                    public class Item {
+                        public static class Properties {}
+                        public Object keepLocal() {
+                            return new Item.Properties();
+                        }
+                    }
+                """.trimIndent(),
+            )
+        )
+        val tableWithOf = NeoForgeToFabricSdkContext.MappingTable.fromTexts(
+            """
+            net.minecraft.world.item.Item -> cul:
+            net.minecraft.world.item.Item${'$'}Properties -> cul${'$'}a:
+            net.minecraft.world.level.block.state.BlockBehaviour -> dtb:
+            net.minecraft.world.level.block.state.BlockBehaviour${'$'}Properties -> dtb${'$'}d:
+                net.minecraft.world.level.block.state.BlockBehaviour${'$'}Properties of() -> a
+            """.trimIndent(),
+            """
+            tiny	2	0	official	intermediary
+            c	cul	net/minecraft/class_1792
+            c	cul${'$'}a	net/minecraft/class_1792${'$'}class_1793
+            c	dtb	net/minecraft/class_4970
+            c	dtb${'$'}d	net/minecraft/class_4970${'$'}class_2251
+            	m	()Ldtb${'$'}d;	a	method_9637
+            """.trimIndent(),
+            """
+            tiny	2	0	intermediary	named
+            c	net/minecraft/class_1792	net/minecraft/item/Item
+            c	net/minecraft/class_1792${'$'}class_1793	net/minecraft/item/Item${'$'}Settings
+            c	net/minecraft/class_4970	net/minecraft/block/AbstractBlock
+            c	net/minecraft/class_4970${'$'}class_2251	net/minecraft/block/AbstractBlock${'$'}Settings
+            	m	()Lnet/minecraft/class_4970${'$'}class_2251;	method_9637	create
+            """.trimIndent(),
+        )
+        val sdkWithTable = NeoForgeToFabricSdkContext(null, tableWithOf)
+        val mapRes = NeoForgeToFabricMappingsPass(sdkWithTable).apply(proj)
+        assertTrue(mapRes.refusals.isEmpty(), "Unexpected refusals: ${mapRes.refusals}")
+        val demoTxt = proj.resolve("src/main/java/com/example/demo/NestedDemo.java").readText()
+        assertTrue(demoTxt.contains("import net.minecraft.item.Item;"), demoTxt)
+        assertTrue(demoTxt.contains("import net.minecraft.block.AbstractBlock;"), demoTxt)
+        assertTrue(demoTxt.contains("new Item.Settings()"), demoTxt)
+        assertTrue(demoTxt.contains("AbstractBlock.Settings.create()"), demoTxt)
+        val localItemTxt = proj.resolve("src/main/java/com/example/demo/Item.java").readText()
+        assertTrue(localItemTxt.contains("new Item.Properties()"), localItemTxt)
+    }
+
+    @Test
+    fun `converts cross-file DeferredRegister helper, templates neoforge mods toml, and RegisterCommandsEvent`() {
+        val proj = tempDir.resolve("cross-file-mod")
+        val templatesMeta = proj.resolve("src/main/templates/META-INF")
+        Files.createDirectories(templatesMeta)
+        Files.createDirectories(proj.resolve("gradle/wrapper"))
+        proj.resolve("gradle/wrapper/gradle-wrapper.properties").writeText(
+            "distributionUrl=https\\://services.gradle.org/distributions/gradle-8.14.4-bin.zip\n"
+        )
+        proj.resolve("gradle.properties").writeText(
+            "mod_id=helper_mod\nmod_version=2.0.0\nmod_group_id=com.example.helper\nneo_version=21.1.230\n"
+        )
+        proj.resolve("build.gradle").writeText(
+            "plugins { id 'net.neoforged.moddev' version '2.0.140' }\nneoForge { version = project.neo_version }\n"
+        )
+        templatesMeta.resolve("neoforge.mods.toml").writeText(
+            """
+            modLoader="javafml"
+            loaderVersion="[4,)"
+            license="MIT"
+            [[mods]]
+            modId="helper_mod"
+            version="${'$'}{mod_version}"
+            displayName="Helper Mod"
+            """.trimIndent() + "\n"
+        )
+        val pkg = proj.resolve("src/main/java/com/example/helper")
+        Files.createDirectories(pkg)
+        pkg.resolve("ModItems.java").writeText(
+            """
+            package com.example.helper;
+            import net.minecraft.item.Item;
+            import net.neoforged.neoforge.registries.DeferredItem;
+            import net.neoforged.neoforge.registries.DeferredRegister;
+
+            public class ModItems {
+                public static final DeferredRegister.Items ITEMS = DeferredRegister.createItems("helper_mod");
+                public static final DeferredItem<Item> SAPPHIRE = ITEMS.registerSimpleItem("sapphire");
+            }
+            """.trimIndent()
+        )
+        pkg.resolve("HelperMod.java").writeText(
+            """
+            package com.example.helper;
+            import net.neoforged.bus.api.IEventBus;
+            import net.neoforged.bus.api.SubscribeEvent;
+            import net.neoforged.fml.common.Mod;
+            import net.neoforged.neoforge.common.NeoForge;
+            import net.neoforged.neoforge.event.RegisterCommandsEvent;
+
+            @Mod("helper_mod")
+            public class HelperMod {
+                public HelperMod(IEventBus modEventBus) {
+                    ModItems.ITEMS.register(modEventBus);
+                    NeoForge.EVENT_BUS.register(this);
+                }
+
+                @SubscribeEvent
+                public void onRegisterCommands(RegisterCommandsEvent event) {
+                    var dispatcher = event.getDispatcher();
+                    var item = ModItems.SAPPHIRE.get();
+                }
+            }
+            """.trimIndent()
+        )
+
+        val sdk = NeoForgeToFabricSdkContext(null)
+        assertTrue(NeoForgeToFabricGradleBuildPass(sdk).apply(proj).refusals.isEmpty())
+        val apiRes = NeoForgeToFabricApiPass(sdk).apply(proj)
+        assertTrue(apiRes.refusals.isEmpty(), "Unexpected refusals: ${apiRes.refusals}")
+
+        val itemsTxt = pkg.resolve("ModItems.java").readText()
+        assertTrue(itemsTxt.contains("Registry.register(Registries.ITEM, Identifier.of(\"helper_mod\", \"sapphire\"), new Item(new Item.Settings()))"))
+        assertTrue(itemsTxt.contains("public static void register()"))
+
+        val modTxt = pkg.resolve("HelperMod.java").readText()
+        assertTrue(modTxt.contains("ModItems.register();"))
+        assertTrue(modTxt.contains("CommandRegistrationCallback.EVENT.register("))
+        assertTrue(modTxt.contains("CommandDispatcher<ServerCommandSource> dispatcher"))
+        assertTrue(modTxt.contains("var item = ModItems.SAPPHIRE;"))
+        assertFalse(modTxt.contains("event.getDispatcher()"))
+
+        val resRes = NeoForgeToFabricResourcePass(sdk).apply(proj)
+        assertTrue(resRes.refusals.isEmpty(), "Unexpected resource refusals: ${resRes.refusals}")
+        assertTrue(proj.resolve("src/main/resources/fabric.mod.json").isRegularFile())
+        assertFalse(templatesMeta.resolve("neoforge.mods.toml").isRegularFile())
+    }
+
+    @Test
+    fun `explicitly refuses unmapped event and unsupported event member calls`() {
+        val proj = tempDir.resolve("bad-event-mod")
+        writeNeoForgeProject(
+            proj,
+            mapOf(
+                "com/example/demo/BadEventMod.java" to """
+                    package com.example.demo;
+                    import net.neoforged.bus.api.IEventBus;
+                    import net.neoforged.bus.api.SubscribeEvent;
+                    import net.neoforged.fml.common.Mod;
+                    import net.neoforged.neoforge.common.NeoForge;
+                    import net.neoforged.neoforge.event.entity.player.ItemTooltipEvent;
+
+                    @Mod("demo_mod")
+                    public class BadEventMod {
+                        public BadEventMod(IEventBus bus) {
+                            NeoForge.EVENT_BUS.register(this);
+                        }
+
+                        @SubscribeEvent
+                        public void onTooltip(ItemTooltipEvent event) {
+                            Object player = event.getEntity();
+                        }
+                    }
+                """.trimIndent()
+            )
+        )
+        val sdk = NeoForgeToFabricSdkContext(null)
+        val apiRes = NeoForgeToFabricApiPass(sdk).apply(proj)
+        assertTrue(apiRes.refusals.any { it.ruleId == "neo2fabric.api.refuse-unmapped-event" })
+    }
 }

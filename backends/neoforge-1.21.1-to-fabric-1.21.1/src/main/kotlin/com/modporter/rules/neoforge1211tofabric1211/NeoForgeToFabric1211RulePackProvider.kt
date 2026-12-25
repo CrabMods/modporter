@@ -19,8 +19,8 @@ class NeoForgeToFabric1211RulePackProvider : RulePackProvider {
         val sdkContext = NeoForgeToFabricSdkContext(options.sdkPair)
         return listOf(
             NeoForgeToFabricGradleBuildPass(sdkContext),
-            NeoForgeToFabricApiPass(sdkContext),
             NeoForgeToFabricMappingsPass(sdkContext),
+            NeoForgeToFabricApiPass(sdkContext),
             NeoForgeToFabricResourcePass(sdkContext),
         )
     }
