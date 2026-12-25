@@ -622,4 +622,206 @@ class Neo262ScaffoldTest {
         assertEquals(0, res.changeCount)
         assertEquals(original, file.readText())
     }
+
+    @Test
+    fun apiPassMigratesInheritedScreenMinecraftBlendFactorModelCameraRenderTargetAndHideGuiRead(@TempDir dir: Path) {
+        val pkg = dir.resolve("src/main/java/example").createDirectories()
+        val screenFile = pkg.resolve("MyDialogScreen.java")
+        screenFile.writeText(
+            """
+            package example;
+            import com.mojang.blaze3d.pipeline.BlendFunction;
+            import com.mojang.blaze3d.platform.DestFactor;
+            import com.mojang.blaze3d.platform.SourceFactor;
+            import com.mojang.blaze3d.vertex.PoseStack;
+            import com.mojang.blaze3d.vertex.VertexConsumer;
+            import net.minecraft.client.gui.screens.Screen;
+            import net.minecraft.client.model.Model;
+            import net.minecraft.network.chat.Component;
+            public class MyDialogScreen extends Screen {
+                private Model<?> model;
+                public MyDialogScreen() { super(Component.empty()); }
+                public Object ui(PoseStack ps, VertexConsumer vc) {
+                    this.minecraft.setScreen(null);
+                    minecraft.gui.getChat();
+                    boolean hidden = minecraft.options.hideGui;
+                    Object cam = minecraft.gameRenderer.getMainCamera();
+                    Object rt = minecraft.getMainRenderTarget();
+                    model.renderToBuffer(ps, vc, 0, 0);
+                    return new BlendFunction(SourceFactor.SRC_ALPHA, DestFactor.ONE_MINUS_SRC_ALPHA);
+                }
+            }
+            """.trimIndent() + "\n"
+        )
+        // Negative controls: non-Screen class & shadowed minecraft & unrelated renderToBuffer/getMainCamera/hideGui
+        val negFile = pkg.resolve("UnrelatedClient.java")
+        val negSrc = """
+            package example;
+            public class UnrelatedClient {
+                static class FakeApp {
+                    FakeOpts options;
+                    FakeGr gameRenderer;
+                    void setScreen(Object o) {}
+                    Object getMainRenderTarget() { return null; }
+                }
+                static class FakeOpts { boolean hideGui; }
+                static class FakeGr { Object getMainCamera() { return null; } }
+                static class FakeDrawer { void renderToBuffer(Object a, Object b, int c, int d) {} }
+                public Object run(FakeApp minecraft, FakeDrawer drawer) {
+                    minecraft.setScreen(null);
+                    boolean h = minecraft.options.hideGui;
+                    Object cam = minecraft.gameRenderer.getMainCamera();
+                    Object rt = minecraft.getMainRenderTarget();
+                    drawer.renderToBuffer(null, null, 0, 0);
+                    return new Object[] { h, cam, rt };
+                }
+            }
+        """.trimIndent() + "\n"
+        negFile.writeText(negSrc)
+
+        val res = Neo262ApiPass(context()).apply(dir)
+        assertEquals(0, res.errorCount, "Unexpected refusals: ${res.refusals}")
+        val out = screenFile.readText()
+        assertTrue(out.contains("this.minecraft.gui.setScreen(null);"), out)
+        assertTrue(out.contains("minecraft.gui.hud.getChat();"), out)
+        assertTrue(out.contains("boolean hidden = minecraft.gui.hud.isHidden();"), out)
+        assertTrue(out.contains("minecraft.gameRenderer.mainCamera();"), out)
+        assertTrue(out.contains("minecraft.mainRenderTarget();"), out)
+        assertTrue(out.contains("model.renderToBuffer(ps, vc, 0, 0, -1);"), out)
+        assertTrue(out.contains("new BlendFunction(BlendFactor.SRC_ALPHA, BlendFactor.ONE_MINUS_SRC_ALPHA)"), out)
+        assertEquals(1, Regex("import com\\.mojang\\.blaze3d\\.platform\\.BlendFactor;").findAll(out).count(), out)
+        assertFalse(out.contains("SourceFactor") || out.contains("DestFactor"), out)
+        assertEquals(negSrc, negFile.readText())
+    }
+
+    @Test
+    fun apiPassExplicitlyRefusesOptionsHideGuiWritesDetachedOptionsNametagDistanceAndEditBoxSetFilter(@TempDir dir: Path) {
+        val pkg = dir.resolve("src/main/java/example").createDirectories()
+
+        val hideWrite = pkg.resolve("HideWrite.java")
+        val hideWriteSrc = """
+            package example;
+            import net.minecraft.client.Minecraft;
+            public class HideWrite {
+                public void hide(Minecraft mc) { mc.options.hideGui = true; }
+            }
+        """.trimIndent() + "\n"
+        hideWrite.writeText(hideWriteSrc)
+
+        val detachedOpts = pkg.resolve("DetachedOpts.java")
+        val detachedOptsSrc = """
+            package example;
+            import net.minecraft.client.Options;
+            public class DetachedOpts {
+                public boolean check(Options opts) { return opts.hideGui; }
+            }
+        """.trimIndent() + "\n"
+        detachedOpts.writeText(detachedOptsSrc)
+
+        val nametag = pkg.resolve("NametagAttr.java")
+        val nametagSrc = """
+            package example;
+            import net.neoforged.neoforge.common.NeoForgeMod;
+            public class NametagAttr {
+                public Object attr() { return NeoForgeMod.NAMETAG_DISTANCE; }
+            }
+        """.trimIndent() + "\n"
+        nametag.writeText(nametagSrc)
+
+        val editBox = pkg.resolve("FilterInput.java")
+        val editBoxSrc = """
+            package example;
+            import net.minecraft.client.gui.components.EditBox;
+            public class FilterInput {
+                public void init(EditBox box) { box.setFilter(s -> !s.isEmpty()); }
+            }
+        """.trimIndent() + "\n"
+        editBox.writeText(editBoxSrc)
+
+        // Negative control: unrelated NeoForgeMod / setFilter MUST NOT trigger refusal
+        val unrelated = pkg.resolve("SafeHelper.java")
+        val unrelatedSrc = """
+            package example;
+            public class SafeHelper {
+                static class NeoForgeMod { static final Object NAMETAG_DISTANCE = null; }
+                static class MyList { void setFilter(Object fn) {} }
+                public Object ok(MyList list) { list.setFilter(null); return NeoForgeMod.NAMETAG_DISTANCE; }
+            }
+        """.trimIndent() + "\n"
+        unrelated.writeText(unrelatedSrc)
+
+        val res = Neo262ApiPass(context()).apply(dir)
+        assertTrue(res.refusals.any { it.ruleId == Neo262ApiPass.RULE_REFUSE_OPTIONS_HIDE_GUI && it.file == hideWrite && it.reason.contains("[NON_LOSSLESS_FEATURE]") })
+        assertTrue(res.refusals.any { it.ruleId == Neo262ApiPass.RULE_REFUSE_OPTIONS_HIDE_GUI && it.file == detachedOpts && it.reason.contains("[NON_LOSSLESS_FEATURE]") })
+        assertTrue(res.refusals.any { it.ruleId == Neo262ApiPass.RULE_REFUSE_NEOFORGE_NAMETAG_DISTANCE && it.file == nametag && it.reason.contains("[NON_LOSSLESS_FEATURE]") })
+        assertTrue(res.refusals.any { it.ruleId == Neo262ApiPass.RULE_REFUSE_EDITBOX_SET_FILTER && it.file == editBox && it.reason.contains("[MISSING_TARGET_SDK]") })
+        assertTrue(res.refusals.none { it.file == unrelated }, "Unrelated helper must not be refused: ${res.refusals}")
+        // Refused files must remain unmodified
+        assertEquals(hideWriteSrc, hideWrite.readText())
+        assertEquals(detachedOptsSrc, detachedOpts.readText())
+        assertEquals(nametagSrc, nametag.readText())
+        assertEquals(editBoxSrc, editBox.readText())
+        assertEquals(unrelatedSrc, unrelated.readText())
+    }
+
+    @Test
+    fun apiPassExpandsRemovedCriterionWildcardMigratesI18nExistsAndRefusesTreeConfigBuilder5Arg(@TempDir dir: Path) {
+        val pkg = dir.resolve("src/main/java/example").createDirectories()
+        val okFile = pkg.resolve("AdvAndI18n.java")
+        okFile.writeText(
+            """
+            package example;
+            import net.minecraft.advancements.criterion.*;
+            import net.minecraft.client.resources.language.I18n;
+            import net.minecraft.world.level.levelgen.feature.configurations.TreeConfiguration;
+            public class AdvAndI18n {
+                public Object use(ItemPredicate pred) {
+                    boolean has = I18n.exists("key.test");
+                    Object t = ShotCrossbowTrigger.TriggerInstance.shotCrossbow(null, null);
+                    Object sixArg = new TreeConfiguration.TreeConfigurationBuilder(null, null, null, null, null, null);
+                    return new Object[] { pred, has, t, sixArg };
+                }
+            }
+            """.trimIndent() + "\n"
+        )
+        val unrelatedFile = pkg.resolve("CustomWildcard.java")
+        val unrelatedSrc = """
+            package example;
+            import com.example.criterion.*;
+            public class CustomWildcard {
+                static class I18n { static boolean exists(String k) { return true; } }
+                static class TreeConfigurationBuilder { TreeConfigurationBuilder(Object a, Object b, Object c, Object d, Object e) {} }
+                public Object run() {
+                    return new Object[] { I18n.exists("x"), new TreeConfigurationBuilder(null, null, null, null, null) };
+                }
+            }
+        """.trimIndent() + "\n"
+        unrelatedFile.writeText(unrelatedSrc)
+
+        val okRes = Neo262ApiPass(context()).apply(dir)
+        assertEquals(0, okRes.errorCount, "Unexpected refusals: ${okRes.refusals}")
+        val out = okFile.readText()
+        assertFalse(out.contains("net.minecraft.advancements.criterion.*"), out)
+        assertTrue(out.contains("import net.minecraft.advancements.predicates.ItemPredicate;"), out)
+        assertTrue(out.contains("import net.minecraft.advancements.triggers.ShotCrossbowTrigger;"), out)
+        assertTrue(out.contains("import net.minecraft.locale.Language;"), out)
+        assertTrue(out.contains("Language.getInstance().has(\"key.test\")"), out)
+        assertEquals(unrelatedSrc, unrelatedFile.readText())
+
+        // 5-arg TreeConfigurationBuilder must be explicitly refused
+        val badTree = pkg.resolve("LegacyTree.java")
+        val badTreeSrc = """
+            package example;
+            import net.minecraft.world.level.levelgen.feature.configurations.TreeConfiguration;
+            public class LegacyTree {
+                public Object make() {
+                    return new TreeConfiguration.TreeConfigurationBuilder(null, null, null, null, null);
+                }
+            }
+        """.trimIndent() + "\n"
+        badTree.writeText(badTreeSrc)
+        val badRes = Neo262ApiPass(context()).apply(dir)
+        assertTrue(badRes.refusals.any { it.ruleId == Neo262ApiPass.RULE_REFUSE_TREE_CONFIG_BUILDER_5ARG && it.file == badTree && it.reason.contains("[NON_LOSSLESS_FEATURE]") })
+        assertEquals(badTreeSrc, badTree.readText())
+    }
 }

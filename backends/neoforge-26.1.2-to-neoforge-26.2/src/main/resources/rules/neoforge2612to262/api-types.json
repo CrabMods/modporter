@@ -4,6 +4,18 @@
   "targetLoaderVersion": "26.2.0.95",
   "types": [
     {
+      "from": "com.mojang.blaze3d.platform.DestFactor",
+      "to": "com.mojang.blaze3d.platform.BlendFactor",
+      "targetSource": "mc-26.2-client.jar",
+      "targetSourceSha256": "f51e7b473dc70f5e1aada59c658db0da543484e8cb350e2e1352ed53372534fc"
+    },
+    {
+      "from": "com.mojang.blaze3d.platform.SourceFactor",
+      "to": "com.mojang.blaze3d.platform.BlendFactor",
+      "targetSource": "mc-26.2-client.jar",
+      "targetSourceSha256": "f51e7b473dc70f5e1aada59c658db0da543484e8cb350e2e1352ed53372534fc"
+    },
+    {
       "from": "com.mojang.blaze3d.vertex.VertexFormat$IndexType",
       "to": "com.mojang.blaze3d.IndexType",
       "targetSource": "mc-26.2-client.jar",
@@ -1874,16 +1886,6 @@
     }
   ],
   "refusedTypes": [
-    {
-      "fqn": "com.mojang.blaze3d.platform.DestFactor",
-      "ruleId": "neo262-refuse-blend-factor",
-      "reason": "DestFactor was merged into com.mojang.blaze3d.platform.BlendFactor with BlendOp; no 1-to-1 lossless rewrite."
-    },
-    {
-      "fqn": "com.mojang.blaze3d.platform.SourceFactor",
-      "ruleId": "neo262-refuse-blend-factor",
-      "reason": "SourceFactor was merged into com.mojang.blaze3d.platform.BlendFactor with BlendOp; no 1-to-1 lossless rewrite."
-    },
     {
       "fqn": "com.mojang.blaze3d.textures.TextureFormat",
       "ruleId": "neo262-refuse-texture-format",

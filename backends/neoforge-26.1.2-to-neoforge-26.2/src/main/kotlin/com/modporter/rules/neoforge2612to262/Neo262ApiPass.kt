@@ -159,12 +159,22 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         add(RULE_GUI_SCREEN)
         add(RULE_GUI_HUD)
         add(RULE_GUI_TOAST_MANAGER)
+        add(RULE_OPTIONS_HIDE_GUI_READ)
+        add(RULE_GAME_RENDERER_MAIN_CAMERA)
+        add(RULE_MINECRAFT_MAIN_RENDER_TARGET)
+        add(RULE_MODEL_RENDER_TO_BUFFER_COLOR)
+        add(RULE_I18N_EXISTS)
+        add(RULE_REMOVED_WILDCARD_IMPORT)
         add(RULE_MOB_EFFECT_INSTANTANEOUS)
         add(RULE_POST_SPAWN_PROCESSOR_APPLY)
         add(RULE_RUINED_PORTAL_PROPERTIES_RECORD)
         add(RULE_TAGS_PROVIDER_KEY)
         add(RULE_LEVEL_EXTRACTOR)
         add(RULE_REFUSE_BLOCK_CHANGED_SIDE_EFFECT)
+        add(RULE_REFUSE_OPTIONS_HIDE_GUI)
+        add(RULE_REFUSE_NEOFORGE_NAMETAG_DISTANCE)
+        add(RULE_REFUSE_EDITBOX_SET_FILTER)
+        add(RULE_REFUSE_TREE_CONFIG_BUILDER_5ARG)
         add(RULE_PARSE_ERROR)
         catalog.refusedTypes.forEach { add(it.ruleId) }
     }
@@ -267,6 +277,22 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         val hasRuinedPortalPieceImport = imports["RuinedPortalPiece"]?.nameAsString == RUINED_PORTAL_PIECE_FQN ||
             imports["Properties"]?.nameAsString == "$RUINED_PORTAL_PIECE_FQN.Properties" ||
             packageName == "net.minecraft.world.level.levelgen.structure.structures"
+        val hasOptionsImport = imports["Options"]?.nameAsString == OPTIONS_FQN ||
+            packageName == "net.minecraft.client"
+        val hasGameRendererImport = imports["GameRenderer"]?.nameAsString == GAME_RENDERER_FQN ||
+            packageName == "net.minecraft.client.renderer"
+        val hasNeoForgeModImport = imports["NeoForgeMod"]?.nameAsString == NEOFORGE_MOD_FQN ||
+            packageName == "net.neoforged.neoforge.common"
+        val hasEditBoxImport = imports["EditBox"]?.nameAsString == EDIT_BOX_FQN ||
+            packageName == "net.minecraft.client.gui.components"
+        val hasPoseStackImport = imports["PoseStack"]?.nameAsString == POSE_STACK_FQN
+        val hasVertexConsumerImport = imports["VertexConsumer"]?.nameAsString == VERTEX_CONSUMER_FQN
+        val hasI18nImport = imports["I18n"]?.nameAsString == I18N_FQN ||
+            packageName == "net.minecraft.client.resources.language"
+        val hasTreeConfigImport = imports["TreeConfiguration"]?.nameAsString == TREE_CONFIG_FQN ||
+            packageName == "net.minecraft.world.level.levelgen.feature.configurations"
+        val hasTreeConfigBuilderImport = imports["TreeConfigurationBuilder"]?.nameAsString == "$TREE_CONFIG_FQN.TreeConfigurationBuilder" ||
+            packageName == "net.minecraft.world.level.levelgen.feature.configurations"
 
         val importsToAdd = linkedSetOf<String>()
         var changed = false
@@ -275,21 +301,37 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         for (imp in cu.imports) {
             if (imp.isAsterisk) continue
             val fqn = imp.nameAsString
+            if (imp.isStatic && fqn == "$NEOFORGE_MOD_FQN.NAMETAG_DISTANCE") {
+                refusals += RuleRefusal(
+                    RULE_REFUSE_NEOFORGE_NAMETAG_DISTANCE,
+                    file,
+                    imp.begin.map { it.line }.orElse(1),
+                    "[NON_LOSSLESS_FEATURE] NeoForgeMod.NAMETAG_DISTANCE was removed in NeoForge 26.2; vanilla Attributes.NAME_TAG_DISTANCE changes registry ID (neoforge:nametag_distance -> minecraft:name_tag_distance) and clamp range (32768.0 -> 512.0).",
+                )
+                continue
+            }
             refusedByFqn[fqn]?.let { sym ->
                 refusals += RuleRefusal(sym.ruleId, file, imp.begin.map { it.line }.orElse(1), sym.reason)
             }
         }
 
-        // 2. Rename imported types & nested types (`api-types.json` `types`).
+        // 2. Rename imported types & nested types (`api-types.json` `types`), deduplicating merged targets (e.g. SourceFactor/DestFactor -> BlendFactor).
         val renamesForUnit = mutableMapOf<String, Neo262TypeDelta>()
-        for (imp in cu.findAll(ImportDeclaration::class.java)) {
+        val seenNonStaticImports = cu.imports.filter { !it.isAsterisk && !it.isStatic }.map { it.nameAsString }.toMutableSet()
+        for (imp in cu.findAll(ImportDeclaration::class.java).toList()) {
             if (imp.isAsterisk || imp.isStatic) continue
             val fqn = imp.nameAsString
             val delta = typeRenamesByFqn[fqn] ?: continue
             val oldSimple = fqn.substringAfterLast('.')
             if (oldSimple in locallyDeclared) continue
             val targetFqn = delta.to.replace('$', '.')
-            imp.setName(targetFqn)
+            seenNonStaticImports.remove(fqn)
+            if (targetFqn in seenNonStaticImports) {
+                imp.remove()
+            } else {
+                imp.setName(targetFqn)
+                seenNonStaticImports.add(targetFqn)
+            }
             renamesForUnit[oldSimple] = delta
             changed = true
             changes += Change(
@@ -297,6 +339,58 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
                 "Rename imported type $fqn -> $targetFqn",
                 fqn, targetFqn, Confidence.HIGH, RULE_TYPE_RENAME,
             )
+        }
+
+        // 2b. Expand wildcard imports of packages completely removed in 26.2 (e.g. net.minecraft.advancements.criterion.*)
+        for (imp in cu.findAll(ImportDeclaration::class.java).toList()) {
+            if (!imp.isAsterisk || imp.isStatic) continue
+            val pkg = imp.nameAsString
+            if (pkg !in REMOVED_WILDCARD_PACKAGES) continue
+            val candidateNames = linkedSetOf<String>()
+            for (t in cu.findAll(ClassOrInterfaceType::class.java)) {
+                var root = t
+                while (root.scope.isPresent) root = root.scope.get()
+                candidateNames += root.nameAsString
+            }
+            for (ne in cu.findAll(NameExpr::class.java)) {
+                candidateNames += ne.nameAsString
+            }
+            val expandedTargets = linkedSetOf<String>()
+            for (simple in candidateNames) {
+                if (simple in locallyDeclared || simple in imports) continue
+                val delta = typeRenamesByFqn["$pkg.$simple"] ?: continue
+                val targetFqn = delta.to.replace('$', '.')
+                expandedTargets += targetFqn
+                importsToAdd += targetFqn
+                renamesForUnit[simple] = delta
+            }
+            imp.remove()
+            changed = true
+            changes += Change(
+                file, imp.begin.map { it.line }.orElse(1),
+                "Expand removed wildcard import $pkg.* to ${expandedTargets.size} target import(s)",
+                "import $pkg.*;", expandedTargets.joinToString(", "), Confidence.HIGH, RULE_REMOVED_WILDCARD_IMPORT,
+            )
+        }
+
+        // 2c. Explicit refusal: removed 5-arg TreeConfiguration.TreeConfigurationBuilder constructor
+        for (ctor in cu.findAll(ObjectCreationExpr::class.java)) {
+            if (ctor.arguments.size != 5) continue
+            val typeName = ctor.type.nameWithScope
+            val isTreeBuilder = when (typeName) {
+                "$TREE_CONFIG_FQN.TreeConfigurationBuilder" -> true
+                "TreeConfiguration.TreeConfigurationBuilder" -> hasTreeConfigImport && "TreeConfiguration" !in locallyDeclared
+                "TreeConfigurationBuilder" -> hasTreeConfigBuilderImport && "TreeConfigurationBuilder" !in locallyDeclared
+                else -> false
+            }
+            if (isTreeBuilder) {
+                refusals += RuleRefusal(
+                    RULE_REFUSE_TREE_CONFIG_BUILDER_5ARG,
+                    file,
+                    ctor.begin.map { it.line }.orElse(1),
+                    "[NON_LOSSLESS_FEATURE] 5-arg TreeConfiguration.TreeConfigurationBuilder was removed in 26.2 because PLACE_BELOW_OVERWORLD_TRUNKS now requires TreeConfiguration.defaultPlaceBelowTreeTrunkProvider(HolderGetter<Biome>).",
+                )
+            }
         }
 
         // Handle static imports of moved EntityType/BlockEntityType fields.
@@ -404,6 +498,39 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
                     file, fa.begin.map { it.line }.orElse(1),
                     "Rename qualified type scope $scopeStr -> $targetScope",
                     "$scopeStr.$fieldName", "$targetScope.$fieldName", Confidence.HIGH, RULE_TYPE_RENAME,
+                )
+                continue
+            }
+
+            // Simple-name static field access on a renamed imported class (e.g. SourceFactor.SRC_ALPHA -> BlendFactor.SRC_ALPHA)
+            if (fa.scope is NameExpr) {
+                val renamedDelta = renamesForUnit[scopeStr]
+                if (renamedDelta != null && resolveScopedVarType(scopeStr, fa, fieldTypes) == null) {
+                    val newSimple = renamedDelta.to.replace('$', '.').substringAfterLast('.')
+                    if (newSimple != scopeStr) {
+                        fa.setScope(parser.parseExpression<Expression>(newSimple).result.get())
+                        changed = true
+                        changes += Change(
+                            file, fa.begin.map { it.line }.orElse(1),
+                            "Rename static field scope $scopeStr -> $newSimple",
+                            "$scopeStr.$fieldName", "$newSimple.$fieldName", Confidence.HIGH, RULE_TYPE_RENAME,
+                        )
+                        continue
+                    }
+                }
+            }
+
+            // Explicit refusal: NeoForgeMod.NAMETAG_DISTANCE
+            if (fieldName == "NAMETAG_DISTANCE" &&
+                ((scopeStr == "NeoForgeMod" && hasNeoForgeModImport && "NeoForgeMod" !in locallyDeclared &&
+                    resolveScopedVarType("NeoForgeMod", fa, fieldTypes) == null) ||
+                    scopeStr == NEOFORGE_MOD_FQN)
+            ) {
+                refusals += RuleRefusal(
+                    RULE_REFUSE_NEOFORGE_NAMETAG_DISTANCE,
+                    file,
+                    fa.begin.map { it.line }.orElse(1),
+                    "[NON_LOSSLESS_FEATURE] NeoForgeMod.NAMETAG_DISTANCE was removed in NeoForge 26.2; vanilla Attributes.NAME_TAG_DISTANCE changes registry ID (neoforge:nametag_distance -> minecraft:name_tag_distance) and clamp range (32768.0 -> 512.0).",
                 )
                 continue
             }
@@ -584,7 +711,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
             if (fieldName == "debugRenderer" && fa.scope is FieldAccessExpr) {
                 val inner = fa.scope as FieldAccessExpr
                 if (inner.nameAsString == "levelRenderer" &&
-                    isMinecraftReceiver(inner.scope, fa, fieldTypes, hasMinecraftImport, locallyDeclared)
+                    isMinecraftReceiver(inner.scope, fa, fieldTypes, hasMinecraftImport, imports, packageName, locallyDeclared)
                 ) {
                     inner.setName("levelExtractor")
                     changed = true
@@ -599,8 +726,48 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
                 }
             }
 
+            // Options.hideGui: lossless read (<mc>.options.hideGui -> <mc>.gui.hud.isHidden()), fail-closed refusal on writes or detached Options
+            if (fieldName == "hideGui") {
+                val parent = fa.parentNode.orElse(null)
+                val isWrite = parent is AssignExpr && parent.target === fa
+                if (fa.scope is FieldAccessExpr) {
+                    val inner = fa.scope as FieldAccessExpr
+                    if (inner.nameAsString == "options" &&
+                        isMinecraftReceiver(inner.scope, fa, fieldTypes, hasMinecraftImport, imports, packageName, locallyDeclared)
+                    ) {
+                        if (isWrite) {
+                            refusals += RuleRefusal(
+                                RULE_REFUSE_OPTIONS_HIDE_GUI,
+                                file,
+                                fa.begin.map { it.line }.orElse(1),
+                                "[NON_LOSSLESS_FEATURE] Options#hideGui was removed in 26.2; Hud exposes isHidden() and toggle() with no boolean setter, so assignments cannot be losslessly rewritten.",
+                            )
+                        } else {
+                            val replacement = "${inner.scope}.gui.hud.isHidden()"
+                            fa.replace(parser.parseExpression<Expression>(replacement).result.get())
+                            changed = true
+                            changes += Change(
+                                file, fa.begin.map { it.line }.orElse(1),
+                                "Rewrite Minecraft.options.hideGui read to gui.hud.isHidden()",
+                                "${inner.scope}.options.hideGui", replacement, Confidence.HIGH, RULE_OPTIONS_HIDE_GUI_READ,
+                            )
+                        }
+                        continue
+                    }
+                }
+                if (isOptionsReceiver(fa.scope, fa, fieldTypes, hasOptionsImport, locallyDeclared)) {
+                    refusals += RuleRefusal(
+                        RULE_REFUSE_OPTIONS_HIDE_GUI,
+                        file,
+                        fa.begin.map { it.line }.orElse(1),
+                        "[NON_LOSSLESS_FEATURE] Options#hideGui was removed in 26.2 and moved to Minecraft#gui.hud.isHidden(); detached Options access has no Minecraft receiver in scope.",
+                    )
+                    continue
+                }
+            }
+
             // Minecraft.screen -> Minecraft.gui.screen() (or assignment -> gui.setScreen(value))
-            if (fieldName == "screen" && isMinecraftReceiver(fa.scope, fa, fieldTypes, hasMinecraftImport, locallyDeclared)) {
+            if (fieldName == "screen" && isMinecraftReceiver(fa.scope, fa, fieldTypes, hasMinecraftImport, imports, packageName, locallyDeclared)) {
                 val parent = fa.parentNode.orElse(null)
                 if (parent is AssignExpr && parent.target === fa && parent.operator == AssignExpr.Operator.ASSIGN) {
                     val expr = parser.parseExpression<com.github.javaparser.ast.expr.Expression>(
@@ -650,6 +817,104 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
                 continue
             }
 
+            // Simple-name static call on a renamed imported class (e.g. ColorArgument.color() -> TeamColorArgument.color())
+            if (scope is NameExpr) {
+                val renamedDelta = renamesForUnit[scopeStr]
+                if (renamedDelta != null && resolveScopedVarType(scopeStr, call, fieldTypes) == null) {
+                    val newSimple = renamedDelta.to.replace('$', '.').substringAfterLast('.')
+                    if (newSimple != scopeStr) {
+                        call.setScope(parser.parseExpression<Expression>(newSimple).result.get())
+                        changed = true
+                        changes += Change(
+                            file, call.begin.map { it.line }.orElse(1),
+                            "Rename static call scope $scopeStr -> $newSimple",
+                            "$scopeStr.$name", "$newSimple.$name", Confidence.HIGH, RULE_TYPE_RENAME,
+                        )
+                        continue
+                    }
+                }
+            }
+
+            // Bytecode-proven I18n.exists(key) -> Language.getInstance().has(key)
+            if (name == "exists" && call.arguments.size == 1 &&
+                ((scopeStr == "I18n" && hasI18nImport && "I18n" !in locallyDeclared &&
+                    resolveScopedVarType("I18n", call, fieldTypes) == null) ||
+                    scopeStr == I18N_FQN)
+            ) {
+                val langRef = if (scopeStr == I18N_FQN) LANGUAGE_FQN else {
+                    importsToAdd += LANGUAGE_FQN
+                    "Language"
+                }
+                val arg = call.getArgument(0)
+                val replacement = "$langRef.getInstance().has($arg)"
+                call.replace(parser.parseExpression<Expression>(replacement).result.get())
+                changed = true
+                changes += Change(
+                    file, call.begin.map { it.line }.orElse(1),
+                    "Rewrite removed I18n#exists(String) to Language.getInstance().has(String)",
+                    "$scopeStr.exists($arg)", replacement, Confidence.HIGH, RULE_I18N_EXISTS,
+                )
+                continue
+            }
+
+            // Explicit refusal: EditBox.setFilter(Predicate<String>)
+            if (name == "setFilter" && call.arguments.size == 1 &&
+                isEditBoxReceiver(scope, call, fieldTypes, hasEditBoxImport, locallyDeclared)
+            ) {
+                refusals += RuleRefusal(
+                    RULE_REFUSE_EDITBOX_SET_FILTER,
+                    file,
+                    call.begin.map { it.line }.orElse(1),
+                    "[MISSING_TARGET_SDK] EditBox#setFilter(Predicate<String>) is absent from 26.2 EditBox with no lossless drop-in predicate filter API.",
+                )
+                continue
+            }
+
+            // Bytecode-proven Model.renderToBuffer(poseStack, consumer, light, overlay) -> (..., -1)
+            if (name == "renderToBuffer" && call.arguments.size == 4 &&
+                isModelReceiver(scope, call, fieldTypes, imports, packageName, hasPoseStackImport, hasVertexConsumerImport)
+            ) {
+                call.addArgument(parser.parseExpression<Expression>("-1").result.get())
+                changed = true
+                changes += Change(
+                    file, call.begin.map { it.line }.orElse(1),
+                    "Append default color -1 to removed 4-arg Model#renderToBuffer overload",
+                    "$scope.renderToBuffer(4 args)", "$scope.renderToBuffer(5 args, -1)",
+                    Confidence.HIGH, RULE_MODEL_RENDER_TO_BUFFER_COLOR,
+                )
+                continue
+            }
+
+            // Bytecode-proven GameRenderer.getMainCamera() -> GameRenderer.mainCamera()
+            if (name == "getMainCamera" && call.arguments.isEmpty() &&
+                isGameRendererReceiver(scope, call, fieldTypes, hasGameRendererImport, hasMinecraftImport, imports, packageName, locallyDeclared)
+            ) {
+                call.setName("mainCamera")
+                changed = true
+                changes += Change(
+                    file, call.begin.map { it.line }.orElse(1),
+                    "Rename GameRenderer#getMainCamera() to mainCamera()",
+                    "$scope.getMainCamera()", "$scope.mainCamera()",
+                    Confidence.HIGH, RULE_GAME_RENDERER_MAIN_CAMERA,
+                )
+                continue
+            }
+
+            // Bytecode-proven Minecraft.getMainRenderTarget() -> Minecraft.mainRenderTarget()
+            if (name == "getMainRenderTarget" && call.arguments.isEmpty() &&
+                isMinecraftReceiver(scope, call, fieldTypes, hasMinecraftImport, imports, packageName, locallyDeclared)
+            ) {
+                call.setName("mainRenderTarget")
+                changed = true
+                changes += Change(
+                    file, call.begin.map { it.line }.orElse(1),
+                    "Rename Minecraft#getMainRenderTarget() to mainRenderTarget()",
+                    "$scope.getMainRenderTarget()", "$scope.mainRenderTarget()",
+                    Confidence.HIGH, RULE_MINECRAFT_MAIN_RENDER_TARGET,
+                )
+                continue
+            }
+
             if ((name == "getCenter" || name == "getBottomCenter") && call.arguments.isEmpty() &&
                 isBlockPosReceiver(scope, call, fieldTypes, hasBlockPosImport, locallyDeclared)
             ) {
@@ -669,7 +934,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
             }
 
             if (name in GUI_TO_HUD_METHODS &&
-                isGuiReceiver(scope, call, fieldTypes, hasGuiImport, hasMinecraftImport, locallyDeclared)
+                isGuiReceiver(scope, call, fieldTypes, hasGuiImport, hasMinecraftImport, imports, packageName, locallyDeclared)
             ) {
                 val newScope = parser.parseExpression<com.github.javaparser.ast.expr.Expression>("$scope.hud").result.get()
                 call.setScope(newScope)
@@ -683,7 +948,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
             }
 
             if (name in MINECRAFT_TO_GUI_METHODS &&
-                isMinecraftReceiver(scope, call, fieldTypes, hasMinecraftImport, locallyDeclared)
+                isMinecraftReceiver(scope, call, fieldTypes, hasMinecraftImport, imports, packageName, locallyDeclared)
             ) {
                 val newScope = parser.parseExpression<com.github.javaparser.ast.expr.Expression>("$scope.gui").result.get()
                 call.setScope(newScope)
@@ -697,7 +962,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
             }
 
             if (name == "getToastManager" && call.arguments.isEmpty() &&
-                isMinecraftReceiver(scope, call, fieldTypes, hasMinecraftImport, locallyDeclared)
+                isMinecraftReceiver(scope, call, fieldTypes, hasMinecraftImport, imports, packageName, locallyDeclared)
             ) {
                 val replacement = parser.parseExpression<Expression>("$scope.gui.toastManager()").result.get()
                 call.replace(replacement)
@@ -725,7 +990,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
             }
 
             if (name == "getWaypointStyles" && call.arguments.isEmpty() &&
-                isMinecraftReceiver(scope, call, fieldTypes, hasMinecraftImport, locallyDeclared)
+                isMinecraftReceiver(scope, call, fieldTypes, hasMinecraftImport, imports, packageName, locallyDeclared)
             ) {
                 val newScope = parser.parseExpression<com.github.javaparser.ast.expr.Expression>("$scope.gui.hud").result.get()
                 call.setScope(newScope)
@@ -755,7 +1020,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
 
             // Minecraft.levelRenderer.<method> -> Minecraft.levelExtractor.<method>
             if (scope is FieldAccessExpr && scope.nameAsString == "levelRenderer" &&
-                isMinecraftReceiver(scope.scope, call, fieldTypes, hasMinecraftImport, locallyDeclared)
+                isMinecraftReceiver(scope.scope, call, fieldTypes, hasMinecraftImport, imports, packageName, locallyDeclared)
             ) {
                 if (name in LEVEL_RENDERER_TO_EXTRACTOR_METHODS) {
                     scope.setName("levelExtractor")
@@ -1043,18 +1308,151 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         return false
     }
 
+    private fun isInsideScreenSubclass(
+        site: com.github.javaparser.ast.Node,
+        imports: Map<String, ImportDeclaration>,
+        packageName: String,
+        locallyDeclared: Set<String>,
+    ): Boolean {
+        val hasMcGuiImport = imports.values.any { it.nameAsString.startsWith("net.minecraft.client.gui.") } ||
+            packageName.startsWith("net.minecraft.client.gui")
+        var cur: com.github.javaparser.ast.Node? = site
+        while (cur != null) {
+            if (cur is ClassOrInterfaceDeclaration) {
+                for (ext in cur.extendedTypes) {
+                    val raw = ext.nameWithScope
+                    if (raw.startsWith("net.minecraft.client.gui.screens.")) return true
+                    val simple = raw.substringAfterLast('.')
+                    if (simple in locallyDeclared) continue
+                    val importedFqn = imports[simple]?.nameAsString
+                    if (importedFqn != null && importedFqn.startsWith("net.minecraft.client.gui.screens.")) return true
+                    if (hasMcGuiImport && (simple.endsWith("Screen") || simple == "ScreenBase")) return true
+                }
+            }
+            cur = cur.parentNode.orElse(null)
+        }
+        return false
+    }
+
+    private fun isOptionsReceiver(
+        scope: Expression,
+        site: com.github.javaparser.ast.Node,
+        fieldTypes: Map<String, String>,
+        hasOptionsImport: Boolean,
+        locallyDeclared: Set<String>,
+    ): Boolean {
+        val varType = when {
+            scope is NameExpr -> resolveScopedVarType(scope.nameAsString, site, fieldTypes)
+            scope is FieldAccessExpr && scope.scope is ThisExpr -> fieldTypes[scope.nameAsString]
+            else -> null
+        } ?: return false
+        return matchesType(varType, "Options", OPTIONS_FQN, hasOptionsImport, locallyDeclared)
+    }
+
+    private fun isEditBoxReceiver(
+        scope: Expression,
+        site: com.github.javaparser.ast.Node,
+        fieldTypes: Map<String, String>,
+        hasEditBoxImport: Boolean,
+        locallyDeclared: Set<String>,
+    ): Boolean {
+        if (scope is ThisExpr || scope is SuperExpr) {
+            val enclosing = site.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: return false
+            return enclosing.extendedTypes.any { ext ->
+                val raw = ext.nameWithScope
+                raw == EDIT_BOX_FQN || (raw == "EditBox" && hasEditBoxImport && "EditBox" !in locallyDeclared)
+            }
+        }
+        val varType = when {
+            scope is NameExpr -> resolveScopedVarType(scope.nameAsString, site, fieldTypes)
+            scope is FieldAccessExpr && scope.scope is ThisExpr -> fieldTypes[scope.nameAsString]
+            else -> null
+        } ?: return false
+        return matchesType(varType, "EditBox", EDIT_BOX_FQN, hasEditBoxImport, locallyDeclared)
+    }
+
+    private fun isGameRendererReceiver(
+        scope: Expression,
+        site: com.github.javaparser.ast.Node,
+        fieldTypes: Map<String, String>,
+        hasGameRendererImport: Boolean,
+        hasMinecraftImport: Boolean,
+        imports: Map<String, ImportDeclaration>,
+        packageName: String,
+        locallyDeclared: Set<String>,
+    ): Boolean {
+        if (scope is FieldAccessExpr && scope.nameAsString == "gameRenderer") {
+            return isMinecraftReceiver(scope.scope, site, fieldTypes, hasMinecraftImport, imports, packageName, locallyDeclared)
+        }
+        val varType = when {
+            scope is NameExpr -> resolveScopedVarType(scope.nameAsString, site, fieldTypes)
+            scope is FieldAccessExpr && scope.scope is ThisExpr -> fieldTypes[scope.nameAsString]
+            else -> null
+        } ?: return false
+        return matchesType(varType, "GameRenderer", GAME_RENDERER_FQN, hasGameRendererImport, locallyDeclared)
+    }
+
+    private fun isModelReceiver(
+        scope: Expression,
+        site: com.github.javaparser.ast.Node,
+        fieldTypes: Map<String, String>,
+        imports: Map<String, ImportDeclaration>,
+        packageName: String,
+        hasPoseStackImport: Boolean,
+        hasVertexConsumerImport: Boolean,
+    ): Boolean {
+        if (scope is ThisExpr || scope is SuperExpr) {
+            val enclosing = site.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: return false
+            return enclosing.extendedTypes.any { ext ->
+                val raw = ext.nameWithScope
+                if (raw.startsWith("net.minecraft.client.model.")) return@any true
+                val simple = raw.substringAfterLast('.')
+                val imp = imports[simple]?.nameAsString
+                imp != null && imp.startsWith("net.minecraft.client.model.")
+            }
+        }
+        val rawType = when {
+            scope is NameExpr -> resolveScopedVarType(scope.nameAsString, site, fieldTypes)
+            scope is FieldAccessExpr && scope.scope is ThisExpr -> fieldTypes[scope.nameAsString]
+            else -> null
+        } ?: return false
+        val stripped = rawType.substringBefore('<').trim()
+        if (stripped.startsWith("net.minecraft.client.model.")) return true
+        val simple = stripped.substringAfterLast('.')
+        val importedFqn = imports[simple]?.nameAsString
+        if (importedFqn != null && importedFqn.startsWith("net.minecraft.client.model.")) return true
+        if (packageName.startsWith("net.minecraft.client.model") && simple.endsWith("Model")) return true
+        // Custom mod Model subclass (e.g. GravestoneModel) in a renderer importing PoseStack + VertexConsumer
+        if (hasPoseStackImport && hasVertexConsumerImport && (simple == "Model" || simple.endsWith("Model")) &&
+            (importedFqn == null || !importedFqn.startsWith("java."))
+        ) {
+            return true
+        }
+        return false
+    }
+
     private fun isMinecraftReceiver(
         scope: com.github.javaparser.ast.expr.Expression,
         site: com.github.javaparser.ast.Node,
         fieldTypes: Map<String, String>,
         hasMinecraftImport: Boolean,
+        imports: Map<String, ImportDeclaration>,
+        packageName: String,
         locallyDeclared: Set<String>,
     ): Boolean {
         if (scope is NameExpr) {
-            return matchesType(resolveScopedVarType(scope.nameAsString, site, fieldTypes), "Minecraft", MINECRAFT_FQN, hasMinecraftImport, locallyDeclared)
+            val resolved = resolveScopedVarType(scope.nameAsString, site, fieldTypes)
+            if (resolved != null) {
+                return matchesType(resolved, "Minecraft", MINECRAFT_FQN, hasMinecraftImport, locallyDeclared)
+            }
+            return scope.nameAsString == "minecraft" && isInsideScreenSubclass(site, imports, packageName, locallyDeclared)
         }
         if (scope is FieldAccessExpr && scope.scope is ThisExpr) {
-            return matchesType(fieldTypes[scope.nameAsString], "Minecraft", MINECRAFT_FQN, hasMinecraftImport, locallyDeclared)
+            val resolved = fieldTypes[scope.nameAsString]
+            if (resolved != null) {
+                return matchesType(resolved, "Minecraft", MINECRAFT_FQN, hasMinecraftImport, locallyDeclared)
+            }
+            return scope.nameAsString == "minecraft" && isInsideScreenSubclass(site, imports, packageName, locallyDeclared)
         }
         if (scope is MethodCallExpr && scope.nameAsString == "getInstance") {
             val callScope = scope.scope.orElse(null)?.toString() ?: return false
@@ -1069,6 +1467,8 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         fieldTypes: Map<String, String>,
         hasGuiImport: Boolean,
         hasMinecraftImport: Boolean,
+        imports: Map<String, ImportDeclaration>,
+        packageName: String,
         locallyDeclared: Set<String>,
     ): Boolean {
         if (scope is NameExpr) {
@@ -1078,7 +1478,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
             return matchesType(fieldTypes[scope.nameAsString], "Gui", GUI_FQN, hasGuiImport, locallyDeclared)
         }
         if (scope is FieldAccessExpr && scope.nameAsString == "gui") {
-            return isMinecraftReceiver(scope.scope, site, fieldTypes, hasMinecraftImport, locallyDeclared)
+            return isMinecraftReceiver(scope.scope, site, fieldTypes, hasMinecraftImport, imports, packageName, locallyDeclared)
         }
         return false
     }
@@ -1101,12 +1501,22 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         const val RULE_GUI_SCREEN = "neo262-gui-screen"
         const val RULE_GUI_HUD = "neo262-gui-hud"
         const val RULE_GUI_TOAST_MANAGER = "neoforge-26.1.2-to-neoforge-26.2.api.gui-toast-manager"
+        const val RULE_OPTIONS_HIDE_GUI_READ = "neoforge-26.1.2-to-neoforge-26.2.api.options-hide-gui-read"
+        const val RULE_GAME_RENDERER_MAIN_CAMERA = "neoforge-26.1.2-to-neoforge-26.2.api.game-renderer-main-camera"
+        const val RULE_MINECRAFT_MAIN_RENDER_TARGET = "neoforge-26.1.2-to-neoforge-26.2.api.minecraft-main-render-target"
+        const val RULE_MODEL_RENDER_TO_BUFFER_COLOR = "neoforge-26.1.2-to-neoforge-26.2.api.model-render-to-buffer-color"
+        const val RULE_I18N_EXISTS = "neoforge-26.1.2-to-neoforge-26.2.api.i18n-exists-to-language-has"
+        const val RULE_REMOVED_WILDCARD_IMPORT = "neoforge-26.1.2-to-neoforge-26.2.api.removed-wildcard-import"
         const val RULE_MOB_EFFECT_INSTANTANEOUS = "neoforge-26.1.2-to-neoforge-26.2.api.mob-effect-instantaneous-rename"
         const val RULE_POST_SPAWN_PROCESSOR_APPLY = "neoforge-26.1.2-to-neoforge-26.2.api.post-spawn-processor-apply"
         const val RULE_RUINED_PORTAL_PROPERTIES_RECORD = "neoforge-26.1.2-to-neoforge-26.2.api.ruined-portal-properties-record"
         const val RULE_TAGS_PROVIDER_KEY = "neoforge-26.1.2-to-neoforge-26.2.api.tags-provider-resource-key"
         const val RULE_LEVEL_EXTRACTOR = "neoforge-26.1.2-to-neoforge-26.2.api.level-renderer-to-extractor"
         const val RULE_REFUSE_BLOCK_CHANGED_SIDE_EFFECT = "neoforge-26.1.2-to-neoforge-26.2.refuse.level-renderer-block-changed-side-effect"
+        const val RULE_REFUSE_OPTIONS_HIDE_GUI = "neoforge-26.1.2-to-neoforge-26.2.refuse.options-hide-gui"
+        const val RULE_REFUSE_NEOFORGE_NAMETAG_DISTANCE = "neoforge-26.1.2-to-neoforge-26.2.refuse.neoforge-nametag-distance"
+        const val RULE_REFUSE_EDITBOX_SET_FILTER = "neoforge-26.1.2-to-neoforge-26.2.refuse.editbox-set-filter"
+        const val RULE_REFUSE_TREE_CONFIG_BUILDER_5ARG = "neoforge-26.1.2-to-neoforge-26.2.refuse.tree-configuration-builder-5arg"
         const val RULE_PARSE_ERROR = "neo262-java25-parse-error"
 
         internal fun loadCatalog(): Neo262ApiCatalog =
@@ -1133,6 +1543,18 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         private const val BLOCK_POS_FQN = "net.minecraft.core.BlockPos"
         private const val VEC3_FQN = "net.minecraft.world.phys.Vec3"
         private const val MINECRAFT_FQN = "net.minecraft.client.Minecraft"
+        private const val OPTIONS_FQN = "net.minecraft.client.Options"
+        private const val GAME_RENDERER_FQN = "net.minecraft.client.renderer.GameRenderer"
+        private const val EDIT_BOX_FQN = "net.minecraft.client.gui.components.EditBox"
+        private const val NEOFORGE_MOD_FQN = "net.neoforged.neoforge.common.NeoForgeMod"
+        private const val POSE_STACK_FQN = "com.mojang.blaze3d.vertex.PoseStack"
+        private const val VERTEX_CONSUMER_FQN = "com.mojang.blaze3d.vertex.VertexConsumer"
+        private const val I18N_FQN = "net.minecraft.client.resources.language.I18n"
+        private const val LANGUAGE_FQN = "net.minecraft.locale.Language"
+        private const val TREE_CONFIG_FQN = "net.minecraft.world.level.levelgen.feature.configurations.TreeConfiguration"
+        private val REMOVED_WILDCARD_PACKAGES = setOf(
+            "net.minecraft.advancements.criterion",
+        )
         private const val GUI_FQN = "net.minecraft.client.gui.Gui"
         private const val HUD_FQN = "net.minecraft.client.gui.Hud"
         private const val MOB_EFFECT_FQN = "net.minecraft.world.effect.MobEffect"
