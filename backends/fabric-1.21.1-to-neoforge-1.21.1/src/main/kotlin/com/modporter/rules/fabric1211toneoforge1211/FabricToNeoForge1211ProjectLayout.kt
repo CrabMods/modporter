@@ -17,8 +17,9 @@ import kotlin.io.path.readText
 import kotlin.io.path.relativeTo
 
 /**
- * Discovers a Fabric 1.21.1 Gradle project's source roots, resource roots, metadata,
- * entrypoints, mapping mode, access wideners, and mixin configurations without mod-specific logic.
+ * Discovers a Fabric 1.21.1 Gradle project's source roots (including splitEnvironmentSourceSets),
+ * resource roots, metadata, entrypoints, mapping mode, access wideners, and mixin configurations
+ * without mod-specific logic.
  */
 internal object FabricToNeoForge1211ProjectLayout {
     enum class MappingMode { YARN, OFFICIAL, UNKNOWN, AMBIGUOUS }
@@ -28,6 +29,8 @@ internal object FabricToNeoForge1211ProjectLayout {
         val environment: String,
         val configPath: Path?,
         val packageName: String?,
+        val pluginClass: String?,
+        val refmap: String?,
         val required: Boolean,
         val commonMixins: List<String>,
         val clientMixins: List<String>,
@@ -60,6 +63,7 @@ internal object FabricToNeoForge1211ProjectLayout {
         val root: Path,
         val javaRoots: List<Path>,
         val resourceRoots: List<Path>,
+        val hasSplitClientSources: Boolean,
         val fabricModJson: Path?,
         val metadata: FabricMetadata?,
         val mappingMode: MappingMode,
@@ -88,7 +92,7 @@ internal object FabricToNeoForge1211ProjectLayout {
     }
 
     private val SRC_DIR_PLUS_EQ = Regex(
-        """(?m)^\s*sourceSets\.main\.(java|resources)\.srcDirs\s*\+=\s*(?:\[\s*)?([^\]\r\n]+?)(?:\s*\])?\s*$"""
+        """(?m)^\s*sourceSets\.(?:main|client)\.(java|resources)\.srcDirs\s*\+=\s*(?:\[\s*)?([^\]\r\n]+?)(?:\s*\])?\s*$"""
     )
     private val QUOTED_LITERAL = Regex("""['"]([^'"]+)['"]""")
 
@@ -108,8 +112,11 @@ internal object FabricToNeoForge1211ProjectLayout {
 
     fun detectMappingMode(buildText: String?): MappingMode {
         if (buildText == null) return MappingMode.UNKNOWN
-        val hasYarn = Regex("""\bmappings\s*\(?\s*['"]net\.fabricmc:yarn:""").containsMatchIn(buildText)
-        val hasOfficial = Regex("""\bmappings\s*\(?\s*loom\.officialMojangMappings\s*\(\s*\)""").containsMatchIn(buildText)
+        val stripped = buildText.lineSequence()
+            .filterNot { it.trimStart().startsWith("//") }
+            .joinToString("\n")
+        val hasYarn = Regex("""\bmappings\s*\(?\s*['"]net\.fabricmc:yarn:""").containsMatchIn(stripped)
+        val hasOfficial = Regex("""\bofficialMojangMappings\s*\(\s*\)""").containsMatchIn(stripped)
         return when {
             hasYarn && hasOfficial -> MappingMode.AMBIGUOUS
             hasYarn -> MappingMode.YARN
@@ -143,10 +150,17 @@ internal object FabricToNeoForge1211ProjectLayout {
     }
 
     fun resolvePropertyTemplate(raw: String, props: Map<String, String>): String {
+        val expanded = linkedMapOf<String, String>()
+        expanded.putAll(props)
+        props["mod_version"]?.let { expanded.putIfAbsent("version", it) }
+        props["mod_id"]?.let { expanded.putIfAbsent("id", it) }
+        props["mod_name"]?.let { expanded.putIfAbsent("name", it) }
+        props["mod_desc"]?.let { expanded.putIfAbsent("description", it) }
+        props["mod_description"]?.let { expanded.putIfAbsent("description", it) }
         var out = raw
         Regex("""\$\{([A-Za-z0-9_.-]+)\}""").findAll(raw).forEach { m ->
             val key = m.groupValues[1]
-            val value = props[key]
+            val value = expanded[key]
             if (value != null) {
                 out = out.replace(m.value, value)
             }
@@ -156,20 +170,21 @@ internal object FabricToNeoForge1211ProjectLayout {
 
     fun parseMetadata(jsonText: String, props: Map<String, String>): FabricMetadata? {
         val obj = runCatching { Json.parseToJsonElement(jsonText).jsonObject }.getOrNull() ?: return null
-        val id = obj["id"]?.jsonPrimitive?.content ?: return null
-        val rawVersion = obj["version"]?.jsonPrimitive?.content ?: "1.0.0"
-        val version = resolvePropertyTemplate(rawVersion, props)
-        val name = obj["name"]?.jsonPrimitive?.content ?: id
-        val description = obj["description"]?.jsonPrimitive?.content ?: ""
+        val id = resolvePropertyTemplate(obj["id"]?.jsonPrimitive?.content ?: return null, props)
+        val rawVersion = obj["version"]?.jsonPrimitive?.content ?: props["mod_version"] ?: "1.0.0"
+        val resolvedVersion = resolvePropertyTemplate(rawVersion, props)
+        val version = if (resolvedVersion.contains("\${")) props["mod_version"] ?: "1.0.0" else resolvedVersion
+        val name = resolvePropertyTemplate(obj["name"]?.jsonPrimitive?.content ?: id, props)
+        val description = resolvePropertyTemplate(obj["description"]?.jsonPrimitive?.content ?: "", props)
         val authors = (obj["authors"] as? JsonArray)?.mapNotNull { el ->
             when (el) {
-                is JsonPrimitive -> el.content
-                is JsonObject -> el["name"]?.jsonPrimitive?.content
+                is JsonPrimitive -> resolvePropertyTemplate(el.content, props)
+                is JsonObject -> el["name"]?.jsonPrimitive?.content?.let { resolvePropertyTemplate(it, props) }
                 else -> null
             }
         }.orEmpty()
         val license = when (val lic = obj["license"]) {
-            is JsonPrimitive -> lic.content
+            is JsonPrimitive -> resolvePropertyTemplate(lic.content, props)
             is JsonArray -> lic.mapNotNull { (it as? JsonPrimitive)?.content }.joinToString(", ")
             else -> "All Rights Reserved"
         }
@@ -233,6 +248,15 @@ internal object FabricToNeoForge1211ProjectLayout {
 
         val javaRels = linkedSetOf("src/main/java")
         val resRels = linkedSetOf("src/main/resources")
+
+        val hasSplitClient = (buildText?.contains("splitEnvironmentSourceSets") == true) ||
+            root.resolve("src/client/java").isDirectory() ||
+            root.resolve("src/client/resources").isDirectory()
+        if (hasSplitClient) {
+            if (root.resolve("src/client/java").isDirectory()) javaRels.add("src/client/java")
+            if (root.resolve("src/client/resources").isDirectory()) resRels.add("src/client/resources")
+        }
+
         if (buildText != null) {
             for (m in SRC_DIR_PLUS_EQ.findAll(buildText)) {
                 val target = if (m.groupValues[1] == "java") javaRels else resRels
@@ -266,11 +290,13 @@ internal object FabricToNeoForge1211ProjectLayout {
                     val cfgPath = resRoots.map { it.resolve(cfgName) }.firstOrNull { it.isRegularFile() }
                     val cfgObj = cfgPath?.let { p -> runCatching { Json.parseToJsonElement(p.readText()).jsonObject }.getOrNull() }
                     val pkg = cfgObj?.get("package")?.jsonPrimitive?.content
+                    val plugin = cfgObj?.get("plugin")?.jsonPrimitive?.content
+                    val refmap = cfgObj?.get("refmap")?.jsonPrimitive?.content
                     val req = cfgObj?.get("required")?.jsonPrimitive?.booleanOrNull ?: true
                     val common = (cfgObj?.get("mixins") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty()
                     val client = (cfgObj?.get("client") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty()
                     val server = (cfgObj?.get("server") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty()
-                    mixins.add(MixinDeclaration(cfgName, env, cfgPath, pkg, req, common, client, server))
+                    mixins.add(MixinDeclaration(cfgName, env, cfgPath, pkg, plugin, refmap, req, common, client, server))
                 }
             }
         }
@@ -279,6 +305,7 @@ internal object FabricToNeoForge1211ProjectLayout {
             root = root,
             javaRoots = javaRoots,
             resourceRoots = resRoots,
+            hasSplitClientSources = hasSplitClient,
             fabricModJson = fabricModJson,
             metadata = metadata,
             mappingMode = detectMappingMode(buildText),
