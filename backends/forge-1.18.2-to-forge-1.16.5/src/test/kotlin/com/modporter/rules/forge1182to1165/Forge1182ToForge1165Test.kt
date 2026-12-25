@@ -302,10 +302,17 @@ class Forge1182ToForge1165Test {
                 "net.minecraft.world.entity.LivingEntity" to classBytes(
                     "net.minecraft.world.entity.LivingEntity",
                     superFqn = "net.minecraft.world.entity.Entity",
+                    fields = listOf("DATA_EFFECT_COLOR_ID" to "Ljava/lang/Object;"),
                     methods = listOf(
                         "updateFallFlying" to "()V",
+                        "getEquipmentSlotForItem" to "(Lnet/minecraft/world/item/ItemStack;)Lnet/minecraft/world/entity/EquipmentSlot;",
                     ),
                 ),
+                "net.minecraft.world.entity.Mob" to classBytes(
+                    "net.minecraft.world.entity.Mob",
+                    superFqn = "net.minecraft.world.entity.LivingEntity",
+                ),
+                "net.minecraft.world.entity.EquipmentSlot" to classBytes("net.minecraft.world.entity.EquipmentSlot"),
                 "net.minecraft.world.entity.player.Player" to classBytes(
                     "net.minecraft.world.entity.player.Player",
                     superFqn = "net.minecraft.world.entity.Entity",
@@ -338,8 +345,38 @@ class Forge1182ToForge1165Test {
                     methods = listOf(
                         "setShaderColor" to "(FFFF)V",
                         "setShaderTexture" to "(ILnet/minecraft/resources/ResourceLocation;)V",
+                        "setShader" to "(Ljava/util/function/Supplier;)V",
                     ),
                 ),
+                "net.minecraft.client.renderer.GameRenderer" to classBytes(
+                    "net.minecraft.client.renderer.GameRenderer",
+                    methods = listOf(
+                        "getPositionTexShader" to "()Ljava/lang/Object;",
+                        "getPositionColorShader" to "()Ljava/lang/Object;",
+                    ),
+                ),
+                "net.minecraft.client.renderer.texture.AbstractTexture" to classBytes("net.minecraft.client.renderer.texture.AbstractTexture"),
+                "net.minecraft.client.renderer.texture.SimpleTexture" to classBytes(
+                    "net.minecraft.client.renderer.texture.SimpleTexture",
+                    superFqn = "net.minecraft.client.renderer.texture.AbstractTexture",
+                ),
+                "net.minecraft.client.renderer.texture.DynamicTexture" to classBytes(
+                    "net.minecraft.client.renderer.texture.DynamicTexture",
+                    superFqn = "net.minecraft.client.renderer.texture.AbstractTexture",
+                ),
+                "net.minecraft.client.renderer.texture.TextureManager" to classBytes(
+                    "net.minecraft.client.renderer.texture.TextureManager",
+                    methods = listOf(
+                        "register" to "(Lnet/minecraft/resources/ResourceLocation;Lnet/minecraft/client/renderer/texture/AbstractTexture;)V",
+                        "register" to "(Ljava/lang/String;Lnet/minecraft/client/renderer/texture/DynamicTexture;)Lnet/minecraft/resources/ResourceLocation;",
+                    ),
+                ),
+                "net.minecraft.client.Minecraft" to classBytes(
+                    "net.minecraft.client.Minecraft",
+                    methods = listOf("startAttack" to "()Z"),
+                ),
+                "net.minecraft.world.phys.Vec3" to classBytes("net.minecraft.world.phys.Vec3", fields = listOf("ZERO" to "Lnet/minecraft/world/phys/Vec3;")),
+                "net.minecraft.world.phys.AABB" to classBytes("net.minecraft.world.phys.AABB"),
                 "net.minecraft.resources.ResourceLocation" to classBytes("net.minecraft.resources.ResourceLocation"),
                 "net.minecraft.data.recipes.ShapedRecipeBuilder" to classBytes(
                     "net.minecraft.data.recipes.ShapedRecipeBuilder",
@@ -478,12 +515,20 @@ class Forge1182ToForge1165Test {
                 "net.minecraftforge.client.gui.ForgeIngameGui" to classBytes(
                     "net.minecraftforge.client.gui.ForgeIngameGui",
                     fields = listOf(
+                        "ARMOR_LEVEL_ELEMENT" to "Ljava/lang/Object;",
                         "FOOD_LEVEL_ELEMENT" to "Ljava/lang/Object;",
                         "PLAYER_HEALTH_ELEMENT" to "Ljava/lang/Object;",
                         "SPYGLASS_ELEMENT" to "Ljava/lang/Object;",
                         "right_height" to "I",
                     ),
+                    methods = listOf(
+                        "shouldDrawSurvivalElements" to "()Z",
+                        "setupOverlayRenderState" to "(ZZ)V",
+                    ),
                 ),
+                "net.minecraftforge.client.gui.OverlayRegistry" to classBytes("net.minecraftforge.client.gui.OverlayRegistry"),
+                "net.minecraftforge.client.gui.OverlayRegistry\$OverlayEntry" to classBytes("net.minecraftforge.client.gui.OverlayRegistry\$OverlayEntry"),
+                "net.minecraftforge.client.gui.IIngameOverlay" to classBytes("net.minecraftforge.client.gui.IIngameOverlay", isInterface = true),
                 "net.minecraft.world.food.FoodData" to classBytes(
                     "net.minecraft.world.food.FoodData",
                     fields = listOf("exhaustionLevel" to "F"),
@@ -503,9 +548,47 @@ class Forge1182ToForge1165Test {
                     methods = listOf("getScreen" to "()Lnet/minecraft/client/gui/screens/Screen;"),
                 ),
                 "net.minecraftforge.client.event.FOVModifierEvent" to classBytes("net.minecraftforge.client.event.FOVModifierEvent"),
+                "net.minecraft.commands.Commands" to classBytes("net.minecraft.commands.Commands"),
                 "net.minecraft.commands.CommandSourceStack" to classBytes(
                     "net.minecraft.commands.CommandSourceStack",
                     methods = listOf("hasPermission" to "(I)Z"),
+                ),
+                "net.minecraft.world.Container" to classBytes(
+                    "net.minecraft.world.Container",
+                    isInterface = true,
+                    methods = listOf("getItem" to "(I)Lnet/minecraft/world/item/ItemStack;"),
+                ),
+                "net.minecraftforge.items.ItemStackHandler" to classBytes(
+                    "net.minecraftforge.items.ItemStackHandler",
+                    methods = listOf("getStackInSlot" to "(I)Lnet/minecraft/world/item/ItemStack;"),
+                ),
+                "net.minecraft.world.inventory.AbstractContainerMenu" to classBytes(
+                    "net.minecraft.world.inventory.AbstractContainerMenu",
+                    fields = listOf("slots" to "Ljava/util/List;"),
+                    methods = listOf(
+                        "broadcastChanges" to "()V",
+                        "clearContainer" to "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/Container;)V",
+                        "incrementStateId" to "()I",
+                    ),
+                ),
+                "net.minecraft.world.inventory.RecipeBookMenu" to classBytes(
+                    "net.minecraft.world.inventory.RecipeBookMenu",
+                    superFqn = "net.minecraft.world.inventory.AbstractContainerMenu",
+                    methods = listOf(
+                        "getResultSlotIndex" to "()I",
+                        "shouldMoveToInventory" to "(I)Z",
+                    ),
+                ),
+                "net.minecraft.network.protocol.game.ClientboundContainerSetSlotPacket" to classBytes(
+                    "net.minecraft.network.protocol.game.ClientboundContainerSetSlotPacket",
+                    methods = listOf("<init>" to "(IIILnet/minecraft/world/item/ItemStack;)V"),
+                ),
+                "net.minecraft.client.gui.screens.recipebook.RecipeBookComponent" to classBytes(
+                    "net.minecraft.client.gui.screens.recipebook.RecipeBookComponent",
+                    methods = listOf(
+                        "init" to "(IILnet/minecraft/client/Minecraft;ZLnet/minecraft/world/inventory/RecipeBookMenu;)V",
+                        "updateScreenPosition" to "(II)I",
+                    ),
                 ),
                 "net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity" to classBytes(
                     "net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity",
@@ -514,11 +597,6 @@ class Forge1182ToForge1165Test {
                         "getTotalCookTime" to "()I",
                         "onlyIn1182FurnaceMethod" to "()V",
                     ),
-                ),
-                "net.minecraft.world.inventory.AbstractContainerMenu" to classBytes(
-                    "net.minecraft.world.inventory.AbstractContainerMenu",
-                    fields = listOf("slots" to "Ljava/util/List;"),
-                    methods = listOf("broadcastChanges" to "()V"),
                 ),
             ),
         )
@@ -668,10 +746,12 @@ class Forge1182ToForge1165Test {
                 "net.minecraftforge.client.event.RenderGameOverlayEvent\$ElementType" to classBytes(
                     "net.minecraftforge.client.event.RenderGameOverlayEvent\$ElementType",
                     fields = listOf(
+                        "ARMOR" to "Lnet/minecraftforge/client/event/RenderGameOverlayEvent\$ElementType;",
                         "FOOD" to "Lnet/minecraftforge/client/event/RenderGameOverlayEvent\$ElementType;",
                         "HEALTH" to "Lnet/minecraftforge/client/event/RenderGameOverlayEvent\$ElementType;",
                     ),
                 ),
+                "net.minecraftforge.common.MinecraftForge" to classBytes("net.minecraftforge.common.MinecraftForge"),
                 "net.minecraftforge.client.gui.ForgeIngameGui" to classBytes(
                     "net.minecraftforge.client.gui.ForgeIngameGui",
                     fields = listOf("right_height" to "I"),
@@ -704,11 +784,37 @@ class Forge1182ToForge1165Test {
                     superFqn = "net.minecraft.tileentity.TileEntity",
                     methods = listOf("getCookTime" to "()I"),
                 ),
+                "net.minecraft.inventory.IInventory" to classBytes(
+                    "net.minecraft.inventory.IInventory",
+                    isInterface = true,
+                    methods = listOf("getStackInSlot" to "(I)Lnet/minecraft/item/ItemStack;"),
+                ),
+                "net.minecraftforge.items.ItemStackHandler" to classBytes(
+                    "net.minecraftforge.items.ItemStackHandler",
+                    methods = listOf("getStackInSlot" to "(I)Lnet/minecraft/item/ItemStack;"),
+                ),
                 "net.minecraft.inventory.container.Container" to classBytes(
                     "net.minecraft.inventory.container.Container",
                     fields = listOf("inventorySlots" to "Ljava/util/List;"),
-                    methods = listOf("detectAndSendChanges" to "()V"),
+                    methods = listOf(
+                        "detectAndSendChanges" to "()V",
+                        "clearContainer" to "(Lnet/minecraft/entity/player/PlayerEntity;Lnet/minecraft/world/World;Lnet/minecraft/inventory/IInventory;)V",
+                    ),
                 ),
+                "net.minecraft.inventory.container.RecipeBookContainer" to classBytes(
+                    "net.minecraft.inventory.container.RecipeBookContainer",
+                    superFqn = "net.minecraft.inventory.container.Container",
+                    methods = listOf("getOutputSlot" to "()I"),
+                ),
+                "net.minecraft.network.play.server.SSetSlotPacket" to classBytes(
+                    "net.minecraft.network.play.server.SSetSlotPacket",
+                    methods = listOf("<init>" to "(IILnet/minecraft/item/ItemStack;)V"),
+                ),
+                "net.minecraft.client.gui.recipebook.RecipeBookGui" to classBytes(
+                    "net.minecraft.client.gui.recipebook.RecipeBookGui",
+                    methods = listOf("updateScreenPosition" to "(ZII)I"),
+                ),
+                "net.minecraft.command.Commands" to classBytes("net.minecraft.command.Commands"),
                 "net.minecraft.client.gui.screen.inventory.ContainerScreen" to classBytes(
                     "net.minecraft.client.gui.screen.inventory.ContainerScreen",
                     superFqn = "net.minecraft.client.gui.screen.Screen",
@@ -862,6 +968,7 @@ class Forge1182ToForge1165Test {
                 "net.minecraft.entity.Entity" to classBytes(
                     "net.minecraft.entity.Entity",
                     fields = listOf(
+                        "world" to "Lnet/minecraft/world/World;",
                         "rotationYaw" to "F",
                         "rotationPitch" to "F",
                         "removed" to "Z",
@@ -875,11 +982,20 @@ class Forge1182ToForge1165Test {
                 "net.minecraft.entity.LivingEntity" to classBytes(
                     "net.minecraft.entity.LivingEntity",
                     superFqn = "net.minecraft.entity.Entity",
+                    fields = listOf("POTION_EFFECTS" to "Ljava/lang/Object;"),
                     methods = listOf(
                         "getAttributeValue" to "(Ljava/lang/Object;)D",
                         "updateElytra" to "()V",
                     ),
                 ),
+                "net.minecraft.entity.MobEntity" to classBytes(
+                    "net.minecraft.entity.MobEntity",
+                    superFqn = "net.minecraft.entity.LivingEntity",
+                    methods = listOf(
+                        "getSlotForItemStack" to "(Lnet/minecraft/item/ItemStack;)Lnet/minecraft/inventory/EquipmentSlotType;",
+                    ),
+                ),
+                "net.minecraft.inventory.EquipmentSlotType" to classBytes("net.minecraft.inventory.EquipmentSlotType"),
                 "net.minecraft.entity.player.PlayerEntity" to classBytes(
                     "net.minecraft.entity.player.PlayerEntity",
                     superFqn = "net.minecraft.entity.LivingEntity",
@@ -919,12 +1035,36 @@ class Forge1182ToForge1165Test {
                 ),
                 "com.mojang.blaze3d.systems.RenderSystem" to classBytes(
                     "com.mojang.blaze3d.systems.RenderSystem",
-                    methods = listOf("color4f" to "(FFFF)V"),
+                    methods = listOf(
+                        "color4f" to "(FFFF)V",
+                        "enableTexture" to "()V",
+                        "disableTexture" to "()V",
+                    ),
+                ),
+                "net.minecraft.client.renderer.GameRenderer" to classBytes("net.minecraft.client.renderer.GameRenderer"),
+                "net.minecraft.client.renderer.texture.Texture" to classBytes("net.minecraft.client.renderer.texture.Texture"),
+                "net.minecraft.client.renderer.texture.SimpleTexture" to classBytes(
+                    "net.minecraft.client.renderer.texture.SimpleTexture",
+                    superFqn = "net.minecraft.client.renderer.texture.Texture",
+                ),
+                "net.minecraft.client.renderer.texture.DynamicTexture" to classBytes(
+                    "net.minecraft.client.renderer.texture.DynamicTexture",
+                    superFqn = "net.minecraft.client.renderer.texture.Texture",
                 ),
                 "net.minecraft.client.renderer.texture.TextureManager" to classBytes(
                     "net.minecraft.client.renderer.texture.TextureManager",
-                    methods = listOf("bindTexture" to "(Lnet/minecraft/util/ResourceLocation;)V"),
+                    methods = listOf(
+                        "bindTexture" to "(Lnet/minecraft/util/ResourceLocation;)V",
+                        "loadTexture" to "(Lnet/minecraft/util/ResourceLocation;Lnet/minecraft/client/renderer/texture/Texture;)V",
+                        "getDynamicTextureLocation" to "(Ljava/lang/String;Lnet/minecraft/client/renderer/texture/DynamicTexture;)Lnet/minecraft/util/ResourceLocation;",
+                    ),
                 ),
+                "net.minecraft.client.Minecraft" to classBytes(
+                    "net.minecraft.client.Minecraft",
+                    methods = listOf("clickMouse" to "()V"),
+                ),
+                "net.minecraft.util.math.vector.Vector3d" to classBytes("net.minecraft.util.math.vector.Vector3d", fields = listOf("ZERO" to "Lnet/minecraft/util/math/vector/Vector3d;")),
+                "net.minecraft.util.math.AxisAlignedBB" to classBytes("net.minecraft.util.math.AxisAlignedBB"),
                 "net.minecraft.util.ResourceLocation" to classBytes("net.minecraft.util.ResourceLocation"),
                 "net.minecraft.data.ShapedRecipeBuilder" to classBytes(
                     "net.minecraft.data.ShapedRecipeBuilder",
@@ -1990,7 +2130,7 @@ class Forge1182ToForge1165Test {
         assertTrue("RoundTripDemo other = (RoundTripDemo) obj;" in out, out)
         assertTrue("return other.id == this.id;" in out, out)
 
-        // Negative test: 1.17+ ModelLayerLocation and 1.18 OverlayRegistry must refuse at port time
+        // Negative test: 1.17+ ModelLayerLocation and CycleButton must refuse at port time
         val refuseProj = tempDir.resolve("mod-m6-refuse")
         val refDir = refuseProj.resolve("src/main/java/com/example/m6ref")
         Files.createDirectories(refDir)
@@ -1999,13 +2139,13 @@ class Forge1182ToForge1165Test {
             """
             package com.example.m6ref;
             import net.minecraft.client.model.geom.ModelLayerLocation;
-            import net.minecraftforge.client.gui.OverlayRegistry;
+            import net.minecraft.client.gui.components.CycleButton;
             public class Unsupported117Render {}
             """.trimIndent(),
         )
         val refRes = pass.analyze(refuseProj)
         assertTrue(refRes.errors.any { "ModelLayerLocation" in it && "[NON_LOSSLESS_FEATURE]" in it }, refRes.errors.toString())
-        assertTrue(refRes.errors.any { "OverlayRegistry" in it && "[NON_LOSSLESS_FEATURE]" in it }, refRes.errors.toString())
+        assertTrue(refRes.errors.any { "CycleButton" in it && "[NON_LOSSLESS_FEATURE]" in it }, refRes.errors.toString())
     }
 
     @Test
@@ -2766,5 +2906,420 @@ class Forge1182ToForge1165Test {
         )
         val badRes = pass.analyze(badProj)
         assertTrue(badRes.errors.any { "[MISSING_TARGET_SDK]" in it && "onlyIn1182Method" in it }, badRes.errors.toString())
+    }
+
+    @Test
+    fun `OverlayRegistry IIngameOverlay and ForgeIngameGui HUD helpers backport cleanly with fail-closed refusals`() {
+        val pair = makeSdkPair()
+        val project = tempDir.resolve("mod-m9-overlay-ok")
+        val rootDir = project.resolve("src/main/java/com/example/hud")
+        val subDir = rootDir.resolve("overlay")
+        Files.createDirectories(subDir)
+
+        val setupFile = rootDir.resolve("HudSetup.java")
+        Files.writeString(
+            setupFile,
+            """
+            package com.example.hud;
+
+            import com.example.hud.overlay.CustomArmorOverlay;
+            import net.minecraftforge.client.gui.ForgeIngameGui;
+            import net.minecraftforge.client.gui.OverlayRegistry;
+
+            public class HudSetup {
+                public void init() {
+                    OverlayRegistry.OverlayEntry entry = OverlayRegistry.getEntry(ForgeIngameGui.ARMOR_LEVEL_ELEMENT);
+                    OverlayRegistry.registerOverlayAbove(ForgeIngameGui.ARMOR_LEVEL_ELEMENT, entry.getDisplayName(), CustomArmorOverlay.OVERLAY);
+                    OverlayRegistry.enableOverlay(ForgeIngameGui.ARMOR_LEVEL_ELEMENT, false);
+                    OverlayRegistry.registerOverlayTop("TopHud", (gui, stack, pt, w, h) -> {
+                        if (gui.shouldDrawSurvivalElements()) {
+                            gui.setupOverlayRenderState(true, false);
+                        }
+                    });
+                }
+            }
+            """.trimIndent(),
+        )
+
+        val handlerFile = subDir.resolve("CustomArmorOverlay.java")
+        Files.writeString(
+            handlerFile,
+            """
+            package com.example.hud.overlay;
+
+            import com.mojang.blaze3d.vertex.PoseStack;
+            import net.minecraftforge.client.gui.ForgeIngameGui;
+            import net.minecraftforge.client.gui.IIngameOverlay;
+
+            public class CustomArmorOverlay {
+                public static final IIngameOverlay OVERLAY = CustomArmorOverlay::render;
+
+                public static void render(ForgeIngameGui gui, PoseStack stack, float partialTick, int width, int height) {
+                    if (gui.shouldDrawSurvivalElements()) {
+                        gui.setupOverlayRenderState(true, false);
+                    }
+                }
+            }
+            """.trimIndent(),
+        )
+
+        val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair))
+        val res = pass.apply(project)
+        assertTrue(res.errors.isEmpty(), "Unexpected errors: ${res.errors}")
+        assertTrue(res.changes.any { it.ruleId == Forge1182OverlayRegistryBackport.RULE_OVERLAY_REGISTRY }, res.changes.toString())
+
+        val setupOut = Files.readString(setupFile)
+        assertTrue("ModPorterOverlayBridge.Entry entry = ModPorterOverlayBridge.getEntry(RenderGameOverlayEvent.ElementType.ARMOR);" in setupOut, setupOut)
+        assertTrue("ModPorterOverlayBridge.registerOverlayAbove(RenderGameOverlayEvent.ElementType.ARMOR, entry.getDisplayName(), CustomArmorOverlay.OVERLAY);" in setupOut, setupOut)
+        assertTrue("ModPorterOverlayBridge.enableOverlay(RenderGameOverlayEvent.ElementType.ARMOR, false);" in setupOut, setupOut)
+        assertTrue("ModPorterOverlayBridge.shouldDrawSurvivalElements(gui)" in setupOut, setupOut)
+        assertTrue("ModPorterOverlayBridge.setupOverlayRenderState(gui, true, false);" in setupOut, setupOut)
+        assertFalse("OverlayRegistry" in setupOut, setupOut)
+
+        val handlerOut = Files.readString(handlerFile)
+        assertTrue("import com.example.hud.ModPorterOverlayBridge;" in handlerOut, handlerOut)
+        assertTrue("public static final ModPorterOverlayBridge.Overlay OVERLAY = CustomArmorOverlay::render;" in handlerOut, handlerOut)
+        assertTrue("ModPorterOverlayBridge.shouldDrawSurvivalElements(gui)" in handlerOut, handlerOut)
+        assertFalse("IIngameOverlay" in handlerOut, handlerOut)
+
+        val bridgeFile = rootDir.resolve("ModPorterOverlayBridge.java")
+        assertTrue(Files.isRegularFile(bridgeFile), "Expected generated bridge at $bridgeFile")
+        val bridgeSrc = Files.readString(bridgeFile)
+        assertTrue("package com.example.hud;" in bridgeSrc, bridgeSrc)
+        assertTrue("RenderGameOverlayEvent.Pre.class" in bridgeSrc, bridgeSrc)
+        assertTrue("DISABLED_ELEMENTS.contains(type)" in bridgeSrc, bridgeSrc)
+
+        // Negative 1: OverlayRegistry.orderedEntries() must fail closed
+        val negOrdered = tempDir.resolve("mod-m9-overlay-ordered")
+        val negOrdDir = negOrdered.resolve("src/main/java/com/example/hudbad")
+        Files.createDirectories(negOrdDir)
+        Files.writeString(
+            negOrdDir.resolve("BadOrdered.java"),
+            """
+            package com.example.hudbad;
+            import net.minecraftforge.client.gui.OverlayRegistry;
+            public class BadOrdered {
+                public Object list() { return OverlayRegistry.orderedEntries(); }
+            }
+            """.trimIndent(),
+        )
+        val ordRes = pass.analyze(negOrdered)
+        assertTrue(ordRes.errors.any { "[NON_LOSSLESS_FEATURE]" in it && "orderedEntries" in it }, ordRes.errors.toString())
+
+        // Negative 2: Custom non-vanilla IIngameOverlay anchor must fail closed
+        val negCustom = tempDir.resolve("mod-m9-overlay-custom")
+        val negCustDir = negCustom.resolve("src/main/java/com/example/hudbad2")
+        Files.createDirectories(negCustDir)
+        Files.writeString(
+            negCustDir.resolve("BadAnchor.java"),
+            """
+            package com.example.hudbad2;
+            import net.minecraftforge.client.gui.IIngameOverlay;
+            import net.minecraftforge.client.gui.OverlayRegistry;
+            public class BadAnchor {
+                public void init(IIngameOverlay customAnchor, IIngameOverlay mine) {
+                    OverlayRegistry.registerOverlayAbove(customAnchor, "Mine", mine);
+                }
+            }
+            """.trimIndent(),
+        )
+        val custRes = pass.analyze(negCustom)
+        assertTrue(custRes.errors.any { "[NON_LOSSLESS_FEATURE]" in it && "registerOverlayAbove" in it }, custRes.errors.toString())
+
+        // Negative 3: 1.17+ SPYGLASS_ELEMENT anchor must fail closed
+        val negSpyglass = tempDir.resolve("mod-m9-overlay-spyglass")
+        val negSpyDir = negSpyglass.resolve("src/main/java/com/example/hudbad3")
+        Files.createDirectories(negSpyDir)
+        Files.writeString(
+            negSpyDir.resolve("BadSpyglass.java"),
+            """
+            package com.example.hudbad3;
+            import net.minecraftforge.client.gui.ForgeIngameGui;
+            import net.minecraftforge.client.gui.OverlayRegistry;
+            public class BadSpyglass {
+                public void init() {
+                    OverlayRegistry.enableOverlay(ForgeIngameGui.SPYGLASS_ELEMENT, false);
+                }
+            }
+            """.trimIndent(),
+        )
+        val spyRes = pass.analyze(negSpyglass)
+        assertTrue(spyRes.errors.any { "[NON_LOSSLESS_FEATURE]" in it && "SPYGLASS_ELEMENT" in it }, spyRes.errors.toString())
+    }
+
+    @Test
+    fun `Container, RecipeBook, SSetSlotPacket, MobEntity, Blaze3D fixed-function shaders, and override visibility backport cleanly`() {
+        val pair = makeSdkPair()
+        val project = tempDir.resolve("mod-m9-container-ok")
+        val javaDir = project.resolve("src/main/java/com/example/m9cont")
+        Files.createDirectories(javaDir)
+
+        val menuFile = javaDir.resolve("CustomRecipeMenu.java")
+        Files.writeString(
+            menuFile,
+            """
+            package com.example.m9cont;
+
+            import net.minecraft.commands.Commands;
+            import net.minecraft.network.protocol.game.ClientboundContainerSetSlotPacket;
+            import net.minecraft.world.Container;
+            import net.minecraft.world.entity.EquipmentSlot;
+            import net.minecraft.world.entity.LivingEntity;
+            import net.minecraft.world.entity.Mob;
+            import net.minecraft.world.entity.player.Player;
+            import net.minecraft.world.inventory.AbstractContainerMenu;
+            import net.minecraft.world.inventory.RecipeBookMenu;
+            import net.minecraft.world.item.ItemStack;
+
+            public abstract class CustomRecipeMenu extends RecipeBookMenu<Container> {
+                @Override
+                public boolean shouldMoveToInventory(int slotIndex) {
+                    return slotIndex != getResultSlotIndex();
+                }
+
+                public void finish(Player playerIn, Container inv, AbstractContainerMenu menu, ItemStack stack) {
+                    clearContainer(playerIn, inv);
+                    ClientboundContainerSetSlotPacket pkt = new ClientboundContainerSetSlotPacket(0, menu.incrementStateId(), 0, stack);
+                    EquipmentSlot s1 = Mob.getEquipmentSlotForItem(stack);
+                    EquipmentSlot s2 = LivingEntity.getEquipmentSlotForItem(stack);
+                    Commands.literal("test").requires(s -> { return s.hasPermission(2); });
+                }
+            }
+            """.trimIndent(),
+        )
+
+        val screenFile = javaDir.resolve("CustomRecipeScreen.java")
+        Files.writeString(
+            screenFile,
+            """
+            package com.example.m9cont;
+
+            import com.mojang.blaze3d.systems.RenderSystem;
+            import net.minecraft.client.Minecraft;
+            import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
+            import net.minecraft.client.gui.screens.recipebook.RecipeBookComponent;
+            import net.minecraft.client.renderer.GameRenderer;
+            import net.minecraft.world.inventory.RecipeBookMenu;
+
+            public class CustomRecipeScreen extends AbstractContainerScreen {
+                private final RecipeBookComponent recipeBook = new RecipeBookComponent();
+                private boolean widthTooNarrow;
+
+                public void setup(Minecraft mc, RecipeBookMenu<?> menu) {
+                    widthTooNarrow = true;
+                    recipeBook.init(100, 100, mc, widthTooNarrow, menu);
+                    int left = recipeBook.updateScreenPosition(100, 176);
+                    RenderSystem.setShader(GameRenderer::getPositionTexShader);
+                    RenderSystem.setShader(GameRenderer::getPositionColorShader);
+                }
+
+                @Override
+                protected void containerTick() {
+                }
+            }
+            """.trimIndent(),
+        )
+
+        val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair))
+        val res = pass.apply(project)
+        assertTrue(res.errors.isEmpty(), "Unexpected errors: ${res.errors}")
+
+        val menuOut = Files.readString(menuFile)
+        assertFalse("@Override\n    public boolean shouldMoveToInventory" in menuOut, menuOut)
+        assertTrue("return slotIndex != getOutputSlot();" in menuOut, menuOut)
+        assertTrue("clearContainer(playerIn, playerIn.world, inv);" in menuOut, menuOut)
+        assertTrue("new SSetSlotPacket(0, 0, stack);" in menuOut, menuOut)
+        assertTrue("EquipmentSlotType s1 = MobEntity.getSlotForItemStack(stack);" in menuOut, menuOut)
+        assertTrue("EquipmentSlotType s2 = MobEntity.getSlotForItemStack(stack);" in menuOut, menuOut)
+        assertTrue("return s.hasPermissionLevel(2);" in menuOut, menuOut)
+
+        val screenOut = Files.readString(screenFile)
+        assertTrue("recipeBook.updateScreenPosition(widthTooNarrow, 100, 176)" in screenOut, screenOut)
+        assertTrue("RenderSystem.enableTexture();" in screenOut, screenOut)
+        assertTrue("RenderSystem.disableTexture();" in screenOut, screenOut)
+        assertTrue("public void tick()" in screenOut, screenOut)
+
+        // Negatives: custom shouldMoveToInventory, custom setShader lambda, non-stateId packet arg, updateScreenPosition without init
+        val badProj = tempDir.resolve("mod-m9-container-bad")
+        val badDir = badProj.resolve("src/main/java/com/example/m9bad")
+        Files.createDirectories(badDir)
+        Files.writeString(
+            badDir.resolve("BadContainerCases.java"),
+            """
+            package com.example.m9bad;
+
+            import com.mojang.blaze3d.systems.RenderSystem;
+            import net.minecraft.client.gui.screens.recipebook.RecipeBookComponent;
+            import net.minecraft.network.protocol.game.ClientboundContainerSetSlotPacket;
+            import net.minecraft.world.Container;
+            import net.minecraft.world.inventory.RecipeBookMenu;
+            import net.minecraft.world.item.ItemStack;
+
+            public abstract class BadContainerCases extends RecipeBookMenu<Container> {
+                @Override
+                public boolean shouldMoveToInventory(int slotIndex) {
+                    return slotIndex > 3;
+                }
+
+                public void bad(RecipeBookComponent rb, int customState, ItemStack stack) {
+                    new ClientboundContainerSetSlotPacket(0, customState, 0, stack);
+                    rb.updateScreenPosition(100, 176);
+                    RenderSystem.setShader(() -> null);
+                }
+            }
+            """.trimIndent(),
+        )
+        val badRes = pass.analyze(badProj)
+        assertTrue(badRes.errors.any { "shouldMoveToInventory" in it && "[NON_LOSSLESS_FEATURE]" in it }, badRes.errors.toString())
+        assertTrue(badRes.errors.any { "ClientboundContainerSetSlotPacket" in it && "[NON_LOSSLESS_FEATURE]" in it }, badRes.errors.toString())
+        assertTrue(badRes.errors.any { "updateScreenPosition" in it && "[NON_LOSSLESS_FEATURE]" in it }, badRes.errors.toString())
+        assertTrue(badRes.errors.any { "setShader" in it && "[NON_LOSSLESS_FEATURE]" in it }, badRes.errors.toString())
+    }
+
+    @Test
+    fun `Overloaded SDK method disambiguates project subclass arguments and removes dead source-only wildcard imports`() {
+        val pair = makeSdkPair()
+        val project = tempDir.resolve("mod-m9-overload-wildcard")
+        val javaDir = project.resolve("src/main/java/com/example/m9ov")
+        Files.createDirectories(javaDir)
+
+        Files.writeString(
+            javaDir.resolve("CustomSkinTexture.java"),
+            """
+            package com.example.m9ov;
+
+            import net.minecraft.client.renderer.texture.SimpleTexture;
+
+            public class CustomSkinTexture extends SimpleTexture {
+            }
+            """.trimIndent(),
+        )
+
+        val proxyFile = javaDir.resolve("TextureProxy.java")
+        Files.writeString(
+            proxyFile,
+            """
+            package com.example.m9ov;
+
+            import net.minecraft.client.renderer.texture.TextureManager;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraft.world.phys.*;
+
+            public class TextureProxy {
+                public Vec3 load(TextureManager mgr, ResourceLocation id, CustomSkinTexture tex) {
+                    mgr.register(id, tex);
+                    AABB box = null;
+                    return Vec3.ZERO;
+                }
+            }
+            """.trimIndent(),
+        )
+
+        val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair))
+        val res = pass.apply(project)
+        assertTrue(res.errors.isEmpty(), "Unexpected errors: ${res.errors}")
+
+        val out = Files.readString(proxyFile)
+        assertTrue("mgr.loadTexture(id, tex);" in out, out)
+        assertFalse("import net.minecraft.world.phys.*;" in out, out)
+        assertTrue("import net.minecraft.util.math.vector.Vector3d;" in out, out)
+        assertTrue("import net.minecraft.util.math.AxisAlignedBB;" in out, out)
+        assertTrue("return Vector3d.ZERO;" in out, out)
+    }
+
+    @Test
+    fun `Mixin Inject refuses void-vs-CallbackInfoReturnable return-type mismatch across 1182 to 1165`() {
+        val pair = makeSdkPair()
+        val project = tempDir.resolve("mod-m9-mixin-rettype")
+        val javaDir = project.resolve("src/main/java/com/example/m9mix")
+        Files.createDirectories(javaDir)
+
+        Files.writeString(
+            javaDir.resolve("MinecraftAttackMixin.java"),
+            """
+            package com.example.m9mix;
+
+            import net.minecraft.client.Minecraft;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.injection.At;
+            import org.spongepowered.asm.mixin.injection.Inject;
+            import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+            @Mixin(Minecraft.class)
+            public class MinecraftAttackMixin {
+                @Inject(method = "startAttack", at = @At("HEAD"), cancellable = true)
+                private void onStartAttack(CallbackInfoReturnable<Boolean> cir) {
+                    cir.setReturnValue(false);
+                }
+            }
+            """.trimIndent(),
+        )
+
+        val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair))
+        val res = pass.analyze(project)
+        assertTrue(res.errors.any { "[NON_LOSSLESS_FEATURE]" in it && "CallbackInfoReturnable" in it && "clickMouse" in it }, res.errors.toString())
+    }
+
+    @Test
+    fun `DisplayTest avoids DFU Pair collision, reflection remaps Mojmap field literals, and override rename prevents super self-recursion`() {
+        val pair = makeSdkPair()
+        val project = tempDir.resolve("mod-m9-runtime-guards")
+        val javaDir = project.resolve("src/main/java/com/example/m9rt")
+        Files.createDirectories(javaDir)
+
+        val pairFile = javaDir.resolve("DfuPairMod.java")
+        Files.writeString(
+            pairFile,
+            """
+            package com.example.m9rt;
+
+            import com.mojang.datafixers.util.Pair;
+            import net.minecraft.world.entity.LivingEntity;
+            import net.minecraftforge.fml.IExtensionPoint;
+            import net.minecraftforge.fml.ModLoadingContext;
+
+            public class DfuPairMod {
+                public void init() throws Exception {
+                    ModLoadingContext.get().registerExtensionPoint(IExtensionPoint.DisplayTest.class,
+                        () -> new IExtensionPoint.DisplayTest(() -> "ok", (a, b) -> true));
+                    LivingEntity.class.getDeclaredField("f_20962_");
+                    LivingEntity.class.getDeclaredField("DATA_EFFECT_COLOR_ID");
+                }
+            }
+            """.trimIndent(),
+        )
+
+        val invFile = javaDir.resolve("DualAdapterInventory.java")
+        Files.writeString(
+            invFile,
+            """
+            package com.example.m9rt;
+
+            import net.minecraft.world.Container;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraftforge.items.ItemStackHandler;
+
+            public class DualAdapterInventory extends ItemStackHandler implements Container {
+                @Override
+                public ItemStack getItem(int slot) {
+                    return getStackInSlot(slot);
+                }
+            }
+            """.trimIndent(),
+        )
+
+        val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair))
+        val res = pass.apply(project)
+        assertTrue(res.errors.isEmpty(), "Unexpected errors: ${res.errors}")
+
+        val pairOut = Files.readString(pairFile)
+        assertTrue("org.apache.commons.lang3.tuple.Pair.of(() -> \"ok\", (a, b) -> true)" in pairOut, pairOut)
+        assertFalse("import org.apache.commons.lang3.tuple.Pair;" in pairOut, pairOut)
+        assertTrue("LivingEntity.class.getDeclaredField(\"field_184633_f\")" in pairOut, pairOut)
+        assertTrue("LivingEntity.class.getDeclaredField(\"POTION_EFFECTS\")" in pairOut, pairOut)
+
+        val invOut = Files.readString(invFile)
+        assertTrue("public ItemStack getStackInSlot(int slot)" in invOut, invOut)
+        assertTrue("return super.getStackInSlot(slot);" in invOut, invOut)
     }
 }

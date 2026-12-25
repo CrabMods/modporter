@@ -99,7 +99,9 @@ internal class Forge1182ToForge1165TypedApiPass(
         Forge1182SemanticRewriters.RULE_REGISTRY_UNFREEZE,
         Forge1182SemanticRewriters.RULE_OVERLAY_ELEMENT,
         Forge1182SemanticRewriters.RULE_SRG_REFLECTION,
+        Forge1182SemanticRewriters.RULE_CONTAINER_BACKPORT,
         Forge1182SemanticRewriters.RULE_JAVA8_STDLIB,
+        Forge1182OverlayRegistryBackport.RULE_OVERLAY_REGISTRY,
         Forge1182Java8Downleveler.RULE_RECORD_DOWNLEVEL,
         Forge1182Java8Downleveler.RULE_PATTERN_INSTANCEOF,
         Forge1182Java8Downleveler.RULE_SWITCH_DOWNLEVEL,
@@ -181,11 +183,19 @@ internal class Forge1182ToForge1165TypedApiPass(
         }
 
         val hierarchy = buildProjectHierarchy(parsedFiles.map { it.third }, sourceIndex, targetIndex)
+        val bridgePackage = parsedFiles
+            .mapNotNull { it.third.packageDeclaration.map { pd -> pd.nameAsString }.orElse(null)?.takeIf(String::isNotEmpty) }
+            .distinct()
+            .sortedWith(compareBy<String> { it.length }.thenBy { it })
+            .firstOrNull()
+            ?: "modporter.overlay"
+        var needsOverlayBridge = false
 
         for ((file, rel, cu) in parsedFiles) {
             val fileChanges = mutableListOf<Change>()
             val fileErrors = mutableListOf<String>()
-            transformCompilationUnit(cu, rel, sourceIndex, targetIndex, hierarchy, fileChanges, fileErrors)
+            val fileUsedBridge = transformCompilationUnit(cu, rel, sourceIndex, targetIndex, hierarchy, fileChanges, fileErrors, bridgePackage)
+            if (fileUsedBridge) needsOverlayBridge = true
             errors += fileErrors
 
             // Only emit rewritten file when this file had clean AST edits and zero refusals.
@@ -194,6 +204,27 @@ internal class Forge1182ToForge1165TypedApiPass(
                 if (apply) {
                     Files.writeString(file, cu.toString(), UTF_8)
                 }
+            }
+        }
+
+        if (needsOverlayBridge && errors.isEmpty()) {
+            val mainJavaRoot = Forge1182BackportJavaLayout.javaRoots(project).firstOrNull()
+                ?: project.resolve("src/main/java")
+            val pkgPath = bridgePackage.replace('.', '/')
+            val bridgeFile = mainJavaRoot.resolve(pkgPath).resolve("${Forge1182OverlayRegistryBackport.BRIDGE_SIMPLE_NAME}.java")
+            val relBridge = project.relativize(bridgeFile)
+            changes += Change(
+                relBridge,
+                1,
+                "Generate Forge 1.16.5 RenderGameOverlayEvent bridge for verified 1.18.2 OverlayRegistry/IIngameOverlay usages",
+                "OverlayRegistry",
+                "$bridgePackage.${Forge1182OverlayRegistryBackport.BRIDGE_SIMPLE_NAME}",
+                Confidence.HIGH,
+                Forge1182OverlayRegistryBackport.RULE_OVERLAY_REGISTRY,
+            )
+            if (apply) {
+                Files.createDirectories(bridgeFile.parent)
+                Files.writeString(bridgeFile, Forge1182OverlayRegistryBackport.generateBridgeSource(bridgePackage), UTF_8)
             }
         }
 
@@ -286,7 +317,8 @@ internal class Forge1182ToForge1165TypedApiPass(
         hierarchy: ProjectHierarchy = ProjectHierarchy(emptyMap(), emptyMap(), emptyMap(), emptySet(), emptySet()),
         changes: MutableList<Change>,
         errors: MutableList<String>,
-    ) {
+        bridgePackage: String = cu.packageDeclaration.map { it.nameAsString }.orElse("").ifEmpty { "modporter.overlay" },
+    ): Boolean {
         val mappings = sdkContext.mappings
         val pkg = cu.packageDeclaration.map { it.nameAsString }.orElse("")
 
@@ -331,6 +363,18 @@ internal class Forge1182ToForge1165TypedApiPass(
             changes = changes,
             errors = errors,
         ).toMutableSet()
+
+        val usedOverlayBridge = Forge1182OverlayRegistryBackport.rewriteCompilationUnit(
+            cu = cu,
+            rel = rel,
+            bridgePackage = bridgePackage,
+            simpleToOldFqn = simpleToOldFqn,
+            targetIndex = targetIndex,
+            resolveOwner = { expr -> resolveOwnerType(expr, simpleToOldFqn, wildcardPackages, pkg, hierarchy, sourceIndex, ::enclosingTypeAncestors) },
+            neededImports = neededImports,
+            changes = changes,
+            errors = errors,
+        )
 
         // 3. SDK-verified reverse field renames (planned against intact 1.18.2 AST before import/type mutations)
         val fieldEdits = mutableListOf<Triple<FieldAccessExpr, String, String>>()
@@ -410,8 +454,9 @@ internal class Forge1182ToForge1165TypedApiPass(
             }
 
             // Explicit refusal for known ambiguous method reverse mappings
+            val subtypeCheck: (String, String) -> Boolean = { sub, sup -> sup in collectAncestors(sub, hierarchy.directParents, sourceIndex) }
             val matchingExcl = sourceIndex.findMethodByArity(primaryBin, methodName, arity)
-                .filter { m -> mappings.descriptorMatchesHints(m.desc, argHints, sourceIndex) }
+                .filter { m -> mappings.descriptorMatchesHints(m.desc, argHints, sourceIndex, subtypeCheck) }
                 .firstNotNullOfOrNull { m -> mappings.methodExclusion(m.owner, m.name, m.desc) }
             if (matchingExcl != null) {
                 errors += "$rel:$line: [AMBIGUOUS_TARGET] ambiguous reverse method mapping for '$primaryBin#$methodName' (${matchingExcl.candidates})"
@@ -552,6 +597,7 @@ internal class Forge1182ToForge1165TypedApiPass(
             ne.setName(mappedField)
             changes += Change(rel, line, "Reverse-map inherited field $owner1182#$oldName -> $mappedField", oldName, mappedField, Confidence.HIGH, RULE_FIELD_RENAME)
         }
+        val renamedMethodCallNodes = methodEdits.mapTo(HashSet()) { it.first }
         for ((mc, mappedMethod, owner1182) in methodEdits) {
             val line = mc.begin.map { it.line }.orElse(1)
             val oldName = mc.nameAsString
@@ -562,7 +608,85 @@ internal class Forge1182ToForge1165TypedApiPass(
         for ((md, mappedMethod, owner1182) in overrideEdits) {
             val line = md.begin.map { it.line }.orElse(1)
             val oldName = md.nameAsString
+            val arity = md.parameters.size
+            // Guard against accidental self-recursion when renaming an @Override (e.g. Container#getItem -> IInventory#getStackInSlot)
+            // collides with an inherited superclass method (e.g. ItemStackHandler#getStackInSlot) called inside the method body.
+            val collidingInheritedCalls = md.body.orElse(null)?.findAll(MethodCallExpr::class.java).orEmpty().filter { inner ->
+                inner !in renamedMethodCallNodes &&
+                    inner.nameAsString == mappedMethod &&
+                    inner.arguments.size == arity &&
+                    (inner.scope.isEmpty || inner.scope.get() is ThisExpr) &&
+                    inner.findAncestor(MethodDeclaration::class.java).orElse(null) === md
+            }
+            if (collidingInheritedCalls.isNotEmpty()) {
+                val enclCls = md.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                val enclFqn = enclCls?.let { typeFqn(cu, it) }
+                val hasConcreteSuper = enclCls != null && enclCls.extendedTypes.isNonEmpty() && enclFqn != null && run {
+                    // Walk concrete superclass chain (excluding interfaces) in project hierarchy + sourceIndex
+                    var cur: String? = enclCls.extendedTypes.firstOrNull()?.let {
+                        resolveTypeFqn(it, simpleToOldFqn, wildcardPackages, pkg, hierarchy.sourceClassFqns, sourceIndex)
+                    }
+                    val visited = HashSet<String>()
+                    var found = false
+                    while (cur != null) {
+                        val curName = cur ?: break
+                        if (!visited.add(curName)) break
+                        if (hierarchy.declaredMethods[curName]?.contains(mappedMethod to arity) == true) {
+                            found = true
+                            break
+                        }
+                        val bin = sourceIndex.resolveBinaryName(curName)
+                        if (bin != null) {
+                            val info = sourceIndex.classes[bin]
+                            if (info != null && !info.isInterface) {
+                                if (sourceIndex.findMethodByArity(bin, mappedMethod, arity).any { m ->
+                                        val ownerCls = sourceIndex.classes[m.owner]
+                                        ownerCls != null && !ownerCls.isInterface
+                                    }
+                                ) {
+                                    found = true
+                                    break
+                                }
+                            }
+                            cur = info?.superName
+                        } else {
+                            cur = hierarchy.directParents[curName]?.firstOrNull { parent ->
+                                val pBin = sourceIndex.resolveBinaryName(parent)
+                                pBin == null || sourceIndex.classes[pBin]?.isInterface != true
+                            }
+                        }
+                    }
+                    found
+                }
+                if (hasConcreteSuper) {
+                    for (inner in collidingInheritedCalls) {
+                        val callLine = inner.begin.map { it.line }.orElse(line)
+                        inner.setScope(SuperExpr())
+                        changes += Change(
+                            rel,
+                            callLine,
+                            "Qualify inherited call $mappedMethod/$arity with super.$mappedMethod to avoid self-recursion after renaming $oldName -> $mappedMethod",
+                            "$mappedMethod(...)",
+                            "super.$mappedMethod(...)",
+                            Confidence.HIGH,
+                            RULE_OVERRIDE_RENAME,
+                        )
+                    }
+                } else {
+                    errors += "$rel:$line: [SHADOWED_OWNER] renaming override '$oldName' -> '$mappedMethod' would collide with unqualified '$mappedMethod/$arity' call without a verified concrete superclass target"
+                    continue
+                }
+            }
             md.setName(mappedMethod)
+            // Widen override visibility to `public` when the 1.16.5 overridden target method is public (e.g. containerTick -> public tick)
+            val targetOwner = mappings.mapClassName(owner1182, targetIndex, dotInner = false) ?: owner1182.takeIf { targetIndex.has(it) }
+            if (targetOwner != null && !md.isPublic && !md.isPrivate) {
+                val tgtMethods = targetIndex.findMethodByArity(targetOwner, mappedMethod, arity)
+                if (tgtMethods.isNotEmpty() && tgtMethods.all { it.isPublic }) {
+                    md.setProtected(false)
+                    md.setPublic(true)
+                }
+            }
             changes += Change(rel, line, "Reverse-map method override $owner1182#$oldName -> $mappedMethod", oldName, mappedMethod, Confidence.HIGH, RULE_OVERRIDE_RENAME)
         }
         for ((mr, mappedMethod, owner1182) in methodRefEdits) {
@@ -625,6 +749,13 @@ internal class Forge1182ToForge1165TypedApiPass(
                     if (mappedPkg != null && mappedPkg != fqn) {
                         imp.setName(mappedPkg)
                         changes += Change(rel, line, "Reverse-map wildcard package import $fqn.* -> $mappedPkg.*", "$fqn.*", "$mappedPkg.*", Confidence.HIGH, RULE_WILDCARD_IMPORT)
+                    } else if (mappedPkg == null &&
+                        (fqn.startsWith("net.minecraft.") || fqn.startsWith("net.minecraftforge.") || fqn.startsWith("com.mojang.")) &&
+                        !targetIndex.hasPackage(fqn)
+                    ) {
+                        // Dead 1.18.2-only package whose used types were expanded to explicit 1.16.5 imports
+                        imp.remove()
+                        changes += Change(rel, line, "Remove dead 1.18.2-only wildcard package import $fqn.*", "$fqn.*", "", Confidence.HIGH, RULE_WILDCARD_IMPORT)
                     }
                 }
                 continue
@@ -806,8 +937,9 @@ internal class Forge1182ToForge1165TypedApiPass(
         // 9. Rewrite static qualifier references (e.g. Blocks.STONE, Level.OVERWORLD) when imported explicitly or via wildcard
         for (ne in cu.findAll(NameExpr::class.java)) {
             val oldSimple = ne.nameAsString
+            val fromWildcard = oldSimple !in simpleToOldFqn
             val newFqn = (
-                if (oldSimple in simpleToOldFqn) {
+                if (!fromWildcard) {
                     simpleToNewFqn[oldSimple]
                 } else if (wildcardPackages.isNotEmpty() && !isLocallyShadowed(ne, oldSimple)) {
                     resolveWildcardSimple(oldSimple, wildcardPackages, sourceIndex, mappings)?.let { full ->
@@ -818,12 +950,19 @@ internal class Forge1182ToForge1165TypedApiPass(
                 }
                 ) ?: continue
             val newSimple = newFqn.substringAfterLast('.')
+            val newPkg = newFqn.substringBeforeLast('.', "")
+            if (fromWildcard && newPkg.isNotEmpty() && newPkg !in targetWildcardPkgs && newFqn !in seenImportsAfter && newSimple !in existingSimpleImports) {
+                cu.addImport(newFqn)
+                seenImportsAfter += newFqn
+                existingSimpleImports += newSimple
+            }
             if (newSimple != oldSimple) {
                 val line = ne.begin.map { it.line }.orElse(1)
                 ne.setName(newSimple)
                 changes += Change(rel, line, "Reverse-map type qualifier $oldSimple -> $newSimple", oldSimple, newSimple, Confidence.HIGH, RULE_CLASS_RENAME)
             }
         }
+        return usedOverlayBridge
     }
 
     private fun buildSimpleImportMap(cu: CompilationUnit): LinkedHashMap<String, String> {
@@ -1094,7 +1233,9 @@ internal class Forge1182ToForge1165TypedApiPass(
         if (paramIndex == 0 && callName == "requires") {
             val hasCss = simpleToOldFqn["CommandSourceStack"] == "net.minecraft.commands.CommandSourceStack" ||
                 "net.minecraft.commands" in wildcardPackages
-            if (hasCss && sourceIndex.has("net.minecraft.commands.CommandSourceStack")) {
+            val hasCommands = simpleToOldFqn["Commands"] == "net.minecraft.commands.Commands" ||
+                "net.minecraft.commands" in wildcardPackages
+            if ((hasCss || hasCommands) && sourceIndex.has("net.minecraft.commands.CommandSourceStack")) {
                 val scopeStr = callScope.toString()
                 val enclMethod = lambda.findAncestor(MethodDeclaration::class.java).orElse(null)
                 val hasCmdDispatcherParam = enclMethod != null && enclMethod.parameters.any {
@@ -1104,6 +1245,14 @@ internal class Forge1182ToForge1165TypedApiPass(
                     return "net.minecraft.commands.CommandSourceStack"
                 }
             }
+        }
+
+        // 0b. OverlayRegistry / ModPorterOverlayBridge overlay callback lambdas: (gui, poseStack, partialTick, width, height) -> ...
+        if (callName in setOf("registerOverlayTop", "registerOverlayBottom", "registerOverlayAbove", "registerOverlayBelow") &&
+            callScope.toString() in setOf("OverlayRegistry", "net.minecraftforge.client.gui.OverlayRegistry", Forge1182OverlayRegistryBackport.BRIDGE_SIMPLE_NAME)
+        ) {
+            if (paramIndex == 0) return "net.minecraftforge.client.gui.ForgeIngameGui"
+            if (paramIndex == 1) return "com.mojang.blaze3d.vertex.PoseStack"
         }
 
         // 1. Predicate<T>.and(t -> ...) / or(t -> ...) on an SDK field
@@ -1225,14 +1374,15 @@ internal class Forge1182ToForge1165TypedApiPass(
         targetIndex: Forge1182BackportSdkIndex,
     ): String? {
         val mappings = sdkContext.mappings
+        val subtypeCheck: (String, String) -> Boolean = { sub, sup -> sup in collectAncestors(sub, hierarchy.directParents, sourceIndex) }
         val directBin = sourceIndex.resolveBinaryName(owner1182)
         if (directBin != null) {
-            return mappings.mapMethodByArity(directBin, methodName, arity, sourceIndex, targetIndex, paramHints)
+            return mappings.mapMethodByArity(directBin, methodName, arity, sourceIndex, targetIndex, paramHints, subtypeCheck)
         }
         if (isModMethodShadowed(owner1182, methodName, arity, hierarchy, sourceIndex)) return null
         for (anc in collectAncestors(owner1182, hierarchy.directParents, sourceIndex)) {
             val bin = sourceIndex.resolveBinaryName(anc) ?: continue
-            mappings.mapMethodByArity(bin, methodName, arity, sourceIndex, targetIndex, paramHints)?.let { return it }
+            mappings.mapMethodByArity(bin, methodName, arity, sourceIndex, targetIndex, paramHints, subtypeCheck)?.let { return it }
         }
         return null
     }

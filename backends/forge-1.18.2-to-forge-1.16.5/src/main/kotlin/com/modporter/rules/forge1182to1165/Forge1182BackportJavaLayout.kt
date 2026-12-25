@@ -21,6 +21,16 @@ internal object Forge1182BackportJavaLayout {
     fun javaFiles(project: Path, includeTests: Boolean = false): List<Path> =
         collectFiles(project, sourceRoots(project, includeTests, resources = false), ".java")
 
+    fun javaRoots(project: Path): List<Path> {
+        val realProject = project.toRealPath()
+        return sourceRoots(project, includeTests = false, resources = false).mapNotNull { name ->
+            val rel = Path.of(name)
+            if (rel.isAbsolute || rel.any { it.toString() == ".." }) return@mapNotNull null
+            val path = project.resolve(rel)
+            if (Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS) && path.toRealPath().startsWith(realProject)) path else null
+        }
+    }
+
     fun resourceRoots(project: Path): List<Path> {
         val realProject = project.toRealPath()
         return sourceRoots(project, includeTests = false, resources = true).mapNotNull { name ->

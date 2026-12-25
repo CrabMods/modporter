@@ -47,6 +47,10 @@ internal class Forge1182ToForge1165Mappings private constructor(
     /** Check if a 1.18.2 class FQN was explicitly excluded due to ambiguity or semantic divergence. */
     fun classExclusion(fqn1182: String): ExclusionRecord? = excludedEntries[fqn1182]
 
+    /** Check if a 1.18.2 field key was explicitly excluded due to ambiguity. */
+    fun fieldExclusion(owner1182: String, mojName: String): ExclusionRecord? =
+        excludedEntries["$owner1182#$mojName"]
+
     /** Check if a 1.18.2 method key was explicitly excluded due to ambiguity. */
     fun methodExclusion(owner1182: String, mojName: String, desc1182: String): ExclusionRecord? =
         excludedEntries["$owner1182#$mojName$desc1182"]
@@ -136,6 +140,7 @@ internal class Forge1182ToForge1165Mappings private constructor(
         sourceIndex: Forge1182BackportSdkIndex,
         targetIndex: Forge1182BackportSdkIndex,
         paramTypeHints: List<String?>? = null,
+        projectSubtypeCheck: ((String, String) -> Boolean)? = null,
     ): String? {
         val targetOwner = mapClassName(owner1182, targetIndex) ?: owner1182.takeIf { targetIndex.has(it) } ?: return null
         val ancestors = sourceIndex.ancestors(owner1182)
@@ -191,11 +196,11 @@ internal class Forge1182ToForge1165Mappings private constructor(
             return uniqueNames.single()
         }
 
-        // Disambiguate using parameter/argument type hints (subtype-aware against 1.18.2 sourceIndex)
+        // Disambiguate using parameter/argument type hints (subtype-aware against 1.18.2 sourceIndex + project hierarchy)
         if (paramTypeHints != null && paramTypeHints.size == arity) {
-            if (descExcluded.any { descriptorMatchesHints(it, paramTypeHints, sourceIndex) }) return null
+            if (descExcluded.any { descriptorMatchesHints(it, paramTypeHints, sourceIndex, projectSubtypeCheck) }) return null
             val narrowed = descToTarget.entries
-                .filter { (desc, _) -> descriptorMatchesHints(desc, paramTypeHints, sourceIndex) }
+                .filter { (desc, _) -> descriptorMatchesHints(desc, paramTypeHints, sourceIndex, projectSubtypeCheck) }
                 .mapTo(LinkedHashSet()) { it.value }
             if (narrowed.size == 1) {
                 return narrowed.single()
@@ -208,13 +213,14 @@ internal class Forge1182ToForge1165Mappings private constructor(
         desc: String,
         hints: List<String?>,
         sourceIndex: Forge1182BackportSdkIndex,
+        projectSubtypeCheck: ((String, String) -> Boolean)? = null,
     ): Boolean {
         val params = descriptorParamTypes(desc)
         if (params.size != hints.size) return false
         for (i in params.indices) {
             val hint = hints[i] ?: continue
             val param = params[i]
-            if (!hintMatchesParam(hint, param, sourceIndex)) return false
+            if (!hintMatchesParam(hint, param, sourceIndex, projectSubtypeCheck)) return false
         }
         return true
     }
@@ -223,6 +229,7 @@ internal class Forge1182ToForge1165Mappings private constructor(
         hint: String,
         param: String,
         sourceIndex: Forge1182BackportSdkIndex,
+        projectSubtypeCheck: ((String, String) -> Boolean)? = null,
     ): Boolean {
         val primitives = setOf("boolean", "byte", "char", "short", "int", "long", "float", "double")
         if (hint == "<null>") return param !in primitives
@@ -247,7 +254,7 @@ internal class Forge1182ToForge1165Mappings private constructor(
         // Varargs / array compatibility (e.g. ChatFormatting passed to ChatFormatting...)
         if (param.endsWith("[]") && !hint.endsWith("[]")) {
             val elem = param.removeSuffix("[]")
-            if (hintMatchesParam(hint, elem, sourceIndex)) return true
+            if (hintMatchesParam(hint, elem, sourceIndex, projectSubtypeCheck)) return true
         }
         // Simple-name hint (from MethodDeclaration overrides)
         if ('.' !in hint && hint !in primitives) {
@@ -256,12 +263,13 @@ internal class Forge1182ToForge1165Mappings private constructor(
             if (param.endsWith("[]") && hint == param.removeSuffix("[]").substringAfterLast('.').substringAfterLast('$')) return true
             return false
         }
-        // Reference subtype check against 1.18.2 SDK hierarchy
+        // Reference subtype check against 1.18.2 SDK + whole-project subclass hierarchy
         if (param == "java.lang.Object" && hint !in primitives) return true
         val hintBin = sourceIndex.resolveBinaryName(hint) ?: hint
         val paramBin = sourceIndex.resolveBinaryName(param) ?: param
         if (hintBin == paramBin) return true
         if (sourceIndex.isSubtype(hintBin, paramBin)) return true
+        if (projectSubtypeCheck != null && projectSubtypeCheck(hintBin, paramBin)) return true
         return false
     }
 
@@ -726,6 +734,7 @@ internal class Forge1182ToForge1165Mappings private constructor(
             Triple("net.minecraft.world.BossEvent", "setProgress", 1) to "setPercent",
             Triple("net.minecraft.world.entity.LivingEntity", "hasLineOfSight", 1) to "canSee",
             Triple("net.minecraft.world.entity.LivingEntity", "getMobType", 0) to "getCreatureAttribute",
+            Triple("net.minecraft.world.entity.Mob", "getEquipmentSlotForItem", 1) to "getSlotForItemStack",
             Triple("net.minecraft.world.entity.Entity", "isCurrentlyGlowing", 0) to "isGlowing",
             Triple("net.minecraft.world.entity.Entity", "canChangeDimensions", 0) to "isNonBoss",
             Triple("net.minecraft.world.entity.Entity", "is", 1) to "isEntityEqual",
@@ -777,8 +786,6 @@ internal class Forge1182ToForge1165Mappings private constructor(
             "net.minecraft.client.model.geom.builders.CubeDeformation" to "1.17+ CubeDeformation model builder API does not exist in Minecraft 1.16.5",
             "net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider" to "1.17+ BlockEntityRendererProvider context API has no drop-in equivalent in 1.16.5 TileEntityRendererDispatcher",
             "net.minecraftforge.client.event.EntityRenderersEvent${'$'}RegisterLayerDefinitions" to "1.17+ EntityRenderersEvent.RegisterLayerDefinitions has no equivalent in Forge 1.16.5",
-            "net.minecraftforge.client.gui.OverlayRegistry" to "1.18 Forge OverlayRegistry HUD API has no drop-in equivalent in Forge 1.16.5 RenderGameOverlayEvent",
-            "net.minecraftforge.client.gui.IIngameOverlay" to "1.18 Forge IIngameOverlay HUD API has no drop-in equivalent in Forge 1.16.5 RenderGameOverlayEvent",
             "net.minecraft.client.gui.components.CycleButton" to "1.17+ CycleButton widget API does not exist in Minecraft 1.16.5",
             "net.minecraftforge.common.capabilities.RegisterCapabilitiesEvent" to "1.18.2 RegisterCapabilitiesEvent has no drop-in equivalent in Forge 1.16.5 (CapabilityManager.INSTANCE.register with IStorage)",
             "net.minecraftforge.common.capabilities.CapabilityToken" to "1.18.2 CapabilityToken<T> has no drop-in equivalent in Forge 1.16.5 (@CapabilityInject)",

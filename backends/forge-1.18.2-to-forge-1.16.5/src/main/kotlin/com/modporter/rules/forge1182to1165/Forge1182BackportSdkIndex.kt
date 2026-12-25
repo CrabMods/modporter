@@ -43,7 +43,12 @@ internal class Forge1182BackportSdkIndex private constructor(
         val isVisible get() = flags and (AccessFlag.PUBLIC or AccessFlag.PROTECTED) != 0
     }
 
+    private val packages: Set<String> = classes.keys.mapNotNullTo(HashSet()) { fqn ->
+        fqn.substringBeforeLast('.', "").takeIf(String::isNotEmpty)
+    }
+
     fun has(name: String): Boolean = name in classes
+    fun hasPackage(pkg: String): Boolean = pkg in packages
 
     fun resolveBinaryName(name: String): String? {
         if (name in classes) return name

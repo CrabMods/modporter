@@ -11,6 +11,8 @@ import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AnnotationExpr
 import com.github.javaparser.ast.expr.AssignExpr
+import com.github.javaparser.ast.expr.BinaryExpr
+import com.github.javaparser.ast.expr.BooleanLiteralExpr
 import com.github.javaparser.ast.expr.ClassExpr
 import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.Expression
@@ -61,7 +63,18 @@ internal object Forge1182SemanticRewriters {
     const val RULE_REGISTRY_UNFREEZE = "forge1182-1165.api.registry-unfreeze-backport"
     const val RULE_OVERLAY_ELEMENT = "forge1182-1165.api.render-game-overlay-element"
     const val RULE_SRG_REFLECTION = "forge1182-1165.api.srg-reflection-backport"
+    const val RULE_CONTAINER_BACKPORT = "forge1182-1165.api.container-menu-backport"
     const val RULE_JAVA8_STDLIB = "forge1182-1165.java8.stdlib-downlevel"
+
+    private val FIXED_FUNCTION_TEXTURE_SHADERS = setOf(
+        "getPositionTexShader",
+        "getPositionColorTexShader",
+        "getPositionTexColorShader",
+    )
+    private val FIXED_FUNCTION_NO_TEXTURE_SHADERS = setOf(
+        "getPositionColorShader",
+        "getPositionShader",
+    )
 
     private val SRG_1182_FIELD_LIT_RE = Regex("""^f_\d+_$""")
     private val SRG_1182_METHOD_LIT_RE = Regex("""^m_\d+_$""")
@@ -241,6 +254,7 @@ internal object Forge1182SemanticRewriters {
         rewriteSrgStringLiterals(cu, rel, sourceIndex, targetIndex, mappings, resolveTypeFqn, changes, errors)
         rewriteBlockAndNbtConstants(cu, rel, simpleToOldFqn, targetIndex, resolveOwner, neededImports, changes)
         rewriteCommonIdioms(cu, rel, simpleToOldFqn, sourceIndex, targetIndex, resolveOwner, neededImports, changes, errors)
+        rewriteContainerAndRecipeBookBackports(cu, rel, simpleToOldFqn, sourceIndex, targetIndex, ancestorsOf, typeFqn, resolveOwner, resolveTypeFqn, neededImports, changes, errors)
         rewriteItemDurabilityBar(cu, rel, simpleToOldFqn, sourceIndex, targetIndex, ancestorsOf, typeFqn, resolveOwner, changes, errors)
         rewriteBlockEntityTypeValid(cu, rel, sourceIndex, targetIndex, resolveOwner, changes)
         rewriteEntityRemovalAndRenderers(cu, rel, simpleToOldFqn, sourceIndex, targetIndex, ancestorsOf, typeFqn, resolveOwner, neededImports, changes, errors)
@@ -518,9 +532,10 @@ internal object Forge1182SemanticRewriters {
             if (!isField && !isMethod) continue
             val line = lit.begin.map { it.line }.orElse(1)
 
-            // Infer optional owner hint from an enclosing call's ClassExpr argument (e.g. findField(FoodData.class, "f_38698_"))
+            // Infer optional owner hint from an enclosing call's ClassExpr receiver or argument (e.g. LivingEntity.class.getDeclaredField("f_20962_") or findField(FoodData.class, "f_38698_"))
             val ownerHint: String? = lit.findAncestor(MethodCallExpr::class.java).orElse(null)?.let { mc ->
-                val classExpr = mc.arguments.filterIsInstance<ClassExpr>().firstOrNull()
+                val classExpr = (mc.scope.orElse(null) as? ClassExpr)
+                    ?: mc.arguments.filterIsInstance<ClassExpr>().firstOrNull()
                 resolveTypeFqn(classExpr?.type as? ClassOrInterfaceType)
             }
             val lookup = if (isField) {
@@ -560,6 +575,231 @@ internal object Forge1182SemanticRewriters {
                         RULE_SRG_REFLECTION,
                     )
                 }
+            }
+        }
+
+        // Also backport Mojmap field/method reflection literals in `<McClass>.class.getDeclaredField("MOJ_NAME")` / `getField` / `getDeclaredMethod` / `getMethod`
+        for (mc in cu.findAll(MethodCallExpr::class.java)) {
+            val callName = mc.nameAsString
+            if (callName !in setOf("getDeclaredField", "getField", "getDeclaredMethod", "getMethod")) continue
+            if (mc.arguments.isEmpty()) continue
+            val classExpr = mc.scope.orElse(null) as? ClassExpr ?: continue
+            val owner1182 = resolveTypeFqn(classExpr.type as? ClassOrInterfaceType) ?: continue
+            val ownerBin = sourceIndex.resolveBinaryName(owner1182) ?: continue
+            val lit = mc.arguments[0] as? StringLiteralExpr ?: continue
+            val raw = lit.value
+            if (raw.isEmpty() || SRG_1182_FIELD_LIT_RE.matches(raw) || SRG_1182_METHOD_LIT_RE.matches(raw)) continue
+            val line = lit.begin.map { it.line }.orElse(1)
+
+            if (callName == "getDeclaredField" || callName == "getField") {
+                if (mc.arguments.size != 1) continue
+                if (sourceIndex.findField(ownerBin, raw) == null) continue
+                val excl = mappings.fieldExclusion(ownerBin, raw)
+                if (excl != null) {
+                    errors += "$rel:$line: [AMBIGUOUS_TARGET] reflection field '$ownerBin#$raw' has ambiguous 1.16.5 target (${excl.candidates})"
+                    continue
+                }
+                val mapped = mappings.mapField(ownerBin, raw, sourceIndex, targetIndex)
+                if (mapped != null && mapped != raw) {
+                    lit.setString(mapped)
+                    changes += Change(
+                        rel,
+                        line,
+                        "Backport 1.18.2 Mojmap reflection field literal '$ownerBin#$raw' -> '$mapped'",
+                        raw,
+                        mapped,
+                        Confidence.HIGH,
+                        RULE_SRG_REFLECTION,
+                    )
+                }
+            } else {
+                if (sourceIndex.findMethodsByName(ownerBin, raw).isEmpty()) continue
+                val trailingArgs = mc.arguments.drop(1)
+                val paramHints = if (trailingArgs.all { it is ClassExpr }) {
+                    trailingArgs.map { arg ->
+                        val t = (arg as ClassExpr).type
+                        when (t) {
+                            is PrimitiveType -> t.asString()
+                            is ClassOrInterfaceType -> resolveTypeFqn(t) ?: t.nameAsString
+                            else -> null
+                        }
+                    }
+                } else {
+                    null
+                }
+                val mapped = if (paramHints != null) {
+                    mappings.mapMethodByArity(ownerBin, raw, trailingArgs.size, sourceIndex, targetIndex, paramHints)
+                } else {
+                    mappings.mapMethodAnyArity(ownerBin, raw, sourceIndex, targetIndex)
+                }
+                if (mapped != null && mapped != raw) {
+                    lit.setString(mapped)
+                    changes += Change(
+                        rel,
+                        line,
+                        "Backport 1.18.2 Mojmap reflection method literal '$ownerBin#$raw' -> '$mapped'",
+                        raw,
+                        mapped,
+                        Confidence.HIGH,
+                        RULE_SRG_REFLECTION,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun rewriteContainerAndRecipeBookBackports(
+        cu: CompilationUnit,
+        rel: Path,
+        simpleToOldFqn: Map<String, String>,
+        sourceIndex: Forge1182BackportSdkIndex,
+        targetIndex: Forge1182BackportSdkIndex,
+        ancestorsOf: (String) -> List<String>,
+        typeFqn: (CompilationUnit, ClassOrInterfaceDeclaration) -> String,
+        resolveOwner: (Expression) -> String?,
+        resolveTypeFqn: (ClassOrInterfaceType?) -> String?,
+        neededImports: MutableSet<String>,
+        changes: MutableList<Change>,
+        errors: MutableList<String>,
+    ) {
+        fun isSideEffectFreeRef(expr: Expression): Boolean = when (expr) {
+            is NameExpr, is ThisExpr, is BooleanLiteralExpr -> true
+            is FieldAccessExpr -> isSideEffectFreeRef(expr.scope)
+            else -> false
+        }
+
+        // 1. LivingEntity.getEquipmentSlotForItem(stack) / Mob.getEquipmentSlotForItem(stack) -> MobEntity.getSlotForItemStack(stack)
+        if (targetIndex.findMethodByArity("net.minecraft.entity.MobEntity", "getSlotForItemStack", 1).isNotEmpty()) {
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                if (mc.nameAsString != "getEquipmentSlotForItem" || mc.arguments.size != 1) continue
+                val scope = mc.scope.orElse(null) ?: continue
+                val owner = resolveOwner(scope)
+                val isLivingOrMob = owner == "net.minecraft.world.entity.LivingEntity" ||
+                    owner == "net.minecraft.world.entity.Mob" ||
+                    ((scope as? NameExpr)?.nameAsString == "LivingEntity" && simpleToOldFqn["LivingEntity"] == "net.minecraft.world.entity.LivingEntity") ||
+                    ((scope as? NameExpr)?.nameAsString == "Mob" && simpleToOldFqn["Mob"] == "net.minecraft.world.entity.Mob")
+                if (!isLivingOrMob) continue
+                val line = mc.begin.map { it.line }.orElse(1)
+                val arg = mc.arguments[0].clone()
+                mc.replace(MethodCallExpr(NameExpr("MobEntity"), "getSlotForItemStack", NodeList.nodeList(arg)))
+                neededImports += "net.minecraft.entity.MobEntity"
+                changes += Change(rel, line, "Backport ${scope}.getEquipmentSlotForItem(...) to MobEntity.getSlotForItemStack(...)", "${scope}.getEquipmentSlotForItem(...)", "MobEntity.getSlotForItemStack(...)", Confidence.HIGH, RULE_CONTAINER_BACKPORT)
+            }
+        }
+
+        // 2. AbstractContainerMenu#clearContainer(player, container) -> Container#clearContainer(player, player.world, container)
+        val hasClearContainer3 = targetIndex.findMethodByArity("net.minecraft.inventory.container.Container", "clearContainer", 3).isNotEmpty()
+        val hasEntityWorld = targetIndex.findField("net.minecraft.entity.Entity", "world") != null
+        if (hasClearContainer3 && hasEntityWorld) {
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                if (mc.nameAsString != "clearContainer" || mc.arguments.size != 2) continue
+                val scope = mc.scope.orElse(null)
+                val isContainerMenu = if (scope != null) {
+                    val owner = resolveOwner(scope)
+                    owner != null && (
+                        owner == "net.minecraft.world.inventory.AbstractContainerMenu" ||
+                            "net.minecraft.world.inventory.AbstractContainerMenu" in ancestorsOf(owner) ||
+                            sourceIndex.isSubtype(owner, "net.minecraft.world.inventory.AbstractContainerMenu")
+                        )
+                } else {
+                    val encl = mc.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                    encl != null && "net.minecraft.world.inventory.AbstractContainerMenu" in ancestorsOf(typeFqn(cu, encl))
+                }
+                if (!isContainerMenu) continue
+                val line = mc.begin.map { it.line }.orElse(1)
+                val playerArg = mc.arguments[0]
+                if (!isSideEffectFreeRef(playerArg)) {
+                    errors += "$rel:$line: [EVALUATION_ORDER_UNSAFE] clearContainer player argument '$playerArg' may have side effects; cannot safely pass '$playerArg.world' in 1.16.5"
+                    continue
+                }
+                mc.arguments.add(1, FieldAccessExpr(playerArg.clone(), "world"))
+                changes += Change(rel, line, "Backport AbstractContainerMenu#clearContainer(player, container) to 1.16.5 Container#clearContainer(player, player.world, container)", "clearContainer(player, container)", "clearContainer(player, player.world, container)", Confidence.HIGH, RULE_CONTAINER_BACKPORT)
+            }
+        }
+
+        // 3. new ClientboundContainerSetSlotPacket(windowId, stateId, slot, stack) -> new SSetSlotPacket(windowId, slot, stack)
+        val hasSetSlot3 = targetIndex.declaredMethods("net.minecraft.network.play.server.SSetSlotPacket").any { it.name == "<init>" && it.arity == 3 }
+        val hasSetSlot4 = targetIndex.declaredMethods("net.minecraft.network.play.server.SSetSlotPacket").any { it.name == "<init>" && it.arity == 4 }
+        if (hasSetSlot3 && !hasSetSlot4) {
+            for (oce in cu.findAll(ObjectCreationExpr::class.java).toList()) {
+                if (oce.arguments.size != 4) continue
+                val fqn = resolveTypeFqn(oce.type) ?: continue
+                if (fqn != "net.minecraft.network.protocol.game.ClientboundContainerSetSlotPacket") continue
+                val line = oce.begin.map { it.line }.orElse(1)
+                val stateIdArg = oce.arguments[1]
+                val isPureStateId = (stateIdArg is MethodCallExpr && stateIdArg.arguments.isEmpty() &&
+                    (stateIdArg.nameAsString == "incrementStateId" || stateIdArg.nameAsString == "getStateId")) ||
+                    (stateIdArg is IntegerLiteralExpr && stateIdArg.value == "0")
+                if (!isPureStateId) {
+                    errors += "$rel:$line: [NON_LOSSLESS_FEATURE] 4-arg ClientboundContainerSetSlotPacket stateId argument '$stateIdArg' cannot be losslessly dropped for 1.16.5 SSetSlotPacket"
+                    continue
+                }
+                oce.arguments.removeAt(1)
+                changes += Change(rel, line, "Backport 4-arg ClientboundContainerSetSlotPacket(..., $stateIdArg, ...) to 3-arg 1.16.5 SSetSlotPacket", "new ClientboundContainerSetSlotPacket(id, $stateIdArg, slot, stack)", "new SSetSlotPacket(id, slot, stack)", Confidence.HIGH, RULE_CONTAINER_BACKPORT)
+            }
+        }
+
+        // 4. RecipeBookMenu#shouldMoveToInventory(int slotIndex) (added in 1.17; 1.16.5 ServerRecipePlacer implicitly skips getOutputSlot())
+        if (targetIndex.has("net.minecraft.inventory.container.RecipeBookContainer") &&
+            targetIndex.findMethodByArity("net.minecraft.inventory.container.RecipeBookContainer", "shouldMoveToInventory", 1).isEmpty()
+        ) {
+            for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                val fqn = typeFqn(cu, cls)
+                if ("net.minecraft.world.inventory.RecipeBookMenu" !in ancestorsOf(fqn)) continue
+                for (md in cls.methods) {
+                    if (md.nameAsString != "shouldMoveToInventory" || md.parameters.size != 1) continue
+                    val overrideAnn = md.annotations.firstOrNull { it.nameAsString == "Override" || it.nameAsString == "java.lang.Override" } ?: continue
+                    val line = md.begin.map { it.line }.orElse(1)
+                    val paramName = md.parameters[0].nameAsString
+                    val singleRet = md.body.orElse(null)?.statements?.singleOrNull() as? ReturnStmt
+                    val bin = singleRet?.expression?.orElse(null) as? BinaryExpr
+                    val isVanillaDefault = bin != null && bin.operator == BinaryExpr.Operator.NOT_EQUALS && (
+                        (bin.left.toString() == paramName && bin.right.toString() in setOf("getResultSlotIndex()", "this.getResultSlotIndex()", "getOutputSlot()", "this.getOutputSlot()")) ||
+                            (bin.right.toString() == paramName && bin.left.toString() in setOf("getResultSlotIndex()", "this.getResultSlotIndex()", "getOutputSlot()", "this.getOutputSlot()"))
+                        )
+                    if (isVanillaDefault) {
+                        overrideAnn.remove()
+                        changes += Change(rel, line, "Remove @Override from vanilla-default RecipeBookMenu#shouldMoveToInventory(int) (implicit in 1.16.5 RecipeBookContainer)", "@Override shouldMoveToInventory", "shouldMoveToInventory", Confidence.HIGH, RULE_CONTAINER_BACKPORT)
+                    } else {
+                        errors += "$rel:$line: [NON_LOSSLESS_FEATURE] custom RecipeBookMenu#shouldMoveToInventory(int) predicate has no 1.16.5 RecipeBookContainer equivalent"
+                    }
+                }
+            }
+        }
+
+        // 5. RecipeBookComponent#updateScreenPosition(width, imageWidth) -> RecipeBookGui#updateScreenPosition(widthTooNarrow, width, xSize)
+        val hasUpdatePos3 = targetIndex.findMethodByArity("net.minecraft.client.gui.recipebook.RecipeBookGui", "updateScreenPosition", 3).isNotEmpty()
+        val hasUpdatePos2 = targetIndex.findMethodByArity("net.minecraft.client.gui.recipebook.RecipeBookGui", "updateScreenPosition", 2).isNotEmpty()
+        if (hasUpdatePos3 && !hasUpdatePos2) {
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                if (mc.nameAsString != "updateScreenPosition" || mc.arguments.size != 2) continue
+                val scope = mc.scope.orElse(null) ?: continue
+                val owner = resolveOwner(scope)
+                val isRecipeBook = owner != null && (
+                    owner == "net.minecraft.client.gui.screens.recipebook.RecipeBookComponent" ||
+                        "net.minecraft.client.gui.screens.recipebook.RecipeBookComponent" in ancestorsOf(owner) ||
+                        sourceIndex.isSubtype(owner, "net.minecraft.client.gui.screens.recipebook.RecipeBookComponent")
+                    )
+                if (!isRecipeBook) continue
+                val line = mc.begin.map { it.line }.orElse(1)
+                val enclCls = mc.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                val scopeText = scope.toString()
+                val enclFieldNames = enclCls?.fields?.flatMap { fd -> fd.variables.map { it.nameAsString } }?.toSet().orEmpty()
+                val narrowExpr = enclCls?.findAll(MethodCallExpr::class.java)?.firstOrNull { initCall ->
+                    initCall.nameAsString == "init" &&
+                        initCall.arguments.size == 5 &&
+                        initCall.scope.map { it.toString() == scopeText }.orElse(false)
+                }?.arguments?.get(3)?.takeIf { expr ->
+                    expr is BooleanLiteralExpr ||
+                        (expr is NameExpr && expr.nameAsString in enclFieldNames) ||
+                        (expr is FieldAccessExpr && expr.scope is ThisExpr && expr.nameAsString in enclFieldNames)
+                }
+                if (narrowExpr == null) {
+                    errors += "$rel:$line: [NON_LOSSLESS_FEATURE] RecipeBookComponent#updateScreenPosition(width, imageWidth) requires 'widthTooNarrow' boolean in 1.16.5 RecipeBookGui, not provably available from a matching init(..., widthTooNarrow, ...) call"
+                    continue
+                }
+                mc.arguments.add(0, narrowExpr.clone())
+                changes += Change(rel, line, "Backport RecipeBookComponent#updateScreenPosition(width, imageWidth) to 1.16.5 RecipeBookGui#updateScreenPosition($narrowExpr, width, imageWidth)", "updateScreenPosition(width, imageWidth)", "updateScreenPosition($narrowExpr, width, imageWidth)", Confidence.HIGH, RULE_CONTAINER_BACKPORT)
             }
         }
     }
@@ -841,10 +1081,15 @@ internal object Forge1182SemanticRewriters {
             }
         }
 
-        // Blaze3D RenderSystem backports: setShaderColor -> color4f, setShaderTexture(0, loc) -> Minecraft.getInstance().getTextureManager().bindTexture(loc)
+        // Blaze3D RenderSystem backports:
+        // - setShaderColor -> color4f
+        // - setShaderTexture(0, loc) -> Minecraft.getInstance().getTextureManager().bindTexture(loc)
+        // - setShader(GameRenderer::getPosition*Shader) -> enableTexture() / disableTexture() (strictly fixed-function built-ins; custom shaders refuse!)
         val hasColor4f = targetIndex.findMethodByArity("com.mojang.blaze3d.systems.RenderSystem", "color4f", 4).isNotEmpty()
         val hasBindTexture = targetIndex.findMethodByArity("net.minecraft.client.renderer.texture.TextureManager", "bindTexture", 1).isNotEmpty()
-        if (hasColor4f || hasBindTexture) {
+        val hasEnableTexture = targetIndex.findMethodByArity("com.mojang.blaze3d.systems.RenderSystem", "enableTexture", 0).isNotEmpty()
+        val hasDisableTexture = targetIndex.findMethodByArity("com.mojang.blaze3d.systems.RenderSystem", "disableTexture", 0).isNotEmpty()
+        if (hasColor4f || hasBindTexture || hasEnableTexture || hasDisableTexture) {
             for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
                 val scope = mc.scope.orElse(null) ?: continue
                 val owner = resolveOwner(scope)
@@ -864,6 +1109,25 @@ internal object Forge1182SemanticRewriters {
                         changes += Change(rel, line, "Backport RenderSystem.setShaderTexture(0, ...) to TextureManager#bindTexture", "setShaderTexture", "bindTexture", Confidence.HIGH, RULE_BLAZE3D)
                     } else {
                         errors += "$rel:$line: [NON_LOSSLESS_FEATURE] RenderSystem.setShaderTexture with non-zero texture unit '$unit' has no lossless 1.16.5 bindTexture equivalent"
+                    }
+                } else if (mc.nameAsString == "setShader" && mc.arguments.size == 1) {
+                    val arg = mc.arguments[0]
+                    val mr = arg as? MethodReferenceExpr
+                    val mrScope = mr?.scope?.toString()
+                    val isGameRendererRef = mr != null && (
+                        mrScope == "net.minecraft.client.renderer.GameRenderer" ||
+                            (mrScope == "GameRenderer" && simpleToOldFqn["GameRenderer"] == "net.minecraft.client.renderer.GameRenderer")
+                        )
+                    if (isGameRendererRef && mr != null && mr.identifier in FIXED_FUNCTION_TEXTURE_SHADERS && hasEnableTexture) {
+                        mc.setName("enableTexture")
+                        mc.arguments.clear()
+                        changes += Change(rel, line, "Backport RenderSystem.setShader(GameRenderer::${mr.identifier}) to RenderSystem.enableTexture()", "setShader(GameRenderer::${mr.identifier})", "enableTexture()", Confidence.HIGH, RULE_BLAZE3D)
+                    } else if (isGameRendererRef && mr != null && mr.identifier in FIXED_FUNCTION_NO_TEXTURE_SHADERS && hasDisableTexture) {
+                        mc.setName("disableTexture")
+                        mc.arguments.clear()
+                        changes += Change(rel, line, "Backport RenderSystem.setShader(GameRenderer::${mr.identifier}) to RenderSystem.disableTexture()", "setShader(GameRenderer::${mr.identifier})", "disableTexture()", Confidence.HIGH, RULE_BLAZE3D)
+                    } else {
+                        errors += "$rel:$line: [NON_LOSSLESS_FEATURE] RenderSystem.setShader($arg) has no fixed-function equivalent in Forge 1.16.5"
                     }
                 }
             }
@@ -1148,9 +1412,15 @@ internal object Forge1182SemanticRewriters {
                     val a = bodyExpr.arguments[0].clone()
                     val b = bodyExpr.arguments[1].clone()
                     mc.setArgument(0, StaticJavaParser.parseExpression("ExtensionPoint.DISPLAYTEST"))
-                    bodyExpr.replace(StaticJavaParser.parseExpression<Expression>("Pair.of($a, $b)"))
+                    val existingPair = simpleToOldFqn["Pair"]
+                    val pairTarget = if (existingPair != null && existingPair != "org.apache.commons.lang3.tuple.Pair") {
+                        "org.apache.commons.lang3.tuple.Pair"
+                    } else {
+                        neededImports += "org.apache.commons.lang3.tuple.Pair"
+                        "Pair"
+                    }
+                    bodyExpr.replace(StaticJavaParser.parseExpression<Expression>("$pairTarget.of($a, $b)"))
                     neededImports += "net.minecraftforge.fml.ExtensionPoint"
-                    neededImports += "org.apache.commons.lang3.tuple.Pair"
                     changes += Change(rel, line, "Backport IExtensionPoint.DisplayTest to 1.16.5 ExtensionPoint.DISPLAYTEST", arg0, "ExtensionPoint.DISPLAYTEST", Confidence.HIGH, RULE_EXTENSION_POINT)
                 }
             }

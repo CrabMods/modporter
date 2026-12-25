@@ -711,7 +711,14 @@ internal object Forge1182MixinRewriter {
         val methodPair = normAnn.pairs.firstOrNull { it.nameAsString == "method" }
         val methodLiterals = methodPair?.value?.let { extractStringLiterals(it) }.orEmpty()
 
-        // Extract handler parameter hints for @Inject (all params before CallbackInfo / CallbackInfoReturnable)
+        // Extract handler parameter hints and callback type (CallbackInfo vs CallbackInfoReturnable) for @Inject
+        val injectCallbackSimple: String? = if (annSimple == "Inject") {
+            md.parameters
+                .map { it.typeAsString.substringBefore('<').substringAfterLast('.') }
+                .firstOrNull { it in CALLBACK_SIMPLE_NAMES }
+        } else {
+            null
+        }
         val injectParamHints: List<String?>? = if (annSimple == "Inject") {
             val beforeCi = mutableListOf<String?>()
             for (p in md.parameters) {
@@ -773,6 +780,30 @@ internal object Forge1182MixinRewriter {
                 if (remapped == null) {
                     failed = true
                     break
+                }
+                if (annSimple == "Inject" && injectCallbackSimple != null) {
+                    val remappedParsed = parseSelector(remapped)
+                    val tgtMethods = if (remappedParsed.desc != null) {
+                        targetIndex.findMethodsByName(effectiveTarget.tgt1165, remappedParsed.name)
+                            .filter { it.desc == remappedParsed.desc }
+                    } else if (injectParamHints != null) {
+                        val byArity = targetIndex.findMethodByArity(effectiveTarget.tgt1165, remappedParsed.name, injectParamHints.size)
+                        if (byArity.isNotEmpty()) byArity else targetIndex.findMethodsByName(effectiveTarget.tgt1165, remappedParsed.name)
+                    } else {
+                        targetIndex.findMethodsByName(effectiveTarget.tgt1165, remappedParsed.name)
+                    }
+                    if (tgtMethods.isNotEmpty()) {
+                        if (injectCallbackSimple == "CallbackInfoReturnable" && tgtMethods.all { it.returnType == "V" }) {
+                            errors += "$rel:$line: [NON_LOSSLESS_FEATURE] @Inject handler uses CallbackInfoReturnable, but 1.16.5 target '${effectiveTarget.tgt1165}#${remappedParsed.name}' returns void"
+                            failed = true
+                            break
+                        }
+                        if (injectCallbackSimple == "CallbackInfo" && tgtMethods.all { it.returnType != "V" }) {
+                            errors += "$rel:$line: [NON_LOSSLESS_FEATURE] @Inject handler uses CallbackInfo (void), but 1.16.5 target '${effectiveTarget.tgt1165}#${remappedParsed.name}' returns non-void '${tgtMethods.first().returnType}'"
+                            failed = true
+                            break
+                        }
+                    }
                 }
                 remappedSelectors += remapped
             }
