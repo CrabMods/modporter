@@ -190,6 +190,11 @@ internal class Fabric262To2612GradleAndResourcePass(
             "fabric_loader_version_range",
             "loader_version_range",
         )
+        val dynamicFapiRangeProps = linkedSetOf(
+            "fabric_api_dependency",
+            "fabric_api_version_range",
+            "fabric_api_range",
+        )
         val placeholderPropRx = Regex("""^\$\{(?:project\.)?([A-Za-z0-9_.-]+)\}$""")
         info.fabricModJson?.takeIf { it.isRegularFile() }?.let { fmjFile ->
             runCatching { Json.parseToJsonElement(fmjFile.readText()).jsonObject }.getOrNull()?.let { rootObj ->
@@ -205,6 +210,11 @@ internal class Fabric262To2612GradleAndResourcePass(
                 }
                 collectPlaceholders(fmjDeps?.get("minecraft"), dynamicMcRangeProps)
                 collectPlaceholders(fmjDeps?.get("fabricloader"), dynamicLoaderRangeProps)
+                val fapiPlaceholders = linkedSetOf<String>()
+                collectPlaceholders(fmjDeps?.get("fabric-api"), fapiPlaceholders)
+                for (p in fapiPlaceholders) {
+                    if (p !in dynamicDepModByProp) dynamicFapiRangeProps.add(p)
+                }
             }
         }
         val propsFile = root.resolve("gradle.properties")
@@ -232,6 +242,7 @@ internal class Fabric262To2612GradleAndResourcePass(
                     "loom_version", "fabric_loom_version" -> if (oldVal != TARGET_LOOM_VERSION) TARGET_LOOM_VERSION else null
                     in dynamicMcRangeProps -> migrateMinecraftRange(oldVal)
                     in dynamicLoaderRangeProps -> migrateFabricLoaderRange(oldVal, propsFile, lineNo, RULE_GRADLE_PROPERTIES, exec)
+                    in dynamicFapiRangeProps -> migrateFabricApiRange(oldVal, propsFile, lineNo, RULE_GRADLE_PROPERTIES, exec)
                     "supported_minecraft_versions" -> null
                     else -> {
                         val modId = dynamicDepModByProp[key]
@@ -447,6 +458,40 @@ internal class Fabric262To2612GradleAndResourcePass(
                             fmjChanged = true
                         }
                     }
+                    val fapiEl = deps["fabric-api"]
+                    if (fapiEl is JsonPrimitive && fapiEl.isString) {
+                        val oldFapi = fapiEl.content.trim()
+                        val newFapi = migrateFabricApiRange(oldFapi, fmj, 1, RULE_FABRIC_MOD_JSON, exec)
+                        if (newFapi != null && newFapi != oldFapi) {
+                            deps["fabric-api"] = JsonPrimitive(newFapi)
+                            fmjChanged = true
+                        }
+                    } else if (fapiEl is JsonArray && fapiEl.all { it is JsonPrimitive && it.isString }) {
+                        val rawItems = fapiEl.map { it.jsonPrimitive.content.trim() }
+                        val mapped = rawItems.map { item -> migrateFabricApiRange(item, fmj, 1, RULE_FABRIC_MOD_JSON, exec) ?: item }
+                        if (mapped != rawItems) {
+                            deps["fabric-api"] = buildJsonArray {
+                                for (m in mapped) add(JsonPrimitive(m))
+                            }
+                            fmjChanged = true
+                        }
+                    }
+                    // Fail closed on required third-party or deprecated fabric.mod.json depends absent from target 26.1.2 SDK
+                    val selfIds = buildSet {
+                        (obj["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
+                        (obj["provides"] as? JsonArray)?.forEach { el ->
+                            (el as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
+                        }
+                    }
+                    val builtinDepIds = setOf("minecraft", "fabricloader", "java", "fabric-api")
+                    for (depId in deps.keys) {
+                        if (depId in builtinDepIds || depId in selfIds) continue
+                        if (depId !in sdk.targetModsById) {
+                            exec.match(RULE_FABRIC_MOD_JSON, fmj, 1).refuse(
+                                "[MISSING_TARGET_SDK] Required fabric.mod.json dependency '$depId' has no verified target $TARGET_MC_VERSION SDK/mod artifact."
+                            )
+                        }
+                    }
                     if (fmjChanged) {
                         val match = exec.match(RULE_FABRIC_MOD_JSON, fmj, 1)
                         obj["depends"] = JsonObject(deps)
@@ -629,6 +674,156 @@ internal class Fabric262To2612GradleAndResourcePass(
                 }
             }
         }
+    }
+
+    private data class SemVerCore(
+        val major: Int,
+        val minor: Int,
+        val patch: Int,
+        val isPrerelease: Boolean = false,
+        val buildMeta: String? = null,
+    ) : Comparable<SemVerCore> {
+        override fun compareTo(other: SemVerCore): Int {
+            val c = compareValuesBy(this, other, SemVerCore::major, SemVerCore::minor, SemVerCore::patch)
+            if (c != 0) return c
+            return when {
+                isPrerelease == other.isPrerelease -> 0
+                isPrerelease -> -1
+                else -> 1
+            }
+        }
+    }
+
+    private fun parseSemVerCore(raw: String): SemVerCore? {
+        val m = Regex("""^(\d+)\.(\d+)(?:\.(\d+))?(?:-([A-Za-z0-9.-]+))?(?:\+([A-Za-z0-9.-]+))?$""").matchEntire(raw.trim())
+            ?: return null
+        return SemVerCore(
+            major = m.groupValues[1].toIntOrNull() ?: return null,
+            minor = m.groupValues[2].toIntOrNull() ?: return null,
+            patch = m.groupValues[3].ifEmpty { "0" }.toIntOrNull() ?: return null,
+            isPrerelease = m.groupValues[4].isNotEmpty(),
+            buildMeta = m.groupValues[5].ifEmpty { null },
+        )
+    }
+
+    private fun satisfiesSemVer(tgt: SemVerCore, op: String, bound: SemVerCore): Boolean = when (op) {
+        "", "=" -> tgt == bound
+        ">=" -> tgt >= bound
+        ">" -> tgt > bound
+        "<=" -> tgt <= bound
+        "<" -> tgt < bound
+        "~" -> tgt >= bound && tgt.major == bound.major && tgt.minor == bound.minor
+        "^" -> tgt >= bound && tgt.major == bound.major
+        else -> false
+    }
+
+    private fun is262BuildMeta(buildMeta: String?): Boolean =
+        buildMeta != null && (buildMeta == SOURCE_MC_VERSION || buildMeta.startsWith("$SOURCE_MC_VERSION."))
+
+    private fun migrateFabricApiRange(
+        oldRange: String,
+        file: Path,
+        line: Int,
+        ruleId: String,
+        exec: RuleExecution,
+    ): String? {
+        val trimmed = oldRange.trim()
+        if (trimmed.isEmpty() || trimmed == "*" || trimmed.contains("\${") || trimmed.startsWith("$")) return null
+
+        val compRx = Regex("""^(>=|>|<=|<|~|\^|=)?(\d+\.\d+(?:\.\d+)?(?:-[A-Za-z0-9.-]+)?(?:\+[A-Za-z0-9.-]+)?)$""")
+        val wildcardRx = Regex("""^(\d+)\.(\d+)\.[xX*]$""")
+        val tokens = trimmed.split(Regex("""\s+"""))
+        val parsed = mutableListOf<Triple<String, SemVerCore, String>>()
+        for (tok in tokens) {
+            val wm = wildcardRx.matchEntire(tok)
+            if (wm != null) {
+                val maj = wm.groupValues[1].toIntOrNull()
+                val min = wm.groupValues[2].toIntOrNull()
+                if (maj != null && min != null) {
+                    parsed.add(Triple("~", SemVerCore(maj, min, 0), tok))
+                    continue
+                }
+            }
+            val m = compRx.matchEntire(tok)
+            if (m == null) {
+                if (tok.contains(SOURCE_MC_VERSION)) {
+                    exec.match(ruleId, file, line).refuse(
+                        "[NON_LOSSLESS_FEATURE] Unrecognized fabric-api $SOURCE_MC_VERSION version constraint '$trimmed' cannot be losslessly backported."
+                    )
+                }
+                return null
+            }
+            val op = m.groupValues[1]
+            val ver = parseSemVerCore(m.groupValues[2]) ?: run {
+                exec.match(ruleId, file, line).refuse(
+                    "[NON_LOSSLESS_FEATURE] Unparseable fabric-api version constraint '$trimmed'."
+                )
+                return null
+            }
+            parsed.add(Triple(op, ver, tok))
+        }
+
+        val tgtRaw = sdk.targetModsById["fabric-api"]?.version
+        if (tgtRaw == null) {
+            exec.match(ruleId, file, line).refuse(
+                "[MISSING_TARGET_SDK] Missing target $TARGET_MC_VERSION SDK JAR for fabric-api range '$trimmed' (mod id 'fabric-api')."
+            )
+            return null
+        }
+        val tgt = parseSemVerCore(tgtRaw)
+        if (tgt == null) {
+            exec.match(ruleId, file, line).refuse(
+                "[MISSING_TARGET_SDK] Unparseable target $TARGET_MC_VERSION fabric-api version '$tgtRaw' in SDK lock."
+            )
+            return null
+        }
+
+        val has262Meta = parsed.any { (_, v, _) -> is262BuildMeta(v.buildMeta) }
+        val allSatisfied = parsed.all { (op, v, _) -> satisfiesSemVer(tgt, op, v) }
+        if (allSatisfied && !has262Meta) return null
+
+        for ((op, v, _) in parsed) {
+            if (op in setOf("<", "<=") && !satisfiesSemVer(tgt, op, v)) {
+                exec.match(ruleId, file, line).refuse(
+                    "[NON_LOSSLESS_FEATURE] fabric-api upper-bound constraint '$trimmed' excludes target $TARGET_MC_VERSION fabric-api '$tgtRaw'."
+                )
+                return null
+            }
+        }
+        for ((op, v, _) in parsed) {
+            if (op !in setOf("<", "<=") && v.major != tgt.major) {
+                exec.match(ruleId, file, line).refuse(
+                    "[NON_LOSSLESS_FEATURE] fabric-api major version constraint '$trimmed' is incompatible with target $TARGET_MC_VERSION fabric-api '$tgtRaw'."
+                )
+                return null
+            }
+        }
+
+        if (parsed.size == 1) {
+            val (op, _, _) = parsed[0]
+            if (op in setOf("", "=", ">=", ">", "~", "^")) {
+                return ">=$tgtRaw"
+            }
+            exec.match(ruleId, file, line).refuse(
+                "[NON_LOSSLESS_FEATURE] Upper-only fabric-api $SOURCE_MC_VERSION constraint '$trimmed' cannot be unambiguously backported."
+            )
+            return null
+        }
+        if (parsed.size == 2) {
+            val lower = parsed.firstOrNull { it.first in setOf(">=", ">") }
+            val upper = parsed.firstOrNull { it.first in setOf("<", "<=") }
+            if (lower != null && upper != null) {
+                return if (is262BuildMeta(upper.second.buildMeta)) {
+                    ">=$tgtRaw"
+                } else {
+                    ">=$tgtRaw ${upper.third}"
+                }
+            }
+        }
+        exec.match(ruleId, file, line).refuse(
+            "[NON_LOSSLESS_FEATURE] Complex fabric-api version constraint '$trimmed' cannot be unambiguously backported to '$tgtRaw'."
+        )
+        return null
     }
 
     private fun migrateFabricLoaderRange(

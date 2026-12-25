@@ -1476,6 +1476,12 @@ class Fabric262To2612MigrationTest {
                         public static final Block B1 = register("b1", properties -> new Block(
                             properties.strength(0.5f).requiresCorrectToolForDrops().emissiveRendering(s -> true)
                         ));
+                        public static final Block B2 = MyBlocks.register("b2", properties -> new Block(
+                            properties.emissiveRendering(s -> false)
+                        ));
+                        public Block inst() {
+                            return this.registerInst("b3", properties -> new Block(properties.emissiveRendering(s -> true)));
+                        }
                         public BlockBehaviour.Properties typed(BlockBehaviour.Properties p, int mpLevel) {
                             return p.emissiveRendering((BlockState state) -> state != null && mpLevel > 0);
                         }
@@ -1483,6 +1489,7 @@ class Fabric262To2612MigrationTest {
                             return p.emissiveRendering((s, g, pos) -> true);
                         }
                         private static Block register(String n, Function<BlockBehaviour.Properties, Block> fn) { return null; }
+                        private Block registerInst(String n, Function<BlockBehaviour.Properties, Block> fn) { return null; }
                     }
                 """.trimIndent() + "\n",
             ),
@@ -1491,8 +1498,47 @@ class Fabric262To2612MigrationTest {
         assertTrue(okRes.refusals.isEmpty(), "${okRes.refusals}")
         val outOk = dirOk.resolve("src/main/java/com/synth/demo/MyBlocks.java").readText()
         assertTrue(outOk.contains(".emissiveRendering((s, mpLevel, mpPos) -> true)"), outOk)
+        assertTrue(outOk.contains(".emissiveRendering((s, mpLevel, mpPos) -> false)"), outOk)
+        assertTrue(outOk.contains("this.registerInst(\"b3\", properties -> new Block(properties.emissiveRendering((s, mpLevel, mpPos) -> true)))"), outOk)
         assertTrue(outOk.contains(".emissiveRendering((BlockState state, BlockGetter mpLevel1, BlockPos mpPos) -> state != null && mpLevel > 0)"), outOk)
         assertTrue(outOk.contains(".emissiveRendering((s, g, pos) -> true)"), outOk)
+
+        // Negative scope/ownership: OtherRegistry.register("id", x -> ...) and shadowed local Function<T, R> must NOT falsely type x as BlockBehaviour.Properties
+        val dirForeignScope = tempDir.resolve("emissive-foreign-scope")
+        writeProject(
+            dirForeignScope,
+            javaFiles = mapOf(
+                "com/synth/demo/ForeignRegistryTest.java" to """
+                    package com.synth.demo;
+                    import java.util.function.Function;
+                    import java.util.function.Predicate;
+                    import net.minecraft.world.level.block.Block;
+                    import net.minecraft.world.level.block.state.BlockBehaviour;
+                    public class ForeignRegistryTest {
+                        static class CustomProps { CustomProps emissiveRendering(Predicate<String> p) { return this; } }
+                        static class OtherRegistry {
+                            static Object register(String n, Function<CustomProps, Object> fn) { return null; }
+                        }
+                        public static final Object X = OtherRegistry.register("id", x -> x.emissiveRendering(s -> true));
+                        private static Block register(String n, Function<BlockBehaviour.Properties, Block> fn) { return null; }
+                    }
+                """.trimIndent() + "\n",
+                "com/synth/demo/ShadowFunctionTest.java" to """
+                    package com.synth.demo;
+                    import java.util.function.Predicate;
+                    import net.minecraft.world.level.block.Block;
+                    import net.minecraft.world.level.block.state.BlockBehaviour;
+                    public class ShadowFunctionTest {
+                        interface Function<A, B> { B apply(A a); }
+                        static class CustomProps { CustomProps emissiveRendering(Predicate<String> p) { return this; } }
+                        public static final Object Y = register("id", x -> x.emissiveRendering(s -> true));
+                        private static Block register(String n, Function<BlockBehaviour.Properties, Block> fn) { return null; }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val foreignRes = Fabric262To2612ApiPass(sdkOk).apply(dirForeignScope)
+        assertTrue(foreignRes.refusals.isEmpty() && foreignRes.changes.isEmpty(), "${foreignRes.refusals} ${foreignRes.changes}")
 
         // Shadowed local Properties class must remain completely untouched
         val dirShadow = tempDir.resolve("emissive-shadow")
@@ -1563,6 +1609,151 @@ class Fabric262To2612MigrationTest {
             },
             "${noSdkRes.refusals}"
         )
+    }
+
+    @Test
+    fun `backports target-SDK-backed fabric-api depends ranges and refuses missing target SDK or incompatible bounds atomically`() {
+        val sdk = targetSdkWithLoaderAndFapi()
+
+        // Positive 1: >=0.156.0+26.2 -> >=0.155.5+26.1.2 (from target SDK fabric-api JAR)
+        val dirPlus262 = tempDir.resolve("fapi-plus262")
+        writeProject(dirPlus262)
+        dirPlus262.resolve("src/main/resources/fabric.mod.json").writeText(
+            """{"schemaVersion":1,"id":"demo","version":"1.0.0","depends":{"fabricloader":">=0.20.1","minecraft":"~26.2","fabric-api":">=0.156.0+26.2","java":">=25"}}"""
+        )
+        val resPlus262 = Fabric262To2612GradleAndResourcePass(sdk).apply(dirPlus262)
+        assertTrue(resPlus262.refusals.isEmpty(), "${resPlus262.refusals}")
+        assertTrue(dirPlus262.resolve("src/main/resources/fabric.mod.json").readText().contains("\"fabric-api\": \">=0.155.5+26.1.2\""))
+
+        // Positive 2: >=0.161.2 (no +26.2), bounded >=0.156.0+26.2 <1.0.0, wildcard 0.161.x, and placeholder-backed property
+        val dirCompound = tempDir.resolve("fapi-compound")
+        writeProject(dirCompound)
+        dirCompound.resolve("src/main/resources/fabric.mod.json").writeText(
+            """{"schemaVersion":1,"id":"demo","version":"1.0.0","depends":{"fabricloader":">=0.20.1","minecraft":"~26.2","fabric-api":[">=0.161.2",">=0.156.0+26.2 <1.0.0","0.161.x"],"java":">=25"}}"""
+        )
+        val resCompound = Fabric262To2612GradleAndResourcePass(sdk).apply(dirCompound)
+        assertTrue(resCompound.refusals.isEmpty(), "${resCompound.refusals}")
+        val outCompound = dirCompound.resolve("src/main/resources/fabric.mod.json").readText()
+        assertTrue(outCompound.contains("\">=0.155.5+26.1.2\""), outCompound)
+        assertTrue(outCompound.contains("\">=0.155.5+26.1.2 <1.0.0\""), outCompound)
+
+        val dirPlaceholder = tempDir.resolve("fapi-placeholder")
+        writeProject(dirPlaceholder)
+        dirPlaceholder.resolve("src/main/resources/fabric.mod.json").writeText(
+            """{"schemaVersion":1,"id":"demo","version":"1.0.0","depends":{"fabricloader":">=0.20.1","minecraft":"~26.2","fabric-api":"${'$'}{custom_fapi_range}","java":">=25"}}"""
+        )
+        val propsPlaceholder = dirPlaceholder.resolve("gradle.properties")
+        propsPlaceholder.writeText(propsPlaceholder.readText() + "custom_fapi_range=>=0.156.0+26.2\n")
+        val resPlaceholder = Fabric262To2612GradleAndResourcePass(sdk).apply(dirPlaceholder)
+        assertTrue(resPlaceholder.refusals.isEmpty(), "${resPlaceholder.refusals}")
+        assertTrue(propsPlaceholder.readText().contains("custom_fapi_range=>=0.155.5+26.1.2"), propsPlaceholder.readText())
+
+        // Positive 3: already-satisfied ranges (>=0.145.0, >=0.155.5, *) remain untouched
+        val dirSat = tempDir.resolve("fapi-satisfied")
+        writeProject(dirSat)
+        dirSat.resolve("src/main/resources/fabric.mod.json").writeText(
+            """{"schemaVersion":1,"id":"demo","version":"1.0.0","depends":{"fabricloader":">=0.19.0","minecraft":">=26.1.2","fabric-api":">=0.145.0","java":">=25"}}"""
+        )
+        val resSat = Fabric262To2612GradleAndResourcePass(sdk).apply(dirSat)
+        assertTrue(resSat.refusals.isEmpty(), "${resSat.refusals}")
+        assertTrue(dirSat.resolve("src/main/resources/fabric.mod.json").readText().contains("\">=0.145.0\""))
+
+        // Negative 1: missing target fabric-api SDK JAR -> refuses [MISSING_TARGET_SDK] with ZERO disk writes
+        val loaderOnlyJar = writeSyntheticModJar(tempDir.resolve("loader-only-fapi-test.jar"), "fabricloader", "0.19.5")
+        val dirMissingSdk = tempDir.resolve("fapi-missing-sdk")
+        writeProject(dirMissingSdk)
+        val fmjMissing = dirMissingSdk.resolve("src/main/resources/fabric.mod.json")
+        fmjMissing.writeText(
+            """{"schemaVersion":1,"id":"demo","version":"1.0.0","depends":{"fabricloader":">=0.20.1","minecraft":"~26.2","fabric-api":">=0.156.0+26.2","java":">=25"}}"""
+        )
+        val origFmjMissing = fmjMissing.readText()
+        val origPropsMissing = dirMissingSdk.resolve("gradle.properties").readText()
+        val resMissing = Fabric262To2612GradleAndResourcePass(
+            Fabric262To2612SdkContext(targetClasspathOverride = listOf(loaderOnlyJar))
+        ).apply(dirMissingSdk)
+        assertTrue(
+            resMissing.refusals.any {
+                it.ruleId == Fabric262To2612GradleAndResourcePass.RULE_FABRIC_MOD_JSON &&
+                    it.reason.contains("[MISSING_TARGET_SDK]") &&
+                    it.reason.contains("fabric-api")
+            },
+            "${resMissing.refusals}"
+        )
+        assertEquals(origFmjMissing, fmjMissing.readText())
+        assertEquals(origPropsMissing, dirMissingSdk.resolve("gradle.properties").readText())
+
+        // Negative 2: incompatible upper bound (<0.150.0) and incompatible major (>=2.0.0) -> refuses [NON_LOSSLESS_FEATURE] atomically
+        val dirUpper = tempDir.resolve("fapi-upper-exclude")
+        writeProject(dirUpper)
+        dirUpper.resolve("src/main/resources/fabric.mod.json").writeText(
+            """{"schemaVersion":1,"id":"demo","version":"1.0.0","depends":{"fabricloader":">=0.20.1","minecraft":"~26.2","fabric-api":"<0.150.0","java":">=25"}}"""
+        )
+        val resUpper = Fabric262To2612GradleAndResourcePass(sdk).apply(dirUpper)
+        assertTrue(resUpper.refusals.any { it.reason.contains("[NON_LOSSLESS_FEATURE]") && it.reason.contains("upper-bound") }, "${resUpper.refusals}")
+
+        val dirMajor = tempDir.resolve("fapi-major-mismatch")
+        writeProject(dirMajor)
+        dirMajor.resolve("src/main/resources/fabric.mod.json").writeText(
+            """{"schemaVersion":1,"id":"demo","version":"1.0.0","depends":{"fabricloader":">=0.20.1","minecraft":"~26.2","fabric-api":">=2.0.0","java":">=25"}}"""
+        )
+        val resMajor = Fabric262To2612GradleAndResourcePass(sdk).apply(dirMajor)
+        assertTrue(resMajor.refusals.any { it.reason.contains("[NON_LOSSLESS_FEATURE]") && it.reason.contains("major version") }, "${resMajor.refusals}")
+    }
+
+    @Test
+    fun `refuses unmapped required third-party or deprecated fabric_mod_json depends while accepting nested JiJ Fabric API modules and provided target mods`() {
+        // Build a synthetic Fabric API JAR containing a nested META-INF/jars/fabric-networking-api-v1.jar
+        val loaderJar = writeSyntheticModJar(tempDir.resolve("loader-jij.jar"), "fabricloader", "0.19.5")
+        val nestedModuleBytes = ByteArrayOutputStream().apply {
+            JarOutputStream(this).use { jos ->
+                jos.putNextEntry(JarEntry("fabric.mod.json"))
+                jos.write("""{"schemaVersion":1,"id":"fabric-networking-api-v1","version":"6.1.0+26.1.2"}""".toByteArray())
+                jos.closeEntry()
+            }
+        }.toByteArray()
+        val fapiWithJij = tempDir.resolve("fapi-jij.jar")
+        JarOutputStream(Files.newOutputStream(fapiWithJij)).use { jos ->
+            jos.putNextEntry(JarEntry("fabric.mod.json"))
+            jos.write("""{"schemaVersion":1,"id":"fabric-api","version":"0.155.5+26.1.2"}""".toByteArray())
+            jos.closeEntry()
+            jos.putNextEntry(JarEntry("META-INF/jars/fabric-networking-api-v1-6.1.0.jar"))
+            jos.write(nestedModuleBytes)
+            jos.closeEntry()
+        }
+        val sdkWithJij = Fabric262To2612SdkContext(targetClasspathOverride = listOf(loaderJar, fapiWithJij))
+
+        // Positive: nested Fabric API JiJ sub-module fabric-networking-api-v1 is verified present in target SDK
+        val dirJijOk = tempDir.resolve("dep-jij-ok")
+        writeProject(dirJijOk)
+        dirJijOk.resolve("src/main/resources/fabric.mod.json").writeText(
+            """{"schemaVersion":1,"id":"demo","version":"1.0.0","depends":{"fabricloader":">=0.20.1","minecraft":"~26.2","fabric-networking-api-v1":"*","java":">=25"}}"""
+        )
+        val resJijOk = Fabric262To2612GradleAndResourcePass(sdkWithJij).apply(dirJijOk)
+        assertTrue(resJijOk.refusals.isEmpty(), "${resJijOk.refusals}")
+
+        // Negative 1: unmapped required 3rd-party mods (techreborn, reborncore, create) -> refuses [MISSING_TARGET_SDK] with zero disk writes
+        val dirThirdParty = tempDir.resolve("dep-third-party-missing")
+        writeProject(dirThirdParty)
+        val fmjThirdParty = dirThirdParty.resolve("src/main/resources/fabric.mod.json")
+        fmjThirdParty.writeText(
+            """{"schemaVersion":1,"id":"demo","version":"1.0.0","depends":{"fabricloader":">=0.20.1","minecraft":"~26.2","fabric-api":"*","techreborn":">=6.1.1","reborncore":">=6.1.1","java":">=25"}}"""
+        )
+        val origThirdPartyFmj = fmjThirdParty.readText()
+        val origThirdPartyProps = dirThirdParty.resolve("gradle.properties").readText()
+        val resThirdParty = Fabric262To2612GradleAndResourcePass(sdkWithJij).apply(dirThirdParty)
+        assertTrue(resThirdParty.refusals.any { it.reason.contains("[MISSING_TARGET_SDK]") && it.reason.contains("techreborn") }, "${resThirdParty.refusals}")
+        assertTrue(resThirdParty.refusals.any { it.reason.contains("[MISSING_TARGET_SDK]") && it.reason.contains("reborncore") }, "${resThirdParty.refusals}")
+        assertEquals(origThirdPartyFmj, fmjThirdParty.readText())
+        assertEquals(origThirdPartyProps, dirThirdParty.resolve("gradle.properties").readText())
+
+        // Negative 2: deprecated "fabric" mod ID absent from 26.1.2 fabric-api provides -> refuses [MISSING_TARGET_SDK]
+        val dirDeprecatedFabric = tempDir.resolve("dep-deprecated-fabric")
+        writeProject(dirDeprecatedFabric)
+        dirDeprecatedFabric.resolve("src/main/resources/fabric.mod.json").writeText(
+            """{"schemaVersion":1,"id":"demo","version":"1.0.0","depends":{"fabricloader":">=0.20.1","minecraft":"~26.2","fabric":"*","java":">=25"}}"""
+        )
+        val resDeprecated = Fabric262To2612GradleAndResourcePass(sdkWithJij).apply(dirDeprecatedFabric)
+        assertTrue(resDeprecated.refusals.any { it.reason.contains("[MISSING_TARGET_SDK]") && it.reason.contains("'fabric'") }, "${resDeprecated.refusals}")
     }
 
     @Test

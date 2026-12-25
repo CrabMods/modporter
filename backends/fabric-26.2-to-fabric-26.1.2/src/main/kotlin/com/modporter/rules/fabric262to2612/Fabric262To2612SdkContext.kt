@@ -83,8 +83,9 @@ internal class Fabric262To2612SdkContext(
         val jars = targetClasspathOverride.ifEmpty { sdkPair?.targetClasspath.orEmpty() }
         val map = linkedMapOf<String, ModInfo>()
         for (jar in jars) {
-            val info = readFabricModInfo(jar) ?: continue
-            map.putIfAbsent(info.id, info)
+            for (info in readFabricModInfos(jar)) {
+                map.putIfAbsent(info.id, info)
+            }
         }
         map
     }
@@ -93,8 +94,9 @@ internal class Fabric262To2612SdkContext(
         val pair = sdkPair ?: return@lazy emptyMap()
         val map = linkedMapOf<String, ModInfo>()
         for (jar in pair.sourceClasspath) {
-            val info = readFabricModInfo(jar) ?: continue
-            map.putIfAbsent(info.id, info)
+            for (info in readFabricModInfos(jar)) {
+                map.putIfAbsent(info.id, info)
+            }
         }
         map
     }
@@ -681,17 +683,41 @@ internal class Fabric262To2612SdkContext(
         }
     }
 
-    private fun readFabricModInfo(jar: Path): ModInfo? {
-        if (!jar.isRegularFile()) return null
-        return runCatching {
-            JarFile(jar.toFile()).use { jf ->
-                val entry = jf.getJarEntry("fabric.mod.json") ?: return null
-                val text = jf.getInputStream(entry).bufferedReader(UTF_8).use { it.readText() }
-                val obj = Json.parseToJsonElement(text).jsonObject
-                val id = obj["id"]?.jsonPrimitive?.content ?: return null
-                val version = obj["version"]?.jsonPrimitive?.content ?: return null
-                ModInfo(id, version, jar)
+    private fun parseFabricModInfosFromJson(text: String, jar: Path): List<ModInfo> {
+        val obj = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return emptyList()
+        val id = (obj["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() } ?: return emptyList()
+        val version = (obj["version"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() } ?: return emptyList()
+        val out = mutableListOf(ModInfo(id, version, jar))
+        val provides = obj["provides"] as? JsonArray
+        if (provides != null) {
+            for (el in provides) {
+                val pId = (el as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+                out.add(ModInfo(pId, version, jar))
             }
-        }.getOrNull()
+        }
+        return out
+    }
+
+    private fun readFabricModInfos(jar: Path): List<ModInfo> {
+        if (!jar.isRegularFile()) return emptyList()
+        return runCatching {
+            val out = mutableListOf<ModInfo>()
+            JarFile(jar.toFile()).use { jf ->
+                jf.getJarEntry("fabric.mod.json")?.let { entry ->
+                    val text = jf.getInputStream(entry).bufferedReader(UTF_8).use { it.readText() }
+                    out.addAll(parseFabricModInfosFromJson(text, jar))
+                }
+                val entries = jf.entries()
+                while (entries.hasMoreElements()) {
+                    val e = entries.nextElement()
+                    if (!e.isDirectory && e.name.startsWith("META-INF/jars/") && e.name.endsWith(".jar")) {
+                        val nestedBytes = jf.getInputStream(e).use { it.readBytes() }
+                        val nestedFmj = readZipEntry(nestedBytes, "fabric.mod.json") ?: continue
+                        out.addAll(parseFabricModInfosFromJson(nestedFmj.toString(UTF_8), jar))
+                    }
+                }
+            }
+            out
+        }.getOrDefault(emptyList())
     }
 }

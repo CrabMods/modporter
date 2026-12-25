@@ -127,7 +127,7 @@ internal class Fabric262To2612AstResolver(
 
     fun isKnownType(fqn: String): Boolean {
         val dot = fqn.replace('$', '.')
-        if (dot in knownTypeFqns || fqn in knownTypeFqns || dot in allTypes || dot in hierarchyParents) {
+        if (dot in knownTypeFqns || fqn in knownTypeFqns || dot in allTypes || dot in hierarchyParents || dot in JAVA_UTIL_FUNCTION_TYPES) {
             return true
         }
         for (solver in listOfNotNull(sourceSolver, targetSolver)) {
@@ -930,13 +930,33 @@ internal class Fabric262To2612AstResolver(
         val argIdx = parentCall.arguments.indexOfFirst { it === lambda }
         if (argIdx < 0) return null
         val enclType = findEnclosingType(parentCall) ?: return null
+        val enclFqn = typeDeclFqn(enclType).replace('$', '.')
         val cands = enclType.members.filterIsInstance<MethodDeclaration>().filter {
             it.nameAsString == parentCall.nameAsString && it.parameters.size == parentCall.arguments.size
         }
         if (cands.size != 1) return null
-        val paramType = cands[0].parameters[argIdx].type as? ClassOrInterfaceType ?: return null
-        val simple = paramType.nameAsString
-        if (simple !in setOf("Function", "UnaryOperator", "Consumer", "Predicate")) return null
+        val targetMethod = cands[0]
+        val scope = parentCall.scope.orElse(null)
+        if (scope != null) {
+            val scopeOk = when (scope) {
+                is ThisExpr -> {
+                    val qual = scope.typeName.orElse(null)?.asString()
+                    qual == null || resolveQualifiedTypeFqn(qual, scope)?.replace('$', '.') == enclFqn
+                }
+                else -> {
+                    if (!targetMethod.isStatic) {
+                        false
+                    } else {
+                        val staticFqn = resolveStaticTypeExpr(scope)?.replace('$', '.')
+                        staticFqn != null && staticFqn == enclFqn
+                    }
+                }
+            }
+            if (!scopeOk) return null
+        }
+        val paramType = targetMethod.parameters[argIdx].type as? ClassOrInterfaceType ?: return null
+        val paramFqn = resolveTypeFqn(paramType)?.replace('$', '.') ?: return null
+        if (paramFqn !in JAVA_UTIL_FUNCTION_TYPES) return null
         val typeArgs = paramType.typeArguments.orElse(null) ?: return null
         if (typeArgs.isEmpty()) return null
         return resolveTypeFqn(typeArgs[0])
@@ -1098,6 +1118,13 @@ internal class Fabric262To2612AstResolver(
             }
             return out
         }
+
+        private val JAVA_UTIL_FUNCTION_TYPES = setOf(
+            "java.util.function.Function",
+            "java.util.function.UnaryOperator",
+            "java.util.function.Consumer",
+            "java.util.function.Predicate",
+        )
 
         val KNOWN_ENUM_CONSTANTS: Map<String, Set<String>> = mapOf(
             "net.minecraft.world.entity.EntitySpawnReason" to setOf(
