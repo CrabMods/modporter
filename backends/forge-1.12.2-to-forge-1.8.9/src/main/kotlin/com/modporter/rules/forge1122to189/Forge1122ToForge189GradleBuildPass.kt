@@ -18,7 +18,11 @@ import kotlin.streams.toList
  * Retargets Forge 1.12.2 Groovy builds (ForgeGradle 3.x or 2.3) to ForgeGradle 2.1
  * (`2.1-20211118.174922-42`) + Forge `1.8.9-11.15.1.2318-1.8.9` + `stable_22` mappings.
  * Guarantees `jar.finalizedBy('reobfJar')`, UTF-8 `JavaCompile`, Java 1.8 compatibility,
- * and Gradle 2.14 wrapper pinning.
+ * AT declaration preservation, and Gradle 2.14 wrapper pinning.
+ *
+ * Refuses Kotlin DSL (`build.gradle.kts` / `settings.gradle.kts`), `fg.deobf(...)`,
+ * unmapped 3rd-party dependencies, and unmapped 3rd-party Maven repositories fail-closed
+ * with zero pre-refusal disk mutations.
  */
 internal class Forge1122ToForge189GradleBuildPass(
     private val sdkContext: Forge1122BackportSdkContext,
@@ -31,6 +35,8 @@ internal class Forge1122ToForge189GradleBuildPass(
         RULE_GRADLE_PROPERTIES,
         RULE_GRADLE_WRAPPER,
         RULE_GRADLE_KTS_REFUSAL,
+        RULE_GRADLE_UNMAPPED_DEP,
+        RULE_GRADLE_UNMAPPED_REPO,
     )
 
     companion object {
@@ -38,6 +44,8 @@ internal class Forge1122ToForge189GradleBuildPass(
         const val RULE_GRADLE_PROPERTIES = "forge1122-189.gradle.properties"
         const val RULE_GRADLE_WRAPPER = "forge1122-189.gradle.wrapper"
         const val RULE_GRADLE_KTS_REFUSAL = "forge1122-189.gradle.kts-unsupported"
+        const val RULE_GRADLE_UNMAPPED_DEP = "forge1122-189.gradle.unmapped-dependency"
+        const val RULE_GRADLE_UNMAPPED_REPO = "forge1122-189.gradle.unmapped-repository"
 
         const val TARGET_FORGE_VERSION = "1.8.9-11.15.1.2318-1.8.9"
         const val TARGET_FORGE_BUILD = "11.15.1.2318-1.8.9"
@@ -46,6 +54,16 @@ internal class Forge1122ToForge189GradleBuildPass(
         const val FORGE_MAVEN = "https://maven.minecraftforge.net"
         const val GRADLE_214_URL = "https\\://services.gradle.org/distributions/gradle-2.14-bin.zip"
         const val GRADLE_214_SHA256 = "993b4f33b652c689e9721917d8e021cab6bbd3eae81b39ab2fd46fdb19a928d5"
+
+        private val ALLOWED_MAVEN_HOSTS = setOf(
+            "maven.minecraftforge.net",
+            "files.minecraftforge.net",
+            "repo.maven.apache.org",
+            "repo1.maven.org",
+            "plugins.gradle.org",
+            "libraries.minecraft.net",
+            "oss.sonatype.org",
+        )
     }
 
     override fun analyze(projectDir: Path) = run(projectDir, apply = false)
@@ -55,33 +73,42 @@ internal class Forge1122ToForge189GradleBuildPass(
     private fun run(project: Path, apply: Boolean): PassResult {
         val changes = mutableListOf<Change>()
         val refusals = mutableListOf<RuleRefusal>()
-        val ktsFile = project.resolve("build.gradle.kts")
-        if (Files.isRegularFile(ktsFile)) {
-            refusals += Forge1122BackportNameResolution.refusal(
-                RULE_GRADLE_KTS_REFUSAL,
-                Path.of("build.gradle.kts"),
-                1,
-                RefusalCategory.UNSUPPORTED_LOADER_API,
-                "Kotlin DSL build.gradle.kts is not supported by ForgeGradle 2.1 on Gradle 2.14",
-            )
-            return PassResult(name, changes, refusals = refusals, registeredRuleIds = registeredRuleIds)
+        val pendingWrites = linkedMapOf<Path, String>()
+
+        for (ktsName in listOf("build.gradle.kts", "settings.gradle.kts")) {
+            val ktsFile = project.resolve(ktsName)
+            if (Files.isRegularFile(ktsFile)) {
+                refusals += Forge1122BackportNameResolution.refusal(
+                    RULE_GRADLE_KTS_REFUSAL,
+                    Path.of(ktsName),
+                    1,
+                    RefusalCategory.UNSUPPORTED_LOADER_API,
+                    "Kotlin DSL '$ktsName' is not supported by ForgeGradle 2.1 on Gradle 2.14",
+                )
+            }
+        }
+        if (refusals.isNotEmpty()) {
+            return PassResult(name, emptyList(), refusals = refusals, registeredRuleIds = registeredRuleIds)
         }
 
         val buildRel = Path.of("build.gradle")
         val buildFile = project.resolve(buildRel)
         if (Files.isRegularFile(buildFile)) {
             val before = Forge1122BackportJavaLayout.readUtf8(buildFile)
-            val after = rewriteBuildGradle(before)
-            if (after != before) {
-                changes += Change(
-                    buildRel, 1,
-                    "Retarget Forge 1.12.2 build.gradle to ForgeGradle $TARGET_FORGE_GRADLE / Forge $TARGET_FORGE_VERSION ($TARGET_MAPPINGS)",
-                    "Forge 1.12.2",
-                    "ForgeGradle:$TARGET_FORGE_GRADLE / $TARGET_FORGE_VERSION",
-                    Confidence.HIGH,
-                    RULE_GRADLE_SDK,
-                )
-                if (apply) Files.writeString(buildFile, after, UTF_8)
+            inspectUnsupportedDependenciesAndRepos(before, buildRel, refusals)
+            if (refusals.isEmpty()) {
+                val after = rewriteBuildGradle(before)
+                if (after != before) {
+                    changes += Change(
+                        buildRel, 1,
+                        "Retarget Forge 1.12.2 build.gradle to ForgeGradle $TARGET_FORGE_GRADLE / Forge $TARGET_FORGE_VERSION ($TARGET_MAPPINGS)",
+                        "Forge 1.12.2",
+                        "ForgeGradle:$TARGET_FORGE_GRADLE / $TARGET_FORGE_VERSION",
+                        Confidence.HIGH,
+                        RULE_GRADLE_SDK,
+                    )
+                    pendingWrites[buildFile] = after
+                }
             }
         }
 
@@ -99,7 +126,7 @@ internal class Forge1122ToForge189GradleBuildPass(
                     "Update Minecraft/Forge/mapping properties to 1.8.9",
                     "1.12.2", "1.8.9", Confidence.HIGH, RULE_GRADLE_PROPERTIES,
                 )
-                if (apply) Files.writeString(propFile, after, UTF_8)
+                pendingWrites[propFile] = after
             }
         }
 
@@ -113,11 +140,116 @@ internal class Forge1122ToForge189GradleBuildPass(
                     "Pin Gradle wrapper to 2.14 for ForgeGradle 2.1",
                     "gradle-wrapper.properties", "gradle-2.14-bin.zip", Confidence.HIGH, RULE_GRADLE_WRAPPER,
                 )
-                if (apply) Files.writeString(wrapperProps, after, UTF_8)
+                pendingWrites[wrapperProps] = after
             }
         }
 
-        return PassResult(name, changes, refusals = refusals, registeredRuleIds = registeredRuleIds)
+        // Strict atomic discipline: NEVER mutate disk when any refusal was recorded.
+        if (apply && refusals.isEmpty()) {
+            for ((path, content) in pendingWrites) {
+                Files.writeString(path, content, UTF_8)
+            }
+        }
+
+        return PassResult(
+            name,
+            if (refusals.isEmpty()) changes else emptyList(),
+            refusals = refusals,
+            registeredRuleIds = registeredRuleIds,
+        )
+    }
+
+    private fun inspectUnsupportedDependenciesAndRepos(
+        source: String,
+        buildRel: Path,
+        refusals: MutableList<RuleRefusal>,
+    ) {
+        val uncommented = SourceMask.mask(source, literals = false)
+
+        // 1. Refuse fg.deobf(...) explicitly (never silently unwrap 1.12.2 coordinates onto 1.8.9)
+        for (match in Regex("""\bfg\.deobf\s*\([^)]*\)""").findAll(uncommented)) {
+            val line = source.take(match.range.first).count { it == '\n' } + 1
+            refusals += Forge1122BackportNameResolution.refusal(
+                RULE_GRADLE_UNMAPPED_DEP,
+                buildRel,
+                line,
+                RefusalCategory.UNSUPPORTED_LOADER_API,
+                "ForgeGradle 3 dependency '${match.value.trim()}' has no verified Forge 1.8.9 target artifact",
+            )
+        }
+
+        // 2. Inspect top-level `dependencies { ... }` block (skip `buildscript { ... }`!)
+        val buildscriptSpan = findBlockSpan(uncommented, Regex("""(?m)^[ \t]*buildscript[ \t]*\{"""))
+        val depBlockRe = Regex("""(?m)^[ \t]*dependencies[ \t]*\{""")
+        for (depMatch in depBlockRe.findAll(uncommented)) {
+            if (buildscriptSpan != null && depMatch.range.first in buildscriptSpan) continue
+            val span = findBlockSpanFromOpen(uncommented, depMatch.range.last) ?: continue
+            val blockText = uncommented.substring(depMatch.range.last + 1, span.last)
+            val blockStartLine = source.take(depMatch.range.last + 1).count { it == '\n' } + 1
+            val depStmtRe = Regex(
+                """(?m)^[ \t]*(compile|implementation|api|compileOnly|runtimeOnly|runtime|provided|deobfCompile|deobfProvided|shadow|embed)\b(.*)$"""
+            )
+            for (stmt in depStmtRe.findAll(blockText)) {
+                val cfg = stmt.groupValues[1]
+                val rhs = stmt.groupValues[2].trim()
+                if (rhs.isEmpty()) continue
+                // Local fileTree / files libs are allowed only if no external Maven coordinate is requested
+                val hasMavenCoord = Regex("""['"][^'":\s]+:[^'":\s]+(?::[^'"]*)?['"]""").containsMatchIn(rhs) ||
+                    (Regex("""\bgroup\s*:""").containsMatchIn(rhs) && Regex("""\bname\s*:""").containsMatchIn(rhs))
+                if (hasMavenCoord) {
+                    val line = blockStartLine + blockText.take(stmt.range.first).count { it == '\n' }
+                    refusals += Forge1122BackportNameResolution.refusal(
+                        RULE_GRADLE_UNMAPPED_DEP,
+                        buildRel,
+                        line,
+                        RefusalCategory.UNSUPPORTED_LOADER_API,
+                        "Unmapped 3rd-party dependency '$cfg $rhs' has no verified Forge 1.8.9 coordinate",
+                    )
+                }
+            }
+        }
+
+        // 3. Inspect top-level `repositories { ... }` for unmapped 3rd-party Maven hosts
+        val repoBlockRe = Regex("""(?m)^[ \t]*repositories[ \t]*\{""")
+        for (repoMatch in repoBlockRe.findAll(uncommented)) {
+            if (buildscriptSpan != null && repoMatch.range.first in buildscriptSpan) continue
+            val span = findBlockSpanFromOpen(uncommented, repoMatch.range.last) ?: continue
+            val blockText = uncommented.substring(repoMatch.range.last + 1, span.last)
+            val blockStartLine = source.take(repoMatch.range.last + 1).count { it == '\n' } + 1
+            val urlRe = Regex("""url\s*=?\s*['"](https?://([^/'":\s]+)[^'"]*)['"]""")
+            for (um in urlRe.findAll(blockText)) {
+                val fullUrl = um.groupValues[1]
+                val host = um.groupValues[2].lowercase()
+                if (host !in ALLOWED_MAVEN_HOSTS) {
+                    val line = blockStartLine + blockText.take(um.range.first).count { it == '\n' }
+                    refusals += Forge1122BackportNameResolution.refusal(
+                        RULE_GRADLE_UNMAPPED_REPO,
+                        buildRel,
+                        line,
+                        RefusalCategory.UNSUPPORTED_LOADER_API,
+                        "Unmapped 3rd-party Maven repository '$fullUrl' is not verified for offline Forge 1.8.9 builds",
+                    )
+                }
+            }
+        }
+    }
+
+    private fun findBlockSpan(text: String, headerRe: Regex): IntRange? {
+        val m = headerRe.find(text) ?: return null
+        return findBlockSpanFromOpen(text, m.range.last)
+    }
+
+    private fun findBlockSpanFromOpen(text: String, openBraceIdx: Int): IntRange? {
+        var depth = 1
+        var idx = openBraceIdx + 1
+        while (idx < text.length && depth > 0) {
+            when (text[idx]) {
+                '{' -> depth++
+                '}' -> depth--
+            }
+            idx++
+        }
+        return if (depth == 0) openBraceIdx until idx else null
     }
 
     internal fun rewriteBuildGradle(source: String): String {
@@ -133,53 +265,43 @@ internal class Forge1122ToForge189GradleBuildPass(
             Regex("""classpath\s+group\s*:\s*['"]net\.minecraftforge\.gradle['"]\s*,\s*name\s*:\s*['"]ForgeGradle['"]\s*,\s*version\s*:\s*['"][^'"]+['"](?:\s*,\s*changing\s*:\s*(?:true|false))?"""),
             "classpath 'net.minecraftforge.gradle:ForgeGradle:$TARGET_FORGE_GRADLE'",
         )
-        // Update legacy Forge maven URL
         text = text.replace(
             Regex("""url\s*=?\s*(['"])https?://(?:files|maven)\.minecraftforge\.net(?:/maven)?/?\1"""),
             "url = '$FORGE_MAVEN'",
         )
-        // Gradle 2.14 does not understand `maven { url = '...' }` in some older groovy forms?
-        // Actually Gradle 2.14 supports both `url = '...'` and `url '...'`; normalize safely.
 
         // 2. Replace FG3 plugin `apply plugin: 'net.minecraftforge.gradle'` with FG 2.1 plugin
         text = text.replace(
             Regex("""apply\s+plugin\s*:\s*(['"])net\.minecraftforge\.gradle\1"""),
             "apply plugin: 'net.minecraftforge.gradle.forge'",
         )
-        // Remove Gradle 5+ `plugins { id 'net.minecraftforge.gradle' ... }` if present and inject apply plugin
         val pluginsBlockRe = Regex("""(?m)^[ \t]*plugins\s*\{[^}]*net\.minecraftforge\.gradle[^}]*\}[ \t]*\r?\n?""")
         if (pluginsBlockRe.containsMatchIn(text)) {
             text = pluginsBlockRe.replace(text, "apply plugin: 'net.minecraftforge.gradle.forge'$nl")
         }
 
-        // 3. Rewrite `minecraft { ... }` block cleanly for FG 2.1
+        // 3. Rewrite `minecraft { ... }` block cleanly for FG 2.1 while preserving AT/replace directives
         text = rewriteMinecraftBlock(text, nl)
 
-        // 4. Strip FG3 `minecraft 'net.minecraftforge:forge:...'` dependency lines and adapt Gradle 4+/FG3 dependency configs
+        // 4. Strip ONLY the Forge 1.12.2 SDK dependency line (never guess or unwrap 3rd-party deps)
         text = text.replace(
             Regex("""(?m)^[ \t]*minecraft\s*\(?[ \t]*['"]net\.minecraftforge:forge:[^'"]+['"][ \t]*\)?[ \t]*\r?\n?"""),
             "",
         )
-        text = text.replace(Regex("""\bfg\.deobf\s*\(([^)]+)\)"""), "$1")
-        text = text.replace(Regex("""(?m)^([ \t]*)implementation\b"""), "$1compile")
-        text = text.replace(Regex("""(?m)^([ \t]*)runtimeOnly\b"""), "$1runtime")
-        text = text.replace(Regex("""(?m)^([ \t]*)testImplementation\b"""), "$1testCompile")
-        text = text.replace(Regex("""(?m)^([ \t]*)api\s+(['"])"""), "$1compile $2")
 
-        // 5. Remove FG3-only `tasks.withType(JavaCompile)` incompatible APIs or `java.toolchain`
+        // 5. Remove Gradle 5+/FG3-only DSL statements that Gradle 2.14 cannot parse
         text = text.replace(
             Regex("""(?m)^[ \t]*java\.toolchain\.languageVersion\s*=[^\r\n]*\r?\n?"""),
             "",
         )
-        // Strip Gradle 5+ `archiveClassifier` / `archiveBaseName` to Gradle 2.14 `classifier` / `baseName`
         text = text.replace(Regex("""\barchiveClassifier\.set\s*\(([^)]+)\)"""), "classifier = $1")
         text = text.replace(Regex("""\barchiveBaseName\.set\s*\(([^)]+)\)"""), "baseName = $1")
         text = text.replace(Regex("""\barchiveClassifier\s*="""), "classifier =")
         text = text.replace(Regex("""\barchiveBaseName\s*="""), "baseName =")
 
-        // Replace literal 1.12.2 / 14.23.* references in version/archives strings
-        text = text.replace("1.12.2", "1.8.9")
-        text = text.replace(Regex("""14\.23\.\d+\.\d+"""), TARGET_FORGE_BUILD)
+        // Scoped archivesBaseName suffix rewrite ONLY (never global blind 1.12.2 -> 1.8.9 replacement)
+        text = Regex("""(?m)^([ \t]*archivesBaseName[ \t]*=[ \t]*['"][^'"]+)-1\.12(?:\.2)?(['"][ \t]*)$""")
+            .replace(text) { m -> "${m.groupValues[1]}-1.8.9${m.groupValues[2]}" }
 
         // 6. Ensure Java 1.8 compatibility
         text = text.replace(
@@ -194,7 +316,7 @@ internal class Forge1122ToForge189GradleBuildPass(
         }
 
         // 7. Always ensure UTF-8 JavaCompile encoding
-        if ("options.encoding" !in SourceMask.mask(text)) {
+        if ("options.encoding" !in SourceMask.mask(text, literals = false)) {
             text = text.trimEnd() + "${nl}${nl}tasks.withType(JavaCompile) { options.encoding = 'UTF-8' }${nl}"
         }
 
@@ -210,25 +332,19 @@ internal class Forge1122ToForge189GradleBuildPass(
         val masked = SourceMask.mask(source)
         val mcMatch = Regex("""(?m)^[ \t]*minecraft[ \t]*\{""").find(masked)
             ?: return source
-        var depth = 1
-        var idx = mcMatch.range.last + 1
-        while (idx < masked.length && depth > 0) {
-            when (masked[idx]) {
-                '{' -> depth++
-                '}' -> depth--
-            }
-            idx++
-        }
-        if (depth != 0) return source
-        val body = source.substring(mcMatch.range.last + 1, idx - 1)
+        val span = findBlockSpanFromOpen(masked, mcMatch.range.last) ?: return source
+        val body = source.substring(mcMatch.range.last + 1, span.last)
 
-        // Preserve any `replace` / `replaceIn` / `accessTransformer` lines cleanly
+        // Preserve `replace`, `replaceIn`, `makeObfSourceJar`, AND `at` / `accessTransformer` declarations!
         val preserved = mutableListOf<String>()
         for (rawLine in body.lines()) {
             val trimmed = rawLine.trim()
             if (trimmed.startsWith("replace ") || trimmed.startsWith("replace(") ||
                 trimmed.startsWith("replaceIn ") || trimmed.startsWith("replaceIn(") ||
-                trimmed.startsWith("makeObfSourceJar")
+                trimmed.startsWith("makeObfSourceJar") ||
+                trimmed.startsWith("at ") || trimmed.startsWith("at(") || trimmed.startsWith("at=") || trimmed.startsWith("at =") ||
+                trimmed.startsWith("accessTransformer ") || trimmed.startsWith("accessTransformer(") ||
+                trimmed.startsWith("accessTransformer=") || trimmed.startsWith("accessTransformer =")
             ) {
                 preserved += "    $trimmed"
             }
@@ -242,7 +358,7 @@ internal class Forge1122ToForge189GradleBuildPass(
         lines.addAll(preserved)
         lines.add("}")
         val replacement = lines.joinToString(nl)
-        return source.substring(0, mcMatch.range.first) + replacement + source.substring(idx)
+        return source.substring(0, mcMatch.range.first) + replacement + source.substring(span.last + 1)
     }
 
     internal fun rewriteProperties(source: String): String {

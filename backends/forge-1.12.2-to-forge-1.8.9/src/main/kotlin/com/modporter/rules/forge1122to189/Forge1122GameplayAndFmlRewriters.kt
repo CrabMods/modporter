@@ -4,6 +4,7 @@ import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.expr.AnnotationExpr
 import com.github.javaparser.ast.expr.AssignExpr
 import com.github.javaparser.ast.expr.BinaryExpr
 import com.github.javaparser.ast.expr.EnclosedExpr
@@ -27,9 +28,8 @@ import java.nio.file.Path
  * SDK-verified gameplay, FML, and explicit fail-closed refusal rewriters for
  * Forge 1.12.2 -> Forge 1.8.9.
  *
- * Refuses 1.9-1.12 features that have no provable lossless 1.8.9 equivalent
- * (offhand/dual-wielding, advancements, loot tables, Forge Energy, @Config,
- * 1.9-1.12-only vanilla entities/blocks/items, unlowered SoundEvent/RegistryEvent).
+ * Scans imports AND full AST (`ClassOrInterfaceType`, `AnnotationExpr`, `FieldAccessExpr`,
+ * `NameExpr`) so FQN references and wildcard imports for absent 1.9-1.12 APIs ALWAYS fail closed.
  */
 internal object Forge1122GameplayAndFmlRewriters {
     const val RULE_MOD_MCVERSION = "forge1122-189.fml.mod-mcversion"
@@ -49,6 +49,9 @@ internal object Forge1122GameplayAndFmlRewriters {
     const val RULE_REFUSE_SOUND_EVENTS = "forge1122-189.refusal.sound-events"
     const val RULE_REFUSE_CONFIG_ANNOTATION = "forge1122-189.refusal.config-annotation"
     const val RULE_REFUSE_REGISTRY_EVENT = "forge1122-189.refusal.registry-event"
+    const val RULE_REFUSE_FLUID_CAPABILITY = "forge1122-189.refusal.fluid-capability"
+    const val RULE_REFUSE_NON_NULL_LIST = "forge1122-189.refusal.non-null-list"
+    const val RULE_REFUSE_ACTION_RESULT = "forge1122-189.refusal.action-result"
 
     val REGISTERED_RULE_IDS = setOf(
         RULE_MOD_MCVERSION,
@@ -67,6 +70,9 @@ internal object Forge1122GameplayAndFmlRewriters {
         RULE_REFUSE_SOUND_EVENTS,
         RULE_REFUSE_CONFIG_ANNOTATION,
         RULE_REFUSE_REGISTRY_EVENT,
+        RULE_REFUSE_FLUID_CAPABILITY,
+        RULE_REFUSE_NON_NULL_LIST,
+        RULE_REFUSE_ACTION_RESULT,
     )
 
     data class Output(
@@ -84,8 +90,8 @@ internal object Forge1122GameplayAndFmlRewriters {
         val refusals = mutableListOf<RuleRefusal>()
         var modified = false
 
-        // 1. Fail-closed checks for 1.9-1.12-only APIs with no lossless 1.8.9 mapping
-        checkUnsupportedImportsAndUses(relFile, cu, sdkContext, refusals)
+        // 1. Fail-closed checks across imports AND full AST (FQN + wildcard + direct usages)
+        checkUnsupportedApisAcrossAst(relFile, cu, sdkContext, refusals)
 
         // 2. @Mod(acceptedMinecraftVersions = "...") -> "[1.8.9]"
         if (rewriteModAnnotation(relFile, cu, changes)) modified = true
@@ -111,86 +117,190 @@ internal object Forge1122GameplayAndFmlRewriters {
         return Output(modified, changes, refusals)
     }
 
-    private fun checkUnsupportedImportsAndUses(
+    private fun checkUnsupportedApisAcrossAst(
         relFile: Path,
         cu: CompilationUnit,
         sdkContext: Forge1122BackportSdkContext,
         refusals: MutableList<RuleRefusal>,
     ) {
         val targetIndex = sdkContext.targetIndex
-        for (imp in cu.imports) {
-            val name = imp.nameAsString
-            val line = imp.begin.map { it.line }.orElse(1)
+        val seenRefusalKeys = hashSetOf<Triple<String, Int, String>>()
+
+        fun emitAbsent(ruleId: String, line: Int, symbol: String, category: RefusalCategory, detail: String) {
+            if (seenRefusalKeys.add(Triple(ruleId, line, symbol))) {
+                refusals += Forge1122BackportNameResolution.refusal(ruleId, relFile, line, category, detail)
+            }
+        }
+
+        fun checkQualifiedSymbol(fqnRaw: String, line: Int, isWildcardPkg: Boolean = false) {
+            val fqn = fqnRaw.replace('$', '.')
+            // 1. Removed 1.9-1.12 packages
             for ((pkgPrefix, ruleId) in Forge1122BackportMappings.REMOVED_VANILLA_PACKAGES) {
-                if (name.startsWith(pkgPrefix) || (imp.isAsterisk && "$name." == pkgPrefix)) {
-                    refusals += Forge1122BackportNameResolution.refusal(
-                        ruleId, relFile, line,
-                        RefusalCategory.MISSING_TARGET_SDK,
-                        "1.12.2 package '$name' does not exist in Forge 1.8.9",
+                if (fqn.startsWith(pkgPrefix) || (isWildcardPkg && "$fqn." == pkgPrefix)) {
+                    emitAbsent(
+                        ruleId, line, fqn, RefusalCategory.MISSING_TARGET_SDK,
+                        "1.12.2 API '$fqn' does not exist in Forge 1.8.9",
                     )
+                    return
                 }
             }
-            if (name in Forge1122BackportMappings.REMOVED_VANILLA_TYPES) {
-                refusals += Forge1122BackportNameResolution.refusal(
-                    RULE_REFUSE_REMOVED_VANILLA, relFile, line,
-                    RefusalCategory.MISSING_TARGET_SDK,
-                    "1.9-1.12 vanilla type '$name' does not exist in Forge 1.8.9",
-                )
-            }
-            if (name == "net.minecraft.util.SoundEvent" || name == "net.minecraft.init.SoundEvents" || name == "net.minecraft.util.SoundCategory") {
-                if (targetIndex == null || !targetIndex.hasSourceOrBinary(name)) {
-                    refusals += Forge1122BackportNameResolution.refusal(
-                        RULE_REFUSE_SOUND_EVENTS, relFile, line,
-                        RefusalCategory.MISSING_TARGET_SDK,
-                        "1.9+ SoundEvent API '$name' is not present in Forge 1.8.9 and has no lossless automatic mapping",
-                    )
-                }
-            }
-            if (name == "net.minecraftforge.common.config.Config" || name.startsWith("net.minecraftforge.common.config.Config.")) {
-                if (targetIndex == null || !targetIndex.hasSourceOrBinary("net.minecraftforge.common.config.Config")) {
-                    refusals += Forge1122BackportNameResolution.refusal(
-                        RULE_REFUSE_CONFIG_ANNOTATION, relFile, line,
-                        RefusalCategory.UNSUPPORTED_LOADER_API,
-                        "Forge @Config annotation ('$name') does not exist in Forge 1.8.9",
-                    )
-                }
-            }
-            if (name == "net.minecraftforge.event.RegistryEvent" ||
-                name.startsWith("net.minecraftforge.event.RegistryEvent.") ||
-                name == "net.minecraftforge.client.event.ModelRegistryEvent"
-            ) {
-                if (targetIndex == null || !targetIndex.hasSourceOrBinary(name.substringBeforeLast('.'))) {
-                    refusals += Forge1122BackportNameResolution.refusal(
-                        RULE_REFUSE_REGISTRY_EVENT, relFile, line,
-                        RefusalCategory.UNSUPPORTED_LOADER_API,
-                        "Forge 1.12.2 registry event '$name' does not exist in Forge 1.8.9",
-                    )
+            // 2. Absent 1.9-1.12 specific types (exact or nested like RegistryEvent.Register, Config.Comment, Mod.EventBusSubscriber)
+            for ((absentFqn, ruleId) in Forge1122BackportMappings.ABSENT_API_TYPES) {
+                if (fqn == absentFqn || fqn.startsWith("$absentFqn.")) {
+                    if (targetIndex == null || !targetIndex.hasSourceOrBinary(absentFqn)) {
+                        val cat = if (ruleId == RULE_REFUSE_CONFIG_ANNOTATION || ruleId == RULE_REFUSE_REGISTRY_EVENT) {
+                            RefusalCategory.UNSUPPORTED_LOADER_API
+                        } else if (ruleId == RULE_REFUSE_OFFHAND) {
+                            RefusalCategory.NON_LOSSLESS_FEATURE
+                        } else {
+                            RefusalCategory.MISSING_TARGET_SDK
+                        }
+                        emitAbsent(
+                            ruleId, line, absentFqn, cat,
+                            "1.9-1.12 API '$fqn' does not exist in Forge 1.8.9 and has no lossless automatic backport",
+                        )
+                    }
+                    return
                 }
             }
         }
 
-        // Direct offhand usages (EnumHand.OFF_HAND, EntityEquipmentSlot.OFFHAND, getHeldItemOffhand)
+        // Collect wildcard packages & simple->fqn map from imports for resolving wildcard-imported absent types
+        val wildcardPackages = cu.imports.filter { !it.isStatic && it.isAsterisk }.map { it.nameAsString }.toSet()
+        val explicitImports = cu.imports.filter { !it.isStatic && !it.isAsterisk }
+            .associate { it.nameAsString.substringAfterLast('.') to it.nameAsString }
+        val staticWildcards = cu.imports.filter { it.isStatic && it.isAsterisk }.map { it.nameAsString }.toSet()
+        val staticExplicit = cu.imports.filter { it.isStatic && !it.isAsterisk }
+            .associate { it.nameAsString.substringAfterLast('.') to it.nameAsString }
+
+        fun resolveTypeNameCandidates(rawName: String, node: com.github.javaparser.ast.Node): List<String> {
+            val out = mutableListOf<String>()
+            if ('.' in rawName) {
+                out += rawName
+                val head = rawName.substringBefore('.')
+                val tail = rawName.substringAfter('.')
+                explicitImports[head]?.let { out += "$it.$tail" }
+                for (pkg in wildcardPackages) out += "$pkg.$rawName"
+            } else {
+                if (!Forge1122BackportNameResolution.hasLexicalTypeShadow(node, rawName)) {
+                    explicitImports[rawName]?.let { out += it }
+                    for (pkg in wildcardPackages) out += "$pkg.$rawName"
+                }
+            }
+            return out
+        }
+
+        // A. Imports (explicit, static, and wildcard)
+        for (imp in cu.imports) {
+            val line = imp.begin.map { it.line }.orElse(1)
+            val name = imp.nameAsString
+            if (imp.isStatic && !imp.isAsterisk) {
+                checkQualifiedSymbol(name.substringBeforeLast('.', name), line)
+                if (name == "net.minecraft.util.EnumHand.OFF_HAND" || name == "net.minecraft.inventory.EntityEquipmentSlot.OFFHAND") {
+                    emitAbsent(
+                        RULE_REFUSE_OFFHAND, line, name, RefusalCategory.NON_LOSSLESS_FEATURE,
+                        "Static import of offhand constant '$name' has no 1.8.9 equivalent",
+                    )
+                }
+            } else {
+                checkQualifiedSymbol(name, line, isWildcardPkg = imp.isAsterisk)
+            }
+        }
+
+        // B. AST ClassOrInterfaceType (catches FQN without import AND wildcard-imported absent types!)
+        for (typeNode in cu.findAll(ClassOrInterfaceType::class.java)) {
+            if (typeNode.parentNode.orElse(null) is ClassOrInterfaceType) continue
+            val line = typeNode.begin.map { it.line }.orElse(1)
+            val resolved = runCatching { typeNode.resolve().asReferenceType().qualifiedName }.getOrNull()
+            if (resolved != null) {
+                checkQualifiedSymbol(resolved, line)
+            }
+            for (cand in resolveTypeNameCandidates(typeNode.nameWithScope, typeNode)) {
+                checkQualifiedSymbol(cand, line)
+            }
+        }
+
+        // C. AST Annotations (catches `@net.minecraftforge.common.config.Config`, `@Config` under wildcard, `@Mod.EventBusSubscriber`)
+        for (ann in cu.findAll(AnnotationExpr::class.java)) {
+            val line = ann.begin.map { it.line }.orElse(1)
+            val resolved = runCatching { ann.resolve().qualifiedName }.getOrNull()
+            if (resolved != null) {
+                checkQualifiedSymbol(resolved, line)
+            }
+            for (cand in resolveTypeNameCandidates(ann.nameAsString, ann)) {
+                checkQualifiedSymbol(cand, line)
+            }
+        }
+
+        // D. AST FieldAccessExpr (catches FQN static accesses like `net.minecraft.init.SoundEvents.BLOCK_ANVIL_LAND`, `EnumHand.OFF_HAND`, etc.)
         for (fa in cu.findAll(FieldAccessExpr::class.java)) {
             val line = fa.begin.map { it.line }.orElse(1)
+            val fullText = fa.toString()
+            val scopeStr = fa.scope.toString()
             val name = fa.nameAsString
-            val scope = fa.scope.toString()
-            if ((name == "OFF_HAND" && (scope == "EnumHand" || scope == "net.minecraft.util.EnumHand")) ||
-                (name == "OFFHAND" && (scope == "EntityEquipmentSlot" || scope == "net.minecraft.inventory.EntityEquipmentSlot"))
+            if (fullText.startsWith("net.minecraft.") || fullText.startsWith("net.minecraftforge.")) {
+                checkQualifiedSymbol(fullText, line)
+                checkQualifiedSymbol(scopeStr, line)
+            }
+            val resolvedScope = Forge1122TypeAndMemberRewriters.resolveOwnerType(fa.scope)
+            if (resolvedScope != null) {
+                checkQualifiedSymbol(resolvedScope, line)
+            }
+            for (cand in resolveTypeNameCandidates(scopeStr, fa)) {
+                checkQualifiedSymbol(cand, line)
+            }
+            if ((name == "OFF_HAND" && (scopeStr == "EnumHand" || scopeStr == "net.minecraft.util.EnumHand" || resolvedScope == "net.minecraft.util.EnumHand")) ||
+                (name == "OFFHAND" && (scopeStr == "EntityEquipmentSlot" || scopeStr == "net.minecraft.inventory.EntityEquipmentSlot" || resolvedScope == "net.minecraft.inventory.EntityEquipmentSlot"))
             ) {
-                refusals += Forge1122BackportNameResolution.refusal(
-                    RULE_REFUSE_OFFHAND, relFile, line,
-                    RefusalCategory.NON_LOSSLESS_FEATURE,
+                emitAbsent(
+                    RULE_REFUSE_OFFHAND, line, "$scopeStr.$name", RefusalCategory.NON_LOSSLESS_FEATURE,
                     "Dual-wielding offhand reference '$fa' cannot be losslessly lowered to Minecraft 1.8.9 (single hand only)",
                 )
             }
         }
+
+        // E. AST NameExpr (catches static-imported OFF_HAND/OFFHAND and wildcard-imported absent static owners)
+        for (nameExpr in cu.findAll(NameExpr::class.java)) {
+            val line = nameExpr.begin.map { it.line }.orElse(1)
+            val ident = nameExpr.nameAsString
+            if (Forge1122BackportNameResolution.isLocalParameterOrField(nameExpr, ident)) continue
+            if (ident == "OFF_HAND" && ("net.minecraft.util.EnumHand" in staticWildcards || staticExplicit[ident] == "net.minecraft.util.EnumHand.OFF_HAND")) {
+                emitAbsent(
+                    RULE_REFUSE_OFFHAND, line, "EnumHand.OFF_HAND", RefusalCategory.NON_LOSSLESS_FEATURE,
+                    "Static-imported EnumHand.OFF_HAND cannot be losslessly lowered to Minecraft 1.8.9",
+                )
+            }
+            if (ident == "OFFHAND" && ("net.minecraft.inventory.EntityEquipmentSlot" in staticWildcards || staticExplicit[ident] == "net.minecraft.inventory.EntityEquipmentSlot.OFFHAND")) {
+                emitAbsent(
+                    RULE_REFUSE_OFFHAND, line, "EntityEquipmentSlot.OFFHAND", RefusalCategory.NON_LOSSLESS_FEATURE,
+                    "Static-imported EntityEquipmentSlot.OFFHAND cannot be losslessly lowered to Minecraft 1.8.9",
+                )
+            }
+            val parent = nameExpr.parentNode.orElse(null)
+            val isTypeQualifier = (parent is FieldAccessExpr && parent.scope === nameExpr) ||
+                (parent is MethodCallExpr && parent.scope.orElse(null) === nameExpr)
+            if (isTypeQualifier) {
+                for (cand in resolveTypeNameCandidates(ident, nameExpr)) {
+                    checkQualifiedSymbol(cand, line)
+                }
+            }
+        }
+
+        // F. Direct offhand method calls (`getHeldItemOffhand`)
         for (call in cu.findAll(MethodCallExpr::class.java)) {
             if (call.nameAsString == "getHeldItemOffhand") {
-                val owner = call.scope.map { Forge1122TypeAndMemberRewriters.resolveOwnerType(it) }.orElse(null)
                 val srcIdx = sdkContext.sourceIndex
-                if (owner == null || srcIdx == null || srcIdx.isSubtype(owner, "net.minecraft.entity.EntityLivingBase")) {
-                    refusals += Forge1122BackportNameResolution.refusal(
-                        RULE_REFUSE_OFFHAND, relFile, call.begin.map { it.line }.orElse(1),
+                val scope = call.scope.orElse(null)
+                val isLiving = when {
+                    srcIdx == null -> true
+                    scope != null -> Forge1122TypeAndMemberRewriters.isSdkSubtype(scope, cu, srcIdx, "net.minecraft.entity.EntityLivingBase")
+                    else -> "net.minecraft.entity.EntityLivingBase" in Forge1122TypeAndMemberRewriters.resolveEnclosingSdkAncestors(cu, call, srcIdx)
+                }
+                if (isLiving) {
+                    emitAbsent(
+                        RULE_REFUSE_OFFHAND,
+                        call.begin.map { it.line }.orElse(1),
+                        "getHeldItemOffhand",
                         RefusalCategory.NON_LOSSLESS_FEATURE,
                         "EntityLivingBase#getHeldItemOffhand() has no 1.8.9 equivalent (offhand added in 1.9)",
                     )
@@ -272,11 +382,8 @@ internal object Forge1122GameplayAndFmlRewriters {
         if (targetIndex.visibleField("net.minecraft.item.ItemStack", "stackSize") == null) return false
         var modified = false
 
-        fun isItemStackExpr(expr: Expression): Boolean {
-            val owner = Forge1122TypeAndMemberRewriters.resolveOwnerType(expr) ?: return false
-            val binary = sourceIndex.resolveBinaryName(owner) ?: return false
-            return sourceIndex.isSubtype(binary, "net.minecraft.item.ItemStack")
-        }
+        fun isItemStackExpr(expr: Expression): Boolean =
+            Forge1122TypeAndMemberRewriters.isSdkSubtype(expr, cu, sourceIndex, "net.minecraft.item.ItemStack")
 
         // 1. ItemStack.EMPTY -> null
         for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
@@ -455,10 +562,8 @@ internal object Forge1122GameplayAndFmlRewriters {
             val handParam = decl.getParameter(4)
             if (handParam.type.asString().substringAfterLast('.') != "EnumHand") continue
             val encl = decl.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: continue
-            val isBlockSubclass = Forge1122TypeAndMemberRewriters.resolveDirectSupertypes(cu, encl).any { sup ->
-                val bin = sourceIndex.resolveBinaryName(sup)
-                bin != null && sourceIndex.isSubtype(bin, "net.minecraft.block.Block")
-            }
+            val isBlockSubclass = "net.minecraft.block.Block" in
+                Forge1122TypeAndMemberRewriters.resolveClassSdkAncestors(cu, encl, sourceIndex)
             if (!isBlockSubclass) continue
             val line = decl.begin.map { it.line }.orElse(1)
             val handName = handParam.nameAsString
@@ -482,7 +587,6 @@ internal object Forge1122GameplayAndFmlRewriters {
             )
             modified = true
         }
-        // Remove unused EnumHand import if no EnumHand references remain
         if (modified && cu.findAll(ClassOrInterfaceType::class.java).none { it.nameAsString == "EnumHand" } &&
             cu.findAll(NameExpr::class.java).none { it.nameAsString == "EnumHand" }
         ) {

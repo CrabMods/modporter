@@ -6,12 +6,16 @@ import com.github.javaparser.ast.ImportDeclaration
 import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
-import com.github.javaparser.ast.expr.ClassExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.NullLiteralExpr
+import com.github.javaparser.ast.expr.SuperExpr
+import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.type.ClassOrInterfaceType
+import com.github.javaparser.ast.type.Type
+import com.github.javaparser.resolution.types.ResolvedType
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.RuleRefusal
@@ -21,9 +25,9 @@ import com.modporter.rules.forge1122to189.Forge1122BackportNameResolution.Target
 import java.nio.file.Path
 
 /**
- * SDK-verified type, static constant, and member (field/method) rewriters for
- * Forge 1.12.2 -> Forge 1.8.9. Every rewrite verifies ownership via JavaSymbolSolver
- * and the paired 1.12.2 / 1.8.9 bytecode indices, leaving unrelated user symbols untouched.
+ * SDK-verified type, static constant, and full-descriptor member (field/method) rewriters
+ * for Forge 1.12.2 -> Forge 1.8.9. Every rewrite verifies ownership and full JVM descriptors
+ * via JavaSymbolSolver and the paired 1.12.2 / 1.8.9 bytecode indices.
  */
 internal object Forge1122TypeAndMemberRewriters {
     const val RULE_CLASS_RENAME = "forge1122-189.type.class-rename"
@@ -99,8 +103,8 @@ internal object Forge1122TypeAndMemberRewriters {
             modified = true
         }
 
-        // 2. SDK-verified field & method renames (must run while source 1.12.2 types still resolve!)
-        if (rewriteMembers(relFile, cu, sdkContext, changes)) {
+        // 2. SDK-verified field & method renames (verified against full JVM descriptors while 1.12.2 types still resolve!)
+        if (rewriteMembers(relFile, cu, sdkContext, changes, refusals)) {
             modified = true
         }
 
@@ -122,14 +126,21 @@ internal object Forge1122TypeAndMemberRewriters {
     ): Boolean {
         val targetIndex = sdkContext.targetIndex ?: return false
         var modified = false
-        val replacedSourceOwners = hashSetOf<String>()
+        val migratedOwners = hashSetOf<String>()
+        val unmigratedStaticMembers = hashSetOf<String>()
+        val ownersWithUnmigratedMembers = hashSetOf<String>()
 
         for (spec in CONSTANT_SPECS) {
             val sourceSimple = spec.sourceOwner.substringAfterLast('.')
-            val importsOwner = cu.imports.any { !it.isStatic && (it.nameAsString == spec.sourceOwner || (it.isAsterisk && spec.sourceOwner.startsWith(it.nameAsString + "."))) }
-            val staticImports = cu.imports.filter { it.isStatic && (it.nameAsString == spec.sourceOwner || it.nameAsString.startsWith(spec.sourceOwner + ".")) }
+            val importsOwner = cu.imports.any {
+                !it.isStatic && (it.nameAsString == spec.sourceOwner ||
+                    (it.isAsterisk && spec.sourceOwner.startsWith(it.nameAsString + ".")))
+            }
+            val staticImports = cu.imports.filter {
+                it.isStatic && (it.nameAsString == spec.sourceOwner || it.nameAsString.startsWith(spec.sourceOwner + "."))
+            }
 
-            // Rewrite FieldAccessExpr: Biomes.PLAINS or net.minecraft.init.Biomes.PLAINS
+            // 1. Qualified accesses: `Biomes.PLAINS` or `net.minecraft.init.Biomes.PLAINS`
             for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
                 val scopeStr = fa.scope.toString()
                 val matchesScope = scopeStr == spec.sourceOwner ||
@@ -143,6 +154,7 @@ internal object Forge1122TypeAndMemberRewriters {
                 val line = fa.begin.map { it.line }.orElse(1)
                 val mappedField = spec.mapping[fieldName]
                 if (mappedField == null) {
+                    ownersWithUnmigratedMembers += spec.sourceOwner
                     refusals += Forge1122BackportNameResolution.refusal(
                         spec.ruleId, relFile, line,
                         RefusalCategory.MISSING_TARGET_SDK,
@@ -151,6 +163,7 @@ internal object Forge1122TypeAndMemberRewriters {
                     continue
                 }
                 if (targetIndex.visibleField(spec.targetOwner, mappedField) == null) {
+                    ownersWithUnmigratedMembers += spec.sourceOwner
                     refusals += Forge1122BackportNameResolution.refusal(
                         spec.ruleId, relFile, line,
                         RefusalCategory.MISSING_TARGET_SDK,
@@ -160,6 +173,7 @@ internal object Forge1122TypeAndMemberRewriters {
                 }
                 val plan = Forge1122BackportNameResolution.planTargetTypeRef(cu, fa, spec.targetOwner, projectIndex)
                 if (plan.mode == TargetRefMode.REFUSE) {
+                    ownersWithUnmigratedMembers += spec.sourceOwner
                     refusals += Forge1122BackportNameResolution.refusal(
                         spec.ruleId, relFile, line,
                         plan.category ?: RefusalCategory.SHADOWED_OWNER,
@@ -173,7 +187,7 @@ internal object Forge1122TypeAndMemberRewriters {
                 if (plan.mode == TargetRefMode.USE_SIMPLE) {
                     ensureImport(cu, spec.targetOwner)
                 }
-                replacedSourceOwners += spec.sourceOwner
+                migratedOwners += spec.sourceOwner
                 changes += Change(
                     relFile, line,
                     "Rewrite ${spec.sourceOwner}.$fieldName -> ${plan.refText}.$mappedField",
@@ -182,27 +196,61 @@ internal object Forge1122TypeAndMemberRewriters {
                 modified = true
             }
 
-            // Rewrite static-imported bare constants (e.g. `import static net.minecraft.init.Biomes.PLAINS;`)
+            // 2. Static-imported bare constants (e.g. `import static net.minecraft.init.Biomes.PLAINS;`)
             if (staticImports.isNotEmpty()) {
+                val explicitStaticNames = staticImports.filter { !it.isAsterisk }
+                    .map { it.nameAsString.substringAfterLast('.') }
+                    .toSet()
+                val hasWildcardStatic = staticImports.any { it.isAsterisk && it.nameAsString == spec.sourceOwner }
+                val sourceSdkFields = sdkContext.sourceIndex?.declaredFields(spec.sourceOwner)
+                    ?.mapTo(hashSetOf()) { it.name }.orEmpty()
+
                 for (nameExpr in cu.findAll(NameExpr::class.java).toList()) {
                     val parent = nameExpr.parentNode.orElse(null)
-                    if (parent is FieldAccessExpr && parent.nameAsString == nameExpr.nameAsString) continue
+                    if (parent is FieldAccessExpr && parent.nameAsString == nameExpr.nameAsString && parent.scope !== nameExpr) continue
                     val fieldName = nameExpr.nameAsString
-                    val matchedStatic = staticImports.any {
-                        (it.isAsterisk && it.nameAsString == spec.sourceOwner) ||
-                            (!it.isAsterisk && it.nameAsString == "${spec.sourceOwner}.$fieldName")
-                    }
+                    val matchedStatic = fieldName in explicitStaticNames ||
+                        (hasWildcardStatic && (fieldName in spec.mapping || fieldName in sourceSdkFields))
                     if (!matchedStatic) continue
                     if (Forge1122BackportNameResolution.isLocalParameterOrField(nameExpr, fieldName)) continue
-                    val mappedField = spec.mapping[fieldName] ?: continue
-                    if (targetIndex.visibleField(spec.targetOwner, mappedField) == null) continue
-                    val plan = Forge1122BackportNameResolution.planTargetTypeRef(cu, nameExpr, spec.targetOwner, projectIndex)
-                    if (plan.mode == TargetRefMode.REFUSE) continue
+
                     val line = nameExpr.begin.map { it.line }.orElse(1)
+                    val mappedField = spec.mapping[fieldName]
+                    if (mappedField == null) {
+                        unmigratedStaticMembers += "${spec.sourceOwner}.$fieldName"
+                        ownersWithUnmigratedMembers += spec.sourceOwner
+                        refusals += Forge1122BackportNameResolution.refusal(
+                            spec.ruleId, relFile, line,
+                            RefusalCategory.MISSING_TARGET_SDK,
+                            "Static-imported ${spec.sourceOwner}.$fieldName has no verified 1.8.9 equivalent on ${spec.targetOwner}",
+                        )
+                        continue
+                    }
+                    if (targetIndex.visibleField(spec.targetOwner, mappedField) == null) {
+                        unmigratedStaticMembers += "${spec.sourceOwner}.$fieldName"
+                        ownersWithUnmigratedMembers += spec.sourceOwner
+                        refusals += Forge1122BackportNameResolution.refusal(
+                            spec.ruleId, relFile, line,
+                            RefusalCategory.MISSING_TARGET_SDK,
+                            "Target field ${spec.targetOwner}.$mappedField for static-imported $fieldName is absent from the pinned Forge 1.8.9 SDK",
+                        )
+                        continue
+                    }
+                    val plan = Forge1122BackportNameResolution.planTargetTypeRef(cu, nameExpr, spec.targetOwner, projectIndex)
+                    if (plan.mode == TargetRefMode.REFUSE) {
+                        unmigratedStaticMembers += "${spec.sourceOwner}.$fieldName"
+                        ownersWithUnmigratedMembers += spec.sourceOwner
+                        refusals += Forge1122BackportNameResolution.refusal(
+                            spec.ruleId, relFile, line,
+                            plan.category ?: RefusalCategory.SHADOWED_OWNER,
+                            plan.reason ?: "Target owner ${spec.targetOwner} is shadowed for static-imported $fieldName",
+                        )
+                        continue
+                    }
                     val replacement = StaticJavaParser.parseExpression<Expression>("${plan.refText}.$mappedField")
                     nameExpr.replace(replacement)
                     if (plan.mode == TargetRefMode.USE_SIMPLE) ensureImport(cu, spec.targetOwner)
-                    replacedSourceOwners += spec.sourceOwner
+                    migratedOwners += spec.sourceOwner
                     changes += Change(
                         relFile, line,
                         "Rewrite static-imported ${spec.sourceOwner}.$fieldName -> ${plan.refText}.$mappedField",
@@ -210,19 +258,50 @@ internal object Forge1122TypeAndMemberRewriters {
                     )
                     modified = true
                 }
+
+                // Also fail-closed on explicit static import of an unmapped 1.12.2 constant even if unused
+                for (imp in staticImports) {
+                    if (imp.isAsterisk) continue
+                    val member = imp.nameAsString.substringAfterLast('.')
+                    if (member !in spec.mapping) {
+                        unmigratedStaticMembers += imp.nameAsString
+                        ownersWithUnmigratedMembers += spec.sourceOwner
+                        val line = imp.begin.map { it.line }.orElse(1)
+                        if (refusals.none { it.ruleId == spec.ruleId && it.file == relFile && it.reason.contains(member) }) {
+                            refusals += Forge1122BackportNameResolution.refusal(
+                                spec.ruleId, relFile, line,
+                                RefusalCategory.MISSING_TARGET_SDK,
+                                "Explicit static import '${imp.nameAsString}' has no verified 1.8.9 equivalent on ${spec.targetOwner}",
+                            )
+                        }
+                    }
+                }
             }
         }
 
-        // Remove unused imports of replaced 1.12.2-only constant holder classes (`Biomes`, `MobEffects`, `Enchantments`, `SoundType`)
-        for (owner in replacedSourceOwners) {
+        // Remove ONLY fully-migrated imports; NEVER strip any static or owner import whose symbol was not migrated.
+        for (owner in migratedOwners) {
             val simple = owner.substringAfterLast('.')
             val stillUsed = cu.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == simple } ||
                 cu.findAll(NameExpr::class.java).any { it.nameAsString == simple }
-            if (!stillUsed) {
-                val toRemove = cu.imports.filter {
-                    it.nameAsString == owner || (it.isStatic && it.nameAsString.startsWith("$owner."))
-                }
-                for (imp in toRemove) {
+            for (imp in cu.imports.toList()) {
+                if (imp.isStatic) {
+                    if (imp.isAsterisk && imp.nameAsString == owner) {
+                        if (owner !in ownersWithUnmigratedMembers) {
+                            imp.remove()
+                            modified = true
+                        }
+                    } else if (!imp.isAsterisk && imp.nameAsString.startsWith("$owner.")) {
+                        if (imp.nameAsString !in unmigratedStaticMembers) {
+                            val memberName = imp.nameAsString.substringAfterLast('.')
+                            val memberStillUsed = cu.findAll(NameExpr::class.java).any { it.nameAsString == memberName }
+                            if (!memberStillUsed) {
+                                imp.remove()
+                                modified = true
+                            }
+                        }
+                    }
+                } else if (!imp.isAsterisk && imp.nameAsString == owner && !stillUsed && owner !in ownersWithUnmigratedMembers) {
                     imp.remove()
                     modified = true
                 }
@@ -236,6 +315,7 @@ internal object Forge1122TypeAndMemberRewriters {
         cu: CompilationUnit,
         sdkContext: Forge1122BackportSdkContext,
         changes: MutableList<Change>,
+        refusals: MutableList<RuleRefusal>,
     ): Boolean {
         val sourceIndex = sdkContext.sourceIndex ?: return false
         val targetIndex = sdkContext.targetIndex ?: return false
@@ -249,18 +329,20 @@ internal object Forge1122TypeAndMemberRewriters {
             val fieldName = fa.nameAsString
             val ancestors = resolveSdkAncestors(fa.scope, cu, sourceIndex)
             if (ancestors.isEmpty()) continue
-            val renamed = lookupFieldRename(ancestors, fieldName, targetIndex, mappings) ?: continue
+            val renamed = lookupFieldRename(ancestors, fieldName, sourceIndex, targetIndex, mappings) ?: continue
             fieldEdits += Triple(fa, ancestors.first(), renamed)
         }
 
         val callEdits = mutableListOf<Triple<MethodCallExpr, String, String>>()
         for (call in cu.findAll(MethodCallExpr::class.java)) {
             val methodName = call.nameAsString
-            val arity = call.arguments.size
             val ancestors = call.scope.map { resolveSdkAncestors(it, cu, sourceIndex) }
                 .orElseGet { resolveEnclosingSdkAncestors(cu, call, sourceIndex) }
             if (ancestors.isEmpty()) continue
-            val renamed = lookupMethodRename(ancestors, methodName, arity, targetIndex, mappings) ?: continue
+            val line = call.begin.map { it.line }.orElse(1)
+            val renamed = lookupMethodRenameForCall(
+                ancestors, methodName, call.arguments, sourceIndex, targetIndex, mappings, relFile, line, refusals,
+            ) ?: continue
             callEdits += Triple(call, ancestors.first(), renamed)
         }
 
@@ -269,9 +351,10 @@ internal object Forge1122TypeAndMemberRewriters {
             val encl = decl.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: continue
             val ancestors = resolveClassSdkAncestors(cu, encl, sourceIndex)
             if (ancestors.isEmpty()) continue
-            val arity = decl.parameters.size
-            val methodName = decl.nameAsString
-            val renamed = lookupMethodRename(ancestors, methodName, arity, targetIndex, mappings) ?: continue
+            val line = decl.begin.map { it.line }.orElse(1)
+            val renamed = lookupMethodRenameForOverride(
+                cu, ancestors, decl.nameAsString, decl.parameters.map { it.type }, sourceIndex, targetIndex, mappings, relFile, line, refusals,
+            ) ?: continue
             declEdits += decl to renamed
         }
 
@@ -319,38 +402,212 @@ internal object Forge1122TypeAndMemberRewriters {
     private fun lookupFieldRename(
         sdkAncestors: List<String>,
         fieldName: String,
+        sourceIndex: Forge1122BackportSdkIndex,
         targetIndex: Forge1122BackportSdkIndex,
         mappings: Forge1122BackportMappings,
     ): String? {
         for (anc in sdkAncestors) {
-            val targetField = mappings.fieldRenames[anc to fieldName] ?: continue
+            val entry = mappings.fieldRenames[anc to fieldName] ?: continue
+            val srcField = sourceIndex.findField(anc, fieldName) ?: continue
+            if (srcField.desc != entry.descriptor1122) continue
             val targetOwner = mappings.classRenames[anc] ?: anc
-            if (targetIndex.visibleField(targetOwner, targetField) != null) {
-                return targetField
+            if (targetIndex.visibleField(targetOwner, entry.toName) != null) {
+                return entry.toName
             }
         }
         return null
     }
 
-    private fun lookupMethodRename(
+    private fun lookupMethodRenameForCall(
         sdkAncestors: List<String>,
         methodName: String,
-        arity: Int,
+        arguments: List<Expression>,
+        sourceIndex: Forge1122BackportSdkIndex,
         targetIndex: Forge1122BackportSdkIndex,
         mappings: Forge1122BackportMappings,
+        relFile: Path,
+        line: Int,
+        refusals: MutableList<RuleRefusal>,
     ): String? {
+        val arity = arguments.size
         for (anc in sdkAncestors) {
-            val entries = mappings.methodRenames[Triple(anc, methodName, arity)] ?: continue
-            val distinctTargets = entries.map { it.toName }.distinct()
-            if (distinctTargets.size != 1) continue
-            val targetMethod = distinctTargets.single()
-            val targetOwner = mappings.classRenames[anc] ?: anc
-            if (targetIndex.findMethodByArity(targetOwner, targetMethod, arity).any { it.isVisible }) {
-                return targetMethod
+            val candidates = mappings.methodRenames[Triple(anc, methodName, arity)] ?: continue
+            val matched = candidates.filter { entry ->
+                val expectedParams = entry.paramTypes1122
+                expectedParams.size == arity && arguments.indices.all { i ->
+                    argMatchesDescriptorType(arguments[i], expectedParams[i], sourceIndex)
+                }
+            }
+            if (matched.isEmpty()) continue
+            val verified = matched.filter { entry ->
+                val targetOwner = mappings.classRenames[anc] ?: anc
+                targetIndex.findMethod(targetOwner, entry.toName, entry.descriptor189.substringBefore(')') + ")")
+                    ?.isVisible == true
+            }
+            val distinctTargets = verified.map { it.toName }.distinct()
+            if (distinctTargets.size == 1) return distinctTargets.single()
+            if (distinctTargets.size > 1) {
+                refusals += Forge1122BackportNameResolution.refusal(
+                    RULE_METHOD_RENAME, relFile, line,
+                    RefusalCategory.AMBIGUOUS_TARGET,
+                    "Ambiguous method rename candidates for $anc#$methodName(arity=$arity): ${distinctTargets.joinToString(", ")}",
+                )
+                return null
             }
         }
         return null
     }
+
+    private fun lookupMethodRenameForOverride(
+        cu: CompilationUnit,
+        sdkAncestors: List<String>,
+        methodName: String,
+        paramTypes: List<Type>,
+        sourceIndex: Forge1122BackportSdkIndex,
+        targetIndex: Forge1122BackportSdkIndex,
+        mappings: Forge1122BackportMappings,
+        relFile: Path,
+        line: Int,
+        refusals: MutableList<RuleRefusal>,
+    ): String? {
+        val arity = paramTypes.size
+        for (anc in sdkAncestors) {
+            val candidates = mappings.methodRenames[Triple(anc, methodName, arity)] ?: continue
+            val matched = candidates.filter { entry ->
+                val expectedParams = entry.paramTypes1122
+                expectedParams.size == arity && paramTypes.indices.all { i ->
+                    declaredTypeMatchesDescriptor(cu, paramTypes[i], expectedParams[i])
+                }
+            }
+            if (matched.isEmpty()) continue
+            val verified = matched.filter { entry ->
+                val targetOwner = mappings.classRenames[anc] ?: anc
+                targetIndex.findMethod(targetOwner, entry.toName, entry.descriptor189.substringBefore(')') + ")")
+                    ?.isVisible == true
+            }
+            val distinctTargets = verified.map { it.toName }.distinct()
+            if (distinctTargets.size == 1) return distinctTargets.single()
+            if (distinctTargets.size > 1) {
+                refusals += Forge1122BackportNameResolution.refusal(
+                    RULE_METHOD_RENAME, relFile, line,
+                    RefusalCategory.AMBIGUOUS_TARGET,
+                    "Ambiguous overridden method rename for $anc#$methodName: ${distinctTargets.joinToString(", ")}",
+                )
+                return null
+            }
+        }
+        return null
+    }
+
+    private fun argMatchesDescriptorType(
+        arg: Expression,
+        expectedType: String,
+        sourceIndex: Forge1122BackportSdkIndex,
+    ): Boolean {
+        if (arg is NullLiteralExpr) {
+            return expectedType !in PRIMITIVE_TYPES
+        }
+        val resolved: ResolvedType = runCatching { arg.calculateResolvedType() }.getOrNull() ?: return false
+        return resolvedTypeAssignableTo(resolved, expectedType, sourceIndex)
+    }
+
+    private fun resolvedTypeAssignableTo(
+        resolved: ResolvedType,
+        expectedType: String,
+        sourceIndex: Forge1122BackportSdkIndex,
+    ): Boolean {
+        if (resolved.isNull) return expectedType !in PRIMITIVE_TYPES
+        if (resolved.isPrimitive) {
+            val actual = resolved.asPrimitive().describe()
+            if (actual == expectedType) return true
+            if (expectedType in WIDENING_PRIMITIVES[actual].orEmpty()) return true
+            if (expectedType == BOXED_TYPES[actual] || expectedType == "java.lang.Object" || expectedType == "java.lang.Number") {
+                return expectedType != "java.lang.Number" || actual != "boolean" && actual != "char"
+            }
+            return false
+        }
+        if (resolved.isArray) {
+            if (expectedType == "java.lang.Object") return true
+            if (!expectedType.endsWith("[]")) return false
+            return resolvedTypeAssignableTo(
+                resolved.asArrayType().componentType,
+                expectedType.removeSuffix("[]"),
+                sourceIndex,
+            )
+        }
+        if (resolved.isReferenceType) {
+            val ref = resolved.asReferenceType()
+            val actualQName = ref.qualifiedName
+            val normExpected = expectedType.replace('$', '.')
+            if (actualQName == normExpected || normExpected == "java.lang.Object") return true
+            // Unboxing match (e.g. Integer -> int)
+            if (expectedType in PRIMITIVE_TYPES && BOXED_TYPES[expectedType] == actualQName) return true
+            // Check SDK bytecode hierarchy
+            val actualBin = sourceIndex.resolveBinaryName(actualQName)
+            val expectedBin = sourceIndex.resolveBinaryName(expectedType)
+            if (actualBin != null && expectedBin != null && sourceIndex.isSubtype(actualBin, expectedBin)) {
+                return true
+            }
+            // Check JavaSymbolSolver ancestors (handles user subclasses of SDK types & JDK interfaces)
+            val solverAncs = runCatching { ref.allAncestors }.getOrNull().orEmpty()
+            return solverAncs.any { anc ->
+                anc.qualifiedName == normExpected ||
+                    (expectedBin != null && sourceIndex.resolveBinaryName(anc.qualifiedName)?.let { sourceIndex.isSubtype(it, expectedBin) } == true)
+            }
+        }
+        return false
+    }
+
+    private fun declaredTypeMatchesDescriptor(
+        cu: CompilationUnit,
+        type: Type,
+        expectedType: String,
+    ): Boolean {
+        val normExpected = expectedType.replace('$', '.')
+        if (type.isPrimitiveType) return type.asString() == normExpected
+        if (type.isArrayType) {
+            return normExpected.endsWith("[]") &&
+                declaredTypeMatchesDescriptor(cu, type.asArrayType().componentType, normExpected.removeSuffix("[]"))
+        }
+        val resolved = runCatching { type.resolve() }.getOrNull()
+        if (resolved != null && resolved.isReferenceType) {
+            return resolved.asReferenceType().qualifiedName == normExpected
+        }
+        if (type is ClassOrInterfaceType) {
+            val raw = type.nameWithScope
+            if (raw == normExpected) return true
+            val simple = type.nameAsString
+            val expectedSimple = normExpected.substringAfterLast('.')
+            if (simple == expectedSimple) {
+                val imp = cu.imports.firstOrNull { !it.isStatic && !it.isAsterisk && it.nameAsString == normExpected }
+                if (imp != null) return true
+                if (normExpected.startsWith("java.lang.")) return true
+                val expectedPkg = normExpected.substringBeforeLast('.', "")
+                if (cu.imports.any { !it.isStatic && it.isAsterisk && it.nameAsString == expectedPkg }) return true
+            }
+        }
+        return false
+    }
+
+    private val PRIMITIVE_TYPES = setOf("boolean", "byte", "char", "short", "int", "long", "float", "double")
+    private val BOXED_TYPES = mapOf(
+        "boolean" to "java.lang.Boolean",
+        "byte" to "java.lang.Byte",
+        "char" to "java.lang.Character",
+        "short" to "java.lang.Short",
+        "int" to "java.lang.Integer",
+        "long" to "java.lang.Long",
+        "float" to "java.lang.Float",
+        "double" to "java.lang.Double",
+    )
+    private val WIDENING_PRIMITIVES = mapOf(
+        "byte" to setOf("short", "int", "long", "float", "double"),
+        "short" to setOf("int", "long", "float", "double"),
+        "char" to setOf("int", "long", "float", "double"),
+        "int" to setOf("long", "float", "double"),
+        "long" to setOf("float", "double"),
+        "float" to setOf("double"),
+    )
 
     private fun rewriteClassRenames(
         relFile: Path,
@@ -364,17 +621,14 @@ internal object Forge1122TypeAndMemberRewriters {
         val mappings = sdkContext.mappings
         var modified = false
 
-        // Map simple name -> (source1122Fqn, target189BinaryFqn) for explicitly imported classes in this file
         val activeImports = linkedMapOf<String, Pair<String, String>>()
         val wildcardPackages = cu.imports.filter { !it.isStatic && it.isAsterisk }.map { it.nameAsString }.toSet()
 
-        // Track imports that map simpleName -> targetFqn where simpleName changes or package moves
         val importRewrites = mutableListOf<Triple<ImportDeclaration, String, String>>()
         for (imp in cu.imports.toList()) {
             if (imp.isAsterisk) continue
             val impName = imp.nameAsString
             if (imp.isStatic) {
-                // Static import of a member on a moved class, e.g. `import static net.minecraft.util.math.MathHelper.floor;`
                 val ownerPart = impName.substringBeforeLast('.', "")
                 val memberPart = impName.substringAfterLast('.')
                 val targetOwnerBinary = mappings.targetClassFor(ownerPart) ?: continue
@@ -397,7 +651,6 @@ internal object Forge1122TypeAndMemberRewriters {
             importRewrites += Triple(imp, impName, targetBinary)
         }
 
-        // Also detect wildcard-imported moved classes used in this compilation unit
         for (pkg in wildcardPackages) {
             for ((srcBinary, tgtBinary) in mappings.classRenames) {
                 if ('$' in srcBinary) continue
@@ -408,7 +661,6 @@ internal object Forge1122TypeAndMemberRewriters {
             }
         }
 
-        // Determine if any import needs FQN fallback due to target simple-name collision
         val simpleNameCollisions = hashSetOf<String>()
         for ((imp, srcFqn, tgtBinary) in importRewrites) {
             val tgtSource = tgtBinary.replace('$', '.')
@@ -447,9 +699,7 @@ internal object Forge1122TypeAndMemberRewriters {
             }
         }
 
-        // Rewrite ClassOrInterfaceType references (both simple and FQN)
         for (typeNode in cu.findAll(ClassOrInterfaceType::class.java).toList()) {
-            // Only visit the outermost ClassOrInterfaceType (avoid processing scope prefixes separately)
             if (typeNode.parentNode.orElse(null) is ClassOrInterfaceType) continue
             val fullStr = typeNode.nameWithScope
             val directTarget = mappings.targetClassFor(fullStr)
@@ -468,7 +718,6 @@ internal object Forge1122TypeAndMemberRewriters {
                 continue
             }
 
-            // Simple name imported from a moved 1.12.2 class
             if (!typeNode.scope.isPresent) {
                 val simple = typeNode.nameAsString
                 val entry = activeImports[simple] ?: continue
@@ -496,13 +745,11 @@ internal object Forge1122TypeAndMemberRewriters {
             }
         }
 
-        // Rewrite static type qualifiers in expressions (`TextFormatting.RED`, `RayTraceResult.Type.BLOCK`, etc.)
         for (nameExpr in cu.findAll(NameExpr::class.java).toList()) {
             val simple = nameExpr.nameAsString
             val entry = activeImports[simple] ?: continue
             val (srcFqn, tgtBinary) = entry
             val parent = nameExpr.parentNode.orElse(null)
-            // Only rewrite when NameExpr is the scope of a FieldAccessExpr or MethodCallExpr (type qualifier)
             val isTypeScope = (parent is FieldAccessExpr && parent.scope === nameExpr) ||
                 (parent is MethodCallExpr && parent.scope.orElse(null) === nameExpr)
             if (!isTypeScope) continue
@@ -524,7 +771,6 @@ internal object Forge1122TypeAndMemberRewriters {
             modified = true
         }
 
-        // Rewrite fully-qualified expression prefixes like `net.minecraft.util.text.TextFormatting.RED`
         for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
             val fullScope = fa.scope.toString()
             val tgtBinary = mappings.targetClassFor(fullScope) ?: continue
@@ -540,7 +786,6 @@ internal object Forge1122TypeAndMemberRewriters {
             modified = true
         }
 
-        // Clean up wildcard imports for moved packages if target package differs (add target wildcard if needed)
         val movedWildcards = mapOf(
             "net.minecraft.util.math" to "net.minecraft.util",
             "net.minecraft.util.text" to "net.minecraft.util",
@@ -575,7 +820,6 @@ internal object Forge1122TypeAndMemberRewriters {
             sourceIndex.resolveBinaryName(direct)?.let { bin -> out.addAll(sourceIndex.ancestors(bin)) }
         }
         if (out.isEmpty()) {
-            // Walk JavaSymbolSolver ancestors for mod subclasses extending SDK types (e.g. `this` in `class MyBlock extends Block`)
             val resolved = runCatching { expr.calculateResolvedType() }.getOrNull()
             if (resolved != null && resolved.isReferenceType) {
                 val ref = resolved.asReferenceType()
@@ -584,7 +828,7 @@ internal object Forge1122TypeAndMemberRewriters {
                 }
             }
         }
-        if (out.isEmpty() && (expr is com.github.javaparser.ast.expr.ThisExpr || expr is com.github.javaparser.ast.expr.SuperExpr)) {
+        if (out.isEmpty() && (expr is ThisExpr || expr is SuperExpr)) {
             out.addAll(resolveEnclosingSdkAncestors(cu, expr, sourceIndex))
         }
         return out.toList()
@@ -631,7 +875,6 @@ internal object Forge1122TypeAndMemberRewriters {
         if (resolved != null && resolved.isReferenceType) {
             return resolved.asReferenceType().qualifiedName
         }
-        // Static class reference like `Material.ROCK`: resolve as type name
         if (expr is NameExpr) {
             val cu = expr.findCompilationUnit().orElse(null) ?: return null
             if (Forge1122BackportNameResolution.isLocalParameterOrField(expr, expr.nameAsString)) return null
@@ -645,12 +888,6 @@ internal object Forge1122TypeAndMemberRewriters {
             }
         }
         return null
-    }
-
-    private fun resolveEnclosingClassFqn(cu: CompilationUnit, node: Node): String? {
-        val encl = node.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: return null
-        val superFqns = resolveDirectSupertypes(cu, encl)
-        return superFqns.firstOrNull()
     }
 
     internal fun resolveDirectSupertypes(cu: CompilationUnit, cls: ClassOrInterfaceDeclaration): List<String> {

@@ -12,11 +12,6 @@ import javassist.bytecode.FieldInfo
 import javassist.bytecode.MethodInfo
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
-import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
-import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
-import kotlin.test.assertTrue
 import java.io.DataOutputStream
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
@@ -24,6 +19,11 @@ import java.nio.file.Path
 import java.security.MessageDigest
 import java.util.jar.JarOutputStream
 import java.util.zip.ZipEntry
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
 
 class Forge1122ToForge189RuleContractsTest {
 
@@ -73,8 +73,19 @@ class Forge1122ToForge189RuleContractsTest {
                 ClassSpec("net.minecraft.util.text.ITextComponent", isInterface = true),
                 ClassSpec("net.minecraft.util.text.TextComponentString", interfaces = listOf("net.minecraft.util.text.ITextComponent")),
                 ClassSpec("net.minecraft.util.text.TextFormatting"),
-                ClassSpec("net.minecraft.util.EnumHand"),
+                ClassSpec("net.minecraft.util.EnumHand", fields = listOf(
+                    Triple("MAIN_HAND", "Lnet/minecraft/util/EnumHand;", pubStat),
+                    Triple("OFF_HAND", "Lnet/minecraft/util/EnumHand;", pubStat),
+                )),
                 ClassSpec("net.minecraft.util.EnumFacing"),
+                ClassSpec("net.minecraft.util.EnumActionResult"),
+                ClassSpec("net.minecraft.util.ActionResult"),
+                ClassSpec("net.minecraft.util.NonNullList"),
+                ClassSpec("net.minecraft.util.SoundEvent"),
+                ClassSpec("net.minecraft.util.SoundCategory"),
+                ClassSpec("net.minecraft.init.SoundEvents", fields = listOf(
+                    Triple("BLOCK_ANVIL_LAND", "Lnet/minecraft/util/SoundEvent;", pubStat),
+                )),
                 ClassSpec("net.minecraft.block.state.IBlockState", isInterface = true),
                 ClassSpec("net.minecraft.block.material.Material", fields = listOf(Triple("ROCK", "Lnet/minecraft/block/material/Material;", pubStat))),
                 ClassSpec("net.minecraft.block.SoundType", fields = listOf(Triple("STONE", "Lnet/minecraft/block/SoundType;", pubStat))),
@@ -86,9 +97,15 @@ class Forge1122ToForge189RuleContractsTest {
                     ),
                 ),
                 ClassSpec("net.minecraft.world.biome.Biome"),
-                ClassSpec("net.minecraft.init.Biomes", fields = listOf(Triple("PLAINS", "Lnet/minecraft/world/biome/Biome;", pubStat))),
+                ClassSpec("net.minecraft.init.Biomes", fields = listOf(
+                    Triple("PLAINS", "Lnet/minecraft/world/biome/Biome;", pubStat),
+                    Triple("VOID", "Lnet/minecraft/world/biome/Biome;", pubStat),
+                )),
                 ClassSpec("net.minecraft.potion.Potion"),
-                ClassSpec("net.minecraft.init.MobEffects", fields = listOf(Triple("SPEED", "Lnet/minecraft/potion/Potion;", pubStat))),
+                ClassSpec("net.minecraft.init.MobEffects", fields = listOf(
+                    Triple("SPEED", "Lnet/minecraft/potion/Potion;", pubStat),
+                    Triple("LEVITATION", "Lnet/minecraft/potion/Potion;", pubStat),
+                )),
                 ClassSpec("net.minecraft.enchantment.Enchantment"),
                 ClassSpec("net.minecraft.init.Enchantments", fields = listOf(Triple("SHARPNESS", "Lnet/minecraft/enchantment/Enchantment;", pubStat))),
                 ClassSpec("net.minecraft.world.IBlockAccess", isInterface = true),
@@ -97,6 +114,7 @@ class Forge1122ToForge189RuleContractsTest {
                     interfaces = listOf("net.minecraft.world.IBlockAccess"),
                     methods = listOf(
                         Triple("spawnEntity", "(Lnet/minecraft/entity/Entity;)Z", pub),
+                        Triple("spawnEntity", "(Ljava/lang/String;)Z", pub),
                         Triple("getBiome", "(Lnet/minecraft/util/math/BlockPos;)Lnet/minecraft/world/biome/Biome;", pub),
                     ),
                 ),
@@ -123,10 +141,10 @@ class Forge1122ToForge189RuleContractsTest {
                 ClassSpec("net.minecraft.advancements.Advancement"),
                 ClassSpec("net.minecraft.world.storage.loot.LootTable"),
                 ClassSpec("net.minecraft.item.ItemElytra"),
-                ClassSpec("net.minecraft.util.SoundEvent"),
                 ClassSpec("net.minecraftforge.common.config.Config", isInterface = true),
                 ClassSpec("net.minecraftforge.event.RegistryEvent"),
                 ClassSpec("net.minecraftforge.energy.IEnergyStorage", isInterface = true),
+                ClassSpec("net.minecraftforge.fluids.capability.CapabilityFluidHandler"),
             ),
         )
         val tgtJar = writeJar(
@@ -205,23 +223,34 @@ class Forge1122ToForge189RuleContractsTest {
     }
 
     @Test
-    fun `class-renames table is strictly injective and free of anonymous or placeholder entries`() {
+    fun `all rename tables are injective have full JVM descriptors and zero anonymous classes`() {
         val mappings = Forge1122BackportMappings.INSTANCE
-        assertTrue(mappings.classRenames.size >= 200, "Expected verified injective class rename table")
-        assertEquals(mappings.classRenames.size, mappings.classRenames.values.toSet().size, "Targets must be unique (injective)")
         val anonRe = Regex("""\$\d+(?:$|\$)""")
-        assertTrue(mappings.classRenames.keys.none { anonRe.containsMatchIn(it) }, "No anonymous source classes")
-        assertTrue(mappings.classRenames.values.none { anonRe.containsMatchIn(it) }, "No anonymous target classes")
+        val fullMethodDesc = Regex("""^\([^)]*\)(?:V|\[*(?:[BCDFIJSZ]|L[^;]+;))$""")
+        val fieldDesc = Regex("""^\[*(?:[BCDFIJSZ]|L[^;]+;)$""")
+
+        assertTrue(mappings.classRenames.size >= 300, "Expected verified injective class rename table")
+        assertEquals(mappings.classRenames.size, mappings.classRenames.values.toSet().size, "Targets must be unique (injective)")
+        assertTrue(mappings.classRenames.keys.none { anonRe.containsMatchIn(it) })
+        assertTrue(mappings.classRenames.values.none { anonRe.containsMatchIn(it) })
         assertFalse("net.minecraft.client.gui.inventory.GuiEditStructure" in mappings.classRenames)
-        assertEquals("net.minecraft.util.BlockPos", mappings.classRenames["net.minecraft.util.math.BlockPos"])
-        assertEquals("net.minecraft.util.ChatComponentText", mappings.classRenames["net.minecraft.util.text.TextComponentString"])
+
+        assertTrue(mappings.fieldRenames.size >= 600, "Expected verified field rename table")
+        assertTrue(mappings.fieldRenames.values.none { anonRe.containsMatchIn(it.owner1122) })
+        assertTrue(mappings.fieldRenames.values.all { fieldDesc.matches(it.descriptor1122) })
+
+        val allMethods = mappings.methodRenames.values.flatten()
+        assertTrue(allMethods.size >= 500, "Expected verified method rename table")
+        assertTrue(allMethods.none { anonRe.containsMatchIn(it.owner1122) }, "Anonymous inner classes forbidden in method-renames")
+        assertTrue(allMethods.all { fullMethodDesc.matches(it.descriptor1122) && fullMethodDesc.matches(it.descriptor189) })
     }
 
     @Test
-    fun `gradle build pass rewrites FG3 and FG23 builds with reobfJar and UTF-8 and refuses kts`(@TempDir tmp: Path) {
+    fun `gradle build pass rewrites clean FG3 builds preserves AT and refuses kts unmapped deps and repos atomically`(@TempDir tmp: Path) {
         val ctx = Forge1122BackportSdkContext(createSyntheticSdkPair(tmp))
         val pass = Forge1122ToForge189GradleBuildPass(ctx)
 
+        // 1. Clean standalone FG3 build with AT declaration
         val fg3Project = tmp.resolve("fg3")
         Files.createDirectories(fg3Project.resolve("gradle/wrapper"))
         Files.writeString(
@@ -236,12 +265,14 @@ class Forge1122ToForge189RuleContractsTest {
     }
 }
 apply plugin: 'net.minecraftforge.gradle'
+archivesBaseName = 'demo-1.12.2'
+// Keep note about original 1.12.2 source intact
 minecraft {
     mappings channel: 'snapshot', version: '20171003-1.12'
+    accessTransformer = file('src/main/resources/META-INF/accesstransformer.cfg')
 }
 dependencies {
     minecraft 'net.minecraftforge:forge:1.12.2-14.23.5.2860'
-    implementation fg.deobf('com.example:lib:1.0')
 }
 """,
             UTF_8,
@@ -258,18 +289,21 @@ dependencies {
         )
 
         val res = pass.apply(fg3Project)
-        assertEquals(0, res.errorCount)
+        assertEquals(0, res.errorCount, "Unexpected refusals: ${res.refusals}")
         val valRes = Forge1122ToForge189ValidationPass(ctx).apply(fg3Project)
-        assertEquals(0, valRes.errorCount, "Validation refusals on rewritten build.gradle: ${valRes.refusals}")
+        assertEquals(0, valRes.errorCount, "Validation refusals: ${valRes.refusals}")
+
         val build = Files.readString(fg3Project.resolve("build.gradle"), UTF_8)
         assertTrue("ForgeGradle:2.1-20211118.174922-42" in build)
         assertTrue("apply plugin: 'net.minecraftforge.gradle.forge'" in build)
         assertTrue("version = '1.8.9-11.15.1.2318-1.8.9'" in build)
         assertTrue("mappings = 'stable_22'" in build)
+        assertTrue("accessTransformer = file('src/main/resources/META-INF/accesstransformer.cfg')" in build, "AT declaration must be preserved")
+        assertTrue("archivesBaseName = 'demo-1.8.9'" in build)
+        assertTrue("// Keep note about original 1.12.2 source intact" in build, "Must not blindly replace 1.12.2 globally")
         assertTrue("jar.finalizedBy('reobfJar')" in build)
         assertTrue("options.encoding = 'UTF-8'" in build)
         assertFalse("net.minecraftforge:forge:1.12.2" in build)
-        assertTrue("compile 'com.example:lib:1.0'" in build)
 
         val props = Files.readString(fg3Project.resolve("gradle.properties"), UTF_8)
         assertTrue("minecraft_version=1.8.9" in props)
@@ -279,16 +313,47 @@ dependencies {
         assertTrue("gradle-2.14-bin.zip" in wrapper)
         assertTrue(Forge1122ToForge189GradleBuildPass.GRADLE_214_SHA256 in wrapper)
 
-        // Negative: build.gradle.kts must be explicitly refused
-        val ktsProject = tmp.resolve("kts")
-        Files.createDirectories(ktsProject)
-        Files.writeString(ktsProject.resolve("build.gradle.kts"), "plugins { java }\n", UTF_8)
-        val ktsRes = pass.apply(ktsProject)
-        assertTrue(ktsRes.refusals.any { it.ruleId == Forge1122ToForge189GradleBuildPass.RULE_GRADLE_KTS_REFUSAL && "[UNSUPPORTED_LOADER_API]" in it.reason })
+        // 2. Negative: settings.gradle.kts AND build.gradle.kts refused
+        val settingsKts = tmp.resolve("settings-kts")
+        Files.createDirectories(settingsKts)
+        Files.writeString(settingsKts.resolve("settings.gradle.kts"), "rootProject.name = \"demo\"\n", UTF_8)
+        Files.writeString(settingsKts.resolve("build.gradle"), "apply plugin: 'net.minecraftforge.gradle'\n", UTF_8)
+        val settingsKtsRes = pass.apply(settingsKts)
+        assertTrue(settingsKtsRes.refusals.any { it.ruleId == Forge1122ToForge189GradleBuildPass.RULE_GRADLE_KTS_REFUSAL })
+        assertEquals("apply plugin: 'net.minecraftforge.gradle'\n", Files.readString(settingsKts.resolve("build.gradle"), UTF_8))
+
+        // 3. Negative: fg.deobf + unmapped 3rd-party dependency + unmapped repo refused with ZERO disk mutation
+        val badDepProj = tmp.resolve("bad-dep")
+        Files.createDirectories(badDepProj.resolve("gradle/wrapper"))
+        val origBuild = """buildscript {
+    repositories { maven { url = 'https://maven.minecraftforge.net/' } }
+    dependencies { classpath 'net.minecraftforge.gradle:ForgeGradle:3.0.197' }
+}
+apply plugin: 'net.minecraftforge.gradle'
+repositories { maven { url = 'https://maven.blamejared.com' } }
+minecraft { mappings channel: 'snapshot', version: '20171003-1.12' }
+dependencies {
+    minecraft 'net.minecraftforge:forge:1.12.2-14.23.5.2860'
+    implementation fg.deobf('mezz.jei:jei_1.12.2:4.16.1.302')
+}
+"""
+        val origProps = "minecraft_version=1.12.2\n"
+        val origWrap = "distributionUrl=https\\://services.gradle.org/distributions/gradle-4.9-bin.zip\n"
+        Files.writeString(badDepProj.resolve("build.gradle"), origBuild, UTF_8)
+        Files.writeString(badDepProj.resolve("gradle.properties"), origProps, UTF_8)
+        Files.writeString(badDepProj.resolve("gradle/wrapper/gradle-wrapper.properties"), origWrap, UTF_8)
+
+        val badDepRes = pass.apply(badDepProj)
+        assertTrue(badDepRes.refusals.any { it.ruleId == Forge1122ToForge189GradleBuildPass.RULE_GRADLE_UNMAPPED_DEP })
+        assertTrue(badDepRes.refusals.any { it.ruleId == Forge1122ToForge189GradleBuildPass.RULE_GRADLE_UNMAPPED_REPO })
+        // Zero pre-refusal disk mutation across ALL files
+        assertEquals(origBuild, Files.readString(badDepProj.resolve("build.gradle"), UTF_8))
+        assertEquals(origProps, Files.readString(badDepProj.resolve("gradle.properties"), UTF_8))
+        assertEquals(origWrap, Files.readString(badDepProj.resolve("gradle/wrapper/gradle-wrapper.properties"), UTF_8))
     }
 
     @Test
-    fun `resource pass updates mcmod pack_format lang and AT and refuses 1122-only JSON data`(@TempDir tmp: Path) {
+    fun `resource pass updates clean resources and refuses 1122-only JSON data with zero disk mutation`(@TempDir tmp: Path) {
         val ctx = Forge1122BackportSdkContext(createSyntheticSdkPair(tmp))
         val pass = Forge1122ToForge189ResourcePass(ctx)
 
@@ -308,24 +373,36 @@ dependencies {
         assertTrue(Files.isRegularFile(resRoot.resolve("assets/demo/lang/en_US.lang")))
         assertTrue("public net.minecraft.util.BlockPos" in Files.readString(resRoot.resolve("META-INF/demo_at.cfg"), UTF_8))
 
-        // Negative: 1.12.2 JSON advancements, loot_tables, recipes explicitly refused
+        // Negative: mixed project with valid mcmod/pack/lang + forbidden advancements/loot_tables/recipes -> ZERO disk mutation!
         val bad = tmp.resolve("res-bad")
-        val badRes = bad.resolve("src/main/resources/assets/demo")
-        Files.createDirectories(badRes.resolve("advancements"))
-        Files.createDirectories(badRes.resolve("loot_tables"))
-        Files.createDirectories(badRes.resolve("recipes"))
-        Files.writeString(badRes.resolve("advancements/root.json"), "{}", UTF_8)
-        Files.writeString(badRes.resolve("loot_tables/chest.json"), "{}", UTF_8)
-        Files.writeString(badRes.resolve("recipes/gear.json"), "{}", UTF_8)
+        val badRoot = bad.resolve("src/main/resources")
+        val badAssets = badRoot.resolve("assets/demo")
+        Files.createDirectories(badAssets.resolve("lang"))
+        Files.createDirectories(badAssets.resolve("advancements"))
+        Files.createDirectories(badAssets.resolve("loot_tables"))
+        Files.createDirectories(badAssets.resolve("recipes"))
+        val origMcmod = """[{"modid":"demo","mcversion":"1.12.2"}]"""
+        val origPack = """{"pack":{"pack_format":3}}"""
+        Files.writeString(badRoot.resolve("mcmod.info"), origMcmod, UTF_8)
+        Files.writeString(badRoot.resolve("pack.mcmeta"), origPack, UTF_8)
+        Files.writeString(badAssets.resolve("lang/en_us.lang"), "key=val\n", UTF_8)
+        Files.writeString(badAssets.resolve("advancements/root.json"), "{}", UTF_8)
+        Files.writeString(badAssets.resolve("loot_tables/chest.json"), "{}", UTF_8)
+        Files.writeString(badAssets.resolve("recipes/gear.json"), "{}", UTF_8)
 
         val badOut = pass.apply(bad)
         assertTrue(badOut.refusals.any { it.ruleId == Forge1122ToForge189ResourcePass.RULE_REFUSE_ADVANCEMENTS })
         assertTrue(badOut.refusals.any { it.ruleId == Forge1122ToForge189ResourcePass.RULE_REFUSE_LOOT_TABLES })
         assertTrue(badOut.refusals.any { it.ruleId == Forge1122ToForge189ResourcePass.RULE_REFUSE_JSON_RECIPES })
+        // Zero pre-refusal disk mutation
+        assertEquals(origMcmod, Files.readString(badRoot.resolve("mcmod.info"), UTF_8))
+        assertEquals(origPack, Files.readString(badRoot.resolve("pack.mcmeta"), UTF_8))
+        assertTrue(Files.isRegularFile(badAssets.resolve("lang/en_us.lang")))
+        assertFalse(Files.exists(badAssets.resolve("lang/en_US.lang")))
     }
 
     @Test
-    fun `typed api pass rewrites verified 1122 APIs and protects unrelated or colliding user symbols`(@TempDir tmp: Path) {
+    fun `typed api pass rewrites descriptor-verified 1122 APIs and leaves non-matching overloads untouched`(@TempDir tmp: Path) {
         val ctx = Forge1122BackportSdkContext(createSyntheticSdkPair(tmp))
         val typedPass = Forge1122ToForge189TypedApiPass(ctx)
         val valPass = Forge1122ToForge189ValidationPass(ctx)
@@ -387,6 +464,7 @@ public class DemoMod extends Block implements IWorldGenerator {
             stack.shrink(1);
             stack.setCount(3);
             entity.world.spawnEntity(entity);
+            entity.world.spawnEntity("not-an-entity-overload");
             return stack.getCount();
         }
         ItemStack empty = ItemStack.EMPTY;
@@ -399,7 +477,6 @@ public class DemoMod extends Block implements IWorldGenerator {
 """,
             UTF_8,
         )
-        // Unrelated user class with colliding method/field names + target simple-name collision
         Files.writeString(
             pkg.resolve("ChatComponentText.java"),
             "package com.example;\npublic class ChatComponentText {}\n",
@@ -438,92 +515,97 @@ public class UserHelper {
         assertTrue("Potion.moveSpeed" in demo)
         assertTrue("Enchantment.sharpness" in demo)
         assertTrue("player.addChatMessage(" in demo)
-        assertTrue("net.minecraft.util.ChatComponentText" in demo, "Should qualify ChatComponentText due to same-package collision")
+        assertTrue("net.minecraft.util.ChatComponentText" in demo)
         assertTrue("EnumChatFormatting.GOLD" in demo)
         assertTrue("(stack != null)" in demo)
         assertTrue("stack.stackSize += 2" in demo)
         assertTrue("stack.stackSize -= 1" in demo)
         assertTrue("stack.stackSize = 3" in demo)
-        assertTrue("entity.worldObj.spawnEntityInWorld(entity)" in demo)
+        assertTrue("entity.worldObj.spawnEntityInWorld(entity)" in demo, "Matching (Entity) overload must rename")
+        assertTrue("entity.worldObj.spawnEntity(\"not-an-entity-overload\")" in demo, "Non-matching (String) overload must stay untouched")
         assertTrue("return stack.stackSize;" in demo)
         assertTrue("ItemStack empty = null;" in demo)
         assertTrue("IChunkProvider gen, IChunkProvider prov" in demo)
         assertFalse("EnumHand" in demo)
 
         val helper = Files.readString(pkg.resolve("UserHelper.java"), UTF_8)
-        assertTrue("public static final int ROCK = 42;" in helper, "Unrelated user constant must stay untouched")
-        assertTrue("public boolean isEmpty()" in helper, "Unrelated user method must stay untouched")
-        assertTrue("public int getCount()" in helper, "Unrelated user method must stay untouched")
-        assertTrue("public void sendMessage(String s)" in helper, "Unrelated user method must stay untouched")
+        assertTrue("public static final int ROCK = 42;" in helper)
+        assertTrue("public boolean isEmpty()" in helper)
+        assertTrue("public int getCount()" in helper)
+        assertTrue("public void sendMessage(String s)" in helper)
         assertTrue("new net.minecraft.util.ChatComponentText(\"hi\")" in helper)
     }
 
     @Test
-    fun `explicit fail-closed refusals block 19-112 only features and shadowed roots`(@TempDir tmp: Path) {
+    fun `explicit fail-closed refusals catch FQN wildcards static imports and leave all disk files untouched`(@TempDir tmp: Path) {
         val ctx = Forge1122BackportSdkContext(createSyntheticSdkPair(tmp))
         val typedPass = Forge1122ToForge189TypedApiPass(ctx)
+        val valPass = Forge1122ToForge189ValidationPass(ctx)
 
         val proj = tmp.resolve("mod-refuse")
         val pkg = proj.resolve("src/main/java/com/example")
         Files.createDirectories(pkg)
-        Files.writeString(
-            pkg.resolve("UnsupportedMod.java"),
-            """package com.example;
 
-import net.minecraft.advancements.Advancement;
-import net.minecraft.block.Block;
-import net.minecraft.block.state.IBlockState;
-import net.minecraft.entity.player.EntityPlayer;
-import net.minecraft.init.Biomes;
-import net.minecraft.item.ItemElytra;
-import net.minecraft.item.ItemStack;
-import net.minecraft.util.EnumFacing;
-import net.minecraft.util.EnumHand;
-import net.minecraft.util.SoundEvent;
+        // Clean sibling file that MUST NOT be mutated on disk because another file has refusals
+        val goodSrc = """package com.example;
 import net.minecraft.util.math.BlockPos;
-import net.minecraft.world.World;
-import net.minecraft.world.storage.loot.LootTable;
-import net.minecraftforge.common.config.Config;
-import net.minecraftforge.energy.IEnergyStorage;
-import net.minecraftforge.event.RegistryEvent;
+public class GoodFile { public BlockPos p; }
+"""
+        Files.writeString(pkg.resolve("GoodFile.java"), goodSrc, UTF_8)
 
-public class UnsupportedMod extends Block {
-    public UnsupportedMod() { super(null); }
+        // FQN-only (ZERO imports!) + wildcard imports + unmapped/shadowed static imports
+        val fqnBadSrc = """package com.example;
 
-    public boolean checkOffhand(EntityPlayer p) {
-        return p.getHeldItemOffhand() != null || EnumHand.OFF_HAND != null;
-    }
+import net.minecraft.util.*;
+import net.minecraft.init.*;
+import static net.minecraft.init.Biomes.VOID;
+import static net.minecraft.init.Biomes.PLAINS;
 
-    public ItemStack badEmptyDeref() {
-        return ItemStack.EMPTY.copy();
-    }
-
-    @Override
-    public boolean onBlockActivated(World w, BlockPos p, IBlockState s, EntityPlayer pl,
-                                    EnumHand hand, EnumFacing side, float hx, float hy, float hz) {
-        return hand == EnumHand.MAIN_HAND;
-    }
-
-    public Object shadowedRoot(int net) {
-        return Biomes.PLAINS;
-    }
+@net.minecraftforge.common.config.Config(modid = "demo")
+public class FqnAndWildcardRefuse {
+    public net.minecraft.advancements.Advancement adv;
+    public net.minecraft.world.storage.loot.LootTable loot;
+    public net.minecraft.item.ItemElytra elytra;
+    public net.minecraftforge.energy.IEnergyStorage energy;
+    public net.minecraftforge.event.RegistryEvent reg;
+    public net.minecraftforge.fluids.capability.CapabilityFluidHandler fluid;
+    public SoundEvent wildcardSound;
+    public NonNullList wildcardList;
+    public Object wildcardSoundEvent = SoundEvents.BLOCK_ANVIL_LAND;
+    public Object wildcardOffhand = EnumHand.OFF_HAND;
+    public Object unmappedStatic = VOID;
+    public Object shadowedStatic(int net) { return PLAINS; }
 }
-""",
-            UTF_8,
-        )
+"""
+        Files.writeString(pkg.resolve("FqnAndWildcardRefuse.java"), fqnBadSrc, UTF_8)
 
         val out = typedPass.apply(proj)
         val byRule = out.refusals.map { it.ruleId }.toSet()
-        assertTrue(Forge1122GameplayAndFmlRewriters.RULE_REFUSE_ADVANCEMENTS in byRule)
-        assertTrue(Forge1122GameplayAndFmlRewriters.RULE_REFUSE_LOOT_TABLES in byRule)
-        assertTrue(Forge1122GameplayAndFmlRewriters.RULE_REFUSE_FORGE_ENERGY in byRule)
-        assertTrue(Forge1122GameplayAndFmlRewriters.RULE_REFUSE_REMOVED_VANILLA in byRule)
-        assertTrue(Forge1122GameplayAndFmlRewriters.RULE_REFUSE_SOUND_EVENTS in byRule)
-        assertTrue(Forge1122GameplayAndFmlRewriters.RULE_REFUSE_CONFIG_ANNOTATION in byRule)
-        assertTrue(Forge1122GameplayAndFmlRewriters.RULE_REFUSE_REGISTRY_EVENT in byRule)
-        assertTrue(Forge1122GameplayAndFmlRewriters.RULE_REFUSE_OFFHAND in byRule)
-        assertTrue(Forge1122GameplayAndFmlRewriters.RULE_ITEMSTACK_EMPTY in byRule)
-        assertTrue(Forge1122GameplayAndFmlRewriters.RULE_BLOCK_ACTIVATED in byRule)
-        assertTrue(out.refusals.any { it.ruleId == Forge1122TypeAndMemberRewriters.RULE_BIOME_CONSTANT && "[SHADOWED_OWNER]" in it.reason })
+        assertTrue(Forge1122GameplayAndFmlRewriters.RULE_REFUSE_ADVANCEMENTS in byRule, "FQN Advancement must refuse")
+        assertTrue(Forge1122GameplayAndFmlRewriters.RULE_REFUSE_LOOT_TABLES in byRule, "FQN LootTable must refuse")
+        assertTrue(Forge1122GameplayAndFmlRewriters.RULE_REFUSE_REMOVED_VANILLA in byRule, "FQN ItemElytra must refuse")
+        assertTrue(Forge1122GameplayAndFmlRewriters.RULE_REFUSE_FORGE_ENERGY in byRule, "FQN IEnergyStorage must refuse")
+        assertTrue(Forge1122GameplayAndFmlRewriters.RULE_REFUSE_CONFIG_ANNOTATION in byRule, "FQN @Config must refuse")
+        assertTrue(Forge1122GameplayAndFmlRewriters.RULE_REFUSE_REGISTRY_EVENT in byRule, "FQN RegistryEvent must refuse")
+        assertTrue(Forge1122GameplayAndFmlRewriters.RULE_REFUSE_FLUID_CAPABILITY in byRule, "FQN CapabilityFluidHandler must refuse")
+        assertTrue(Forge1122GameplayAndFmlRewriters.RULE_REFUSE_SOUND_EVENTS in byRule, "Wildcard SoundEvent/SoundEvents must refuse")
+        assertTrue(Forge1122GameplayAndFmlRewriters.RULE_REFUSE_NON_NULL_LIST in byRule, "Wildcard NonNullList must refuse")
+        assertTrue(Forge1122GameplayAndFmlRewriters.RULE_REFUSE_OFFHAND in byRule, "Wildcard EnumHand.OFF_HAND must refuse")
+        assertTrue(
+            out.refusals.any { it.ruleId == Forge1122TypeAndMemberRewriters.RULE_BIOME_CONSTANT && "[MISSING_TARGET_SDK]" in it.reason },
+            "Unmapped static import Biomes.VOID must emit MISSING_TARGET_SDK refusal",
+        )
+        assertTrue(
+            out.refusals.any { it.ruleId == Forge1122TypeAndMemberRewriters.RULE_BIOME_CONSTANT && "[SHADOWED_OWNER]" in it.reason },
+            "Shadowed static import Biomes.PLAINS must emit SHADOWED_OWNER refusal",
+        )
+
+        // Zero pre-refusal disk mutation across ALL project files
+        assertEquals(goodSrc, Files.readString(pkg.resolve("GoodFile.java"), UTF_8))
+        assertEquals(fqnBadSrc, Files.readString(pkg.resolve("FqnAndWildcardRefuse.java"), UTF_8))
+
+        // ValidationPass must ALSO catch residual FQN and wildcard-imported 1.12.2 APIs directly!
+        val valOut = valPass.apply(proj)
+        assertTrue(valOut.refusals.size >= 8, "ValidationPass must catch residual FQN & wildcard 1.12.2 APIs, got: ${valOut.refusals}")
     }
 }

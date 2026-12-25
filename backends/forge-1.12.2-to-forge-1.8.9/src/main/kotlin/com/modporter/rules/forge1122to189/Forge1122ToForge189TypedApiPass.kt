@@ -14,8 +14,8 @@ import java.nio.file.Path
 
 /**
  * Orchestrates SDK-verified Java AST rewrites for Forge 1.12.2 -> Forge 1.8.9.
- * Requires `--sdk-lock` with named 1.12.2 and 1.8.9 Forge SDKs; emits explicit
- * fail-closed refusals for unsupported 1.9-1.12 features or shadowed targets.
+ * Requires `--sdk-lock` with named 1.12.2 and 1.8.9 Forge SDKs; buffers all edits
+ * and writes to disk ONLY when zero refusals and zero errors occurred.
  */
 internal class Forge1122ToForge189TypedApiPass(
     private val sdkContext: Forge1122BackportSdkContext,
@@ -42,6 +42,7 @@ internal class Forge1122ToForge189TypedApiPass(
         val changes = mutableListOf<Change>()
         val errors = mutableListOf<String>()
         val refusals = mutableListOf<RuleRefusal>()
+        val pendingWrites = linkedMapOf<Path, String>()
 
         val solverSession = sdkContext.createSourceSolverSession(project)
         val parserCfg = ParserConfiguration()
@@ -76,14 +77,21 @@ internal class Forge1122ToForge189TypedApiPass(
                 refusals += gameplayOut.refusals
                 if (gameplayOut.modified) dirty = true
 
-                // 2. Static constants, member renames, and injective class renames
+                // 2. Static constants, full-descriptor member renames, and injective class renames
                 val typeOut = Forge1122TypeAndMemberRewriters.rewrite(relFile, cu, sdkContext, projectIndex)
                 changes += typeOut.changes
                 refusals += typeOut.refusals
                 if (typeOut.modified) dirty = true
 
-                if (apply && dirty) {
-                    Files.writeString(file, cu.toString(), UTF_8)
+                if (dirty) {
+                    pendingWrites[file] = cu.toString()
+                }
+            }
+
+            // Strict atomic discipline: NEVER mutate any Java file on disk if any refusal or error occurred.
+            if (apply && refusals.isEmpty() && errors.isEmpty()) {
+                for ((file, content) in pendingWrites) {
+                    Files.writeString(file, content, UTF_8)
                 }
             }
         } finally {
@@ -92,7 +100,7 @@ internal class Forge1122ToForge189TypedApiPass(
 
         return PassResult(
             name,
-            changes,
+            if (refusals.isEmpty() && errors.isEmpty()) changes else emptyList(),
             errors = errors,
             refusals = refusals,
             registeredRuleIds = registeredRuleIds,

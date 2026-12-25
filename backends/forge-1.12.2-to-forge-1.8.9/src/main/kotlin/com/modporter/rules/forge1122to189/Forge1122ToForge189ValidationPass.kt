@@ -2,6 +2,10 @@ package com.modporter.rules.forge1122to189
 
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
+import com.github.javaparser.ast.expr.AnnotationExpr
+import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.ProjectScopedPass
 import com.modporter.core.pipeline.RuleRefusal
@@ -13,8 +17,9 @@ import java.nio.file.Path
 
 /**
  * Post-migration fail-closed validation pass for Forge 1.12.2 -> Forge 1.8.9.
- * Verifies no residual 1.12.2-only imports survive and that `build.gradle`
- * declares ForgeGradle 2.1, Forge 1.8.9, UTF-8 javac encoding, and `reobfJar`.
+ * Scans BOTH imports AND AST nodes (`ClassOrInterfaceType`, `AnnotationExpr`,
+ * `FieldAccessExpr`, `NameExpr`) so residual FQN or wildcard-imported 1.12.2 APIs
+ * never slip past validation, and checks the rewritten `build.gradle` contract.
  */
 internal class Forge1122ToForge189ValidationPass(
     private val sdkContext: Forge1122BackportSdkContext,
@@ -30,20 +35,25 @@ internal class Forge1122ToForge189ValidationPass(
         const val RULE_RESIDUAL_1122_IMPORT = "forge1122-189.validation.residual-1122-import"
         const val RULE_BUILD_CONTRACT = "forge1122-189.validation.build-contract"
 
-        private val FORBIDDEN_1122_IMPORT_PREFIXES = listOf(
+        private val FORBIDDEN_1122_PREFIXES = listOf(
             "net.minecraft.util.math.",
             "net.minecraft.util.text.",
             "net.minecraft.advancements.",
             "net.minecraft.world.storage.loot.",
             "net.minecraftforge.event.RegistryEvent",
             "net.minecraftforge.client.event.ModelRegistryEvent",
+            "net.minecraftforge.fml.common.Mod.EventBusSubscriber",
             "net.minecraftforge.energy.",
+            "net.minecraftforge.fluids.capability.CapabilityFluidHandler",
+            "net.minecraftforge.fluids.capability.IFluidHandler",
+            "net.minecraftforge.common.config.Config",
         )
 
-        private val FORBIDDEN_1122_EXACT_IMPORTS = setOf(
+        private val FORBIDDEN_1122_EXACT_TYPES = setOf(
             "net.minecraft.util.EnumHand",
             "net.minecraft.util.EnumActionResult",
             "net.minecraft.util.ActionResult",
+            "net.minecraft.util.NonNullList",
             "net.minecraft.util.SoundEvent",
             "net.minecraft.util.SoundCategory",
             "net.minecraft.init.SoundEvents",
@@ -52,8 +62,16 @@ internal class Forge1122ToForge189ValidationPass(
             "net.minecraft.init.Enchantments",
             "net.minecraft.block.SoundType",
             "net.minecraft.world.gen.IChunkGenerator",
-            "net.minecraftforge.common.config.Config",
-        )
+            "net.minecraft.inventory.EntityEquipmentSlot",
+            "net.minecraftforge.fml.common.registry.ForgeRegistries",
+        ) + Forge1122BackportMappings.REMOVED_VANILLA_TYPES
+
+        private fun isForbidden1122Type(name: String, isWildcardPkg: Boolean = false): Boolean {
+            if (name in FORBIDDEN_1122_EXACT_TYPES) return true
+            return FORBIDDEN_1122_PREFIXES.any { pref ->
+                name == pref || name.startsWith(pref) || (isWildcardPkg && "$name." == pref)
+            }
+        }
     }
 
     override fun analyze(projectDir: Path) = run(projectDir, apply = false)
@@ -72,23 +90,77 @@ internal class Forge1122ToForge189ValidationPass(
             val text = Forge1122BackportJavaLayout.readUtf8(file)
             val cu = parser.parse(text).result.orElse(null) ?: continue
             val rel = project.relativize(file)
-            for (imp in cu.imports) {
-                val name = imp.nameAsString
-                val forbidden = name in FORBIDDEN_1122_EXACT_IMPORTS ||
-                    FORBIDDEN_1122_IMPORT_PREFIXES.any { name.startsWith(it) || (imp.isAsterisk && "$name." == it) }
-                if (forbidden) {
+            val seen = hashSetOf<Pair<Int, String>>()
+
+            fun flag(line: Int, symbol: String) {
+                if (seen.add(line to symbol)) {
                     refusals += Forge1122BackportNameResolution.refusal(
                         RULE_RESIDUAL_1122_IMPORT,
                         rel,
-                        imp.begin.map { it.line }.orElse(1),
+                        line,
                         RefusalCategory.MISSING_TARGET_SDK,
-                        "Residual Forge 1.12.2-only import '$name' remained after migration",
+                        "Residual Forge 1.12.2-only API reference '$symbol' remained after migration",
                     )
+                }
+            }
+
+            val wildcardPkgs = cu.imports.filter { !it.isStatic && it.isAsterisk }.map { it.nameAsString }.toSet()
+            val explicitImps = cu.imports.filter { !it.isStatic && !it.isAsterisk }
+                .associate { it.nameAsString.substringAfterLast('.') to it.nameAsString }
+
+            fun checkName(raw: String, line: Int) {
+                if (isForbidden1122Type(raw)) {
+                    flag(line, raw)
+                    return
+                }
+                if ('.' in raw) {
+                    val head = raw.substringBefore('.')
+                    val tail = raw.substringAfter('.')
+                    explicitImps[head]?.let { if (isForbidden1122Type("$it.$tail")) flag(line, "$it.$tail") }
+                    for (pkg in wildcardPkgs) {
+                        if (isForbidden1122Type("$pkg.$raw")) flag(line, "$pkg.$raw")
+                    }
+                } else {
+                    for (pkg in wildcardPkgs) {
+                        if (isForbidden1122Type("$pkg.$raw")) flag(line, "$pkg.$raw")
+                    }
+                }
+            }
+
+            // 1. Imports
+            for (imp in cu.imports) {
+                val line = imp.begin.map { it.line }.orElse(1)
+                val name = imp.nameAsString
+                val checkTarget = if (imp.isStatic && !imp.isAsterisk) name.substringBeforeLast('.', name) else name
+                if (isForbidden1122Type(checkTarget, isWildcardPkg = imp.isAsterisk)) {
+                    flag(line, name)
+                }
+            }
+
+            // 2. AST ClassOrInterfaceType (catches FQN and wildcard-imported residual 1.12.2 types)
+            for (t in cu.findAll(ClassOrInterfaceType::class.java)) {
+                if (t.parentNode.orElse(null) is ClassOrInterfaceType) continue
+                checkName(t.nameWithScope, t.begin.map { it.line }.orElse(1))
+            }
+
+            // 3. AST AnnotationExpr
+            for (a in cu.findAll(AnnotationExpr::class.java)) {
+                checkName(a.nameAsString, a.begin.map { it.line }.orElse(1))
+            }
+
+            // 4. AST FieldAccessExpr (catches FQN and wildcard static references like `SoundEvents.X` or `net.minecraft.init.Biomes.PLAINS`)
+            for (fa in cu.findAll(FieldAccessExpr::class.java)) {
+                val line = fa.begin.map { it.line }.orElse(1)
+                val full = fa.toString()
+                if (full.startsWith("net.minecraft.") || full.startsWith("net.minecraftforge.")) {
+                    checkName(full, line)
+                    checkName(fa.scope.toString(), line)
+                } else if (fa.scope is NameExpr && !Forge1122BackportNameResolution.isLocalParameterOrField(fa, (fa.scope as NameExpr).nameAsString)) {
+                    checkName((fa.scope as NameExpr).nameAsString, line)
                 }
             }
         }
 
-        // Only verify post-rewrite build.gradle contract on apply (analyze does not mutate disk)
         if (apply) {
             val buildFile = project.resolve("build.gradle")
             if (Files.isRegularFile(buildFile)) {

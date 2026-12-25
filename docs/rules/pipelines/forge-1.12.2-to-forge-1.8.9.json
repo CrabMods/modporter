@@ -5,7 +5,8 @@
   ],
   "tables": {
     "class-renames.tsv": "type-pairs",
-    "member-renames.tsv": "mapping"
+    "field-renames.tsv.gz": "mapping",
+    "method-renames.tsv.gz": "mapping"
   },
   "directionSpecific": [
     "Forge1122BackportJavaLayout.kt",

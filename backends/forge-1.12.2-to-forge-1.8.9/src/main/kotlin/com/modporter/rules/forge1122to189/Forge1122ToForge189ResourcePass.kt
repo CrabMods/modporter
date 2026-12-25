@@ -16,7 +16,7 @@ import kotlin.streams.toList
  * Migrates Forge 1.12.2 resources and metadata to Forge 1.8.9 (`pack_format` 2, `mcmod.info`,
  * `en_us.lang` -> `en_US.lang`, Access Transformer class relocation), and explicitly refuses
  * 1.12.2-only data-driven JSON systems (advancements, loot tables, JSON recipes) that 1.8.9
- * does not load automatically.
+ * does not load automatically. Buffers all edits and mutates disk only when `refusals.isEmpty()`.
  */
 internal class Forge1122ToForge189ResourcePass(
     private val sdkContext: Forge1122BackportSdkContext,
@@ -53,6 +53,8 @@ internal class Forge1122ToForge189ResourcePass(
     private fun run(project: Path, apply: Boolean): PassResult {
         val changes = mutableListOf<Change>()
         val refusals = mutableListOf<RuleRefusal>()
+        val pendingWrites = linkedMapOf<Path, String>()
+        val pendingMoves = mutableListOf<Pair<Path, Path>>()
         val roots = Forge1122BackportJavaLayout.resourceRoots(project)
         val classRenames = sdkContext.mappings.classRenames
 
@@ -73,7 +75,7 @@ internal class Forge1122ToForge189ResourcePass(
                         "Update mcmod.info mcversion to 1.8.9",
                         "1.12.2", "1.8.9", Confidence.HIGH, RULE_MCMOD_INFO,
                     )
-                    if (apply) Files.writeString(mcmod, after, UTF_8)
+                    pendingWrites[mcmod] = after
                 }
             }
 
@@ -89,7 +91,7 @@ internal class Forge1122ToForge189ResourcePass(
                         "Update pack.mcmeta pack_format from 3 to 2 for Forge 1.8.9",
                         "3", "2", Confidence.HIGH, RULE_PACK_MCMETA,
                     )
-                    if (apply) Files.writeString(mcmeta, after, UTF_8)
+                    pendingWrites[mcmeta] = after
                 }
             }
 
@@ -138,11 +140,7 @@ internal class Forge1122ToForge189ResourcePass(
                                             "Rename 1.12.2 lowercase lang file to 1.8.9 pack_format 2 region casing ($targetName)",
                                             fileName, targetName, Confidence.HIGH, RULE_LANG_CASE,
                                         )
-                                        if (apply) {
-                                            val tmp = Files.createTempFile(file.parent, "modporter-lang-", ".tmp")
-                                            Files.move(file, tmp, StandardCopyOption.REPLACE_EXISTING)
-                                            Files.move(tmp, targetFile, StandardCopyOption.REPLACE_EXISTING)
-                                        }
+                                        pendingMoves += file to targetFile
                                     }
                                 }
                             }
@@ -171,12 +169,29 @@ internal class Forge1122ToForge189ResourcePass(
                             "Relocate 1.12.2 class names in Access Transformer to 1.8.9",
                             "1.12.2 AT classes", "1.8.9 AT classes", Confidence.HIGH, RULE_AT_RELOCATE,
                         )
-                        if (apply) Files.writeString(atFile, after, UTF_8)
+                        pendingWrites[atFile] = after
                     }
                 }
             }
         }
 
-        return PassResult(name, changes, refusals = refusals, registeredRuleIds = registeredRuleIds)
+        // Strict atomic discipline: NEVER mutate or move files when any refusal was recorded.
+        if (apply && refusals.isEmpty()) {
+            for ((path, content) in pendingWrites) {
+                Files.writeString(path, content, UTF_8)
+            }
+            for ((src, dst) in pendingMoves) {
+                val tmp = Files.createTempFile(src.parent, "modporter-lang-", ".tmp")
+                Files.move(src, tmp, StandardCopyOption.REPLACE_EXISTING)
+                Files.move(tmp, dst, StandardCopyOption.REPLACE_EXISTING)
+            }
+        }
+
+        return PassResult(
+            name,
+            if (refusals.isEmpty()) changes else emptyList(),
+            refusals = refusals,
+            registeredRuleIds = registeredRuleIds,
+        )
     }
 }

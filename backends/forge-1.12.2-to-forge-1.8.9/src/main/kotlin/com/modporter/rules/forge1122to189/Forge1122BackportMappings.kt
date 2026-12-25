@@ -3,24 +3,36 @@ package com.modporter.rules.forge1122to189
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.nio.charset.StandardCharsets.UTF_8
+import java.util.zip.GZIPInputStream
 
 /**
  * Declarative, SDK-verified mapping tables for Forge 1.12.2 -> Forge 1.8.9.
- * Loads strictly injective class renames and descriptor-qualified member renames
- * from bundled resources. Zero hardcoded mod names or unverified fallbacks.
+ * Loads strictly injective class renames and full-JVM-descriptor-qualified field
+ * and method renames from bundled resources (zero anonymous `$1`/`$2` entries,
+ * zero hardcoded mod names, zero unverified fallbacks).
  */
 internal class Forge1122BackportMappings private constructor(
     val classRenames: Map<String, String>,
-    val fieldRenames: Map<Pair<String, String>, String>,
+    val fieldRenames: Map<Pair<String, String>, FieldRenameEntry>,
     val methodRenames: Map<Triple<String, String, Int>, List<MethodRenameEntry>>,
 ) {
+    data class FieldRenameEntry(
+        val owner1122: String,
+        val fromName: String,
+        val toName: String,
+        val descriptor1122: String,
+    )
+
     data class MethodRenameEntry(
         val owner1122: String,
         val fromName: String,
-        val descriptor1122: String,
-        val toName: String,
         val arity: Int,
-    )
+        val toName: String,
+        val descriptor1122: String,
+        val descriptor189: String,
+    ) {
+        val paramTypes1122: List<String> by lazy { parseMethodParamTypes(descriptor1122) }
+    }
 
     val classRenamesBySourceFqn: Map<String, String> =
         classRenames.entries.associate { (k, v) -> k.replace('$', '.') to v }
@@ -30,9 +42,48 @@ internal class Forge1122BackportMappings private constructor(
 
     companion object {
         private const val CLASS_RENAMES_RESOURCE = "routes/forge1122to189/class-renames.tsv"
-        private const val MEMBER_RENAMES_RESOURCE = "routes/forge1122to189/member-renames.tsv"
+        private const val FIELD_RENAMES_RESOURCE = "routes/forge1122to189/field-renames.tsv.gz"
+        private const val METHOD_RENAMES_RESOURCE = "routes/forge1122to189/method-renames.tsv.gz"
+        private val ANONYMOUS_CLASS_RE = Regex("""\$\d+(?:$|\$)""")
+        private val FULL_METHOD_DESC_RE = Regex("""^\([^)]*\)(?:V|\[*(?:[BCDFIJSZ]|L[^;]+;))$""")
+        private val FIELD_DESC_RE = Regex("""^\[*(?:[BCDFIJSZ]|L[^;]+;)$""")
 
         val INSTANCE: Forge1122BackportMappings by lazy { load() }
+
+        /** Parse JVM parameter descriptors into Java type names (e.g. `int`, `java.lang.String`, `int[]`). */
+        fun parseMethodParamTypes(descriptor: String): List<String> {
+            val end = descriptor.indexOf(')')
+            require(descriptor.startsWith("(") && end > 0) { "Invalid JVM method descriptor: $descriptor" }
+            val result = mutableListOf<String>()
+            var i = 1
+            while (i < end) {
+                var dims = 0
+                while (i < end && descriptor[i] == '[') {
+                    dims++
+                    i++
+                }
+                val base = when (descriptor[i++]) {
+                    'B' -> "byte"
+                    'C' -> "char"
+                    'D' -> "double"
+                    'F' -> "float"
+                    'I' -> "int"
+                    'J' -> "long"
+                    'S' -> "short"
+                    'Z' -> "boolean"
+                    'L' -> {
+                        val semi = descriptor.indexOf(';', i)
+                        require(semi in i until end) { "Malformed object type in descriptor: $descriptor" }
+                        val internal = descriptor.substring(i, semi)
+                        i = semi + 1
+                        internal.replace('/', '.')
+                    }
+                    else -> error("Unknown JVM descriptor char in $descriptor")
+                }
+                result += base + "[]".repeat(dims)
+            }
+            return result
+        }
 
         /** Verified 1.12.2 `net.minecraft.init.Biomes.<CONST>` -> 1.8.9 `net.minecraft.world.biome.BiomeGenBase.<field>`. */
         val BIOME_CONSTANTS: Map<String, String> = mapOf(
@@ -200,6 +251,24 @@ internal class Forge1122BackportMappings private constructor(
             "net.minecraftforge.energy." to "forge1122-189.refusal.forge-energy",
         )
 
+        /** Absent 1.9-1.12 types mapped to their exact refusal rule IDs (checked across imports, FQNs, and wildcards). */
+        val ABSENT_API_TYPES: Map<String, String> = mapOf(
+            "net.minecraft.util.SoundEvent" to "forge1122-189.refusal.sound-events",
+            "net.minecraft.util.SoundCategory" to "forge1122-189.refusal.sound-events",
+            "net.minecraft.init.SoundEvents" to "forge1122-189.refusal.sound-events",
+            "net.minecraftforge.common.config.Config" to "forge1122-189.refusal.config-annotation",
+            "net.minecraftforge.event.RegistryEvent" to "forge1122-189.refusal.registry-event",
+            "net.minecraftforge.client.event.ModelRegistryEvent" to "forge1122-189.refusal.registry-event",
+            "net.minecraftforge.fml.common.Mod.EventBusSubscriber" to "forge1122-189.refusal.registry-event",
+            "net.minecraftforge.fml.common.registry.ForgeRegistries" to "forge1122-189.refusal.registry-event",
+            "net.minecraftforge.fluids.capability.CapabilityFluidHandler" to "forge1122-189.refusal.fluid-capability",
+            "net.minecraftforge.fluids.capability.IFluidHandler" to "forge1122-189.refusal.fluid-capability",
+            "net.minecraft.util.NonNullList" to "forge1122-189.refusal.non-null-list",
+            "net.minecraft.util.ActionResult" to "forge1122-189.refusal.action-result",
+            "net.minecraft.util.EnumActionResult" to "forge1122-189.refusal.action-result",
+            "net.minecraft.inventory.EntityEquipmentSlot" to "forge1122-189.refusal.offhand",
+        ) + REMOVED_VANILLA_TYPES.associateWith { "forge1122-189.refusal.removed-vanilla-api" }
+
         private fun load(): Forge1122BackportMappings {
             val loader = Forge1122BackportMappings::class.java.classLoader
             val classRenames = linkedMapOf<String, String>()
@@ -215,6 +284,9 @@ internal class Forge1122BackportMappings private constructor(
                         "Invalid class-renames.tsv row at line ${idx + 1}: $raw"
                     }
                     val (src, tgt) = parts
+                    require(!ANONYMOUS_CLASS_RE.containsMatchIn(src) && !ANONYMOUS_CLASS_RE.containsMatchIn(tgt)) {
+                        "Anonymous class forbidden in class-renames.tsv:${idx + 1}: $raw"
+                    }
                     require(src !in classRenames) {
                         "Non-injective duplicate source in class-renames.tsv: $src"
                     }
@@ -225,34 +297,55 @@ internal class Forge1122BackportMappings private constructor(
                 }
             }
 
-            val fieldRenames = linkedMapOf<Pair<String, String>, String>()
-            val methodRenames = linkedMapOf<Triple<String, String, Int>, MutableList<MethodRenameEntry>>()
-            val memberStream = loader.getResourceAsStream(MEMBER_RENAMES_RESOURCE)
-                ?: error("Missing required resource: $MEMBER_RENAMES_RESOURCE")
-            BufferedReader(InputStreamReader(memberStream, UTF_8)).useLines { lines ->
+            val fieldRenames = linkedMapOf<Pair<String, String>, FieldRenameEntry>()
+            val fieldStream = loader.getResourceAsStream(FIELD_RENAMES_RESOURCE)
+                ?: error("Missing required resource: $FIELD_RENAMES_RESOURCE")
+            BufferedReader(InputStreamReader(GZIPInputStream(fieldStream), UTF_8)).useLines { lines ->
                 for ((idx, raw) in lines.withIndex()) {
                     val line = raw.trim()
                     if (line.isEmpty() || line.startsWith("#")) continue
                     val parts = line.split('\t')
-                    when (parts[0]) {
-                        "F" -> {
-                            require(parts.size == 4) { "Invalid field row in member-renames.tsv:${idx + 1}" }
-                            val key = parts[1] to parts[2]
-                            require(key !in fieldRenames) { "Duplicate field rename $key in member-renames.tsv" }
-                            fieldRenames[key] = parts[3]
-                        }
-                        "M" -> {
-                            require(parts.size == 5) { "Invalid method row in member-renames.tsv:${idx + 1}" }
-                            val owner = parts[1]
-                            val from = parts[2]
-                            val desc = parts[3]
-                            val to = parts[4]
-                            val arity = Forge1122BackportSdkIndex.descriptorArity(desc)
-                            val entry = MethodRenameEntry(owner, from, desc, to, arity)
-                            methodRenames.getOrPut(Triple(owner, from, arity)) { mutableListOf() }.add(entry)
-                        }
-                        else -> error("Unknown kind '${parts[0]}' in member-renames.tsv:${idx + 1}")
+                    require(parts.size == 4) { "Invalid field row in field-renames.tsv.gz:${idx + 1}: $raw" }
+                    val (owner, fromName, toName, desc) = parts
+                    require(!ANONYMOUS_CLASS_RE.containsMatchIn(owner)) {
+                        "Anonymous class forbidden in field-renames.tsv.gz:${idx + 1}: $owner"
                     }
+                    require(FIELD_DESC_RE.matches(desc)) {
+                        "Invalid JVM field descriptor in field-renames.tsv.gz:${idx + 1}: $desc"
+                    }
+                    val key = owner to fromName
+                    require(key !in fieldRenames) { "Duplicate field rename $key in field-renames.tsv.gz" }
+                    fieldRenames[key] = FieldRenameEntry(owner, fromName, toName, desc)
+                }
+            }
+
+            val methodRenames = linkedMapOf<Triple<String, String, Int>, MutableList<MethodRenameEntry>>()
+            val methodStream = loader.getResourceAsStream(METHOD_RENAMES_RESOURCE)
+                ?: error("Missing required resource: $METHOD_RENAMES_RESOURCE")
+            BufferedReader(InputStreamReader(GZIPInputStream(methodStream), UTF_8)).useLines { lines ->
+                for ((idx, raw) in lines.withIndex()) {
+                    val line = raw.trim()
+                    if (line.isEmpty() || line.startsWith("#")) continue
+                    val parts = line.split('\t')
+                    require(parts.size == 6) { "Invalid method row in method-renames.tsv.gz:${idx + 1}: $raw" }
+                    val owner = parts[0]
+                    val fromName = parts[1]
+                    val arityStr = parts[2]
+                    val toName = parts[3]
+                    val desc1122 = parts[4]
+                    val desc189 = parts[5]
+                    require(!ANONYMOUS_CLASS_RE.containsMatchIn(owner)) {
+                        "Anonymous class forbidden in method-renames.tsv.gz:${idx + 1}: $owner"
+                    }
+                    require(FULL_METHOD_DESC_RE.matches(desc1122) && FULL_METHOD_DESC_RE.matches(desc189)) {
+                        "Method descriptor must include full parameter + return types in method-renames.tsv.gz:${idx + 1}: $desc1122 -> $desc189"
+                    }
+                    val arity = arityStr.toInt()
+                    require(arity == Forge1122BackportSdkIndex.descriptorArity(desc1122)) {
+                        "Arity mismatch in method-renames.tsv.gz:${idx + 1}: $arity vs $desc1122"
+                    }
+                    val entry = MethodRenameEntry(owner, fromName, arity, toName, desc1122, desc189)
+                    methodRenames.getOrPut(Triple(owner, fromName, arity)) { mutableListOf() }.add(entry)
                 }
             }
             return Forge1122BackportMappings(classRenames, fieldRenames, methodRenames)

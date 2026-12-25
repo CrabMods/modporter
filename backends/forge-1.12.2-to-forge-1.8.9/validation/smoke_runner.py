@@ -395,6 +395,16 @@ def _prepare_1122_sdk(sdk_work: Path, raw_cache: Path, repo_root: Path, java8: P
     gradle_home = sdk_work / "gradle-home-1.12.2"
     (project / "src/main/java").mkdir(parents=True, exist_ok=True)
     gradle_home.mkdir(parents=True, exist_ok=True)
+    # Propagate caller init.d/*.gradle (e.g. standalone_release_gate.py --maven-init-script / --public-central-mirror)
+    caller_gradle_home = base_env.get("GRADLE_USER_HOME", "").strip()
+    if caller_gradle_home:
+        caller_init_d = Path(caller_gradle_home) / "init.d"
+        if caller_init_d.is_dir():
+            dest_init_d = gradle_home / "init.d"
+            dest_init_d.mkdir(parents=True, exist_ok=True)
+            for script in sorted(caller_init_d.glob("*.gradle")):
+                if script.is_file():
+                    shutil.copyfile(script, dest_init_d / script.name)
     (project / "src/main/java/SdkProbe.java").write_text(
         "public class SdkProbe { net.minecraft.util.math.BlockPos p; }\n", encoding="utf-8"
     )
@@ -565,8 +575,17 @@ def main() -> None:
     jar = args.jar.resolve(strict=True)
     producer_sha = _sha256(jar)
 
-    java8 = _resolve_java(args.java_8, "MODPORTER_JAVA_8_HOME", "JAVA_HOME_8_X64", required_major="1.8")
-    java17 = _resolve_java(args.java_17, "MODPORTER_JAVA_17_HOME", "MODPORTER_JAVA_21_HOME", "JAVA_HOME")
+    java8 = _resolve_java(
+        args.java_8, "MODPORTER_GATE_JAVA_8_HOME", "MODPORTER_JAVA_8_HOME", "JAVA_HOME_8_X64", required_major="1.8"
+    )
+    java17 = _resolve_java(
+        args.java_17,
+        "MODPORTER_GATE_JAVA_17_HOME",
+        "MODPORTER_GATE_JAVA_21_HOME",
+        "MODPORTER_JAVA_17_HOME",
+        "MODPORTER_JAVA_21_HOME",
+        "JAVA_HOME",
+    )
     raw_cache = (args.cache or Path(os.environ.get("MODPORTER_LEGACY_CACHE", str(work / "raw-cache")))).resolve()
 
     if args.sdk_lock is not None:
@@ -591,6 +610,8 @@ def main() -> None:
     cli_env = _append_java_tool_options(
         dict(os.environ, JAVA_HOME=str(java17.parent.parent)),
         f"-Duser.home={work}",
+        "-Duser.language=en",
+        "-Duser.country=US",
     )
     _invoke(
         [java17, "-Dfile.encoding=UTF-8", "-jar", jar, "port", "--offline", "--experimental",
