@@ -3795,10 +3795,18 @@ internal fun StructuralRefactorPass.removeDeadLazyOptionalFields(source: String)
     return result
 }
 
+internal fun StructuralRefactorPass.normalizeBlockEntityCapabilityToken(token: String): String =
+    when (token) {
+        "Capabilities.ITEM_HANDLER" -> "Capabilities.ItemHandler.BLOCK"
+        "Capabilities.FLUID_HANDLER" -> "Capabilities.FluidHandler.BLOCK"
+        "Capabilities.ENERGY" -> "Capabilities.EnergyStorage.BLOCK"
+        else -> token
+    }
+
 internal fun StructuralRefactorPass.legacyBlockEntityCapabilityTokens(methodText: String): List<String> =
     Regex("""Capabilities\.[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)?""")
         .findAll(methodText)
-        .map { it.value }
+        .map { normalizeBlockEntityCapabilityToken(it.value) }
         .distinct()
         .toList()
 
@@ -3826,9 +3834,17 @@ internal fun StructuralRefactorPass.extractBlockEntityLegacyCapabilityProviders(
     val removedGuard = Regex("""!\s*(?:this\.)?isRemoved\s*\(\s*\)""").containsMatchIn(executableMethodText) ||
         Regex("""!\s*(?:this\.)?remove\b""").containsMatchIn(executableMethodText)
     val sideParameter = getCapabilityDirectionParameterName(executableMethodText)
-    return listOf("Capabilities.ItemHandler.BLOCK", "Capabilities.FluidHandler.BLOCK")
-        .mapNotNull { capability ->
-            val block = findIfBlockContainingToken(executableMethodText, capability) ?: return@mapNotNull null
+    val supportedCapabilities = listOf(
+        "Capabilities.ItemHandler.BLOCK" to listOf("Capabilities.ItemHandler.BLOCK", "Capabilities.ITEM_HANDLER"),
+        "Capabilities.FluidHandler.BLOCK" to listOf("Capabilities.FluidHandler.BLOCK", "Capabilities.FLUID_HANDLER"),
+        "Capabilities.EnergyStorage.BLOCK" to listOf("Capabilities.EnergyStorage.BLOCK", "Capabilities.ENERGY")
+    )
+    return supportedCapabilities
+        .mapNotNull { (canonicalCapability, tokenAliases) ->
+            val matched = tokenAliases.firstNotNullOfOrNull { alias ->
+                findIfBlockContainingToken(executableMethodText, alias)?.let { alias to it }
+            } ?: return@mapNotNull null
+            val (matchedToken, block) = matched
             val provider = extractBlockEntityCapabilityProviderExpression(
                 branchBody = block.body,
                 source = source,
@@ -3836,7 +3852,7 @@ internal fun StructuralRefactorPass.extractBlockEntityLegacyCapabilityProviders(
             ) ?: return@mapNotNull null
             val providerGuard = blockEntityCapabilityProviderGuard(
                 condition = block.condition,
-                capabilityExpression = capability,
+                capabilityExpression = matchedToken,
                 sideParameter = sideParameter
             )
             val guards = (if (removedGuard) listOf("!blockEntity.isRemoved()") else emptyList()) + providerGuard
@@ -3845,7 +3861,7 @@ internal fun StructuralRefactorPass.extractBlockEntityLegacyCapabilityProviders(
             } else {
                 provider.expression
             }
-            BlockEntityCapabilityProviderSpec(capability, guardedProvider, provider.consumedLazyOptionalFields)
+            BlockEntityCapabilityProviderSpec(canonicalCapability, guardedProvider, provider.consumedLazyOptionalFields)
         }
 }
 

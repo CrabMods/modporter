@@ -1919,9 +1919,10 @@ $fieldLines
         val codecField = lootConditionalFunctionCodecFieldSource(source, className) ?: return source
 
         var result = insertStaticFieldAfterTypeOpen(source, className, codecField)
-        val constructorPattern = Regex("""(protected|public|private)\s+${Regex.escape(className)}\s*\(\s*LootItemCondition\[\]\s+([A-Za-z_$][\w$]*)""")
+        val constructorPattern = Regex("""(?:(protected|public|private)\s+)?${Regex.escape(className)}\s*\(\s*LootItemCondition\[\]\s+([A-Za-z_$][\w$]*)""")
         result = replaceExecutableRegex(result, constructorPattern) { match ->
-            "${match.groupValues[1]} $className(java.util.List<LootItemCondition> ${match.groupValues[2]}"
+            val vis = match.groupValues[1].takeIf { it.isNotEmpty() }?.let { "$it " } ?: ""
+            "${vis}$className(java.util.List<LootItemCondition> ${match.groupValues[2]}"
         }
         val typePattern = Regex("""public\s+LootItemFunctionType\s+getType\s*\(\s*\)""")
         result = replaceExecutableRegex(result, typePattern) { "public LootItemFunctionType<$className> getType()" }
@@ -1944,6 +1945,7 @@ $fieldLines
         }
 
         inferEntityTypeAndIntLootFunctionCodecField(serializerCode, className)?.let { return it }
+        inferEquipmentSlotLootFunctionCodecField(serializerCode, className)?.let { return it }
 
         if (!serializerCode.contains("GsonHelper.getAsItem") ||
             !serializerCode.contains("\"default\"") ||
@@ -2011,6 +2013,26 @@ ${codecFields.joinToString(",\n")}
         """.trimIndent()
     }
 
+    private fun inferEquipmentSlotLootFunctionCodecField(serializerCode: String, className: String): String? {
+        val deserializeReturn = Regex(
+            """return\s+new\s+${Regex.escape(className)}\s*\(([\s\S]*?)\)\s*;"""
+        ).find(serializerCode) ?: return null
+        val constructorArgs = splitTopLevelArguments(deserializeReturn.groupValues[1])
+        if (constructorArgs.size != 2) return null
+        val condParam = Regex("""LootItemCondition\[\]\s+([A-Za-z_$][\w$]*)""")
+            .find(serializerCode)?.groupValues?.get(1) ?: return null
+        if (constructorArgs[0].trim() != condParam) return null
+        val key = Regex("""EquipmentSlot\.byName\s*\(\s*GsonHelper\.getAsString\s*\(\s*[^,]+,\s*"([^"]+)"\s*\)\s*\)""")
+            .find(constructorArgs[1].trim())?.groupValues?.get(1) ?: return null
+        val member = Regex("""\.addProperty\s*\(\s*"${Regex.escape(key)}"\s*,\s*[A-Za-z_$][\w$]*\.([A-Za-z_$][\w$]*)\.getName\s*\(\s*\)\s*\)""")
+            .find(serializerCode)?.groupValues?.get(1) ?: return null
+        return """
+	public static final com.mojang.serialization.MapCodec<$className> CODEC = com.mojang.serialization.codecs.RecordCodecBuilder.mapCodec(instance -> commonFields(instance).and(
+		net.minecraft.world.entity.EquipmentSlot.CODEC.fieldOf("$key").forGetter(o -> o.$member)
+	).apply(instance, $className::new));
+        """.trimIndent()
+    }
+
     private fun migrateLootTypeRegistryCodecConstructors(source: String, codecOwners: Set<String>): String {
         val executableCode = maskJavaCommentsAndLiterals(source)
         if (!executableCode.contains("LootItemConditionType") && !executableCode.contains("LootItemFunctionType")) return source
@@ -2038,7 +2060,7 @@ ${codecFields.joinToString(",\n")}
             result = replaceExecutableRegex(result, functionRegisterPattern) { "DeferredRegister<LootItemFunctionType<?>> FUNCTIONS" }
         }
         val functionHolderPattern = Regex(
-            """DeferredHolder<LootItemFunctionType,\s*LootItemFunctionType>\s+([A-Za-z_$][\w$]*)\s*=\s*([A-Za-z_$][\w$]*)\.register\s*\(\s*"([^"]+)"\s*,\s*\(\)\s*->\s*new\s+LootItemFunctionType<>\s*\(\s*([A-Za-z_$][\w$]*)\.CODEC\s*\)\s*\)"""
+            """DeferredHolder<LootItemFunctionType(?:<\?>)?,\s*LootItemFunctionType>\s+([A-Za-z_$][\w$]*)\s*=\s*([A-Za-z_$][\w$]*)\.register\s*\(\s*"([^"]+)"\s*,\s*\(\)\s*->\s*new\s+LootItemFunctionType<>\s*\(\s*([A-Za-z_$][\w$]*)\.CODEC\s*\)\s*\)"""
         )
         result = replaceCommentMaskedRegex(result, functionHolderPattern) { match ->
             "DeferredHolder<LootItemFunctionType<?>, LootItemFunctionType<${match.groupValues[4]}>> ${match.groupValues[1]} = ${match.groupValues[2]}.register(\"${match.groupValues[3]}\", () -> new LootItemFunctionType<>(${match.groupValues[4]}.CODEC))"
@@ -6182,7 +6204,13 @@ public static final java.util.List<net.minecraft.resources.ResourceKey<Enchantme
      * then class rename rules are appended.
      */
     private fun buildRuleList(): List<TextReplacement> {
-        val explicitRules = mappingDb.getTextReplacements()
+        val explicitRules = mappingDb.getTextReplacements().map { rule ->
+            if (rule.id == "entity-item-pickup-event" && !rule.isRegex && rule.pattern == "EntityItemPickupEvent") {
+                rule.copy(pattern = """(?<![\w$.])EntityItemPickupEvent\b""", isRegex = true)
+            } else {
+                rule
+            }
+        }
         val classRenameRules = mappingDb.getAllClassMappings()
             .filter { (forge, mapping) ->
                 // Skip entries already covered by explicit text rules

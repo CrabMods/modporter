@@ -1466,6 +1466,20 @@ class StructuralRefactorPass : Pass {
             errors.add("DeferredHolder optional-style call migration error: ${e.message}")
         }
 
+        try {
+            changes.addAll(LegacyEntityAndPotionApis.migrate(this, projectDir, dryRun))
+        } catch (e: Exception) {
+            errors.add("Legacy entity/potion API migration error: ${e.message}")
+        }
+
+        try {
+            val wrapperResult = LegacySimplePacketWrapperMigration.migrate(this, projectDir, dryRun)
+            changes.addAll(wrapperResult.changes)
+            errors.addAll(wrapperResult.errors)
+        } catch (e: Exception) {
+            errors.add("Legacy SimpleChannel packet wrapper migration error: ${e.message}")
+        }
+
         return PassResult(name, changes, errors, skipped, notes)
     }
 

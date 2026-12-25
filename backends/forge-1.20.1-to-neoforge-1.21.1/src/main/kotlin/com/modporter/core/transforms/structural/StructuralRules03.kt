@@ -5367,13 +5367,13 @@ internal fun StructuralRefactorPass.migrateRecordCodecBuilderWitnessSource(sourc
 }
 
 private val livingTickHandlerPattern = Regex(
-    """\b((?:(?:public|protected|private|static|final|synchronized)\s+)*void\s+([A-Za-z_$][\w$]*)\s*\(\s*)((?:net\.(?:minecraftforge|neoforged\.neoforge)\.event\.entity\.living\.)?)(?:LivingEvent\.)?LivingTickEvent(\s+([A-Za-z_$][\w$]*)\s*\))"""
+    """\b((?:(?:public|protected|private|static|final|synchronized)\s+)*void\s+([A-Za-z_$][\w$]*)\s*\(\s*(?:final\s+)?)((?:net\.(?:minecraftforge|neoforged\.neoforge)\.event\.entity\.living\.)?)(?:LivingEvent\.)?LivingTickEvent(\s+([A-Za-z_$][\w$]*)\s*\))"""
 )
 
 internal fun StructuralRefactorPass.collectCancellingLivingTickHandlerNames(javaFiles: List<Path>): Set<String> {
     val names = linkedSetOf<String>()
     val preEventPattern = Regex(
-        """\b(?:(?:public|protected|private|static|final|synchronized)\s+)*void\s+([A-Za-z_$][\w$]*)\s*\(\s*(?:net\.neoforged\.neoforge\.event\.tick\.)?EntityTickEvent\.Pre\s+[A-Za-z_$][\w$]*\s*\)"""
+        """\b(?:(?:public|protected|private|static|final|synchronized)\s+)*void\s+([A-Za-z_$][\w$]*)\s*\(\s*(?:final\s+)?(?:net\.neoforged\.neoforge\.event\.tick\.)?EntityTickEvent\.Pre\s+[A-Za-z_$][\w$]*\s*\)"""
     )
     for (file in javaFiles) {
         val source = runCatching { file.readText() }.getOrDefault("")

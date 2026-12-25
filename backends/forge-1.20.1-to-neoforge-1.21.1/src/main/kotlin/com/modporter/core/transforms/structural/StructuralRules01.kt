@@ -1702,8 +1702,8 @@ internal fun StructuralRefactorPass.simpleChannelCreationArgs(source: String, ch
         }
     }
     val builderPatterns = listOf(
-        Regex("""\b(?:SimpleChannel|EventNetworkChannel|var)\s+$escaped\s*=\s*NetworkRegistry\.ChannelBuilder\.named\s*\("""),
-        Regex("""\b$escaped\s*=\s*NetworkRegistry\.ChannelBuilder\.named\s*\(""")
+        Regex("""\b(?:SimpleChannel|EventNetworkChannel|var)\s+$escaped\s*=\s*NetworkRegistry\s*\.\s*ChannelBuilder\s*\.\s*named\s*\("""),
+        Regex("""\b$escaped\s*=\s*NetworkRegistry\s*\.\s*ChannelBuilder\s*\.\s*named\s*\(""")
     )
     for (pattern in builderPatterns) {
         val match = pattern.find(executableCode) ?: continue
@@ -3822,7 +3822,7 @@ internal fun StructuralRefactorPass.cleanupInlineSimpleChannelRegistrations(srcD
             Regex("""\b([A-Za-z_$][\w$]*)\s*=\s*NetworkRegistry\.newSimpleChannel\s*\(""")
                 .findAll(original)
                 .forEach { channelNames.add(it.groupValues[1]) }
-            Regex("""\b([A-Za-z_$][\w$]*)\s*=\s*NetworkRegistry\.ChannelBuilder\.named\s*\(""")
+            Regex("""\b([A-Za-z_$][\w$]*)\s*=\s*NetworkRegistry\s*\.\s*ChannelBuilder\s*\.\s*named\s*\(""")
                 .findAll(original)
                 .forEach { channelNames.add(it.groupValues[1]) }
             if (channelNames.isEmpty()) return@forEach
@@ -3835,6 +3835,7 @@ internal fun StructuralRefactorPass.cleanupInlineSimpleChannelRegistrations(srcD
                 modified = removeJavaStatementsMatching(modified) { statement ->
                     statement.contains("$channelName = NetworkRegistry.newSimpleChannel") ||
                         statement.contains("$channelName = NetworkRegistry.ChannelBuilder") ||
+                        Regex("""\b${Regex.escape(channelName)}\s*=\s*NetworkRegistry\s*\.\s*ChannelBuilder\b""").containsMatchIn(statement) ||
                         statement.contains("$channelName.registerMessage(") ||
                         statement.contains("$channelName.messageBuilder(")
                 }

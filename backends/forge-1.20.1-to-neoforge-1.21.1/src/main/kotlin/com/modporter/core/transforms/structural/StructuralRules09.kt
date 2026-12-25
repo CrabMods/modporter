@@ -4864,12 +4864,37 @@ internal fun StructuralRefactorPass.migrateDeferredHolderGenericsSource(
     }
     listOf(
         "ArmorItem",
+        "ArrowItem",
+        "AxeItem",
+        "BannerPatternItem",
+        "BlockItem",
+        "BoatItem",
         "BowItem",
         "BucketItem",
         "CrossbowItem",
         "DiggerItem",
+        "DoubleHighBlockItem",
+        "DyeItem",
+        "ElytraItem",
+        "EnchantedBookItem",
+        "FishingRodItem",
+        "FlintAndSteelItem",
+        "HangingSignItem",
+        "HoeItem",
+        "ItemNameBlockItem",
+        "LingeringPotionItem",
+        "MinecartItem",
+        "MobBucketItem",
+        "PickaxeItem",
+        "PotionItem",
+        "ShearsItem",
         "ShieldItem",
+        "ShovelItem",
+        "SignItem",
+        "SolidBucketItem",
         "SpawnEggItem",
+        "SplashPotionItem",
+        "StandingAndWallBlockItem",
         "SwordItem",
         "TieredItem",
         "TridentItem"
@@ -4919,6 +4944,40 @@ internal fun StructuralRefactorPass.migrateDeferredHolderGenericsSource(
                 }
             }
         }
+    }
+    // Generalize bounded type-parameter DeferredHolder<T, T> where T extends a known registry base
+    // (or a DeferredRegister<Base> declared in the file), preserving the legacy <V extends Item> path above.
+    if (Regex("""\bextends\s+[A-Za-z_$][\w$.]*\s*[>,&]""").containsMatchIn(maskJavaCommentsAndLiterals(result))) {
+        val knownRegistryBases = setOf(
+            "Item", "Block", "SoundEvent", "MobEffect", "Potion", "Fluid", "FluidType",
+            "CreativeModeTab", "Attribute", "PoiType", "VillagerProfession", "MemoryModuleType",
+            "SensorType", "Schedule", "Activity", "Enchantment"
+        ) + Regex("""\bDeferredRegister\s*<\s*([A-Za-z_$][\w$]*)\s*>""")
+            .findAll(maskJavaCommentsAndLiterals(result))
+            .map { it.groupValues[1] }
+            .toSet()
+        val scopes = JavaTypeParameterScopes(result)
+        replaceExecutable(
+            Regex("""DeferredHolder\s*<\s*([A-Za-z_$][\w$]*)\s*,\s*([A-Za-z_$][\w$]*)\s*>""")
+        ) { match ->
+            val (first, typeParameter) = match.destructured
+            if (first != typeParameter) return@replaceExecutable match.value
+            val bound = scopes.boundOf(typeParameter, match.range.first)?.substringBefore('<')?.trim()
+                ?: return@replaceExecutable match.value
+            val boundSimple = bound.substringAfterLast('.')
+            if (boundSimple in knownRegistryBases) {
+                "DeferredHolder<$bound, $typeParameter>"
+            } else {
+                match.value
+            }
+        }
+    }
+    // DeferredRegister<T>.getEntries() returns Collection<DeferredHolder<T, ? extends T>> in NeoForge 1.21.1.
+    replaceExecutable(
+        Regex("""\bfor\s*\(\s*((?:final\s+)?)DeferredHolder\s*<\s*([^,<>\r\n]+?)\s*,\s*\2\s*>\s+([A-Za-z_$][\w$]*)\s*:\s*([^;\r\n]+?\.getEntries\s*\(\s*\))""")
+    ) { match ->
+        val base = match.groupValues[2].trim()
+        "for (${match.groupValues[1]}DeferredHolder<$base, ? extends $base> ${match.groupValues[3]} : ${match.groupValues[4]}"
     }
     replaceExecutable(Regex("""DeferredHolder<EntityType<\s*([^>]+?)\s*>,\s*EntityType<\s*([^>]+?)\s*>>""")) { match ->
         "DeferredHolder<EntityType<?>, EntityType<${match.groupValues[2].trim()}>>"

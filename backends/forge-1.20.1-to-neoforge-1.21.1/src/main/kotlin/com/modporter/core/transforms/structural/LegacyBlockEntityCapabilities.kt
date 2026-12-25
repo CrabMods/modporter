@@ -263,7 +263,7 @@ internal object LegacyBlockEntityCapabilities {
     fun legacyConstants(source: String): String {
         var result = source
         for ((holder, constant, _) in capabilities) {
-            val neo = """(?:net\.neoforged\.neoforge\.capabilities\.)?Capabilities\.$holder\.BLOCK"""
+            val neo = """(?:net\.neoforged\.neoforge\.capabilities\.)?Capabilities\.(?:$holder\.BLOCK|$constant)"""
             result = replaceCode(result, Regex("""(==|!=)\s*$neo(?![\w$])""")) { "${it.groupValues[1]} LegacyCapabilities.$constant" }
             result = replaceCode(result, Regex("""(?<![\w$.])$neo\s*(==|!=)""")) { "LegacyCapabilities.$constant ${it.groupValues[1]}" }
             result = replaceCode(result, Regex("""\bCapability<[^=;]*>\s+($ID)\s*=\s*$neo\s*;""")) { match ->

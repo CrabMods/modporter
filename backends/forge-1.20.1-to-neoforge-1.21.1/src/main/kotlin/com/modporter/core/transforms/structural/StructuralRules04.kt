@@ -4596,7 +4596,12 @@ internal fun StructuralRefactorPass.sourceCallsJavaMethodWithArgument(source: St
 
 internal fun StructuralRefactorPass.migrateLegacyModelEventSource(source: String): String {
     val executableCode = maskJavaCommentsAndLiterals(source)
-    if (!executableCode.contains("ModelResourceLocation") && !executableCode.contains("ModelEvent.")) return source
+    if (!executableCode.contains("ModelResourceLocation") &&
+        !executableCode.contains("ModelEvent.") &&
+        !executableCode.contains("getModelManager()")
+    ) {
+        return source
+    }
     var result = source
     var needsResourceLocation = false
     val modIdExpression = Regex("""@(?:Mod\.)?EventBusSubscriber\s*\([^)]*\bmodid\s*=\s*([^,\)]+)""")
@@ -4642,19 +4647,45 @@ internal fun StructuralRefactorPass.migrateLegacyModelEventSource(source: String
         }
     }
 
-    if (result.contains("ModelEvent.RegisterAdditional")) {
-        result = rewriteJavaCall(result, "register") { receiver, args ->
-            if (args.size != 1) return@rewriteJavaCall null
-            val arg = args[0].trim()
-            if (!receiver.endsWith("event") && !receiver.endsWith("Event")) return@rewriteJavaCall null
-            modelResourceLocationStandaloneExpression(arg)?.let { standalone ->
-                return@rewriteJavaCall "$receiver.register($standalone)"
+    if (result.contains("RegisterAdditional")) {
+        val registerAdditionalParams = Regex("""\b(?:ModelEvent\.)?RegisterAdditional\s+([A-Za-z_$][\w$]*)\b""")
+            .findAll(maskJavaCommentsAndLiterals(result))
+            .map { it.groupValues[1] }
+            .toSet()
+        if (registerAdditionalParams.isNotEmpty()) {
+            result = rewriteJavaCall(result, "register") { receiver, args ->
+                if (args.size != 1) return@rewriteJavaCall null
+                val arg = args[0].trim()
+                if (receiver !in registerAdditionalParams && !receiver.endsWith("event") && !receiver.endsWith("Event")) {
+                    return@rewriteJavaCall null
+                }
+                modelResourceLocationStandaloneExpression(arg)?.let { standalone ->
+                    return@rewriteJavaCall "$receiver.register($standalone)"
+                }
+                if (arg.startsWith("new ModelResourceLocation(") || arg.startsWith("ModelResourceLocation.")) {
+                    return@rewriteJavaCall null
+                }
+                if (arg.contains(".prefix(") || arg.contains("ResourceLocation.")) {
+                    "$receiver.register(ModelResourceLocation.standalone($arg))"
+                } else {
+                    null
+                }
             }
+        }
+    }
+    if (result.contains("getModelManager()") && result.contains(".getModel(")) {
+        result = rewriteJavaCall(result, "getModel") { receiver, args ->
+            if (args.size != 1 || !receiver.endsWith("getModelManager()")) return@rewriteJavaCall null
+            val arg = args[0].trim()
             if (arg.startsWith("new ModelResourceLocation(") || arg.startsWith("ModelResourceLocation.")) {
                 return@rewriteJavaCall null
             }
-            if (arg.contains(".prefix(") || arg.contains("ResourceLocation.")) {
-                "$receiver.register(ModelResourceLocation.standalone($arg))"
+            if (arg.startsWith("ResourceLocation.fromNamespaceAndPath(") ||
+                arg.startsWith("ResourceLocation.parse(") ||
+                arg.startsWith("ResourceLocation.withDefaultNamespace(") ||
+                arg.startsWith("new ResourceLocation(")
+            ) {
+                "$receiver.getModel(ModelResourceLocation.standalone($arg))"
             } else {
                 null
             }

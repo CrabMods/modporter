@@ -377,4 +377,593 @@ class Forge1201Batch2GenericRulesTest {
         assertTrue(text.contains("VanillaGuiLayers.EFFECTS"), text)
         assertFalse(text.contains("VanillaGuiOverlay"), text)
     }
+
+    @Test
+    fun `BlockEntity energy capability migration supports Capabilities ENERGY and EnergyStorage BLOCK`() {
+        writeJava(
+            "example/EnergyMod.java",
+            """
+            package example;
+            import net.neoforged.bus.api.IEventBus;
+            import net.neoforged.fml.ModContainer;
+            import net.neoforged.fml.common.Mod;
+            @Mod("energymod")
+            public class EnergyMod {
+                public EnergyMod(IEventBus modEventBus, ModContainer container) {
+                    ModBlockEntities.BLOCK_ENTITIES.register(modEventBus);
+                }
+            }
+            """
+        )
+        val tile = writeJava(
+            "example/ChargerBlockEntity.java",
+            """
+            package example;
+            import javax.annotation.Nullable;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.core.Direction;
+            import net.minecraft.world.level.block.entity.BlockEntity;
+            import net.minecraft.world.level.block.state.BlockState;
+            import net.neoforged.neoforge.capabilities.Capabilities;
+            import net.neoforged.neoforge.capabilities.Capability;
+            import net.neoforged.neoforge.common.util.LazyOptional;
+            import net.neoforged.neoforge.energy.EnergyStorage;
+            import net.neoforged.neoforge.energy.IEnergyStorage;
+            public class ChargerBlockEntity extends BlockEntity {
+                private final EnergyStorage energy = new EnergyStorage(10000);
+                private final LazyOptional<IEnergyStorage> energyCap = LazyOptional.of(() -> energy);
+                public ChargerBlockEntity(BlockPos pos, BlockState state) {
+                    super(ModBlockEntities.CHARGER.get(), pos, state);
+                }
+                @Override
+                public <T> LazyOptional<T> getCapability(Capability<T> cap, @Nullable Direction side) {
+                    if (cap == Capabilities.ENERGY) {
+                        return energyCap.cast();
+                    }
+                    return super.getCapability(cap, side);
+                }
+            }
+            """
+        )
+
+        val result = StructuralRefactorPass().apply(directory)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString("\n"))
+        val tileText = tile.readText()
+        assertTrue(tileText.contains("Capabilities.EnergyStorage.BLOCK"), tileText)
+        assertTrue(tileText.contains("registerCapabilities(RegisterCapabilitiesEvent event)"), tileText)
+        assertFalse(tileText.contains("Capabilities.ENERGY"), tileText)
+    }
+
+    @Test
+    fun `LegacyEntityAndPotionApis migrates null-tag finalizeSpawn, BehaviorUtils lockGaze, and Potions holder locals with negative guards`() {
+        val file = writeJava(
+            "example/GuardHelpers.java",
+            """
+            package example;
+            import net.minecraft.core.registries.BuiltInRegistries;
+            import net.minecraft.nbt.CompoundTag;
+            import net.minecraft.world.DifficultyInstance;
+            import net.minecraft.world.entity.LivingEntity;
+            import net.minecraft.world.entity.Mob;
+            import net.minecraft.world.entity.MobSpawnType;
+            import net.minecraft.world.entity.ai.behavior.BehaviorUtils;
+            import net.minecraft.world.item.alchemy.Potion;
+            import net.minecraft.world.item.alchemy.PotionContents;
+            import net.minecraft.world.item.alchemy.Potions;
+            import net.minecraft.world.level.ServerLevelAccessor;
+            public class GuardHelpers {
+                public void spawn(Mob mob, ServerLevelAccessor level, DifficultyInstance diff, CompoundTag tag) {
+                    mob.finalizeSpawn(level, diff, MobSpawnType.STRUCTURE, null, null);
+                    mob.finalizeSpawn(level, diff, MobSpawnType.STRUCTURE, null, tag);
+                }
+                public void walk(LivingEntity a, LivingEntity b) {
+                    BehaviorUtils.lockGazeAndWalkToEachOther(a, b, 0.5F);
+                }
+                public PotionContents heal(boolean low, Potion custom) {
+                    Potion potion = Potions.REGENERATION;
+                    if (low) {
+                        potion = Potions.HEALING;
+                    }
+                    Potion raw = custom;
+                    raw.getEffects();
+                    return new PotionContents(BuiltInRegistries.POTION.wrapAsHolder(potion));
+                }
+            }
+            """
+        )
+
+        val result = StructuralRefactorPass().apply(directory)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString("\n"))
+        val text = file.readText()
+        assertTrue(text.contains("mob.finalizeSpawn(level, diff, MobSpawnType.STRUCTURE, null);"), text)
+        assertTrue(text.contains("mob.finalizeSpawn(level, diff, MobSpawnType.STRUCTURE, null, tag);"), text)
+        assertTrue(text.contains("BehaviorUtils.lockGazeAndWalkToEachOther(a, b, 0.5F, 2);"), text)
+        assertTrue(text.contains("Holder<Potion> potion = Potions.REGENERATION;"), text)
+        assertTrue(text.contains("new PotionContents(potion)"), text)
+        assertTrue(text.contains("Potion raw = custom;"), text)
+        assertTrue(text.contains("import net.minecraft.core.Holder;"), text)
+    }
+
+    @Test
+    fun `ModelEvent RegisterAdditional with arbitrary parameter name and ModelManager getModel wrap standalone ModelResourceLocation`() {
+        val file = writeJava(
+            "example/ClientModels.java",
+            """
+            package example;
+            import net.minecraft.client.Minecraft;
+            import net.minecraft.resources.ResourceLocation;
+            import net.neoforged.neoforge.client.event.ModelEvent;
+            public class ClientModels {
+                public static void onModelRegister(ModelEvent.RegisterAdditional e) {
+                    e.register(ResourceLocation.fromNamespaceAndPath("example", "arrow"));
+                }
+                public static Object lookup() {
+                    return Minecraft.getInstance().getModelManager().getModel(ResourceLocation.fromNamespaceAndPath("example", "arrow"));
+                }
+            }
+            """
+        )
+
+        val result = StructuralRefactorPass().apply(directory)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString("\n"))
+        val text = file.readText()
+        assertTrue(text.contains("e.register(ModelResourceLocation.standalone(ResourceLocation.fromNamespaceAndPath(\"example\", \"arrow\")))"), text)
+        assertTrue(text.contains("getModel(ModelResourceLocation.standalone(ResourceLocation.fromNamespaceAndPath(\"example\", \"arrow\")))"), text)
+        assertTrue(text.contains("import net.minecraft.client.resources.model.ModelResourceLocation;"), text)
+    }
+
+    @Test
+    fun `TextReplacementPass preserves onEntityItemPickupEvent identifiers and migrates EquipmentSlot LootItemConditionalFunction`() {
+        val eventsFile = writeJava(
+            "example/PickupListener.java",
+            """
+            package example;
+            import net.minecraftforge.event.entity.player.EntityItemPickupEvent;
+            public class PickupListener {
+                public void onEntityItemPickupEvent(EntityItemPickupEvent event) {}
+            }
+            """
+        )
+        val lootFile = writeJava(
+            "example/SlotFunction.java",
+            """
+            package example;
+            import com.google.gson.JsonDeserializationContext;
+            import com.google.gson.JsonObject;
+            import com.google.gson.JsonSerializationContext;
+            import net.minecraft.util.GsonHelper;
+            import net.minecraft.world.entity.EquipmentSlot;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.level.storage.loot.LootContext;
+            import net.minecraft.world.level.storage.loot.functions.LootItemConditionalFunction;
+            import net.minecraft.world.level.storage.loot.functions.LootItemFunctionType;
+            import net.minecraft.world.level.storage.loot.predicates.LootItemCondition;
+            public class SlotFunction extends LootItemConditionalFunction {
+                final EquipmentSlot slot;
+                SlotFunction(LootItemCondition[] pConditions, EquipmentSlot slot) {
+                    super(pConditions);
+                    this.slot = slot;
+                }
+                @Override protected ItemStack run(ItemStack stack, LootContext ctx) { return stack; }
+                @Override public LootItemFunctionType getType() { return null; }
+                public static class Serializer extends LootItemConditionalFunction.Serializer<SlotFunction> {
+                    public void serialize(JsonObject pJson, SlotFunction pValue, JsonSerializationContext pCtx) {
+                        super.serialize(pJson, pValue, pCtx);
+                        pJson.addProperty("slot", pValue.slot.getName());
+                    }
+                    public SlotFunction deserialize(JsonObject pObject, JsonDeserializationContext pCtx, LootItemCondition[] pConditions) {
+                        return new SlotFunction(pConditions, EquipmentSlot.byName(GsonHelper.getAsString(pObject, "slot")));
+                    }
+                }
+            }
+            """
+        )
+
+        val result = com.modporter.core.transforms.text.TextReplacementPass(MappingDatabase.loadDefault()).apply(directory)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString("\n"))
+        val eventsText = eventsFile.readText()
+        assertTrue(eventsText.contains("public void onEntityItemPickupEvent(ItemEntityPickupEvent.Pre event)"), eventsText)
+        assertTrue(eventsText.contains("import net.neoforged.neoforge.event.entity.player.ItemEntityPickupEvent;"), eventsText)
+
+        val lootText = lootFile.readText()
+        assertTrue(lootText.contains("MapCodec<SlotFunction> CODEC"), lootText)
+        assertTrue(lootText.contains("EquipmentSlot.CODEC.fieldOf(\"slot\").forGetter(o -> o.slot)"), lootText)
+        assertTrue(lootText.contains("SlotFunction(java.util.List<LootItemCondition> pConditions, EquipmentSlot slot)"), lootText)
+        assertFalse(lootText.contains("class Serializer"), lootText)
+    }
+
+    @Test
+    fun `BuildSystemPass strips orphaned CurseGradle plugin and retargets reobfArtifact boilerplate`() {
+        val buildGradle = directory.resolve("build.gradle")
+        buildGradle.writeText(
+            """
+            buildscript {
+                repositories {
+                    maven { url = 'https://maven.minecraftforge.net' }
+                }
+                dependencies {
+                    classpath group: 'net.minecraftforge.gradle', name: 'ForgeGradle', version: '5.1.+'
+                    classpath "gradle.plugin.com.matthewprenger:CurseGradle:1.4.0"
+                }
+            }
+            apply plugin: 'net.minecraftforge.gradle'
+            apply plugin: 'eclipse'
+            apply plugin: 'maven-publish'
+            apply plugin: "com.matthewprenger.cursegradle"
+            apply from: 'https://files.saps.dev/ci/git-md-changelog.gradle'
+
+            apply {
+                // M1 workaround
+                from "https://raw.githubusercontent.com/mezz/JustEnoughItems/1.18/Forge/buildtools/AppleSiliconSupport.gradle"
+            }
+
+            import net.minecraftforge.gradle.common.tasks.SignJar
+            task signJar(type: SignJar, dependsOn: jar) {
+                inputFile = jar.archivePath
+                outputFile = jar.archivePath
+            }
+            build.dependsOn signJar
+
+            def reobfFile = file("${'$'}buildDir/reobfJar/output.jar")
+            def reobfArtifact = artifacts.add('default', reobfFile) {
+                type 'jar'
+                builtBy 'reobfJar'
+            }
+
+            if (ENV.CURSEFORGE_KEY) {
+                curseforge {
+                    apiKey = ENV.CURSEFORGE_KEY
+                    project {
+                        id = '12345'
+                        changelog = getGitChangelog
+                    }
+                }
+            }
+            """.trimIndent()
+        )
+        directory.resolve("gradle.properties").writeText("minecraft_version=1.20.1\nforge_version=47.2.0\n")
+
+        val result = BuildSystemPass().apply(directory)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString("\n"))
+        val updated = buildGradle.readText()
+        assertFalse(updated.contains("com.matthewprenger.cursegradle"), updated)
+        assertFalse(updated.contains("curseforge {"), updated)
+        assertFalse(updated.contains("git-md-changelog.gradle"), updated)
+        assertFalse(updated.contains("AppleSiliconSupport.gradle"), updated)
+        assertFalse(updated.contains("SignJar"), updated)
+        assertFalse(updated.contains("signJar"), updated)
+        assertFalse(updated.contains("reobfJar"), updated)
+        assertTrue(updated.contains("tasks.named('jar').flatMap { it.archiveFile }"), updated)
+        assertTrue(updated.contains("builtBy 'jar'"), updated)
+        assertTrue(result.changes.any { it.ruleId == "forge-1.20.1-to-neoforge-1.21.1.build.remove-orphaned-cursegradle" })
+        assertTrue(result.changes.any { it.ruleId == "forge-1.20.1-to-neoforge-1.21.1.build.remove-orphaned-ci-changelog" })
+        assertTrue(result.changes.any { it.ruleId == "forge-1.20.1-to-neoforge-1.21.1.build.remove-forgegradle-apple-silicon-script" })
+        assertTrue(result.changes.any { it.ruleId == "forge-1.20.1-to-neoforge-1.21.1.build.remove-forgegradle-signjar" })
+        assertTrue(result.changes.any { it.ruleId == "forge-1.20.1-to-neoforge-1.21.1.build.retarget-reobf-artifact" })
+    }
+
+    @Test
+    fun `LivingTickEvent with final param, mixed private FMLClientSetupEvent, and DeferredHolder generics and method refs migrate cleanly`() {
+        val tickFile = writeJava(
+            "example/CatHandler.java",
+            """
+            package example;
+            import net.minecraftforge.event.entity.living.LivingEvent;
+            import net.neoforged.bus.api.SubscribeEvent;
+            public class CatHandler {
+                @SubscribeEvent
+                static void onTick(final LivingEvent.LivingTickEvent evt) {
+                    if (evt.getEntity().tickCount < 5) {}
+                }
+            }
+            """
+        )
+        val mainFile = writeJava(
+            "example/ChestMod.java",
+            """
+            package example;
+            import net.minecraft.client.gui.screens.MenuScreens;
+            import net.minecraft.client.renderer.blockentity.BlockEntityRenderers;
+            import net.neoforged.bus.api.IEventBus;
+            import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
+            public class ChestMod {
+                public ChestMod(IEventBus modBus) {
+                    modBus.addListener(this::setupClient);
+                }
+                private void setupClient(final FMLClientSetupEvent event) {
+                    MenuScreens.register(null, null);
+                    BlockEntityRenderers.register(null, null);
+                }
+            }
+            """
+        )
+        val regFile = writeJava(
+            "example/ModItems.java",
+            """
+            package example;
+            import java.util.EnumMap;
+            import java.util.function.Supplier;
+            import java.util.stream.Stream;
+            import net.minecraft.world.item.BlockItem;
+            import net.minecraft.world.item.DyeColor;
+            import net.minecraft.world.item.Item;
+            import net.neoforged.neoforge.registries.DeferredHolder;
+            import net.neoforged.neoforge.registries.DeferredRegister;
+            public class ModItems {
+                public static final DeferredRegister<Item> ITEMS = null;
+                public static final EnumMap<DyeColor, DeferredHolder<BlockItem, BlockItem>> BLOCK_ITEMS = new EnumMap<>(DyeColor.class);
+                private static <T extends Item> DeferredHolder<T, T> register(final String name, final Supplier<T> sup) {
+                    return ITEMS.register(name, sup);
+                }
+                public static void populate() {
+                    for (final DeferredHolder<Item, Item> item : ITEMS.getEntries()) {}
+                }
+                public static Stream<Item> streamAll() {
+                    return ITEMS.getEntries().stream().flatMap(RegistryObject::stream);
+                }
+                public static Stream<BlockItem> streamConcrete(java.util.List<DeferredHolder<Item, BlockItem>> list) {
+                    return list.stream().flatMap(RegistryObject::stream);
+                }
+            }
+            """
+        )
+
+        val result = StructuralRefactorPass().apply(directory)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString("\n"))
+
+        val tickText = tickFile.readText()
+        assertTrue(tickText.contains("static void onTick(final EntityTickEvent.Post evt)"), tickText)
+        assertFalse(tickText.contains("LivingTickEvent"), tickText)
+
+        val mainText = mainFile.readText()
+        assertTrue(mainText.contains("modBus.addListener(this::setupClient);"), mainText)
+        assertTrue(mainText.contains("modBus.addListener(this::modporterRegisterMenuScreens);"), mainText)
+        assertTrue(mainText.contains("private void setupClient(final FMLClientSetupEvent event)"), mainText)
+        assertTrue(mainText.contains("BlockEntityRenderers.register(null, null);"), mainText)
+        assertTrue(mainText.contains("private void modporterRegisterMenuScreens(final RegisterMenuScreensEvent event)"), mainText)
+        assertTrue(mainText.contains("event.register(null, null);"), mainText)
+
+        val regText = regFile.readText()
+        assertTrue(regText.contains("EnumMap<DyeColor, DeferredHolder<Item, BlockItem>>"), regText)
+        assertTrue(regText.contains("private static <T extends Item> DeferredHolder<Item, T> register("), regText)
+        assertTrue(regText.contains("for (final DeferredHolder<Item, ? extends Item> item : ITEMS.getEntries())"), regText)
+        assertTrue(regText.contains("modporterHolder.getDelegate().value()"), regText)
+        assertTrue(regText.contains("list.stream().flatMap(modporterHolder -> modporterHolder.asOptional().stream())"), regText)
+    }
+
+    @Test
+    fun `LegacySimplePacketWrapperMigration migrates ISimplePacket wrapper hierarchy and refuses external PacketTarget callers`() {
+        writeJava(
+            "example/DemoMod.java",
+            """
+            package example;
+            public class DemoMod {
+                public static final String MOD_ID = "demomod";
+            }
+            """
+        )
+        val iface = writeJava(
+            "example/net/ISimplePacket.java",
+            """
+            package example.net;
+            import java.util.function.Supplier;
+            import net.minecraft.network.FriendlyByteBuf;
+            import net.minecraftforge.network.NetworkEvent;
+            public interface ISimplePacket {
+                void encode(FriendlyByteBuf buf);
+                void handle(Supplier<NetworkEvent.Context> context);
+            }
+            """
+        )
+        val threadsafe = writeJava(
+            "example/net/IThreadsafePacket.java",
+            """
+            package example.net;
+            import java.util.function.Supplier;
+            import net.minecraftforge.network.NetworkEvent;
+            public interface IThreadsafePacket extends ISimplePacket {
+                @Override
+                default void handle(Supplier<NetworkEvent.Context> supplier) {
+                    NetworkEvent.Context context = supplier.get();
+                    context.enqueueWork(() -> handleThreadsafe(context));
+                    context.setPacketHandled(true);
+                }
+                void handleThreadsafe(NetworkEvent.Context context);
+            }
+            """
+        )
+        val pkt = writeJava(
+            "example/net/SyncStacksPacket.java",
+            """
+            package example.net;
+            import net.minecraft.network.RegistryFriendlyByteBuf;
+            import net.minecraftforge.network.NetworkEvent;
+            public class SyncStacksPacket implements IThreadsafePacket {
+                public SyncStacksPacket(RegistryFriendlyByteBuf buf) {}
+                @Override
+                public void encode(RegistryFriendlyByteBuf buf) {}
+                @Override
+                public void handleThreadsafe(NetworkEvent.Context context) {}
+            }
+            """
+        )
+        val wrapper = writeJava(
+            "example/net/DemoNetwork.java",
+            """
+            package example.net;
+            import example.DemoMod;
+            import java.util.Optional;
+            import java.util.function.BiConsumer;
+            import java.util.function.Function;
+            import java.util.function.Supplier;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.network.FriendlyByteBuf;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraft.server.level.ServerLevel;
+            import net.minecraft.server.level.ServerPlayer;
+            import net.minecraft.world.level.chunk.LevelChunk;
+            import net.minecraftforge.network.NetworkDirection;
+            import net.minecraftforge.network.NetworkEvent;
+            import net.minecraftforge.network.NetworkRegistry;
+            import net.neoforged.neoforge.network.PacketDistributor;
+            import net.minecraftforge.network.simple.SimpleChannel;
+            public class DemoNetwork {
+                private static DemoNetwork instance = null;
+                public final SimpleChannel network;
+                private int id = 0;
+                private static final String PROTOCOL_VERSION = Integer.toString(1);
+                public DemoNetwork() {
+                    this.network = NetworkRegistry.ChannelBuilder.named(ResourceLocation.fromNamespaceAndPath(DemoMod.MOD_ID, "network"))
+                        .clientAcceptedVersions(PROTOCOL_VERSION::equals)
+                        .serverAcceptedVersions(PROTOCOL_VERSION::equals)
+                        .networkProtocolVersion(() -> PROTOCOL_VERSION)
+                        .simpleChannel();
+                }
+                /** Gets the singleton instance. */
+                public static DemoNetwork getInstance() {
+                    return instance;
+                }
+                /** Sets up networking. */
+                public static void setup() {
+                    instance = new DemoNetwork();
+                    instance.registerPacket(SyncStacksPacket.class, SyncStacksPacket::new, NetworkDirection.PLAY_TO_CLIENT);
+                }
+                /** Registers a packet. */
+                public <MSG extends ISimplePacket> void registerPacket(Class<MSG> clazz, Function<FriendlyByteBuf, MSG> decoder, NetworkDirection direction) {
+                    registerPacket(clazz, ISimplePacket::encode, decoder, ISimplePacket::handle, direction);
+                }
+                public <MSG> void registerPacket(Class<MSG> clazz, BiConsumer<MSG, FriendlyByteBuf> encoder, Function<FriendlyByteBuf, MSG> decoder, BiConsumer<MSG, Supplier<NetworkEvent.Context>> consumer, NetworkDirection direction) {
+                    this.network.registerMessage(this.id++, clazz, encoder, decoder, consumer, Optional.ofNullable(direction));
+                }
+                public void send(PacketDistributor.PacketTarget target, Object message) {
+                    network.send(target, message);
+                }
+                public void sendTo(Object msg, ServerPlayer player) {
+                    PacketDistributor.sendToPlayer(player, msg);
+                }
+                public void sendToClientsAround(Object msg, ServerLevel serverWorld, BlockPos position) {
+                    LevelChunk chunk = serverWorld.getChunkAt(position);
+                    network.send(PacketDistributor.TRACKING_CHUNK.with(() -> chunk), msg);
+                }
+            }
+            """
+        )
+
+        val result = StructuralRefactorPass().apply(directory)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString("\n"))
+        assertTrue(result.changes.any { it.ruleId == "forge-1.20.1-to-neoforge-1.21.1.structural.simple-packet-wrapper" })
+
+        val ifaceText = iface.readText()
+        assertTrue(ifaceText.contains("interface ISimplePacket extends CustomPacketPayload"), ifaceText)
+        assertTrue(ifaceText.contains("void encode(RegistryFriendlyByteBuf buf);"), ifaceText)
+        assertTrue(ifaceText.contains("void handle(IPayloadContext context);"), ifaceText)
+
+        val tsText = threadsafe.readText()
+        assertTrue(tsText.contains("default void handle(IPayloadContext context)"), tsText)
+        assertTrue(tsText.contains("void handleThreadsafe(IPayloadContext context);"), tsText)
+
+        val pktText = pkt.readText()
+        assertTrue(pktText.contains("CustomPacketPayload.Type<SyncStacksPacket> TYPE"), pktText)
+        assertTrue(pktText.contains("StreamCodec<RegistryFriendlyByteBuf, SyncStacksPacket> STREAM_CODEC"), pktText)
+        assertTrue(pktText.contains("public void handleThreadsafe(IPayloadContext context)"), pktText)
+        assertTrue(pktText.contains("import example.DemoMod;"), pktText)
+
+        val wrapText = wrapper.readText()
+        assertTrue(wrapText.contains("public static DemoNetwork getInstance()"), wrapText)
+        assertTrue(wrapText.contains("public static void setup()"), wrapText)
+        assertTrue(wrapText.contains("@EventBusSubscriber(modid = DemoMod.MOD_ID, bus = EventBusSubscriber.Bus.MOD)"), wrapText)
+        assertTrue(wrapText.contains("registrar.playToClient(SyncStacksPacket.TYPE, SyncStacksPacket.STREAM_CODEC"), wrapText)
+        assertTrue(wrapText.contains("PacketDistributor.sendToPlayersTrackingChunk(serverWorld, chunk.getPos(), (CustomPacketPayload) msg)"), wrapText)
+        assertTrue(wrapText.contains("PacketDistributor.sendToPlayer(player, (CustomPacketPayload) msg)"), wrapText)
+        assertFalse(wrapText.contains("SimpleChannel"), wrapText)
+        assertFalse(wrapText.contains("PacketTarget"), wrapText)
+    }
+
+    @Test
+    fun `LegacySimplePacketWrapperMigration refuses explicitly when an external caller uses PacketTarget`() {
+        writeJava("example/DemoMod.java", "package example; public class DemoMod { public static final String MOD_ID = \"demomod\"; }")
+        writeJava(
+            "example/net/ISimplePacket.java",
+            """
+            package example.net;
+            import java.util.function.Supplier;
+            import net.minecraft.network.FriendlyByteBuf;
+            import net.minecraftforge.network.NetworkEvent;
+            public interface ISimplePacket {
+                void encode(FriendlyByteBuf buf);
+                void handle(Supplier<NetworkEvent.Context> context);
+            }
+            """
+        )
+        writeJava(
+            "example/net/PingPacket.java",
+            """
+            package example.net;
+            import java.util.function.Supplier;
+            import net.minecraft.network.FriendlyByteBuf;
+            import net.minecraftforge.network.NetworkEvent;
+            public class PingPacket implements ISimplePacket {
+                public PingPacket(FriendlyByteBuf buf) {}
+                public void encode(FriendlyByteBuf buf) {}
+                public void handle(Supplier<NetworkEvent.Context> context) {}
+            }
+            """
+        )
+        writeJava(
+            "example/net/DemoNetwork.java",
+            """
+            package example.net;
+            import example.DemoMod;
+            import java.util.Optional;
+            import java.util.function.BiConsumer;
+            import java.util.function.Function;
+            import java.util.function.Supplier;
+            import net.minecraft.network.FriendlyByteBuf;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraftforge.network.NetworkDirection;
+            import net.minecraftforge.network.NetworkEvent;
+            import net.minecraftforge.network.NetworkRegistry;
+            import net.neoforged.neoforge.network.PacketDistributor;
+            import net.minecraftforge.network.simple.SimpleChannel;
+            public class DemoNetwork {
+                public final SimpleChannel network;
+                private int id = 0;
+                public DemoNetwork() {
+                    this.network = NetworkRegistry.ChannelBuilder.named(ResourceLocation.fromNamespaceAndPath(DemoMod.MOD_ID, "net")).networkProtocolVersion(() -> "1").simpleChannel();
+                }
+                public void setup() {
+                    this.registerPacket(PingPacket.class, PingPacket::new, NetworkDirection.PLAY_TO_CLIENT);
+                }
+                public <MSG extends ISimplePacket> void registerPacket(Class<MSG> clazz, Function<FriendlyByteBuf, MSG> decoder, NetworkDirection direction) {
+                    registerPacket(clazz, ISimplePacket::encode, decoder, ISimplePacket::handle, direction);
+                }
+                public <MSG> void registerPacket(Class<MSG> clazz, BiConsumer<MSG, FriendlyByteBuf> encoder, Function<FriendlyByteBuf, MSG> decoder, BiConsumer<MSG, Supplier<NetworkEvent.Context>> consumer, NetworkDirection direction) {
+                    this.network.registerMessage(this.id++, clazz, encoder, decoder, consumer, Optional.ofNullable(direction));
+                }
+                public void send(PacketDistributor.PacketTarget target, Object message) {
+                    network.send(target, message);
+                }
+            }
+            """
+        )
+        writeJava(
+            "example/ExternalCaller.java",
+            """
+            package example;
+            import example.net.DemoNetwork;
+            import net.neoforged.neoforge.network.PacketDistributor;
+            public class ExternalCaller {
+                void trigger(DemoNetwork net, PacketDistributor.PacketTarget target, Object msg) {
+                    net.send(target, msg);
+                }
+            }
+            """
+        )
+
+        val result = StructuralRefactorPass().apply(directory)
+        assertTrue(
+            result.errors.any { it.contains("[UNSUPPORTED_LOADER_API]") && it.contains("forge-1.20.1-to-neoforge-1.21.1.structural.simple-packet-wrapper") },
+            "Expected explicit [UNSUPPORTED_LOADER_API] refusal, got: ${result.errors}"
+        )
+    }
 }

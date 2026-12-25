@@ -1125,6 +1125,9 @@ class BuildSystemPass(
             content = moddingXApplyPlugin.replace(content, "")
         }
 
+        content = removeForgeGradleAppleSiliconScript(content, file, changes)
+        content = removeForgeGradleSignJarTask(content, file, changes)
+
         // 2. Replace Forge dependency with neoForge block
         val forgeDependencyPatterns = listOf(
             Regex("""minecraft[^\S\r\n]*\(?[^\S\r\n]*['"]net\.(?:minecraftforge|neoforged):forge:[^'"]+['"][^\S\r\n]*\)?"""),
@@ -1631,6 +1634,42 @@ class BuildSystemPass(
                 )
                 result = result.replaceRange(match.range, replacement)
             }
+        }
+
+        // Standard ForgeGradle 5 MDK publication boilerplate references $buildDir/reobfJar/output.jar
+        // with `builtBy 'reobfJar'`. Under ModDevGradle, the jar task produces the final archive directly.
+        val reobfArtifactFilePattern = Regex(
+            """file\s*\(\s*(['"])(?:\${'$'}buildDir|\${'$'}\{buildDir\}|\${'$'}project\.buildDir|\${'$'}\{project\.buildDir\})/reobfJar/output\.jar\1\s*\)"""
+        )
+        for (match in reobfArtifactFilePattern.findAll(maskJavaCommentsAndTextBlocks(result)).toList().asReversed()) {
+            val replacement = "tasks.named('jar').flatMap { it.archiveFile }"
+            changes += Change(
+                file = file,
+                line = result.lineNumberAt(match.range.first),
+                description = "Retarget ForgeGradle reobfJar output file reference to ModDev jar task output",
+                before = result.substring(match.range),
+                after = replacement,
+                confidence = Confidence.HIGH,
+                ruleId = "forge-1.20.1-to-neoforge-1.21.1.build.retarget-reobf-artifact"
+            )
+            result = result.replaceRange(match.range, replacement)
+        }
+        val reobfBuiltByPattern = Regex(
+            """(?m)^([ \t]*)builtBy\s*\(?\s*(['"])reobfJar\2\s*\)?"""
+        )
+        for (match in reobfBuiltByPattern.findAll(maskJavaCommentsAndTextBlocks(result)).toList().asReversed()) {
+            val quote = match.groupValues[2]
+            val replacement = "${match.groupValues[1]}builtBy ${quote}jar${quote}"
+            changes += Change(
+                file = file,
+                line = result.lineNumberAt(match.range.first),
+                description = "Retarget builtBy 'reobfJar' artifact dependency to 'jar'",
+                before = result.substring(match.range).trim(),
+                after = "builtBy ${quote}jar${quote}",
+                confidence = Confidence.HIGH,
+                ruleId = "forge-1.20.1-to-neoforge-1.21.1.build.retarget-reobf-artifact"
+            )
+            result = result.replaceRange(match.range, replacement)
         }
 
         // a task referenced by name in a string (finalizedBy 'reobfJar', tasks.named("reobfJar"))
@@ -7489,11 +7528,14 @@ $body
         val isKts = file.fileName.toString().endsWith(".kts")
 
         // 1. Remove the buildscript { } block
+        var removedCurseGradleClasspath = false
         val buildscriptStart = Regex("""(?:^|\n)\s*buildscript\s*\{""").find(content)
         if (buildscriptStart != null) {
             val braceStart = content.indexOf('{', buildscriptStart.range.first)
             val blockEnd = findMatchingBrace(content, braceStart)
             if (blockEnd > braceStart) {
+                val buildscriptBody = content.substring(braceStart + 1, blockEnd)
+                removedCurseGradleClasspath = buildscriptBody.contains("cursegradle", ignoreCase = true)
                 changes.add(Change(
                     file = file, line = content.lineNumberAt(buildscriptStart.range.first),
                     description = "Remove buildscript { } block (ForgeGradle classpath deps no longer needed)",
@@ -7518,6 +7560,47 @@ $body
             }
         }
 
+        // 2b. If buildscript { } provided CurseGradle, remove its orphaned apply plugin + curseforge { } blocks.
+        if (removedCurseGradleClasspath) {
+            val curseApplyPattern = Regex(
+                """(?m)^[ \t]*apply\s+plugin:\s*['"]com\.matthewprenger\.cursegradle['"][ \t]*(?:\r?\n)?"""
+            )
+            var removedCurseApply = false
+            for (match in curseApplyPattern.findAll(content).toList().asReversed()) {
+                removedCurseApply = true
+                changes.add(Change(
+                    file = file,
+                    line = content.lineNumberAt(match.range.first),
+                    description = "Remove orphaned CurseGradle apply plugin line after buildscript removal",
+                    before = match.value.trim(),
+                    after = "// Removed: orphaned CurseGradle plugin from buildscript",
+                    confidence = Confidence.HIGH,
+                    ruleId = "forge-1.20.1-to-neoforge-1.21.1.build.remove-orphaned-cursegradle"
+                ))
+                content = content.removeRange(match.range)
+            }
+            if (removedCurseApply) {
+                content = removeOrphanedCurseforgeBlocks(content, file, changes)
+                if (!maskJavaCommentsAndLiterals(content).contains("getGitChangelog")) {
+                    val changelogApplyPattern = Regex(
+                        """(?m)^[ \t]*apply\s+from:\s*['"]https?://[^'"]*changelog[^'"]*\.gradle['"][ \t]*(?:\r?\n)?"""
+                    )
+                    for (match in changelogApplyPattern.findAll(content).toList().asReversed()) {
+                        changes.add(Change(
+                            file = file,
+                            line = content.lineNumberAt(match.range.first),
+                            description = "Remove orphaned remote CI changelog script after CurseGradle block removal",
+                            before = match.value.trim(),
+                            after = "// Removed: orphaned CurseGradle CI changelog script",
+                            confidence = Confidence.HIGH,
+                            ruleId = "forge-1.20.1-to-neoforge-1.21.1.build.remove-orphaned-ci-changelog"
+                        ))
+                        content = content.removeRange(match.range)
+                    }
+                }
+            }
+        }
+
         // 3. Remove mixin { } block (NeoForge has built-in mixin support)
         val mixinBlock = Regex("""(?:^|\n)\s*mixin\s*\{[^}]*\}""").find(content)
         if (mixinBlock != null) {
@@ -7536,6 +7619,154 @@ $body
         // by shared cleanup in transformBuildGradle() to cover both old-style and hybrid builds.
 
         return content
+    }
+
+    private fun removeOrphanedCurseforgeBlocks(
+        input: String,
+        file: Path,
+        changes: MutableList<Change>
+    ): String {
+        var result = input
+        val guardedIf = Regex("""(?m)^[ \t]*if\s*\([^)\r\n]+\)\s*\{""")
+        var searchFrom = 0
+        while (true) {
+            val match = guardedIf.find(result, searchFrom) ?: break
+            val openBrace = result.indexOf('{', match.range.first)
+            val closeBrace = if (openBrace >= 0) findMatchingBrace(result, openBrace) else -1
+            if (closeBrace < 0) {
+                searchFrom = match.range.last + 1
+                continue
+            }
+            val inner = result.substring(openBrace + 1, closeBrace).trim()
+            val innerCurse = Regex("""^curseforge\s*\{""").find(inner)
+            if (innerCurse != null) {
+                val innerOpen = inner.indexOf('{', innerCurse.range.first)
+                val innerClose = if (innerOpen >= 0) findMatchingBrace(inner, innerOpen) else -1
+                if (innerClose >= 0 && inner.substring(innerClose + 1).trim().isEmpty()) {
+                    val removeEnd = if (closeBrace + 1 < result.length && result[closeBrace + 1] == '\n') closeBrace + 2 else closeBrace + 1
+                    changes.add(Change(
+                        file = file,
+                        line = result.lineNumberAt(match.range.first),
+                        description = "Remove orphaned CurseGradle curseforge { } block after buildscript removal",
+                        before = "if (...) { curseforge { ... } }",
+                        after = "// Removed: orphaned CurseGradle publishing block",
+                        confidence = Confidence.HIGH,
+                        ruleId = "forge-1.20.1-to-neoforge-1.21.1.build.remove-orphaned-cursegradle"
+                    ))
+                    result = result.removeRange(match.range.first, removeEnd)
+                    searchFrom = match.range.first
+                    continue
+                }
+            }
+            searchFrom = match.range.last + 1
+        }
+
+        val topLevelCurse = Regex("""(?m)^[ \t]*curseforge\s*\{""")
+        while (true) {
+            val match = topLevelCurse.find(result) ?: break
+            val openBrace = result.indexOf('{', match.range.first)
+            val closeBrace = if (openBrace >= 0) findMatchingBrace(result, openBrace) else -1
+            if (closeBrace < 0) break
+            val removeEnd = if (closeBrace + 1 < result.length && result[closeBrace + 1] == '\n') closeBrace + 2 else closeBrace + 1
+            changes.add(Change(
+                file = file,
+                line = result.lineNumberAt(match.range.first),
+                description = "Remove orphaned CurseGradle curseforge { } block after buildscript removal",
+                before = "curseforge { ... }",
+                after = "// Removed: orphaned CurseGradle publishing block",
+                confidence = Confidence.HIGH,
+                ruleId = "forge-1.20.1-to-neoforge-1.21.1.build.remove-orphaned-cursegradle"
+            ))
+            result = result.removeRange(match.range.first, removeEnd)
+        }
+        return result
+    }
+
+    private fun removeForgeGradleAppleSiliconScript(
+        input: String,
+        file: Path,
+        changes: MutableList<Change>
+    ): String {
+        var result = input
+        val patterns = listOf(
+            Regex("""(?m)^[ \t]*apply\s*\{\s*(?://[^\r\n]*\r?\n|\s)*from\s+['"][^'"]*AppleSiliconSupport\.gradle['"]\s*\}[ \t]*(?:\r?\n)?"""),
+            Regex("""(?m)^[ \t]*apply\s+from\s*:\s*['"][^'"]*AppleSiliconSupport\.gradle['"][ \t]*(?:\r?\n)?""")
+        )
+        for (pattern in patterns) {
+            for (match in pattern.findAll(result).toList().asReversed()) {
+                changes.add(Change(
+                    file = file,
+                    line = result.lineNumberAt(match.range.first),
+                    description = "Remove legacy ForgeGradle AppleSiliconSupport.gradle workaround script (incompatible with ModDevGradle)",
+                    before = match.value.trim(),
+                    after = "// Removed: ForgeGradle-only AppleSiliconSupport.gradle",
+                    confidence = Confidence.HIGH,
+                    ruleId = "forge-1.20.1-to-neoforge-1.21.1.build.remove-forgegradle-apple-silicon-script"
+                ))
+                result = result.removeRange(match.range)
+            }
+        }
+        return result
+    }
+
+    private fun removeForgeGradleSignJarTask(
+        input: String,
+        file: Path,
+        changes: MutableList<Change>
+    ): String {
+        if (!input.contains("net.minecraftforge.gradle.common.tasks.SignJar") &&
+            !Regex("""\btype\s*:\s*SignJar\b""").containsMatchIn(input)
+        ) {
+            return input
+        }
+        var result = input
+        val importPattern = Regex("""(?m)^[ \t]*import\s+net\.minecraftforge\.gradle\.common\.tasks\.SignJar[ \t]*;?[ \t]*(?:\r?\n)?""")
+        for (match in importPattern.findAll(result).toList().asReversed()) {
+            changes.add(Change(
+                file = file,
+                line = result.lineNumberAt(match.range.first),
+                description = "Remove ForgeGradle-only SignJar task import",
+                before = match.value.trim(),
+                after = "// Removed: ForgeGradle SignJar import",
+                confidence = Confidence.HIGH,
+                ruleId = "forge-1.20.1-to-neoforge-1.21.1.build.remove-forgegradle-signjar"
+            ))
+            result = result.removeRange(match.range)
+        }
+
+        val taskHeaderPattern = Regex(
+            """(?m)^[ \t]*(?:task\s+([A-Za-z_$][\w$]*)\s*\(\s*[^)\r\n]*\btype\s*:\s*SignJar\b[^)\r\n]*\)|tasks\.register\s*\(\s*['"]([A-Za-z_$][\w$]*)['"]\s*,\s*SignJar(?:\.class)?\s*\))\s*\{"""
+        )
+        val removedTaskNames = linkedSetOf<String>()
+        while (true) {
+            val match = taskHeaderPattern.find(result) ?: break
+            val openBrace = result.indexOf('{', match.range.first)
+            val closeBrace = if (openBrace >= 0) findMatchingBrace(result, openBrace) else -1
+            if (closeBrace < 0) break
+            val taskName = match.groupValues[1].ifBlank { match.groupValues[2] }
+            if (taskName.isNotBlank()) removedTaskNames += taskName
+            var end = closeBrace + 1
+            if (end < result.length && result[end] == '\r') end++
+            if (end < result.length && result[end] == '\n') end++
+            changes.add(Change(
+                file = file,
+                line = result.lineNumberAt(match.range.first),
+                description = "Remove ForgeGradle-only SignJar task '$taskName' (no SignJar task type in ModDevGradle)",
+                before = match.value.trim(),
+                after = "// Removed: ForgeGradle SignJar task",
+                confidence = Confidence.HIGH,
+                ruleId = "forge-1.20.1-to-neoforge-1.21.1.build.remove-forgegradle-signjar"
+            ))
+            result = result.removeRange(match.range.first, end)
+        }
+
+        for (taskName in removedTaskNames) {
+            val depPattern = Regex(
+                """(?m)^[ \t]*(?:[A-Za-z_$][\w$.]*\.)?(?:dependsOn|finalizedBy)\s*(?:\(\s*)?(?:['"]${Regex.escape(taskName)}['"]|${Regex.escape(taskName)})(?:\s*\))?[ \t]*;?[ \t]*(?:\r?\n)?"""
+            )
+            result = depPattern.replace(result, "")
+        }
+        return result
     }
 
     private fun mergeModernPluginsBlock(

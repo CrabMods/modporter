@@ -3278,7 +3278,7 @@ internal fun StructuralRefactorPass.migrateFmlClientSetupMenuRegistrationMethods
     var cursor = 0
     var changed = false
     val signaturePattern = Regex(
-        """(?m)^([ \t]*(?:(?:@\w+(?:\([^)]*\))?)\s*)*public\s+static\s+void\s+[A-Za-z_$][\w$]*\s*\(\s*(?:final\s+)?(?:net\.neoforged\.fml\.event\.lifecycle\.)?FMLClientSetupEvent\s+event\s*\)\s*\{)"""
+        """(?m)^([ \t]*)((?:(?:@[A-Za-z_$][\w$.]*(?:\([^)]*\))?)\s*)*)((?:(?:public|protected|private|static|final|synchronized)\s+)*)void\s+([A-Za-z_$][\w$]*)\s*\(\s*(final\s+)?(?:net\.neoforged\.fml\.event\.lifecycle\.)?FMLClientSetupEvent\s+([A-Za-z_$][\w$]*)\s*\)\s*\{"""
     )
     while (true) {
         val match = signaturePattern.find(result, cursor) ?: break
@@ -3288,28 +3288,200 @@ internal fun StructuralRefactorPass.migrateFmlClientSetupMenuRegistrationMethods
             cursor = match.range.last + 1
             continue
         }
+        val indent = match.groupValues[1]
+        val annotations = match.groupValues[2]
+        val modifiers = match.groupValues[3]
+        val methodName = match.groupValues[4]
+        val finalParam = match.groupValues[5]
+        val paramName = match.groupValues[6]
         val body = result.substring(openBrace + 1, closeBrace)
-        if (!body.contains("event.register(")) {
+        val unwrappedBody = unwrapMenuScreenEnqueueWork(body, paramName)
+        val registerCallPattern = Regex(
+            """(?m)^([ \t]*)(?:event|${Regex.escape(paramName)})\.register\s*\("""
+        )
+        if (!registerCallPattern.containsMatchIn(unwrappedBody)) {
             cursor = closeBrace + 1
             continue
         }
-        var migratedBody = Regex("""(?m)^([ \t]*)event\.enqueueWork\(\(\)\s*->\s*\{\s*\r?\n""")
-            .replace(body, "")
-        migratedBody = Regex("""(?m)^[ \t]*\}\);\s*\r?\n""").replaceFirst(migratedBody, "")
-        // expression lambdas: event.enqueueWork(() -> event.register(...));
-        migratedBody = Regex("""event\.enqueueWork\(\s*\(\)\s*->\s*(event\.register\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))\s*\)\s*;""")
-            .replace(migratedBody) { "${it.groupValues[1]};" }
-        val migratedSignature = match.value
-            .replace("net.neoforged.fml.event.lifecycle.FMLClientSetupEvent", "net.neoforged.neoforge.client.event.RegisterMenuScreensEvent")
-            .replace("FMLClientSetupEvent", "RegisterMenuScreensEvent")
-        result = result.substring(0, match.range.first) + migratedSignature + migratedBody + result.substring(closeBrace)
-        cursor = match.range.first + migratedSignature.length + migratedBody.length + 1
+
+        val extractedCalls = mutableListOf<Pair<IntRange, String>>()
+        val maskedBody = maskJavaCommentsAndLiterals(unwrappedBody)
+        var scanPos = 0
+        while (true) {
+            val callMatch = registerCallPattern.find(maskedBody, scanPos) ?: break
+            val openParen = maskedBody.indexOf('(', callMatch.range.first)
+            val closeParen = if (openParen >= 0) findMatchingParen(maskedBody, openParen) else -1
+            if (closeParen < 0) {
+                scanPos = callMatch.range.last + 1
+                continue
+            }
+            val semi = maskedBody.indexOf(';', closeParen + 1)
+            if (semi < 0 || maskedBody.substring(closeParen + 1, semi).isNotBlank()) {
+                scanPos = closeParen + 1
+                continue
+            }
+            var endIdx = semi + 1
+            while (endIdx < unwrappedBody.length && (unwrappedBody[endIdx] == ' ' || unwrappedBody[endIdx] == '\t')) endIdx++
+            if (endIdx < unwrappedBody.length && unwrappedBody[endIdx] == '\r') endIdx++
+            if (endIdx < unwrappedBody.length && unwrappedBody[endIdx] == '\n') endIdx++
+            val callText = unwrappedBody.substring(callMatch.range.first, semi + 1).trim()
+                .replace(Regex("""^(?:event|${Regex.escape(paramName)})\.register\("""), "$paramName.register(")
+            extractedCalls += (callMatch.range.first until endIdx) to callText
+            scanPos = endIdx
+        }
+        if (extractedCalls.isEmpty()) {
+            cursor = closeBrace + 1
+            continue
+        }
+
+        // Check whether removing the extracted register(...) calls leaves any remaining
+        // executable statements in the FMLClientSetupEvent listener.
+        var remainingBody = unwrappedBody
+        for ((range, _) in extractedCalls.asReversed()) {
+            remainingBody = remainingBody.removeRange(range)
+        }
+        val unwrappedRemaining = remainingBody
+            .replace(Regex("""(?m)^[ \t]*(?:event|${Regex.escape(paramName)})\.enqueueWork\(\(\)\s*->\s*\{\s*\}\);\s*\r?\n?"""), "")
+            .replace(Regex("""(?m)^[ \t]*(?:event|${Regex.escape(paramName)})\.enqueueWork\(\(\)\s*->\s*\{\s*\r?\n[ \t]*\}\);\s*\r?\n?"""), "")
+        val hasOtherStatements = maskJavaCommentsAndLiterals(unwrappedRemaining).trim().isNotEmpty()
+
+        if (!hasOtherStatements) {
+            var migratedBody = unwrappedBody
+            if (paramName != "event") {
+                migratedBody = Regex("""\bevent\.register\(""").replace(migratedBody, "$paramName.register(")
+            }
+            val migratedSignature = match.value
+                .replace("net.neoforged.fml.event.lifecycle.FMLClientSetupEvent", "net.neoforged.neoforge.client.event.RegisterMenuScreensEvent")
+                .replace("FMLClientSetupEvent", "RegisterMenuScreensEvent")
+            result = result.substring(0, match.range.first) + migratedSignature + migratedBody + result.substring(closeBrace)
+            cursor = match.range.first + migratedSignature.length + migratedBody.length + 1
+            changed = true
+            continue
+        }
+
+        // Mixed FMLClientSetupEvent listener (e.g., MenuScreens.register + BlockEntityRenderers.register):
+        // split menu registrations into a sibling RegisterMenuScreensEvent handler and subscribe it on the same bus.
+        val hasSubscribeEvent = annotations.contains("@SubscribeEvent")
+        val listenerPattern = Regex(
+            """(?m)^([ \t]*)([A-Za-z_$][\w$.]*)\.addListener\(\s*([A-Za-z_$][\w$.]*)::${Regex.escape(methodName)}\s*\)\s*;"""
+        )
+        val hasLocalAddListener = listenerPattern.containsMatchIn(maskJavaCommentsAndLiterals(result))
+        if (!hasSubscribeEvent && !hasLocalAddListener) {
+            cursor = closeBrace + 1
+            continue
+        }
+
+        var splitName = "modporterRegisterMenuScreens"
+        var suffix = 2
+        while (Regex("""\b${Regex.escape(splitName)}\b""").containsMatchIn(result)) {
+            splitName = "modporterRegisterMenuScreens$suffix"
+            suffix++
+        }
+        val bodyIndent = "$indent  "
+        val normalizedAnnotations = if (annotations.isNotBlank()) {
+            annotations.trimEnd() + "\n$indent"
+        } else {
+            ""
+        }
+        val siblingMethod = buildString {
+            append("\n\n")
+            append(indent)
+            append(normalizedAnnotations)
+            append(modifiers)
+            append("void ")
+            append(splitName)
+            append("(")
+            append(finalParam)
+            append("RegisterMenuScreensEvent ")
+            append(paramName)
+            append(") {\n")
+            for ((_, callText) in extractedCalls) {
+                append(bodyIndent)
+                append(callText)
+                append("\n")
+            }
+            append(indent)
+            append("}")
+        }
+
+        val updatedOriginal = result.substring(0, openBrace + 1) + unwrappedRemaining + "}" + siblingMethod + result.substring(closeBrace + 1)
+        result = if (hasLocalAddListener) {
+            listenerPattern.replace(updatedOriginal) { lMatch ->
+                "${lMatch.value}\n${lMatch.groupValues[1]}${lMatch.groupValues[2]}.addListener(${lMatch.groupValues[3]}::$splitName);"
+            }
+        } else {
+            updatedOriginal
+        }
+        cursor = match.range.first + (openBrace + 1 - match.range.first) + unwrappedRemaining.length + 1 + siblingMethod.length
         changed = true
     }
     if (!changed) return source
     result = addImportIfMissing(result, "net.neoforged.neoforge.client.event.RegisterMenuScreensEvent")
     if (!Regex("""\bFMLClientSetupEvent\b""").containsMatchIn(removeImport(result, "net.neoforged.fml.event.lifecycle.FMLClientSetupEvent"))) {
         result = removeImport(result, "net.neoforged.fml.event.lifecycle.FMLClientSetupEvent")
+    }
+    return result
+}
+
+private fun StructuralRefactorPass.unwrapMenuScreenEnqueueWork(body: String, paramName: String): String {
+    var result = body
+    // 1. Expression lambdas (single-line or multiline): event.enqueueWork(() -> event.register(...));
+    val exprStart = Regex(
+        """(?m)^([ \t]*)(?:event|${Regex.escape(paramName)})\.enqueueWork\s*\(\s*\(\s*\)\s*->\s*((?:event|${Regex.escape(paramName)})\.register\s*\()"""
+    )
+    var pos = 0
+    while (true) {
+        val masked = maskJavaCommentsAndLiterals(result)
+        val m = exprStart.find(masked, pos) ?: break
+        val enqueueParen = masked.indexOf('(', m.range.first)
+        val enqueueClose = if (enqueueParen >= 0) findMatchingParen(masked, enqueueParen) else -1
+        if (enqueueClose < 0) {
+            pos = m.range.last + 1
+            continue
+        }
+        val semi = masked.indexOf(';', enqueueClose + 1)
+        if (semi < 0 || masked.substring(enqueueClose + 1, semi).isNotBlank()) {
+            pos = enqueueClose + 1
+            continue
+        }
+        val callStart = m.groups[2]?.range?.first ?: break
+        val innerCall = result.substring(callStart, enqueueClose).trimEnd()
+        val replacement = "${m.groupValues[1]}$innerCall;"
+        result = result.replaceRange(m.range.first, semi + 1, replacement)
+        pos = m.range.first + replacement.length
+    }
+
+    // 2. Block lambdas whose body only contains register(...) calls: event.enqueueWork(() -> { event.register(...); });
+    val blockStart = Regex(
+        """(?m)^([ \t]*)(?:event|${Regex.escape(paramName)})\.enqueueWork\s*\(\s*\(\s*\)\s*->\s*\{"""
+    )
+    pos = 0
+    while (true) {
+        val masked = maskJavaCommentsAndLiterals(result)
+        val m = blockStart.find(masked, pos) ?: break
+        val openBrace = masked.indexOf('{', m.range.first)
+        val closeBrace = if (openBrace >= 0) findMatchingBrace(masked, openBrace) else -1
+        if (closeBrace < 0) {
+            pos = m.range.last + 1
+            continue
+        }
+        val afterClose = masked.substring(closeBrace + 1)
+        val closingTail = Regex("""^\s*\)\s*;[ \t]*(?:\r?\n)?""").find(afterClose)
+        if (closingTail == null) {
+            pos = closeBrace + 1
+            continue
+        }
+        val innerRaw = result.substring(openBrace + 1, closeBrace)
+        val innerMasked = maskJavaCommentsAndLiterals(innerRaw)
+        if (!Regex("""(?:event|${Regex.escape(paramName)})\.register\s*\(""").containsMatchIn(innerMasked)) {
+            pos = closeBrace + 1
+            continue
+        }
+        val strippedInner = innerRaw.trim('\r', '\n')
+        val endIdx = closeBrace + 1 + closingTail.range.last + 1
+        val replacement = if (strippedInner.isEmpty()) "" else "$strippedInner\n"
+        result = result.replaceRange(m.range.first, endIdx, replacement)
+        pos = m.range.first + replacement.length
     }
     return result
 }
