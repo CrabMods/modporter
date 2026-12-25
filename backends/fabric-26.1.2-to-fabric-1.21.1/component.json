@@ -1,0 +1,76 @@
+{
+  "module": "backend-fabric-2612-to-1211",
+  "api": 1,
+  "version": "1.0.0",
+  "order": 10,
+  "routes": [
+    {
+      "id": "fabric-26.1.2-to-fabric-1.21.1",
+      "from": "fabric@26.1.2",
+      "to": "fabric@1.21.1",
+      "rulePacks": [
+        "fabric2612-fabric1211"
+      ],
+      "validationProfile": "fabric-1.21.1",
+      "status": "EXPERIMENTAL",
+      "note": "Use --experimental and --sdk-lock with unobfuscated 26.1.2 and Yarn 1.21.1 Fabric SDKs."
+    }
+  ],
+  "packs": [
+    {
+      "id": "fabric2612-fabric1211",
+      "revision": 1,
+      "requiresSdkPair": true,
+      "from": "fabric@26.1.2",
+      "to": "fabric@1.21.1",
+      "previewOnProjectCopy": true,
+      "validationPatterns": [
+        "net.minecraft.resources.Identifier",
+        "net.minecraft.client.gui.GuiGraphicsExtractor",
+        "net.minecraft.world.level.gamerules.GameRules",
+        "PayloadTypeRegistry.clientboundPlay"
+      ]
+    }
+  ],
+  "profiles": [
+    {
+      "platform": "fabric@26.1.2",
+      "javaRelease": 25,
+      "mappingMode": "unobfuscated",
+      "loaderVersion": "0.19.5",
+      "gradleVersion": "9.5.0",
+      "buildPlugin": "net.fabricmc.fabric-loom",
+      "buildPluginVersion": "1.17.21",
+      "minecraftRange": "26.1.2",
+      "loaderRange": ">=0.19.0",
+      "dataPackFormat": 101,
+      "dataPackMinor": 1,
+      "resourcePackFormat": 84,
+      "resourcePackMinor": 0,
+      "gradleDistributionSha256": "553c78f50dafcd54d65b9a444649057857469edf836431389695608536d6b746"
+    },
+    {
+      "platform": "fabric@1.21.1",
+      "javaRelease": 21,
+      "mappingMode": "yarn",
+      "loaderVersion": "0.18.4",
+      "gradleVersion": "9.7.0",
+      "buildPlugin": "net.fabricmc.fabric-loom-remap",
+      "buildPluginVersion": "1.18.2",
+      "minecraftRange": "1.21.1",
+      "loaderRange": ">=0.18.4",
+      "dataPackFormat": 48,
+      "resourcePackFormat": 34,
+      "gradleDistributionSha256": "84fbba45c7f4c64abc77460e1c00f541e9f960e3c7ed2538f1ede19eacd873ae"
+    }
+  ],
+  "providers": {
+    "fabric2612-fabric1211": "com.modporter.rules.fabric2612to1211.Fabric2612To1211RulePackProvider"
+  },
+  "smoke": {
+    "fabric-26.1.2-to-fabric-1.21.1": {
+      "adapter": "component",
+      "runner": "validation/smoke_runner.py"
+    }
+  }
+}
