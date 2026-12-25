@@ -902,4 +902,248 @@ class Fabric1201MigrationTest {
         val collisionRefusals = res.refusals.filter { it.ruleId == "fabric.h1.optional-mixin-guard" }
         assertEquals(3, collisionRefusals.size, "Expected 3 collision refusals (demo.collide, dup-mod, dup_mod), got: $collisionRefusals")
     }
+
+    @Test
+    fun `migrates splitEnvironmentSourceSets, Screen renderBackground, Element mouseScrolled, and declarative type renames with negative guards`() {
+        val proj = tempDir.resolve("wave1-split-gui-types")
+        Files.createDirectories(proj.resolve("src/main/java/com/synth/demo"))
+        Files.createDirectories(proj.resolve("src/client/java/com/synth/demo/client"))
+        Files.createDirectories(proj.resolve("src/main/resources"))
+        Files.createDirectories(proj.resolve("gradle/wrapper"))
+        proj.resolve("gradle/wrapper/gradle-wrapper.properties").writeText(
+            "distributionUrl=https\\://services.gradle.org/distributions/gradle-8.10-bin.zip\n"
+        )
+        proj.resolve("gradle.properties").writeText(
+            """
+            minecraft_version=1.20.1
+            yarn_mappings=1.20.1+build.10
+            loader_version=0.14.21
+            fabric_version=0.92.6+1.20.1
+            archives_base_name=split-demo
+            """.trimIndent() + "\n"
+        )
+        proj.resolve("build.gradle").writeText(
+            """
+            plugins {
+                id 'fabric-loom' version '1.2-SNAPSHOT'
+            }
+            loom {
+                splitEnvironmentSourceSets()
+            }
+            java {
+                sourceCompatibility = JavaVersion.VERSION_17
+                targetCompatibility = JavaVersion.VERSION_17
+            }
+            dependencies {
+                minecraft "com.mojang:minecraft:${'$'}{project.minecraft_version}"
+                mappings "net.fabricmc:yarn:${'$'}{project.yarn_mappings}:v2"
+                modImplementation "net.fabricmc:fabric-loader:${'$'}{project.loader_version}"
+                modImplementation "net.fabricmc.fabric-api:fabric-api:${'$'}{project.fabric_version}"
+            }
+            jar {
+                from("LICENSE") {
+                    rename { "${'$'}{it}_${'$'}{project.archivesBaseName}" }
+                }
+            }
+            processResources {
+                filesMatching("demo.mixins.json") {
+                    expand "archivesBaseName": archivesBaseName
+                }
+            }
+            tasks.withType(JavaCompile).configureEach {
+                it.options.release = 17
+            }
+            """.trimIndent() + "\n"
+        )
+        proj.resolve("src/main/resources/fabric.mod.json").writeText(
+            """
+            {
+              "schemaVersion": 1,
+              "id": "splitdemo",
+              "version": "1.0.0",
+              "depends": {
+                "fabricloader": ">=0.14.21",
+                "fabric-api": "*",
+                "minecraft": "~1.20",
+                "java": ">=17"
+              }
+            }
+            """.trimIndent() + "\n"
+        )
+        proj.resolve("src/main/java/com/synth/demo/BlockSettings.java").writeText(
+            """
+            package com.synth.demo;
+            import net.minecraft.block.enums.Instrument;
+            import net.minecraft.particle.DefaultParticleType;
+            public class BlockSettings {
+                public Instrument inst = Instrument.BASS;
+                public DefaultParticleType particle;
+            }
+            """.trimIndent()
+        )
+        proj.resolve("src/main/java/com/synth/demo/ShadowedTypes.java").writeText(
+            """
+            package com.synth.demo;
+            import net.minecraft.block.enums.Instrument;
+            import net.minecraft.particle.DefaultParticleType;
+            public class ShadowedTypes {
+                static class Instrument {}
+                static class DefaultParticleType {}
+                public Instrument mine;
+                public DefaultParticleType mineParticle;
+            }
+            """.trimIndent()
+        )
+        proj.resolve("src/client/java/com/synth/demo/client/DemoScreen.java").writeText(
+            """
+            package com.synth.demo.client;
+            import net.minecraft.client.gui.DrawContext;
+            import net.minecraft.client.gui.screen.ingame.HandledScreen;
+            import net.minecraft.screen.ScreenHandler;
+            import net.minecraft.util.Identifier;
+            public abstract class DemoScreen extends HandledScreen<ScreenHandler> {
+                private static final Identifier TEX = new Identifier("textures/gui/container/generic_54.png");
+                @Override
+                public void render(DrawContext context, int mouseX, int mouseY, float delta) {
+                    this.renderBackground(context);
+                    super.render(context, mouseX, mouseY, delta);
+                }
+                @Override
+                public boolean mouseScrolled(double mouseX, double mouseY, double amount) {
+                    return super.mouseScrolled(mouseX, mouseY, amount);
+                }
+            }
+            """.trimIndent()
+        )
+        proj.resolve("src/client/java/com/synth/demo/client/UnrelatedWidget.java").writeText(
+            """
+            package com.synth.demo.client;
+            import net.minecraft.client.gui.DrawContext;
+            public class UnrelatedWidget {
+                public void renderBackground(DrawContext ctx) {}
+                public void render(DrawContext ctx, int x, int y, float d) {
+                    this.renderBackground(ctx);
+                }
+                public boolean mouseScrolled(double x, double y, double amount) {
+                    return amount > 0;
+                }
+            }
+            """.trimIndent()
+        )
+
+        val ctx = Fabric1201SdkContext(null)
+        val r1 = Fabric1201GradleBuildPass(ctx).apply(proj)
+        val r2 = Fabric1201TypedApiPass(ctx).apply(proj)
+        val r3 = Fabric1201ResourceAndValidationPass(ctx).apply(proj)
+        assertEquals(0, r1.errorCount, "Gradle errors: ${r1.refusals}")
+        assertEquals(0, r2.errorCount, "Typed API errors: ${r2.refusals}")
+        assertEquals(0, r3.errorCount, "Resource errors: ${r3.refusals}")
+
+        val build = proj.resolve("build.gradle").readText()
+        assertTrue(build.contains("    sourceCompatibility = JavaVersion.VERSION_21"), build)
+        assertTrue(build.contains("    targetCompatibility = JavaVersion.VERSION_21"), build)
+        assertTrue(build.contains("project.base.archivesName.get()"), build)
+        assertFalse(build.contains("project.archivesBaseName"), build)
+
+        val fmj = proj.resolve("src/main/resources/fabric.mod.json").readText()
+        assertTrue(fmj.contains("\"minecraft\": \"~1.21.1\""), fmj)
+        assertTrue(fmj.contains("\"java\": \">=21\""), fmj)
+
+        val blockSettings = proj.resolve("src/main/java/com/synth/demo/BlockSettings.java").readText()
+        assertTrue(blockSettings.contains("import net.minecraft.block.enums.NoteBlockInstrument;"), blockSettings)
+        assertTrue(blockSettings.contains("public NoteBlockInstrument inst = NoteBlockInstrument.BASS;"), blockSettings)
+        assertTrue(blockSettings.contains("import net.minecraft.particle.SimpleParticleType;"), blockSettings)
+        assertTrue(blockSettings.contains("public SimpleParticleType particle;"), blockSettings)
+
+        val shadowed = proj.resolve("src/main/java/com/synth/demo/ShadowedTypes.java").readText()
+        assertTrue(shadowed.contains("public Instrument mine;"), shadowed)
+        assertTrue(shadowed.contains("public DefaultParticleType mineParticle;"), shadowed)
+
+        val screen = proj.resolve("src/client/java/com/synth/demo/client/DemoScreen.java").readText()
+        assertTrue(screen.contains("Identifier.ofVanilla(\"textures/gui/container/generic_54.png\")"), screen)
+        assertTrue(screen.contains("this.renderBackground(context, mouseX, mouseY, delta);"), screen)
+        assertTrue(screen.contains("mouseScrolled(double mouseX, double mouseY, double horizontalAmount, double amount)"), screen)
+        assertTrue(screen.contains("super.mouseScrolled(mouseX, mouseY, horizontalAmount, amount);"), screen)
+
+        val unrelated = proj.resolve("src/client/java/com/synth/demo/client/UnrelatedWidget.java").readText()
+        assertTrue(unrelated.contains("this.renderBackground(ctx);"), unrelated)
+        assertTrue(unrelated.contains("mouseScrolled(double x, double y, double amount)"), unrelated)
+    }
+
+    @Test
+    fun `refuses Screen renderBackground outside render(DrawContext, int, int, float)`() {
+        val proj = tempDir.resolve("wave1-screen-refusal")
+        writeSyntheticProject(
+            proj,
+            mapOf(
+                "com/synth/demo/BadScreen.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.gui.DrawContext;
+                    import net.minecraft.client.gui.screen.Screen;
+                    public abstract class BadScreen extends Screen {
+                        protected BadScreen() { super(null); }
+                        public void customHelper(DrawContext ctx) {
+                            this.renderBackground(ctx);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val ctx = Fabric1201SdkContext(null)
+        val r = Fabric1201TypedApiPass(ctx).apply(proj)
+        assertTrue(r.refusals.any { it.ruleId == "fabric.h1.screen-render-background" }, "Expected refusal: ${r.refusals}")
+    }
+
+    @Test
+    fun `migrates 1_20_1 plural datapack dirs and vanilla recipe schemas while refusing collisions and result_nbt`() {
+        val proj = tempDir.resolve("wave1-datapack-recipes")
+        writeSyntheticProject(
+            proj,
+            emptyMap(),
+            extraResources = mapOf(
+                "data/synthdemo/recipes/shaped.json" to """{"type":"minecraft:crafting_shaped","pattern":["#"],"key":{"#":{"item":"minecraft:oak_planks"}},"result":{"item":"minecraft:stick","count":4}}""",
+                "data/synthdemo/recipes/smelt.json" to """{"type":"minecraft:smelting","ingredient":{"item":"minecraft:iron_ore"},"result":"minecraft:iron_ingot","experience":0.7,"cookingtime":200}""",
+                "data/synthdemo/recipes/cut.json" to """{"type":"minecraft:stonecutting","ingredient":{"item":"minecraft:stone"},"result":"minecraft:stone_slab","count":2}""",
+                "data/synthdemo/recipes/custom.json" to """{"type":"synthdemo:custom_mill","result":{"item":"minecraft:wheat"}}""",
+                "data/synthdemo/tags/blocks/mineable.json" to """{"replace":false,"values":["minecraft:stone"]}""",
+                "data/synthdemo/loot_tables/blocks/box.json" to """{"type":"minecraft:block"}""",
+            ),
+        )
+        val ctx = Fabric1201SdkContext(null)
+        val r = Fabric1201ResourceAndValidationPass(ctx).apply(proj)
+        assertEquals(0, r.errorCount, "Unexpected refusals: ${r.refusals}")
+
+        val res = proj.resolve("resources")
+        assertFalse(Files.exists(res.resolve("data/synthdemo/recipes")))
+        assertFalse(Files.exists(res.resolve("data/synthdemo/tags/blocks")))
+        assertFalse(Files.exists(res.resolve("data/synthdemo/loot_tables")))
+        assertTrue(Files.isRegularFile(res.resolve("data/synthdemo/tags/block/mineable.json")))
+        assertTrue(Files.isRegularFile(res.resolve("data/synthdemo/loot_table/blocks/box.json")))
+
+        val shaped = res.resolve("data/synthdemo/recipe/shaped.json").readText()
+        assertTrue(shaped.contains("\"id\": \"minecraft:stick\""), shaped)
+        assertFalse(shaped.contains("\"item\": \"minecraft:stick\""), shaped)
+        val smelt = res.resolve("data/synthdemo/recipe/smelt.json").readText()
+        assertTrue(smelt.contains("\"id\": \"minecraft:iron_ingot\""), smelt)
+        val cut = res.resolve("data/synthdemo/recipe/cut.json").readText()
+        assertTrue(cut.contains("\"id\": \"minecraft:stone_slab\""), cut)
+        assertTrue(cut.contains("\"count\": 2"), cut)
+        val custom = res.resolve("data/synthdemo/recipe/custom.json").readText()
+        assertTrue(custom.contains("\"item\":\"minecraft:wheat\""), "Custom recipe schema must be preserved verbatim: $custom")
+
+        // Negative: collision between plural and singular + legacy result.nbt
+        val badProj = tempDir.resolve("wave1-datapack-refusal")
+        writeSyntheticProject(
+            badProj,
+            emptyMap(),
+            extraResources = mapOf(
+                "data/synthdemo/tags/items/a.json" to """{"values":["minecraft:apple"]}""",
+                "data/synthdemo/tags/item/a.json" to """{"values":["minecraft:bread"]}""",
+                "data/synthdemo/recipe/nbt_recipe.json" to """{"type":"minecraft:crafting_shapeless","ingredients":[],"result":{"item":"minecraft:apple","nbt":"{Custom:1}"}}""",
+            ),
+        )
+        val rBad = Fabric1201ResourceAndValidationPass(ctx).apply(badProj)
+        assertTrue(rBad.refusals.any { it.ruleId == "fabric.h1.datapack-singular-dirs" }, "Expected dir collision refusal: ${rBad.refusals}")
+        assertTrue(rBad.refusals.any { it.ruleId == "fabric.h1.recipe-json-schema" }, "Expected result.nbt refusal: ${rBad.refusals}")
+    }
 }

@@ -8,6 +8,8 @@ import com.github.javaparser.ast.Modifier
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.body.Parameter
+import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.expr.AnnotationExpr
 import com.github.javaparser.ast.expr.BinaryExpr
 import com.github.javaparser.ast.expr.CastExpr
@@ -20,9 +22,12 @@ import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr
 import com.github.javaparser.ast.expr.NormalAnnotationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
+import com.github.javaparser.ast.expr.SuperExpr
+import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
+import com.github.javaparser.ast.type.PrimitiveType
 import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.modporter.core.pipeline.Change
@@ -49,6 +54,7 @@ internal class Fabric1201TypedApiPass(
 
     override val registeredRuleIds = setOf(
         "fabric.h1.identifier",
+        "fabric.h1.type-rename",
         "fabric.h1.tooltip-context",
         "fabric.h1.tooltip-data",
         "fabric.h1.item-get-tooltip-mixin",
@@ -60,6 +66,8 @@ internal class Fabric1201TypedApiPass(
         "fabric.h1.custom-payload",
         "fabric.h1.jei-tooltip-positioner",
         "fabric.h1.hud-atlas-bridge",
+        "fabric.h1.screen-render-background",
+        "fabric.h1.element-mouse-scrolled",
     )
 
     private data class PayloadChannel(
@@ -147,6 +155,7 @@ internal class Fabric1201TypedApiPass(
                     source = bridge.bridgeSource,
                     description = "Generate legacy 9x9 HUD icons.png -> 1.21.1 gui/sprites AtlasBridge (zero vanilla PNG copies)",
                     ruleId = "fabric.h1.hud-atlas-bridge",
+                    clientSide = true,
                 )
             )
             sdk.recordGeneratedJava(
@@ -156,6 +165,7 @@ internal class Fabric1201TypedApiPass(
                     source = bridge.accessorSource,
                     description = "Generate SpriteContents.image @Accessor mixin for HUD palette bridge",
                     ruleId = "fabric.h1.hud-atlas-bridge",
+                    clientSide = true,
                 )
             )
             sdk.recordGeneratedResource(
@@ -225,6 +235,7 @@ internal class Fabric1201TypedApiPass(
                 allTypes = allTypes,
                 typeSolver = sourceSolver,
                 symbolSolverActive = hasSymbolSolver,
+                bytecodeIndex = sdk.sourceIndex,
             )
 
             fun mark(ruleId: String, line: Int, desc: String, before: String, after: String) {
@@ -557,12 +568,105 @@ internal class Fabric1201TypedApiPass(
                 }
             }
 
-            // Rules: fabric.h1.tooltip-context, fabric.h1.tooltip-data, fabric.h1.food-component type & import rewrites
-            val h1TypeRenames = mapOf(
-                "net.minecraft.client.item.TooltipContext" to "net.minecraft.item.tooltip.TooltipType",
-                "net.minecraft.client.item.TooltipData" to "net.minecraft.item.tooltip.TooltipData",
-                "net.minecraft.item.FoodComponent" to "net.minecraft.component.type.FoodComponent",
-            )
+            // Rule: fabric.h1.screen-render-background
+            // Screen.renderBackground(DrawContext) -> renderBackground(DrawContext, int mouseX, int mouseY, float delta)
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                if (mc.nameAsString != "renderBackground" || mc.arguments.size != 1) continue
+                val scope = mc.scope.orElse(null)
+                val enclosingTd = mc.findAncestor(TypeDeclaration::class.java).orElse(null)
+                val isScreenTarget = when (scope) {
+                    null, is ThisExpr, is SuperExpr -> {
+                        enclosingTd != null && resolver.isSubtypeOrEqual(
+                            resolver.typeDeclFqn(enclosingTd),
+                            setOf("net.minecraft.client.gui.screen.Screen"),
+                        )
+                    }
+                    else -> {
+                        val scopeFqn = resolver.resolveExprType(scope)?.replace('$', '.')
+                        scopeFqn != null && resolver.isSubtypeOrEqual(
+                            scopeFqn,
+                            setOf("net.minecraft.client.gui.screen.Screen"),
+                        )
+                    }
+                }
+                if (!isScreenTarget) continue
+                val enclosingMethod = mc.findAncestor(MethodDeclaration::class.java).orElse(null)
+                val isRenderMethod = enclosingMethod != null &&
+                    enclosingMethod.nameAsString == "render" &&
+                    enclosingMethod.parameters.size == 4 &&
+                    resolver.resolveTypeFqn(enclosingMethod.parameters[0].type)?.replace('$', '.') == "net.minecraft.client.gui.DrawContext" &&
+                    enclosingMethod.parameters[1].type.asString() == "int" &&
+                    enclosingMethod.parameters[2].type.asString() == "int" &&
+                    enclosingMethod.parameters[3].type.asString() == "float"
+                val line = mc.begin.map { it.line }.orElse(1)
+                if (!isRenderMethod) {
+                    refusals.add(
+                        RuleRefusal(
+                            "fabric.h1.screen-render-background",
+                            file,
+                            line,
+                            "[NON_LOSSLESS_FEATURE] Screen.renderBackground(DrawContext) requires (mouseX, mouseY, delta) in 1.21.1, which are not provably in scope here."
+                        )
+                    )
+                    continue
+                }
+                val before = mc.toString()
+                mc.addArgument(NameExpr(enclosingMethod!!.parameters[1].nameAsString))
+                mc.addArgument(NameExpr(enclosingMethod.parameters[2].nameAsString))
+                mc.addArgument(NameExpr(enclosingMethod.parameters[3].nameAsString))
+                mark(
+                    "fabric.h1.screen-render-background",
+                    line,
+                    "Add (mouseX, mouseY, delta) arguments to Screen.renderBackground(DrawContext)",
+                    before,
+                    mc.toString(),
+                )
+            }
+
+            // Rule: fabric.h1.element-mouse-scrolled
+            // Element.mouseScrolled(double mouseX, double mouseY, double amount)
+            //   -> mouseScrolled(double mouseX, double mouseY, double horizontalAmount, double amount)
+            for (method in cu.findAll(MethodDeclaration::class.java).toList()) {
+                if (method.nameAsString != "mouseScrolled" || method.parameters.size != 3) continue
+                if (method.type.asString() != "boolean") continue
+                if (!method.parameters.all { it.type.asString() == "double" }) continue
+                val enclosingTd = method.findAncestor(TypeDeclaration::class.java).orElse(null) ?: continue
+                if (!resolver.isSubtypeOrEqual(
+                        resolver.typeDeclFqn(enclosingTd),
+                        setOf("net.minecraft.client.gui.Element"),
+                    )
+                ) continue
+                val existingNames = buildSet {
+                    method.parameters.forEach { add(it.nameAsString) }
+                    method.body.ifPresent { body ->
+                        body.findAll(NameExpr::class.java).forEach { add(it.nameAsString) }
+                        body.findAll(com.github.javaparser.ast.body.VariableDeclarator::class.java).forEach { add(it.nameAsString) }
+                    }
+                }
+                val horizName = if ("horizontalAmount" !in existingNames) "horizontalAmount" else "modporterHorizontalAmount"
+                val beforeSig = "${method.nameAsString}(${method.parameters.joinToString(", ")})"
+                method.parameters.add(2, Parameter(PrimitiveType.doubleType(), horizName))
+                method.body.ifPresent { body ->
+                    for (call in body.findAll(MethodCallExpr::class.java).toList()) {
+                        if (call.nameAsString == "mouseScrolled" && call.arguments.size == 3 &&
+                            call.scope.map { it is SuperExpr }.orElse(false)
+                        ) {
+                            call.arguments.add(2, NameExpr(horizName))
+                        }
+                    }
+                }
+                val afterSig = "${method.nameAsString}(${method.parameters.joinToString(", ")})"
+                mark(
+                    "fabric.h1.element-mouse-scrolled",
+                    method.begin.map { it.line }.orElse(1),
+                    "Add horizontalAmount parameter to Element.mouseScrolled override",
+                    beforeSig,
+                    afterSig,
+                )
+            }
+
+            // Rules: declarative 1-to-1 Yarn type renames (type-renames.tsv, verified against target SDK)
+            val h1TypeRenames = Fabric1201TypeRenameTable.activeRenames(sdk)
             val importedTargets = mutableSetOf<String>()
             for (imp in cu.imports) {
                 if (imp.isStatic || imp.isAsterisk) continue
@@ -570,11 +674,7 @@ internal class Fabric1201TypedApiPass(
                 if (imp.nameAsString in h1TypeRenames.values) importedTargets.add(imp.nameAsString)
             }
             resolver.rewriteTypeReferences(h1TypeRenames, importedTargets) { fromFqn, toFqn, line ->
-                val ruleId = when (fromFqn) {
-                    "net.minecraft.client.item.TooltipContext" -> "fabric.h1.tooltip-context"
-                    "net.minecraft.client.item.TooltipData" -> "fabric.h1.tooltip-data"
-                    else -> "fabric.h1.food-component"
-                }
+                val ruleId = Fabric1201TypeRenameTable.ruleIdFor(fromFqn)
                 mark(ruleId, line, "Migrate $fromFqn reference to $toFqn", fromFqn, toFqn)
             }
             for (imp in cu.imports.toList()) {
@@ -587,11 +687,7 @@ internal class Fabric1201TypedApiPass(
                 } else {
                     imp.setName(newFqn)
                 }
-                val ruleId = when (oldFqn) {
-                    "net.minecraft.client.item.TooltipContext" -> "fabric.h1.tooltip-context"
-                    "net.minecraft.client.item.TooltipData" -> "fabric.h1.tooltip-data"
-                    else -> "fabric.h1.food-component"
-                }
+                val ruleId = Fabric1201TypeRenameTable.ruleIdFor(oldFqn)
                 mark(ruleId, line, "Migrate import $oldFqn to $newFqn", oldFqn, newFqn)
             }
 

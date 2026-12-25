@@ -52,6 +52,7 @@ internal class Fabric1201AstResolver(
     private val knownFieldTypes: Map<Pair<String, String>, String> = YARN_FIELD_TYPES,
     private val hierarchyParents: Map<String, Set<String>> = YARN_HIERARCHY,
     private val symbolSolverActive: Boolean = false,
+    private val bytecodeIndex: Fabric1201SdkContext.BytecodeIndex? = null,
 ) {
     private val pkgName: String = cu.packageDeclaration.map { it.nameAsString }.orElse("")
 
@@ -72,7 +73,7 @@ internal class Fabric1201AstResolver(
         }
     }
 
-    private fun typeDeclFqn(td: TypeDeclaration<*>): String {
+    fun typeDeclFqn(td: TypeDeclaration<*>): String {
         val parts = mutableListOf(td.nameAsString)
         var parent = td.parentNode.orElse(null)
         while (parent != null) {
@@ -391,6 +392,7 @@ internal class Fabric1201AstResolver(
             if (!visited.add(cur)) continue
             if (cur in allowedOwners) return true
             hierarchyParents[cur]?.forEach { queue.add(it) }
+            bytecodeIndex?.directParents(cur)?.forEach { queue.add(it) }
             val td = allTypes[cur]
             if (td is ClassOrInterfaceDeclaration) {
                 val isSameCu = td.findCompilationUnit().orElse(null) == cu
@@ -848,6 +850,27 @@ internal class Fabric1201AstResolver(
             "net.minecraft.server.PlayerManager",
             "net.minecraft.server.network.ConnectedClientData",
             "net.minecraft.server.network.ServerPlayerEntity",
+            "net.minecraft.block.enums.Instrument",
+            "net.minecraft.block.enums.NoteBlockInstrument",
+            "net.minecraft.particle.DefaultParticleType",
+            "net.minecraft.particle.SimpleParticleType",
+            "net.minecraft.client.gui.DrawContext",
+            "net.minecraft.client.gui.Drawable",
+            "net.minecraft.client.gui.Element",
+            "net.minecraft.client.gui.ParentElement",
+            "net.minecraft.client.gui.AbstractParentElement",
+            "net.minecraft.client.gui.screen.Screen",
+            "net.minecraft.client.gui.screen.ingame.HandledScreen",
+            "net.minecraft.client.gui.screen.ingame.AbstractInventoryScreen",
+            "net.minecraft.client.gui.screen.ingame.GenericContainerScreen",
+            "net.minecraft.client.gui.widget.ClickableWidget",
+            "net.minecraft.client.gui.widget.EntryListWidget",
+            "net.minecraft.client.gui.widget.AlwaysSelectedEntryListWidget",
+            "net.minecraft.screen.ScreenHandler",
+            "net.minecraft.block.AbstractBlock",
+            "net.minecraft.block.Block",
+            "net.minecraft.block.BlockWithEntity",
+            "net.minecraft.block.entity.BlockEntity",
             "com.mojang.datafixers.util.Pair",
             "mezz.jei.fabric.platform.RenderHelper",
         )
@@ -859,6 +882,20 @@ internal class Fabric1201AstResolver(
             "net.minecraft.entity.LivingEntity" to setOf("net.minecraft.entity.Entity"),
             "net.minecraft.component.type.FoodComponent" to emptySet(),
             "net.minecraft.item.FoodComponent" to emptySet(),
+            "net.minecraft.client.gui.ParentElement" to setOf("net.minecraft.client.gui.Element"),
+            "net.minecraft.client.gui.AbstractParentElement" to setOf("net.minecraft.client.gui.ParentElement"),
+            "net.minecraft.client.gui.screen.Screen" to setOf(
+                "net.minecraft.client.gui.AbstractParentElement",
+                "net.minecraft.client.gui.Drawable",
+            ),
+            "net.minecraft.client.gui.screen.ingame.HandledScreen" to setOf("net.minecraft.client.gui.screen.Screen"),
+            "net.minecraft.client.gui.screen.ingame.AbstractInventoryScreen" to setOf("net.minecraft.client.gui.screen.ingame.HandledScreen"),
+            "net.minecraft.client.gui.screen.ingame.GenericContainerScreen" to setOf("net.minecraft.client.gui.screen.ingame.HandledScreen"),
+            "net.minecraft.client.gui.widget.ClickableWidget" to setOf("net.minecraft.client.gui.Element", "net.minecraft.client.gui.Drawable"),
+            "net.minecraft.client.gui.widget.EntryListWidget" to setOf("net.minecraft.client.gui.AbstractParentElement", "net.minecraft.client.gui.Drawable"),
+            "net.minecraft.client.gui.widget.AlwaysSelectedEntryListWidget" to setOf("net.minecraft.client.gui.widget.EntryListWidget"),
+            "net.minecraft.block.Block" to setOf("net.minecraft.block.AbstractBlock"),
+            "net.minecraft.block.BlockWithEntity" to setOf("net.minecraft.block.Block"),
         )
 
         val YARN_FIELD_TYPES: Map<Pair<String, String>, String> = mapOf(

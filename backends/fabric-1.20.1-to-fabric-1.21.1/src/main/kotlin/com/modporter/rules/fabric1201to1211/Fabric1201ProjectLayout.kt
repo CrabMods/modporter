@@ -50,6 +50,9 @@ internal object Fabric1201ProjectLayout {
         val mixinDeclarations: List<MixinDeclaration>,
         val properties: Map<String, String>,
         val buildGradleText: String?,
+        val isSplitEnvironment: Boolean = false,
+        val clientJavaRoot: Path = javaRoots.firstOrNull() ?: root.resolve("src/main/java"),
+        val clientResourceRoot: Path = resourceRoots.firstOrNull() ?: root.resolve("src/main/resources"),
     ) {
         val primaryJavaRoot: Path
             get() = javaRoots.firstOrNull() ?: root.resolve("src/main/java")
@@ -77,7 +80,7 @@ internal object Fabric1201ProjectLayout {
     }
 
     private val SRC_DIR_PLUS_EQ = Regex(
-        """(?m)^\s*sourceSets\.main\.(java|resources)\.srcDirs\s*\+=\s*(?:\[\s*)?([^\]\r\n]+?)(?:\s*\])?\s*$"""
+        """(?m)^\s*sourceSets\.(main|client|gametest)\.(java|resources)\.srcDirs\s*\+=\s*(?:\[\s*)?([^\]\r\n]+?)(?:\s*\])?\s*$"""
     )
     private val QUOTED_LITERAL = Regex("""['"]([^'"]+)['"]""")
 
@@ -114,10 +117,22 @@ internal object Fabric1201ProjectLayout {
 
         val javaRels = linkedSetOf("src/main/java")
         val resRels = linkedSetOf("src/main/resources")
+        val isSplitEnvironment = buildText != null &&
+            Regex("""\bsplitEnvironmentSourceSets\s*\(\s*\)""").containsMatchIn(buildText)
+        if (isSplitEnvironment) {
+            javaRels.add("src/client/java")
+            resRels.add("src/client/resources")
+        }
+        if (root.resolve("src/gametest/java").isDirectory()) {
+            javaRels.add("src/gametest/java")
+        }
+        if (root.resolve("src/gametest/resources").isDirectory()) {
+            resRels.add("src/gametest/resources")
+        }
         if (buildText != null) {
             for (m in SRC_DIR_PLUS_EQ.findAll(buildText)) {
-                val target = if (m.groupValues[1] == "java") javaRels else resRels
-                for (lit in QUOTED_LITERAL.findAll(m.groupValues[2])) {
+                val target = if (m.groupValues[2] == "java") javaRels else resRels
+                for (lit in QUOTED_LITERAL.findAll(m.groupValues[3])) {
                     val rel = lit.groupValues[1].trim()
                     if (rel.isNotEmpty()) target.add(rel)
                 }
@@ -129,6 +144,8 @@ internal object Fabric1201ProjectLayout {
         val existingRes = resRels.map { root.resolve(it) }.filter { it.isDirectory() }
         val javaRoots = existingJava.ifEmpty { listOf(root.resolve("src/main/java")) }
         val resRoots = existingRes.ifEmpty { listOf(root.resolve("src/main/resources")) }
+        val clientJavaRoot = if (isSplitEnvironment) root.resolve("src/client/java") else javaRoots.first()
+        val clientResourceRoot = if (isSplitEnvironment) root.resolve("src/client/resources") else resRoots.first()
 
         val fabricModJson = resRoots.map { it.resolve("fabric.mod.json") }.firstOrNull { it.isRegularFile() }
         var modId: String? = null
@@ -168,6 +185,9 @@ internal object Fabric1201ProjectLayout {
             mixinDeclarations = mixins,
             properties = parseProperties(root),
             buildGradleText = buildText,
+            isSplitEnvironment = isSplitEnvironment,
+            clientJavaRoot = clientJavaRoot,
+            clientResourceRoot = clientResourceRoot,
         )
     }
 

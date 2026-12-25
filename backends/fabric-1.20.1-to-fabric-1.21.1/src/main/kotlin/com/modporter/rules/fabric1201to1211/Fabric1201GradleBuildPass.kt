@@ -46,9 +46,15 @@ internal class Fabric1201GradleBuildPass(
         /** Maps Gradle property keys used by Fabric projects to fabric.mod.json mod IDs (never project names). */
         private val DEP_MOD_BY_PROP = mapOf(
             "fabric_version" to "fabric-api",
+            "fabric_api_version" to "fabric-api",
             "loader_version" to "fabricloader",
+            "fabric_loader_version" to "fabricloader",
             "modmenu_version" to "modmenu",
+            "mod_menu_version" to "modmenu",
             "cloth_version" to "cloth-config",
+            "cloth_config_version" to "cloth-config",
+            "clothconfig_version" to "cloth-config",
+            "architectury_version" to "architectury",
             "jei_version" to "jei",
             "rei_version" to "roughlyenoughitems",
         )
@@ -56,7 +62,12 @@ internal class Fabric1201GradleBuildPass(
         /** Maps Maven group:artifact prefixes to fabric.mod.json mod IDs for target version lookup. */
         private val DEP_MOD_BY_COORD = listOf(
             "me.shedaniel:RoughlyEnoughItems-fabric:" to ("roughlyenoughitems" to "me.shedaniel:RoughlyEnoughItems-fabric"),
+            "me.shedaniel:RoughlyEnoughItems-api-fabric:" to ("roughlyenoughitems" to "me.shedaniel:RoughlyEnoughItems-api-fabric"),
+            "me.shedaniel:RoughlyEnoughItems-default-plugin-fabric:" to ("roughlyenoughitems" to "me.shedaniel:RoughlyEnoughItems-default-plugin-fabric"),
+            "dev.architectury:architectury-fabric:" to ("architectury" to "dev.architectury:architectury-fabric"),
             "mezz.jei:jei-1.20.1-fabric:" to ("jei" to "mezz.jei:jei-1.21.1-fabric"),
+            "mezz.jei:jei-1.20.1-fabric-api:" to ("jei" to "mezz.jei:jei-1.21.1-fabric-api"),
+            "mezz.jei:jei-1.20.1-common-api:" to ("jei" to "mezz.jei:jei-1.21.1-common-api"),
             "com.terraformersmc:modmenu:" to ("modmenu" to "com.terraformersmc:modmenu"),
             "me.shedaniel.cloth:cloth-config-fabric:" to ("cloth-config" to "me.shedaniel.cloth:cloth-config-fabric"),
             "net.fabricmc.fabric-api:fabric-api:" to ("fabric-api" to "net.fabricmc.fabric-api:fabric-api"),
@@ -232,25 +243,32 @@ internal class Fabric1201GradleBuildPass(
                 }
             }
 
-            // Java 17 -> 21 (Gradle 9 requires java.sourceCompatibility / java.targetCompatibility)
+            // Java 17 -> 21 (Gradle 9 requires java.sourceCompatibility / java.targetCompatibility at top level,
+            // while indented assignments inside java { ... } keep their indentation without a double java. prefix)
             val javaUpdates = listOf(
-                Regex("""(?m)^sourceCompatibility\s*=\s*JavaVersion\.VERSION_17""") to "java.sourceCompatibility = JavaVersion.VERSION_$TARGET_JAVA",
-                Regex("""(?m)^targetCompatibility\s*=\s*JavaVersion\.VERSION_17""") to "java.targetCompatibility = JavaVersion.VERSION_$TARGET_JAVA",
-                Regex("""java\.sourceCompatibility\s*=\s*JavaVersion\.VERSION_17""") to "java.sourceCompatibility = JavaVersion.VERSION_$TARGET_JAVA",
-                Regex("""java\.targetCompatibility\s*=\s*JavaVersion\.VERSION_17""") to "java.targetCompatibility = JavaVersion.VERSION_$TARGET_JAVA",
-                Regex("""options\.release\s*=\s*17\b""") to "options.release = $TARGET_JAVA",
+                Regex("""(?m)^sourceCompatibility\s*=\s*JavaVersion\.VERSION_17""") to { _: MatchResult -> "java.sourceCompatibility = JavaVersion.VERSION_$TARGET_JAVA" },
+                Regex("""(?m)^targetCompatibility\s*=\s*JavaVersion\.VERSION_17""") to { _: MatchResult -> "java.targetCompatibility = JavaVersion.VERSION_$TARGET_JAVA" },
+                Regex("""(?m)^([ \t]+)sourceCompatibility\s*=\s*JavaVersion\.VERSION_17""") to { m: MatchResult -> "${m.groupValues[1]}sourceCompatibility = JavaVersion.VERSION_$TARGET_JAVA" },
+                Regex("""(?m)^([ \t]+)targetCompatibility\s*=\s*JavaVersion\.VERSION_17""") to { m: MatchResult -> "${m.groupValues[1]}targetCompatibility = JavaVersion.VERSION_$TARGET_JAVA" },
+                Regex("""java\.sourceCompatibility\s*=\s*JavaVersion\.VERSION_17""") to { _: MatchResult -> "java.sourceCompatibility = JavaVersion.VERSION_$TARGET_JAVA" },
+                Regex("""java\.targetCompatibility\s*=\s*JavaVersion\.VERSION_17""") to { _: MatchResult -> "java.targetCompatibility = JavaVersion.VERSION_$TARGET_JAVA" },
+                Regex("""options\.release\s*=\s*17\b""") to { _: MatchResult -> "options.release = $TARGET_JAVA" },
+                Regex("""options\.release\.set\s*\(\s*17\s*\)""") to { _: MatchResult -> "options.release.set($TARGET_JAVA)" },
+                Regex("""JavaLanguageVersion\.of\s*\(\s*17\s*\)""") to { _: MatchResult -> "JavaLanguageVersion.of($TARGET_JAVA)" },
             )
-            for ((rx, rep) in javaUpdates) {
+            for ((rx, repFn) in javaUpdates) {
                 if (rx.containsMatchIn(updated)) {
-                    val before = rx.find(updated)!!.value
-                    updated = rx.replace(updated, rep)
+                    val firstMatch = rx.find(updated)!!
+                    val before = firstMatch.value
+                    val after = repFn(firstMatch)
+                    updated = rx.replace(updated, repFn)
                     changes.add(
                         Change(
                             buildFile,
                             1,
                             "Upgrade Java release to $TARGET_JAVA for Fabric 1.21.1",
-                            before,
-                            rep,
+                            before.trim(),
+                            after.trim(),
                             Confidence.HIGH,
                             "fabric.h1.java-release",
                         )
@@ -280,10 +298,36 @@ internal class Fabric1201GradleBuildPass(
                 accepted.add("fabric.h1.archives-base-name")
             }
             if (updated.contains("project.archivesBaseName")) {
-                updated = updated.replace("project.archivesBaseName", "base.archivesName.get()")
+                updated = updated.replace("project.archivesBaseName", "project.base.archivesName.get()")
+                changes.add(
+                    Change(
+                        buildFile,
+                        1,
+                        "Replace deprecated project.archivesBaseName read with project.base.archivesName.get() (Gradle 9)",
+                        "project.archivesBaseName",
+                        "project.base.archivesName.get()",
+                        Confidence.HIGH,
+                        "fabric.h1.archives-base-name",
+                    )
+                )
+                accepted.add("fabric.h1.archives-base-name")
             }
-            if (Regex("""\bartifactId\s*=\s*archivesBaseName\b""").containsMatchIn(updated)) {
-                updated = updated.replace(Regex("""\bartifactId\s*=\s*archivesBaseName\b"""), "artifactId = base.archivesName.get()")
+            val abnValueRef = Regex("""([:=]\s*)archivesBaseName\b""")
+            if (abnValueRef.containsMatchIn(updated)) {
+                val before = abnValueRef.find(updated)!!.value
+                updated = abnValueRef.replace(updated) { m -> "${m.groupValues[1]}project.base.archivesName.get()" }
+                changes.add(
+                    Change(
+                        buildFile,
+                        1,
+                        "Replace deprecated archivesBaseName property reference with project.base.archivesName.get() (Gradle 9)",
+                        before.trim(),
+                        "project.base.archivesName.get()",
+                        Confidence.HIGH,
+                        "fabric.h1.archives-base-name",
+                    )
+                )
+                accepted.add("fabric.h1.archives-base-name")
             }
 
             // Hardcoded Maven dependency coordinates (e.g., modCompileOnly "me.shedaniel:RoughlyEnoughItems-fabric:12.0.613")
@@ -293,7 +337,7 @@ internal class Fabric1201GradleBuildPass(
                 val matches = coordRegex.findAll(updated).toList()
                 for (m in matches) {
                     val oldVer = m.groupValues[2]
-                    if (oldVer.startsWith("\${")) {
+                    if (oldVer.startsWith("$")) {
                         // Coordinate prefix itself changed (e.g., jei-1.20.1-fabric -> jei-1.21.1-fabric)
                         if (!newGroupArt.equals(oldPrefix.removeSuffix(":"))) {
                             val replacement = "${m.groupValues[1]}$newGroupArt:$oldVer${m.groupValues[1]}"

@@ -31,6 +31,7 @@ internal class Fabric1201SdkContext(val sdkPair: SdkPair? = null) {
         val source: String,
         val description: String,
         val ruleId: String,
+        val clientSide: Boolean = false,
     )
 
     data class GeneratedResource(
@@ -110,6 +111,22 @@ internal class Fabric1201SdkContext(val sdkPair: SdkPair? = null) {
         fun hasField(ownerFqn: String, fieldName: String): Boolean {
             val ct = getClass(ownerFqn) ?: return false
             return runCatching { ct.getDeclaredField(fieldName) != null }.getOrDefault(false)
+        }
+
+        fun directParents(fqn: String): Set<String> {
+            val ct = getClass(fqn) ?: getClass(fqn.replace('.', '$')) ?: return emptySet()
+            val cf = runCatching { ct.classFile2 }.getOrNull() ?: return emptySet()
+            val parents = linkedSetOf<String>()
+            val sup = cf.superclass
+            if (!sup.isNullOrBlank() && sup != "java.lang.Object") {
+                parents.add(sup.replace('$', '.'))
+            }
+            for (iface in cf.interfaces.orEmpty()) {
+                if (!iface.isNullOrBlank()) {
+                    parents.add(iface.replace('$', '.'))
+                }
+            }
+            return parents
         }
     }
 
