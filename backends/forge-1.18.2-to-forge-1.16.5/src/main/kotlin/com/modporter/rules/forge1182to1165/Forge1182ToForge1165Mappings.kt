@@ -90,6 +90,9 @@ internal class Forge1182ToForge1165Mappings private constructor(
         val targetOwner = mapClassName(owner1182, targetIndex) ?: owner1182.takeIf { targetIndex.has(it) } ?: return null
         for (anc1182 in sourceIndex.ancestors(owner1182)) {
             if ("$anc1182#$mojName" in excludedEntries) return null
+            FORGE_REVERSE_FIELD_RENAMES[anc1182 to mojName]?.let { forgeTarget ->
+                if (targetIndex.findField(targetOwner, forgeTarget) != null) return forgeTarget
+            }
             val rev = fieldRenames[anc1182 to mojName]
             if (rev != null) {
                 val targetName = rev.mcpName.ifEmpty { rev.srgName }
@@ -119,6 +122,11 @@ internal class Forge1182ToForge1165Mappings private constructor(
         val targetOwner = mapClassName(owner1182, targetIndex) ?: owner1182.takeIf { targetIndex.has(it) } ?: return null
         val matchedEntries = mutableListOf<Pair<String, ReverseMember>>()
         for (anc1182 in sourceIndex.ancestors(owner1182)) {
+            FORGE_REVERSE_METHOD_RENAMES[Triple(anc1182, mojName, arity)]?.let { forgeTarget ->
+                if (targetIndex.findMethodByArity(targetOwner, forgeTarget, arity).isNotEmpty()) {
+                    return forgeTarget
+                }
+            }
             val entries = methodsByOwnerName[anc1182 to mojName].orEmpty()
             for ((desc, rev) in entries) {
                 if (Forge1182BackportSdkIndex.descriptorArity(desc) != arity) continue
@@ -169,6 +177,13 @@ internal class Forge1182ToForge1165Mappings private constructor(
         val targetOwner = mapClassName(owner1182, targetIndex) ?: owner1182.takeIf { targetIndex.has(it) } ?: return null
         val candidates = LinkedHashSet<String>()
         for (anc1182 in sourceIndex.ancestors(owner1182)) {
+            val forgeMatches = FORGE_REVERSE_METHOD_RENAMES.entries
+                .filter { (k, _) -> k.first == anc1182 && k.second == mojName }
+                .mapTo(LinkedHashSet()) { it.value }
+            if (forgeMatches.size == 1) {
+                val ft = forgeMatches.single()
+                if (targetIndex.findMethodsByName(targetOwner, ft).isNotEmpty()) return ft
+            }
             val entries = methodsByOwnerName[anc1182 to mojName].orEmpty()
             for ((desc, rev) in entries) {
                 if ("$anc1182#$mojName$desc" in excludedEntries) return null
@@ -372,6 +387,94 @@ internal class Forge1182ToForge1165Mappings private constructor(
             "net.minecraftforge.common.world.ForgeWorldPreset" to "net.minecraftforge.common.world.ForgeWorldType",
             "net.minecraftforge.common.world.ForgeWorldPreset${'$'}IChunkGeneratorFactory" to "net.minecraftforge.common.world.ForgeWorldType${'$'}IChunkGeneratorFactory",
             "net.minecraftforge.common.world.ForgeWorldPreset${'$'}IBasicChunkGeneratorFactory" to "net.minecraftforge.common.world.ForgeWorldType${'$'}IBasicChunkGeneratorFactory",
+        )
+
+        /** Verified strictly 1-to-1 Forge/MC field renames absent from Mojmap/MCP CSV reverse diffs. */
+        internal val FORGE_REVERSE_FIELD_RENAMES = mapOf(
+            ("net.minecraftforge.registries.ForgeRegistries" to "BLOCK_ENTITIES") to "TILE_ENTITIES",
+            ("net.minecraftforge.registries.ForgeRegistries" to "MOB_EFFECTS") to "POTIONS",
+            ("net.minecraftforge.registries.ForgeRegistries" to "MENU_TYPES") to "CONTAINERS",
+            ("net.minecraft.network.chat.CommonComponents" to "GUI_BACK") to "BACK",
+            ("net.minecraft.network.chat.CommonComponents" to "GUI_YES") to "YES",
+            ("net.minecraft.network.chat.CommonComponents" to "GUI_NO") to "NO",
+            ("net.minecraft.network.chat.CommonComponents" to "GUI_CANCEL") to "CANCEL",
+            ("net.minecraft.network.chat.CommonComponents" to "GUI_DONE") to "DONE",
+            ("net.minecraft.network.chat.CommonComponents" to "GUI_PROCEED") to "PROCEED",
+            ("net.minecraft.client.Options" to "keyShift") to "keySneak",
+            ("net.minecraft.world.level.block.Blocks" to "DIRT_PATH") to "GRASS_PATH",
+            ("net.minecraft.world.level.levelgen.feature.StructureFeature" to "FORTRESS") to "NETHER_BRIDGE",
+        )
+
+        /** Verified strictly 1-to-1 Forge/MC API method renames absent from Mojmap/MCP CSV reverse diffs (each validated in targetIndex). */
+        internal val FORGE_REVERSE_METHOD_RENAMES = mapOf(
+            Triple("net.minecraftforge.common.extensions.IForgeBlock", "isValidSpawn", 5) to "canCreatureSpawn",
+            Triple("net.minecraftforge.common.extensions.IForgeBlockState", "isValidSpawn", 4) to "canCreatureSpawn",
+            Triple("net.minecraftforge.common.extensions.IForgeBlock", "getFriction", 4) to "getSlipperiness",
+            Triple("net.minecraftforge.common.extensions.IForgeBlockState", "getFriction", 3) to "getSlipperiness",
+            Triple("net.minecraftforge.common.extensions.IForgeBlockState", "canRedstoneConnectTo", 3) to "canConnectRedstone",
+            Triple("net.minecraftforge.common.extensions.IForgeBlock", "getLightEmission", 3) to "getLightValue",
+            Triple("net.minecraftforge.common.extensions.IForgeBlockState", "getLightEmission", 2) to "getLightValue",
+            Triple("net.minecraftforge.common.extensions.IForgeBlock", "getCloneItemStack", 5) to "getPickBlock",
+            Triple("net.minecraftforge.common.extensions.IForgeBlockState", "getCloneItemStack", 4) to "getPickBlock",
+            Triple("net.minecraftforge.common.extensions.IForgeBlock", "onDestroyedByPlayer", 6) to "removedByPlayer",
+            Triple("net.minecraftforge.common.extensions.IForgeBlockState", "onDestroyedByPlayer", 5) to "removedByPlayer",
+            Triple("net.minecraftforge.client.extensions.IForgeBakedModel", "getParticleIcon", 1) to "getParticleTexture",
+            Triple("net.minecraftforge.client.MinecraftForgeClient", "getRenderType", 0) to "getRenderLayer",
+            Triple("net.minecraftforge.client.event.ScreenOpenEvent", "getScreen", 0) to "getGui",
+            Triple("net.minecraftforge.client.event.ScreenOpenEvent", "setScreen", 1) to "setGui",
+            Triple("net.minecraftforge.client.event.ScreenEvent", "getScreen", 0) to "getGui",
+            Triple("net.minecraftforge.client.event.ContainerScreenEvent", "getContainerScreen", 0) to "getGuiContainer",
+            Triple("net.minecraftforge.client.event.ContainerScreenEvent${'$'}DrawBackground", "getPoseStack", 0) to "getMatrixStack",
+            Triple("net.minecraftforge.client.event.ContainerScreenEvent${'$'}DrawForeground", "getPoseStack", 0) to "getMatrixStack",
+            Triple("net.minecraftforge.client.event.RenderLevelLastEvent", "getPartialTick", 0) to "getPartialTicks",
+            Triple("net.minecraftforge.client.event.RenderLevelLastEvent", "getPoseStack", 0) to "getMatrixStack",
+            Triple("net.minecraftforge.client.event.TextureStitchEvent", "getAtlas", 0) to "getMap",
+            Triple("net.minecraftforge.client.event.EntityViewRenderEvent", "getCamera", 0) to "getInfo",
+            Triple("net.minecraftforge.client.event.EntityViewRenderEvent${'$'}RenderFogEvent", "getMode", 0) to "getType",
+            Triple("net.minecraftforge.client.ForgeHooksClient", "getDefaultWorldPreset", 0) to "getDefaultWorldType",
+            Triple("net.minecraftforge.client.ForgeHooksClient", "getPresetEditor", 2) to "getBiomeGeneratorTypeScreenFactory",
+            Triple("net.minecraftforge.client.ForgeHooksClient", "hasPresetEditor", 1) to "hasBiomeGeneratorSettingsOptionsScreen",
+            Triple("net.minecraftforge.client.ForgeHooksClient", "getWorldPresetFromGenerator", 1) to "getBiomeGeneratorTypeFromGenerator",
+            Triple("net.minecraft.world.level.block.state.BlockBehaviour${'$'}Properties", "dynamicShape", 0) to "variableOpacity",
+            Triple("net.minecraft.world.level.block.state.BlockBehaviour${'$'}Properties", "randomTicks", 0) to "tickRandomly",
+            Triple("net.minecraft.world.level.block.state.BlockBehaviour${'$'}Properties", "noOcclusion", 0) to "notSolid",
+            Triple("net.minecraft.world.level.block.state.BlockBehaviour${'$'}Properties", "noCollission", 0) to "doesNotBlockMovement",
+            Triple("net.minecraft.world.level.block.state.BlockBehaviour${'$'}Properties", "strength", 1) to "hardnessAndResistance",
+            Triple("net.minecraft.world.level.block.state.BlockBehaviour${'$'}Properties", "strength", 2) to "hardnessAndResistance",
+            Triple("net.minecraft.world.level.block.state.BlockBehaviour${'$'}Properties", "lightLevel", 1) to "setLightLevel",
+            Triple("net.minecraft.world.level.block.state.BlockBehaviour${'$'}Properties", "copy", 1) to "from",
+            Triple("net.minecraft.world.level.block.entity.BlockEntityType${'$'}Builder", "of", 2) to "create",
+            Triple("net.minecraft.client.Minecraft", "setScreen", 1) to "displayGuiScreen",
+            Triple("net.minecraft.client.Minecraft", "isLocalServer", 0) to "isSingleplayer",
+            Triple("net.minecraft.client.Minecraft", "updateTitle", 0) to "updateWindowTitle",
+            Triple("net.minecraft.client.gui.screens.Screen", "addRenderableWidget", 1) to "addButton",
+            Triple("net.minecraft.client.gui.components.AbstractWidget", "isHoveredOrFocused", 0) to "isHovered",
+            Triple("net.minecraft.client.KeyMapping", "getTranslatedKeyMessage", 0) to "getBoundKeyLocalizedText",
+            Triple("net.minecraft.util.StringRepresentable", "getSerializedName", 0) to "getString",
+            Triple("net.minecraft.core.Direction", "get2DDataValue", 0) to "getHorizontalIndex",
+            Triple("net.minecraft.world.BossEvent", "setProgress", 1) to "setPercent",
+            Triple("net.minecraft.world.entity.LivingEntity", "hasLineOfSight", 1) to "canSee",
+            Triple("net.minecraft.world.entity.LivingEntity", "getMobType", 0) to "getCreatureAttribute",
+            Triple("net.minecraft.world.entity.Entity", "isCurrentlyGlowing", 0) to "isGlowing",
+            Triple("net.minecraft.world.entity.Entity", "canChangeDimensions", 0) to "isNonBoss",
+            Triple("net.minecraft.world.entity.Entity", "is", 1) to "isEntityEqual",
+            Triple("net.minecraft.world.item.enchantment.Enchantment", "isTradeable", 0) to "canVillagerTrade",
+            Triple("net.minecraft.world.item.crafting.Ingredient", "isEmpty", 0) to "hasNoMatchingItems",
+            Triple("net.minecraft.client.renderer.block.BlockRenderDispatcher", "renderSingleBlock", 5) to "renderBlock",
+            Triple("net.minecraft.client.renderer.block.BlockRenderDispatcher", "renderSingleBlock", 6) to "renderBlock",
+            Triple("net.minecraft.world.item.Item", "getDescriptionId", 0) to "getTranslationKey",
+            Triple("com.mojang.blaze3d.platform.InputConstants", "getKey", 2) to "getInputByCode",
+            Triple("com.mojang.blaze3d.platform.Window", "setIcon", 2) to "setWindowIcon",
+            Triple("net.minecraft.world.item.MapItem", "getSavedData", 2) to "getMapData",
+            Triple("net.minecraft.world.item.crafting.ShapedRecipe", "itemStackFromJson", 1) to "deserializeItem",
+            Triple("net.minecraft.world.item.ItemUtils", "startUsingInstantly", 3) to "useDrink",
+            Triple("net.minecraft.nbt.DoubleTag", "valueOf", 1) to "of",
+            Triple("net.minecraft.nbt.FloatTag", "valueOf", 1) to "of",
+            Triple("net.minecraft.nbt.IntTag", "valueOf", 1) to "of",
+            Triple("net.minecraft.nbt.LongTag", "valueOf", 1) to "of",
+            Triple("net.minecraft.nbt.ShortTag", "valueOf", 1) to "of",
+            Triple("net.minecraft.nbt.ByteTag", "valueOf", 1) to "of",
+            Triple("net.minecraft.nbt.StringTag", "valueOf", 1) to "of",
         )
 
         /** 1.17/1.18-only Minecraft classes/APIs that have no lossless 1.16.5 equivalent. */

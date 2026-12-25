@@ -228,14 +228,14 @@ internal class Forge1182ToForge1165GradleBuildPass(
             "net.minecraftforge:forge:$TARGET_MC_VERSION-$TARGET_FORGE_VERSION",
         )
 
-        // Gradle 8 Jar/AbstractArchiveTask property renames (removed in Gradle 8)
-        text = text.replace(Regex("""(?m)^([ \t]*)classifier(?:\s*=\s*|\s+|\s*\(\s*)(['"][^'"]*['"])\s*\)?""")) {
+        // Gradle 8 Jar/AbstractArchiveTask property renames (removed in Gradle 8); match horizontal whitespace only
+        text = text.replace(Regex("""(?m)^([ \t]*)classifier(?:[ \t]*=[ \t]*|[ \t]+|[ \t]*\([ \t]*)(['"][^'"]*['"])[ \t]*\)?""")) {
             "${it.groupValues[1]}archiveClassifier = ${it.groupValues[2]}"
         }
-        text = text.replace(Regex("""(?m)^([ \t]*)appendix(?:\s*=\s*|\s+|\s*\(\s*)(['"][^'"]*['"])\s*\)?""")) {
+        text = text.replace(Regex("""(?m)^([ \t]*)appendix(?:[ \t]*=[ \t]*|[ \t]+|[ \t]*\([ \t]*)(['"][^'"]*['"])[ \t]*\)?""")) {
             "${it.groupValues[1]}archiveAppendix = ${it.groupValues[2]}"
         }
-        text = text.replace(Regex("""(?m)^([ \t]*)baseName(?:\s*=\s*|\s+|\s*\(\s*)(['"][^'"]*['"])\s*\)?""")) {
+        text = text.replace(Regex("""(?m)^([ \t]*)baseName(?:[ \t]*=[ \t]*|[ \t]+|[ \t]*\([ \t]*)(['"][^'"]*['"])[ \t]*\)?""")) {
             "${it.groupValues[1]}archiveBaseName = ${it.groupValues[2]}"
         }
         text = text.replace(Regex("""addGameVersion\s+['"]Java 1[1-9]['"]"""), "addGameVersion 'Java 8'")
@@ -263,8 +263,10 @@ internal class Forge1182ToForge1165GradleBuildPass(
     internal fun rewriteProperties(source: String): String {
         var text = source
         text = text.replace(Regex("""(?m)^((?:mod_)?minecraft_version\s*=\s*).*$""")) { "${it.groupValues[1]}$TARGET_MC_VERSION" }
+        text = text.replace(Regex("""(?m)^((?:mc|minecraft)Version\s*=\s*).*$""")) { "${it.groupValues[1]}$TARGET_MC_VERSION" }
         text = text.replace(Regex("""(?m)^(mc_version\s*=\s*).*$""")) { "${it.groupValues[1]}$TARGET_MC_VERSION" }
         text = text.replace(Regex("""(?m)^(forge_version\s*=\s*).*$""")) { "${it.groupValues[1]}$TARGET_FORGE_VERSION" }
+        text = text.replace(Regex("""(?m)^(forgeVersion\s*=\s*).*$""")) { "${it.groupValues[1]}$TARGET_FORGE_VERSION" }
         text = text.replace(Regex("""(?m)^(mappings?_channel\s*=\s*).*$""")) { "${it.groupValues[1]}snapshot" }
         text = text.replace(Regex("""(?m)^(mappings?_version\s*=\s*).*$""")) { "${it.groupValues[1]}$TARGET_MCP_SNAPSHOT" }
         text = text.replace(Regex("""(?m)^((?:mod_)?minecraft_version_range\s*=\s*).*$""")) { "${it.groupValues[1]}[1.16.5,1.17)" }
@@ -272,6 +274,7 @@ internal class Forge1182ToForge1165GradleBuildPass(
         text = text.replace(Regex("""(?m)^(forge_version_range\s*=\s*).*$""")) { "${it.groupValues[1]}[36,)" }
         text = text.replace(Regex("""(?m)^((?:mod_)?loader_version(?:_range)?\s*=\s*).*$""")) { "${it.groupValues[1]}[36,)" }
         text = text.replace(Regex("""(?m)^(java_version\s*=\s*).*$""")) { "${it.groupValues[1]}8" }
+        text = text.replace(Regex("""(?m)^(javaVersion\s*=\s*).*$""")) { "${it.groupValues[1]}8" }
         return text
     }
 

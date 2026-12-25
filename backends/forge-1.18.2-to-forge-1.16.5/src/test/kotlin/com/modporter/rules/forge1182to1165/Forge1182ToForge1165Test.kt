@@ -31,6 +31,7 @@ class Forge1182ToForge1165Test {
         fqn: String,
         superFqn: String = "java.lang.Object",
         isInterface: Boolean = false,
+        interfaces: List<String> = emptyList(),
         fields: List<Pair<String, String>> = emptyList(),
         methods: List<Pair<String, String>> = emptyList(),
     ): ByteArray {
@@ -39,6 +40,9 @@ class Forge1182ToForge1165Test {
             AccessFlag.PUBLIC or AccessFlag.INTERFACE or AccessFlag.ABSTRACT
         } else {
             AccessFlag.PUBLIC or AccessFlag.SUPER
+        }
+        if (interfaces.isNotEmpty()) {
+            cf.interfaces = interfaces.toTypedArray()
         }
         val cp = cf.constPool
         for ((name, desc) in fields) {
@@ -98,14 +102,104 @@ class Forge1182ToForge1165Test {
                         "load" to "(Lnet/minecraft/nbt/CompoundTag;)V",
                     ),
                 ),
-                "net.minecraft.world.level.block.entity.BlockEntityType" to classBytes("net.minecraft.world.level.block.entity.BlockEntityType"),
+                "net.minecraft.world.level.block.entity.BlockEntityType" to classBytes(
+                    "net.minecraft.world.level.block.entity.BlockEntityType",
+                    methods = listOf("isValid" to "(Lnet/minecraft/world/level/block/state/BlockState;)Z"),
+                ),
                 "net.minecraft.world.level.block.EntityBlock" to classBytes("net.minecraft.world.level.block.EntityBlock", isInterface = true),
+                "net.minecraftforge.common.extensions.IForgeBlock" to classBytes(
+                    "net.minecraftforge.common.extensions.IForgeBlock",
+                    isInterface = true,
+                    methods = listOf(
+                        "isValidSpawn" to "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Ljava/lang/Object;Ljava/lang/Object;)Z",
+                        "getFriction" to "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/entity/Entity;)F",
+                        "getLightEmission" to "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;)I",
+                    ),
+                ),
+                "net.minecraftforge.common.extensions.IForgeBlockState" to classBytes(
+                    "net.minecraftforge.common.extensions.IForgeBlockState",
+                    isInterface = true,
+                    methods = listOf(
+                        "getFriction" to "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/entity/Entity;)F",
+                        "canRedstoneConnectTo" to "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/core/Direction;)Z",
+                        "getLightEmission" to "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;)I",
+                    ),
+                ),
+                "net.minecraftforge.client.extensions.IForgeBakedModel" to classBytes(
+                    "net.minecraftforge.client.extensions.IForgeBakedModel",
+                    isInterface = true,
+                    methods = listOf("getParticleIcon" to "(Ljava/lang/Object;)Ljava/lang/Object;"),
+                ),
+                "net.minecraftforge.client.MinecraftForgeClient" to classBytes(
+                    "net.minecraftforge.client.MinecraftForgeClient",
+                    methods = listOf("getRenderType" to "()Ljava/lang/Object;"),
+                ),
+                "net.minecraftforge.registries.ForgeRegistries" to classBytes(
+                    "net.minecraftforge.registries.ForgeRegistries",
+                    fields = listOf("BLOCK_ENTITIES" to "Ljava/lang/Object;"),
+                ),
+                "net.minecraftforge.fml.event.config.ModConfigEvent" to classBytes("net.minecraftforge.fml.event.config.ModConfigEvent"),
+                "net.minecraftforge.fml.event.config.ModConfigEvent\$Loading" to classBytes("net.minecraftforge.fml.event.config.ModConfigEvent\$Loading"),
+                "net.minecraftforge.fml.event.config.ModConfigEvent\$Reloading" to classBytes("net.minecraftforge.fml.event.config.ModConfigEvent\$Reloading"),
+                "net.minecraftforge.fml.Logging" to classBytes(
+                    "net.minecraftforge.fml.Logging",
+                    fields = listOf("FORGEMOD" to "Ljava/lang/Object;"),
+                ),
                 "net.minecraft.world.level.block.Block" to classBytes(
                     "net.minecraft.world.level.block.Block",
+                    superFqn = "net.minecraft.world.level.block.state.BlockBehaviour",
+                    interfaces = listOf("net.minecraftforge.common.extensions.IForgeBlock"),
                     fields = listOf("UPDATE_ALL" to "I"),
                 ),
-                "net.minecraft.world.level.block.state.BlockState" to classBytes("net.minecraft.world.level.block.state.BlockState"),
+                "net.minecraft.world.level.block.HorizontalDirectionalBlock" to classBytes(
+                    "net.minecraft.world.level.block.HorizontalDirectionalBlock",
+                    superFqn = "net.minecraft.world.level.block.Block",
+                    fields = listOf("FACING" to "Lnet/minecraft/world/level/block/state/properties/DirectionProperty;"),
+                ),
+                "net.minecraft.world.level.block.state.StateHolder" to classBytes(
+                    "net.minecraft.world.level.block.state.StateHolder",
+                    methods = listOf("getValue" to "(Ljava/lang/Object;)Ljava/lang/Comparable;"),
+                ),
+                "net.minecraft.world.level.block.state.BlockState" to classBytes(
+                    "net.minecraft.world.level.block.state.BlockState",
+                    superFqn = "net.minecraft.world.level.block.state.StateHolder",
+                    interfaces = listOf("net.minecraftforge.common.extensions.IForgeBlockState"),
+                ),
+                "net.minecraft.world.level.block.state.properties.DirectionProperty" to classBytes("net.minecraft.world.level.block.state.properties.DirectionProperty"),
+                "net.minecraft.core.Direction" to classBytes(
+                    "net.minecraft.core.Direction",
+                    methods = listOf("toYRot" to "()F"),
+                ),
+                "net.minecraft.world.item.DyeColor" to classBytes(
+                    "net.minecraft.world.item.DyeColor",
+                    methods = listOf(
+                        "values" to "()[Lnet/minecraft/world/item/DyeColor;",
+                        "getName" to "()Ljava/lang/String;",
+                    ),
+                ),
+                "net.minecraft.world.item.ItemStack" to classBytes("net.minecraft.world.item.ItemStack"),
+                "net.minecraft.world.item.Item" to classBytes(
+                    "net.minecraft.world.item.Item",
+                    fields = listOf("MAX_BAR_WIDTH" to "I"),
+                    methods = listOf(
+                        "isBarVisible" to "(Lnet/minecraft/world/item/ItemStack;)Z",
+                        "getBarWidth" to "(Lnet/minecraft/world/item/ItemStack;)I",
+                        "getBarColor" to "(Lnet/minecraft/world/item/ItemStack;)I",
+                    ),
+                ),
                 "net.minecraft.world.level.block.state.BlockBehaviour" to classBytes("net.minecraft.world.level.block.state.BlockBehaviour"),
+                "net.minecraft.world.level.block.state.BlockBehaviour\$Properties" to classBytes(
+                    "net.minecraft.world.level.block.state.BlockBehaviour\$Properties",
+                    methods = listOf(
+                        "of" to "(Ljava/lang/Object;Lnet/minecraft/world/item/DyeColor;)Lnet/minecraft/world/level/block/state/BlockBehaviour\$Properties;",
+                        "dynamicShape" to "()Lnet/minecraft/world/level/block/state/BlockBehaviour\$Properties;",
+                    ),
+                ),
+                "net.minecraft.client.resources.model.BakedModel" to classBytes(
+                    "net.minecraft.client.resources.model.BakedModel",
+                    isInterface = true,
+                    interfaces = listOf("net.minecraftforge.client.extensions.IForgeBakedModel"),
+                ),
                 "net.minecraft.world.level.block.state.BlockBehaviour\$StatePredicate" to classBytes("net.minecraft.world.level.block.state.BlockBehaviour\$StatePredicate", isInterface = true),
                 "net.minecraft.nbt.CompoundTag" to classBytes("net.minecraft.nbt.CompoundTag"),
                 "net.minecraft.nbt.Tag" to classBytes(
@@ -197,11 +291,98 @@ class Forge1182ToForge1165Test {
                         "read" to "(Lnet/minecraft/block/BlockState;Lnet/minecraft/nbt/CompoundNBT;)V",
                     ),
                 ),
-                "net.minecraft.tileentity.TileEntityType" to classBytes("net.minecraft.tileentity.TileEntityType"),
+                "net.minecraft.tileentity.TileEntityType" to classBytes(
+                    "net.minecraft.tileentity.TileEntityType",
+                    methods = listOf("isValidBlock" to "(Lnet/minecraft/block/Block;)Z"),
+                ),
                 "net.minecraft.block.ITileEntityProvider" to classBytes("net.minecraft.block.ITileEntityProvider", isInterface = true),
-                "net.minecraft.block.Block" to classBytes("net.minecraft.block.Block"),
-                "net.minecraft.block.BlockState" to classBytes("net.minecraft.block.BlockState"),
+                "net.minecraftforge.common.extensions.IForgeBlock" to classBytes(
+                    "net.minecraftforge.common.extensions.IForgeBlock",
+                    isInterface = true,
+                    methods = listOf(
+                        "canCreatureSpawn" to "(Lnet/minecraft/block/BlockState;Lnet/minecraft/world/IBlockReader;Lnet/minecraft/util/math/BlockPos;Ljava/lang/Object;Ljava/lang/Object;)Z",
+                        "getSlipperiness" to "(Lnet/minecraft/block/BlockState;Lnet/minecraft/world/IBlockReader;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/entity/Entity;)F",
+                        "getLightValue" to "(Lnet/minecraft/block/BlockState;Lnet/minecraft/world/IBlockReader;Lnet/minecraft/util/math/BlockPos;)I",
+                    ),
+                ),
+                "net.minecraftforge.common.extensions.IForgeBlockState" to classBytes(
+                    "net.minecraftforge.common.extensions.IForgeBlockState",
+                    isInterface = true,
+                    methods = listOf(
+                        "getSlipperiness" to "(Lnet/minecraft/world/IBlockReader;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/entity/Entity;)F",
+                        "canConnectRedstone" to "(Lnet/minecraft/world/IBlockReader;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/util/Direction;)Z",
+                        "getLightValue" to "(Lnet/minecraft/world/IBlockReader;Lnet/minecraft/util/math/BlockPos;)I",
+                    ),
+                ),
+                "net.minecraftforge.common.extensions.IForgeItem" to classBytes(
+                    "net.minecraftforge.common.extensions.IForgeItem",
+                    isInterface = true,
+                    methods = listOf(
+                        "showDurabilityBar" to "(Lnet/minecraft/item/ItemStack;)Z",
+                        "getDurabilityForDisplay" to "(Lnet/minecraft/item/ItemStack;)D",
+                        "getRGBDurabilityForDisplay" to "(Lnet/minecraft/item/ItemStack;)I",
+                    ),
+                ),
+                "net.minecraftforge.client.extensions.IForgeBakedModel" to classBytes(
+                    "net.minecraftforge.client.extensions.IForgeBakedModel",
+                    isInterface = true,
+                    methods = listOf("getParticleTexture" to "(Ljava/lang/Object;)Ljava/lang/Object;"),
+                ),
+                "net.minecraftforge.client.MinecraftForgeClient" to classBytes(
+                    "net.minecraftforge.client.MinecraftForgeClient",
+                    methods = listOf("getRenderLayer" to "()Ljava/lang/Object;"),
+                ),
+                "net.minecraftforge.registries.ForgeRegistries" to classBytes(
+                    "net.minecraftforge.registries.ForgeRegistries",
+                    fields = listOf("TILE_ENTITIES" to "Ljava/lang/Object;"),
+                ),
+                "net.minecraftforge.fml.config.ModConfig" to classBytes("net.minecraftforge.fml.config.ModConfig"),
+                "net.minecraftforge.fml.config.ModConfig\$ModConfigEvent" to classBytes("net.minecraftforge.fml.config.ModConfig\$ModConfigEvent"),
+                "net.minecraftforge.fml.config.ModConfig\$Loading" to classBytes("net.minecraftforge.fml.config.ModConfig\$Loading"),
+                "net.minecraftforge.fml.config.ModConfig\$Reloading" to classBytes("net.minecraftforge.fml.config.ModConfig\$Reloading"),
+                "net.minecraftforge.fml.Logging" to classBytes("net.minecraftforge.fml.Logging"),
+                "org.apache.logging.log4j.MarkerManager" to classBytes("org.apache.logging.log4j.MarkerManager"),
+                "javax.annotation.Nonnull" to classBytes("javax.annotation.Nonnull", isInterface = true),
+                "javax.annotation.Nullable" to classBytes("javax.annotation.Nullable", isInterface = true),
+                "net.minecraft.block.Block" to classBytes(
+                    "net.minecraft.block.Block",
+                    superFqn = "net.minecraft.block.AbstractBlock",
+                    interfaces = listOf("net.minecraftforge.common.extensions.IForgeBlock"),
+                ),
+                "net.minecraft.block.HorizontalBlock" to classBytes(
+                    "net.minecraft.block.HorizontalBlock",
+                    superFqn = "net.minecraft.block.Block",
+                ),
+                "net.minecraft.block.BlockState" to classBytes(
+                    "net.minecraft.block.BlockState",
+                    interfaces = listOf("net.minecraftforge.common.extensions.IForgeBlockState"),
+                ),
                 "net.minecraft.block.AbstractBlock" to classBytes("net.minecraft.block.AbstractBlock"),
+                "net.minecraft.block.AbstractBlock\$Properties" to classBytes(
+                    "net.minecraft.block.AbstractBlock\$Properties",
+                    methods = listOf(
+                        "create" to "(Ljava/lang/Object;Lnet/minecraft/item/DyeColor;)Lnet/minecraft/block/AbstractBlock\$Properties;",
+                        "variableOpacity" to "()Lnet/minecraft/block/AbstractBlock\$Properties;",
+                    ),
+                ),
+                "net.minecraft.util.Direction" to classBytes(
+                    "net.minecraft.util.Direction",
+                    methods = listOf("getHorizontalAngle" to "()F"),
+                ),
+                "net.minecraft.item.DyeColor" to classBytes(
+                    "net.minecraft.item.DyeColor",
+                    methods = listOf("getTranslationKey" to "()Ljava/lang/String;"),
+                ),
+                "net.minecraft.item.ItemStack" to classBytes("net.minecraft.item.ItemStack"),
+                "net.minecraft.item.Item" to classBytes(
+                    "net.minecraft.item.Item",
+                    interfaces = listOf("net.minecraftforge.common.extensions.IForgeItem"),
+                ),
+                "net.minecraft.client.renderer.model.IBakedModel" to classBytes(
+                    "net.minecraft.client.renderer.model.IBakedModel",
+                    isInterface = true,
+                    interfaces = listOf("net.minecraftforge.client.extensions.IForgeBakedModel"),
+                ),
                 "net.minecraft.block.AbstractBlock\$IPositionPredicate" to classBytes("net.minecraft.block.AbstractBlock\$IPositionPredicate", isInterface = true),
                 "net.minecraft.world.IBlockReader" to classBytes("net.minecraft.world.IBlockReader", isInterface = true),
                 "net.minecraft.nbt.CompoundNBT" to classBytes("net.minecraft.nbt.CompoundNBT"),
@@ -318,7 +499,7 @@ class Forge1182ToForge1165Test {
         assertTrue("mappings channel: 'snapshot', version: '20210309-1.16.5'" in fgTarget, fgTarget)
         assertTrue("net.minecraftforge:forge:1.16.5-36.2.42" in fgTarget, fgTarget)
 
-        val props = pass.rewriteProperties("minecraft_version=1.18.2\nmod_minecraft_version=1.18.2\nmod_loader_version=[40,)\nmod_forge_version=[40.0.1,)\nforge_version=40.3.0\nmapping_channel=official\nmapping_version=1.18.2\n")
+        val props = pass.rewriteProperties("minecraft_version=1.18.2\nmod_minecraft_version=1.18.2\nmod_loader_version=[40,)\nmod_forge_version=[40.0.1,)\nforge_version=40.3.0\nmapping_channel=official\nmapping_version=1.18.2\nmcVersion=1.18.2\nforgeVersion=40.0.32\njavaVersion=17\n")
         assertTrue("minecraft_version=1.16.5" in props)
         assertTrue("mod_minecraft_version=1.16.5" in props, props)
         assertTrue("mod_loader_version=[36,)" in props, props)
@@ -326,10 +507,13 @@ class Forge1182ToForge1165Test {
         assertTrue("forge_version=36.2.42" in props)
         assertTrue("mapping_channel=snapshot" in props)
         assertTrue("mapping_version=20210309-1.16.5" in props)
+        assertTrue("mcVersion=1.16.5" in props, props)
+        assertTrue("forgeVersion=36.2.42" in props, props)
+        assertTrue("javaVersion=8" in props, props)
 
-        val legacyJarTask = pass.rewriteBuildGradle("task deobfJar(type: Jar) {\n    classifier 'deobf'\n}\nshadowJar {\n    classifier \"\"\n}\n")
-        assertTrue("archiveClassifier = 'deobf'" in legacyJarTask, legacyJarTask)
-        assertTrue("archiveClassifier = \"\"" in legacyJarTask, legacyJarTask)
+        val legacyJarTask = pass.rewriteBuildGradle("task deobfJar(type: Jar) {\n    classifier 'deobf'\n    from sourceSets.main.output\n}\nshadowJar {\n    classifier \"\"\n    relocate 'a', 'b'\n}\n")
+        assertTrue("    archiveClassifier = 'deobf'\n    from sourceSets.main.output" in legacyJarTask, legacyJarTask)
+        assertTrue("    archiveClassifier = \"\"\n    relocate 'a', 'b'" in legacyJarTask, legacyJarTask)
 
         val wrapper = pass.rewriteWrapperProperties("distributionUrl=https\\://services.gradle.org/distributions/gradle-7.4.2-bin.zip\n")
         assertTrue("gradle-8.8-bin.zip" in wrapper, wrapper)
@@ -868,5 +1052,183 @@ class Forge1182ToForge1165Test {
         val result = pass.analyze(project)
         assertTrue(result.errors.any { "RemovalReason" in it && "[NON_LOSSLESS_FEATURE]" in it }, result.errors.toString())
         assertTrue(result.errors.any { "EntityRendererProvider.Context" in it && "[NON_LOSSLESS_FEATURE]" in it }, result.errors.toString())
+    }
+
+    @Test
+    fun `item durability bar backport transforms Item overrides and leaves non-Item classes untouched`() {
+        val pair = makeSdkPair()
+        val project = tempDir.resolve("mod-m4-durability")
+        val javaDir = project.resolve("src/main/java/com/example/m4dur")
+        Files.createDirectories(javaDir)
+        val itemFile = javaDir.resolve("GaugeItem.java")
+        Files.writeString(
+            itemFile,
+            """
+            package com.example.m4dur;
+
+            import net.minecraft.world.item.Item;
+            import net.minecraft.world.item.ItemStack;
+
+            public class GaugeItem extends Item {
+                @Override
+                public boolean isBarVisible(ItemStack stack) {
+                    return true;
+                }
+
+                @Override
+                public int getBarWidth(ItemStack stack) {
+                    return Math.min(MAX_BAR_WIDTH, Item.MAX_BAR_WIDTH);
+                }
+
+                @Override
+                public int getBarColor(ItemStack stack) {
+                    return 0x00FF00;
+                }
+            }
+            """.trimIndent(),
+        )
+        val unrelatedFile = javaDir.resolve("UnrelatedBar.java")
+        Files.writeString(
+            unrelatedFile,
+            """
+            package com.example.m4dur;
+
+            import net.minecraft.world.item.ItemStack;
+
+            public class UnrelatedBar {
+                public boolean isBarVisible(ItemStack stack) { return false; }
+                public int getBarWidth(ItemStack stack) { return 5; }
+                public int getBarColor(ItemStack stack) { return 0; }
+            }
+            """.trimIndent(),
+        )
+        val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair))
+        val result = pass.apply(project)
+        assertTrue(result.errors.isEmpty(), "Unexpected errors: ${result.errors}")
+        val itemOut = Files.readString(itemFile)
+        assertTrue("public boolean showDurabilityBar(ItemStack stack)" in itemOut, itemOut)
+        assertTrue("public int getRGBDurabilityForDisplay(ItemStack stack)" in itemOut, itemOut)
+        assertTrue("public double getDurabilityForDisplay(ItemStack stack)" in itemOut, itemOut)
+        assertTrue("1.0D - (this.mpGetBarWidth1182(stack) / 13.0D)" in itemOut, itemOut)
+        assertTrue("Math.min(13, 13)" in itemOut, itemOut)
+        assertFalse("MAX_BAR_WIDTH" in itemOut, itemOut)
+
+        val unrelOut = Files.readString(unrelatedFile)
+        assertTrue("public boolean isBarVisible(ItemStack stack)" in unrelOut, unrelOut)
+        assertTrue("public int getBarWidth(ItemStack stack)" in unrelOut, unrelOut)
+        assertTrue("public int getBarColor(ItemStack stack)" in unrelOut, unrelOut)
+    }
+
+    @Test
+    fun `forge extension methods, inherited Block Properties, lambda inference, reparented ModConfigEvent, Logging FORGEMOD, and JetBrains NotNull backport cleanly`() {
+        val pair = makeSdkPair()
+        val project = tempDir.resolve("mod-m4-forge-apis")
+        val javaDir = project.resolve("src/main/java/com/example/m4api")
+        Files.createDirectories(javaDir)
+        val blockFile = javaDir.resolve("LiftBlock.java")
+        Files.writeString(
+            blockFile,
+            """
+            package com.example.m4api;
+
+            import java.util.Arrays;
+            import java.util.EnumMap;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.core.Direction;
+            import net.minecraft.world.entity.Entity;
+            import net.minecraft.world.item.DyeColor;
+            import net.minecraft.world.level.BlockGetter;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.world.level.block.HorizontalDirectionalBlock;
+            import net.minecraft.world.level.block.entity.BlockEntityType;
+            import net.minecraft.world.level.block.state.BlockState;
+            import net.minecraftforge.client.MinecraftForgeClient;
+            import net.minecraftforge.registries.ForgeRegistries;
+            import org.jetbrains.annotations.NotNull;
+            import javax.annotation.Nonnull;
+
+            public class LiftBlock extends HorizontalDirectionalBlock {
+                private static final EnumMap<DyeColor, String> MAP = new EnumMap<>(DyeColor.class);
+
+                public static Object makeProps(Object mat, DyeColor color) {
+                    Arrays.stream(DyeColor.values()).forEach(c -> MAP.put(c, c.getName()));
+                    MAP.forEach((c, v) -> c.getName());
+                    Object reg = ForgeRegistries.BLOCK_ENTITIES;
+                    Object layer = MinecraftForgeClient.getRenderType();
+                    return Block.Properties.of(mat, color).dynamicShape();
+                }
+
+                @Override
+                public boolean isValidSpawn(@NotNull BlockState state, BlockGetter world, BlockPos pos, Object type, Object et) {
+                    return super.isValidSpawn(state, world, pos, type, et);
+                }
+
+                @Override
+                public float getFriction(BlockState state, BlockGetter world, BlockPos pos, Entity e) {
+                    return state.getFriction(world, pos, e) + super.getFriction(state, world, pos, e);
+                }
+
+                @Override
+                public int getLightEmission(BlockState state, BlockGetter world, BlockPos pos) {
+                    boolean rs = state.canRedstoneConnectTo(world, pos, Direction.NORTH);
+                    return rs ? state.getLightEmission(world, pos) : super.getLightEmission(state, world, pos);
+                }
+
+                public float checkFacing(BlockState state, BlockEntityType<?> bet) {
+                    boolean ok = bet.isValid(state);
+                    return ok ? state.getValue(LiftBlock.FACING).toYRot() : 0.0F;
+                }
+            }
+            """.trimIndent(),
+        )
+        val cfgFile = javaDir.resolve("ModConfig.java")
+        Files.writeString(
+            cfgFile,
+            """
+            package com.example.m4api;
+
+            import net.minecraftforge.fml.event.config.ModConfigEvent;
+            import static net.minecraftforge.fml.Logging.FORGEMOD;
+
+            public class ModConfig {
+                public static void onLoad(ModConfigEvent.Loading e) {
+                    Object m = FORGEMOD;
+                    if (m == null) return;
+                }
+
+                public static void onReload(ModConfigEvent.Reloading e) {}
+            }
+            """.trimIndent(),
+        )
+        val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair))
+        val result = pass.apply(project)
+        assertTrue(result.errors.isEmpty(), "Unexpected errors: ${result.errors}")
+
+        val blkOut = Files.readString(blockFile)
+        assertFalse("org.jetbrains.annotations" in blkOut, blkOut)
+        assertTrue("@Nonnull BlockState state" in blkOut, blkOut)
+        assertTrue("Block.Properties.create(mat, color).variableOpacity()" in blkOut, blkOut)
+        assertTrue("ForgeRegistries.TILE_ENTITIES" in blkOut, blkOut)
+        assertTrue("MinecraftForgeClient.getRenderLayer()" in blkOut, blkOut)
+        assertTrue("public boolean canCreatureSpawn(" in blkOut, blkOut)
+        assertTrue("super.canCreatureSpawn(" in blkOut, blkOut)
+        assertTrue("public float getSlipperiness(" in blkOut, blkOut)
+        assertTrue("state.getSlipperiness(" in blkOut, blkOut)
+        assertTrue("super.getSlipperiness(" in blkOut, blkOut)
+        assertTrue("public int getLightValue(" in blkOut, blkOut)
+        assertTrue("state.canConnectRedstone(" in blkOut, blkOut)
+        assertTrue("state.getLightValue(" in blkOut, blkOut)
+        assertTrue("super.getLightValue(" in blkOut, blkOut)
+        assertTrue("bet.isValidBlock(state.getBlock())" in blkOut, blkOut)
+        assertTrue("state.getValue(LiftBlock.FACING).getHorizontalAngle()" in blkOut, blkOut)
+        assertTrue("c.getTranslationKey()" in blkOut, blkOut)
+        assertFalse("c.getName()" in blkOut, blkOut)
+
+        val cfgOut = Files.readString(cfgFile)
+        assertTrue("net.minecraftforge.fml.config.ModConfig.Loading e" in cfgOut, cfgOut)
+        assertTrue("net.minecraftforge.fml.config.ModConfig.Reloading e" in cfgOut, cfgOut)
+        assertTrue("MarkerManager.getMarker(\"FORGEMOD\")" in cfgOut, cfgOut)
+        assertTrue("import org.apache.logging.log4j.MarkerManager;" in cfgOut, cfgOut)
+        assertFalse("Logging.FORGEMOD" in cfgOut, cfgOut)
     }
 }

@@ -8,8 +8,12 @@ import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.ConstructorDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
+import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.expr.AnnotationExpr
+import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.IntegerLiteralExpr
 import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.MethodReferenceExpr
@@ -18,9 +22,11 @@ import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.expr.UnaryExpr
+import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
 import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
+import com.github.javaparser.ast.type.PrimitiveType
 import com.github.javaparser.resolution.types.ResolvedReferenceType
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
@@ -41,6 +47,10 @@ internal object Forge1182SemanticRewriters {
     const val RULE_EXTENSION_POINT = "forge1182-1165.api.extension-point"
     const val RULE_IMC_MESSAGE = "forge1182-1165.api.imc-message"
     const val RULE_PLAYER_REACH = "forge1182-1165.api.forge-player-reach"
+    const val RULE_ITEM_DURABILITY_BAR = "forge1182-1165.api.item-durability-bar"
+    const val RULE_BLOCK_ENTITY_VALID = "forge1182-1165.api.block-entity-type-valid"
+    const val RULE_FORGE_LOG_MARKER = "forge1182-1165.api.forge-logging-marker"
+    const val RULE_JETBRAINS_NULLABILITY = "forge1182-1165.api.jetbrains-nullability"
     const val RULE_JAVA8_STDLIB = "forge1182-1165.java8.stdlib-downlevel"
 
     private val IMC_RECORD_TO_GETTER = mapOf(
@@ -149,8 +159,12 @@ internal object Forge1182SemanticRewriters {
         val neededImports = LinkedHashSet<String>()
 
         rewriteLoggingCalls(cu, rel, simpleToOldFqn, changes)
+        rewriteJetbrainsNullability(cu, rel, targetIndex, neededImports, changes)
+        rewriteForgeLogMarkers(cu, rel, simpleToOldFqn, targetIndex, neededImports, changes)
         rewriteBlockAndNbtConstants(cu, rel, simpleToOldFqn, targetIndex, resolveOwner, neededImports, changes)
         rewriteCommonIdioms(cu, rel, simpleToOldFqn, sourceIndex, targetIndex, resolveOwner, neededImports, changes, errors)
+        rewriteItemDurabilityBar(cu, rel, simpleToOldFqn, sourceIndex, targetIndex, ancestorsOf, typeFqn, resolveOwner, changes, errors)
+        rewriteBlockEntityTypeValid(cu, rel, sourceIndex, targetIndex, resolveOwner, changes)
         rewriteEntityRemovalAndRenderers(cu, rel, simpleToOldFqn, sourceIndex, targetIndex, ancestorsOf, typeFqn, resolveOwner, neededImports, changes, errors)
         rewriteExtensionPointsAndImc(cu, rel, simpleToOldFqn, sourceIndex, targetIndex, resolveOwner, neededImports, changes, errors)
         rewriteBlockEntityMembers(cu, rel, simpleToOldFqn, targetIndex, ancestorsOf, typeFqn, zeroArgBlockEntities, neededImports, changes, errors)
@@ -192,6 +206,310 @@ internal object Forge1182SemanticRewriters {
                     RULE_LOGGING,
                 )
             }
+        }
+    }
+
+    private fun rewriteJetbrainsNullability(
+        cu: CompilationUnit,
+        rel: Path,
+        targetIndex: Forge1182BackportSdkIndex,
+        neededImports: MutableSet<String>,
+        changes: MutableList<Change>,
+    ) {
+        if (!targetIndex.has("javax.annotation.Nonnull")) return
+        var hasJbNotNull = false
+        var hasJavaxNonnull = false
+        var hasJavaxNullable = false
+        for (imp in cu.imports) {
+            if (imp.isStatic || imp.isAsterisk) continue
+            when (imp.nameAsString) {
+                "javax.annotation.Nonnull" -> hasJavaxNonnull = true
+                "javax.annotation.Nullable" -> hasJavaxNullable = true
+            }
+        }
+        for (imp in cu.imports.toList()) {
+            if (imp.isStatic || imp.isAsterisk) continue
+            val line = imp.begin.map { it.line }.orElse(1)
+            when (imp.nameAsString) {
+                "org.jetbrains.annotations.NotNull" -> {
+                    hasJbNotNull = true
+                    if (hasJavaxNonnull) {
+                        imp.remove()
+                    } else {
+                        imp.setName("javax.annotation.Nonnull")
+                        hasJavaxNonnull = true
+                    }
+                    changes += Change(rel, line, "Backport org.jetbrains.annotations.NotNull to javax.annotation.Nonnull", "org.jetbrains.annotations.NotNull", "javax.annotation.Nonnull", Confidence.HIGH, RULE_JETBRAINS_NULLABILITY)
+                }
+                "org.jetbrains.annotations.Nullable" -> {
+                    if (hasJavaxNullable) {
+                        imp.remove()
+                    } else {
+                        imp.setName("javax.annotation.Nullable")
+                        hasJavaxNullable = true
+                    }
+                    changes += Change(rel, line, "Backport org.jetbrains.annotations.Nullable to javax.annotation.Nullable", "org.jetbrains.annotations.Nullable", "javax.annotation.Nullable", Confidence.HIGH, RULE_JETBRAINS_NULLABILITY)
+                }
+            }
+        }
+        for (ann in cu.findAll(AnnotationExpr::class.java)) {
+            val line = ann.begin.map { it.line }.orElse(1)
+            val name = ann.nameAsString
+            if ((hasJbNotNull && name == "NotNull") || name == "org.jetbrains.annotations.NotNull") {
+                ann.setName(if (name.contains('.')) "javax.annotation.Nonnull" else "Nonnull")
+                if (!hasJavaxNonnull && !name.contains('.')) neededImports += "javax.annotation.Nonnull"
+                changes += Change(rel, line, "Backport @$name to @Nonnull", "@$name", "@Nonnull", Confidence.HIGH, RULE_JETBRAINS_NULLABILITY)
+            } else if (name == "org.jetbrains.annotations.Nullable") {
+                ann.setName("javax.annotation.Nullable")
+                changes += Change(rel, line, "Backport @$name to @javax.annotation.Nullable", "@$name", "@javax.annotation.Nullable", Confidence.HIGH, RULE_JETBRAINS_NULLABILITY)
+            }
+        }
+    }
+
+    private fun rewriteForgeLogMarkers(
+        cu: CompilationUnit,
+        rel: Path,
+        simpleToOldFqn: Map<String, String>,
+        targetIndex: Forge1182BackportSdkIndex,
+        neededImports: MutableSet<String>,
+        changes: MutableList<Change>,
+    ) {
+        if (!targetIndex.has("org.apache.logging.log4j.MarkerManager")) return
+        if (targetIndex.findField("net.minecraftforge.fml.Logging", "FORGEMOD") != null) return
+
+        var staticForgemodImported = false
+        for (imp in cu.imports.toList()) {
+            if (imp.isStatic && !imp.isAsterisk && imp.nameAsString == "net.minecraftforge.fml.Logging.FORGEMOD") {
+                val line = imp.begin.map { it.line }.orElse(1)
+                imp.remove()
+                staticForgemodImported = true
+                neededImports += "org.apache.logging.log4j.MarkerManager"
+                changes += Change(rel, line, "Remove 1.18.2 static import net.minecraftforge.fml.Logging.FORGEMOD (replaced by MarkerManager.getMarker(\"FORGEMOD\"))", "net.minecraftforge.fml.Logging.FORGEMOD", "org.apache.logging.log4j.MarkerManager", Confidence.HIGH, RULE_FORGE_LOG_MARKER)
+            }
+        }
+
+        for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+            if (fa.nameAsString != "FORGEMOD") continue
+            val scopeStr = fa.scope.toString()
+            val isLogging = scopeStr == "net.minecraftforge.fml.Logging" ||
+                (scopeStr == "Logging" && simpleToOldFqn["Logging"] == "net.minecraftforge.fml.Logging")
+            if (isLogging) {
+                val line = fa.begin.map { it.line }.orElse(1)
+                fa.replace(StaticJavaParser.parseExpression<Expression>("MarkerManager.getMarker(\"FORGEMOD\")"))
+                neededImports += "org.apache.logging.log4j.MarkerManager"
+                changes += Change(rel, line, "Backport Logging.FORGEMOD to MarkerManager.getMarker(\"FORGEMOD\")", "$scopeStr.FORGEMOD", "MarkerManager.getMarker(\"FORGEMOD\")", Confidence.HIGH, RULE_FORGE_LOG_MARKER)
+            }
+        }
+
+        if (staticForgemodImported) {
+            for (ne in cu.findAll(NameExpr::class.java).toList()) {
+                if (ne.findCompilationUnit().isEmpty || ne.nameAsString != "FORGEMOD") continue
+                val parent = ne.parentNode.orElse(null)
+                if (parent is FieldAccessExpr && parent.nameAsString == "FORGEMOD" && parent.scope !== ne) continue
+                val enclMethod = ne.findAncestor(MethodDeclaration::class.java).orElse(null)
+                val shadowedLocal = enclMethod != null && (
+                    enclMethod.parameters.any { it.nameAsString == "FORGEMOD" } ||
+                        enclMethod.findAll(VariableDeclarator::class.java).any { it.nameAsString == "FORGEMOD" }
+                    )
+                val enclClass = ne.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                val shadowedField = enclClass != null && enclClass.fields.any { f -> f.variables.any { it.nameAsString == "FORGEMOD" } }
+                if (!shadowedLocal && !shadowedField) {
+                    val line = ne.begin.map { it.line }.orElse(1)
+                    ne.replace(StaticJavaParser.parseExpression<Expression>("MarkerManager.getMarker(\"FORGEMOD\")"))
+                    changes += Change(rel, line, "Backport static FORGEMOD to MarkerManager.getMarker(\"FORGEMOD\")", "FORGEMOD", "MarkerManager.getMarker(\"FORGEMOD\")", Confidence.HIGH, RULE_FORGE_LOG_MARKER)
+                }
+            }
+        }
+    }
+
+    private fun rewriteItemDurabilityBar(
+        cu: CompilationUnit,
+        rel: Path,
+        simpleToOldFqn: Map<String, String>,
+        sourceIndex: Forge1182BackportSdkIndex,
+        targetIndex: Forge1182BackportSdkIndex,
+        ancestorsOf: (String) -> List<String>,
+        typeFqn: (CompilationUnit, ClassOrInterfaceDeclaration) -> String,
+        resolveOwner: (Expression) -> String?,
+        changes: MutableList<Change>,
+        errors: MutableList<String>,
+    ) {
+        val hasShowBar = targetIndex.findMethodByArity("net.minecraft.item.Item", "showDurabilityBar", 1).isNotEmpty() ||
+            targetIndex.findMethodByArity("net.minecraftforge.common.extensions.IForgeItem", "showDurabilityBar", 1).isNotEmpty()
+        val hasDurDisplay = targetIndex.findMethodByArity("net.minecraft.item.Item", "getDurabilityForDisplay", 1).isNotEmpty() ||
+            targetIndex.findMethodByArity("net.minecraftforge.common.extensions.IForgeItem", "getDurabilityForDisplay", 1).isNotEmpty()
+        val hasRgbDisplay = targetIndex.findMethodByArity("net.minecraft.item.Item", "getRGBDurabilityForDisplay", 1).isNotEmpty() ||
+            targetIndex.findMethodByArity("net.minecraftforge.common.extensions.IForgeItem", "getRGBDurabilityForDisplay", 1).isNotEmpty()
+        if (!hasShowBar && !hasDurDisplay && !hasRgbDisplay) return
+
+        // Item.MAX_BAR_WIDTH -> 13 (1.18.2 constant value)
+        for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+            if (fa.nameAsString != "MAX_BAR_WIDTH") continue
+            val owner = resolveOwner(fa.scope)
+            val isItem = owner == "net.minecraft.world.item.Item" ||
+                (owner != null && sourceIndex.isSubtype(owner, "net.minecraft.world.item.Item")) ||
+                ((fa.scope as? NameExpr)?.nameAsString == "Item" && simpleToOldFqn["Item"] == "net.minecraft.world.item.Item")
+            if (isItem) {
+                val line = fa.begin.map { it.line }.orElse(1)
+                fa.replace(IntegerLiteralExpr("13"))
+                changes += Change(rel, line, "Backport Item.MAX_BAR_WIDTH constant to 13", "${fa.scope}.MAX_BAR_WIDTH", "13", Confidence.HIGH, RULE_ITEM_DURABILITY_BAR)
+            }
+        }
+
+        // Item subclass overrides & unqualified MAX_BAR_WIDTH
+        for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+            if ("net.minecraft.world.item.Item" !in ancestorsOf(typeFqn(cu, cls))) continue
+            val hasOwnMaxBarField = cls.fields.any { f -> f.variables.any { it.nameAsString == "MAX_BAR_WIDTH" } }
+            if (!hasOwnMaxBarField) {
+                for (ne in cls.findAll(NameExpr::class.java).toList()) {
+                    if (ne.nameAsString != "MAX_BAR_WIDTH") continue
+                    val parent = ne.parentNode.orElse(null)
+                    if (parent is FieldAccessExpr && parent.nameAsString == "MAX_BAR_WIDTH" && parent.scope !== ne) continue
+                    val md = ne.findAncestor(MethodDeclaration::class.java).orElse(null)
+                    val shadowed = md != null && (
+                        md.parameters.any { it.nameAsString == "MAX_BAR_WIDTH" } ||
+                            md.findAll(VariableDeclarator::class.java).any { it.nameAsString == "MAX_BAR_WIDTH" }
+                        )
+                    if (!shadowed) {
+                        val line = ne.begin.map { it.line }.orElse(1)
+                        ne.replace(IntegerLiteralExpr("13"))
+                        changes += Change(rel, line, "Backport inherited Item.MAX_BAR_WIDTH constant to 13", "MAX_BAR_WIDTH", "13", Confidence.HIGH, RULE_ITEM_DURABILITY_BAR)
+                    }
+                }
+            }
+
+            val methodsToAdd = mutableListOf<MethodDeclaration>()
+            for (md in cls.methods.toList()) {
+                if (md.isStatic || md.parameters.size != 1) continue
+                val pType = md.parameters[0].typeAsString.substringAfterLast('.')
+                if (pType != "ItemStack") continue
+                val line = md.begin.map { it.line }.orElse(1)
+                when (md.nameAsString) {
+                    "isBarVisible" -> if (hasShowBar && md.type.asString() == "boolean") {
+                        md.setName("showDurabilityBar")
+                        md.body.ifPresent { body ->
+                            for (sc in body.findAll(MethodCallExpr::class.java)) {
+                                if (sc.nameAsString == "isBarVisible" && sc.scope.orElse(null) is SuperExpr && sc.arguments.size == 1) {
+                                    sc.setName("showDurabilityBar")
+                                }
+                            }
+                        }
+                        changes += Change(rel, line, "Backport Item#isBarVisible(ItemStack) to IForgeItem#showDurabilityBar(ItemStack)", "isBarVisible", "showDurabilityBar", Confidence.HIGH, RULE_ITEM_DURABILITY_BAR)
+                    }
+                    "getBarColor" -> if (hasRgbDisplay && md.type.asString() == "int") {
+                        md.setName("getRGBDurabilityForDisplay")
+                        md.body.ifPresent { body ->
+                            for (sc in body.findAll(MethodCallExpr::class.java)) {
+                                if (sc.nameAsString == "getBarColor" && sc.scope.orElse(null) is SuperExpr && sc.arguments.size == 1) {
+                                    sc.setName("getRGBDurabilityForDisplay")
+                                }
+                            }
+                        }
+                        changes += Change(rel, line, "Backport Item#getBarColor(ItemStack) to IForgeItem#getRGBDurabilityForDisplay(ItemStack)", "getBarColor", "getRGBDurabilityForDisplay", Confidence.HIGH, RULE_ITEM_DURABILITY_BAR)
+                    }
+                    "getBarWidth" -> if (hasDurDisplay && md.type.asString() == "int") {
+                        if (cls.methods.any { it.nameAsString == "getDurabilityForDisplay" && it.parameters.size == 1 }) {
+                            errors += "$rel:$line: [NON_LOSSLESS_FEATURE] Item subclass already declares getDurabilityForDisplay(ItemStack); cannot also backport getBarWidth(ItemStack)"
+                            continue
+                        }
+                        var helperName = "mpGetBarWidth1182"
+                        var idx = 1
+                        while (cls.methods.any { it.nameAsString == helperName }) {
+                            helperName = "mpGetBarWidth1182_${idx++}"
+                        }
+                        md.setName(helperName)
+                        md.annotations.removeIf { it.nameAsString == "Override" }
+                        md.body.ifPresent { body ->
+                            for (sc in body.findAll(MethodCallExpr::class.java).toList()) {
+                                if (sc.nameAsString == "getBarWidth" && sc.scope.orElse(null) is SuperExpr && sc.arguments.size == 1) {
+                                    val arg = sc.arguments[0].clone()
+                                    sc.replace(StaticJavaParser.parseExpression<Expression>("(int) Math.round(13.0D * (1.0D - super.getDurabilityForDisplay($arg)))"))
+                                }
+                            }
+                        }
+                        val paramName = md.parameters[0].nameAsString
+                        val wrapper = MethodDeclaration(
+                            NodeList.nodeList(Modifier.publicModifier()),
+                            PrimitiveType.doubleType(),
+                            "getDurabilityForDisplay",
+                        )
+                        wrapper.addMarkerAnnotation("Override")
+                        wrapper.addParameter(md.parameters[0].clone())
+                        wrapper.setBody(
+                            BlockStmt(
+                                NodeList.nodeList(
+                                    ReturnStmt(
+                                        StaticJavaParser.parseExpression<Expression>("1.0D - (this.$helperName($paramName) / 13.0D)"),
+                                    ),
+                                ),
+                            ),
+                        )
+                        methodsToAdd += wrapper
+                        changes += Change(rel, line, "Backport Item#getBarWidth(ItemStack) to IForgeItem#getDurabilityForDisplay(ItemStack)", "getBarWidth", "getDurabilityForDisplay", Confidence.HIGH, RULE_ITEM_DURABILITY_BAR)
+                    }
+                }
+            }
+            for (w in methodsToAdd) cls.addMember(w)
+        }
+
+        // Qualified call sites on Item receivers
+        for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+            if (mc.arguments.size != 1) continue
+            val name = mc.nameAsString
+            if (name != "isBarVisible" && name != "getBarColor" && name != "getBarWidth") continue
+            val scope = mc.scope.orElse(null) ?: continue
+            if (scope is SuperExpr) continue
+            val owner = resolveOwner(scope) ?: continue
+            if (owner != "net.minecraft.world.item.Item" && !sourceIndex.isSubtype(owner, "net.minecraft.world.item.Item")) continue
+            val line = mc.begin.map { it.line }.orElse(1)
+            when (name) {
+                "isBarVisible" -> if (hasShowBar) {
+                    mc.setName("showDurabilityBar")
+                    changes += Change(rel, line, "Backport Item#isBarVisible call to IForgeItem#showDurabilityBar", "isBarVisible", "showDurabilityBar", Confidence.HIGH, RULE_ITEM_DURABILITY_BAR)
+                }
+                "getBarColor" -> if (hasRgbDisplay) {
+                    mc.setName("getRGBDurabilityForDisplay")
+                    changes += Change(rel, line, "Backport Item#getBarColor call to IForgeItem#getRGBDurabilityForDisplay", "getBarColor", "getRGBDurabilityForDisplay", Confidence.HIGH, RULE_ITEM_DURABILITY_BAR)
+                }
+                "getBarWidth" -> if (hasDurDisplay) {
+                    val arg = mc.arguments[0].clone()
+                    mc.replace(StaticJavaParser.parseExpression<Expression>("(int) Math.round(13.0D * (1.0D - ${scope}.getDurabilityForDisplay($arg)))"))
+                    changes += Change(rel, line, "Backport Item#getBarWidth call to 1.16.5 getDurabilityForDisplay pixel width", "getBarWidth", "getDurabilityForDisplay", Confidence.HIGH, RULE_ITEM_DURABILITY_BAR)
+                }
+            }
+        }
+    }
+
+    private fun rewriteBlockEntityTypeValid(
+        cu: CompilationUnit,
+        rel: Path,
+        sourceIndex: Forge1182BackportSdkIndex,
+        targetIndex: Forge1182BackportSdkIndex,
+        resolveOwner: (Expression) -> String?,
+        changes: MutableList<Change>,
+    ) {
+        val hasIsValidBlock = targetIndex.findMethodByArity("net.minecraft.tileentity.TileEntityType", "isValidBlock", 1)
+            .any { it.desc == "(Lnet/minecraft/block/Block;)Z" }
+        if (!hasIsValidBlock) return
+        for (mc in cu.findAll(MethodCallExpr::class.java)) {
+            if (mc.nameAsString != "isValid" || mc.arguments.size != 1) continue
+            val scope = mc.scope.orElse(null) ?: continue
+            val owner = resolveOwner(scope) ?: continue
+            if (owner != "net.minecraft.world.level.block.entity.BlockEntityType" &&
+                !sourceIndex.isSubtype(owner, "net.minecraft.world.level.block.entity.BlockEntityType")
+            ) {
+                continue
+            }
+            val line = mc.begin.map { it.line }.orElse(1)
+            val arg = mc.arguments[0]
+            val argScope: Expression = if (arg is NameExpr || arg is FieldAccessExpr || arg is MethodCallExpr || arg is EnclosedExpr) {
+                arg.clone()
+            } else {
+                EnclosedExpr(arg.clone())
+            }
+            mc.setName("isValidBlock")
+            mc.setArgument(0, MethodCallExpr(argScope, "getBlock"))
+            changes += Change(rel, line, "Backport BlockEntityType#isValid(BlockState) to TileEntityType#isValidBlock(Block)", "isValid(state)", "isValidBlock(state.getBlock())", Confidence.HIGH, RULE_BLOCK_ENTITY_VALID)
         }
     }
 
