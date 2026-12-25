@@ -12,6 +12,7 @@ import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AnnotationExpr
 import com.github.javaparser.ast.expr.ArrayInitializerExpr
+import com.github.javaparser.ast.expr.BinaryExpr
 import com.github.javaparser.ast.expr.CastExpr
 import com.github.javaparser.ast.expr.ClassExpr
 import com.github.javaparser.ast.expr.EnclosedExpr
@@ -26,10 +27,13 @@ import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.expr.ThisExpr
+import com.github.javaparser.ast.expr.TypePatternExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.BlockStmt
+import com.github.javaparser.ast.stmt.CatchClause
 import com.github.javaparser.ast.stmt.ForEachStmt
 import com.github.javaparser.ast.stmt.ForStmt
+import com.github.javaparser.ast.stmt.IfStmt
 import com.github.javaparser.ast.stmt.LocalClassDeclarationStmt
 import com.github.javaparser.ast.stmt.SwitchEntry
 import com.github.javaparser.ast.stmt.TryStmt
@@ -595,6 +599,19 @@ internal class Fabric1201AstResolver(
                         }
                     }
                 }
+                is CatchClause -> {
+                    if (cur.parameter.nameAsString == varName) return resolveTypeFqn(cur.parameter.type)
+                }
+                is IfStmt -> {
+                    val pat = cur.condition.findAll(TypePatternExpr::class.java).firstOrNull { it.nameAsString == varName }
+                    if (pat != null) return resolveTypeFqn(pat.type)
+                }
+                is BinaryExpr -> {
+                    if (cur.operator == BinaryExpr.Operator.AND) {
+                        val pat = cur.left.findAll(TypePatternExpr::class.java).firstOrNull { it.nameAsString == varName }
+                        if (pat != null) return resolveTypeFqn(pat.type)
+                    }
+                }
                 is SwitchEntry -> {
                     val anchorPos = findChildContaining(cur, anchor)
                     for (stmt in cur.statements) {
@@ -912,6 +929,26 @@ internal class Fabric1201AstResolver(
             "net.minecraft.util.math.BlockPointer",
             "net.minecraft.util.math.BlockPointerImpl",
             "net.minecraft.world.World",
+            "net.minecraft.world.BlockView",
+            "net.minecraft.world.WorldView",
+            "net.minecraft.server.world.ServerWorld",
+            "net.minecraft.client.model.Model",
+            "net.minecraft.client.model.ModelPart",
+            "net.minecraft.client.render.entity.EntityRenderer",
+            "net.minecraft.client.render.entity.LivingEntityRenderer",
+            "net.minecraft.client.render.entity.model.EntityModel",
+            "net.minecraft.client.render.entity.model.AnimalModel",
+            "net.minecraft.client.render.entity.model.SinglePartEntityModel",
+            "net.minecraft.client.render.entity.model.SheepEntityModel",
+            "net.minecraft.client.render.entity.model.PigEntityModel",
+            "net.minecraft.entity.EntityType",
+            "net.minecraft.entity.damage.DamageSource",
+            "net.minecraft.entity.data.DataTracker",
+            "net.minecraft.entity.passive.SheepEntity",
+            "net.minecraft.util.math.ColorHelper",
+            "net.minecraft.util.math.ColorHelper.Argb",
+            "net.minecraft.util.ItemActionResult",
+            "net.fabricmc.fabric.api.client.item.v1.ItemTooltipCallback",
             "net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking",
             "net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking",
             "com.mojang.datafixers.util.Pair",
@@ -925,7 +962,18 @@ internal class Fabric1201AstResolver(
             "net.minecraft.entity.mob.MagmaCubeEntity" to setOf("net.minecraft.entity.mob.SlimeEntity"),
             "net.minecraft.entity.mob.SlimeEntity" to setOf("net.minecraft.entity.mob.MobEntity"),
             "net.minecraft.entity.mob.MobEntity" to setOf("net.minecraft.entity.LivingEntity"),
+            "net.minecraft.entity.passive.SheepEntity" to setOf("net.minecraft.entity.mob.MobEntity"),
             "net.minecraft.entity.LivingEntity" to setOf("net.minecraft.entity.Entity"),
+            "net.minecraft.client.render.entity.LivingEntityRenderer" to setOf("net.minecraft.client.render.entity.EntityRenderer"),
+            "net.minecraft.client.render.entity.model.EntityModel" to setOf("net.minecraft.client.model.Model"),
+            "net.minecraft.client.render.entity.model.AnimalModel" to setOf("net.minecraft.client.render.entity.model.EntityModel"),
+            "net.minecraft.client.render.entity.model.SinglePartEntityModel" to setOf("net.minecraft.client.render.entity.model.EntityModel"),
+            "net.minecraft.client.render.entity.model.SheepEntityModel" to setOf("net.minecraft.client.render.entity.model.AnimalModel"),
+            "net.minecraft.client.render.entity.model.PigEntityModel" to setOf("net.minecraft.client.render.entity.model.AnimalModel"),
+            "net.minecraft.item.BlockItem" to setOf("net.minecraft.item.Item"),
+            "net.minecraft.world.World" to setOf("net.minecraft.world.WorldView"),
+            "net.minecraft.server.world.ServerWorld" to setOf("net.minecraft.world.World"),
+            "net.minecraft.world.WorldView" to setOf("net.minecraft.world.BlockView"),
             "net.minecraft.component.type.FoodComponent" to emptySet(),
             "net.minecraft.item.FoodComponent" to emptySet(),
             "net.minecraft.client.gui.ParentElement" to setOf("net.minecraft.client.gui.Element"),

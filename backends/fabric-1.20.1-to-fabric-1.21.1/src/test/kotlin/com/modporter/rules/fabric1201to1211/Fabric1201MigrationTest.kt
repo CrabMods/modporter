@@ -1285,7 +1285,9 @@ class Fabric1201MigrationTest {
         assertTrue(barrel.contains("onUse(BlockState state, World world, BlockPos pos, PlayerEntity player, BlockHitResult hit)"), barrel)
         assertTrue(barrel.contains("super.onUse(state, world, pos, player, hit)"), barrel)
         val handBlock = proj.resolve("java/com/synth/demo/HandUsingBlock.java").readText()
-        assertTrue(handBlock.contains("Hand hand"), "Hand-using onUse must not silently drop Hand: $handBlock")
+        assertTrue(handBlock.contains("onUseWithItem("), "Hand-using onUse must migrate to onUseWithItem: $handBlock")
+        assertTrue(handBlock.contains("Hand hand"), "Hand-using onUseWithItem must preserve Hand: $handBlock")
+        assertTrue(handBlock.contains("ItemActionResult"), "Hand-using onUseWithItem must return ItemActionResult: $handBlock")
 
         val types = proj.resolve("java/com/synth/demo/TypesCheck.java").readText()
         assertTrue(types.contains("import net.minecraft.client.session.Session;"), types)
@@ -1626,5 +1628,210 @@ class Fabric1201MigrationTest {
         )
         val rBad = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(badFis)
         assertTrue(rBad.refusals.any { it.ruleId == "fabric.h1.fabric-item-settings" }, "Expected refusal on equipmentSlot: ${rBad.refusals}")
+    }
+
+    @Test
+    fun `migrates Wave 4 model render color, SheepEntity getRgbColor, BlockEntity toInitialChunkDataNbt, ItemStack components, Entity initDataTracker, tooltips, pickStack, EntityType create, and ItemStack NBT with explicit refusals`() {
+        val proj = tempDir.resolve("wave4-rules")
+        writeSyntheticProject(
+            proj,
+            mapOf(
+                "com/synth/demo/DemoFeatureRenderer.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.model.Model;
+                    import net.minecraft.client.render.VertexConsumer;
+                    import net.minecraft.client.util.math.MatrixStack;
+                    import net.minecraft.entity.passive.SheepEntity;
+                    public class DemoFeatureRenderer {
+                        public void draw(Model m, MatrixStack ms, VertexConsumer vc, SheepEntity sheep) {
+                            if (sheep.hasCustomName()) {
+                                float[] rgb = SheepEntity.getRgbColor(sheep.getColor());
+                                m.render(ms, vc, 15, 0, rgb[0], rgb[1], rgb[2], 1.0f);
+                            }
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/DemoDrawerBe.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.block.entity.LootableContainerBlockEntity;
+                    import net.minecraft.inventory.Inventories;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.nbt.NbtCompound;
+                    import net.minecraft.util.collection.DefaultedList;
+                    public abstract class DemoDrawerBe extends LootableContainerBlockEntity {
+                        private DefaultedList<ItemStack> items;
+                        @Override
+                        public NbtCompound toInitialChunkDataNbt() {
+                            NbtCompound tag = new NbtCompound();
+                            Inventories.writeNbt(tag, items, true);
+                            return tag;
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/DemoDrawerBlock.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.block.Block;
+                    import net.minecraft.block.BlockState;
+                    import net.minecraft.entity.LivingEntity;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.util.math.BlockPos;
+                    import net.minecraft.world.BlockView;
+                    import net.minecraft.world.World;
+                    public class DemoDrawerBlock extends Block {
+                        public DemoDrawerBlock(Settings s) { super(s); }
+                        public void onPlaced(World world, BlockPos pos, BlockState state, LivingEntity placer, ItemStack stack) {
+                            if (stack.hasCustomName() && world.getBlockEntity(pos) instanceof DemoDrawerBe be) {
+                                be.setCustomName(stack.getName());
+                            }
+                        }
+                        @Override
+                        public ItemStack getPickStack(BlockView world, BlockPos pos, BlockState state) {
+                            return ItemStack.canCombine(ItemStack.EMPTY, ItemStack.EMPTY) ? ItemStack.EMPTY : null;
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/DemoDisplayEntity.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.entity.LivingEntity;
+                    import net.minecraft.entity.damage.DamageSource;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.nbt.NbtCompound;
+                    public abstract class DemoDisplayEntity extends LivingEntity {
+                        private ItemStack held = ItemStack.EMPTY;
+                        protected void onBreak(DamageSource src) {
+                            drop(src);
+                        }
+                        @Override
+                        protected void initDataTracker() {
+                            super.initDataTracker();
+                            dataTracker.startTracking(null, 0.0f);
+                        }
+                        @Override
+                        public void writeCustomDataToNbt(NbtCompound nbt) {
+                            NbtCompound out = new NbtCompound();
+                            held.writeNbt(out);
+                            nbt.put("Held", out);
+                        }
+                        @Override
+                        public void readCustomDataFromNbt(NbtCompound nbt) {
+                            held = ItemStack.fromNbt(nbt.getCompound("Held"));
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/DemoLivingRenderer.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.render.entity.LivingEntityRenderer;
+                    import net.minecraft.client.util.math.MatrixStack;
+                    public abstract class DemoLivingRenderer extends LivingEntityRenderer {
+                        @Override
+                        protected void setupTransforms(Object e, MatrixStack m, float a, float b, float c) {
+                            super.setupTransforms(e, m, a, b, c);
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/DemoTooltipItem.java" to """
+                    package com.synth.demo;
+                    import java.util.List;
+                    import net.fabricmc.fabric.api.client.item.v1.ItemTooltipCallback;
+                    import net.minecraft.client.item.TooltipContext;
+                    import net.minecraft.entity.EntityType;
+                    import net.minecraft.item.Item;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.server.world.ServerWorld;
+                    import net.minecraft.text.Text;
+                    import net.minecraft.util.math.BlockPos;
+                    import net.minecraft.world.World;
+                    public class DemoTooltipItem extends Item implements ItemTooltipCallback {
+                        public DemoTooltipItem(Settings s) { super(s); }
+                        @Override
+                        public void appendTooltip(ItemStack stack, World world, List<Text> tooltip, TooltipContext context) {
+                            super.appendTooltip(stack, world, tooltip, context);
+                            tooltip.add(Text.literal("hi"));
+                        }
+                        @Override
+                        public void getTooltip(ItemStack stack, TooltipContext ctx, List<Text> lines) {
+                            lines.add(Text.literal("cb"));
+                        }
+                        public Object spawn(EntityType<?> et, ServerWorld sw, BlockPos pos) {
+                            return et.create(sw, null, e -> {}, pos, null, true, false);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val ctx = Fabric1201SdkContext(null)
+        val r2 = Fabric1201TypedApiPass(ctx).apply(proj)
+        assertEquals(0, r2.errorCount, "Typed API errors: ${r2.refusals}")
+
+        val feat = proj.resolve("java/com/synth/demo/DemoFeatureRenderer.java").readText()
+        assertTrue(feat.contains("sheep.hasCustomName()"), "Entity.hasCustomName must NOT be touched: $feat")
+        assertTrue(feat.contains("ColorHelper.Argb.fromFloats(1.0f, rgb[0], rgb[1], rgb[2])"), feat)
+        assertTrue(feat.contains("ColorHelper.Argb.getRed(modporterRgb)"), feat)
+
+        val be = proj.resolve("java/com/synth/demo/DemoDrawerBe.java").readText()
+        assertTrue(be.contains("toInitialChunkDataNbt(RegistryWrapper.WrapperLookup registryLookup)"), be)
+        assertTrue(be.contains("Inventories.writeNbt(tag, items, true, registryLookup)"), be)
+
+        val blk = proj.resolve("java/com/synth/demo/DemoDrawerBlock.java").readText()
+        assertTrue(blk.contains("stack.contains(net.minecraft.component.DataComponentTypes.CUSTOM_NAME)"), blk)
+        assertTrue(blk.contains("modporterBe.readComponents(modporterBe.createComponentMap()"), blk)
+        assertTrue(blk.contains("ItemStack.areItemsAndComponentsEqual("), blk)
+        assertTrue(blk.contains("getPickStack(WorldView world, BlockPos pos, BlockState state)"), blk)
+
+        val ent = proj.resolve("java/com/synth/demo/DemoDisplayEntity.java").readText()
+        assertTrue(ent.contains("initDataTracker(net.minecraft.entity.data.DataTracker.Builder builder)"), ent)
+        assertTrue(ent.contains("super.initDataTracker(builder)"), ent)
+        assertTrue(ent.contains("builder.add(null, 0.0f)"), ent)
+        assertTrue(ent.contains("this.drop(modporterSw, src)"), ent)
+        assertTrue(ent.contains("modporterStack.encode(this.getRegistryManager(), modporterOut)"), ent)
+        assertTrue(ent.contains("ItemStack.fromNbtOrEmpty(this.getRegistryManager()"), ent)
+
+        val ren = proj.resolve("java/com/synth/demo/DemoLivingRenderer.java").readText()
+        assertTrue(ren.contains("setupTransforms(Object e, MatrixStack m, float a, float b, float c, float modporterScale)"), ren)
+        assertTrue(ren.contains("super.setupTransforms(e, m, a, b, c, modporterScale)"), ren)
+
+        val tip = proj.resolve("java/com/synth/demo/DemoTooltipItem.java").readText()
+        assertTrue(tip.contains("appendTooltip(ItemStack stack, net.minecraft.item.Item.TooltipContext world, List<Text> tooltip, TooltipType context)"), tip)
+        assertTrue(tip.contains("getTooltip(ItemStack stack, net.minecraft.item.Item.TooltipContext modporterTooltipContext, TooltipType ctx, List<Text> lines)"), tip)
+        assertTrue(tip.contains("et.create(sw, e -> {") && !tip.contains("et.create(sw, null,"), tip)
+
+        // Negative: appendTooltip accessing World and EntityType.create with non-null NBT must refuse explicitly;
+        // commented-out Yarn line alongside officialMojangMappings must report OFFICIAL (not AMBIGUOUS).
+        assertEquals(
+            Fabric1201ProjectLayout.MappingMode.OFFICIAL,
+            Fabric1201ProjectLayout.detectMappingMode("// mappings \"net.fabricmc:yarn:1.20.1+build.1:v2\"\nmappings loom.officialMojangMappings()\n"),
+        )
+        val badProj = tempDir.resolve("wave4-refusals")
+        writeSyntheticProject(
+            badProj,
+            mapOf(
+                "com/synth/demo/BadTooltipAndCreate.java" to """
+                    package com.synth.demo;
+                    import java.util.List;
+                    import net.minecraft.client.item.TooltipContext;
+                    import net.minecraft.entity.EntityType;
+                    import net.minecraft.item.Item;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.nbt.NbtCompound;
+                    import net.minecraft.server.world.ServerWorld;
+                    import net.minecraft.text.Text;
+                    import net.minecraft.util.math.BlockPos;
+                    import net.minecraft.world.World;
+                    public class BadTooltipAndCreate extends Item {
+                        public BadTooltipAndCreate(Settings s) { super(s); }
+                        @Override
+                        public void appendTooltip(ItemStack stack, World world, List<Text> tooltip, TooltipContext context) {
+                            if (world != null) tooltip.add(Text.literal("" + world.getTime()));
+                        }
+                        public Object spawn(EntityType<?> et, ServerWorld sw, NbtCompound nbt, BlockPos pos) {
+                            return et.create(sw, nbt, e -> {}, pos, null, true, false);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rBad = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(badProj)
+        assertTrue(rBad.refusals.any { it.ruleId == "fabric.h1.item-tooltip" }, "Expected refusal when appendTooltip uses World: ${rBad.refusals}")
+        assertTrue(rBad.refusals.any { it.ruleId == "fabric.h1.entity-type-create" }, "Expected refusal on non-null NbtCompound in EntityType.create: ${rBad.refusals}")
     }
 }

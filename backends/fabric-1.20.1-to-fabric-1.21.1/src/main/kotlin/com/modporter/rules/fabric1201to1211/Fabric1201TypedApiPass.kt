@@ -20,6 +20,7 @@ import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.NullLiteralExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr
 import com.github.javaparser.ast.expr.NormalAnnotationExpr
@@ -77,6 +78,16 @@ internal class Fabric1201TypedApiPass(
         "fabric.h1.fabric-item-settings",
         "fabric.h1.block-codec",
         "fabric.h1.block-entity-nbt",
+        "fabric.h1.model-render-color",
+        "fabric.h1.sheep-rgb-color",
+        "fabric.h1.item-stack-components",
+        "fabric.h1.entity-data-tracker",
+        "fabric.h1.item-tooltip",
+        "fabric.h1.living-entity-renderer-setup-transforms",
+        "fabric.h1.block-pick-stack",
+        "fabric.h1.entity-type-create",
+        "fabric.h1.item-stack-nbt",
+        "fabric.h1.living-entity-drop",
     )
 
     private enum class PayloadKind { SINGLE_FLOAT, RAW_BUF }
@@ -823,6 +834,7 @@ internal class Fabric1201TypedApiPass(
             // Rule: fabric.h1.block-on-use
             // AbstractBlock.onUse(BlockState, World, BlockPos, PlayerEntity, Hand, BlockHitResult)
             //   -> onUse(BlockState, World, BlockPos, PlayerEntity, BlockHitResult) when Hand param is unused (or only passed to super.onUse)
+            //   -> onUseWithItem(ItemStack, BlockState, World, BlockPos, PlayerEntity, Hand, BlockHitResult) returning ItemActionResult when Hand IS used
             for (method in cu.findAll(MethodDeclaration::class.java).toList()) {
                 if (method.nameAsString != "onUse" || method.parameters.size != 6) continue
                 if (resolver.resolveTypeFqn(method.type)?.replace('$', '.') != "net.minecraft.util.ActionResult") continue
@@ -846,19 +858,72 @@ internal class Fabric1201TypedApiPass(
                 val superHandArgs = superOnUseCalls.map { it.getArgument(4) }.toSet()
                 val hasNonSuperHandUsage = body?.findAll(NameExpr::class.java)
                     ?.any { ne -> ne.nameAsString == handName && ne !in superHandArgs } == true
-                if (hasNonSuperHandUsage) continue
                 val beforeSig = "onUse(BlockState, World, BlockPos, PlayerEntity, Hand, BlockHitResult)"
-                method.parameters.removeAt(4)
-                for (sc in superOnUseCalls) {
-                    sc.arguments.removeAt(4)
+                if (!hasNonSuperHandUsage) {
+                    method.parameters.removeAt(4)
+                    for (sc in superOnUseCalls) {
+                        sc.arguments.removeAt(4)
+                    }
+                    mark(
+                        "fabric.h1.block-on-use",
+                        method.begin.map { it.line }.orElse(1),
+                        "Remove unused Hand parameter from AbstractBlock.onUse override for 1.21.1",
+                        beforeSig,
+                        "onUse(BlockState, World, BlockPos, PlayerEntity, BlockHitResult)",
+                    )
+                } else if (body != null) {
+                    // Collect ReturnStmts that belong directly to this method (not nested lambdas or anonymous/local types)
+                    val directReturns = body.findAll(ReturnStmt::class.java).filter { ret ->
+                        var cur = ret.parentNode.orElse(null)
+                        var own = true
+                        while (cur != null && cur !== method) {
+                            if (cur is LambdaExpr || cur is MethodDeclaration || cur is TypeDeclaration<*>) {
+                                own = false
+                                break
+                            }
+                            cur = cur.parentNode.orElse(null)
+                        }
+                        own
+                    }
+                    if (directReturns.any { it.expression.isEmpty }) continue
+                    val existingNames = buildSet {
+                        method.parameters.forEach { add(it.nameAsString) }
+                        body.findAll(NameExpr::class.java).forEach { add(it.nameAsString) }
+                        body.findAll(com.github.javaparser.ast.body.VariableDeclarator::class.java).forEach { add(it.nameAsString) }
+                    }
+                    val stackParamName = if ("modporterStack" !in existingNames) "modporterStack" else "modporterUseStack"
+                    method.setName("onUseWithItem")
+                    method.setType(com.github.javaparser.StaticJavaParser.parseType("net.minecraft.util.ItemActionResult"))
+                    method.parameters.add(0, Parameter(com.github.javaparser.StaticJavaParser.parseType("net.minecraft.item.ItemStack"), stackParamName))
+                    for (ret in directReturns) {
+                        val expr = ret.expression.orElse(null) ?: continue
+                        val unwrapped = unwrapExpr(expr)
+                        if (unwrapped is MethodCallExpr && unwrapped.nameAsString == "onUse" &&
+                            unwrapped.arguments.size == 6 && unwrapped.scope.map { it is SuperExpr }.orElse(false)
+                        ) {
+                            unwrapped.setName("onUseWithItem")
+                            unwrapped.arguments.add(0, NameExpr(stackParamName))
+                        } else {
+                            val converted = parseExpr(
+                                "((java.util.function.Function<net.minecraft.util.ActionResult, net.minecraft.util.ItemActionResult>) modporterRes -> {" +
+                                    " if (modporterRes == net.minecraft.util.ActionResult.SUCCESS) return net.minecraft.util.ItemActionResult.SUCCESS;" +
+                                    " if (modporterRes == net.minecraft.util.ActionResult.CONSUME) return net.minecraft.util.ItemActionResult.CONSUME;" +
+                                    " if (modporterRes == net.minecraft.util.ActionResult.CONSUME_PARTIAL) return net.minecraft.util.ItemActionResult.CONSUME_PARTIAL;" +
+                                    " if (modporterRes == net.minecraft.util.ActionResult.FAIL) return net.minecraft.util.ItemActionResult.FAIL;" +
+                                    " return net.minecraft.util.ItemActionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;" +
+                                    " }).apply($expr)"
+                            )
+                            ret.setExpression(converted)
+                        }
+                    }
+                    mark(
+                        "fabric.h1.block-on-use",
+                        method.begin.map { it.line }.orElse(1),
+                        "Migrate hand-using AbstractBlock.onUse override to 1.21.1 onUseWithItem returning ItemActionResult",
+                        beforeSig,
+                        "onUseWithItem(ItemStack, BlockState, World, BlockPos, PlayerEntity, Hand, BlockHitResult)",
+                    )
                 }
-                mark(
-                    "fabric.h1.block-on-use",
-                    method.begin.map { it.line }.orElse(1),
-                    "Remove unused Hand parameter from AbstractBlock.onUse override for 1.21.1",
-                    beforeSig,
-                    "onUse(BlockState, World, BlockPos, PlayerEntity, BlockHitResult)",
-                )
             }
 
             // Rule: fabric.h1.fabric-item-settings
@@ -983,11 +1048,16 @@ internal class Fabric1201TypedApiPass(
             // Rule: fabric.h1.block-entity-nbt
             // BlockEntity.readNbt(NbtCompound) -> readNbt(NbtCompound, RegistryWrapper.WrapperLookup)
             // BlockEntity.writeNbt(NbtCompound) -> writeNbt(NbtCompound, RegistryWrapper.WrapperLookup)
-            // Also propagates RegistryWrapper.WrapperLookup into super.readNbt / super.writeNbt and Inventories.readNbt / writeNbt.
+            // BlockEntity.toInitialChunkDataNbt() -> toInitialChunkDataNbt(RegistryWrapper.WrapperLookup)
+            // Also propagates RegistryWrapper.WrapperLookup into super calls, createNbt(), and Inventories.readNbt / writeNbt.
             for (method in cu.findAll(MethodDeclaration::class.java).toList()) {
-                if ((method.nameAsString != "readNbt" && method.nameAsString != "writeNbt") || method.parameters.size != 1) continue
-                val p0Fqn = resolver.resolveTypeFqn(method.parameters[0].type)?.replace('$', '.')
-                if (p0Fqn != "net.minecraft.nbt.NbtCompound") continue
+                val isReadWrite = (method.nameAsString == "readNbt" || method.nameAsString == "writeNbt") &&
+                    method.parameters.size == 1 &&
+                    resolver.resolveTypeFqn(method.parameters[0].type)?.replace('$', '.') == "net.minecraft.nbt.NbtCompound"
+                val isInitialChunk = method.nameAsString == "toInitialChunkDataNbt" &&
+                    method.parameters.isEmpty() &&
+                    resolver.resolveTypeFqn(method.type)?.replace('$', '.') == "net.minecraft.nbt.NbtCompound"
+                if (!isReadWrite && !isInitialChunk) continue
                 val td = method.findAncestor(TypeDeclaration::class.java).orElse(null) ?: continue
                 if (!resolver.isSubtypeOrEqual(resolver.typeDeclFqn(td), setOf("net.minecraft.block.entity.BlockEntity"))) continue
                 val existingNames = buildSet {
@@ -1013,6 +1083,12 @@ internal class Fabric1201TypedApiPass(
                             sc is SuperExpr && (call.nameAsString == "readNbt" || call.nameAsString == "writeNbt") && call.arguments.size == 1 -> {
                                 call.addArgument(NameExpr(lookupName))
                             }
+                            sc is SuperExpr && call.nameAsString == "toInitialChunkDataNbt" && call.arguments.isEmpty() -> {
+                                call.addArgument(NameExpr(lookupName))
+                            }
+                            (sc == null || sc is ThisExpr || sc is SuperExpr) && call.nameAsString == "createNbt" && call.arguments.isEmpty() -> {
+                                call.addArgument(NameExpr(lookupName))
+                            }
                             sc != null && resolver.resolveStaticTypeExpr(sc)?.replace('$', '.') == "net.minecraft.inventory.Inventories" &&
                                 ((call.nameAsString == "readNbt" && call.arguments.size == 2) ||
                                     (call.nameAsString == "writeNbt" && (call.arguments.size == 2 || call.arguments.size == 3))) -> {
@@ -1025,9 +1101,463 @@ internal class Fabric1201TypedApiPass(
                 mark(
                     "fabric.h1.block-entity-nbt",
                     method.begin.map { it.line }.orElse(1),
-                    "Add RegistryWrapper.WrapperLookup parameter to BlockEntity.${method.nameAsString} and propagate to super/Inventories calls",
+                    "Add RegistryWrapper.WrapperLookup parameter to BlockEntity.${method.nameAsString} and propagate to super/createNbt/Inventories calls",
                     beforeSig,
                     afterSig,
+                )
+            }
+
+            // Rule: fabric.h1.model-render-color
+            // Model.render / ModelPart.render(MatrixStack, VertexConsumer, int, int, float r, float g, float b, float a)
+            //   -> render(MatrixStack, VertexConsumer, int, int, ColorHelper.Argb.fromFloats(a, r, g, b))
+            run {
+                val modelOwners = setOf("net.minecraft.client.model.Model", "net.minecraft.client.model.ModelPart")
+                val targetHasFromFloats = sdk.targetIndex?.hasMethod("net.minecraft.util.math.ColorHelper\$Argb", "fromFloats", "(FFFF)I") != false
+                if (targetHasFromFloats) {
+                    for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                        if (mc.nameAsString != "render" || mc.arguments.size != 8) continue
+                        val scope = mc.scope.orElse(null)
+                        val ownerFqn = if (scope != null) {
+                            resolver.resolveExprType(scope)
+                        } else {
+                            val td = mc.findAncestor(TypeDeclaration::class.java).orElse(null) ?: continue
+                            resolver.resolveMixinTargets(td).firstOrNull() ?: resolver.typeDeclFqn(td)
+                        } ?: continue
+                        if (!resolver.isSubtypeOrEqual(ownerFqn, modelOwners)) continue
+                        val rExpr = mc.getArgument(4)
+                        val gExpr = mc.getArgument(5)
+                        val bExpr = mc.getArgument(6)
+                        val aExpr = mc.getArgument(7)
+                        val before = mc.toString()
+                        val packed = parseExpr("net.minecraft.util.math.ColorHelper.Argb.fromFloats($aExpr, $rExpr, $gExpr, $bExpr)")
+                        mc.arguments.removeAt(7)
+                        mc.arguments.removeAt(6)
+                        mc.arguments.removeAt(5)
+                        mc.arguments[4] = packed
+                        mark(
+                            "fabric.h1.model-render-color",
+                            mc.begin.map { it.line }.orElse(1),
+                            "Pack 4-float RGBA args in Model/ModelPart.render to ARGB int via ColorHelper.Argb.fromFloats",
+                            before,
+                            mc.toString(),
+                        )
+                    }
+                }
+            }
+
+            // Rule: fabric.h1.sheep-rgb-color
+            // 1.20.1 SheepEntity.getRgbColor(DyeColor) returned float[3]; 1.21.1 returns packed ARGB int.
+            // Unpack single-eval packed int back into float[3] {r, g, b} in [0..1].
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                if (mc.nameAsString != "getRgbColor" || mc.arguments.size != 1) continue
+                val sc = mc.scope.orElse(null) ?: continue
+                if (resolver.resolveStaticTypeExpr(sc)?.replace('$', '.') != "net.minecraft.entity.passive.SheepEntity") continue
+                val before = mc.toString()
+                val arg0 = mc.getArgument(0)
+                val replacement = parseExpr(
+                    "((java.util.function.IntFunction<float[]>) modporterRgb -> new float[]{" +
+                        "net.minecraft.util.math.ColorHelper.Argb.getRed(modporterRgb) / 255.0F, " +
+                        "net.minecraft.util.math.ColorHelper.Argb.getGreen(modporterRgb) / 255.0F, " +
+                        "net.minecraft.util.math.ColorHelper.Argb.getBlue(modporterRgb) / 255.0F" +
+                        "}).apply(net.minecraft.entity.passive.SheepEntity.getRgbColor($arg0))"
+                )
+                mc.replace(replacement)
+                mark(
+                    "fabric.h1.sheep-rgb-color",
+                    mc.begin.map { it.line }.orElse(1),
+                    "Unpack 1.21.1 SheepEntity.getRgbColor(DyeColor) ARGB int into float[3] RGB",
+                    before,
+                    replacement.toString(),
+                )
+            }
+
+            // Rule: fabric.h1.item-stack-components
+            // ItemStack.hasCustomName() -> stack.contains(DataComponentTypes.CUSTOM_NAME)
+            // ItemStack.canCombine(a, b) -> ItemStack.areItemsAndComponentsEqual(a, b)
+            // LockableContainerBlockEntity.setCustomName(text) -> lossless ComponentChanges readComponents update
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                val sc = mc.scope.orElse(null)
+                when {
+                    mc.nameAsString == "hasCustomName" && mc.arguments.isEmpty() && sc != null -> {
+                        val recvFqn = resolver.resolveExprType(sc)?.replace('$', '.')
+                        if (recvFqn != "net.minecraft.item.ItemStack") continue
+                        val before = mc.toString()
+                        mc.setName("contains")
+                        mc.addArgument(parseExpr("net.minecraft.component.DataComponentTypes.CUSTOM_NAME"))
+                        mark(
+                            "fabric.h1.item-stack-components",
+                            mc.begin.map { it.line }.orElse(1),
+                            "Migrate ItemStack.hasCustomName() to contains(DataComponentTypes.CUSTOM_NAME)",
+                            before,
+                            mc.toString(),
+                        )
+                    }
+                    mc.nameAsString == "canCombine" && mc.arguments.size == 2 && sc != null -> {
+                        if (resolver.resolveStaticTypeExpr(sc)?.replace('$', '.') != "net.minecraft.item.ItemStack") continue
+                        val before = mc.toString()
+                        mc.setName("areItemsAndComponentsEqual")
+                        mark(
+                            "fabric.h1.item-stack-components",
+                            mc.begin.map { it.line }.orElse(1),
+                            "Migrate ItemStack.canCombine(a, b) to ItemStack.areItemsAndComponentsEqual(a, b)",
+                            before,
+                            mc.toString(),
+                        )
+                    }
+                    mc.nameAsString == "setCustomName" && mc.arguments.size == 1 -> {
+                        val recvFqn = if (sc != null) {
+                            resolver.resolveExprType(sc)?.replace('$', '.')
+                        } else {
+                            val td = mc.findAncestor(TypeDeclaration::class.java).orElse(null) ?: continue
+                            resolver.typeDeclFqn(td)
+                        } ?: continue
+                        if (!resolver.isSubtypeOrEqual(recvFqn, setOf("net.minecraft.block.entity.LockableContainerBlockEntity"))) continue
+                        val beExpr = sc?.toString() ?: "this"
+                        val textExpr = mc.getArgument(0).toString()
+                        val before = mc.toString()
+                        val replacement = parseExpr(
+                            "((java.util.function.BiConsumer<net.minecraft.block.entity.LockableContainerBlockEntity, net.minecraft.text.Text>) (modporterBe, modporterName) -> {" +
+                                " net.minecraft.component.ComponentChanges.Builder modporterChanges = net.minecraft.component.ComponentChanges.builder();" +
+                                " for (net.minecraft.component.Component<?> modporterComp : modporterBe.getComponents()) { modporterChanges.add(modporterComp); }" +
+                                " if (modporterName != null) { modporterChanges.add(net.minecraft.component.DataComponentTypes.CUSTOM_NAME, modporterName); }" +
+                                " else { modporterChanges.remove(net.minecraft.component.DataComponentTypes.CUSTOM_NAME); }" +
+                                " modporterBe.readComponents(modporterBe.createComponentMap(), modporterChanges.build());" +
+                                " }).accept($beExpr, $textExpr)"
+                        )
+                        mc.replace(replacement)
+                        mark(
+                            "fabric.h1.item-stack-components",
+                            mc.begin.map { it.line }.orElse(1),
+                            "Migrate LockableContainerBlockEntity.setCustomName(Text) to lossless DataComponentTypes.CUSTOM_NAME readComponents update",
+                            before,
+                            "readComponents(createComponentMap(), CUSTOM_NAME)",
+                        )
+                    }
+                }
+            }
+
+            // Rule: fabric.h1.entity-data-tracker
+            // Entity.initDataTracker() -> initDataTracker(DataTracker.Builder builder)
+            // super.initDataTracker() -> super.initDataTracker(builder)
+            // (this.)?dataTracker.startTracking(k, v) -> builder.add(k, v)
+            for (method in cu.findAll(MethodDeclaration::class.java).toList()) {
+                if (method.nameAsString != "initDataTracker" || method.parameters.isNotEmpty()) continue
+                val td = method.findAncestor(TypeDeclaration::class.java).orElse(null) ?: continue
+                if (!resolver.isSubtypeOrEqual(resolver.typeDeclFqn(td), setOf("net.minecraft.entity.Entity"))) continue
+                val existingNames = buildSet {
+                    method.body.ifPresent { body ->
+                        body.findAll(NameExpr::class.java).forEach { add(it.nameAsString) }
+                        body.findAll(com.github.javaparser.ast.body.VariableDeclarator::class.java).forEach { add(it.nameAsString) }
+                    }
+                }
+                val builderName = if ("builder" !in existingNames) "builder" else "modporterBuilder"
+                method.addParameter(
+                    com.github.javaparser.StaticJavaParser.parseType("net.minecraft.entity.data.DataTracker.Builder"),
+                    builderName,
+                )
+                method.body.ifPresent { body ->
+                    for (call in body.findAll(MethodCallExpr::class.java).toList()) {
+                        val sc = call.scope.orElse(null)
+                        when {
+                            sc is SuperExpr && call.nameAsString == "initDataTracker" && call.arguments.isEmpty() -> {
+                                call.addArgument(NameExpr(builderName))
+                            }
+                            call.nameAsString == "startTracking" && call.arguments.size == 2 && sc != null -> {
+                                val isDataTracker = (sc is NameExpr && sc.nameAsString == "dataTracker") ||
+                                    (sc is FieldAccessExpr && sc.scope is ThisExpr && sc.nameAsString == "dataTracker") ||
+                                    resolver.resolveExprType(sc)?.replace('$', '.') == "net.minecraft.entity.data.DataTracker"
+                                if (isDataTracker) {
+                                    call.setScope(NameExpr(builderName))
+                                    call.setName("add")
+                                }
+                            }
+                        }
+                    }
+                }
+                mark(
+                    "fabric.h1.entity-data-tracker",
+                    method.begin.map { it.line }.orElse(1),
+                    "Migrate Entity.initDataTracker() to 1.21.1 initDataTracker(DataTracker.Builder)",
+                    "initDataTracker()",
+                    "initDataTracker(DataTracker.Builder $builderName)",
+                )
+            }
+
+            // Rule: fabric.h1.item-tooltip
+            // Item.appendTooltip(ItemStack, World, List<Text>, TooltipContext|TooltipType)
+            //   -> Item.appendTooltip(ItemStack, Item.TooltipContext, List<Text>, TooltipType) when World is unused (or only passed to super.appendTooltip);
+            //      explicit [NON_LOSSLESS_FEATURE] refusal if World IS used inside the body.
+            // Block.appendTooltip(ItemStack, BlockView, List<Text>, TooltipContext|TooltipType) -> same check for BlockView.
+            // ItemTooltipCallback.getTooltip(ItemStack, TooltipContext|TooltipType, List<Text>) -> insert Item.TooltipContext at param 1.
+            for (method in cu.findAll(MethodDeclaration::class.java).toList()) {
+                val td = method.findAncestor(TypeDeclaration::class.java).orElse(null) ?: continue
+                val tdFqn = resolver.typeDeclFqn(td)
+                if (method.nameAsString == "appendTooltip" && method.parameters.size == 4) {
+                    val p0 = resolver.resolveTypeFqn(method.parameters[0].type)?.replace('$', '.')
+                    val p1 = resolver.resolveTypeFqn(method.parameters[1].type)?.replace('$', '.')
+                    val p3 = resolver.resolveTypeFqn(method.parameters[3].type)?.replace('$', '.')
+                    val isItem = p0 == "net.minecraft.item.ItemStack" &&
+                        p1 == "net.minecraft.world.World" &&
+                        p3 in setOf("net.minecraft.client.item.TooltipContext", "net.minecraft.item.tooltip.TooltipType") &&
+                        resolver.isSubtypeOrEqual(tdFqn, setOf("net.minecraft.item.Item"))
+                    val isBlock = p0 == "net.minecraft.item.ItemStack" &&
+                        p1 == "net.minecraft.world.BlockView" &&
+                        p3 in setOf("net.minecraft.client.item.TooltipContext", "net.minecraft.item.tooltip.TooltipType") &&
+                        resolver.isSubtypeOrEqual(tdFqn, setOf("net.minecraft.block.AbstractBlock"))
+                    if (!isItem && !isBlock) continue
+                    val worldParamName = method.parameters[1].nameAsString
+                    val body = method.body.orElse(null)
+                    val superCalls = body?.findAll(MethodCallExpr::class.java)
+                        ?.filter { it.nameAsString == "appendTooltip" && it.arguments.size == 4 && it.scope.map { s -> s is SuperExpr }.orElse(false) }
+                        .orEmpty()
+                    val superWorldArgs = superCalls.map { it.getArgument(1) }.toSet()
+                    val hasNonSuperUsage = body?.findAll(NameExpr::class.java)
+                        ?.any { ne -> ne.nameAsString == worldParamName && ne !in superWorldArgs } == true
+                    if (hasNonSuperUsage) {
+                        refusals.add(
+                            RuleRefusal(
+                                "fabric.h1.item-tooltip",
+                                file,
+                                method.begin.map { it.line }.orElse(1),
+                                "[NON_LOSSLESS_FEATURE] appendTooltip uses 1.20.1 World/BlockView parameter '$worldParamName' beyond super.appendTooltip; 1.21.1 Item.TooltipContext does not expose World."
+                            )
+                        )
+                        continue
+                    }
+                    method.parameters[1].setType(com.github.javaparser.StaticJavaParser.parseType("net.minecraft.item.Item.TooltipContext"))
+                    mark(
+                        "fabric.h1.item-tooltip",
+                        method.begin.map { it.line }.orElse(1),
+                        "Migrate appendTooltip param 1 from World/BlockView to 1.21.1 Item.TooltipContext",
+                        "appendTooltip(ItemStack, ${if (isItem) "World" else "BlockView"}, List, TooltipContext)",
+                        "appendTooltip(ItemStack, Item.TooltipContext, List, TooltipType)",
+                    )
+                } else if (method.nameAsString == "getTooltip" && method.parameters.size == 3) {
+                    val p0 = resolver.resolveTypeFqn(method.parameters[0].type)?.replace('$', '.')
+                    val p1 = resolver.resolveTypeFqn(method.parameters[1].type)?.replace('$', '.')
+                    if (p0 != "net.minecraft.item.ItemStack") continue
+                    if (p1 !in setOf("net.minecraft.client.item.TooltipContext", "net.minecraft.item.tooltip.TooltipType")) continue
+                    if (!resolver.isSubtypeOrEqual(tdFqn, setOf("net.fabricmc.fabric.api.client.item.v1.ItemTooltipCallback"))) continue
+                    method.parameters.add(
+                        1,
+                        Parameter(
+                            com.github.javaparser.StaticJavaParser.parseType("net.minecraft.item.Item.TooltipContext"),
+                            "modporterTooltipContext",
+                        ),
+                    )
+                    mark(
+                        "fabric.h1.item-tooltip",
+                        method.begin.map { it.line }.orElse(1),
+                        "Insert Item.TooltipContext parameter into ItemTooltipCallback.getTooltip for 1.21.1",
+                        "getTooltip(ItemStack, TooltipContext, List)",
+                        "getTooltip(ItemStack, Item.TooltipContext, TooltipType, List)",
+                    )
+                }
+            }
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                if (mc.nameAsString != "register" || mc.arguments.size != 1) continue
+                val sc = mc.scope.orElse(null) as? FieldAccessExpr ?: continue
+                if (sc.nameAsString != "EVENT") continue
+                if (resolver.resolveStaticTypeExpr(sc.scope)?.replace('$', '.') != "net.fabricmc.fabric.api.client.item.v1.ItemTooltipCallback") continue
+                val lambda = unwrapExpr(mc.getArgument(0)) as? LambdaExpr ?: continue
+                if (lambda.parameters.size != 3) continue
+                val newParam = if (lambda.parameters.any { !it.type.isUnknownType }) {
+                    Parameter(com.github.javaparser.StaticJavaParser.parseType("net.minecraft.item.Item.TooltipContext"), "modporterTooltipContext")
+                } else {
+                    Parameter(com.github.javaparser.ast.type.UnknownType(), "modporterTooltipContext")
+                }
+                lambda.parameters.add(1, newParam)
+                mark(
+                    "fabric.h1.item-tooltip",
+                    mc.begin.map { it.line }.orElse(1),
+                    "Insert Item.TooltipContext parameter into 3-arg ItemTooltipCallback.EVENT.register lambda",
+                    "(stack, type, lines) -> ...",
+                    "(stack, modporterTooltipContext, type, lines) -> ...",
+                )
+            }
+
+            // Rule: fabric.h1.living-entity-renderer-setup-transforms
+            // LivingEntityRenderer.setupTransforms(T, MatrixStack, float, float, float) -> add 6th param float scale
+            for (method in cu.findAll(MethodDeclaration::class.java).toList()) {
+                if (method.nameAsString != "setupTransforms" || method.parameters.size != 5) continue
+                val p1 = resolver.resolveTypeFqn(method.parameters[1].type)?.replace('$', '.')
+                if (p1 != "net.minecraft.client.util.math.MatrixStack") continue
+                if (method.parameters[2].type.asString() != "float" ||
+                    method.parameters[3].type.asString() != "float" ||
+                    method.parameters[4].type.asString() != "float"
+                ) continue
+                val td = method.findAncestor(TypeDeclaration::class.java).orElse(null) ?: continue
+                if (!resolver.isSubtypeOrEqual(resolver.typeDeclFqn(td), setOf("net.minecraft.client.render.entity.LivingEntityRenderer"))) continue
+                method.addParameter("float", "modporterScale")
+                method.body.ifPresent { body ->
+                    for (call in body.findAll(MethodCallExpr::class.java).toList()) {
+                        if (call.nameAsString == "setupTransforms" && call.arguments.size == 5 &&
+                            call.scope.map { it is SuperExpr }.orElse(false)
+                        ) {
+                            call.addArgument(NameExpr("modporterScale"))
+                        }
+                    }
+                }
+                mark(
+                    "fabric.h1.living-entity-renderer-setup-transforms",
+                    method.begin.map { it.line }.orElse(1),
+                    "Add 1.21.1 float scale parameter to LivingEntityRenderer.setupTransforms override",
+                    "setupTransforms(T, MatrixStack, float, float, float)",
+                    "setupTransforms(T, MatrixStack, float, float, float, float)",
+                )
+            }
+
+            // Rule: fabric.h1.block-pick-stack
+            // Block.getPickStack(BlockView, BlockPos, BlockState) -> getPickStack(WorldView, BlockPos, BlockState)
+            for (method in cu.findAll(MethodDeclaration::class.java).toList()) {
+                if (method.nameAsString != "getPickStack" || method.parameters.size != 3) continue
+                val p0 = resolver.resolveTypeFqn(method.parameters[0].type)?.replace('$', '.')
+                val p1 = resolver.resolveTypeFqn(method.parameters[1].type)?.replace('$', '.')
+                val p2 = resolver.resolveTypeFqn(method.parameters[2].type)?.replace('$', '.')
+                if (p0 != "net.minecraft.world.BlockView" ||
+                    p1 != "net.minecraft.util.math.BlockPos" ||
+                    p2 != "net.minecraft.block.BlockState"
+                ) continue
+                val td = method.findAncestor(TypeDeclaration::class.java).orElse(null) ?: continue
+                if (!resolver.isSubtypeOrEqual(resolver.typeDeclFqn(td), setOf("net.minecraft.block.AbstractBlock"))) continue
+                val wvType = if (resolver.isSimpleNameSafeAt(method, "WorldView", "net.minecraft.world.WorldView", willImportTarget = true)) {
+                    ensureImport(cu, "net.minecraft.world.WorldView")
+                    "WorldView"
+                } else {
+                    "net.minecraft.world.WorldView"
+                }
+                method.parameters[0].setType(com.github.javaparser.StaticJavaParser.parseType(wvType))
+                mark(
+                    "fabric.h1.block-pick-stack",
+                    method.begin.map { it.line }.orElse(1),
+                    "Widen Block.getPickStack param 0 from BlockView to WorldView for 1.21.1",
+                    "getPickStack(BlockView, BlockPos, BlockState)",
+                    "getPickStack(WorldView, BlockPos, BlockState)",
+                )
+            }
+
+            // Rule: fabric.h1.entity-type-create
+            // 7-arg EntityType.create(ServerWorld, null, Consumer, BlockPos, SpawnReason, boolean, boolean) -> 6-arg removing null NbtCompound;
+            // refuses non-null NbtCompound explicitly.
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                if (mc.nameAsString != "create" || mc.arguments.size != 7) continue
+                val sc = mc.scope.orElse(null) ?: continue
+                val ownerFqn = resolver.resolveExprType(sc)?.replace('$', '.') ?: continue
+                if (ownerFqn != "net.minecraft.entity.EntityType") continue
+                val arg1 = unwrapExpr(mc.getArgument(1))
+                if (arg1 !is NullLiteralExpr) {
+                    refusals.add(
+                        RuleRefusal(
+                            "fabric.h1.entity-type-create",
+                            file,
+                            mc.begin.map { it.line }.orElse(1),
+                            "[NON_LOSSLESS_FEATURE] 7-arg EntityType.create with non-null NbtCompound argument '$arg1' cannot be migrated losslessly to 1.21.1."
+                        )
+                    )
+                    continue
+                }
+                val before = mc.toString()
+                mc.arguments.removeAt(1)
+                mark(
+                    "fabric.h1.entity-type-create",
+                    mc.begin.map { it.line }.orElse(1),
+                    "Remove null NbtCompound argument from 7-arg EntityType.create for 1.21.1",
+                    before,
+                    mc.toString(),
+                )
+            }
+
+            // Rule: fabric.h1.item-stack-nbt
+            // Inside Entity subclasses (this.getRegistryManager()) or methods with a RegistryWrapper.WrapperLookup param:
+            //   stack.writeNbt(nbt) -> single-eval BiFunction encoding via stack.encode(lookup, nbt) + nbt.copyFrom(...)
+            //   ItemStack.fromNbt(nbt) -> ItemStack.fromNbtOrEmpty(lookup, nbt)
+            run {
+                fun resolveLookupInScope(anchor: com.github.javaparser.ast.Node): String? {
+                    val md = anchor.findAncestor(MethodDeclaration::class.java).orElse(null)
+                    if (md != null) {
+                        for (p in md.parameters) {
+                            if (resolver.resolveTypeFqn(p.type)?.replace('$', '.') == "net.minecraft.registry.RegistryWrapper.WrapperLookup") {
+                                return p.nameAsString
+                            }
+                        }
+                        if (md.isStatic) return null
+                    }
+                    val td = anchor.findAncestor(TypeDeclaration::class.java).orElse(null) ?: return null
+                    if (resolver.isSubtypeOrEqual(resolver.typeDeclFqn(td), setOf("net.minecraft.entity.Entity"))) {
+                        return "this.getRegistryManager()"
+                    }
+                    return null
+                }
+                for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    val sc = mc.scope.orElse(null) ?: continue
+                    when {
+                        mc.nameAsString == "writeNbt" && mc.arguments.size == 1 -> {
+                            if (resolver.resolveExprType(sc)?.replace('$', '.') != "net.minecraft.item.ItemStack") continue
+                            val lookupExpr = resolveLookupInScope(mc) ?: continue
+                            val before = mc.toString()
+                            val nbtArg = mc.getArgument(0)
+                            val replacement = parseExpr(
+                                "((java.util.function.BiFunction<net.minecraft.item.ItemStack, net.minecraft.nbt.NbtCompound, net.minecraft.nbt.NbtCompound>) (modporterStack, modporterOut) -> {" +
+                                    " if (!modporterStack.isEmpty()) {" +
+                                    " net.minecraft.nbt.NbtElement modporterEncoded = modporterStack.encode($lookupExpr, modporterOut);" +
+                                    " if (modporterEncoded instanceof net.minecraft.nbt.NbtCompound modporterComp) { modporterOut.copyFrom(modporterComp); }" +
+                                    " }" +
+                                    " return modporterOut;" +
+                                    " }).apply($sc, $nbtArg)"
+                            )
+                            mc.replace(replacement)
+                            mark(
+                                "fabric.h1.item-stack-nbt",
+                                mc.begin.map { it.line }.orElse(1),
+                                "Migrate ItemStack.writeNbt(NbtCompound) to 1.21.1 ItemStack.encode($lookupExpr, nbt) with in-place copyFrom",
+                                before,
+                                "ItemStack.encode($lookupExpr, nbt)",
+                            )
+                        }
+                        mc.nameAsString == "fromNbt" && mc.arguments.size == 1 -> {
+                            if (resolver.resolveStaticTypeExpr(sc)?.replace('$', '.') != "net.minecraft.item.ItemStack") continue
+                            val lookupExpr = resolveLookupInScope(mc) ?: continue
+                            val before = mc.toString()
+                            val nbtArg = mc.getArgument(0)
+                            val replacement = parseExpr("net.minecraft.item.ItemStack.fromNbtOrEmpty($lookupExpr, $nbtArg)")
+                            mc.replace(replacement)
+                            mark(
+                                "fabric.h1.item-stack-nbt",
+                                mc.begin.map { it.line }.orElse(1),
+                                "Migrate ItemStack.fromNbt(NbtCompound) to 1.21.1 ItemStack.fromNbtOrEmpty($lookupExpr, nbt)",
+                                before,
+                                replacement.toString(),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Rule: fabric.h1.living-entity-drop
+            // Inside LivingEntity subclasses, 1-arg drop(DamageSource) statement -> guarded drop(ServerWorld, DamageSource)
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                if (mc.nameAsString != "drop" || mc.arguments.size != 1) continue
+                val stmt = mc.parentNode.orElse(null) as? ExpressionStmt ?: continue
+                val sc = mc.scope.orElse(null)
+                if (sc != null && sc !is ThisExpr && sc !is SuperExpr) continue
+                val md = mc.findAncestor(MethodDeclaration::class.java).orElse(null)
+                if (md != null && md.isStatic) continue
+                val td = mc.findAncestor(TypeDeclaration::class.java).orElse(null) ?: continue
+                if (!resolver.isSubtypeOrEqual(resolver.typeDeclFqn(td), setOf("net.minecraft.entity.LivingEntity"))) continue
+                val arg0Type = resolver.resolveExprType(mc.getArgument(0))?.replace('$', '.')
+                if (arg0Type != "net.minecraft.entity.damage.DamageSource") continue
+                val prefix = if (sc is SuperExpr) "super" else "this"
+                val before = stmt.toString().trim()
+                val guarded = parser.parseStatement(
+                    "if (this.getWorld() instanceof net.minecraft.server.world.ServerWorld modporterSw) { $prefix.drop(modporterSw, ${mc.getArgument(0)}); }"
+                ).result.orElseThrow { IllegalStateException("Failed to parse guarded drop statement") }
+                stmt.replace(guarded)
+                mark(
+                    "fabric.h1.living-entity-drop",
+                    mc.begin.map { it.line }.orElse(1),
+                    "Migrate LivingEntity.drop(DamageSource) to guarded ServerWorld 1.21.1 drop(ServerWorld, DamageSource)",
+                    before,
+                    guarded.toString().trim(),
                 )
             }
 

@@ -100,8 +100,11 @@ internal object Fabric1201ProjectLayout {
 
     fun detectMappingMode(buildText: String?): MappingMode {
         if (buildText == null) return MappingMode.UNKNOWN
-        val hasYarn = Regex("""\bmappings\s*\(?\s*['"]net\.fabricmc:yarn:""").containsMatchIn(buildText)
-        val hasOfficial = Regex("""\bmappings\s*\(?\s*loom\.officialMojangMappings\s*\(\s*\)""").containsMatchIn(buildText)
+        val stripped = buildText
+            .replace(Regex("""/\*[\s\S]*?\*/"""), " ")
+            .replace(Regex("""(?m)(^|[\s;{])//.*$"""), "$1")
+        val hasYarn = Regex("""\bmappings\s*\(?\s*['"]net\.fabricmc:yarn:""").containsMatchIn(stripped)
+        val hasOfficial = Regex("""\bmappings\s*\(?\s*loom\.officialMojangMappings\s*\(\s*\)""").containsMatchIn(stripped)
         return when {
             hasYarn && hasOfficial -> MappingMode.AMBIGUOUS
             hasYarn -> MappingMode.YARN
@@ -152,7 +155,7 @@ internal object Fabric1201ProjectLayout {
         val mixins = mutableListOf<MixinDeclaration>()
 
         if (fabricModJson != null) {
-            val obj = runCatching { Json.parseToJsonElement(fabricModJson.readText()).jsonObject }.getOrNull()
+            val obj = runCatching { Json.parseToJsonElement(fabricModJson.readText().removePrefix("\uFEFF")).jsonObject }.getOrNull()
             modId = obj?.get("id")?.jsonPrimitive?.content
             val mixinArray = obj?.get("mixins") as? JsonArray
             if (mixinArray != null) {
@@ -164,7 +167,7 @@ internal object Fabric1201ProjectLayout {
                         else -> continue
                     }
                     val cfgPath = resRoots.map { it.resolve(cfgName) }.firstOrNull { it.isRegularFile() }
-                    val cfgObj = cfgPath?.let { p -> runCatching { Json.parseToJsonElement(p.readText()).jsonObject }.getOrNull() }
+                    val cfgObj = cfgPath?.let { p -> runCatching { Json.parseToJsonElement(p.readText().removePrefix("\uFEFF")).jsonObject }.getOrNull() }
                     val pkg = cfgObj?.get("package")?.jsonPrimitive?.content
                     val req = cfgObj?.get("required")?.jsonPrimitive?.booleanOrNull ?: true
                     val common = (cfgObj?.get("mixins") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty()
