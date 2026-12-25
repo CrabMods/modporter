@@ -110,6 +110,13 @@ internal class NeoToFabric2612BuildAndMetadataPass(
             )
             metadataRefused = true
         }
+        if (meta.modLoader.isNotBlank() && meta.modLoader != "javafml") {
+            exec.match(NeoToFabric2612RuleIds.METADATA_FABRIC_MOD_JSON, modsToml, 1).refuse(
+                RefusalCategory.UNSUPPORTED_LOADER_API,
+                "META-INF/neoforge.mods.toml declares non-Java modLoader '${meta.modLoader}'; only 'javafml' is supported.",
+            )
+            metadataRefused = true
+        }
         for (dep in meta.dependencies) {
             if (!dep.required) continue
             if (dep.modId.lowercase() in ALLOWED_NEOFORGE_DEPENDS) continue
@@ -210,13 +217,13 @@ internal class NeoToFabric2612BuildAndMetadataPass(
                 val key = m.groupValues[2]
                 val sep = m.groupValues[3]
                 val oldVal = m.groupValues[4]
-                if (key in REMOVED_NEOFORGE_PROPS || key == "org.gradle.java.home") {
+                if (key in REMOVED_NEOFORGE_PROPS || key == "org.gradle.java.home" || key == "org.gradle.configuration-cache") {
                     exec.match(NeoToFabric2612RuleIds.BUILD_GRADLE_PROPERTIES, propsFile, idx + 1).accept()
                     changes.add(
                         Change(
                             propsFile,
                             idx + 1,
-                            "Remove NeoForge/machine-local property '$key'",
+                            "Remove NeoForge/Loom-incompatible/machine-local property '$key'",
                             line,
                             "(removed)",
                             Confidence.HIGH,
@@ -287,7 +294,12 @@ internal class NeoToFabric2612BuildAndMetadataPass(
             if (changed && write) propsFile.writeText(outLines.joinToString(nl).trimEnd() + nl)
         }
 
-        // 5. build.gradle / build.gradle.kts -> Fabric Loom 1.17.21 + Fabric 26.1.2
+        // 5. build.gradle / build.gradle.kts (and applied *.gradle helpers) -> Fabric Loom 1.17.21 + Fabric 26.1.2
+        val anyJavaUsesJei = info.allJavaFiles.any { jf ->
+            jf !in state.removedDatagenFiles && runCatching { jf.readText().contains("mezz.jei.") }.getOrDefault(false)
+        }
+        val tomlDeclaresJei = meta.dependencies.any { it.modId.equals("jei", ignoreCase = true) }
+
         val buildFile = info.buildFile
         if (buildFile != null && buildFile.isRegularFile()) {
             val orig = buildFile.readText()
@@ -296,10 +308,27 @@ internal class NeoToFabric2612BuildAndMetadataPass(
                 orig = orig,
                 isKts = info.isKotlinDsl,
                 convertedAwName = convertedAwName,
+                allowStripUnusedOptionalJei = !anyJavaUsesJei && !tomlDeclaresJei,
+                isPrimaryBuildScript = true,
                 changes = changes,
                 exec = exec,
             )
             if (updated != orig && write) buildFile.writeText(updated)
+        }
+        for (appliedFile in info.appliedGradleFiles) {
+            if (!appliedFile.isRegularFile()) continue
+            val orig = appliedFile.readText()
+            val updated = migrateBuildGradle(
+                file = appliedFile,
+                orig = orig,
+                isKts = appliedFile.fileName.toString().endsWith(".kts"),
+                convertedAwName = null,
+                allowStripUnusedOptionalJei = !anyJavaUsesJei && !tomlDeclaresJei,
+                isPrimaryBuildScript = false,
+                changes = changes,
+                exec = exec,
+            )
+            if (updated != orig && write) appliedFile.writeText(updated)
         }
 
         // 6. META-INF/neoforge.mods.toml -> fabric.mod.json
@@ -479,7 +508,15 @@ internal class NeoToFabric2612BuildAndMetadataPass(
     }
 
     private fun migrateSettingsGradle(orig: String, isKts: Boolean): String {
-        if (orig.contains("maven.fabricmc.net")) return orig
+        var current = orig
+        // Remove ModDevGradle settings repositories plugin (incompatible with Fabric Loom / Gradle 9.5)
+        current = Regex("""(?m)^[ \t]*id[ \t]*\(?[ \t]*['"]net\.neoforged\.moddev\.repositories['"][ \t]*\)?(?:[ \t]*version[ \t]*\(?[ \t]*['"][^'"\r\n]+['"][ \t]*\)?)?[ \t]*\r?\n?""")
+            .replace(current, "")
+        // Relax FAIL_ON_PROJECT_REPOS / FAIL_ON_PROJECT_RULES so Fabric Loom & project repositories work cleanly
+        current = current.replace("RepositoriesMode.FAIL_ON_PROJECT_REPOS", "RepositoriesMode.PREFER_PROJECT")
+        current = current.replace("RulesMode.FAIL_ON_PROJECT_RULES", "RulesMode.PREFER_PROJECT")
+
+        if (current.contains("maven.fabricmc.net")) return current
         val repoSnippet = if (isKts) {
             """        maven {
             name = "Fabric"
@@ -492,9 +529,9 @@ internal class NeoToFabric2612BuildAndMetadataPass(
         }"""
         }
         val pmRepoRx = Regex("""(pluginManagement\s*\{[\s\S]*?repositories\s*\{)""")
-        val pmMatch = pmRepoRx.find(orig)
+        val pmMatch = pmRepoRx.find(current)
         if (pmMatch != null) {
-            return orig.replaceRange(pmMatch.range, "${pmMatch.groupValues[1]}\n$repoSnippet")
+            return current.replaceRange(pmMatch.range, "${pmMatch.groupValues[1]}\n$repoSnippet")
         }
         return """pluginManagement {
     repositories {
@@ -504,7 +541,7 @@ $repoSnippet
     }
 }
 
-$orig"""
+$current"""
     }
 
     private fun migrateBuildGradle(
@@ -512,6 +549,8 @@ $orig"""
         orig: String,
         isKts: Boolean,
         convertedAwName: String?,
+        allowStripUnusedOptionalJei: Boolean,
+        isPrimaryBuildScript: Boolean,
         changes: MutableList<Change>,
         exec: RuleExecution,
     ): String {
@@ -561,26 +600,79 @@ $orig"""
             )
         }
 
+        // 2b. Remove NeoForge MDK generateModMetadata ProcessResources task block & ideSyncTask wiring
+        val afterGenMeta = removeGenerateModMetadataBlock(updated)
+        if (afterGenMeta != updated) {
+            updated = afterGenMeta
+            exec.match(NeoToFabric2612RuleIds.BUILD_GRADLE_SCRIPT, file, 1).accept()
+            changes.add(
+                Change(
+                    file,
+                    1,
+                    "Remove NeoForge MDK generateModMetadata template task (fabric.mod.json is emitted directly)",
+                    "generateModMetadata",
+                    "(removed)",
+                    Confidence.HIGH,
+                    NeoToFabric2612RuleIds.BUILD_GRADLE_SCRIPT,
+                )
+            )
+        }
+
+        // 2c. Declare ModDevGradle-created configurations (localRuntime / localImplementation) if referenced
+        if (!isKts) {
+            for (cfgName in listOf("localRuntime", "localImplementation")) {
+                val extRx = Regex("""(?m)^([ \t]*)((?:runtime|compile)Classpath\.extendsFrom[ \t]+$cfgName\b)""")
+                val declRx = Regex("""(?m)^[ \t]*$cfgName[ \t]*(?:\{|$)""")
+                val firstExt = extRx.find(updated)
+                if (firstExt != null && !declRx.containsMatchIn(updated)) {
+                    updated = updated.replaceRange(
+                        firstExt.range,
+                        "${firstExt.groupValues[1]}$cfgName\n${firstExt.groupValues[1]}${firstExt.groupValues[2]}",
+                    )
+                    exec.match(NeoToFabric2612RuleIds.BUILD_GRADLE_SCRIPT, file, 1).accept()
+                    changes.add(
+                        Change(
+                            file,
+                            1,
+                            "Declare Gradle configuration '$cfgName' previously auto-created by ModDevGradle",
+                            "extendsFrom $cfgName",
+                            "$cfgName; extendsFrom $cfgName",
+                            Confidence.HIGH,
+                            NeoToFabric2612RuleIds.BUILD_GRADLE_SCRIPT,
+                        )
+                    )
+                }
+            }
+        }
+
         // 3. Scan dependency lines, clean retired NeoForge processResources property refs, and rewrite filesMatching
         val outLines = mutableListOf<String>()
         var cleanedProps = false
         for ((idx, line) in updated.split(Regex("""\r?\n""")).withIndex()) {
             val trimmed = line.trim()
-            if (NEO_INPUT_PROP_LINE_RX.matches(line)) {
+            if (NEO_INPUT_PROP_LINE_RX.matches(line) ||
+                NEO_IDE_SYNC_LINE_RX.matches(line) ||
+                GEN_MOD_METADATA_SRCDIR_RX.matches(line)
+            ) {
                 cleanedProps = true
                 continue
             }
             if (isUnportedNeoForgeModDepLine(trimmed)) {
+                val isOptionalUnusedJei = allowStripUnusedOptionalJei &&
+                    trimmed.contains("mezz.jei:jei-") &&
+                    (trimmed.startsWith("compileOnly") || trimmed.startsWith("localRuntime") || trimmed.startsWith("runtimeOnly"))
+                if (isOptionalUnusedJei) {
+                    cleanedProps = true
+                    continue
+                }
                 exec.match(NeoToFabric2612RuleIds.BUILD_GRADLE_SCRIPT, file, idx + 1).refuse(
                     RefusalCategory.MISSING_TARGET_SDK,
                     "Required NeoForge-only third-party dependency has no pinned Fabric 26.1.2 target: $trimmed",
                 )
             }
             var rewritten = line
-            rewritten = rewritten.replace("filesMatching(\"META-INF/neoforge.mods.toml\")", "filesMatching(\"fabric.mod.json\")")
-            rewritten = rewritten.replace("filesMatching('META-INF/neoforge.mods.toml')", "filesMatching('fabric.mod.json')")
-            rewritten = rewritten.replace("include(\"META-INF/neoforge.mods.toml\")", "include(\"fabric.mod.json\")")
-            rewritten = rewritten.replace("include('META-INF/neoforge.mods.toml')", "include('fabric.mod.json')")
+            rewritten = rewritten.replace("\"META-INF/neoforge.mods.toml\"", "\"fabric.mod.json\"")
+            rewritten = rewritten.replace("'META-INF/neoforge.mods.toml'", "'fabric.mod.json'")
             outLines.add(rewritten)
         }
         updated = outLines.joinToString("\n")
@@ -595,8 +687,8 @@ $orig"""
                 Change(
                     file,
                     1,
-                    "Remove references to retired NeoForge Gradle properties from processResources",
-                    "neo_version / loader_version_range",
+                    "Remove references to retired NeoForge Gradle properties/tasks from build script",
+                    "neo_version / neoforge_version / loader_version_range",
                     "(removed)",
                     Confidence.HIGH,
                     NeoToFabric2612RuleIds.BUILD_GRADLE_SCRIPT,
@@ -604,9 +696,9 @@ $orig"""
             )
         }
 
-        // 4. Add Fabric Loom repositories, dependencies, optional accessWidenerPath, and Java 25 config
+        // 4. Add Fabric Loom repositories, dependencies, optional accessWidenerPath, and Java 25 config (primary build script only)
         val hasFabricDeps = updated.contains("com.mojang:minecraft:") && updated.contains("net.fabricmc:fabric-loader:")
-        if (!hasFabricDeps) {
+        if (isPrimaryBuildScript && !hasFabricDeps) {
             val awBlock = if (convertedAwName != null) {
                 if (isKts) {
                     """
@@ -698,8 +790,20 @@ java.toolchain.languageVersion = JavaLanguageVersion.of($TARGET_JAVA)
         changes: MutableList<Change>,
         exec: RuleExecution,
     ) {
+        val allBuildTexts = buildString {
+            info.buildGradleText?.let { appendLine(it) }
+            for (af in info.appliedGradleFiles) {
+                if (af.isRegularFile()) appendLine(af.readText())
+            }
+        }
         val versionValue = if ("\${" in meta.version) {
-            if (info.buildGradleText?.contains("expand") == true) "\${version}" else meta.version
+            if (meta.version == "\${mod_version}" && allBuildTexts.contains("mod_version")) {
+                "\${mod_version}"
+            } else if (allBuildTexts.contains("expand")) {
+                "\${version}"
+            } else {
+                meta.version
+            }
         } else {
             meta.version
         }
@@ -793,6 +897,7 @@ java.toolchain.languageVersion = JavaLanguageVersion.of($TARGET_JAVA)
             "neo_forge_version",
             "neoforge_version",
             "neo_version_range",
+            "neoforge_version_range",
             "loader_version_range",
             "parchment_minecraft_version",
             "parchment_mappings_version",
@@ -802,22 +907,70 @@ java.toolchain.languageVersion = JavaLanguageVersion.of($TARGET_JAVA)
         private val NEO_INPUT_PROP_LINE_RX = Regex(
             """^\s*inputs\.property\s*\(?.*\b(?:$REMOVED_PROP_ALT)\b.*$"""
         )
+        private val NEO_IDE_SYNC_LINE_RX = Regex(
+            """^\s*neoForge\.ideSyncTask\b.*$"""
+        )
+        private val GEN_MOD_METADATA_SRCDIR_RX = Regex(
+            """^\s*sourceSets\.main\.resources\.srcDir\s*\(?\s*generateModMetadata\s*\)?\s*$"""
+        )
         private val NEO_PROP_REF_PAT =
             """(?:project\.(?:property|findProperty)\s*\(\s*['"](?:$REMOVED_PROP_ALT)['"]\s*\)|(?:project\.)?(?:$REMOVED_PROP_ALT)\b)"""
         private val NEO_EXPAND_SOLO_RX = Regex(
             """(?m)^[ \t]*expand[ \t]*\(?(?:mapOf\s*\()?[ \t]*['"][A-Za-z0-9_.-]+['"][ \t]*(?::|to)[ \t]*$NEO_PROP_REF_PAT[ \t]*\)?\)?[ \t]*\r?\n?"""
         )
         private val NEO_EXPAND_LEADING_ENTRY_RX = Regex(
-            """['"]?[A-Za-z0-9_.-]+['"]?[ \t]*(?::|to)[ \t]*$NEO_PROP_REF_PAT[ \t]*,\s*"""
+            """['"]?[A-Za-z0-9_.-]+['"]?[ \t]*(?::|to)[ \t]*$NEO_PROP_REF_PAT[ \t]*,[ \t]*(?:\r?\n[ \t]*)?"""
         )
         private val NEO_EXPAND_TRAILING_ENTRY_RX = Regex(
-            """,\s*['"]?[A-Za-z0-9_.-]+['"]?[ \t]*(?::|to)[ \t]*$NEO_PROP_REF_PAT"""
+            """,[ \t]*(?:\r?\n[ \t]*)?['"]?[A-Za-z0-9_.-]+['"]?[ \t]*(?::|to)[ \t]*$NEO_PROP_REF_PAT"""
         )
 
         private fun stripRemovedNeoExpandEntries(text: String): String {
             var current = NEO_EXPAND_SOLO_RX.replace(text, "")
             current = NEO_EXPAND_LEADING_ENTRY_RX.replace(current, "")
             current = NEO_EXPAND_TRAILING_ENTRY_RX.replace(current, "")
+            return current
+        }
+
+        private fun removeGenerateModMetadataBlock(text: String): String {
+            val rx = Regex("""(?m)^[ \t]*(?:var|val|def)[ \t]+generateModMetadata[ \t]*=[ \t]*tasks\.register[^{]*\{""")
+            var current = text
+            while (true) {
+                val match = rx.find(current) ?: break
+                val start = match.range.first
+                var idx = match.range.last
+                var depth = 0
+                var inSingle = false
+                var inDouble = false
+                var inLineComment = false
+                var inBlockComment = false
+                while (idx < current.length) {
+                    val c = current[idx]
+                    val next = current.getOrNull(idx + 1)
+                    when {
+                        inLineComment -> if (c == '\n') inLineComment = false
+                        inBlockComment -> if (c == '*' && next == '/') { inBlockComment = false; idx++ }
+                        inSingle -> if (c == '\\') idx++ else if (c == '\'') inSingle = false
+                        inDouble -> if (c == '\\') idx++ else if (c == '"') inDouble = false
+                        c == '/' && next == '/' -> { inLineComment = true; idx++ }
+                        c == '/' && next == '*' -> { inBlockComment = true; idx++ }
+                        c == '\'' -> inSingle = true
+                        c == '"' -> inDouble = true
+                        c == '{' -> depth++
+                        c == '}' -> {
+                            depth--
+                            if (depth == 0) {
+                                var end = idx + 1
+                                while (end < current.length && (current[end] == '\r' || current[end] == '\n')) end++
+                                current = current.removeRange(start, end)
+                                break
+                            }
+                        }
+                    }
+                    idx++
+                }
+                if (depth != 0) break
+            }
             return current
         }
 

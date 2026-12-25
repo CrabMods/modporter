@@ -1,6 +1,10 @@
 package com.modporter.rules.neoforge2612tofabric2612
 
 import com.modporter.core.pipeline.PassResult
+import com.modporter.platforms.PlatformProfiles
+import com.modporter.registry.SdkPair
+import com.modporter.routes.MigrationContext
+import com.modporter.routes.MigrationRoutes
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -8,6 +12,10 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
+import java.security.MessageDigest
+import java.util.HexFormat
+import java.util.jar.JarEntry
+import java.util.jar.JarOutputStream
 import kotlin.io.path.exists
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
@@ -174,8 +182,8 @@ class NeoToFabric2612MigrationTest {
         }
     }
 
-    private fun runPipeline(projectDir: Path, write: Boolean = true): List<PassResult> {
-        val sdk = NeoToFabric2612SdkContext(null)
+    private fun runPipeline(projectDir: Path, write: Boolean = true, sdkPair: SdkPair? = null): List<PassResult> {
+        val sdk = NeoToFabric2612SdkContext(sdkPair)
         val passes = listOf(
             NeoToFabric2612ApiPass(sdk),
             NeoToFabric2612EntrypointAndBridgePass(sdk),
@@ -624,6 +632,430 @@ class NeoToFabric2612MigrationTest {
         assertEquals(origBuild, proj.resolve("build.gradle").readText())
         assertTrue(proj.resolve("src/main/resources/META-INF/neoforge.mods.toml").exists())
         assertFalse(proj.resolve("src/main/resources/fabric.mod.json").exists())
+    }
+
+    @Test
+    fun `migrates NeoForge 26_1_2 MDK layout with inline TOML comments, networking, particles, block colors, and unreachable datagen cleanup`() {
+        val proj = tempDir.resolve("mdk-full-mod")
+        Files.createDirectories(proj.resolve("gradle/wrapper"))
+        Files.createDirectories(proj.resolve("src/main/java/com/synth/mdk/datagen"))
+        Files.createDirectories(proj.resolve("src/main/templates/META-INF"))
+        Files.createDirectories(proj.resolve("src/generated/resources/assets/mdk_demo/lang"))
+        proj.resolve("src/generated/resources/assets/mdk_demo/lang/en_us.json").writeText("""{"item.mdk_demo.orb":"Orb"}""")
+
+        proj.resolve("gradle/wrapper/gradle-wrapper.properties").writeText(
+            "distributionUrl=https\\://services.gradle.org/distributions/gradle-9.2.1-bin.zip\n"
+        )
+        proj.resolve("gradle.properties").writeText(
+            """
+            org.gradle.configuration-cache=true
+            minecraft_version=26.1.2
+            neo_version=26.1.2.130
+            neoforge_version_range=[26.1,)
+            loader_version_range=[4,)
+            mod_id=mdk_demo
+            mod_name=MDK Demo
+            mod_license=MIT
+            mod_version=2.0.0
+            mod_group_id=com.synth.mdk
+            """.trimIndent() + "\n"
+        )
+        proj.resolve("settings.gradle").writeText(
+            """
+            pluginManagement {
+                repositories {
+                    gradlePluginPortal()
+                }
+            }
+            plugins {
+                id 'net.neoforged.moddev.repositories' version '2.0.134'
+            }
+            dependencyResolutionManagement {
+                repositoriesMode = RepositoriesMode.FAIL_ON_PROJECT_REPOS
+                rulesMode = RulesMode.FAIL_ON_PROJECT_RULES
+            }
+            rootProject.name = 'mdk_demo'
+            """.trimIndent() + "\n"
+        )
+        proj.resolve("build.gradle").writeText(
+            """
+            plugins {
+                id 'java-library'
+                id 'net.neoforged.moddev' version '2.0.151'
+            }
+            configurations {
+                runtimeClasspath.extendsFrom localRuntime
+            }
+            neoForge {
+                version = project.neo_version
+            }
+            dependencies {
+                compileOnly "mezz.jei:jei-26.1.2-neoforge-api:29.0.0"
+                localRuntime "mezz.jei:jei-26.1.2-neoforge:29.0.0"
+            }
+            var generateModMetadata = tasks.register("generateModMetadata", ProcessResources) {
+                var replaceProperties = [
+                    neo_version: neo_version,
+                    neoforge_version_range: neoforge_version_range,
+                    loader_version_range: loader_version_range,
+                    mod_id: mod_id,
+                    mod_version: mod_version
+                ]
+                inputs.properties replaceProperties
+                expand replaceProperties
+                from "src/main/templates"
+                into "build/generated/sources/modMetadata"
+            }
+            sourceSets.main.resources.srcDir generateModMetadata
+            neoForge.ideSyncTask generateModMetadata
+            tasks.withType(ProcessResources).configureEach {
+                var props = [mod_id: mod_id, neoforge_version_range: neoforge_version_range, loader_version_range: loader_version_range]
+                filesMatching(['META-INF/neoforge.mods.toml']) {
+                    expand props
+                }
+            }
+            """.trimIndent() + "\n"
+        )
+        proj.resolve("src/main/templates/META-INF/neoforge.mods.toml").writeText(
+            """
+            modLoader="javafml" #mandatory
+            license="${'$'}{mod_license}"
+            [[mods]] #mandatory
+            modId="${'$'}{mod_id}" #mandatory
+            version="${'$'}{mod_version}" #mandatory
+            displayName="${'$'}{mod_name}" #mandatory
+            description='''MDK test mod'''
+            [[dependencies.${'$'}{ mod_id }]] #optional
+            modId="neoforge" #mandatory
+            type="required" #mandatory
+            versionRange="${'$'}{neoforge_version_range}"
+            ordering="NONE"
+            side="BOTH"
+            """.trimIndent() + "\n"
+        )
+        proj.resolve("src/main/java/com/synth/mdk/Ref.java").writeText(
+            """
+            package com.synth.mdk;
+            public final class Ref {
+                public static final String MOD_ID = "mdk_demo";
+            }
+            """.trimIndent()
+        )
+        proj.resolve("src/main/java/com/synth/mdk/MdkMod.java").writeText(
+            """
+            package com.synth.mdk;
+            import java.util.List;
+            import net.minecraft.client.KeyMapping;
+            import net.minecraft.client.color.block.BlockTintSources;
+            import net.minecraft.network.RegistryFriendlyByteBuf;
+            import net.minecraft.network.codec.StreamCodec;
+            import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+            import net.minecraft.resources.Identifier;
+            import net.minecraft.world.item.CreativeModeTab;
+            import net.minecraft.world.item.CreativeModeTabs;
+            import net.minecraft.world.level.block.Blocks;
+            import javax.annotation.Nullable;
+            import net.neoforged.api.distmarker.Dist;
+            import net.neoforged.bus.api.IEventBus;
+            import net.neoforged.bus.api.SubscribeEvent;
+            import net.neoforged.fml.common.EventBusSubscriber;
+            import net.neoforged.fml.common.Mod;
+            import net.neoforged.neoforge.client.event.RegisterColorHandlersEvent;
+            import net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent;
+            import net.neoforged.neoforge.client.event.RegisterParticleProvidersEvent;
+            import net.neoforged.neoforge.client.network.ClientPacketDistributor;
+            import net.neoforged.neoforge.common.NeoForge;
+            import net.neoforged.neoforge.event.server.ServerAboutToStartEvent;
+            import net.neoforged.neoforge.network.PacketDistributor;
+            import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
+            import net.neoforged.neoforge.network.handling.IPayloadContext;
+            import net.neoforged.neoforge.network.registration.PayloadRegistrar;
+
+            @Mod(Ref.MOD_ID)
+            public class MdkMod {
+                public record PingPayload() implements CustomPacketPayload {
+                    public static final Type<PingPayload> TYPE = new Type<>(Identifier.fromNamespaceAndPath(Ref.MOD_ID, "ping"));
+                    public static final StreamCodec<RegistryFriendlyByteBuf, PingPayload> CODEC = StreamCodec.unit(new PingPayload());
+                    @Override public Type<? extends CustomPacketPayload> type() { return TYPE; }
+                    public static void handle(PingPayload p, IPayloadContext ctx) { ctx.enqueueWork(() -> {}); }
+                }
+                public MdkMod(IEventBus bus) {
+                    CreativeModeTab.Builder tab = CreativeModeTab.builder().withTabsBefore(CreativeModeTabs.COMBAT);
+                    NeoForge.EVENT_BUS.addListener(ServerAboutToStartEvent.class, e -> PacketDistributor.sendToAllPlayers(new PingPayload()));
+                }
+                @Nullable public Object helper() { return null; }
+                @EventBusSubscriber(modid = Ref.MOD_ID)
+                public static class NetEvents {
+                    @SubscribeEvent
+                    public static void onNet(RegisterPayloadHandlersEvent event) {
+                        PayloadRegistrar reg = event.registrar(Ref.MOD_ID).versioned("1").optional();
+                        reg.playToServer(PingPayload.TYPE, PingPayload.CODEC, PingPayload::handle);
+                        reg.playToClient(PingPayload.TYPE, PingPayload.CODEC, PingPayload::handle);
+                    }
+                }
+                @EventBusSubscriber(modid = Ref.MOD_ID, value = Dist.CLIENT)
+                public static class ClientEvents {
+                    @SubscribeEvent
+                    public static void onKeys(RegisterKeyMappingsEvent event) {
+                        event.registerCategory(new KeyMapping.Category(Identifier.fromNamespaceAndPath(Ref.MOD_ID, "cat")));
+                    }
+                    @SubscribeEvent
+                    public static void onTint(RegisterColorHandlersEvent.BlockTintSources event) {
+                        event.register(List.of(BlockTintSources.grassBlock()), Blocks.STONE);
+                    }
+                    @SubscribeEvent
+                    public static void onParticles(RegisterParticleProvidersEvent event) {
+                        ClientPacketDistributor.sendToServer(new PingPayload());
+                    }
+                }
+            }
+            """.trimIndent()
+        )
+        proj.resolve("src/main/java/com/synth/mdk/datagen/MdkDatagen.java").writeText(
+            """
+            package com.synth.mdk.datagen;
+            import net.neoforged.bus.api.SubscribeEvent;
+            import net.neoforged.fml.common.EventBusSubscriber;
+            import net.neoforged.neoforge.data.event.GatherDataEvent;
+            @EventBusSubscriber
+            public class MdkDatagen {
+                @SubscribeEvent
+                public static void gatherData(GatherDataEvent.Client event) {
+                    event.createProvider(MdkLangProvider::new);
+                }
+            }
+            """.trimIndent()
+        )
+        proj.resolve("src/main/java/com/synth/mdk/datagen/MdkLangProvider.java").writeText(
+            """
+            package com.synth.mdk.datagen;
+            import net.minecraft.data.PackOutput;
+            import net.neoforged.neoforge.common.data.LanguageProvider;
+            public class MdkLangProvider extends LanguageProvider {
+                public MdkLangProvider(PackOutput out) { super(out, "mdk_demo", "en_us"); }
+                @Override protected void addTranslations() {}
+            }
+            """.trimIndent()
+        )
+
+        val results = runPipeline(proj, write = true)
+        val refusals = results.flatMap { it.refusals }
+        assertTrue(refusals.isEmpty(), "Expected zero refusals, got: $refusals")
+
+        // Unreachable datagen files deleted; generated resources preserved
+        assertFalse(proj.resolve("src/main/java/com/synth/mdk/datagen/MdkDatagen.java").exists())
+        assertFalse(proj.resolve("src/main/java/com/synth/mdk/datagen/MdkLangProvider.java").exists())
+        assertTrue(proj.resolve("src/generated/resources/assets/mdk_demo/lang/en_us.json").exists())
+
+        // Metadata & build
+        val fmj = proj.resolve("src/main/resources/fabric.mod.json").readText()
+        assertTrue(fmj.contains(""""id": "mdk_demo""""))
+        assertTrue(fmj.contains(""""version": "2.0.0""""))
+        assertTrue(fmj.contains(""""license": "MIT""""))
+        assertFalse(proj.resolve("src/main/templates/META-INF/neoforge.mods.toml").exists())
+
+        val props = proj.resolve("gradle.properties").readText()
+        assertFalse(props.contains("org.gradle.configuration-cache"))
+        assertFalse(props.contains("neoforge_version_range"))
+
+        val settings = proj.resolve("settings.gradle").readText()
+        assertFalse(settings.contains("net.neoforged.moddev.repositories"))
+        assertFalse(settings.contains("FAIL_ON_PROJECT_REPOS"))
+        assertFalse(settings.contains("FAIL_ON_PROJECT_RULES"))
+
+        val build = proj.resolve("build.gradle").readText()
+        assertFalse(build.contains("generateModMetadata"))
+        assertFalse(build.contains("ideSyncTask"))
+        assertFalse(build.contains("neoforge_version_range"))
+        assertFalse(build.contains("mezz.jei"))
+        assertTrue(build.contains("localRuntime\n"))
+        assertTrue(build.contains("'fabric.mod.json'"))
+
+        // Networking + client bridges emitted cleanly
+        assertTrue(proj.resolve("src/main/java/com/synth/mdk/modporter_fabric/ModporterFabricNetworking.java").exists())
+        val clientEv = proj.resolve("src/main/java/com/synth/mdk/modporter_fabric/ModporterFabricClientEvents.java").readText()
+        assertTrue(clientEv.contains("BlockColorRegistry.register"))
+        assertTrue(clientEv.contains("ParticleProviderRegistry.getInstance().register"))
+        assertTrue(clientEv.contains("KeyMapping.Category.register"))
+        assertTrue(clientEv.contains("ClientPlayNetworking.registerGlobalReceiver"))
+
+        val mdkJava = proj.resolve("src/main/java/com/synth/mdk/MdkMod.java").readText()
+        assertTrue(mdkJava.contains("FabricCreativeModeTab.builder()"))
+        assertFalse(mdkJava.contains("withTabsBefore"))
+        assertTrue(mdkJava.contains("import org.jetbrains.annotations.Nullable;"))
+        assertFalse(mdkJava.contains("javax.annotation.Nullable"))
+    }
+
+    @Test
+    fun `refuses runtime-referenced GatherDataEvent datagen class and additional NeoForge 26_1_2 edge cases`() {
+        // 1. Runtime-referenced datagen class -> UNSUPPORTED_LOADER_API (must NOT delete!)
+        val dgRefProj = tempDir.resolve("refuse-runtime-datagen")
+        writeNeoForge2612Project(
+            root = dgRefProj,
+            modId = "dgref",
+            javaFiles = mapOf(
+                "com/synth/dg/DgMod.java" to """
+                    package com.synth.dg;
+                    import net.neoforged.fml.common.Mod;
+                    @Mod("dgref")
+                    public class DgMod {
+                        public DgMod() { Object x = BadLangProvider.class; }
+                    }
+                """.trimIndent(),
+                "com/synth/dg/BadLangProvider.java" to """
+                    package com.synth.dg;
+                    import net.minecraft.data.PackOutput;
+                    import net.neoforged.neoforge.common.data.LanguageProvider;
+                    public class BadLangProvider extends LanguageProvider {
+                        public BadLangProvider(PackOutput out) { super(out, "dgref", "en_us"); }
+                        @Override protected void addTranslations() {}
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val dgRefusals = runPipeline(dgRefProj, write = true).flatMap { it.refusals }
+        assertTrue(dgRefusals.any { it.reason.startsWith("[UNSUPPORTED_LOADER_API]") && it.reason.contains("BadLangProvider") }, "$dgRefusals")
+        assertTrue(dgRefProj.resolve("src/main/java/com/synth/dg/BadLangProvider.java").exists())
+
+        // 2. Mismatched @Mod("wrong_id"), unsupported @Mod ctor, non-static @SubscribeEvent, and unsupported NeoForge 26.1.2 APIs
+        val edgeProj = tempDir.resolve("refuse-edges")
+        writeNeoForge2612Project(
+            root = edgeProj,
+            modId = "edgemod",
+            javaFiles = mapOf(
+                "com/synth/edge/WrongIdMod.java" to """
+                    package com.synth.edge;
+                    import net.neoforged.fml.common.Mod;
+                    @Mod("other_id")
+                    public class WrongIdMod {}
+                """.trimIndent(),
+                "com/synth/edge/BadCtorMod.java" to """
+                    package com.synth.edge;
+                    import net.neoforged.fml.common.Mod;
+                    @Mod("edgemod")
+                    public class BadCtorMod {
+                        public BadCtorMod(String unsupported) {}
+                    }
+                """.trimIndent(),
+                "com/synth/edge/NonStaticSub.java" to """
+                    package com.synth.edge;
+                    import net.neoforged.bus.api.SubscribeEvent;
+                    import net.neoforged.fml.common.EventBusSubscriber;
+                    import net.neoforged.neoforge.event.server.ServerStartedEvent;
+                    @EventBusSubscriber(modid = "edgemod")
+                    public class NonStaticSub {
+                        @SubscribeEvent
+                        public void instanceHandler(ServerStartedEvent e) {}
+                    }
+                """.trimIndent(),
+                "com/synth/edge/UnsupportedNeoApis.java" to """
+                    package com.synth.edge;
+                    import net.neoforged.fml.ModContainer;
+                    import net.neoforged.fml.config.ModConfig;
+                    import net.neoforged.neoforge.attachment.AttachmentType;
+                    import net.neoforged.neoforge.common.ModConfigSpec;
+                    import net.neoforged.neoforge.common.brewing.IBrewingRecipe;
+                    import net.neoforged.neoforge.entity.PartEntity;
+                    import net.neoforged.neoforge.registries.datamaps.DataMapType;
+                    import net.neoforged.neoforge.transfer.transaction.Transaction;
+                    public class UnsupportedNeoApis {
+                        void useAll(ModContainer c, ModConfigSpec s, AttachmentType<?> a, DataMapType<?, ?> d, Transaction t, PartEntity<?> p, IBrewingRecipe b) {
+                            c.registerConfig(ModConfig.Type.COMMON, s);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val edgeRefusals = runPipeline(edgeProj, write = true).flatMap { it.refusals }
+        assertTrue(edgeRefusals.any { it.reason.startsWith("[AMBIGUOUS_TARGET]") && it.reason.contains("other_id") }, "$edgeRefusals")
+        assertTrue(edgeRefusals.any { it.reason.startsWith("[UNSUPPORTED_LOADER_API]") && it.reason.contains("BadCtorMod") }, "$edgeRefusals")
+        assertTrue(edgeRefusals.any { it.reason.startsWith("[NON_LOSSLESS_FEATURE]") && it.reason.contains("instanceHandler") }, "$edgeRefusals")
+        assertTrue(edgeRefusals.any { it.reason.startsWith("[UNSUPPORTED_LOADER_API]") && it.reason.contains("registerConfig") }, "$edgeRefusals")
+        assertTrue(edgeRefusals.any { it.reason.startsWith("[UNSUPPORTED_LOADER_API]") && it.reason.contains("AttachmentType") }, "$edgeRefusals")
+        assertTrue(edgeRefusals.any { it.reason.startsWith("[UNSUPPORTED_LOADER_API]") && it.reason.contains("DataMapType") }, "$edgeRefusals")
+        assertTrue(edgeRefusals.any { it.reason.startsWith("[UNSUPPORTED_LOADER_API]") && it.reason.contains("Transaction") }, "$edgeRefusals")
+        assertTrue(edgeRefusals.any { it.reason.startsWith("[UNSUPPORTED_LOADER_API]") && it.reason.contains("PartEntity") }, "$edgeRefusals")
+        assertTrue(edgeRefusals.any { it.reason.startsWith("[UNSUPPORTED_LOADER_API]") && it.reason.contains("IBrewingRecipe") }, "$edgeRefusals")
+
+        // 3. Non-javafml modLoader (e.g. kotlinforforge) refused BEFORE mutating build.gradle
+        val kffProj = tempDir.resolve("refuse-kff")
+        writeNeoForge2612Project(root = kffProj, modId = "kffmod")
+        kffProj.resolve("src/main/resources/META-INF/neoforge.mods.toml").writeText(
+            """
+            modLoader = "kotlinforforge"
+            license = "MIT"
+            [[mods]]
+            modId = "kffmod"
+            version = "1.0.0"
+            """.trimIndent() + "\n"
+        )
+        val origKffBuild = kffProj.resolve("build.gradle").readText()
+        val kffRefusals = runPipeline(kffProj, write = true).flatMap { it.refusals }
+        assertTrue(kffRefusals.any { it.reason.startsWith("[UNSUPPORTED_LOADER_API]") && it.reason.contains("kotlinforforge") }, "$kffRefusals")
+        assertEquals(origKffBuild, kffProj.resolve("build.gradle").readText())
+
+        // 4. Target-missing @Mixin and AT class against a real resolved SdkPair JAR lock -> MISSING_TARGET_SDK
+        val sdkDir = tempDir.resolve("fake-sdk-lock")
+        Files.createDirectories(sdkDir)
+        val markerBytes = NeoToFabric2612ContractsMarker::class.java.getResourceAsStream(
+            "/com/modporter/rules/neoforge2612tofabric2612/NeoToFabric2612MigrationTest\$NeoToFabric2612ContractsMarker.class"
+        )!!.use { it.readBytes() }
+        val srcJar = sdkDir.resolve("source-neo.jar")
+        JarOutputStream(Files.newOutputStream(srcJar)).use { jos ->
+            jos.putNextEntry(JarEntry("net/minecraft/world/entity/Entity.class"))
+            jos.write(markerBytes)
+            jos.closeEntry()
+            jos.putNextEntry(JarEntry("META-INF/source-marker.txt"))
+            jos.write("source".toByteArray())
+            jos.closeEntry()
+        }
+        val tgtJar = sdkDir.resolve("target-fabric.jar")
+        JarOutputStream(Files.newOutputStream(tgtJar)).use { jos ->
+            jos.putNextEntry(JarEntry("net/minecraft/world/entity/Entity.class"))
+            jos.write(markerBytes)
+            jos.closeEntry()
+        }
+        fun sha256Hex(p: Path): String =
+            HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(p)))
+        val lockFile = sdkDir.resolve("sdk-lock.json")
+        lockFile.writeText(
+            """
+            {
+              "schema": "modporter.sdk-pair.v1",
+              "route": "neoforge-26.1.2-to-fabric-26.1.2",
+              "source": { "path": "source-neo.jar", "sha256": "${sha256Hex(srcJar)}" },
+              "target": { "path": "target-fabric.jar", "sha256": "${sha256Hex(tgtJar)}" },
+              "sourceClasspath": [],
+              "targetClasspath": []
+            }
+            """.trimIndent() + "\n"
+        )
+        val route = MigrationRoutes.get("neoforge-26.1.2-to-fabric-26.1.2")!!
+        val ctx = MigrationContext(route, PlatformProfiles.get(route.source), PlatformProfiles.get(route.target), allowExperimental = true)
+        val sdkPair = SdkPair.resolve(lockFile, ctx)!!
+        val sdkCheckProj = tempDir.resolve("refuse-missing-target-class")
+        writeNeoForge2612Project(
+            root = sdkCheckProj,
+            modId = "sdkchk",
+            accessTransformerContent = "public net.minecraft.nonexistent.GhostBlock\n",
+            javaFiles = mapOf(
+                "com/synth/sdkchk/SdkChkMod.java" to """
+                    package com.synth.sdkchk;
+                    import net.neoforged.fml.common.Mod;
+                    @Mod("sdkchk")
+                    public class SdkChkMod {}
+                """.trimIndent(),
+                "com/synth/sdkchk/GhostMixin.java" to """
+                    package com.synth.sdkchk;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    @Mixin(targets = "net.minecraft.nonexistent.GhostTarget")
+                    public abstract class GhostMixin {}
+                """.trimIndent(),
+            ),
+        )
+        val sdkCheckRefusals = runPipeline(sdkCheckProj, write = true, sdkPair = sdkPair).flatMap { it.refusals }
+        assertTrue(sdkCheckRefusals.any { it.reason.startsWith("[MISSING_TARGET_SDK]") && it.reason.contains("GhostBlock") }, "$sdkCheckRefusals")
+        assertTrue(sdkCheckRefusals.any { it.reason.startsWith("[MISSING_TARGET_SDK]") && it.reason.contains("GhostTarget") }, "$sdkCheckRefusals")
     }
 
     @Test

@@ -53,12 +53,16 @@ internal object NeoToFabric2612RuleIds {
     const val API_ENTITIES = "neo2612-fabric2612.api.entities"
     const val API_BIOME_MODIFIERS = "neo2612-fabric2612.api.biome-modifiers"
     const val API_MOD_LIFECYCLE = "neo2612-fabric2612.api.mod-lifecycle-events"
+    const val API_NETWORKING = "neo2612-fabric2612.api.networking"
+    const val API_PARTICLES = "neo2612-fabric2612.api.particle-providers"
+    const val API_BLOCK_COLORS = "neo2612-fabric2612.api.block-colors"
 
     // Build, metadata & access transformers
     const val BUILD_GRADLE_WRAPPER = "neo2612-fabric2612.build.gradle-wrapper"
     const val BUILD_SETTINGS_GRADLE = "neo2612-fabric2612.build.settings-gradle"
     const val BUILD_GRADLE_SCRIPT = "neo2612-fabric2612.build.fabric-loom-gradle"
     const val BUILD_GRADLE_PROPERTIES = "neo2612-fabric2612.build.gradle-properties"
+    const val BUILD_DATAGEN_CLEANUP = "neo2612-fabric2612.build.datagen-cleanup"
     const val METADATA_FABRIC_MOD_JSON = "neo2612-fabric2612.metadata.fabric-mod-json"
     const val METADATA_MIXIN_CONFIG = "neo2612-fabric2612.metadata.mixin-config"
     const val ACCESS_TRANSFORMER = "neo2612-fabric2612.accesstransformer.to-access-widener"

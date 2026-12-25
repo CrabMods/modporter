@@ -35,6 +35,7 @@ internal object NeoToFabric2612ProjectLayout {
         val description: String,
         val authors: List<String>,
         val license: String,
+        val modLoader: String,
         val logoFile: String?,
         val displayURL: String?,
         val issueTrackerURL: String?,
@@ -59,6 +60,7 @@ internal object NeoToFabric2612ProjectLayout {
         val buildFile: Path?,
         val isKotlinDsl: Boolean,
         val buildGradleText: String?,
+        val appliedGradleFiles: List<Path>,
         val settingsFile: Path?,
         val javaRoots: List<Path>,
         val resourceRoots: List<Path>,
@@ -72,7 +74,7 @@ internal object NeoToFabric2612ProjectLayout {
         val properties: Map<String, String>,
     ) {
         val primaryJavaRoot: Path get() = javaRoots.firstOrNull() ?: root.resolve("src/main/java")
-        val primaryResourceRoot: Path get() = resourceRoots.firstOrNull() ?: root.resolve("src/main/resources")
+        val primaryResourceRoot: Path get() = root.resolve("src/main/resources")
 
         val allJavaFiles: List<Path> by lazy {
             javaRoots.filter { it.isDirectory() }
@@ -89,6 +91,7 @@ internal object NeoToFabric2612ProjectLayout {
 
     private val SRC_DIR_RX = Regex("""(java|resources)\.srcDir[s]?\s*\(?\s*['"]([^'"]+)['"]\s*\)?""")
     private val AT_FILE_RX = Regex("""accessTransformers\.from\s*\(\s*file\s*\(\s*['"]([^'"]+)['"]\s*\)\s*\)""")
+    private val APPLY_FROM_RX = Regex("""apply\s+from\s*:\s*['"]([^'"]+\.gradle(?:\.kts)?)['"]""")
 
     fun parseProperties(root: Path): Map<String, String> {
         val f = root.resolve("gradle.properties")
@@ -121,10 +124,17 @@ internal object NeoToFabric2612ProjectLayout {
 
         val javaRels = linkedSetOf("src/main/java")
         val resRels = linkedSetOf("src/main/resources")
-        val hasGenerated = root.resolve("src/main/generated").isDirectory()
-        if (hasGenerated) resRels.add("src/main/generated")
+        val hasGenerated = root.resolve("src/main/generated").isDirectory() || root.resolve("src/generated/resources").isDirectory()
+        if (root.resolve("src/main/generated").isDirectory()) resRels.add("src/main/generated")
+        if (root.resolve("src/generated/resources").isDirectory()) resRels.add("src/generated/resources")
         if (root.resolve("src/main/templates").isDirectory()) resRels.add("src/main/templates")
+        val appliedGradleFiles = mutableListOf<Path>()
         if (buildText != null) {
+            for (m in APPLY_FROM_RX.findAll(buildText)) {
+                val rel = m.groupValues[1].trim()
+                val f = root.resolve(rel).toAbsolutePath().normalize()
+                if (f.isRegularFile() && f.startsWith(root)) appliedGradleFiles.add(f)
+            }
             for (m in SRC_DIR_RX.findAll(buildText)) {
                 val target = if (m.groupValues[1] == "java") javaRels else resRels
                 val rel = m.groupValues[2].trim()
@@ -199,6 +209,7 @@ internal object NeoToFabric2612ProjectLayout {
             buildFile = buildFile,
             isKotlinDsl = isKotlinDsl,
             buildGradleText = buildText,
+            appliedGradleFiles = appliedGradleFiles.distinct(),
             settingsFile = settingsFile,
             javaRoots = javaRoots,
             resourceRoots = resRoots,
@@ -223,11 +234,11 @@ internal object NeoToFabric2612ProjectLayout {
     }
 
     fun resolvePropertyTemplate(raw: String, props: Map<String, String>): String {
-        val rx = Regex("""\$\{(?:project\.)?([A-Za-z0-9_.-]+)\}""")
+        val rx = Regex("""\$\{\s*(?:project\.)?([A-Za-z0-9_.-]+)\s*\}""")
         return rx.replace(raw) { m ->
             val key = m.groupValues[1]
             props[key] ?: when (key) {
-                "version", "file.jarVersion" -> props["mod_version"]
+                "version", "file.jarVersion" -> props["version"] ?: props["mod_version"]
                 else -> null
             } ?: m.value
         }
@@ -255,8 +266,9 @@ internal object NeoToFabric2612ProjectLayout {
                 i++
                 continue
             }
-            if (trimmed.startsWith("[[") && trimmed.endsWith("]]")) {
-                val section = trimmed.removePrefix("[[").removeSuffix("]]").trim()
+            val headerCandidate = trimmed.substringBefore('#').trim()
+            if (headerCandidate.startsWith("[[") && headerCandidate.endsWith("]]")) {
+                val section = headerCandidate.removePrefix("[[").removeSuffix("]]").trim()
                 val m = linkedMapOf<String, String>()
                 when {
                     section == "mods" -> mods.add(m)
@@ -268,7 +280,7 @@ internal object NeoToFabric2612ProjectLayout {
                 i++
                 continue
             }
-            if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+            if (headerCandidate.startsWith("[") && headerCandidate.endsWith("]")) {
                 // Other table section: isolate so keys don't pollute previous table
                 currentMap = linkedMapOf()
                 i++
@@ -321,12 +333,13 @@ internal object NeoToFabric2612ProjectLayout {
         val authorsRaw = resolvePropertyTemplate(firstMod["authors"].orEmpty(), props).trim()
         val authors = authorsRaw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
         val license = resolvePropertyTemplate(top["license"].orEmpty(), props).trim()
+        val modLoader = resolvePropertyTemplate(top["modLoader"].orEmpty(), props).trim()
         val logoFile = firstMod["logoFile"]?.let { resolvePropertyTemplate(it, props).trim() }?.takeIf { it.isNotEmpty() }
         val displayURL = firstMod["displayURL"]?.let { resolvePropertyTemplate(it, props).trim() }?.takeIf { it.isNotEmpty() }
         val issueTrackerURL = top["issueTrackerURL"]?.let { resolvePropertyTemplate(it, props).trim() }?.takeIf { it.isNotEmpty() }
 
-        val mixinConfigs = mixins.mapNotNull { it["config"]?.trim()?.takeIf { c -> c.isNotEmpty() } }
-        val atList = ats.mapNotNull { it["file"]?.trim()?.takeIf { f -> f.isNotEmpty() } }
+        val mixinConfigs = mixins.mapNotNull { it["config"]?.let { c -> resolvePropertyTemplate(c, props).trim() }?.takeIf { c -> c.isNotEmpty() } }
+        val atList = ats.mapNotNull { it["file"]?.let { f -> resolvePropertyTemplate(f, props).trim() }?.takeIf { f -> f.isNotEmpty() } }
         val depList = deps.mapNotNull { (_, dm) ->
             val depModId = dm["modId"]?.trim().orEmpty()
             if (depModId.isEmpty()) return@mapNotNull null
@@ -352,6 +365,7 @@ internal object NeoToFabric2612ProjectLayout {
             description = description,
             authors = authors,
             license = license,
+            modLoader = modLoader,
             logoFile = logoFile,
             displayURL = displayURL,
             issueTrackerURL = issueTrackerURL,
