@@ -426,6 +426,90 @@ class Neo262ScaffoldTest {
     }
 
     @Test
+    fun apiPassMigratesIntrinsicTagsProviderAddAndLeavesUnrelatedTagUntouched(@TempDir dir: Path) {
+        val pkg = dir.resolve("src/main/java/example").createDirectories()
+        val tagsFile = pkg.resolve("MyTags.java")
+        tagsFile.writeText(
+            """
+            package example;
+            import net.minecraft.tags.BlockTags;
+            import net.minecraft.world.level.block.Blocks;
+            import net.neoforged.neoforge.common.data.BlockTagsProvider;
+            public class MyTags extends BlockTagsProvider {
+                public void addTags() {
+                    tag(BlockTags.MINEABLE_WITH_PICKAXE).add(Blocks.WHITE_WOOL, customBlock.get());
+                    tag(BlockTags.MINEABLE_WITH_SHOVEL).addTag(BlockTags.DIRT).add(alreadyKey.getKey());
+                }
+            }
+            """.trimIndent() + "\n"
+        )
+        val unrelated = pkg.resolve("NotTags.java")
+        val unrelatedSrc = """
+            package example;
+            public class NotTags {
+                public void run() { tag("x").add("literal"); }
+            }
+        """.trimIndent() + "\n"
+        unrelated.writeText(unrelatedSrc)
+
+        val res = Neo262ApiPass(context()).apply(dir)
+        assertEquals(0, res.errorCount, "Unexpected refusals: ${res.refusals}")
+        val out = tagsFile.readText()
+        assertTrue(out.contains("Blocks.WOOL.white().builtInRegistryHolder().key()"), out)
+        assertTrue(out.contains("customBlock.get().builtInRegistryHolder().key()"), out)
+        assertTrue(out.contains(".add(alreadyKey.getKey())"), out)
+        assertEquals(unrelatedSrc, unrelated.readText())
+
+        // Idempotent on second pass
+        val res2 = Neo262ApiPass(context()).apply(dir)
+        assertEquals(0, res2.errorCount)
+        assertEquals(0, res2.changeCount)
+    }
+
+    @Test
+    fun apiPassMigratesLevelRendererToExtractorAndRefusesSideEffectArgs(@TempDir dir: Path) {
+        val pkg = dir.resolve("src/main/java/example").createDirectories()
+        val okFile = pkg.resolve("SyncPacket.java")
+        okFile.writeText(
+            """
+            package example;
+            import net.minecraft.client.Minecraft;
+            import net.minecraft.core.BlockPos;
+            public class SyncPacket {
+                public void handle(BlockPos pos) {
+                    Minecraft.getInstance().levelRenderer.blockChanged(null, pos, null, null, 0);
+                    Minecraft.getInstance().levelRenderer.setSectionDirty(0, 1, 2);
+                    Object d = Minecraft.getInstance().levelRenderer.debugRenderer;
+                }
+            }
+            """.trimIndent() + "\n"
+        )
+        val res = Neo262ApiPass(context()).apply(dir)
+        assertEquals(0, res.errorCount, "Unexpected refusals: ${res.refusals}")
+        val out = okFile.readText()
+        assertTrue(out.contains("Minecraft.getInstance().levelExtractor.blockChanged(pos, 0)"), out)
+        assertTrue(out.contains("Minecraft.getInstance().levelExtractor.setSectionDirty(0, 1, 2)"), out)
+        assertTrue(out.contains("Minecraft.getInstance().levelExtractor.debugRenderer"), out)
+
+        val badFile = pkg.resolve("SideEffectSync.java")
+        val badSrc = """
+            package example;
+            import net.minecraft.client.Minecraft;
+            import net.minecraft.core.BlockPos;
+            public class SideEffectSync {
+                public void handle(BlockPos pos) {
+                    Minecraft.getInstance().levelRenderer.blockChanged(getLevel(), pos, null, null, 0);
+                }
+            }
+        """.trimIndent() + "\n"
+        badFile.writeText(badSrc)
+        val badRes = Neo262ApiPass(context()).apply(dir)
+        assertTrue(badRes.refusals.any { it.ruleId == Neo262ApiPass.RULE_REFUSE_BLOCK_CHANGED_SIDE_EFFECT })
+        assertTrue(badRes.refusals.any { it.reason.contains("[EVALUATION_ORDER_UNSAFE]") })
+        assertEquals(badSrc, badFile.readText())
+    }
+
+    @Test
     fun apiPassDoesNotRenameMobEffectMethodsOnUnrelatedClass(@TempDir dir: Path) {
         val pkg = dir.resolve("src/main/java/example").createDirectories()
         val file = pkg.resolve("UnrelatedEffect.java")

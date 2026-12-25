@@ -11,7 +11,9 @@ import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AssignExpr
+import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.LiteralExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
@@ -144,6 +146,9 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         add(RULE_GUI_SCREEN)
         add(RULE_GUI_HUD)
         add(RULE_MOB_EFFECT_INSTANTANEOUS)
+        add(RULE_TAGS_PROVIDER_KEY)
+        add(RULE_LEVEL_EXTRACTOR)
+        add(RULE_REFUSE_BLOCK_CHANGED_SIDE_EFFECT)
         add(RULE_PARSE_ERROR)
         catalog.refusedTypes.forEach { add(it.ruleId) }
     }
@@ -494,6 +499,25 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
                 continue
             }
 
+            // Minecraft.levelRenderer.debugRenderer -> Minecraft.levelExtractor.debugRenderer
+            if (fieldName == "debugRenderer" && fa.scope is FieldAccessExpr) {
+                val inner = fa.scope as FieldAccessExpr
+                if (inner.nameAsString == "levelRenderer" &&
+                    isMinecraftReceiver(inner.scope, fa, fieldTypes, hasMinecraftImport, locallyDeclared)
+                ) {
+                    inner.setName("levelExtractor")
+                    changed = true
+                    changes += Change(
+                        file, fa.begin.map { it.line }.orElse(1),
+                        "Route Minecraft.levelRenderer.debugRenderer through Minecraft.levelExtractor",
+                        "${inner.scope}.levelRenderer.debugRenderer",
+                        "${inner.scope}.levelExtractor.debugRenderer",
+                        Confidence.HIGH, RULE_LEVEL_EXTRACTOR,
+                    )
+                    continue
+                }
+            }
+
             // Minecraft.screen -> Minecraft.gui.screen() (or assignment -> gui.setScreen(value))
             if (fieldName == "screen" && isMinecraftReceiver(fa.scope, fa, fieldTypes, hasMinecraftImport, locallyDeclared)) {
                 val parent = fa.parentNode.orElse(null)
@@ -617,6 +641,77 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
                     "Rename MobEffect.$name to $targetName",
                     name, targetName, Confidence.HIGH, RULE_MOB_EFFECT_INSTANTANEOUS,
                 )
+                continue
+            }
+
+            // Minecraft.levelRenderer.<method> -> Minecraft.levelExtractor.<method>
+            if (scope is FieldAccessExpr && scope.nameAsString == "levelRenderer" &&
+                isMinecraftReceiver(scope.scope, call, fieldTypes, hasMinecraftImport, locallyDeclared)
+            ) {
+                if (name in LEVEL_RENDERER_TO_EXTRACTOR_METHODS) {
+                    scope.setName("levelExtractor")
+                    changed = true
+                    changes += Change(
+                        file, call.begin.map { it.line }.orElse(1),
+                        "Route Minecraft.levelRenderer.$name through Minecraft.levelExtractor",
+                        "${scope.scope}.levelRenderer.$name", "${scope.scope}.levelExtractor.$name",
+                        Confidence.HIGH, RULE_LEVEL_EXTRACTOR,
+                    )
+                    continue
+                }
+                if (name == "blockChanged" && call.arguments.size == 5) {
+                    val dropped = listOf(call.getArgument(0), call.getArgument(2), call.getArgument(3))
+                    if (dropped.all(::isProvablySideEffectFree)) {
+                        val posArg = call.getArgument(1)
+                        val flagsArg = call.getArgument(4)
+                        val replacement = parser.parseExpression<Expression>(
+                            "${scope.scope}.levelExtractor.blockChanged($posArg, $flagsArg)"
+                        ).result.get()
+                        call.replace(replacement)
+                        changed = true
+                        changes += Change(
+                            file, call.begin.map { it.line }.orElse(1),
+                            "Rewrite Minecraft.levelRenderer.blockChanged(5 args) to levelExtractor.blockChanged(pos, flags)",
+                            "$scope.blockChanged(...)", "${scope.scope}.levelExtractor.blockChanged($posArg, $flagsArg)",
+                            Confidence.HIGH, RULE_LEVEL_EXTRACTOR,
+                        )
+                    } else {
+                        refusals += RuleRefusal(
+                            RULE_REFUSE_BLOCK_CHANGED_SIDE_EFFECT,
+                            file,
+                            call.begin.map { it.line }.orElse(1),
+                            "[EVALUATION_ORDER_UNSAFE] LevelRenderer#blockChanged dropped arguments may have side effects; refusing automatic rewrite to LevelExtractor#blockChanged(BlockPos, int).",
+                        )
+                    }
+                    continue
+                }
+            }
+
+            // IntrinsicHolderTagsProvider -> TagsProvider<T>: wrap TagAppender.add/addOptional element args with .builtInRegistryHolder().key()
+            if ((name == "add" || name == "addOptional") && call.arguments.isNotEmpty() &&
+                isTagAppenderChain(scope) &&
+                isInsideIntrinsicTagsProvider(call, imports, packageName, locallyDeclared)
+            ) {
+                var wrappedAny = false
+                for (i in 0 until call.arguments.size) {
+                    val arg = call.getArgument(i)
+                    if (isAlreadyResourceKeyArg(arg)) continue
+                    val wrappedExpr = when (arg) {
+                        is NameExpr, is FieldAccessExpr, is MethodCallExpr -> "$arg.builtInRegistryHolder().key()"
+                        else -> "($arg).builtInRegistryHolder().key()"
+                    }
+                    call.setArgument(i, parser.parseExpression<Expression>(wrappedExpr).result.get())
+                    wrappedAny = true
+                }
+                if (wrappedAny) {
+                    changed = true
+                    changes += Change(
+                        file, call.begin.map { it.line }.orElse(1),
+                        "Convert TagAppender.$name element arguments to ResourceKey via builtInRegistryHolder().key()",
+                        "$name(...)", "$name(...builtInRegistryHolder().key())",
+                        Confidence.HIGH, RULE_TAGS_PROVIDER_KEY,
+                    )
+                }
             }
         }
 
@@ -680,6 +775,50 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
 
     private fun matchesType(typeName: String?, simple: String, fqn: String, hasImport: Boolean, locallyDeclared: Set<String>): Boolean =
         typeName != null && (typeName == fqn || (typeName == simple && hasImport && simple !in locallyDeclared))
+
+    private fun isProvablySideEffectFree(expr: Expression): Boolean = when (expr) {
+        is LiteralExpr, is NameExpr, is ThisExpr -> true
+        is FieldAccessExpr -> isProvablySideEffectFree(expr.scope)
+        else -> false
+    }
+
+    private fun isTagAppenderChain(expr: Expression): Boolean {
+        var cur: Expression? = expr
+        while (cur is MethodCallExpr) {
+            if (cur.nameAsString == "tag") return true
+            if (cur.nameAsString !in TAG_APPENDER_CHAIN_METHODS) return false
+            cur = cur.scope.orElse(null)
+        }
+        return false
+    }
+
+    private fun isInsideIntrinsicTagsProvider(
+        node: com.github.javaparser.ast.Node,
+        imports: Map<String, ImportDeclaration>,
+        packageName: String,
+        locallyDeclared: Set<String>,
+    ): Boolean {
+        val enclosing = node.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: return false
+        return enclosing.extendedTypes.any { ext ->
+            val raw = ext.nameWithScope
+            if (raw in INTRINSIC_TAGS_PROVIDER_FQNS) return@any true
+            val simple = raw.substringAfterLast('.')
+            if (simple in locallyDeclared) return@any false
+            val importedFqn = imports[simple]?.nameAsString
+            (importedFqn != null && importedFqn in INTRINSIC_TAGS_PROVIDER_FQNS) ||
+                ("$packageName.$simple" in INTRINSIC_TAGS_PROVIDER_FQNS)
+        }
+    }
+
+    private fun isAlreadyResourceKeyArg(arg: Expression): Boolean {
+        val s = arg.toString()
+        if (s.endsWith(".key()") || s.endsWith(".getKey()") || s.contains("ResourceKey.")) return true
+        if (arg is FieldAccessExpr) {
+            val ownerSimple = arg.scope.toString().substringAfterLast('.')
+            if (ownerSimple in VANILLA_IDS_CLASSES) return true
+        }
+        return false
+    }
 
     private fun isAlreadyCollectionAccess(fa: FieldAccessExpr): Boolean {
         val parent = fa.parentNode.orElse(null)
@@ -807,6 +946,9 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         const val RULE_GUI_SCREEN = "neo262-gui-screen"
         const val RULE_GUI_HUD = "neo262-gui-hud"
         const val RULE_MOB_EFFECT_INSTANTANEOUS = "neoforge-26.1.2-to-neoforge-26.2.api.mob-effect-instantaneous-rename"
+        const val RULE_TAGS_PROVIDER_KEY = "neoforge-26.1.2-to-neoforge-26.2.api.tags-provider-resource-key"
+        const val RULE_LEVEL_EXTRACTOR = "neoforge-26.1.2-to-neoforge-26.2.api.level-renderer-to-extractor"
+        const val RULE_REFUSE_BLOCK_CHANGED_SIDE_EFFECT = "neoforge-26.1.2-to-neoforge-26.2.refuse.level-renderer-block-changed-side-effect"
         const val RULE_PARSE_ERROR = "neo262-java25-parse-error"
 
         internal fun loadCatalog(): Neo262ApiCatalog =
@@ -839,6 +981,27 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         private const val INDEX_TYPE_FQN = "com.mojang.blaze3d.IndexType"
 
         private val MINECRAFT_TO_GUI_METHODS = setOf("setScreen", "setOverlay", "openChatScreen")
+        private val LEVEL_RENDERER_TO_EXTRACTOR_METHODS = setOf(
+            "setBlocksDirty",
+            "setSectionDirtyWithNeighbors",
+            "setSectionRangeDirty",
+            "setSectionDirty",
+        )
+        private val TAG_APPENDER_CHAIN_METHODS = setOf(
+            "add", "addTag", "addTags", "addOptional", "addOptionalTag", "addAll", "replace", "remove",
+        )
+        private val INTRINSIC_TAGS_PROVIDER_FQNS = setOf(
+            "net.neoforged.neoforge.common.data.BlockTagsProvider",
+            "net.neoforged.neoforge.common.data.ItemTagsProvider",
+            "net.minecraft.data.tags.EntityTypeTagsProvider",
+            "net.minecraft.data.tags.FluidTagsProvider",
+            "net.minecraft.data.tags.GameEventTagsProvider",
+            "net.minecraft.data.tags.VanillaBlockTagsProvider",
+            "net.minecraft.data.tags.VanillaItemTagsProvider",
+        )
+        private val VANILLA_IDS_CLASSES = setOf(
+            "BlockIds", "ItemIds", "BlockItemIds", "EntityTypeIds", "BlockEntityTypeIds", "FluidIds", "PotionIds",
+        )
         private val GUI_TO_HUD_METHODS = setOf(
             "clearCache",
             "clearTitles",
