@@ -1,0 +1,78 @@
+{
+  "module": "backend-fabric-1192-to-1182",
+  "api": 1,
+  "version": "1.0.0",
+  "order": 26,
+  "routes": [
+    {
+      "id": "fabric-1.19.2-to-fabric-1.18.2",
+      "from": "fabric@1.19.2",
+      "to": "fabric@1.18.2",
+      "rulePacks": [
+        "fabric1192-fabric1182"
+      ],
+      "validationProfile": "fabric-1.18.2",
+      "status": "EXPERIMENTAL",
+      "note": "Use --experimental and --sdk-lock with named 1.19.2 and 1.18.2 Yarn Fabric development SDKs."
+    }
+  ],
+  "packs": [
+    {
+      "id": "fabric1192-fabric1182",
+      "revision": 1,
+      "requiresSdkPair": true,
+      "from": "fabric@1.19.2",
+      "to": "fabric@1.18.2",
+      "previewOnProjectCopy": true,
+      "validationPatterns": [
+        "net.minecraft.util.math.random.Random",
+        "net.minecraft.text.LiteralTextContent",
+        "net.minecraft.text.TranslatableTextContent",
+        "net.minecraft.command.CommandRegistryAccess",
+        "net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback",
+        "net.minecraft.client.option.SimpleOption",
+        "net.minecraft.network.message.SignedMessage",
+        "net.minecraft.entity.mob.WardenEntity"
+      ]
+    }
+  ],
+  "profiles": [
+    {
+      "platform": "fabric@1.19.2",
+      "javaRelease": 17,
+      "mappingMode": "yarn",
+      "loaderVersion": "0.16.10",
+      "gradleVersion": "8.10.2",
+      "buildPlugin": "fabric-loom",
+      "buildPluginVersion": "1.8.13",
+      "minecraftRange": "1.19.2",
+      "loaderRange": ">=0.14.21",
+      "dataPackFormat": 10,
+      "resourcePackFormat": 9,
+      "gradleDistributionSha256": "31c55713e40233a8303827ceb42ca48a47267a0ad4bab9177123121e71524c26"
+    },
+    {
+      "platform": "fabric@1.18.2",
+      "javaRelease": 17,
+      "mappingMode": "yarn",
+      "loaderVersion": "0.16.10",
+      "gradleVersion": "8.10.2",
+      "buildPlugin": "fabric-loom",
+      "buildPluginVersion": "1.8.13",
+      "minecraftRange": "1.18.2",
+      "loaderRange": ">=0.14.21",
+      "dataPackFormat": 9,
+      "resourcePackFormat": 8,
+      "gradleDistributionSha256": "31c55713e40233a8303827ceb42ca48a47267a0ad4bab9177123121e71524c26"
+    }
+  ],
+  "providers": {
+    "fabric1192-fabric1182": "com.modporter.rules.fabric1192to1182.Fabric1192ToFabric1182RulePackProvider"
+  },
+  "smoke": {
+    "fabric-1.19.2-to-fabric-1.18.2": {
+      "adapter": "component",
+      "runner": "validation/smoke_runner.py"
+    }
+  }
+}

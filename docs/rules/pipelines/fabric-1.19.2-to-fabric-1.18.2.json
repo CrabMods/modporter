@@ -1,0 +1,18 @@
+{
+  "id": "fabric-1.19.2-to-fabric-1.18.2",
+  "packs": [
+    "fabric1192-fabric1182"
+  ],
+  "tables": {
+    "class-renames.tsv": "type-pairs"
+  },
+  "directionSpecific": [
+    "Fabric1192ProjectLayout.kt",
+    "Fabric1192AstResolver.kt",
+    "Fabric1192SdkContext.kt",
+    "Fabric1192Mappings.kt",
+    "Fabric1192GradleBuildPass.kt",
+    "Fabric1192TypedApiPass.kt",
+    "Fabric1192ResourceAndValidationPass.kt"
+  ]
+}
