@@ -45,7 +45,22 @@ class FabricToNeoForge1211MigrationTest {
             	m	(D)I	a	method_15357
             c	bcu	net/minecraft/class_1792
             	m	(Lbcu${'$'}a;)V	<init>	<init>
+            	m	()Lbcu;	x	method_7854
             c	bcu${'$'}a	net/minecraft/class_1792${'$'}class_1793
+            c	txt	net/minecraft/class_2561
+            	m	(Ljava/lang/String;)Lmtx;	t	method_43471
+            	m	(Ljava/lang/String;[Ljava/lang/Object;)Lmtx;	t	method_43469
+            c	mtx	net/minecraft/class_5250
+            	m	([Lfmt;)Lmtx;	f	method_27695
+            c	fmt	net/minecraft/class_124
+            c	ent	net/minecraft/class_1297
+            	m	(DDD)V	p	method_5814
+            c	ent${'$'}u	net/minecraft/class_1297${'$'}class_4738
+            c	entb	net/minecraft/class_1299${'$'}class_1300
+            	m	()Lent;	b	method_5905
+            c	trm	net/minecraft/class_8056
+            c	scs	net/minecraft/class_2168
+            	m	(I)Z	h	method_9259
             c	fgo	net/minecraft/class_310
             	f	Lfhy;	m	field_1705
             	m	()V	f	method_1514
@@ -70,7 +85,22 @@ class FabricToNeoForge1211MigrationTest {
             c	net/minecraft/class_3532	net/minecraft/util/math/MathHelper
             	m	(D)I	method_15357	floor
             c	net/minecraft/class_1792	net/minecraft/item/Item
+            	m	()Lnet/minecraft/class_1792;	method_7854	getDefaultStack
             c	net/minecraft/class_1792${'$'}class_1793	net/minecraft/item/Item${'$'}Settings
+            c	net/minecraft/class_2561	net/minecraft/text/Text
+            	m	(Ljava/lang/String;)Lnet/minecraft/class_5250;	method_43471	translatable
+            	m	(Ljava/lang/String;[Ljava/lang/Object;)Lnet/minecraft/class_5250;	method_43469	translatable
+            c	net/minecraft/class_5250	net/minecraft/text/MutableText
+            	m	([Lnet/minecraft/class_124;)Lnet/minecraft/class_5250;	method_27695	formatted
+            c	net/minecraft/class_124	net/minecraft/util/Formatting
+            c	net/minecraft/class_1297	net/minecraft/entity/Entity
+            	m	(DDD)V	method_5814	setPosition
+            c	net/minecraft/class_1297${'$'}class_4738	net/minecraft/entity/Entity${'$'}PositionUpdater
+            c	net/minecraft/class_1299${'$'}class_1300	net/minecraft/entity/EntityType${'$'}Builder
+            	m	()Lnet/minecraft/class_1297;	method_5905	build
+            c	net/minecraft/class_8056	net/minecraft/item/trim/ArmorTrimMaterial
+            c	net/minecraft/class_2168	net/minecraft/server/command/ServerCommandSource
+            	m	(I)Z	method_9259	hasPermissionLevel
             c	net/minecraft/class_310	net/minecraft/client/MinecraftClient
             	f	Lnet/minecraft/class_329;	field_1705	inGameHud
             	m	()V	method_1514	run
@@ -95,7 +125,22 @@ class FabricToNeoForge1211MigrationTest {
             net.minecraft.util.Mth -> aym:
                 1:2:int floor(double) -> a
             net.minecraft.world.item.Item -> bcu:
+                1:2:net.minecraft.world.item.Item getDefaultInstance() -> x
             net.minecraft.world.item.Item${'$'}Properties -> bcu${'$'}a:
+            net.minecraft.network.chat.Component -> txt:
+                1:2:net.minecraft.network.chat.MutableComponent translatable(java.lang.String) -> t
+                3:4:net.minecraft.network.chat.MutableComponent translatable(java.lang.String,java.lang.Object[]) -> t
+            net.minecraft.network.chat.MutableComponent -> mtx:
+                1:2:net.minecraft.network.chat.MutableComponent withStyle(net.minecraft.ChatFormatting[]) -> f
+            net.minecraft.ChatFormatting -> fmt:
+            net.minecraft.world.entity.Entity -> ent:
+                1:2:void setPos(double,double,double) -> p
+            net.minecraft.world.entity.Entity${'$'}MoveFunction -> ent${'$'}u:
+            net.minecraft.world.entity.EntityType${'$'}Builder -> entb:
+                1:2:net.minecraft.world.entity.Entity build() -> b
+            net.minecraft.world.item.armortrim.TrimMaterial -> trm:
+            net.minecraft.commands.CommandSourceStack -> scs:
+                1:2:boolean hasPermission(int) -> h
             net.minecraft.client.Minecraft -> fgo:
                 net.minecraft.client.gui.Gui gui -> m
                 1:2:void run() -> f
@@ -652,6 +697,161 @@ class FabricToNeoForge1211MigrationTest {
         assertTrue(clientJava.contains("CommandSourceStack::sendSystemMessage"), clientJava)
         assertTrue(clientJava.contains("RenderGuiEvent.Post"), clientJava)
         assertFalse(clientJava.contains("net.fabricmc."), clientJava)
+    }
+
+    @Test
+    fun `resolves fluent chains varargs this calls inherited nested types mod hierarchy and outer callback imports`() {
+        val sdkPair = createSyntheticSdkLock(tempDir)
+        val sdk = FabricToNeoForge1211SdkContext(sdkPair)
+        val proj = tempDir.resolve("m4-typing")
+        writeFabricProject(
+            proj,
+            javaFiles = mapOf(
+                "com/example/demo/MyItem.java" to """
+                    package com.example.demo;
+                    import net.minecraft.item.Item;
+                    public class MyItem extends Item {
+                        public MyItem(Settings settings) {
+                            super(settings);
+                        }
+                    }
+                """.trimIndent(),
+                "com/example/demo/MyEntity.java" to """
+                    package com.example.demo;
+                    import net.minecraft.entity.Entity;
+                    public class MyEntity extends Entity {
+                        public void move(PositionUpdater updater) {
+                            this.setPosition(1.0, 2.0, 3.0);
+                        }
+                    }
+                """.trimIndent(),
+                "com/example/demo/UseFluent.java" to """
+                    package com.example.demo;
+                    import net.minecraft.text.Text;
+                    import net.minecraft.util.Formatting;
+                    import java.util.function.Supplier;
+                    public class UseFluent {
+                        public static final MyItem CUSTOM = new MyItem(null);
+                        public static final Object T1 = Text.translatable("k").formatted(Formatting.GOLD, Formatting.ITALIC);
+                        public static final Object T2 = Text.translatable("k", "a", "b").formatted(Formatting.GOLD);
+                        public static final Supplier<Object> SUP = CUSTOM::getDefaultStack;
+                    }
+                """.trimIndent(),
+                "com/example/demo/WorldListener.java" to """
+                    package com.example.demo;
+                    import net.fabricmc.fabric.api.event.lifecycle.v1.ServerWorldEvents;
+                    public class WorldListener implements ServerWorldEvents.Load {
+                        @Override
+                        public void onWorldLoad(Object s, Object w) {}
+                    }
+                """.trimIndent(),
+            )
+        )
+        val mapRes = FabricToNeoForge1211MappingPass(sdk).apply(proj)
+        assertTrue(mapRes.refusals.isEmpty(), "Unexpected mapping refusals: ${mapRes.refusals}")
+        val apiRes = FabricToNeoForge1211ApiPass(sdk).apply(proj)
+        assertTrue(apiRes.refusals.isEmpty(), "Unexpected API refusals: ${apiRes.refusals}")
+
+        val myItem = proj.resolve("src/main/java/com/example/demo/MyItem.java").readText(UTF_8)
+        assertTrue(myItem.contains("MyItem(Properties settings)"), myItem)
+
+        val myEntity = proj.resolve("src/main/java/com/example/demo/MyEntity.java").readText(UTF_8)
+        assertTrue(myEntity.contains("MoveFunction updater"), myEntity)
+        assertTrue(myEntity.contains("this.setPos(1.0, 2.0, 3.0)"), myEntity)
+
+        val fluent = proj.resolve("src/main/java/com/example/demo/UseFluent.java").readText(UTF_8)
+        assertTrue(fluent.contains("Component.translatable(\"k\").withStyle(ChatFormatting.GOLD, ChatFormatting.ITALIC)"), fluent)
+        assertTrue(fluent.contains("Component.translatable(\"k\", \"a\", \"b\").withStyle(ChatFormatting.GOLD)"), fluent)
+        assertTrue(fluent.contains("CUSTOM::getDefaultInstance"), fluent)
+
+        val listener = proj.resolve("src/main/java/com/example/demo/WorldListener.java").readText(UTF_8)
+        assertFalse(listener.contains("ServerWorldEvents"), listener)
+        assertFalse(listener.contains("@Override"), listener)
+    }
+
+    @Test
+    fun `qualifies colliding yarn renames bridges entity builder build null brigadier requires screen events and model layers`() {
+        val sdkPair = createSyntheticSdkLock(tempDir)
+        val sdk = FabricToNeoForge1211SdkContext(sdkPair)
+        val proj = tempDir.resolve("m7-collision-and-events")
+        writeFabricProject(
+            proj,
+            fabricModJson = """
+                {
+                  "schemaVersion": 1,
+                  "id": "demo",
+                  "version": "1.0.0",
+                  "entrypoints": {
+                    "client": ["com.example.demo.ClientHooks"]
+                  }
+                }
+            """.trimIndent(),
+            javaFiles = mapOf(
+                "com/example/demo/TrimMaterial.java" to """
+                    package com.example.demo;
+                    import net.minecraft.item.trim.ArmorTrimMaterial;
+                    public enum TrimMaterial {
+                        GOLD;
+                        public ArmorTrimMaterial resolve() { return null; }
+                    }
+                """.trimIndent(),
+                "com/example/demo/TrimHelper.java" to """
+                    package com.example.demo;
+                    import net.minecraft.item.trim.ArmorTrimMaterial;
+                    public class TrimHelper {
+                        public ArmorTrimMaterial fromLocal(TrimMaterial local) { return local.resolve(); }
+                    }
+                """.trimIndent(),
+                "com/example/demo/CmdAndBuilder.java" to """
+                    package com.example.demo;
+                    import net.minecraft.entity.EntityType;
+                    import net.minecraft.server.command.ServerCommandSource;
+                    public class CmdAndBuilder {
+                        public Object buildEnt(EntityType.Builder b) { return b.build(); }
+                        public com.mojang.brigadier.builder.LiteralArgumentBuilder<ServerCommandSource> cmd() {
+                            return CommandManager.literal("demo").requires(src -> src.hasPermissionLevel(2));
+                        }
+                    }
+                """.trimIndent(),
+                "com/example/demo/ClientHooks.java" to """
+                    package com.example.demo;
+                    import net.fabricmc.api.ClientModInitializer;
+                    import net.fabricmc.fabric.api.client.rendering.v1.EntityModelLayerRegistry;
+                    import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
+                    public class ClientHooks implements ClientModInitializer {
+                        @Override
+                        public void onInitializeClient() {
+                            EntityModelLayerRegistry.registerModelLayer(null, null);
+                            ScreenEvents.AFTER_INIT.register((mc, screen, w, h) -> {
+                                System.out.println(screen);
+                            });
+                        }
+                    }
+                """.trimIndent(),
+            )
+        )
+        val mapRes = FabricToNeoForge1211MappingPass(sdk).apply(proj)
+        assertTrue(mapRes.refusals.isEmpty(), "Unexpected mapping refusals: ${mapRes.refusals}")
+        val apiRes = FabricToNeoForge1211ApiPass(sdk).apply(proj)
+        assertTrue(apiRes.refusals.isEmpty(), "Unexpected API refusals: ${apiRes.refusals}")
+
+        val trimEnum = proj.resolve("src/main/java/com/example/demo/TrimMaterial.java").readText(UTF_8)
+        assertFalse(trimEnum.contains("import net.minecraft.world.item.armortrim.TrimMaterial;"), trimEnum)
+        assertTrue(trimEnum.contains("public net.minecraft.world.item.armortrim.TrimMaterial resolve()"), trimEnum)
+
+        val trimHelper = proj.resolve("src/main/java/com/example/demo/TrimHelper.java").readText(UTF_8)
+        assertFalse(trimHelper.contains("import net.minecraft.world.item.armortrim.TrimMaterial;"), trimHelper)
+        assertTrue(trimHelper.contains("public net.minecraft.world.item.armortrim.TrimMaterial fromLocal(TrimMaterial local)"), trimHelper)
+
+        val cmdBuilder = proj.resolve("src/main/java/com/example/demo/CmdAndBuilder.java").readText(UTF_8)
+        assertTrue(cmdBuilder.contains("b.build(null)"), cmdBuilder)
+        assertTrue(cmdBuilder.contains("src.hasPermission(2)"), cmdBuilder)
+
+        val clientHooks = proj.resolve("src/main/java/com/example/demo/ClientHooks.java").readText(UTF_8)
+        assertTrue(clientHooks.contains("f2nRegisterModelLayer(null, null)"), clientHooks)
+        assertTrue(clientHooks.contains("EntityRenderersEvent.RegisterLayerDefinitions"), clientHooks)
+        assertTrue(clientHooks.contains("ScreenEvent.Init.Post"), clientHooks)
+        assertFalse(clientHooks.contains("net.fabricmc."), clientHooks)
     }
 
     @Test

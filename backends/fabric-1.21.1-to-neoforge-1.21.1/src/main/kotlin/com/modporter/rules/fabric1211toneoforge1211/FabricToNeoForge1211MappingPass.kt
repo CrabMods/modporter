@@ -13,18 +13,26 @@ import com.github.javaparser.ast.body.RecordDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.expr.AnnotationExpr
 import com.github.javaparser.ast.expr.ArrayInitializerExpr
+import com.github.javaparser.ast.expr.CastExpr
 import com.github.javaparser.ast.expr.ClassExpr
+import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.Name
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.NormalAnnotationExpr
+import com.github.javaparser.ast.expr.NullLiteralExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
+import com.github.javaparser.ast.expr.SuperExpr
+import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.type.ClassOrInterfaceType
+import com.github.javaparser.ast.type.UnknownType
+import com.github.javaparser.ast.type.VarType
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
@@ -58,6 +66,7 @@ internal class FabricToNeoForge1211MappingPass(
         "f2n.1211.mapping.override-rename",
         "f2n.1211.mapping.method-ref-rename",
         "f2n.1211.mapping.mixin-target-remap",
+        "f2n.1211.mapping.entity-builder-build-null",
         "f2n.1211.mapping.refusal-ambiguous-mode",
         "f2n.1211.mapping.refusal-missing-tables",
         "f2n.1211.mapping.refusal-ambiguous-member",
@@ -117,6 +126,49 @@ internal class FabricToNeoForge1211MappingPass(
         }
         val parser = JavaParser(parserConfig)
 
+        // Pre-parse all project files once and build project-wide mod class hierarchy & field type index
+        val parsedCus = linkedMapOf<Path, CompilationUnit>()
+        val projectClassParents = hashMapOf<String, MutableList<String>>()
+        val projectFieldTypes = hashMapOf<Pair<String, String>, String>()
+        val projectFieldFirstTypeArg = hashMapOf<Pair<String, String>, String>()
+
+        fun computeTypeDeclFqn(td: TypeDeclaration<*>, pkg: String): String {
+            val parts = mutableListOf(td.nameAsString)
+            var anc = td.parentNode.orElse(null)
+            while (anc is TypeDeclaration<*>) {
+                parts.add(anc.nameAsString)
+                anc = anc.parentNode.orElse(null)
+            }
+            val rel = parts.asReversed().joinToString(".")
+            return if (pkg.isEmpty()) rel else "$pkg.$rel"
+        }
+
+        fun resolveSimpleWithCu(
+            raw: String,
+            pkg: String,
+            explicitImps: Map<String, String>,
+            wildcardPkgs: List<String>,
+            localTypes: Map<String, String>,
+        ): String? {
+            val clean = raw.trim().substringBefore('<')
+            if (clean.contains('.')) {
+                if (tables.resolveClass(clean) != null) return clean
+                val head = clean.substringBefore('.')
+                val tail = clean.substringAfter('.')
+                explicitImps[head]?.let { return "$it.$tail" }
+                localTypes[head]?.let { return "$it.$tail" }
+                return clean
+            }
+            localTypes[clean]?.let { return it }
+            explicitImps[clean]?.let { return it }
+            for (w in wildcardPkgs) {
+                val cand = "$w.$clean"
+                if (tables.resolveClass(cand) != null) return cand
+            }
+            if (pkg.isNotEmpty()) return "$pkg.$clean"
+            return clean
+        }
+
         for (javaFile in info.allJavaFiles) {
             val orig = javaFile.readText(UTF_8)
             val parseRes = parser.parse(orig)
@@ -125,8 +177,83 @@ internal class FabricToNeoForge1211MappingPass(
                 notes.add(ReportNote("Mapping", "Skipped unparseable Java file ${javaFile.fileName} during mapping pass: ${parseRes.problems.firstOrNull()?.message}"))
                 continue
             }
+            parsedCus[javaFile] = cu
+            val pkg = cu.packageDeclaration.map { it.nameAsString }.orElse("")
+            val expImps = linkedMapOf<String, String>()
+            val wPkgs = mutableListOf<String>()
+            for (imp in cu.imports) {
+                if (!imp.isStatic && !imp.isAsterisk) expImps[imp.nameAsString.substringAfterLast('.')] = imp.nameAsString
+                else if (!imp.isStatic && imp.isAsterisk) wPkgs.add(imp.nameAsString)
+            }
+            val localMap = cu.findAll(TypeDeclaration::class.java).associate { it.nameAsString to computeTypeDeclFqn(it, pkg) }
+            for (td in cu.findAll(TypeDeclaration::class.java)) {
+                val fqn = computeTypeDeclFqn(td, pkg)
+                val parents = projectClassParents.getOrPut(fqn) { mutableListOf() }
+                when (td) {
+                    is ClassOrInterfaceDeclaration -> {
+                        for (sup in td.extendedTypes + td.implementedTypes) {
+                            resolveSimpleWithCu(buildTypeChain(sup), pkg, expImps, wPkgs, localMap)?.let { parents.add(it) }
+                        }
+                    }
+                    is RecordDeclaration -> {
+                        for (sup in td.implementedTypes) {
+                            resolveSimpleWithCu(buildTypeChain(sup), pkg, expImps, wPkgs, localMap)?.let { parents.add(it) }
+                        }
+                    }
+                }
+                for (fd in td.members.filterIsInstance<FieldDeclaration>()) {
+                    for (vd in fd.variables) {
+                        val t = vd.type
+                        if (t is ClassOrInterfaceType) {
+                            resolveSimpleWithCu(buildTypeChain(t), pkg, expImps, wPkgs, localMap)?.let { fType ->
+                                projectFieldTypes[fqn to vd.nameAsString] = fType
+                            }
+                            t.typeArguments.ifPresent { args ->
+                                val firstArg = args.firstOrNull() as? ClassOrInterfaceType
+                                if (firstArg != null) {
+                                    resolveSimpleWithCu(buildTypeChain(firstArg), pkg, expImps, wPkgs, localMap)?.let { aType ->
+                                        projectFieldFirstTypeArg[fqn to vd.nameAsString] = aType
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
+        fun isKnownYarnOwner(ownerFqn: String): Boolean {
+            val norm = ownerFqn.replace('$', '.')
+            return tables.resolveClass(norm) != null ||
+                norm in tables.yarnMethodsByOwner ||
+                norm in tables.yarnClassToParents
+        }
+
+        fun resolveToYarnOwners(fqn: String): List<String> {
+            val start = fqn.replace('$', '.')
+            if (isKnownYarnOwner(start)) return listOf(start)
+            val result = linkedSetOf<String>()
+            val visited = hashSetOf(start)
+            val queue = ArrayDeque<String>()
+            queue.add(start)
+            while (queue.isNotEmpty()) {
+                val cur = queue.removeFirst()
+                val parents = projectClassParents[cur] ?: continue
+                for (p in parents) {
+                    val norm = p.replace('$', '.')
+                    if (isKnownYarnOwner(norm)) {
+                        result.add(norm)
+                    } else if (visited.add(norm)) {
+                        queue.add(norm)
+                    }
+                }
+            }
+            return result.toList()
+        }
+
+        for ((javaFile, cu) in parsedCus) {
             var fileModified = false
+            val pkg = cu.packageDeclaration.map { it.nameAsString }.orElse("")
             val explicitImports = linkedMapOf<String, String>() // simpleName -> original FQN
             val wildcardPackages = mutableListOf<String>()
             val staticMemberImports = linkedMapOf<String, String>() // member -> owner FQN
@@ -143,7 +270,31 @@ internal class FabricToNeoForge1211MappingPass(
                 }
             }
 
-            val localDeclaredTypeNames = cu.findAll(TypeDeclaration::class.java).map { it.nameAsString }.toSet()
+            val localDeclaredTypes = cu.findAll(TypeDeclaration::class.java).associate { it.nameAsString to computeTypeDeclFqn(it, pkg) }
+            val localDeclaredTypeNames = localDeclaredTypes.keys
+
+            fun resolveAnyTypeFromName(raw: String): String? {
+                val clean = raw.trim().substringBefore('<')
+                if (clean.contains('.')) {
+                    if (tables.resolveClass(clean) != null) return clean
+                    val head = clean.substringBefore('.')
+                    val tail = clean.substringAfter('.')
+                    explicitImports[head]?.let { return "$it.$tail" }
+                    localDeclaredTypes[head]?.let { return "$it.$tail" }
+                    return if (clean in projectClassParents) clean else null
+                }
+                localDeclaredTypes[clean]?.let { return it }
+                explicitImports[clean]?.let { return it }
+                for (w in wildcardPackages) {
+                    val cand = "$w.$clean"
+                    if (tables.resolveClass(cand) != null || cand in projectClassParents) return cand
+                }
+                if (pkg.isNotEmpty()) {
+                    val samePkg = "$pkg.$clean"
+                    if (samePkg in projectClassParents || projectFieldTypes.keys.any { it.first == samePkg }) return samePkg
+                }
+                return null
+            }
 
             fun resolveYarnTypeFromName(raw: String): String? {
                 val clean = raw.trim().substringBefore('<')
@@ -163,72 +314,249 @@ internal class FabricToNeoForge1211MappingPass(
                     if (tables.resolveClass(imp) != null) return imp
                     return imp
                 }
-                for (pkg in wildcardPackages) {
-                    val cand = "$pkg.$clean"
+                for (w in wildcardPackages) {
+                    val cand = "$w.$clean"
                     if (tables.resolveClass(cand) != null) return cand
                 }
                 return null
             }
 
-            fun resolveTypeNodeYarnFqn(t: ClassOrInterfaceType): String? {
-                val fullChain = buildTypeChain(t)
-                if (fullChain.contains('.')) {
-                    if (tables.resolveClass(fullChain) != null) return fullChain
-                    val head = fullChain.substringBefore('.')
-                    val tail = fullChain.substringAfter('.')
-                    val headImp = explicitImports[head]
-                    if (headImp != null) {
-                        val cand = "$headImp.$tail"
-                        if (tables.resolveClass(cand) != null) return cand
-                    }
-                } else {
-                    resolveYarnTypeFromName(fullChain)?.let { return it }
-                }
-                return runCatching { t.resolve().asReferenceType().qualifiedName }.getOrNull()
-            }
-
-            fun findAstVarYarnType(anchor: Node, varName: String): String? {
+            fun resolveEnclosingYarnOwners(anchor: Node): List<String> {
+                val out = linkedSetOf<String>()
                 var cur: Node? = anchor.parentNode.orElse(null)
                 while (cur != null) {
-                    if (cur is CallableDeclaration<*>) {
-                        val p = cur.parameters.firstOrNull { it.nameAsString == varName }
-                        if (p != null && p.type is ClassOrInterfaceType) {
-                            return resolveTypeNodeYarnFqn(p.type as ClassOrInterfaceType)
-                        }
-                    }
-                    if (cur is com.github.javaparser.ast.stmt.BlockStmt) {
-                        for (stmt in cur.statements) {
-                            for (vd in stmt.findAll(com.github.javaparser.ast.body.VariableDeclarator::class.java)) {
-                                if (vd.nameAsString == varName && vd.type is ClassOrInterfaceType) {
-                                    return resolveTypeNodeYarnFqn(vd.type as ClassOrInterfaceType)
+                    if (cur is TypeDeclaration<*>) {
+                        val fqn = computeTypeDeclFqn(cur, pkg)
+                        out.addAll(resolveToYarnOwners(fqn))
+                        for (ann in cur.annotations) {
+                            if (ann.nameAsString.substringAfterLast('.') != "Mixin") continue
+                            fun collect(expr: Expression, isStr: Boolean) {
+                                when (expr) {
+                                    is ArrayInitializerExpr -> expr.values.forEach { collect(it, isStr) }
+                                    is ClassExpr -> {
+                                        val tp = expr.type
+                                        if (tp is ClassOrInterfaceType) {
+                                            resolveYarnTypeFromName(buildTypeChain(tp))?.let { out.add(it.replace('$', '.')) }
+                                        }
+                                    }
+                                    is StringLiteralExpr -> if (isStr) {
+                                        val norm = expr.value.trim().removePrefix("L").removeSuffix(";").replace('/', '.').replace('$', '.')
+                                        if (norm.isNotEmpty()) out.add(norm)
+                                    }
                                 }
                             }
-                        }
-                    }
-                    if (cur is TypeDeclaration<*>) {
-                        for (fd in cur.members.filterIsInstance<FieldDeclaration>()) {
-                            val vd = fd.variables.firstOrNull { it.nameAsString == varName }
-                            if (vd != null && vd.type is ClassOrInterfaceType) {
-                                return resolveTypeNodeYarnFqn(vd.type as ClassOrInterfaceType)
+                            when (ann) {
+                                is SingleMemberAnnotationExpr -> collect(ann.memberValue, false)
+                                is NormalAnnotationExpr -> ann.pairs.forEach { p ->
+                                    if (p.nameAsString == "value") collect(p.value, false)
+                                    else if (p.nameAsString == "targets") collect(p.value, true)
+                                }
                             }
                         }
                     }
                     cur = cur.parentNode.orElse(null)
                 }
+                return out.toList()
+            }
+
+            fun resolveTypeNodeAnyFqn(t: ClassOrInterfaceType): String? {
+                val fullChain = buildTypeChain(t)
+                if (fullChain.contains('.')) {
+                    if (tables.resolveClass(fullChain) != null) return fullChain
+                    val head = fullChain.substringBefore('.')
+                    val tail = fullChain.substringAfter('.')
+                    explicitImports[head]?.let { return "$it.$tail" }
+                    localDeclaredTypes[head]?.let { return "$it.$tail" }
+                } else {
+                    resolveAnyTypeFromName(fullChain)?.let { return it }
+                    for (anc in resolveEnclosingYarnOwners(t)) {
+                        tables.resolveInheritedNestedType(anc, fullChain)?.let { return it }
+                    }
+                }
+                return runCatching { t.resolve().asReferenceType().qualifiedName }.getOrNull()
+            }
+
+            fun resolveTypeNodeYarnFqn(t: ClassOrInterfaceType): String? =
+                resolveTypeNodeAnyFqn(t)?.takeIf { isKnownYarnOwner(it) }
+
+            lateinit var resolveExprAnyType: (Expression, Int) -> String?
+
+            fun findAstVarAnyType(anchor: Node, varName: String, depth: Int): String? {
+                if (depth > 8) return null
+                var cur: Node? = anchor.parentNode.orElse(null)
+                while (true) {
+                    val node = cur ?: break
+                    if (node is LambdaExpr) {
+                        val pIdx = node.parameters.indexOfFirst { it.nameAsString == varName }
+                        if (pIdx >= 0) {
+                            val p = node.parameters[pIdx]
+                            if (p.type is ClassOrInterfaceType) {
+                                return resolveTypeNodeAnyFqn(p.type as ClassOrInterfaceType)
+                            }
+                            if (p.type is UnknownType) {
+                                val enclosingCall = node.parentNode.orElse(null) as? MethodCallExpr
+                                if (enclosingCall != null) {
+                                    val argIdx = enclosingCall.arguments.indexOfFirst { it === node }
+                                    if (argIdx >= 0) {
+                                        // Brigadier ArgumentBuilder.requires(source -> ...) -> ServerCommandSource
+                                        if (enclosingCall.nameAsString == "requires" && enclosingCall.arguments.size == 1 && pIdx == 0) {
+                                            val encMethod = node.findAncestor(MethodDeclaration::class.java).orElse(null)
+                                            val retType = encMethod?.type as? ClassOrInterfaceType
+                                            val retFirstArg = retType?.typeArguments?.orElse(null)?.firstOrNull() as? ClassOrInterfaceType
+                                            if (retFirstArg != null) {
+                                                resolveTypeNodeAnyFqn(retFirstArg)?.let { return it }
+                                            }
+                                            var chainSc: Expression? = enclosingCall.scope.orElse(null)
+                                            while (chainSc is MethodCallExpr) {
+                                                val scName = chainSc.scope.map { it.toString() }.orElse("")
+                                                if (scName == "CommandManager" && (chainSc.nameAsString == "literal" || chainSc.nameAsString == "argument")) {
+                                                    return "net.minecraft.server.command.ServerCommandSource"
+                                                }
+                                                chainSc = chainSc.scope.orElse(null)
+                                            }
+                                        }
+                                        val scFqn = enclosingCall.scope.orElse(null)?.let { resolveExprAnyType(it, depth + 1) }
+                                        if (scFqn != null) {
+                                            for (yOwner in resolveToYarnOwners(scFqn)) {
+                                                val lamParams = tables.resolveMethodLambdaParamTypes(yOwner, enclosingCall.nameAsString, enclosingCall.arguments.size, argIdx)
+                                                if (lamParams != null && pIdx < lamParams.size) {
+                                                    return lamParams[pIdx]
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (node is CallableDeclaration<*>) {
+                        val p = node.parameters.firstOrNull { it.nameAsString == varName }
+                        if (p != null && p.type is ClassOrInterfaceType) {
+                            return resolveTypeNodeAnyFqn(p.type as ClassOrInterfaceType)
+                        }
+                    }
+                    if (node is com.github.javaparser.ast.stmt.BlockStmt) {
+                        for (stmt in node.statements) {
+                            for (vd in stmt.findAll(com.github.javaparser.ast.body.VariableDeclarator::class.java)) {
+                                if (vd.nameAsString == varName) {
+                                    if (vd.type is ClassOrInterfaceType) {
+                                        return resolveTypeNodeAnyFqn(vd.type as ClassOrInterfaceType)
+                                    }
+                                    if (vd.type is VarType && vd.initializer.isPresent) {
+                                        val init = vd.initializer.get()
+                                        if (!isInsideAny(anchor, setOf(init)) && anchor !== init) {
+                                            return resolveExprAnyType(init, depth + 1)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (node is TypeDeclaration<*>) {
+                        val clsFqn = computeTypeDeclFqn(node, pkg)
+                        projectFieldTypes[clsFqn to varName]?.let { return it }
+                        for (fd in node.members.filterIsInstance<FieldDeclaration>()) {
+                            val vd = fd.variables.firstOrNull { it.nameAsString == varName }
+                            if (vd != null && vd.type is ClassOrInterfaceType) {
+                                return resolveTypeNodeAnyFqn(vd.type as ClassOrInterfaceType)
+                            }
+                        }
+                        for (yAnc in resolveToYarnOwners(clsFqn)) {
+                            tables.resolveFieldType(yAnc, varName)?.let { return it }
+                        }
+                    }
+                    cur = node.parentNode.orElse(null)
+                }
                 return null
             }
 
-            fun resolveExprYarnType(expr: Expression): String? {
-                // Check AST-declared local/param/field variable type first for NameExpr
-                if (expr is NameExpr) {
-                    findAstVarYarnType(expr, expr.nameAsString)?.takeIf { tables.resolveClass(it) != null }?.let { return it }
+            fun resolveFieldGenericTypeArg(expr: Expression): String? {
+                return when (expr) {
+                    is FieldAccessExpr -> {
+                        val scType = resolveExprAnyType(expr.scope, 2) ?: return null
+                        projectFieldFirstTypeArg[scType to expr.nameAsString]
+                    }
+                    is NameExpr -> {
+                        val encTd = expr.findAncestor(TypeDeclaration::class.java).orElse(null)
+                        val encFqn = encTd?.let { computeTypeDeclFqn(it, pkg) }
+                        if (encFqn != null) projectFieldFirstTypeArg[encFqn to expr.nameAsString]?.let { return it }
+                        staticMemberImports[expr.nameAsString]?.let { owner ->
+                            projectFieldFirstTypeArg[owner to expr.nameAsString]
+                        }
+                    }
+                    else -> null
                 }
-                // Check static class reference
-                val staticChain = extractStaticChain(expr)
-                if (staticChain != null) {
-                    resolveYarnTypeFromName(staticChain)?.takeIf { tables.resolveClass(it) != null }?.let { return it }
+            }
+
+            resolveExprAnyType = fun(expr: Expression, depth: Int): String? {
+                if (depth > 8) return null
+                when (expr) {
+                    is EnclosedExpr -> return resolveExprAnyType(expr.inner, depth + 1)
+                    is CastExpr -> if (expr.type is ClassOrInterfaceType) return resolveTypeNodeAnyFqn(expr.type as ClassOrInterfaceType)
+                    is ObjectCreationExpr -> return resolveTypeNodeAnyFqn(expr.type)
+                    is ThisExpr -> {
+                        val encTd = expr.findAncestor(TypeDeclaration::class.java).orElse(null) ?: return null
+                        val fqn = computeTypeDeclFqn(encTd, pkg)
+                        if (resolveToYarnOwners(fqn).isNotEmpty()) return fqn
+                        return resolveEnclosingYarnOwners(expr).firstOrNull() ?: fqn
+                    }
+                    is SuperExpr -> {
+                        val encCls = expr.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: return null
+                        return encCls.extendedTypes.firstOrNull()?.let { resolveTypeNodeAnyFqn(it) }
+                    }
+                    is NameExpr -> {
+                        findAstVarAnyType(expr, expr.nameAsString, depth + 1)?.let { return it }
+                        staticMemberImports[expr.nameAsString]?.let { owner ->
+                            projectFieldTypes[owner to expr.nameAsString]?.let { return it }
+                            for (yOwner in resolveToYarnOwners(owner)) {
+                                tables.resolveFieldType(yOwner, expr.nameAsString)?.let { return it }
+                            }
+                        }
+                        resolveAnyTypeFromName(expr.nameAsString)?.let { return it }
+                    }
+                    is FieldAccessExpr -> {
+                        val staticChain = extractStaticChain(expr)
+                        if (staticChain != null) {
+                            resolveYarnTypeFromName(staticChain)?.takeIf { tables.resolveClass(it) != null }?.let { return it }
+                            resolveAnyTypeFromName(staticChain)?.takeIf { it in projectClassParents || tables.resolveClass(it) != null }?.let { return it }
+                        }
+                        val scType = resolveExprAnyType(expr.scope, depth + 1)
+                        if (scType != null) {
+                            projectFieldTypes[scType to expr.nameAsString]?.let { return it }
+                            for (yOwner in resolveToYarnOwners(scType)) {
+                                tables.resolveFieldType(yOwner, expr.nameAsString)?.let { return it }
+                            }
+                        }
+                    }
+                    is MethodCallExpr -> {
+                        val scName = expr.scope.map { it.toString() }.orElse("")
+                        if (expr.nameAsString == "builder" && expr.arguments.isEmpty() && scName == "FabricItemGroup") {
+                            return "net.minecraft.item.ItemGroup.Builder"
+                        }
+                        if (expr.nameAsString == "register" && expr.arguments.size == 3 && scName == "Registry") {
+                            resolveExprAnyType(expr.arguments[2], depth + 1)?.let { return it }
+                        }
+                        val scType = if (expr.scope.isPresent) {
+                            resolveExprAnyType(expr.scope.get(), depth + 1)
+                        } else {
+                            expr.findAncestor(TypeDeclaration::class.java).orElse(null)?.let { computeTypeDeclFqn(it, pkg) }
+                        }
+                        if (scType != null) {
+                            if ((expr.nameAsString == "get" || expr.nameAsString == "getOrDefault") && expr.arguments.isNotEmpty()) {
+                                resolveFieldGenericTypeArg(expr.arguments[0])?.let { return it }
+                            }
+                            for (yOwner in resolveToYarnOwners(scType)) {
+                                tables.resolveMethodReturnType(yOwner, expr.nameAsString, expr.arguments.size)?.let { return it }
+                            }
+                        }
+                    }
                 }
                 return runCatching { expr.calculateResolvedType().describe().substringBefore('<') }.getOrNull()
+            }
+
+            fun resolveExprYarnType(expr: Expression): String? {
+                val raw = resolveExprAnyType(expr, 0) ?: return null
+                return resolveToYarnOwners(raw).firstOrNull()
             }
 
             fun resolveMixinTargets(td: TypeDeclaration<*>): Set<String> {
@@ -268,51 +596,44 @@ internal class FabricToNeoForge1211MappingPass(
                 return out
             }
 
-            fun isKnownYarnOwner(ownerFqn: String): Boolean {
-                val norm = ownerFqn.replace('$', '.')
-                return tables.resolveClass(norm) != null ||
-                    norm in tables.yarnMethodsByOwner ||
-                    norm in tables.yarnClassToParents
-            }
-
             // =========================================================================
             // PHASE 1: MethodCallExpr renames (BEFORE mutating imports/types!)
             // =========================================================================
             val pendingMethodRenames = mutableListOf<Pair<MethodCallExpr, String>>()
+            val pendingEntityBuilderBuildNull = mutableListOf<MethodCallExpr>()
             for (call in cu.findAll(MethodCallExpr::class.java)) {
                 val oldName = call.nameAsString
                 val scopeOpt = call.scope
-                val ownerFqn: String? = run {
-                    // 1a. Try JavaSymbolSolver
+                val candidateOwners: List<String> = run {
                     val solverOwner = runCatching { call.resolve().declaringType().qualifiedName }.getOrNull()
-                    if (solverOwner != null && isKnownYarnOwner(solverOwner)) return@run solverOwner
-                    // 1b. Static class qualifier or expression type on scope
+                    if (solverOwner != null && isKnownYarnOwner(solverOwner)) return@run listOf(solverOwner)
                     if (scopeOpt.isPresent) {
                         val sc = scopeOpt.get()
-                        val scType = resolveExprYarnType(sc)
-                        if (scType != null && isKnownYarnOwner(scType)) return@run scType
-                    } else {
-                        // 1c. Static import
-                        val staticOwner = staticMemberImports[oldName]
-                        if (staticOwner != null && isKnownYarnOwner(staticOwner)) return@run staticOwner
-                        // 1d. Unqualified call inside a subclass or @Mixin
-                        val encTd = call.findAncestor(TypeDeclaration::class.java).orElse(null)
-                        if (encTd != null) {
-                            val mixinTargets = resolveMixinTargets(encTd)
-                            for (mt in mixinTargets) {
-                                if (isKnownYarnOwner(mt)) return@run mt
-                            }
-                            if (encTd is ClassOrInterfaceDeclaration) {
-                                for (sup in encTd.extendedTypes + encTd.implementedTypes) {
-                                    val sfqn = resolveTypeNodeYarnFqn(sup)
-                                    if (sfqn != null && isKnownYarnOwner(sfqn)) return@run sfqn
-                                }
-                            }
+                        if (sc is ThisExpr || sc is SuperExpr) {
+                            val encOwners = resolveEnclosingYarnOwners(call)
+                            if (encOwners.isNotEmpty()) return@run encOwners
                         }
+                        val scRaw = resolveExprAnyType(sc, 0)
+                        if (scRaw != null) {
+                            val yOwners = resolveToYarnOwners(scRaw)
+                            if (yOwners.isNotEmpty()) return@run yOwners
+                        }
+                    } else {
+                        val staticOwner = staticMemberImports[oldName]
+                        if (staticOwner != null && isKnownYarnOwner(staticOwner)) return@run listOf(staticOwner)
+                        val encOwners = resolveEnclosingYarnOwners(call)
+                        if (encOwners.isNotEmpty()) return@run encOwners
                     }
-                    null
+                    emptyList()
                 }
-                if (ownerFqn == null) continue
+                if (candidateOwners.isEmpty()) continue
+                // Fabric Yarn 1.21.1 EntityType.Builder.build() (0-arg) -> Mojang 1.21.1 EntityType.Builder.build(null)
+                if (oldName == "build" && call.arguments.isEmpty() &&
+                    candidateOwners.any { "net.minecraft.entity.EntityType.Builder" in tables.ancestorsOf(it) }
+                ) {
+                    pendingEntityBuilderBuildNull.add(call)
+                    continue
+                }
                 val argTypes = call.arguments.map { arg ->
                     when {
                         arg.isNullLiteralExpr -> "null"
@@ -329,18 +650,22 @@ internal class FabricToNeoForge1211MappingPass(
                             ?: resolveExprYarnType(arg)
                     }
                 }
-                when (val res = tables.resolveMethodDetailed(ownerFqn, oldName, arity = call.arguments.size, argTypesDot = argTypes)) {
-                    is FabricToNeoForge1211SdkContext.MemberResolution.Unique -> {
-                        if (res.mojangName != oldName) {
-                            pendingMethodRenames.add(call to res.mojangName)
+                for (ownerFqn in candidateOwners) {
+                    when (val res = tables.resolveMethodDetailed(ownerFqn, oldName, arity = call.arguments.size, argTypesDot = argTypes)) {
+                        is FabricToNeoForge1211SdkContext.MemberResolution.Unique -> {
+                            if (res.mojangName != oldName) {
+                                pendingMethodRenames.add(call to res.mojangName)
+                            }
+                            break
                         }
+                        is FabricToNeoForge1211SdkContext.MemberResolution.Ambiguous -> {
+                            val line = call.begin.map { it.line }.orElse(1)
+                            exec.match("f2n.1211.mapping.refusal-ambiguous-member", javaFile, line)
+                                .refuse("AMBIGUOUS_TARGET: Overloaded Yarn method '$ownerFqn#$oldName(${call.arguments.size} args)' maps to multiple Mojang names ${res.candidates.sorted()}.")
+                            break
+                        }
+                        is FabricToNeoForge1211SdkContext.MemberResolution.NotFound -> {}
                     }
-                    is FabricToNeoForge1211SdkContext.MemberResolution.Ambiguous -> {
-                        val line = call.begin.map { it.line }.orElse(1)
-                        exec.match("f2n.1211.mapping.refusal-ambiguous-member", javaFile, line)
-                            .refuse("AMBIGUOUS_TARGET: Overloaded Yarn method '$ownerFqn#$oldName(${call.arguments.size} args)' maps to multiple Mojang names ${res.candidates.sorted()}.")
-                    }
-                    is FabricToNeoForge1211SdkContext.MemberResolution.NotFound -> {}
                 }
             }
 
@@ -432,16 +757,16 @@ internal class FabricToNeoForge1211MappingPass(
                     is ClassOrInterfaceDeclaration -> {
                         if (resolveMixinTargets(parent).isNotEmpty()) continue // handled in Phase 5
                         for (sup in parent.extendedTypes + parent.implementedTypes) {
-                            resolveTypeNodeYarnFqn(sup)?.takeIf { isKnownYarnOwner(it) }?.let { superFqns.add(it) }
+                            resolveTypeNodeAnyFqn(sup)?.let { superFqns.addAll(resolveToYarnOwners(it)) }
                         }
                     }
                     is RecordDeclaration -> {
                         for (sup in parent.implementedTypes) {
-                            resolveTypeNodeYarnFqn(sup)?.takeIf { isKnownYarnOwner(it) }?.let { superFqns.add(it) }
+                            resolveTypeNodeAnyFqn(sup)?.let { superFqns.addAll(resolveToYarnOwners(it)) }
                         }
                     }
                     is ObjectCreationExpr -> {
-                        resolveTypeNodeYarnFqn(parent.type)?.takeIf { isKnownYarnOwner(it) }?.let { superFqns.add(it) }
+                        resolveTypeNodeAnyFqn(parent.type)?.let { superFqns.addAll(resolveToYarnOwners(it)) }
                     }
                 }
                 if (superFqns.isEmpty()) continue
@@ -618,6 +943,13 @@ internal class FabricToNeoForge1211MappingPass(
                 exec.match("f2n.1211.mapping.method-rename", javaFile, line).accept()
                 fileModified = true
             }
+            for (call in pendingEntityBuilderBuildNull) {
+                val line = call.begin.map { it.line }.orElse(1)
+                call.addArgument(NullLiteralExpr())
+                changes.add(Change(javaFile, line, "Add explicit null DataFixer id to EntityType.Builder.build(null)", "EntityType.Builder.build()", "EntityType.Builder.build(null)", Confidence.HIGH, "f2n.1211.mapping.entity-builder-build-null"))
+                exec.match("f2n.1211.mapping.entity-builder-build-null", javaFile, line).accept()
+                fileModified = true
+            }
             for ((fa, mapped) in pendingFieldRenames) {
                 val old = fa.nameAsString
                 val line = fa.begin.map { it.line }.orElse(1)
@@ -657,6 +989,13 @@ internal class FabricToNeoForge1211MappingPass(
             val importedYarnToMoj = linkedMapOf<String, String>()
             val simpleNameToYarn = linkedMapOf<String, String>()
             val extraMojImports = linkedSetOf<String>()
+            val mustFullyQualifySimpleToMoj = linkedMapOf<String, String>()
+
+            val nonMcImportSimples = cu.imports
+                .filter { !it.isStatic && !it.isAsterisk && tables.resolveClass(it.nameAsString) == null }
+                .map { it.nameAsString.substringAfterLast('.') }
+                .toSet()
+            val claimedMojSimples = linkedSetOf<String>()
 
             for (imp in cu.imports.toList()) {
                 val impName = imp.nameAsString
@@ -681,14 +1020,31 @@ internal class FabricToNeoForge1211MappingPass(
                     continue
                 }
                 val moj = tables.resolveClass(impName) ?: continue
+                val oldSimple = impName.substringAfterLast('.')
+                val newSimple = moj.substringAfterLast('.')
                 importedYarnToMoj[impName] = moj
-                simpleNameToYarn[impName.substringAfterLast('.')] = impName
-                if (moj != impName) {
+                simpleNameToYarn[oldSimple] = impName
+
+                val collidesWithLocal = newSimple != oldSimple && newSimple in localDeclaredTypeNames
+                val collidesWithNonMcImport = newSimple != oldSimple && newSimple in nonMcImportSimples
+                val collidesWithSamePkg = newSimple != oldSimple && pkg.isNotEmpty() && "$pkg.$newSimple" in projectClassParents
+                val collidesWithOtherMoj = newSimple in claimedMojSimples
+                if (collidesWithLocal || collidesWithNonMcImport || collidesWithSamePkg || collidesWithOtherMoj) {
                     val line = imp.begin.map { it.line }.orElse(1)
-                    imp.setName(moj)
-                    changes.add(Change(javaFile, line, "Map Yarn class import -> Mojang", impName, moj, Confidence.HIGH, "f2n.1211.mapping.class-rename"))
+                    mustFullyQualifySimpleToMoj[oldSimple] = moj
+                    cu.imports.remove(imp)
+                    changes.add(Change(javaFile, line, "Qualify Yarn class '$oldSimple' -> '$moj' to avoid simple-name collision on '$newSimple'", impName, moj, Confidence.HIGH, "f2n.1211.mapping.class-rename"))
                     exec.match("f2n.1211.mapping.class-rename", javaFile, line).accept()
                     fileModified = true
+                } else {
+                    claimedMojSimples.add(newSimple)
+                    if (moj != impName) {
+                        val line = imp.begin.map { it.line }.orElse(1)
+                        imp.setName(moj)
+                        changes.add(Change(javaFile, line, "Map Yarn class import -> Mojang", impName, moj, Confidence.HIGH, "f2n.1211.mapping.class-rename"))
+                        exec.match("f2n.1211.mapping.class-rename", javaFile, line).accept()
+                        fileModified = true
+                    }
                 }
             }
 
@@ -699,8 +1055,8 @@ internal class FabricToNeoForge1211MappingPass(
                 cu.findAll(NameExpr::class.java).forEach { referencedSimple.add(it.nameAsString) }
                 for (simple in referencedSimple) {
                     if (simple in simpleNameToYarn || simple in localDeclaredTypeNames) continue
-                    for (pkg in wildcardPackages) {
-                        val yarnCand = "$pkg.$simple"
+                    for (wPkg in wildcardPackages) {
+                        val yarnCand = "$wPkg.$simple"
                         val moj = tables.resolveClass(yarnCand)
                         if (moj != null) {
                             importedYarnToMoj[yarnCand] = moj
@@ -724,7 +1080,7 @@ internal class FabricToNeoForge1211MappingPass(
                 true
             }
             for (rt in rootTypes) {
-                if (rewriteTypeNodeBottomUp(rt, simpleNameToYarn, importedYarnToMoj, tables, javaFile, changes, exec)) {
+                if (rewriteTypeNodeBottomUp(rt, simpleNameToYarn, importedYarnToMoj, mustFullyQualifySimpleToMoj, tables, javaFile, changes, exec, ::resolveEnclosingYarnOwners)) {
                     fileModified = true
                 }
             }
@@ -744,9 +1100,9 @@ internal class FabricToNeoForge1211MappingPass(
                 val mojFqn = tables.resolveClass(yarnFqn) ?: continue
                 if (mojFqn == yarnFqn && chain == mojFqn) continue
                 val line = fa.begin.map { it.line }.orElse(1)
-                // If outer was imported (e.g. Item.Settings -> Item.Properties), keep short Outer.Inner
+                // If outer was imported (e.g. Item.Settings -> Item.Properties) without collision, keep short Outer.Inner
                 val head = chain.substringBefore('.')
-                val replacementExpr = if (head in simpleNameToYarn && mojFqn.count { it == '.' } >= 2) {
+                val replacementExpr = if (head in simpleNameToYarn && head !in mustFullyQualifySimpleToMoj && mojFqn.count { it == '.' } >= 2) {
                     val headYarn = simpleNameToYarn.getValue(head)
                     val headMoj = importedYarnToMoj[headYarn]
                     if (headMoj != null && mojFqn.startsWith("$headMoj.")) {
@@ -781,6 +1137,16 @@ internal class FabricToNeoForge1211MappingPass(
                 val oldSimple = ne.nameAsString
                 if (oldSimple in localDeclaredTypeNames) continue
                 if (isShadowedByLocalVariable(ne, oldSimple)) continue
+                val fullQualMoj = mustFullyQualifySimpleToMoj[oldSimple]
+                if (fullQualMoj != null) {
+                    val line = ne.begin.map { it.line }.orElse(1)
+                    ne.replace(buildQualifiedExpr(fullQualMoj))
+                    replacedExprs.add(ne)
+                    changes.add(Change(javaFile, line, "Qualify Yarn class qualifier '$oldSimple' -> '$fullQualMoj'", oldSimple, fullQualMoj, Confidence.HIGH, "f2n.1211.mapping.class-rename"))
+                    exec.match("f2n.1211.mapping.class-rename", javaFile, line).accept()
+                    fileModified = true
+                    continue
+                }
                 val yarnFqn = simpleNameToYarn[oldSimple] ?: continue
                 val mojFqn = importedYarnToMoj[yarnFqn] ?: continue
                 val newSimple = mojFqn.substringAfterLast('.')
@@ -945,17 +1311,19 @@ internal class FabricToNeoForge1211MappingPass(
         t: ClassOrInterfaceType,
         simpleNameToYarn: Map<String, String>,
         importedYarnToMoj: Map<String, String>,
+        mustFullyQualifySimpleToMoj: Map<String, String>,
         tables: FabricToNeoForge1211SdkContext.MappingTables,
         javaFile: Path,
         changes: MutableList<Change>,
         exec: RuleExecution,
+        resolveEnclosingOwners: (Node) -> List<String>,
     ): Boolean {
         var modified = false
         // 1. Rewrite generic type arguments bottom-up FIRST
         t.typeArguments.ifPresent { args ->
             for (arg in args.toList()) {
                 if (arg is ClassOrInterfaceType) {
-                    if (rewriteTypeNodeBottomUp(arg, simpleNameToYarn, importedYarnToMoj, tables, javaFile, changes, exec)) {
+                    if (rewriteTypeNodeBottomUp(arg, simpleNameToYarn, importedYarnToMoj, mustFullyQualifySimpleToMoj, tables, javaFile, changes, exec, resolveEnclosingOwners)) {
                         modified = true
                     }
                 } else {
@@ -970,7 +1338,7 @@ internal class FabricToNeoForge1211MappingPass(
                         true
                     }
                     for (inner in innerRoots) {
-                        if (rewriteTypeNodeBottomUp(inner, simpleNameToYarn, importedYarnToMoj, tables, javaFile, changes, exec)) {
+                        if (rewriteTypeNodeBottomUp(inner, simpleNameToYarn, importedYarnToMoj, mustFullyQualifySimpleToMoj, tables, javaFile, changes, exec, resolveEnclosingOwners)) {
                             modified = true
                         }
                     }
@@ -982,6 +1350,14 @@ internal class FabricToNeoForge1211MappingPass(
         val fullChain = buildTypeChain(t)
         val line = t.begin.map { it.line }.orElse(1)
         if (t.scope.isEmpty) {
+            val fullQualMoj = mustFullyQualifySimpleToMoj[fullChain]
+            if (fullQualMoj != null) {
+                val replacement = buildQualifiedType(fullQualMoj, t)
+                t.replace(replacement)
+                changes.add(Change(javaFile, line, "Qualify Yarn type '$fullChain' -> '$fullQualMoj'", fullChain, fullQualMoj, Confidence.HIGH, "f2n.1211.mapping.class-rename"))
+                exec.match("f2n.1211.mapping.class-rename", javaFile, line).accept()
+                return true
+            }
             val yarnFqn = simpleNameToYarn[fullChain]
             val mojFqn = yarnFqn?.let { importedYarnToMoj[it] }
             if (mojFqn != null) {
@@ -991,6 +1367,19 @@ internal class FabricToNeoForge1211MappingPass(
                     changes.add(Change(javaFile, line, "Map Yarn type '$fullChain' -> Mojang '$newSimple'", fullChain, newSimple, Confidence.HIGH, "f2n.1211.mapping.class-rename"))
                     exec.match("f2n.1211.mapping.class-rename", javaFile, line).accept()
                     return true
+                }
+            } else {
+                for (encOwner in resolveEnclosingOwners(t)) {
+                    val inheritedYarn = tables.resolveInheritedNestedType(encOwner, fullChain) ?: continue
+                    val inheritedMoj = tables.resolveClass(inheritedYarn) ?: continue
+                    val newSimple = inheritedMoj.substringAfterLast('.')
+                    if (newSimple != fullChain) {
+                        t.setName(newSimple)
+                        changes.add(Change(javaFile, line, "Map inherited nested Yarn type '$fullChain' ($inheritedYarn) -> Mojang '$newSimple'", fullChain, newSimple, Confidence.HIGH, "f2n.1211.mapping.class-rename"))
+                        exec.match("f2n.1211.mapping.class-rename", javaFile, line).accept()
+                        return true
+                    }
+                    break
                 }
             }
             return modified
@@ -1014,7 +1403,7 @@ internal class FabricToNeoForge1211MappingPass(
             val nestedMoj = tables.resolveClass(nestedYarn)
             if (nestedMoj != null) {
                 val headMoj = importedYarnToMoj[headYarn]
-                val replacement = if (headMoj != null && nestedMoj.startsWith("$headMoj.")) {
+                val replacement = if (headMoj != null && head !in mustFullyQualifySimpleToMoj && nestedMoj.startsWith("$headMoj.")) {
                     val rel = nestedMoj.removePrefix("$headMoj.")
                     buildQualifiedType("${headMoj.substringAfterLast('.')}.$rel", t)
                 } else {
@@ -1032,7 +1421,7 @@ internal class FabricToNeoForge1211MappingPass(
 
         // Recurse into scope if outer type didn't match as a combined nested class
         t.scope.ifPresent { sc ->
-            if (rewriteTypeNodeBottomUp(sc, simpleNameToYarn, importedYarnToMoj, tables, javaFile, changes, exec)) {
+            if (rewriteTypeNodeBottomUp(sc, simpleNameToYarn, importedYarnToMoj, mustFullyQualifySimpleToMoj, tables, javaFile, changes, exec, resolveEnclosingOwners)) {
                 modified = true
             }
         }

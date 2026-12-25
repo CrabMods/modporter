@@ -69,12 +69,14 @@ internal class FabricToNeoForge1211ApiPass(
         "f2n.1211.api.server-world-events",
         "f2n.1211.api.client-tick-events",
         "f2n.1211.api.hud-render-callback",
+        "f2n.1211.api.screen-events",
         "f2n.1211.api.item-tooltip-callback",
         "f2n.1211.api.item-group-events",
         "f2n.1211.api.fabric-item-group",
         "f2n.1211.api.fabric-block-entity-builder",
         "f2n.1211.api.block-render-layer-map",
         "f2n.1211.api.entity-renderer-registry",
+        "f2n.1211.api.entity-model-layer-registry",
         "f2n.1211.api.gamerule-registry",
         "f2n.1211.api.keybinding-helper",
         "f2n.1211.api.networking-send",
@@ -133,6 +135,10 @@ internal class FabricToNeoForge1211ApiPass(
         )
 
         private val FABRIC_CALLBACK_INTERFACES = mapOf(
+            "net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.ServerStarting" to setOf("onServerStarting"),
+            "net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.ServerStarted" to setOf("onServerStarted"),
+            "net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.ServerStopping" to setOf("onServerStopping"),
+            "net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.ServerStopped" to setOf("onServerStopped"),
             "net.fabricmc.fabric.api.event.lifecycle.v1.ServerWorldEvents.Load" to setOf("onWorldLoad"),
             "net.fabricmc.fabric.api.event.lifecycle.v1.ServerWorldEvents.Unload" to setOf("onWorldUnload"),
             "net.fabricmc.fabric.api.event.lifecycle.v1.ServerChunkEvents.Load" to setOf("onChunkLoad"),
@@ -146,6 +152,8 @@ internal class FabricToNeoForge1211ApiPass(
             "net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents.StartTick" to setOf("onStartTick"),
             "net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents.EndTick" to setOf("onEndTick"),
             "net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback" to setOf("onHudRender"),
+            "net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback" to setOf("register"),
+            "net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback" to setOf("register"),
         )
     }
 
@@ -194,7 +202,14 @@ internal class FabricToNeoForge1211ApiPass(
             parsedFiles[javaFile] = cu
         }
 
-        val primaryMainFqn: String? = mainEpSet.firstOrNull() ?: run {
+        val allParsedClassFqns = parsedFiles.values.flatMap { cu ->
+            val pkg = cu.packageDeclaration.map { it.nameAsString }.orElse("")
+            cu.findAll(ClassOrInterfaceDeclaration::class.java).map { cls ->
+                if (pkg.isEmpty()) cls.nameAsString else "$pkg.${cls.nameAsString}"
+            }
+        }.toSet()
+
+        val primaryMainFqn: String? = mainEpSet.firstOrNull { it in allParsedClassFqns } ?: run {
             parsedFiles.values.firstNotNullOfOrNull { cu ->
                 val pkg = cu.packageDeclaration.map { it.nameAsString }.orElse("")
                 cu.findAll(ClassOrInterfaceDeclaration::class.java)
@@ -202,7 +217,7 @@ internal class FabricToNeoForge1211ApiPass(
                     ?.let { cls -> if (pkg.isEmpty()) cls.nameAsString else "$pkg.${cls.nameAsString}" }
             }
         }
-        val primaryClientFqn: String? = clientEpSet.firstOrNull() ?: run {
+        val primaryClientFqn: String? = clientEpSet.firstOrNull { it in allParsedClassFqns } ?: run {
             parsedFiles.values.firstNotNullOfOrNull { cu ->
                 val pkg = cu.packageDeclaration.map { it.nameAsString }.orElse("")
                 cu.findAll(ClassOrInterfaceDeclaration::class.java)
@@ -215,6 +230,7 @@ internal class FabricToNeoForge1211ApiPass(
         var needsModBusCreativeTabQueue = false
         var needsClientKeyMappingQueue = false
         var needsClientEntityRendererQueue = false
+        var needsClientModelLayerQueue = false
         val modifiedFiles = linkedSetOf<Path>()
 
         for ((javaFile, cu) in parsedFiles) {
@@ -235,17 +251,32 @@ internal class FabricToNeoForge1211ApiPass(
             }
 
             // 1b. Strip supported Fabric callback interface `implements` & local variable interface types
-            val activeCallbackIfaces = cu.imports
-                .map { it.nameAsString }
-                .filter { it in FABRIC_CALLBACK_INTERFACES }
-                .toSet()
-            if (activeCallbackIfaces.isNotEmpty()) {
-                val simpleNamesToStrip = activeCallbackIfaces.map { it.substringAfterLast('.') }.toSet()
-                val methodsToUnoverride = activeCallbackIfaces.flatMap { FABRIC_CALLBACK_INTERFACES[it].orEmpty() }.toSet()
+            // Handles BOTH direct nested imports (`import ...ServerWorldEvents.Load` -> `implements Load`)
+            // AND outer event-class imports (`import ...ServerWorldEvents` -> `implements ServerWorldEvents.Load`).
+            val importedNames = cu.imports.map { it.nameAsString }.toSet()
+            val directCallbackIfaces = importedNames.filter { it in FABRIC_CALLBACK_INTERFACES }.toSet()
+            val matchedTypeNames = linkedSetOf<String>()
+            val methodsToUnoverride = linkedSetOf<String>()
+            for ((ifaceFqn, methods) in FABRIC_CALLBACK_INTERFACES) {
+                if (ifaceFqn in importedNames) {
+                    matchedTypeNames.add(ifaceFqn.substringAfterLast('.'))
+                    matchedTypeNames.add(ifaceFqn)
+                    methodsToUnoverride.addAll(methods)
+                } else {
+                    val outerFqn = ifaceFqn.substringBeforeLast('.')
+                    if (outerFqn in importedNames) {
+                        val outerSimple = outerFqn.substringAfterLast('.')
+                        val nestedSimple = ifaceFqn.substringAfterLast('.')
+                        matchedTypeNames.add("$outerSimple.$nestedSimple")
+                        matchedTypeNames.add(ifaceFqn)
+                        methodsToUnoverride.addAll(methods)
+                    }
+                }
+            }
+            if (matchedTypeNames.isNotEmpty()) {
                 for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
                     val removed = cls.implementedTypes.removeIf { t ->
-                        val full = t.nameWithScope
-                        full in simpleNamesToStrip || activeCallbackIfaces.any { it.endsWith(".$full") }
+                        t.nameWithScope in matchedTypeNames
                     }
                     if (removed) {
                         for (m in cls.methods) {
@@ -253,21 +284,23 @@ internal class FabricToNeoForge1211ApiPass(
                                 m.annotations.removeIf { it.nameAsString == "Override" }
                             }
                         }
+                        val line = cls.begin.map { it.line }.orElse(1)
+                        changes.add(Change(javaFile, line, "Remove Fabric callback interface from class declaration", "implements <FabricCallback>", "plain listener class", Confidence.HIGH, "f2n.1211.api.server-world-events"))
+                        exec.match("f2n.1211.api.server-world-events", javaFile, line).accept()
                         modified = true
                     }
                 }
                 for (vd in cu.findAll(VariableDeclarator::class.java)) {
                     if (vd.initializer.isPresent && vd.type is ClassOrInterfaceType) {
                         val t = vd.type as ClassOrInterfaceType
-                        val full = t.nameWithScope
-                        if (full in simpleNamesToStrip || activeCallbackIfaces.any { it.endsWith(".$full") }) {
+                        if (t.nameWithScope in matchedTypeNames) {
                             vd.setType(VarType())
                             modified = true
                         }
                     }
                 }
-                cu.imports.removeIf { it.nameAsString in activeCallbackIfaces }
             }
+            val activeCallbackIfaces = directCallbackIfaces
 
             // 2. Transform @Environment(EnvType.*) -> @OnlyIn(Dist.*) and EnvType.* -> Dist.*
             val hasEnvAnnImport = cu.imports.any { it.nameAsString == "net.fabricmc.api.Environment" }
@@ -425,9 +458,24 @@ internal class FabricToNeoForge1211ApiPass(
                 }
             }
 
-            // 4c. ClientCommandRegistrationCallback + FabricClientCommandSource -> RegisterClientCommandsEvent + CommandSourceStack
+            // 4c. ClientCommandRegistrationCallback + FabricClientCommandSource + ClientCommandManager -> RegisterClientCommandsEvent + CommandSourceStack + Commands
             val hasClientCmdReg = cu.imports.any { it.nameAsString == "net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback" }
             val hasClientCmdSrc = cu.imports.any { it.nameAsString == "net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource" }
+            val hasClientCmdMgr = cu.imports.any { it.nameAsString == "net.fabricmc.fabric.api.client.command.v2.ClientCommandManager" }
+            if (hasClientCmdMgr) {
+                for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    if (call.scope.map { it.toString() }.orElse("") == "ClientCommandManager" &&
+                        (call.nameAsString == "literal" || call.nameAsString == "argument")
+                    ) {
+                        val line = call.begin.map { it.line }.orElse(1)
+                        call.setScope(NameExpr("Commands"))
+                        cu.addImport("net.minecraft.commands.Commands")
+                        changes.add(Change(javaFile, line, "Map ClientCommandManager.${call.nameAsString} to Commands.${call.nameAsString}", "ClientCommandManager", "Commands", Confidence.HIGH, "f2n.1211.api.client-command-registration"))
+                        exec.match("f2n.1211.api.client-command-registration", javaFile, line).accept()
+                        modified = true
+                    }
+                }
+            }
             if (hasClientCmdReg) {
                 for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
                     if (call.nameAsString != "register" || call.arguments.size != 1) continue
@@ -782,6 +830,49 @@ internal class FabricToNeoForge1211ApiPass(
                 }
             }
 
+            // 7c. ScreenEvents.AFTER_INIT / BEFORE_INIT -> ScreenEvent.Init.Post / ScreenEvent.Init.Pre
+            if (cu.imports.any { it.nameAsString == "net.fabricmc.fabric.api.client.screen.v1.ScreenEvents" }) {
+                for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    if (call.nameAsString != "register" || call.arguments.size != 1) continue
+                    val scope = call.scope.orElse(null) as? FieldAccessExpr ?: continue
+                    if (scope.scope.toString() != "ScreenEvents") continue
+                    val (evType, cbMethod) = when (scope.nameAsString) {
+                        "AFTER_INIT" -> "ScreenEvent.Init.Post" to "afterInit"
+                        "BEFORE_INIT" -> "ScreenEvent.Init.Pre" to "beforeInit"
+                        else -> continue
+                    }
+                    val arg = call.arguments[0]
+                    val line = call.begin.map { it.line }.orElse(1)
+                    val replaced = replaceEventRegistration(
+                        call = call,
+                        arg = arg,
+                        lambdaHandler = { lam ->
+                            if (lam.parameters.size == 4) {
+                                val p0 = lam.parameters[0].nameAsString
+                                val p1 = lam.parameters[1].nameAsString
+                                val p2 = lam.parameters[2].nameAsString
+                                val p3 = lam.parameters[3].nameAsString
+                                "NeoForge.EVENT_BUS.addListener(($evType _f2nEv) -> { var $p0 = Minecraft.getInstance(); var $p1 = _f2nEv.getScreen(); int $p2 = $p1.width; int $p3 = $p1.height; ${wrapLambdaBodyAsBlock(lam)} })"
+                            } else null
+                        },
+                        methodRefHandler = { mr ->
+                            "NeoForge.EVENT_BUS.addListener(($evType _f2nEv) -> { var _f2nScr = _f2nEv.getScreen(); ${mr.scope}.${mr.identifier}(Minecraft.getInstance(), _f2nScr, _f2nScr.width, _f2nScr.height); })"
+                        },
+                        callbackObjHandler = { cbVar ->
+                            "NeoForge.EVENT_BUS.addListener(($evType _f2nEv) -> { var _f2nScr = _f2nEv.getScreen(); $cbVar.$cbMethod(Minecraft.getInstance(), _f2nScr, _f2nScr.width, _f2nScr.height); })"
+                        }
+                    )
+                    if (replaced) {
+                        cu.addImport("net.neoforged.neoforge.common.NeoForge")
+                        cu.addImport("net.neoforged.neoforge.client.event.ScreenEvent")
+                        cu.addImport("net.minecraft.client.Minecraft")
+                        changes.add(Change(javaFile, line, "Convert ScreenEvents.${scope.nameAsString} to $evType", "ScreenEvents.${scope.nameAsString}", evType, Confidence.HIGH, "f2n.1211.api.screen-events"))
+                        exec.match("f2n.1211.api.screen-events", javaFile, line).accept()
+                        modified = true
+                    }
+                }
+            }
+
             // 8. ItemTooltipCallback.EVENT.register(...) -> ItemTooltipEvent
             if (cu.imports.any { it.nameAsString == "net.fabricmc.fabric.api.client.item.v1.ItemTooltipCallback" }) {
                 for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
@@ -904,6 +995,22 @@ internal class FabricToNeoForge1211ApiPass(
                 }
             }
 
+            // 9e2. EntityModelLayerRegistry.registerModelLayer(location, supplier) -> EntityRenderersEvent.RegisterLayerDefinitions
+            if (clientTargetOwner != null && cu.imports.any { it.nameAsString == "net.fabricmc.fabric.api.client.rendering.v1.EntityModelLayerRegistry" }) {
+                for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    if (call.nameAsString == "registerModelLayer" && call.arguments.size == 2 &&
+                        call.scope.map { it.toString() == "EntityModelLayerRegistry" }.orElse(false)
+                    ) {
+                        val line = call.begin.map { it.line }.orElse(1)
+                        call.replace(parseExpr("$clientTargetOwner.f2nRegisterModelLayer(${call.arguments[0]}, ${call.arguments[1]})"))
+                        needsClientModelLayerQueue = true
+                        changes.add(Change(javaFile, line, "Convert EntityModelLayerRegistry.registerModelLayer to EntityRenderersEvent.RegisterLayerDefinitions", "EntityModelLayerRegistry.registerModelLayer(...)", "EntityRenderersEvent.RegisterLayerDefinitions", Confidence.HIGH, "f2n.1211.api.entity-model-layer-registry"))
+                        exec.match("f2n.1211.api.entity-model-layer-registry", javaFile, line).accept()
+                        modified = true
+                    }
+                }
+            }
+
             // 9f. GameRuleRegistry.register + GameRuleFactory.createBooleanRule/createIntRule -> GameRules.register / BooleanValue.create / IntegerValue.create
             if (cu.imports.any { it.nameAsString == "net.fabricmc.fabric.api.gamerule.v1.GameRuleRegistry" || it.nameAsString == "net.fabricmc.fabric.api.gamerule.v1.GameRuleFactory" }) {
                 for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
@@ -997,6 +1104,7 @@ internal class FabricToNeoForge1211ApiPass(
                 "net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback" to "CommandRegistrationCallback",
                 "net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback" to "ClientCommandRegistrationCallback",
                 "net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource" to "FabricClientCommandSource",
+                "net.fabricmc.fabric.api.client.command.v2.ClientCommandManager" to "ClientCommandManager",
                 "net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents" to "ServerLifecycleEvents",
                 "net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents" to "ServerTickEvents",
                 "net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents" to "ServerEntityEvents",
@@ -1004,12 +1112,14 @@ internal class FabricToNeoForge1211ApiPass(
                 "net.fabricmc.fabric.api.event.lifecycle.v1.ServerWorldEvents" to "ServerWorldEvents",
                 "net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents" to "ClientTickEvents",
                 "net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback" to "HudRenderCallback",
+                "net.fabricmc.fabric.api.client.screen.v1.ScreenEvents" to "ScreenEvents",
                 "net.fabricmc.fabric.api.client.item.v1.ItemTooltipCallback" to "ItemTooltipCallback",
                 "net.fabricmc.fabric.api.itemgroup.v1.ItemGroupEvents" to "ItemGroupEvents",
                 "net.fabricmc.fabric.api.itemgroup.v1.FabricItemGroup" to "FabricItemGroup",
                 "net.fabricmc.fabric.api.object.builder.v1.block.entity.FabricBlockEntityTypeBuilder" to "FabricBlockEntityTypeBuilder",
                 "net.fabricmc.fabric.api.blockrenderlayer.v1.BlockRenderLayerMap" to "BlockRenderLayerMap",
                 "net.fabricmc.fabric.api.client.rendering.v1.EntityRendererRegistry" to "EntityRendererRegistry",
+                "net.fabricmc.fabric.api.client.rendering.v1.EntityModelLayerRegistry" to "EntityModelLayerRegistry",
                 "net.fabricmc.fabric.api.gamerule.v1.GameRuleRegistry" to "GameRuleRegistry",
                 "net.fabricmc.fabric.api.gamerule.v1.GameRuleFactory" to "GameRuleFactory",
                 "net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper" to "KeyBindingHelper",
@@ -1019,6 +1129,13 @@ internal class FabricToNeoForge1211ApiPass(
             for ((fqn, simple) in removableFabricImports) {
                 if (cu.imports.any { it.nameAsString == fqn } && !isIdentifierReferencedInTypes(cu, simple)) {
                     cu.imports.removeIf { it.nameAsString == fqn }
+                    modified = true
+                }
+            }
+            for (cbFqn in directCallbackIfaces) {
+                val simple = cbFqn.substringAfterLast('.')
+                if (cu.imports.any { it.nameAsString == cbFqn } && !isIdentifierReferencedInTypes(cu, simple)) {
+                    cu.imports.removeIf { it.nameAsString == cbFqn }
                     modified = true
                 }
             }
@@ -1171,7 +1288,8 @@ internal class FabricToNeoForge1211ApiPass(
         // Inject mod-bus registration helpers onto primary @Mod / @Mod(dist=CLIENT) classes ONLY when used
         if (needsModBusRegistrationHelper || needsModBusCreativeTabQueue ||
             (needsClientKeyMappingQueue && primaryClientFqn == null) ||
-            (needsClientEntityRendererQueue && primaryClientFqn == null)
+            (needsClientEntityRendererQueue && primaryClientFqn == null) ||
+            (needsClientModelLayerQueue && primaryClientFqn == null)
         ) {
             injectModBusHelpers(
                 parsedFiles = parsedFiles,
@@ -1180,10 +1298,11 @@ internal class FabricToNeoForge1211ApiPass(
                 addCreativeTabs = needsModBusCreativeTabQueue,
                 addKeyMappings = needsClientKeyMappingQueue && primaryClientFqn == null,
                 addEntityRenderers = needsClientEntityRendererQueue && primaryClientFqn == null,
+                addModelLayers = needsClientModelLayerQueue && primaryClientFqn == null,
                 modifiedFiles = modifiedFiles,
             )
         }
-        if ((needsClientKeyMappingQueue || needsClientEntityRendererQueue) && primaryClientFqn != null) {
+        if ((needsClientKeyMappingQueue || needsClientEntityRendererQueue || needsClientModelLayerQueue) && primaryClientFqn != null) {
             injectModBusHelpers(
                 parsedFiles = parsedFiles,
                 targetFqn = primaryClientFqn,
@@ -1191,6 +1310,7 @@ internal class FabricToNeoForge1211ApiPass(
                 addCreativeTabs = false,
                 addKeyMappings = needsClientKeyMappingQueue,
                 addEntityRenderers = needsClientEntityRendererQueue,
+                addModelLayers = needsClientModelLayerQueue,
                 modifiedFiles = modifiedFiles,
             )
         }
@@ -1255,6 +1375,7 @@ internal class FabricToNeoForge1211ApiPass(
         addCreativeTabs: Boolean,
         addKeyMappings: Boolean,
         addEntityRenderers: Boolean,
+        addModelLayers: Boolean,
         modifiedFiles: MutableSet<Path>,
     ) {
         if (targetFqn == null) return
@@ -1370,6 +1491,27 @@ internal class FabricToNeoForge1211ApiPass(
                     parseStmt("$busParam.addListener((net.neoforged.neoforge.client.event.EntityRenderersEvent.RegisterRenderers _ev) -> { if (F2N_ENTITY_RENDERERS != null) { for (var _fn : F2N_ENTITY_RENDERERS) { _fn.accept(_ev); } } });")
                 )
             }
+            if (addModelLayers) {
+                cls.members.add(
+                    0,
+                    parseDecl(
+                        "private static java.util.List<java.util.function.Consumer<net.neoforged.neoforge.client.event.EntityRenderersEvent.RegisterLayerDefinitions>> F2N_MODEL_LAYERS;"
+                    )
+                )
+                cls.addMember(
+                    parseDecl(
+                        """
+                        public static void f2nRegisterModelLayer(net.minecraft.client.model.geom.ModelLayerLocation location, java.util.function.Supplier<net.minecraft.client.model.geom.builders.LayerDefinition> provider) {
+                            if (F2N_MODEL_LAYERS == null) F2N_MODEL_LAYERS = new java.util.ArrayList<>();
+                            F2N_MODEL_LAYERS.add(event -> event.registerLayerDefinition(location, provider));
+                        }
+                        """.trimIndent()
+                    )
+                )
+                ctor.body.addStatement(
+                    parseStmt("$busParam.addListener((net.neoforged.neoforge.client.event.EntityRenderersEvent.RegisterLayerDefinitions _ev) -> { if (F2N_MODEL_LAYERS != null) { for (var _fn : F2N_MODEL_LAYERS) { _fn.accept(_ev); } } });")
+                )
+            }
             modifiedFiles.add(path)
             return
         }
@@ -1387,8 +1529,8 @@ internal class FabricToNeoForge1211ApiPass(
     private fun isIdentifierReferencedInTypes(cu: CompilationUnit, simpleName: String): Boolean {
         for (td in cu.types) {
             if (td.findAll(NameExpr::class.java).any { it.nameAsString == simpleName }) return true
-            if (td.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == simpleName }) return true
-            if (td.findAll(AnnotationExpr::class.java).any { it.nameAsString.substringAfterLast('.') == simpleName }) return true
+            if (td.findAll(ClassOrInterfaceType::class.java).any { it.scope.isEmpty && it.nameAsString == simpleName }) return true
+            if (td.findAll(AnnotationExpr::class.java).any { it.nameAsString == simpleName }) return true
         }
         return false
     }
