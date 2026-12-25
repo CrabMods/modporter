@@ -10,7 +10,11 @@ import kotlin.io.path.*
  * Backports NeoForge 26.2 Gradle build files, properties, version catalogs, and literal
  * mod metadata dependency ranges to NeoForge 26.1.2 (26.1.2.126, ModDevGradle 2.0.148, Java 25, Gradle 9.2.1).
  */
-class Neo262To2612BuildPass(private val context: MigrationContext) : ProjectScopedPass {
+class Neo262To2612BuildPass internal constructor(
+    private val context: MigrationContext,
+    private val staging: Neo262To2612StagingCoordinator? = null,
+) : ProjectScopedPass {
+    constructor(context: MigrationContext) : this(context, null)
     override val name = "NeoForge 26.2 -> 26.1.2 build"
     override val order = 0
     override val migratesBuildRoot = true
@@ -25,7 +29,9 @@ class Neo262To2612BuildPass(private val context: MigrationContext) : ProjectScop
         require(context.source.platform == Neo262To2612Rules.SOURCE_PLATFORM && context.target.platform == Neo262To2612Rules.TARGET_PLATFORM)
     }
 
-    override fun finishProject(projectDir: Path) = Unit
+    override fun finishProject(projectDir: Path) {
+        staging?.flushIfReady()
+    }
     override fun analyze(projectDir: Path) = process(projectDir, write = false)
     override fun apply(projectDir: Path) = process(projectDir, write = true)
 
@@ -43,6 +49,7 @@ class Neo262To2612BuildPass(private val context: MigrationContext) : ProjectScop
 
         val modules = listOf(root, GradleModLayout.modModule(root)).distinct()
         if (modules.none { dir -> listOf("build.gradle", "build.gradle.kts").any { dir.resolve(it).isRegularFile() } }) {
+            staging?.recordPass(name, write, emptyMap(), hasBlockingFindings = true)
             return PassResult(
                 name,
                 emptyList(),
@@ -108,7 +115,10 @@ class Neo262To2612BuildPass(private val context: MigrationContext) : ProjectScop
             }
         }
 
-        if (write && errors.isEmpty() && refusals.isEmpty()) {
+        val hasBlocking = errors.isNotEmpty() || refusals.isNotEmpty()
+        if (staging != null) {
+            staging.recordPass(name, write, if (hasBlocking) emptyMap() else edits, hasBlocking)
+        } else if (write && !hasBlocking) {
             for ((file, content) in edits) {
                 file.parent?.let { Files.createDirectories(it) }
                 file.writeText(content)
@@ -139,7 +149,9 @@ class Neo262To2612BuildPass(private val context: MigrationContext) : ProjectScop
                 "minecraft_dependency", "minecraftDependency" ->
                     if (value.contains("26.2")) "$prefix$key$sep$targetMcRange" else line
                 "neo_version", "neoVersion", "neoforge_version", "neoforgeVersion" ->
-                    if (value.startsWith("26.2")) "$prefix$key$sep$targetNeo" else line
+                    if (value.startsWith("26.2") || ((value.startsWith("[") || value.startsWith("(")) && value.contains("26.2"))) {
+                        "$prefix$key$sep$targetNeo"
+                    } else line
                 "neo_version_range", "neoVersionRange", "neoforge_version_range", "neoforgeVersionRange",
                 "neoforge_dependency", "neoforgeDependency", "neo_dependency", "neoDependency" ->
                     if (value.contains("26.2")) "$prefix$key$sep$targetNeoRange" else line
@@ -200,7 +212,8 @@ class Neo262To2612BuildPass(private val context: MigrationContext) : ProjectScop
         var currentDepModId: String? = null
         val updated = lines.map { line ->
             val trimmed = line.trim()
-            if (trimmed.startsWith("[[") && trimmed.endsWith("]]")) {
+            val headerCandidate = trimmed.substringBefore('#').trim()
+            if (headerCandidate.startsWith("[[") && headerCandidate.endsWith("]]")) {
                 currentDepModId = null
             }
             val modIdMatch = TOML_MODID.matchEntire(trimmed)
@@ -246,7 +259,7 @@ class Neo262To2612BuildPass(private val context: MigrationContext) : ProjectScop
         private val MODDEV_KTS = Regex("""(id\s*\(\s*"net\.neoforged\.moddev(?:\.repositories)?"\s*\)\s*version\s*\(\s*")([0-9]+\.[0-9]+\.[0-9]+)("\s*\))""")
         private val NEO_VERSION_LITERAL = Regex("""((?:version\s*=\s*|neoForge\s*\{\s*version\s*=\s*)['"])(26\.2\.[0-9]+(?:\.[0-9]+)?(?:-[A-Za-z0-9._-]+)?)(['"])""")
         private val GRADLE_VERSION_IN_URL = Regex("""gradle-([0-9]+)\.([0-9]+)(?:\.[0-9]+)?-(?:bin|all)\.zip""")
-        private val TOML_MODID = Regex("""^modId\s*=\s*["']([a-zA-Z0-9_.-]+)["']""")
+        private val TOML_MODID = Regex("""^modId\s*=\s*["']([a-zA-Z0-9_.-]+)["'](?:\s*#.*)?$""")
         private val TOML_VERSION_RANGE = Regex("""^(\s*versionRange\s*=\s*["'])([^"']*)(["'].*)$""")
         private val TOML_VERSION_ENTRY = Regex("""^(\s*)([A-Za-z0-9_.-]+)(\s*=\s*["'])([^"']+)(["'].*)$""")
     }
