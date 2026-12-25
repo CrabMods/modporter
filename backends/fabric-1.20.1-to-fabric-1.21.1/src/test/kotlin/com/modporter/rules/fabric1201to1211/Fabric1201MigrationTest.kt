@@ -1348,11 +1348,30 @@ class Fabric1201MigrationTest {
                 """.trimIndent(),
             ),
         )
+        proj.resolve("resources/fabric.mod.json").writeText(
+            """
+            {
+              "schemaVersion": 1,
+              "id": "synthdemo",
+              "version": "1.0.0",
+              "entrypoints": { "main": ["com.synth.demo.DemoMain"] },
+              "mixins": ["synthdemo.mixins.json"],
+              "depends": { "fabricloader": ">=0.14.21", "fabric-api": "*" }
+            }
+            """.trimIndent() + "\n"
+        )
         val ctx = Fabric1201SdkContext(null)
         val r2 = Fabric1201TypedApiPass(ctx).apply(proj)
         val r3 = Fabric1201ResourceAndValidationPass(ctx).apply(proj)
         assertEquals(0, r2.errorCount, "Typed API errors: ${r2.refusals}")
         assertEquals(0, r3.errorCount, "Resource errors: ${r3.refusals}")
+
+        val fmjText = proj.resolve("resources/fabric.mod.json").readText()
+        assertTrue(fmjText.contains("ModPorterPayloadInit"), fmjText)
+        assertTrue(
+            fmjText.indexOf("ModPorterPayloadInit") < fmjText.indexOf("com.synth.demo.DemoMain"),
+            "Generated ModPorterPayloadInit must be prepended before user main entrypoint so PayloadTypeRegistry runs before registerGlobalReceiver: $fmjText",
+        )
 
         val srv = proj.resolve("java/com/synth/demo/net/DemoPackets.java").readText()
         assertTrue(srv.contains("import net.minecraft.network.packet.s2c.common.CustomPayloadS2CPacket;"), srv)

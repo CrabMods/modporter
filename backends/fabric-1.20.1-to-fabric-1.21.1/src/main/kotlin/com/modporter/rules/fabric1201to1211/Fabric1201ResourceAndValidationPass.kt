@@ -17,6 +17,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -204,25 +205,30 @@ internal class Fabric1201ResourceAndValidationPass(
             val clientEntries = sdk.clientEntrypoints(root)
             if (mainEntries.isNotEmpty() || clientEntries.isNotEmpty()) {
                 val epMap = (obj["entrypoints"] as? JsonObject)?.toMutableMap() ?: linkedMapOf()
+                fun entryKey(el: JsonElement): String? = when (el) {
+                    is JsonPrimitive -> el.content
+                    is JsonObject -> (el["value"] as? JsonPrimitive)?.content
+                    else -> null
+                }
                 if (mainEntries.isNotEmpty()) {
-                    val existing = (epMap["main"] as? JsonArray)?.map { it.jsonPrimitive.content }?.toMutableList() ?: mutableListOf()
-                    for (fqn in mainEntries) {
-                        if (fqn !in existing) {
-                            existing.add(fqn)
-                            changed = true
-                        }
+                    val existingEls = (epMap["main"] as? JsonArray)?.toMutableList() ?: mutableListOf()
+                    val existingKeys = existingEls.mapNotNull(::entryKey).toSet()
+                    val toPrepend = mainEntries.filter { it !in existingKeys }.map { JsonPrimitive(it) }
+                    if (toPrepend.isNotEmpty()) {
+                        existingEls.addAll(0, toPrepend)
+                        changed = true
                     }
-                    epMap["main"] = buildJsonArray { existing.forEach { add(JsonPrimitive(it)) } }
+                    epMap["main"] = JsonArray(existingEls)
                 }
                 if (clientEntries.isNotEmpty()) {
-                    val existing = (epMap["client"] as? JsonArray)?.map { it.jsonPrimitive.content }?.toMutableList() ?: mutableListOf()
-                    for (fqn in clientEntries) {
-                        if (fqn !in existing) {
-                            existing.add(fqn)
-                            changed = true
-                        }
+                    val existingEls = (epMap["client"] as? JsonArray)?.toMutableList() ?: mutableListOf()
+                    val existingKeys = existingEls.mapNotNull(::entryKey).toSet()
+                    val toPrepend = clientEntries.filter { it !in existingKeys }.map { JsonPrimitive(it) }
+                    if (toPrepend.isNotEmpty()) {
+                        existingEls.addAll(0, toPrepend)
+                        changed = true
                     }
-                    epMap["client"] = buildJsonArray { existing.forEach { add(JsonPrimitive(it)) } }
+                    epMap["client"] = JsonArray(existingEls)
                 }
                 obj["entrypoints"] = JsonObject(epMap)
             }
