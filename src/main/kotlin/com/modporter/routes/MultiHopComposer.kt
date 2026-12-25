@@ -33,6 +33,16 @@ import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 
+@Serializable
+data class MultiHopAdjacencyProof(
+    val kind: String,
+    val fromStepIndex: Int? = null,
+    val toStepIndex: Int? = null,
+    val stepDelta: Int? = null,
+    val sameVersionCrossLoader: Boolean = false,
+    val valid: Boolean
+)
+
 /**
  * Authoritative Minecraft release step ladder (extends scripts/rules.py MINECRAFT_STEPS with 26.2).
  * Multi-hop composition may only chain registered single-hop edges that either step across adjacent
@@ -40,6 +50,10 @@ import kotlinx.serialization.json.Json
  * registered Minecraft release (`from.minecraft == to.minecraft && from.loader != to.loader`).
  */
 object MinecraftVersionLadder {
+    const val KIND_ADJACENT_VERSION_STEP = "ADJACENT_VERSION_STEP"
+    const val KIND_SAME_VERSION_CROSS_LOADER = "SAME_VERSION_CROSS_LOADER"
+    const val KIND_NON_ADJACENT_REFUSED = "NON_ADJACENT_REFUSED"
+
     val STEPS: List<Set<String>> = listOf(
         setOf("1.7.10"),
         setOf("1.8.9"),
@@ -63,14 +77,44 @@ object MinecraftVersionLadder {
 
     fun stepIndex(minecraftVersion: String): Int? = stepByVersion[minecraftVersion]
 
-    fun isAdjacent(from: PlatformCoordinate, to: PlatformCoordinate): Boolean {
-        val start = stepIndex(from.minecraft) ?: return false
-        val end = stepIndex(to.minecraft) ?: return false
-        if (start == end) {
-            return from.minecraft == to.minecraft && from.loader != to.loader
+    fun proveAdjacency(from: PlatformCoordinate, to: PlatformCoordinate): MultiHopAdjacencyProof {
+        val start = stepIndex(from.minecraft)
+        val end = stepIndex(to.minecraft)
+        if (start == null || end == null) {
+            return MultiHopAdjacencyProof(
+                kind = KIND_NON_ADJACENT_REFUSED,
+                fromStepIndex = start,
+                toStepIndex = end,
+                stepDelta = null,
+                sameVersionCrossLoader = false,
+                valid = false
+            )
         }
-        return kotlin.math.abs(start - end) == 1
+        val delta = end - start
+        if (delta == 0) {
+            val crossLoader = from.minecraft == to.minecraft && from.loader != to.loader
+            return MultiHopAdjacencyProof(
+                kind = if (crossLoader) KIND_SAME_VERSION_CROSS_LOADER else KIND_NON_ADJACENT_REFUSED,
+                fromStepIndex = start,
+                toStepIndex = end,
+                stepDelta = 0,
+                sameVersionCrossLoader = crossLoader,
+                valid = crossLoader
+            )
+        }
+        val adjacent = kotlin.math.abs(delta) == 1
+        return MultiHopAdjacencyProof(
+            kind = if (adjacent) KIND_ADJACENT_VERSION_STEP else KIND_NON_ADJACENT_REFUSED,
+            fromStepIndex = start,
+            toStepIndex = end,
+            stepDelta = delta,
+            sameVersionCrossLoader = false,
+            valid = adjacent
+        )
     }
+
+    fun isAdjacent(from: PlatformCoordinate, to: PlatformCoordinate): Boolean =
+        proveAdjacency(from, to).valid
 }
 
 /** Validated, cycle-free sequence of registered adjacent single-hop migration edges. */
@@ -188,11 +232,15 @@ data class MultiHopRecord(
     val routeStatus: String,
     val validationProfile: String,
     val rulePackRevisions: Map<String, Int>,
+    val producerSha256: String? = null,
+    val sdkLockPath: String? = null,
     val sdkLockSha256: String? = null,
     val inputDir: String,
     val outputDir: String,
     val inputInventorySha256: String,
     val outputInventorySha256: String,
+    val previousHopProvenanceSha256: String? = null,
+    val hopProvenanceSha256: String? = null,
     val reportPath: String,
     val reportSha256: String,
     val ruleReportPath: String,
@@ -202,6 +250,20 @@ data class MultiHopRecord(
     val skippedCount: Int,
     val changeCount: Int,
     val status: String
+)
+
+@Serializable
+private data class HopProvenancePayload(
+    val edgeId: String,
+    val from: String,
+    val hopIndex: Int,
+    val inputInventorySha256: String,
+    val outputInventorySha256: String,
+    val previousHopProvenanceSha256: String,
+    val producerSha256: String,
+    val rulePackRevisions: Map<String, Int>,
+    val sdkLockSha256: String?,
+    val to: String
 )
 
 @Serializable
@@ -233,14 +295,17 @@ data class MultiHopPlanRefusal(
 data class MultiHopPlanHop(
     val hopIndex: Int,
     val edgeId: String,
+    val routeId: String = edgeId,
     val from: String,
     val to: String,
     val routeStatus: String,
+    val componentStatus: String = MultiHopComposer.componentStatusFor(routeStatus),
     val validationProfile: String,
     val rulePackRevisions: Map<String, Int>,
     val requiresSdkPair: Boolean,
     val sdkLockKey: String? = null,
     val sdkLockStatus: String,
+    val adjacencyProof: MultiHopAdjacencyProof,
     val fromLoader: String,
     val toLoader: String,
     val crossLoader: Boolean,
@@ -344,6 +409,16 @@ object MultiHopComposer {
     const val SDK_STATUS_MISSING = "MISSING"
     const val SDK_STATUS_INVALID = "INVALID"
     const val SDK_STATUS_UNEXPECTED = "UNEXPECTED"
+    const val COMPONENT_STATUS_STABLE = "STABLE"
+    const val COMPONENT_STATUS_EXPERIMENTAL = "EXPERIMENTAL"
+    const val COMPONENT_STATUS_PLANNED = "PLANNED"
+
+    fun componentStatusFor(routeStatus: String): String = when (routeStatus) {
+        RouteStatus.AVAILABLE.name -> COMPONENT_STATUS_STABLE
+        RouteStatus.EXPERIMENTAL.name -> COMPONENT_STATUS_EXPERIMENTAL
+        RouteStatus.PLANNED.name -> COMPONENT_STATUS_PLANNED
+        else -> routeStatus
+    }
 
     private val SHA256_REGEX = Regex("[a-f0-9]{64}")
     private val ZERO_SHA256 = "0".repeat(64)
@@ -380,6 +455,32 @@ object MultiHopComposer {
         allowExperimental: Boolean = false
     ): MultiHopPlan = defaultRunner.planExplicit(edgeIds, source, target, allowExperimental)
 
+    fun plan(
+        from: PlatformCoordinate,
+        to: PlatformCoordinate,
+        allowExperimental: Boolean = false,
+        sdkLockMapFile: Path? = null
+    ): MultiHopPlanReport = defaultRunner.buildPlanReport(
+        MultiHopPlanRequest(
+            from = from,
+            to = to,
+            allowExperimental = allowExperimental,
+            sdkLockMapFile = sdkLockMapFile
+        )
+    )
+
+    fun plan(
+        from: String,
+        to: String,
+        allowExperimental: Boolean = false,
+        sdkLockMapFile: Path? = null
+    ): MultiHopPlanReport = plan(
+        PlatformCoordinate.parse(from),
+        PlatformCoordinate.parse(to),
+        allowExperimental,
+        sdkLockMapFile
+    )
+
     fun planJson(request: MultiHopPlanRequest): MultiHopPlanReport =
         defaultRunner.buildPlanReport(request)
 
@@ -393,6 +494,50 @@ object MultiHopComposer {
         receiptPath: Path,
         expectedProducerSha256: String? = null
     ): MultiHopVerificationResult = defaultRunner.verifyReceipt(receiptPath, expectedProducerSha256)
+
+    fun verifyChainReopen(
+        receiptPath: Path,
+        expectedProducerSha256: String? = null,
+        expectedSdkLockSha256ByEdge: Map<String, String> = emptyMap()
+    ): MultiHopVerificationResult = defaultRunner.verifyChainReopen(
+        receiptPath = receiptPath,
+        expectedProducerSha256 = expectedProducerSha256,
+        expectedSdkLockSha256ByEdge = expectedSdkLockSha256ByEdge
+    )
+
+    /**
+     * Deterministic per-hop chained provenance SHA-256 matching `scripts/verify_multihop_receipt.py`.
+     * Binds hop identity, producer SHA-256, SDK lock SHA-256, rule pack revisions, input/output inventories,
+     * and the prior hop's provenance digest so any intermediate mutation invalidates all downstream hops.
+     */
+    fun computeHopProvenanceSha256(
+        hopIndex: Int,
+        edgeId: String,
+        from: String,
+        to: String,
+        producerSha256: String,
+        sdkLockSha256: String?,
+        rulePackRevisions: Map<String, Int>,
+        inputInventorySha256: String,
+        outputInventorySha256: String,
+        previousHopProvenanceSha256: String
+    ): String {
+        val sortedRevisions = TreeMap<String, Int>(CODEPOINT_COMPARATOR).apply { putAll(rulePackRevisions) }
+        val payload = HopProvenancePayload(
+            edgeId = edgeId,
+            from = from,
+            hopIndex = hopIndex,
+            inputInventorySha256 = inputInventorySha256,
+            outputInventorySha256 = outputInventorySha256,
+            previousHopProvenanceSha256 = previousHopProvenanceSha256,
+            producerSha256 = producerSha256,
+            rulePackRevisions = sortedRevisions,
+            sdkLockSha256 = sdkLockSha256,
+            to = to
+        )
+        val canonicalJson = compactJson.encodeToString(HopProvenancePayload.serializer(), payload)
+        return sha256Bytes(canonicalJson.toByteArray(Charsets.UTF_8))
+    }
 
     fun sha256File(file: Path): String {
         require(Files.exists(file, LinkOption.NOFOLLOW_LINKS) &&
@@ -874,17 +1019,21 @@ internal class MultiHopRunner(
                 }
             }
 
+            val sortedRevisions = edge.rulePacks.sorted().associateWith { rulePackLookup(it).revision }
             MultiHopPlanHop(
                 hopIndex = hopNumber,
                 edgeId = edge.id,
+                routeId = edge.id,
                 from = edge.from,
                 to = edge.to,
                 routeStatus = edge.status.name,
+                componentStatus = MultiHopComposer.componentStatusFor(edge.status.name),
                 validationProfile = edge.validationProfile,
-                rulePackRevisions = edge.rulePacks.associateWith { rulePackLookup(it).revision },
+                rulePackRevisions = sortedRevisions,
                 requiresSdkPair = requiresSdk,
                 sdkLockKey = if (requiresSdk) edge.id else null,
                 sdkLockStatus = sdkStatus,
+                adjacencyProof = MinecraftVersionLadder.proveAdjacency(edge.source, edge.target),
                 fromLoader = edge.source.loader,
                 toLoader = edge.target.loader,
                 crossLoader = edge.source.loader != edge.target.loader,
@@ -981,6 +1130,7 @@ internal class MultiHopRunner(
         val completedHopDirs = mutableListOf<Pair<Path, String>>()
         var currentInputDir = sourceRoot
         var expectedInputHash = sourceInventorySha256
+        var previousProvenanceSha = sourceInventorySha256
 
         for ((index, edge) in plan.steps.withIndex()) {
             val hopNumber = index + 1
@@ -1012,7 +1162,7 @@ internal class MultiHopRunner(
                 listOf("composed-from-hop-$index: ${plan.steps[index - 1].id} ($expectedInputHash)")
             }
             val hopContext = hopContextFactory(edge, hopEvidence, plan.allowExperimental)
-            val (sdkPair, sdkLockSha256) = resolvedSdks.getValue(edge.id)
+            val (sdkPair, sdkLockSha256, sdkLockFilePath) = resolvedSdks.getValue(edge.id)
             val hopOptions = PipelineOptions(
                 offline = request.offline,
                 resolveDeps = request.resolveDeps,
@@ -1023,7 +1173,7 @@ internal class MultiHopRunner(
 
             val reportFile = hopRoot.resolve("report.md")
             val ruleReportFile = hopRoot.resolve("rule-report.json")
-            val packRevisions = edge.rulePacks.associateWith { rulePackLookup(it).revision }
+            val packRevisions = edge.rulePacks.sorted().associateWith { rulePackLookup(it).revision }
 
             var thrownFailure: Throwable? = null
             val pipelineResult = try {
@@ -1065,6 +1215,19 @@ internal class MultiHopRunner(
             val changeCount = pipelineResult.totalChanges
             val hopFailed = thrownFailure != null || errorCount > 0 || skippedCount > 0
 
+            val hopProvenanceSha = MultiHopComposer.computeHopProvenanceSha256(
+                hopIndex = hopNumber,
+                edgeId = edge.id,
+                from = edge.from,
+                to = edge.to,
+                producerSha256 = producerSha256,
+                sdkLockSha256 = sdkLockSha256,
+                rulePackRevisions = packRevisions,
+                inputInventorySha256 = expectedInputHash,
+                outputInventorySha256 = hopOutputHash,
+                previousHopProvenanceSha256 = previousProvenanceSha
+            )
+
             val record = MultiHopRecord(
                 hopIndex = hopNumber,
                 edgeId = edge.id,
@@ -1073,11 +1236,15 @@ internal class MultiHopRunner(
                 routeStatus = edge.status.name,
                 validationProfile = edge.validationProfile,
                 rulePackRevisions = packRevisions,
+                producerSha256 = producerSha256,
+                sdkLockPath = sdkLockFilePath?.let { serializePath(receiptBase, it) },
                 sdkLockSha256 = sdkLockSha256,
                 inputDir = serializePath(receiptBase, currentInputDir),
                 outputDir = serializePath(receiptBase, hopProjectDir),
                 inputInventorySha256 = expectedInputHash,
                 outputInventorySha256 = hopOutputHash,
+                previousHopProvenanceSha256 = previousProvenanceSha,
+                hopProvenanceSha256 = hopProvenanceSha,
                 reportPath = serializePath(receiptBase, reportFile),
                 reportSha256 = reportSha256,
                 ruleReportPath = serializePath(receiptBase, ruleReportFile),
@@ -1124,6 +1291,7 @@ internal class MultiHopRunner(
             completedHopDirs += hopProjectDir to hopOutputHash
             currentInputDir = hopProjectDir
             expectedInputHash = hopOutputHash
+            previousProvenanceSha = hopProvenanceSha
         }
 
         val finalProjectDir = if (finalOutputDir != null) {
@@ -1246,6 +1414,9 @@ internal class MultiHopRunner(
         var expectedCoord = receiptFrom
         var expectedInputSha = recordedSourceSha
         var expectedInputDir = sourceDir
+        var expectedPrevProvenanceSha = recordedSourceSha
+        var hasPerHopProducer: Boolean? = null
+        var hasProvenanceChain: Boolean? = null
 
         for ((index, hop) in receipt.hops.withIndex()) {
             val expectedIndex = index + 1
@@ -1289,12 +1460,42 @@ internal class MultiHopRunner(
                 "Hop $expectedIndex (${hop.edgeId}) rulePackRevisions mismatch: receipt=${hop.rulePackRevisions}, expected=$expectedPackRevisions"
             }
 
+            val hopProducerPresent = hop.producerSha256 != null
+            if (hasPerHopProducer == null) {
+                hasPerHopProducer = hopProducerPresent
+            } else {
+                require(hopProducerPresent == hasPerHopProducer) {
+                    "Inconsistent per-hop producerSha256 binding at hop $expectedIndex (${hop.edgeId}); downstream chain invalidated"
+                }
+            }
+            val effectiveHopProducerSha = if (hop.producerSha256 != null) {
+                val hopProd = MultiHopComposer.requireValidSha256(hop.producerSha256, "hop[$expectedIndex].producerSha256")
+                require(hopProd == producerSha) {
+                    "Hop $expectedIndex (${hop.edgeId}) producerSha256 mismatch: hop=$hopProd != receipt=$producerSha; downstream chain invalidated"
+                }
+                hopProd
+            } else {
+                producerSha
+            }
+
             val requiresSdk = registered.rulePacks.any { rulePackLookup(it).requiresSdkPair }
             if (requiresSdk) {
-                MultiHopComposer.requireValidSha256(hop.sdkLockSha256, "hop[$expectedIndex].sdkLockSha256")
+                val recordedSdkSha = MultiHopComposer.requireValidSha256(hop.sdkLockSha256, "hop[$expectedIndex].sdkLockSha256")
+                if (hop.sdkLockPath != null) {
+                    val sdkPath = resolveReceiptPath(receiptBase, hop.sdkLockPath)
+                    require(Files.exists(sdkPath, LinkOption.NOFOLLOW_LINKS) &&
+                        !Files.isSymbolicLink(sdkPath) &&
+                        Files.isRegularFile(sdkPath)) {
+                        "Missing or invalid SDK lock file at hop $expectedIndex (${hop.edgeId}): $sdkPath; downstream chain invalidated"
+                    }
+                    val actualSdkSha = MultiHopComposer.sha256File(sdkPath.toRealPath())
+                    require(actualSdkSha == recordedSdkSha) {
+                        "Tampered or changed SDK lock at hop $expectedIndex (${hop.edgeId}): disk=$actualSdkSha, receipt=$recordedSdkSha; downstream chain invalidated"
+                    }
+                }
             } else {
-                require(hop.sdkLockSha256 == null) {
-                    "Hop $expectedIndex (${hop.edgeId}) does not require an SDK lock, but receipt recorded sdkLockSha256=${hop.sdkLockSha256}"
+                require(hop.sdkLockSha256 == null && hop.sdkLockPath == null) {
+                    "Hop $expectedIndex (${hop.edgeId}) does not require an SDK lock, but receipt recorded sdkLockSha256=${hop.sdkLockSha256}, sdkLockPath=${hop.sdkLockPath}"
                 }
             }
 
@@ -1324,6 +1525,46 @@ internal class MultiHopRunner(
 
             verifyBoundFile(receiptBase, intermediateRoot, hop.reportPath, hop.reportSha256, "hop[$expectedIndex].report")
             verifyBoundFile(receiptBase, intermediateRoot, hop.ruleReportPath, hop.ruleReportSha256, "hop[$expectedIndex].ruleReport")
+
+            val hopHasProvenance = hop.hopProvenanceSha256 != null || hop.previousHopProvenanceSha256 != null
+            if (hasProvenanceChain == null) {
+                hasProvenanceChain = hopHasProvenance
+            } else {
+                require(hopHasProvenance == hasProvenanceChain) {
+                    "Inconsistent provenance chain binding at hop $expectedIndex (${hop.edgeId}); downstream chain invalidated"
+                }
+            }
+            if (hopHasProvenance) {
+                val recordedPrevProv = MultiHopComposer.requireValidSha256(
+                    hop.previousHopProvenanceSha256,
+                    "hop[$expectedIndex].previousHopProvenanceSha256"
+                )
+                val recordedHopProv = MultiHopComposer.requireValidSha256(
+                    hop.hopProvenanceSha256,
+                    "hop[$expectedIndex].hopProvenanceSha256"
+                )
+                require(recordedPrevProv == expectedPrevProvenanceSha) {
+                    "Broken provenance chain at hop $expectedIndex (${hop.edgeId}): " +
+                        "previousHopProvenanceSha256=$recordedPrevProv != expected=$expectedPrevProvenanceSha; downstream chain invalidated"
+                }
+                val computedHopProv = MultiHopComposer.computeHopProvenanceSha256(
+                    hopIndex = expectedIndex,
+                    edgeId = hop.edgeId,
+                    from = hop.from,
+                    to = hop.to,
+                    producerSha256 = effectiveHopProducerSha,
+                    sdkLockSha256 = hop.sdkLockSha256,
+                    rulePackRevisions = hop.rulePackRevisions,
+                    inputInventorySha256 = hopInputSha,
+                    outputInventorySha256 = hopOutputSha,
+                    previousHopProvenanceSha256 = recordedPrevProv
+                )
+                require(recordedHopProv == computedHopProv) {
+                    "Provenance hash mismatch at hop $expectedIndex (${hop.edgeId}): " +
+                        "recorded=$recordedHopProv != computed=$computedHopProv; downstream chain invalidated"
+                }
+                expectedPrevProvenanceSha = recordedHopProv
+            }
 
             expectedCoord = hopTo
             expectedInputSha = hopOutputSha
@@ -1358,6 +1599,25 @@ internal class MultiHopRunner(
         return MultiHopVerificationResult(receipt, canonicalReceiptPath, receipt.hops.size)
     }
 
+    fun verifyChainReopen(
+        receiptPath: Path,
+        expectedProducerSha256: String? = null,
+        expectedSdkLockSha256ByEdge: Map<String, String> = emptyMap()
+    ): MultiHopVerificationResult {
+        val verified = verifyReceipt(receiptPath, expectedProducerSha256)
+        val hopsByEdge = verified.receipt.hops.associateBy { it.edgeId }
+        for ((edgeId, expectedLockSha) in expectedSdkLockSha256ByEdge) {
+            val expected = MultiHopComposer.requireValidSha256(expectedLockSha, "expectedSdkLockSha256[$edgeId]")
+            val hop = hopsByEdge[edgeId]
+                ?: throw IllegalArgumentException("Chain reopen references edge '$edgeId' absent from receipt")
+            require(hop.sdkLockSha256 == expected) {
+                "Chain reopen SDK lock mismatch at hop ${hop.hopIndex} ($edgeId): " +
+                    "receipt=${hop.sdkLockSha256}, expected=$expected; downstream chain invalidated"
+            }
+        }
+        return verified
+    }
+
     private fun validatePlanAgainstRegistry(plan: MultiHopPlan) {
         for (edge in plan.steps) {
             val registered = routesById[edge.id]
@@ -1370,7 +1630,7 @@ internal class MultiHopRunner(
     private fun validateSdkLocksUpfront(
         plan: MultiHopPlan,
         sdkLocks: Map<String, Path>
-    ): Map<String, Pair<SdkPair?, String?>> {
+    ): Map<String, Triple<SdkPair?, String?, Path?>> {
         val missing = plan.steps.filter { edge ->
             edge.rulePacks.any { rulePackLookup(it).requiresSdkPair } && edge.id !in sdkLocks
         }.map { it.id }
@@ -1378,7 +1638,7 @@ internal class MultiHopRunner(
             "Multi-hop plan requires --sdk-lock-map entries for SDK-locked edge(s): ${missing.joinToString()}"
         }
 
-        val resolved = linkedMapOf<String, Pair<SdkPair?, String?>>()
+        val resolved = linkedMapOf<String, Triple<SdkPair?, String?, Path?>>()
         for (edge in plan.steps) {
             val requiresSdk = edge.rulePacks.any { rulePackLookup(it).requiresSdkPair }
             val lockPath = sdkLocks[edge.id]
@@ -1394,7 +1654,7 @@ internal class MultiHopRunner(
                 requireNotNull(sdkPair) { "SDK lock verification returned null for SDK-locked edge '${edge.id}'" }
                 requireNotNull(lockSha) { "Missing SDK lock SHA-256 for edge '${edge.id}'" }
             }
-            resolved[edge.id] = sdkPair to lockSha
+            resolved[edge.id] = Triple(sdkPair, lockSha, lockPath)
         }
         return resolved
     }

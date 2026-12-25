@@ -1727,4 +1727,375 @@ class MultiHopComposerTest {
         assertFalse(skipTo262Report.executable)
         assertTrue(skipTo262Report.refusals.any { it.code == MultiHopRefusalCode.VERSION_SKIP_REJECTED })
     }
+
+    @Test
+    fun `explain-plan and MultiHopComposer plan emit deterministic dry-run JSON with componentStatus adjacencyProof and PLANNED or missing refusals`() {
+        // 1. Direct MultiHopComposer.plan(from, to) determinism & field verification on 5-hop chain.
+        val reportA = MultiHopComposer.plan("forge@1.16.5", "neoforge@26.1.2", allowExperimental = true)
+        val reportB = MultiHopComposer.plan(f1165, neo2612, allowExperimental = true)
+        assertEquals(reportA, reportB)
+        assertEquals(
+            MultiHopComposer.formatPlanJson(reportA),
+            MultiHopComposer.formatPlanJson(reportB),
+            "MultiHopComposer.plan JSON output must be byte-for-byte deterministic"
+        )
+        assertTrue(reportA.dryRun)
+        assertEquals(5, reportA.hops.size)
+        assertEquals(
+            listOf(
+                MultiHopComposer.COMPONENT_STATUS_EXPERIMENTAL,
+                MultiHopComposer.COMPONENT_STATUS_EXPERIMENTAL,
+                MultiHopComposer.COMPONENT_STATUS_EXPERIMENTAL,
+                MultiHopComposer.COMPONENT_STATUS_STABLE,
+                MultiHopComposer.COMPONENT_STATUS_EXPERIMENTAL
+            ),
+            reportA.hops.map { it.componentStatus }
+        )
+        assertEquals(reportA.hops.map { it.edgeId }, reportA.hops.map { it.routeId })
+        assertEquals(listOf(true, true, true, false, false), reportA.hops.map { it.requiresSdkPair })
+        assertTrue(reportA.hops.all { it.adjacencyProof.valid && it.adjacencyProof.kind == MinecraftVersionLadder.KIND_ADJACENT_VERSION_STEP && it.adjacencyProof.stepDelta == 1 })
+        assertEquals(listOf(3, 4, 5, 6, 7), reportA.hops.map { it.adjacencyProof.fromStepIndex })
+        assertEquals(listOf(4, 5, 6, 7, 8), reportA.hops.map { it.adjacencyProof.toStepIndex })
+
+        // 2. CLI --explain-plan on executable 2-hop chain exits 0 with zero execution (--src untouched, --intermediate-root not created).
+        val src1201 = createSampleMod("mod-explain-exec", "1.20.1", "forge@1.20.1")
+        val srcBefore = snapshot(src1201)
+        val untouchedInter = tempDir.resolve("explain-must-not-exist")
+        val explainOut1 = tempDir.resolve("plans/explain-ok-1.json")
+        val explainOut2 = tempDir.resolve("plans/explain-ok-2.json")
+        for (outPath in listOf(explainOut1, explainOut2)) {
+            MultiHopCommand().parse(
+                listOf(
+                    "--explain-plan",
+                    "--plan-out", outPath.toString(),
+                    "--src", src1201.toString(),
+                    "--intermediate-root", untouchedInter.toString(),
+                    "--from", "forge@1.20.1",
+                    "--to", "neoforge@26.1.2",
+                    "--experimental"
+                )
+            )
+        }
+        assertEquals(explainOut1.readText(), explainOut2.readText(), "--explain-plan JSON must be deterministic")
+        assertEquals(srcBefore, snapshot(src1201), "--explain-plan must never mutate --src")
+        assertFalse(untouchedInter.exists(), "--explain-plan must never create --intermediate-root")
+
+        val decodedExec = MultiHopComposer.prettyJson.decodeFromString(
+            MultiHopPlanReport.serializer(),
+            explainOut1.readText()
+        )
+        assertTrue(decodedExec.executable)
+        assertEquals(
+            listOf(MultiHopComposer.COMPONENT_STATUS_STABLE, MultiHopComposer.COMPONENT_STATUS_EXPERIMENTAL),
+            decodedExec.hops.map { it.componentStatus }
+        )
+        assertEquals(
+            listOf("forge-1.20.1-to-neoforge-1.21.1", "neoforge-1.21.1-to-neoforge-26.1.2"),
+            decodedExec.hops.map { it.routeId }
+        )
+
+        // 3. CLI --explain-plan on missing route (fabric@1.20.1 -> forge@1.7.10) emits explicit NO_REGISTERED_PATH refusal & exits 1.
+        val missingOut = tempDir.resolve("plans/explain-missing.json")
+        val missingExit = assertFailsWith<ProgramResult> {
+            MultiHopCommand().parse(
+                listOf(
+                    "--explain-plan",
+                    "--plan-out", missingOut.toString(),
+                    "--from", "fabric@1.20.1",
+                    "--to", "forge@1.7.10",
+                    "--experimental"
+                )
+            )
+        }
+        assertEquals(1, missingExit.statusCode)
+        val missingReport = MultiHopComposer.prettyJson.decodeFromString(
+            MultiHopPlanReport.serializer(),
+            missingOut.readText()
+        )
+        assertFalse(missingReport.executable)
+        assertTrue(missingReport.hops.isEmpty())
+        assertTrue(missingReport.refusals.any { it.code == MultiHopRefusalCode.NO_REGISTERED_PATH })
+
+        // 4. PLANNED hop emits componentStatus=PLANNED + PLANNED_EDGE_DISABLED refusal with zero execution!
+        val (wave3Routes, profileLookup, packLookup) = wave3TestContext()
+        val plannedEdge = MigrationRoute(
+            id = "neoforge-26.1.2-to-neoforge-26.2-planned",
+            from = "neoforge@26.1.2",
+            to = "neoforge@26.2",
+            rulePacks = listOf("neoforge2612-neoforge262"),
+            validationProfile = "neoforge-26.2",
+            status = RouteStatus.PLANNED
+        )
+        val invoked = mutableListOf<String>()
+        val plannedRunner = MultiHopRunner(
+            registeredRoutes = listOf(
+                assertNotNull(MigrationRoutes.get("neoforge-1.21.1-to-neoforge-26.1.2")),
+                plannedEdge
+            ),
+            profileLookup = profileLookup,
+            rulePackLookup = packLookup,
+            sdkResolver = { _, _ -> null },
+            hopExecutor = { _, ctx, _ ->
+                invoked += ctx.route.id
+                error("dry-run explain-plan must never execute")
+            }
+        )
+        val plannedReport = plannedRunner.buildPlanReport(
+            MultiHopPlanRequest(from = neo1211, to = PlatformCoordinate("neoforge", "26.2"), allowExperimental = true)
+        )
+        assertTrue(invoked.isEmpty(), "Dry-run plan must never invoke hopExecutor")
+        assertFalse(plannedReport.executable)
+        assertEquals(2, plannedReport.hops.size)
+        assertEquals(MultiHopComposer.COMPONENT_STATUS_PLANNED, plannedReport.hops[1].componentStatus)
+        assertEquals(MinecraftVersionLadder.KIND_ADJACENT_VERSION_STEP, plannedReport.hops[1].adjacencyProof.kind)
+        assertTrue(plannedReport.hops[1].adjacencyProof.valid)
+        assertTrue(
+            plannedReport.refusals.any {
+                it.code == MultiHopRefusalCode.PLANNED_EDGE_DISABLED &&
+                    it.edgeId == "neoforge-26.1.2-to-neoforge-26.2-planned"
+            }
+        )
+
+        // 5. Cross-loader adjacency proof verification on wave3 routes (SAME_VERSION_CROSS_LOADER).
+        val xlRunner = wave3Runner(wave3Routes, profileLookup, packLookup)
+        val xlReport = xlRunner.buildPlanReport(
+            MultiHopPlanRequest(from = f1201, to = PlatformCoordinate("fabric", "1.21.1"), allowExperimental = true)
+        )
+        assertTrue(xlReport.executable)
+        assertEquals(MinecraftVersionLadder.KIND_ADJACENT_VERSION_STEP, xlReport.hops[0].adjacencyProof.kind)
+        assertEquals(MinecraftVersionLadder.KIND_SAME_VERSION_CROSS_LOADER, xlReport.hops[1].adjacencyProof.kind)
+        assertEquals(7, xlReport.hops[1].adjacencyProof.fromStepIndex)
+        assertEquals(7, xlReport.hops[1].adjacencyProof.toStepIndex)
+        assertEquals(0, xlReport.hops[1].adjacencyProof.stepDelta)
+        assertTrue(xlReport.hops[1].adjacencyProof.sameVersionCrossLoader)
+        assertTrue(xlReport.hops[1].adjacencyProof.valid)
+
+        // 6. CLI rejects --explain-plan combined with --verify-multihop-receipt.
+        val dummyReceipt = tempDir.resolve("dummy-explain-conflict.json").apply { writeText("{}") }
+        assertFailsWith<UsageError> {
+            MultiHopCommand().parse(listOf("--verify-multihop-receipt", dummyReceipt.toString(), "--explain-plan"))
+        }
+    }
+
+    @Test
+    fun `strict chain-reopen invalidates downstream hops fail-closed when intermediate producerSha256 sdkLockSha256 or inventory changes`() {
+        val src = createSampleMod("mod-reopen-3hop", "1.16.5", "forge@1.16.5")
+        val (producerJar, producerSha) = createProducerJar("producer-reopen-3hop.jar")
+        val lock1 = createSdkLock("sdkr-1165", "forge-1.16.5-to-forge-1.18.2")
+        val lock2 = createSdkLock("sdkr-1182", "forge-1.18.2-to-forge-1.19.2")
+        val lock3 = createSdkLock("sdkr-1192", "forge-1.19.2-to-forge-1.20.1")
+        val lock1Sha = MultiHopComposer.sha256File(lock1)
+        val lock2Sha = MultiHopComposer.sha256File(lock2)
+        val lock3Sha = MultiHopComposer.sha256File(lock3)
+        val lockMap = writeSdkLockMap(
+            "locks-reopen-3hop.json",
+            mapOf(
+                "forge-1.16.5-to-forge-1.18.2" to lock1,
+                "forge-1.18.2-to-forge-1.19.2" to lock2,
+                "forge-1.19.2-to-forge-1.20.1" to lock3
+            )
+        )
+
+        val runner = syntheticTransformingRunner()
+        val plan = runner.planShortest(f1165, f1201, allowExperimental = true)
+        val inter = tempDir.resolve("inter-reopen-3hop")
+        val out = tempDir.resolve("out-reopen-3hop")
+        val outcome = runner.execute(
+            MultiHopExecutionRequest(
+                sourceDir = src,
+                intermediateRoot = inter,
+                plan = plan,
+                finalOutputDir = out,
+                sdkLockMapFile = lockMap,
+                producerJar = producerJar
+            )
+        )
+        val receipt = outcome.receipt
+        val receiptDir = outcome.receiptPath.parent
+
+        // Baseline: every hop binds per-hop producerSha256, sdkLockPath, and chained provenance hashes.
+        assertEquals(3, receipt.hops.size)
+        assertTrue(receipt.hops.all { it.producerSha256 == producerSha && it.sdkLockPath != null && it.hopProvenanceSha256 != null })
+        assertEquals(receipt.sourceInventorySha256, receipt.hops[0].previousHopProvenanceSha256)
+        assertEquals(receipt.hops[0].hopProvenanceSha256, receipt.hops[1].previousHopProvenanceSha256)
+        assertEquals(receipt.hops[1].hopProvenanceSha256, receipt.hops[2].previousHopProvenanceSha256)
+
+        val expectedLocks = mapOf(
+            "forge-1.16.5-to-forge-1.18.2" to lock1Sha,
+            "forge-1.18.2-to-forge-1.19.2" to lock2Sha,
+            "forge-1.19.2-to-forge-1.20.1" to lock3Sha
+        )
+        assertEquals(3, MultiHopComposer.verifyChainReopen(outcome.receiptPath, producerSha, expectedLocks).verifiedHops)
+
+        // Attack 1a: Changing intermediate Hop 2's producerSha256 invalidates the chain fail-closed.
+        val badHop2Prod = receiptDir.resolve("reopen-bad-hop2-producer.json")
+        badHop2Prod.writeText(
+            MultiHopComposer.prettyJson.encodeToString(
+                MultiHopReceipt.serializer(),
+                receipt.copy(
+                    hops = listOf(
+                        receipt.hops[0],
+                        receipt.hops[1].copy(producerSha256 = "1".repeat(64)),
+                        receipt.hops[2]
+                    )
+                )
+            )
+        )
+        assertFailsWith<IllegalArgumentException> {
+            MultiHopComposer.verifyChainReopen(badHop2Prod, producerSha, expectedLocks)
+        }.also { assertTrue(it.message!!.contains("producerSha256 mismatch"), it.message) }
+
+        // Attack 1b: Even if an attacker swaps Hop 1's producerSha256 AND recomputes Hop 1's provenance hash,
+        // Hop 1 fails producer binding AND Hop 2's previousHopProvenanceSha256 is invalidated!
+        val fakeProd = "2".repeat(64)
+        val forgedHop1Prov = MultiHopComposer.computeHopProvenanceSha256(
+            hopIndex = 1,
+            edgeId = receipt.hops[0].edgeId,
+            from = receipt.hops[0].from,
+            to = receipt.hops[0].to,
+            producerSha256 = fakeProd,
+            sdkLockSha256 = receipt.hops[0].sdkLockSha256,
+            rulePackRevisions = receipt.hops[0].rulePackRevisions,
+            inputInventorySha256 = receipt.hops[0].inputInventorySha256,
+            outputInventorySha256 = receipt.hops[0].outputInventorySha256,
+            previousHopProvenanceSha256 = receipt.sourceInventorySha256
+        )
+        assertNotEquals(receipt.hops[0].hopProvenanceSha256, forgedHop1Prov)
+        val forgedHop1File = receiptDir.resolve("reopen-forged-hop1-prov.json")
+        forgedHop1File.writeText(
+            MultiHopComposer.prettyJson.encodeToString(
+                MultiHopReceipt.serializer(),
+                receipt.copy(
+                    hops = listOf(
+                        receipt.hops[0].copy(hopProvenanceSha256 = forgedHop1Prov),
+                        receipt.hops[1],
+                        receipt.hops[2]
+                    )
+                )
+            )
+        )
+        assertFailsWith<IllegalArgumentException> {
+            MultiHopComposer.verifyChainReopen(forgedHop1File, producerSha, expectedLocks)
+        }.also { assertTrue(it.message!!.contains("Provenance hash mismatch"), it.message) }
+
+        // Attack 1c: Stripping per-hop provenance from Hop 2 while Hop 1 has it fails closed.
+        val strippedProvFile = receiptDir.resolve("reopen-stripped-prov.json")
+        strippedProvFile.writeText(
+            MultiHopComposer.prettyJson.encodeToString(
+                MultiHopReceipt.serializer(),
+                receipt.copy(
+                    hops = listOf(
+                        receipt.hops[0],
+                        receipt.hops[1].copy(previousHopProvenanceSha256 = null, hopProvenanceSha256 = null),
+                        receipt.hops[2]
+                    )
+                )
+            )
+        )
+        assertFailsWith<IllegalArgumentException> {
+            MultiHopComposer.verifyChainReopen(strippedProvFile, producerSha, expectedLocks)
+        }.also { assertTrue(it.message!!.contains("Inconsistent provenance chain binding"), it.message) }
+
+        // Attack 2a: Modifying Hop 2's on-disk sdk.json invalidates chain reopen fail-closed!
+        val origLock2Text = lock2.readText()
+        lock2.writeText(origLock2Text + "\n")
+        assertFailsWith<IllegalArgumentException> {
+            MultiHopComposer.verifyChainReopen(outcome.receiptPath, producerSha, expectedLocks)
+        }.also { assertTrue(it.message!!.contains("Tampered or changed SDK lock at hop 2"), it.message) }
+        lock2.writeText(origLock2Text)
+
+        // Attack 2b: Reopening with a changed expected sdkLockSha256 for intermediate Hop 2 fails closed!
+        assertFailsWith<IllegalArgumentException> {
+            MultiHopComposer.verifyChainReopen(
+                outcome.receiptPath,
+                producerSha,
+                expectedLocks + ("forge-1.18.2-to-forge-1.19.2" to "3".repeat(64))
+            )
+        }.also { assertTrue(it.message!!.contains("Chain reopen SDK lock mismatch at hop 2"), it.message) }
+
+        // Attack 2c: Mutating Hop 1's sdkLockSha256 in receipt (with sdkLockPath stripped) STILL fails provenance chain at Hop 1 / Hop 2!
+        val forgedSdkSha = "4".repeat(64)
+        val mutatedSdkFile = receiptDir.resolve("reopen-mutated-sdk-prov.json")
+        val recomputedHop1WithFakeSdk = MultiHopComposer.computeHopProvenanceSha256(
+            hopIndex = 1,
+            edgeId = receipt.hops[0].edgeId,
+            from = receipt.hops[0].from,
+            to = receipt.hops[0].to,
+            producerSha256 = producerSha,
+            sdkLockSha256 = forgedSdkSha,
+            rulePackRevisions = receipt.hops[0].rulePackRevisions,
+            inputInventorySha256 = receipt.hops[0].inputInventorySha256,
+            outputInventorySha256 = receipt.hops[0].outputInventorySha256,
+            previousHopProvenanceSha256 = receipt.sourceInventorySha256
+        )
+        mutatedSdkFile.writeText(
+            MultiHopComposer.prettyJson.encodeToString(
+                MultiHopReceipt.serializer(),
+                receipt.copy(
+                    hops = listOf(
+                        receipt.hops[0].copy(
+                            sdkLockPath = null,
+                            sdkLockSha256 = forgedSdkSha,
+                            hopProvenanceSha256 = recomputedHop1WithFakeSdk
+                        ),
+                        receipt.hops[1],
+                        receipt.hops[2]
+                    )
+                )
+            )
+        )
+        assertFailsWith<IllegalArgumentException> {
+            MultiHopComposer.verifyReceipt(mutatedSdkFile, producerSha)
+        }.also { assertTrue(it.message!!.contains("Broken provenance chain at hop 2"), it.message) }
+
+        // Attack 3a: Mutating a file in Hop 1's intermediate inventory invalidates downstream reopen fail-closed.
+        val hop1File = inter.resolve("hop-01-forge-1.16.5-to-forge-1.18.2/project/src/main/java/com/example/SampleMod.java")
+        val origHop1Java = hop1File.readText()
+        hop1File.writeText(origHop1Java + "// mutated intermediate\n")
+        assertFailsWith<IllegalArgumentException> {
+            MultiHopComposer.verifyChainReopen(outcome.receiptPath, producerSha, expectedLocks)
+        }.also { assertTrue(it.message!!.contains("Tampered intermediate inventory at hop 1"), it.message) }
+
+        // Attack 3b: Even if an attacker updates BOTH hop[0].outputInventorySha256 AND hop[1].inputInventorySha256
+        // AND recomputes hop[0].hopProvenanceSha256 to match the mutated disk tree, downstream hop[1] STILL fails closed!
+        val mutatedHop1DiskSha = MultiHopComposer.hashDirectoryInventory(
+            inter.resolve("hop-01-forge-1.16.5-to-forge-1.18.2/project"),
+            excludeProjectCopyIgnored = false
+        )
+        val forgedHop1InvProv = MultiHopComposer.computeHopProvenanceSha256(
+            hopIndex = 1,
+            edgeId = receipt.hops[0].edgeId,
+            from = receipt.hops[0].from,
+            to = receipt.hops[0].to,
+            producerSha256 = producerSha,
+            sdkLockSha256 = receipt.hops[0].sdkLockSha256,
+            rulePackRevisions = receipt.hops[0].rulePackRevisions,
+            inputInventorySha256 = receipt.hops[0].inputInventorySha256,
+            outputInventorySha256 = mutatedHop1DiskSha,
+            previousHopProvenanceSha256 = receipt.sourceInventorySha256
+        )
+        val forgedInvChainFile = receiptDir.resolve("reopen-forged-inv-chain.json")
+        forgedInvChainFile.writeText(
+            MultiHopComposer.prettyJson.encodeToString(
+                MultiHopReceipt.serializer(),
+                receipt.copy(
+                    hops = listOf(
+                        receipt.hops[0].copy(
+                            outputInventorySha256 = mutatedHop1DiskSha,
+                            hopProvenanceSha256 = forgedHop1InvProv
+                        ),
+                        receipt.hops[1].copy(inputInventorySha256 = mutatedHop1DiskSha),
+                        receipt.hops[2]
+                    )
+                )
+            )
+        )
+        assertFailsWith<IllegalArgumentException> {
+            MultiHopComposer.verifyChainReopen(forgedInvChainFile, producerSha, expectedLocks)
+        }.also { assertTrue(it.message!!.contains("Broken provenance chain at hop 2"), it.message) }
+
+        // Revert disk mutation -> chain reopen succeeds again cleanly!
+        hop1File.writeText(origHop1Java)
+        assertEquals(3, MultiHopComposer.verifyChainReopen(outcome.receiptPath, producerSha, expectedLocks).verifiedHops)
+    }
 }

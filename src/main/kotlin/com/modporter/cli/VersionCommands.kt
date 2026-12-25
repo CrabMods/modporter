@@ -110,9 +110,13 @@ class MultiHopCommand : CliktCommand(
         "--plan-json",
         help = "Emit a dry-run structured modporter.multihop-plan.v1 JSON plan without modifying --src or executing Hop 1"
     ).flag(default = false)
+    private val explainPlan by option(
+        "--explain-plan",
+        help = "Emit a deterministic dry-run JSON plan showing every hop's route ID, component status, SDK lock requirement, ladder adjacency proof, and upfront refusals without executing any hop"
+    ).flag(default = false)
     private val planOut by option(
         "--plan-out",
-        help = "Optional output file to also write the --plan-json document"
+        help = "Optional output file to also write the --plan-json / --explain-plan document"
     ).path()
 
     private val src by option("--src", help = "Source mod project directory (never mutated)")
@@ -159,7 +163,7 @@ class MultiHopCommand : CliktCommand(
         val receiptToVerify = verifyReceipt
         if (receiptToVerify != null) {
             if (listOfNotNull(src, intermediateRoot, out, from, to, edges, sdkLockMap, portCatalog, receipt, producerJar, planOut).isNotEmpty() ||
-                planJson || experimental || offline || addToolCredit || !resolveDeps) {
+                planJson || explainPlan || experimental || offline || addToolCredit || !resolveDeps) {
                 throw UsageError("--verify-multihop-receipt cannot be combined with composition execution or planning options.")
             }
             val verified = migrationUsage { MultiHopComposer.verifyReceipt(receiptToVerify, expectedProducerSha256) }
@@ -171,14 +175,15 @@ class MultiHopCommand : CliktCommand(
         if (expectedProducerSha256 != null) {
             throw UsageError("--expected-producer-sha256 requires --verify-multihop-receipt.")
         }
-        if (planOut != null && !planJson) {
-            throw UsageError("--plan-out requires --plan-json.")
+        val dryRunPlanMode = planJson || explainPlan
+        if (planOut != null && !dryRunPlanMode) {
+            throw UsageError("--plan-out requires --plan-json or --explain-plan.")
         }
 
         val explicitEdgeIds = edges?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
-        if (planJson) {
+        if (dryRunPlanMode) {
             if (explicitEdgeIds == null && to == null) {
-                throw UsageError("Specify --to (shortest adjacent chain) or --edges <id1,id2,...> with --plan-json.")
+                throw UsageError("Specify --to (shortest adjacent chain) or --edges <id1,id2,...> with --plan-json / --explain-plan.")
             }
             val explicitFrom = from?.takeUnless { it == "auto" }?.let { migrationUsage { PlatformCoordinate.parse(it) } }
             val explicitTo = to?.let { migrationUsage { PlatformCoordinate.parse(it) } }
@@ -239,7 +244,7 @@ class MultiHopCommand : CliktCommand(
             return
         }
 
-        val sourcePath = src ?: throw UsageError("--src is required unless using --verify-multihop-receipt or --plan-json.")
+        val sourcePath = src ?: throw UsageError("--src is required unless using --verify-multihop-receipt, --plan-json, or --explain-plan.")
         val hopRoot = intermediateRoot ?: throw UsageError("--intermediate-root is required for multi-hop composition.")
         if (explicitEdgeIds == null && to == null) {
             throw UsageError("Specify --to (shortest adjacent chain) or --edges <id1,id2,...>.")
