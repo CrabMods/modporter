@@ -76,6 +76,7 @@ internal object Forge1182SemanticRewriters {
         "net.minecraft.client.renderer.entity.EntityRendererProvider.Context",
         "net.minecraftforge.registries.GameData",
         "net.minecraft.core.MappedRegistry",
+        "net.minecraft.world.entity.Entity.RemovalReason",
     )
 
     private val BLOCK_FLAG_RENAMES = mapOf(
@@ -782,6 +783,35 @@ internal object Forge1182SemanticRewriters {
                     md.parameters.clear()
                     for (sc in superRemoveCalls) sc.arguments.clear()
                     changes += Change(rel, line, "Backport Entity#remove(RemovalReason) to 1.16.5 Entity#remove()", "remove(RemovalReason)", "remove()", Confidence.HIGH, RULE_ENTITY_REMOVAL)
+                }
+            }
+
+            // Call sites: entity.remove(Entity.RemovalReason.DISCARDED) -> entity.remove(); refuse other RemovalReasons
+            for (mc in cu.findAll(MethodCallExpr::class.java)) {
+                if (mc.nameAsString != "remove" || mc.arguments.size != 1) continue
+                val scope = mc.scope.orElse(null)
+                if (scope is SuperExpr) continue
+                val owner = if (scope != null) {
+                    resolveOwner(scope)
+                } else {
+                    mc.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)?.let { typeFqn(cu, it) }
+                } ?: continue
+                val isEntity = owner == "net.minecraft.world.entity.Entity" ||
+                    sourceIndex.resolveBinaryName(owner)?.let { sourceIndex.isSubtype(it, "net.minecraft.world.entity.Entity") } == true ||
+                    "net.minecraft.world.entity.Entity" in ancestorsOf(owner)
+                if (!isEntity) continue
+                val arg = mc.arguments[0]
+                val argStr = arg.toString().trim()
+                val isRemovalReasonArg = argStr.startsWith("Entity.RemovalReason.") ||
+                    argStr.startsWith("RemovalReason.") ||
+                    resolveOwner(arg) == "net.minecraft.world.entity.Entity\$RemovalReason"
+                if (!isRemovalReasonArg) continue
+                val line = mc.begin.map { it.line }.orElse(1)
+                if (argStr == "Entity.RemovalReason.DISCARDED" || argStr == "RemovalReason.DISCARDED") {
+                    mc.arguments.clear()
+                    changes += Change(rel, line, "Backport Entity#remove(RemovalReason.DISCARDED) to 1.16.5 Entity#remove()", "remove($argStr)", "remove()", Confidence.HIGH, RULE_ENTITY_REMOVAL)
+                } else {
+                    errors += "$rel:$line: [NON_LOSSLESS_FEATURE] Entity#remove($argStr) cannot be losslessly mapped to 1.16.5 Entity#remove() (only RemovalReason.DISCARDED matches remove())"
                 }
             }
         }

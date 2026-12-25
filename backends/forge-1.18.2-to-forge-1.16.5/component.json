@@ -2,7 +2,7 @@
   "module": "backend-forge-1182-to-1165",
   "api": 1,
   "version": "1.0.0",
-  "order": 10,
+  "order": 16,
   "routes": [
     {
       "id": "forge-1.18.2-to-forge-1.16.5",

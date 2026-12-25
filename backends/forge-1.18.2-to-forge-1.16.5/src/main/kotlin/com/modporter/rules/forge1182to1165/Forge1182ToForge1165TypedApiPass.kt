@@ -102,6 +102,10 @@ internal class Forge1182ToForge1165TypedApiPass(
         Forge1182Java8Downleveler.RULE_PATTERN_INSTANCEOF,
         Forge1182Java8Downleveler.RULE_SWITCH_DOWNLEVEL,
         Forge1182Java8Downleveler.RULE_FOREACH_VAR,
+        Forge1182MixinRewriter.RULE_MIXIN_ACCESSOR,
+        Forge1182MixinRewriter.RULE_MIXIN_SHADOW,
+        Forge1182MixinRewriter.RULE_MIXIN_INJECT,
+        Forge1182MixinRewriter.RULE_MIXIN_INVOKER,
     )
 
     companion object {
@@ -467,6 +471,36 @@ internal class Forge1182ToForge1165TypedApiPass(
             errors = errors,
         )
 
+        // 4e. Plan paired-SDK Mixin verification & lossless remaps (@Mixin, @Accessor, @Shadow, @Inject, @Invoker, @At)
+        val mixinEdits = Forge1182MixinRewriter.planMixinRewrites(
+            cu = cu,
+            rel = rel,
+            simpleToOldFqn = simpleToOldFqn,
+            pkg = pkg,
+            sourceClassFqns = hierarchy.sourceClassFqns,
+            sourceIndex = sourceIndex,
+            targetIndex = targetIndex,
+            mappings = mappings,
+            resolveTypeFqn = { cit -> resolveTypeFqn(cit, simpleToOldFqn, pkg, hierarchy.sourceClassFqns, sourceIndex) },
+            isLocallyShadowed = { ne, name -> isLocallyShadowed(ne, name) },
+            errors = errors,
+        )
+
+        // 4f. Plan scoped inner-class ObjectCreationExpr renames (e.g. outerExpr.new WorldListEntry(...) -> outerExpr.new Entry(...))
+        val scopedInnerCtorEdits = mutableListOf<Triple<ObjectCreationExpr, String, String>>()
+        for (oce in cu.findAll(ObjectCreationExpr::class.java)) {
+            val scopeExpr = oce.scope.orElse(null) ?: continue
+            if (oce.type.scope.isPresent) continue
+            val outer1182 = resolveOwnerType(scopeExpr, simpleToOldFqn, pkg, hierarchy, sourceIndex, ::enclosingTypeAncestors) ?: continue
+            val innerSimple = oce.type.nameAsString
+            val nestedFqn = "$outer1182\$$innerSimple"
+            val mappedNested = mappings.mapClassName(nestedFqn, targetIndex, dotInner = false) ?: continue
+            val mappedInnerSimple = mappedNested.substringAfterLast('$')
+            if (mappedInnerSimple != innerSimple) {
+                scopedInnerCtorEdits += Triple(oce, mappedInnerSimple, nestedFqn)
+            }
+        }
+
         // 5. Java 10 `var` local variable & enhanced-for type inference (resolved against intact 1.18.2 AST)
         val forEachVarEdits = Forge1182Java8Downleveler.planForEachVarEdits(cu, rel, mappings, targetIndex, neededImports, errors)
         val varEdits = mutableListOf<Pair<VariableDeclarationExpr, String>>()
@@ -537,6 +571,18 @@ internal class Forge1182ToForge1165TypedApiPass(
                 edit.call.replace(edit.buildReplacement())
                 changes += Change(rel, line, edit.description, edit.before, edit.after, Confidence.HIGH, edit.ruleId)
             }
+        }
+        // Apply paired-SDK Mixin rewrites (@Accessor, @Shadow, @Inject, @Invoker, @At)
+        for (edit in mixinEdits) {
+            edit.applyAction()
+            changes += Change(rel, edit.line, edit.description, edit.before, edit.after, Confidence.HIGH, edit.ruleId)
+        }
+        // Apply scoped inner-class ObjectCreationExpr renames
+        for ((oce, mappedInner, nestedFqn) in scopedInnerCtorEdits) {
+            val line = oce.begin.map { it.line }.orElse(1)
+            val oldInner = oce.type.nameAsString
+            oce.type.setName(mappedInner)
+            changes += Change(rel, line, "Reverse-map scoped inner constructor $nestedFqn -> $mappedInner", oldInner, mappedInner, Confidence.HIGH, RULE_CLASS_RENAME)
         }
         for ((vde, mappedDesc) in forEachVarEdits) {
             val line = vde.begin.map { it.line }.orElse(1)
@@ -669,10 +715,12 @@ internal class Forge1182ToForge1165TypedApiPass(
             val scopeStr = cit.scope.map { it.toString() }.orElse(null)
             val line = cit.begin.map { it.line }.orElse(1)
 
-            // Handle nested type with imported outer scope (e.g., BlockBehaviour.StatePredicate -> AbstractBlock.IPositionPredicate)
-            if (scopeStr != null && '.' !in scopeStr && scopeStr in simpleToOldFqn) {
-                val outerFqn1182 = simpleToOldFqn.getValue(scopeStr)
-                val nestedFqn = "$outerFqn1182\$$simple"
+            // Handle nested type with imported outer scope (arbitrary depth: Outer.Inner or Outer.Mid.Inner)
+            val leadingScope = scopeStr?.substringBefore('.')
+            if (scopeStr != null && leadingScope != null && leadingScope in simpleToOldFqn) {
+                val outerFqn1182 = simpleToOldFqn.getValue(leadingScope)
+                val midSegments = if ('.' in scopeStr) scopeStr.substringAfter('.').replace('.', '$') else null
+                val nestedFqn = if (midSegments != null) "$outerFqn1182\$$midSegments\$$simple" else "$outerFqn1182\$$simple"
                 val nestedUnsupported = mappings.unsupportedFeatureReason(nestedFqn)
                 if (nestedUnsupported != null) {
                     errors += "$rel:$line: [NON_LOSSLESS_FEATURE] unsupported 1.17/1.18 API '$nestedFqn': $nestedUnsupported"
@@ -685,9 +733,10 @@ internal class Forge1182ToForge1165TypedApiPass(
                 }
                 val mappedNested = mappings.mapClassName(nestedFqn, targetIndex, dotInner = false)
                 if (mappedNested != null) {
-                    val mappedOuter = mappings.mapClassName(outerFqn1182, targetIndex, dotInner = false) ?: outerFqn1182
-                    val nestedTargetOuter = if ('$' in mappedNested) mappedNested.substringBeforeLast('$') else null
-                    if (nestedTargetOuter != null && nestedTargetOuter != mappedOuter) {
+                    val parent1182 = if (midSegments != null) "$outerFqn1182\$$midSegments" else outerFqn1182
+                    val mappedParent = mappings.mapClassName(parent1182, targetIndex, dotInner = false) ?: parent1182
+                    val nestedTargetParent = if ('$' in mappedNested) mappedNested.substringBeforeLast('$') else null
+                    if (nestedTargetParent != null && nestedTargetParent != mappedParent) {
                         val dotted = mappedNested.replace('$', '.')
                         cit.setScope(null)
                         cit.setName(dotted)
@@ -778,9 +827,14 @@ internal class Forge1182ToForge1165TypedApiPass(
         val simple = cit.nameAsString
         val scope = cit.scope.map { it.toString() }.orElse(null)
         if (scope != null) {
-            val outer = impMap[scope] ?: scope
-            val combined = "$outer\$$simple"
-            return sourceIndex.resolveBinaryName(combined) ?: sourceIndex.resolveBinaryName("$scope.$simple") ?: "$scope.$simple"
+            val lead = scope.substringBefore('.')
+            val expanded = if (lead in impMap) {
+                val base = impMap.getValue(lead)
+                if ('.' in scope) "$base\$${scope.substringAfter('.').replace('.', '$')}\$$simple" else "$base\$$simple"
+            } else {
+                "$scope\$$simple"
+            }
+            return sourceIndex.resolveBinaryName(expanded) ?: sourceIndex.resolveBinaryName("$scope.$simple") ?: "$scope.$simple"
         }
         impMap[simple]?.let { return sourceIndex.resolveBinaryName(it) ?: it }
         if (pkg.isNotEmpty() && "$pkg.$simple" in sourceClassFqns) return "$pkg.$simple"

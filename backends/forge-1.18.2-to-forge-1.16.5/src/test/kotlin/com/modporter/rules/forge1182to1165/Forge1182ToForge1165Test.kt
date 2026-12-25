@@ -365,6 +365,93 @@ class Forge1182ToForge1165Test {
                     "com.example.mod.CustomHelper",
                     methods = listOf("below" to "()V"),
                 ),
+                "net.minecraft.client.gui.components.Button" to classBytes("net.minecraft.client.gui.components.Button"),
+                "net.minecraft.client.gui.components.EditBox" to classBytes(
+                    "net.minecraft.client.gui.components.EditBox",
+                    methods = listOf("getValue" to "()Ljava/lang/String;"),
+                ),
+                "net.minecraft.world.level.storage.LevelSummary" to classBytes("net.minecraft.world.level.storage.LevelSummary"),
+                "net.minecraft.client.multiplayer.ServerList" to classBytes("net.minecraft.client.multiplayer.ServerList"),
+                "net.minecraft.client.multiplayer.ServerData" to classBytes("net.minecraft.client.multiplayer.ServerData"),
+                "net.minecraft.client.gui.screens.worldselection.SelectWorldScreen" to classBytes(
+                    "net.minecraft.client.gui.screens.worldselection.SelectWorldScreen",
+                    superFqn = "net.minecraft.client.gui.screens.Screen",
+                    fields = listOf(
+                        "deleteButton" to "Lnet/minecraft/client/gui/components/Button;",
+                        "searchBox" to "Lnet/minecraft/client/gui/components/EditBox;",
+                        "list" to "Lnet/minecraft/client/gui/screens/worldselection/WorldSelectionList;",
+                        "onlyIn1182Field" to "I",
+                    ),
+                    methods = listOf(
+                        "onlyIn1182Method" to "()V",
+                    ),
+                ),
+                "net.minecraft.client.gui.screens.worldselection.WorldSelectionList" to classBytes(
+                    "net.minecraft.client.gui.screens.worldselection.WorldSelectionList",
+                ),
+                "net.minecraft.client.gui.screens.worldselection.WorldSelectionList\$WorldListEntry" to classBytes(
+                    "net.minecraft.client.gui.screens.worldselection.WorldSelectionList\$WorldListEntry",
+                    fields = listOf("summary" to "Lnet/minecraft/world/level/storage/LevelSummary;"),
+                ),
+                "net.minecraft.client.gui.screens.multiplayer.JoinMultiplayerScreen" to classBytes(
+                    "net.minecraft.client.gui.screens.multiplayer.JoinMultiplayerScreen",
+                    superFqn = "net.minecraft.client.gui.screens.Screen",
+                    fields = listOf(
+                        "serverSelectionList" to "Lnet/minecraft/client/gui/screens/multiplayer/ServerSelectionList;",
+                        "deleteButton" to "Lnet/minecraft/client/gui/components/Button;",
+                    ),
+                    methods = listOf(
+                        "onSelectedChange" to "()V",
+                        "getServers" to "()Lnet/minecraft/client/multiplayer/ServerList;",
+                    ),
+                ),
+                "net.minecraft.client.gui.screens.multiplayer.ServerSelectionList" to classBytes(
+                    "net.minecraft.client.gui.screens.multiplayer.ServerSelectionList",
+                    fields = listOf(
+                        "screen" to "Lnet/minecraft/client/gui/screens/multiplayer/JoinMultiplayerScreen;",
+                        "onlineServers" to "Ljava/util/List;",
+                    ),
+                    methods = listOf(
+                        "refreshEntries" to "()V",
+                        "updateOnlineServers" to "(Lnet/minecraft/client/multiplayer/ServerList;)V",
+                    ),
+                ),
+                "net.minecraft.client.gui.screens.multiplayer.ServerSelectionList\$OnlineServerEntry" to classBytes(
+                    "net.minecraft.client.gui.screens.multiplayer.ServerSelectionList\$OnlineServerEntry",
+                    fields = listOf("screen" to "Lnet/minecraft/client/gui/screens/multiplayer/JoinMultiplayerScreen;"),
+                    methods = listOf(
+                        "<init>" to "(Lnet/minecraft/client/gui/screens/multiplayer/ServerSelectionList;Lnet/minecraft/client/gui/screens/multiplayer/JoinMultiplayerScreen;Lnet/minecraft/client/multiplayer/ServerData;)V",
+                        "swap" to "(II)V",
+                    ),
+                ),
+                "net.minecraftforge.client.event.ScreenEvent" to classBytes(
+                    "net.minecraftforge.client.event.ScreenEvent",
+                    methods = listOf("getScreen" to "()Lnet/minecraft/client/gui/screens/Screen;"),
+                ),
+                "net.minecraftforge.client.event.ScreenEvent\$InitScreenEvent" to classBytes(
+                    "net.minecraftforge.client.event.ScreenEvent\$InitScreenEvent",
+                    superFqn = "net.minecraftforge.client.event.ScreenEvent",
+                    methods = listOf(
+                        "getListenersList" to "()Ljava/util/List;",
+                        "addListener" to "(Ljava/lang/Object;)V",
+                    ),
+                ),
+                "net.minecraftforge.client.event.ScreenEvent\$InitScreenEvent\$Post" to classBytes(
+                    "net.minecraftforge.client.event.ScreenEvent\$InitScreenEvent\$Post",
+                    superFqn = "net.minecraftforge.client.event.ScreenEvent\$InitScreenEvent",
+                ),
+                "net.minecraftforge.client.event.ScreenEvent\$DrawScreenEvent" to classBytes(
+                    "net.minecraftforge.client.event.ScreenEvent\$DrawScreenEvent",
+                    superFqn = "net.minecraftforge.client.event.ScreenEvent",
+                    methods = listOf(
+                        "getPoseStack" to "()Lcom/mojang/blaze3d/vertex/PoseStack;",
+                        "getPartialTicks" to "()F",
+                    ),
+                ),
+                "net.minecraftforge.client.event.ScreenEvent\$DrawScreenEvent\$Post" to classBytes(
+                    "net.minecraftforge.client.event.ScreenEvent\$DrawScreenEvent\$Post",
+                    superFqn = "net.minecraftforge.client.event.ScreenEvent\$DrawScreenEvent",
+                ),
             ),
         )
         val movedTgt = buildSyntheticJar(
@@ -414,6 +501,87 @@ class Forge1182ToForge1165Test {
                     ),
                 ),
                 "net.minecraft.client.gui.screen.Screen" to classBytes("net.minecraft.client.gui.screen.Screen"),
+                "net.minecraft.client.gui.widget.button.Button" to classBytes("net.minecraft.client.gui.widget.button.Button"),
+                "net.minecraft.client.gui.widget.TextFieldWidget" to classBytes(
+                    "net.minecraft.client.gui.widget.TextFieldWidget",
+                    methods = listOf("getText" to "()Ljava/lang/String;"),
+                ),
+                "net.minecraft.world.storage.WorldSummary" to classBytes("net.minecraft.world.storage.WorldSummary"),
+                "net.minecraft.client.multiplayer.ServerList" to classBytes("net.minecraft.client.multiplayer.ServerList"),
+                "net.minecraft.client.multiplayer.ServerData" to classBytes("net.minecraft.client.multiplayer.ServerData"),
+                "net.minecraft.client.gui.screen.WorldSelectionScreen" to classBytes(
+                    "net.minecraft.client.gui.screen.WorldSelectionScreen",
+                    superFqn = "net.minecraft.client.gui.screen.Screen",
+                    fields = listOf(
+                        "deleteButton" to "Lnet/minecraft/client/gui/widget/button/Button;",
+                        "searchField" to "Lnet/minecraft/client/gui/widget/TextFieldWidget;",
+                        "selectionList" to "Lnet/minecraft/client/gui/screen/WorldSelectionList;",
+                    ),
+                ),
+                "net.minecraft.client.gui.screen.WorldSelectionList" to classBytes("net.minecraft.client.gui.screen.WorldSelectionList"),
+                "net.minecraft.client.gui.screen.WorldSelectionList\$Entry" to classBytes(
+                    "net.minecraft.client.gui.screen.WorldSelectionList\$Entry",
+                    fields = listOf("field_214451_d" to "Lnet/minecraft/world/storage/WorldSummary;"),
+                ),
+                "net.minecraft.client.gui.screen.MultiplayerScreen" to classBytes(
+                    "net.minecraft.client.gui.screen.MultiplayerScreen",
+                    superFqn = "net.minecraft.client.gui.screen.Screen",
+                    fields = listOf(
+                        "serverListSelector" to "Lnet/minecraft/client/gui/screen/ServerSelectionList;",
+                        "btnDeleteServer" to "Lnet/minecraft/client/gui/widget/button/Button;",
+                    ),
+                    methods = listOf(
+                        "func_214295_b" to "()V",
+                        "getServerList" to "()Lnet/minecraft/client/multiplayer/ServerList;",
+                    ),
+                ),
+                "net.minecraft.client.gui.screen.ServerSelectionList" to classBytes(
+                    "net.minecraft.client.gui.screen.ServerSelectionList",
+                    fields = listOf(
+                        "owner" to "Lnet/minecraft/client/gui/screen/MultiplayerScreen;",
+                        "serverListInternet" to "Ljava/util/List;",
+                    ),
+                    methods = listOf(
+                        "setList" to "()V",
+                        "updateOnlineServers" to "(Lnet/minecraft/client/multiplayer/ServerList;)V",
+                    ),
+                ),
+                "net.minecraft.client.gui.screen.ServerSelectionList\$NormalEntry" to classBytes(
+                    "net.minecraft.client.gui.screen.ServerSelectionList\$NormalEntry",
+                    fields = listOf("owner" to "Lnet/minecraft/client/gui/screen/MultiplayerScreen;"),
+                    methods = listOf(
+                        "<init>" to "(Lnet/minecraft/client/gui/screen/ServerSelectionList;Lnet/minecraft/client/gui/screen/MultiplayerScreen;Lnet/minecraft/client/multiplayer/ServerData;)V",
+                        "func_228196_a_" to "(II)V",
+                    ),
+                ),
+                "net.minecraftforge.client.event.GuiScreenEvent" to classBytes(
+                    "net.minecraftforge.client.event.GuiScreenEvent",
+                    methods = listOf("getGui" to "()Lnet/minecraft/client/gui/screen/Screen;"),
+                ),
+                "net.minecraftforge.client.event.GuiScreenEvent\$InitGuiEvent" to classBytes(
+                    "net.minecraftforge.client.event.GuiScreenEvent\$InitGuiEvent",
+                    superFqn = "net.minecraftforge.client.event.GuiScreenEvent",
+                    methods = listOf(
+                        "getWidgetList" to "()Ljava/util/List;",
+                        "addWidget" to "(Ljava/lang/Object;)V",
+                    ),
+                ),
+                "net.minecraftforge.client.event.GuiScreenEvent\$InitGuiEvent\$Post" to classBytes(
+                    "net.minecraftforge.client.event.GuiScreenEvent\$InitGuiEvent\$Post",
+                    superFqn = "net.minecraftforge.client.event.GuiScreenEvent\$InitGuiEvent",
+                ),
+                "net.minecraftforge.client.event.GuiScreenEvent\$DrawScreenEvent" to classBytes(
+                    "net.minecraftforge.client.event.GuiScreenEvent\$DrawScreenEvent",
+                    superFqn = "net.minecraftforge.client.event.GuiScreenEvent",
+                    methods = listOf(
+                        "getMatrixStack" to "()Lcom/mojang/blaze3d/matrix/MatrixStack;",
+                        "getRenderPartialTicks" to "()F",
+                    ),
+                ),
+                "net.minecraftforge.client.event.GuiScreenEvent\$DrawScreenEvent\$Post" to classBytes(
+                    "net.minecraftforge.client.event.GuiScreenEvent\$DrawScreenEvent\$Post",
+                    superFqn = "net.minecraftforge.client.event.GuiScreenEvent\$DrawScreenEvent",
+                ),
                 "net.minecraft.client.gui.screen.inventory.ContainerScreen" to classBytes(
                     "net.minecraft.client.gui.screen.inventory.ContainerScreen",
                     superFqn = "net.minecraft.client.gui.screen.Screen",
@@ -1704,5 +1872,380 @@ class Forge1182ToForge1165Test {
         val refRes = pass.analyze(refuseProj)
         assertTrue(refRes.errors.any { "ModelLayerLocation" in it && "[NON_LOSSLESS_FEATURE]" in it }, refRes.errors.toString())
         assertTrue(refRes.errors.any { "OverlayRegistry" in it && "[NON_LOSSLESS_FEATURE]" in it }, refRes.errors.toString())
+    }
+
+    @Test
+    fun `paired-SDK Mixin Accessor Shadow Inject At and Invoker backport cleanly`() {
+        val pair = makeSdkPair()
+        val project = tempDir.resolve("mod-m7-mixin-ok")
+        val javaDir = project.resolve("src/main/java/com/example/m7mixin")
+        Files.createDirectories(javaDir)
+
+        val wsAcc = javaDir.resolve("WorldSelectionScreenAccessor.java")
+        Files.writeString(
+            wsAcc,
+            """
+            package com.example.m7mixin;
+
+            import net.minecraft.client.gui.components.Button;
+            import net.minecraft.client.gui.components.EditBox;
+            import net.minecraft.client.gui.screens.worldselection.SelectWorldScreen;
+            import net.minecraft.client.gui.screens.worldselection.WorldSelectionList;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.gen.Accessor;
+
+            @Mixin(SelectWorldScreen.class)
+            public interface WorldSelectionScreenAccessor {
+                @Accessor
+                Button getDeleteButton();
+
+                @Accessor
+                EditBox getSearchBox();
+
+                @Accessor
+                WorldSelectionList getList();
+            }
+            """.trimIndent(),
+        )
+
+        val entryAcc = javaDir.resolve("WorldEntryAccessor.java")
+        Files.writeString(
+            entryAcc,
+            """
+            package com.example.m7mixin;
+
+            import net.minecraft.client.gui.screens.worldselection.WorldSelectionList;
+            import net.minecraft.world.level.storage.LevelSummary;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.gen.Accessor;
+
+            @Mixin(WorldSelectionList.WorldListEntry.class)
+            public interface WorldEntryAccessor {
+                @Accessor(value = "summary")
+                LevelSummary getWorldSummary();
+            }
+            """.trimIndent(),
+        )
+
+        val mpMixin = javaDir.resolve("MultiplayerScreenMixin.java")
+        Files.writeString(
+            mpMixin,
+            """
+            package com.example.m7mixin;
+
+            import net.minecraft.client.gui.components.Button;
+            import net.minecraft.client.gui.screens.multiplayer.JoinMultiplayerScreen;
+            import net.minecraft.client.gui.screens.multiplayer.ServerSelectionList;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.Shadow;
+            import org.spongepowered.asm.mixin.injection.At;
+            import org.spongepowered.asm.mixin.injection.Inject;
+            import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+            @Mixin(JoinMultiplayerScreen.class)
+            public class MultiplayerScreenMixin {
+                @Shadow
+                protected ServerSelectionList serverSelectionList;
+                @Shadow
+                private Button deleteButton;
+
+                @Inject(at = @At("TAIL"), method = "onSelectedChange")
+                private void onSelect(CallbackInfo ci) {
+                    Object local = this.serverSelectionList;
+                    Object btn = deleteButton;
+                }
+            }
+            """.trimIndent(),
+        )
+
+        val sslMixin = javaDir.resolve("ServerSelectionListMixin.java")
+        Files.writeString(
+            sslMixin,
+            """
+            package com.example.m7mixin;
+
+            import java.util.List;
+            import net.minecraft.client.gui.screens.multiplayer.JoinMultiplayerScreen;
+            import net.minecraft.client.gui.screens.multiplayer.ServerSelectionList;
+            import net.minecraft.client.multiplayer.ServerList;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.Shadow;
+            import org.spongepowered.asm.mixin.injection.At;
+            import org.spongepowered.asm.mixin.injection.Inject;
+            import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+            @Mixin(ServerSelectionList.class)
+            public abstract class ServerSelectionListMixin {
+                @Shadow
+                private JoinMultiplayerScreen screen;
+                @Shadow
+                private List<ServerSelectionList.OnlineServerEntry> onlineServers;
+                @Shadow
+                abstract void refreshEntries();
+
+                @Inject(
+                    at = @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/screens/multiplayer/ServerSelectionList;refreshEntries()V"),
+                    method = "updateOnlineServers"
+                )
+                private void onUpdate(ServerList list, CallbackInfo ci) {
+                    this.onlineServers.clear();
+                    this.screen.getServers();
+                    this.refreshEntries();
+                }
+            }
+            """.trimIndent(),
+        )
+
+        val entryInv = javaDir.resolve("ServerEntryInvoker.java")
+        Files.writeString(
+            entryInv,
+            """
+            package com.example.m7mixin;
+
+            import net.minecraft.client.gui.screens.multiplayer.JoinMultiplayerScreen;
+            import net.minecraft.client.gui.screens.multiplayer.ServerSelectionList;
+            import net.minecraft.client.multiplayer.ServerData;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.gen.Invoker;
+
+            @Mixin(ServerSelectionList.OnlineServerEntry.class)
+            public interface ServerEntryInvoker {
+                @Invoker("<init>")
+                static ServerSelectionList.OnlineServerEntry createEntry(
+                    ServerSelectionList list, JoinMultiplayerScreen screen, ServerData data
+                ) {
+                    throw new IllegalStateException();
+                }
+            }
+            """.trimIndent(),
+        )
+
+        val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair))
+        val res = pass.apply(project)
+        assertTrue(res.errors.isEmpty(), "Unexpected errors: ${res.errors}")
+
+        val wsOut = Files.readString(wsAcc)
+        assertTrue("@Mixin(WorldSelectionScreen.class)" in wsOut, wsOut)
+        assertTrue("@Accessor(\"searchField\")" in wsOut, wsOut)
+        assertTrue("@Accessor(\"selectionList\")" in wsOut, wsOut)
+        assertTrue("TextFieldWidget getSearchBox();" in wsOut, wsOut)
+        assertFalse("@Accessor(\"deleteButton\")" in wsOut, wsOut)
+
+        val entryOut = Files.readString(entryAcc)
+        assertTrue("@Mixin(WorldSelectionList.Entry.class)" in entryOut, entryOut)
+        assertTrue("value = \"field_214451_d\"" in entryOut, entryOut)
+        assertTrue("WorldSummary getWorldSummary();" in entryOut, entryOut)
+
+        val mpOut = Files.readString(mpMixin)
+        assertTrue("@Mixin(MultiplayerScreen.class)" in mpOut, mpOut)
+        assertTrue("protected ServerSelectionList serverListSelector;" in mpOut, mpOut)
+        assertTrue("private Button btnDeleteServer;" in mpOut, mpOut)
+        assertTrue("method = \"func_214295_b\"" in mpOut, mpOut)
+        assertTrue("this.serverListSelector;" in mpOut, mpOut)
+        assertTrue("Object btn = btnDeleteServer;" in mpOut, mpOut)
+
+        val sslOut = Files.readString(sslMixin)
+        assertTrue("private MultiplayerScreen owner;" in sslOut, sslOut)
+        assertTrue("private List<ServerSelectionList.NormalEntry> serverListInternet;" in sslOut, sslOut)
+        assertTrue("abstract void setList();" in sslOut, sslOut)
+        assertTrue("Lnet/minecraft/client/gui/screen/ServerSelectionList;setList()V" in sslOut, sslOut)
+        assertTrue("this.serverListInternet.clear();" in sslOut, sslOut)
+        assertTrue("this.owner.getServerList();" in sslOut, sslOut)
+        assertTrue("this.setList();" in sslOut, sslOut)
+
+        val invOut = Files.readString(entryInv)
+        assertTrue("@Mixin(ServerSelectionList.NormalEntry.class)" in invOut, invOut)
+        assertTrue("static ServerSelectionList.NormalEntry createEntry" in invOut, invOut)
+    }
+
+    @Test
+    fun `paired-SDK Mixin refuses missing targets and incompatible types fail-closed`() {
+        val pair = makeSdkPair()
+        val project = tempDir.resolve("mod-m7-mixin-refuse")
+        val javaDir = project.resolve("src/main/java/com/example/m7ref")
+        Files.createDirectories(javaDir)
+
+        Files.writeString(
+            javaDir.resolve("BadAccessor.java"),
+            """
+            package com.example.m7ref;
+
+            import net.minecraft.client.gui.screens.worldselection.SelectWorldScreen;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.gen.Accessor;
+
+            @Mixin(SelectWorldScreen.class)
+            public interface BadAccessor {
+                @Accessor("onlyIn1182Field")
+                int getOnlyIn1182Field();
+
+                @Accessor("searchBox")
+                int getWrongTypeSearchBox();
+            }
+            """.trimIndent(),
+        )
+
+        Files.writeString(
+            javaDir.resolve("BadMixin.java"),
+            """
+            package com.example.m7ref;
+
+            import net.minecraft.client.gui.screens.worldselection.SelectWorldScreen;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.Shadow;
+            import org.spongepowered.asm.mixin.injection.At;
+            import org.spongepowered.asm.mixin.injection.Inject;
+            import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+            @Mixin(SelectWorldScreen.class)
+            public class BadMixin {
+                @Shadow
+                private int onlyIn1182Field;
+
+                @Inject(at = @At("HEAD"), method = "onlyIn1182Method")
+                private void onMissing(CallbackInfo ci) {}
+            }
+            """.trimIndent(),
+        )
+
+        Files.writeString(
+            javaDir.resolve("BadInvoker.java"),
+            """
+            package com.example.m7ref;
+
+            import net.minecraft.client.gui.screens.multiplayer.ServerSelectionList;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.gen.Invoker;
+
+            @Mixin(ServerSelectionList.OnlineServerEntry.class)
+            public interface BadInvoker {
+                @Invoker("<init>")
+                static ServerSelectionList.OnlineServerEntry badCtor(int wrongArity) {
+                    throw new IllegalStateException();
+                }
+            }
+            """.trimIndent(),
+        )
+
+        val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair))
+        val res = pass.analyze(project)
+        assertTrue(res.errors.any { "onlyIn1182Field" in it && "[MISSING_TARGET_SDK]" in it }, res.errors.toString())
+        assertTrue(res.errors.any { "getWrongTypeSearchBox" in it && "[NON_LOSSLESS_FEATURE]" in it }, res.errors.toString())
+        assertTrue(res.errors.any { "onlyIn1182Method" in it && "[MISSING_TARGET_SDK]" in it }, res.errors.toString())
+        assertTrue(res.errors.any { "BadInvoker" in it && "[MISSING_TARGET_SDK]" in it }, res.errors.toString())
+    }
+
+    @Test
+    fun `ScreenEvent InitScreenEvent Post DrawScreenEvent and scoped inner constructor backport cleanly`() {
+        val pair = makeSdkPair()
+        val project = tempDir.resolve("mod-m7-screen-events")
+        val javaDir = project.resolve("src/main/java/com/example/m7screen")
+        Files.createDirectories(javaDir)
+        val file = javaDir.resolve("ScreenListener.java")
+        Files.writeString(
+            file,
+            """
+            package com.example.m7screen;
+
+            import net.minecraft.client.gui.screens.Screen;
+            import net.minecraft.client.gui.screens.worldselection.WorldSelectionList;
+            import net.minecraft.world.level.storage.LevelSummary;
+            import net.minecraftforge.client.event.ScreenEvent;
+
+            public class ScreenListener {
+                public void onInit(ScreenEvent.InitScreenEvent.Post evt, WorldSelectionList list, LevelSummary summary) {
+                    Screen s = evt.getScreen();
+                    evt.getListenersList();
+                    WorldSelectionList.WorldListEntry e = list.new WorldListEntry(list, summary);
+                }
+
+                public void onDraw(ScreenEvent.DrawScreenEvent.Post evt) {
+                    Object stack = evt.getPoseStack();
+                    float pt = evt.getPartialTicks();
+                }
+            }
+            """.trimIndent(),
+        )
+        val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair))
+        val res = pass.apply(project)
+        assertTrue(res.errors.isEmpty(), "Unexpected errors: ${res.errors}")
+        val out = Files.readString(file)
+        assertTrue("import net.minecraftforge.client.event.GuiScreenEvent;" in out, out)
+        assertTrue("GuiScreenEvent.InitGuiEvent.Post evt" in out, out)
+        assertTrue("evt.getGui();" in out, out)
+        assertTrue("evt.getWidgetList();" in out, out)
+        assertTrue("WorldSelectionList.Entry e = list.new Entry(list, summary);" in out, out)
+        assertTrue("GuiScreenEvent.DrawScreenEvent.Post evt" in out, out)
+        assertTrue("evt.getMatrixStack();" in out, out)
+        assertTrue("evt.getRenderPartialTicks();" in out, out)
+
+        // Gradle 8 GString mappings + replaceResources explicit dependsOn + gradle/*.gradle helper archiveClassifier
+        val gradlePass = Forge1182ToForge1165GradleBuildPass(Forge1182BackportSdkContext(pair))
+        val darkhaxBuild = gradlePass.rewriteBuildGradle(
+            """
+            minecraft {
+                mappings channel: 'official', version: "${'$'}{minecraft_version}".toString()
+            }
+            def replaceResources = tasks.register("replaceResources", Copy) {
+                it.outputs.upToDateWhen { false }
+                it.into "${'$'}buildDir/resources/main/"
+            }
+            processResources {
+                configure { finalizedBy(replaceResources) }
+            }
+            """.trimIndent(),
+        )
+        assertTrue("mappings channel: 'snapshot', version: '20210309-1.16.5'" in darkhaxBuild, darkhaxBuild)
+        assertFalse("toString()" in darkhaxBuild, darkhaxBuild)
+        assertTrue("tasks.withType(Jar).configureEach { dependsOn('replaceResources') }" in darkhaxBuild, darkhaxBuild)
+        val helperOut = gradlePass.rewriteGradle8ArchiveProps("task sourcesJar(type: Jar) {\n    classifier = 'sources'\n}\n")
+        assertTrue("archiveClassifier = 'sources'" in helperOut, helperOut)
+
+        val fg6Sign = gradlePass.rewriteBuildGradle("import net.minecraftforge.gradle.common.task.SignJar\ninputFile = jar.archivePath\n")
+        assertTrue("net.minecraftforge.gradle.common.tasks.SignJar" in fg6Sign, fg6Sign)
+        assertTrue("jar.archiveFile.get().asFile" in fg6Sign, fg6Sign)
+        val closedBracketToml = gradlePass.rewriteModsToml("modLoader=\"javafml\"\nloaderVersion=\"[40,]\"\n")
+        assertTrue("loaderVersion=\"[36,)\"" in closedBracketToml, closedBracketToml)
+
+        // Entity#remove(Entity.RemovalReason.DISCARDED) -> Entity#remove(); non-DISCARDED refused
+        val remProj = tempDir.resolve("mod-m7-rem-ok")
+        val remDir = remProj.resolve("src/main/java/com/example/m7rem")
+        Files.createDirectories(remDir)
+        val remFile = remDir.resolve("DiscardCaller.java")
+        Files.writeString(
+            remFile,
+            """
+            package com.example.m7rem;
+            import net.minecraft.world.entity.Entity;
+            public class DiscardCaller {
+                public static void clean(Entity e) {
+                    e.remove(Entity.RemovalReason.DISCARDED);
+                }
+            }
+            """.trimIndent(),
+        )
+        val remRes = pass.apply(remProj)
+        assertTrue(remRes.errors.isEmpty(), "Unexpected errors: ${remRes.errors}")
+        val remOut = Files.readString(remFile)
+        assertTrue("e.remove();" in remOut, remOut)
+        assertFalse("RemovalReason" in remOut, remOut)
+
+        val badRemProj = tempDir.resolve("mod-m7-rem-bad")
+        val badRemDir = badRemProj.resolve("src/main/java/com/example/m7rembad")
+        Files.createDirectories(badRemDir)
+        Files.writeString(
+            badRemDir.resolve("BadRemovalCaller.java"),
+            """
+            package com.example.m7rembad;
+            import net.minecraft.world.entity.Entity;
+            public class BadRemovalCaller {
+                public static void bad(Entity e) {
+                    e.remove(Entity.RemovalReason.CHANGED_DIMENSION);
+                }
+            }
+            """.trimIndent(),
+        )
+        val badRemRes = pass.analyze(badRemProj)
+        assertTrue(badRemRes.errors.any { "[NON_LOSSLESS_FEATURE]" in it && "CHANGED_DIMENSION" in it }, badRemRes.errors.toString())
     }
 }

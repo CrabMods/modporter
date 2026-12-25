@@ -102,6 +102,29 @@ internal class Forge1182ToForge1165GradleBuildPass(
         }
 
         for (dir in listOf(project, forgeRoot).distinct()) {
+            val gradleSubdir = dir.resolve("gradle")
+            if (Files.isDirectory(gradleSubdir)) {
+                Files.list(gradleSubdir).use { stream ->
+                    stream.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".gradle") }
+                        .sorted()
+                        .forEach { helperScript ->
+                            val before = Files.readString(helperScript, UTF_8)
+                            val after = rewriteGradle8ArchiveProps(before)
+                            if (after != before) {
+                                changes += Change(
+                                    project.relativize(helperScript),
+                                    1,
+                                    "Update Gradle 8 archive task properties in ${helperScript.fileName}",
+                                    "classifier",
+                                    "archiveClassifier",
+                                    Confidence.HIGH,
+                                    RULE_GRADLE,
+                                )
+                                if (apply) Files.writeString(helperScript, after, UTF_8)
+                            }
+                        }
+                }
+            }
             for (propsName in listOf("gradle.properties", "build.properties")) {
                 val propsFile = dir.resolve(propsName)
                 if (Files.isRegularFile(propsFile)) {
@@ -217,9 +240,9 @@ internal class Forge1182ToForge1165GradleBuildPass(
             text = text.trimEnd() + nl + nl + "java.toolchain.languageVersion = JavaLanguageVersion.of(8)" + nl
         }
 
-        // Mappings official/parchment 1.18.2 -> snapshot 20210309-1.16.5
+        // Mappings official/parchment 1.18.2 -> snapshot 20210309-1.16.5 (preserve GString "${...}" & trailing .toString())
         text = text.replace(
-            Regex("""mappings\s+channel\s*:\s*[^,\r\n]+\s*,\s*version\s*:\s*[^\r\n}]+"""),
+            Regex("""mappings\s+channel\s*:\s*[^,\r\n]+\s*,\s*version\s*:\s*(?:(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\r\n{}"'\s])+(?:[ \t]+(?![}\r\n]))?)+"""),
             "mappings channel: 'snapshot', version: '$TARGET_MCP_SNAPSHOT'",
         )
 
@@ -229,6 +252,29 @@ internal class Forge1182ToForge1165GradleBuildPass(
             "net.minecraftforge:forge:$TARGET_MC_VERSION-$TARGET_FORGE_VERSION",
         )
 
+        text = rewriteGradle8ArchiveProps(text)
+        text = text.replace(Regex("""addGameVersion\s+['"]Java 1[1-9]['"]"""), "addGameVersion 'Java 8'")
+
+        // ForgeGradle 6 SignJar package move (common.task.SignJar -> common.tasks.SignJar) & Gradle 8 archivePath removal
+        text = text.replace("net.minecraftforge.gradle.common.task.SignJar", "net.minecraftforge.gradle.common.tasks.SignJar")
+        text = text.replace(Regex("""\b([A-Za-z_]\w*)\.archivePath\b"""), "\$1.archiveFile.get().asFile")
+
+        // Gradle 8 strict task validation: if a Copy task writes into resources/main via processResources finalizedBy,
+        // declare explicit dependsOn for all Jar tasks so Gradle 8 does not reject implicit output consumption.
+        val resCopyTask = Regex("""tasks\.register\s*\(\s*["']([A-Za-z_]\w*)["']\s*,\s*Copy\s*\)\s*\{[\s\S]{0,600}?resources/main""").find(text)
+        if (resCopyTask != null) {
+            val taskName = resCopyTask.groupValues[1]
+            val hasFinalizer = Regex("""finalizedBy\s*\(\s*["']?${Regex.escape(taskName)}["']?\s*\)""").containsMatchIn(text)
+            val hasExplicitDep = Regex("""dependsOn\s*\(\s*["']?${Regex.escape(taskName)}["']?\s*\)""").containsMatchIn(text)
+            if (hasFinalizer && !hasExplicitDep) {
+                text = text.trimEnd() + nl + nl + "tasks.withType(Jar).configureEach { dependsOn('$taskName') }" + nl
+            }
+        }
+        return text
+    }
+
+    internal fun rewriteGradle8ArchiveProps(source: String): String {
+        var text = source
         // Gradle 8 Jar/AbstractArchiveTask property renames (removed in Gradle 8); match horizontal whitespace only
         text = text.replace(Regex("""(?m)^([ \t]*)classifier(?:[ \t]*=[ \t]*|[ \t]+|[ \t]*\([ \t]*)(['"][^'"]*['"])[ \t]*\)?""")) {
             "${it.groupValues[1]}archiveClassifier = ${it.groupValues[2]}"
@@ -239,7 +285,6 @@ internal class Forge1182ToForge1165GradleBuildPass(
         text = text.replace(Regex("""(?m)^([ \t]*)baseName(?:[ \t]*=[ \t]*|[ \t]+|[ \t]*\([ \t]*)(['"][^'"]*['"])[ \t]*\)?""")) {
             "${it.groupValues[1]}archiveBaseName = ${it.groupValues[2]}"
         }
-        text = text.replace(Regex("""addGameVersion\s+['"]Java 1[1-9]['"]"""), "addGameVersion 'Java 8'")
         return text
     }
 
@@ -309,10 +354,10 @@ internal class Forge1182ToForge1165GradleBuildPass(
     internal fun rewriteModsToml(source: String): String {
         var text = source
         text = text.replace(
-            Regex("""(?m)^(\s*loaderVersion\s*=\s*["'])\[40,[^"']*\)(["'])"""),
+            Regex("""(?m)^(\s*loaderVersion\s*=\s*["'])\[40,[^"']*[\)\]](["'])"""),
         ) { "${it.groupValues[1]}[36,)${it.groupValues[2]}" }
         text = text.replace(
-            Regex("""(?m)^(\s*loaderVersion\s*=\s*["'])\[\d+,[^"']*\)(["'])"""),
+            Regex("""(?m)^(\s*loaderVersion\s*=\s*["'])\[\d+,[^"']*[\)\]](["'])"""),
         ) { "${it.groupValues[1]}[36,)${it.groupValues[2]}" }
         // Update dependency blocks carefully by modId
         val lines = text.lines().toMutableList()

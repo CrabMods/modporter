@@ -491,6 +491,9 @@ internal class Forge1182ToForge1165Mappings private constructor(
             "net.minecraftforge.server.permission.handler.IPermissionHandler" to "net.minecraftforge.server.permission.IPermissionHandler",
             "net.minecraftforge.client.event.ScreenOpenEvent" to "net.minecraftforge.client.event.GuiOpenEvent",
             "net.minecraftforge.client.event.ScreenEvent" to "net.minecraftforge.client.event.GuiScreenEvent",
+            "net.minecraftforge.client.event.ScreenEvent${'$'}InitScreenEvent" to "net.minecraftforge.client.event.GuiScreenEvent${'$'}InitGuiEvent",
+            "net.minecraftforge.client.event.ScreenEvent${'$'}InitScreenEvent${'$'}Pre" to "net.minecraftforge.client.event.GuiScreenEvent${'$'}InitGuiEvent${'$'}Pre",
+            "net.minecraftforge.client.event.ScreenEvent${'$'}InitScreenEvent${'$'}Post" to "net.minecraftforge.client.event.GuiScreenEvent${'$'}InitGuiEvent${'$'}Post",
             "net.minecraftforge.client.event.ContainerScreenEvent" to "net.minecraftforge.client.event.GuiContainerEvent",
             "net.minecraftforge.client.event.RenderLevelLastEvent" to "net.minecraftforge.client.event.RenderWorldLastEvent",
             "net.minecraftforge.client.event.MovementInputUpdateEvent" to "net.minecraftforge.client.event.InputUpdateEvent",
@@ -553,6 +556,12 @@ internal class Forge1182ToForge1165Mappings private constructor(
             Triple("net.minecraftforge.client.event.ScreenOpenEvent", "getScreen", 0) to "getGui",
             Triple("net.minecraftforge.client.event.ScreenOpenEvent", "setScreen", 1) to "setGui",
             Triple("net.minecraftforge.client.event.ScreenEvent", "getScreen", 0) to "getGui",
+            Triple("net.minecraftforge.client.event.ScreenEvent${'$'}DrawScreenEvent", "getPoseStack", 0) to "getMatrixStack",
+            Triple("net.minecraftforge.client.event.ScreenEvent${'$'}DrawScreenEvent", "getPartialTicks", 0) to "getRenderPartialTicks",
+            Triple("net.minecraftforge.client.event.ScreenEvent${'$'}BackgroundDrawnEvent", "getPoseStack", 0) to "getMatrixStack",
+            Triple("net.minecraftforge.client.event.ScreenEvent${'$'}InitScreenEvent", "getListenersList", 0) to "getWidgetList",
+            Triple("net.minecraftforge.client.event.ScreenEvent${'$'}InitScreenEvent", "addListener", 1) to "addWidget",
+            Triple("net.minecraftforge.client.event.ScreenEvent${'$'}InitScreenEvent", "removeListener", 1) to "removeWidget",
             Triple("net.minecraftforge.client.event.ContainerScreenEvent", "getContainerScreen", 0) to "getGuiContainer",
             Triple("net.minecraftforge.client.event.ContainerScreenEvent${'$'}DrawBackground", "getPoseStack", 0) to "getMatrixStack",
             Triple("net.minecraftforge.client.event.ContainerScreenEvent${'$'}DrawForeground", "getPoseStack", 0) to "getMatrixStack",
@@ -638,6 +647,7 @@ internal class Forge1182ToForge1165Mappings private constructor(
             "net.minecraftforge.client.event.EntityRenderersEvent${'$'}RegisterLayerDefinitions" to "1.17+ EntityRenderersEvent.RegisterLayerDefinitions has no equivalent in Forge 1.16.5",
             "net.minecraftforge.client.gui.OverlayRegistry" to "1.18 Forge OverlayRegistry HUD API has no drop-in equivalent in Forge 1.16.5 RenderGameOverlayEvent",
             "net.minecraftforge.client.gui.IIngameOverlay" to "1.18 Forge IIngameOverlay HUD API has no drop-in equivalent in Forge 1.16.5 RenderGameOverlayEvent",
+            "net.minecraft.client.gui.components.CycleButton" to "1.17+ CycleButton widget API does not exist in Minecraft 1.16.5",
         )
 
         /** 1.17/1.18-only vanilla resource/block/item/entity IDs checked in data & asset JSON. */
