@@ -1970,6 +1970,203 @@ class Forge1201Batch2GenericRulesTest {
     }
 
     @Test
+    fun `BuildSystemPass retires apply-plugin ForgeGradle refmap and skips excluded non-Forge mixin configs in mods toml`() {
+        writeJava(
+            "demo/mixin/ForgeMixin.java",
+            """
+            package demo.mixin;
+            import org.spongepowered.asm.mixin.Mixin;
+            @Mixin(Object.class)
+            public class ForgeMixin {}
+            """
+        )
+        writeJava(
+            "demo/fabric/FabricEntry.java",
+            """
+            package demo.fabric;
+            import net.fabricmc.api.ClientModInitializer;
+            public class FabricEntry implements ClientModInitializer {
+                public void onInitializeClient() {}
+            }
+            """
+        )
+        writeJava(
+            "demo/fabric/mixin/FabricMixin.java",
+            """
+            package demo.fabric.mixin;
+            import org.spongepowered.asm.mixin.Mixin;
+            @Mixin(Object.class)
+            public class FabricMixin {}
+            """
+        )
+        val forgeMixin = directory.resolve("src/main/resources/demo.mixins.json")
+        forgeMixin.parent.createDirectories()
+        forgeMixin.writeText(
+            """
+            {
+              "required": true,
+              "package": "demo.mixin",
+              "mixins": ["ForgeMixin"],
+              "refmap": "demo.mixins.refmap.json"
+            }
+            """.trimIndent()
+        )
+        val fabricMixin = directory.resolve("src/main/resources/demo-fabric.mixins.json")
+        fabricMixin.writeText(
+            """
+            {
+              "required": true,
+              "package": "demo.fabric.mixin",
+              "client": ["FabricMixin"],
+              "refmap": "demo-fabric.refmap.json"
+            }
+            """.trimIndent()
+        )
+        val customRefmapMixin = directory.resolve("src/main/resources/demo-custom.mixins.json")
+        customRefmapMixin.writeText(
+            """
+            {
+              "required": true,
+              "package": "demo.mixin",
+              "mixins": ["ForgeMixin"],
+              "refmap": "handwritten-custom.refmap.json"
+            }
+            """.trimIndent()
+        )
+        val modsToml = directory.resolve("src/main/resources/META-INF/neoforge.mods.toml")
+        modsToml.parent.createDirectories()
+        modsToml.writeText(
+            """
+            modLoader="javafml"
+            loaderVersion="[1,)"
+            license="MIT"
+            [[mods]]
+            modId="demo"
+            version="1.0.0"
+            displayName="Demo"
+            """.trimIndent()
+        )
+        directory.resolve("build.gradle").writeText(
+            """
+            buildscript {
+                dependencies {
+                    classpath group: 'net.minecraftforge.gradle', name: 'ForgeGradle', version: '[6.0,6.2)'
+                    classpath 'org.spongepowered:mixingradle:0.7.+'
+                }
+            }
+            apply plugin: 'net.minecraftforge.gradle'
+            apply plugin: 'org.spongepowered.mixin'
+            sourceSets {
+                main {
+                    java {
+                        exclude 'demo/fabric'
+                    }
+                }
+            }
+            mixin {
+                add sourceSets.main, 'demo.mixins.refmap.json'
+                config 'demo.mixins.json'
+            }
+            dependencies {
+                minecraft 'net.minecraftforge:forge:1.20.1-47.2.0'
+            }
+            """.trimIndent()
+        )
+
+        val result = BuildSystemPass(offlineMode = true).apply(directory)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString("\n"))
+        val updatedToml = modsToml.readText()
+        assertTrue(updatedToml.contains("demo.mixins.json"), updatedToml)
+        assertTrue(updatedToml.contains("demo-custom.mixins.json"), updatedToml)
+        assertFalse(updatedToml.contains("demo-fabric.mixins.json"), "Excluded Fabric mixin config must not be registered in neoforge.mods.toml:\n$updatedToml")
+        assertFalse(forgeMixin.readText().contains("refmap"), "Retired MixinGradle refmap should be stripped:\n${forgeMixin.readText()}")
+        assertTrue(customRefmapMixin.readText().contains("handwritten-custom.refmap.json"), "Unrelated refmap must be preserved:\n${customRefmapMixin.readText()}")
+        assertTrue(fabricMixin.readText().contains("demo-fabric.refmap.json"), "Excluded Fabric mixin config must stay untouched:\n${fabricMixin.readText()}")
+    }
+
+    @Test
+    fun `DeferredHolder stream toList variance inserts explicit Stream type witness for invariant targets and leaves wildcards and lambdas untouched`() {
+        val lootFile = writeJava(
+            "example/LootGen.java",
+            """
+            package example;
+            import java.util.List;
+            import java.util.function.Supplier;
+            import java.util.stream.Collectors;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.world.item.Item;
+            import net.neoforged.neoforge.registries.DeferredHolder;
+            import net.neoforged.neoforge.registries.DeferredRegister;
+            public class LootGen {
+                private static DeferredRegister<Block> BLOCKS;
+                private static DeferredRegister<Item> ITEMS;
+
+                protected Iterable<Block> getKnownBlocks() {
+                    return BLOCKS.getEntries().stream().map(DeferredHolder::get).toList();
+                }
+
+                protected List<Item> getCollectedItems() {
+                    return ITEMS.getEntries().stream().map(Supplier::get).collect(Collectors.toList());
+                }
+
+                protected void localVar() {
+                    List<Block> blocks = BLOCKS.getEntries().stream().map(DeferredHolder::get).toList();
+                }
+
+                protected Iterable<? extends Block> wildcardReturn() {
+                    return BLOCKS.getEntries().stream().map(DeferredHolder::get).toList();
+                }
+
+                protected Iterable<Block> alreadyWitnessed() {
+                    return BLOCKS.getEntries().stream().<Block>map(DeferredHolder::get).toList();
+                }
+
+                protected List<Block> nestedLambda() {
+                    Supplier<List<? extends Block>> sup = () -> {
+                        return BLOCKS.getEntries().stream().map(DeferredHolder::get).toList();
+                    };
+                    return List.of();
+                }
+            }
+            """
+        )
+        val res = StructuralRefactorPass().apply(directory)
+        assertTrue(res.errors.isEmpty(), res.errors.joinToString("\n"))
+        val text = lootFile.readText()
+        assertTrue(text.contains("BLOCKS.getEntries().stream().<Block>map(DeferredHolder::value).toList();"), text)
+        assertTrue(text.contains("ITEMS.getEntries().stream().<Item>map(Supplier::get).collect(Collectors.toList());"), text)
+        assertTrue(text.contains("List<Block> blocks = BLOCKS.getEntries().stream().<Block>map(DeferredHolder::value).toList();"), text)
+        assertTrue(text.contains("wildcardReturn() {\n        return BLOCKS.getEntries().stream().map(DeferredHolder::value).toList();"), text)
+        assertTrue(text.contains("sup = () -> {\n            return BLOCKS.getEntries().stream().map(DeferredHolder::value).toList();"), text)
+        assertFalse(text.contains("<Block><Block>"), text)
+    }
+
+    @Test
+    fun `BuildSystemPass hybrid buildscript plus plugins block strips duplicate ForgeGradle plugin id`() {
+        directory.resolve("build.gradle").writeText(
+            """
+            buildscript {
+                repositories { mavenCentral() }
+                dependencies { classpath 'net.minecraftforge.gradle:ForgeGradle:6.+' }
+            }
+            plugins {
+                id 'net.minecraftforge.gradle' version '5.+'
+                id 'eclipse'
+            }
+            apply plugin: 'net.minecraftforge.gradle'
+            dependencies {
+                minecraft 'net.minecraftforge:forge:1.20.1-47.2.0'
+            }
+            """.trimIndent()
+        )
+        val res = BuildSystemPass(offlineMode = true).apply(directory)
+        assertTrue(res.errors.isEmpty(), res.errors.joinToString("\n"))
+        val updated = directory.resolve("build.gradle").readText()
+        assertFalse(updated.contains("net.minecraftforge.gradle"), "ForgeGradle plugin id must be stripped from hybrid plugins block:\n$updated")
+        assertTrue(updated.contains("net.neoforged.moddev"), updated)
+    }
+
+    @Test
     fun `ConfigScreenFactory helper rule refuses explicitly when legacy Minecraft parameter is used in lambda body`() {
         writeJava(
             "example/BadClientHelper.java",

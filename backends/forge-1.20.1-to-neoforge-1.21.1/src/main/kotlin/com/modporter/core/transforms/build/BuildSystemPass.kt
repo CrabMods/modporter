@@ -4971,7 +4971,7 @@ sourceSets.named('test') {
         val build = script.readText()
         val legacyModDev = Regex("""(?m)^\s*id\s*\(?\s*["']net\.neoforged\.moddev\.legacyforge["']""").containsMatchIn(build)
         if (!legacyModDev) {
-            if (!Regex("""(?m)^\s*id\s*\(?\s*["']net\.(?:minecraftforge|neoforged)\.gradle["']""").containsMatchIn(build)) return emptySet()
+            if (!Regex("""(?m)^\s*(?:id\s*\(?|apply\s+plugin\s*:)\s*["']net\.(?:minecraftforge|neoforged)\.gradle["']""").containsMatchIn(build)) return emptySet()
             if (!Regex("""(?m)^\s*(?:id\s*\(?|apply\s+plugin\s*:)\s*["']org\.spongepowered\.mixin["']""").containsMatchIn(build)) return emptySet()
         }
         val props = project.resolve("gradle.properties")
@@ -5019,9 +5019,12 @@ sourceSets.named('test') {
             configsByPath[ownedPath] = change.after
         }
 
-        val configNames = configsByPath.entries.asSequence()
-            .filter { (_, source) -> isStructuredMixinConfig(source) }
-            .map { (path, _) -> ownedResourcesDir.relativize(path).joinToString("/") }
+        val excludedNonForgePrefixes = activeNonForgeJavaExcludes(projectDir)
+        val activeConfigsByPath = configsByPath.filterValues { source ->
+            isStructuredMixinConfig(source) && !isExcludedNonForgeMixinConfig(source, excludedNonForgePrefixes)
+        }
+        val configNames = activeConfigsByPath.keys.asSequence()
+            .map { path -> ownedResourcesDir.relativize(path).joinToString("/") }
             .distinct()
             .sorted()
             .toList()
@@ -5031,8 +5034,7 @@ sourceSets.named('test') {
         if (legacyMaps.isNotEmpty() && (dryRun || projectDir.resolve("build.gradle").readText().let {
                 "net.neoforged.moddev" in it && "org.spongepowered.mixin'" !in it && "org.spongepowered.mixin\"" !in it
             })) {
-            for ((file, source) in configsByPath) {
-                if (!isStructuredMixinConfig(source)) continue
+            for ((file, source) in activeConfigsByPath) {
                 val config = Json.parseToJsonElement(source).jsonObject
                 val reference = config["refmap"]?.jsonPrimitive?.content ?: continue
                 if (reference !in legacyMaps || plannedChanges.any { it.file.fileName.toString() == reference }) continue
@@ -5049,6 +5051,40 @@ sourceSets.named('test') {
             description = "Register existing mixin config in NeoForge mods metadata",
             ruleId = "build-register-existing-mixin-config"
         )
+    }
+
+    private fun activeNonForgeJavaExcludes(projectDir: Path): List<String> {
+        val excludePattern = Regex("""(?m)^[ \t]*exclude[ \t]*(?:\([ \t]*)?['"]([^'"]+)['"][ \t]*\)?""")
+        val prefixes = mutableListOf<String>()
+        for (buildFileName in listOf("build.gradle", "build.gradle.kts")) {
+            val buildFile = projectDir.resolve(buildFileName)
+            if (!buildFile.exists()) continue
+            val text = runCatching { buildFile.readText() }.getOrDefault("")
+            for (match in excludePattern.findAll(text)) {
+                val raw = match.groupValues[1]
+                if (!isNonForgeLoaderExclude(projectDir, raw)) continue
+                val prefix = raw.replace('\\', '/').trimStart('/').substringBefore('*').trimEnd('/')
+                if (prefix.isNotBlank() && !prefix.endsWith(".json")) {
+                    prefixes += prefix
+                }
+            }
+        }
+        return prefixes.distinct()
+    }
+
+    private fun isExcludedNonForgeMixinConfig(
+        source: String,
+        excludedPrefixes: List<String>
+    ): Boolean {
+        if (excludedPrefixes.isEmpty()) return false
+        val pkg = runCatching {
+            Json.parseToJsonElement(source).jsonObject["package"]?.jsonPrimitive?.content
+        }.getOrNull()?.trim().orEmpty()
+        if (pkg.isBlank()) return false
+        val pkgPath = pkg.replace('.', '/').trim('/')
+        return excludedPrefixes.any { prefix ->
+            pkgPath == prefix || pkgPath.startsWith("$prefix/")
+        }
     }
 
     private fun ownedPlannedResourcePath(
@@ -7888,7 +7924,20 @@ java.toolchain.languageVersion = JavaLanguageVersion.of(${targetProfile.javaRele
         val openBrace = input.indexOf('{', existingPlugins.range.first)
         val closeBrace = if (openBrace >= 0) findMatchingBrace(input, openBrace) else -1
         if (closeBrace < 0) return input
-        val block = input.substring(openBrace + 1, closeBrace)
+        var block = input.substring(openBrace + 1, closeBrace)
+        val legacyPluginLinePatterns = listOf(
+            Regex("""(?m)^[ \t]*id\s*(?:\(\s*)?['"]net\.minecraftforge\.gradle['"]\s*(?:\))?(?:\s+version\s+['"][^'"]+['"])?[ \t]*(?:\r?\n)?"""),
+            Regex("""(?m)^[ \t]*id\s*(?:\(\s*)?['"]org\.parchmentmc\.librarian\.forgegradle['"]\s*(?:\))?(?:\s+version\s+['"][^'"]+['"])?[ \t]*(?:\r?\n)?"""),
+            Regex("""(?m)^[ \t]*id\s*(?:\(\s*)?['"]org\.spongepowered\.mixin['"]\s*(?:\))?(?:\s+version\s+['"][^'"]+['"])?[ \t]*(?:\r?\n)?"""),
+            Regex("""(?m)^[ \t]*id\s*(?:\(\s*)?['"]net\.neoforged\.gradle['"]\s*(?:\))?(?:\s+version\s+['"][^'"]+['"])?[ \t]*(?:\r?\n)?""")
+        )
+        var removedLegacyPlugin = false
+        for (pattern in legacyPluginLinePatterns) {
+            if (pattern.containsMatchIn(block)) {
+                block = pattern.replace(block, "")
+                removedLegacyPlugin = true
+            }
+        }
         val additions = required.filterNot { requirement ->
             if (requirement.id == "java-library") {
                 gradlePluginsBlockHasPlugin(block, "java") || gradlePluginsBlockHasPlugin(block, "java-library")
@@ -7896,9 +7945,13 @@ java.toolchain.languageVersion = JavaLanguageVersion.of(${targetProfile.javaRele
                 gradlePluginsBlockHasPlugin(block, requirement.id)
             }
         }
-        if (additions.isEmpty()) return input
+        if (additions.isEmpty() && !removedLegacyPlugin) return input
 
-        val linePrefix = "\n" + additions.joinToString("\n") { "    ${gradlePluginDeclaration(it, isKts)}" } + "\n"
+        val linePrefix = if (additions.isNotEmpty()) {
+            "\n" + additions.joinToString("\n") { "    ${gradlePluginDeclaration(it, isKts)}" } + "\n"
+        } else {
+            ""
+        }
         changes.add(Change(
             file = file,
             line = input.lineNumberAt(existingPlugins.range.first),
@@ -7908,7 +7961,7 @@ java.toolchain.languageVersion = JavaLanguageVersion.of(${targetProfile.javaRele
             confidence = Confidence.HIGH,
             ruleId = "build-merge-plugins-block"
         ))
-        return input.substring(0, closeBrace) + linePrefix + input.substring(closeBrace)
+        return input.substring(0, openBrace + 1) + block + linePrefix + input.substring(closeBrace)
     }
 
     private data class GradlePluginRequirement(val id: String, val version: String? = null)

@@ -83,6 +83,7 @@ internal object LegacyBatch3GenericRules {
     const val RULE_SCREEN_RENDER_DIRT_BG = "forge-1.20.1-to-neoforge-1.21.1.structural.screen-render-dirt-background"
     const val RULE_CONFIG_SCREEN_HELPER = "forge-1.20.1-to-neoforge-1.21.1.structural.config-screen-factory-helper"
     const val RULE_MOD_CONFIG_UNLOADING_GUARD = "forge-1.20.1-to-neoforge-1.21.1.structural.mod-config-event-guard-unloading"
+    const val RULE_DEFERRED_HOLDER_STREAM_TO_LIST_VARIANCE = "forge-1.20.1-to-neoforge-1.21.1.structural.deferred-holder-stream-to-list-variance"
 
     data class Result(
         val changes: List<Change> = emptyList(),
@@ -133,6 +134,7 @@ internal object LegacyBatch3GenericRules {
             current = applyScreenRenderDirtBackground(parser, index, file, current, fileChanges)
             current = applyConfigScreenFactoryHelper(pass, parser, file, current, fileChanges, errors)
             current = applyModConfigEventUnloadingGuard(parser, file, current, fileChanges)
+            current = applyDeferredHolderStreamToListVariance(parser, file, current, fileChanges)
 
             if (current != original && fileChanges.isNotEmpty()) {
                 check(parser.parse(current).isSuccessful) { "LegacyBatch3GenericRules emitted invalid Java: $file" }
@@ -1460,6 +1462,105 @@ internal object LegacyBatch3GenericRules {
             after = "Early return when event instanceof ModConfigEvent.Unloading",
             confidence = Confidence.HIGH,
             ruleId = RULE_MOD_CONFIG_UNLOADING_GUARD
+        )
+        return applyEdits(source, edits)
+    }
+
+    // 19. Insert explicit element type witness on `.getEntries().stream().map(DeferredHolder::get)`
+    //     when collected into an invariant `Iterable<T>` / `Collection<T>` / `List<T>` / `Set<T>`.
+    //     In NeoForge 1.21.1, `DeferredRegister<T>.getEntries()` yields `DeferredHolder<T, ? extends T>`,
+    //     so `.map(DeferredHolder::get).toList()` infers `List<CAP#1>` instead of `List<T>`.
+    private fun applyDeferredHolderStreamToListVariance(
+        parser: JavaParser,
+        file: Path,
+        source: String,
+        changes: MutableList<Change>
+    ): String {
+        if (!source.contains(".getEntries()") ||
+            (!source.contains("DeferredHolder::get") &&
+                !source.contains("DeferredHolder::value") &&
+                !source.contains("Holder::value") &&
+                !source.contains("RegistryObject::get") &&
+                !source.contains("Supplier::get"))
+        ) return source
+        val unit = parser.parse(source).result.orElse(null) ?: return source
+        val lineStarts = computeLineStartOffsets(source)
+        val edits = mutableListOf<Pair<IntRange, String>>()
+        val seenOffsets = mutableSetOf<Int>()
+        var firstLine = Int.MAX_VALUE
+
+        fun extractInvariantElementType(type: Type): String? {
+            val cit = type as? ClassOrInterfaceType ?: return null
+            val rawName = cit.nameAsString.substringAfterLast('.')
+            if (rawName !in setOf("Iterable", "Collection", "List", "Set")) return null
+            val args = cit.typeArguments.orElse(null) ?: return null
+            if (args.size != 1) return null
+            val elem = args[0]
+            if (elem.isWildcardType) return null
+            return elem.toString().trim()
+        }
+
+        fun findUnwitnessedMapCall(expr: Expression): MethodCallExpr? {
+            val terminal = expr as? MethodCallExpr ?: return null
+            val isCollectTerminal = (terminal.nameAsString == "toList" && terminal.arguments.isEmpty()) ||
+                (terminal.nameAsString == "collect" && terminal.arguments.size == 1 &&
+                    terminal.arguments[0].toString().let { it.contains("toList") || it.contains("toSet") || it.contains("toCollection") })
+            if (!isCollectTerminal) return null
+            val mapCall = terminal.scope.orElse(null) as? MethodCallExpr ?: return null
+            if (mapCall.nameAsString != "map") return null
+            if (mapCall.typeArguments.isPresent && mapCall.typeArguments.get().isNotEmpty()) return null
+            if (mapCall.arguments.size != 1) return null
+            val arg = mapCall.arguments[0] as? MethodReferenceExpr ?: return null
+            val refScope = arg.scope.toString().substringAfterLast('.')
+            val isHolderGetter = (arg.identifier == "get" && refScope in setOf("DeferredHolder", "RegistryObject", "Supplier")) ||
+                (arg.identifier == "value" && refScope in setOf("DeferredHolder", "Holder"))
+            if (!isHolderGetter) return null
+            val streamCall = mapCall.scope.orElse(null) as? MethodCallExpr ?: return null
+            if (streamCall.nameAsString != "stream") return null
+            val entriesCall = streamCall.scope.orElse(null) as? MethodCallExpr ?: return null
+            if (entriesCall.nameAsString != "getEntries") return null
+            return mapCall
+        }
+
+        fun recordMapWitness(mapCall: MethodCallExpr, elemType: String) {
+            val nameRange = mapCall.name.range.orElse(null) ?: return
+            val nameStart = lineColToOffset(lineStarts, nameRange.begin.line, nameRange.begin.column) ?: return
+            if (!seenOffsets.add(nameStart)) return
+            edits += (nameStart until nameStart) to "<$elemType>"
+            val line = nameRange.begin.line
+            if (line < firstLine) firstLine = line
+        }
+
+        for (method in unit.findAll(MethodDeclaration::class.java)) {
+            val elemType = extractInvariantElementType(method.type) ?: continue
+            val body = method.body.orElse(null) ?: continue
+            for (ret in body.findAll(ReturnStmt::class.java)) {
+                val enclosingCallable = ret.findAncestor(CallableDeclaration::class.java).orElse(null)
+                if (enclosingCallable !== method) continue
+                val enclosingLambda = ret.findAncestor(LambdaExpr::class.java).orElse(null)
+                if (enclosingLambda != null && enclosingLambda.findAncestor(CallableDeclaration::class.java).orElse(null) === method) continue
+                val retExpr = ret.expression.orElse(null) ?: continue
+                val mapCall = findUnwitnessedMapCall(retExpr) ?: continue
+                recordMapWitness(mapCall, elemType)
+            }
+        }
+
+        for (decl in unit.findAll(VariableDeclarator::class.java)) {
+            val elemType = extractInvariantElementType(decl.type) ?: continue
+            val init = decl.initializer.orElse(null) ?: continue
+            val mapCall = findUnwitnessedMapCall(init) ?: continue
+            recordMapWitness(mapCall, elemType)
+        }
+
+        if (edits.isEmpty()) return source
+        changes += Change(
+            file = file,
+            line = firstLine,
+            description = "Add explicit Stream.<T>map type witness for DeferredHolder::get collection into invariant type",
+            before = ".getEntries().stream().map(DeferredHolder::get)",
+            after = ".getEntries().stream().<T>map(DeferredHolder::get)",
+            confidence = Confidence.HIGH,
+            ruleId = RULE_DEFERRED_HOLDER_STREAM_TO_LIST_VARIANCE
         )
         return applyEdits(source, edits)
     }
