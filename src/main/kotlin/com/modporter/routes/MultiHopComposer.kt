@@ -1,0 +1,1492 @@
+package com.modporter.routes
+
+import com.modporter.AppInfo
+import com.modporter.core.pipeline.Confidence
+import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.PipelineResult
+import com.modporter.core.pipeline.ProjectCopy
+import com.modporter.dependencies.PortCandidateCatalog
+import com.modporter.platforms.PlatformCoordinate
+import com.modporter.platforms.PlatformProfile
+import com.modporter.platforms.PlatformProfiles
+import com.modporter.registry.PipelineOptions
+import com.modporter.registry.SdkPair
+import com.modporter.report.ReportGenerator
+import com.modporter.rules.RulePackDescriptor
+import com.modporter.rules.RulePacks
+import java.io.OutputStream
+import java.nio.file.FileVisitResult
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.attribute.BasicFileAttributes
+import java.security.DigestInputStream
+import java.security.MessageDigest
+import java.util.HexFormat
+import java.util.TreeMap
+import kotlin.io.path.createDirectories
+import kotlin.io.path.name
+import kotlin.io.path.writeText
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
+
+/**
+ * Authoritative Minecraft release step ladder (matches scripts/rules.py MINECRAFT_STEPS).
+ * Multi-hop composition may only chain registered adjacent single-hop edges (`|step(from) - step(to)| == 1`).
+ */
+object MinecraftVersionLadder {
+    val STEPS: List<Set<String>> = listOf(
+        setOf("1.7.10"),
+        setOf("1.8.9"),
+        setOf("1.12.2"),
+        setOf("1.16.5"),
+        setOf("1.18.1", "1.18.2"),
+        setOf("1.19.2"),
+        setOf("1.20.1"),
+        setOf("1.21.1"),
+        setOf("26.1.2")
+    )
+
+    private val stepByVersion: Map<String, Int> = buildMap {
+        STEPS.forEachIndexed { index, versions ->
+            for (version in versions) {
+                put(version, index)
+            }
+        }
+    }
+
+    fun stepIndex(minecraftVersion: String): Int? = stepByVersion[minecraftVersion]
+
+    fun isAdjacent(from: PlatformCoordinate, to: PlatformCoordinate): Boolean {
+        val start = stepIndex(from.minecraft) ?: return false
+        val end = stepIndex(to.minecraft) ?: return false
+        return kotlin.math.abs(start - end) == 1
+    }
+}
+
+/** Validated, cycle-free sequence of registered adjacent single-hop migration edges. */
+data class MultiHopPlan(
+    val source: PlatformCoordinate,
+    val target: PlatformCoordinate,
+    val steps: List<MigrationRoute>,
+    val allowExperimental: Boolean = false
+) {
+    init {
+        require(source != target) { "Source and target are identical: $source" }
+        require(steps.size >= 2) {
+            if (steps.size == 1) {
+                "Multi-hop composition requires at least 2 hops; use standard single-hop 'modporter port' for ${steps.single().id}"
+            } else {
+                "Multi-hop plan must contain at least 2 registered adjacent single-hop edges"
+            }
+        }
+        val visited = linkedSetOf(source)
+        val seenEdges = linkedSetOf<String>()
+        var current = source
+        for (edge in steps) {
+            require(edge.source == current) {
+                "Discontiguous multi-hop edge '${edge.id}': expected source $current, got ${edge.source}"
+            }
+            require(MinecraftVersionLadder.isAdjacent(edge.source, edge.target)) {
+                "Edge '${edge.id}' skips Minecraft versions (${edge.source} -> ${edge.target}); " +
+                    "multi-hop composition requires registered adjacent single-hop edges"
+            }
+            require(edge.status != RouteStatus.PLANNED) {
+                "Disabled/planned edge '${edge.id}' cannot execute in a multi-hop composition"
+            }
+            require(edge.status == RouteStatus.AVAILABLE || allowExperimental) {
+                "Experimental edge '${edge.id}' (${edge.source} -> ${edge.target}) requires --experimental"
+            }
+            require(edge.rulePacks.isNotEmpty()) {
+                "Edge '${edge.id}' declares no rule packs"
+            }
+            require(seenEdges.add(edge.id)) {
+                "Cycle or repeated edge detected in multi-hop plan: '${edge.id}'"
+            }
+            require(visited.add(edge.target)) {
+                "Cycle detected in multi-hop plan at coordinate ${edge.target}"
+            }
+            current = edge.target
+        }
+        require(current == target) {
+            "Multi-hop plan ends at $current, expected target $target"
+        }
+    }
+}
+
+/** Explicit opt-in request for intermediate-artifact multi-hop composition. */
+data class MultiHopExecutionRequest(
+    val sourceDir: Path,
+    val intermediateRoot: Path,
+    val plan: MultiHopPlan,
+    val finalOutputDir: Path? = null,
+    val receiptPath: Path? = null,
+    val sdkLockMapFile: Path? = null,
+    val producerJar: Path? = null,
+    val sourceEvidence: List<String> = emptyList(),
+    val offline: Boolean = false,
+    val resolveDeps: Boolean = true,
+    val addToolCredit: Boolean = false,
+    val portCandidates: PortCandidateCatalog = PortCandidateCatalog.EMPTY
+)
+
+data class MultiHopExecutionResult(
+    val receipt: MultiHopReceipt,
+    val receiptPath: Path,
+    val finalProjectDir: Path
+)
+
+class MultiHopExecutionException(
+    message: String,
+    val receipt: MultiHopReceipt,
+    val receiptPath: Path,
+    cause: Throwable? = null
+) : IllegalStateException(message, cause)
+
+data class MultiHopVerificationResult(
+    val receipt: MultiHopReceipt,
+    val receiptPath: Path,
+    val verifiedHops: Int
+)
+
+@Serializable
+data class MultiHopReceipt(
+    val schema: String = MultiHopComposer.RECEIPT_SCHEMA,
+    val status: String,
+    val from: String,
+    val to: String,
+    val allowExperimental: Boolean,
+    val plannedEdges: List<String>,
+    val sourceDir: String,
+    val sourceInventorySha256: String,
+    val intermediateRoot: String,
+    val finalOutputDir: String? = null,
+    val finalOutputInventorySha256: String? = null,
+    val producerVersion: String,
+    val producerSha256: String,
+    val producerJarPath: String? = null,
+    val failedAtHopIndex: Int? = null,
+    val failureReason: String? = null,
+    val hops: List<MultiHopRecord>
+)
+
+@Serializable
+data class MultiHopRecord(
+    val hopIndex: Int,
+    val edgeId: String,
+    val from: String,
+    val to: String,
+    val routeStatus: String,
+    val validationProfile: String,
+    val rulePackRevisions: Map<String, Int>,
+    val sdkLockSha256: String? = null,
+    val inputDir: String,
+    val outputDir: String,
+    val inputInventorySha256: String,
+    val outputInventorySha256: String,
+    val reportPath: String,
+    val reportSha256: String,
+    val ruleReportPath: String,
+    val ruleReportSha256: String,
+    val errorCount: Int,
+    val refusalCount: Int,
+    val skippedCount: Int,
+    val changeCount: Int,
+    val status: String
+)
+
+@Serializable
+enum class MultiHopRefusalCode {
+    IDENTICAL_ENDPOINTS,
+    SINGLE_HOP_ONLY,
+    NO_REGISTERED_PATH,
+    UNREGISTERED_EDGE,
+    DISCONTIGUOUS_CHAIN,
+    VERSION_SKIP_REJECTED,
+    CYCLE_DETECTED,
+    PLANNED_EDGE_DISABLED,
+    EXPERIMENTAL_FLAG_REQUIRED,
+    MISSING_SDK_LOCK_MAP,
+    MISSING_SDK_LOCK_ENTRY,
+    INVALID_SDK_LOCK,
+    UNEXPECTED_SDK_LOCK,
+    SOURCE_INSPECTION_CONFLICT
+}
+
+@Serializable
+data class MultiHopPlanRefusal(
+    val code: MultiHopRefusalCode,
+    val message: String,
+    val edgeId: String? = null
+)
+
+@Serializable
+data class MultiHopPlanHop(
+    val hopIndex: Int,
+    val edgeId: String,
+    val from: String,
+    val to: String,
+    val routeStatus: String,
+    val validationProfile: String,
+    val rulePackRevisions: Map<String, Int>,
+    val requiresSdkPair: Boolean,
+    val sdkLockKey: String? = null,
+    val sdkLockStatus: String,
+    val fromLoader: String,
+    val toLoader: String,
+    val crossLoader: Boolean,
+    val fromMappingMode: String,
+    val toMappingMode: String,
+    val mappingChanged: Boolean,
+    val fromJavaRelease: Int,
+    val toJavaRelease: Int,
+    val javaChanged: Boolean
+)
+
+@Serializable
+data class MultiHopTransitionSummary(
+    val hopIndex: Int,
+    val edgeId: String,
+    val from: String,
+    val to: String,
+    val changed: Boolean
+)
+
+@Serializable
+data class MultiHopPlanReport(
+    val schema: String = MultiHopComposer.PLAN_SCHEMA,
+    val dryRun: Boolean = true,
+    val executable: Boolean,
+    val requestedFrom: String? = null,
+    val requestedTo: String? = null,
+    val requestedEdges: List<String>? = null,
+    val resolvedFrom: String? = null,
+    val resolvedTo: String? = null,
+    val allowExperimental: Boolean,
+    val sourceDir: String? = null,
+    val sourceEvidence: List<String> = emptyList(),
+    val hops: List<MultiHopPlanHop>,
+    val requiredSdkLockKeys: List<String>,
+    val loaderTransitions: List<MultiHopTransitionSummary>,
+    val mappingTransitions: List<MultiHopTransitionSummary>,
+    val javaTransitions: List<MultiHopTransitionSummary>,
+    val refusals: List<MultiHopPlanRefusal>
+)
+
+data class MultiHopPlanRequest(
+    val from: PlatformCoordinate? = null,
+    val to: PlatformCoordinate? = null,
+    val explicitEdgeIds: List<String>? = null,
+    val allowExperimental: Boolean = false,
+    val sourceDir: Path? = null,
+    val sourceEvidence: List<String> = emptyList(),
+    val sourceInspectionError: String? = null,
+    val sdkLockMapFile: Path? = null
+)
+
+/** Loads and validates a `--sdk-lock-map <locks.json>` mapping `<route-id> -> <sdk-lock.json>`. */
+object SdkLockMap {
+    private val json = Json { ignoreUnknownKeys = false }
+
+    fun load(mapFile: Path, validRouteIds: Set<String>): Map<String, Path> {
+        require(Files.exists(mapFile, LinkOption.NOFOLLOW_LINKS) &&
+            !Files.isSymbolicLink(mapFile) &&
+            Files.isRegularFile(mapFile)) {
+            "SDK lock map must be an existing regular file: $mapFile"
+        }
+        val realMap = mapFile.toRealPath()
+        val baseDir = realMap.parent
+        val parsed = try {
+            json.decodeFromString<Map<String, String>>(Files.readString(realMap))
+        } catch (error: Exception) {
+            throw IllegalArgumentException("Invalid SDK lock map JSON ($mapFile): ${error.message}", error)
+        }
+        val resolved = linkedMapOf<String, Path>()
+        for ((routeId, rawPath) in parsed) {
+            require(routeId.isNotBlank()) { "SDK lock map contains a blank route ID" }
+            require(routeId in validRouteIds) { "SDK lock map references unregistered route '$routeId'" }
+            require(rawPath.isNotBlank()) { "SDK lock map path for route '$routeId' is blank" }
+            val parsedPath = Path.of(rawPath)
+            val candidate = (if (parsedPath.isAbsolute) parsedPath else baseDir.resolve(parsedPath)).normalize()
+            require(Files.exists(candidate, LinkOption.NOFOLLOW_LINKS) &&
+                !Files.isSymbolicLink(candidate) &&
+                Files.isRegularFile(candidate)) {
+                "SDK lock file for route '$routeId' does not exist or is not a regular file: $candidate"
+            }
+            resolved[routeId] = candidate.toRealPath()
+        }
+        return resolved
+    }
+}
+
+/**
+ * Explicit, opt-in multi-hop intermediate-artifact composition executor and receipt verifier.
+ * Single-hop execution in [MigrationEngine] remains completely unchanged.
+ */
+object MultiHopComposer {
+    const val RECEIPT_SCHEMA = "modporter.multihop-receipt.v1"
+    const val PLAN_SCHEMA = "modporter.multihop-plan.v1"
+    const val STATUS_COMPLETED = "COMPLETED"
+    const val STATUS_FAILED = "FAILED"
+    const val HOP_STATUS_PASSED = "PASSED"
+    const val HOP_STATUS_FAILED = "FAILED"
+    const val SDK_STATUS_NOT_REQUIRED = "NOT_REQUIRED"
+    const val SDK_STATUS_VERIFIED = "VERIFIED"
+    const val SDK_STATUS_MISSING = "MISSING"
+    const val SDK_STATUS_INVALID = "INVALID"
+    const val SDK_STATUS_UNEXPECTED = "UNEXPECTED"
+
+    private val SHA256_REGEX = Regex("[a-f0-9]{64}")
+    private val ZERO_SHA256 = "0".repeat(64)
+    private val PROJECT_COPY_GENERATED_DIRS = setOf(
+        ".git", ".gradle", "build", "out", "run", "run-client", "run-server", "runs"
+    )
+    private val compactJson = Json { prettyPrint = false; encodeDefaults = true }
+    internal val prettyJson = Json { prettyPrint = true; encodeDefaults = true }
+
+    private val defaultRunner: MultiHopRunner
+        get() = MultiHopRunner(
+            registeredRoutes = MigrationRoutes.all,
+            profileLookup = PlatformProfiles::get,
+            rulePackLookup = RulePacks::descriptor,
+            sdkResolver = SdkPair::resolve,
+            hopContextFactory = { edge, evidence, allowExperimental ->
+                MigrationEngine.context(MigrationPlan(edge.source, edge.target, listOf(edge)), evidence, allowExperimental)
+            },
+            hopExecutor = { projectDir, context, options ->
+                MigrationEngine.run(projectDir, context, options, dryRun = false, confidence = Confidence.LOW)
+            }
+        )
+
+    fun planShortest(
+        source: PlatformCoordinate,
+        target: PlatformCoordinate,
+        allowExperimental: Boolean = false
+    ): MultiHopPlan = defaultRunner.planShortest(source, target, allowExperimental)
+
+    fun planExplicit(
+        edgeIds: List<String>,
+        source: PlatformCoordinate? = null,
+        target: PlatformCoordinate? = null,
+        allowExperimental: Boolean = false
+    ): MultiHopPlan = defaultRunner.planExplicit(edgeIds, source, target, allowExperimental)
+
+    fun planJson(request: MultiHopPlanRequest): MultiHopPlanReport =
+        defaultRunner.buildPlanReport(request)
+
+    fun formatPlanJson(report: MultiHopPlanReport): String =
+        prettyJson.encodeToString(MultiHopPlanReport.serializer(), report)
+
+    fun execute(request: MultiHopExecutionRequest): MultiHopExecutionResult =
+        defaultRunner.execute(request)
+
+    fun verifyReceipt(
+        receiptPath: Path,
+        expectedProducerSha256: String? = null
+    ): MultiHopVerificationResult = defaultRunner.verifyReceipt(receiptPath, expectedProducerSha256)
+
+    fun sha256File(file: Path): String {
+        require(Files.exists(file, LinkOption.NOFOLLOW_LINKS) &&
+            !Files.isSymbolicLink(file) &&
+            Files.isRegularFile(file)) {
+            "Expected an existing non-symlink regular file for SHA-256: $file"
+        }
+        val digest = MessageDigest.getInstance("SHA-256")
+        DigestInputStream(Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS), digest).use { stream ->
+            stream.transferTo(OutputStream.nullOutputStream())
+        }
+        return HexFormat.of().formatHex(digest.digest())
+    }
+
+    fun sha256Bytes(bytes: ByteArray): String =
+        HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+
+    /**
+     * Deterministic SHA-256 inventory of a project directory.
+     * Uses compact UTF-8 JSON with codepoint-sorted POSIX relative paths (`{"rel":"sha256",...}`),
+     * matching `scripts/verify_multihop_receipt.py` and `scripts/strict_artifacts.py`.
+     */
+    fun hashDirectoryInventory(root: Path, excludeProjectCopyIgnored: Boolean = false): String {
+        require(Files.exists(root, LinkOption.NOFOLLOW_LINKS) &&
+            !Files.isSymbolicLink(root) &&
+            Files.isDirectory(root)) {
+            "Expected an existing non-symlink directory for inventory hash: $root"
+        }
+        val canonicalRoot = root.toRealPath()
+        val entries = TreeMap<String, String>(CODEPOINT_COMPARATOR)
+        Files.walkFileTree(canonicalRoot, object : SimpleFileVisitor<Path>() {
+            override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                require(!attrs.isSymbolicLink && dir.toRealPath() == dir) {
+                    "Symbolic link or junction directory refused in inventory: $dir"
+                }
+                if (excludeProjectCopyIgnored && dir != canonicalRoot) {
+                    val parent = dir.parent
+                    val parentBuild = parent == canonicalRoot ||
+                        (parent != null && (
+                            Files.isRegularFile(parent.resolve("build.gradle"), LinkOption.NOFOLLOW_LINKS) ||
+                                Files.isRegularFile(parent.resolve("build.gradle.kts"), LinkOption.NOFOLLOW_LINKS)
+                            ))
+                    if (parentBuild && dir.fileName.toString() in PROJECT_COPY_GENERATED_DIRS) {
+                        return FileVisitResult.SKIP_SUBTREE
+                    }
+                    if (dir == canonicalRoot.resolve(".modporter/tmp")) {
+                        return FileVisitResult.SKIP_SUBTREE
+                    }
+                }
+                return FileVisitResult.CONTINUE
+            }
+
+            override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                require(!attrs.isSymbolicLink && file.toRealPath() == file) {
+                    "Symbolic link file refused in inventory: $file"
+                }
+                if (excludeProjectCopyIgnored && file.parent == canonicalRoot && file.fileName.toString() == ".git") {
+                    return FileVisitResult.CONTINUE
+                }
+                require(attrs.isRegularFile) { "Non-regular file refused in inventory: $file" }
+                val rel = canonicalRoot.relativize(file).toString().replace('\\', '/')
+                require(rel.none { it.code < 0x20 }) { "Control character in path refused: $rel" }
+                entries[rel] = sha256File(file)
+                return FileVisitResult.CONTINUE
+            }
+        })
+        require(entries.isNotEmpty()) { "Directory inventory is empty: $root" }
+        val canonicalJson = compactJson.encodeToString(
+            MapSerializer(String.serializer(), String.serializer()),
+            entries
+        )
+        return sha256Bytes(canonicalJson.toByteArray(Charsets.UTF_8))
+    }
+
+    internal fun requireValidSha256(value: String?, label: String): String {
+        require(value != null && SHA256_REGEX.matches(value) && value != ZERO_SHA256) {
+            "Invalid or zero SHA-256 for $label: $value"
+        }
+        return value
+    }
+
+    private val CODEPOINT_COMPARATOR = Comparator<String> { a, b ->
+        var ia = 0
+        var ib = 0
+        while (ia < a.length && ib < b.length) {
+            val ca = a.codePointAt(ia)
+            val cb = b.codePointAt(ib)
+            if (ca != cb) return@Comparator ca.compareTo(cb)
+            ia += Character.charCount(ca)
+            ib += Character.charCount(cb)
+        }
+        a.length.compareTo(b.length)
+    }
+}
+
+/**
+ * Configurable multi-hop runner backing [MultiHopComposer].
+ * Production callers use [MultiHopComposer], which wires live registries and [MigrationEngine].
+ */
+internal class MultiHopRunner(
+    private val registeredRoutes: List<MigrationRoute>,
+    private val profileLookup: (PlatformCoordinate) -> PlatformProfile,
+    private val rulePackLookup: (String) -> RulePackDescriptor,
+    private val sdkResolver: (Path?, MigrationContext) -> SdkPair?,
+    private val hopContextFactory: (MigrationRoute, List<String>, Boolean) -> MigrationContext = { edge, evidence, allowExp ->
+        MigrationContext(edge, profileLookup(edge.source), profileLookup(edge.target), evidence, allowExp)
+    },
+    private val hopExecutor: (Path, MigrationContext, PipelineOptions) -> PipelineResult,
+    private val reportWriter: (PipelineResult, Path, Path) -> Unit = { result, reportPath, ruleReportPath ->
+        val generator = ReportGenerator()
+        generator.generate(result, reportPath)
+        generator.generateRuleReport(result, ruleReportPath)
+    }
+) {
+    private val routesById: Map<String, MigrationRoute> = registeredRoutes.associateBy { it.id }
+
+    fun planShortest(
+        source: PlatformCoordinate,
+        target: PlatformCoordinate,
+        allowExperimental: Boolean = false
+    ): MultiHopPlan {
+        require(source != target) { "Source and target are identical: $source" }
+        fun bfs(predicate: (MigrationRoute) -> Boolean): List<MigrationRoute>? {
+            val queue = ArrayDeque<Pair<PlatformCoordinate, List<MigrationRoute>>>()
+            val seen = mutableSetOf(source)
+            queue.add(source to emptyList())
+            while (queue.isNotEmpty()) {
+                val (at, path) = queue.removeFirst()
+                for (edge in registeredRoutes.filter { it.source == at && predicate(it) }) {
+                    val next = path + edge
+                    if (edge.target == target) return next
+                    if (seen.add(edge.target)) queue.add(edge.target to next)
+                }
+            }
+            return null
+        }
+
+        val availableOnly = bfs {
+            it.status == RouteStatus.AVAILABLE &&
+                it.rulePacks.isNotEmpty() &&
+                MinecraftVersionLadder.isAdjacent(it.source, it.target)
+        }
+        val executable = availableOnly ?: if (allowExperimental) {
+            bfs {
+                (it.status == RouteStatus.AVAILABLE || it.status == RouteStatus.EXPERIMENTAL) &&
+                    it.rulePacks.isNotEmpty() &&
+                    MinecraftVersionLadder.isAdjacent(it.source, it.target)
+            }
+        } else null
+
+        if (executable != null) {
+            return MultiHopPlan(source, target, executable, allowExperimental)
+        }
+
+        if (!allowExperimental) {
+            val experimentalPath = bfs {
+                (it.status == RouteStatus.AVAILABLE || it.status == RouteStatus.EXPERIMENTAL) &&
+                    it.rulePacks.isNotEmpty() &&
+                    MinecraftVersionLadder.isAdjacent(it.source, it.target)
+            }
+            if (experimentalPath != null) {
+                val experimentalIds = experimentalPath.filter { it.status == RouteStatus.EXPERIMENTAL }.map { it.id }
+                throw IllegalArgumentException(
+                    "Multi-hop route $source -> $target requires --experimental for edge(s): ${experimentalIds.joinToString()}"
+                )
+            }
+        }
+
+        val plannedPath = bfs { MinecraftVersionLadder.isAdjacent(it.source, it.target) }
+        if (plannedPath != null) {
+            val plannedIds = plannedPath.filter { it.status == RouteStatus.PLANNED || it.rulePacks.isEmpty() }.map { it.id }
+            throw IllegalArgumentException(
+                "Multi-hop route $source -> $target includes disabled/planned edge(s) that cannot execute: ${plannedIds.joinToString()}"
+            )
+        }
+
+        val skippingPath = bfs { true }
+        if (skippingPath != null) {
+            val bad = skippingPath.filterNot { MinecraftVersionLadder.isAdjacent(it.source, it.target) }
+                .joinToString { "${it.id} (${it.source} -> ${it.target})" }
+            throw IllegalArgumentException(
+                "No valid adjacent multi-hop path for $source -> $target; rejected version-skipping edge(s): $bad"
+            )
+        }
+
+        throw IllegalArgumentException("No registered multi-hop migration path: $source -> $target")
+    }
+
+    fun planExplicit(
+        edgeIds: List<String>,
+        source: PlatformCoordinate? = null,
+        target: PlatformCoordinate? = null,
+        allowExperimental: Boolean = false
+    ): MultiHopPlan {
+        require(edgeIds.size >= 2) {
+            if (edgeIds.size == 1) {
+                "Multi-hop composition requires at least 2 edges; use standard single-hop 'modporter port' for ${edgeIds.single()}"
+            } else {
+                "Multi-hop explicit edge list must contain at least 2 registered edges"
+            }
+        }
+        val edges = edgeIds.map { rawId ->
+            val id = rawId.trim()
+            routesById[id] ?: throw IllegalArgumentException("Unregistered migration edge: '$id'")
+        }
+        val resolvedSource = source ?: edges.first().source
+        val resolvedTarget = target ?: edges.last().target
+        require(edges.first().source == resolvedSource) {
+            "First edge '${edges.first().id}' starts at ${edges.first().source}, expected $resolvedSource"
+        }
+        require(edges.last().target == resolvedTarget) {
+            "Last edge '${edges.last().id}' ends at ${edges.last().target}, expected $resolvedTarget"
+        }
+        return MultiHopPlan(resolvedSource, resolvedTarget, edges, allowExperimental)
+    }
+
+    fun buildPlanReport(request: MultiHopPlanRequest): MultiHopPlanReport {
+        val refusals = mutableListOf<MultiHopPlanRefusal>()
+        if (request.sourceInspectionError != null) {
+            refusals += MultiHopPlanRefusal(
+                code = MultiHopRefusalCode.SOURCE_INSPECTION_CONFLICT,
+                message = request.sourceInspectionError
+            )
+        }
+
+        val candidateEdges = mutableListOf<MigrationRoute>()
+        var resolvedFrom: PlatformCoordinate? = request.from
+        var resolvedTo: PlatformCoordinate? = request.to
+
+        if (request.explicitEdgeIds != null) {
+            val cleaned = request.explicitEdgeIds.map { it.trim() }.filter { it.isNotEmpty() }
+            if (cleaned.isEmpty()) {
+                refusals += MultiHopPlanRefusal(
+                    code = MultiHopRefusalCode.NO_REGISTERED_PATH,
+                    message = "Multi-hop explicit edge list must contain at least 2 registered edges"
+                )
+            }
+            for (edgeId in cleaned) {
+                val edge = routesById[edgeId]
+                if (edge == null) {
+                    refusals += MultiHopPlanRefusal(
+                        code = MultiHopRefusalCode.UNREGISTERED_EDGE,
+                        message = "Unregistered migration edge: '$edgeId'",
+                        edgeId = edgeId
+                    )
+                } else {
+                    candidateEdges += edge
+                }
+            }
+            if (cleaned.size == 1 && candidateEdges.size == 1) {
+                refusals += MultiHopPlanRefusal(
+                    code = MultiHopRefusalCode.SINGLE_HOP_ONLY,
+                    message = "Multi-hop composition requires at least 2 edges; use standard single-hop 'modporter port' for ${candidateEdges.single().id}",
+                    edgeId = candidateEdges.single().id
+                )
+            }
+            if (resolvedFrom == null) resolvedFrom = candidateEdges.firstOrNull()?.source
+            if (resolvedTo == null) resolvedTo = candidateEdges.lastOrNull()?.target
+            if (resolvedFrom != null && resolvedTo != null && resolvedFrom == resolvedTo) {
+                refusals += MultiHopPlanRefusal(
+                    code = MultiHopRefusalCode.IDENTICAL_ENDPOINTS,
+                    message = "Source and target are identical: $resolvedFrom"
+                )
+            }
+            if (candidateEdges.isNotEmpty()) {
+                if (resolvedFrom != null && candidateEdges.first().source != resolvedFrom) {
+                    refusals += MultiHopPlanRefusal(
+                        code = MultiHopRefusalCode.DISCONTIGUOUS_CHAIN,
+                        message = "First edge '${candidateEdges.first().id}' starts at ${candidateEdges.first().source}, expected $resolvedFrom",
+                        edgeId = candidateEdges.first().id
+                    )
+                }
+                val visited = linkedSetOf(candidateEdges.first().source)
+                val seenEdges = linkedSetOf<String>()
+                for ((idx, edge) in candidateEdges.withIndex()) {
+                    if (idx > 0 && edge.source != candidateEdges[idx - 1].target) {
+                        refusals += MultiHopPlanRefusal(
+                            code = MultiHopRefusalCode.DISCONTIGUOUS_CHAIN,
+                            message = "Discontiguous multi-hop edge '${edge.id}': expected source ${candidateEdges[idx - 1].target}, got ${edge.source}",
+                            edgeId = edge.id
+                        )
+                    }
+                    if (!MinecraftVersionLadder.isAdjacent(edge.source, edge.target)) {
+                        refusals += MultiHopPlanRefusal(
+                            code = MultiHopRefusalCode.VERSION_SKIP_REJECTED,
+                            message = "Edge '${edge.id}' skips Minecraft versions (${edge.source} -> ${edge.target})",
+                            edgeId = edge.id
+                        )
+                    }
+                    if (edge.status == RouteStatus.PLANNED || edge.rulePacks.isEmpty()) {
+                        refusals += MultiHopPlanRefusal(
+                            code = MultiHopRefusalCode.PLANNED_EDGE_DISABLED,
+                            message = "Disabled/planned edge '${edge.id}' cannot execute in a multi-hop composition",
+                            edgeId = edge.id
+                        )
+                    } else if (edge.status == RouteStatus.EXPERIMENTAL && !request.allowExperimental) {
+                        refusals += MultiHopPlanRefusal(
+                            code = MultiHopRefusalCode.EXPERIMENTAL_FLAG_REQUIRED,
+                            message = "Experimental edge '${edge.id}' (${edge.source} -> ${edge.target}) requires --experimental",
+                            edgeId = edge.id
+                        )
+                    }
+                    val repeatedEdge = !seenEdges.add(edge.id)
+                    val repeatedCoord = !visited.add(edge.target)
+                    if (repeatedEdge || repeatedCoord) {
+                        refusals += MultiHopPlanRefusal(
+                            code = MultiHopRefusalCode.CYCLE_DETECTED,
+                            message = "Cycle detected at edge '${edge.id}' (${edge.source} -> ${edge.target})",
+                            edgeId = edge.id
+                        )
+                    }
+                }
+                if (resolvedTo != null && candidateEdges.last().target != resolvedTo) {
+                    refusals += MultiHopPlanRefusal(
+                        code = MultiHopRefusalCode.DISCONTIGUOUS_CHAIN,
+                        message = "Last edge '${candidateEdges.last().id}' ends at ${candidateEdges.last().target}, expected $resolvedTo",
+                        edgeId = candidateEdges.last().id
+                    )
+                }
+            }
+        } else {
+            val fromCoord = resolvedFrom
+            val toCoord = resolvedTo
+            if (fromCoord == null || toCoord == null) {
+                if (request.sourceInspectionError == null) {
+                    refusals += MultiHopPlanRefusal(
+                        code = MultiHopRefusalCode.SOURCE_INSPECTION_CONFLICT,
+                        message = "Cannot resolve both source and target coordinates for multi-hop plan; supply --from/--src and --to"
+                    )
+                }
+            } else if (fromCoord == toCoord) {
+                refusals += MultiHopPlanRefusal(
+                    code = MultiHopRefusalCode.IDENTICAL_ENDPOINTS,
+                    message = "Source and target are identical: $fromCoord"
+                )
+            } else {
+                fun bfs(predicate: (MigrationRoute) -> Boolean): List<MigrationRoute>? {
+                    val queue = ArrayDeque<Pair<PlatformCoordinate, List<MigrationRoute>>>()
+                    val seen = mutableSetOf(fromCoord)
+                    queue.add(fromCoord to emptyList())
+                    while (queue.isNotEmpty()) {
+                        val (at, path) = queue.removeFirst()
+                        for (edge in registeredRoutes.filter { it.source == at && predicate(it) }) {
+                            val next = path + edge
+                            if (edge.target == toCoord) return next
+                            if (seen.add(edge.target)) queue.add(edge.target to next)
+                        }
+                    }
+                    return null
+                }
+
+                val path = bfs {
+                    it.status == RouteStatus.AVAILABLE &&
+                        it.rulePacks.isNotEmpty() &&
+                        MinecraftVersionLadder.isAdjacent(it.source, it.target)
+                } ?: bfs {
+                    (it.status == RouteStatus.AVAILABLE || it.status == RouteStatus.EXPERIMENTAL) &&
+                        it.rulePacks.isNotEmpty() &&
+                        MinecraftVersionLadder.isAdjacent(it.source, it.target)
+                } ?: bfs {
+                    MinecraftVersionLadder.isAdjacent(it.source, it.target)
+                } ?: bfs { true }
+
+                if (path == null) {
+                    refusals += MultiHopPlanRefusal(
+                        code = MultiHopRefusalCode.NO_REGISTERED_PATH,
+                        message = "No registered multi-hop migration path: $fromCoord -> $toCoord"
+                    )
+                } else {
+                    candidateEdges += path
+                    if (path.size == 1) {
+                        refusals += MultiHopPlanRefusal(
+                            code = MultiHopRefusalCode.SINGLE_HOP_ONLY,
+                            message = "Multi-hop composition requires at least 2 hops; use standard single-hop 'modporter port' for ${path.single().id}",
+                            edgeId = path.single().id
+                        )
+                    }
+                    for (edge in path) {
+                        if (!MinecraftVersionLadder.isAdjacent(edge.source, edge.target)) {
+                            refusals += MultiHopPlanRefusal(
+                                code = MultiHopRefusalCode.VERSION_SKIP_REJECTED,
+                                message = "Edge '${edge.id}' skips Minecraft versions (${edge.source} -> ${edge.target})",
+                                edgeId = edge.id
+                            )
+                        }
+                        if (edge.status == RouteStatus.PLANNED || edge.rulePacks.isEmpty()) {
+                            refusals += MultiHopPlanRefusal(
+                                code = MultiHopRefusalCode.PLANNED_EDGE_DISABLED,
+                                message = "Disabled/planned edge '${edge.id}' cannot execute in a multi-hop composition",
+                                edgeId = edge.id
+                            )
+                        } else if (edge.status == RouteStatus.EXPERIMENTAL && !request.allowExperimental) {
+                            refusals += MultiHopPlanRefusal(
+                                code = MultiHopRefusalCode.EXPERIMENTAL_FLAG_REQUIRED,
+                                message = "Experimental edge '${edge.id}' (${edge.source} -> ${edge.target}) requires --experimental",
+                                edgeId = edge.id
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        val sdkMapLoaded: Map<String, Path>? = if (request.sdkLockMapFile != null) {
+            try {
+                SdkLockMap.load(request.sdkLockMapFile, routesById.keys)
+            } catch (error: IllegalArgumentException) {
+                refusals += MultiHopPlanRefusal(
+                    code = MultiHopRefusalCode.INVALID_SDK_LOCK,
+                    message = error.message ?: "Invalid SDK lock map: ${request.sdkLockMapFile}"
+                )
+                null
+            }
+        } else null
+
+        val requiredSdkLockKeys = candidateEdges
+            .filter { edge -> edge.rulePacks.any { rulePackLookup(it).requiresSdkPair } }
+            .map { it.id }
+
+        if (requiredSdkLockKeys.isNotEmpty() && request.sdkLockMapFile == null) {
+            refusals += MultiHopPlanRefusal(
+                code = MultiHopRefusalCode.MISSING_SDK_LOCK_MAP,
+                message = "Multi-hop plan requires --sdk-lock-map entries for SDK-locked edge(s): ${requiredSdkLockKeys.joinToString()}"
+            )
+        }
+
+        val planHops = candidateEdges.mapIndexed { idx, edge ->
+            val hopNumber = idx + 1
+            val srcProfile = profileLookup(edge.source)
+            val tgtProfile = profileLookup(edge.target)
+            val requiresSdk = edge.rulePacks.any { rulePackLookup(it).requiresSdkPair }
+            val sdkStatus = if (!requiresSdk) {
+                if (sdkMapLoaded != null && edge.id in sdkMapLoaded) {
+                    refusals += MultiHopPlanRefusal(
+                        code = MultiHopRefusalCode.UNEXPECTED_SDK_LOCK,
+                        message = "Edge '${edge.id}' does not consume an SDK lock, but --sdk-lock-map provided one",
+                        edgeId = edge.id
+                    )
+                    MultiHopComposer.SDK_STATUS_UNEXPECTED
+                } else {
+                    MultiHopComposer.SDK_STATUS_NOT_REQUIRED
+                }
+            } else {
+                when {
+                    request.sdkLockMapFile == null -> MultiHopComposer.SDK_STATUS_MISSING
+                    sdkMapLoaded == null -> MultiHopComposer.SDK_STATUS_INVALID
+                    edge.id !in sdkMapLoaded -> {
+                        refusals += MultiHopPlanRefusal(
+                            code = MultiHopRefusalCode.MISSING_SDK_LOCK_ENTRY,
+                            message = "Missing SDK lock entry in --sdk-lock-map for '${edge.id}'",
+                            edgeId = edge.id
+                        )
+                        MultiHopComposer.SDK_STATUS_MISSING
+                    }
+                    else -> {
+                        val lockFile = sdkMapLoaded.getValue(edge.id)
+                        val checkContext = MigrationContext(edge, srcProfile, tgtProfile, emptyList(), allowExperimental = true)
+                        try {
+                            val resolved = sdkResolver(lockFile, checkContext)
+                            if (resolved == null) {
+                                refusals += MultiHopPlanRefusal(
+                                    code = MultiHopRefusalCode.INVALID_SDK_LOCK,
+                                    message = "SDK lock verification returned null for '${edge.id}'",
+                                    edgeId = edge.id
+                                )
+                                MultiHopComposer.SDK_STATUS_INVALID
+                            } else {
+                                MultiHopComposer.SDK_STATUS_VERIFIED
+                            }
+                        } catch (error: IllegalArgumentException) {
+                            refusals += MultiHopPlanRefusal(
+                                code = MultiHopRefusalCode.INVALID_SDK_LOCK,
+                                message = "Invalid SDK lock for '${edge.id}': ${error.message}",
+                                edgeId = edge.id
+                            )
+                            MultiHopComposer.SDK_STATUS_INVALID
+                        }
+                    }
+                }
+            }
+
+            MultiHopPlanHop(
+                hopIndex = hopNumber,
+                edgeId = edge.id,
+                from = edge.from,
+                to = edge.to,
+                routeStatus = edge.status.name,
+                validationProfile = edge.validationProfile,
+                rulePackRevisions = edge.rulePacks.associateWith { rulePackLookup(it).revision },
+                requiresSdkPair = requiresSdk,
+                sdkLockKey = if (requiresSdk) edge.id else null,
+                sdkLockStatus = sdkStatus,
+                fromLoader = edge.source.loader,
+                toLoader = edge.target.loader,
+                crossLoader = edge.source.loader != edge.target.loader,
+                fromMappingMode = srcProfile.mappingMode,
+                toMappingMode = tgtProfile.mappingMode,
+                mappingChanged = srcProfile.mappingMode != tgtProfile.mappingMode,
+                fromJavaRelease = srcProfile.javaRelease,
+                toJavaRelease = tgtProfile.javaRelease,
+                javaChanged = srcProfile.javaRelease != tgtProfile.javaRelease
+            )
+        }
+
+        val loaderTransitions = planHops.map {
+            MultiHopTransitionSummary(it.hopIndex, it.edgeId, it.fromLoader, it.toLoader, it.crossLoader)
+        }
+        val mappingTransitions = planHops.map {
+            MultiHopTransitionSummary(it.hopIndex, it.edgeId, it.fromMappingMode, it.toMappingMode, it.mappingChanged)
+        }
+        val javaTransitions = planHops.map {
+            MultiHopTransitionSummary(it.hopIndex, it.edgeId, it.fromJavaRelease.toString(), it.toJavaRelease.toString(), it.javaChanged)
+        }
+
+        return MultiHopPlanReport(
+            schema = MultiHopComposer.PLAN_SCHEMA,
+            dryRun = true,
+            executable = refusals.isEmpty() && planHops.size >= 2,
+            requestedFrom = request.from?.toString(),
+            requestedTo = request.to?.toString(),
+            requestedEdges = request.explicitEdgeIds,
+            resolvedFrom = resolvedFrom?.toString(),
+            resolvedTo = resolvedTo?.toString(),
+            allowExperimental = request.allowExperimental,
+            sourceDir = request.sourceDir?.toAbsolutePath()?.normalize()?.toString()?.replace('\\', '/'),
+            sourceEvidence = request.sourceEvidence,
+            hops = planHops,
+            requiredSdkLockKeys = requiredSdkLockKeys,
+            loaderTransitions = loaderTransitions,
+            mappingTransitions = mappingTransitions,
+            javaTransitions = javaTransitions,
+            refusals = refusals
+        )
+    }
+
+    fun execute(request: MultiHopExecutionRequest): MultiHopExecutionResult {
+        val plan = request.plan
+        validatePlanAgainstRegistry(plan)
+
+        // 1. Validate producer JAR and paths BEFORE creating any intermediate directories.
+        val (producerJarPath, producerSha256) = resolveProducerJar(request.producerJar)
+        val sourceRoot = requireExistingCanonicalDirectory(request.sourceDir, "source project")
+        val intermediateRoot = resolveTargetPath(request.intermediateRoot)
+        require(!intermediateRoot.startsWith(sourceRoot) && !sourceRoot.startsWith(intermediateRoot)) {
+            "Intermediate root ($intermediateRoot) and source project ($sourceRoot) must not overlap"
+        }
+        requireNonExistentOrEmptyDir(intermediateRoot, "Intermediate root")
+
+        val finalOutputDir = request.finalOutputDir?.let { resolveTargetPath(it) }
+        if (finalOutputDir != null) {
+            require(!finalOutputDir.startsWith(sourceRoot) && !sourceRoot.startsWith(finalOutputDir)) {
+                "Final output ($finalOutputDir) and source project ($sourceRoot) must not overlap"
+            }
+            require(!finalOutputDir.startsWith(intermediateRoot) && !intermediateRoot.startsWith(finalOutputDir)) {
+                "Final output ($finalOutputDir) and intermediate root ($intermediateRoot) must not overlap"
+            }
+            requireNonExistentOrEmptyDir(finalOutputDir, "Final output directory")
+        }
+
+        val receiptPath = resolveTargetPath(request.receiptPath ?: intermediateRoot.resolve("multihop-receipt.json"))
+        require(!receiptPath.startsWith(sourceRoot)) {
+            "Multi-hop receipt path must not be inside the source project: $receiptPath"
+        }
+        require(!Files.exists(receiptPath, LinkOption.NOFOLLOW_LINKS)) {
+            "Multi-hop receipt already exists; refusing to overwrite: $receiptPath"
+        }
+
+        // 2. Validate per-hop SDK locks and port candidates UPFRONT before Hop 1 runs.
+        val sdkLocks = request.sdkLockMapFile?.let { SdkLockMap.load(it, routesById.keys) }.orEmpty()
+        val resolvedSdks = validateSdkLocksUpfront(plan, sdkLocks)
+        for (edge in plan.steps) {
+            request.portCandidates.verifyFor(edge.target)
+        }
+
+        // 3. Snapshot immutable source inventory before Hop 1 runs.
+        val sourceInventorySha256 = MultiHopComposer.hashDirectoryInventory(sourceRoot, excludeProjectCopyIgnored = true)
+
+        // 4. Create intermediate root and receipt parent only after ALL upfront checks pass.
+        intermediateRoot.createDirectories()
+        val canonicalIntermediateRoot = intermediateRoot.toRealPath()
+        receiptPath.parent?.createDirectories()
+        val canonicalReceiptPath = receiptPath.parent.toRealPath().resolve(receiptPath.fileName)
+        val receiptBase = canonicalReceiptPath.parent
+
+        val records = mutableListOf<MultiHopRecord>()
+        val completedHopDirs = mutableListOf<Pair<Path, String>>()
+        var currentInputDir = sourceRoot
+        var expectedInputHash = sourceInventorySha256
+
+        for ((index, edge) in plan.steps.withIndex()) {
+            val hopNumber = index + 1
+            val hopRoot = canonicalIntermediateRoot.resolve(hopDirName(hopNumber, edge.id))
+            require(!Files.exists(hopRoot, LinkOption.NOFOLLOW_LINKS)) {
+                "Hop directory already exists; refusing to overwrite: $hopRoot"
+            }
+            val hopProjectDir = hopRoot.resolve("project")
+            hopRoot.createDirectories()
+
+            // Verify prior directory was not modified before copying into the new isolated hop directory.
+            val currentOnDiskHash = MultiHopComposer.hashDirectoryInventory(
+                currentInputDir,
+                excludeProjectCopyIgnored = (index == 0)
+            )
+            check(currentOnDiskHash == expectedInputHash) {
+                "Input inventory drift before hop $hopNumber (${edge.id}): expected $expectedInputHash, got $currentOnDiskHash"
+            }
+
+            ProjectCopy.copy(currentInputDir, hopProjectDir)
+            val copiedInputHash = MultiHopComposer.hashDirectoryInventory(hopProjectDir, excludeProjectCopyIgnored = false)
+            check(copiedInputHash == expectedInputHash) {
+                "Copied hop $hopNumber (${edge.id}) input inventory mismatch: expected $expectedInputHash, got $copiedInputHash"
+            }
+
+            val hopEvidence = if (index == 0) {
+                request.sourceEvidence
+            } else {
+                listOf("composed-from-hop-$index: ${plan.steps[index - 1].id} ($expectedInputHash)")
+            }
+            val hopContext = hopContextFactory(edge, hopEvidence, plan.allowExperimental)
+            val (sdkPair, sdkLockSha256) = resolvedSdks.getValue(edge.id)
+            val hopOptions = PipelineOptions(
+                offline = request.offline,
+                resolveDeps = request.resolveDeps,
+                addToolCredit = request.addToolCredit,
+                portCandidates = request.portCandidates,
+                sdkPair = sdkPair
+            )
+
+            val reportFile = hopRoot.resolve("report.md")
+            val ruleReportFile = hopRoot.resolve("rule-report.json")
+            val packRevisions = edge.rulePacks.associateWith { rulePackLookup(it).revision }
+
+            var thrownFailure: Throwable? = null
+            val pipelineResult = try {
+                hopExecutor(hopProjectDir, hopContext, hopOptions)
+            } catch (failure: Throwable) {
+                thrownFailure = failure
+                PipelineResult(
+                    passResults = listOf(
+                        PassResult(
+                            passName = edge.id,
+                            changes = emptyList(),
+                            errors = listOf("Hop execution failed: ${failure.message ?: failure::class.simpleName}")
+                        )
+                    ),
+                    dryRun = false,
+                    pipelineName = "${edge.source} -> ${edge.target}",
+                    migrationContext = hopContext
+                )
+            }
+
+            reportWriter(pipelineResult, reportFile, ruleReportFile)
+            val reportSha256 = MultiHopComposer.sha256File(reportFile)
+            val ruleReportSha256 = MultiHopComposer.sha256File(ruleReportFile)
+            val hopOutputHash = MultiHopComposer.hashDirectoryInventory(hopProjectDir, excludeProjectCopyIgnored = false)
+
+            // Prove source and every prior hop directory remained completely untouched.
+            check(MultiHopComposer.hashDirectoryInventory(sourceRoot, excludeProjectCopyIgnored = true) == sourceInventorySha256) {
+                "Source project was mutated during hop $hopNumber (${edge.id})"
+            }
+            for ((priorDir, priorHash) in completedHopDirs) {
+                check(MultiHopComposer.hashDirectoryInventory(priorDir, excludeProjectCopyIgnored = false) == priorHash) {
+                    "Earlier hop directory was mutated during hop $hopNumber (${edge.id}): $priorDir"
+                }
+            }
+
+            val refusalCount = pipelineResult.passResults.sumOf { it.refusals.size }
+            val errorCount = pipelineResult.totalErrors
+            val skippedCount = pipelineResult.totalSkipped
+            val changeCount = pipelineResult.totalChanges
+            val hopFailed = thrownFailure != null || errorCount > 0 || skippedCount > 0
+
+            val record = MultiHopRecord(
+                hopIndex = hopNumber,
+                edgeId = edge.id,
+                from = edge.from,
+                to = edge.to,
+                routeStatus = edge.status.name,
+                validationProfile = edge.validationProfile,
+                rulePackRevisions = packRevisions,
+                sdkLockSha256 = sdkLockSha256,
+                inputDir = serializePath(receiptBase, currentInputDir),
+                outputDir = serializePath(receiptBase, hopProjectDir),
+                inputInventorySha256 = expectedInputHash,
+                outputInventorySha256 = hopOutputHash,
+                reportPath = serializePath(receiptBase, reportFile),
+                reportSha256 = reportSha256,
+                ruleReportPath = serializePath(receiptBase, ruleReportFile),
+                ruleReportSha256 = ruleReportSha256,
+                errorCount = errorCount,
+                refusalCount = refusalCount,
+                skippedCount = skippedCount,
+                changeCount = changeCount,
+                status = if (hopFailed) MultiHopComposer.HOP_STATUS_FAILED else MultiHopComposer.HOP_STATUS_PASSED
+            )
+            records += record
+
+            if (hopFailed) {
+                val reason = buildString {
+                    append("Hop $hopNumber (${edge.id}) failed closed: ")
+                    append("$errorCount error(s), $refusalCount refusal(s), $skippedCount skipped")
+                    if (thrownFailure != null) {
+                        append(" (${thrownFailure.message ?: thrownFailure::class.simpleName})")
+                    }
+                }
+                val partialReceipt = MultiHopReceipt(
+                    schema = MultiHopComposer.RECEIPT_SCHEMA,
+                    status = MultiHopComposer.STATUS_FAILED,
+                    from = plan.source.toString(),
+                    to = plan.target.toString(),
+                    allowExperimental = plan.allowExperimental,
+                    plannedEdges = plan.steps.map { it.id },
+                    sourceDir = serializePath(receiptBase, sourceRoot),
+                    sourceInventorySha256 = sourceInventorySha256,
+                    intermediateRoot = serializePath(receiptBase, canonicalIntermediateRoot),
+                    finalOutputDir = null,
+                    finalOutputInventorySha256 = null,
+                    producerVersion = AppInfo.version,
+                    producerSha256 = producerSha256,
+                    producerJarPath = serializePath(receiptBase, producerJarPath),
+                    failedAtHopIndex = hopNumber,
+                    failureReason = reason,
+                    hops = records
+                )
+                writeReceipt(canonicalReceiptPath, partialReceipt)
+                throw MultiHopExecutionException(reason, partialReceipt, canonicalReceiptPath, thrownFailure)
+            }
+
+            completedHopDirs += hopProjectDir to hopOutputHash
+            currentInputDir = hopProjectDir
+            expectedInputHash = hopOutputHash
+        }
+
+        val finalProjectDir = if (finalOutputDir != null) {
+            ProjectCopy.copy(currentInputDir, finalOutputDir)
+            val canonicalFinal = finalOutputDir.toRealPath()
+            val finalHash = MultiHopComposer.hashDirectoryInventory(canonicalFinal, excludeProjectCopyIgnored = false)
+            check(finalHash == expectedInputHash) {
+                "Final output inventory mismatch after copy: expected $expectedInputHash, got $finalHash"
+            }
+            canonicalFinal
+        } else {
+            currentInputDir
+        }
+
+        val finalReceipt = MultiHopReceipt(
+            schema = MultiHopComposer.RECEIPT_SCHEMA,
+            status = MultiHopComposer.STATUS_COMPLETED,
+            from = plan.source.toString(),
+            to = plan.target.toString(),
+            allowExperimental = plan.allowExperimental,
+            plannedEdges = plan.steps.map { it.id },
+            sourceDir = serializePath(receiptBase, sourceRoot),
+            sourceInventorySha256 = sourceInventorySha256,
+            intermediateRoot = serializePath(receiptBase, canonicalIntermediateRoot),
+            finalOutputDir = finalOutputDir?.let { serializePath(receiptBase, finalProjectDir) },
+            finalOutputInventorySha256 = finalOutputDir?.let { expectedInputHash },
+            producerVersion = AppInfo.version,
+            producerSha256 = producerSha256,
+            producerJarPath = serializePath(receiptBase, producerJarPath),
+            failedAtHopIndex = null,
+            failureReason = null,
+            hops = records
+        )
+        writeReceipt(canonicalReceiptPath, finalReceipt)
+        return MultiHopExecutionResult(finalReceipt, canonicalReceiptPath, finalProjectDir)
+    }
+
+    fun verifyReceipt(
+        receiptPath: Path,
+        expectedProducerSha256: String? = null
+    ): MultiHopVerificationResult {
+        require(Files.exists(receiptPath, LinkOption.NOFOLLOW_LINKS) &&
+            !Files.isSymbolicLink(receiptPath) &&
+            Files.isRegularFile(receiptPath)) {
+            "Multi-hop receipt must be an existing regular file: $receiptPath"
+        }
+        val canonicalReceiptPath = receiptPath.toRealPath()
+        val receiptBase = canonicalReceiptPath.parent
+        val receipt = try {
+            MultiHopComposer.prettyJson.decodeFromString(MultiHopReceipt.serializer(), Files.readString(canonicalReceiptPath))
+        } catch (error: Exception) {
+            throw IllegalArgumentException("Malformed multi-hop receipt JSON ($receiptPath): ${error.message}", error)
+        }
+
+        require(receipt.schema == MultiHopComposer.RECEIPT_SCHEMA) {
+            "Unsupported multi-hop receipt schema: '${receipt.schema}' (expected '${MultiHopComposer.RECEIPT_SCHEMA}')"
+        }
+        require(receipt.status == MultiHopComposer.STATUS_COMPLETED) {
+            "Multi-hop receipt is not COMPLETED (status=${receipt.status}, failedAtHopIndex=${receipt.failedAtHopIndex}): ${receipt.failureReason ?: "incomplete chain"}"
+        }
+        require(receipt.failedAtHopIndex == null && receipt.failureReason == null) {
+            "COMPLETED multi-hop receipt must not contain failure metadata"
+        }
+
+        val producerSha = MultiHopComposer.requireValidSha256(receipt.producerSha256, "producerSha256")
+        if (expectedProducerSha256 != null) {
+            val expected = MultiHopComposer.requireValidSha256(expectedProducerSha256, "expectedProducerSha256")
+            require(producerSha == expected) {
+                "Producer JAR SHA-256 mismatch: receipt=$producerSha, expected=$expected"
+            }
+        }
+        if (receipt.producerJarPath != null) {
+            val jarPath = resolveReceiptPath(receiptBase, receipt.producerJarPath)
+            require(Files.exists(jarPath, LinkOption.NOFOLLOW_LINKS) &&
+                !Files.isSymbolicLink(jarPath) &&
+                Files.isRegularFile(jarPath) &&
+                jarPath.name.endsWith(".jar")) {
+                "Recorded producer JAR is missing or invalid: $jarPath"
+            }
+            val actualJarSha = MultiHopComposer.sha256File(jarPath)
+            require(actualJarSha == producerSha) {
+                "Recorded producer JAR SHA-256 mismatch on disk: actual=$actualJarSha, receipt=$producerSha"
+            }
+        }
+
+        val receiptFrom = PlatformCoordinate.parse(receipt.from)
+        val receiptTo = PlatformCoordinate.parse(receipt.to)
+        require(receiptFrom != receiptTo) { "Receipt source and target are identical: $receiptFrom" }
+
+        require(receipt.plannedEdges.size >= 2) {
+            "Multi-hop receipt must plan at least 2 hops, found ${receipt.plannedEdges.size}"
+        }
+        require(receipt.plannedEdges.distinct().size == receipt.plannedEdges.size) {
+            "Multi-hop receipt plannedEdges contains duplicates: ${receipt.plannedEdges}"
+        }
+        require(receipt.hops.size == receipt.plannedEdges.size) {
+            "Missing or extra hops in receipt: expected ${receipt.plannedEdges.size} (${receipt.plannedEdges}), found ${receipt.hops.size}"
+        }
+        require(receipt.hops.map { it.edgeId } == receipt.plannedEdges) {
+            "Executed hop edgeIds ${receipt.hops.map { it.edgeId }} do not match plannedEdges ${receipt.plannedEdges}"
+        }
+
+        val sourceDir = requireExistingCanonicalDirectory(resolveReceiptPath(receiptBase, receipt.sourceDir), "sourceDir")
+        val intermediateRoot = requireExistingCanonicalDirectory(
+            resolveReceiptPath(receiptBase, receipt.intermediateRoot),
+            "intermediateRoot"
+        )
+        require(!intermediateRoot.startsWith(sourceDir) && !sourceDir.startsWith(intermediateRoot)) {
+            "Receipt intermediateRoot and sourceDir overlap"
+        }
+
+        val recordedSourceSha = MultiHopComposer.requireValidSha256(receipt.sourceInventorySha256, "sourceInventorySha256")
+        val actualSourceSha = MultiHopComposer.hashDirectoryInventory(sourceDir, excludeProjectCopyIgnored = true)
+        require(actualSourceSha == recordedSourceSha) {
+            "Source directory inventory tampered or changed: disk=$actualSourceSha, receipt=$recordedSourceSha"
+        }
+
+        val visitedCoords = linkedSetOf(receiptFrom)
+        val seenOutputDirs = linkedSetOf<Path>()
+        var expectedCoord = receiptFrom
+        var expectedInputSha = recordedSourceSha
+        var expectedInputDir = sourceDir
+
+        for ((index, hop) in receipt.hops.withIndex()) {
+            val expectedIndex = index + 1
+            require(hop.hopIndex == expectedIndex) {
+                "Non-consecutive hopIndex at position $index: expected $expectedIndex, got ${hop.hopIndex}"
+            }
+            val registered = routesById[hop.edgeId]
+                ?: throw IllegalArgumentException("Receipt references unregistered edge '${hop.edgeId}'")
+            val hopFrom = PlatformCoordinate.parse(hop.from)
+            val hopTo = PlatformCoordinate.parse(hop.to)
+            require(hopFrom == registered.source && hopTo == registered.target) {
+                "Hop $expectedIndex (${hop.edgeId}) endpoints ${hopFrom} -> ${hopTo} disagree with registered route ${registered.source} -> ${registered.target}"
+            }
+            require(MinecraftVersionLadder.isAdjacent(hopFrom, hopTo)) {
+                "Hop $expectedIndex (${hop.edgeId}) skips Minecraft versions (${hopFrom} -> ${hopTo})"
+            }
+            require(hopFrom == expectedCoord) {
+                "Discontiguous hop $expectedIndex (${hop.edgeId}): expected source $expectedCoord, got $hopFrom"
+            }
+            require(visitedCoords.add(hopTo)) {
+                "Cycle detected in receipt at hop $expectedIndex (${hop.edgeId}): coordinate $hopTo repeated"
+            }
+            require(hop.routeStatus == registered.status.name) {
+                "Hop $expectedIndex (${hop.edgeId}) routeStatus '${hop.routeStatus}' disagrees with registered '${registered.status.name}'"
+            }
+            require(registered.status != RouteStatus.PLANNED) {
+                "Hop $expectedIndex (${hop.edgeId}) uses a PLANNED route"
+            }
+            require(registered.status == RouteStatus.AVAILABLE || receipt.allowExperimental) {
+                "Hop $expectedIndex (${hop.edgeId}) is EXPERIMENTAL but receipt allowExperimental=false"
+            }
+            require(hop.status == MultiHopComposer.HOP_STATUS_PASSED) {
+                "Hop $expectedIndex (${hop.edgeId}) did not pass (status=${hop.status})"
+            }
+            require(hop.errorCount == 0 && hop.refusalCount == 0 && hop.skippedCount == 0 && hop.changeCount >= 0) {
+                "Hop $expectedIndex (${hop.edgeId}) has blocking counts: errors=${hop.errorCount}, refusals=${hop.refusalCount}, skipped=${hop.skippedCount}"
+            }
+
+            val expectedPackRevisions = registered.rulePacks.associateWith { rulePackLookup(it).revision }
+            require(hop.rulePackRevisions == expectedPackRevisions) {
+                "Hop $expectedIndex (${hop.edgeId}) rulePackRevisions mismatch: receipt=${hop.rulePackRevisions}, expected=$expectedPackRevisions"
+            }
+
+            val requiresSdk = registered.rulePacks.any { rulePackLookup(it).requiresSdkPair }
+            if (requiresSdk) {
+                MultiHopComposer.requireValidSha256(hop.sdkLockSha256, "hop[$expectedIndex].sdkLockSha256")
+            } else {
+                require(hop.sdkLockSha256 == null) {
+                    "Hop $expectedIndex (${hop.edgeId}) does not require an SDK lock, but receipt recorded sdkLockSha256=${hop.sdkLockSha256}"
+                }
+            }
+
+            val hopInputSha = MultiHopComposer.requireValidSha256(hop.inputInventorySha256, "hop[$expectedIndex].inputInventorySha256")
+            val hopOutputSha = MultiHopComposer.requireValidSha256(hop.outputInventorySha256, "hop[$expectedIndex].outputInventorySha256")
+            require(hopInputSha == expectedInputSha) {
+                "Broken chain link at hop $expectedIndex (${hop.edgeId}): inputInventorySha256=$hopInputSha != previous outputInventorySha256=$expectedInputSha"
+            }
+
+            val hopInputDir = requireExistingCanonicalDirectory(resolveReceiptPath(receiptBase, hop.inputDir), "hop[$expectedIndex].inputDir")
+            require(hopInputDir == expectedInputDir) {
+                "Hop $expectedIndex (${hop.edgeId}) inputDir ($hopInputDir) does not match previous directory ($expectedInputDir)"
+            }
+
+            val hopOutputDir = requireExistingCanonicalDirectory(resolveReceiptPath(receiptBase, hop.outputDir), "hop[$expectedIndex].outputDir")
+            require(hopOutputDir.startsWith(intermediateRoot) && hopOutputDir != intermediateRoot) {
+                "Hop $expectedIndex (${hop.edgeId}) outputDir escapes intermediateRoot: $hopOutputDir"
+            }
+            require(hopOutputDir != sourceDir && seenOutputDirs.add(hopOutputDir)) {
+                "Hop $expectedIndex (${hop.edgeId}) outputDir overlaps source or another hop: $hopOutputDir"
+            }
+
+            val actualOutputSha = MultiHopComposer.hashDirectoryInventory(hopOutputDir, excludeProjectCopyIgnored = false)
+            require(actualOutputSha == hopOutputSha) {
+                "Tampered intermediate inventory at hop $expectedIndex (${hop.edgeId}): disk=$actualOutputSha, receipt=$hopOutputSha"
+            }
+
+            verifyBoundFile(receiptBase, intermediateRoot, hop.reportPath, hop.reportSha256, "hop[$expectedIndex].report")
+            verifyBoundFile(receiptBase, intermediateRoot, hop.ruleReportPath, hop.ruleReportSha256, "hop[$expectedIndex].ruleReport")
+
+            expectedCoord = hopTo
+            expectedInputSha = hopOutputSha
+            expectedInputDir = hopOutputDir
+        }
+
+        require(expectedCoord == receiptTo) {
+            "Receipt final hop target $expectedCoord does not match receipt target $receiptTo"
+        }
+
+        if (receipt.finalOutputDir != null || receipt.finalOutputInventorySha256 != null) {
+            require(receipt.finalOutputDir != null && receipt.finalOutputInventorySha256 != null) {
+                "Receipt finalOutputDir and finalOutputInventorySha256 must either both be set or both be null"
+            }
+            val finalRecordedSha = MultiHopComposer.requireValidSha256(
+                receipt.finalOutputInventorySha256,
+                "finalOutputInventorySha256"
+            )
+            require(finalRecordedSha == expectedInputSha) {
+                "Receipt finalOutputInventorySha256 ($finalRecordedSha) does not match final hop output ($expectedInputSha)"
+            }
+            val finalDir = requireExistingCanonicalDirectory(
+                resolveReceiptPath(receiptBase, receipt.finalOutputDir),
+                "finalOutputDir"
+            )
+            val actualFinalSha = MultiHopComposer.hashDirectoryInventory(finalDir, excludeProjectCopyIgnored = false)
+            require(actualFinalSha == finalRecordedSha) {
+                "Tampered final output inventory: disk=$actualFinalSha, receipt=$finalRecordedSha"
+            }
+        }
+
+        return MultiHopVerificationResult(receipt, canonicalReceiptPath, receipt.hops.size)
+    }
+
+    private fun validatePlanAgainstRegistry(plan: MultiHopPlan) {
+        for (edge in plan.steps) {
+            val registered = routesById[edge.id]
+            require(registered == edge) {
+                "Only exact registered route definitions may execute in multi-hop composition: '${edge.id}'"
+            }
+        }
+    }
+
+    private fun validateSdkLocksUpfront(
+        plan: MultiHopPlan,
+        sdkLocks: Map<String, Path>
+    ): Map<String, Pair<SdkPair?, String?>> {
+        val missing = plan.steps.filter { edge ->
+            edge.rulePacks.any { rulePackLookup(it).requiresSdkPair } && edge.id !in sdkLocks
+        }.map { it.id }
+        require(missing.isEmpty()) {
+            "Multi-hop plan requires --sdk-lock-map entries for SDK-locked edge(s): ${missing.joinToString()}"
+        }
+
+        val resolved = linkedMapOf<String, Pair<SdkPair?, String?>>()
+        for (edge in plan.steps) {
+            val requiresSdk = edge.rulePacks.any { rulePackLookup(it).requiresSdkPair }
+            val lockPath = sdkLocks[edge.id]
+            if (!requiresSdk && lockPath != null) {
+                throw IllegalArgumentException(
+                    "Edge '${edge.id}' does not consume an SDK lock, but --sdk-lock-map provided one"
+                )
+            }
+            val context = hopContextFactory(edge, emptyList(), plan.allowExperimental)
+            val sdkPair = sdkResolver(lockPath, context)
+            val lockSha = lockPath?.let(MultiHopComposer::sha256File)
+            if (requiresSdk) {
+                requireNotNull(sdkPair) { "SDK lock verification returned null for SDK-locked edge '${edge.id}'" }
+                requireNotNull(lockSha) { "Missing SDK lock SHA-256 for edge '${edge.id}'" }
+            }
+            resolved[edge.id] = sdkPair to lockSha
+        }
+        return resolved
+    }
+
+    private fun resolveProducerJar(explicitJar: Path?): Pair<Path, String> {
+        val jarPath = explicitJar ?: detectCurrentProducerJar()
+            ?: throw IllegalArgumentException(
+                "Cannot determine exact producer JAR SHA-256 from runtime classpath; pass --producer-jar <modporter.jar>"
+            )
+        require(Files.exists(jarPath, LinkOption.NOFOLLOW_LINKS) &&
+            !Files.isSymbolicLink(jarPath) &&
+            Files.isRegularFile(jarPath) &&
+            jarPath.name.endsWith(".jar")) {
+            "Producer JAR must be an existing regular .jar file: $jarPath"
+        }
+        val canonical = jarPath.toRealPath()
+        return canonical to MultiHopComposer.sha256File(canonical)
+    }
+
+    private fun detectCurrentProducerJar(): Path? {
+        val location = MultiHopComposer::class.java.protectionDomain?.codeSource?.location ?: return null
+        val path = runCatching { Path.of(location.toURI()) }.getOrNull() ?: return null
+        return path.takeIf { Files.isRegularFile(it) && it.name.endsWith(".jar") }
+    }
+
+    private fun verifyBoundFile(
+        receiptBase: Path,
+        intermediateRoot: Path,
+        rawPath: String,
+        expectedSha: String,
+        label: String
+    ) {
+        val sha = MultiHopComposer.requireValidSha256(expectedSha, "${label}Sha256")
+        val resolved = resolveReceiptPath(receiptBase, rawPath)
+        require(Files.exists(resolved, LinkOption.NOFOLLOW_LINKS) &&
+            !Files.isSymbolicLink(resolved) &&
+            Files.isRegularFile(resolved)) {
+            "Missing or invalid $label file: $resolved"
+        }
+        val canonical = resolved.toRealPath()
+        require(canonical.startsWith(intermediateRoot)) {
+            "$label file escapes intermediateRoot: $canonical"
+        }
+        val actual = MultiHopComposer.sha256File(canonical)
+        require(actual == sha) {
+            "Tampered $label file: disk=$actual, receipt=$sha"
+        }
+    }
+
+    private fun writeReceipt(path: Path, receipt: MultiHopReceipt) {
+        path.writeText(MultiHopComposer.prettyJson.encodeToString(MultiHopReceipt.serializer(), receipt) + "\n")
+    }
+
+    private fun hopDirName(hopNumber: Int, edgeId: String): String {
+        val safeId = edgeId.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        return "hop-${hopNumber.toString().padStart(2, '0')}-$safeId"
+    }
+
+    private fun requireExistingCanonicalDirectory(path: Path, label: String): Path {
+        require(Files.exists(path, LinkOption.NOFOLLOW_LINKS) &&
+            !Files.isSymbolicLink(path) &&
+            Files.isDirectory(path)) {
+            "Expected an existing non-symlink directory for $label: $path"
+        }
+        return path.toRealPath()
+    }
+
+    private fun requireNonExistentOrEmptyDir(path: Path, label: String) {
+        if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) return
+        require(!Files.isSymbolicLink(path) && Files.isDirectory(path)) {
+            "$label must be a directory: $path"
+        }
+        val empty = Files.list(path).use { it.findAny().isEmpty }
+        require(empty) { "$label must be empty to avoid overwriting earlier artifacts: $path" }
+    }
+
+    private fun resolveTargetPath(path: Path): Path {
+        val absolute = path.toAbsolutePath().normalize()
+        var existing = absolute
+        while (!Files.exists(existing, LinkOption.NOFOLLOW_LINKS)) {
+            existing = requireNotNull(existing.parent) { "Cannot resolve path: $absolute" }
+        }
+        return existing.toRealPath().resolve(existing.relativize(absolute))
+    }
+
+    private fun resolveReceiptPath(receiptBase: Path, raw: String): Path {
+        require(raw.isNotBlank()) { "Receipt contains a blank path" }
+        val parsed = Path.of(raw)
+        return (if (parsed.isAbsolute) parsed else receiptBase.resolve(parsed)).normalize()
+    }
+
+    private fun serializePath(base: Path, target: Path): String {
+        val canonicalBase = base.toRealPath()
+        val canonicalTarget = target.toRealPath()
+        return if (canonicalBase.root == canonicalTarget.root) {
+            canonicalBase.relativize(canonicalTarget).toString().replace('\\', '/').ifEmpty { "." }
+        } else {
+            canonicalTarget.toString().replace('\\', '/')
+        }
+    }
+}
