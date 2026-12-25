@@ -1,0 +1,255 @@
+"""Component smoke runner for the forge-1.19.2-to-forge-1.18.2 route."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import zipfile
+
+ROUTE_ID = "forge-1.19.2-to-forge-1.18.2"
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _resolve_java(*env_keys: str) -> str:
+    exe = "java.exe" if os.name == "nt" else "java"
+    for key in env_keys:
+        val = os.environ.get(key, "").strip()
+        if val:
+            candidate = Path(val).resolve() / "bin" / exe
+            if candidate.is_file():
+                return str(candidate)
+    found = shutil.which(exe)
+    if found:
+        return found
+    raise FileNotFoundError(f"Could not locate {exe}")
+
+
+def _write_smoke_fixture(src_dir: Path, repo_root: Path) -> None:
+    if src_dir.exists():
+        raise FileExistsError(src_dir)
+    pkg_dir = src_dir / "src" / "main" / "java" / "com" / "example" / "smoke1192"
+    res_meta = src_dir / "src" / "main" / "resources" / "META-INF"
+    for d in (pkg_dir, res_meta):
+        d.mkdir(parents=True, exist_ok=True)
+
+    wrapper_dir = src_dir / "gradle" / "wrapper"
+    wrapper_dir.mkdir(parents=True, exist_ok=True)
+    for fname in ("gradlew", "gradlew.bat"):
+        src_script = repo_root / fname
+        if src_script.is_file():
+            shutil.copy2(src_script, src_dir / fname)
+    shutil.copy2(repo_root / "gradle" / "wrapper" / "gradle-wrapper.jar", wrapper_dir / "gradle-wrapper.jar")
+    (wrapper_dir / "gradle-wrapper.properties").write_text(
+        "distributionBase=GRADLE_USER_HOME\n"
+        "distributionPath=wrapper/dists\n"
+        "distributionUrl=https\\://services.gradle.org/distributions/gradle-8.8-bin.zip\n"
+        "zipStoreBase=GRADLE_USER_HOME\n"
+        "zipStorePath=wrapper/dists\n"
+        "distributionSha256Sum=a4b4158601f8636cdeeab09bd76afb640030bb5b144aafe261a5e8af027dc612\n",
+        encoding="utf-8",
+    )
+    (src_dir / "settings.gradle").write_text(
+        "pluginManagement {\n"
+        "    repositories {\n"
+        "        gradlePluginPortal()\n"
+        "        maven { name = 'MinecraftForge'; url = 'https://maven.minecraftforge.net/' }\n"
+        "    }\n"
+        "}\n"
+        "rootProject.name = 'smoke1192'\n",
+        encoding="utf-8",
+    )
+    (src_dir / "gradle.properties").write_text(
+        "org.gradle.jvmargs=-Xmx2G\n"
+        "minecraft_version=1.19.2\n"
+        "forge_version=43.5.0\n"
+        "mapping_channel=official\n"
+        "mapping_version=1.19.2\n",
+        encoding="utf-8",
+    )
+    (src_dir / "build.gradle").write_text(
+        """plugins {
+    id 'net.minecraftforge.gradle' version '[6.0,6.2)'
+}
+
+version = '1.0.0'
+group = 'com.example.smoke1192'
+archivesBaseName = 'smoke1192'
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(17)
+
+minecraft {
+    mappings channel: 'official', version: '1.19.2'
+}
+
+dependencies {
+    minecraft 'net.minecraftforge:forge:1.19.2-43.5.0'
+}
+""",
+        encoding="utf-8",
+    )
+    (res_meta / "mods.toml").write_text(
+        """modLoader="javafml"
+loaderVersion="[43,)"
+license="MIT"
+
+[[mods]]
+modId="smoke1192"
+version="1.0.0"
+displayName="Smoke 1192"
+
+[[dependencies.smoke1192]]
+    modId="forge"
+    mandatory=true
+    versionRange="[43,)"
+    ordering="NONE"
+    side="BOTH"
+
+[[dependencies.smoke1192]]
+    modId="minecraft"
+    mandatory=true
+    versionRange="[1.19.2,1.20)"
+    ordering="NONE"
+    side="BOTH"
+""",
+        encoding="utf-8",
+    )
+    (src_dir / "src" / "main" / "resources" / "pack.mcmeta").write_text(
+        json.dumps({"pack": {"description": "Smoke 1192", "pack_format": 9, "forge:data_pack_format": 10}}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    (pkg_dir / "SmokeMod.java").write_text(
+        """package com.example.smoke1192;
+
+import net.minecraft.network.chat.Component;
+import net.minecraft.util.RandomSource;
+import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.event.entity.EntityJoinLevelEvent;
+import net.minecraftforge.fml.common.Mod;
+
+@Mod("smoke1192")
+public class SmokeMod {
+    public static final RandomSource RNG = RandomSource.create(1234L);
+
+    public SmokeMod() {
+        MinecraftForge.EVENT_BUS.addListener(this::onJoin);
+    }
+
+    public static Component greeting() {
+        return Component.literal("hello 1182");
+    }
+
+    public static Component emptyText() {
+        return Component.empty();
+    }
+
+    private void onJoin(EntityJoinLevelEvent event) {
+        if (RNG.nextInt(10) < 0 && greeting() != null && emptyText() != null) {
+            return;
+        }
+    }
+}
+""",
+        encoding="utf-8",
+    )
+
+
+def _find_built_jars(project_dir: Path) -> list[Path]:
+    libs_dir = project_dir / "build" / "libs"
+    if not libs_dir.is_dir():
+        return []
+    return [
+        p for p in sorted(libs_dir.glob("*.jar"))
+        if not p.name.endswith(("-sources.jar", "-javadoc.jar", "-dev.jar")) and p.is_file()
+    ]
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--jar", type=Path, required=True)
+    parser.add_argument("--route", required=True)
+    parser.add_argument("--work", type=Path, required=True)
+    parser.add_argument("--result", type=Path, required=True)
+    parser.add_argument("--sdk-lock", type=Path, required=True)
+    parser.add_argument("--gradle-home", type=Path, default=None)
+    args = parser.parse_args(argv)
+
+    if args.route != ROUTE_ID:
+        raise RuntimeError(f"Unsupported route {args.route!r}; expected {ROUTE_ID!r}")
+
+    jar_path = args.jar.resolve(strict=True)
+    producer_sha = _sha256(jar_path)
+    repo_root = Path(__file__).resolve().parents[3]
+    sdk_lock = args.sdk_lock.resolve(strict=True)
+    work = args.work.resolve()
+    work.mkdir(parents=True, exist_ok=True)
+    input_dir = work / "input-smoke"
+    ported_dir = work / "ported"
+    report_path = work / "report.md"
+
+    _write_smoke_fixture(input_dir, repo_root)
+
+    cli_java = _resolve_java("MODPORTER_JAVA_21_HOME", "JAVA_HOME", "MODPORTER_JAVA_17_HOME")
+    jdk17_java = Path(_resolve_java("MODPORTER_JAVA_17_HOME", "MODPORTER_GATE_JAVA_17_HOME"))
+    jdk17_home = jdk17_java.parent.parent
+
+    subprocess.run([
+        cli_java, "-jar", str(jar_path), "port",
+        "--src", str(input_dir),
+        "--out", str(ported_dir),
+        "--from", "forge@1.19.2",
+        "--to", "forge@1.18.2",
+        "--experimental", "--offline",
+        "--sdk-lock", str(sdk_lock),
+        "--report", str(report_path),
+    ], check=True)
+    report_text = report_path.read_text(encoding="utf-8")
+    if not all(f"**Total {metric}**: 0" in report_text for metric in ("errors", "skipped")):
+        raise RuntimeError(f"Port report recorded errors in {report_path}")
+
+    env = os.environ.copy()
+    env["JAVA_HOME"] = str(jdk17_home)
+    env["PATH"] = f"{jdk17_home / 'bin'}{os.pathsep}{env.get('PATH', '')}"
+    if args.gradle_home is not None:
+        env["GRADLE_USER_HOME"] = str(args.gradle_home.resolve(strict=True))
+
+    subprocess.run([
+        str(jdk17_java), "-cp", str(ported_dir / "gradle/wrapper/gradle-wrapper.jar"),
+        "org.gradle.wrapper.GradleWrapperMain",
+        "build", "--no-daemon", "--max-workers=3", "--console=plain",
+    ], cwd=str(ported_dir), env=env, check=True)
+
+    built_jars = _find_built_jars(ported_dir)
+    if not built_jars:
+        raise RuntimeError(f"No built production JAR produced in {ported_dir / 'build' / 'libs'}")
+    for built in built_jars:
+        if not zipfile.is_zipfile(built):
+            raise RuntimeError(f"Built artifact is not a valid ZIP archive: {built}")
+
+    result_payload = {
+        "passed": True,
+        "sdkLock": _sha256(sdk_lock),
+        "producer": producer_sha,
+        "report": report_path.relative_to(work).as_posix(),
+        "project": ported_dir.relative_to(work).as_posix(),
+        "built": [p.relative_to(work).as_posix() for p in built_jars],
+    }
+    args.result.parent.mkdir(parents=True, exist_ok=True)
+    args.result.write_text(json.dumps(result_payload, indent=2) + "\n", encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

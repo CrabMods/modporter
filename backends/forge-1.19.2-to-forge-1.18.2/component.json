@@ -1,0 +1,82 @@
+{
+  "module": "backend-forge-1192-to-1182",
+  "api": 1,
+  "version": "1.0.0",
+  "order": 10,
+  "routes": [
+    {
+      "id": "forge-1.19.2-to-forge-1.18.2",
+      "from": "forge@1.19.2",
+      "to": "forge@1.18.2",
+      "rulePacks": [
+        "forge1192-forge1182"
+      ],
+      "validationProfile": "forge-1.18.2-backport-strict",
+      "status": "EXPERIMENTAL",
+      "note": "Use --experimental and --sdk-lock with named 1.19.2 and 1.18.2 Forge development SDKs."
+    }
+  ],
+  "packs": [
+    {
+      "id": "forge1192-forge1182",
+      "revision": 1,
+      "requiresSdkPair": true,
+      "from": "forge@1.19.2",
+      "to": "forge@1.18.2",
+      "previewOnProjectCopy": true,
+      "validationPatterns": [
+        "net.minecraft.util.RandomSource",
+        "net.minecraft.network.chat.Component",
+        "net.minecraft.network.chat.contents.TranslatableFormatException",
+        "net.minecraftforge.registries.RegisterEvent",
+        "net.minecraftforge.event.entity.EntityJoinLevelEvent",
+        "net.minecraftforge.event.entity.EntityLeaveLevelEvent",
+        "net.minecraftforge.event.level.LevelEvent",
+        "net.minecraftforge.event.level.BlockEvent",
+        "net.minecraftforge.event.level.ChunkEvent",
+        "net.minecraftforge.data.event.GatherDataEvent",
+        "net.minecraftforge.client.event.RegisterColorHandlersEvent",
+        "net.minecraftforge.client.event.RegisterParticleProvidersEvent"
+      ]
+    }
+  ],
+  "profiles": [
+    {
+      "platform": "forge@1.19.2",
+      "javaRelease": 17,
+      "mappingMode": "mojang-mapped",
+      "loaderVersion": "43.5.0",
+      "gradleVersion": "8.8",
+      "buildPlugin": "net.minecraftforge.gradle",
+      "buildPluginVersion": "[6.0,6.2)",
+      "minecraftRange": "[1.19.2,1.20)",
+      "loaderRange": "[43,)",
+      "dataPackFormat": 10,
+      "resourcePackFormat": 9,
+      "gradleDistributionSha256": "a4b4158601f8636cdeeab09bd76afb640030bb5b144aafe261a5e8af027dc612"
+    },
+    {
+      "platform": "forge@1.18.2",
+      "javaRelease": 17,
+      "mappingMode": "mojang-mapped",
+      "loaderVersion": "40.3.0",
+      "gradleVersion": "8.8",
+      "buildPlugin": "net.minecraftforge.gradle",
+      "buildPluginVersion": "[6.0,6.2)",
+      "minecraftRange": "[1.18.2,1.19)",
+      "loaderRange": "[40,)",
+      "dataPackFormat": 9,
+      "resourcePackFormat": 8,
+      "gradleDistributionSha256": "a4b4158601f8636cdeeab09bd76afb640030bb5b144aafe261a5e8af027dc612"
+    }
+  ],
+  "providers": {
+    "forge1192-forge1182": "com.modporter.rules.forge1192to1182.Forge1192ToForge1182RulePackProvider"
+  },
+  "smoke": {
+    "forge-1.19.2-to-forge-1.18.2": {
+      "adapter": "component",
+      "runner": "validation/smoke_runner.py"
+    }
+  }
+}

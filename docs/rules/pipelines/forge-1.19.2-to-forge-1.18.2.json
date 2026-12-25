@@ -1,0 +1,21 @@
+{
+  "id": "forge-1.19.2-to-forge-1.18.2",
+  "packs": [
+    "forge1192-forge1182"
+  ],
+  "tables": {
+    "class-renames.tsv": "type-pairs"
+  },
+  "directionSpecific": [
+    "Forge1182BackportRuntimeContracts.kt",
+    "Forge1192BackportJavaLayout.kt",
+    "Forge1192BackportMappings.kt",
+    "Forge1192BackportSdkContext.kt",
+    "Forge1192BackportSdkIndex.kt",
+    "Forge1192ToForge1182GradleBuildPass.kt",
+    "Forge1192ToForge1182ResourcePass.kt",
+    "Forge1192ToForge1182RulePackProvider.kt",
+    "Forge1192ToForge1182TypedApiPass.kt",
+    "Forge1192ToForge1182ValidationPass.kt"
+  ]
+}
