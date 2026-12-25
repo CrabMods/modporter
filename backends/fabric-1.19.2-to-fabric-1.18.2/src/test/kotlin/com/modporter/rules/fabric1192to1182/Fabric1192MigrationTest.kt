@@ -2,6 +2,12 @@ package com.modporter.rules.fabric1192to1182
 
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.jar.JarEntry
+import java.util.jar.JarOutputStream
+import javassist.ClassPool
+import javassist.CtField
+import javassist.CtNewMethod
+import javassist.Modifier
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import kotlin.io.path.readText
@@ -402,5 +408,292 @@ class Fabric1192MigrationTest {
         assertTrue(rApi.refusals.any { it.reason.contains("dynamic boolean") }, "${rApi.refusals}")
         assertTrue(rApi.refusals.any { it.reason.contains("CommandRegistryAccess") }, "${rApi.refusals}")
         assertTrue(rApi.refusals.any { it.reason.contains("dropExp") }, "${rApi.refusals}")
+    }
+
+    @Test
+    fun `backports dummy Mixin PlayerPublicKey super ctor while refusing real PlayerPublicKey usage`() {
+        val proj = tempDir.resolve("mixin-ppk-proj")
+        writeSyntheticProject(
+            proj,
+            mapOf(
+                "com/synth/demo/DummyClientPlayerMixin.java" to """
+                    package com.synth.demo;
+                    import com.mojang.authlib.GameProfile;
+                    import net.minecraft.client.network.AbstractClientPlayerEntity;
+                    import net.minecraft.client.network.ClientPlayerEntity;
+                    import net.minecraft.client.world.ClientWorld;
+                    import net.minecraft.network.encryption.PlayerPublicKey;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    @Mixin(ClientPlayerEntity.class)
+                    public abstract class DummyClientPlayerMixin extends AbstractClientPlayerEntity {
+                        public DummyClientPlayerMixin(ClientWorld world, GameProfile profile, PlayerPublicKey publicKey) {
+                            super(world, profile, publicKey);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val ctx = Fabric1192SdkContext(null)
+        val rApi = Fabric1192TypedApiPass(ctx).apply(proj)
+        assertEquals(0, rApi.errorCount, "Unexpected refusals: ${rApi.refusals}")
+        val rRes = Fabric1192ResourceAndValidationPass(ctx).apply(proj)
+        assertEquals(0, rRes.errorCount, "Unexpected validation refusals: ${rRes.refusals}")
+        val java = proj.resolve("src/main/java/com/synth/demo/DummyClientPlayerMixin.java").readText()
+        assertFalse(java.contains("PlayerPublicKey"), java)
+        assertTrue(java.contains("super(world, profile);"), java)
+
+        val realUseProj = tempDir.resolve("real-ppk-proj")
+        writeSyntheticProject(
+            realUseProj,
+            mapOf(
+                "com/synth/demo/CryptoVerifier.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.network.encryption.PlayerPublicKey;
+                    public class CryptoVerifier {
+                        public PlayerPublicKey key;
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rRefuse = Fabric1192TypedApiPass(ctx).analyze(realUseProj)
+        assertTrue(rRefuse.refusals.any { it.reason.contains("PlayerPublicKey") && it.reason.contains("[NON_LOSSLESS_FEATURE]") }, "${rRefuse.refusals}")
+    }
+
+    @Test
+    fun `backports GameOptions SimpleOption getters BlockArgumentParser and ServerChunkManager getNoiseConfig`() {
+        val proj = tempDir.resolve("opts-blockarg-proj")
+        writeSyntheticProject(
+            proj,
+            mapOf(
+                "com/synth/demo/DemoClientAndWorld.java" to """
+                    package com.synth.demo;
+                    import com.mojang.brigadier.StringReader;
+                    import net.minecraft.block.BlockState;
+                    import net.minecraft.client.option.GameOptions;
+                    import net.minecraft.command.argument.BlockArgumentParser;
+                    import net.minecraft.server.world.ServerChunkManager;
+                    import net.minecraft.util.registry.Registry;
+                    public class DemoClientAndWorld {
+                        public int readDist(GameOptions options) {
+                            options.getGamma().setValue(1.0);
+                            return options.getViewDistance().getValue() + options.getMipmapLevels().getValue();
+                        }
+                        public BlockState parseFromReader(String raw) throws Exception {
+                            return BlockArgumentParser.block(Registry.BLOCK, new StringReader(raw), true).blockState();
+                        }
+                        public BlockState parseFromString(String raw) throws Exception {
+                            return BlockArgumentParser.block(Registry.BLOCK, raw, false).blockState();
+                        }
+                        public Object sampler(ServerChunkManager scm) {
+                            return scm.getNoiseConfig().getMultiNoiseSampler();
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val ctx = Fabric1192SdkContext(null)
+        val rApi = Fabric1192TypedApiPass(ctx).apply(proj)
+        assertEquals(0, rApi.errorCount, "Unexpected refusals: ${rApi.refusals}")
+        val java = proj.resolve("src/main/java/com/synth/demo/DemoClientAndWorld.java").readText()
+        assertTrue(java.contains("options.gamma = 1.0;"), java)
+        assertTrue(java.contains("options.viewDistance + options.mipmapLevels"), java)
+        assertTrue(java.contains("new BlockArgumentParser(new StringReader(raw), false).parse(true).getBlockState()"), java)
+        assertTrue(java.contains("new BlockArgumentParser(new StringReader(raw), false).parse(false).getBlockState()"), java)
+        assertTrue(java.contains("scm.getChunkGenerator().getMultiNoiseSampler()"), java)
+    }
+
+    @Test
+    fun `backports ResourceManager findResources entrySet loop and Resource getReader while refusing namespace predicate`() {
+        val proj = tempDir.resolve("res-mgr-proj")
+        writeSyntheticProject(
+            proj,
+            mapOf(
+                "com/synth/demo/AttrLoader.java" to """
+                    package com.synth.demo;
+                    import java.io.BufferedReader;
+                    import java.util.Map;
+                    import net.minecraft.resource.Resource;
+                    import net.minecraft.resource.ResourceManager;
+                    import net.minecraft.util.Identifier;
+                    public class AttrLoader {
+                        public void load(ResourceManager manager) throws Exception {
+                            for (Map.Entry<Identifier, Resource> entry : manager.findResources("attrs", id -> id.getPath().endsWith(".json")).entrySet()) {
+                                Identifier key = entry.getKey();
+                                try (BufferedReader reader = entry.getValue().getReader()) {
+                                    System.out.println(key + ":" + reader.readLine());
+                                }
+                            }
+                        }
+                        public BufferedReader direct(Resource res) throws Exception {
+                            return res.getReader();
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val ctx = Fabric1192SdkContext(null)
+        val rApi = Fabric1192TypedApiPass(ctx).apply(proj)
+        assertEquals(0, rApi.errorCount, "Unexpected refusals: ${rApi.refusals}")
+        val java = proj.resolve("src/main/java/com/synth/demo/AttrLoader.java").readText()
+        assertTrue(java.contains("for (Identifier __mpResId : manager.findResources(\"attrs\", id -> id.endsWith(\".json\")))"), java)
+        assertTrue(java.contains("Identifier key = __mpResId;"), java)
+        assertTrue(java.contains("manager.getResource(__mpResId).getInputStream()"), java)
+        assertTrue(java.contains("res.getInputStream()"), java)
+        assertFalse(java.contains(".getReader()"), java)
+
+        val badProj = tempDir.resolve("res-mgr-ns-proj")
+        writeSyntheticProject(
+            badProj,
+            mapOf(
+                "com/synth/demo/NsLoader.java" to """
+                    package com.synth.demo;
+                    import java.util.Map;
+                    import net.minecraft.resource.Resource;
+                    import net.minecraft.resource.ResourceManager;
+                    import net.minecraft.util.Identifier;
+                    public class NsLoader {
+                        public void load(ResourceManager manager) {
+                            for (Map.Entry<Identifier, Resource> entry : manager.findResources("attrs", id -> id.getNamespace().equals("foo")).entrySet()) {
+                                System.out.println(entry.getKey());
+                            }
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rBad = Fabric1192TypedApiPass(ctx).analyze(badProj)
+        assertTrue(rBad.refusals.any { it.ruleId == "fabric.1192.resource.manager-api" && it.reason.contains("[NON_LOSSLESS_FEATURE]") }, "${rBad.refusals}")
+    }
+
+    @Test
+    fun `backports split fabric-command-api-v2 and Jar classifier while refusing fabric-loot-api-v2 and SDK-missing 1_19_2 constants`() {
+        val gradleProj = tempDir.resolve("split-fapi-proj")
+        writeSyntheticProject(gradleProj, mapOf("com/synth/demo/Stub.java" to "package com.synth.demo; public class Stub {}"))
+        gradleProj.resolve("build.gradle").writeText(
+            """
+            plugins { id 'fabric-loom' version '1.0-SNAPSHOT' }
+            dependencies {
+                minecraft "com.mojang:minecraft:${'$'}{project.minecraft_version}"
+                mappings "net.fabricmc:yarn:${'$'}{project.yarn_mappings}:v2"
+                modImplementation fabricApi.module('fabric-command-api-v2', project.fabric_version)
+            }
+            task sourcesJar(type: Jar) {
+                classifier = "sources"
+            }
+            """.trimIndent() + "\n"
+        )
+        val ctxNoSdk = Fabric1192SdkContext(null)
+        val rBuild = Fabric1192GradleBuildPass(ctxNoSdk).apply(gradleProj)
+        assertEquals(0, rBuild.errorCount, "Unexpected build refusals: ${rBuild.refusals}")
+        val bg = gradleProj.resolve("build.gradle").readText()
+        assertTrue(bg.contains("fabricApi.module('fabric-command-api-v1'"), bg)
+        assertTrue(bg.contains("archiveClassifier = \"sources\""), bg)
+
+        val lootProj = tempDir.resolve("loot-v2-proj")
+        writeSyntheticProject(lootProj, mapOf("com/synth/demo/Stub.java" to "package com.synth.demo; public class Stub {}"))
+        lootProj.resolve("build.gradle").writeText(
+            """
+            plugins { id 'fabric-loom' version '1.0-SNAPSHOT' }
+            dependencies {
+                minecraft "com.mojang:minecraft:${'$'}{project.minecraft_version}"
+                mappings "net.fabricmc:yarn:${'$'}{project.yarn_mappings}:v2"
+                modImplementation fabricApi.module('fabric-loot-api-v2', project.fabric_version)
+            }
+            """.trimIndent() + "\n"
+        )
+        val rLoot = Fabric1192GradleBuildPass(ctxNoSdk).analyze(lootProj)
+        assertTrue(rLoot.refusals.any { it.reason.contains("fabric-loot-api-v2") && it.reason.contains("[NON_LOSSLESS_FEATURE]") }, "${rLoot.refusals}")
+
+        // Synthetic paired bytecode JARs to test SDK-backed private inner @Mixin, concat @At, and missing 1.19.2 Items.SCULK
+        fun writeJar(jarPath: Path, classes: List<Pair<String, ByteArray>>) {
+            JarOutputStream(Files.newOutputStream(jarPath)).use { jos ->
+                for ((name, bytes) in classes) {
+                    jos.putNextEntry(JarEntry(name.replace('.', '/') + ".class"))
+                    jos.write(bytes)
+                    jos.closeEntry()
+                }
+            }
+        }
+        val srcPool = ClassPool(true)
+        val mcRand = srcPool.makeInterface("net.minecraft.util.math.random.Random")
+        val regEntry = srcPool.makeInterface("net.minecraft.util.registry.RegistryEntry")
+        val sap19 = srcPool.makeClass("net.minecraft.block.sapling.SaplingGenerator")
+        sap19.addMethod(CtNewMethod.make("protected net.minecraft.util.registry.RegistryEntry getTreeFeature(net.minecraft.util.math.random.Random r, boolean b) { return null; }", sap19))
+        val to19 = srcPool.makeClass("net.minecraft.village.TradeOffers")
+        val ebf19 = srcPool.makeClass("net.minecraft.village.TradeOffers\$EnchantBookFactory")
+        ebf19.modifiers = Modifier.PUBLIC
+        val items19 = srcPool.makeClass("net.minecraft.item.Items")
+        items19.addField(CtField.make("public static final Object SCULK = null;", items19))
+        items19.addField(CtField.make("public static final Object EMERALD = null;", items19))
+        val srcJar = tempDir.resolve("src-1192.jar")
+        writeJar(srcJar, listOf(mcRand, regEntry, sap19, to19, ebf19, items19).map { it.name to it.toBytecode() })
+
+        val dstPool = ClassPool(true)
+        val regEntry18 = dstPool.makeInterface("net.minecraft.util.registry.RegistryEntry")
+        val sap18 = dstPool.makeClass("net.minecraft.block.sapling.SaplingGenerator")
+        sap18.addMethod(CtNewMethod.make("protected net.minecraft.util.registry.RegistryEntry getTreeFeature(java.util.Random r, boolean b) { return null; }", sap18))
+        val to18 = dstPool.makeClass("net.minecraft.village.TradeOffers")
+        val ebf18 = dstPool.makeClass("net.minecraft.village.TradeOffers\$EnchantBookFactory")
+        ebf18.modifiers = 0 // package-private in 1.18.2
+        val items18 = dstPool.makeClass("net.minecraft.item.Items")
+        items18.addField(CtField.make("public static final Object EMERALD = null;", items18))
+        val dstJar = tempDir.resolve("dst-1182.jar")
+        writeJar(dstJar, listOf(regEntry18, sap18, to18, ebf18, items18).map { it.name to it.toBytecode() })
+
+        val sdkCtx = Fabric1192SdkContext(
+            sdkPair = null,
+            sourceIndexOverride = Fabric1192SdkContext.BytecodeIndex(listOf(srcJar)),
+            targetIndexOverride = Fabric1192SdkContext.BytecodeIndex(listOf(dstJar)),
+        )
+        val bcProj = tempDir.resolve("bytecode-rules-proj")
+        writeSyntheticProject(
+            bcProj,
+            mapOf(
+                "com/synth/demo/SaplingMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.block.sapling.SaplingGenerator;
+                    import net.minecraft.village.TradeOffers;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.ModifyVariable;
+                    @Mixin(TradeOffers.EnchantBookFactory.class)
+                    public class SaplingMixin {
+                        @ModifyVariable(
+                            method = "generate",
+                            at = @At(
+                                value = "INVOKE_ASSIGN",
+                                target = "Lnet/minecraft/block/sapling/SaplingGenerator;getTreeFeature"
+                                    + "(Lnet/minecraft/util/math/random/Random;Z)"
+                                    + "Lnet/minecraft/util/registry/RegistryEntry;"
+                            )
+                        )
+                        private Object hook(Object x) { return x; }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rBc = Fabric1192TypedApiPass(sdkCtx).apply(bcProj)
+        assertEquals(0, rBc.errorCount, "Unexpected bytecode-rule refusals: ${rBc.refusals}")
+        val bcJava = bcProj.resolve("src/main/java/com/synth/demo/SaplingMixin.java").readText()
+        assertTrue(bcJava.contains("@Mixin(targets = \"net.minecraft.village.TradeOffers\$EnchantBookFactory\")"), bcJava)
+        assertTrue(bcJava.contains("(Ljava/util/Random;Z)Lnet/minecraft/util/registry/RegistryEntry;"), bcJava)
+
+        val sculkProj = tempDir.resolve("sculk-refuse-proj")
+        writeSyntheticProject(
+            sculkProj,
+            mapOf(
+                "com/synth/demo/SculkUse.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.item.Items;
+                    public class SculkUse {
+                        public Object a() { return Items.EMERALD; }
+                        public Object b() { return Items.SCULK; }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rSculk = Fabric1192TypedApiPass(sdkCtx).analyze(sculkProj)
+        assertTrue(rSculk.refusals.any { it.ruleId == "fabric.1192.refusal.missing-target-member" && it.reason.contains("Items.SCULK") }, "${rSculk.refusals}")
+        assertFalse(rSculk.refusals.any { it.reason.contains("Items.EMERALD") }, "${rSculk.refusals}")
     }
 }

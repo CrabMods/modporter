@@ -8,20 +8,28 @@ import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.NodeList
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.Parameter
+import com.github.javaparser.ast.expr.AssignExpr
+import com.github.javaparser.ast.expr.BinaryExpr
 import com.github.javaparser.ast.expr.BooleanLiteralExpr
+import com.github.javaparser.ast.expr.ClassExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.LambdaExpr
+import com.github.javaparser.ast.expr.MemberValuePair
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.NormalAnnotationExpr
 import com.github.javaparser.ast.expr.NullLiteralExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.SuperExpr
+import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.expr.TypeExpr
 import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
+import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.stmt.ForEachStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.PrimitiveType
 import com.github.javaparser.ast.type.UnknownType
@@ -53,7 +61,11 @@ internal class Fabric1192TypedApiPass(
         "fabric.1192.text.copy-content-only",
         "fabric.1192.random.mc-to-java",
         "fabric.1192.random.mixin-target",
+        "fabric.1192.mixin.private-inner-target",
         "fabric.1192.dimension.record-accessors",
+        "fabric.1192.game-options.getter-to-field",
+        "fabric.1192.block-arg-parser",
+        "fabric.1192.chunk.noise-config-sampler",
         "fabric.1192.player.public-key-ctor",
         "fabric.1192.world.mixin-super-ctor",
         "fabric.1192.chat.send-message",
@@ -66,6 +78,7 @@ internal class Fabric1192TypedApiPass(
         "fabric.1192.api.class-rename",
         "fabric.1192.api.method-rename",
         "fabric.1192.refusal.non-lossless",
+        "fabric.1192.refusal.missing-target-member",
     )
 
     companion object {
@@ -111,6 +124,77 @@ internal class Fabric1192TypedApiPass(
             "net.minecraft.command.argument.BlockPredicateArgumentType" to "blockPredicate",
             "net.minecraft.command.argument.ItemStackArgumentType" to "itemStack",
             "net.minecraft.command.argument.ItemPredicateArgumentType" to "itemPredicate",
+        )
+
+        /** 1.19.2 GameOptions SimpleOption getters -> verified 1.18.2 public GameOptions fields. */
+        private val GAME_OPTIONS_GETTER_TO_FIELD = mapOf(
+            "getViewDistance" to "viewDistance",
+            "getSimulationDistance" to "simulationDistance",
+            "getMipmapLevels" to "mipmapLevels",
+            "getGamma" to "gamma",
+            "getFov" to "fov",
+            "getMaxFps" to "maxFps",
+            "getGuiScale" to "guiScale",
+            "getMouseSensitivity" to "mouseSensitivity",
+            "getEntityDistanceScaling" to "entityDistanceScaling",
+            "getDistortionEffectScale" to "distortionEffectScale",
+            "getFovEffectScale" to "fovEffectScale",
+            "getBiomeBlendRadius" to "biomeBlendRadius",
+            "getCloudRenderMode" to "cloudRenderMode",
+            "getGraphicsMode" to "graphicsMode",
+            "getAo" to "ao",
+            "getChunkBuilderMode" to "chunkBuilderMode",
+            "getChatVisibility" to "chatVisibility",
+            "getChatOpacity" to "chatOpacity",
+            "getChatLineSpacing" to "chatLineSpacing",
+            "getTextBackgroundOpacity" to "textBackgroundOpacity",
+            "getChatScale" to "chatScale",
+            "getChatWidth" to "chatWidth",
+            "getChatHeightUnfocused" to "chatHeightUnfocused",
+            "getChatHeightFocused" to "chatHeightFocused",
+            "getChatDelay" to "chatDelay",
+            "getMainArm" to "mainArm",
+            "getAttackIndicator" to "attackIndicator",
+            "getParticles" to "particles",
+            "getNarrator" to "narrator",
+            "getMonochromeLogo" to "monochromeLogo",
+            "getHideLightningFlashes" to "hideLightningFlashes",
+            "getAutoJump" to "autoJump",
+            "getAutoSuggestions" to "autoSuggestions",
+            "getChatColors" to "chatColors",
+            "getChatLinks" to "chatLinks",
+            "getChatLinksPrompt" to "chatLinksPrompt",
+            "getEnableVsync" to "enableVsync",
+            "getEntityShadows" to "entityShadows",
+            "getForceUnicodeFont" to "forceUnicodeFont",
+            "getInvertYMouse" to "invertYMouse",
+            "getDiscreteMouseScroll" to "discreteMouseScroll",
+            "getRawMouseInput" to "rawMouseInput",
+            "getRealmsNotifications" to "realmsNotifications",
+            "getAllowServerListing" to "allowServerListing",
+            "getReducedDebugInfo" to "reducedDebugInfo",
+            "getShowSubtitles" to "showSubtitles",
+            "getBackgroundForChatOnly" to "backgroundForChatOnly",
+            "getTouchscreen" to "touchscreen",
+            "getFullscreen" to "fullscreen",
+            "getBobView" to "bobView",
+            "getSneakToggled" to "sneakToggled",
+            "getSprintToggled" to "sprintToggled",
+            "getHideMatchedNames" to "hideMatchedNames",
+            "getShowAutosaveIndicator" to "showAutosaveIndicator",
+        )
+
+        /** Vanilla static registry/constant holders checked against target 1.18.2 SDK bytecode. */
+        private val SDK_CHECKED_CONSTANT_HOLDERS = setOf(
+            "net.minecraft.item.Items",
+            "net.minecraft.block.Blocks",
+            "net.minecraft.sound.SoundEvents",
+            "net.minecraft.entity.EntityType",
+            "net.minecraft.world.biome.BiomeKeys",
+            "net.minecraft.particle.ParticleTypes",
+            "net.minecraft.world.event.GameEvent",
+            "net.minecraft.entity.effect.StatusEffects",
+            "net.minecraft.enchantment.Enchantments",
         )
 
         private data class MethodRenameSpec(
@@ -256,6 +340,57 @@ internal class Fabric1192TypedApiPass(
             }
 
             // -----------------------------------------------------------------
+            // 0. Strip dummy @Mixin PlayerEntity/AbstractClientPlayerEntity/ServerPlayerEntity super-only PlayerPublicKey ctors
+            //    BEFORE non-lossless type scan so genuine cryptographic PlayerPublicKey uses still fail closed.
+            // -----------------------------------------------------------------
+            var strippedMixinPublicKey = false
+            for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                val isMixin = cls.annotations.any { ann ->
+                    resolver.resolveUnqualifiedType(ann.nameAsString, ann)?.replace('$', '.') == "org.spongepowered.asm.mixin.Mixin" ||
+                        ann.nameAsString == "Mixin" || ann.nameAsString == "org.spongepowered.asm.mixin.Mixin"
+                }
+                if (!isMixin) continue
+                val directSupers = cls.extendedTypes.mapNotNull { resolver.resolveTypeFqn(it)?.replace('$', '.') }
+                val playerExpectedArity = when {
+                    "net.minecraft.entity.player.PlayerEntity" in directSupers -> 5
+                    "net.minecraft.client.network.AbstractClientPlayerEntity" in directSupers -> 3
+                    "net.minecraft.server.network.ServerPlayerEntity" in directSupers -> 4
+                    else -> null
+                } ?: continue
+                for (ctor in cls.constructors) {
+                    if (ctor.parameters.size != playerExpectedArity) continue
+                    val lastParam = ctor.parameters.last()
+                    val lastParamFqn = resolver.resolveTypeFqn(lastParam.type)?.replace('$', '.')
+                    if (lastParamFqn != "net.minecraft.network.encryption.PlayerPublicKey") continue
+                    if (ctor.body.statements.size != 1) continue
+                    val superCall = ctor.body.statements[0] as? ExplicitConstructorInvocationStmt ?: continue
+                    if (superCall.isThis || superCall.arguments.size != playerExpectedArity) continue
+                    val lastArg = superCall.arguments.last() as? NameExpr ?: continue
+                    if (lastArg.nameAsString != lastParam.nameAsString) continue
+                    val before = "${ctor.declarationAsString} { $superCall }"
+                    ctor.parameters.removeLast()
+                    superCall.arguments.removeLast()
+                    strippedMixinPublicKey = true
+                    mark(
+                        "fabric.1192.player.public-key-ctor",
+                        ctor.begin.map { it.line }.orElse(1),
+                        "Drop dummy @Mixin super-only PlayerPublicKey constructor parameter for 1.18.2",
+                        before,
+                        "${ctor.declarationAsString} { $superCall }",
+                    )
+                }
+            }
+            if (strippedMixinPublicKey) {
+                val stillUsesPpk = cu.findAll(ClassOrInterfaceType::class.java).any {
+                    resolver.resolveTypeFqn(it)?.replace('$', '.') == "net.minecraft.network.encryption.PlayerPublicKey"
+                }
+                if (!stillUsesPpk) {
+                    cu.imports.filter { !it.isStatic && !it.isAsterisk && it.nameAsString == "net.minecraft.network.encryption.PlayerPublicKey" }
+                        .toList().forEach { it.remove() }
+                }
+            }
+
+            // -----------------------------------------------------------------
             // 1. Fail-closed refusals for 1.19.2-only types & custom TextContent implementations
             // -----------------------------------------------------------------
             for (imp in cu.imports) {
@@ -331,7 +466,7 @@ internal class Fabric1192TypedApiPass(
                             mc.replace(ctor)
                             mark("fabric.1192.text.factory-to-ctor", line, "Backport Text.nbt(...) to new NbtText.${targetNbtFqn.substringAfterLast('.')}(...)", before, ctor.toString())
                             // Clean up unused 1.19.2 NbtDataSource import if no longer referenced
-                            if (dsFqn != null && cu.findAll(ClassOrInterfaceType::class.java).none { it.nameAsString == dsFqn.substringAfterLast('.') }) {
+                            if (cu.findAll(ClassOrInterfaceType::class.java).none { it.nameAsString == dsFqn.substringAfterLast('.') }) {
                                 cu.imports.filter { !it.isStatic && !it.isAsterisk && it.nameAsString == dsFqn }
                                     .toList().forEach { it.remove() }
                             }
@@ -354,15 +489,38 @@ internal class Fabric1192TypedApiPass(
 
             // -----------------------------------------------------------------
             // 3. net.minecraft.util.math.random.Random -> java.util.Random (factories, imports, types, Mixin @At)
+            //    + Mixin non-public target inner class -> @Mixin(targets = "pkg.Outer$Inner")
             // -----------------------------------------------------------------
             if (targetIdx != null) {
+                val pkgName = cu.packageDeclaration.map { it.nameAsString }.orElse("")
+                for (ann in cu.findAll(SingleMemberAnnotationExpr::class.java).toList()) {
+                    val annName = ann.nameAsString
+                    if (annName != "Mixin" && annName != "org.spongepowered.asm.mixin.Mixin") continue
+                    val ce = ann.memberValue as? ClassExpr ?: continue
+                    val fqn = resolver.resolveTypeFqn(ce.type)?.replace('$', '.') ?: continue
+                    val ct = targetIdx.getClass(fqn) ?: continue
+                    if (!targetIdx.isPublicClass(ct.name) && ct.name.substringBeforeLast('.', "") != pkgName) {
+                        val before = ann.toString()
+                        val replacement = NormalAnnotationExpr(
+                            ann.name.clone(),
+                            NodeList(MemberValuePair("targets", StringLiteralExpr(ct.name)))
+                        )
+                        ann.replace(replacement)
+                        mark(
+                            "fabric.1192.mixin.private-inner-target",
+                            ann.begin.map { it.line }.orElse(1),
+                            "Rewrite non-public 1.18.2 @Mixin target class ${ct.name} to string targets",
+                            before,
+                            replacement.toString(),
+                        )
+                    }
+                }
                 for (ann in cu.findAll(NormalAnnotationExpr::class.java)) {
                     val annName = ann.nameAsString
                     if (annName != "At" && annName != "org.spongepowered.asm.mixin.injection.At") continue
                     for (pair in ann.pairs) {
                         if (pair.nameAsString != "target") continue
-                        val strLit = pair.value as? StringLiteralExpr ?: continue
-                        val raw = strLit.value
+                        val raw = extractConstString(pair.value) ?: continue
                         if (MC_RANDOM_DESC !in raw) continue
                         val m = MIXIN_TARGET_RX.matchEntire(raw) ?: continue
                         val ownerBin = m.groupValues[1].replace('/', '.')
@@ -372,8 +530,8 @@ internal class Fabric1192TypedApiPass(
                         val newDesc = desc.replace(MC_RANDOM_DESC, JAVA_RANDOM_DESC)
                         if (!targetIdx.hasMethod(ownerBin, methodName, newDesc)) continue
                         val updated = "L${m.groupValues[1]};$methodName$newDesc"
-                        strLit.setString(updated)
-                        mark("fabric.1192.random.mixin-target", strLit.begin.map { it.line }.orElse(1), "Backport Mixin @At target descriptor MC Random -> java.util.Random", raw, updated)
+                        pair.setValue(StringLiteralExpr(updated))
+                        mark("fabric.1192.random.mixin-target", pair.begin.map { it.line }.orElse(1), "Backport Mixin @At target descriptor MC Random -> java.util.Random", raw, updated)
                     }
                 }
             }
@@ -575,15 +733,185 @@ internal class Fabric1192TypedApiPass(
             }
 
             // -----------------------------------------------------------------
-            // 6. Method calls: DimensionType, Chat, ResourceManager, StringIdentifiable, Method Renames
+            // 5b. ResourceManager#findResources(dir, id -> id.getPath()...).entrySet() for-each loops -> 1.18.2 Collection<Identifier>
+            // -----------------------------------------------------------------
+            for (fe in cu.findAll(ForEachStmt::class.java).toList()) {
+                val iterCall = fe.iterable as? MethodCallExpr ?: continue
+                if (iterCall.nameAsString != "entrySet" || iterCall.arguments.isNotEmpty()) continue
+                val findCall = iterCall.scope.orElse(null) as? MethodCallExpr ?: continue
+                if (findCall.nameAsString != "findResources" || findCall.arguments.size != 2) continue
+                val mgrExpr = findCall.scope.orElse(null) ?: continue
+                if (mgrExpr !is NameExpr && mgrExpr !is FieldAccessExpr && mgrExpr !is ThisExpr) continue
+                val mgrType = resolver.resolveExprType(mgrExpr, sdkIdx)?.replace('$', '.')
+                if (!resolver.isSubtypeOf(mgrType, "net.minecraft.resource.ResourceManager", sdkIdx)) continue
+                val entryVar = fe.variable.variables.singleOrNull() ?: continue
+                val entryName = entryVar.nameAsString
+                val line = fe.begin.map { it.line }.orElse(1)
+                val pred = findCall.arguments[1] as? LambdaExpr
+                if (pred == null || pred.parameters.size != 1) {
+                    addUniqueRefusal("fabric.1192.resource.manager-api", line, "[NON_LOSSLESS_FEATURE] ResourceManager#findResources predicate '${findCall.arguments[1]}' cannot be statically mapped to 1.18.2 Predicate<String>.")
+                    continue
+                }
+                val predParam = pred.parameters[0].nameAsString
+                val predParamRefs = pred.body.findAll(NameExpr::class.java).filter { it.nameAsString == predParam }
+                val allGetPath = predParamRefs.isNotEmpty() && predParamRefs.all { nr ->
+                    val p = nr.parentNode.orElse(null) as? MethodCallExpr
+                    p != null && p.scope.orElse(null) === nr && p.nameAsString == "getPath" && p.arguments.isEmpty()
+                }
+                if (!allGetPath) {
+                    addUniqueRefusal("fabric.1192.resource.manager-api", line, "[NON_LOSSLESS_FEATURE] ResourceManager#findResources predicate uses Identifier beyond getPath(); 1.18.2 only supplies path String.")
+                    continue
+                }
+                val entryRefs = fe.body.findAll(NameExpr::class.java).filter { it.nameAsString == entryName }
+                val allKeyOrVal = entryRefs.all { nr ->
+                    val p = nr.parentNode.orElse(null) as? MethodCallExpr
+                    p != null && p.scope.orElse(null) === nr && p.arguments.isEmpty() && (p.nameAsString == "getKey" || p.nameAsString == "getValue")
+                }
+                if (!allKeyOrVal) {
+                    addUniqueRefusal("fabric.1192.resource.manager-api", line, "[NON_LOSSLESS_FEATURE] Map.Entry '$entryName' from findResources() is used beyond getKey()/getValue().")
+                    continue
+                }
+
+                val before = fe.iterable.toString()
+                val usedNames = fe.body.findAll(NameExpr::class.java).map { it.nameAsString }.toSet()
+                val idVarName = if ("__mpResId" !in usedNames) "__mpResId" else "${entryName}Id"
+                // Rewrite predicate id -> id.getPath()... to id -> id...
+                for (nr in predParamRefs) {
+                    val getPathCall = nr.parentNode.orElse(null) as? MethodCallExpr ?: continue
+                    getPathCall.replace(NameExpr(predParam))
+                }
+                // Replace entry.getKey() and entry.getValue() (.getReader() directly if chained!)
+                for (nr in entryRefs.toList()) {
+                    val call = nr.parentNode.orElse(null) as? MethodCallExpr ?: continue
+                    if (call.nameAsString == "getKey") {
+                        call.replace(NameExpr(idVarName))
+                    } else if (call.nameAsString == "getValue") {
+                        val getResCall = MethodCallExpr(mgrExpr.clone(), "getResource", NodeList(NameExpr(idVarName)))
+                        val outer = call.parentNode.orElse(null) as? MethodCallExpr
+                        if (outer != null && outer.scope.orElse(null) === call && outer.nameAsString == "getReader" && outer.arguments.isEmpty()) {
+                            val readerExpr = StaticJavaParser.parseExpression<Expression>(
+                                "new java.io.BufferedReader(new java.io.InputStreamReader($getResCall.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))"
+                            )
+                            outer.replace(readerExpr)
+                        } else {
+                            call.replace(getResCall)
+                        }
+                    }
+                }
+                entryVar.setType(classTypeNode(fe, "net.minecraft.util.Identifier", false))
+                entryVar.setName(idVarName)
+                fe.setIterable(findCall.clone())
+                mark("fabric.1192.resource.manager-api", line, "Backport 1.19.2 ResourceManager#findResources(...).entrySet() loop to 1.18.2 Collection<Identifier>", before, fe.iterable.toString())
+            }
+
+            // -----------------------------------------------------------------
+            // 6. Method calls: DimensionType, GameOptions, BlockArgumentParser, ChunkGenerator/NoiseConfig, Chat, ResourceManager, StringIdentifiable, Method Renames
             // -----------------------------------------------------------------
             for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                if (mc.parentNode.isEmpty) continue
                 val line = mc.begin.map { it.line }.orElse(1)
                 val sc = mc.scope.orElse(null)
                 val scType = sc?.let { resolver.resolveExprType(it, sdkIdx)?.replace('$', '.') }
                     ?: mc.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)?.let { cls ->
                         resolver.collectHierarchyFqns(cls, sdkIdx).firstOrNull { it.startsWith("net.minecraft.") }
                     }
+
+                // GameOptions#<getter>().getValue() -> GameOptions.<field>
+                // GameOptions#<getter>().setValue(x); -> GameOptions.<field> = x;
+                if ((mc.nameAsString == "getValue" && mc.arguments.isEmpty()) ||
+                    (mc.nameAsString == "setValue" && mc.arguments.size == 1 && mc.parentNode.orElse(null) is ExpressionStmt)
+                ) {
+                    val inner = sc as? MethodCallExpr
+                    val innerSc = inner?.scope?.orElse(null)
+                    if (inner != null && inner.arguments.isEmpty() && innerSc != null) {
+                        val fieldName = GAME_OPTIONS_GETTER_TO_FIELD[inner.nameAsString]
+                        if (fieldName != null) {
+                            val innerScType = resolver.resolveExprType(innerSc, sdkIdx)?.replace('$', '.')
+                            if (resolver.isSubtypeOf(innerScType, "net.minecraft.client.option.GameOptions", sdkIdx) &&
+                                (targetIdx == null || targetIdx.hasField("net.minecraft.client.option.GameOptions", fieldName))
+                            ) {
+                                val before = mc.toString()
+                                val fieldExpr = FieldAccessExpr(innerSc.clone(), fieldName)
+                                if (mc.nameAsString == "getValue") {
+                                    mc.replace(fieldExpr)
+                                    mark("fabric.1192.game-options.getter-to-field", line, "Backport GameOptions#${inner.nameAsString}().getValue() to GameOptions.$fieldName", before, fieldExpr.toString())
+                                } else {
+                                    val assign = AssignExpr(fieldExpr, mc.arguments[0].clone(), AssignExpr.Operator.ASSIGN)
+                                    mc.replace(assign)
+                                    mark("fabric.1192.game-options.getter-to-field", line, "Backport GameOptions#${inner.nameAsString}().setValue(...) to GameOptions.$fieldName = ...", before, assign.toString())
+                                }
+                                continue
+                            }
+                        }
+                    }
+                }
+
+                // BlockArgumentParser.block(registry, readerOrString, allowSnbt).blockState()
+                // -> new BlockArgumentParser(reader, false).parse(allowSnbt).getBlockState()
+                if (mc.nameAsString == "blockState" && mc.arguments.isEmpty()) {
+                    val inner = sc as? MethodCallExpr
+                    val innerSc = inner?.scope?.orElse(null)
+                    if (inner != null && inner.nameAsString == "block" && inner.arguments.size == 3 && innerSc != null &&
+                        resolver.resolveStaticTypeExpr(innerSc)?.replace('$', '.') == "net.minecraft.command.argument.BlockArgumentParser" &&
+                        (targetIdx == null || targetIdx.hasMethod("net.minecraft.command.argument.BlockArgumentParser", "parse", "(Z)Lnet/minecraft/command/argument/BlockArgumentParser;"))
+                    ) {
+                        val inputArg = inner.arguments[1]
+                        val allowSnbtArg = inner.arguments[2]
+                        val inputType = resolver.resolveExprType(inputArg, sdkIdx)?.replace('$', '.')
+                        val readerArg: Expression? = when {
+                            inputType == "com.mojang.brigadier.StringReader" ||
+                                (inputArg is ObjectCreationExpr && inputArg.type.nameAsString == "StringReader") -> inputArg.clone()
+                            inputType == "java.lang.String" || inputArg is StringLiteralExpr ->
+                                ObjectCreationExpr(null, classTypeNode(mc, "com.mojang.brigadier.StringReader", false), NodeList(inputArg.clone()))
+                            else -> null
+                        }
+                        if (readerArg != null) {
+                            val before = mc.toString()
+                            val parserCtor = ObjectCreationExpr(
+                                null,
+                                classTypeNode(mc, "net.minecraft.command.argument.BlockArgumentParser", innerSc is FieldAccessExpr),
+                                NodeList(readerArg, BooleanLiteralExpr(false))
+                            )
+                            val parsedCall = MethodCallExpr(parserCtor, "parse", NodeList(allowSnbtArg.clone()))
+                            val getStateCall = MethodCallExpr(parsedCall, "getBlockState")
+                            mc.replace(getStateCall)
+                            mark("fabric.1192.block-arg-parser", line, "Backport BlockArgumentParser.block(...).blockState() to 1.18.2 new BlockArgumentParser(..., false).parse(...).getBlockState()", before, getStateCall.toString())
+                        } else {
+                            addUniqueRefusal("fabric.1192.block-arg-parser", line, "[NON_LOSSLESS_FEATURE] BlockArgumentParser.block() input '$inputArg' has unprovable type '$inputType'.")
+                        }
+                        continue
+                    }
+                }
+
+                // ServerChunkManager#getNoiseConfig().getMultiNoiseSampler() -> getChunkGenerator().getMultiNoiseSampler()
+                if (mc.nameAsString == "getMultiNoiseSampler" && mc.arguments.isEmpty()) {
+                    val inner = sc as? MethodCallExpr
+                    val innerSc = inner?.scope?.orElse(null)
+                    if (inner != null && inner.nameAsString == "getNoiseConfig" && inner.arguments.isEmpty() && innerSc != null) {
+                        val innerScType = resolver.resolveExprType(innerSc, sdkIdx)?.replace('$', '.')
+                        if (resolver.isSubtypeOf(innerScType, "net.minecraft.server.world.ServerChunkManager", sdkIdx) &&
+                            (targetIdx == null || targetIdx.hasMethod("net.minecraft.world.gen.chunk.ChunkGenerator", "getMultiNoiseSampler"))
+                        ) {
+                            val before = inner.toString()
+                            inner.setName("getChunkGenerator")
+                            mark("fabric.1192.chunk.noise-config-sampler", line, "Backport ServerChunkManager#getNoiseConfig().getMultiNoiseSampler() to getChunkGenerator().getMultiNoiseSampler()", before, inner.toString())
+                            continue
+                        }
+                    }
+                }
+
+                // Standalone Resource#getReader() -> new BufferedReader(new InputStreamReader(res.getInputStream(), UTF_8))
+                if (mc.nameAsString == "getReader" && mc.arguments.isEmpty() && sc != null &&
+                    resolver.isSubtypeOf(scType, "net.minecraft.resource.Resource", sdkIdx)
+                ) {
+                    val before = mc.toString()
+                    val readerExpr = StaticJavaParser.parseExpression<Expression>(
+                        "new java.io.BufferedReader(new java.io.InputStreamReader(${sc.clone()}.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))"
+                    )
+                    mc.replace(readerExpr)
+                    mark("fabric.1192.resource.manager-api", line, "Backport Resource#getReader() to UTF-8 BufferedReader over getInputStream()", before, readerExpr.toString())
+                    continue
+                }
 
                 // DimensionType record accessors -> 1.18.2 getters
                 if (scType == "net.minecraft.world.dimension.DimensionType" && mc.arguments.isEmpty()) {
@@ -774,10 +1102,51 @@ internal class Fabric1192TypedApiPass(
                 }
             }
 
+            // -----------------------------------------------------------------
+            // 9. Paired-SDK bytecode guard: fail-closed on 1.19.2-only vanilla constants & unrewritten 1.19.2 APIs
+            // -----------------------------------------------------------------
+            if (sdkIdx != null && targetIdx != null) {
+                for (fa in cu.findAll(FieldAccessExpr::class.java)) {
+                    val ownerFqn = resolver.resolveStaticTypeExpr(fa.scope)?.replace('$', '.') ?: continue
+                    if (ownerFqn !in SDK_CHECKED_CONSTANT_HOLDERS) continue
+                    val fieldName = fa.nameAsString
+                    if (sdkIdx.hasField(ownerFqn, fieldName) && !targetIdx.hasField(ownerFqn, fieldName)) {
+                        addUniqueRefusal(
+                            "fabric.1192.refusal.missing-target-member",
+                            fa.begin.map { it.line }.orElse(1),
+                            "[NON_LOSSLESS_FEATURE] ${ownerFqn.substringAfterLast('.')}.$fieldName exists in Minecraft 1.19.2 but does not exist in Minecraft 1.18.2."
+                        )
+                    }
+                }
+            }
+            for (mc in cu.findAll(MethodCallExpr::class.java)) {
+                val sc = mc.scope.orElse(null) ?: continue
+                if (mc.nameAsString == "getNoiseConfig" && mc.arguments.isEmpty()) {
+                    val scType = resolver.resolveExprType(sc, sdkIdx)?.replace('$', '.')
+                    if (resolver.isSubtypeOf(scType, "net.minecraft.server.world.ServerChunkManager", sdkIdx)) {
+                        addUniqueRefusal(
+                            "fabric.1192.refusal.missing-target-member",
+                            mc.begin.map { it.line }.orElse(1),
+                            "[NON_LOSSLESS_FEATURE] ServerChunkManager#getNoiseConfig() was added in 1.19 and has no general 1.18.2 equivalent."
+                        )
+                    }
+                }
+            }
+
             if (modified && write) file.writeText(cu.toString())
         }
 
         return PassResult(name, changes, refusals = refusals, acceptedMatches = accepted, registeredRuleIds = registeredRuleIds)
+    }
+
+    private fun extractConstString(expr: Expression): String? = when (expr) {
+        is StringLiteralExpr -> expr.value
+        is BinaryExpr -> if (expr.operator == BinaryExpr.Operator.PLUS) {
+            val l = extractConstString(expr.left)
+            val r = extractConstString(expr.right)
+            if (l != null && r != null) l + r else null
+        } else null
+        else -> null
     }
 
     private fun ensureImport(cu: CompilationUnit, fqn: String) {

@@ -290,6 +290,39 @@ internal class Fabric1192GradleBuildPass(
                 }
             }
 
+            val cmdV2ModuleRx = Regex("""fabricApi\.module\s*\(\s*(['"])fabric-command-api-v2\1""")
+            if (cmdV2ModuleRx.containsMatchIn(updated)) {
+                val m = cmdV2ModuleRx.find(updated)!!
+                val q = m.groupValues[1]
+                val rep = "fabricApi.module(${q}fabric-command-api-v1$q"
+                updated = cmdV2ModuleRx.replace(updated, rep)
+                changes.add(Change(buildFile, 1, "Backport split Fabric API module fabric-command-api-v2 to fabric-command-api-v1", m.value, rep, Confidence.HIGH, "fabric.1192.dependency-coord"))
+                accepted.add("fabric.1192.dependency-coord")
+            }
+
+            val lootV2ModuleRx = Regex("""fabricApi\.module\s*\(\s*(['"])fabric-loot-api-v2\1""")
+            if (lootV2ModuleRx.containsMatchIn(updated)) {
+                refusals.add(
+                    RuleRefusal(
+                        "fabric.1192.dependency-coord",
+                        buildFile,
+                        1,
+                        "[NON_LOSSLESS_FEATURE] Split Fabric API module 'fabric-loot-api-v2' does not exist in Fabric API 1.18.2."
+                    )
+                )
+            }
+
+            val deprecatedClassifierRx = Regex("""(?m)^([ \t]*)classifier\s*=\s*(.+)$""")
+            if (deprecatedClassifierRx.containsMatchIn(updated)) {
+                val m = deprecatedClassifierRx.find(updated)!!
+                val replaced = deprecatedClassifierRx.replace(updated) { mr -> "${mr.groupValues[1]}archiveClassifier = ${mr.groupValues[2]}" }
+                if (replaced != updated) {
+                    updated = replaced
+                    changes.add(Change(buildFile, 1, "Update Gradle 7 removed Jar.classifier property to archiveClassifier for Gradle $TARGET_GRADLE_VERSION", m.value.trim(), "archiveClassifier = ${m.groupValues[2].trim()}", Confidence.HIGH, "fabric.1192.gradle-wrapper"))
+                    accepted.add("fabric.1192.gradle-wrapper")
+                }
+            }
+
             val mcCoord = Regex("""(['"])com\.mojang:minecraft:1\.19\.2\1""")
             if (mcCoord.containsMatchIn(updated)) {
                 val m = mcCoord.find(updated)!!

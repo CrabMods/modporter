@@ -125,9 +125,8 @@ internal class Fabric1192AstResolver(
             ?: cu.types.firstOrNull { it.nameAsString == head }?.let { typeDeclFqn(it) }
             ?: explicitImports[head]
             ?: (if (pkgName.isEmpty()) head else "$pkgName.$head").takeIf { it in allTypes }
-        if (headLex != null && !headLex.startsWith("<typevar>:")) {
-            val cand = "$headLex.$tail"
-            if (isKnownType(cand) || cand in allTypes) return cand
+        if (headLex != null && !headLex.startsWith("<typevar>:") && !headLex.startsWith("<local>:")) {
+            return "$headLex.$tail"
         }
         if (isKnownType(clean)) return clean
         return null

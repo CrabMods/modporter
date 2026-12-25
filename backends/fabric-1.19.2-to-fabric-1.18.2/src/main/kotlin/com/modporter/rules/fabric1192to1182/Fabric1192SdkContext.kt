@@ -264,6 +264,14 @@ internal class Fabric1192SdkContext(
             return out
         }
 
+        fun hasField(ownerFqn: String, fieldName: String): Boolean =
+            findFieldDescriptor(ownerFqn, fieldName) != null
+
+        fun isPublicClass(fqn: String): Boolean {
+            val ct = getClass(fqn) ?: return true
+            return javassist.Modifier.isPublic(ct.modifiers)
+        }
+
         fun findFieldDescriptor(ownerFqn: String, fieldName: String): String? {
             for (owner in collectSuperTypes(ownerFqn)) {
                 val ct = runCatching { pool.getOrNull(owner) }.getOrNull() ?: continue
