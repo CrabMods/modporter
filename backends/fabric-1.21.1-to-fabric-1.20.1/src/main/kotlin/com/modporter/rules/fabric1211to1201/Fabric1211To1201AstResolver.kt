@@ -742,6 +742,8 @@ internal class Fabric1211To1201AstResolver(
             ("net.minecraft.entity.player.PlayerEntity" to "getHungerManager") to "net.minecraft.entity.player.HungerManager",
             ("net.minecraft.entity.LivingEntity" to "getMainHandStack") to "net.minecraft.item.ItemStack",
             ("net.minecraft.entity.LivingEntity" to "getOffHandStack") to "net.minecraft.item.ItemStack",
+            ("net.minecraft.item.ItemStack" to "getItem") to "net.minecraft.item.Item",
+            ("net.minecraft.item.Item" to "getFoodComponent") to "net.minecraft.item.FoodComponent",
             ("net.minecraft.entity.effect.StatusEffectInstance" to "getEffectType") to "net.minecraft.registry.entry.RegistryEntry",
             ("net.minecraft.component.type.FoodComponent.StatusEffectEntry" to "effect") to "net.minecraft.entity.effect.StatusEffectInstance",
             ("net.minecraft.util.Identifier" to "of") to "net.minecraft.util.Identifier",

@@ -164,11 +164,12 @@ internal class Fabric1211To1201GradleBuildPass(
                     "minecraft_version", "minecraftVersion" -> "1.20.1"
                     "yarn_mappings", "yarnMappings" -> targetYarn
                     "loom_version", "loomVersion" -> TARGET_LOOM_VERSION
+                    "java_version", "javaVersion", "target_java_version" -> if (oldVal == "21") TARGET_JAVA.toString() else null
                     else -> {
                         val modId = dynamicDepModByProp[key]
                         if (modId != null) {
                             sdk.targetModsById[modId]?.version ?: run {
-                                if (sdk.sdkPair != null) {
+                                if (sdk.enforceSdkDependencies) {
                                     execution.match("fabric.b1211.gradle-properties", propsFile, idx + 1).refuse(
                                         "[MISSING_TARGET_SDK] Missing target 1.20.1 SDK JAR for property '$key' (mod id '$modId')."
                                     )
@@ -224,6 +225,7 @@ internal class Fabric1211To1201GradleBuildPass(
                 Regex("""JavaLanguageVersion\.of\(\s*21\s*\)""") to "JavaLanguageVersion.of($TARGET_JAVA)",
                 Regex("""options\.release\s*=\s*21\b""") to "options.release = $TARGET_JAVA",
                 Regex("""options\.release\.set\(\s*21\s*\)""") to "options.release.set($TARGET_JAVA)",
+                Regex("""\btargetJavaVersion\s*=\s*21\b""") to "targetJavaVersion = $TARGET_JAVA",
             )) {
                 if (rx.containsMatchIn(updated)) {
                     val before = rx.find(updated)!!.value
@@ -259,7 +261,15 @@ internal class Fabric1211To1201GradleBuildPass(
                         }
                         continue
                     }
-                    val tgt = sdk.targetModsById[modId] ?: continue
+                    val tgt = sdk.targetModsById[modId]
+                    if (tgt == null) {
+                        if (sdk.enforceSdkDependencies) {
+                            execution.match("fabric.b1211.dependency-coord", buildFile, 1).refuse(
+                                "[MISSING_TARGET_SDK] Missing target 1.20.1 SDK JAR for hardcoded dependency '${m.value}' (mod id '$modId')."
+                            )
+                        }
+                        continue
+                    }
                     val rep = "${m.groupValues[1]}$newGroupArt:${tgt.version}${m.groupValues[1]}"
                     if (rep != m.value) {
                         updated = updated.replace(m.value, rep)
@@ -291,13 +301,15 @@ internal class Fabric1211To1201GradleBuildPass(
                 val mcEl = deps["minecraft"]
                 if (mcEl is JsonPrimitive && mcEl.isString) {
                     val oldMc = mcEl.content.trim()
-                    val mcMatch = Regex("""^(~|\^|>=|=)?1\.21(?:\.(?:1|x))?$""").matchEntire(oldMc)
-                    if (mcMatch != null) {
-                        val newMc = "${mcMatch.groupValues[1]}1.20.1"
-                        if (newMc != oldMc) {
-                            deps["minecraft"] = JsonPrimitive(newMc)
-                            fmjChanged = true
-                        }
+                    val mcMatch = Regex("""^(~|\^|>=|=)?1\.21(?:\.(?:[0-9]+|[xX]))?$""").matchEntire(oldMc)
+                    val newMc = when {
+                        mcMatch != null -> "${mcMatch.groupValues[1]}1.20.1"
+                        Regex("""\b1\.21(?:\.[0-9xX]+)?\b""").containsMatchIn(oldMc) -> "~1.20.1"
+                        else -> oldMc
+                    }
+                    if (newMc != oldMc) {
+                        deps["minecraft"] = JsonPrimitive(newMc)
+                        fmjChanged = true
                     }
                 } else if (mcEl is JsonArray) {
                     val elems = mcEl.mapNotNull { (it as? JsonPrimitive)?.content }

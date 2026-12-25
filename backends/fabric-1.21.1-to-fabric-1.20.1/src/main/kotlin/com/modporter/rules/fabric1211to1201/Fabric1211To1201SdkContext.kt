@@ -22,14 +22,21 @@ import kotlin.io.path.isRegularFile
  * Indexes nested Fabric API JiJ JARs (`META-INF/jars`) in memory and exposes the target Yarn 1.20.1
  * version + SDK-backed Yarn 1.21.1 -> Yarn 1.20.1 mapping table.
  */
-internal class Fabric1211To1201SdkContext(val sdkPair: SdkPair? = null) {
+internal class Fabric1211To1201SdkContext(
+    val sdkPair: SdkPair? = null,
+    private val targetModsOverride: Map<String, ModInfo>? = null,
+) {
     data class ModInfo(val id: String, val version: String, val jar: Path)
+
+    internal val enforceSdkDependencies: Boolean
+        get() = sdkPair != null || targetModsOverride != null
 
     val mappingTable: Fabric1211To1201MappingTable by lazy {
         Fabric1211To1201MappingTable.load(sdkPair)
     }
 
     val targetModsById: Map<String, ModInfo> by lazy {
+        if (targetModsOverride != null) return@lazy targetModsOverride
         val pair = sdkPair ?: return@lazy emptyMap()
         val map = linkedMapOf<String, ModInfo>()
         for (jar in pair.targetClasspath) {

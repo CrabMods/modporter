@@ -84,6 +84,7 @@ class Fabric1211To1201MigrationTest {
                         public TooltipData passData(TooltipData d) { return d; }
                         public int inspectFood(ItemStack stack) {
                             if (!stack.contains(DataComponentTypes.FOOD)) return 0;
+                            if (stack.get(DataComponentTypes.FOOD).canAlwaysEat()) return 1;
                             FoodComponent food = stack.get(DataComponentTypes.FOOD);
                             int total = food.canAlwaysEat() ? food.nutrition() : 0;
                             for (FoodComponent.StatusEffectEntry e : food.effects()) {
@@ -142,6 +143,7 @@ class Fabric1211To1201MigrationTest {
         assertTrue(mod.contains("import net.minecraft.client.item.TooltipData;"), mod)
         assertTrue(mod.contains("import net.minecraft.item.FoodComponent;"), mod)
         assertTrue(mod.contains("stack.getItem().isFood()"), mod)
+        assertTrue(mod.contains("stack.getItem().getFoodComponent().isAlwaysEdible()"), mod)
         assertTrue(mod.contains("stack.getItem().getFoodComponent()"), mod)
         assertTrue(mod.contains("food.isAlwaysEdible()"), mod)
         assertTrue(mod.contains("food.getHunger()"), mod)
@@ -376,6 +378,37 @@ class Fabric1211To1201MigrationTest {
         assertEquals(
             Fabric1211To1201MappingTable.MemberLookup.Renamed("oldMethod"),
             table.lookupMethod("net.minecraft.NewName", "newMethod", 1),
+        )
+    }
+
+    @Test
+    fun `refuses hardcoded dependency coordinate missing from target 1_20_1 SDK lock`() {
+        val proj = tempDir.resolve("missing-hardcoded-dep-1211")
+        writeProject(proj, emptyMap())
+        proj.resolve("build.gradle").writeText(
+            """
+            plugins {
+                id 'fabric-loom' version '1.8-SNAPSHOT'
+            }
+            dependencies {
+                minecraft "com.mojang:minecraft:1.21.1"
+                mappings "net.fabricmc:yarn:1.21.1+build.3:v2"
+                modImplementation "net.fabricmc:fabric-loader:0.16.10"
+                modImplementation "com.terraformersmc:modmenu:11.0.3"
+            }
+            """.trimIndent() + "\n"
+        )
+        // SDK lock contains fabricloader only (no modmenu target JAR) -> MUST refuse hardcoded modmenu coord
+        val sdkCtx = Fabric1211To1201SdkContext(
+            sdkPair = null,
+            targetModsOverride = mapOf(
+                "fabricloader" to Fabric1211To1201SdkContext.ModInfo("fabricloader", "0.16.10", proj.resolve("loader.jar")),
+            ),
+        )
+        val res = Fabric1211To1201GradleBuildPass(sdkCtx).apply(proj)
+        assertTrue(
+            res.refusals.any { it.ruleId == "fabric.b1211.dependency-coord" && it.reason.contains("MISSING_TARGET_SDK") && it.reason.contains("modmenu") },
+            "Expected MISSING_TARGET_SDK refusal for hardcoded modmenu coordinate: ${res.refusals}",
         )
     }
 }

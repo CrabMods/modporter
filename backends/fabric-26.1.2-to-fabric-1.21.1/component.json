@@ -2,7 +2,7 @@
   "module": "backend-fabric-2612-to-1211",
   "api": 1,
   "version": "1.0.0",
-  "order": 10,
+  "order": 21,
   "routes": [
     {
       "id": "fabric-26.1.2-to-fabric-1.21.1",

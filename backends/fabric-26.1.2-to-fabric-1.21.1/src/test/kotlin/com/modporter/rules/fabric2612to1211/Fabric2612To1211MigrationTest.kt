@@ -674,5 +674,240 @@ class Fabric2612To1211MigrationTest {
         assertTrue(out.contains("String cat = \"key.category.demo.main\";"), out)
         assertTrue(out.contains("KeyBindingHelper.registerKeyBinding(new KeyBinding("), out)
         assertTrue(out.contains("while (openKey.wasPressed())"), out)
+
+        // 3. Verify compound minecraft range + java_version in gradle.properties + MutableComponent.withStyle disambiguation
+        val rangeProj = tempDir.resolve("range-2612")
+        writeProject(
+            rangeProj,
+            mapOf(
+                "com/synth/demo/StyleDemo.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.ChatFormatting;
+                    import net.minecraft.network.chat.MutableComponent;
+                    import net.minecraft.network.chat.Style;
+                    public class StyleDemo {
+                        public void f(MutableComponent c, Style s, ChatFormatting fmt) {
+                            c.withStyle(st -> st);
+                            c.withStyle(fmt);
+                            c.withStyle(s);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        rangeProj.resolve("gradle.properties").writeText("minecraft_version=26.1.2\nloader_version=0.19.5\njava_version=25\n")
+        rangeProj.resolve("src/main/resources/fabric.mod.json").writeText(
+            """{"schemaVersion":1,"id":"rangedemo","version":"1.0.0","depends":{"fabricloader":">=0.19.5","minecraft":">=26.1.2 <=26.3","java":">=25"}}"""
+        )
+        assertEquals(0, Fabric2612To1211GradleBuildPass(Fabric2612To1211SdkContext(null)).apply(rangeProj).errorCount)
+        assertEquals(0, Fabric2612To1211ApiAndYarnPass(Fabric2612To1211SdkContext(null)).apply(rangeProj).errorCount)
+        assertTrue(rangeProj.resolve("gradle.properties").readText().contains("java_version=21"))
+        assertTrue(rangeProj.resolve("src/main/resources/fabric.mod.json").readText().contains("\"~1.21.1\""))
+        val styled = rangeProj.resolve("src/main/java/com/synth/demo/StyleDemo.java").readText()
+        assertTrue(styled.contains("c.styled(st -> st);"), styled)
+        assertTrue(styled.contains("c.formatted(fmt);"), styled)
+        assertTrue(styled.contains("c.setStyle(s);"), styled)
+    }
+
+    @Test
+    fun `remaps classtweaker datapack attributes settings loom pattern matching screen and command APIs with strict refusals`() {
+        val syntheticTable = Fabric2612To1211MappingTable(
+            mojToYarnClass = mapOf(
+                "net.minecraft.server.packs.repository.PackRepository" to "net.minecraft.resource.ResourcePackManager",
+                "net.minecraft.world.entity.animal.Animal" to "net.minecraft.entity.passive.AnimalEntity",
+                "net.minecraft.client.gui.screens.Screen" to "net.minecraft.client.gui.screen.Screen",
+                "net.minecraft.world.level.Level" to "net.minecraft.world.World",
+            ),
+            ambiguousClasses = emptySet(),
+            mojToYarnField = mapOf(
+                ("net.minecraft.server.packs.repository.PackRepository" to "available") to "profiles",
+                ("net.minecraft.client.gui.screens.Screen" to "minecraft") to "client",
+                ("net.minecraft.client.gui.screens.Screen" to "font") to "textRenderer",
+            ),
+            unchangedFields = emptySet(),
+            ambiguousFields = emptySet(),
+            mojToYarnMethod = mapOf(
+                Triple("net.minecraft.server.packs.repository.PackRepository", "discoverAvailable", 0) to "providePackProfiles",
+                Triple("net.minecraft.server.packs.repository.PackRepository", "getSelectedPacks", 0) to "getEnabledProfiles",
+                Triple("net.minecraft.server.MinecraftServer", "getPackRepository", 0) to "getDataPackManager",
+                Triple("net.minecraft.world.entity.animal.Animal", "mobInteract", 2) to "interactMob",
+                Triple("net.minecraft.world.level.Level", "isClientSide", 0) to "isClient",
+                Triple("net.minecraft.client.gui.screens.Screen", "addRenderableWidget", 1) to "addDrawableChild",
+                Triple("net.minecraft.client.gui.screens.Screen", "onClose", 0) to "close",
+                Triple("net.minecraft.commands.CommandSourceStack", "sendSuccess", 2) to "sendFeedback",
+            ),
+            unchangedMethods = emptySet(),
+            ambiguousMethods = emptySet(),
+            mojMethodExactDesc = mapOf(
+                Triple("net.minecraft.server.packs.repository.PackRepository", "discoverAvailable", "()Ljava/util/Map;") to "providePackProfiles",
+            ),
+            sourceHierarchy = emptyMap(),
+            sourceFieldTypes = emptyMap(),
+            sourceMethodReturnTypes = emptyMap(),
+            sourceMinecraftClasses = emptySet(),
+            targetClasses = setOf("net.minecraft.resource.ResourcePackManager"),
+        )
+        val sdkCtx = Fabric2612To1211SdkContext(null, syntheticTable)
+
+        val proj = tempDir.resolve("rich-2612-backport")
+        writeProject(
+            proj,
+            mapOf(
+                "com/synth/demo/RichDemo.java" to """
+                    package com.synth.demo;
+                    import com.mojang.brigadier.context.CommandContext;
+                    import java.net.URI;
+                    import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+                    import net.fabricmc.fabric.api.event.player.UseEntityCallback;
+                    import net.minecraft.SharedConstants;
+                    import net.minecraft.client.gui.GuiGraphicsExtractor;
+                    import net.minecraft.client.gui.screens.Screen;
+                    import net.minecraft.commands.CommandSourceStack;
+                    import net.minecraft.commands.Commands;
+                    import net.minecraft.network.chat.ClickEvent;
+                    import net.minecraft.network.chat.Component;
+                    import net.minecraft.network.chat.HoverEvent;
+                    import net.minecraft.world.entity.animal.Animal;
+                    public class RichDemo extends Screen {
+                        public RichDemo() { super(Component.literal("hi")); }
+                        public void initHook(CommandContext<CommandSourceStack> ctx) throws Exception {
+                            UseEntityCallback.EVENT.register((player, world, hand, entity, hitResult) -> {
+                                if (world.isClientSide() || !(entity instanceof Animal target)) return null;
+                                return target.mobInteract(player, hand);
+                            });
+                            ServerTickEvents.END_LEVEL_TICK.register(lvl -> {});
+                            Object req = Commands.hasPermission(Commands.LEVEL_GAMEMASTERS);
+                            ctx.getSource().sendSuccess(() -> Component.literal(SharedConstants.getCurrentVersion().name()), false);
+                            var srv = ctx.getSource().getServer();
+                            var repo = srv.getPackRepository();
+                            repo.getSelectedPacks();
+                            Object h = new HoverEvent.ShowText(Component.literal("tip"));
+                            Object c = new ClickEvent.OpenUrl(new URI("https://example.com"));
+                            addRenderableWidget(null);
+                            onClose();
+                            if (minecraft != null) { minecraft.toString(); }
+                        }
+                        @Override
+                        public void extractRenderState(GuiGraphicsExtractor g, int mx, int my, float dt) {
+                            super.extractRenderState(g, mx, my, dt);
+                            g.centeredText(this.font, this.title, 10, 20, 0xFFFFFFFF);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        proj.resolve("build.gradle").writeText(
+            """
+            plugins {
+                id 'net.fabricmc.fabric-loom'
+            }
+            dependencies {
+                minecraft "com.mojang:minecraft:26.1.2"
+                implementation "net.fabricmc:fabric-loader:0.19.5"
+            }
+            """.trimIndent() + "\n"
+        )
+        proj.resolve("settings.gradle").writeText(
+            """
+            pluginManagement {
+                resolutionStrategy {
+                    eachPlugin {
+                        if (requested.id.id == 'net.fabricmc.fabric-loom') {
+                            useModule("net.fabricmc:fabric-loom:${'$'}{loom_version}")
+                        }
+                    }
+                }
+            }
+            """.trimIndent() + "\n"
+        )
+        proj.resolve("src/main/resources/demo.classtweaker").writeText(
+            "classTweaker\tv1\tofficial\n" +
+                "accessible\tmethod\tnet/minecraft/server/packs/repository/PackRepository\tdiscoverAvailable\t()Ljava/util/Map;\n" +
+                "mutable\tfield\tnet/minecraft/server/packs/repository/PackRepository\tavailable\tLjava/util/Map;\n"
+        )
+        val enchJson = proj.resolve("src/main/resources/data/demo/enchantment/step.json")
+        Files.createDirectories(enchJson.parent)
+        enchJson.writeText(
+            """{"effects":{"minecraft:attributes":[{"attribute":"minecraft:step_height","operation":"add_value"},{"attribute":"minecraft:block_interaction_range","operation":"add_value"}]}}"""
+        )
+
+        val gRes = Fabric2612To1211GradleBuildPass(sdkCtx).apply(proj)
+        assertEquals(0, gRes.errorCount, "Unexpected gradle refusals: ${gRes.refusals}")
+        val aRes = Fabric2612To1211ApiAndYarnPass(sdkCtx).apply(proj)
+        assertEquals(0, aRes.errorCount, "Unexpected API refusals: ${aRes.refusals}")
+
+        // Verify Gradle + settings.gradle + classtweaker + datapack attribute backports
+        assertTrue(proj.resolve("build.gradle").readText().contains("id 'net.fabricmc.fabric-loom-remap'"))
+        val settingsOut = proj.resolve("settings.gradle").readText()
+        assertTrue(settingsOut.contains("'net.fabricmc.fabric-loom-remap'"), settingsOut)
+        assertTrue(settingsOut.contains("net.fabricmc:fabric-loom:"), settingsOut)
+        val ctOut = proj.resolve("src/main/resources/demo.classtweaker").readText()
+        assertTrue(ctOut.contains("classTweaker\tv1\tnamed"), ctOut)
+        assertTrue(ctOut.contains("accessible\tmethod\tnet/minecraft/resource/ResourcePackManager\tprovidePackProfiles\t()Ljava/util/Map;"), ctOut)
+        assertTrue(ctOut.contains("mutable\tfield\tnet/minecraft/resource/ResourcePackManager\tprofiles\tLjava/util/Map;"), ctOut)
+        val enchOut = enchJson.readText()
+        assertTrue(enchOut.contains("\"minecraft:generic.step_height\""), enchOut)
+        assertTrue(enchOut.contains("\"minecraft:player.block_interaction_range\""), enchOut)
+
+        // Verify Java AST rewrites
+        val javaOut = proj.resolve("src/main/java/com/synth/demo/RichDemo.java").readText()
+        assertTrue(javaOut.contains("world.isClient()"), javaOut)
+        assertTrue(javaOut.contains("entity instanceof AnimalEntity target"), javaOut)
+        assertTrue(javaOut.contains("target.interactMob(player, hand)"), javaOut)
+        assertTrue(javaOut.contains("ServerTickEvents.END_WORLD_TICK"), javaOut)
+        assertTrue(javaOut.contains("source -> source.hasPermissionLevel(2)"), javaOut)
+        assertTrue(javaOut.contains("ctx.getSource().sendFeedback("), javaOut)
+        assertTrue(javaOut.contains("srv.getDataPackManager()"), javaOut)
+        assertTrue(javaOut.contains("repo.getEnabledProfiles()"), javaOut)
+        assertTrue(javaOut.contains("getName()"), javaOut)
+        assertTrue(javaOut.contains("new HoverEvent(HoverEvent.Action.SHOW_TEXT"), javaOut)
+        assertTrue(javaOut.contains("new ClickEvent(ClickEvent.Action.OPEN_URL, (new URI(\"https://example.com\")).toString())"), javaOut)
+        assertTrue(javaOut.contains("addDrawableChild(null);"), javaOut)
+        assertTrue(javaOut.contains("close();"), javaOut)
+        assertTrue(javaOut.contains("if (client != null)"), javaOut)
+        assertTrue(javaOut.contains("public void render(DrawContext g, int mx, int my, float dt)"), javaOut)
+        assertTrue(javaOut.contains("super.render(g, mx, my, dt);"), javaOut)
+        assertTrue(javaOut.contains("g.drawCenteredTextWithShadow(this.textRenderer, this.title, 10, 20, 0xFFFFFFFF);"), javaOut)
+
+        // Negative refusal tests: 26.1-only attribute, unsupported classtweaker directive, non-constant Commands.hasPermission
+        val badProj = tempDir.resolve("bad-2612-backport")
+        writeProject(
+            badProj,
+            mapOf(
+                "com/synth/demo/BadPerm.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.commands.Commands;
+                    public class BadPerm {
+                        public Object f(Object custom) { return Commands.hasPermission(custom); }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        badProj.resolve("src/main/resources/bad.classtweaker").writeText(
+            "classTweaker\tv1\tofficial\ninject-interface\tnet/minecraft/Foo\tcom/demo/Bar\n"
+        )
+        val badEnch = badProj.resolve("src/main/resources/data/demo/enchantment/cam.json")
+        Files.createDirectories(badEnch.parent)
+        badEnch.writeText("""{"effects":{"minecraft:attributes":[{"attribute":"minecraft:camera_distance"}]}}""")
+
+        val badG = Fabric2612To1211GradleBuildPass(sdkCtx).apply(badProj)
+        assertTrue(badG.refusals.any { it.ruleId == "fabric.b2612.access-widener-remap" && it.reason.contains("NON_LOSSLESS_FEATURE") }, "${badG.refusals}")
+        assertTrue(badG.refusals.any { it.ruleId == "fabric.b2612.datapack-attribute-ids" && it.reason.contains("camera_distance") }, "${badG.refusals}")
+        val badA = Fabric2612To1211ApiAndYarnPass(sdkCtx).apply(badProj)
+        assertTrue(badA.refusals.any { it.ruleId == "fabric.b2612.refuse-unsupported-2612-feature" && it.reason.contains("hasPermission") }, "${badA.refusals}")
+
+        // Negative refusal test: mixins declared without archives_base_name or fabric.mod.json id -> MUST NOT guess "mod-refmap.json"
+        val noIdMixinProj = tempDir.resolve("no-id-mixin-2612")
+        writeProject(noIdMixinProj, emptyMap())
+        noIdMixinProj.resolve("gradle.properties").writeText("minecraft_version=26.1.2\nloader_version=0.19.5\n")
+        noIdMixinProj.resolve("src/main/resources/fabric.mod.json").writeText(
+            """{"schemaVersion":1,"version":"1.0.0","mixins":["demo.mixins.json"],"depends":{"fabricloader":">=0.19.5","minecraft":"~26.1.2","java":">=25"}}"""
+        )
+        val noIdRes = Fabric2612To1211GradleBuildPass(Fabric2612To1211SdkContext(null)).apply(noIdMixinProj)
+        assertTrue(
+            noIdRes.refusals.any { it.ruleId == "fabric.b2612.mixin-legacy-ap" && it.reason.contains("NON_LOSSLESS_FEATURE") },
+            "Expected fail-closed refusal when archiveBase/modId missing for mixin refmap: ${noIdRes.refusals}",
+        )
+        assertFalse(noIdMixinProj.resolve("build.gradle").readText().contains("mod-refmap.json"))
     }
 }

@@ -44,6 +44,8 @@ internal class Fabric2612To1211GradleBuildPass(
         "fabric.b2612.fabric-mod-json",
         "fabric.b2612.mixin-compat-level",
         "fabric.b2612.pack-mcmeta",
+        "fabric.b2612.access-widener-remap",
+        "fabric.b2612.datapack-attribute-ids",
     )
 
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
@@ -90,6 +92,61 @@ internal class Fabric2612To1211GradleBuildPass(
             "me.shedaniel.cloth:cloth-config-fabric:" to ("cloth-config" to "me.shedaniel.cloth:cloth-config-fabric"),
             "net.fabricmc.fabric-api:fabric-api:" to ("fabric-api" to "net.fabricmc.fabric-api:fabric-api"),
             "net.fabricmc:fabric-loader:" to ("fabricloader" to "net.fabricmc:fabric-loader"),
+        )
+
+        /**
+         * Complete MC 1.21.1 prefixed vanilla attribute registry IDs verified directly from
+         * `net.minecraft.entity.attribute.EntityAttributes` in `minecraft-1.21.1-yarn.jar`.
+         * MC 1.21.2..26.1.2 dropped the `generic.` / `player.` / `zombie.` prefixes.
+         */
+        private val VANILLA_ATTRIBUTE_2612_TO_1211 = mapOf(
+            "armor" to "generic.armor",
+            "armor_toughness" to "generic.armor_toughness",
+            "attack_damage" to "generic.attack_damage",
+            "attack_knockback" to "generic.attack_knockback",
+            "attack_speed" to "generic.attack_speed",
+            "block_break_speed" to "player.block_break_speed",
+            "block_interaction_range" to "player.block_interaction_range",
+            "burning_time" to "generic.burning_time",
+            "entity_interaction_range" to "player.entity_interaction_range",
+            "explosion_knockback_resistance" to "generic.explosion_knockback_resistance",
+            "fall_damage_multiplier" to "generic.fall_damage_multiplier",
+            "flying_speed" to "generic.flying_speed",
+            "follow_range" to "generic.follow_range",
+            "gravity" to "generic.gravity",
+            "jump_strength" to "generic.jump_strength",
+            "knockback_resistance" to "generic.knockback_resistance",
+            "luck" to "generic.luck",
+            "max_absorption" to "generic.max_absorption",
+            "max_health" to "generic.max_health",
+            "mining_efficiency" to "player.mining_efficiency",
+            "movement_efficiency" to "generic.movement_efficiency",
+            "movement_speed" to "generic.movement_speed",
+            "oxygen_bonus" to "generic.oxygen_bonus",
+            "safe_fall_distance" to "generic.safe_fall_distance",
+            "scale" to "generic.scale",
+            "sneaking_speed" to "player.sneaking_speed",
+            "spawn_reinforcements" to "zombie.spawn_reinforcements",
+            "step_height" to "generic.step_height",
+            "submerged_mining_speed" to "player.submerged_mining_speed",
+            "sweeping_damage_ratio" to "player.sweeping_damage_ratio",
+            "water_movement_efficiency" to "generic.water_movement_efficiency",
+        )
+
+        private val UNSUPPORTED_2612_ATTRIBUTES = setOf(
+            "camera_distance",
+            "tempt_range",
+            "waypoint_transmit_range",
+            "waypoint_receive_range",
+        )
+
+        private val ATTRIBUTE_DATAPACK_DIRS = setOf(
+            "enchantment",
+            "loot_table",
+            "item_modifier",
+            "recipe",
+            "predicate",
+            "advancement",
         )
     }
 
@@ -189,6 +246,7 @@ internal class Fabric2612To1211GradleBuildPass(
                 val newVal: String? = when (key) {
                     "minecraft_version", "minecraftVersion" -> "1.21.1"
                     "loom_version", "loomVersion" -> TARGET_LOOM_VERSION
+                    "java_version", "javaVersion", "target_java_version" -> if (oldVal == "25") TARGET_JAVA.toString() else null
                     else -> {
                         val modId = dynamicDepModByProp[key]
                         if (modId != null) {
@@ -231,6 +289,8 @@ internal class Fabric2612To1211GradleBuildPass(
 
             val loomGroovyRx = Regex("""id\s+(['"])(?:net\.fabricmc\.fabric-loom(?:-remap)?|fabric-loom)\1\s+version\s+(['"])[^'"]+\2""")
             val loomKtsRx = Regex("""id\s*\(\s*"(?:net\.fabricmc\.fabric-loom(?:-remap)?|fabric-loom)"\s*\)\s+version\s+"[^"]+"""")
+            val loomVersionlessGroovyRx = Regex("""(?m)^([ \t]*)id\s+(['"])(?:net\.fabricmc\.fabric-loom|fabric-loom)\2([ \t]*)$""")
+            val loomVersionlessKtsRx = Regex("""(?m)^([ \t]*)id\s*\(\s*"(?:net\.fabricmc\.fabric-loom|fabric-loom)"\s*\)([ \t]*)$""")
             if (info.isKotlinDsl && loomKtsRx.containsMatchIn(updated)) {
                 val before = loomKtsRx.find(updated)!!.value
                 val rep = """id("$TARGET_LOOM_PLUGIN") version "$TARGET_LOOM_VERSION""""
@@ -239,6 +299,12 @@ internal class Fabric2612To1211GradleBuildPass(
                     changes.add(Change(buildFile, 1, "Switch to $TARGET_LOOM_PLUGIN $TARGET_LOOM_VERSION for remapped 1.21.1", before, rep, Confidence.HIGH, "fabric.b2612.loom-plugin"))
                     execution.match("fabric.b2612.loom-plugin", buildFile, 1).accept()
                 }
+            } else if (info.isKotlinDsl && loomVersionlessKtsRx.containsMatchIn(updated)) {
+                val before = loomVersionlessKtsRx.find(updated)!!.value.trim()
+                val rep = """id("$TARGET_LOOM_PLUGIN")"""
+                updated = loomVersionlessKtsRx.replace(updated) { m -> "${m.groupValues[1]}$rep${m.groupValues[2]}" }
+                changes.add(Change(buildFile, 1, "Switch versionless Loom plugin ID to $TARGET_LOOM_PLUGIN for remapped 1.21.1", before, rep, Confidence.HIGH, "fabric.b2612.loom-plugin"))
+                execution.match("fabric.b2612.loom-plugin", buildFile, 1).accept()
             } else if (loomGroovyRx.containsMatchIn(updated)) {
                 val before = loomGroovyRx.find(updated)!!.value
                 val rep = "id '$TARGET_LOOM_PLUGIN' version '$TARGET_LOOM_VERSION'"
@@ -247,6 +313,12 @@ internal class Fabric2612To1211GradleBuildPass(
                     changes.add(Change(buildFile, 1, "Switch to $TARGET_LOOM_PLUGIN $TARGET_LOOM_VERSION for remapped 1.21.1", before, rep, Confidence.HIGH, "fabric.b2612.loom-plugin"))
                     execution.match("fabric.b2612.loom-plugin", buildFile, 1).accept()
                 }
+            } else if (loomVersionlessGroovyRx.containsMatchIn(updated)) {
+                val before = loomVersionlessGroovyRx.find(updated)!!.value.trim()
+                val rep = "id '$TARGET_LOOM_PLUGIN'"
+                updated = loomVersionlessGroovyRx.replace(updated) { m -> "${m.groupValues[1]}$rep${m.groupValues[3]}" }
+                changes.add(Change(buildFile, 1, "Switch versionless Loom plugin ID to $TARGET_LOOM_PLUGIN for remapped 1.21.1", before, rep, Confidence.HIGH, "fabric.b2612.loom-plugin"))
+                execution.match("fabric.b2612.loom-plugin", buildFile, 1).accept()
             }
 
             for ((rx, rep) in listOf(
@@ -257,6 +329,7 @@ internal class Fabric2612To1211GradleBuildPass(
                 Regex("""JavaLanguageVersion\.of\(\s*25\s*\)""") to "JavaLanguageVersion.of($TARGET_JAVA)",
                 Regex("""options\.release\s*=\s*25\b""") to "options.release = $TARGET_JAVA",
                 Regex("""options\.release\.set\(\s*25\s*\)""") to "options.release.set($TARGET_JAVA)",
+                Regex("""\btargetJavaVersion\s*=\s*25\b""") to "targetJavaVersion = $TARGET_JAVA",
             )) {
                 if (rx.containsMatchIn(updated)) {
                     val before = rx.find(updated)!!.value
@@ -372,24 +445,57 @@ internal class Fabric2612To1211GradleBuildPass(
 
             // Enable Loom legacy Mixin AP + default refmap when project declares mixins (required for remapped Yarn 1.21.1!)
             if (info.mixinDeclarations.isNotEmpty() && !updated.contains("useLegacyMixinAp")) {
-                val archiveBase = info.properties["archives_base_name"] ?: info.modId ?: "mod"
-                val refmapBlock = "${nl}loom {${nl}\tmixin {${nl}\t\tuseLegacyMixinAp.set(true)${nl}\t\tdefaultRefmapName.set(\"$archiveBase-refmap.json\")${nl}\t}${nl}}${nl}"
-                updated = updated.trimEnd() + nl + refmapBlock
-                changes.add(
-                    Change(
-                        buildFile,
-                        1,
-                        "Enable Loom legacy Mixin AP and default refmap for remapped Yarn 1.21.1 mixins",
-                        "(no loom.mixin block)",
-                        "loom { mixin { useLegacyMixinAp.set(true); defaultRefmapName.set(\"$archiveBase-refmap.json\") } }",
-                        Confidence.HIGH,
-                        "fabric.b2612.mixin-legacy-ap",
+                val archiveBase = info.properties["archives_base_name"]?.takeIf { it.isNotBlank() }
+                    ?: info.modId?.takeIf { it.isNotBlank() }
+                if (archiveBase == null) {
+                    execution.match("fabric.b2612.mixin-legacy-ap", buildFile, 1).refuse(
+                        "[NON_LOSSLESS_FEATURE] Mixins are declared but neither 'archives_base_name' in gradle.properties nor a valid 'id' in fabric.mod.json is present; refusing to guess defaultRefmapName."
                     )
-                )
-                execution.match("fabric.b2612.mixin-legacy-ap", buildFile, 1).accept()
+                } else {
+                    val refmapBlock = "${nl}loom {${nl}\tmixin {${nl}\t\tuseLegacyMixinAp.set(true)${nl}\t\tdefaultRefmapName.set(\"$archiveBase-refmap.json\")${nl}\t}${nl}}${nl}"
+                    updated = updated.trimEnd() + nl + refmapBlock
+                    changes.add(
+                        Change(
+                            buildFile,
+                            1,
+                            "Enable Loom legacy Mixin AP and default refmap for remapped Yarn 1.21.1 mixins",
+                            "(no loom.mixin block)",
+                            "loom { mixin { useLegacyMixinAp.set(true); defaultRefmapName.set(\"$archiveBase-refmap.json\") } }",
+                            Confidence.HIGH,
+                            "fabric.b2612.mixin-legacy-ap",
+                        )
+                    )
+                    execution.match("fabric.b2612.mixin-legacy-ap", buildFile, 1).accept()
+                }
             }
 
             if (updated != orig && write) buildFile.writeText(updated)
+        }
+
+        // 3b. settings.gradle(.kts) -> rewrite net.fabricmc.fabric-loom plugin ID to fabric-loom-remap
+        // Note: Maven artifact stays net.fabricmc:fabric-loom:<ver> (it hosts both plugin IDs).
+        for (settingsName in listOf("settings.gradle", "settings.gradle.kts")) {
+            val settingsFile = root.resolve(settingsName)
+            if (!settingsFile.isRegularFile()) continue
+            val origSettings = settingsFile.readText()
+            val updatedSettings = Regex("""(['"])net\.fabricmc\.fabric-loom\1""").replace(origSettings) { m ->
+                "${m.groupValues[1]}$TARGET_LOOM_PLUGIN${m.groupValues[1]}"
+            }
+            if (updatedSettings != origSettings) {
+                changes.add(
+                    Change(
+                        settingsFile,
+                        1,
+                        "Switch pluginManagement Loom plugin ID in $settingsName to $TARGET_LOOM_PLUGIN",
+                        "net.fabricmc.fabric-loom",
+                        TARGET_LOOM_PLUGIN,
+                        Confidence.HIGH,
+                        "fabric.b2612.loom-plugin",
+                    )
+                )
+                execution.match("fabric.b2612.loom-plugin", settingsFile, 1).accept()
+                if (write) settingsFile.writeText(updatedSettings)
+            }
         }
 
         // 4. fabric.mod.json depends: fabricloader, minecraft, java
@@ -411,13 +517,15 @@ internal class Fabric2612To1211GradleBuildPass(
                 val mcEl = deps["minecraft"]
                 if (mcEl is JsonPrimitive && mcEl.isString) {
                     val oldMc = mcEl.content.trim()
-                    val mcMatch = Regex("""^(~|\^|>=|=)?26\.1(?:\.(?:2|x))?$""").matchEntire(oldMc)
-                    if (mcMatch != null) {
-                        val newMc = "${mcMatch.groupValues[1]}1.21.1"
-                        if (newMc != oldMc) {
-                            deps["minecraft"] = JsonPrimitive(newMc)
-                            fmjChanged = true
-                        }
+                    val mcMatch = Regex("""^(~|\^|>=|=)?26\.1(?:\.(?:[0-9]+|[xX]))?$""").matchEntire(oldMc)
+                    val newMc = when {
+                        mcMatch != null -> "${mcMatch.groupValues[1]}1.21.1"
+                        Regex("""\b26\.1(?:\.[0-9xX]+)?\b""").containsMatchIn(oldMc) -> "~1.21.1"
+                        else -> oldMc
+                    }
+                    if (newMc != oldMc) {
+                        deps["minecraft"] = JsonPrimitive(newMc)
+                        fmjChanged = true
                     }
                 } else if (mcEl is JsonArray) {
                     val elems = mcEl.mapNotNull { (it as? JsonPrimitive)?.content }
@@ -502,6 +610,308 @@ internal class Fabric2612To1211GradleBuildPass(
             }
         }
 
+        // 7. Remap official-namespace *.classtweaker / *.accesswidener files to Yarn 'named' namespace via SDK MappingTable
+        val table = sdk.mappingTable
+        for (resRoot in info.resourceRoots) {
+            if (!Files.isDirectory(resRoot)) continue
+            val awFiles = Files.walk(resRoot).use { s ->
+                s.filter {
+                    Files.isRegularFile(it) && (
+                        it.fileName.toString().endsWith(".classtweaker") ||
+                            it.fileName.toString().endsWith(".accesswidener")
+                        )
+                }.sorted().toList()
+            }
+            for (awFile in awFiles) {
+                remapAccessWidenerOrClassTweaker(awFile, table, write, changes, execution)
+            }
+        }
+
+        // 8. Backport MC 26.1.2 unprefixed vanilla entity attribute IDs in datapack JSON to MC 1.21.1 prefixed IDs
+        for (resRoot in info.resourceRoots) {
+            val dataDir = resRoot.resolve("data")
+            if (!Files.isDirectory(dataDir)) continue
+            val jsonFiles = Files.walk(dataDir).use { s ->
+                s.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".json") }.sorted().toList()
+            }
+            for (jf in jsonFiles) {
+                val relParts = dataDir.relativize(jf).map { it.toString() }
+                if (relParts.size < 3 || relParts[1] !in ATTRIBUTE_DATAPACK_DIRS) continue
+                backportDatapackAttributeIds(jf, write, changes, execution)
+            }
+        }
+
         return execution.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+    }
+
+    private fun remapAccessWidenerOrClassTweaker(
+        awFile: Path,
+        table: Fabric2612To1211MappingTable,
+        write: Boolean,
+        changes: MutableList<Change>,
+        execution: RuleExecution,
+    ) {
+        val orig = awFile.readText()
+        val nl = if (orig.contains("\r\n")) "\r\n" else "\n"
+        val lines = orig.split(Regex("""\r?\n"""))
+        val headerIdx = lines.indexOfFirst { it.isNotBlank() && !it.trimStart().startsWith("#") }
+        if (headerIdx < 0) return
+        val headerTokens = lines[headerIdx].trim().split(Regex("""\s+"""))
+        if (headerTokens.size < 3) return
+        val formatKind = headerTokens[0]
+        val formatVer = headerTokens[1]
+        val ns = headerTokens[2]
+        if (formatKind != "classTweaker" && formatKind != "accessWidener") return
+        if (ns == "named" || ns == "intermediary") return
+        if (ns != "official") {
+            execution.match("fabric.b2612.access-widener-remap", awFile, headerIdx + 1).refuse(
+                "[UNSUPPORTED_LOADER_API] Unsupported access widener / class tweaker namespace '$ns' in ${awFile.fileName}."
+            )
+            return
+        }
+
+        val outLines = lines.toMutableList()
+        outLines[headerIdx] = "$formatKind\t$formatVer\tnamed"
+        var failed = false
+        for (i in (headerIdx + 1) until lines.size) {
+            val raw = lines[i]
+            val noComment = raw.substringBefore('#').trim()
+            if (noComment.isEmpty()) continue
+            val tok = noComment.split(Regex("""\s+"""))
+            val access = tok[0]
+            if (access !in setOf("accessible", "extendable", "mutable", "transitive-accessible", "transitive-extendable", "transitive-mutable")) {
+                execution.match("fabric.b2612.access-widener-remap", awFile, i + 1).refuse(
+                    "[NON_LOSSLESS_FEATURE] Unsupported $formatKind directive '$access' in ${awFile.fileName}:${i + 1}."
+                )
+                failed = true
+                continue
+            }
+            if (tok.size < 3) {
+                execution.match("fabric.b2612.access-widener-remap", awFile, i + 1).refuse(
+                    "[NON_LOSSLESS_FEATURE] Malformed $formatKind entry '$noComment' in ${awFile.fileName}:${i + 1}."
+                )
+                failed = true
+                continue
+            }
+            val kind = tok[1]
+            val ownerInternal = tok[2]
+            val ownerDot = ownerInternal.replace('/', '.').replace('$', '.')
+            val mappedOwnerDot = when {
+                ownerDot in table.mojToYarnClass -> table.mojToYarnClass[ownerDot]!!
+                ownerDot.startsWith("net.minecraft.") || ownerDot.startsWith("com.mojang.blaze3d.") -> {
+                    if (table.targetClasses.isNotEmpty() && ownerDot in table.targetClasses) ownerDot
+                    else {
+                        execution.match("fabric.b2612.access-widener-remap", awFile, i + 1).refuse(
+                            "[MISSING_TARGET_SDK] Cannot map $formatKind class '$ownerInternal' to Fabric 1.21.1 Yarn."
+                        )
+                        failed = true
+                        continue
+                    }
+                }
+                else -> ownerDot
+            }
+            val mappedOwnerInternal = table.toJvmInternalName(mappedOwnerDot, ownerInternal)
+            when (kind) {
+                "class" -> {
+                    outLines[i] = "$access\tclass\t$mappedOwnerInternal"
+                }
+                "field" -> {
+                    if (tok.size < 5) {
+                        execution.match("fabric.b2612.access-widener-remap", awFile, i + 1).refuse(
+                            "[NON_LOSSLESS_FEATURE] Malformed $formatKind field entry '$noComment' in ${awFile.fileName}:${i + 1}."
+                        )
+                        failed = true
+                        continue
+                    }
+                    val fieldName = tok[3]
+                    val fieldDesc = tok[4]
+                    val mappedField = when (val res = table.lookupField(ownerDot, fieldName)) {
+                        is Fabric2612To1211MappingTable.MemberLookup.Renamed -> res.yarnName
+                        is Fabric2612To1211MappingTable.MemberLookup.Unchanged -> fieldName
+                        is Fabric2612To1211MappingTable.MemberLookup.Ambiguous -> {
+                            execution.match("fabric.b2612.access-widener-remap", awFile, i + 1).refuse(
+                                "[AMBIGUOUS_TARGET] Ambiguous Yarn field mapping for '$ownerDot.$fieldName' in ${awFile.fileName}:${i + 1}."
+                            )
+                            failed = true
+                            continue
+                        }
+                        is Fabric2612To1211MappingTable.MemberLookup.NotFound -> {
+                            if (ownerDot.startsWith("net.minecraft.") || ownerDot.startsWith("com.mojang.blaze3d.")) {
+                                execution.match("fabric.b2612.access-widener-remap", awFile, i + 1).refuse(
+                                    "[MISSING_TARGET_SDK] No Yarn 1.21.1 field mapping found for '$ownerDot.$fieldName' in ${awFile.fileName}:${i + 1}."
+                                )
+                                failed = true
+                                continue
+                            } else fieldName
+                        }
+                    }
+                    val mappedDesc = table.remapDescriptorString(fieldDesc)
+                    outLines[i] = "$access\tfield\t$mappedOwnerInternal\t$mappedField\t$mappedDesc"
+                }
+                "method" -> {
+                    if (tok.size < 5) {
+                        execution.match("fabric.b2612.access-widener-remap", awFile, i + 1).refuse(
+                            "[NON_LOSSLESS_FEATURE] Malformed $formatKind method entry '$noComment' in ${awFile.fileName}:${i + 1}."
+                        )
+                        failed = true
+                        continue
+                    }
+                    val methodName = tok[3]
+                    val methodDesc = tok[4]
+                    val mappedMethod = if (methodName == "<init>") {
+                        "<init>"
+                    } else {
+                        val exact = table.lookupExactMethod(ownerDot, methodName, methodDesc)
+                        if (exact != null) {
+                            exact
+                        } else {
+                            val arity = countDescriptorParams(methodDesc)
+                            when (val res = table.lookupMethod(ownerDot, methodName, arity)) {
+                                is Fabric2612To1211MappingTable.MemberLookup.Renamed -> res.yarnName
+                                is Fabric2612To1211MappingTable.MemberLookup.Unchanged -> methodName
+                                is Fabric2612To1211MappingTable.MemberLookup.Ambiguous -> {
+                                    execution.match("fabric.b2612.access-widener-remap", awFile, i + 1).refuse(
+                                        "[AMBIGUOUS_TARGET] Ambiguous Yarn method mapping for '$ownerDot.$methodName$methodDesc' in ${awFile.fileName}:${i + 1}."
+                                    )
+                                    failed = true
+                                    continue
+                                }
+                                is Fabric2612To1211MappingTable.MemberLookup.NotFound -> {
+                                    if (ownerDot.startsWith("net.minecraft.") || ownerDot.startsWith("com.mojang.blaze3d.")) {
+                                        execution.match("fabric.b2612.access-widener-remap", awFile, i + 1).refuse(
+                                            "[MISSING_TARGET_SDK] No Yarn 1.21.1 method mapping found for '$ownerDot.$methodName$methodDesc' in ${awFile.fileName}:${i + 1}."
+                                        )
+                                        failed = true
+                                        continue
+                                    } else methodName
+                                }
+                            }
+                        }
+                    }
+                    val mappedDesc = table.remapDescriptorString(methodDesc)
+                    outLines[i] = "$access\tmethod\t$mappedOwnerInternal\t$mappedMethod\t$mappedDesc"
+                }
+                else -> {
+                    execution.match("fabric.b2612.access-widener-remap", awFile, i + 1).refuse(
+                        "[NON_LOSSLESS_FEATURE] Unsupported $formatKind target kind '$kind' in ${awFile.fileName}:${i + 1}."
+                    )
+                    failed = true
+                }
+            }
+        }
+        if (!failed) {
+            val rendered = outLines.joinToString(nl)
+            changes.add(
+                Change(
+                    awFile,
+                    headerIdx + 1,
+                    "Remap $formatKind from official to Fabric 1.21.1 Yarn named namespace",
+                    "$formatKind $formatVer official",
+                    "$formatKind $formatVer named",
+                    Confidence.HIGH,
+                    "fabric.b2612.access-widener-remap",
+                )
+            )
+            execution.match("fabric.b2612.access-widener-remap", awFile, headerIdx + 1).accept()
+            if (write) awFile.writeText(rendered)
+        }
+    }
+
+    private fun countDescriptorParams(desc: String): Int {
+        val open = desc.indexOf('(')
+        val close = desc.indexOf(')')
+        if (open != 0 || close <= open) return 0
+        var count = 0
+        var i = 1
+        while (i < close) {
+            while (i < close && desc[i] == '[') i++
+            if (i >= close) break
+            if (desc[i] == 'L') {
+                val semi = desc.indexOf(';', i + 1)
+                if (semi < 0 || semi > close) break
+                i = semi + 1
+            } else {
+                i++
+            }
+            count++
+        }
+        return count
+    }
+
+    private fun backportDatapackAttributeIds(
+        jsonFile: Path,
+        write: Boolean,
+        changes: MutableList<Change>,
+        execution: RuleExecution,
+    ) {
+        val orig = jsonFile.readText()
+        val parsed = try {
+            Json.parseToJsonElement(orig)
+        } catch (_: Exception) {
+            return
+        }
+        val rewrites = mutableListOf<Pair<String, String>>()
+        val unsupported = mutableListOf<String>()
+
+        fun transform(el: kotlinx.serialization.json.JsonElement): kotlinx.serialization.json.JsonElement = when (el) {
+            is JsonArray -> JsonArray(el.map { transform(it) })
+            is JsonObject -> {
+                val mapped = linkedMapOf<String, kotlinx.serialization.json.JsonElement>()
+                for ((k, v) in el) {
+                    if (k == "attribute" && v is JsonPrimitive && v.isString) {
+                        val raw = v.content
+                        val hasMcPrefix = raw.startsWith("minecraft:")
+                        val bare = when {
+                            hasMcPrefix -> raw.removePrefix("minecraft:")
+                            ':' !in raw -> raw
+                            else -> null
+                        }
+                        if (bare != null && bare in UNSUPPORTED_2612_ATTRIBUTES) {
+                            unsupported.add(raw)
+                            mapped[k] = v
+                        } else if (bare != null && bare in VANILLA_ATTRIBUTE_2612_TO_1211) {
+                            val tgtBare = VANILLA_ATTRIBUTE_2612_TO_1211[bare]!!
+                            val tgtVal = if (hasMcPrefix) "minecraft:$tgtBare" else tgtBare
+                            rewrites.add(raw to tgtVal)
+                            mapped[k] = JsonPrimitive(tgtVal)
+                        } else {
+                            mapped[k] = v
+                        }
+                    } else {
+                        mapped[k] = transform(v)
+                    }
+                }
+                JsonObject(mapped)
+            }
+            else -> el
+        }
+
+        val updated = transform(parsed)
+        if (unsupported.isNotEmpty()) {
+            for (u in unsupported.distinct()) {
+                execution.match("fabric.b2612.datapack-attribute-ids", jsonFile, 1).refuse(
+                    "[NON_LOSSLESS_FEATURE] Datapack references 26.1.2-only vanilla entity attribute '$u' which does not exist in Minecraft 1.21.1."
+                )
+            }
+            return
+        }
+        if (rewrites.isNotEmpty()) {
+            val rendered = prettyJson.encodeToString(kotlinx.serialization.json.JsonElement.serializer(), updated) + "\n"
+            val summaryBefore = rewrites.joinToString(", ") { it.first }
+            val summaryAfter = rewrites.joinToString(", ") { it.second }
+            changes.add(
+                Change(
+                    jsonFile,
+                    1,
+                    "Backport MC 26.1.2 vanilla attribute ID(s) to MC 1.21.1 prefixed registry ID(s)",
+                    summaryBefore,
+                    summaryAfter,
+                    Confidence.HIGH,
+                    "fabric.b2612.datapack-attribute-ids",
+                )
+            )
+            execution.match("fabric.b2612.datapack-attribute-ids", jsonFile, 1).accept()
+            if (write) jsonFile.writeText(rendered)
+        }
     }
 }

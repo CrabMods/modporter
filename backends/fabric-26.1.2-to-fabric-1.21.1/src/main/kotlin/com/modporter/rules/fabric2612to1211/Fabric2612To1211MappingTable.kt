@@ -38,6 +38,8 @@ internal class Fabric2612To1211MappingTable(
     val sourceMethodReturnTypes: Map<Pair<String, String>, String>,
     val sourceMinecraftClasses: Set<String>,
     val targetClasses: Set<String>,
+    val functionalSamParams: Map<String, List<String>> = emptyMap(),
+    val fabricEventCallbackTypes: Map<Pair<String, String>, String> = emptyMap(),
 ) {
     sealed interface MemberLookup {
         data class Renamed(val yarnName: String) : MemberLookup
@@ -149,7 +151,7 @@ internal class Fabric2612To1211MappingTable(
         }
     }
 
-    private fun toJvmInternalName(mappedDot: String, originalInternal: String): String {
+    internal fun toJvmInternalName(mappedDot: String, originalInternal: String): String {
         // Preserve `$` inner-class separators if targetClasses knows the exact JVM binary name
         val asSlash = mappedDot.replace('.', '/')
         if (mappedDot in targetClasses) {
@@ -205,16 +207,18 @@ internal class Fabric2612To1211MappingTable(
             targetClasspath: List<Path>,
         ): Fabric2612To1211MappingTable {
 
-            // 1. Read bytecode hierarchy & member types from source SDK + sourceClasspath
+            // 1. Read bytecode hierarchy, member types, functional SAM params, and Fabric Event<T> generic types
             val srcHierarchy = linkedMapOf<String, MutableSet<String>>()
             val srcFieldTypes = linkedMapOf<Pair<String, String>, String>()
             val srcMethodRets = linkedMapOf<Pair<String, String>, String>()
             val srcMethodRetConflicts = mutableSetOf<Pair<String, String>>()
             val srcMcClasses = linkedSetOf<String>()
+            val samParams = linkedMapOf<String, List<String>>()
+            val eventCallbacks = linkedMapOf<Pair<String, String>, String>()
 
-            indexBytecodeJar(source, isPrimaryMc = true, srcHierarchy, srcFieldTypes, srcMethodRets, srcMethodRetConflicts, srcMcClasses)
+            indexBytecodeJar(source, isPrimaryMc = true, srcHierarchy, srcFieldTypes, srcMethodRets, srcMethodRetConflicts, srcMcClasses, samParams, eventCallbacks)
             for (cp in sourceClasspath) {
-                indexBytecodeJar(cp, isPrimaryMc = false, srcHierarchy, srcFieldTypes, srcMethodRets, srcMethodRetConflicts, srcMcClasses)
+                indexBytecodeJar(cp, isPrimaryMc = false, srcHierarchy, srcFieldTypes, srcMethodRets, srcMethodRetConflicts, srcMcClasses, samParams, eventCallbacks)
             }
             srcMethodRetConflicts.forEach { srcMethodRets.remove(it) }
 
@@ -247,6 +251,8 @@ internal class Fabric2612To1211MappingTable(
                     sourceMethodReturnTypes = srcMethodRets,
                     sourceMinecraftClasses = srcMcClasses,
                     targetClasses = tgtClasses,
+                    functionalSamParams = samParams,
+                    fabricEventCallbackTypes = eventCallbacks,
                 )
             }
 
@@ -450,6 +456,31 @@ internal class Fabric2612To1211MappingTable(
                 unchangedMethods.remove(it)
             }
 
+            // 3f. SDK-verified MC 26.1 taxonomic subpackage backport (e.g. animal.equine.* -> animal.horse.*,
+            // monster.<subpkg>.* -> monster.*, projectile.<subpkg>.* -> projectile.*) ONLY when the exact
+            // 1.21.1 ProGuard class exists and its mapped Yarn class is verified in targetClasses!
+            val subpkgRewrites = listOf(
+                Regex("""^net\.minecraft\.world\.entity\.animal\.equine\.(.+)$""") to "net.minecraft.world.entity.animal.horse.$1",
+                Regex("""^net\.minecraft\.world\.entity\.animal\.[a-z]+\.(.+)$""") to "net.minecraft.world.entity.animal.$1",
+                Regex("""^net\.minecraft\.world\.entity\.monster\.[a-z]+\.(.+)$""") to "net.minecraft.world.entity.monster.$1",
+                Regex("""^net\.minecraft\.world\.entity\.projectile\.[a-z]+\.(.+)$""") to "net.minecraft.world.entity.projectile.$1",
+            )
+            for (srcCls in srcMcClasses) {
+                val dot = srcCls.replace('$', '.')
+                if (dot in mojToYarnClass || dot in ambigClasses) continue
+                for ((rx, tpl) in subpkgRewrites) {
+                    if (!rx.matches(dot)) continue
+                    val old1211Moj = rx.replace(dot, tpl)
+                    val yarnTgt = mojToYarnClass[old1211Moj]
+                    if (yarnTgt != null && (tgtClasses.isEmpty() || yarnTgt in tgtClasses)) {
+                        mojToYarnClass[dot] = yarnTgt
+                        // Link hierarchy so lookupMethod/lookupField/lookupOverride inherit all 1.21.1 member mappings!
+                        srcHierarchy.computeIfAbsent(dot) { linkedSetOf() }.add(old1211Moj)
+                        break
+                    }
+                }
+            }
+
             return Fabric2612To1211MappingTable(
                 mojToYarnClass = mojToYarnClass,
                 ambiguousClasses = ambigClasses,
@@ -465,6 +496,8 @@ internal class Fabric2612To1211MappingTable(
                 sourceMethodReturnTypes = srcMethodRets,
                 sourceMinecraftClasses = srcMcClasses,
                 targetClasses = tgtClasses,
+                functionalSamParams = samParams,
+                fabricEventCallbackTypes = eventCallbacks,
             )
         }
 
@@ -511,6 +544,43 @@ internal class Fabric2612To1211MappingTable(
             }
         }
 
+        private val EVENT_SIG_RX = Regex("""^Lnet/fabricmc/fabric/api/event/Event<L([^;<]+)(?:<[^>]*>)?;>;$""")
+
+        private fun parseMethodParamTypes(desc: String): List<String>? {
+            val open = desc.indexOf('(')
+            val close = desc.lastIndexOf(')')
+            if (open != 0 || close <= open) return null
+            val params = mutableListOf<String>()
+            var i = 1
+            while (i < close) {
+                var arr = 0
+                while (i < close && desc[i] == '[') {
+                    arr++
+                    i++
+                }
+                if (i >= close) return null
+                when (desc[i]) {
+                    'Z' -> { params.add(if (arr == 0) "boolean" else "java.lang.Object"); i++ }
+                    'B' -> { params.add(if (arr == 0) "byte" else "java.lang.Object"); i++ }
+                    'C' -> { params.add(if (arr == 0) "char" else "java.lang.Object"); i++ }
+                    'S' -> { params.add(if (arr == 0) "short" else "java.lang.Object"); i++ }
+                    'I' -> { params.add(if (arr == 0) "int" else "java.lang.Object"); i++ }
+                    'J' -> { params.add(if (arr == 0) "long" else "java.lang.Object"); i++ }
+                    'F' -> { params.add(if (arr == 0) "float" else "java.lang.Object"); i++ }
+                    'D' -> { params.add(if (arr == 0) "double" else "java.lang.Object"); i++ }
+                    'L' -> {
+                        val semi = desc.indexOf(';', i + 1)
+                        if (semi < 0 || semi > close) return null
+                        val cls = desc.substring(i + 1, semi).replace('/', '.').replace('$', '.')
+                        params.add(if (arr == 0) cls else "java.lang.Object")
+                        i = semi + 1
+                    }
+                    else -> return null
+                }
+            }
+            return params
+        }
+
         private fun indexBytecodeJar(
             jar: Path,
             isPrimaryMc: Boolean,
@@ -519,6 +589,8 @@ internal class Fabric2612To1211MappingTable(
             methodRets: MutableMap<Pair<String, String>, String>,
             methodRetConflicts: MutableSet<Pair<String, String>>,
             mcClasses: MutableSet<String>,
+            samParams: MutableMap<String, List<String>>,
+            eventCallbacks: MutableMap<Pair<String, String>, String>,
         ) {
             if (!jar.isRegularFile()) return
             runCatching {
@@ -530,7 +602,7 @@ internal class Fabric2612To1211MappingTable(
                         val name = e.name
                         if (name.endsWith(".class") && !name.startsWith("META-INF/")) {
                             jf.getInputStream(e).use { ins ->
-                                indexClassBytes(ins.readBytes(), isPrimaryMc, hierarchy, fieldTypes, methodRets, methodRetConflicts, mcClasses)
+                                indexClassBytes(ins.readBytes(), isPrimaryMc, hierarchy, fieldTypes, methodRets, methodRetConflicts, mcClasses, samParams, eventCallbacks)
                             }
                         } else if (name.startsWith("META-INF/jars/") && name.endsWith(".jar")) {
                             val nested = jf.getInputStream(e).use { it.readBytes() }
@@ -538,7 +610,7 @@ internal class Fabric2612To1211MappingTable(
                                 var sub = zis.nextEntry
                                 while (sub != null) {
                                     if (!sub.isDirectory && sub.name.endsWith(".class") && !sub.name.startsWith("META-INF/")) {
-                                        indexClassBytes(zis.readBytes(), false, hierarchy, fieldTypes, methodRets, methodRetConflicts, mcClasses)
+                                        indexClassBytes(zis.readBytes(), false, hierarchy, fieldTypes, methodRets, methodRetConflicts, mcClasses, samParams, eventCallbacks)
                                     }
                                     sub = zis.nextEntry
                                 }
@@ -557,6 +629,8 @@ internal class Fabric2612To1211MappingTable(
             methodRets: MutableMap<Pair<String, String>, String>,
             methodRetConflicts: MutableSet<Pair<String, String>>,
             mcClasses: MutableSet<String>,
+            samParams: MutableMap<String, List<String>>,
+            eventCallbacks: MutableMap<Pair<String, String>, String>,
         ) {
             runCatching {
                 val cf = ClassFile(DataInputStream(BufferedInputStream(ByteArrayInputStream(bytes))))
@@ -576,11 +650,29 @@ internal class Fabric2612To1211MappingTable(
                 for (f in cf.fields) {
                     val ft = jvmTypeToDot(f.descriptor) ?: continue
                     fieldTypes.putIfAbsent(dotName to f.name, ft)
+                    if (ft == "net.fabricmc.fabric.api.event.Event") {
+                        val sigAttr = f.getAttribute(javassist.bytecode.SignatureAttribute.tag) as? javassist.bytecode.SignatureAttribute
+                        val sig = sigAttr?.signature
+                        if (sig != null) {
+                            val m = EVENT_SIG_RX.matchEntire(sig)
+                            if (m != null) {
+                                val cbDot = m.groupValues[1].replace('/', '.').replace('$', '.')
+                                eventCallbacks.putIfAbsent(dotName to f.name, cbDot)
+                            }
+                        }
+                    }
                 }
+                val abstractSamMethods = mutableListOf<String>()
                 for (m in cf.methods) {
                     val mName = m.name
                     if (mName == "<init>" || mName == "<clinit>" || mName.contains('$')) continue
                     val desc = m.descriptor
+                    if (cf.isInterface && (m.accessFlags and javassist.bytecode.AccessFlag.ABSTRACT) != 0 &&
+                        (m.accessFlags and javassist.bytecode.AccessFlag.STATIC) == 0 &&
+                        mName !in setOf("equals", "hashCode", "toString")
+                    ) {
+                        abstractSamMethods.add(desc)
+                    }
                     val closeParen = desc.lastIndexOf(')')
                     if (closeParen < 0 || closeParen + 1 >= desc.length) continue
                     val retDot = jvmTypeToDot(desc.substring(closeParen + 1)) ?: continue
@@ -589,6 +681,11 @@ internal class Fabric2612To1211MappingTable(
                     val prev = methodRets.putIfAbsent(key, retDot)
                     if (prev != null && prev != retDot) {
                         methodRetConflicts.add(key)
+                    }
+                }
+                if (cf.isInterface && abstractSamMethods.size == 1) {
+                    parseMethodParamTypes(abstractSamMethods[0])?.let { params ->
+                        samParams.putIfAbsent(dotName, params)
                     }
                 }
             }

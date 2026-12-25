@@ -13,11 +13,14 @@ import com.github.javaparser.ast.body.RecordDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.ArrayInitializerExpr
+import com.github.javaparser.ast.expr.BinaryExpr
 import com.github.javaparser.ast.expr.CastExpr
 import com.github.javaparser.ast.expr.ClassExpr
+import com.github.javaparser.ast.expr.ConditionalExpr
 import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.InstanceOfExpr
 import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
@@ -27,12 +30,20 @@ import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.expr.ThisExpr
+import com.github.javaparser.ast.expr.TypePatternExpr
+import com.github.javaparser.ast.expr.UnaryExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.BlockStmt
+import com.github.javaparser.ast.stmt.BreakStmt
+import com.github.javaparser.ast.stmt.ContinueStmt
 import com.github.javaparser.ast.stmt.ForEachStmt
 import com.github.javaparser.ast.stmt.ForStmt
+import com.github.javaparser.ast.stmt.IfStmt
 import com.github.javaparser.ast.stmt.LocalClassDeclarationStmt
+import com.github.javaparser.ast.stmt.ReturnStmt
+import com.github.javaparser.ast.stmt.Statement
 import com.github.javaparser.ast.stmt.SwitchEntry
+import com.github.javaparser.ast.stmt.ThrowStmt
 import com.github.javaparser.ast.stmt.TryStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.Type
@@ -52,6 +63,8 @@ internal class Fabric2612To1211AstResolver(
     private val symbolSolverActive: Boolean,
     private val knownTypeFqns: Set<String> = emptySet(),
     private val typeSolver: TypeSolver? = null,
+    private val functionalSamParams: Map<String, List<String>> = emptyMap(),
+    private val fabricEventCallbackTypes: Map<Pair<String, String>, String> = emptyMap(),
 ) {
     private val pkgName: String = cu.packageDeclaration.map { it.nameAsString }.orElse("")
 
@@ -269,6 +282,59 @@ internal class Fabric2612To1211AstResolver(
             ?.let { return it.nameAsString }
         val samePkg = if (otherPkg.isEmpty()) clean else "$otherPkg.$clean"
         if (samePkg in allTypes) return samePkg
+        return null
+    }
+
+    fun buildProjectHierarchy(): Map<String, Set<String>> {
+        val out = linkedMapOf<String, MutableSet<String>>()
+        for ((k, v) in hierarchyParents) {
+            out.computeIfAbsent(k) { linkedSetOf() }.addAll(v)
+        }
+        for ((fqn, td) in allTypes) {
+            val isSameCu = td.findCompilationUnit().orElse(null) == cu
+            val supers: List<ClassOrInterfaceType> = when (td) {
+                is ClassOrInterfaceDeclaration -> td.extendedTypes + td.implementedTypes
+                is RecordDeclaration -> td.implementedTypes.toList()
+                is EnumDeclaration -> td.implementedTypes.toList()
+                else -> emptyList()
+            }
+            for (sup in supers) {
+                val supFqn = (if (isSameCu) resolveTypeFqn(sup) else resolveAcrossProject(td, sup.nameAsString))
+                    ?.replace('$', '.') ?: continue
+                out.computeIfAbsent(fqn.replace('$', '.')) { linkedSetOf() }.add(supFqn)
+            }
+        }
+        return out
+    }
+
+    /**
+     * Returns the enclosing class's supertype (or Mixin target) FQN if `varName` refers to an
+     * inherited field on a superclass/mixin target and is NOT shadowed by a local variable,
+     * parameter, pattern variable, or declared field on the enclosing class.
+     */
+    fun findInheritedFieldOwner(anchor: Node, varName: String): String? {
+        if (findLocalOrDeclaredVarType(anchor, varName) != null) return null
+        var cur: Node? = anchor
+        while (cur != null) {
+            if (cur is TypeDeclaration<*>) {
+                for (fd in cur.members.filterIsInstance<FieldDeclaration>()) {
+                    if (fd.variables.any { it.nameAsString == varName }) return null
+                }
+                val mixinTargets = resolveMixinTargets(cur)
+                if (mixinTargets.isNotEmpty()) return mixinTargets.first()
+                val supers: List<ClassOrInterfaceType> = when (cur) {
+                    is ClassOrInterfaceDeclaration -> cur.extendedTypes + cur.implementedTypes
+                    is RecordDeclaration -> cur.implementedTypes.toList()
+                    is EnumDeclaration -> cur.implementedTypes.toList()
+                    else -> emptyList()
+                }
+                for (sup in supers) {
+                    val supFqn = resolveTypeFqn(sup)?.replace('$', '.') ?: continue
+                    return supFqn
+                }
+            }
+            cur = cur.parentNode.orElse(null)
+        }
         return null
     }
 
@@ -491,6 +557,12 @@ internal class Fabric2612To1211AstResolver(
                     resolveMixinTargets(td).firstOrNull() ?: typeDeclFqn(td)
                 }
                 if (ownerFqn != null) {
+                    if (expr.nameAsString == "getSource" && expr.arguments.isEmpty() &&
+                        ownerFqn.replace('$', '.') == "com.mojang.brigadier.context.CommandContext" &&
+                        scopeOpt.isPresent
+                    ) {
+                        resolveGenericTypeArgOfExpr(scopeOpt.get(), 0)?.let { return it }
+                    }
                     lookupMethodReturnType(ownerFqn, expr.nameAsString)?.let { return it }
                 }
             }
@@ -534,6 +606,7 @@ internal class Fabric2612To1211AstResolver(
         t: ClassOrInterfaceType,
         fqnRenameMap: Map<String, String>,
         importedTargets: Set<String>,
+        customReplace: ((ClassOrInterfaceType) -> Unit)? = null,
     ): Int {
         val resolved = resolveTypeFqn(t)?.replace('$', '.')
         val targetFqn = if (resolved != null) fqnRenameMap[resolved]?.takeIf { it != resolved } else null
@@ -580,7 +653,11 @@ internal class Fabric2612To1211AstResolver(
             } else {
                 buildQualifiedType(targetFqn, t)
             }
-            t.replace(replacement)
+            if (customReplace != null) {
+                customReplace(replacement)
+            } else {
+                t.replace(replacement)
+            }
             return count + 1
         }
         t.scope.ifPresent { sc ->
@@ -594,8 +671,27 @@ internal class Fabric2612To1211AstResolver(
         importedTargets: Set<String>,
     ): Int {
         var count = 0
+        // Handle Java 16+ pattern-matching `instanceof T var` explicitly: JavaParser shares the
+        // ReferenceType node between InstanceOfExpr.type and TypePatternExpr.type with InstanceOfExpr
+        // as parentNode, so we must update TypePatternExpr.setType(...) directly.
+        for (pat in cu.findAll(TypePatternExpr::class.java).toList()) {
+            val pt = pat.type as? ClassOrInterfaceType ?: continue
+            count += rewriteTypeNode(pt, fqnRenameMap, importedTargets) { rep ->
+                pat.setType(rep)
+            }
+        }
+        for (ioe in cu.findAll(InstanceOfExpr::class.java).toList()) {
+            val it = ioe.type as? ClassOrInterfaceType ?: continue
+            val resolved = resolveTypeFqn(it)?.replace('$', '.')
+            if (resolved != null && fqnRenameMap[resolved]?.takeIf { it != resolved } != null) {
+                count += rewriteTypeNode(it, fqnRenameMap, importedTargets) { rep ->
+                    ioe.setType(rep)
+                }
+            }
+        }
         val roots = cu.findAll(ClassOrInterfaceType::class.java).filter { t ->
             val p = t.parentNode.orElse(null)
+            if (p is TypePatternExpr) return@filter false
             if (p is ClassOrInterfaceType && p.scope.orElse(null) === t) return@filter false
             var anc = p
             while (anc != null) {
@@ -707,10 +803,180 @@ internal class Fabric2612To1211AstResolver(
         return null
     }
 
-    private fun findDeclaredVariableType(anchor: Node, varName: String): String? {
-        var cur: Node? = anchor
+    private fun collectPatternVarTypes(expr: Expression, negated: Boolean, out: MutableMap<String, String>) {
+        when (expr) {
+            is EnclosedExpr -> collectPatternVarTypes(expr.inner, negated, out)
+            is UnaryExpr -> {
+                if (expr.operator == UnaryExpr.Operator.LOGICAL_COMPLEMENT) {
+                    collectPatternVarTypes(expr.expression, !negated, out)
+                }
+            }
+            is InstanceOfExpr -> {
+                if (!negated) {
+                    expr.pattern.ifPresent { pat ->
+                        if (pat is TypePatternExpr) {
+                            resolveTypeFqn(pat.type)?.let { out[pat.nameAsString] = it }
+                        }
+                    }
+                }
+            }
+            is BinaryExpr -> {
+                if (!negated && expr.operator == BinaryExpr.Operator.AND) {
+                    collectPatternVarTypes(expr.left, false, out)
+                    collectPatternVarTypes(expr.right, false, out)
+                } else if (negated && expr.operator == BinaryExpr.Operator.OR) {
+                    collectPatternVarTypes(expr.left, true, out)
+                    collectPatternVarTypes(expr.right, true, out)
+                }
+            }
+        }
+    }
+
+    private fun definitelyExits(stmt: Statement): Boolean = when (stmt) {
+        is ReturnStmt, is ThrowStmt, is BreakStmt, is ContinueStmt -> true
+        is BlockStmt -> stmt.statements.lastOrNull()?.let { definitelyExits(it) } == true
+        else -> false
+    }
+
+    private fun resolveGenericTypeArgOfExpr(expr: Expression, argIdx: Int): String? {
+        val varName = (expr as? NameExpr)?.nameAsString ?: return null
+        var cur: Node? = expr
         while (cur != null) {
             when (cur) {
+                is CallableDeclaration<*> -> {
+                    val p = cur.parameters.firstOrNull { it.nameAsString == varName }
+                    if (p != null) {
+                        val ct = p.type as? ClassOrInterfaceType ?: return null
+                        val arg = ct.typeArguments.orElse(null)?.getOrNull(argIdx) ?: return null
+                        return resolveTypeFqn(arg)
+                    }
+                }
+                is BlockStmt -> {
+                    val anchorPos = findChildContaining(cur, expr)
+                    for (stmt in cur.statements) {
+                        if (anchorPos != null && stmt === anchorPos) break
+                        if (stmt.isExpressionStmt) {
+                            val e = stmt.asExpressionStmt().expression
+                            if (e is VariableDeclarationExpr) {
+                                val v = e.variables.firstOrNull { it.nameAsString == varName }
+                                if (v != null) return resolveElementTypeOfVarDecl(v, argIdx)
+                            }
+                        }
+                    }
+                }
+                is TypeDeclaration<*> -> {
+                    for (fd in cur.members.filterIsInstance<FieldDeclaration>()) {
+                        val v = fd.variables.firstOrNull { it.nameAsString == varName }
+                        if (v != null) return resolveElementTypeOfVarDecl(v, argIdx)
+                    }
+                }
+            }
+            cur = cur.parentNode.orElse(null)
+        }
+        return null
+    }
+
+    private fun resolveElementTypeOfVarDecl(v: VariableDeclarator, argIdx: Int): String? {
+        if (v.type.isVarType) {
+            val init = v.initializer.orElse(null)
+            if (init is MethodCallExpr && init.arguments.isNotEmpty() &&
+                init.nameAsString in setOf("getEntitiesOfClass", "getEntitiesByClass")
+            ) {
+                val a0 = init.getArgument(0)
+                if (a0 is ClassExpr) return resolveTypeFqn(a0.type)
+            }
+            return null
+        }
+        val ct = v.type as? ClassOrInterfaceType ?: return null
+        val arg = ct.typeArguments.orElse(null)?.getOrNull(argIdx) ?: return null
+        return resolveTypeFqn(arg)
+    }
+
+    private fun resolveUntypedLambdaParamType(lambda: LambdaExpr, paramIndex: Int): String? {
+        val param = lambda.parameters.getOrNull(paramIndex) ?: return null
+        if (symbolSolverActive) {
+            runCatching { param.resolve().type.describe() }.getOrNull()?.let { desc ->
+                val clean = stripGenerics(desc)
+                if (clean.contains('.') || clean in PRIMITIVES) return clean
+            }
+        }
+        val parentCall = lambda.parentNode.orElse(null) as? MethodCallExpr ?: return null
+        val argIdx = parentCall.arguments.indexOfFirst { it === lambda }
+        // 1. Fabric API Event<Callback>.register(lambda) backed by SDK bytecode SignatureAttribute
+        if (parentCall.nameAsString == "register" && argIdx == 0 && parentCall.scope.isPresent) {
+            val evScope = parentCall.scope.get()
+            if (evScope is FieldAccessExpr) {
+                val owner = resolveStaticTypeExpr(evScope.scope)?.replace('$', '.')
+                    ?: resolveExprType(evScope.scope)?.replace('$', '.')
+                if (owner != null) {
+                    val cbFqn = fabricEventCallbackTypes[owner to evScope.nameAsString]
+                        ?: KNOWN_FABRIC_EVENT_CALLBACKS[owner to evScope.nameAsString]
+                    if (cbFqn != null) {
+                        val sam = functionalSamParams[cbFqn] ?: KNOWN_SAM_PARAMS[cbFqn]
+                        sam?.getOrNull(paramIndex)?.let { return it }
+                    }
+                }
+            }
+        }
+        // 2. Level.getEntitiesOfClass(T.class, AABB, Predicate<? super T>)
+        if (parentCall.nameAsString in setOf("getEntitiesOfClass", "getEntitiesByClass") &&
+            argIdx == 2 && parentCall.arguments.isNotEmpty() && paramIndex == 0
+        ) {
+            val a0 = parentCall.getArgument(0)
+            if (a0 is ClassExpr) return resolveTypeFqn(a0.type)
+        }
+        // 3. Comparator.comparing*(x -> ...) inside list.sort(Comparator.comparing*(...))
+        if (parentCall.nameAsString.startsWith("comparing") && argIdx == 0 && paramIndex == 0) {
+            val outerCall = parentCall.parentNode.orElse(null) as? MethodCallExpr
+            if (outerCall != null && outerCall.nameAsString == "sort" && outerCall.scope.isPresent) {
+                resolveGenericTypeArgOfExpr(outerCall.scope.get(), 0)?.let { return it }
+            }
+        }
+        // 4. Collection/List/Stream single-element lambdas (filter, map, forEach, removeIf, anyMatch, allMatch, noneMatch)
+        if (parentCall.nameAsString in setOf("forEach", "removeIf", "filter", "map", "anyMatch", "allMatch", "noneMatch") &&
+            argIdx == 0 && paramIndex == 0 && parentCall.scope.isPresent
+        ) {
+            val sc = parentCall.scope.get()
+            val collectionExpr = if (sc is MethodCallExpr && sc.nameAsString == "stream" && sc.scope.isPresent) sc.scope.get() else sc
+            resolveGenericTypeArgOfExpr(collectionExpr, 0)?.let { return it }
+        }
+        return null
+    }
+
+    private fun findLocalOrDeclaredVarType(anchor: Node, varName: String): String? {
+        var cur: Node? = anchor
+        var prev: Node? = null
+        while (cur != null) {
+            when (cur) {
+                is BinaryExpr -> {
+                    if (prev != null && prev === cur.right) {
+                        val patMap = linkedMapOf<String, String>()
+                        if (cur.operator == BinaryExpr.Operator.AND) {
+                            collectPatternVarTypes(cur.left, negated = false, patMap)
+                        } else if (cur.operator == BinaryExpr.Operator.OR) {
+                            collectPatternVarTypes(cur.left, negated = true, patMap)
+                        }
+                        patMap[varName]?.let { return it }
+                    }
+                }
+                is ConditionalExpr -> {
+                    val patMap = linkedMapOf<String, String>()
+                    if (prev != null && prev === cur.thenExpr) {
+                        collectPatternVarTypes(cur.condition, negated = false, patMap)
+                    } else if (prev != null && prev === cur.elseExpr) {
+                        collectPatternVarTypes(cur.condition, negated = true, patMap)
+                    }
+                    patMap[varName]?.let { return it }
+                }
+                is IfStmt -> {
+                    val patMap = linkedMapOf<String, String>()
+                    if (prev != null && prev === cur.thenStmt) {
+                        collectPatternVarTypes(cur.condition, negated = false, patMap)
+                    } else if (prev != null && cur.elseStmt.isPresent && prev === cur.elseStmt.get()) {
+                        collectPatternVarTypes(cur.condition, negated = true, patMap)
+                    }
+                    patMap[varName]?.let { return it }
+                }
                 is BlockStmt -> {
                     val anchorPos = findChildContaining(cur, anchor)
                     for (stmt in cur.statements) {
@@ -721,6 +987,10 @@ internal class Fabric2612To1211AstResolver(
                                 val v = expr.variables.firstOrNull { it.nameAsString == varName }
                                 if (v != null) return resolveVarDeclType(v)
                             }
+                        } else if (stmt is IfStmt && definitelyExits(stmt.thenStmt)) {
+                            val patMap = linkedMapOf<String, String>()
+                            collectPatternVarTypes(stmt.condition, negated = true, patMap)
+                            patMap[varName]?.let { return it }
                         }
                     }
                 }
@@ -762,19 +1032,41 @@ internal class Fabric2612To1211AstResolver(
                     if (p != null) return resolveTypeFqn(p.type)
                 }
                 is LambdaExpr -> {
-                    val p: Parameter? = cur.parameters.firstOrNull { it.nameAsString == varName }
-                    if (p != null) {
-                        return if (!p.type.isUnknownType) resolveTypeFqn(p.type) else null
+                    val pIdx = cur.parameters.indexOfFirst { it.nameAsString == varName }
+                    if (pIdx >= 0) {
+                        val p = cur.parameters[pIdx]
+                        return if (!p.type.isUnknownType) resolveTypeFqn(p.type) else resolveUntypedLambdaParamType(cur, pIdx)
                     }
                 }
-                is TypeDeclaration<*> -> {
-                    for (fd in cur.members.filterIsInstance<FieldDeclaration>()) {
-                        val v = fd.variables.firstOrNull { it.nameAsString == varName }
-                        if (v != null) return resolveVarDeclType(v)
-                    }
-                    for (tgt in resolveMixinTargets(cur)) {
-                        lookupFieldType(tgt, varName)?.let { return it }
-                    }
+                is TypeDeclaration<*> -> return null
+            }
+            prev = cur
+            cur = cur.parentNode.orElse(null)
+        }
+        return null
+    }
+
+    private fun findDeclaredVariableType(anchor: Node, varName: String): String? {
+        findLocalOrDeclaredVarType(anchor, varName)?.let { return it }
+        var cur: Node? = anchor
+        while (cur != null) {
+            if (cur is TypeDeclaration<*>) {
+                for (fd in cur.members.filterIsInstance<FieldDeclaration>()) {
+                    val v = fd.variables.firstOrNull { it.nameAsString == varName }
+                    if (v != null) return resolveVarDeclType(v)
+                }
+                for (tgt in resolveMixinTargets(cur)) {
+                    lookupFieldType(tgt, varName)?.let { return it }
+                }
+                val supers: List<ClassOrInterfaceType> = when (cur) {
+                    is ClassOrInterfaceDeclaration -> cur.extendedTypes + cur.implementedTypes
+                    is RecordDeclaration -> cur.implementedTypes.toList()
+                    is EnumDeclaration -> cur.implementedTypes.toList()
+                    else -> emptyList()
+                }
+                for (sup in supers) {
+                    val supFqn = resolveTypeFqn(sup)?.replace('$', '.') ?: continue
+                    lookupFieldType(supFqn, varName)?.let { return it }
                 }
             }
             cur = cur.parentNode.orElse(null)
@@ -879,9 +1171,87 @@ internal class Fabric2612To1211AstResolver(
             ("net.minecraft.client.Minecraft" to "gui") to "net.minecraft.client.gui.Gui",
             ("net.minecraft.client.Minecraft" to "font") to "net.minecraft.client.gui.Font",
             ("net.minecraft.client.gui.screens.Screen" to "minecraft") to "net.minecraft.client.Minecraft",
+            ("net.minecraft.client.gui.screens.Screen" to "font") to "net.minecraft.client.gui.Font",
+            ("net.minecraft.client.gui.screens.Screen" to "title") to "net.minecraft.network.chat.Component",
+        )
+
+        val KNOWN_FABRIC_EVENT_CALLBACKS: Map<Pair<String, String>, String> = mapOf(
+            ("net.fabricmc.fabric.api.event.player.UseEntityCallback" to "EVENT") to "net.fabricmc.fabric.api.event.player.UseEntityCallback",
+            ("net.fabricmc.fabric.api.event.player.UseBlockCallback" to "EVENT") to "net.fabricmc.fabric.api.event.player.UseBlockCallback",
+            ("net.fabricmc.fabric.api.event.player.UseItemCallback" to "EVENT") to "net.fabricmc.fabric.api.event.player.UseItemCallback",
+            ("net.fabricmc.fabric.api.event.player.AttackEntityCallback" to "EVENT") to "net.fabricmc.fabric.api.event.player.AttackEntityCallback",
+            ("net.fabricmc.fabric.api.event.player.AttackBlockCallback" to "EVENT") to "net.fabricmc.fabric.api.event.player.AttackBlockCallback",
+            ("net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback" to "EVENT") to "net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback",
+            ("net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents" to "SERVER_STARTED") to "net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.ServerStarted",
+            ("net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents" to "SERVER_STARTING") to "net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.ServerStarting",
+            ("net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents" to "SERVER_STOPPING") to "net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.ServerStopping",
+            ("net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents" to "SERVER_STOPPED") to "net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.ServerStopped",
+            ("net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents" to "START_SERVER_TICK") to "net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents.StartTick",
+            ("net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents" to "END_SERVER_TICK") to "net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents.EndTick",
+            ("net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents" to "START_LEVEL_TICK") to "net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents.StartLevelTick",
+            ("net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents" to "END_LEVEL_TICK") to "net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents.EndLevelTick",
+            ("net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents" to "START_WORLD_TICK") to "net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents.StartWorldTick",
+            ("net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents" to "END_WORLD_TICK") to "net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents.EndWorldTick",
+        )
+
+        val KNOWN_SAM_PARAMS: Map<String, List<String>> = mapOf(
+            "net.fabricmc.fabric.api.event.player.UseEntityCallback" to listOf(
+                "net.minecraft.world.entity.player.Player",
+                "net.minecraft.world.level.Level",
+                "net.minecraft.world.InteractionHand",
+                "net.minecraft.world.entity.Entity",
+                "net.minecraft.world.phys.EntityHitResult",
+            ),
+            "net.fabricmc.fabric.api.event.player.UseBlockCallback" to listOf(
+                "net.minecraft.world.entity.player.Player",
+                "net.minecraft.world.level.Level",
+                "net.minecraft.world.InteractionHand",
+                "net.minecraft.world.phys.BlockHitResult",
+            ),
+            "net.fabricmc.fabric.api.event.player.UseItemCallback" to listOf(
+                "net.minecraft.world.entity.player.Player",
+                "net.minecraft.world.level.Level",
+                "net.minecraft.world.InteractionHand",
+            ),
+            "net.fabricmc.fabric.api.event.player.AttackEntityCallback" to listOf(
+                "net.minecraft.world.entity.player.Player",
+                "net.minecraft.world.level.Level",
+                "net.minecraft.world.InteractionHand",
+                "net.minecraft.world.entity.Entity",
+                "net.minecraft.world.phys.EntityHitResult",
+            ),
+            "net.fabricmc.fabric.api.event.player.AttackBlockCallback" to listOf(
+                "net.minecraft.world.entity.player.Player",
+                "net.minecraft.world.level.Level",
+                "net.minecraft.world.InteractionHand",
+                "net.minecraft.core.BlockPos",
+                "net.minecraft.core.Direction",
+            ),
+            "net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback" to listOf(
+                "com.mojang.brigadier.CommandDispatcher",
+                "net.minecraft.commands.CommandBuildContext",
+                "net.minecraft.commands.Commands.CommandSelection",
+            ),
+            "net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.ServerStarted" to listOf("net.minecraft.server.MinecraftServer"),
+            "net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.ServerStarting" to listOf("net.minecraft.server.MinecraftServer"),
+            "net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.ServerStopping" to listOf("net.minecraft.server.MinecraftServer"),
+            "net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.ServerStopped" to listOf("net.minecraft.server.MinecraftServer"),
+            "net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents.StartTick" to listOf("net.minecraft.server.MinecraftServer"),
+            "net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents.EndTick" to listOf("net.minecraft.server.MinecraftServer"),
+            "net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents.StartLevelTick" to listOf("net.minecraft.server.level.ServerLevel"),
+            "net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents.EndLevelTick" to listOf("net.minecraft.server.level.ServerLevel"),
+            "net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents.StartWorldTick" to listOf("net.minecraft.server.level.ServerLevel"),
+            "net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents.EndWorldTick" to listOf("net.minecraft.server.level.ServerLevel"),
         )
 
         val OFFICIAL_METHOD_RETURNS: Map<Pair<String, String>, String> = mapOf(
+            ("net.minecraft.SharedConstants" to "getCurrentVersion") to "net.minecraft.WorldVersion",
+            ("net.minecraft.commands.CommandSourceStack" to "getServer") to "net.minecraft.server.MinecraftServer",
+            ("net.minecraft.commands.CommandSourceStack" to "getLevel") to "net.minecraft.server.level.ServerLevel",
+            ("net.minecraft.server.MinecraftServer" to "getPackRepository") to "net.minecraft.server.packs.repository.PackRepository",
+            ("net.minecraft.server.level.ServerLevel" to "getServer") to "net.minecraft.server.MinecraftServer",
+            ("net.minecraft.world.entity.Entity" to "getBoundingBox") to "net.minecraft.world.phys.AABB",
+            ("net.minecraft.world.entity.LivingEntity" to "getItemInHand") to "net.minecraft.world.item.ItemStack",
             ("net.minecraft.client.Minecraft" to "getInstance") to "net.minecraft.client.Minecraft",
             ("net.minecraft.client.Minecraft" to "getWindow") to "com.mojang.blaze3d.platform.Window",
             ("net.minecraft.client.Minecraft" to "getDebugOverlay") to "net.minecraft.client.gui.components.DebugScreenOverlay",

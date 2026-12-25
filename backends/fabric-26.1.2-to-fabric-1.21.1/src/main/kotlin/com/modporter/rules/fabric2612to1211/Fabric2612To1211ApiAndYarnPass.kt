@@ -17,12 +17,15 @@ import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.InstanceOfExpr
 import com.github.javaparser.ast.expr.IntegerLiteralExpr
+import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
+import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
+import com.github.javaparser.ast.type.UnknownType
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
@@ -143,6 +146,12 @@ internal class Fabric2612To1211ApiAndYarnPass(
         "net.minecraft.network.chat.Style" to "net.minecraft.text.Style",
         "net.minecraft.network.chat.Component" to "net.minecraft.text.Text",
         "net.minecraft.network.chat.ComponentContents" to "net.minecraft.text.TextContent",
+        "net.minecraft.network.chat.HoverEvent" to "net.minecraft.text.HoverEvent",
+        "net.minecraft.network.chat.ClickEvent" to "net.minecraft.text.ClickEvent",
+        "net.minecraft.commands.Commands" to "net.minecraft.server.command.CommandManager",
+        "net.minecraft.commands.CommandSourceStack" to "net.minecraft.server.command.ServerCommandSource",
+        "net.minecraft.WorldVersion" to "net.minecraft.GameVersion",
+        "net.minecraft.world.entity.animal.Animal" to "net.minecraft.entity.passive.AnimalEntity",
         "net.minecraft.util.StringDecomposer" to "net.minecraft.text.TextVisitFactory",
         "net.minecraft.server.Services" to "net.minecraft.util.ApiServices",
         "net.minecraft.resources.ResourceLocation" to "net.minecraft.util.Identifier",
@@ -217,6 +226,9 @@ internal class Fabric2612To1211ApiAndYarnPass(
             MethodRenameRule("registerKeyMapping", "registerKeyBinding", setOf("net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper"), setOf(1)),
             MethodRenameRule("getIdentifier", "getId", setOf("net.minecraft.client.resources.sounds.SoundInstance", "net.minecraft.client.resources.sounds.AbstractSoundInstance"), setOf(0)),
             MethodRenameRule("setTooltipForNextFrame", "drawTooltip", guiTypes, setOf(4)),
+            MethodRenameRule("centeredText", "drawCenteredTextWithShadow", guiTypes, setOf(5)),
+            MethodRenameRule("extractRenderState", "render", setOf("net.minecraft.client.gui.screens.Screen"), setOf(4)),
+            MethodRenameRule("name", "getName", setOf("net.minecraft.WorldVersion", "net.minecraft.GameVersion"), setOf(0)),
         )
     }
 
@@ -225,6 +237,9 @@ internal class Fabric2612To1211ApiAndYarnPass(
         FieldRenameRule("ON_OSX", "IS_SYSTEM_MAC", setOf("net.minecraft.client.Minecraft")),
         FieldRenameRule("RULE_NATURAL_REGENERATION", "NATURAL_REGENERATION", setOf("net.minecraft.world.level.GameRules")),
         FieldRenameRule("minecraft", "client", setOf("net.minecraft.client.gui.screens.Screen")),
+        FieldRenameRule("font", "textRenderer", setOf("net.minecraft.client.gui.screens.Screen")),
+        FieldRenameRule("END_LEVEL_TICK", "END_WORLD_TICK", setOf("net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents")),
+        FieldRenameRule("START_LEVEL_TICK", "START_WORLD_TICK", setOf("net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents")),
     )
 
     private val officialToYarnOverrides = listOf(
@@ -233,6 +248,7 @@ internal class Fabric2612To1211ApiAndYarnPass(
         OverrideRenameRule("onResourceManagerReload", "reload", setOf("net.fabricmc.fabric.api.resource.SimpleSynchronousResourceReloadListener", "net.minecraft.server.packs.resources.ResourceManagerReloadListener"), 1),
         OverrideRenameRule("getContents", "getContent", setOf("net.minecraft.network.chat.Component"), 0),
         OverrideRenameRule("getVisualOrderText", "asOrderedText", setOf("net.minecraft.network.chat.Component"), 0),
+        OverrideRenameRule("extractRenderState", "render", setOf("net.minecraft.client.gui.screens.Screen"), 4),
     )
 
     private val mixinTargetMethodRenames = listOf(
@@ -371,6 +387,16 @@ internal class Fabric2612To1211ApiAndYarnPass(
             add("net.minecraft.client.renderer.RenderPipelines")
             add("net.minecraft.world.item.component.TooltipDisplay")
             add("net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry")
+            add("net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents")
+            add("net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents")
+            add("net.fabricmc.fabric.api.event.player.UseEntityCallback")
+            add("net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback")
+            add("net.minecraft.network.chat.HoverEvent.ShowText")
+            add("net.minecraft.network.chat.ClickEvent.OpenUrl")
+            add("net.minecraft.network.chat.ClickEvent.RunCommand")
+            add("net.minecraft.network.chat.ClickEvent.SuggestCommand")
+            add("net.minecraft.network.chat.ClickEvent.CopyToClipboard")
+            add("net.minecraft.network.chat.ClickEvent.ChangePage")
             add("me.shedaniel.autoconfig.AutoConfig")
             add("me.shedaniel.autoconfig.AutoConfigClient")
             addAll(mergedHierarchy.keys)
@@ -396,7 +422,10 @@ internal class Fabric2612To1211ApiAndYarnPass(
                 symbolSolverActive = sourceSolver != null,
                 knownTypeFqns = knownTypes,
                 typeSolver = sourceSolver,
+                functionalSamParams = table.functionalSamParams,
+                fabricEventCallbackTypes = table.fabricEventCallbackTypes,
             )
+            val projectHierarchy = r.buildProjectHierarchy()
             val hitRules = linkedSetOf<String>()
 
             fun refuse(ruleId: String, line: Int, reason: String) {
@@ -895,14 +924,116 @@ internal class Fabric2612To1211ApiAndYarnPass(
                 }
             }
 
+            // 7. Reversible MC 26.1.2 Commands.hasPermission(Commands.LEVEL_*) -> source -> source.hasPermissionLevel(n)
+            val commandPermissionLevels = mapOf(
+                "LEVEL_ALL" to 0,
+                "LEVEL_MODERATORS" to 1,
+                "LEVEL_GAMEMASTERS" to 2,
+                "LEVEL_ADMINS" to 3,
+                "LEVEL_OWNERS" to 4,
+            )
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                if (mc.nameAsString != "hasPermission" || mc.arguments.size != 1) continue
+                val scopeFqn = mc.scope.map { r.resolveStaticTypeExpr(it)?.replace('$', '.') }.orElse(null)
+                if (scopeFqn != "net.minecraft.commands.Commands") continue
+                val arg0 = mc.getArgument(0)
+                val levelConst = when (arg0) {
+                    is FieldAccessExpr -> if (r.resolveStaticTypeExpr(arg0.scope)?.replace('$', '.') == "net.minecraft.commands.Commands") arg0.nameAsString else null
+                    is NameExpr -> arg0.nameAsString
+                    else -> null
+                }
+                val levelInt = levelConst?.let { commandPermissionLevels[it] }
+                if (levelInt != null) {
+                    val lambda = LambdaExpr(
+                        NodeList(com.github.javaparser.ast.body.Parameter(UnknownType(), "source")),
+                        ExpressionStmt(
+                            MethodCallExpr(
+                                NameExpr("source"),
+                                "hasPermissionLevel",
+                                NodeList<Expression>(IntegerLiteralExpr(levelInt.toString())),
+                            )
+                        ),
+                        false,
+                    )
+                    mc.replace(lambda)
+                    hitRules.add("fabric.b2612.official-to-yarn-member")
+                } else {
+                    refuse(
+                        "fabric.b2612.refuse-unsupported-2612-feature",
+                        mc.begin.map { it.line }.orElse(1),
+                        "[NON_LOSSLESS_FEATURE] Commands.hasPermission(${exprTextNoComments(arg0)}) cannot be losslessly converted to a 1.21.1 numeric permission level.",
+                    )
+                }
+            }
+
+            // 8. Reversible MC 26.1.2 sealed HoverEvent.* / ClickEvent.* constructors -> 1.21.1 HoverEvent/ClickEvent(Action.*, value)
+            for (oce in cu.findAll(ObjectCreationExpr::class.java).toList()) {
+                if (oce.arguments.size != 1) continue
+                val tFqn = r.resolveTypeFqn(oce.type)?.replace('$', '.') ?: continue
+                when (tFqn) {
+                    "net.minecraft.network.chat.HoverEvent.ShowText" -> {
+                        val actionExpr = FieldAccessExpr(FieldAccessExpr(NameExpr("HoverEvent"), "Action"), "SHOW_TEXT")
+                        val rep = ObjectCreationExpr(null, ClassOrInterfaceType(null, "HoverEvent"), NodeList<Expression>(actionExpr, oce.getArgument(0).clone()))
+                        oce.replace(rep)
+                        ensureImport(cu, "net.minecraft.network.chat.HoverEvent")
+                        hitRules.add("fabric.b2612.official-to-yarn-member")
+                    }
+                    "net.minecraft.network.chat.ClickEvent.OpenUrl" -> {
+                        val actionExpr = FieldAccessExpr(FieldAccessExpr(NameExpr("ClickEvent"), "Action"), "OPEN_URL")
+                        val strVal = MethodCallExpr(EnclosedExpr(oce.getArgument(0).clone()), "toString")
+                        val rep = ObjectCreationExpr(null, ClassOrInterfaceType(null, "ClickEvent"), NodeList<Expression>(actionExpr, strVal))
+                        oce.replace(rep)
+                        ensureImport(cu, "net.minecraft.network.chat.ClickEvent")
+                        hitRules.add("fabric.b2612.official-to-yarn-member")
+                    }
+                    "net.minecraft.network.chat.ClickEvent.RunCommand" -> {
+                        val actionExpr = FieldAccessExpr(FieldAccessExpr(NameExpr("ClickEvent"), "Action"), "RUN_COMMAND")
+                        val rep = ObjectCreationExpr(null, ClassOrInterfaceType(null, "ClickEvent"), NodeList<Expression>(actionExpr, oce.getArgument(0).clone()))
+                        oce.replace(rep)
+                        ensureImport(cu, "net.minecraft.network.chat.ClickEvent")
+                        hitRules.add("fabric.b2612.official-to-yarn-member")
+                    }
+                    "net.minecraft.network.chat.ClickEvent.SuggestCommand" -> {
+                        val actionExpr = FieldAccessExpr(FieldAccessExpr(NameExpr("ClickEvent"), "Action"), "SUGGEST_COMMAND")
+                        val rep = ObjectCreationExpr(null, ClassOrInterfaceType(null, "ClickEvent"), NodeList<Expression>(actionExpr, oce.getArgument(0).clone()))
+                        oce.replace(rep)
+                        ensureImport(cu, "net.minecraft.network.chat.ClickEvent")
+                        hitRules.add("fabric.b2612.official-to-yarn-member")
+                    }
+                    "net.minecraft.network.chat.ClickEvent.CopyToClipboard" -> {
+                        val actionExpr = FieldAccessExpr(FieldAccessExpr(NameExpr("ClickEvent"), "Action"), "COPY_TO_CLIPBOARD")
+                        val rep = ObjectCreationExpr(null, ClassOrInterfaceType(null, "ClickEvent"), NodeList<Expression>(actionExpr, oce.getArgument(0).clone()))
+                        oce.replace(rep)
+                        ensureImport(cu, "net.minecraft.network.chat.ClickEvent")
+                        hitRules.add("fabric.b2612.official-to-yarn-member")
+                    }
+                    "net.minecraft.network.chat.ClickEvent.ChangePage" -> {
+                        val actionExpr = FieldAccessExpr(FieldAccessExpr(NameExpr("ClickEvent"), "Action"), "CHANGE_PAGE")
+                        val strVal = MethodCallExpr(NameExpr("String"), "valueOf", NodeList<Expression>(oce.getArgument(0).clone()))
+                        val rep = ObjectCreationExpr(null, ClassOrInterfaceType(null, "ClickEvent"), NodeList<Expression>(actionExpr, strVal))
+                        oce.replace(rep)
+                        ensureImport(cu, "net.minecraft.network.chat.ClickEvent")
+                        hitRules.add("fabric.b2612.official-to-yarn-member")
+                    }
+                }
+            }
+
             // === PHASE C: Official 1.21.1 -> Yarn 1.21.1 member/field/override/mixin rewrites (Curated + Full SDK Join) ===
+            // Collect all renames against the unmutated Official AST first so `var` initializers
+            // (e.g. `var repo = server.getPackRepository(); repo.getSelectedPacks();`) never observe
+            // half-renamed Yarn method/field names during type resolution.
+            val pendingMethodRenames = mutableListOf<Pair<MethodCallExpr, String>>()
+            val pendingFieldRenames = mutableListOf<Pair<FieldAccessExpr, String>>()
+            val pendingBareFieldRenames = mutableListOf<Pair<NameExpr, String>>()
+            val pendingOverrideRenames = mutableListOf<Pair<MethodDeclaration, String>>()
+
             for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
                 val scopeOpt = mc.scope
                 val ownerFqn = if (scopeOpt.isPresent) {
                     r.resolveExprType(scopeOpt.get())
                 } else {
                     val td = mc.findAncestor(TypeDeclaration::class.java).orElse(null)
-                    if (td != null) r.resolveMixinTargets(td).firstOrNull() ?: r.resolveTypeName(td.nameAsString) else null
+                    if (td != null) r.resolveMixinTargets(td).firstOrNull() ?: r.resolveTypeName(td.nameAsString, mc) else null
                 } ?: continue
 
                 var handled = false
@@ -914,16 +1045,38 @@ internal class Fabric2612To1211ApiAndYarnPass(
                         if (!firstArg.startsWith(rule.requiredArgPrefix)) continue
                     }
                     if (r.isSubtypeOrEqual(ownerFqn, rule.owners)) {
-                        mc.setName(rule.yarnName)
+                        pendingMethodRenames.add(mc to rule.yarnName)
                         hitRules.add("fabric.b2612.official-to-yarn-member")
                         handled = true
                         break
                     }
                 }
+                if (!handled && mc.nameAsString == "withStyle" && mc.arguments.size == 1 &&
+                    r.isSubtypeOrEqual(ownerFqn, setOf("net.minecraft.network.chat.MutableComponent"))
+                ) {
+                    val arg0 = mc.getArgument(0)
+                    val resolvedYarn = when {
+                        arg0 is com.github.javaparser.ast.expr.LambdaExpr -> "styled"
+                        else -> {
+                            val a0Type = r.resolveExprType(arg0)?.replace('$', '.')
+                            when {
+                                a0Type == "net.minecraft.ChatFormatting" || a0Type == "net.minecraft.util.Formatting" -> "formatted"
+                                a0Type == "net.minecraft.network.chat.Style" || a0Type == "net.minecraft.text.Style" -> "setStyle"
+                                a0Type == "java.util.function.UnaryOperator" -> "styled"
+                                else -> null
+                            }
+                        }
+                    }
+                    if (resolvedYarn != null) {
+                        pendingMethodRenames.add(mc to resolvedYarn)
+                        hitRules.add("fabric.b2612.official-to-yarn-member")
+                        handled = true
+                    }
+                }
                 if (!handled && table.mojToYarnMethod.isNotEmpty()) {
-                    when (val res = table.lookupMethod(ownerFqn, mc.nameAsString, mc.arguments.size, Fabric2612To1211AstResolver.OFFICIAL_HIERARCHY)) {
+                    when (val res = table.lookupMethod(ownerFqn, mc.nameAsString, mc.arguments.size, projectHierarchy)) {
                         is Fabric2612To1211MappingTable.MemberLookup.Renamed -> {
-                            mc.setName(res.yarnName)
+                            pendingMethodRenames.add(mc to res.yarnName)
                             hitRules.add("fabric.b2612.official-to-yarn-member")
                         }
                         is Fabric2612To1211MappingTable.MemberLookup.Ambiguous -> {
@@ -943,16 +1096,16 @@ internal class Fabric2612To1211ApiAndYarnPass(
                 var handled = false
                 for (rule in officialToYarnFields) {
                     if (fa.nameAsString == rule.officialName && r.isSubtypeOrEqual(ownerFqn, rule.owners)) {
-                        fa.setName(rule.yarnName)
+                        pendingFieldRenames.add(fa to rule.yarnName)
                         hitRules.add("fabric.b2612.official-to-yarn-member")
                         handled = true
                         break
                     }
                 }
                 if (!handled && table.mojToYarnField.isNotEmpty()) {
-                    when (val res = table.lookupField(ownerFqn, fa.nameAsString, Fabric2612To1211AstResolver.OFFICIAL_HIERARCHY)) {
+                    when (val res = table.lookupField(ownerFqn, fa.nameAsString, projectHierarchy)) {
                         is Fabric2612To1211MappingTable.MemberLookup.Renamed -> {
-                            fa.setName(res.yarnName)
+                            pendingFieldRenames.add(fa to res.yarnName)
                             hitRules.add("fabric.b2612.official-to-yarn-member")
                         }
                         is Fabric2612To1211MappingTable.MemberLookup.Ambiguous -> {
@@ -967,12 +1120,43 @@ internal class Fabric2612To1211ApiAndYarnPass(
                 }
             }
 
+            // Bare inherited field NameExpr inside subclasses / @Mixin classes (e.g. `minecraft` -> `client` in Screen subclass)
+            for (ne in cu.findAll(NameExpr::class.java).toList()) {
+                if (r.resolveStaticTypeExpr(ne) != null) continue
+                val superOwner = r.findInheritedFieldOwner(ne, ne.nameAsString) ?: continue
+                var handled = false
+                for (rule in officialToYarnFields) {
+                    if (ne.nameAsString == rule.officialName && r.isSubtypeOrEqual(superOwner, rule.owners)) {
+                        pendingBareFieldRenames.add(ne to rule.yarnName)
+                        hitRules.add("fabric.b2612.official-to-yarn-member")
+                        handled = true
+                        break
+                    }
+                }
+                if (!handled && table.mojToYarnField.isNotEmpty()) {
+                    when (val res = table.lookupField(superOwner, ne.nameAsString, projectHierarchy)) {
+                        is Fabric2612To1211MappingTable.MemberLookup.Renamed -> {
+                            pendingBareFieldRenames.add(ne to res.yarnName)
+                            hitRules.add("fabric.b2612.official-to-yarn-member")
+                        }
+                        is Fabric2612To1211MappingTable.MemberLookup.Ambiguous -> {
+                            refuse(
+                                "fabric.b2612.official-to-yarn-member",
+                                ne.begin.map { it.line }.orElse(1),
+                                "[AMBIGUOUS_TARGET] Ambiguous Official->Yarn inherited field mapping for '${res.owner}.${res.member}'; refusing to guess.",
+                            )
+                        }
+                        else -> Unit
+                    }
+                }
+            }
+
             for (md in cu.findAll(MethodDeclaration::class.java).toList()) {
                 val td = md.findAncestor(TypeDeclaration::class.java).orElse(null) ?: continue
                 var handled = false
                 for (rule in officialToYarnOverrides) {
                     if (md.nameAsString == rule.officialName && md.parameters.size == rule.arity && r.hasSuperType(td, rule.superTypes)) {
-                        md.setName(rule.yarnName)
+                        pendingOverrideRenames.add(md to rule.yarnName)
                         hitRules.add("fabric.b2612.official-to-yarn-member")
                         handled = true
                         break
@@ -981,9 +1165,9 @@ internal class Fabric2612To1211ApiAndYarnPass(
                 if (!handled && table.mojToYarnMethod.isNotEmpty()) {
                     val directSupers = directSuperTypes(td, r)
                     if (directSupers.isNotEmpty()) {
-                        when (val res = table.lookupOverride(directSupers, md.nameAsString, md.parameters.size, Fabric2612To1211AstResolver.OFFICIAL_HIERARCHY)) {
+                        when (val res = table.lookupOverride(directSupers, md.nameAsString, md.parameters.size, projectHierarchy)) {
                             is Fabric2612To1211MappingTable.MemberLookup.Renamed -> {
-                                md.setName(res.yarnName)
+                                pendingOverrideRenames.add(md to res.yarnName)
                                 hitRules.add("fabric.b2612.official-to-yarn-member")
                             }
                             is Fabric2612To1211MappingTable.MemberLookup.Ambiguous -> {
@@ -998,6 +1182,12 @@ internal class Fabric2612To1211ApiAndYarnPass(
                     }
                 }
             }
+
+            // Apply all collected Phase C member renames atomically after analysis completes
+            for ((mc, yarn) in pendingMethodRenames) mc.setName(yarn)
+            for ((fa, yarn) in pendingFieldRenames) fa.setName(yarn)
+            for ((ne, yarn) in pendingBareFieldRenames) ne.setName(yarn)
+            for ((md, yarn) in pendingOverrideRenames) md.setName(yarn)
 
             // Mixin target method & descriptor strings ONLY inside proven @Mixin classes
             for (td in cu.findAll(TypeDeclaration::class.java)) {
@@ -1016,7 +1206,7 @@ internal class Fabric2612To1211ApiAndYarnPass(
                             val ownerDot = v.substring(1, semiIdx).replace('/', '.').replace('$', '.')
                             val mName = v.substring(semiIdx + 1, parenIdx)
                             val mDesc = v.substring(parenIdx)
-                            val exactYarn = table.lookupExactMethod(ownerDot, mName, mDesc, Fabric2612To1211AstResolver.OFFICIAL_HIERARCHY)
+                            val exactYarn = table.lookupExactMethod(ownerDot, mName, mDesc, projectHierarchy)
                             if (exactYarn != null) {
                                 v = v.substring(0, semiIdx + 1) + exactYarn + mDesc
                             }
@@ -1024,7 +1214,7 @@ internal class Fabric2612To1211ApiAndYarnPass(
                             val mName = v.substring(0, parenIdx)
                             val mDesc = v.substring(parenIdx)
                             for (tgt in mixinTargets) {
-                                val exactYarn = table.lookupExactMethod(tgt, mName, mDesc, Fabric2612To1211AstResolver.OFFICIAL_HIERARCHY)
+                                val exactYarn = table.lookupExactMethod(tgt, mName, mDesc, projectHierarchy)
                                 if (exactYarn != null) {
                                     v = exactYarn + mDesc
                                     break
@@ -1044,7 +1234,7 @@ internal class Fabric2612To1211ApiAndYarnPass(
                         // 3. Bare method name lookup via SDK table walking superclass hierarchy if unambiguous
                         if (v == origV && parenIdx < 0 && !v.contains('/') && !v.contains(':') && !v.contains('<') && table.mojToYarnMethod.isNotEmpty()) {
                             for (tgt in mixinTargets) {
-                                val uniqueYarn = table.lookupBareUniqueMethod(tgt, v, Fabric2612To1211AstResolver.OFFICIAL_HIERARCHY)
+                                val uniqueYarn = table.lookupBareUniqueMethod(tgt, v, projectHierarchy)
                                 if (uniqueYarn != null) {
                                     v = uniqueYarn
                                     break
