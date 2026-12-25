@@ -18,7 +18,7 @@ ROLES = {"type-pairs", "class-names", "mapping", "index", "dsl", "api", "text"}
 # Both 1.18 inputs lead to 1.19.2. They retain separate SDKs and rule packs.
 MINECRAFT_STEPS = (
     ("1.7.10",), ("1.8.9",), ("1.12.2",), ("1.16.5",), ("1.18.1", "1.18.2"),
-    ("1.19.2",), ("1.20.1",), ("1.21.1",), ("26.1.2",),
+    ("1.19.2",), ("1.20.1",), ("1.21.1",), ("26.1.2",), ("26.2",),
 )
 STEP_BY_VERSION = {version: i for i, step in enumerate(MINECRAFT_STEPS) for version in step}
 # Existing reporting call. This is a debt baseline, not permission to emit a new fallback.

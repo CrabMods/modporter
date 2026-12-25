@@ -1,0 +1,14 @@
+{
+  "id": "fabric-26.1.2-to-fabric-26.2",
+  "packs": [
+    "fabric2612-fabric262"
+  ],
+  "tables": {},
+  "directionSpecific": [
+    "Fabric262ProjectLayout.kt",
+    "Fabric262SdkContext.kt",
+    "Fabric262ApiPass.kt",
+    "Fabric262GradleAndResourcePass.kt",
+    "Fabric262ValidationPass.kt"
+  ]
+}
