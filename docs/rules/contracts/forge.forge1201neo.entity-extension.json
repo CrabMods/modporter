@@ -1,0 +1,20 @@
+{
+  "id": "forge.forge1201neo.entity-extension",
+  "route": "forge-1.20.1-to-neoforge-1.21.1",
+  "table": "class-renames.json",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "IForgeEntity",
+  "to": "IEntityExtension",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "loader-api",
+    "type-reference-only"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

@@ -75,9 +75,9 @@ Key structural gaps identified:
 
 ### 4.4 `forge-1.16.5-to-forge-1.18.2`
 - **All 34 rows of `official-1165-to-1182-classes.tsv` collide cross-table with `class-renames.tsv`**: `class-renames.tsv` maps MCP 1.16.5 -> Official 1.18.2 while `official-1165-to-1182-classes.tsv` maps Official 1.16.5 -> Official 1.18.2. Two entries (`net.minecraft.client.multiplayer.ServerAddress`, `net.minecraft.realms.RealmsServerAddress`) repeat the identical source FQN in both files.
-- **Hidden Kotlin map (`FORGE_CLASS_MOVES`)**: `Forge1165To1182Mappings.kt` defines ~97 hardcoded Kotlin class moves outside any `.tsv` table (invisible to `rules.py` `type-pairs` scanning), including:
-  - Duplicate map keys (`net.minecraftforge.fml.server.ServerLifecycleHooks`, `Biome$RainType`, `Biome$Category`).
-  - Target divergence on `net.minecraft.util.IntRange`: `official-1165-to-1182-classes.tsv` maps it to `net.minecraft.world.level.storage.loot.IntRange`, whereas `FORGE_CLASS_MOVES` maps it to `net.minecraft.util.valueproviders.UniformInt` (and wins in `allClassRenames` merge order).
+- **Hidden Kotlin map (`FORGE_CLASS_MOVES`)**: `Forge1165To1182Mappings.kt:419-570` defines 150 hardcoded Kotlin class-move entries outside any `.tsv` table (invisible to `rules.py` `type-pairs` scanning), including:
+  - Duplicate Kotlin map key `net.minecraftforge.fml.server.ServerLifecycleHooks` (lines 447 and 485), plus entries repeating MCP keys already declared in `class-renames.tsv` (e.g., `Biome$Category` at line 512 vs. `class-renames.tsv:4033`, `Biome$RainType` at line 510 vs. `class-renames.tsv:4035`).
+  - Target divergence on `net.minecraft.util.IntRange` and `net.minecraft.util.RangedInteger`: `official-1165-to-1182-classes.tsv:8` maps `IntRange` and `class-renames.tsv:3593` maps `RangedInteger` to `net.minecraft.world.level.storage.loot.IntRange`, whereas `FORGE_CLASS_MOVES` (lines 508–509) maps both to `net.minecraft.util.valueproviders.UniformInt` (and wins in `allClassRenames` merge order).
 - **4,534 clean 1:1 MCP -> Official type pairs** exist in `class-renames.tsv` (requiring the `"source-namespace"` guard).
 
 ### 4.5 `forge-1.18.2-to-forge-1.19.2`
@@ -99,20 +99,25 @@ Key structural gaps identified:
 
 ## 5. Unification Coverage Summary & Roadmap
 
-### 5.1 Declarative Contract Coverage (Baseline vs. Unified)
+### 5.1 Declarative Contract Coverage (Baseline vs. Unified — M1–M4)
 
-| Route | Baseline (`e98de8eb9`) | Unified Total | Guarded `rename-type` | One-Way `merge-types` | Live Bidirectional Reverse Refs |
+| Route | Baseline (`e98de8eb9`) | Unified Total | Guarded `rename-type` | One-Way `merge-types` | Live / Snapshot Reverse Refs |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `forge-1.7.10-to-forge-1.8.9` | 1 | 6 | 6 | 0 | 0 |
-| `forge-1.8.9-to-forge-1.12.2` | 1 | 24 | 24 | 0 | 0 |
-| `forge-1.12.2-to-forge-1.16.5` | 3 | 31 | 20 | 11 | 0 |
-| `forge-1.16.5-to-forge-1.18.2` | 1 | 25 | 25 | 0 | 0 |
-| `forge-1.18.2-to-forge-1.19.2` | 4 | 22 | 18 | 4 (100% of table merges) | 0 |
+| `forge-1.8.9-to-forge-1.12.2` | 1 | 30 | 30 | 0 | 0 |
+| `forge-1.12.2-to-forge-1.16.5` | 3 | 38 | 27 | 11 | 0 |
+| `forge-1.16.5-to-forge-1.18.2` | 1 | 31 | 31 | 0 | 0 |
+| `forge-1.18.2-to-forge-1.19.2` | 4 | 28 | 24 | 4 (100% of table merges) | 0 |
 | `forge-1.19.2-to-forge-1.20.1` | 3 | 12 | 12 (100% of table) | 0 | 11 (`forge-1.20.1-to-forge-1.19.2`) |
 | `forge-1.20.1-to-forge-1.19.2` | 0 | 1 | 1 (100% of unique table rows) | 0 | 1 (`forge-1.19.2-to-forge-1.20.1`) |
-| **7 Legacy/Adjacent Forge Subtotal** | **13** | **121** | **106** | **15** | **12** |
-| Untouched NeoForge Routes (preserved) | 4 | 4 | 2 + 1 `append-literal` | 1 | 2 (dev snapshots) |
-| **Repository Total** | **17** | **125** | **109** | **16** | **14** |
+| **7 Legacy/Adjacent Forge Subtotal** | **13** | **146** | **131** | **15** | **12** |
+| `forge-1.20.1-to-neoforge-1.21.1` | 1 | 53 | 53 (100% of `class-renames.json`) | 0 | 0 |
+| `neoforge-1.21.1-to-neoforge-26.1.2` | 3 | 56 | 53 + 1 `append-literal` | 2 (100% of `api-types.json` merges) | 2 (dev snapshots) |
+| `fabric-1.20.1-to-fabric-1.21.1` | 0 | 0 | 0 (`tables: {}` on `origin/main`) | 0 | 0 |
+| `fabric-1.21.1-to-fabric-26.1.2` | 0 | 0 | 0 (`tables: {}` on `origin/main`) | 0 | 0 |
+| **Repository Total** | **17** | **255** | **237 + 1 `append-literal`** | **17** | **14** |
+
+> **Fabric table status (`origin/main`)**: Both `docs/rules/pipelines/fabric-1.20.1-to-fabric-1.21.1.json` and `docs/rules/pipelines/fabric-1.21.1-to-fabric-26.1.2.json` declare `"tables": {}` (all rewrites currently live inside `directionSpecific` Kotlin passes with no resource tables). Because `rule_contracts.py` strictly requires every contract to bind to a live declared table, zero Fabric contracts can be created without refactoring production Fabric backends (explicitly out of scope for non-invasive contract unification).
 
 ### 5.2 Cross-Backend Contract & Negative Test Suites Added
 
@@ -126,7 +131,40 @@ Each of the 7 Forge backends now includes a self-contained JUnit rule-contract s
 - `backends/forge-1.19.2-to-forge-1.20.1/src/test/kotlin/com/modporter/rules/forge1192to1201/Forge1192ToForge1201BidirectionalContractsTest.kt`
 - `backends/forge-1.20.1-to-forge-1.19.2/src/test/kotlin/com/modporter/rules/forge1201to1192/Forge1201ToForge1192BidirectionalContractsTest.kt`
 
-### 5.3 Future Production Hygiene Follow-Ups (Out of Scope for Non-Behavioral Contract Unification)
-- Migrate `FORGE_CLASS_MOVES` (`1.16.5 -> 1.18.2`), `EXTRA_CLASS_RENAMES` (`1.18.2 -> 1.19.2`), and `BambooStalkBlock` (`1.20.1 -> 1.19.2`) into declarative TSV tables and fix the stale `templatesystem.StructureManager` TSV row.
-- Resolve the `BlockDirectional -> BlockHorizontal` cross-table duplication in `1.8.9 -> 1.12.2` and `IntRange` target conflict in `1.16.5 -> 1.18.2`.
-- Adopt `registeredRuleIds` on `1.7.10 -> 1.8.9` / `1.8.9 -> 1.12.2` passes, fix the early return at `Forge1165To1182TypedApiPass.kt:77`, and adopt structured `RuleRefusal` consistently across pre-backport Forge backends.
+## 6. Drift Remediation Catalog (Deferred Production Follow-Up Plan)
+
+The three table-vs-Kotlin drifts below were confirmed directly against `origin/main` (`e98de8eb9`). They are intentionally **not** modified in this non-invasive unification branch so production rewrite behavior and native `Strict` caches remain completely unaffected (`check_components.plan` `routes: []`). Each item below gives exact coordinates and a safe, standalone remediation plan for a dedicated backend PR.
+
+### 6.1 Drift 1 — Stale `templatesystem.StructureManager` TSV Row & `EXTRA_CLASS_RENAMES` Override (`forge-1.18.2-to-forge-1.19.2`)
+- **Affected files & lines**:
+  - `backends/forge-1.18.2-to-forge-1.19.2/src/main/resources/routes/forge1182to1192/class-renames.tsv:76` maps `net.minecraft.world.level.levelgen.structure.templatesystem.StructureManager -> net.minecraft.world.level.StructureManager` (stale/wrong target; `net.minecraft.world.level.StructureManager` is the 1.19.2 rename of `StructureFeatureManager`).
+  - `backends/forge-1.18.2-to-forge-1.19.2/src/main/kotlin/com/modporter/rules/forge1182to1192/Forge1182SemanticRewriters.kt:194-245` (`EXTRA_CLASS_RENAMES`, checked before `mappings.classRenames` at lines `773` and `6025`) overrides line 76 at runtime to `net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager` (line 242) and maps `net.minecraft.world.level.StructureFeatureManager -> net.minecraft.world.level.StructureManager` (line 241).
+- **Remediation plan**:
+  1. Fix `class-renames.tsv:76` to `net.minecraft.world.level.levelgen.structure.templatesystem.StructureManager -> net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager` and append `net.minecraft.world.level.StructureFeatureManager -> net.minecraft.world.level.StructureManager`.
+  2. Migrate the remaining non-identity, non-overlapping entries of `EXTRA_CLASS_RENAMES` into `class-renames.tsv` (keeping identity anchors and multi-source `MutableComponent` subclasses explicitly classified as `ONE_WAY` merges or guarded semantic rules).
+  3. Add declarative contracts `minecraft.forge1182.structure-template-manager.json` and `minecraft.forge1182.structure-manager.json`, add a synthetic-SDK regression test covering both `StructureManager` and `StructureFeatureManager` in the same compilation unit, and re-run `forge-1.18.2-to-forge-1.19.2` `Strict` native gates (`:backend-forge-1182:test` + affected native mods).
+
+### 6.2 Drift 2 — Hardcoded `FORGE_CLASS_MOVES` (150 Entries), Duplicate Key, and `IntRange`/`RangedInteger` Divergence (`forge-1.16.5-to-forge-1.18.2`)
+- **Affected files & lines**:
+  - `backends/forge-1.16.5-to-forge-1.18.2/src/main/kotlin/com/modporter/rules/forge1165to1182/Forge1165To1182Mappings.kt:419-570` (`FORGE_CLASS_MOVES`, merged over TSVs at line 930).
+  - Duplicate Kotlin map key: `net.minecraftforge.fml.server.ServerLifecycleHooks` appears identically at lines `447` and `485`.
+  - Redundant MCP keys duplicating `class-renames.tsv`: e.g. `net.minecraft.world.biome.Biome$RainType` (line `510` vs. `class-renames.tsv:4035`) and `net.minecraft.world.biome.Biome$Category` (line `512` vs. `class-renames.tsv:4033`).
+  - Target divergence: `FORGE_CLASS_MOVES` maps both `net.minecraft.util.IntRange` (line `508`) and `net.minecraft.util.RangedInteger` (line `509`) to `net.minecraft.util.valueproviders.UniformInt`, overriding `official-1165-to-1182-classes.tsv:8` (`IntRange -> net.minecraft.world.level.storage.loot.IntRange`) and `class-renames.tsv:3593` (`RangedInteger -> net.minecraft.world.level.storage.loot.IntRange`).
+- **Remediation plan**:
+  1. Remove the duplicate `ServerLifecycleHooks` key at line 485 and verify whether `net.minecraft.util.IntRange` / `RangedInteger` in real 1.16.5 Mojmap/MCP SDKs correspond to `UniformInt` (worldgen `IntProvider`) or `loot.IntRange` (loot tables) — split by owner/usage site or document the exact authoritative target in one single place rather than conflicting across TSV and Kotlin map.
+  2. Extract the clean Forge-package relocations (`net.minecraftforge.*`) into a dedicated declared table `forge-class-moves.tsv` registered in `docs/rules/pipelines/forge-1.16.5-to-forge-1.18.2.json` (`"role": "type-pairs"`), leaving only explicitly justified semantic/compatibility overrides in Kotlin.
+  3. Bind reviewed contracts to the new `forge-class-moves.tsv` table, fix the direct-call `registeredRuleIds` early return at `Forge1165To1182TypedApiPass.kt:77`, and re-verify `:backend-forge-1165:test` + `Strict` 1.16.5 -> 1.18.2 native suite.
+
+### 6.3 Drift 3 — Kotlin-Only `BambooStalkBlock -> BambooBlock` Absent from Backport Table (`forge-1.20.1-to-forge-1.19.2`)
+- **Affected files & lines**:
+  - `backends/forge-1.20.1-to-forge-1.19.2/src/main/kotlin/com/modporter/rules/forge1201to1192/Forge1201TypeAndMemberRewriters.kt:44` defines `"net.minecraft.world.level.block.BambooStalkBlock" to "net.minecraft.world.level.block.BambooBlock"` inside `TYPE_RENAMES` (and already covered by `Forge1201ToForge1192RuleContractsTest.kt:2527-2576`).
+  - `backends/forge-1.20.1-to-forge-1.19.2/src/main/resources/routes/forge1201to1192/class-renames.tsv` omits this row (only declares 12 rows: the 11 paired `1.19.2 <-> 1.20.1` classes + `ItemDisplayContext`), making `BambooStalkBlock` invisible to `rules.py` type-pair scanning and unbindable by `docs/rules/contracts/*.json`.
+- **Remediation plan**:
+  1. Append `net.minecraft.world.level.block.BambooStalkBlock\tnet.minecraft.world.level.block.BambooBlock` to `backends/forge-1.20.1-to-forge-1.19.2/src/main/resources/routes/forge1201to1192/class-renames.tsv` (and load `TYPE_RENAMES` from `class-renames.tsv` or add a unit test asserting exact set equality between `TYPE_RENAMES` and `class-renames.tsv` minus `ItemDisplayContext`).
+  2. Add guarded contract `docs/rules/contracts/minecraft.forge1201backport.bamboo-block.json` (`operation: "rename-type"`, intentionally no 1:1 `reverse` unless `1.19.2 -> 1.20.1` adds a matching guarded `BambooBlock -> BambooStalkBlock` rename, since 1.20.1 split bamboo into `BambooBlock` + `BambooStalkBlock`).
+  3. Re-verify `python3 -B scripts/rules.py check`, `:backend-forge-1201-to-1192:test`, and `forge-1.20.1-to-forge-1.19.2` `Strict` native gates.
+
+### 6.4 Additional Structural Hygiene Follow-Ups
+- Resolve the `BlockDirectional -> BlockHorizontal` cross-table duplication and `IBakedModel` 4-way split across `forge189-1122-api.rules` and `forge189-1122-class-moves.tsv` (`forge-1.8.9-to-forge-1.12.2`).
+- Adopt `Pass.registeredRuleIds` on `forge-1.7.10-to-forge-1.8.9` and `forge-1.8.9-to-forge-1.12.2` passes, and unify structured `RuleRefusal` reporting across pre-backport Forge backends.
+- Extract declarative type/member tables for `fabric-1.20.1-to-fabric-1.21.1` and `fabric-1.21.1-to-fabric-26.1.2` once concurrent Fabric backend work stabilizes so Fabric routes can participate in `docs/rules/contracts/*.json`.
