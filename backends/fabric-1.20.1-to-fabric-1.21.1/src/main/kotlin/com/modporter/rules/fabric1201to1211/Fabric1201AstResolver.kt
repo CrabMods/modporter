@@ -12,6 +12,7 @@ import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AnnotationExpr
 import com.github.javaparser.ast.expr.ArrayInitializerExpr
+import com.github.javaparser.ast.expr.AssignExpr
 import com.github.javaparser.ast.expr.BinaryExpr
 import com.github.javaparser.ast.expr.CastExpr
 import com.github.javaparser.ast.expr.ClassExpr
@@ -637,9 +638,14 @@ internal class Fabric1201AstResolver(
                     if (p != null) return resolveTypeFqn(p.type)
                 }
                 is LambdaExpr -> {
-                    val p = cur.parameters.firstOrNull { it.nameAsString == varName }
-                    if (p != null) {
-                        return if (!p.type.isUnknownType) resolveTypeFqn(p.type) else null
+                    val idx = cur.parameters.indexOfFirst { it.nameAsString == varName }
+                    if (idx >= 0) {
+                        val p = cur.parameters[idx]
+                        return if (!p.type.isUnknownType) {
+                            resolveTypeFqn(p.type)
+                        } else {
+                            resolveLambdaParamType(cur, idx)
+                        }
                     }
                 }
                 is TypeDeclaration<*> -> {
@@ -662,6 +668,121 @@ internal class Fabric1201AstResolver(
             return v.initializer.orElse(null)?.let { resolveExprType(it) }
         }
         return resolveTypeFqn(v.type)
+    }
+
+    /**
+     * Infers the FQN of an untyped lambda parameter from its enclosing functional-interface target
+     * (assignment, variable declaration, cast, or Map<K, V>.put / defaultReturnValue), verified
+     * against either the paired SDK bytecode index or verified Yarn SAM signatures.
+     */
+    fun resolveLambdaFunctionalInterface(lambda: LambdaExpr): String? {
+        var child: Node = lambda
+        var parent: Node? = lambda.parentNode.orElse(null)
+        while (parent is EnclosedExpr) {
+            child = parent
+            parent = parent.parentNode.orElse(null)
+        }
+        return when (parent) {
+            is AssignExpr -> if (parent.value === child) resolveExprType(parent.target)?.replace('$', '.') else null
+            is VariableDeclarator -> if (parent.initializer.orElse(null) === child) resolveVarDeclType(parent)?.replace('$', '.') else null
+            is CastExpr -> if (parent.expression === child) resolveTypeFqn(parent.type)?.replace('$', '.') else null
+            is MethodCallExpr -> {
+                val argIdx = parent.arguments.indexOfFirst { it === child }
+                if (argIdx < 0) return null
+                // Map.put(k, v) / Object2ObjectOpenHashMap.defaultReturnValue(v)
+                if ((parent.nameAsString == "defaultReturnValue" && argIdx == 0) ||
+                    (parent.nameAsString == "put" && argIdx == 1)
+                ) {
+                    val mapScope = parent.scope.orElse(null)
+                    val mapRawType = mapScope?.let { resolveMapValueTypeArg(it) }
+                    if (mapRawType != null) return mapRawType
+                }
+                // Fabric Event.register(listener)
+                if (parent.nameAsString == "register" && argIdx == 0) {
+                    val sc = parent.scope.orElse(null)
+                    if (sc is FieldAccessExpr && sc.nameAsString == "EVENT") {
+                        val owner = resolveStaticTypeExpr(sc.scope)?.replace('$', '.')
+                        if (owner != null) return owner
+                    }
+                }
+                null
+            }
+            else -> null
+        }
+    }
+
+    private fun resolveMapValueTypeArg(mapExpr: Expression): String? {
+        // Walk up enclosing MethodDeclaration return type or FieldDeclaration/VariableDeclarator generic args
+        if (mapExpr is NameExpr) {
+            val varName = mapExpr.nameAsString
+            var cur: Node? = mapExpr.parentNode.orElse(null)
+            while (cur != null) {
+                when (cur) {
+                    is BlockStmt -> {
+                        for (stmt in cur.statements) {
+                            if (stmt.isExpressionStmt) {
+                                val e = stmt.asExpressionStmt().expression
+                                if (e is VariableDeclarationExpr) {
+                                    val v = e.variables.firstOrNull { it.nameAsString == varName }
+                                    if (v != null) return extractLastTypeArgFqn(v.type)
+                                }
+                            }
+                        }
+                    }
+                    is CallableDeclaration<*> -> {
+                        val p = cur.parameters.firstOrNull { it.nameAsString == varName }
+                        if (p != null) return extractLastTypeArgFqn(p.type)
+                    }
+                    is LambdaExpr -> {
+                        val idx = cur.parameters.indexOfFirst { it.nameAsString == varName }
+                        if (idx == 0) {
+                            // e.g. Util.make(new Object2ObjectOpenHashMap<>(), (map) -> { map.defaultReturnValue(...); })
+                            val outerCall = cur.parentNode.orElse(null) as? MethodCallExpr
+                            if (outerCall != null && outerCall.nameAsString == "make" && outerCall.arguments.size == 2) {
+                                val arg0 = outerCall.getArgument(0)
+                                if (arg0 is ObjectCreationExpr) {
+                                    extractLastTypeArgFqn(arg0.type)?.let { return it }
+                                }
+                                val retMethod = outerCall.findAncestor(MethodDeclaration::class.java).orElse(null)
+                                if (retMethod != null) {
+                                    extractLastTypeArgFqn(retMethod.type)?.let { return it }
+                                }
+                            }
+                        }
+                    }
+                    is TypeDeclaration<*> -> {
+                        for (fd in cur.members.filterIsInstance<FieldDeclaration>()) {
+                            val v = fd.variables.firstOrNull { it.nameAsString == varName }
+                            if (v != null) return extractLastTypeArgFqn(v.type)
+                        }
+                    }
+                }
+                cur = cur.parentNode.orElse(null)
+            }
+        }
+        return null
+    }
+
+    private fun extractLastTypeArgFqn(type: Type): String? {
+        val cit = type as? ClassOrInterfaceType ?: return null
+        val args = cit.typeArguments.orElse(null) ?: return null
+        if (args.isEmpty()) return null
+        return resolveTypeFqn(args.last())?.replace('$', '.')
+    }
+
+    private fun resolveLambdaParamType(lambda: LambdaExpr, paramIdx: Int): String? {
+        val fiFqn = resolveLambdaFunctionalInterface(lambda) ?: return null
+        YARN_SAM_PARAMS[fiFqn]?.getOrNull(paramIdx)?.let { return it }
+        val ct = bytecodeIndex?.getClass(fiFqn) ?: return null
+        val objectMethods = setOf("equals", "hashCode", "toString")
+        val abstractMethods = runCatching {
+            ct.methods.filter { m ->
+                javassist.Modifier.isAbstract(m.modifiers) && m.name !in objectMethods
+            }
+        }.getOrNull().orEmpty()
+        if (abstractMethods.size != 1) return null
+        val params = runCatching { abstractMethods[0].parameterTypes }.getOrNull() ?: return null
+        return params.getOrNull(paramIdx)?.name?.replace('$', '.')
     }
 
     private fun findChildContaining(parent: Node, descendant: Node): Node? {
@@ -934,6 +1055,26 @@ internal class Fabric1201AstResolver(
             "net.minecraft.inventory.Inventory",
             "net.minecraft.inventory.Inventories",
             "net.minecraft.inventory.LootableInventory",
+            "net.minecraft.loot.LootTables",
+            "net.minecraft.registry.RegistryKey",
+            "net.minecraft.registry.RegistryKeys",
+            "net.minecraft.entity.decoration.painting.PaintingVariant",
+            "net.minecraft.block.cauldron.CauldronBehavior",
+            "net.minecraft.item.FoodComponent.Builder",
+            "net.minecraft.component.type.FoodComponent.Builder",
+            "net.minecraft.item.ToolItem",
+            "net.minecraft.item.ToolMaterial",
+            "net.minecraft.item.SwordItem",
+            "net.minecraft.item.MiningToolItem",
+            "net.minecraft.item.PickaxeItem",
+            "net.minecraft.item.AxeItem",
+            "net.minecraft.item.ShovelItem",
+            "net.minecraft.item.HoeItem",
+            "net.fabricmc.fabric.api.datagen.v1.FabricDataOutput",
+            "net.fabricmc.fabric.api.datagen.v1.provider.FabricLanguageProvider",
+            "net.fabricmc.fabric.api.datagen.v1.provider.FabricRecipeProvider",
+            "net.minecraft.data.server.recipe.RecipeJsonProvider",
+            "net.minecraft.data.server.recipe.RecipeExporter",
             "net.minecraft.nbt.NbtCompound",
             "net.minecraft.registry.RegistryWrapper",
             "net.minecraft.registry.RegistryWrapper.WrapperLookup",
@@ -1027,6 +1168,29 @@ internal class Fabric1201AstResolver(
             "net.minecraft.block.entity.BarrelBlockEntity" to setOf("net.minecraft.block.entity.LootableContainerBlockEntity"),
             "net.minecraft.block.entity.ShulkerBoxBlockEntity" to setOf("net.minecraft.block.entity.LootableContainerBlockEntity"),
             "net.minecraft.inventory.LootableInventory" to setOf("net.minecraft.inventory.Inventory"),
+            "net.minecraft.item.ToolItem" to setOf("net.minecraft.item.Item"),
+            "net.minecraft.item.SwordItem" to setOf("net.minecraft.item.ToolItem"),
+            "net.minecraft.item.MiningToolItem" to setOf("net.minecraft.item.ToolItem"),
+            "net.minecraft.item.PickaxeItem" to setOf("net.minecraft.item.MiningToolItem"),
+            "net.minecraft.item.AxeItem" to setOf("net.minecraft.item.MiningToolItem"),
+            "net.minecraft.item.ShovelItem" to setOf("net.minecraft.item.MiningToolItem"),
+            "net.minecraft.item.HoeItem" to setOf("net.minecraft.item.MiningToolItem"),
+        )
+
+        val YARN_SAM_PARAMS: Map<String, List<String>> = mapOf(
+            "net.minecraft.block.cauldron.CauldronBehavior" to listOf(
+                "net.minecraft.block.BlockState",
+                "net.minecraft.world.World",
+                "net.minecraft.util.math.BlockPos",
+                "net.minecraft.entity.player.PlayerEntity",
+                "net.minecraft.util.Hand",
+                "net.minecraft.item.ItemStack",
+            ),
+            "net.fabricmc.fabric.api.client.item.v1.ItemTooltipCallback" to listOf(
+                "net.minecraft.item.ItemStack",
+                "net.minecraft.client.item.TooltipContext",
+                "java.util.List",
+            ),
         )
 
         val YARN_FIELD_TYPES: Map<Pair<String, String>, String> = mapOf(
@@ -1046,6 +1210,21 @@ internal class Fabric1201AstResolver(
             ("net.minecraft.client.MinecraftClient" to "getDebugHud") to "net.minecraft.client.gui.hud.DebugHud",
             ("net.minecraft.client.item.TooltipContext" to "isAdvanced") to "boolean",
             ("net.minecraft.item.tooltip.TooltipType" to "isAdvanced") to "boolean",
+            ("net.minecraft.item.FoodComponent.Builder" to "hunger") to "net.minecraft.item.FoodComponent.Builder",
+            ("net.minecraft.item.FoodComponent.Builder" to "nutrition") to "net.minecraft.item.FoodComponent.Builder",
+            ("net.minecraft.item.FoodComponent.Builder" to "saturationModifier") to "net.minecraft.item.FoodComponent.Builder",
+            ("net.minecraft.item.FoodComponent.Builder" to "alwaysEdible") to "net.minecraft.item.FoodComponent.Builder",
+            ("net.minecraft.item.FoodComponent.Builder" to "snack") to "net.minecraft.item.FoodComponent.Builder",
+            ("net.minecraft.item.FoodComponent.Builder" to "meat") to "net.minecraft.item.FoodComponent.Builder",
+            ("net.minecraft.item.FoodComponent.Builder" to "statusEffect") to "net.minecraft.item.FoodComponent.Builder",
+            ("net.minecraft.component.type.FoodComponent.Builder" to "hunger") to "net.minecraft.component.type.FoodComponent.Builder",
+            ("net.minecraft.component.type.FoodComponent.Builder" to "nutrition") to "net.minecraft.component.type.FoodComponent.Builder",
+            ("net.minecraft.component.type.FoodComponent.Builder" to "saturationModifier") to "net.minecraft.component.type.FoodComponent.Builder",
+            ("net.minecraft.component.type.FoodComponent.Builder" to "alwaysEdible") to "net.minecraft.component.type.FoodComponent.Builder",
+            ("net.minecraft.component.type.FoodComponent.Builder" to "snack") to "net.minecraft.component.type.FoodComponent.Builder",
+            ("net.minecraft.component.type.FoodComponent.Builder" to "meat") to "net.minecraft.component.type.FoodComponent.Builder",
+            ("net.minecraft.component.type.FoodComponent.Builder" to "statusEffect") to "net.minecraft.component.type.FoodComponent.Builder",
+            ("net.minecraft.component.type.FoodComponent.Builder" to "usingConvertsTo") to "net.minecraft.component.type.FoodComponent.Builder",
         )
 
         fun stripGenerics(raw: String): String {

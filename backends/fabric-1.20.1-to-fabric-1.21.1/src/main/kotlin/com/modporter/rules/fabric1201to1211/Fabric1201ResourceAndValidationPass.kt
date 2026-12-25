@@ -65,6 +65,7 @@ internal class Fabric1201ResourceAndValidationPass(
         "net.fabricmc.fabric.api.item.v1.FabricItemSettings",
         "net.minecraft.potion.PotionUtil",
         "net.minecraft.item.map.MapIcon",
+        "net.minecraft.data.server.recipe.RecipeJsonProvider",
     )
 
     private val singularDataDirs = mapOf(
@@ -161,9 +162,20 @@ internal class Fabric1201ResourceAndValidationPass(
             }
         }
 
-        // 1b. Write/merge generated resources (e.g., assets/minecraft/atlases/gui.json)
+        // 1b. Write/merge generated resources (e.g., assets/minecraft/atlases/gui.json, data/<ns>/painting_variant/*.json)
         for (res in sdk.generatedResources(root)) {
             val target = info.primaryResourceRoot.resolve(res.relPath)
+            if (res.atlasSourceType == null && Files.exists(target) && (!target.isRegularFile() || target.readText() != res.content)) {
+                refusals.add(
+                    RuleRefusal(
+                        res.ruleId,
+                        target,
+                        1,
+                        "Generated resource '${res.relPath}' collides with existing differing user file; refusing to overwrite."
+                    )
+                )
+                continue
+            }
             val contentToWrite = if (res.atlasSourceType != null && target.isRegularFile()) {
                 val existing = Json.parseToJsonElement(target.readText()).jsonObject.toMutableMap()
                 val existingSources = (existing["sources"] as? JsonArray)?.toMutableList() ?: mutableListOf()

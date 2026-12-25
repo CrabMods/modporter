@@ -5,6 +5,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
 import kotlin.test.assertEquals
@@ -2129,5 +2130,329 @@ class Fabric1201MigrationTest {
         assertTrue(rBad.refusals.any { it.ruleId == "fabric.h1.potion-contents" }, "Expected refusal on @Mixin(PotionUtil.class): ${rBad.refusals}")
         assertTrue(rBad.refusals.count { it.ruleId == "fabric.h1.item-stack-custom-data" } >= 2, "Expected refusals on mutating/vanilla NBT: ${rBad.refusals}")
         assertTrue(rBad.refusals.any { it.ruleId == "fabric.h1.clickable-widget-render" }, "Expected refusal on legacy UV TexturedButtonWidget: ${rBad.refusals}")
+    }
+
+    @Test
+    fun `migrates static LootableContainerBlockEntity setLootTable, registerReceiver, and inline constant payload channels with fail-closed refusals`() {
+        val proj = tempDir.resolve("wave7-loot-net")
+        writeSyntheticProject(
+            proj,
+            mapOf(
+                "com/synth/demo/DemoLootAndNet.java" to """
+                    package com.synth.demo;
+                    import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+                    import net.fabricmc.fabric.api.networking.v1.PacketByteBufs;
+                    import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+                    import net.minecraft.block.entity.LootableContainerBlockEntity;
+                    import net.minecraft.loot.LootTables;
+                    import net.minecraft.server.network.ServerPlayNetworkHandler;
+                    import net.minecraft.server.network.ServerPlayerEntity;
+                    import net.minecraft.util.Identifier;
+                    import net.minecraft.util.math.BlockPos;
+                    import net.minecraft.util.math.random.Random;
+                    import net.minecraft.world.ServerWorldAccess;
+                    public interface DemoLootAndNet {
+                        Identifier MILK_SYNC = new Identifier("synthdemo", "milk_sync");
+                        static void fillChest(ServerWorldAccess world, Random random, BlockPos pos, Identifier customId) {
+                            LootableContainerBlockEntity.setLootTable(world, random, pos, LootTables.END_CITY_TREASURE_CHEST);
+                            LootableContainerBlockEntity.setLootTable(world, random, pos, customId);
+                        }
+                        static void setupNet(ServerPlayNetworkHandler netHandler, ServerPlayerEntity player) {
+                            ClientPlayNetworking.registerReceiver(MILK_SYNC, (client, handler, buf, sender) -> {
+                                int v = buf.readInt();
+                            });
+                            ServerPlayNetworking.send(player, MILK_SYNC, PacketByteBufs.create());
+                            ServerPlayNetworking.registerReceiver(netHandler, new Identifier("synthdemo", "lock_mode"), (server, p, h, buf, sender) -> {
+                                boolean b = buf.readBoolean();
+                            });
+                            ClientPlayNetworking.send(new Identifier("synthdemo", "lock_mode"), PacketByteBufs.create());
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val ctx = Fabric1201SdkContext(null)
+        val r2 = Fabric1201TypedApiPass(ctx).apply(proj)
+        val r3 = Fabric1201ResourceAndValidationPass(ctx).apply(proj)
+        assertEquals(0, r2.errorCount, "Typed API errors: ${r2.refusals}")
+        assertEquals(0, r3.errorCount, "Resource errors: ${r3.refusals}")
+
+        val src = proj.resolve("java/com/synth/demo/DemoLootAndNet.java").readText()
+        assertTrue(src.contains("LootableInventory.setLootTable(world, random, pos, LootTables.END_CITY_TREASURE_CHEST)"), src)
+        assertTrue(src.contains("LootableInventory.setLootTable(world, random, pos, net.minecraft.registry.RegistryKey.of(net.minecraft.registry.RegistryKeys.LOOT_TABLE, customId))"), src)
+        assertTrue(src.contains("ClientPlayNetworking.registerReceiver(MilkSyncPayload.ID"), src)
+        assertTrue(src.contains("ServerPlayNetworking.send(player, MilkSyncPayload.fromBuf("), src)
+        assertTrue(src.contains("ServerPlayNetworking.registerReceiver(netHandler, LockModePayload.ID"), src)
+        assertTrue(src.contains("ClientPlayNetworking.send(LockModePayload.fromBuf("), src)
+        assertTrue(proj.resolve("java/com/synth/demo/modporter_compat/net/MilkSyncPayload.java").isRegularFile())
+        assertTrue(proj.resolve("java/com/synth/demo/modporter_compat/net/LockModePayload.java").isRegularFile())
+
+        // Negative: unprovable 4th arg to setLootTable and non-constant inline channel must refuse
+        val badProj = tempDir.resolve("wave7-loot-net-bad")
+        writeSyntheticProject(
+            badProj,
+            mapOf(
+                "com/synth/demo/BadLootAndNet.java" to """
+                    package com.synth.demo;
+                    import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+                    import net.minecraft.block.entity.LootableContainerBlockEntity;
+                    import net.minecraft.network.PacketByteBuf;
+                    import net.minecraft.util.Identifier;
+                    import net.minecraft.util.math.BlockPos;
+                    import net.minecraft.util.math.random.Random;
+                    import net.minecraft.world.ServerWorldAccess;
+                    public class BadLootAndNet {
+                        public void bad(ServerWorldAccess w, Random r, BlockPos p, Object unknownLoot, String dynPath, PacketByteBuf buf) {
+                            LootableContainerBlockEntity.setLootTable(w, r, p, unknownLoot);
+                            ClientPlayNetworking.send(new Identifier("synthdemo", dynPath), buf);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rBad = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(badProj)
+        assertTrue(rBad.refusals.any { it.ruleId == "fabric.h1.lootable-container-be" }, "Expected refusal on unprovable lootTable arg: ${rBad.refusals}")
+        assertTrue(rBad.refusals.any { it.ruleId == "fabric.h1.custom-payload" }, "Expected refusal on non-constant inline channel: ${rBad.refusals}")
+    }
+
+    @Test
+    fun `migrates full ItemStack NBT copy and CauldronBehavior ActionResult lambdas with lambda parameter inference and refusal`() {
+        val proj = tempDir.resolve("wave7-cauldron")
+        writeSyntheticProject(
+            proj,
+            mapOf(
+                "com/synth/demo/DemoCauldron.java" to """
+                    package com.synth.demo;
+                    import java.util.Map;
+                    import net.minecraft.block.Blocks;
+                    import net.minecraft.block.cauldron.CauldronBehavior;
+                    import net.minecraft.item.Item;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.util.ActionResult;
+                    public class DemoCauldron {
+                        private static final CauldronBehavior WASH = (state, world, pos, player, hand, stack) -> {
+                            ItemStack clean = new ItemStack(Blocks.SHULKER_BOX);
+                            if (stack.hasNbt()) {
+                                clean.setNbt(stack.getNbt().copy());
+                            }
+                            if (world.isClient) {
+                                return ActionResult.PASS;
+                            }
+                            return ActionResult.success(world.isClient);
+                        };
+                        public static void register(Item item) {
+                            CauldronBehavior.WATER_CAULDRON_BEHAVIOR.put(item, WASH);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val ctx = Fabric1201SdkContext(null)
+        val r2 = Fabric1201TypedApiPass(ctx).apply(proj)
+        val r3 = Fabric1201ResourceAndValidationPass(ctx).apply(proj)
+        assertEquals(0, r2.errorCount, "Typed API errors: ${r2.refusals}")
+        assertEquals(0, r3.errorCount, "Resource errors: ${r3.refusals}")
+
+        val src = proj.resolve("java/com/synth/demo/DemoCauldron.java").readText()
+        assertTrue(src.contains("clean.applyChanges(stack.getComponentChanges())"), src)
+        assertFalse(src.contains("setNbt"), src)
+        assertTrue(src.contains("ItemActionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION"), src)
+        assertTrue(src.contains("ItemActionResult.success(world.isClient)"), src)
+        assertTrue(src.contains("CauldronBehavior.WATER_CAULDRON_BEHAVIOR.map().put(item, WASH)"), src)
+
+        // Negative: CauldronBehavior lambda returning unprovable expression must refuse
+        val badProj = tempDir.resolve("wave7-cauldron-bad")
+        writeSyntheticProject(
+            badProj,
+            mapOf(
+                "com/synth/demo/BadCauldron.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.block.cauldron.CauldronBehavior;
+                    public class BadCauldron {
+                        private static final CauldronBehavior BAD = (state, world, pos, player, hand, stack) -> {
+                            return unknownHelper();
+                        };
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rBad = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(badProj)
+        assertTrue(rBad.refusals.any { it.ruleId == "fabric.h1.cauldron-behavior" }, "Expected refusal on unprovable CauldronBehavior return: ${rBad.refusals}")
+    }
+
+    @Test
+    fun `migrates code-registered PaintingVariant to data-driven painting_variant JSON and refuses external refs or non-16px dims`() {
+        val proj = tempDir.resolve("wave7-paintings")
+        writeSyntheticProject(
+            proj,
+            mapOf(
+                "com/synth/demo/DemoMod.java" to """
+                    package com.synth.demo;
+                    public class DemoMod {
+                        public static final String MODID = "synthpaint";
+                    }
+                """.trimIndent(),
+                "com/synth/demo/DemoPaintings.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.entity.decoration.painting.PaintingVariant;
+                    import net.minecraft.registry.Registries;
+                    import net.minecraft.registry.Registry;
+                    import net.minecraft.util.Identifier;
+                    public class DemoPaintings {
+                        public static final PaintingVariant SUNSET = registerPainting("sunset_art", new PaintingVariant(32, 16));
+                        public static final PaintingVariant SUNRISE = registerPainting("sunrise_art", new PaintingVariant(32, 16));
+                        public static final PaintingVariant TOWER = registerPainting("tall_tower", new PaintingVariant(16, 48));
+                        private static PaintingVariant registerPainting(String name, PaintingVariant pv) {
+                            return Registry.register(Registries.PAINTING_VARIANT, new Identifier(DemoMod.MODID, name), pv);
+                        }
+                        public static void registerPaintings() {
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val ctx = Fabric1201SdkContext(null)
+        val r2 = Fabric1201TypedApiPass(ctx).apply(proj)
+        val r3 = Fabric1201ResourceAndValidationPass(ctx).apply(proj)
+        assertEquals(0, r2.errorCount, "Typed API errors: ${r2.refusals}")
+        assertEquals(0, r3.errorCount, "Resource errors: ${r3.refusals}")
+
+        val pSrc = proj.resolve("java/com/synth/demo/DemoPaintings.java").readText()
+        assertFalse(pSrc.contains("PAINTING_VARIANT"), pSrc)
+        assertFalse(pSrc.contains("new PaintingVariant"), pSrc)
+        assertTrue(pSrc.contains("public static void registerPaintings()"), pSrc)
+
+        val sunsetJson = proj.resolve("resources/data/synthpaint/painting_variant/sunset_art.json")
+        val sunriseJson = proj.resolve("resources/data/synthpaint/painting_variant/sunrise_art.json")
+        val towerJson = proj.resolve("resources/data/synthpaint/painting_variant/tall_tower.json")
+        assertTrue(sunsetJson.isRegularFile(), "Expected generated sunset_art.json")
+        assertTrue(sunriseJson.isRegularFile(), "Expected generated sunrise_art.json (same dims as sunset_art)")
+        assertTrue(towerJson.isRegularFile(), "Expected generated tall_tower.json")
+        assertTrue(sunsetJson.readText().contains("\"asset_id\": \"synthpaint:sunset_art\""), sunsetJson.readText())
+        assertTrue(sunsetJson.readText().contains("\"width\": 2"), sunsetJson.readText())
+        assertTrue(sunsetJson.readText().contains("\"height\": 1"), sunsetJson.readText())
+        assertTrue(towerJson.readText().contains("\"width\": 1") && towerJson.readText().contains("\"height\": 3"), towerJson.readText())
+
+        // Negative: external reference to PaintingVariant field or non-16px width must refuse cleanly without emitting JSON
+        val badProj = tempDir.resolve("wave7-paintings-bad")
+        writeSyntheticProject(
+            badProj,
+            mapOf(
+                "com/synth/demo/BadPaintings.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.entity.decoration.painting.PaintingVariant;
+                    import net.minecraft.registry.Registries;
+                    import net.minecraft.registry.Registry;
+                    import net.minecraft.util.Identifier;
+                    public class BadPaintings {
+                        public static final PaintingVariant ODD = Registry.register(Registries.PAINTING_VARIANT, new Identifier("synthpaint", "odd"), new PaintingVariant(20, 16));
+                        public static final PaintingVariant USED = Registry.register(Registries.PAINTING_VARIANT, new Identifier("synthpaint", "used"), new PaintingVariant(16, 16));
+                        public static PaintingVariant expose() { return USED; }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val badCtx = Fabric1201SdkContext(null)
+        val rBad = Fabric1201TypedApiPass(badCtx).apply(badProj)
+        assertTrue(rBad.refusals.count { it.ruleId == "fabric.h1.painting-variant-datapack" } >= 2, "Expected refusals on non-16px and referenced PaintingVariant: ${rBad.refusals}")
+        assertTrue(badCtx.generatedResources(badProj).isEmpty(), "Refused painting migration must not emit partial resources")
+    }
+
+    @Test
+    fun `migrates FabricLanguageProvider, FabricRecipeProvider, FoodComponent Builder nutrition, and 4-arg ToolItem constructors with fail-closed refusals`() {
+        val proj = tempDir.resolve("wave7-datagen-tools")
+        writeSyntheticProject(
+            proj,
+            mapOf(
+                "com/synth/demo/DemoDataGenAndTools.java" to """
+                    package com.synth.demo;
+                    import java.util.function.Consumer;
+                    import net.fabricmc.fabric.api.datagen.v1.FabricDataOutput;
+                    import net.fabricmc.fabric.api.datagen.v1.provider.FabricLanguageProvider;
+                    import net.fabricmc.fabric.api.datagen.v1.provider.FabricRecipeProvider;
+                    import net.minecraft.data.server.recipe.RecipeJsonProvider;
+                    import net.minecraft.item.FoodComponent;
+                    import net.minecraft.item.Item;
+                    import net.minecraft.item.PickaxeItem;
+                    import net.minecraft.item.SwordItem;
+                    import net.minecraft.item.ToolMaterial;
+                    public class DemoDataGenAndTools {
+                        public static final FoodComponent SNACK = new FoodComponent.Builder().hunger(5).saturationModifier(0.4f).build();
+                        public static Item makeSword(ToolMaterial mat) {
+                            return new SwordItem(mat, 7, -2.2f, new Item.Settings());
+                        }
+                        public static Item makePick(ToolMaterial mat) {
+                            return new PickaxeItem(mat, 4, -2.8f, new Item.Settings());
+                        }
+                        public static class LangGen extends FabricLanguageProvider {
+                            protected LangGen(FabricDataOutput output) { super(output); }
+                            @Override
+                            public void generateTranslations(TranslationBuilder builder) {
+                                builder.add("item.synth.snack", "Snack");
+                            }
+                        }
+                        public static class RecipeGen extends FabricRecipeProvider {
+                            public RecipeGen(FabricDataOutput output) { super(output); }
+                            @Override
+                            public void generate(Consumer<RecipeJsonProvider> exporter) {
+                            }
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val ctx = Fabric1201SdkContext(null)
+        val r2 = Fabric1201TypedApiPass(ctx).apply(proj)
+        val r3 = Fabric1201ResourceAndValidationPass(ctx).apply(proj)
+        assertEquals(0, r2.errorCount, "Typed API errors: ${r2.refusals}")
+        assertEquals(0, r3.errorCount, "Resource errors: ${r3.refusals}")
+
+        val src = proj.resolve("java/com/synth/demo/DemoDataGenAndTools.java").readText()
+        assertTrue(src.contains(".nutrition(5)"), src)
+        assertFalse(src.contains(".hunger(5)"), src)
+        assertTrue(src.contains("SwordItem.createAttributeModifiers(mat, 7, -2.2f)"), src)
+        assertTrue(src.contains("MiningToolItem.createAttributeModifiers(mat, 4, -2.8f)"), src)
+        assertTrue(src.contains("CompletableFuture<net.minecraft.registry.RegistryWrapper.WrapperLookup> registryLookup"), src)
+        assertTrue(src.contains("super(output, registryLookup)"), src)
+        assertTrue(src.contains("generateTranslations(net.minecraft.registry.RegistryWrapper.WrapperLookup registryLookup, TranslationBuilder builder)"), src)
+        assertTrue(src.contains("generate(RecipeExporter exporter)"), src)
+        assertFalse(src.contains("RecipeJsonProvider"), src)
+
+        // Negative: FoodComponent.Builder.meat(), side-effecting ToolMaterial call, and Consumer.andThen on RecipeJsonProvider must refuse
+        val badProj = tempDir.resolve("wave7-datagen-tools-bad")
+        writeSyntheticProject(
+            badProj,
+            mapOf(
+                "com/synth/demo/BadDataGenAndTools.java" to """
+                    package com.synth.demo;
+                    import java.util.function.Consumer;
+                    import net.fabricmc.fabric.api.datagen.v1.FabricDataOutput;
+                    import net.fabricmc.fabric.api.datagen.v1.provider.FabricRecipeProvider;
+                    import net.minecraft.data.server.recipe.RecipeJsonProvider;
+                    import net.minecraft.item.FoodComponent;
+                    import net.minecraft.item.Item;
+                    import net.minecraft.item.SwordItem;
+                    import net.minecraft.item.ToolMaterial;
+                    public class BadDataGenAndTools {
+                        public static final FoodComponent STEAK = new FoodComponent.Builder().hunger(6).meat().build();
+                        public static Item makeBadSword() {
+                            return new SwordItem(nextMaterial(), 7, -2.2f, new Item.Settings());
+                        }
+                        private static ToolMaterial nextMaterial() { return null; }
+                        public static class BadRecipes extends FabricRecipeProvider {
+                            public BadRecipes(FabricDataOutput output) { super(output); }
+                            @Override
+                            public void generate(Consumer<RecipeJsonProvider> exporter) {
+                                exporter.andThen(p -> {});
+                            }
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rBad = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(badProj)
+        assertTrue(rBad.refusals.any { it.ruleId == "fabric.h1.food-component" }, "Expected refusal on FoodComponent.Builder.meat(): ${rBad.refusals}")
+        assertTrue(rBad.refusals.any { it.ruleId == "fabric.h1.tool-item-ctor" }, "Expected refusal on side-effecting ToolMaterial expr: ${rBad.refusals}")
+        assertTrue(rBad.refusals.any { it.ruleId == "fabric.h1.fabric-datagen" }, "Expected refusal on Consumer.andThen in FabricRecipeProvider: ${rBad.refusals}")
     }
 }

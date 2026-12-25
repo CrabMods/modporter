@@ -115,8 +115,9 @@ internal object Fabric1201ProjectLayout {
 
     fun inspect(projectDir: Path): ProjectInfo {
         val root = projectDir.toAbsolutePath().normalize()
-        val buildFile = root.resolve("build.gradle")
-        val buildText = if (buildFile.isRegularFile()) buildFile.readText() else null
+        val buildFile = root.resolve("build.gradle").takeIf { it.isRegularFile() }
+            ?: root.resolve("build.gradle.kts").takeIf { it.isRegularFile() }
+        val buildText = buildFile?.readText()
 
         val javaRels = linkedSetOf("src/main/java")
         val resRels = linkedSetOf("src/main/resources")
