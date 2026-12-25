@@ -152,8 +152,10 @@ class Relations:
             scoped = [row for source in sources for row in self.types.get(source, []) if same_table(row)]
             matches = scoped or [row for source in sources for row in self.types.get(source, [])]
             scoped_origins = [
-                src for src in self.origins.get(spec["to"], [])
-                if any(same_table(r) for r in self.types.get(src, []))
+                src
+                for src, rows in self.types.items()
+                for r in rows
+                if same_table(r) and type_pair(r["role"], r["kind"], r["value"])[1] == spec["to"]
             ]
             origins = scoped_origins if scoped else self.origins.get(spec["to"], [])
             require(sorted(origins) == sorted(sources)

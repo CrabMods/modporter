@@ -354,6 +354,77 @@ class UnifiedRuleV2CatalogTest(unittest.TestCase):
             "directionSpecific": ["Forge1710To189FmlPass.kt"],
         })
 
+    def test_forge1710_shadow_pilot_extraction_matches_live_backend_with_zero_drift(self):
+        """Extract declarative unified-v2 type rules from untouched forge-1.7.10-to-forge-1.8.9 and verify zero drift."""
+        route_id = "forge-1.7.10-to-forge-1.8.9"
+        live_spec = rules.indexed(ROOT, "pipelines")[route_id]
+        relations, _ = rules.check_backend(ROOT, self.catalog, live_spec)
+
+        api_path = ROOT / "backends/forge-1.7.10-to-forge-1.8.9/src/main/resources/routes/legacy/forge1710-189-api.rules"
+        raw_bytes = api_path.read_bytes()
+        sha = inventory.digest(raw_bytes)
+        extracted = []
+        for location, kind, row in inventory.records(api_path.as_posix(), raw_bytes, "dsl"):
+            if kind == "dsl" and row["header"].startswith("type "):
+                parts = row["header"].split()
+                old_type = parts[1]
+                target_type = row["body"].strip()
+                is_gen = target_type.startswith(("$C.", "com.modporter.generated."))
+                is_dir = old_type == "net.minecraftforge.common.util.ForgeDirection"
+                guards = ["RESOLVED_OWNER", "TARGET_SDK"]
+                if not is_gen:
+                    guards.append("TYPE_REFERENCE_ONLY")
+                if is_dir:
+                    guards.append("SHARED_ENUM_DOMAIN")
+                if is_gen:
+                    guards.append("GENERATED_PROVENANCE")
+                rule = {
+                    "id": f"forge1710-189.api-type.{old_type.lower().replace('.', '-').replace('$', '-')}",
+                    "kind": "TYPE_RENAME",
+                    "reversibility": "ONE_WAY" if is_gen else "GUARDED",
+                    "source": {"owner": old_type, "namespace": "mcp-srg"},
+                    "target": {"owner": target_type, "namespace": "mcp-srg"},
+                    "guards": guards,
+                    "refusalPolicies": {
+                        "SHADOWED_OWNER": f"Local declaration shadows {old_type}",
+                        "MISSING_TARGET_SDK": f"Target SDK missing {target_type}",
+                        "AMBIGUOUS_TARGET": f"Multiple legacy types target {target_type}",
+                    },
+                    "evidence": [{
+                        "kind": "table-row",
+                        "location": f"backends/forge-1.7.10-to-forge-1.8.9/src/main/resources/routes/legacy/forge1710-189-api.rules#{location}",
+                        "sha256": sha,
+                    }],
+                    "description": f"Migrate legacy type {old_type} to {target_type}",
+                }
+                if is_dir:
+                    rule["contractId"] = "forge.direction"
+                if is_gen:
+                    rule["reverseRefusalReason"] = f"Generated compat shim {target_type} has no native inverse"
+                extracted.append(rule)
+
+        self.assertGreaterEqual(len(extracted), 9)
+        doc = make_rule_set(
+            extracted,
+            set_id="forge1710-189-api-types-shadow-pilot",
+            route_id=route_id,
+            src="forge@1.7.10",
+            dst="forge@1.8.9",
+            pack_id="forge1710-forge189",
+        )
+        for item in inventory.inventory(
+            [("pilot/forge1710-api-types-v2.json", json.dumps(doc).encode("utf-8"))],
+            route_id,
+            {"forge1710-api-types-v2.json": "unified-v2"},
+        ):
+            relations.observe(item)
+
+        forge_contracts = [s for s in self.specs if s["route"] == route_id]
+        checked, findings = contracts.check_contract_drift(forge_contracts, {route_id: relations}, self.edges)
+        self.assertEqual(findings, [])
+        self.assertTrue(any(c["surface"] == "contract-to-unified-v2" and c["contractId"] == "forge.direction"
+                            for c in checked))
+
 
 if __name__ == "__main__":
     unittest.main()
