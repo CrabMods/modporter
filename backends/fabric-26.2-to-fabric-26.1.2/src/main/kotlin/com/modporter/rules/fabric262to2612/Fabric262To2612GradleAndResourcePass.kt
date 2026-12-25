@@ -116,6 +116,7 @@ internal class Fabric262To2612GradleAndResourcePass(
         val info = Fabric262To2612ProjectLayout.inspect(root)
         val changes = mutableListOf<Change>()
         val exec = RuleExecution()
+        val stagedWrites = linkedMapOf<Path, String>()
 
         val buildFile = info.buildGradleFile
         val origBuildText = info.buildGradleText.orEmpty()
@@ -157,7 +158,7 @@ internal class Fabric262To2612GradleAndResourcePass(
                         RULE_GRADLE_WRAPPER,
                     )
                 )
-                if (write) wrapperProps.writeText(updated)
+                stagedWrites[wrapperProps] = updated
                 match.accept()
             }
         }
@@ -172,6 +173,34 @@ internal class Fabric262To2612GradleAndResourcePass(
                 for (pm in propRx.findAll(origBuildText)) {
                     dynamicDepModByProp.putIfAbsent(pm.groupValues[1], modId)
                 }
+            }
+        }
+        val dynamicMcRangeProps = linkedSetOf(
+            "minecraft_dependency",
+            "minecraft_range",
+            "minecraft_version_range",
+            "mc_version_range",
+        )
+        val dynamicLoaderRangeProps = linkedSetOf(
+            "fabric_loader_dependency",
+            "fabric_loader_version_range",
+            "loader_version_range",
+        )
+        val placeholderPropRx = Regex("""^\$\{(?:project\.)?([A-Za-z0-9_.-]+)\}$""")
+        info.fabricModJson?.takeIf { it.isRegularFile() }?.let { fmjFile ->
+            runCatching { Json.parseToJsonElement(fmjFile.readText()).jsonObject }.getOrNull()?.let { rootObj ->
+                val fmjDeps = rootObj["depends"] as? JsonObject
+                fun collectPlaceholders(el: kotlinx.serialization.json.JsonElement?, out: MutableSet<String>) {
+                    when (el) {
+                        is JsonPrimitive -> if (el.isString) {
+                            placeholderPropRx.matchEntire(el.content.trim())?.let { out.add(it.groupValues[1]) }
+                        }
+                        is JsonArray -> el.forEach { item -> collectPlaceholders(item, out) }
+                        else -> Unit
+                    }
+                }
+                collectPlaceholders(fmjDeps?.get("minecraft"), dynamicMcRangeProps)
+                collectPlaceholders(fmjDeps?.get("fabricloader"), dynamicLoaderRangeProps)
             }
         }
         val propsFile = root.resolve("gradle.properties")
@@ -196,7 +225,8 @@ internal class Fabric262To2612GradleAndResourcePass(
                         TARGET_MC_VERSION
                     } else null
                     "loom_version", "fabric_loom_version" -> if (oldVal != TARGET_LOOM_VERSION) TARGET_LOOM_VERSION else null
-                    "minecraft_dependency", "minecraft_range" -> migrateMinecraftRange(oldVal)
+                    in dynamicMcRangeProps -> migrateMinecraftRange(oldVal)
+                    in dynamicLoaderRangeProps -> migrateFabricLoaderRange(oldVal, propsFile, lineNo, RULE_GRADLE_PROPERTIES, exec)
                     "supported_minecraft_versions" -> null
                     else -> {
                         val modId = dynamicDepModByProp[key]
@@ -232,7 +262,7 @@ internal class Fabric262To2612GradleAndResourcePass(
                     outLines.add(line)
                 }
             }
-            if (changed && write) propsFile.writeText(outLines.joinToString(nl))
+            if (changed) stagedWrites[propsFile] = outLines.joinToString(nl)
         }
 
         // 3. build.gradle or build.gradle.kts -> Loom 1.17.21 + retargeted Maven coordinates
@@ -347,7 +377,7 @@ internal class Fabric262To2612GradleAndResourcePass(
                     }
                 }
             }
-            if (updated != origBuildText && write) buildFile.writeText(updated)
+            if (updated != origBuildText) stagedWrites[buildFile] = updated
         }
 
         // 4. fabric.mod.json -> update depends.minecraft (26.2 ranges -> 26.1.2) & depends.fabricloader
@@ -403,9 +433,9 @@ internal class Fabric262To2612GradleAndResourcePass(
                     val loaderEl = deps["fabricloader"]
                     if (loaderEl is JsonPrimitive && loaderEl.isString) {
                         val oldLoader = loaderEl.content.trim()
-                        val tgtLoader = sdk.targetModsById["fabricloader"]?.version ?: "0.19.5"
-                        if (oldLoader.matches(Regex("""^(>=|>|~|\^|=)0\.2[0-9]\.[0-9]+$"""))) {
-                            deps["fabricloader"] = JsonPrimitive(">=$tgtLoader")
+                        val newLoader = migrateFabricLoaderRange(oldLoader, fmj, 1, RULE_FABRIC_MOD_JSON, exec)
+                        if (newLoader != null && newLoader != oldLoader) {
+                            deps["fabricloader"] = JsonPrimitive(newLoader)
                             fmjChanged = true
                         }
                     }
@@ -424,7 +454,7 @@ internal class Fabric262To2612GradleAndResourcePass(
                                 RULE_FABRIC_MOD_JSON,
                             )
                         )
-                        if (write) fmj.writeText(rendered)
+                        stagedWrites[fmj] = rendered
                         match.accept()
                     }
                 }
@@ -457,7 +487,7 @@ internal class Fabric262To2612GradleAndResourcePass(
                         RULE_MIXIN_COMPAT_LEVEL,
                     )
                 )
-                if (write) cfgPath.writeText(rendered)
+                stagedWrites[cfgPath] = rendered
                 match.accept()
             }
         }
@@ -510,18 +540,45 @@ internal class Fabric262To2612GradleAndResourcePass(
                         RULE_PACK_MCMETA,
                     )
                 )
-                if (write) metadata.writeText(rendered)
+                stagedWrites[metadata] = rendered
                 match.accept()
             }
         }
 
-        return exec.recordIn(
+        val result = exec.recordIn(
             PassResult(
                 name,
                 changes,
                 registeredRuleIds = registeredRuleIds,
             )
         )
+        if (result.refusals.isNotEmpty() || result.errors.isNotEmpty()) {
+            sdk.hasPriorRefusal = true
+        } else if (write && !sdk.hasPriorRefusal) {
+            for ((path, content) in stagedWrites) {
+                path.writeText(content)
+            }
+        }
+        return result
+    }
+
+    private fun migrateFabricLoaderRange(
+        oldLoader: String,
+        file: Path,
+        line: Int,
+        ruleId: String,
+        exec: RuleExecution,
+    ): String? {
+        val trimmed = oldLoader.trim()
+        if (!trimmed.matches(Regex("""^(>=|>|~|\^|=)0\.2[0-9]\.[0-9]+$"""))) return null
+        val tgtLoader = sdk.targetModsById["fabricloader"]?.version
+        if (tgtLoader == null) {
+            exec.match(ruleId, file, line).refuse(
+                "[MISSING_TARGET_SDK] Missing target $TARGET_MC_VERSION SDK JAR for fabricloader range '$trimmed' (mod id 'fabricloader')."
+            )
+            return null
+        }
+        return ">=$tgtLoader"
     }
 
     private fun migrateMinecraftRange(oldMc: String): String? {

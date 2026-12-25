@@ -28,6 +28,7 @@ internal class Fabric262To2612SdkContext(
     val sdkPair: SdkPair? = null,
     private val sourceJarOverride: Path? = null,
     private val targetJarOverride: Path? = null,
+    private val targetClasspathOverride: List<Path> = emptyList(),
 ) {
     data class ModInfo(val id: String, val version: String, val jar: Path)
     data class ClassMembers(
@@ -48,6 +49,12 @@ internal class Fabric262To2612SdkContext(
     private val sourceMemberCache = mutableMapOf<String, ClassMembers?>()
     private val targetMemberCache = mutableMapOf<String, ClassMembers?>()
 
+    /**
+     * Tracks whether an earlier pass in the same pipeline run recorded any refusal/error,
+     * allowing downstream passes (e.g. Gradle/Resource) to abstain from flushing staged disk writes.
+     */
+    var hasPriorRefusal: Boolean = false
+
     val sourceClassIndex: Set<String> by lazy {
         val jars = listOfNotNull(sourceJarOverride ?: sdkPair?.source) + sdkPair?.sourceClasspath.orEmpty()
         indexJarClasses(jars)
@@ -59,9 +66,9 @@ internal class Fabric262To2612SdkContext(
     }
 
     val targetModsById: Map<String, ModInfo> by lazy {
-        val pair = sdkPair ?: return@lazy emptyMap()
+        val jars = targetClasspathOverride.ifEmpty { sdkPair?.targetClasspath.orEmpty() }
         val map = linkedMapOf<String, ModInfo>()
-        for (jar in pair.targetClasspath) {
+        for (jar in jars) {
             val info = readFabricModInfo(jar) ?: continue
             map.putIfAbsent(info.id, info)
         }

@@ -211,6 +211,21 @@ class Fabric262To2612MigrationTest {
         }
     }
 
+    private fun writeSyntheticModJar(jarPath: Path, modId: String, version: String): Path {
+        JarOutputStream(Files.newOutputStream(jarPath)).use { jos ->
+            jos.putNextEntry(JarEntry("fabric.mod.json"))
+            jos.write("""{"schemaVersion":1,"id":"$modId","version":"$version"}""".toByteArray())
+            jos.closeEntry()
+        }
+        return jarPath
+    }
+
+    private fun targetSdkWithLoaderAndFapi(): Fabric262To2612SdkContext {
+        val loaderJar = writeSyntheticModJar(tempDir.resolve("fabric-loader-0.19.5.jar"), "fabricloader", "0.19.5")
+        val fapiJar = writeSyntheticModJar(tempDir.resolve("fabric-api-0.155.5+26.1.2.jar"), "fabric-api", "0.155.5+26.1.2")
+        return Fabric262To2612SdkContext(targetClasspathOverride = listOf(loaderJar, fapiJar))
+    }
+
     @Test
     fun `backports Groovy Fabric 26_2 project metadata, loom_version, 26_2_x range, and pack format to 26_1_2`() {
         val dir = tempDir.resolve("groovy-proj")
@@ -223,7 +238,7 @@ class Fabric262To2612MigrationTest {
             packMcmeta = """{"pack":{"description":"Demo","min_format":[88,0],"max_format":[107,1]}}""",
         )
 
-        val pass = Fabric262To2612GradleAndResourcePass(Fabric262To2612SdkContext())
+        val pass = Fabric262To2612GradleAndResourcePass(targetSdkWithLoaderAndFapi())
         val result = pass.apply(dir)
 
         assertEquals(0, result.errorCount, "Unexpected errors/refusals: ${result.errors} ${result.refusals}")
@@ -256,7 +271,8 @@ class Fabric262To2612MigrationTest {
             """{"schemaVersion":1,"id":"demo","version":"1.0.0","depends":{"fabricloader":">=0.20.1","minecraft":[">=26.2","<26.3"],"java":">=25"}}"""
         )
 
-        val result = Fabric262To2612GradleAndResourcePass(Fabric262To2612SdkContext()).apply(dir)
+        val sdk = targetSdkWithLoaderAndFapi()
+        val result = Fabric262To2612GradleAndResourcePass(sdk).apply(dir)
         assertEquals(0, result.errorCount, "Unexpected errors/refusals: ${result.errors} ${result.refusals}")
         val kts = dir.resolve("build.gradle.kts").readText()
         assertTrue(kts.contains("""id("net.fabricmc.fabric-loom") version "1.17.21""""), kts)
@@ -267,15 +283,68 @@ class Fabric262To2612MigrationTest {
         // Open-ended >=26.2 excludes 26.1.2 -> must become >=26.1.2; * stays *
         val dirOpen = tempDir.resolve("open-range")
         writeProject(dirOpen, mcRange = ">=26.2")
-        val resOpen = Fabric262To2612GradleAndResourcePass(Fabric262To2612SdkContext()).apply(dirOpen)
+        val resOpen = Fabric262To2612GradleAndResourcePass(sdk).apply(dirOpen)
         assertEquals(0, resOpen.errorCount, "${resOpen.refusals}")
         assertTrue(dirOpen.resolve("src/main/resources/fabric.mod.json").readText().contains(">=26.1.2"))
 
         val dirStar = tempDir.resolve("star-range")
         writeProject(dirStar, mcRange = "*", loaderRange = ">=0.19.0")
-        val resStar = Fabric262To2612GradleAndResourcePass(Fabric262To2612SdkContext()).apply(dirStar)
+        val resStar = Fabric262To2612GradleAndResourcePass(sdk).apply(dirStar)
         assertEquals(0, resStar.errorCount, "${resStar.refusals}")
         assertTrue(dirStar.resolve("src/main/resources/fabric.mod.json").readText().contains("\"minecraft\":\"*\""))
+    }
+
+    @Test
+    fun `refuses missing fabricloader target SDK for 0_20_x fabric_mod_json and stages zero disk writes on refusal`() {
+        val dir = tempDir.resolve("missing-loader-sdk")
+        writeProject(dir, mcRange = "~26.2", loaderRange = ">=0.20.1")
+        val origWrapper = dir.resolve("gradle/wrapper/gradle-wrapper.properties").readText()
+        val origProps = dir.resolve("gradle.properties").readText()
+        val origBuild = dir.resolve("build.gradle").readText()
+        val origFmj = dir.resolve("src/main/resources/fabric.mod.json").readText()
+        val origMixin = dir.resolve("src/main/resources/demo.mixins.json").readText()
+
+        val res = Fabric262To2612GradleAndResourcePass(Fabric262To2612SdkContext()).apply(dir)
+        assertTrue(
+            res.refusals.any {
+                it.ruleId == Fabric262To2612GradleAndResourcePass.RULE_FABRIC_MOD_JSON &&
+                    it.reason.contains("[MISSING_TARGET_SDK]") &&
+                    it.reason.contains("fabricloader")
+            },
+            "${res.refusals}"
+        )
+        // Atomic staged writes: zero files on disk mutated when pass records a refusal
+        assertEquals(origWrapper, dir.resolve("gradle/wrapper/gradle-wrapper.properties").readText())
+        assertEquals(origProps, dir.resolve("gradle.properties").readText())
+        assertEquals(origBuild, dir.resolve("build.gradle").readText())
+        assertEquals(origFmj, dir.resolve("src/main/resources/fabric.mod.json").readText())
+        assertEquals(origMixin, dir.resolve("src/main/resources/demo.mixins.json").readText())
+    }
+
+    @Test
+    fun `stages zero Java disk writes when another file in project triggers a refusal`() {
+        val dir = tempDir.resolve("atomic-api-stage")
+        val goodSrc = """
+            package com.synth.demo;
+            import net.minecraft.world.entity.EntityTypes;
+            public class Good { public Object pig() { return EntityTypes.PIG; } }
+        """.trimIndent() + "\n"
+        val badSrc = """
+            package com.synth.demo;
+            import net.minecraft.world.entity.EntityTypes;
+            public class Bad { public Object sulfur() { return EntityTypes.SULFUR_CUBE; } }
+        """.trimIndent() + "\n"
+        writeProject(
+            dir,
+            javaFiles = mapOf(
+                "com/synth/demo/Good.java" to goodSrc,
+                "com/synth/demo/Bad.java" to badSrc,
+            ),
+        )
+        val res = Fabric262To2612ApiPass(Fabric262To2612SdkContext()).apply(dir)
+        assertTrue(res.refusals.any { it.reason.contains("SULFUR_CUBE") && it.reason.contains("[MISSING_TARGET_SDK]") }, "${res.refusals}")
+        assertEquals(goodSrc, dir.resolve("src/main/java/com/synth/demo/Good.java").readText())
+        assertEquals(badSrc, dir.resolve("src/main/java/com/synth/demo/Bad.java").readText())
     }
 
     @Test
@@ -290,7 +359,7 @@ class Fabric262To2612MigrationTest {
             dirOv,
             packMcmeta = """{"pack":{"description":"Demo","min_format":[88,0],"max_format":[107,1]},"overlays":{"entries":[]}}""",
         )
-        val resOv = Fabric262To2612GradleAndResourcePass(Fabric262To2612SdkContext()).apply(dirOv)
+        val resOv = Fabric262To2612GradleAndResourcePass(targetSdkWithLoaderAndFapi()).apply(dirOv)
         assertTrue(resOv.refusals.any { it.reason.contains("[NON_LOSSLESS_FEATURE]") && it.reason.contains("overlays") }, "${resOv.refusals}")
     }
 
@@ -863,6 +932,149 @@ class Fabric262To2612MigrationTest {
         )
         val res = Fabric262To2612ValidationPass(sdk).apply(dir)
         assertTrue(res.refusals.any { it.reason.contains("[MISSING_TARGET_SDK]") && it.reason.contains("SulfurCube") }, "${res.refusals}")
+    }
+
+    @Test
+    fun `backports public 26_2 BlockEntityType constructor to FabricBlockEntityTypeBuilder while refusing non-lambda factory and ignoring shadowed class`() {
+        val dirOk = tempDir.resolve("be-ctor-ok")
+        writeProject(
+            dirOk,
+            javaFiles = mapOf(
+                "com/synth/demo/ModRegistry.java" to """
+                    package com.synth.demo;
+
+                    import java.util.Set;
+                    import net.minecraft.world.level.block.Block;
+                    import net.minecraft.world.level.block.entity.BlockEntity;
+                    import net.minecraft.world.level.block.entity.BlockEntityType;
+
+                    public class ModRegistry {
+                        static class MyBE extends BlockEntity { MyBE(Object p, Object s) { super(null, null, null); } }
+                        public BlockEntityType<MyBE> make(Block b) {
+                            return new BlockEntityType<>(MyBE::new, Set.of(b));
+                        }
+                        public BlockEntityType<MyBE> makeExplicit(Block b) {
+                            return new BlockEntityType<MyBE>((p, s) -> new MyBE(p, s), Set.of(b));
+                        }
+                    }
+                """.trimIndent() + "\n"
+            ),
+        )
+        val okRes = Fabric262To2612ApiPass(Fabric262To2612SdkContext()).apply(dirOk)
+        assertEquals(0, okRes.errorCount, "Unexpected refusals: ${okRes.refusals}")
+        val out = dirOk.resolve("src/main/java/com/synth/demo/ModRegistry.java").readText()
+        assertTrue(out.contains("import net.fabricmc.fabric.api.object.builder.v1.block.entity.FabricBlockEntityTypeBuilder;"), out)
+        assertTrue(out.contains("FabricBlockEntityTypeBuilder.create(MyBE::new).addBlocks(Set.of(b)).build()"), out)
+        assertTrue(out.contains("FabricBlockEntityTypeBuilder.<MyBE>create((p, s) -> new MyBE(p, s)).addBlocks(Set.of(b)).build()"), out)
+
+        // Negative: explicit BlockEntitySupplier variable (private in 26.1.2) -> fails closed
+        val dirBad = tempDir.resolve("be-ctor-bad")
+        writeProject(
+            dirBad,
+            javaFiles = mapOf(
+                "com/synth/demo/BadRegistry.java" to """
+                    package com.synth.demo;
+
+                    import java.util.Set;
+                    import net.minecraft.world.level.block.Block;
+                    import net.minecraft.world.level.block.entity.BlockEntity;
+                    import net.minecraft.world.level.block.entity.BlockEntityType;
+
+                    public class BadRegistry {
+                        public BlockEntityType<BlockEntity> make(BlockEntityType.BlockEntitySupplier<BlockEntity> sup, Set<Block> blocks) {
+                            return new BlockEntityType<>(sup, blocks);
+                        }
+                    }
+                """.trimIndent() + "\n"
+            ),
+        )
+        val badRes = Fabric262To2612ApiPass(Fabric262To2612SdkContext()).apply(dirBad)
+        assertTrue(badRes.refusals.any { it.ruleId == Fabric262To2612ApiPass.RULE_BLOCK_ENTITY_TYPE_CTOR && it.reason.contains("[NON_LOSSLESS_FEATURE]") }, "${badRes.refusals}")
+    }
+
+    @Test
+    fun `migrates placeholder-backed fabric_mod_json minecraft and fabricloader ranges in gradle_properties and refuses missing loader SDK`() {
+        val dir = tempDir.resolve("placeholder-ranges")
+        writeProject(dir, mcRange = "\${custom_mc_range}", loaderRange = "\${custom_loader_range}")
+        val propsFile = dir.resolve("gradle.properties")
+        propsFile.writeText(
+            propsFile.readText() +
+                "custom_mc_range=>=26.2\n" +
+                "custom_loader_range=>=0.20.1\n"
+        )
+
+        val okRes = Fabric262To2612GradleAndResourcePass(targetSdkWithLoaderAndFapi()).apply(dir)
+        assertEquals(0, okRes.errorCount, "Unexpected refusals: ${okRes.refusals}")
+        val updatedProps = propsFile.readText()
+        assertTrue(updatedProps.contains("custom_mc_range=>=26.1.2"), updatedProps)
+        assertTrue(updatedProps.contains("custom_loader_range=>=0.19.5"), updatedProps)
+
+        // Negative: placeholder loader range >=0.20.1 without fabricloader target SDK -> fails closed with zero disk writes
+        val dirBad = tempDir.resolve("placeholder-ranges-missing-sdk")
+        writeProject(dirBad, mcRange = "\${minecraft_version_range}", loaderRange = "\${fabric_loader_version_range}")
+        val badProps = dirBad.resolve("gradle.properties")
+        badProps.writeText(
+            badProps.readText() +
+                "minecraft_version_range=>=26.2\n" +
+                "fabric_loader_version_range=>=0.20.1\n"
+        )
+        val origBadProps = badProps.readText()
+        val badRes = Fabric262To2612GradleAndResourcePass(Fabric262To2612SdkContext()).apply(dirBad)
+        assertTrue(
+            badRes.refusals.any {
+                it.ruleId == Fabric262To2612GradleAndResourcePass.RULE_GRADLE_PROPERTIES &&
+                    it.reason.contains("[MISSING_TARGET_SDK]") &&
+                    it.reason.contains("fabricloader")
+            },
+            "${badRes.refusals}"
+        )
+        assertEquals(origBadProps, badProps.readText())
+    }
+
+    @Test
+    fun `abstains from flushing Gradle writes across passes when ApiPass refuses a 26_2-only SDK class`() {
+        val srcJar = tempDir.resolve("mc-26.2-xpass.jar")
+        val tgtJar = tempDir.resolve("mc-26.1.2-xpass.jar")
+        writeSyntheticJar(
+            srcJar,
+            mapOf(
+                "net/minecraft/world/entity/SulfurCubeArchetype" to minimalClassBytes("net/minecraft/world/entity/SulfurCubeArchetype", emptyList(), emptyList()),
+                "net/minecraft/resources/Identifier" to minimalClassBytes("net/minecraft/resources/Identifier", emptyList(), emptyList()),
+            ),
+        )
+        writeSyntheticJar(
+            tgtJar,
+            mapOf(
+                "net/minecraft/resources/Identifier" to minimalClassBytes("net/minecraft/resources/Identifier", emptyList(), emptyList()),
+            ),
+        )
+        val loaderJar = writeSyntheticModJar(tempDir.resolve("loader-xpass.jar"), "fabricloader", "0.19.5")
+        val fapiJar = writeSyntheticModJar(tempDir.resolve("fapi-xpass.jar"), "fabric-api", "0.155.5+26.1.2")
+        val sharedSdk = Fabric262To2612SdkContext(
+            sourceJarOverride = srcJar,
+            targetJarOverride = tgtJar,
+            targetClasspathOverride = listOf(loaderJar, fapiJar),
+        )
+
+        val dir = tempDir.resolve("xpass-atomic")
+        val badJava = """
+            package com.synth.demo;
+            import net.minecraft.world.entity.SulfurCubeArchetype;
+            public class UsesArchetype { SulfurCubeArchetype a; }
+        """.trimIndent() + "\n"
+        writeProject(dir, javaFiles = mapOf("com/synth/demo/UsesArchetype.java" to badJava))
+        val origWrapper = dir.resolve("gradle/wrapper/gradle-wrapper.properties").readText()
+        val origProps = dir.resolve("gradle.properties").readText()
+
+        val apiRes = Fabric262To2612ApiPass(sharedSdk).apply(dir)
+        assertTrue(apiRes.refusals.any { it.reason.contains("[MISSING_TARGET_SDK]") && it.reason.contains("SulfurCubeArchetype") }, "${apiRes.refusals}")
+        assertTrue(sharedSdk.hasPriorRefusal)
+
+        val gradleRes = Fabric262To2612GradleAndResourcePass(sharedSdk).apply(dir)
+        assertTrue(gradleRes.refusals.isEmpty(), "${gradleRes.refusals}")
+        assertEquals(origWrapper, dir.resolve("gradle/wrapper/gradle-wrapper.properties").readText())
+        assertEquals(origProps, dir.resolve("gradle.properties").readText())
+        assertEquals(badJava, dir.resolve("src/main/java/com/synth/demo/UsesArchetype.java").readText())
     }
 
     @Test

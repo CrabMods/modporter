@@ -19,7 +19,9 @@ import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.IntegerLiteralExpr
+import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.NormalAnnotationExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
@@ -63,6 +65,7 @@ internal class Fabric262To2612ApiPass(
         RULE_METHOD_RENAMES,
         RULE_LIGHT_COORDS_RELOCATION,
         RULE_ENTITY_SPAWN_REQUEST_UNWRAP,
+        RULE_BLOCK_ENTITY_TYPE_CTOR,
         RULE_MEMBER_UNWRAPPINGS,
         RULE_HUD_HIDE_TO_OPTIONS,
         RULE_MIXIN_HUD_TO_GUI,
@@ -81,6 +84,7 @@ internal class Fabric262To2612ApiPass(
         const val RULE_METHOD_RENAMES = "fabric-26.2-to-fabric-26.1.2.api.method-renames"
         const val RULE_LIGHT_COORDS_RELOCATION = "fabric-26.2-to-fabric-26.1.2.api.light-coords-relocation"
         const val RULE_ENTITY_SPAWN_REQUEST_UNWRAP = "fabric-26.2-to-fabric-26.1.2.api.entity-spawn-request-unwrap"
+        const val RULE_BLOCK_ENTITY_TYPE_CTOR = "fabric-26.2-to-fabric-26.1.2.api.block-entity-type-ctor"
         const val RULE_MEMBER_UNWRAPPINGS = "fabric-26.2-to-fabric-26.1.2.api.member-unwrappings"
         const val RULE_HUD_HIDE_TO_OPTIONS = "fabric-26.2-to-fabric-26.1.2.api.hud-hide-to-options"
         const val RULE_MIXIN_HUD_TO_GUI = "fabric-26.2-to-fabric-26.1.2.mixin.hud-to-gui"
@@ -137,6 +141,12 @@ internal class Fabric262To2612ApiPass(
         private val DETACHED_GAMERENDERER_METHODS = setOf(
             "mainRenderTarget", "renderBuffers",
         )
+
+        private val SDK_PREFIXES = listOf(
+            "net.minecraft.",
+            "com.mojang.blaze3d.",
+            "net.fabricmc.fabric.",
+        )
     }
 
     override fun isApplicable(projectDir: Path): Boolean = Fabric262To2612ProjectLayout.isFabricProject(projectDir)
@@ -155,6 +165,7 @@ internal class Fabric262To2612ApiPass(
         val info = Fabric262To2612ProjectLayout.inspect(root)
         val changes = mutableListOf<Change>()
         val exec = RuleExecution()
+        val stagedWrites = linkedMapOf<Path, String>()
 
         val sourceSolver = sdk.createSourceSolver(info)
         val targetSolver = sdk.createTargetSolver(info)
@@ -226,7 +237,9 @@ internal class Fabric262To2612ApiPass(
             add("net.minecraft.tags.BlockTags")
             add("net.minecraft.tags.ItemTags")
             add("net.minecraft.world.level.block.entity.BlockEntityType")
+            add("net.minecraft.world.level.block.entity.BlockEntityType.BlockEntitySupplier")
             add("net.minecraft.world.level.block.entity.BlockEntityTypes")
+            add("net.fabricmc.fabric.api.object.builder.v1.block.entity.FabricBlockEntityTypeBuilder")
             add("net.minecraft.world.level.storage.ValueInput")
             add("net.minecraft.nbt.CompoundTag")
             add("net.minecraft.world.level.levelgen.structure.templatesystem.StructureProcessor")
@@ -291,6 +304,9 @@ internal class Fabric262To2612ApiPass(
                 fileModified = true
                 potentiallyOrphanedImports.add("com.mojang.blaze3d.platform.BlendFactor")
             }
+            if (applyBlockEntityTypeCtor(file, cu, resolver, exec, changes)) {
+                fileModified = true
+            }
 
             // E. Static field relocations (EntityTypes.* -> EntityType.*, BlockEntityTypes.* -> BlockEntityType.*, Hud.NAUSEA_LOCATION -> Gui.NAUSEA_LOCATION, BlockTags.CONCRETE_POWDERS -> CONCRETE_POWDER)
             val relocOldOwners = applyStaticFieldRelocations(file, cu, resolver, staticRelocs, exec, changes)
@@ -318,8 +334,8 @@ internal class Fabric262To2612ApiPass(
             // H. Post-rewrite residual refusal checks (catches unmigrated EntitySpawnRequest, BlendFactor, raw Hud, detached Gui/GameRenderer)
             checkPostRewriteRefusals(file, cu, resolver, exec)
 
-            if (fileModified && write) {
-                file.writeText(cu.toString(), UTF_8)
+            if (fileModified) {
+                stagedWrites[file] = cu.toString()
             }
         }
 
@@ -329,7 +345,7 @@ internal class Fabric262To2612ApiPass(
                 "Analyzed ${parsed.size}/${info.allJavaFiles.size} Java files for Fabric 26.2 -> 26.1.2 API rules (changes=${changes.size}, write=$write)."
             )
         )
-        return exec.recordIn(
+        val result = exec.recordIn(
             PassResult(
                 name,
                 changes,
@@ -337,6 +353,14 @@ internal class Fabric262To2612ApiPass(
                 registeredRuleIds = registeredRuleIds,
             )
         )
+        if (result.refusals.isNotEmpty() || result.errors.isNotEmpty()) {
+            sdk.hasPriorRefusal = true
+        } else if (write && !sdk.hasPriorRefusal) {
+            for ((path, content) in stagedWrites) {
+                path.writeText(content, UTF_8)
+            }
+        }
+        return result
     }
 
     private fun checkPreRewriteRefusals(
@@ -560,6 +584,11 @@ internal class Fabric262To2612ApiPass(
                     line,
                     "[NON_LOSSLESS_FEATURE] Direct reference to 26.2 net.minecraft.client.gui.Hud has no lossless 26.1.2 type mapping outside verified @Mixin(Hud.class) / <gui>.hud.<member>."
                 )
+                "net.minecraft.world.level.block.entity.BlockEntityType.BlockEntitySupplier" -> refuseOnce(
+                    RULE_BLOCK_ENTITY_TYPE_CTOR,
+                    line,
+                    "[NON_LOSSLESS_FEATURE] BlockEntityType.BlockEntitySupplier is private in Minecraft 26.1.2; use FabricBlockEntityTypeBuilder.Factory instead."
+                )
             }
         }
 
@@ -626,6 +655,42 @@ internal class Fabric262To2612ApiPass(
                         "[NON_LOSSLESS_FEATURE] Detached Hud.$mName() cannot be mapped to Minecraft.options.hideGui without an owning Minecraft.gui.hud receiver."
                     )
                 }
+            }
+        }
+
+        // 4. Paired-SDK check: any remaining 26.2-only Minecraft/Blaze3D/Fabric type absent from 26.1.2 SDK
+        if (sdk.sourceClassIndex.isNotEmpty() && sdk.targetClassIndex.isNotEmpty()) {
+            fun checkSdkClass(fqn: String, line: Int, kind: String) {
+                val dot = fqn.replace('$', '.')
+                if (SDK_PREFIXES.none { dot.startsWith(it) }) return
+                if (sdk.hasClassInSourceSdk(dot) && !sdk.hasClassInTargetSdk(dot)) {
+                    val ruleId = if (dot.startsWith("net.fabricmc.fabric.")) {
+                        RULE_UNSUPPORTED_LOADER_REFUSAL
+                    } else {
+                        RULE_NON_LOSSLESS_REFUSAL
+                    }
+                    refuseOnce(
+                        ruleId,
+                        line,
+                        "[MISSING_TARGET_SDK] 26.2-only $kind '$dot' does not exist in Minecraft/Fabric 26.1.2 SDK."
+                    )
+                }
+            }
+            for (imp in cu.imports) {
+                if (imp.isAsterisk) continue
+                val checkFqn = if (imp.isStatic) imp.nameAsString.substringBeforeLast('.', "") else imp.nameAsString
+                if (checkFqn.isNotEmpty()) {
+                    checkSdkClass(checkFqn, imp.begin.map { it.line }.orElse(1), if (imp.isStatic) "static import owner" else "import")
+                }
+            }
+            for (t in cu.findAll(ClassOrInterfaceType::class.java)) {
+                if (t.scope.isEmpty) continue
+                val fqn = resolver.resolveTypeFqn(t) ?: continue
+                checkSdkClass(fqn, t.begin.map { it.line }.orElse(1), "type reference")
+            }
+            for (fa in cu.findAll(FieldAccessExpr::class.java)) {
+                val fqn = resolver.resolveStaticTypeExpr(fa) ?: continue
+                checkSdkClass(fqn, fa.begin.map { it.line }.orElse(1), "static type reference")
             }
         }
     }
@@ -1699,6 +1764,66 @@ internal class Fabric262To2612ApiPass(
                     oc.toString(),
                     Confidence.HIGH,
                     RULE_BLEND_FUNCTION_UNWRAP,
+                )
+            )
+            match.accept()
+            changed = true
+        }
+        return changed
+    }
+
+    private fun applyBlockEntityTypeCtor(
+        file: Path,
+        cu: CompilationUnit,
+        resolver: Fabric262To2612AstResolver,
+        exec: RuleExecution,
+        changes: MutableList<Change>,
+    ): Boolean {
+        var changed = false
+        for (oc in cu.findAll(ObjectCreationExpr::class.java).toList()) {
+            if (oc.anonymousClassBody.isPresent) continue
+            val ocFqn = resolver.resolveTypeFqn(oc.type)?.replace('$', '.') ?: continue
+            if (ocFqn != "net.minecraft.world.level.block.entity.BlockEntityType") continue
+            val line = oc.begin.map { it.line }.orElse(1)
+            if (oc.arguments.size != 2) {
+                exec.match(RULE_BLOCK_ENTITY_TYPE_CTOR, file, line).refuse(
+                    "[NON_LOSSLESS_FEATURE] BlockEntityType constructor is private in Minecraft 26.1.2 (unexpected arity ${oc.arguments.size})."
+                )
+                continue
+            }
+            val factoryArg = oc.getArgument(0)
+            if (factoryArg !is LambdaExpr && factoryArg !is MethodReferenceExpr) {
+                exec.match(RULE_BLOCK_ENTITY_TYPE_CTOR, file, line).refuse(
+                    "[NON_LOSSLESS_FEATURE] new BlockEntityType(factory, blocks) is private in Minecraft 26.1.2 and requires a lambda/method-reference factory to backport via FabricBlockEntityTypeBuilder."
+                )
+                continue
+            }
+            val blocksArg = oc.getArgument(1)
+            val before = oc.toString()
+            val match = exec.match(RULE_BLOCK_ENTITY_TYPE_CTOR, file, line)
+            val builderScope = buildStaticOwnerScope(
+                cu,
+                resolver,
+                oc,
+                "net.fabricmc.fabric.api.object.builder.v1.block.entity.FabricBlockEntityTypeBuilder",
+            )
+            val createCall = MethodCallExpr(builderScope, "create", NodeList(factoryArg.clone()))
+            val explicitTypeArgs = oc.type.typeArguments.orElse(null)?.takeIf { it.isNotEmpty() }
+            if (explicitTypeArgs != null) {
+                createCall.setTypeArguments(NodeList(explicitTypeArgs.map { it.clone() }))
+            }
+            val addBlocksCall = MethodCallExpr(createCall, "addBlocks", NodeList(blocksArg.clone()))
+            val buildCall = MethodCallExpr(addBlocksCall, "build")
+            oc.replace(buildCall)
+            changes.add(
+                Change(
+                    file,
+                    line,
+                    "Backport public 26.2 new BlockEntityType<>(factory, blocks) to FabricBlockEntityTypeBuilder.create(factory).addBlocks(blocks).build()",
+                    before,
+                    buildCall.toString(),
+                    Confidence.HIGH,
+                    RULE_BLOCK_ENTITY_TYPE_CTOR,
                 )
             )
             match.accept()

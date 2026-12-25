@@ -173,14 +173,19 @@ def _find_built_jars(project_dir: Path) -> list[Path]:
     ]
 
 
-def _gradle_env(base_env: dict[str, str], jdk_home: Path, gradle_home: Path) -> dict[str, str]:
+def _cli_env(base_env: dict[str, str], jdk_home: Path) -> dict[str, str]:
     env = base_env.copy()
     env["JAVA_HOME"] = str(jdk_home)
     env["PATH"] = f"{jdk_home / 'bin'}{os.pathsep}{env.get('PATH', '')}"
-    env["GRADLE_USER_HOME"] = str(gradle_home)
     existing = env.get("JAVA_TOOL_OPTIONS", "").strip()
     if "-Duser.language=" not in existing:
         env["JAVA_TOOL_OPTIONS"] = f"{existing} -Duser.language=en -Duser.country=US".strip()
+    return env
+
+
+def _gradle_env(base_env: dict[str, str], jdk_home: Path, gradle_home: Path) -> dict[str, str]:
+    env = _cli_env(base_env, jdk_home)
+    env["GRADLE_USER_HOME"] = str(gradle_home)
     return env
 
 
@@ -206,8 +211,8 @@ def main(argv: list[str] | None = None) -> int:
     work.mkdir(parents=True, exist_ok=True)
     repo_root = Path(__file__).resolve().parents[3]
 
-    cli_java_home = _resolve_java_home(args.java_21, "MODPORTER_JAVA_21_HOME", "JAVA_HOME")
-    jdk25_home = _resolve_java_home(args.java_25, "MODPORTER_JAVA_25_HOME")
+    cli_java_home = _resolve_java_home(args.java_21, "MODPORTER_GATE_JAVA_21_HOME", "MODPORTER_JAVA_21_HOME", "JAVA_HOME")
+    jdk25_home = _resolve_java_home(args.java_25, "MODPORTER_GATE_JAVA_25_HOME", "MODPORTER_JAVA_25_HOME")
 
     gradle_home = (
         args.gradle_home
@@ -256,6 +261,7 @@ def main(argv: list[str] | None = None) -> int:
             "--experimental", "--offline", "--sdk-lock", str(sdk_lock),
             "--report", str(report_path),
         ],
+        env=_cli_env(os.environ, cli_java_home),
         check=True,
     )
     report_text = report_path.read_text(encoding="utf-8")
