@@ -1,0 +1,23 @@
+{
+  "id": "forge.forge1182.model-data",
+  "route": "forge-1.18.2-to-forge-1.19.2",
+  "table": "class-renames.tsv",
+  "kind": "ONE_WAY",
+  "operation": "merge-types",
+  "from": [
+    "net.minecraftforge.client.model.data.EmptyModelData",
+    "net.minecraftforge.client.model.data.IModelData",
+    "net.minecraftforge.client.model.data.ModelDataMap"
+  ],
+  "to": "net.minecraftforge.client.model.data.ModelData",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "loader-api"
+  ],
+  "reject": [
+    "ambiguous-target",
+    "missing-target",
+    "shadowed-owner"
+  ]
+}

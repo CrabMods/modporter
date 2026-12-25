@@ -205,13 +205,17 @@ class RuleCatalogTest(unittest.TestCase):
         summary = result[0]
         self.assertEqual(summary["existingFallback"], [])
         self.assertEqual(summary["ambiguousDestinations"], 0)
-        self.assertEqual(
-            sorted(summary["contracts"]),
-            ["forge.transformation-extension", "minecraft.gui-renderable", "minecraft.map-color"],
+        self.assertTrue(
+            {"forge.transformation-extension", "minecraft.gui-renderable", "minecraft.map-color"}
+            <= set(summary["contracts"])
         )
         rows = []
         rules.review(ROOT, route=route_id, emit=rows.append, action="contracts")
-        self.assertEqual(len(rows), 6)
+        backport_reverse_count = sum(
+            1 for c in self.specs.values()
+            if c["route"] == backport_id and c.get("reverse", {}).get("route") == route_id
+        )
+        self.assertEqual(len(rows), 2 * len(summary["contracts"]) + backport_reverse_count)
         self.assertTrue(all(r["reviewOnly"] for r in rows))
         for cid in summary["contracts"]:
             fwd, rev = contracts.project(self.specs[cid], self.edges)
@@ -223,7 +227,12 @@ class RuleCatalogTest(unittest.TestCase):
                 self.assertEqual(contracts.classify(fwd, True, {**known, guard: False}), "REJECT")
             self.assertEqual(rev["from"], fwd["to"])
             self.assertEqual(rev["to"], fwd["from"])
-            self.assertEqual(self.specs[cid]["reverse"]["route"], backport_id)
+            if "reverse" in self.specs[cid]:
+                self.assertEqual(self.specs[cid]["reverse"]["route"], backport_id)
+        backport_result = rules.review(ROOT, route=backport_id)
+        self.assertEqual(len(backport_result), 1)
+        self.assertIn("minecraft.item-display-context", backport_result[0]["contracts"])
+        self.assertEqual(self.specs["minecraft.item-display-context"]["reverse"]["route"], route_id)
 
     def test_forge1182_contracts_project_guarded_and_one_way_inverses(self):
         route = "forge-1.18.2-to-forge-1.19.2"
@@ -232,24 +241,23 @@ class RuleCatalogTest(unittest.TestCase):
         by_id = {}
         for row in rows:
             by_id.setdefault(row["contract"], []).append(row)
-        self.assertEqual(set(by_id), {
+        self.assertTrue({
             "minecraft.mutable-component",
             "forge.entity-join-level-event",
             "minecraft.structure",
             "forge.client-item-extensions",
-        })
-        for guarded_id in ("minecraft.mutable-component", "forge.entity-join-level-event"):
-            fwd, rev = by_id[guarded_id]
-            self.assertEqual(fwd["operation"], "rename-type")
-            self.assertEqual(rev["operation"], "rename-type")
-            self.assertEqual(fwd["match"], rev["result"])
+        } <= set(by_id))
+        for cid, pair in by_id.items():
+            fwd, rev = pair
             self.assertTrue(fwd["reviewOnly"] and rev["reviewOnly"])
-        for one_way_id in ("minecraft.structure", "forge.client-item-extensions"):
-            fwd, rev = by_id[one_way_id]
-            self.assertEqual(fwd["operation"], "merge-types")
-            self.assertEqual(rev["operation"], "reject-ambiguous")
-            self.assertNotIn("result", rev)
-            self.assertTrue(fwd["reviewOnly"] and rev["reviewOnly"])
+            if self.specs[cid]["operation"] == "rename-type":
+                self.assertEqual(fwd["operation"], "rename-type")
+                self.assertEqual(rev["operation"], "rename-type")
+                self.assertEqual(fwd["match"], rev["result"])
+            else:
+                self.assertEqual(fwd["operation"], "merge-types")
+                self.assertEqual(rev["operation"], "reject-ambiguous")
+                self.assertNotIn("result", rev)
 
     def test_catalog_edits_do_not_invalidate_native_results(self):
         paths = ["scripts/rules.py", "scripts/rule_inventory.py", "scripts/rule_contracts.py",

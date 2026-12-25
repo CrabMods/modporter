@@ -1,0 +1,20 @@
+{
+  "id": "minecraft.forge1165.pose-stack",
+  "route": "forge-1.16.5-to-forge-1.18.2",
+  "table": "class-renames.tsv",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "com.mojang.blaze3d.matrix.MatrixStack",
+  "to": "com.mojang.blaze3d.vertex.PoseStack",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "source-namespace",
+    "type-reference-only"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

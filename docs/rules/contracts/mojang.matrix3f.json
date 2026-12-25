@@ -1,0 +1,27 @@
+{
+  "id": "mojang.matrix3f",
+  "route": "forge-1.19.2-to-forge-1.20.1",
+  "table": "class-renames.tsv",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "com.mojang.math.Matrix3f",
+  "to": "org.joml.Matrix3f",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ],
+  "reverse": {
+    "route": "forge-1.20.1-to-forge-1.19.2",
+    "source": "Forge1201TypeAndMemberRewriters.kt",
+    "evidence": [
+      "\"org.joml.Matrix3f\" to \"com.mojang.math.Matrix3f\"",
+      "analyzeSourceReferences"
+    ]
+  }
+}
