@@ -33,10 +33,12 @@ def indexed(root, folder):
 
 def check_adjacent_versions(edge):
     source, target = edge["from"], edge["to"]
-    start = STEP_BY_VERSION.get(source.partition("@")[2])
-    end = STEP_BY_VERSION.get(target.partition("@")[2])
-    require(start is not None and end is not None and abs(start - end) == 1,
-            f"{edge['id']}: expected adjacent Minecraft versions, got {source} -> {target}")
+    s_loader, _, s_ver = source.partition("@")
+    t_loader, _, t_ver = target.partition("@")
+    start = STEP_BY_VERSION.get(s_ver)
+    end = STEP_BY_VERSION.get(t_ver)
+    require(start is not None and end is not None and (abs(start - end) == 1 or (start == end and s_loader != t_loader)),
+            f"{edge['id']}: expected adjacent Minecraft versions or same-version cross-loader, got {source} -> {target}")
 
 
 def validate_layout(catalog, live, dev):
