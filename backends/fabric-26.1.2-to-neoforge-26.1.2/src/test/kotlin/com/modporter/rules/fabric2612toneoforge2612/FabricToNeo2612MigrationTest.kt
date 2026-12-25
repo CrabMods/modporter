@@ -1,0 +1,567 @@
+package com.modporter.rules.fabric2612toneoforge2612
+
+import com.modporter.core.pipeline.PassResult
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.io.path.exists
+import kotlin.io.path.readText
+import kotlin.io.path.writeText
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+class FabricToNeo2612MigrationTest {
+    @TempDir
+    lateinit var tempDir: Path
+
+    private fun writeFabric2612Project(
+        root: Path,
+        modId: String = "demo_mod",
+        kotlinDsl: Boolean = false,
+        extraFabricModFields: String = "",
+        dependsJson: String = """{"fabricloader": ">=0.19.0", "fabric-api": "*", "minecraft": "26.1.2", "java": ">=25"}""",
+        entrypointsJson: String = """{"main": ["com.synth.demo.DemoMod"], "client": ["com.synth.demo.DemoClient"]}""",
+        extraBuildDeps: String = "",
+        splitClient: Boolean = false,
+        accessWidenerContent: String? = null,
+        mixinConfigs: Map<String, String> = emptyMap(),
+        javaFiles: Map<String, String>,
+        clientJavaFiles: Map<String, String> = emptyMap(),
+    ) {
+        Files.createDirectories(root.resolve("src/main/resources"))
+        Files.createDirectories(root.resolve("gradle/wrapper"))
+        root.resolve("gradle/wrapper/gradle-wrapper.properties").writeText(
+            "distributionUrl=https\\://services.gradle.org/distributions/gradle-9.5.0-bin.zip\n" +
+                "distributionSha256Sum=553c78f50dafcd54d65b9a444649057857469edf836431389695608536d6b746\n"
+        )
+        root.resolve("settings.gradle" + if (kotlinDsl) ".kts" else "").writeText(
+            """
+            pluginManagement {
+                repositories {
+                    mavenCentral()
+                    gradlePluginPortal()
+                    maven { url = ${if (kotlinDsl) """uri("https://maven.fabricmc.net/")""" else "'https://maven.fabricmc.net/'"} }
+                }
+            }
+            rootProject.name = "$modId"
+            """.trimIndent() + "\n"
+        )
+        root.resolve("gradle.properties").writeText(
+            """
+            minecraft_version=26.1.2
+            loader_version=0.19.5
+            fabric_version=0.155.5+26.1.2
+            maven_group=com.synth.demo
+            mod_version=1.2.3
+            """.trimIndent() + "\n"
+        )
+        val loomBlock = buildString {
+            if (splitClient || accessWidenerContent != null) {
+                appendLine("loom {")
+                if (splitClient) appendLine("    splitEnvironmentSourceSets()")
+                if (accessWidenerContent != null) {
+                    appendLine("    accessWidenerPath = file(\"src/main/resources/$modId.accesswidener\")")
+                }
+                appendLine("}")
+            }
+        }
+        val buildContent = if (kotlinDsl) {
+            """
+            plugins {
+                id("net.fabricmc.fabric-loom") version "1.17.21"
+            }
+            $loomBlock
+            dependencies {
+                minecraft("com.mojang:minecraft:26.1.2")
+                implementation("net.fabricmc:fabric-loader:0.19.5")
+                implementation("net.fabricmc.fabric-api:fabric-api:0.155.5+26.1.2")
+                $extraBuildDeps
+            }
+            """.trimIndent() + "\n"
+        } else {
+            """
+            plugins {
+                id 'net.fabricmc.fabric-loom' version '1.17.21'
+            }
+            $loomBlock
+            dependencies {
+                minecraft "com.mojang:minecraft:${'$'}{project.minecraft_version}"
+                implementation "net.fabricmc:fabric-loader:${'$'}{project.loader_version}"
+                implementation "net.fabricmc.fabric-api:fabric-api:${'$'}{project.fabric_version}"
+                $extraBuildDeps
+            }
+            """.trimIndent() + "\n"
+        }
+        root.resolve("build.gradle" + if (kotlinDsl) ".kts" else "").writeText(buildContent)
+
+        val awField = if (accessWidenerContent != null) {
+            root.resolve("src/main/resources/$modId.accesswidener").writeText(accessWidenerContent)
+            """"accessWidener": "$modId.accesswidener","""
+        } else ""
+        val mixinsField = if (mixinConfigs.isNotEmpty()) {
+            for ((name, body) in mixinConfigs) {
+                root.resolve("src/main/resources/$name").writeText(body)
+            }
+            """"mixins": [${mixinConfigs.keys.joinToString(",") { "\"$it\"" }}],"""
+        } else ""
+        root.resolve("src/main/resources/fabric.mod.json").writeText(
+            """
+            {
+              "schemaVersion": 1,
+              "id": "$modId",
+              "version": "${'$'}{mod_version}",
+              "name": "Demo Mod",
+              "description": "Demo Fabric 26.1.2 mod",
+              "authors": ["Alice", "Bob"],
+              "license": "MIT",
+              "contact": {
+                "homepage": "https://example.org/demo",
+                "issues": "https://example.org/demo/issues"
+              },
+              $awField
+              $mixinsField
+              $extraFabricModFields
+              "entrypoints": $entrypointsJson,
+              "depends": $dependsJson
+            }
+            """.trimIndent() + "\n"
+        )
+        for ((rel, body) in javaFiles) {
+            val f = root.resolve("src/main/java/$rel")
+            Files.createDirectories(f.parent)
+            f.writeText(body)
+        }
+        for ((rel, body) in clientJavaFiles) {
+            val f = root.resolve("src/client/java/$rel")
+            Files.createDirectories(f.parent)
+            f.writeText(body)
+        }
+    }
+
+    private fun runPipeline(projectDir: Path, write: Boolean = true): List<PassResult> {
+        val sdk = FabricToNeo2612SdkContext(null)
+        val passes = listOf(
+            FabricToNeo2612ApiPass(sdk),
+            FabricToNeo2612EntrypointAndBridgePass(sdk),
+            FabricToNeo2612BuildAndMetadataPass(sdk),
+            FabricToNeo2612ValidationPass(sdk),
+        )
+        return passes.map { if (write) it.apply(projectDir) else it.analyze(projectDir) }
+    }
+
+    @Test
+    fun `migrates complete Fabric 26_1_2 mod with events networking registry keybinds and accesswidener`() {
+        val proj = tempDir.resolve("full-mod")
+        writeFabric2612Project(
+            root = proj,
+            accessWidenerContent = """
+                accessWidener v2 official
+                accessible class net/minecraft/world/entity/Entity
+                mutable field net/minecraft/world/item/Item maxStackSize I
+                accessible method net/minecraft/world/level/Level tickBlockEntities ()V
+            """.trimIndent() + "\n",
+            mixinConfigs = mapOf(
+                "demo_mod.mixins.json" to """{"required":true,"package":"com.synth.demo.mixin","compatibilityLevel":"JAVA_21","refmap":"demo.refmap.json","mixins":["DemoMixin"]}"""
+            ),
+            javaFiles = mapOf(
+                "com/synth/demo/DemoMod.java" to """
+                    package com.synth.demo;
+
+                    import net.fabricmc.api.EnvType;
+                    import net.fabricmc.api.ModInitializer;
+                    import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+                    import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+                    import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+                    import net.fabricmc.fabric.api.itemgroup.v1.FabricItemGroup;
+                    import net.fabricmc.fabric.api.itemgroup.v1.ItemGroupEvents;
+                    import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
+                    import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+                    import net.fabricmc.fabric.api.resource.v1.ResourceLoader;
+                    import net.fabricmc.loader.api.FabricLoader;
+                    import net.minecraft.core.Registry;
+                    import net.minecraft.core.registries.BuiltInRegistries;
+                    import net.minecraft.resources.Identifier;
+                    import net.minecraft.server.packs.PackType;
+                    import net.minecraft.world.item.CreativeModeTabs;
+                    import net.minecraft.world.item.Item;
+
+                    public class DemoMod implements ModInitializer {
+                        public static final Identifier RELOAD_ID = Identifier.fromNamespaceAndPath("demo_mod", "data");
+                        public static final Item TOKEN = Registry.register(BuiltInRegistries.ITEM, RELOAD_ID, null);
+
+                        @Override
+                        public void onInitialize() {
+                            boolean hasJei = FabricLoader.getInstance().isModLoaded("jei");
+                            var cfg = FabricLoader.getInstance().getConfigDir();
+                            var dev = FabricLoader.getInstance().isDevelopmentEnvironment();
+                            boolean client = FabricLoader.getInstance().getEnvironmentType() == EnvType.CLIENT;
+                            var tabBuilder = FabricItemGroup.builder();
+                            ItemGroupEvents.modifyEntriesEvent(CreativeModeTabs.INGREDIENTS).register(entries -> {
+                                entries.accept(TOKEN);
+                            });
+                            ServerLifecycleEvents.SERVER_STARTED.register(server -> {});
+                            ServerTickEvents.END_SERVER_TICK.register(this::onTick);
+                            CommandRegistrationCallback.EVENT.register((dispatcher, access, env) -> {});
+                            ResourceLoader.get(PackType.SERVER_DATA).registerReloader(RELOAD_ID, null);
+                            PayloadTypeRegistry.clientboundPlay().register(null, null);
+                            PayloadTypeRegistry.serverboundPlay().register(null, null);
+                            ServerPlayNetworking.registerGlobalReceiver(null, (payload, ctx) -> {
+                                var p = ctx.player();
+                                var s = ctx.server();
+                            });
+                            ServerPlayNetworking.send(null, null);
+                        }
+
+                        private void onTick(Object server) {}
+                    }
+                """.trimIndent(),
+                "com/synth/demo/DemoClient.java" to """
+                    package com.synth.demo;
+
+                    import net.fabricmc.api.ClientModInitializer;
+                    import net.fabricmc.api.EnvType;
+                    import net.fabricmc.api.Environment;
+                    import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+                    import net.fabricmc.fabric.api.client.item.v1.ItemTooltipCallback;
+                    import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
+                    import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+                    import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
+                    import net.fabricmc.fabric.api.resource.v1.ResourceLoader;
+                    import net.minecraft.resources.Identifier;
+                    import net.minecraft.server.packs.PackType;
+
+                    @Environment(EnvType.CLIENT)
+                    public class DemoClient implements ClientModInitializer {
+                        public static final Identifier CLIENT_RELOAD = Identifier.fromNamespaceAndPath("demo_mod", "res");
+
+                        @Override
+                        public void onInitializeClient() {
+                            KeyMappingHelper.registerKeyMapping(null);
+                            ClientTickEvents.END_CLIENT_TICK.register(client -> {});
+                            ItemTooltipCallback.EVENT.register((stack, ctx, flag, lines) -> {});
+                            ScreenEvents.AFTER_INIT.register((client, screen, w, h) -> {});
+                            ResourceLoader.get(PackType.CLIENT_RESOURCES).registerReloader(CLIENT_RELOAD, null);
+                            ClientPlayNetworking.registerGlobalReceiver(null, (payload, ctx) -> {
+                                var c = ctx.client();
+                            });
+                            ClientPlayNetworking.send(null);
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/mixin/DemoMixin.java" to """
+                    package com.synth.demo.mixin;
+
+                    import net.minecraft.world.entity.Entity;
+                    import org.spongepowered.asm.mixin.Mixin;
+
+                    @Mixin(Entity.class)
+                    public class DemoMixin {}
+                """.trimIndent(),
+            ),
+        )
+
+        val results = runPipeline(proj, write = true)
+        val allRefusals = results.flatMap { it.refusals }
+        assertTrue(allRefusals.isEmpty(), "Expected zero refusals, got: $allRefusals")
+        assertTrue(results.all { it.errorCount == 0 })
+
+        // Verify Unified Rule Architecture v2 rule IDs and registeredRuleIds
+        for (res in results) {
+            assertTrue(res.registeredRuleIds.isNotEmpty())
+            assertTrue(res.registeredRuleIds.all { it.startsWith("fabric2612-neo2612.") })
+            for (c in res.changes) {
+                assertTrue(c.ruleId in res.registeredRuleIds, "Unregistered ruleId ${c.ruleId}")
+            }
+        }
+
+        // Verify migrated Java sources
+        val modSrc = proj.resolve("src/main/java/com/synth/demo/DemoMod.java").readText()
+        assertFalse(modSrc.contains("net.fabricmc."))
+        assertTrue(modSrc.contains("ModList.get().isLoaded(\"jei\")"))
+        assertTrue(modSrc.contains("FMLPaths.CONFIGDIR.get()"))
+        assertTrue(modSrc.contains("FMLLoader.getCurrent().isProduction()"))
+        assertTrue(modSrc.contains("FMLEnvironment.getDist().isClient()"))
+        assertTrue(modSrc.contains("CreativeModeTab.builder()"))
+        assertTrue(modSrc.contains("ModporterNeoForgeRegistry.register("))
+        assertTrue(modSrc.contains("ModporterNeoForgeRuntime.modifyCreativeTab("))
+        assertTrue(modSrc.contains("ModporterNeoForgeNetwork.registerClientboundPlay("))
+        assertTrue(modSrc.contains("PacketDistributor.sendToPlayer("))
+        assertTrue(modSrc.contains("this.onTick(_mpEv.getServer())"))
+        assertTrue(modSrc.contains("AddServerReloadListenersEvent"))
+
+        val clientSrc = proj.resolve("src/main/java/com/synth/demo/DemoClient.java").readText()
+        assertFalse(clientSrc.contains("net.fabricmc."))
+        assertFalse(clientSrc.contains("@Environment"))
+        assertTrue(clientSrc.contains("ModporterNeoForgeClientRuntime.registerKeyMapping("))
+        assertTrue(clientSrc.contains("ClientTickEvent.Post"))
+        assertTrue(clientSrc.contains("ItemTooltipEvent"))
+        assertTrue(clientSrc.contains("ScreenEvent.Init.Post"))
+        assertTrue(clientSrc.contains("ClientPacketDistributor.sendToServer("))
+
+        // Verify generated @Mod bootstrap & bridges
+        val boot = proj.resolve("src/main/java/com/synth/demo/modporter_neoforge/ModporterNeoForgeBootstrap.java").readText()
+        assertTrue(boot.contains("""@Mod("demo_mod")"""))
+        assertTrue(boot.contains("ModporterNeoForgeRegistry::onRegister"))
+        assertTrue(boot.contains("ModporterNeoForgeNetwork::onRegisterPayloads"))
+        assertTrue(boot.contains("ModporterNeoForgeRuntime::onBuildCreativeTabContents"))
+        assertTrue(boot.contains("FMLEnvironment.getDist().isClient()"))
+        assertTrue(boot.contains("new com.synth.demo.DemoMod().onInitialize();"))
+        assertTrue(proj.resolve("src/main/java/com/synth/demo/modporter_neoforge/ModporterNeoForgeClientBootstrap.java").exists())
+
+        // Verify build, metadata, AT, and mixin configs
+        val wrapper = proj.resolve("gradle/wrapper/gradle-wrapper.properties").readText()
+        assertTrue(wrapper.contains("gradle-9.2.1-bin.zip"))
+        assertTrue(wrapper.contains(FabricToNeo2612BuildAndMetadataPass.TARGET_GRADLE_SHA256))
+        val settings = proj.resolve("settings.gradle").readText()
+        assertTrue(settings.contains("maven.neoforged.net/releases"))
+        val build = proj.resolve("build.gradle").readText()
+        assertTrue(build.contains("net.neoforged.moddev"))
+        assertTrue(build.contains("2.0.148"))
+        assertTrue(build.contains("26.1.2.126"))
+        assertFalse(build.contains("fabric-loom"))
+        assertTrue(build.contains("accesstransformer.cfg"))
+        assertFalse(proj.resolve("src/main/resources/fabric.mod.json").exists())
+        val toml = proj.resolve("src/main/resources/META-INF/neoforge.mods.toml").readText()
+        assertTrue(toml.contains("""modId = "demo_mod""""))
+        assertTrue(toml.contains("""version = "1.2.3""""))
+        assertTrue(toml.contains("""config = "demo_mod.mixins.json""""))
+        assertTrue(toml.contains("""file = "META-INF/accesstransformer.cfg""""))
+        val at = proj.resolve("src/main/resources/META-INF/accesstransformer.cfg").readText()
+        assertTrue(at.contains("public net.minecraft.world.entity.Entity"))
+        assertTrue(at.contains("public-f net.minecraft.world.item.Item maxStackSize"))
+        assertTrue(at.contains("public net.minecraft.world.level.Level tickBlockEntities()V"))
+        val mixinCfg = proj.resolve("src/main/resources/demo_mod.mixins.json").readText()
+        assertTrue(mixinCfg.contains("JAVA_25"))
+        assertFalse(mixinCfg.contains("refmap"))
+    }
+
+    @Test
+    fun `migrates Kotlin DSL build with splitEnvironmentSourceSets cleanly`() {
+        val proj = tempDir.resolve("kts-split")
+        writeFabric2612Project(
+            root = proj,
+            modId = "kts_mod",
+            kotlinDsl = true,
+            splitClient = true,
+            javaFiles = mapOf(
+                "com/synth/demo/DemoMod.java" to """
+                    package com.synth.demo;
+                    import net.fabricmc.api.ModInitializer;
+                    public class DemoMod implements ModInitializer {
+                        @Override public void onInitialize() {}
+                    }
+                """.trimIndent(),
+            ),
+            clientJavaFiles = mapOf(
+                "com/synth/demo/DemoClient.java" to """
+                    package com.synth.demo;
+                    import net.fabricmc.api.ClientModInitializer;
+                    import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+                    public class DemoClient implements ClientModInitializer {
+                        @Override public void onInitializeClient() {
+                            ClientTickEvents.START_CLIENT_TICK.register(c -> {});
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val results = runPipeline(proj, write = true)
+        assertTrue(results.flatMap { it.refusals }.isEmpty(), "Refusals: ${results.flatMap { it.refusals }}")
+        val buildKts = proj.resolve("build.gradle.kts").readText()
+        assertTrue(buildKts.contains("""id("net.neoforged.moddev") version "2.0.148""""))
+        assertTrue(buildKts.contains("""java.srcDir("src/client/java")"""))
+        assertFalse(buildKts.contains("splitEnvironmentSourceSets"))
+        assertTrue(proj.resolve("src/client/java/com/synth/demo/DemoClient.java").readText().contains("ClientTickEvent.Pre"))
+    }
+
+    @Test
+    fun `preserves shadowed user types and comments untouched`() {
+        val proj = tempDir.resolve("shadowed-owner")
+        writeFabric2612Project(
+            root = proj,
+            entrypointsJson = """{"main": ["com.synth.demo.DemoMod"]}""",
+            javaFiles = mapOf(
+                "com/synth/demo/DemoMod.java" to """
+                    package com.synth.demo;
+                    import net.fabricmc.api.ModInitializer;
+                    public class DemoMod implements ModInitializer {
+                        static class FabricLoader {
+                            static FabricLoader getInstance() { return new FabricLoader(); }
+                            boolean isModLoaded(String id) { return true; }
+                        }
+                        @Override public void onInitialize() {
+                            // FabricLoader.getInstance().isModLoaded("comment")
+                            String literal = "FabricLoader.getInstance().getConfigDir()";
+                            FabricLoader.getInstance().isModLoaded("custom");
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val results = runPipeline(proj, write = true)
+        assertTrue(results.flatMap { it.refusals }.isEmpty(), "Refusals: ${results.flatMap { it.refusals }}")
+        val src = proj.resolve("src/main/java/com/synth/demo/DemoMod.java").readText()
+        assertTrue(src.contains("static class FabricLoader"))
+        assertTrue(src.contains("""// FabricLoader.getInstance().isModLoaded("comment")"""))
+        assertTrue(src.contains("""FabricLoader.getInstance().isModLoaded("custom")"""))
+        assertFalse(src.contains("ModList"))
+    }
+
+    @Test
+    fun `refuses Fabric internals, preLaunch entrypoints, and Fabric-targeting mixins`() {
+        val proj = tempDir.resolve("refuse-unsupported")
+        writeFabric2612Project(
+            root = proj,
+            entrypointsJson = """{"main": ["com.synth.demo.DemoMod"], "preLaunch": ["com.synth.demo.Pre"]}""",
+            javaFiles = mapOf(
+                "com/synth/demo/DemoMod.java" to """
+                    package com.synth.demo;
+                    import net.fabricmc.api.ModInitializer;
+                    import net.fabricmc.loader.api.FabricLoader;
+                    import net.fabricmc.loader.impl.FabricLoaderImpl;
+                    public class DemoMod implements ModInitializer {
+                        @Override public void onInitialize() {
+                            FabricLoader.getInstance().getObjectShare();
+                            Object x = FabricLoaderImpl.INSTANCE;
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/BadMixin.java" to """
+                    package com.synth.demo;
+                    import net.fabricmc.loader.api.FabricLoader;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    @Mixin(FabricLoader.class)
+                    public class BadMixin {}
+                """.trimIndent(),
+            ),
+        )
+        val refusals = runPipeline(proj, write = true).flatMap { it.refusals }
+        assertTrue(refusals.any { it.reason.startsWith("[UNSUPPORTED_LOADER_API]") && it.reason.contains("getObjectShare") }, "$refusals")
+        assertTrue(refusals.any { it.reason.startsWith("[UNSUPPORTED_LOADER_API]") && it.reason.contains("preLaunch") }, "$refusals")
+        assertTrue(refusals.any { it.reason.startsWith("[UNSUPPORTED_LOADER_API]") && it.reason.contains("FabricLoaderImpl") }, "$refusals")
+        assertTrue(refusals.any { it.reason.startsWith("[UNSUPPORTED_LOADER_API]") && it.reason.contains("BadMixin") }, "$refusals")
+    }
+
+    @Test
+    fun `refuses non-lossless features, hyphenated modId, registerForHolder, transitive AW, and EnvironmentInterface`() {
+        val proj = tempDir.resolve("refuse-non-lossless")
+        writeFabric2612Project(
+            root = proj,
+            modId = "hyphen-mod",
+            entrypointsJson = """{"main": ["com.synth.demo.DemoMod"]}""",
+            accessWidenerContent = """
+                accessWidener v2 official
+                transitive-accessible class net/minecraft/world/entity/Entity
+            """.trimIndent() + "\n",
+            javaFiles = mapOf(
+                "com/synth/demo/DemoMod.java" to """
+                    package com.synth.demo;
+                    import net.fabricmc.api.EnvType;
+                    import net.fabricmc.api.EnvironmentInterface;
+                    import net.fabricmc.api.ModInitializer;
+                    import net.minecraft.core.Registry;
+                    import net.minecraft.core.registries.BuiltInRegistries;
+                    @EnvironmentInterface(value = EnvType.CLIENT, itf = Runnable.class)
+                    public class DemoMod implements ModInitializer {
+                        @Override public void onInitialize() {
+                            Registry.registerForHolder(BuiltInRegistries.ITEM, null, null);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val refusals = runPipeline(proj, write = true).flatMap { it.refusals }
+        assertTrue(refusals.any { it.reason.startsWith("[NON_LOSSLESS_FEATURE]") && it.reason.contains("hyphen-mod") }, "$refusals")
+        assertTrue(refusals.any { it.reason.startsWith("[NON_LOSSLESS_FEATURE]") && it.reason.contains("EnvironmentInterface") }, "$refusals")
+        assertTrue(refusals.any { it.reason.startsWith("[NON_LOSSLESS_FEATURE]") && it.reason.contains("registerForHolder") }, "$refusals")
+        assertTrue(refusals.any { it.reason.startsWith("[NON_LOSSLESS_FEATURE]") && it.reason.contains("Transitive access widener") }, "$refusals")
+    }
+
+    @Test
+    fun `refuses missing target SDK dependencies, ambiguous pack type, and unsafe evaluation order`() {
+        val proj = tempDir.resolve("refuse-sdk-and-order")
+        writeFabric2612Project(
+            root = proj,
+            entrypointsJson = """{"main": ["com.synth.demo.DemoMod"]}""",
+            dependsJson = """{"fabricloader": ">=0.19.0", "trinkets": ">=3.0.0"}""",
+            extraBuildDeps = """implementation "com.terraformersmc:modmenu:12.0.0"""",
+            javaFiles = mapOf(
+                "com/synth/demo/DemoMod.java" to """
+                    package com.synth.demo;
+                    import net.fabricmc.api.ModInitializer;
+                    import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+                    import net.fabricmc.fabric.api.resource.v1.ResourceLoader;
+                    import net.minecraft.resources.Identifier;
+                    import net.minecraft.server.packs.PackType;
+                    public class DemoMod implements ModInitializer {
+                        private Identifier nextId() { return null; }
+                        @Override public void onInitialize() {
+                            PackType dynamic = PackType.SERVER_DATA;
+                            ResourceLoader.get(dynamic).registerReloader(null, null);
+                            ResourceLoader.get(PackType.SERVER_DATA).registerReloader(nextId(), null);
+                            ClientPlayNetworking.canSend(nextType());
+                        }
+                        private net.minecraft.network.protocol.common.custom.CustomPacketPayload.Type<?> nextType() { return null; }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val refusals = runPipeline(proj, write = true).flatMap { it.refusals }
+        assertTrue(refusals.any { it.reason.startsWith("[MISSING_TARGET_SDK]") && it.reason.contains("trinkets") }, "$refusals")
+        assertTrue(refusals.any { it.reason.startsWith("[MISSING_TARGET_SDK]") && it.reason.contains("modmenu") }, "$refusals")
+        assertTrue(refusals.any { it.reason.startsWith("[AMBIGUOUS_TARGET]") && it.reason.contains("PackType") }, "$refusals")
+        assertTrue(refusals.any { it.reason.startsWith("[EVALUATION_ORDER_UNSAFE]") && it.reason.contains("nextId()") }, "$refusals")
+        assertTrue(refusals.any { it.reason.startsWith("[EVALUATION_ORDER_UNSAFE]") && it.reason.contains("nextType()") }, "$refusals")
+    }
+
+    @Test
+    fun `analyze does not mutate project files on disk`() {
+        val proj = tempDir.resolve("analyze-readonly")
+        writeFabric2612Project(
+            root = proj,
+            entrypointsJson = """{"main": ["com.synth.demo.DemoMod"]}""",
+            javaFiles = mapOf(
+                "com/synth/demo/DemoMod.java" to """
+                    package com.synth.demo;
+                    import net.fabricmc.api.ModInitializer;
+                    import net.fabricmc.loader.api.FabricLoader;
+                    public class DemoMod implements ModInitializer {
+                        @Override public void onInitialize() {
+                            FabricLoader.getInstance().isModLoaded("demo");
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val beforeMod = proj.resolve("src/main/java/com/synth/demo/DemoMod.java").readText()
+        val beforeBuild = proj.resolve("build.gradle").readText()
+        val sdk = FabricToNeo2612SdkContext(null)
+        val r1 = FabricToNeo2612ApiPass(sdk).analyze(proj)
+        val r2 = FabricToNeo2612EntrypointAndBridgePass(sdk).analyze(proj)
+        val r3 = FabricToNeo2612BuildAndMetadataPass(sdk).analyze(proj)
+        assertTrue(r1.changes.isNotEmpty() && r2.changes.isNotEmpty() && r3.changes.isNotEmpty())
+        assertEquals(beforeMod, proj.resolve("src/main/java/com/synth/demo/DemoMod.java").readText())
+        assertEquals(beforeBuild, proj.resolve("build.gradle").readText())
+        assertTrue(proj.resolve("src/main/resources/fabric.mod.json").exists())
+        assertFalse(proj.resolve("src/main/resources/META-INF/neoforge.mods.toml").exists())
+    }
+
+    @Test
+    fun `jvm classfile parser reads fields and methods from compiled bytecode`() {
+        val bytes = FabricToNeo2612ContractsMarker::class.java.getResourceAsStream(
+            "/com/modporter/rules/fabric2612toneoforge2612/FabricToNeo2612MigrationTest\$FabricToNeo2612ContractsMarker.class"
+        )!!.use { it.readBytes() }
+        val members = FabricToNeo2612SdkContext.parseJvmClassMembers(bytes)
+        assertTrue(members.internalName.endsWith("FabricToNeo2612ContractsMarker"))
+        assertTrue(("sampleField" to "I") in members.fields)
+        assertTrue(("sampleMethod" to "(Ljava/lang/String;)Z") in members.methods)
+    }
+
+    internal class FabricToNeo2612ContractsMarker {
+        @JvmField
+        var sampleField: Int = 42
+        fun sampleMethod(input: String): Boolean = input.isNotEmpty()
+    }
+}

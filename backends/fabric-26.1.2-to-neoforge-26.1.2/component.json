@@ -1,0 +1,78 @@
+{
+  "module": "backend-fabric2612-to-neoforge2612",
+  "api": 1,
+  "version": "1.0.0",
+  "order": 10,
+  "routes": [
+    {
+      "id": "fabric-26.1.2-to-neoforge-26.1.2",
+      "from": "fabric@26.1.2",
+      "to": "neoforge@26.1.2",
+      "rulePacks": [
+        "fabric2612-neoforge2612"
+      ],
+      "validationProfile": "neoforge-26.1.2",
+      "status": "EXPERIMENTAL",
+      "note": "Unobfuscated Java 25 cross-loader route. Use --experimental and --sdk-lock with unobfuscated fabric@26.1.2 and neoforge@26.1.2 SDKs."
+    }
+  ],
+  "packs": [
+    {
+      "id": "fabric2612-neoforge2612",
+      "revision": 1,
+      "requiresSdkPair": true,
+      "from": "fabric@26.1.2",
+      "to": "neoforge@26.1.2",
+      "previewOnProjectCopy": true,
+      "validationPatterns": [
+        "net.fabricmc.api.ModInitializer",
+        "net.fabricmc.api.ClientModInitializer",
+        "net.fabricmc.loader.api.FabricLoader",
+        "net.fabricmc.fabric.api."
+      ]
+    }
+  ],
+  "profiles": [
+    {
+      "platform": "fabric@26.1.2",
+      "javaRelease": 25,
+      "mappingMode": "unobfuscated",
+      "loaderVersion": "0.19.5",
+      "gradleVersion": "9.5.0",
+      "buildPlugin": "net.fabricmc.fabric-loom",
+      "buildPluginVersion": "1.17.21",
+      "minecraftRange": "26.1.2",
+      "loaderRange": ">=0.19.0",
+      "dataPackFormat": 101,
+      "dataPackMinor": 1,
+      "resourcePackFormat": 84,
+      "resourcePackMinor": 0,
+      "gradleDistributionSha256": "553c78f50dafcd54d65b9a444649057857469edf836431389695608536d6b746"
+    },
+    {
+      "platform": "neoforge@26.1.2",
+      "javaRelease": 25,
+      "mappingMode": "unobfuscated",
+      "loaderVersion": "26.1.2.126",
+      "gradleVersion": "9.2.1",
+      "buildPlugin": "net.neoforged.moddev",
+      "buildPluginVersion": "2.0.148",
+      "minecraftRange": "[26.1.2]",
+      "loaderRange": "[26.1.2.126,)",
+      "dataPackFormat": 101,
+      "dataPackMinor": 1,
+      "resourcePackFormat": 84,
+      "resourcePackMinor": 0,
+      "gradleDistributionSha256": "72f44c9f8ebcb1af43838f45ee5c4aa9c5444898b3468ab3f4af7b6076c5bc3f"
+    }
+  ],
+  "providers": {
+    "fabric2612-neoforge2612": "com.modporter.rules.fabric2612toneoforge2612.FabricToNeo2612RulePackProvider"
+  },
+  "smoke": {
+    "fabric-26.1.2-to-neoforge-26.1.2": {
+      "adapter": "component",
+      "runner": "validation/smoke_runner.py"
+    }
+  }
+}

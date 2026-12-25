@@ -1,0 +1,17 @@
+{
+  "id": "fabric-26.1.2-to-neoforge-26.1.2",
+  "packs": [
+    "fabric2612-neoforge2612"
+  ],
+  "tables": {},
+  "directionSpecific": [
+    "FabricToNeo2612Contracts.kt",
+    "FabricToNeo2612ProjectLayout.kt",
+    "FabricToNeo2612SdkContext.kt",
+    "FabricToNeo2612AstResolver.kt",
+    "FabricToNeo2612ApiPass.kt",
+    "FabricToNeo2612EntrypointAndBridgePass.kt",
+    "FabricToNeo2612BuildAndMetadataPass.kt",
+    "FabricToNeo2612ValidationPass.kt"
+  ]
+}
