@@ -78,7 +78,7 @@ internal class NeoForgeToFabricSdkContext(
         fun mapMixinMemberTarget(rawTarget: String, supertypesLookup: (String) -> List<String> = { emptyList() }): String? {
             if (!rawTarget.startsWith("L")) {
                 // Bare internal class name e.g. net/minecraft/world/item/PotionItem
-                if (rawTarget.startsWith("net/minecraft/")) {
+                if (isMojangInternal(rawTarget)) {
                     return mapClassInternal(rawTarget)
                 }
                 return null
@@ -86,7 +86,7 @@ internal class NeoForgeToFabricSdkContext(
             val semi = rawTarget.indexOf(';')
             if (semi < 0) return null
             val ownerInternal = rawTarget.substring(1, semi)
-            if (!ownerInternal.startsWith("net/minecraft/")) return null
+            if (!isMojangInternal(ownerInternal)) return null
             val mappedOwner = mapClassInternal(ownerInternal) ?: ownerInternal
             val rest = rawTarget.substring(semi + 1)
             if (rest.isEmpty()) {
@@ -194,6 +194,28 @@ internal class NeoForgeToFabricSdkContext(
 
         companion object {
             val EMPTY = MappingTable(emptyMap(), emptyMap(), emptyMap(), emptyMap())
+
+            fun isMojangNamespace(fqn: String): Boolean =
+                fqn.startsWith("net.minecraft.") ||
+                    fqn.startsWith("com.mojang.blaze3d.") ||
+                    fqn.startsWith("com.mojang.math.") ||
+                    fqn.startsWith("com.mojang.realmsclient.")
+
+            fun isMojangInternal(internal: String): Boolean =
+                internal.startsWith("net/minecraft/") ||
+                    internal.startsWith("com/mojang/blaze3d/") ||
+                    internal.startsWith("com/mojang/math/") ||
+                    internal.startsWith("com/mojang/realmsclient/")
+
+            fun descriptorReturnType(desc: String): String? {
+                val close = desc.indexOf(')')
+                if (close < 0 || close + 1 >= desc.length) return null
+                val ret = desc.substring(close + 1)
+                if (ret.startsWith("L") && ret.endsWith(";")) {
+                    return ret.substring(1, ret.length - 1).replace('/', '.').replace('$', '.')
+                }
+                return null
+            }
 
             fun descriptorParamTypes(desc: String): List<String> {
                 val start = desc.indexOf('(')
@@ -473,11 +495,9 @@ internal class NeoForgeToFabricSdkContext(
                         val yarnName = interMethodByOwnerName[ownerInter to interName]
                             ?: interToYarnMethod[interName]
                             ?: interName
-                        if (yarnName != mojName) {
-                            val yarnDesc = descObfToYarn(obfDesc)
-                            val entry = MappedMethod(ownerMoj, mojName, yarnName, mojDesc, yarnDesc)
-                            methodsByOwnerAndName.computeIfAbsent(ownerMoj to mojName) { mutableListOf() }.add(entry)
-                        }
+                        val yarnDesc = descObfToYarn(obfDesc)
+                        val entry = MappedMethod(ownerMoj, mojName, yarnName, mojDesc, yarnDesc)
+                        methodsByOwnerAndName.computeIfAbsent(ownerMoj to mojName) { mutableListOf() }.add(entry)
                     } else {
                         val sp = lhs.lastIndexOf(' ')
                         if (sp < 0) continue
@@ -800,4 +820,8 @@ internal object Java21Parser {
     fun parseClassOrInterfaceType(code: String): com.github.javaparser.ast.type.ClassOrInterfaceType =
         localParser.get().parseClassOrInterfaceType(code).result
             .orElseThrow { IllegalArgumentException("Failed to parse Java 21 type: $code") }
+
+    fun parseAnnotation(code: String): com.github.javaparser.ast.expr.AnnotationExpr =
+        localParser.get().parseAnnotation(code).result
+            .orElseThrow { IllegalArgumentException("Failed to parse Java 21 annotation: $code") }
 }

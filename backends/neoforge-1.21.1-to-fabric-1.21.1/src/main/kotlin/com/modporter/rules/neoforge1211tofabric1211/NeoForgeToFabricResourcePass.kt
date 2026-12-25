@@ -41,6 +41,8 @@ internal class NeoForgeToFabricResourcePass(
     override val registeredRuleIds = setOf(
         "neo2fabric.res.fabric-mod-json",
         "neo2fabric.res.access-widener",
+        "neo2fabric.res.biome-modifier",
+        "neo2fabric.res.refuse-biome-modifier",
         "neo2fabric.res.mixin-compat",
         "neo2fabric.res.refuse-access-transformer",
         "neo2fabric.res.validate-clean-imports",
@@ -140,6 +142,135 @@ internal class NeoForgeToFabricResourcePass(
                     Files.createDirectories(awPath.parent)
                     awPath.writeText(awLines.joinToString("\n") + "\n", UTF_8)
                     resolvedAts.forEach { Files.deleteIfExists(it) }
+                }
+            }
+        }
+
+        // 1.5. NeoForge biome_modifier JSONs -> Fabric BiomeModifications (neoforge:add_spawns) or explicit refusal
+        val biomeModifierRoots = (info.resourceRoots + listOf(root.resolve("src/generated/resources"))).distinct()
+            .filter { Files.isDirectory(it) }
+        val biomeModifierFiles = mutableListOf<Path>()
+        for (resRoot in biomeModifierRoots) {
+            Files.walk(resRoot).use { stream ->
+                stream.filter { Files.isRegularFile(it) && it.toString().replace('\\', '/').contains("/neoforge/biome_modifier/") && it.fileName.toString().endsWith(".json") }
+                    .forEach { biomeModifierFiles.add(it) }
+            }
+        }
+        if (biomeModifierFiles.isNotEmpty()) {
+            val spawnEntries = mutableListOf<String>()
+            val migratedBmFiles = mutableListOf<Path>()
+            for (bmFile in biomeModifierFiles.sorted()) {
+                val parsedBm = runCatching { Json.parseToJsonElement(bmFile.readText(UTF_8)).jsonObject }.getOrNull()
+                val bmType = parsedBm?.get("type")?.let { (it as? JsonPrimitive)?.content }
+                if (parsedBm == null || bmType != "neoforge:add_spawns") {
+                    refusals.add(
+                        RuleRefusal(
+                            "neo2fabric.res.refuse-biome-modifier",
+                            bmFile,
+                            1,
+                            "[NON_LOSSLESS_FEATURE] NeoForge biome modifier type '${bmType ?: "invalid"}' in '${bmFile.fileName}' has no lossless automatic Fabric BiomeModifications mapping."
+                        )
+                    )
+                    continue
+                }
+                val selectorExpr = parseBiomeSelectorExpr(parsedBm["biomes"])
+                if (selectorExpr == null) {
+                    refusals.add(
+                        RuleRefusal(
+                            "neo2fabric.res.refuse-biome-modifier",
+                            bmFile,
+                            1,
+                            "[NON_LOSSLESS_FEATURE] Unsupported 'biomes' selector in '${bmFile.fileName}'."
+                        )
+                    )
+                    continue
+                }
+                val spawnersEl = parsedBm["spawners"]
+                val spawnerObjs = when (spawnersEl) {
+                    is JsonObject -> listOf(spawnersEl)
+                    is JsonArray -> spawnersEl.mapNotNull { it as? JsonObject }
+                    else -> emptyList()
+                }
+                if (spawnerObjs.isEmpty()) {
+                    refusals.add(
+                        RuleRefusal(
+                            "neo2fabric.res.refuse-biome-modifier",
+                            bmFile,
+                            1,
+                            "[NON_LOSSLESS_FEATURE] Missing/invalid 'spawners' in '${bmFile.fileName}'."
+                        )
+                    )
+                    continue
+                }
+                var allSpawnersOk = true
+                for (sp in spawnerObjs) {
+                    val entityId = (sp["type"] as? JsonPrimitive)?.content
+                    val weight = (sp["weight"] as? JsonPrimitive)?.content?.toIntOrNull()
+                    val minCount = (sp["minCount"] as? JsonPrimitive)?.content?.toIntOrNull()
+                    val maxCount = (sp["maxCount"] as? JsonPrimitive)?.content?.toIntOrNull()
+                    if (entityId == null || weight == null || minCount == null || maxCount == null) {
+                        refusals.add(
+                            RuleRefusal(
+                                "neo2fabric.res.refuse-biome-modifier",
+                                bmFile,
+                                1,
+                                "[NON_LOSSLESS_FEATURE] Incomplete spawner entry in '${bmFile.fileName}'."
+                            )
+                        )
+                        allSpawnersOk = false
+                        continue
+                    }
+                    val (ns, path) = splitResourceLocation(entityId)
+                    spawnEntries.add(
+                        "Registries.ENTITY_TYPE.getOrEmpty(Identifier.of(\"$ns\", \"$path\")).ifPresent(_et -> " +
+                            "BiomeModifications.addSpawn($selectorExpr, _et.getSpawnGroup(), _et, $weight, $minCount, $maxCount));"
+                    )
+                }
+                if (allSpawnersOk) migratedBmFiles.add(bmFile)
+            }
+            if (spawnEntries.isNotEmpty() && refusals.none { it.ruleId == "neo2fabric.res.refuse-biome-modifier" }) {
+                val firstEp = sdk.mainEntrypoints(root).firstOrNull()
+                val bmPkg = firstEp?.substringBeforeLast('.', "")?.takeIf { it.isNotEmpty() } ?: "com.modporter.generated.$modId"
+                val bmFqn = "$bmPkg.ModPorterBiomeModifiers"
+                val bmJavaPath = info.primaryJavaRoot.resolve("${bmPkg.replace('.', '/')}/ModPorterBiomeModifiers.java")
+                val bmCode = buildString {
+                    appendLine("package $bmPkg;")
+                    appendLine()
+                    appendLine("import net.fabricmc.api.ModInitializer;")
+                    appendLine("import net.fabricmc.fabric.api.biome.v1.BiomeModifications;")
+                    appendLine("import net.fabricmc.fabric.api.biome.v1.BiomeSelectors;")
+                    appendLine("import net.minecraft.registry.Registries;")
+                    appendLine("import net.minecraft.registry.RegistryKey;")
+                    appendLine("import net.minecraft.registry.RegistryKeys;")
+                    appendLine("import net.minecraft.registry.tag.TagKey;")
+                    appendLine("import net.minecraft.util.Identifier;")
+                    appendLine()
+                    appendLine("public final class ModPorterBiomeModifiers implements ModInitializer {")
+                    appendLine("    @Override")
+                    appendLine("    public void onInitialize() {")
+                    for (stmt in spawnEntries) {
+                        appendLine("        $stmt")
+                    }
+                    appendLine("    }")
+                    appendLine("}")
+                }
+                sdk.addMainEntrypoint(root, bmFqn)
+                changes.add(
+                    Change(
+                        bmJavaPath,
+                        1,
+                        "Convert ${migratedBmFiles.size} NeoForge neoforge:add_spawns biome modifier(s) to Fabric BiomeModifications",
+                        "neoforge/biome_modifier/*.json",
+                        bmFqn,
+                        Confidence.HIGH,
+                        "neo2fabric.res.biome-modifier",
+                    )
+                )
+                accepted.add("neo2fabric.res.biome-modifier")
+                if (write) {
+                    Files.createDirectories(bmJavaPath.parent)
+                    bmJavaPath.writeText(bmCode, UTF_8)
+                    migratedBmFiles.forEach { Files.deleteIfExists(it) }
                 }
             }
         }
@@ -372,6 +503,38 @@ internal class NeoForgeToFabricResourcePass(
             } else {
                 "$awAccess\tfield\t$ownerYarnInternal\t${mapped.yarnName}\t${mapped.yarnDesc}"
             }
+        }
+    }
+
+    private fun splitResourceLocation(raw: String): Pair<String, String> {
+        val idx = raw.indexOf(':')
+        return if (idx >= 0) raw.substring(0, idx) to raw.substring(idx + 1) else "minecraft" to raw
+    }
+
+    private fun parseBiomeSelectorExpr(el: kotlinx.serialization.json.JsonElement?): String? {
+        return when (el) {
+            is JsonPrimitive -> {
+                if (!el.isString) return null
+                val s = el.content.trim()
+                if (s.startsWith("#")) {
+                    val (ns, path) = splitResourceLocation(s.substring(1))
+                    "BiomeSelectors.tag(TagKey.of(RegistryKeys.BIOME, Identifier.of(\"$ns\", \"$path\")))"
+                } else {
+                    val (ns, path) = splitResourceLocation(s)
+                    "BiomeSelectors.includeByKey(RegistryKey.of(RegistryKeys.BIOME, Identifier.of(\"$ns\", \"$path\")))"
+                }
+            }
+            is JsonArray -> {
+                val keys = el.mapNotNull { item ->
+                    val p = item as? JsonPrimitive ?: return@mapNotNull null
+                    if (!p.isString || p.content.trim().startsWith("#")) return@mapNotNull null
+                    val (ns, path) = splitResourceLocation(p.content.trim())
+                    "RegistryKey.of(RegistryKeys.BIOME, Identifier.of(\"$ns\", \"$path\"))"
+                }
+                if (keys.size != el.size || keys.isEmpty()) null
+                else "BiomeSelectors.includeByKey(${keys.joinToString(", ")})"
+            }
+            else -> null
         }
     }
 

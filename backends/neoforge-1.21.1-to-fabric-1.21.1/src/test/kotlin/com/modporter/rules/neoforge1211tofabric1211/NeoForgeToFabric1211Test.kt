@@ -803,4 +803,791 @@ class NeoForgeToFabric1211Test {
         assertTrue(awFile.readText().contains("accessible\tfield\tnet/minecraft/network/ClientConnection\taddress\tLjava/net/SocketAddress;"))
         assertFalse(proj.resolve("src/main/resources/vel_demo.accesstransformer.cfg").isRegularFile())
     }
+
+    @Test
+    fun `bridges PlayerInteractEvent RightClickBlock to UseBlockCallback and refuses TriState setUseBlock`() {
+        val posProj = tempDir.resolve("interact-pos")
+        writeNeoForgeProject(
+            posProj,
+            mapOf(
+                "com/example/demo/InteractMod.java" to """
+                    package com.example.demo;
+                    import net.minecraft.world.InteractionResult;
+                    import net.neoforged.bus.api.SubscribeEvent;
+                    import net.neoforged.fml.common.EventBusSubscriber;
+                    import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
+                    @EventBusSubscriber
+                    public class InteractMod {
+                        @SubscribeEvent
+                        public static void onRightClick(PlayerInteractEvent.RightClickBlock event) {
+                            if (event.getLevel().isClient()) {
+                                return;
+                            }
+                            if (event.getEntity().isSneaking()) {
+                                event.setCancellationResult(InteractionResult.SUCCESS);
+                                event.setCanceled(true);
+                            }
+                        }
+                    }
+                """.trimIndent()
+            )
+        )
+        val sdk = NeoForgeToFabricSdkContext(null)
+        val res = NeoForgeToFabricApiPass(sdk).apply(posProj)
+        assertTrue(res.refusals.isEmpty(), "Unexpected refusals: ${res.refusals}")
+        val out = posProj.resolve("src/main/java/com/example/demo/InteractMod.java").readText()
+        assertTrue(out.contains("UseBlockCallback.EVENT.register"), out)
+        assertTrue(out.contains("ActionResult onRightClick("), out)
+        assertTrue(out.contains("_mpCanceled = true;"), out)
+        assertFalse(out.contains("net.neoforged."), out)
+
+        // Negative: unsupported TriState setUseBlock must fail closed
+        val negProj = tempDir.resolve("interact-neg")
+        writeNeoForgeProject(
+            negProj,
+            mapOf(
+                "com/example/demo/BadInteract.java" to """
+                    package com.example.demo;
+                    import net.neoforged.bus.api.SubscribeEvent;
+                    import net.neoforged.fml.common.EventBusSubscriber;
+                    import net.neoforged.neoforge.common.util.TriState;
+                    import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
+                    @EventBusSubscriber
+                    public class BadInteract {
+                        @SubscribeEvent
+                        public static void onClick(PlayerInteractEvent.RightClickBlock event) {
+                            event.setUseBlock(TriState.FALSE);
+                        }
+                    }
+                """.trimIndent()
+            )
+        )
+        val negRes = NeoForgeToFabricApiPass(sdk).apply(negProj)
+        assertTrue(negRes.refusals.any { it.ruleId == "neo2fabric.api.refuse-unmapped-event" }, "Expected refusal: ${negRes.refusals}")
+    }
+
+    @Test
+    fun `bridges EntityAttributeCreationEvent, SpawnPlacements, EntityRenderers, DeferredSpawnEggItem, and EventHooks across classes`() {
+        val proj = tempDir.resolve("entity-mod")
+        writeNeoForgeProject(
+            proj,
+            mapOf(
+                "com/example/demo/EntityMod.java" to """
+                    package com.example.demo;
+                    import net.minecraft.world.item.CreativeModeTabs;
+                    import net.neoforged.api.distmarker.Dist;
+                    import net.neoforged.bus.api.IEventBus;
+                    import net.neoforged.fml.common.Mod;
+                    import net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent;
+                    @Mod("demo_mod")
+                    public class EntityMod {
+                        public EntityMod(IEventBus bus, Dist dist) {
+                            DemoReg.ITEMS.register(bus);
+                            bus.addListener(this::addTabs);
+                            bus.addListener(DemoSetup::attrs);
+                            bus.addListener(DemoSetup::spawns);
+                            if (dist.isClient()) {
+                                bus.addListener(DemoClient::renderers);
+                                bus.addListener(DemoClient::layers);
+                            }
+                        }
+                        private void addTabs(BuildCreativeModeTabContentsEvent event) {
+                            if (event.getTabKey().equals(CreativeModeTabs.SPAWN_EGGS)) {
+                                event.accept(DemoReg.EGG);
+                            } else if (event.getTabKey() == CreativeModeTabs.COMBAT) {
+                                event.insertAfter(DemoReg.EGG, DemoReg.EGG, null);
+                            }
+                        }
+                    }
+                """.trimIndent(),
+                "com/example/demo/DemoReg.java" to """
+                    package com.example.demo;
+                    import net.minecraft.world.entity.EntityType;
+                    import net.minecraft.world.item.Item;
+                    import net.neoforged.neoforge.common.DeferredSpawnEggItem;
+                    import net.neoforged.neoforge.registries.DeferredItem;
+                    import net.neoforged.neoforge.registries.DeferredRegister;
+                    public class DemoReg {
+                        public static final DeferredRegister.Items ITEMS = DeferredRegister.createItems("demo_mod");
+                        public static final DeferredItem<DeferredSpawnEggItem> EGG = ITEMS.register("mob_egg",
+                            () -> new DeferredSpawnEggItem(null, 1, 2, new Item.Properties()));
+                    }
+                """.trimIndent(),
+                "com/example/demo/DemoSetup.java" to """
+                    package com.example.demo;
+                    import net.neoforged.neoforge.event.EventHooks;
+                    import net.neoforged.neoforge.event.entity.EntityAttributeCreationEvent;
+                    import net.neoforged.neoforge.event.entity.RegisterSpawnPlacementsEvent;
+                    public class DemoSetup {
+                        public static void attrs(EntityAttributeCreationEvent event) {
+                            event.put(null, null);
+                        }
+                        public static void spawns(RegisterSpawnPlacementsEvent event) {
+                            event.register(null, null, null, null, RegisterSpawnPlacementsEvent.Operation.AND);
+                        }
+                        public static boolean canGrief(Object lvl) {
+                            return EventHooks.canEntityGrief(lvl, null);
+                        }
+                    }
+                """.trimIndent(),
+                "com/example/demo/DemoClient.java" to """
+                    package com.example.demo;
+                    import net.neoforged.neoforge.client.event.EntityRenderersEvent;
+                    public class DemoClient {
+                        public static void renderers(EntityRenderersEvent.RegisterRenderers event) {
+                            event.registerEntityRenderer(null, null);
+                        }
+                        public static void layers(EntityRenderersEvent.RegisterLayerDefinitions event) {
+                            event.registerLayerDefinition(null, null);
+                        }
+                    }
+                """.trimIndent(),
+            )
+        )
+        val sdk = NeoForgeToFabricSdkContext(null)
+        val res = NeoForgeToFabricApiPass(sdk).apply(proj)
+        assertTrue(res.refusals.isEmpty(), "Unexpected refusals: ${res.refusals}")
+        val modSrc = proj.resolve("src/main/java/com/example/demo/EntityMod.java").readText()
+        assertTrue(modSrc.contains("DemoSetup.attrs();"), modSrc)
+        assertTrue(modSrc.contains("DemoSetup.spawns();"), modSrc)
+        assertTrue(modSrc.contains("EnvType.CLIENT"), modSrc)
+        assertTrue(modSrc.contains("DemoClient.renderers();"), modSrc)
+        assertTrue(modSrc.contains("ItemGroupEvents.modifyEntriesEvent"), modSrc)
+        assertTrue(modSrc.contains("entries.addAfter("), modSrc)
+        assertFalse(modSrc.contains("EntityRendererRegistry"), "Client import must stay inside DemoClient")
+
+        val setupSrc = proj.resolve("src/main/java/com/example/demo/DemoSetup.java").readText()
+        assertTrue(setupSrc.contains("FabricDefaultAttributeRegistry.register("), setupSrc)
+        assertTrue(setupSrc.contains("SpawnRestriction.register("), setupSrc)
+        assertTrue(setupSrc.contains("GameRules.DO_MOB_GRIEFING"), setupSrc)
+        assertFalse(setupSrc.contains("net.neoforged."), setupSrc)
+
+        val clientSrc = proj.resolve("src/main/java/com/example/demo/DemoClient.java").readText()
+        assertTrue(clientSrc.contains("EntityRendererRegistry.register("), clientSrc)
+        assertTrue(clientSrc.contains("EntityModelLayerRegistry.registerModelLayer("), clientSrc)
+        assertFalse(clientSrc.contains("net.neoforged."), clientSrc)
+
+        val regSrc = proj.resolve("src/main/java/com/example/demo/DemoReg.java").readText()
+        assertTrue(regSrc.contains("new SpawnEggItem("), regSrc)
+        assertFalse(regSrc.contains("DeferredSpawnEggItem"), regSrc)
+    }
+
+    @Test
+    fun `prefixes GameTestHolder templates and bridges neoforge add_spawns biome modifier or refuses unsupported types`() {
+        val proj = tempDir.resolve("gt-bm-mod")
+        writeNeoForgeProject(
+            proj,
+            mapOf(
+                "com/example/demo/DemoMod.java" to """
+                    package com.example.demo;
+                    import net.neoforged.fml.common.Mod;
+                    @Mod("demo_mod")
+                    public class DemoMod {}
+                """.trimIndent(),
+                "com/example/demo/MyGameTests.java" to """
+                    package com.example.demo;
+                    import net.minecraft.test.GameTest;
+                    import net.neoforged.neoforge.gametest.GameTestHolder;
+                    @GameTestHolder("demo_mod")
+                    public class MyGameTests {
+                        @GameTest(templateName = "empty")
+                        public static void check(Object h) {}
+                    }
+                """.trimIndent(),
+            )
+        )
+        val bmDir = proj.resolve("src/generated/resources/data/demo_mod/neoforge/biome_modifier")
+        Files.createDirectories(bmDir)
+        bmDir.resolve("add_mob.json").writeText(
+            """
+            {
+              "type": "neoforge:add_spawns",
+              "biomes": "#minecraft:is_overworld",
+              "spawners": { "type": "demo_mod:mob", "weight": 2, "minCount": 1, "maxCount": 4 }
+            }
+            """.trimIndent()
+        )
+        val sdk = NeoForgeToFabricSdkContext(null)
+        assertTrue(NeoForgeToFabricGradleBuildPass(sdk).apply(proj).refusals.isEmpty())
+        val bgTxt = proj.resolve("build.gradle").readText()
+        assertTrue(bgTxt.contains("runDir \"build/gametest-run\""), bgTxt)
+        assertTrue(bgTxt.contains("-Dfabric-api.gametest"), bgTxt)
+        assertTrue(NeoForgeToFabricApiPass(sdk).apply(proj).refusals.isEmpty())
+        val gtOut = proj.resolve("src/main/java/com/example/demo/MyGameTests.java").readText()
+        assertTrue(gtOut.contains("\"demo_mod:mygametests.empty\""), gtOut)
+
+        val resRes = NeoForgeToFabricResourcePass(sdk).apply(proj)
+        assertTrue(resRes.refusals.isEmpty(), "Unexpected refusals: ${resRes.refusals}")
+        val bmJava = proj.resolve("src/main/java/com/example/demo/ModPorterBiomeModifiers.java")
+        assertTrue(bmJava.isRegularFile(), "Expected ModPorterBiomeModifiers.java")
+        val bmSrc = bmJava.readText()
+        assertTrue(bmSrc.contains("BiomeModifications.addSpawn("), bmSrc)
+        assertTrue(bmSrc.contains("Identifier.of(\"demo_mod\", \"mob\")"), bmSrc)
+        assertFalse(bmDir.resolve("add_mob.json").isRegularFile())
+        val fmj = proj.resolve("src/main/resources/fabric.mod.json").readText()
+        assertTrue(fmj.contains("\"com.example.demo.ModPorterBiomeModifiers\""), fmj)
+
+        // Negative: unsupported biome modifier type must fail closed
+        val negProj = tempDir.resolve("bad-bm-mod")
+        writeNeoForgeProject(negProj, emptyMap())
+        val badBmDir = negProj.resolve("src/main/resources/data/demo_mod/neoforge/biome_modifier")
+        Files.createDirectories(badBmDir)
+        badBmDir.resolve("rm.json").writeText("""{"type":"neoforge:remove_features","biomes":"#minecraft:is_overworld"}""")
+        val negRes = NeoForgeToFabricResourcePass(sdk).apply(negProj)
+        assertTrue(negRes.refusals.any { it.ruleId == "neo2fabric.res.refuse-biome-modifier" }, "Expected biome modifier refusal: ${negRes.refusals}")
+    }
+
+    @Test
+    fun `strips hybrid BlockTagsProvider inheritance while keeping static TagKey constants and strips GatherDataEvent method`() {
+        val proj = tempDir.resolve("hybrid-dg-mod")
+        writeNeoForgeProject(
+            proj,
+            mapOf(
+                "com/example/demo/MyTags.java" to """
+                    package com.example.demo;
+                    import net.neoforged.neoforge.common.data.BlockTagsProvider;
+                    import net.neoforged.neoforge.common.data.ExistingFileHelper;
+                    public class MyTags extends BlockTagsProvider {
+                        public static final String TAG_ID = "demo_mod:custom";
+                        public MyTags(Object out, ExistingFileHelper efh) { super(out, null, "demo_mod", efh); }
+                        @Override protected void addTags(Object provider) {}
+                    }
+                """.trimIndent(),
+                "com/example/demo/MyListener.java" to """
+                    package com.example.demo;
+                    import net.neoforged.bus.api.SubscribeEvent;
+                    import net.neoforged.fml.common.EventBusSubscriber;
+                    import net.neoforged.neoforge.data.event.GatherDataEvent;
+                    import net.neoforged.neoforge.event.tick.ServerTickEvent;
+                    @EventBusSubscriber
+                    public class MyListener {
+                        @SubscribeEvent
+                        public static void datagen(GatherDataEvent event) {
+                            new MyTags(null, null);
+                        }
+                        @SubscribeEvent
+                        public static void onTick(ServerTickEvent.Post event) {
+                            String id = MyTags.TAG_ID;
+                            event.getServer().getTickCount();
+                        }
+                    }
+                """.trimIndent(),
+            )
+        )
+        val genRes = proj.resolve("src/generated/resources/data/demo_mod/tags/block")
+        Files.createDirectories(genRes)
+        genRes.resolve("custom.json").writeText("""{"values":[]}""")
+
+        val sdk = NeoForgeToFabricSdkContext(null)
+        val res = NeoForgeToFabricApiPass(sdk).apply(proj)
+        assertTrue(res.refusals.isEmpty(), "Unexpected refusals: ${res.refusals}")
+        val tagsOut = proj.resolve("src/main/java/com/example/demo/MyTags.java").readText()
+        assertTrue(tagsOut.contains("TAG_ID"), tagsOut)
+        assertFalse(tagsOut.contains("BlockTagsProvider"), tagsOut)
+        assertFalse(tagsOut.contains("net.neoforged."), tagsOut)
+        val listenerOut = proj.resolve("src/main/java/com/example/demo/MyListener.java").readText()
+        assertFalse(listenerOut.contains("GatherDataEvent"), listenerOut)
+        assertTrue(listenerOut.contains("ServerTickEvents.END_SERVER_TICK.register"), listenerOut)
+        assertFalse(listenerOut.contains("net.neoforged."), listenerOut)
+    }
+
+    @Test
+    fun `maps overrides omitting Override annotation and inherited NameExpr fields plus CreativeModeTab builder`() {
+        val table = NeoForgeToFabricSdkContext.MappingTable.fromTexts(
+            """
+            net.minecraft.world.entity.monster.Slime -> ckn:
+                int ID_SIZE -> b
+                boolean isDealsDamage() -> g
+            net.minecraft.world.item.CreativeModeTab -> cta:
+                net.minecraft.world.item.CreativeModeTab${'$'}Builder builder() -> a
+            """.trimIndent(),
+            """
+            tiny	2	0	official	intermediary
+            c	ckn	net/minecraft/class_1621
+            	f	I	b	field_7390
+            	m	()Z	g	method_7163
+            c	cta	net/minecraft/class_1761
+            """.trimIndent(),
+            """
+            tiny	2	0	intermediary	named
+            c	net/minecraft/class_1621	net/minecraft/entity/mob/SlimeEntity
+            	f	I	field_7390	SLIME_SIZE
+            	m	()Z	method_7163	canAttack
+            c	net/minecraft/class_1761	net/minecraft/item/ItemGroup
+            """.trimIndent(),
+        )
+        val proj = tempDir.resolve("implicit-override-mod")
+        writeNeoForgeProject(
+            proj,
+            mapOf(
+                "com/example/demo/MySlime.java" to """
+                    package com.example.demo;
+                    import net.minecraft.world.entity.monster.Slime;
+                    import net.minecraft.world.item.CreativeModeTab;
+                    public class MySlime extends Slime {
+                        protected boolean isDealsDamage() {
+                            int s = ID_SIZE;
+                            Object b = CreativeModeTab.builder();
+                            return s > 0 && b != null;
+                        }
+                    }
+                """.trimIndent()
+            )
+        )
+        val sdk = NeoForgeToFabricSdkContext(null, table)
+        val res = NeoForgeToFabricMappingsPass(sdk).apply(proj)
+        assertTrue(res.refusals.isEmpty(), "Unexpected refusals: ${res.refusals}")
+        val out = proj.resolve("src/main/java/com/example/demo/MySlime.java").readText()
+        assertTrue(out.contains("protected boolean canAttack()"), out)
+        assertTrue(out.contains("int s = SLIME_SIZE;"), out)
+        assertTrue(out.contains("FabricItemGroup.builder()"), out)
+    }
+
+    @Test
+    fun `maps com mojang blaze3d classes and resolves chained fluent builder calls when generics obscure symbol solver`() {
+        val table = NeoForgeToFabricSdkContext.MappingTable.fromTexts(
+            """
+            com.mojang.blaze3d.vertex.PoseStack -> fbi:
+                void scale(float,float,float) -> a
+            com.mojang.blaze3d.platform.InputConstants -> fay:
+                int KEY_G -> a
+            net.minecraft.world.entity.EntityType${'$'}Builder -> bsq${'$'}a:
+                net.minecraft.world.entity.EntityType${'$'}Builder of(java.lang.Object,java.lang.Object) -> a
+                net.minecraft.world.entity.EntityType${'$'}Builder sized(float,float) -> a
+                net.minecraft.world.entity.EntityType${'$'}Builder eyeHeight(float) -> a
+                net.minecraft.world.entity.EntityType${'$'}Builder clientTrackingRange(int) -> a
+            """.trimIndent(),
+            """
+            tiny	2	0	official	intermediary
+            c	fbi	net/minecraft/class_4587
+            	m	(FFF)V	a	method_22905
+            c	fay	net/minecraft/class_3675
+            	f	I	a	field_16237
+            c	bsq${'$'}a	net/minecraft/class_1299${'$'}class_1300
+            	m	(Ljava/lang/Object;Ljava/lang/Object;)Lbsq${'$'}a;	a	method_20814
+            	m	(FF)Lbsq${'$'}a;	a	method_17687
+            	m	(F)Lbsq${'$'}a;	a	method_55687
+            	m	(I)Lbsq${'$'}a;	a	method_27299
+            """.trimIndent(),
+            """
+            tiny	2	0	intermediary	named
+            c	net/minecraft/class_4587	net/minecraft/client/util/math/MatrixStack
+            	m	(FFF)V	method_22905	scale
+            c	net/minecraft/class_3675	net/minecraft/client/util/InputUtil
+            	f	I	field_16237	GLFW_KEY_G
+            c	net/minecraft/class_1299${'$'}class_1300	net/minecraft/entity/EntityType${'$'}Builder
+            	m	(Ljava/lang/Object;Ljava/lang/Object;)Lnet/minecraft/class_1299${'$'}class_1300;	method_20814	create
+            	m	(FF)Lnet/minecraft/class_1299${'$'}class_1300;	method_17687	dimensions
+            	m	(F)Lnet/minecraft/class_1299${'$'}class_1300;	method_55687	eyeHeight
+            	m	(I)Lnet/minecraft/class_1299${'$'}class_1300;	method_27299	maxTrackingRange
+            """.trimIndent(),
+        )
+        val proj = tempDir.resolve("blaze3d-chain-mod")
+        writeNeoForgeProject(
+            proj,
+            mapOf(
+                "com/example/demo/RenderAndEntity.java" to """
+                    package com.example.demo;
+                    import com.mojang.blaze3d.platform.InputConstants;
+                    import com.mojang.blaze3d.vertex.PoseStack;
+                    import net.minecraft.world.entity.EntityType;
+                    public class RenderAndEntity {
+                        public static final int K = InputConstants.KEY_G;
+                        public static void draw(PoseStack pose) { pose.scale(1f, 1f, 1f); }
+                        public static Object make() {
+                            return EntityType.Builder.<Object>of(null, null).sized(0.5F, 0.5F).eyeHeight(0.3F).clientTrackingRange(10);
+                        }
+                    }
+                """.trimIndent()
+            )
+        )
+        val sdk = NeoForgeToFabricSdkContext(null, table)
+        val res = NeoForgeToFabricMappingsPass(sdk).apply(proj)
+        assertTrue(res.refusals.isEmpty(), "Unexpected refusals: ${res.refusals}")
+        val out = proj.resolve("src/main/java/com/example/demo/RenderAndEntity.java").readText()
+        assertTrue(out.contains("import net.minecraft.client.util.math.MatrixStack;"), out)
+        assertTrue(out.contains("import net.minecraft.client.util.InputUtil;"), out)
+        assertTrue(out.contains("InputUtil.GLFW_KEY_G"), out)
+        assertTrue(out.contains("draw(MatrixStack pose)"), out)
+        assertTrue(out.contains(".dimensions(0.5F, 0.5F)"), out)
+        assertTrue(out.contains(".maxTrackingRange(10)"), out)
+    }
+
+    @Test
+    fun `handles instance EVENT_BUS register, ServerLifecycleHooks holder, ArgumentTypeRegistry, onSleepFinished, and templateNamespace`() {
+        val proj = tempDir.resolve("instance-bus-mod")
+        writeNeoForgeProject(
+            proj,
+            mapOf(
+                "com/example/demo/SleepMod.java" to """
+                    package com.example.demo;
+                    import net.neoforged.bus.api.IEventBus;
+                    import net.neoforged.fml.common.Mod;
+                    import net.neoforged.neoforge.common.NeoForge;
+                    @Mod("demo_mod")
+                    public class SleepMod {
+                        public SleepMod(IEventBus bus) {
+                            ArgReg.register(bus);
+                            NeoForge.EVENT_BUS.register(new TickWorker());
+                        }
+                    }
+                """.trimIndent(),
+                "com/example/demo/ArgReg.java" to """
+                    package com.example.demo;
+                    import net.minecraft.core.registries.Registries;
+                    import net.neoforged.bus.api.IEventBus;
+                    import net.neoforged.neoforge.registries.DeferredRegister;
+                    public class ArgReg {
+                        private static final DeferredRegister<Object> ARGS = DeferredRegister.create(Registries.COMMAND_ARGUMENT_TYPE, "demo_mod");
+                        static {
+                            ARGS.register("my_arg", () -> ArgumentTypes.registerByClass(String.class, null));
+                        }
+                        public static void register(IEventBus bus) { ARGS.register(bus); }
+                    }
+                """.trimIndent(),
+                "com/example/demo/TickWorker.java" to """
+                    package com.example.demo;
+                    import net.neoforged.bus.api.SubscribeEvent;
+                    import net.neoforged.neoforge.event.EventHooks;
+                    import net.neoforged.neoforge.event.tick.ServerTickEvent;
+                    import net.neoforged.neoforge.server.ServerLifecycleHooks;
+                    public class TickWorker {
+                        @SubscribeEvent
+                        public void onTick(ServerTickEvent.Post event) {
+                            Object s = ServerLifecycleHooks.getCurrentServer();
+                            long t = EventHooks.onSleepFinished(null, 24000L, 1000L);
+                        }
+                    }
+                """.trimIndent(),
+                "com/example/demo/BuiltInGt.java" to """
+                    package com.example.demo;
+                    import net.minecraft.test.GameTest;
+                    import net.neoforged.neoforge.gametest.GameTestHolder;
+                    @GameTestHolder("demo_mod")
+                    public class BuiltInGt {
+                        @GameTest(templateNamespace = "neoforge", templateName = "floor_3x3x3")
+                        public static void loads(Object h) {}
+                    }
+                """.trimIndent(),
+            )
+        )
+        val sdk = NeoForgeToFabricSdkContext(null)
+        val res = NeoForgeToFabricApiPass(sdk).apply(proj)
+        assertTrue(res.refusals.isEmpty(), "Unexpected refusals: ${res.refusals}")
+        val modOut = proj.resolve("src/main/java/com/example/demo/SleepMod.java").readText()
+        assertTrue(modOut.contains("var _mpListener"), modOut)
+        assertTrue(modOut.contains("ServerTickEvents.END_SERVER_TICK.register"), modOut)
+        val argOut = proj.resolve("src/main/java/com/example/demo/ArgReg.java").readText()
+        assertTrue(argOut.contains("ArgumentTypeRegistry.registerArgumentType("), argOut)
+        val workerOut = proj.resolve("src/main/java/com/example/demo/TickWorker.java").readText()
+        assertTrue(workerOut.contains("ModPorterServerHolder.getCurrentServer()"), workerOut)
+        assertTrue(workerOut.contains("long t = 24000L;"), workerOut)
+        assertTrue(proj.resolve("src/main/java/com/example/demo/ModPorterServerHolder.java").isRegularFile())
+        val gtOut = proj.resolve("src/main/java/com/example/demo/BuiltInGt.java").readText()
+        assertTrue(gtOut.contains("\"fabric-gametest-api-v1:empty\""), gtOut)
+        assertFalse(gtOut.contains("templateNamespace"), gtOut)
+    }
+
+    @Test
+    fun `bridges RegisterParticleProvidersEvent, dual Mod+EventBusSubscriber, and addListener ModConfigEvent Loading`() {
+        val proj = tempDir.resolve("particle-cfg-mod")
+        writeNeoForgeProject(
+            proj,
+            mapOf(
+                "com/example/demo/ClientMod.java" to """
+                    package com.example.demo;
+                    import net.neoforged.api.distmarker.Dist;
+                    import net.neoforged.bus.api.IEventBus;
+                    import net.neoforged.bus.api.SubscribeEvent;
+                    import net.neoforged.fml.common.EventBusSubscriber;
+                    import net.neoforged.fml.common.Mod;
+                    import net.neoforged.fml.event.config.ModConfigEvent;
+                    import net.neoforged.neoforge.client.event.RegisterParticleProvidersEvent;
+                    import net.neoforged.neoforge.common.ModConfigSpec;
+                    @Mod(value = "demo_mod", dist = Dist.CLIENT)
+                    @EventBusSubscriber(modid = "demo_mod", value = Dist.CLIENT)
+                    public class ClientMod {
+                        public static final ModConfigSpec SPEC = new ModConfigSpec.Builder().build();
+                        public ClientMod(IEventBus bus) {
+                            bus.addListener(this::onCfgLoad);
+                        }
+                        public void onCfgLoad(ModConfigEvent.Loading event) {}
+                        @SubscribeEvent
+                        public static void regParticles(RegisterParticleProvidersEvent event) {
+                            event.registerSpriteSet(null, null);
+                        }
+                    }
+                """.trimIndent()
+            )
+        )
+        val sdk = NeoForgeToFabricSdkContext(null)
+        val res = NeoForgeToFabricApiPass(sdk).apply(proj)
+        assertTrue(res.refusals.isEmpty(), "Unexpected refusals: ${res.refusals}")
+        val out = proj.resolve("src/main/java/com/example/demo/ClientMod.java").readText()
+        assertTrue(out.contains("ParticleFactoryRegistry.getInstance().register("), out)
+        assertTrue(out.contains("ModPorterConfigSpec.addLoadingListener(this::onCfgLoad)"), out)
+        assertFalse(out.contains("@EventBusSubscriber"), out)
+        assertFalse(out.contains("net.neoforged."), out)
+    }
+
+    @Test
+    fun `infers untyped lambda param types from Collection generics and rewrites RightClickBlock helper methods plus FMLLoadCompleteEvent`() {
+        val table = NeoForgeToFabricSdkContext.MappingTable.fromTexts(
+            """
+            net.minecraft.server.level.ServerPlayer -> aqv:
+                float getYRot() -> dE
+                void stopSleepInBed(boolean,boolean) -> a
+            """.trimIndent(),
+            """
+            tiny	2	0	official	intermediary
+            c	aqv	net/minecraft/class_3222
+            	m	()F	dE	method_36454
+            	m	(ZZ)V	a	method_7358
+            """.trimIndent(),
+            """
+            tiny	2	0	intermediary	named
+            c	net/minecraft/class_3222	net/minecraft/server/network/ServerPlayerEntity
+            	m	()F	method_36454	getYaw
+            	m	(ZZ)V	method_7358	wakeUp
+            """.trimIndent(),
+        )
+        val proj = tempDir.resolve("lambda-and-helper-mod")
+        writeNeoForgeProject(
+            proj,
+            mapOf(
+                "com/example/demo/LambdaMod.java" to """
+                    package com.example.demo;
+                    import java.util.TreeSet;
+                    import net.minecraft.server.level.ServerPlayer;
+                    import net.minecraft.world.InteractionResult;
+                    import net.neoforged.bus.api.IEventBus;
+                    import net.neoforged.bus.api.SubscribeEvent;
+                    import net.neoforged.fml.common.Mod;
+                    import net.neoforged.fml.event.lifecycle.FMLLoadCompleteEvent;
+                    import net.neoforged.neoforge.common.NeoForge;
+                    import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent.RightClickBlock;
+                    @Mod("demo_mod")
+                    public class LambdaMod {
+                        public LambdaMod(IEventBus bus) {
+                            bus.addListener(this::onComplete);
+                            NeoForge.EVENT_BUS.register(this);
+                        }
+                        public void onComplete(FMLLoadCompleteEvent event) {
+                            event.enqueueWork(() -> {});
+                        }
+                        public static void wakeAll(TreeSet<ServerPlayer> players) {
+                            players.forEach(p -> {
+                                float y = p.getYRot();
+                                p.stopSleepInBed(false, false);
+                            });
+                        }
+                        @SubscribeEvent
+                        public void onUse(RightClickBlock event) {
+                            if (event.getLevel().isClientSide())
+                                doLight(event, true);
+                            else
+                                doLight(event, false);
+                        }
+                        public static void doLight(RightClickBlock event, boolean flag) {
+                            if (flag) {
+                                event.setCancellationResult(InteractionResult.SUCCESS);
+                                event.setCanceled(true);
+                            }
+                        }
+                    }
+                """.trimIndent()
+            )
+        )
+        val sdk = NeoForgeToFabricSdkContext(null, table)
+        assertTrue(NeoForgeToFabricMappingsPass(sdk).apply(proj).refusals.isEmpty())
+        val apiRes = NeoForgeToFabricApiPass(sdk).apply(proj)
+        assertTrue(apiRes.refusals.isEmpty(), "Unexpected refusals: ${apiRes.refusals}")
+        val out = proj.resolve("src/main/java/com/example/demo/LambdaMod.java").readText()
+        assertTrue(out.contains("p.getYaw()"), out)
+        assertTrue(out.contains("p.wakeUp(false, false)"), out)
+        assertTrue(out.contains("onComplete();"), out)
+        assertTrue(out.contains("ActionResult doLight(PlayerEntity _mpPlayer"), out)
+        assertTrue(out.contains("doLight(_mpPlayer, _mpWorld, _mpHand, _mpHitResult, true)"), out)
+        assertTrue(out.contains("doLight(_mpPlayer, _mpWorld, _mpHand, _mpHitResult, false)"), out)
+        assertTrue(out.contains("UseBlockCallback.EVENT.register"), out)
+        assertFalse(out.contains("net.neoforged."), out)
+    }
+
+    @Test
+    fun `bridges standalone NeoForge EVENT_BUS addListener LootTableLoadEvent to LootTableEvents MODIFY, strips dead MDK imports, and refuses unsupported members`() {
+        val proj = tempDir.resolve("loot-table-mod")
+        writeNeoForgeProject(
+            proj,
+            mapOf(
+                "com/example/demo/DemoLoot.java" to """
+                    package com.example.demo;
+                    import net.minecraft.resources.ResourceLocation;
+                    import net.minecraft.world.level.storage.loot.LootPool;
+                    import net.neoforged.bus.api.SubscribeEvent;
+                    import net.neoforged.fml.common.EventBusSubscriber;
+                    import net.neoforged.neoforge.common.NeoForge;
+                    import net.neoforged.neoforge.event.LootTableLoadEvent;
+                    public final class DemoLoot {
+                        public static void register() {
+                            NeoForge.EVENT_BUS.addListener(DemoLoot::onLootLoad);
+                        }
+                        private static void onLootLoad(final LootTableLoadEvent event) {
+                            ResourceLocation id = event.getName();
+                            if (id != null) {
+                                event.getTable().addPool(LootPool.lootPool().build());
+                            }
+                        }
+                    }
+                """.trimIndent(),
+                "com/example/demo/BadLoot.java" to """
+                    package com.example.demo;
+                    import net.neoforged.neoforge.common.NeoForge;
+                    import net.neoforged.neoforge.event.LootTableLoadEvent;
+                    public final class BadLoot {
+                        public static void register() {
+                            NeoForge.EVENT_BUS.addListener(BadLoot::onBadLoot);
+                        }
+                        private static void onBadLoot(final LootTableLoadEvent event) {
+                            event.setTable(null);
+                        }
+                    }
+                """.trimIndent(),
+            )
+        )
+        val sdk = NeoForgeToFabricSdkContext(null)
+        val apiRes = NeoForgeToFabricApiPass(sdk).apply(proj)
+        assertTrue(apiRes.refusals.any { it.ruleId == "neo2fabric.api.refuse-unmapped-event" && it.reason.contains("LootTableLoadEvent") }, "Expected refusal for setTable: ${apiRes.refusals}")
+        val okOut = proj.resolve("src/main/java/com/example/demo/DemoLoot.java").readText()
+        assertTrue(okOut.contains("LootTableEvents.MODIFY.register((key, tableBuilder, source, registries) -> onLootLoad(key, tableBuilder, source, registries));"), okOut)
+        assertTrue(okOut.contains("_mpKey.getValue()"), okOut)
+        assertTrue(okOut.contains("_mpTableBuilder.pool("), okOut)
+        assertFalse(okOut.contains("net.neoforged."), okOut)
+    }
+
+    @Test
+    fun `rewrites new SimpleParticleType to FabricParticleTypes simple and converts DeferredBlock helper methods across classes`() {
+        val table = NeoForgeToFabricSdkContext.MappingTable.fromTexts(
+            """
+            net.minecraft.core.particles.SimpleParticleType -> lp:
+            """.trimIndent(),
+            """
+            tiny	2	0	official	intermediary
+            c	lp	net/minecraft/class_2400
+            """.trimIndent(),
+            """
+            tiny	2	0	intermediary	named
+            c	net/minecraft/class_2400	net/minecraft/particle/SimpleParticleType
+            """.trimIndent(),
+        )
+        val proj = tempDir.resolve("particle-and-block-helper-mod")
+        writeNeoForgeProject(
+            proj,
+            mapOf(
+                "com/example/demo/ModItems.java" to """
+                    package com.example.demo;
+                    import net.neoforged.neoforge.registries.DeferredRegister;
+                    public class ModItems {
+                        public static final DeferredRegister.Items ITEMS = DeferredRegister.createItems("demo_mod");
+                    }
+                """.trimIndent(),
+                "com/example/demo/ModBlocks.java" to """
+                    package com.example.demo;
+                    import java.util.function.Supplier;
+                    import net.minecraft.world.item.BlockItem;
+                    import net.minecraft.world.item.Item;
+                    import net.minecraft.world.level.block.Block;
+                    import net.neoforged.bus.api.IEventBus;
+                    import net.neoforged.neoforge.registries.DeferredBlock;
+                    import net.neoforged.neoforge.registries.DeferredRegister;
+                    public class ModBlocks {
+                        public static final DeferredRegister.Blocks BLOCKS = DeferredRegister.createBlocks("demo_mod");
+                        private static <T extends Block> DeferredBlock<T> registerBlock(String name, Supplier<T> block) {
+                            DeferredBlock<T> toReturn = BLOCKS.register(name, block);
+                            registerBlockItem(name, toReturn);
+                            return toReturn;
+                        }
+                        private static <T extends Block> void registerBlockItem(String name, DeferredBlock<T> block) {
+                            ModItems.ITEMS.register(name, () -> new BlockItem(block.get(), new Item.Properties()));
+                        }
+                        public static void register(IEventBus bus) { BLOCKS.register(bus); }
+                    }
+                """.trimIndent(),
+                "com/example/demo/ModParticles.java" to """
+                    package com.example.demo;
+                    import net.minecraft.core.particles.SimpleParticleType;
+                    public class ModParticles {
+                        public static final SimpleParticleType BEAM = new SimpleParticleType(true);
+                    }
+                """.trimIndent(),
+            )
+        )
+        val sdk = NeoForgeToFabricSdkContext(null, table)
+        assertTrue(NeoForgeToFabricMappingsPass(sdk).apply(proj).refusals.isEmpty())
+        val apiRes = NeoForgeToFabricApiPass(sdk).apply(proj)
+        assertTrue(apiRes.refusals.isEmpty(), "Unexpected refusals: ${apiRes.refusals}")
+        val blocksOut = proj.resolve("src/main/java/com/example/demo/ModBlocks.java").readText()
+        assertTrue(blocksOut.contains("private static <T extends Block> T registerBlock"), blocksOut)
+        assertTrue(blocksOut.contains("Registry.register(Registries.BLOCK, Identifier.of(\"demo_mod\", name), (block).get())"), blocksOut)
+        assertTrue(blocksOut.contains("Registry.register(Registries.ITEM, Identifier.of(\"demo_mod\", name), new BlockItem(block, new Item.Properties()))"), blocksOut)
+        assertFalse(blocksOut.contains("DeferredBlock"), blocksOut)
+        assertFalse(blocksOut.contains("net.neoforged."), blocksOut)
+        val particlesOut = proj.resolve("src/main/java/com/example/demo/ModParticles.java").readText()
+        assertTrue(particlesOut.contains("import net.fabricmc.fabric.api.particle.v1.FabricParticleTypes;"), particlesOut)
+        assertTrue(particlesOut.contains("FabricParticleTypes.simple(true)"), particlesOut)
+    }
+
+    @Test
+    fun `maps fields on InstanceOf TypePatternExpr variables and retargets itemMatches on unwrapped DeferredItem to isOf`() {
+        val table = NeoForgeToFabricSdkContext.MappingTable.fromTexts(
+            """
+            net.minecraft.world.entity.LivingEntity -> btn:
+                boolean hasImpulse -> av
+            """.trimIndent(),
+            """
+            tiny	2	0	official	intermediary
+            c	btn	net/minecraft/class_1309
+            	f	Z	av	field_6007
+            """.trimIndent(),
+            """
+            tiny	2	0	intermediary	named
+            c	net/minecraft/class_1309	net/minecraft/entity/LivingEntity
+            	f	Z	field_6007	velocityDirty
+            """.trimIndent(),
+        )
+        val proj = tempDir.resolve("pattern-field-and-itemmatches")
+        writeNeoForgeProject(
+            proj,
+            mapOf(
+                "com/example/demo/ModItems.java" to """
+                    package com.example.demo;
+                    import net.minecraft.world.item.Item;
+                    import net.neoforged.neoforge.registries.DeferredItem;
+                    import net.neoforged.neoforge.registries.DeferredRegister;
+                    public class ModItems {
+                        public static final DeferredRegister.Items ITEMS = DeferredRegister.createItems("demo_mod");
+                        public static final DeferredItem<Item> RUNE = ITEMS.registerSimpleItem("rune");
+                    }
+                """.trimIndent(),
+                "com/example/demo/WandHelper.java" to """
+                    package com.example.demo;
+                    import net.minecraft.world.entity.LivingEntity;
+                    public class WandHelper {
+                        public static boolean check(Object e, net.minecraft.item.ItemStack s) {
+                            if (e instanceof LivingEntity living) {
+                                living.hasImpulse = true;
+                            }
+                            return s.itemMatches(ModItems.RUNE);
+                        }
+                    }
+                """.trimIndent(),
+            )
+        )
+        val sdk = NeoForgeToFabricSdkContext(null, table)
+        assertTrue(NeoForgeToFabricMappingsPass(sdk).apply(proj).refusals.isEmpty())
+        val apiRes = NeoForgeToFabricApiPass(sdk).apply(proj)
+        assertTrue(apiRes.refusals.isEmpty(), "Unexpected refusals: ${apiRes.refusals}")
+        val out = proj.resolve("src/main/java/com/example/demo/WandHelper.java").readText()
+        assertTrue(out.contains("living.velocityDirty = true;"), out)
+        assertTrue(out.contains("return s.isOf(ModItems.RUNE);"), out)
+    }
 }

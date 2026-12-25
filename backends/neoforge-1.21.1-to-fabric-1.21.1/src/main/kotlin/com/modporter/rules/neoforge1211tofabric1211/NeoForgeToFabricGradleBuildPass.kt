@@ -98,7 +98,16 @@ internal class NeoForgeToFabricGradleBuildPass(
         val usesJavaxAnnotations = info.allJavaFiles.any { jf ->
             runCatching { jf.readText().contains("javax.annotation.") }.getOrDefault(false)
         }
-        val jsr305Line = if (usesJavaxAnnotations) "\n    compileOnly \"com.google.code.findbugs:jsr305:3.0.2\"" else ""
+        val usesLombok = info.allJavaFiles.any { jf ->
+            runCatching { jf.readText().contains("import lombok.") }.getOrDefault(false)
+        }
+        val extraCompileDeps = buildString {
+            if (usesJavaxAnnotations) append("\n    compileOnly \"com.google.code.findbugs:jsr305:3.0.2\"")
+            if (usesLombok) {
+                append("\n    compileOnly \"org.projectlombok:lombok:1.18.42\"")
+                append("\n    annotationProcessor \"org.projectlombok:lombok:1.18.42\"")
+            }
+        }
         val modGroup = info.properties["mod_group_id"]
             ?: info.properties["maven_group"]
             ?: info.properties["group"]
@@ -212,8 +221,11 @@ rootProject.name = '$archivesName'
         // 4. build.gradle
         val hasMixins = info.mixinConfigs.isNotEmpty()
         val hasAw = info.accessTransformers.isNotEmpty()
+        val hasGameTests = info.allJavaFiles.any { jf ->
+            runCatching { jf.readText().contains("@GameTestHolder") }.getOrDefault(false)
+        }
         val loomBlock = buildString {
-            if (hasAw || hasMixins) {
+            if (hasAw || hasMixins || hasGameTests) {
                 appendLine()
                 appendLine("loom {")
                 if (hasAw) {
@@ -225,11 +237,23 @@ rootProject.name = '$archivesName'
                     appendLine("        defaultRefmapName.set(\"$modId-refmap.json\")")
                     appendLine("    }")
                 }
+                if (hasGameTests) {
+                    appendLine("    runs {")
+                    appendLine("        gametest {")
+                    appendLine("            server()")
+                    appendLine("            name \"Game Test\"")
+                    appendLine("            vmArg \"-Dfabric-api.gametest\"")
+                    appendLine("            vmArg \"-Dfabric-api.gametest.report-file=\${project.layout.buildDirectory.file('gametest-report.xml').get().asFile.absolutePath}\"")
+                    appendLine("            runDir \"build/gametest-run\"")
+                    appendLine("        }")
+                    appendLine("    }")
+                }
                 appendLine("}")
             }
         }
         val extraGenRes = if (root.resolve("src/generated/resources").toFile().isDirectory) {
-            "\nsourceSets.main.resources.srcDirs += 'src/generated/resources'\n"
+            "\nsourceSets.main.resources.srcDirs += 'src/generated/resources'\n" +
+                "processResources {\n    exclude '.cache/**'\n    duplicatesStrategy = DuplicatesStrategy.EXCLUDE\n}\n"
         } else ""
 
         val newBuild = """plugins {
@@ -262,7 +286,7 @@ dependencies {
     minecraft "com.mojang:minecraft:${'$'}{project.minecraft_version}"
     mappings "net.fabricmc:yarn:${'$'}{project.yarn_mappings}:v2"
     modImplementation "net.fabricmc:fabric-loader:${'$'}{project.loader_version}"
-    modImplementation "net.fabricmc.fabric-api:fabric-api:${'$'}{project.fabric_version}"$jsr305Line
+    modImplementation "net.fabricmc.fabric-api:fabric-api:${'$'}{project.fabric_version}"$extraCompileDeps
 }
 
 tasks.withType(JavaCompile).configureEach {

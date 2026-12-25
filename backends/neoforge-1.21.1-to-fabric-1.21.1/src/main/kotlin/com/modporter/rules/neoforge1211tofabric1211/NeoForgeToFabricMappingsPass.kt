@@ -20,6 +20,7 @@ import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.NormalAnnotationExpr
+import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.expr.ThisExpr
@@ -62,6 +63,7 @@ internal class NeoForgeToFabricMappingsPass(
         "neo2fabric.map.mixin-target",
         "neo2fabric.map.vanilla-patch-helper",
         "neo2fabric.map.refuse-missing-mixin-target",
+        "neo2fabric.map.refuse-neoforge-extension",
         "neo2fabric.map.ambiguous",
     )
 
@@ -142,9 +144,19 @@ internal class NeoForgeToFabricMappingsPass(
 
     private data class PlannedVanillaPatchRewrite(
         val call: MethodCallExpr,
-        val kind: String, // "tag-create" or "is-flammable"
+        val kind: String, // "tag-create", "is-flammable", "block-sound-type", or "creative-tab-builder"
         val registryKeyName: String = "",
     )
+
+    private data class PlannedInheritedFieldRename(
+        val node: NameExpr,
+        val owner: String,
+        val oldName: String,
+        val newName: String,
+    )
+
+    private fun isMojangNs(fqn: String): Boolean =
+        NeoForgeToFabricSdkContext.MappingTable.isMojangNamespace(fqn)
 
     private val tagCreateHelperMap = mapOf(
         "net.minecraft.tags.BlockTags" to "BLOCK",
@@ -210,7 +222,7 @@ internal class NeoForgeToFabricMappingsPass(
                 val fqn = imp.nameAsString
                 when {
                     !imp.isStatic && !imp.isAsterisk -> explicitImports[fqn.substringAfterLast('.')] = fqn
-                    !imp.isStatic && imp.isAsterisk && fqn.startsWith("net.minecraft.") -> wildcardMojangPackages.add(fqn)
+                    !imp.isStatic && imp.isAsterisk && isMojangNs(fqn) -> wildcardMojangPackages.add(fqn)
                     imp.isStatic && !imp.isAsterisk -> {
                         val owner = fqn.substringBeforeLast('.')
                         val member = fqn.substringAfterLast('.')
@@ -267,11 +279,11 @@ internal class NeoForgeToFabricMappingsPass(
                     is NameExpr -> {
                         if (isShadowedByValue(expr.nameAsString, expr)) return null
                         val candidate = resolveDeclaredTypeSimple(expr.nameAsString) ?: return null
-                        if (candidate.startsWith("net.minecraft.") || table.mapClass(candidate) != null) candidate else null
+                        if (isMojangNs(candidate) || table.mapClass(candidate) != null) candidate else null
                     }
                     is FieldAccessExpr -> {
                         val raw = expr.toString()
-                        if (raw.startsWith("net.minecraft.") && table.mapClass(raw) != null) return raw
+                        if (isMojangNs(raw) && table.mapClass(raw) != null) return raw
                         val outer = resolveStaticTypeChain(expr.scope) ?: return null
                         val nested = "$outer.${expr.nameAsString}"
                         if (table.mapClass(nested) != null) nested else null
@@ -283,12 +295,12 @@ internal class NeoForgeToFabricMappingsPass(
             fun resolveTypeFqn(type: ClassOrInterfaceType): String? {
                 val full = type.nameWithScope
                 if (full.contains('.')) {
-                    if (full.startsWith("net.minecraft.")) return full
+                    if (isMojangNs(full)) return full
                     if (table.mapClass(full) != null) return full
                     val head = full.substringBefore('.')
                     val tail = full.substringAfter('.')
                     val headMoj = resolveDeclaredTypeSimple(head)
-                    if (headMoj != null && headMoj.startsWith("net.minecraft.")) {
+                    if (headMoj != null && isMojangNs(headMoj)) {
                         return "$headMoj.$tail"
                     }
                     return runCatching { type.resolve().describe() }.getOrNull()?.substringBefore('<')
@@ -303,7 +315,7 @@ internal class NeoForgeToFabricMappingsPass(
                     is RecordDeclaration -> td.implementedTypes.toList()
                     else -> emptyList()
                 }
-                return parentTypes.mapNotNull { resolveTypeFqn(it) }.filter { it.startsWith("net.minecraft.") }
+                return parentTypes.mapNotNull { resolveTypeFqn(it) }.filter { isMojangNs(it) }
             }
 
             fun enclosingMojangSupertypes(node: Node): List<String> {
@@ -321,21 +333,143 @@ internal class NeoForgeToFabricMappingsPass(
                 return emptyList()
             }
 
+            fun findDeclaredTypeOfVar(varName: String, anchor: Node): ClassOrInterfaceType? {
+                var cur: Node? = anchor.parentNode.orElse(null)
+                while (true) {
+                    val n = cur ?: break
+                    when (n) {
+                        is CallableDeclaration<*> -> {
+                            n.parameters.firstOrNull { it.nameAsString == varName }?.type
+                                ?.let { if (it.isClassOrInterfaceType) return it.asClassOrInterfaceType() }
+                        }
+                        is ForEachStmt -> {
+                            n.variable.variables.firstOrNull { it.nameAsString == varName }?.type
+                                ?.let { if (it.isClassOrInterfaceType) return it.asClassOrInterfaceType() }
+                        }
+                        is com.github.javaparser.ast.stmt.IfStmt -> {
+                            if (n.thenStmt === anchor || n.thenStmt.findAll(Node::class.java).any { it === anchor }) {
+                                for (ioe in n.condition.findAll(com.github.javaparser.ast.expr.InstanceOfExpr::class.java)) {
+                                    val pat = ioe.pattern.orElse(null) as? com.github.javaparser.ast.expr.TypePatternExpr ?: continue
+                                    if (pat.nameAsString == varName && pat.type.isClassOrInterfaceType) {
+                                        return pat.type.asClassOrInterfaceType()
+                                    }
+                                }
+                            }
+                        }
+                        is com.github.javaparser.ast.expr.BinaryExpr -> {
+                            if (n.operator == com.github.javaparser.ast.expr.BinaryExpr.Operator.AND &&
+                                (n.right === anchor || n.right.findAll(Node::class.java).any { it === anchor })
+                            ) {
+                                for (ioe in n.left.findAll(com.github.javaparser.ast.expr.InstanceOfExpr::class.java)) {
+                                    val pat = ioe.pattern.orElse(null) as? com.github.javaparser.ast.expr.TypePatternExpr ?: continue
+                                    if (pat.nameAsString == varName && pat.type.isClassOrInterfaceType) {
+                                        return pat.type.asClassOrInterfaceType()
+                                    }
+                                }
+                            }
+                        }
+                        is com.github.javaparser.ast.stmt.BlockStmt -> {
+                            for (stmt in n.statements) {
+                                if (stmt === anchor || stmt.findAll(Node::class.java).any { it === anchor }) break
+                                if (stmt.isExpressionStmt) {
+                                    val vde = stmt.asExpressionStmt().expression as? VariableDeclarationExpr ?: continue
+                                    val vd = vde.variables.firstOrNull { it.nameAsString == varName } ?: continue
+                                    if (vd.type.isClassOrInterfaceType) return vd.type.asClassOrInterfaceType()
+                                }
+                            }
+                        }
+                        is TypeDeclaration<*> -> {
+                            for (m in n.members) {
+                                if (m is FieldDeclaration) {
+                                    val vd = m.variables.firstOrNull { it.nameAsString == varName } ?: continue
+                                    if (vd.type.isClassOrInterfaceType) return vd.type.asClassOrInterfaceType()
+                                }
+                            }
+                        }
+                    }
+                    cur = n.parentNode.orElse(null)
+                }
+                return null
+            }
+
+            fun resolveUntypedLambdaParamMojangType(ne: NameExpr): String? {
+                val pName = ne.nameAsString
+                var cur: Node? = ne.parentNode.orElse(null)
+                var enclosingLambda: LambdaExpr? = null
+                while (true) {
+                    val n = cur ?: break
+                    if (n is LambdaExpr && n.parameters.any { it.nameAsString == pName && it.type.isUnknownType }) {
+                        enclosingLambda = n
+                        break
+                    }
+                    cur = n.parentNode.orElse(null)
+                }
+                val lambda = enclosingLambda ?: return null
+                val parentCall = lambda.parentNode.orElse(null) as? MethodCallExpr ?: return null
+                // Walk back through stream/filter/distinct/sorted wrappers to the underlying collection/Optional
+                var srcExpr: Expression? = parentCall.scope.orElse(null)
+                while (srcExpr is MethodCallExpr && srcExpr.nameAsString in setOf("stream", "parallelStream", "filter", "distinct", "sorted", "limit", "skip", "peek")) {
+                    srcExpr = srcExpr.scope.orElse(null)
+                }
+                val colExpr = srcExpr ?: return null
+                val colType: ClassOrInterfaceType? = when (colExpr) {
+                    is NameExpr -> findDeclaredTypeOfVar(colExpr.nameAsString, colExpr)
+                    is FieldAccessExpr -> if (colExpr.scope is ThisExpr) findDeclaredTypeOfVar(colExpr.nameAsString, colExpr) else null
+                    else -> null
+                }
+                if (colType != null) {
+                    val typeArgs = colType.typeArguments.orElse(null)
+                    if (typeArgs != null && typeArgs.size == 1) {
+                        val argType = typeArgs[0]
+                        val cit = when {
+                            argType.isClassOrInterfaceType -> argType.asClassOrInterfaceType()
+                            argType.isWildcardType -> argType.asWildcardType().extendedType.orElse(null)?.let { it as? ClassOrInterfaceType }
+                            else -> null
+                        }
+                        val fqn = cit?.let { resolveTypeFqn(it) }
+                        if (fqn != null && isMojangNs(fqn)) return fqn
+                    }
+                }
+                return null
+            }
+
             fun resolveMojangOwners(expr: Expression?): List<String> {
                 if (expr == null) return emptyList()
                 resolveStaticTypeChain(expr)?.let { chain ->
-                    if (chain.startsWith("net.minecraft.")) return listOf(chain)
+                    if (isMojangNs(chain)) return listOf(chain)
                 }
                 val resolved = runCatching { expr.calculateResolvedType() }.getOrNull()
                 if (resolved != null && resolved.isReferenceType) {
                     val ref = resolved.asReferenceType()
                     val qname = ref.qualifiedName
-                    if (qname.startsWith("net.minecraft.")) return listOf(qname)
+                    if (isMojangNs(qname)) return listOf(qname)
                     // Mod subclass extending/implementing Mojang class (e.g. GlowCrystal extends BaseEntityBlock)
                     val mcAncestors = runCatching {
-                        ref.allAncestors.map { it.qualifiedName }.filter { it.startsWith("net.minecraft.") }.distinct()
+                        ref.allAncestors.map { it.qualifiedName }.filter { isMojangNs(it) }.distinct()
                     }.getOrDefault(emptyList())
                     if (mcAncestors.isNotEmpty()) return mcAncestors
+                }
+                if (expr is NameExpr) {
+                    resolveUntypedLambdaParamMojangType(expr)?.let { return listOf(it) }
+                    findDeclaredTypeOfVar(expr.nameAsString, expr)
+                        ?.let { resolveTypeFqn(it) }
+                        ?.takeIf { isMojangNs(it) }
+                        ?.let { return listOf(it) }
+                }
+                if (expr is MethodCallExpr) {
+                    // Return-type chaining fallback for fluent builders when generic type inference fails
+                    val scOwners = resolveMojangOwners(expr.scope.orElse(null))
+                    val scOwner = scOwners.firstOrNull()
+                    if (scOwner != null && isMojangNs(scOwner)) {
+                        val supers = (scOwners.drop(1) + scOwners.flatMap { supertypes(it) }).distinct()
+                        val mapped = table.resolveUniqueMethod(scOwner, expr.nameAsString, expr.arguments.size, supers)
+                        val retType = mapped?.let { NeoForgeToFabricSdkContext.MappingTable.descriptorReturnType(it.mojangDesc) }
+                        if (retType != null && isMojangNs(retType)) return listOf(retType)
+                    }
+                }
+                if (expr is ObjectCreationExpr) {
+                    val fqn = resolveTypeFqn(expr.type)
+                    if (fqn != null && isMojangNs(fqn)) return listOf(fqn)
                 }
                 if (expr is ThisExpr || expr is SuperExpr) {
                     return enclosingMojangSupertypes(expr)
@@ -371,6 +505,50 @@ internal class NeoForgeToFabricMappingsPass(
                         continue
                     }
                 }
+                // Detect NeoForge IBlockExtension.getSoundType(BlockState, LevelReader, BlockPos, Entity)
+                if (oldName == "getSoundType" && call.arguments.size == 4 && scopeExpr != null) {
+                    val owners = resolveMojangOwners(scopeExpr)
+                    val allBlockOwners = owners + owners.flatMap { supertypes(it) }
+                    if ("net.minecraft.world.level.block.Block" in allBlockOwners ||
+                        "net.minecraft.world.level.block.state.BlockBehaviour" in allBlockOwners
+                    ) {
+                        plannedVanillaPatches.add(PlannedVanillaPatchRewrite(call, "block-sound-type"))
+                        continue
+                    }
+                }
+                // Detect NeoForge CreativeModeTab.builder() -> FabricItemGroup.builder()
+                if (oldName == "builder" && call.arguments.isEmpty() && scopeExpr != null) {
+                    val staticOwner = resolveStaticTypeChain(scopeExpr)
+                    if (staticOwner == "net.minecraft.world.item.CreativeModeTab") {
+                        plannedVanillaPatches.add(PlannedVanillaPatchRewrite(call, "creative-tab-builder"))
+                        continue
+                    }
+                }
+                // Detect EntityType.Builder.build(String id) -> build() (0-arg FabricEntityType.Builder.build)
+                // Avoids spurious vanilla DFU `[main/ERROR]: No data fixer registered for <id>` on Fabric
+                if (oldName == "build" && call.arguments.size == 1 && scopeExpr != null) {
+                    val scOwner = resolveExprOwner(scopeExpr)
+                    if (scOwner == "net.minecraft.world.entity.EntityType.Builder" || scOwner == "net.minecraft.world.entity.EntityType\$Builder") {
+                        plannedVanillaPatches.add(PlannedVanillaPatchRewrite(call, "entity-builder-build"))
+                        continue
+                    }
+                }
+                // Refuse NeoForge-exclusive IItemStackExtension.onItemUseFirst(UseOnContext)
+                if (oldName == "onItemUseFirst" && call.arguments.size == 1 && scopeExpr != null) {
+                    val scOwner = resolveExprOwner(scopeExpr)
+                    if (scOwner == "net.minecraft.world.item.ItemStack") {
+                        val line = call.begin.map { it.line }.orElse(1)
+                        refusals.add(
+                            RuleRefusal(
+                                "neo2fabric.map.refuse-neoforge-extension",
+                                javaFile,
+                                line,
+                                "[UNSUPPORTED_LOADER_API] NeoForge IItemStackExtension.onItemUseFirst(UseOnContext) has no lossless equivalent on Fabric ItemStack."
+                            )
+                        )
+                        continue
+                    }
+                }
 
                 val resolvedDecl = runCatching { call.resolve() }.getOrNull()
                 val paramTypeFqns = resolvedDecl?.let { rd ->
@@ -381,14 +559,14 @@ internal class NeoForgeToFabricMappingsPass(
                 val ownerList = resolveMojangOwners(scopeExpr).ifEmpty {
                     val declOwner = resolvedDecl?.declaringType()?.qualifiedName
                     when {
-                        declOwner != null && declOwner.startsWith("net.minecraft.") -> listOf(declOwner)
-                        call.scope.isEmpty && staticImports[oldName]?.first?.startsWith("net.minecraft.") == true -> listOf(staticImports[oldName]!!.first)
+                        declOwner != null && isMojangNs(declOwner) -> listOf(declOwner)
+                        call.scope.isEmpty && staticImports[oldName]?.first?.let(::isMojangNs) == true -> listOf(staticImports[oldName]!!.first)
                         call.scope.isEmpty -> enclosingMojangSupertypes(call)
                         else -> emptyList()
                     }
                 }
                 val owner = ownerList.firstOrNull() ?: continue
-                if (!owner.startsWith("net.minecraft.")) continue
+                if (!isMojangNs(owner)) continue
                 val supers = (ownerList.drop(1) + ownerList.flatMap { supertypes(it) }).distinct()
                 val mapped = table.resolveUniqueMethod(owner, oldName, call.arguments.size, supers, paramTypeFqns)
                     ?: continue
@@ -403,8 +581,9 @@ internal class NeoForgeToFabricMappingsPass(
                 val oldName = fa.nameAsString
                 val owner = resolveExprOwner(fa.scope)
                     ?: (if (fa.scope is ThisExpr) enclosingMojangSupertypes(fa).firstOrNull() else null)
+                    ?: runCatching { fa.resolve().asField().declaringType().qualifiedName }.getOrNull()
                     ?: continue
-                if (!owner.startsWith("net.minecraft.")) continue
+                if (!isMojangNs(owner)) continue
                 val supers = if (fa.scope is ThisExpr) enclosingMojangSupertypes(fa) else supertypes(owner)
                 val mapped = table.resolveUniqueField(owner, oldName, supers) ?: continue
                 if (mapped.yarnName != oldName) {
@@ -416,10 +595,24 @@ internal class NeoForgeToFabricMappingsPass(
             for (mref in cu.findAll(MethodReferenceExpr::class.java)) {
                 val oldName = mref.identifier
                 val owner = resolveExprOwner(mref.scope) ?: continue
-                if (!owner.startsWith("net.minecraft.")) continue
+                if (!isMojangNs(owner)) continue
                 val mapped = table.resolveUniqueMethod(owner, oldName, null, supertypes(owner)) ?: continue
                 if (mapped.yarnName != oldName) {
                     plannedMethodRefs.add(PlannedMethodRefRename(mref, owner, oldName, mapped.yarnName))
+                }
+            }
+
+            val plannedInheritedFields = mutableListOf<PlannedInheritedFieldRename>()
+            for (ne in cu.findAll(NameExpr::class.java)) {
+                val oldName = ne.nameAsString
+                if (oldName in localTopLevelNames || oldName in staticImports) continue
+                if (isShadowedByValue(oldName, ne)) continue
+                if (resolveDeclaredTypeSimple(oldName) != null) continue
+                val supers = enclosingMojangSupertypes(ne)
+                if (supers.isEmpty()) continue
+                val mapped = table.resolveUniqueField(supers.first(), oldName, supers.drop(1)) ?: continue
+                if (mapped.yarnName != oldName) {
+                    plannedInheritedFields.add(PlannedInheritedFieldRename(ne, supers.first(), oldName, mapped.yarnName))
                 }
             }
 
@@ -429,7 +622,8 @@ internal class NeoForgeToFabricMappingsPass(
                 if (parentFqns.isEmpty()) continue
                 val allSupers = parentFqns.flatMap { listOf(it) + supertypes(it) }.distinct()
                 for (method in td.methods) {
-                    if (method.annotations.none { it.nameAsString == "Override" }) continue
+                    val hasOverrideAnn = method.annotations.any { it.nameAsString == "Override" }
+                    if (!hasOverrideAnn && (method.isPrivate || method.isStatic)) continue
                     val oldName = method.nameAsString
                     val paramTypeFqns = method.parameters.mapNotNull { p ->
                         val t = p.type
@@ -437,7 +631,13 @@ internal class NeoForgeToFabricMappingsPass(
                         else t.asString()
                     }.takeIf { it.size == method.parameters.size }
                     val mapped = allSupers.firstNotNullOfOrNull { sup ->
-                        table.resolveUniqueMethod(sup, oldName, method.parameters.size, emptyList(), paramTypeFqns)
+                        val cand = table.resolveUniqueMethod(sup, oldName, method.parameters.size, emptyList(), paramTypeFqns)
+                        if (cand != null && !hasOverrideAnn) {
+                            // For overrides omitting @Override, require exact parameter type match to avoid renaming unrelated overloads
+                            if (paramTypeFqns == null) null
+                            else if (NeoForgeToFabricSdkContext.MappingTable.descriptorParamTypes(cand.mojangDesc) == paramTypeFqns) cand
+                            else null
+                        } else cand
                     } ?: continue
                     if (mapped.yarnName != oldName) {
                         plannedOverrides.add(PlannedOverrideRename(method, oldName, mapped.yarnName))
@@ -449,7 +649,7 @@ internal class NeoForgeToFabricMappingsPass(
             val plannedAnnPairs = mutableListOf<PlannedAnnotationPairRename>()
             for (ann in cu.findAll(NormalAnnotationExpr::class.java)) {
                 val annFqn = resolveDeclaredTypeSimple(ann.nameAsString) ?: continue
-                if (!annFqn.startsWith("net.minecraft.")) continue
+                if (!isMojangNs(annFqn)) continue
                 for (pair in ann.pairs) {
                     val mapped = table.resolveUniqueMethod(annFqn, pair.nameAsString, 0) ?: continue
                     if (mapped.yarnName != pair.nameAsString) {
@@ -465,7 +665,7 @@ internal class NeoForgeToFabricMappingsPass(
                 val simple = t.nameAsString
                 if (simple in localTopLevelNames || simple in explicitImports || resolveDeclaredTypeSimple(simple) != null) continue
                 val resolvedFqn = runCatching { t.resolve().describe() }.getOrNull()?.substringBefore('<') ?: continue
-                if (!resolvedFqn.startsWith("net.minecraft.")) continue
+                if (!isMojangNs(resolvedFqn)) continue
                 val yarnFqn = table.mapClass(resolvedFqn) ?: continue
                 val newSimple = yarnFqn.substringAfterLast('.')
                 if (newSimple != simple) {
@@ -547,6 +747,13 @@ internal class NeoForgeToFabricMappingsPass(
                 changes.add(Change(javaFile, line, "Map Mojang field to Yarn (${pf.owner})", pf.oldName, pf.newName, Confidence.HIGH, "neo2fabric.map.field"))
                 accepted.add("neo2fabric.map.field")
             }
+            for (pif in plannedInheritedFields) {
+                val line = pif.node.begin.map { it.line }.orElse(1)
+                pif.node.setName(pif.newName)
+                fileChanged = true
+                changes.add(Change(javaFile, line, "Map inherited Mojang field to Yarn (${pif.owner})", pif.oldName, pif.newName, Confidence.HIGH, "neo2fabric.map.field"))
+                accepted.add("neo2fabric.map.field")
+            }
             for (pr in plannedMethodRefs) {
                 val line = pr.node.begin.map { it.line }.orElse(1)
                 pr.node.setIdentifier(pr.newName)
@@ -625,7 +832,45 @@ internal class NeoForgeToFabricMappingsPass(
                         changes.add(Change(javaFile, line, "Replace NeoForge BlockState.isFlammable with Fabric FlammableBlockRegistry", before, repl, Confidence.HIGH, "neo2fabric.map.vanilla-patch-helper"))
                         accepted.add("neo2fabric.map.vanilla-patch-helper")
                     }
+                    "block-sound-type" -> {
+                        val stateCode = vp.call.arguments[0].toString()
+                        val repl = "$stateCode.getSoundGroup()"
+                        vp.call.replace(Java21Parser.parseExpression(repl))
+                        fileChanged = true
+                        changes.add(Change(javaFile, line, "Replace NeoForge 4-arg Block.getSoundType with BlockState.getSoundGroup", before, repl, Confidence.HIGH, "neo2fabric.map.vanilla-patch-helper"))
+                        accepted.add("neo2fabric.map.vanilla-patch-helper")
+                    }
+                    "creative-tab-builder" -> {
+                        val repl = "FabricItemGroup.builder()"
+                        vp.call.replace(Java21Parser.parseExpression(repl))
+                        extraImports.add("net.fabricmc.fabric.api.itemgroup.v1.FabricItemGroup")
+                        fileChanged = true
+                        changes.add(Change(javaFile, line, "Replace NeoForge CreativeModeTab.builder() with FabricItemGroup.builder()", before, repl, Confidence.HIGH, "neo2fabric.map.vanilla-patch-helper"))
+                        accepted.add("neo2fabric.map.vanilla-patch-helper")
+                    }
+                    "entity-builder-build" -> {
+                        vp.call.setArguments(com.github.javaparser.ast.NodeList())
+                        fileChanged = true
+                        changes.add(Change(javaFile, line, "Replace EntityType.Builder.build(id) with 0-arg FabricEntityType.Builder.build()", before, vp.call.toString(), Confidence.HIGH, "neo2fabric.map.vanilla-patch-helper"))
+                        accepted.add("neo2fabric.map.vanilla-patch-helper")
+                    }
                 }
+            }
+
+            // Replace NeoForge AT-widened `new SimpleParticleType(alwaysShow)` with Fabric API `FabricParticleTypes.simple(alwaysShow)`
+            for (oce in cu.findAll(ObjectCreationExpr::class.java).toList()) {
+                if (oce.anonymousClassBody.isPresent || oce.arguments.size != 1) continue
+                if (oce.type.nameAsString != "SimpleParticleType") continue
+                val resolvedFqn = resolveDeclaredTypeSimple(oce.type.nameAsString)
+                if (resolvedFqn != "net.minecraft.core.particles.SimpleParticleType") continue
+                val line = oce.begin.map { it.line }.orElse(1)
+                val before = oce.toString()
+                val repl = "FabricParticleTypes.simple(${oce.arguments[0]})"
+                oce.replace(Java21Parser.parseExpression(repl))
+                extraImports.add("net.fabricmc.fabric.api.particle.v1.FabricParticleTypes")
+                fileChanged = true
+                changes.add(Change(javaFile, line, "Replace NeoForge public SimpleParticleType(boolean) with FabricParticleTypes.simple(boolean)", before, repl, Confidence.HIGH, "neo2fabric.map.vanilla-patch-helper"))
+                accepted.add("neo2fabric.map.vanilla-patch-helper")
             }
 
             // =========================================================================
@@ -640,7 +885,7 @@ internal class NeoForgeToFabricMappingsPass(
                 val fqn = imp.nameAsString
                 when {
                     !imp.isStatic && !imp.isAsterisk -> {
-                        if (!fqn.startsWith("net.minecraft.")) continue
+                        if (!isMojangNs(fqn)) continue
                         val yarnFqn = table.mapClass(fqn) ?: continue
                         if (yarnFqn != fqn) {
                             val oldSimple = fqn.substringAfterLast('.')
@@ -654,7 +899,7 @@ internal class NeoForgeToFabricMappingsPass(
                         }
                     }
                     imp.isStatic && imp.isAsterisk -> {
-                        if (!fqn.startsWith("net.minecraft.")) continue
+                        if (!isMojangNs(fqn)) continue
                         val yarnFqn = table.mapClass(fqn) ?: continue
                         if (yarnFqn != fqn) {
                             val line = imp.begin.map { it.line }.orElse(1)
@@ -667,7 +912,7 @@ internal class NeoForgeToFabricMappingsPass(
                     imp.isStatic && !imp.isAsterisk -> {
                         val ownerFqn = fqn.substringBeforeLast('.')
                         val member = fqn.substringAfterLast('.')
-                        if (!ownerFqn.startsWith("net.minecraft.")) continue
+                        if (!isMojangNs(ownerFqn)) continue
                         val yarnOwner = table.mapClass(ownerFqn) ?: ownerFqn
                         val mappedField = table.resolveUniqueField(ownerFqn, member, supertypes(ownerFqn))?.yarnName
                         val mappedMethod = if (mappedField == null) {
@@ -715,7 +960,7 @@ internal class NeoForgeToFabricMappingsPass(
             for (t in typeNodes) {
                 if (t in rewrittenTypeNodes) continue
                 val full = t.nameWithScope
-                if (full.contains('.') && full.startsWith("net.minecraft.")) {
+                if (full.contains('.') && isMojangNs(full)) {
                     val yarnFqn = table.mapClass(full) ?: continue
                     if (yarnFqn != full) {
                         val line = t.begin.map { it.line }.orElse(1)
@@ -735,7 +980,7 @@ internal class NeoForgeToFabricMappingsPass(
                     val outerSimple = full.substringBefore('.')
                     if (outerSimple in localTopLevelNames) continue
                     val outerMoj = resolveDeclaredTypeSimple(outerSimple) ?: continue
-                    if (!outerMoj.startsWith("net.minecraft.")) continue
+                    if (!isMojangNs(outerMoj)) continue
                     val nestedRest = full.substringAfter('.')
                     val fullMoj = "$outerMoj.$nestedRest"
                     val yarnFqn = table.mapClass(fullMoj) ?: continue
@@ -784,7 +1029,7 @@ internal class NeoForgeToFabricMappingsPass(
                         fileChanged = true
                     } else if (t.nameAsString !in explicitImports && wildcardMojangPackages.isNotEmpty()) {
                         val mojFqn = resolveDeclaredTypeSimple(t.nameAsString)
-                        if (mojFqn != null && mojFqn.startsWith("net.minecraft.")) {
+                        if (mojFqn != null && isMojangNs(mojFqn)) {
                             val yarnFqn = table.mapClass(mojFqn)
                             if (yarnFqn != null) {
                                 extraImports.add(yarnFqn)
@@ -818,7 +1063,7 @@ internal class NeoForgeToFabricMappingsPass(
                         fileChanged = true
                     } else if (ne.nameAsString !in explicitImports && wildcardMojangPackages.isNotEmpty()) {
                         val mojFqn = resolveDeclaredTypeSimple(ne.nameAsString)
-                        if (mojFqn != null && mojFqn.startsWith("net.minecraft.")) {
+                        if (mojFqn != null && isMojangNs(mojFqn)) {
                             val yarnFqn = table.mapClass(mojFqn)
                             if (yarnFqn != null) {
                                 extraImports.add(yarnFqn)
@@ -901,7 +1146,7 @@ internal class NeoForgeToFabricMappingsPass(
                     for (lit in strLits) {
                         val raw = lit.value
                         val dotNormalized = raw.replace('/', '.').replace('$', '.')
-                        if (dotNormalized.startsWith("net.minecraft.")) {
+                        if (isMojangNs(dotNormalized)) {
                             targetOwners.add(dotNormalized)
                             val mapped = table.mapClassJvm(raw.replace('/', '.'))
                             if (mapped != null && mapped != raw) {
@@ -913,7 +1158,7 @@ internal class NeoForgeToFabricMappingsPass(
                 }
             }
 
-            val mcTargets = targetOwners.filter { it.startsWith("net.minecraft.") }.distinct()
+            val mcTargets = targetOwners.filter { isMojangNs(it) }.distinct()
             if (mcTargets.isEmpty()) continue
             val targetPool = mcTargets.flatMap { listOf(it) + supertypes(it) }.distinct()
 
@@ -981,7 +1226,9 @@ internal class NeoForgeToFabricMappingsPass(
                                 val lit = targetPair.value as? StringLiteralExpr ?: continue
                                 val mapped = table.mapMixinMemberTarget(lit.value, supertypes)
                                 val effectiveTarget = mapped ?: lit.value
-                                if (targetIndex != null && effectiveTarget.startsWith("Lnet/minecraft/")) {
+                                if (targetIndex != null && effectiveTarget.startsWith("L") &&
+                                    NeoForgeToFabricSdkContext.MappingTable.isMojangInternal(effectiveTarget.substring(1).substringBefore(';'))
+                                ) {
                                     val semi = effectiveTarget.indexOf(';')
                                     if (semi > 1) {
                                         val ownerInt = effectiveTarget.substring(1, semi)
