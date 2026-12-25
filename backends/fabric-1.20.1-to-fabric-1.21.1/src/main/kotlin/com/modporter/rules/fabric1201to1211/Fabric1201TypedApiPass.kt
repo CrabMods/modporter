@@ -17,6 +17,7 @@ import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr
@@ -26,6 +27,7 @@ import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.PrimitiveType
 import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter
@@ -719,6 +721,27 @@ internal class Fabric1201TypedApiPass(
                         mc.toString(),
                     )
                 }
+                // Also rename @Shadow Entity.teleport(double, double, double) declarations in Entity mixins
+                for (method in cu.findAll(MethodDeclaration::class.java).toList()) {
+                    if (method.nameAsString != "teleport" || method.parameters.size != 3) continue
+                    if (!method.parameters.all { it.type.asString() == "double" }) continue
+                    val hasShadow = method.annotations.any {
+                        it.nameAsString == "Shadow" || it.nameAsString == "org.spongepowered.asm.mixin.Shadow"
+                    }
+                    if (!hasShadow) continue
+                    val td = method.findAncestor(TypeDeclaration::class.java).orElse(null) ?: continue
+                    val targets = resolver.resolveMixinTargets(td)
+                    if (!targets.any { resolver.isSubtypeOrEqual(it, setOf("net.minecraft.entity.Entity")) }) continue
+                    val before = method.declarationAsString
+                    method.setName("requestTeleport")
+                    mark(
+                        "fabric.h1.entity-teleport",
+                        method.begin.map { it.line }.orElse(1),
+                        "Rename @Shadow Entity.teleport(double, double, double) to requestTeleport",
+                        before,
+                        method.declarationAsString,
+                    )
+                }
             }
 
             // Rule: fabric.h1.lootable-container-be
@@ -956,6 +979,47 @@ internal class Fabric1201TypedApiPass(
             else -> null
         }
 
+        // Collect single-return static Identifier factory helpers:
+        // e.g. `public static Identifier id(String path) { return new Identifier(MOD_ID, path); }`
+        val idFactories = mutableMapOf<String, String>() // "Cls.method" -> constantNamespace
+        val idFactoriesByFile = mutableMapOf<Path, MutableMap<String, String>>()
+        for ((file, cu) in parsed) {
+            val cls = typeNameOf(cu) ?: continue
+            val localFactories = idFactoriesByFile.computeIfAbsent(file) { mutableMapOf() }
+            for (md in cu.findAll(MethodDeclaration::class.java)) {
+                if (!md.isStatic || md.parameters.size != 1) continue
+                val retType = md.type.asString().substringAfterLast('.')
+                if (retType != "Identifier") continue
+                val paramName = md.parameters[0].nameAsString
+                val body = md.body.orElse(null) ?: continue
+                if (body.statements.size != 1) continue
+                val retExpr = (body.statements[0] as? ReturnStmt)?.expression?.orElse(null) ?: continue
+                val ns: String? = when (retExpr) {
+                    is ObjectCreationExpr -> {
+                        if (retExpr.type.nameAsString == "Identifier" && retExpr.arguments.size == 2 &&
+                            (retExpr.getArgument(1) as? NameExpr)?.nameAsString == paramName
+                        ) {
+                            evalStringExpr(retExpr.getArgument(0), file)
+                        } else null
+                    }
+                    is MethodCallExpr -> {
+                        val sc = retExpr.scope.orElse(null)?.toString()
+                        if ((sc == "Identifier" || sc == "net.minecraft.util.Identifier") &&
+                            retExpr.nameAsString == "of" && retExpr.arguments.size == 2 &&
+                            (retExpr.getArgument(1) as? NameExpr)?.nameAsString == paramName
+                        ) {
+                            evalStringExpr(retExpr.getArgument(0), file)
+                        } else null
+                    }
+                    else -> null
+                }
+                if (ns != null) {
+                    idFactories["$cls.${md.nameAsString}"] = ns
+                    localFactories[md.nameAsString] = ns
+                }
+            }
+        }
+
         val defs = linkedMapOf<String, ConstIdDef>() // "OwnerSimple.FIELD" -> ConstIdDef
         for ((file, cu) in parsed) {
             val cls = typeNameOf(cu) ?: continue
@@ -986,24 +1050,33 @@ internal class Fabric1201TypedApiPass(
                         }
                         is MethodCallExpr -> {
                             val sc = init.scope.orElse(null)?.toString()
-                            if (sc != "Identifier" && sc != "net.minecraft.util.Identifier") null
-                            else when {
-                                init.nameAsString == "of" && init.arguments.size == 2 -> {
-                                    val ns = evalStringExpr(init.getArgument(0), file)
-                                    val p = evalStringExpr(init.getArgument(1), file)
-                                    if (ns != null && p != null) ns to p else null
+                            if (sc == "Identifier" || sc == "net.minecraft.util.Identifier") {
+                                when {
+                                    init.nameAsString == "of" && init.arguments.size == 2 -> {
+                                        val ns = evalStringExpr(init.getArgument(0), file)
+                                        val p = evalStringExpr(init.getArgument(1), file)
+                                        if (ns != null && p != null) ns to p else null
+                                    }
+                                    init.nameAsString == "of" && init.arguments.size == 1 -> {
+                                        val s = evalStringExpr(init.getArgument(0), file)
+                                        if (s == null) null
+                                        else if (':' in s) s.substringBefore(':') to s.substringAfter(':')
+                                        else "minecraft" to s
+                                    }
+                                    init.nameAsString == "ofVanilla" && init.arguments.size == 1 -> {
+                                        evalStringExpr(init.getArgument(0), file)?.let { "minecraft" to it }
+                                    }
+                                    else -> null
                                 }
-                                init.nameAsString == "of" && init.arguments.size == 1 -> {
-                                    val s = evalStringExpr(init.getArgument(0), file)
-                                    if (s == null) null
-                                    else if (':' in s) s.substringBefore(':') to s.substringAfter(':')
-                                    else "minecraft" to s
+                            } else if (init.arguments.size == 1) {
+                                val factoryNs = if (sc != null) {
+                                    idFactories["${sc.substringAfterLast('.')}.${init.nameAsString}"]
+                                } else {
+                                    idFactoriesByFile[file]?.get(init.nameAsString)
                                 }
-                                init.nameAsString == "ofVanilla" && init.arguments.size == 1 -> {
-                                    evalStringExpr(init.getArgument(0), file)?.let { "minecraft" to it }
-                                }
-                                else -> null
-                            }
+                                val p = evalStringExpr(init.getArgument(0), file)
+                                if (factoryNs != null && p != null) factoryNs to p else null
+                            } else null
                         }
                         else -> null
                     }
@@ -1236,7 +1309,9 @@ internal class Fabric1201TypedApiPass(
                     }
                     scopeFqn == "net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking" &&
                         mc.nameAsString == "registerGlobalReceiver" && mc.arguments.size == 2 -> {
-                        val lambda = mc.getArgument(1) as? LambdaExpr
+                        val handlerArg = mc.getArgument(1)
+                        val lambda = handlerArg as? LambdaExpr
+                        val mref = handlerArg as? MethodReferenceExpr
                         if (lambda != null && lambda.parameters.size == 2) continue // Already 1.21.1 shape
                         val def = resolveChannelConst(mc.getArgument(0), cu, idDefs)
                         if (def == null) {
@@ -1252,13 +1327,44 @@ internal class Fabric1201TypedApiPass(
                         }
                         val key = "${def.ownerSimple}.${def.fieldName}"
                         if (channels[key]?.kind == PayloadKind.SINGLE_FLOAT) continue
+                        if (mref != null) {
+                            val targetMethod = resolveProjectMethodRef(mref, cu, allTypes)
+                            if (targetMethod != null && targetMethod.parameters.size == 2) continue // Already 1.21.1 handler
+                            if (targetMethod != null && targetMethod.parameters.size != 4) {
+                                refusals.add(
+                                    RuleRefusal(
+                                        "fabric.h1.custom-payload",
+                                        file,
+                                        line,
+                                        "[NON_LOSSLESS_FEATURE] ClientPlayNetworking.registerGlobalReceiver method reference '$mref' does not have 4 parameters."
+                                    )
+                                )
+                                continue
+                            }
+                            if (targetMethod != null && targetMethod.body.map { b ->
+                                    b.findAll(MethodCallExpr::class.java).any { it.nameAsString == "readItemStack" }
+                                }.orElse(false)
+                            ) {
+                                refusals.add(
+                                    RuleRefusal(
+                                        "fabric.h1.custom-payload",
+                                        file,
+                                        line,
+                                        "[NON_LOSSLESS_FEATURE] ClientPlayNetworking receiver '$mref' for ${def.namespace}:${def.path} calls removed readItemStack()."
+                                    )
+                                )
+                                continue
+                            }
+                            registerRawChannel(def, s2c = true, c2s = false)
+                            continue
+                        }
                         if (lambda == null || lambda.parameters.size != 4) {
                             refusals.add(
                                 RuleRefusal(
                                     "fabric.h1.custom-payload",
                                     file,
                                     line,
-                                    "[NON_LOSSLESS_FEATURE] ClientPlayNetworking.registerGlobalReceiver handler for ${def.namespace}:${def.path} is not a 4-parameter lambda."
+                                    "[NON_LOSSLESS_FEATURE] ClientPlayNetworking.registerGlobalReceiver handler for ${def.namespace}:${def.path} is not a 4-parameter lambda or method reference."
                                 )
                             )
                             continue
@@ -1282,7 +1388,9 @@ internal class Fabric1201TypedApiPass(
                     }
                     scopeFqn == "net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking" &&
                         mc.nameAsString == "registerGlobalReceiver" && mc.arguments.size == 2 -> {
-                        val lambda = mc.getArgument(1) as? LambdaExpr
+                        val handlerArg = mc.getArgument(1)
+                        val lambda = handlerArg as? LambdaExpr
+                        val mref = handlerArg as? MethodReferenceExpr
                         if (lambda != null && lambda.parameters.size == 2) continue // Already 1.21.1 shape
                         val def = resolveChannelConst(mc.getArgument(0), cu, idDefs)
                         if (def == null) {
@@ -1296,13 +1404,44 @@ internal class Fabric1201TypedApiPass(
                             )
                             continue
                         }
+                        if (mref != null) {
+                            val targetMethod = resolveProjectMethodRef(mref, cu, allTypes)
+                            if (targetMethod != null && targetMethod.parameters.size == 2) continue // Already 1.21.1 handler
+                            if (targetMethod != null && targetMethod.parameters.size != 5) {
+                                refusals.add(
+                                    RuleRefusal(
+                                        "fabric.h1.custom-payload",
+                                        file,
+                                        line,
+                                        "[NON_LOSSLESS_FEATURE] ServerPlayNetworking.registerGlobalReceiver method reference '$mref' does not have 5 parameters."
+                                    )
+                                )
+                                continue
+                            }
+                            if (targetMethod != null && targetMethod.body.map { b ->
+                                    b.findAll(MethodCallExpr::class.java).any { it.nameAsString == "readItemStack" }
+                                }.orElse(false)
+                            ) {
+                                refusals.add(
+                                    RuleRefusal(
+                                        "fabric.h1.custom-payload",
+                                        file,
+                                        line,
+                                        "[NON_LOSSLESS_FEATURE] ServerPlayNetworking receiver '$mref' for ${def.namespace}:${def.path} calls removed readItemStack()."
+                                    )
+                                )
+                                continue
+                            }
+                            registerRawChannel(def, s2c = false, c2s = true)
+                            continue
+                        }
                         if (lambda == null || lambda.parameters.size != 5) {
                             refusals.add(
                                 RuleRefusal(
                                     "fabric.h1.custom-payload",
                                     file,
                                     line,
-                                    "[NON_LOSSLESS_FEATURE] ServerPlayNetworking.registerGlobalReceiver handler for ${def.namespace}:${def.path} is not a 5-parameter lambda."
+                                    "[NON_LOSSLESS_FEATURE] ServerPlayNetworking.registerGlobalReceiver handler for ${def.namespace}:${def.path} is not a 5-parameter lambda or method reference."
                                 )
                             )
                             continue
@@ -1492,7 +1631,35 @@ internal class Fabric1201TypedApiPass(
         for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
             if (mc.nameAsString != "registerGlobalReceiver" || mc.arguments.size != 2) continue
             val ch = lookupChannel(mc.getArgument(0)) ?: continue
-            val lambda = mc.getArgument(1) as? LambdaExpr ?: continue
+            val handlerArg = mc.getArgument(1)
+            val mref = handlerArg as? MethodReferenceExpr
+            if (mref != null && ch.kind == PayloadKind.RAW_BUF) {
+                val scopeFqn = mc.scope.orElse(null)?.let { resolver.resolveStaticTypeExpr(it)?.replace('$', '.') }
+                val receiverPrefix = mref.scope.toString()
+                val methodName = mref.identifier
+                val newLambdaExpr = when (scopeFqn) {
+                    "net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking" -> {
+                        ensureImport(cu, ch.recordFqn)
+                        parser.parseExpression<Expression>(
+                            "(modporterPayload, modporterContext) -> $receiverPrefix.$methodName(modporterContext.client(), modporterContext.client().getNetworkHandler(), modporterPayload.toBuf(), modporterContext.responseSender())"
+                        ).result.orElseThrow { IllegalStateException("Failed to parse S2C method-ref adapter lambda") }
+                    }
+                    "net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking" -> {
+                        ensureImport(cu, ch.recordFqn)
+                        parser.parseExpression<Expression>(
+                            "(modporterPayload, modporterContext) -> $receiverPrefix.$methodName(modporterContext.server(), modporterContext.player(), modporterContext.player().networkHandler, modporterPayload.toBuf(), modporterContext.responseSender())"
+                        ).result.orElseThrow { IllegalStateException("Failed to parse C2S method-ref adapter lambda") }
+                    }
+                    else -> null
+                }
+                if (newLambdaExpr != null) {
+                    mc.setArgument(0, NameExpr("${ch.recordSimpleName}.ID"))
+                    mc.setArgument(1, newLambdaExpr)
+                    count++
+                }
+                continue
+            }
+            val lambda = handlerArg as? LambdaExpr ?: continue
             if (lambda.parameters.size == 4) {
                 val clientParam = lambda.parameters[0].nameAsString
                 val handlerParam = lambda.parameters[1].nameAsString
@@ -1735,6 +1902,21 @@ $regs
         if (cu.imports.none { it.nameAsString == fqn && !it.isStatic && !it.isAsterisk }) {
             cu.addImport(fqn)
         }
+    }
+
+    private fun resolveProjectMethodRef(
+        mref: MethodReferenceExpr,
+        cu: CompilationUnit,
+        allTypes: Map<String, TypeDeclaration<*>>,
+    ): MethodDeclaration? {
+        val ownerSimple = mref.scope.toString().substringAfterLast('.')
+        val methodName = mref.identifier
+        val resolver = Fabric1201AstResolver(cu, allTypes)
+        val ownerFqn = resolver.resolveTypeName(mref.scope.toString(), mref)
+            ?: allTypes.keys.firstOrNull { it.substringAfterLast('.') == ownerSimple }
+            ?: return null
+        val td = allTypes[ownerFqn] ?: return null
+        return td.members.filterIsInstance<MethodDeclaration>().firstOrNull { it.nameAsString == methodName }
     }
 
     private fun isProvenFoodComponentReceiver(resolver: Fabric1201AstResolver, scope: Expression?): Boolean {

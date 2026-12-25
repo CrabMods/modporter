@@ -1395,4 +1395,117 @@ class Fabric1201MigrationTest {
         val rBad = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(badItemPkt)
         assertTrue(rBad.refusals.any { it.ruleId == "fabric.h1.custom-payload" }, "Expected refusal on writeItemStack: ${rBad.refusals}")
     }
+
+    @Test
+    fun `migrates @Shadow Entity teleport, Identifier factory helpers, method-reference PlayNetworking receivers, and BlockPointerImpl`() {
+        val proj = tempDir.resolve("wave3a-rules")
+        writeSyntheticProject(
+            proj,
+            mapOf(
+                "com/synth/demo/DemoMod.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.util.Identifier;
+                    import net.minecraft.util.math.BlockPointerImpl;
+                    public class DemoMod {
+                        public static final String MOD_ID = "synthdemo";
+                        public static Identifier id(String path) {
+                            return new Identifier(MOD_ID, path);
+                        }
+                        public static Object wrap(BlockPointerImpl ptr) {
+                            return ptr;
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/net/MethodRefNet.java" to """
+                    package com.synth.demo.net;
+                    import com.synth.demo.DemoMod;
+                    import io.netty.buffer.Unpooled;
+                    import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+                    import net.fabricmc.fabric.api.networking.v1.PacketSender;
+                    import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+                    import net.minecraft.network.PacketByteBuf;
+                    import net.minecraft.server.MinecraftServer;
+                    import net.minecraft.server.network.ServerPlayNetworkHandler;
+                    import net.minecraft.server.network.ServerPlayerEntity;
+                    import net.minecraft.util.Identifier;
+                    public class MethodRefNet {
+                        public static final Identifier OPEN_BAG = DemoMod.id("open_bag");
+                        public static void register() {
+                            ServerPlayNetworking.registerGlobalReceiver(OPEN_BAG, MethodRefNet::onOpenBag);
+                        }
+                        private static void onOpenBag(MinecraftServer server, ServerPlayerEntity player, ServerPlayNetworkHandler handler, PacketByteBuf buf, PacketSender sender) {
+                            int slot = buf.readInt();
+                            server.execute(() -> player.setAir(slot));
+                        }
+                        public static void sendOpenBag(int slot) {
+                            PacketByteBuf b = new PacketByteBuf(Unpooled.buffer());
+                            b.writeInt(slot);
+                            ClientPlayNetworking.send(OPEN_BAG, b);
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/mixin/DemoEntityShadowMixin.java" to """
+                    package com.synth.demo.mixin;
+                    import net.minecraft.entity.Entity;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.Shadow;
+                    @Mixin(Entity.class)
+                    public abstract class DemoEntityShadowMixin {
+                        @Shadow
+                        public abstract void teleport(double destX, double destY, double destZ);
+                        private void hop(double y) {
+                            this.teleport(0.0, y, 0.0);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val ctx = Fabric1201SdkContext(null)
+        val r2 = Fabric1201TypedApiPass(ctx).apply(proj)
+        val r3 = Fabric1201ResourceAndValidationPass(ctx).apply(proj)
+        assertEquals(0, r2.errorCount, "Typed API errors: ${r2.refusals}")
+        assertEquals(0, r3.errorCount, "Resource errors: ${r3.refusals}")
+
+        val modSrc = proj.resolve("java/com/synth/demo/DemoMod.java").readText()
+        assertTrue(modSrc.contains("import net.minecraft.util.math.BlockPointer;"), modSrc)
+        assertTrue(modSrc.contains("wrap(BlockPointer ptr)"), modSrc)
+
+        val netSrc = proj.resolve("java/com/synth/demo/net/MethodRefNet.java").readText()
+        assertTrue(netSrc.contains("OpenBagPayload.ID"), netSrc)
+        assertTrue(netSrc.contains("MethodRefNet.onOpenBag(modporterContext.server(), modporterContext.player(), modporterContext.player().networkHandler, modporterPayload.toBuf(), modporterContext.responseSender())"), netSrc)
+        assertTrue(netSrc.contains("ClientPlayNetworking.send(OpenBagPayload.fromBuf(b))"), netSrc)
+
+        val entMixin = proj.resolve("java/com/synth/demo/mixin/DemoEntityShadowMixin.java").readText()
+        assertTrue(entMixin.contains("public abstract void requestTeleport(double destX, double destY, double destZ);"), entMixin)
+        assertTrue(entMixin.contains("this.requestTeleport(0.0, y, 0.0);"), entMixin)
+
+        // Negative: method-ref receiver reading removed readItemStack() must be refused
+        val badRef = tempDir.resolve("wave3a-refuse-mref-itemstack")
+        writeSyntheticProject(
+            badRef,
+            mapOf(
+                "com/synth/demo/BadRefNet.java" to """
+                    package com.synth.demo;
+                    import net.fabricmc.fabric.api.networking.v1.PacketSender;
+                    import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+                    import net.minecraft.network.PacketByteBuf;
+                    import net.minecraft.server.MinecraftServer;
+                    import net.minecraft.server.network.ServerPlayNetworkHandler;
+                    import net.minecraft.server.network.ServerPlayerEntity;
+                    import net.minecraft.util.Identifier;
+                    public class BadRefNet {
+                        public static final Identifier BAD_CH = new Identifier("synthdemo", "bad_ch");
+                        public static void reg() {
+                            ServerPlayNetworking.registerGlobalReceiver(BAD_CH, BadRefNet::handle);
+                        }
+                        private static void handle(MinecraftServer s, ServerPlayerEntity p, ServerPlayNetworkHandler h, PacketByteBuf b, PacketSender ps) {
+                            b.readItemStack();
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rBad = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(badRef)
+        assertTrue(rBad.refusals.any { it.ruleId == "fabric.h1.custom-payload" }, "Expected refusal on method-ref readItemStack: ${rBad.refusals}")
+    }
 }

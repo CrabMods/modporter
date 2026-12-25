@@ -6,3 +6,4 @@ net.minecraft.block.enums.Instrument	net.minecraft.block.enums.NoteBlockInstrume
 net.minecraft.particle.DefaultParticleType	net.minecraft.particle.SimpleParticleType
 net.minecraft.client.util.Session	net.minecraft.client.session.Session
 net.minecraft.text.LiteralTextContent	net.minecraft.text.PlainTextContent.Literal
+net.minecraft.util.math.BlockPointerImpl	net.minecraft.util.math.BlockPointer

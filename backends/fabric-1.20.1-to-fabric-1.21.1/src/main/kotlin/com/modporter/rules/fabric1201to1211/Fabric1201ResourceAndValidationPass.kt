@@ -60,6 +60,7 @@ internal class Fabric1201ResourceAndValidationPass(
         "net.minecraft.particle.DefaultParticleType",
         "net.minecraft.client.util.Session",
         "net.minecraft.text.LiteralTextContent",
+        "net.minecraft.util.math.BlockPointerImpl",
     )
 
     private val singularDataDirs = mapOf(

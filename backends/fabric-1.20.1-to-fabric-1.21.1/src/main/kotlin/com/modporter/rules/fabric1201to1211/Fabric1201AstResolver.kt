@@ -899,6 +899,8 @@ internal class Fabric1201AstResolver(
             "net.minecraft.util.Hand",
             "net.minecraft.util.hit.BlockHitResult",
             "net.minecraft.util.math.BlockPos",
+            "net.minecraft.util.math.BlockPointer",
+            "net.minecraft.util.math.BlockPointerImpl",
             "net.minecraft.world.World",
             "net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking",
             "net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking",
