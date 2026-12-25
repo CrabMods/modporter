@@ -96,6 +96,30 @@ internal class Fabric1192SdkContext(val sdkPair: SdkPair? = null) {
             val ct = getClass(ownerFqn) ?: return false
             return runCatching { ct.getDeclaredField(fieldName) != null }.getOrDefault(false)
         }
+
+        fun getMethodSignatures(ownerFqn: String, methodName: String): List<String> {
+            val ct = getClass(ownerFqn) ?: return emptyList()
+            return ct.declaredMethods.filter { it.name == methodName }.map { it.signature }
+        }
+    }
+
+    val classRenames: Map<String, String> by lazy { loadClassRenamesTable() }
+
+    private fun loadClassRenamesTable(): Map<String, String> {
+        val stream = Fabric1192SdkContext::class.java.getResourceAsStream("/routes/fabric1192to1201/class-renames.tsv")
+            ?: return emptyMap()
+        val result = linkedMapOf<String, String>()
+        stream.bufferedReader(UTF_8).useLines { lines ->
+            for (raw in lines) {
+                val line = raw.trim()
+                if (line.isEmpty() || line.startsWith("#")) continue
+                val parts = line.split('\t')
+                if (parts.size >= 2) {
+                    result[parts[0].trim()] = parts[1].trim()
+                }
+            }
+        }
+        return result
     }
 
     val sourceIndex: BytecodeIndex? by lazy {

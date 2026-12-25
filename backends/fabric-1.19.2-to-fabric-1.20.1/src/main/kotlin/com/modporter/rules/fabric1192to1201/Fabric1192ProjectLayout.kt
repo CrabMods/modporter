@@ -48,7 +48,10 @@ internal object Fabric1192ProjectLayout {
         val mappingMode: MappingMode,
         val mixinDeclarations: List<MixinDeclaration>,
         val properties: Map<String, String>,
+        val buildGradleFile: Path?,
         val buildGradleText: String?,
+        val settingsGradleFile: Path?,
+        val settingsGradleText: String?,
     ) {
         val primaryJavaRoot: Path
             get() = javaRoots.firstOrNull() ?: root.resolve("src/main/java")
@@ -75,6 +78,9 @@ internal object Fabric1192ProjectLayout {
     private val SRC_DIR_PLUS_EQ = Regex(
         """(?m)^\s*sourceSets\.main\.(java|resources)\.srcDirs\s*\+=\s*(?:\[\s*)?([^\]\r\n]+?)(?:\s*\])?\s*$"""
     )
+    private val SRC_DIR_KTS_CALL = Regex(
+        """(?m)^\s*(java|resources)\.srcDir\(\s*['"]([^'"]+)['"]\s*\)"""
+    )
     private val QUOTED_LITERAL = Regex("""['"]([^'"]+)['"]""")
 
     fun parseProperties(projectDir: Path): Map<String, String> {
@@ -93,8 +99,8 @@ internal object Fabric1192ProjectLayout {
 
     fun detectMappingMode(buildText: String?): MappingMode {
         if (buildText == null) return MappingMode.UNKNOWN
-        val hasYarn = Regex("""\bmappings\s*\(?\s*['"]net\.fabricmc:yarn:""").containsMatchIn(buildText)
-        val hasOfficial = Regex("""\bmappings\s*\(?\s*loom\.officialMojangMappings\s*\(\s*\)""").containsMatchIn(buildText)
+        val hasYarn = Regex("""\bmappings\s*(?:\(\s*)?['"]net\.fabricmc:yarn:""").containsMatchIn(buildText)
+        val hasOfficial = Regex("""\bmappings\s*(?:\(\s*)?loom\.officialMojangMappings\s*\(\s*\)""").containsMatchIn(buildText)
         return when {
             hasYarn && hasOfficial -> MappingMode.AMBIGUOUS
             hasYarn -> MappingMode.YARN
@@ -105,8 +111,12 @@ internal object Fabric1192ProjectLayout {
 
     fun inspect(projectDir: Path): ProjectInfo {
         val root = projectDir.toAbsolutePath().normalize()
-        val buildFile = root.resolve("build.gradle")
-        val buildText = if (buildFile.isRegularFile()) buildFile.readText() else null
+        val buildFile = listOf(root.resolve("build.gradle"), root.resolve("build.gradle.kts"))
+            .firstOrNull { it.isRegularFile() }
+        val buildText = buildFile?.readText()
+        val settingsFile = listOf(root.resolve("settings.gradle"), root.resolve("settings.gradle.kts"))
+            .firstOrNull { it.isRegularFile() }
+        val settingsText = settingsFile?.readText()
 
         val javaRels = linkedSetOf("src/main/java")
         val resRels = linkedSetOf("src/main/resources")
@@ -117,6 +127,11 @@ internal object Fabric1192ProjectLayout {
                     val rel = lit.groupValues[1].trim()
                     if (rel.isNotEmpty()) target.add(rel)
                 }
+            }
+            for (m in SRC_DIR_KTS_CALL.findAll(buildText)) {
+                val target = if (m.groupValues[1] == "java") javaRels else resRels
+                val rel = m.groupValues[2].trim()
+                if (rel.isNotEmpty()) target.add(rel)
             }
         }
 
@@ -162,7 +177,10 @@ internal object Fabric1192ProjectLayout {
             mappingMode = detectMappingMode(buildText),
             mixinDeclarations = mixins,
             properties = parseProperties(root),
+            buildGradleFile = buildFile,
             buildGradleText = buildText,
+            settingsGradleFile = settingsFile,
+            settingsGradleText = settingsText,
         )
     }
 

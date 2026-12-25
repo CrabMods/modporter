@@ -52,14 +52,18 @@ internal class Fabric1192ResourcePass(
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     private val prettyJson = Json { prettyPrint = true; prettyPrintIndent = "  "; ignoreUnknownKeys = true }
 
-    private val deleted1192Imports = setOf(
+    private val extraDeleted1192Imports = setOf(
         "net.minecraft.block.Material",
-        "net.minecraft.util.registry.Registry",
-        "net.minecraft.util.math.Vec3f",
-        "net.minecraft.util.math.Matrix4f",
-        "net.minecraft.util.math.Matrix3f",
-        "net.minecraft.util.math.Quaternion",
+        "net.minecraft.block.StoneButtonBlock",
+        "net.minecraft.block.WoodenButtonBlock",
+        "net.minecraft.client.gui.DrawableHelper",
+        "net.minecraft.util.registry.BuiltinRegistries",
+        "net.fabricmc.fabric.api.client.itemgroup.FabricItemGroupBuilder",
+        "net.fabricmc.fabric.api.event.client.ClientSpriteRegistryCallback",
     )
+
+    private val deleted1192Imports: Set<String>
+        get() = sdk.classRenames.keys + extraDeleted1192Imports
 
     override fun isApplicable(projectDir: Path): Boolean = Fabric1192ProjectLayout.isFabricProject(projectDir)
 
@@ -130,18 +134,29 @@ internal class Fabric1192ResourcePass(
             val depsMap = (obj["depends"] as? JsonObject)?.toMutableMap()
             if (depsMap != null) {
                 if (depsMap.containsKey("minecraft")) {
-                    val oldMc = depsMap["minecraft"]?.jsonPrimitive?.content
-                    if (oldMc != null && ("1.19" in oldMc && "1.20" !in oldMc)) {
+                    val mcEl = depsMap["minecraft"]
+                    val needsUpdate = when (mcEl) {
+                        is JsonPrimitive -> {
+                            val s = mcEl.content
+                            !s.contains("\${") && "1.19" in s && "1.20" !in s && !s.startsWith(">=")
+                        }
+                        is JsonArray -> {
+                            val items = mcEl.mapNotNull { (it as? JsonPrimitive)?.content }
+                            items.isNotEmpty() && items.all { "1.19" in it && "1.20" !in it }
+                        }
+                        else -> false
+                    }
+                    if (needsUpdate) {
                         depsMap["minecraft"] = JsonPrimitive(">=1.20.1 <1.21")
                         obj["depends"] = JsonObject(depsMap)
                         changed = true
                     }
                 }
                 if (depsMap.containsKey("fabricloader")) {
-                    val oldLoader = depsMap["fabricloader"]?.jsonPrimitive?.content
+                    val oldLoader = (depsMap["fabricloader"] as? JsonPrimitive)?.content
                     val targetLoader = sdk.targetModsById["fabricloader"]?.version ?: "0.16.10"
                     val newLoader = ">=$targetLoader"
-                    if (oldLoader != newLoader && oldLoader != null && !oldLoader.startsWith(">=$targetLoader")) {
+                    if (oldLoader != null && !oldLoader.contains("\${") && oldLoader != "*" && oldLoader != newLoader && !oldLoader.startsWith(">=$targetLoader")) {
                         depsMap["fabricloader"] = JsonPrimitive(newLoader)
                         obj["depends"] = JsonObject(depsMap)
                         changed = true
@@ -182,16 +197,17 @@ internal class Fabric1192ResourcePass(
                 parsedUpdated[file] = res.result.get()
             }
             val allTypes = Fabric1192AstResolver.collectProjectTypes(parsedUpdated)
+            val deletedSet = deleted1192Imports
             for ((file, cu) in parsedUpdated) {
                 val resolver = Fabric1192AstResolver(cu, allTypes)
                 for (imp in cu.imports) {
-                    if (!imp.isStatic && !imp.isAsterisk && imp.nameAsString in deleted1192Imports) {
+                    if (!imp.isStatic && !imp.isAsterisk && imp.nameAsString in deletedSet) {
                         refusals.add(
                             RuleRefusal(
                                 "fabric1192.validate-no-deleted-imports",
                                 file,
                                 imp.begin.map { it.line }.orElse(1),
-                                "Deleted 1.19.2 import remains after migration: ${imp.nameAsString}"
+                                "[NON_LOSSLESS_FEATURE] Deleted 1.19.2 import remains after migration: ${imp.nameAsString}"
                             )
                         )
                     }
@@ -199,26 +215,26 @@ internal class Fabric1192ResourcePass(
                 for (t in cu.findAll(ClassOrInterfaceType::class.java)) {
                     if (t.scope.isEmpty) continue
                     val fqn = resolver.resolveTypeFqn(t)?.replace('$', '.') ?: continue
-                    if (fqn in deleted1192Imports) {
+                    if (fqn in deletedSet) {
                         refusals.add(
                             RuleRefusal(
                                 "fabric1192.validate-no-deleted-imports",
                                 file,
                                 t.begin.map { it.line }.orElse(1),
-                                "Deleted 1.19.2 qualified type remains after migration: $fqn"
+                                "[NON_LOSSLESS_FEATURE] Deleted 1.19.2 qualified type remains after migration: $fqn"
                             )
                         )
                     }
                 }
                 for (fa in cu.findAll(FieldAccessExpr::class.java)) {
                     val fqn = resolver.resolveStaticTypeExpr(fa)?.replace('$', '.') ?: continue
-                    if (fqn in deleted1192Imports) {
+                    if (fqn in deletedSet) {
                         refusals.add(
                             RuleRefusal(
                                 "fabric1192.validate-no-deleted-imports",
                                 file,
                                 fa.begin.map { it.line }.orElse(1),
-                                "Deleted 1.19.2 qualified static reference remains after migration: $fqn"
+                                "[NON_LOSSLESS_FEATURE] Deleted 1.19.2 qualified static reference remains after migration: $fqn"
                             )
                         )
                     }

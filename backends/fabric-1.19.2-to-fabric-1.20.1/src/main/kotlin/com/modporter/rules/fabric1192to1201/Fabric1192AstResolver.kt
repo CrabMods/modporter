@@ -367,13 +367,85 @@ internal class Fabric1192AstResolver(
         }
     }
 
-    private fun findEnclosingType(node: Node): TypeDeclaration<*>? {
+    fun findEnclosingType(node: Node): TypeDeclaration<*>? {
         var cur = node.parentNode.orElse(null)
         while (cur != null) {
             if (cur is TypeDeclaration<*>) return cur
             cur = cur.parentNode.orElse(null)
         }
         return null
+    }
+
+    fun isInsideEntityTypeOrMixin(node: Node): Boolean {
+        val td = findEnclosingType(node) ?: return false
+        val mixinTargets = resolveMixinTargets(td)
+        if (mixinTargets.isNotEmpty()) {
+            return mixinTargets.any { isSubtypeOrEqual(it, setOf("net.minecraft.entity.Entity")) }
+        }
+        val fqn = typeDeclFqn(td)
+        return isSubtypeOrEqual(fqn, setOf("net.minecraft.entity.Entity"))
+    }
+
+    fun hasLocalOrParamNamed(anchor: Node, varName: String): Boolean {
+        var cur: Node? = anchor
+        while (cur != null) {
+            when (cur) {
+                is BlockStmt -> {
+                    val anchorPos = findChildContaining(cur, anchor)
+                    for (stmt in cur.statements) {
+                        if (anchorPos != null && stmt === anchorPos) break
+                        if (stmt.isExpressionStmt) {
+                            val expr = stmt.asExpressionStmt().expression
+                            if (expr is VariableDeclarationExpr && expr.variables.any { it.nameAsString == varName }) {
+                                return true
+                            }
+                        }
+                    }
+                }
+                is ForEachStmt -> if (cur.variableDeclarator.nameAsString == varName) return true
+                is ForStmt -> {
+                    for (init in cur.initialization) {
+                        if (init is VariableDeclarationExpr && init.variables.any { it.nameAsString == varName }) return true
+                    }
+                }
+                is TryStmt -> {
+                    for (res in cur.resources) {
+                        if (res is VariableDeclarationExpr && res.variables.any { it.nameAsString == varName }) return true
+                    }
+                }
+                is SwitchEntry -> {
+                    val anchorPos = findChildContaining(cur, anchor)
+                    for (stmt in cur.statements) {
+                        if (anchorPos != null && stmt === anchorPos) break
+                        if (stmt.isExpressionStmt) {
+                            val expr = stmt.asExpressionStmt().expression
+                            if (expr is VariableDeclarationExpr && expr.variables.any { it.nameAsString == varName }) {
+                                return true
+                            }
+                        }
+                    }
+                }
+                is CallableDeclaration<*> -> {
+                    if (cur.parameters.any { it.nameAsString == varName }) return true
+                }
+                is LambdaExpr -> {
+                    if (cur.parameters.any { it.nameAsString == varName }) return true
+                }
+                is TypeDeclaration<*> -> {
+                    // Stop at enclosing type — we check declared fields separately
+                    if (cur.members.filterIsInstance<FieldDeclaration>().any { fd ->
+                            fd.variables.any { it.nameAsString == varName } &&
+                                fd.annotations.none { it.nameAsString == "Shadow" || it.nameAsString.endsWith(".Shadow") }
+                        }
+                    ) {
+                        return true
+                    }
+                    return false
+                }
+            }
+            cur = cur.parentNode.orElse(null)
+        }
+        return false
     }
 
     private fun findDeclaredVariableType(anchor: Node, varName: String): String? {
@@ -507,9 +579,25 @@ internal class Fabric1192AstResolver(
             "net.minecraft.block.AbstractBlock",
             "net.minecraft.block.AbstractBlock.Settings",
             "net.minecraft.block.Block",
+            "net.minecraft.block.BlockState",
+            "net.minecraft.block.AbstractButtonBlock",
+            "net.minecraft.block.ButtonBlock",
+            "net.minecraft.block.OreBlock",
+            "net.minecraft.block.ExperienceDroppingBlock",
+            "net.minecraft.block.WoodType",
+            "net.minecraft.block.entity.BlockEntity",
+            "net.minecraft.item.Item",
+            "net.minecraft.item.Item.Settings",
+            "net.minecraft.item.BlockItem",
+            "net.minecraft.item.ItemGroup",
+            "net.minecraft.item.ItemGroups",
+            "net.fabricmc.fabric.api.item.v1.FabricItemSettings",
+            "net.fabricmc.fabric.api.client.itemgroup.FabricItemGroupBuilder",
+            "net.minecraft.util.SignType",
             "net.minecraft.util.registry.Registry",
             "net.minecraft.util.registry.RegistryKey",
             "net.minecraft.util.registry.RegistryEntry",
+            "net.minecraft.util.registry.RegistryEntryList",
             "net.minecraft.util.registry.BuiltinRegistries",
             "net.minecraft.util.registry.DefaultedRegistry",
             "net.minecraft.util.registry.SimpleRegistry",
@@ -520,18 +608,39 @@ internal class Fabric1192AstResolver(
             "net.minecraft.registry.RegistryKey",
             "net.minecraft.registry.RegistryKeys",
             "net.minecraft.registry.entry.RegistryEntry",
+            "net.minecraft.registry.entry.RegistryEntryList",
+            "net.minecraft.tag.TagKey",
+            "net.minecraft.tag.BlockTags",
+            "net.minecraft.tag.ItemTags",
+            "net.minecraft.tag.FluidTags",
+            "net.minecraft.tag.BiomeTags",
+            "net.minecraft.tag.EntityTypeTags",
+            "net.minecraft.registry.tag.TagKey",
+            "net.minecraft.registry.tag.BlockTags",
+            "net.minecraft.registry.tag.ItemTags",
+            "net.minecraft.registry.tag.FluidTags",
+            "net.minecraft.registry.tag.BiomeTags",
+            "net.minecraft.registry.tag.EntityTypeTags",
             "net.minecraft.util.math.Vec3f",
             "net.minecraft.util.math.Matrix4f",
             "net.minecraft.util.math.Matrix3f",
             "net.minecraft.util.math.Quaternion",
             "net.minecraft.util.math.Vector4f",
+            "net.minecraft.util.math.RotationAxis",
             "org.joml.Vector3f",
             "org.joml.Vector4f",
+            "org.joml.Vector3d",
             "org.joml.Matrix4f",
             "org.joml.Matrix3f",
             "org.joml.Quaternionf",
+            "net.minecraft.network.Packet",
+            "net.minecraft.network.packet.Packet",
+            "net.minecraft.world.TickPriority",
+            "net.minecraft.world.tick.TickPriority",
             "net.minecraft.client.gui.DrawableHelper",
             "net.minecraft.client.gui.DrawContext",
+            "net.minecraft.client.font.TextVisitFactory",
+            "net.minecraft.text.TextVisitFactory",
             "net.minecraft.entity.Entity",
             "net.minecraft.entity.LivingEntity",
             "net.minecraft.entity.player.PlayerEntity",
@@ -550,6 +659,13 @@ internal class Fabric1192AstResolver(
             "net.minecraft.entity.ItemEntity" to setOf("net.minecraft.entity.Entity"),
             "net.minecraft.entity.projectile.ProjectileEntity" to setOf("net.minecraft.entity.Entity"),
             "net.minecraft.entity.passive.AnimalEntity" to setOf("net.minecraft.entity.mob.MobEntity"),
+            "net.fabricmc.fabric.api.item.v1.FabricItemSettings" to setOf("net.minecraft.item.Item.Settings"),
+            "net.minecraft.item.BlockItem" to setOf("net.minecraft.item.Item"),
+            "net.minecraft.item.AliasedBlockItem" to setOf("net.minecraft.item.BlockItem"),
+            "net.minecraft.item.ToolItem" to setOf("net.minecraft.item.Item"),
+            "net.minecraft.item.SwordItem" to setOf("net.minecraft.item.ToolItem"),
+            "net.minecraft.item.MiningToolItem" to setOf("net.minecraft.item.ToolItem"),
+            "net.minecraft.item.ArmorItem" to setOf("net.minecraft.item.Item"),
         )
 
         fun stripGenerics(raw: String): String {

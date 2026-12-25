@@ -13,7 +13,7 @@ import kotlin.io.path.readText
 import kotlin.io.path.writeText
 
 /**
- * Migrates a Yarn Fabric 1.19.2 Gradle build to Yarn Fabric 1.20.1
+ * Migrates a Yarn Fabric 1.19.2 Gradle build (Groovy or Kotlin DSL) to Yarn Fabric 1.20.1
  * (Gradle 8.10.2, fabric-loom 1.8.13, Java 17), preserving layout, sourceSets,
  * publishing, nested includes, excludes, and optional compileOnly integrations.
  */
@@ -29,6 +29,7 @@ internal class Fabric1192GradleBuildPass(
         "fabric1192.loom-plugin",
         "fabric1192.gradle-properties",
         "fabric1192.dependency-coord",
+        "fabric1192.gradle-8-compat",
     )
 
     companion object {
@@ -39,16 +40,26 @@ internal class Fabric1192GradleBuildPass(
 
         private val DEP_MOD_BY_PROP = mapOf(
             "fabric_version" to "fabric-api",
+            "fabric_api_version" to "fabric-api",
             "loader_version" to "fabricloader",
+            "fabric_loader_version" to "fabricloader",
             "modmenu_version" to "modmenu",
+            "mod_menu_version" to "modmenu",
             "cloth_version" to "cloth-config",
+            "cloth_config_version" to "cloth-config",
+            "clothconfig_version" to "cloth-config",
             "jei_version" to "jei",
             "rei_version" to "roughlyenoughitems",
+            "architectury_version" to "architectury",
+            "arch_version" to "architectury",
         )
 
         private val DEP_MOD_BY_COORD = listOf(
             "mezz.jei:jei-1.19.2-fabric:" to ("jei" to "mezz.jei:jei-1.20.1-fabric"),
             "me.shedaniel:RoughlyEnoughItems-fabric:" to ("roughlyenoughitems" to "me.shedaniel:RoughlyEnoughItems-fabric"),
+            "me.shedaniel:RoughlyEnoughItems-api-fabric:" to ("roughlyenoughitems" to "me.shedaniel:RoughlyEnoughItems-api-fabric"),
+            "me.shedaniel:RoughlyEnoughItems-default-plugin-fabric:" to ("roughlyenoughitems" to "me.shedaniel:RoughlyEnoughItems-default-plugin-fabric"),
+            "dev.architectury:architectury-fabric:" to ("architectury" to "dev.architectury:architectury-fabric"),
             "com.terraformersmc:modmenu:" to ("modmenu" to "com.terraformersmc:modmenu"),
             "me.shedaniel.cloth:cloth-config-fabric:" to ("cloth-config" to "me.shedaniel.cloth:cloth-config-fabric"),
             "net.fabricmc.fabric-api:fabric-api:" to ("fabric-api" to "net.fabricmc.fabric-api:fabric-api"),
@@ -75,13 +86,14 @@ internal class Fabric1192GradleBuildPass(
         val notes = mutableListOf<ReportNote>()
         val accepted = mutableListOf<String>()
 
+        val buildFile = info.buildGradleFile ?: root.resolve("build.gradle")
         if (info.mappingMode == Fabric1192ProjectLayout.MappingMode.AMBIGUOUS) {
             refusals.add(
                 RuleRefusal(
                     "fabric1192.loom-plugin",
-                    root.resolve("build.gradle"),
+                    buildFile,
                     1,
-                    "Ambiguous mapping configuration: both Yarn and officialMojangMappings declared."
+                    "[AMBIGUOUS_TARGET] Ambiguous mapping configuration: both Yarn and officialMojangMappings declared."
                 )
             )
             return PassResult(name, changes, refusals = refusals, registeredRuleIds = registeredRuleIds)
@@ -90,12 +102,17 @@ internal class Fabric1192GradleBuildPass(
             refusals.add(
                 RuleRefusal(
                     "fabric1192.loom-plugin",
-                    root.resolve("build.gradle"),
+                    buildFile,
                     1,
-                    "This Yarn Fabric 1.19.2 -> 1.20.1 backend does not accept official Mojang-mapped projects."
+                    "[UNSUPPORTED_LOADER_API] This Yarn Fabric 1.19.2 -> 1.20.1 backend does not accept official Mojang-mapped projects."
                 )
             )
             return PassResult(name, changes, refusals = refusals, registeredRuleIds = registeredRuleIds)
+        }
+
+        val combinedScriptText = buildString {
+            info.buildGradleText?.let { append(it).append('\n') }
+            info.settingsGradleText?.let { append(it).append('\n') }
         }
 
         // 1. gradle-wrapper.properties
@@ -151,11 +168,12 @@ internal class Fabric1192GradleBuildPass(
                 val oldVal = m.groupValues[4]
 
                 val newVal: String? = when (key) {
-                    "minecraft_version" -> "1.20.1"
-                    "yarn_mappings" -> sdk.targetYarnVersion
+                    "minecraft_version", "mc_version" -> "1.20.1"
+                    "yarn_mappings", "yarn_version" -> sdk.targetYarnVersion
+                    "loom_version" -> if ("loom_version" in combinedScriptText) TARGET_LOOM_VERSION else null
                     else -> {
                         val modId = DEP_MOD_BY_PROP[key]
-                        if (modId != null) {
+                        if (modId != null && isPropertyReferenced(key, combinedScriptText)) {
                             sdk.targetModsById[modId]?.version ?: run {
                                 if (sdk.sdkPair != null) {
                                     refusals.add(
@@ -163,7 +181,7 @@ internal class Fabric1192GradleBuildPass(
                                             "fabric1192.gradle-properties",
                                             propsFile,
                                             i + 1,
-                                            "Missing target SDK JAR for property '$key' (mod id '$modId')."
+                                            "[MISSING_TARGET_SDK] Missing target SDK JAR for referenced property '$key' (mod id '$modId')."
                                         )
                                     )
                                 }
@@ -194,31 +212,67 @@ internal class Fabric1192GradleBuildPass(
             }
         }
 
-        // 3. build.gradle
-        val buildFile = root.resolve("build.gradle")
-        if (buildFile.isRegularFile()) {
-            val orig = buildFile.readText()
+        // 3. settings.gradle / settings.gradle.kts
+        val settingsFile = info.settingsGradleFile
+        if (settingsFile != null && settingsFile.isRegularFile()) {
+            val orig = settingsFile.readText()
+            var updated = orig
+            val isKts = settingsFile.fileName.toString().endsWith(".kts")
+            updated = rewriteLoomPluginVersion(updated, isKts, settingsFile, changes, accepted)
+            updated = rewriteRemovedJcenter(updated, settingsFile, changes, accepted)
+            if (updated != orig && write) {
+                settingsFile.writeText(updated)
+            }
+        }
+
+        // 4. build.gradle / build.gradle.kts
+        if (info.buildGradleFile != null && info.buildGradleFile.isRegularFile()) {
+            val bf = info.buildGradleFile
+            val isKts = bf.fileName.toString().endsWith(".kts")
+            val orig = bf.readText()
             var updated = orig
 
-            val loomRegex = Regex("""id\s+(['"])fabric-loom\1\s+version\s+(['"])[^'"]+\2""")
-            if (loomRegex.containsMatchIn(updated)) {
-                val before = loomRegex.find(updated)!!.value
-                val replaced = loomRegex.replace(updated, "id '$TARGET_LOOM_PLUGIN' version '$TARGET_LOOM_VERSION'")
-                if (replaced != updated) {
-                    changes.add(
-                        Change(
-                            buildFile,
-                            1,
-                            "Update Fabric Loom plugin to $TARGET_LOOM_PLUGIN $TARGET_LOOM_VERSION",
-                            before,
-                            "id '$TARGET_LOOM_PLUGIN' version '$TARGET_LOOM_VERSION'",
-                            Confidence.HIGH,
-                            "fabric1192.loom-plugin",
-                        )
+            updated = rewriteLoomPluginVersion(updated, isKts, bf, changes, accepted)
+            updated = rewriteRemovedJcenter(updated, bf, changes, accepted)
+
+            // Upgrade Java 16 release target to Java 17 (MC 1.20.1 requires Java 17)
+            val release16Rx = Regex("""(\boptions\.release(?:\.set)?\s*(?:=|\()\s*)16\b""")
+            if (release16Rx.containsMatchIn(updated)) {
+                val before = release16Rx.find(updated)!!.value
+                updated = release16Rx.replace(updated) { m -> "${m.groupValues[1]}17" }
+                changes.add(
+                    Change(
+                        bf,
+                        1,
+                        "Update JavaCompile options.release from 16 to 17 for Minecraft 1.20.1",
+                        before,
+                        before.replace("16", "17"),
+                        Confidence.HIGH,
+                        "fabric1192.gradle-8-compat",
                     )
-                    accepted.add("fabric1192.loom-plugin")
-                    updated = replaced
+                )
+                accepted.add("fabric1192.gradle-8-compat")
+            }
+
+            // Gradle 8 removed Jar.classifier property in favor of archiveClassifier.set(...)
+            val classifierRx = Regex("""(?m)^(\s*)classifier\s*=\s*(['"][^'"]+['"])\s*$""")
+            if (classifierRx.containsMatchIn(updated)) {
+                val before = classifierRx.find(updated)!!.value.trim()
+                updated = classifierRx.replace(updated) { m ->
+                    "${m.groupValues[1]}archiveClassifier.set(${m.groupValues[2]})"
                 }
+                changes.add(
+                    Change(
+                        bf,
+                        1,
+                        "Migrate removed Gradle Jar.classifier property to archiveClassifier.set(...)",
+                        before,
+                        before.replace("classifier =", "archiveClassifier.set(...)"),
+                        Confidence.HIGH,
+                        "fabric1192.gradle-8-compat",
+                    )
+                )
+                accepted.add("fabric1192.gradle-8-compat")
             }
 
             // Hardcoded Maven coordinates
@@ -227,13 +281,13 @@ internal class Fabric1192GradleBuildPass(
                 val coordRegex = Regex("""(['"])${Regex.escape(oldPrefix)}([^'"]+)\1""")
                 for (m in coordRegex.findAll(updated).toList()) {
                     val oldVer = m.groupValues[2]
-                    if (oldVer.startsWith("\${")) {
+                    if (oldVer.startsWith("\${") || oldVer.startsWith("$")) {
                         if (newGroupArt != oldPrefix.removeSuffix(":")) {
                             val replacement = "${m.groupValues[1]}$newGroupArt:$oldVer${m.groupValues[1]}"
                             updated = updated.replace(m.value, replacement)
                             changes.add(
                                 Change(
-                                    buildFile,
+                                    bf,
                                     1,
                                     "Retarget Maven artifact coordinate for $modId to 1.20.1",
                                     m.value,
@@ -252,9 +306,9 @@ internal class Fabric1192GradleBuildPass(
                             refusals.add(
                                 RuleRefusal(
                                     "fabric1192.dependency-coord",
-                                    buildFile,
+                                    bf,
                                     1,
-                                    "Missing target SDK JAR for dependency coordinate '$oldPrefix$oldVer' (mod id '$modId')."
+                                    "[MISSING_TARGET_SDK] Missing target SDK JAR for dependency coordinate '$oldPrefix$oldVer' (mod id '$modId')."
                                 )
                             )
                         }
@@ -265,7 +319,7 @@ internal class Fabric1192GradleBuildPass(
                         updated = updated.replace(m.value, replacement)
                         changes.add(
                             Change(
-                                buildFile,
+                                bf,
                                 1,
                                 "Update hardcoded dependency coordinate for $modId from target SDK lock",
                                 m.value,
@@ -279,9 +333,8 @@ internal class Fabric1192GradleBuildPass(
                 }
             }
 
-            // Literal legacy fabric.api / minecraft version checks if any
             if (updated != orig && write) {
-                buildFile.writeText(updated)
+                bf.writeText(updated)
                 notes.add(ReportNote("Build", "Preserved sourceSets, publishing, LICENSE, excludes, and nested include declarations."))
             }
         }
@@ -294,5 +347,71 @@ internal class Fabric1192GradleBuildPass(
             acceptedMatches = accepted,
             registeredRuleIds = registeredRuleIds,
         )
+    }
+
+    private fun isPropertyReferenced(key: String, scriptText: String): Boolean {
+        if (scriptText.isBlank()) return true
+        return Regex("""\b${Regex.escape(key)}\b""").containsMatchIn(scriptText)
+    }
+
+    private fun rewriteLoomPluginVersion(
+        input: String,
+        isKts: Boolean,
+        file: Path,
+        changes: MutableList<Change>,
+        accepted: MutableList<String>,
+    ): String {
+        val loomRegex = Regex("""id[ \t]*(?:\([ \t]*)?(['"])fabric-loom\1(?:[ \t]*\))?[ \t]+version[ \t]*(?:\([ \t]*)?(['"])[^'"\r\n]+\2(?:[ \t]*\))?""")
+        val m = loomRegex.find(input) ?: return input
+        val replacement = if (isKts) {
+            """id("$TARGET_LOOM_PLUGIN") version "$TARGET_LOOM_VERSION""""
+        } else {
+            "id '$TARGET_LOOM_PLUGIN' version '$TARGET_LOOM_VERSION'"
+        }
+        val replaced = loomRegex.replace(input, replacement)
+        if (replaced != input) {
+            changes.add(
+                Change(
+                    file,
+                    1,
+                    "Update Fabric Loom plugin to $TARGET_LOOM_PLUGIN $TARGET_LOOM_VERSION",
+                    m.value,
+                    replacement,
+                    Confidence.HIGH,
+                    "fabric1192.loom-plugin",
+                )
+            )
+            accepted.add("fabric1192.loom-plugin")
+        }
+        return replaced
+    }
+
+    private fun rewriteRemovedJcenter(
+        input: String,
+        file: Path,
+        changes: MutableList<Change>,
+        accepted: MutableList<String>,
+    ): String {
+        val jcenterRx = Regex("""(?m)^(\s*)jcenter\s*\(\s*\)\s*$""")
+        if (!jcenterRx.containsMatchIn(input)) return input
+        val hasMavenCentral = Regex("""\bmavenCentral\s*\(\s*\)""").containsMatchIn(input)
+        val replaced = jcenterRx.replace(input) { m ->
+            if (hasMavenCentral) "" else "${m.groupValues[1]}mavenCentral()"
+        }
+        if (replaced != input) {
+            changes.add(
+                Change(
+                    file,
+                    1,
+                    "Replace removed Gradle 8 jcenter() repository declaration",
+                    "jcenter()",
+                    if (hasMavenCentral) "(removed; mavenCentral() present)" else "mavenCentral()",
+                    Confidence.HIGH,
+                    "fabric1192.gradle-8-compat",
+                )
+            )
+            accepted.add("fabric1192.gradle-8-compat")
+        }
+        return replaced
     }
 }
