@@ -1,0 +1,12 @@
+# Verified 1-to-1 method renames for Fabric 26.2 -> Fabric 26.1.2
+# Format: M<TAB>ownerFqn<TAB>old262MethodName<TAB>arity<TAB>new2612MethodName
+M	net.minecraft.client.renderer.GameRenderer	bossOverlayWorldDarkening	1	getBossOverlayWorldDarkening
+M	net.minecraft.client.renderer.GameRenderer	featureRenderDispatcher	0	getFeatureRenderDispatcher
+M	net.minecraft.client.renderer.GameRenderer	gameRenderState	0	getGameRenderState
+M	net.minecraft.client.renderer.GameRenderer	lighting	0	getLighting
+M	net.minecraft.client.renderer.GameRenderer	mainCamera	0	getMainCamera
+M	net.minecraft.client.renderer.GameRenderer	nightVisionScale	2	getNightVisionScale
+M	net.minecraft.client.renderer.GameRenderer	panorama	0	getPanorama
+M	net.minecraft.client.renderer.LevelRenderer	cloudRenderer	0	getCloudRenderer
+M	net.minecraft.client.renderer.LevelRenderer	cloudsTarget	0	getCloudsTarget
+M	net.minecraft.client.renderer.LevelRenderer	itemEntityTarget	0	getItemEntityTarget

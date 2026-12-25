@@ -1,0 +1,550 @@
+package com.modporter.rules.fabric262to2612
+
+import com.modporter.core.pipeline.Change
+import com.modporter.core.pipeline.Confidence
+import com.modporter.core.pipeline.Pass
+import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.RuleExecution
+import com.modporter.routes.MigrationContext
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlin.io.path.isRegularFile
+import kotlin.io.path.readText
+import kotlin.io.path.writeText
+
+/**
+ * Backports unobfuscated Fabric 26.2 Gradle/Loom/metadata/pack resources to
+ * unobfuscated Fabric 26.1.2 (Gradle 9.5.0, Loom 1.17.21, Loader 0.19.5,
+ * Fabric API 0.155.5+26.1.2, resource pack [84, 0], data pack [101, 1]).
+ *
+ * Refuses remapped Loom / Yarn builds (`net.fabricmc.fabric-loom-remap`), pack overlays,
+ * and unresolved target 26.1.2 SDK properties fail-closed with standardized refusal categories.
+ */
+internal class Fabric262To2612GradleAndResourcePass(
+    private val sdk: Fabric262To2612SdkContext,
+) : Pass {
+    override val name = "Fabric 26.2 -> 26.1.2 Gradle & Resources"
+    override val order = 30
+    override val migratesBuildRoot = true
+
+    override val registeredRuleIds = setOf(
+        RULE_GRADLE_WRAPPER,
+        RULE_LOOM_PLUGIN,
+        RULE_REMAP_REFUSAL,
+        RULE_GRADLE_PROPERTIES,
+        RULE_DEPENDENCY_COORD,
+        RULE_FABRIC_MOD_JSON,
+        RULE_MIXIN_COMPAT_LEVEL,
+        RULE_PACK_MCMETA,
+    )
+
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    private val prettyJson = Json { prettyPrint = true; prettyPrintIndent = "  " }
+
+    companion object {
+        const val RULE_GRADLE_WRAPPER = "fabric-26.2-to-fabric-26.1.2.build.gradle-wrapper"
+        const val RULE_LOOM_PLUGIN = "fabric-26.2-to-fabric-26.1.2.build.loom-plugin"
+        const val RULE_REMAP_REFUSAL = "fabric-26.2-to-fabric-26.1.2.build.remap-refusal"
+        const val RULE_GRADLE_PROPERTIES = "fabric-26.2-to-fabric-26.1.2.build.gradle-properties"
+        const val RULE_DEPENDENCY_COORD = "fabric-26.2-to-fabric-26.1.2.build.dependency-coord"
+        const val RULE_FABRIC_MOD_JSON = "fabric-26.2-to-fabric-26.1.2.metadata.fabric-mod-json"
+        const val RULE_MIXIN_COMPAT_LEVEL = "fabric-26.2-to-fabric-26.1.2.metadata.mixin-compat-level"
+        const val RULE_PACK_MCMETA = "fabric-26.2-to-fabric-26.1.2.resources.pack-mcmeta"
+
+        const val SOURCE_MC_VERSION = "26.2"
+        const val TARGET_MC_VERSION = "26.1.2"
+        const val TARGET_GRADLE_VERSION = "9.5.0"
+        const val TARGET_GRADLE_SHA256 = "553c78f50dafcd54d65b9a444649057857469edf836431389695608536d6b746"
+        const val TARGET_LOOM_PLUGIN = "net.fabricmc.fabric-loom"
+        const val TARGET_LOOM_VERSION = "1.17.21"
+        const val TARGET_JAVA = 25
+        const val TARGET_RESOURCE_MAJOR = 84
+        const val TARGET_RESOURCE_MINOR = 0
+        const val TARGET_DATA_MAJOR = 101
+        const val TARGET_DATA_MINOR = 1
+
+        private val REMAP_LOOM_RX = Regex("""net\.fabricmc\.fabric-loom-remap""")
+
+        private val DEP_MOD_BY_PROP = mapOf(
+            "fabric_version" to "fabric-api",
+            "fabric_api_version" to "fabric-api",
+            "loader_version" to "fabricloader",
+            "fabric_loader_version" to "fabricloader",
+            "modmenu_version" to "modmenu",
+            "cloth_version" to "cloth-config",
+            "cloth_config_version" to "cloth-config",
+            "jei_version" to "jei",
+            "rei_version" to "roughlyenoughitems",
+            "placeholder_api_version" to "placeholder-api",
+            "player_data_api_version" to "player-data-api",
+            "predicate_api_version" to "predicate-api",
+        )
+
+        private val DEP_MOD_BY_COORD = listOf(
+            "net.fabricmc.fabric-api:fabric-api:" to ("fabric-api" to "net.fabricmc.fabric-api:fabric-api"),
+            "net.fabricmc:fabric-loader:" to ("fabricloader" to "net.fabricmc:fabric-loader"),
+            "mezz.jei:jei-26.2-fabric:" to ("jei" to "mezz.jei:jei-26.1.2-fabric"),
+            "com.terraformersmc:modmenu:" to ("modmenu" to "com.terraformersmc:modmenu"),
+            "me.shedaniel.cloth:cloth-config-fabric:" to ("cloth-config" to "me.shedaniel.cloth:cloth-config-fabric"),
+            "me.shedaniel:RoughlyEnoughItems-fabric:" to ("roughlyenoughitems" to "me.shedaniel:RoughlyEnoughItems-fabric"),
+            "eu.pb4:placeholder-api:" to ("placeholder-api" to "eu.pb4:placeholder-api"),
+            "eu.pb4:player-data-api:" to ("player-data-api" to "eu.pb4:player-data-api"),
+            "eu.pb4:predicate-api:" to ("predicate-api" to "eu.pb4:predicate-api"),
+        )
+    }
+
+    override fun isApplicable(projectDir: Path): Boolean = Fabric262To2612ProjectLayout.isFabricProject(projectDir)
+
+    override fun isApplicable(projectDir: Path, context: MigrationContext): Boolean =
+        context.source.platform == "fabric@26.2" &&
+            context.target.platform == "fabric@26.1.2" &&
+            isApplicable(projectDir)
+
+    override fun analyze(projectDir: Path): PassResult = execute(projectDir, write = false)
+
+    override fun apply(projectDir: Path): PassResult = execute(projectDir, write = true)
+
+    private fun execute(projectDir: Path, write: Boolean): PassResult {
+        val root = projectDir.toAbsolutePath().normalize()
+        val info = Fabric262To2612ProjectLayout.inspect(root)
+        val changes = mutableListOf<Change>()
+        val exec = RuleExecution()
+
+        val buildFile = info.buildGradleFile
+        val origBuildText = info.buildGradleText.orEmpty()
+
+        // 0. Fail closed on remapped Loom / Yarn builds
+        if (buildFile != null && REMAP_LOOM_RX.containsMatchIn(origBuildText)) {
+            val line = origBuildText.lineSequence().indexOfFirst { REMAP_LOOM_RX.containsMatchIn(it) }.let { if (it >= 0) it + 1 else 1 }
+            exec.match(RULE_REMAP_REFUSAL, buildFile, line).refuse(
+                "[UNSUPPORTED_LOADER_API] Project uses 'net.fabricmc.fabric-loom-remap' (remapped/Yarn mode); " +
+                    "route fabric-26.2-to-fabric-26.1.2 only supports unobfuscated 'net.fabricmc.fabric-loom' projects."
+            )
+            return exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+        }
+
+        // 1. gradle-wrapper.properties -> Gradle 9.5.0 with pinned SHA-256
+        val wrapperProps = root.resolve("gradle/wrapper/gradle-wrapper.properties")
+        if (wrapperProps.isRegularFile()) {
+            val orig = wrapperProps.readText()
+            var updated = Regex("""(?m)^(distributionUrl\s*=\s*).*$""").replace(orig) { m ->
+                "${m.groupValues[1]}https\\://services.gradle.org/distributions/gradle-$TARGET_GRADLE_VERSION-bin.zip"
+            }
+            val shaRx = Regex("""(?m)^distributionSha256Sum\s*=.*$""")
+            updated = if (shaRx.containsMatchIn(updated)) {
+                shaRx.replace(updated, "distributionSha256Sum=$TARGET_GRADLE_SHA256")
+            } else {
+                val nl = if (updated.contains("\r\n")) "\r\n" else "\n"
+                updated.trimEnd() + "${nl}distributionSha256Sum=$TARGET_GRADLE_SHA256$nl"
+            }
+            if (updated != orig) {
+                val match = exec.match(RULE_GRADLE_WRAPPER, wrapperProps, 1)
+                changes.add(
+                    Change(
+                        wrapperProps,
+                        1,
+                        "Set Gradle wrapper to $TARGET_GRADLE_VERSION (pinned SHA-256) for Loom $TARGET_LOOM_VERSION",
+                        "gradle-wrapper.properties ($SOURCE_MC_VERSION)",
+                        "gradle-$TARGET_GRADLE_VERSION-bin.zip",
+                        Confidence.HIGH,
+                        RULE_GRADLE_WRAPPER,
+                    )
+                )
+                if (write) wrapperProps.writeText(updated)
+                match.accept()
+            }
+        }
+
+        // 2. gradle.properties -> minecraft_version=26.1.2, loom_version=1.17.21, & 26.1.2 SDK lock versions
+        val dynamicDepModByProp = linkedMapOf<String, String>()
+        dynamicDepModByProp.putAll(DEP_MOD_BY_PROP)
+        if (origBuildText.isNotEmpty()) {
+            for ((oldPrefix, modPair) in DEP_MOD_BY_COORD) {
+                val modId = modPair.first
+                val propRx = Regex("""['"]${Regex.escape(oldPrefix)}\$\{(?:project\.)?([A-Za-z0-9_.-]+)\}['"]""")
+                for (pm in propRx.findAll(origBuildText)) {
+                    dynamicDepModByProp.putIfAbsent(pm.groupValues[1], modId)
+                }
+            }
+        }
+        val propsFile = root.resolve("gradle.properties")
+        if (propsFile.isRegularFile()) {
+            val orig = propsFile.readText()
+            val nl = if (orig.contains("\r\n")) "\r\n" else "\n"
+            val outLines = mutableListOf<String>()
+            var changed = false
+            for ((idx, line) in orig.split(Regex("""\r?\n""")).withIndex()) {
+                val m = Regex("""^(\s*)([A-Za-z0-9_.-]+)(\s*=\s*)(.+?)\s*$""").matchEntire(line)
+                if (m == null) {
+                    outLines.add(line)
+                    continue
+                }
+                val indent = m.groupValues[1]
+                val key = m.groupValues[2]
+                val sep = m.groupValues[3]
+                val oldVal = m.groupValues[4]
+                val lineNo = idx + 1
+                val newVal: String? = when (key) {
+                    "minecraft_version" -> if (oldVal == SOURCE_MC_VERSION || oldVal.startsWith("26.2.")) {
+                        TARGET_MC_VERSION
+                    } else null
+                    "loom_version", "fabric_loom_version" -> if (oldVal != TARGET_LOOM_VERSION) TARGET_LOOM_VERSION else null
+                    "minecraft_dependency", "minecraft_range" -> migrateMinecraftRange(oldVal)
+                    "supported_minecraft_versions" -> null
+                    else -> {
+                        val modId = dynamicDepModByProp[key]
+                        if (modId != null) {
+                            sdk.targetModsById[modId]?.version ?: run {
+                                if (sdk.sdkPair != null) {
+                                    exec.match(RULE_GRADLE_PROPERTIES, propsFile, lineNo).refuse(
+                                        "[MISSING_TARGET_SDK] Missing target $TARGET_MC_VERSION SDK JAR for gradle.properties key '$key' (mod id '$modId')."
+                                    )
+                                }
+                                null
+                            }
+                        } else null
+                    }
+                }
+                if (newVal != null && newVal != oldVal) {
+                    val match = exec.match(RULE_GRADLE_PROPERTIES, propsFile, lineNo)
+                    outLines.add("$indent$key$sep$newVal")
+                    changes.add(
+                        Change(
+                            propsFile,
+                            lineNo,
+                            "Update gradle.properties '$key' for Fabric $TARGET_MC_VERSION",
+                            "$key=$oldVal",
+                            "$key=$newVal",
+                            Confidence.HIGH,
+                            RULE_GRADLE_PROPERTIES,
+                        )
+                    )
+                    match.accept()
+                    changed = true
+                } else {
+                    outLines.add(line)
+                }
+            }
+            if (changed && write) propsFile.writeText(outLines.joinToString(nl))
+        }
+
+        // 3. build.gradle or build.gradle.kts -> Loom 1.17.21 + retargeted Maven coordinates
+        if (buildFile != null && buildFile.isRegularFile()) {
+            var updated = origBuildText
+            val loomRx = if (info.isKotlinDsl) {
+                Regex("""id\s*\(\s*"net\.fabricmc\.fabric-loom"\s*\)\s*version\s*"([^"]+)"""")
+            } else {
+                Regex("""id\s*\(?\s*(['"])net\.fabricmc\.fabric-loom\1\s*\)?\s+version\s+(['"])([^'"]+)\2""")
+            }
+            val loomHit = loomRx.find(updated)
+            if (loomHit != null) {
+                val verGroup = if (info.isKotlinDsl) loomHit.groupValues[1] else loomHit.groupValues[3]
+                if (!verGroup.contains("$")) {
+                    val before = loomHit.value
+                    val rep = if (info.isKotlinDsl) {
+                        """id("$TARGET_LOOM_PLUGIN") version "$TARGET_LOOM_VERSION""""
+                    } else {
+                        "id '$TARGET_LOOM_PLUGIN' version '$TARGET_LOOM_VERSION'"
+                    }
+                    if (before != rep) {
+                        val lineNo = lineNumberAt(updated, loomHit.range.first)
+                        val match = exec.match(RULE_LOOM_PLUGIN, buildFile, lineNo)
+                        updated = updated.replaceRange(loomHit.range, rep)
+                        changes.add(
+                            Change(
+                                buildFile,
+                                lineNo,
+                                "Set $TARGET_LOOM_PLUGIN to $TARGET_LOOM_VERSION for Minecraft $TARGET_MC_VERSION",
+                                before,
+                                rep,
+                                Confidence.HIGH,
+                                RULE_LOOM_PLUGIN,
+                            )
+                        )
+                        match.accept()
+                    }
+                }
+            }
+            // Literal Minecraft coordinate in build file
+            val mcLitRx = Regex("""(['"])com\.mojang:minecraft:26\.2(?:\.[0-9]+)?\1""")
+            for (m in mcLitRx.findAll(updated).toList()) {
+                val lineNo = lineNumberAt(updated, m.range.first)
+                val match = exec.match(RULE_DEPENDENCY_COORD, buildFile, lineNo)
+                val rep = "${m.groupValues[1]}com.mojang:minecraft:$TARGET_MC_VERSION${m.groupValues[1]}"
+                updated = updated.replace(m.value, rep)
+                changes.add(
+                    Change(
+                        buildFile,
+                        lineNo,
+                        "Update literal Minecraft dependency coordinate to $TARGET_MC_VERSION",
+                        m.value,
+                        rep,
+                        Confidence.HIGH,
+                        RULE_DEPENDENCY_COORD,
+                    )
+                )
+                match.accept()
+            }
+            // Retarget known Fabric dependency Maven coordinates
+            for ((oldPrefix, modPair) in DEP_MOD_BY_COORD) {
+                val (modId, newGroupArt) = modPair
+                val coordRx = Regex("""(['"])${Regex.escape(oldPrefix)}([^'"]+)\1""")
+                for (m in coordRx.findAll(updated).toList()) {
+                    val oldVer = m.groupValues[2]
+                    val lineNo = lineNumberAt(updated, m.range.first)
+                    if (oldVer.startsWith("\${") || oldVer.startsWith("\$")) {
+                        if (newGroupArt != oldPrefix.removeSuffix(":")) {
+                            val match = exec.match(RULE_DEPENDENCY_COORD, buildFile, lineNo)
+                            val rep = "${m.groupValues[1]}$newGroupArt:$oldVer${m.groupValues[1]}"
+                            updated = updated.replace(m.value, rep)
+                            changes.add(
+                                Change(
+                                    buildFile,
+                                    lineNo,
+                                    "Retarget Maven artifact coordinate for $modId to $TARGET_MC_VERSION",
+                                    m.value,
+                                    rep,
+                                    Confidence.HIGH,
+                                    RULE_DEPENDENCY_COORD,
+                                )
+                            )
+                            match.accept()
+                        }
+                        continue
+                    }
+                    val tgt = sdk.targetModsById[modId]
+                    if (tgt == null) {
+                        if (sdk.sdkPair != null) {
+                            exec.match(RULE_DEPENDENCY_COORD, buildFile, lineNo).refuse(
+                                "[MISSING_TARGET_SDK] Missing target $TARGET_MC_VERSION SDK JAR for coordinate '${m.value}' (mod id '$modId')."
+                            )
+                        }
+                        continue
+                    }
+                    val rep = "${m.groupValues[1]}$newGroupArt:${tgt.version}${m.groupValues[1]}"
+                    if (rep != m.value) {
+                        val match = exec.match(RULE_DEPENDENCY_COORD, buildFile, lineNo)
+                        updated = updated.replace(m.value, rep)
+                        changes.add(
+                            Change(
+                                buildFile,
+                                lineNo,
+                                "Update dependency coordinate for $modId from $TARGET_MC_VERSION SDK lock",
+                                m.value,
+                                rep,
+                                Confidence.HIGH,
+                                RULE_DEPENDENCY_COORD,
+                            )
+                        )
+                        match.accept()
+                    }
+                }
+            }
+            if (updated != origBuildText && write) buildFile.writeText(updated)
+        }
+
+        // 4. fabric.mod.json -> update depends.minecraft (26.2 ranges -> 26.1.2) & depends.fabricloader
+        val fmj = info.fabricModJson
+        if (fmj != null && fmj.isRegularFile()) {
+            val orig = fmj.readText()
+            val obj = try {
+                Json.parseToJsonElement(orig).jsonObject.toMutableMap()
+            } catch (ex: Exception) {
+                exec.match(RULE_FABRIC_MOD_JSON, fmj, 1).refuse("[NON_LOSSLESS_FEATURE] Invalid fabric.mod.json: ${ex.message}")
+                null
+            }
+            if (obj != null) {
+                val deps = (obj["depends"] as? JsonObject)?.toMutableMap()
+                if (deps != null) {
+                    var fmjChanged = false
+                    val mcEl = deps["minecraft"]
+                    if (mcEl is JsonPrimitive && mcEl.isString) {
+                        val oldMc = mcEl.content.trim()
+                        val newMc = migrateMinecraftRange(oldMc)
+                        if (newMc != null && newMc != oldMc) {
+                            deps["minecraft"] = JsonPrimitive(newMc)
+                            fmjChanged = true
+                        }
+                    } else if (mcEl is JsonArray && mcEl.all { it is JsonPrimitive && it.isString }) {
+                        val rawItems = mcEl.map { it.jsonPrimitive.content.trim() }
+                        val joined = rawItems.joinToString(" ")
+                        val migratedJoined = if (rawItems.size == 2) migrateMinecraftRange(joined) else null
+                        if (migratedJoined != null && migratedJoined == ">=26.1.2 <26.2") {
+                            deps["minecraft"] = buildJsonArray {
+                                add(JsonPrimitive(">=26.1.2"))
+                                add(JsonPrimitive("<26.2"))
+                            }
+                            fmjChanged = true
+                        } else {
+                            val mapped = rawItems.map { item -> migrateMinecraftRange(item) ?: item }
+                            if (mapped != rawItems) {
+                                deps["minecraft"] = buildJsonArray {
+                                    for (m in mapped) add(JsonPrimitive(m))
+                                }
+                                fmjChanged = true
+                            }
+                        }
+                    }
+                    val javaEl = deps["java"]
+                    if (javaEl is JsonPrimitive && javaEl.isString) {
+                        val oldJava = javaEl.content.trim()
+                        if (oldJava in setOf(">=8", ">=16", ">=17", ">=21")) {
+                            deps["java"] = JsonPrimitive(">=$TARGET_JAVA")
+                            fmjChanged = true
+                        }
+                    }
+                    val loaderEl = deps["fabricloader"]
+                    if (loaderEl is JsonPrimitive && loaderEl.isString) {
+                        val oldLoader = loaderEl.content.trim()
+                        val tgtLoader = sdk.targetModsById["fabricloader"]?.version ?: "0.19.5"
+                        if (oldLoader.matches(Regex("""^(>=|>|~|\^|=)0\.2[0-9]\.[0-9]+$"""))) {
+                            deps["fabricloader"] = JsonPrimitive(">=$tgtLoader")
+                            fmjChanged = true
+                        }
+                    }
+                    if (fmjChanged) {
+                        val match = exec.match(RULE_FABRIC_MOD_JSON, fmj, 1)
+                        obj["depends"] = JsonObject(deps)
+                        val rendered = prettyJson.encodeToString(JsonObject.serializer(), JsonObject(obj)) + "\n"
+                        changes.add(
+                            Change(
+                                fmj,
+                                1,
+                                "Update fabric.mod.json depends for Minecraft $TARGET_MC_VERSION",
+                                "fabric.mod.json ($SOURCE_MC_VERSION)",
+                                "fabric.mod.json ($TARGET_MC_VERSION)",
+                                Confidence.HIGH,
+                                RULE_FABRIC_MOD_JSON,
+                            )
+                        )
+                        if (write) fmj.writeText(rendered)
+                        match.accept()
+                    }
+                }
+            }
+        }
+
+        // 5. *.mixins.json -> ensure compatibilityLevel is JAVA_25
+        for (decl in info.mixinDeclarations) {
+            val cfgPath = decl.configPath ?: continue
+            if (!cfgPath.isRegularFile()) continue
+            val obj = try {
+                Json.parseToJsonElement(cfgPath.readText()).jsonObject.toMutableMap()
+            } catch (ex: Exception) {
+                exec.match(RULE_MIXIN_COMPAT_LEVEL, cfgPath, 1).refuse("[NON_LOSSLESS_FEATURE] Invalid mixin JSON: ${ex.message}")
+                continue
+            }
+            val oldCompat = obj["compatibilityLevel"]?.jsonPrimitive?.content
+            if (oldCompat != "JAVA_25") {
+                val match = exec.match(RULE_MIXIN_COMPAT_LEVEL, cfgPath, 1)
+                obj["compatibilityLevel"] = JsonPrimitive("JAVA_25")
+                val rendered = prettyJson.encodeToString(JsonObject.serializer(), JsonObject(obj)) + "\n"
+                changes.add(
+                    Change(
+                        cfgPath,
+                        1,
+                        "Ensure mixin config compatibilityLevel is JAVA_25",
+                        oldCompat ?: "(missing)",
+                        "JAVA_25",
+                        Confidence.HIGH,
+                        RULE_MIXIN_COMPAT_LEVEL,
+                    )
+                )
+                if (write) cfgPath.writeText(rendered)
+                match.accept()
+            }
+        }
+
+        // 6. pack.mcmeta -> Minecraft 26.1.2 min_format/max_format arrays (resource=[84,0], data=[101,1])
+        val hasAssets = info.resourceRoots.any { Files.isDirectory(it.resolve("assets")) }
+        val hasData = info.resourceRoots.any { Files.isDirectory(it.resolve("data")) }
+        val resourceFormat = buildJsonArray { add(JsonPrimitive(TARGET_RESOURCE_MAJOR)); add(JsonPrimitive(TARGET_RESOURCE_MINOR)) }
+        val dataFormat = buildJsonArray { add(JsonPrimitive(TARGET_DATA_MAJOR)); add(JsonPrimitive(TARGET_DATA_MINOR)) }
+        for (resRoot in info.resourceRoots) {
+            val metadata = resRoot.resolve("pack.mcmeta")
+            if (!metadata.isRegularFile()) continue
+            val document = try {
+                Json.parseToJsonElement(metadata.readText()).jsonObject
+            } catch (ex: Exception) {
+                exec.match(RULE_PACK_MCMETA, metadata, 1).refuse("[NON_LOSSLESS_FEATURE] Invalid pack.mcmeta JSON: ${ex.message}")
+                continue
+            }
+            if ("overlays" in document) {
+                exec.match(RULE_PACK_MCMETA, metadata, 1).refuse(
+                    "[NON_LOSSLESS_FEATURE] Pack overlays require separately migrated format contracts: $metadata"
+                )
+                continue
+            }
+            val pack = document["pack"] as? JsonObject
+            if (pack == null) {
+                exec.match(RULE_PACK_MCMETA, metadata, 1).refuse(
+                    "[NON_LOSSLESS_FEATURE] Missing 'pack' object in pack.mcmeta: $metadata"
+                )
+                continue
+            }
+            val minFormat = if (hasAssets || !hasData) resourceFormat else dataFormat
+            val maxFormat = if (hasData) dataFormat else resourceFormat
+            val migratedPack = JsonObject(
+                pack.filterKeys { it !in setOf("pack_format", "supported_formats", "min_format", "max_format") } +
+                    mapOf("min_format" to minFormat, "max_format" to maxFormat)
+            )
+            val migrated = JsonObject(document + ("pack" to migratedPack))
+            if (migrated != document) {
+                val match = exec.match(RULE_PACK_MCMETA, metadata, 1)
+                val rendered = prettyJson.encodeToString(JsonObject.serializer(), migrated) + "\n"
+                changes.add(
+                    Change(
+                        metadata,
+                        1,
+                        "Migrate pack.mcmeta format for Minecraft $TARGET_MC_VERSION (min_format=$minFormat, max_format=$maxFormat)",
+                        "pack.mcmeta ($SOURCE_MC_VERSION)",
+                        "min_format=$minFormat max_format=$maxFormat",
+                        Confidence.HIGH,
+                        RULE_PACK_MCMETA,
+                    )
+                )
+                if (write) metadata.writeText(rendered)
+                match.accept()
+            }
+        }
+
+        return exec.recordIn(
+            PassResult(
+                name,
+                changes,
+                registeredRuleIds = registeredRuleIds,
+            )
+        )
+    }
+
+    private fun migrateMinecraftRange(oldMc: String): String? {
+        val trimmed = oldMc.trim()
+        if (trimmed == "26.2.x") return "26.1.x"
+        val exactOrTilde = Regex("""^(~|\^|=)?26\.2(?:\.[0-9]+)?$""").matchEntire(trimmed)
+        if (exactOrTilde != null) {
+            return "${exactOrTilde.groupValues[1]}$TARGET_MC_VERSION"
+        }
+        val boundedRange = Regex(
+            """^(>=|>)?26\.2(?:\.[0-9]+)?-?\s+(<26\.3-?|<=26\.2(?:\.[0-9]+|\.x)?)$"""
+        ).matchEntire(trimmed)
+        if (boundedRange != null) {
+            return ">=26.1.2 <26.2"
+        }
+        val lowerBound262 = Regex("""^(>=|>)26\.2(?:\.[0-9]+)?-?$""").matchEntire(trimmed)
+        if (lowerBound262 != null) {
+            return ">=$TARGET_MC_VERSION"
+        }
+        // Ranges like >=26.1, >=26.1.2, * already allow 26.1.2 verbatim
+        return null
+    }
+
+    private fun lineNumberAt(text: String, offset: Int): Int =
+        text.substring(0, offset.coerceIn(0, text.length)).count { it == '\n' } + 1
+}

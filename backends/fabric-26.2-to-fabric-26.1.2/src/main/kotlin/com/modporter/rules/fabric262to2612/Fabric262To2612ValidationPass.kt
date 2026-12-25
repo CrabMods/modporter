@@ -1,0 +1,169 @@
+package com.modporter.rules.fabric262to2612
+
+import com.github.javaparser.JavaParser
+import com.github.javaparser.ParserConfiguration
+import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.type.ClassOrInterfaceType
+import com.modporter.core.pipeline.Pass
+import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.ReportNote
+import com.modporter.core.pipeline.RuleExecution
+import com.modporter.routes.MigrationContext
+import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.Path
+
+/**
+ * Post-migration AST + paired-SDK verification pass confirming zero 26.2-only or unmigrated
+ * 26.2 types remain imported or referenced after Fabric 26.2 -> Fabric 26.1.2 backporting.
+ */
+internal class Fabric262To2612ValidationPass(
+    private val sdk: Fabric262To2612SdkContext,
+) : Pass {
+    override val name = "Fabric 26.2 -> 26.1.2 Validation"
+    override val order = 40
+
+    override val registeredRuleIds = setOf(
+        RULE_VALIDATE_NO_262_ONLY_APIS,
+    )
+
+    companion object {
+        const val RULE_VALIDATE_NO_262_ONLY_APIS = "fabric-26.2-to-fabric-26.1.2.validate.no-262-only-apis"
+
+        val KNOWN_262_ONLY_TYPES: Set<String> = setOf(
+            "com.mojang.blaze3d.platform.BlendFactor",
+            "com.mojang.blaze3d.pipeline.BindGroupLayout",
+            "com.mojang.blaze3d.textures.GpuFormat",
+            "net.minecraft.client.gui.Hud",
+            "net.minecraft.world.entity.EntityTypes",
+            "net.minecraft.world.entity.EntitySpawnRequest",
+            "net.minecraft.world.level.block.entity.BlockEntityTypes",
+            "net.minecraft.tags.BlockItemTags",
+            "net.minecraft.world.level.block.ColorCollection",
+            "net.minecraft.world.level.block.WeatheringCopperCollection",
+            "net.minecraft.world.level.block.SpeleothemBlock",
+            "net.minecraft.world.entity.monster.cubemob.AbstractCubeMob",
+            "net.minecraft.network.protocol.game.ServerboundSpectatorActionPacket",
+            "net.minecraft.commands.arguments.TeamColorArgument",
+            "net.minecraft.advancements.predicates.entity.CubeMobPredicate",
+            "net.fabricmc.fabric.api.client.rendering.v1.level.LevelExtractionEvents",
+        )
+
+        private val SDK_PREFIXES = listOf(
+            "net.minecraft.",
+            "com.mojang.blaze3d.",
+            "net.fabricmc.fabric.",
+        )
+    }
+
+    private val forbiddenTypes: Set<String> by lazy {
+        Fabric262To2612RuleTables.classRenames.keys + KNOWN_262_ONLY_TYPES
+    }
+
+    override fun isApplicable(projectDir: Path): Boolean = Fabric262To2612ProjectLayout.isFabricProject(projectDir)
+
+    override fun isApplicable(projectDir: Path, context: MigrationContext): Boolean =
+        context.source.platform == "fabric@26.2" &&
+            context.target.platform == "fabric@26.1.2" &&
+            isApplicable(projectDir)
+
+    override fun analyze(projectDir: Path): PassResult = execute(projectDir)
+    override fun apply(projectDir: Path): PassResult = execute(projectDir)
+
+    private fun isMissingInTargetSdk(fqn: String): Boolean {
+        val dot = fqn.replace('$', '.')
+        if (dot in forbiddenTypes) return true
+        if (SDK_PREFIXES.none { dot.startsWith(it) }) return false
+        if (sdk.sourceClassIndex.isEmpty() || sdk.targetClassIndex.isEmpty()) return false
+        return sdk.hasClassInSourceSdk(dot) && !sdk.hasClassInTargetSdk(dot)
+    }
+
+    private fun execute(projectDir: Path): PassResult {
+        val root = projectDir.toAbsolutePath().normalize()
+        val info = Fabric262To2612ProjectLayout.inspect(root)
+        val exec = RuleExecution()
+        val parser = JavaParser(
+            ParserConfiguration()
+                .setCharacterEncoding(UTF_8)
+                .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+        )
+
+        val parsed = linkedMapOf<Path, CompilationUnit>()
+        for (file in info.allJavaFiles) {
+            val result = parser.parse(file)
+            if (!result.isSuccessful || result.result.isEmpty) {
+                exec.match(RULE_VALIDATE_NO_262_ONLY_APIS, file, 1).refuse(
+                    "[NON_LOSSLESS_FEATURE] Failed to parse Java AST during validation."
+                )
+                continue
+            }
+            parsed[file] = result.result.get()
+        }
+
+        val allTypes = Fabric262To2612AstResolver.collectProjectTypes(parsed)
+        var foundViolation = false
+
+        for ((file, cu) in parsed) {
+            val resolver = Fabric262To2612AstResolver(
+                cu = cu,
+                allTypes = allTypes,
+                knownTypeFqns = forbiddenTypes,
+            )
+            val reported = mutableSetOf<Pair<Int, String>>()
+            fun report(line: Int, fqn: String, kind: String) {
+                if (reported.add(line to fqn)) {
+                    val category = if (fqn in KNOWN_262_ONLY_TYPES || fqn in Fabric262To2612RuleTables.classRenames.keys) {
+                        "[NON_LOSSLESS_FEATURE]"
+                    } else {
+                        "[MISSING_TARGET_SDK]"
+                    }
+                    exec.match(RULE_VALIDATE_NO_262_ONLY_APIS, file, line).refuse(
+                        "$category 26.2-only or unmigrated $kind remains after backport: $fqn"
+                    )
+                    foundViolation = true
+                }
+            }
+
+            for (imp in cu.imports) {
+                if (imp.isAsterisk) continue
+                val line = imp.begin.map { it.line }.orElse(1)
+                val checkFqn = if (imp.isStatic) imp.nameAsString.substringBeforeLast('.', "") else imp.nameAsString
+                if (checkFqn.isNotEmpty() && isMissingInTargetSdk(checkFqn)) {
+                    report(line, checkFqn, if (imp.isStatic) "static import owner" else "import")
+                }
+            }
+            for (t in cu.findAll(ClassOrInterfaceType::class.java)) {
+                if (t.scope.isEmpty) continue
+                val fqn = resolver.resolveTypeFqn(t)?.replace('$', '.') ?: continue
+                if (isMissingInTargetSdk(fqn)) {
+                    report(t.begin.map { it.line }.orElse(1), fqn, "qualified type reference")
+                }
+            }
+            for (fa in cu.findAll(FieldAccessExpr::class.java)) {
+                val fqn = resolver.resolveStaticTypeExpr(fa)?.replace('$', '.') ?: continue
+                if (isMissingInTargetSdk(fqn)) {
+                    report(fa.begin.map { it.line }.orElse(1), fqn, "static type reference")
+                }
+            }
+        }
+
+        val notes = if (!foundViolation && parsed.size == info.allJavaFiles.size) {
+            exec.match(RULE_VALIDATE_NO_262_ONLY_APIS, root, 1).accept()
+            listOf(
+                ReportNote(
+                    "Validation",
+                    "Verified zero 26.2-only or unmigrated imports/references across ${info.allJavaFiles.size} Java files (sdkPairPresent=${sdk.sdkPair != null})."
+                )
+            )
+        } else emptyList()
+
+        return exec.recordIn(
+            PassResult(
+                name,
+                emptyList(),
+                notes = notes,
+                registeredRuleIds = registeredRuleIds,
+            )
+        )
+    }
+}

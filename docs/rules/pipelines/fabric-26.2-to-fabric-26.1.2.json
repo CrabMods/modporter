@@ -1,0 +1,22 @@
+{
+  "id": "fabric-26.2-to-fabric-26.1.2",
+  "packs": [
+    "fabric262-fabric2612"
+  ],
+  "tables": {
+    "class-renames.tsv": "type-pairs",
+    "static-field-relocations.tsv": "mapping",
+    "method-renames.tsv": "mapping",
+    "member-unwrappings.tsv": "mapping",
+    "collection-field-unwrappings.tsv": "mapping"
+  },
+  "directionSpecific": [
+    "Fabric262To2612AstResolver.kt",
+    "Fabric262To2612RuleTables.kt",
+    "Fabric262To2612ProjectLayout.kt",
+    "Fabric262To2612SdkContext.kt",
+    "Fabric262To2612ApiPass.kt",
+    "Fabric262To2612GradleAndResourcePass.kt",
+    "Fabric262To2612ValidationPass.kt"
+  ]
+}

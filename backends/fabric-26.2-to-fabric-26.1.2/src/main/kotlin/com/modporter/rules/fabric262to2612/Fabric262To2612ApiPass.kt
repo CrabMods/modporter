@@ -1,0 +1,2067 @@
+package com.modporter.rules.fabric262to2612
+
+import com.github.javaparser.JavaParser
+import com.github.javaparser.ParserConfiguration
+import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.ImportDeclaration
+import com.github.javaparser.ast.Node
+import com.github.javaparser.ast.NodeList
+import com.github.javaparser.ast.body.FieldDeclaration
+import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.body.Parameter
+import com.github.javaparser.ast.body.TypeDeclaration
+import com.github.javaparser.ast.expr.AnnotationExpr
+import com.github.javaparser.ast.expr.ArrayInitializerExpr
+import com.github.javaparser.ast.expr.AssignExpr
+import com.github.javaparser.ast.expr.BooleanLiteralExpr
+import com.github.javaparser.ast.expr.ClassExpr
+import com.github.javaparser.ast.expr.EnclosedExpr
+import com.github.javaparser.ast.expr.Expression
+import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.IntegerLiteralExpr
+import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.NormalAnnotationExpr
+import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr
+import com.github.javaparser.ast.expr.StringLiteralExpr
+import com.github.javaparser.ast.expr.ThisExpr
+import com.github.javaparser.ast.expr.UnaryExpr
+import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.type.ClassOrInterfaceType
+import com.github.javaparser.symbolsolver.JavaSymbolSolver
+import com.modporter.core.pipeline.Change
+import com.modporter.core.pipeline.Confidence
+import com.modporter.core.pipeline.Pass
+import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.ReportNote
+import com.modporter.core.pipeline.RuleExecution
+import com.modporter.routes.MigrationContext
+import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.Path
+import kotlin.io.path.writeText
+
+/**
+ * Pure JavaParser AST + JLS symbol-ownership pass applying verified unobfuscated
+ * Fabric 26.2 -> Fabric 26.1.2 backport transformations backed by paired SDK bytecode diffs.
+ *
+ * Zero raw regex/text replacements, zero mod-name hardcoding, zero silent fallbacks.
+ * Every 26.2-only, non-lossless, or ambiguous API fails closed with a standardized refusal category.
+ */
+internal class Fabric262To2612ApiPass(
+    private val sdk: Fabric262To2612SdkContext,
+) : Pass {
+    override val name = "Fabric 26.2 -> 26.1.2 API"
+    override val order = 20
+
+    override val registeredRuleIds = setOf(
+        RULE_PARSE_CHECK,
+        RULE_CLASS_RENAMES,
+        RULE_BLEND_FUNCTION_UNWRAP,
+        RULE_STATIC_FIELD_RELOCATIONS,
+        RULE_COLLECTION_FIELD_UNWRAPPINGS,
+        RULE_METHOD_RENAMES,
+        RULE_LIGHT_COORDS_RELOCATION,
+        RULE_ENTITY_SPAWN_REQUEST_UNWRAP,
+        RULE_MEMBER_UNWRAPPINGS,
+        RULE_HUD_HIDE_TO_OPTIONS,
+        RULE_MIXIN_HUD_TO_GUI,
+        RULE_MIXIN_INJECT_TRIMMED_PARAMS,
+        RULE_MIXIN_TARGET_VERIFICATION,
+        RULE_NON_LOSSLESS_REFUSAL,
+        RULE_UNSUPPORTED_LOADER_REFUSAL,
+    )
+
+    companion object {
+        const val RULE_PARSE_CHECK = "fabric-26.2-to-fabric-26.1.2.api.parse-check"
+        const val RULE_CLASS_RENAMES = "fabric-26.2-to-fabric-26.1.2.api.class-renames"
+        const val RULE_BLEND_FUNCTION_UNWRAP = "fabric-26.2-to-fabric-26.1.2.api.blend-function-unwrap"
+        const val RULE_STATIC_FIELD_RELOCATIONS = "fabric-26.2-to-fabric-26.1.2.api.static-field-relocations"
+        const val RULE_COLLECTION_FIELD_UNWRAPPINGS = "fabric-26.2-to-fabric-26.1.2.api.collection-field-unwrappings"
+        const val RULE_METHOD_RENAMES = "fabric-26.2-to-fabric-26.1.2.api.method-renames"
+        const val RULE_LIGHT_COORDS_RELOCATION = "fabric-26.2-to-fabric-26.1.2.api.light-coords-relocation"
+        const val RULE_ENTITY_SPAWN_REQUEST_UNWRAP = "fabric-26.2-to-fabric-26.1.2.api.entity-spawn-request-unwrap"
+        const val RULE_MEMBER_UNWRAPPINGS = "fabric-26.2-to-fabric-26.1.2.api.member-unwrappings"
+        const val RULE_HUD_HIDE_TO_OPTIONS = "fabric-26.2-to-fabric-26.1.2.api.hud-hide-to-options"
+        const val RULE_MIXIN_HUD_TO_GUI = "fabric-26.2-to-fabric-26.1.2.mixin.hud-to-gui"
+        const val RULE_MIXIN_INJECT_TRIMMED_PARAMS = "fabric-26.2-to-fabric-26.1.2.mixin.inject-trimmed-params"
+        const val RULE_MIXIN_TARGET_VERIFICATION = "fabric-26.2-to-fabric-26.1.2.mixin.target-verification"
+        const val RULE_NON_LOSSLESS_REFUSAL = "fabric-26.2-to-fabric-26.1.2.api.non-lossless-refusal"
+        const val RULE_UNSUPPORTED_LOADER_REFUSAL = "fabric-26.2-to-fabric-26.1.2.api.unsupported-loader-refusal"
+
+        private val NON_LOSSLESS_TYPES = mapOf(
+            "com.mojang.blaze3d.pipeline.BindGroupLayout" to "BindGroupLayout is a Minecraft 26.2 Vulkan/Blaze3D API with no 26.1.2 equivalent.",
+            "com.mojang.blaze3d.textures.GpuFormat" to "GpuFormat is a Minecraft 26.2 Blaze3D API with redesigned format constants.",
+            "com.mojang.blaze3d.pipeline.BlendEquation" to "BlendEquation is a Minecraft 26.2 BlendFunction API not present in 26.1.2.",
+            "com.mojang.blaze3d.platform.BlendOp" to "BlendOp is a Minecraft 26.2 BlendFunction API not present in 26.1.2.",
+            "net.minecraft.network.protocol.game.ServerboundSpectatorActionPacket" to "ServerboundSpectatorActionPacket does not exist in Minecraft 26.1.2.",
+            "net.minecraft.commands.arguments.TeamColorArgument" to "TeamColorArgument returns TeamColor and has no lossless 26.1.2 ColorArgument mapping.",
+            "net.minecraft.advancements.predicates.entity.CubeMobPredicate" to "CubeMobPredicate generalizes Slime/SulfurCube and has no lossless 26.1.2 SlimePredicate mapping.",
+            "net.minecraft.world.entity.monster.cubemob.AbstractCubeMob" to "AbstractCubeMob was introduced in Minecraft 26.2 and does not exist in 26.1.2.",
+            "net.minecraft.world.level.block.SpeleothemBlock" to "SpeleothemBlock was introduced in Minecraft 26.2 and does not exist in 26.1.2.",
+            "net.minecraft.world.level.block.ColorCollection" to "ColorCollection runtime wrapper does not exist in Minecraft 26.1.2.",
+            "net.minecraft.world.level.block.WeatheringCopperCollection" to "WeatheringCopperCollection runtime wrapper does not exist in Minecraft 26.1.2.",
+        )
+
+        private val UNSUPPORTED_FABRIC_TYPES = mapOf(
+            "net.fabricmc.fabric.api.advancement.v1.AdvancementEvents" to "AdvancementEvents was added in Fabric API 0.161.2+26.2 and does not exist in 0.155.5+26.1.2.",
+            "net.fabricmc.fabric.api.advancement.v1.AdvancementSource" to "AdvancementSource was added in Fabric API 0.161.2+26.2 and does not exist in 0.155.5+26.1.2.",
+            "net.fabricmc.fabric.api.advancement.v1.FabricAdvancementBuilder" to "FabricAdvancementBuilder was added in Fabric API 0.161.2+26.2 and does not exist in 0.155.5+26.1.2.",
+            "net.fabricmc.fabric.api.block.v1.FluidFlowEvents" to "FluidFlowEvents was added in Fabric API 0.161.2+26.2 and does not exist in 0.155.5+26.1.2.",
+            "net.fabricmc.fabric.api.client.rendering.v1.FabricOrderedSubmitNodeCollector" to "FabricOrderedSubmitNodeCollector was added in Fabric API 0.161.2+26.2 and does not exist in 0.155.5+26.1.2.",
+            "net.fabricmc.fabric.api.client.rendering.v1.FeatureRendererRegistry" to "FeatureRendererRegistry was added in Fabric API 0.161.2+26.2 and does not exist in 0.155.5+26.1.2.",
+            "net.fabricmc.fabric.api.client.rendering.v1.SubmitRenderPhase" to "SubmitRenderPhase was added in Fabric API 0.161.2+26.2 and does not exist in 0.155.5+26.1.2.",
+            "net.fabricmc.fabric.api.client.rendering.v1.SubmitRenderPhases" to "SubmitRenderPhases was added in Fabric API 0.161.2+26.2 and does not exist in 0.155.5+26.1.2.",
+            "net.fabricmc.fabric.api.item.v1.ItemClickBehaviorCallback" to "ItemClickBehaviorCallback was added in Fabric API 0.161.2+26.2 and does not exist in 0.155.5+26.1.2.",
+        )
+
+        private val VALID_SOURCE_FACTORS = setOf(
+            "CONSTANT_ALPHA", "CONSTANT_COLOR", "DST_ALPHA", "DST_COLOR", "ONE",
+            "ONE_MINUS_CONSTANT_ALPHA", "ONE_MINUS_CONSTANT_COLOR", "ONE_MINUS_DST_ALPHA",
+            "ONE_MINUS_DST_COLOR", "ONE_MINUS_SRC_ALPHA", "ONE_MINUS_SRC_COLOR",
+            "SRC_ALPHA", "SRC_ALPHA_SATURATE", "SRC_COLOR", "ZERO",
+        )
+
+        private val VALID_DEST_FACTORS = VALID_SOURCE_FACTORS - "SRC_ALPHA_SATURATE"
+
+        private val MIXIN_METHOD_ANNOTATIONS = setOf(
+            "Inject", "Redirect", "ModifyArg", "ModifyArgs", "ModifyVariable", "ModifyConstant",
+            "WrapOperation", "WrapMethod", "ModifyExpressionValue", "WrapWithCondition", "ModifyReturnValue",
+        )
+
+        private val DETACHED_GUI_METHODS = setOf(
+            "screen", "setScreen", "overlay", "setOverlay", "chatListener",
+            "openChatScreen", "toastManager", "splashManager",
+        )
+
+        private val DETACHED_GAMERENDERER_METHODS = setOf(
+            "mainRenderTarget", "renderBuffers",
+        )
+    }
+
+    override fun isApplicable(projectDir: Path): Boolean = Fabric262To2612ProjectLayout.isFabricProject(projectDir)
+
+    override fun isApplicable(projectDir: Path, context: MigrationContext): Boolean =
+        context.source.platform == "fabric@26.2" &&
+            context.target.platform == "fabric@26.1.2" &&
+            isApplicable(projectDir)
+
+    override fun analyze(projectDir: Path): PassResult = execute(projectDir, write = false)
+
+    override fun apply(projectDir: Path): PassResult = execute(projectDir, write = true)
+
+    private fun execute(projectDir: Path, write: Boolean): PassResult {
+        val root = projectDir.toAbsolutePath().normalize()
+        val info = Fabric262To2612ProjectLayout.inspect(root)
+        val changes = mutableListOf<Change>()
+        val exec = RuleExecution()
+
+        val sourceSolver = sdk.createSourceSolver(info)
+        val targetSolver = sdk.createTargetSolver(info)
+        val parserCfg = ParserConfiguration()
+            .setCharacterEncoding(UTF_8)
+            .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+        if (sourceSolver != null) {
+            parserCfg.setSymbolResolver(JavaSymbolSolver(sourceSolver))
+        } else if (targetSolver != null) {
+            parserCfg.setSymbolResolver(JavaSymbolSolver(targetSolver))
+        }
+        val parser = JavaParser(parserCfg)
+
+        val parsed = linkedMapOf<Path, CompilationUnit>()
+        var parseErrors = 0
+        for (file in info.allJavaFiles) {
+            val result = parser.parse(file)
+            if (!result.isSuccessful || result.result.isEmpty) {
+                parseErrors++
+                exec.match(RULE_PARSE_CHECK, file, 1).refuse(
+                    "[NON_LOSSLESS_FEATURE] Failed to parse Java AST: ${result.problems.joinToString("; ") { it.verboseMessage }}"
+                )
+                continue
+            }
+            parsed[file] = result.result.get()
+        }
+        if (parseErrors == 0) {
+            exec.match(RULE_PARSE_CHECK, root, 1).accept()
+        }
+
+        val allTypes = Fabric262To2612AstResolver.collectProjectTypes(parsed)
+        val classRenames = Fabric262To2612RuleTables.classRenames
+        val staticRelocs = Fabric262To2612RuleTables.staticFieldRelocations
+        val methodRenames = Fabric262To2612RuleTables.methodRenames
+        val unwrappings = Fabric262To2612RuleTables.memberUnwrappings
+        val collUnwrappings = Fabric262To2612RuleTables.collectionFieldUnwrappings
+        val collFieldKeys = Fabric262To2612RuleTables.collectionFieldKeys
+
+        val knownTypes = buildSet {
+            addAll(classRenames.keys)
+            addAll(classRenames.values)
+            addAll(NON_LOSSLESS_TYPES.keys)
+            addAll(UNSUPPORTED_FABRIC_TYPES.keys)
+            addAll(staticRelocs.keys.map { it.first })
+            addAll(staticRelocs.values.map { it.newOwnerFqn })
+            addAll(collUnwrappings.keys.map { it.first })
+            addAll(collUnwrappings.values.map { it.newOwnerFqn })
+            add("com.mojang.blaze3d.platform.BlendFactor")
+            add("com.mojang.blaze3d.platform.SourceFactor")
+            add("com.mojang.blaze3d.platform.DestFactor")
+            add("com.mojang.blaze3d.pipeline.BlendFunction")
+            add("com.mojang.blaze3d.pipeline.RenderPipeline")
+            add("com.mojang.blaze3d.pipeline.RenderPipeline.Builder")
+            add("net.minecraft.client.Minecraft")
+            add("net.minecraft.client.Options")
+            add("net.minecraft.client.gui.Gui")
+            add("net.minecraft.client.gui.Hud")
+            add("net.minecraft.client.renderer.GameRenderer")
+            add("net.minecraft.client.renderer.LevelRenderer")
+            add("net.minecraft.util.LightCoordsUtil")
+            add("net.minecraft.world.entity.EntityType")
+            add("net.minecraft.world.entity.EntityTypes")
+            add("net.minecraft.world.entity.EntitySpawnReason")
+            add("net.minecraft.world.entity.EntitySpawnRequest")
+            add("net.minecraft.world.level.block.Block")
+            add("net.minecraft.world.level.block.Blocks")
+            add("net.minecraft.world.item.Items")
+            add("net.minecraft.tags.BlockItemTags")
+            add("net.minecraft.tags.BlockTags")
+            add("net.minecraft.tags.ItemTags")
+            add("net.minecraft.world.level.block.entity.BlockEntityType")
+            add("net.minecraft.world.level.block.entity.BlockEntityTypes")
+            add("net.minecraft.world.level.storage.ValueInput")
+            add("net.minecraft.nbt.CompoundTag")
+            add("net.minecraft.world.level.levelgen.structure.templatesystem.StructureProcessor")
+            add("net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider")
+            add("net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider.BlockTagsProvider")
+            add("net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider.ItemTagsProvider")
+            add("net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider.EntityTypeTagsProvider")
+            add("net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider.FluidTagsProvider")
+            add("net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider.BlockEntityTypeTagsProvider")
+        }
+
+        val guiTargetMembers = sdk.declaredMembersInTarget("net/minecraft/client/gui/Gui")
+
+        for ((file, cu) in parsed) {
+            val resolver = Fabric262To2612AstResolver(
+                cu = cu,
+                allTypes = allTypes,
+                knownTypeFqns = knownTypes,
+                sourceSolver = sourceSolver,
+                targetSolver = targetSolver,
+            )
+
+            // A. Pre-rewrite fail-closed refusal checks
+            checkPreRewriteRefusals(file, cu, resolver, staticRelocs, collUnwrappings, collFieldKeys, exec)
+
+            var fileModified = false
+            val potentiallyOrphanedImports = linkedSetOf<String>()
+
+            // B. Paired-SDK Mixin passes: @Mixin(Hud) -> @Mixin(Gui), @Inject trimmed params, and bytecode target verification
+            if (guiTargetMembers != null) {
+                if (retargetHudMixinsToGui(file, cu, resolver, guiTargetMembers, exec, changes)) {
+                    fileModified = true
+                    potentiallyOrphanedImports.add("net.minecraft.client.gui.Hud")
+                }
+            }
+            if (migrateInjectTrimmedParams(file, cu, resolver, classRenames, exec, changes)) {
+                fileModified = true
+            }
+            if (verifyAndMigrateMixinTargets(file, cu, resolver, classRenames, methodRenames, exec, changes)) {
+                fileModified = true
+            }
+
+            // C. Receiver unwrappings (mc.gui.hud.isHidden/toggle, mc.gui.* -> mc.*, mc.gameRenderer.* -> mc.*, gui.hud.* -> gui.*)
+            if (applyHudHideToOptions(file, cu, resolver, exec, changes)) {
+                fileModified = true
+            }
+            if (applyMemberUnwrappings(file, cu, resolver, unwrappings, exec, changes)) {
+                fileModified = true
+            }
+
+            // D. Method renames, LightCoordsUtil.getLightCoords -> LevelRenderer.getLightCoords,
+            //    EntitySpawnRequest unwrapping, and contextual BlendFunction(BlendFactor...) unwrapping
+            if (applyMethodRenamesAndLightCoords(file, cu, resolver, methodRenames, exec, changes)) {
+                fileModified = true
+                potentiallyOrphanedImports.add("net.minecraft.util.LightCoordsUtil")
+            }
+            if (applyEntitySpawnRequestUnwrap(file, cu, resolver, exec, changes)) {
+                fileModified = true
+                potentiallyOrphanedImports.add("net.minecraft.world.entity.EntitySpawnRequest")
+            }
+            if (applyBlendFunctionUnwrap(file, cu, resolver, exec, changes)) {
+                fileModified = true
+                potentiallyOrphanedImports.add("com.mojang.blaze3d.platform.BlendFactor")
+            }
+
+            // E. Static field relocations (EntityTypes.* -> EntityType.*, BlockEntityTypes.* -> BlockEntityType.*, Hud.NAUSEA_LOCATION -> Gui.NAUSEA_LOCATION, BlockTags.CONCRETE_POWDERS -> CONCRETE_POWDER)
+            val relocOldOwners = applyStaticFieldRelocations(file, cu, resolver, staticRelocs, exec, changes)
+            if (relocOldOwners.isNotEmpty()) {
+                fileModified = true
+                potentiallyOrphanedImports.addAll(relocOldOwners)
+            }
+
+            // F. Collection & BlockItemTags unwrappings (Blocks.WOOL.red() -> Blocks.RED_WOOL, BlockItemTags.OAK_LOGS.block() -> BlockTags.OAK_LOGS)
+            val collOldOwners = applyCollectionFieldUnwrappings(file, cu, resolver, collUnwrappings, exec, changes)
+            if (collOldOwners.isNotEmpty()) {
+                fileModified = true
+                potentiallyOrphanedImports.addAll(collOldOwners)
+            }
+
+            // G. 1-to-1 bijective class renames (185 entries)
+            if (applyClassRenames(file, cu, resolver, classRenames, exec, changes)) {
+                fileModified = true
+            }
+
+            if (fileModified) {
+                pruneUnusedExplicitImports(cu, potentiallyOrphanedImports)
+            }
+
+            // H. Post-rewrite residual refusal checks (catches unmigrated EntitySpawnRequest, BlendFactor, raw Hud, detached Gui/GameRenderer)
+            checkPostRewriteRefusals(file, cu, resolver, exec)
+
+            if (fileModified && write) {
+                file.writeText(cu.toString(), UTF_8)
+            }
+        }
+
+        val notes = listOf(
+            ReportNote(
+                "Fabric262To2612ApiPass",
+                "Analyzed ${parsed.size}/${info.allJavaFiles.size} Java files for Fabric 26.2 -> 26.1.2 API rules (changes=${changes.size}, write=$write)."
+            )
+        )
+        return exec.recordIn(
+            PassResult(
+                name,
+                changes,
+                notes = notes,
+                registeredRuleIds = registeredRuleIds,
+            )
+        )
+    }
+
+    private fun checkPreRewriteRefusals(
+        file: Path,
+        cu: CompilationUnit,
+        resolver: Fabric262To2612AstResolver,
+        staticRelocs: Map<Pair<String, String>, Fabric262To2612RuleTables.StaticFieldTarget>,
+        collUnwrappings: Map<Triple<String, String, String>, Fabric262To2612RuleTables.CollectionFieldUnwrapping>,
+        collFieldKeys: Set<Pair<String, String>>,
+        exec: RuleExecution,
+    ) {
+        val reported = mutableSetOf<Pair<String, Int>>()
+        fun refuseOnce(ruleId: String, line: Int, reason: String) {
+            if (reported.add(ruleId to line)) {
+                exec.match(ruleId, file, line).refuse(reason)
+            }
+        }
+
+        // 1. Imports of 26.2-only non-lossless or unsupported Fabric API types
+        for (imp in cu.imports) {
+            if (imp.isAsterisk) continue
+            val name = imp.nameAsString
+            val line = imp.begin.map { it.line }.orElse(1)
+            val checkType = if (imp.isStatic) name.substringBeforeLast('.', "") else name
+            NON_LOSSLESS_TYPES[checkType]?.let { msg ->
+                refuseOnce(RULE_NON_LOSSLESS_REFUSAL, line, "[NON_LOSSLESS_FEATURE] $msg ($checkType)")
+            }
+            UNSUPPORTED_FABRIC_TYPES[checkType]?.let { msg ->
+                refuseOnce(RULE_UNSUPPORTED_LOADER_REFUSAL, line, "[UNSUPPORTED_LOADER_API] $msg ($checkType)")
+            }
+            if (imp.isStatic) {
+                val member = name.substringAfterLast('.')
+                if ((checkType == "net.minecraft.world.entity.EntityTypes" ||
+                        checkType == "net.minecraft.world.level.block.entity.BlockEntityTypes") &&
+                    (checkType to member) !in staticRelocs
+                ) {
+                    refuseOnce(
+                        RULE_STATIC_FIELD_RELOCATIONS,
+                        line,
+                        "[MISSING_TARGET_SDK] $checkType.$member does not exist in Minecraft 26.1.2 SDK."
+                    )
+                }
+            }
+        }
+
+        // 2. Resolved type references
+        for (t in cu.findAll(ClassOrInterfaceType::class.java)) {
+            val fqn = resolver.resolveTypeFqn(t)?.replace('$', '.') ?: continue
+            val line = t.begin.map { it.line }.orElse(1)
+            NON_LOSSLESS_TYPES[fqn]?.let { msg ->
+                refuseOnce(RULE_NON_LOSSLESS_REFUSAL, line, "[NON_LOSSLESS_FEATURE] $msg ($fqn)")
+            }
+            UNSUPPORTED_FABRIC_TYPES[fqn]?.let { msg ->
+                refuseOnce(RULE_UNSUPPORTED_LOADER_REFUSAL, line, "[UNSUPPORTED_LOADER_API] $msg ($fqn)")
+            }
+        }
+
+        // 3. Static field accesses: 26.2-only EntityTypes/BlockEntityTypes constants & non-unwrappable collection/BlockItemTags accesses
+        for (fa in cu.findAll(FieldAccessExpr::class.java)) {
+            val line = fa.begin.map { it.line }.orElse(1)
+            val staticType = resolver.resolveStaticTypeExpr(fa)?.replace('$', '.')
+            if (staticType != null) {
+                NON_LOSSLESS_TYPES[staticType]?.let { msg ->
+                    refuseOnce(RULE_NON_LOSSLESS_REFUSAL, line, "[NON_LOSSLESS_FEATURE] $msg ($staticType)")
+                }
+                UNSUPPORTED_FABRIC_TYPES[staticType]?.let { msg ->
+                    refuseOnce(RULE_UNSUPPORTED_LOADER_REFUSAL, line, "[UNSUPPORTED_LOADER_API] $msg ($staticType)")
+                }
+            }
+            val ownerFqn = resolver.resolveStaticTypeExpr(fa.scope)?.replace('$', '.') ?: continue
+            val fieldName = fa.nameAsString
+
+            if ((ownerFqn == "net.minecraft.world.entity.EntityTypes" ||
+                    ownerFqn == "net.minecraft.world.level.block.entity.BlockEntityTypes") &&
+                (ownerFqn to fieldName) !in staticRelocs
+            ) {
+                refuseOnce(
+                    RULE_STATIC_FIELD_RELOCATIONS,
+                    line,
+                    "[MISSING_TARGET_SDK] $ownerFqn.$fieldName does not exist in Minecraft 26.1.2 SDK."
+                )
+            }
+
+            if ((ownerFqn to fieldName) in collFieldKeys || ownerFqn == "net.minecraft.tags.BlockItemTags") {
+                val chain = detectCollectionAccessorChain(fa)
+                if (chain == null || Triple(ownerFqn, fieldName, chain.first) !in collUnwrappings) {
+                    val category = if (ownerFqn == "net.minecraft.tags.BlockItemTags" && chain != null) {
+                        "[MISSING_TARGET_SDK]"
+                    } else {
+                        "[NON_LOSSLESS_FEATURE]"
+                    }
+                    val detail = chain?.first?.let { ".$it" } ?: ""
+                    refuseOnce(
+                        RULE_COLLECTION_FIELD_UNWRAPPINGS,
+                        line,
+                        "$category $ownerFqn.$fieldName$detail has no lossless 26.1.2 constant mapping."
+                    )
+                }
+            }
+        }
+
+        // 4. 26.2-only method calls & constructors
+        for (mc in cu.findAll(MethodCallExpr::class.java)) {
+            val line = mc.begin.map { it.line }.orElse(1)
+            val mName = mc.nameAsString
+            val arity = mc.arguments.size
+
+            if (mName == "builder" && arity == 1) {
+                val scopeExpr = mc.scope.orElse(null)
+                val receiverFqn: String?
+                var shadowedLocally = false
+                if (scopeExpr != null) {
+                    receiverFqn = resolver.resolveExprType(scopeExpr)?.replace('$', '.')
+                } else {
+                    val encl = resolver.findEnclosingTypeAndFqn(mc)
+                    receiverFqn = encl?.second?.replace('$', '.')
+                    if (encl != null) {
+                        shadowedLocally = encl.first.members.filterIsInstance<MethodDeclaration>()
+                            .any { it.nameAsString == mName && it.parameters.size == arity }
+                    }
+                }
+                if (!shadowedLocally && receiverFqn != null &&
+                    resolver.isSubtypeOrEqual(receiverFqn, setOf("net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider"))
+                ) {
+                    refuseOnce(
+                        RULE_UNSUPPORTED_LOADER_REFUSAL,
+                        line,
+                        "[UNSUPPORTED_LOADER_API] FabricTagsProvider.builder(TagKey) returns a 26.2 key-based TagAppender and cannot be losslessly backported to 26.1.2 valueLookupBuilder."
+                    )
+                    continue
+                }
+            }
+
+            val scopeFqn = mc.scope.map { resolver.resolveExprType(it)?.replace('$', '.') }.orElse(null) ?: continue
+            when {
+                scopeFqn == "com.mojang.blaze3d.pipeline.RenderPipeline.Builder" &&
+                    mName in setOf("withVertexBinding", "withPrimitiveTopology", "withBindGroupLayout") -> {
+                    refuseOnce(
+                        RULE_NON_LOSSLESS_REFUSAL,
+                        line,
+                        "[NON_LOSSLESS_FEATURE] RenderPipeline.Builder.$mName(...) is a 26.2 Vulkan/Blaze3D API with no 26.1.2 equivalent."
+                    )
+                }
+                scopeFqn == "com.mojang.blaze3d.pipeline.BlendFunction" &&
+                    (mName == "color" || mName == "alpha") && arity == 0 -> {
+                    refuseOnce(
+                        RULE_NON_LOSSLESS_REFUSAL,
+                        line,
+                        "[NON_LOSSLESS_FEATURE] BlendFunction.$mName() returns 26.2 BlendEquation and does not exist in 26.1.2."
+                    )
+                }
+                resolver.isSubtypeOrEqual(scopeFqn, setOf("net.minecraft.world.level.block.Block")) &&
+                    mName == "getBounceRestitution" && arity == 0 -> {
+                    refuseOnce(
+                        RULE_NON_LOSSLESS_REFUSAL,
+                        line,
+                        "[NON_LOSSLESS_FEATURE] Block.getBounceRestitution() does not exist in Minecraft 26.1.2."
+                    )
+                }
+            }
+        }
+
+        // 5. Overrides of 26.2-only methods
+        for (td in cu.findAll(TypeDeclaration::class.java)) {
+            val tdFqn = resolver.resolveUnqualifiedType(td.nameAsString, td) ?: continue
+            if (resolver.isSubtypeOrEqual(tdFqn, setOf("net.minecraft.world.level.block.Block"))) {
+                for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                    if (md.nameAsString == "getBounceRestitution" && md.parameters.isEmpty()) {
+                        refuseOnce(
+                            RULE_NON_LOSSLESS_REFUSAL,
+                            md.begin.map { it.line }.orElse(1),
+                            "[NON_LOSSLESS_FEATURE] Overriding Block.getBounceRestitution() is unsupported in Minecraft 26.1.2."
+                        )
+                    }
+                }
+            }
+            if (resolver.isSubtypeOrEqual(tdFqn, setOf("net.minecraft.world.level.levelgen.structure.templatesystem.StructureProcessor"))) {
+                for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                    if (md.nameAsString == "codec" && md.parameters.isEmpty()) {
+                        refuseOnce(
+                            RULE_NON_LOSSLESS_REFUSAL,
+                            md.begin.map { it.line }.orElse(1),
+                            "[NON_LOSSLESS_FEATURE] Overriding StructureProcessor.codec() is unsupported in Minecraft 26.1.2 (26.1.2 requires StructureProcessor.getType())."
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun checkPostRewriteRefusals(
+        file: Path,
+        cu: CompilationUnit,
+        resolver: Fabric262To2612AstResolver,
+        exec: RuleExecution,
+    ) {
+        val reported = mutableSetOf<Pair<String, Int>>()
+        fun refuseOnce(ruleId: String, line: Int, reason: String) {
+            if (reported.add(ruleId to line)) {
+                exec.match(ruleId, file, line).refuse(reason)
+            }
+        }
+
+        // 1. Residual BlendFactor, EntitySpawnRequest, or raw Hud types
+        for (t in cu.findAll(ClassOrInterfaceType::class.java)) {
+            val fqn = resolver.resolveTypeFqn(t)?.replace('$', '.') ?: continue
+            val line = t.begin.map { it.line }.orElse(1)
+            when (fqn) {
+                "com.mojang.blaze3d.platform.BlendFactor" -> refuseOnce(
+                    RULE_BLEND_FUNCTION_UNWRAP,
+                    line,
+                    "[AMBIGUOUS_TARGET] BlendFactor merges 26.1.2 SourceFactor and DestFactor and cannot be backported outside an unambiguous BlendFunction constructor."
+                )
+                "net.minecraft.world.entity.EntitySpawnRequest" -> refuseOnce(
+                    RULE_ENTITY_SPAWN_REQUEST_UNWRAP,
+                    line,
+                    "[NON_LOSSLESS_FEATURE] EntitySpawnRequest does not exist in Minecraft 26.1.2 and can only be unwrapped from inline new EntitySpawnRequest(reason, false) arguments."
+                )
+                "net.minecraft.client.gui.Hud" -> refuseOnce(
+                    RULE_NON_LOSSLESS_REFUSAL,
+                    line,
+                    "[NON_LOSSLESS_FEATURE] Direct reference to 26.2 net.minecraft.client.gui.Hud has no lossless 26.1.2 type mapping outside verified @Mixin(Hud.class) / <gui>.hud.<member>."
+                )
+            }
+        }
+
+        // 2. Residual BlendFactor static field references or invalid BlendFunction constructors
+        for (fa in cu.findAll(FieldAccessExpr::class.java)) {
+            val line = fa.begin.map { it.line }.orElse(1)
+            val ownerFqn = resolver.resolveStaticTypeExpr(fa.scope)?.replace('$', '.')
+            if (ownerFqn == "com.mojang.blaze3d.platform.BlendFactor") {
+                refuseOnce(
+                    RULE_BLEND_FUNCTION_UNWRAP,
+                    line,
+                    "[AMBIGUOUS_TARGET] BlendFactor.${fa.nameAsString} cannot be disambiguated between 26.1.2 SourceFactor and DestFactor here."
+                )
+            }
+            if (fa.nameAsString == "hud") {
+                val scopeFqn = resolver.resolveExprType(fa.scope)?.replace('$', '.')
+                if (scopeFqn == "net.minecraft.client.gui.Gui") {
+                    refuseOnce(
+                        RULE_MEMBER_UNWRAPPINGS,
+                        line,
+                        "[NON_LOSSLESS_FEATURE] Unmigrated Gui.hud access has no equivalent field in Minecraft 26.1.2."
+                    )
+                }
+            }
+        }
+
+        for (oc in cu.findAll(ObjectCreationExpr::class.java)) {
+            val fqn = resolver.resolveTypeFqn(oc.type)?.replace('$', '.') ?: continue
+            val line = oc.begin.map { it.line }.orElse(1)
+            if (fqn == "com.mojang.blaze3d.pipeline.BlendFunction" && oc.arguments.size !in setOf(2, 4)) {
+                refuseOnce(
+                    RULE_BLEND_FUNCTION_UNWRAP,
+                    line,
+                    "[NON_LOSSLESS_FEATURE] BlendFunction(${oc.arguments.size} args) uses 26.2 BlendOp/BlendEquation not supported in Minecraft 26.1.2."
+                )
+            }
+        }
+
+        // 3. Detached Gui / GameRenderer / Hud method calls that could not be unwrapped through Minecraft
+        for (mc in cu.findAll(MethodCallExpr::class.java)) {
+            val scopeExpr = mc.scope.orElse(null) ?: continue
+            val scopeFqn = resolver.resolveExprType(scopeExpr)?.replace('$', '.') ?: continue
+            val line = mc.begin.map { it.line }.orElse(1)
+            val mName = mc.nameAsString
+            when {
+                scopeFqn == "net.minecraft.client.gui.Gui" && mName in DETACHED_GUI_METHODS -> {
+                    refuseOnce(
+                        RULE_MEMBER_UNWRAPPINGS,
+                        line,
+                        "[NON_LOSSLESS_FEATURE] Detached Gui.$mName(...) cannot be unwrapped to Minecraft.$mName(...) without an owning Minecraft receiver."
+                    )
+                }
+                scopeFqn == "net.minecraft.client.renderer.GameRenderer" && mName in DETACHED_GAMERENDERER_METHODS -> {
+                    refuseOnce(
+                        RULE_MEMBER_UNWRAPPINGS,
+                        line,
+                        "[NON_LOSSLESS_FEATURE] Detached GameRenderer.$mName(...) cannot be unwrapped to Minecraft without an owning Minecraft receiver."
+                    )
+                }
+                scopeFqn == "net.minecraft.client.gui.Hud" && (mName == "isHidden" || mName == "toggle") -> {
+                    refuseOnce(
+                        RULE_HUD_HIDE_TO_OPTIONS,
+                        line,
+                        "[NON_LOSSLESS_FEATURE] Detached Hud.$mName() cannot be mapped to Minecraft.options.hideGui without an owning Minecraft.gui.hud receiver."
+                    )
+                }
+            }
+        }
+    }
+
+    private fun detectCollectionAccessorChain(baseFa: FieldAccessExpr): Pair<String, MethodCallExpr>? {
+        val p1 = baseFa.parentNode.orElse(null) as? MethodCallExpr ?: return null
+        if (p1.scope.orElse(null) !== baseFa || p1.arguments.isNotEmpty()) return null
+        val p2 = p1.parentNode.orElse(null) as? MethodCallExpr
+        if (p2 != null && p2.scope.orElse(null) === p1 && p2.arguments.isEmpty()) {
+            return "${p1.nameAsString}().${p2.nameAsString}()" to p2
+        }
+        return "${p1.nameAsString}()" to p1
+    }
+
+    private fun retargetHudMixinsToGui(
+        file: Path,
+        cu: CompilationUnit,
+        resolver: Fabric262To2612AstResolver,
+        guiTargetMembers: Fabric262To2612SdkContext.ClassMembers,
+        exec: RuleExecution,
+        changes: MutableList<Change>,
+    ): Boolean {
+        var changed = false
+        for (td in cu.findAll(TypeDeclaration::class.java)) {
+            val targets = resolver.resolveExactMixinTargets(td) ?: continue
+            if (targets != setOf("net.minecraft.client.gui.Hud")) continue
+
+            val referencedMethods = linkedSetOf<String>()
+            val referencedFields = linkedSetOf<String>()
+
+            for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                for (ann in md.annotations) {
+                    val annSimple = ann.nameAsString.substringAfterLast('.')
+                    if (isOptionalMixinAnnotation(ann)) continue
+                    when {
+                        annSimple in MIXIN_METHOD_ANNOTATIONS -> extractMixinMethodNames(ann, referencedMethods)
+                        annSimple == "Overwrite" -> referencedMethods.add(md.nameAsString)
+                        annSimple == "Shadow" -> referencedMethods.add(md.nameAsString)
+                        annSimple == "Invoker" -> {
+                            val explicit = extractSingleStringAttr(ann, "value")
+                            if (explicit != null) referencedMethods.add(normalizeMixinMethodName(explicit))
+                        }
+                        annSimple == "Accessor" -> {
+                            val explicit = extractSingleStringAttr(ann, "value")
+                            if (explicit != null) referencedFields.add(explicit)
+                        }
+                    }
+                }
+            }
+            for (fd in td.members.filterIsInstance<FieldDeclaration>()) {
+                if (fd.annotations.any { it.nameAsString.substringAfterLast('.') == "Shadow" }) {
+                    for (v in fd.variables) referencedFields.add(v.nameAsString)
+                }
+            }
+
+            val missing = mutableListOf<String>()
+            for (m in referencedMethods) {
+                if (m !in guiTargetMembers.methods && !sdk.hasMethodInTargetHierarchy("net/minecraft/client/gui/Gui", m)) {
+                    missing.add("method:$m")
+                }
+            }
+            for (f in referencedFields) {
+                if (f !in guiTargetMembers.fields && !sdk.hasFieldInTargetHierarchy("net/minecraft/client/gui/Gui", f)) {
+                    missing.add("field:$f")
+                }
+            }
+
+            val line = td.begin.map { it.line }.orElse(1)
+            if (missing.isNotEmpty()) {
+                exec.match(RULE_MIXIN_HUD_TO_GUI, file, line).refuse(
+                    "[MISSING_TARGET_SDK] @Mixin(Hud.class) references 26.2-only member(s) absent from net.minecraft.client.gui.Gui in 26.1.2 SDK: ${missing.joinToString(", ")}"
+                )
+                continue
+            }
+
+            val mixinAnn = td.annotations.firstOrNull {
+                it.nameAsString == "Mixin" || it.nameAsString == "org.spongepowered.asm.mixin.Mixin"
+            } ?: continue
+            val targetFqn = "net.minecraft.client.gui.Gui"
+            val useSimple = resolver.isSimpleNameSafeAt(mixinAnn, "Gui", targetFqn, willImportTarget = true, allowVarCollision = true)
+            val newType = if (useSimple) {
+                ensureImport(cu, targetFqn)
+                ClassOrInterfaceType(null, "Gui")
+            } else {
+                resolver.buildQualifiedType(targetFqn)
+            }
+            val replaced = replaceMixinClassExpr(mixinAnn, resolver, "net.minecraft.client.gui.Hud", newType)
+            if (replaced) {
+                val match = exec.match(RULE_MIXIN_HUD_TO_GUI, file, line)
+                changes.add(
+                    Change(
+                        file,
+                        line,
+                        "Retarget @Mixin(Hud.class) to @Mixin(Gui.class) (all target members verified on Gui in 26.1.2 SDK)",
+                        "@Mixin(Hud.class)",
+                        "@Mixin(Gui.class)",
+                        Confidence.HIGH,
+                        RULE_MIXIN_HUD_TO_GUI,
+                    )
+                )
+                match.accept()
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    private fun replaceMixinClassExpr(
+        ann: AnnotationExpr,
+        resolver: Fabric262To2612AstResolver,
+        oldTargetFqn: String,
+        newType: ClassOrInterfaceType,
+    ): Boolean {
+        var didReplace = false
+        for (ce in ann.findAll(ClassExpr::class.java).toList()) {
+            if (resolver.resolveTypeFqn(ce.type)?.replace('$', '.') == oldTargetFqn) {
+                ce.setType(newType.clone())
+                didReplace = true
+            }
+        }
+        return didReplace
+    }
+
+    private fun extractMixinMethodNames(ann: AnnotationExpr, out: MutableSet<String>) {
+        val expr: Expression? = when (ann) {
+            is NormalAnnotationExpr -> ann.pairs.firstOrNull { it.nameAsString == "method" }?.value
+            else -> null
+        }
+        if (expr == null) return
+        when (expr) {
+            is StringLiteralExpr -> out.add(normalizeMixinMethodName(expr.value))
+            is ArrayInitializerExpr -> expr.values.filterIsInstance<StringLiteralExpr>().forEach {
+                out.add(normalizeMixinMethodName(it.value))
+            }
+        }
+    }
+
+    private fun extractSingleStringAttr(ann: AnnotationExpr, key: String): String? = when (ann) {
+        is SingleMemberAnnotationExpr -> (ann.memberValue as? StringLiteralExpr)?.value
+        is NormalAnnotationExpr -> (ann.pairs.firstOrNull { it.nameAsString == key }?.value as? StringLiteralExpr)?.value
+        else -> null
+    }
+
+    private fun normalizeMixinMethodName(raw: String): String {
+        val noDesc = raw.substringBefore('(')
+        val afterOwner = if (';' in noDesc) noDesc.substringAfterLast(';') else noDesc
+        return afterOwner.substringBefore('*').trim()
+    }
+
+    /**
+     * Reverse SDK-backed Mixin `@Inject` signature verifier & migrator.
+     *
+     * When a 26.2 `@Inject` handler captures trailing parameters that did NOT exist in 26.1.2:
+     * - If 26.1.2 target uniquely has a strict prefix parameter list with identical return type
+     *   AND every trimmed trailing parameter is provably UNUSED in the handler body, removes
+     *   those trailing parameters (and updates explicit JVM descriptors).
+     * - If any trimmed trailing parameter IS USED in the handler body, or target changed
+     *   incompatibly / ambiguously, fails closed with `[NON_LOSSLESS_FEATURE]` / `[AMBIGUOUS_TARGET]`.
+     */
+    private fun migrateInjectTrimmedParams(
+        file: Path,
+        cu: CompilationUnit,
+        resolver: Fabric262To2612AstResolver,
+        classRenames: Map<String, String>,
+        exec: RuleExecution,
+        changes: MutableList<Change>,
+    ): Boolean {
+        var changed = false
+        for (td in cu.findAll(TypeDeclaration::class.java)) {
+            val targets = resolver.resolveExactMixinTargets(td) ?: continue
+            if (targets.size != 1) continue
+            val rawTarget = targets.single().replace('$', '.')
+            val dstTarget = classRenames[rawTarget] ?: rawTarget
+            val srcMembers = sdk.declaredMembersInSource(rawTarget)
+                ?: if (rawTarget == "net.minecraft.client.gui.Gui") sdk.declaredMembersInSource("net.minecraft.client.gui.Hud") else null
+            val dstMembers = sdk.declaredMembersInTarget(dstTarget) ?: continue
+            if (srcMembers == null) continue
+
+            for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                val injectAnn = md.annotations.firstOrNull {
+                    it.nameAsString == "Inject" || it.nameAsString == "org.spongepowered.asm.mixin.injection.Inject"
+                } as? NormalAnnotationExpr ?: continue
+                if (isOptionalMixinAnnotation(injectAnn)) continue
+
+                val localsExpr = injectAnn.pairs.firstOrNull { it.nameAsString == "locals" }?.value
+                if (localsExpr != null && !localsExpr.toString().endsWith("NO_CAPTURE")) continue
+
+                val methodPair = injectAnn.pairs.firstOrNull { it.nameAsString == "method" } ?: continue
+                val methodLits = when (val mv = methodPair.value) {
+                    is StringLiteralExpr -> listOf(mv)
+                    is ArrayInitializerExpr -> mv.values.filterIsInstance<StringLiteralExpr>()
+                    else -> emptyList()
+                }
+                if (methodLits.size != 1) continue
+                val methodLit = methodLits.single()
+                val rawSpec = methodLit.value
+                val methodName = normalizeMixinMethodName(rawSpec)
+                val explicitDesc = rawSpec.indexOf('(').let { if (it >= 0) rawSpec.substring(it) else null }
+
+                val ciIdx = md.parameters.indexOfFirst { p ->
+                    val fqn = resolver.resolveTypeFqn(p.type)?.replace('$', '.')
+                    fqn == "org.spongepowered.asm.mixin.injection.callback.CallbackInfo" ||
+                        fqn == "org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable"
+                }
+                if (ciIdx <= 0) continue
+
+                val handlerParamFqns = mutableListOf<String>()
+                var allParamsResolved = true
+                for (i in 0 until ciIdx) {
+                    val fqn = resolver.resolveTypeFqn(md.parameters[i].type)?.replace('$', '.')
+                    if (fqn == null) {
+                        allParamsResolved = false
+                        break
+                    }
+                    handlerParamFqns.add(fqn)
+                }
+                if (!allParamsResolved) continue
+                val expectedDstParamFqns = handlerParamFqns.map { classRenames[it] ?: it }
+
+                val srcParsed = srcMembers.methodDescriptors[methodName].orEmpty()
+                    .mapNotNull { Fabric262To2612SdkContext.parseMethodDescriptor(it) }
+                val dstParsed = dstMembers.methodDescriptors[methodName].orEmpty()
+                    .mapNotNull { Fabric262To2612SdkContext.parseMethodDescriptor(it) }
+
+                val srcMatches = if (explicitDesc != null) {
+                    srcParsed.filter { it.raw == explicitDesc && it.paramTypes == handlerParamFqns }
+                } else {
+                    srcParsed.filter { it.paramTypes == handlerParamFqns }
+                }
+                if (srcMatches.isEmpty()) continue
+
+                val alreadyCompatible = dstParsed.any { dst ->
+                    dst.paramTypes == expectedDstParamFqns &&
+                        srcMatches.any { src -> (classRenames[src.returnType] ?: src.returnType) == dst.returnType }
+                }
+                if (alreadyCompatible) continue
+
+                val prefixes = dstParsed.filter { dst ->
+                    srcMatches.any { src ->
+                        val mappedRet = classRenames[src.returnType] ?: src.returnType
+                        dst.returnType == mappedRet &&
+                            dst.paramTypes.size < expectedDstParamFqns.size &&
+                            expectedDstParamFqns.subList(0, dst.paramTypes.size) == dst.paramTypes
+                    }
+                }
+
+                val line = md.begin.map { it.line }.orElse(1)
+                when {
+                    prefixes.isEmpty() -> {
+                        exec.match(RULE_MIXIN_INJECT_TRIMMED_PARAMS, file, line).refuse(
+                            "[NON_LOSSLESS_FEATURE] @Inject target $dstTarget.$methodName(${handlerParamFqns.joinToString(", ")}) changed incompatibly in 26.1.2 SDK."
+                        )
+                    }
+                    prefixes.size > 1 -> {
+                        exec.match(RULE_MIXIN_INJECT_TRIMMED_PARAMS, file, line).refuse(
+                            "[AMBIGUOUS_TARGET] @Inject target $dstTarget.$methodName has ${prefixes.size} prefix-shortened overloads in 26.1.2 SDK."
+                        )
+                    }
+                    else -> {
+                        val targetSig = prefixes.single()
+                        val keepCount = targetSig.paramTypes.size
+                        val droppedParams = (keepCount until ciIdx).map { md.parameters[it] }
+                        val body = md.body.orElse(null)
+                        val usedDropped = if (body == null) {
+                            droppedParams.map { it.nameAsString }
+                        } else {
+                            val usedNames = body.findAll(NameExpr::class.java).map { it.nameAsString }.toSet()
+                            droppedParams.map { it.nameAsString }.filter { it in usedNames }
+                        }
+                        if (usedDropped.isNotEmpty()) {
+                            exec.match(RULE_MIXIN_INJECT_TRIMMED_PARAMS, file, line).refuse(
+                                "[NON_LOSSLESS_FEATURE] @Inject handler uses 26.2-only trailing parameter(s) ${usedDropped.joinToString(", ")} absent from 26.1.2 $dstTarget.$methodName."
+                            )
+                            continue
+                        }
+                        val before = md.declarationAsString
+                        val match = exec.match(RULE_MIXIN_INJECT_TRIMMED_PARAMS, file, line)
+                        val newParams = NodeList<Parameter>()
+                        for (i in 0 until keepCount) newParams.add(md.parameters[i])
+                        for (i in ciIdx until md.parameters.size) newParams.add(md.parameters[i])
+                        md.setParameters(newParams)
+                        if (explicitDesc != null) {
+                            val prefix = rawSpec.substringBefore('(')
+                            methodLit.setString("$prefix${targetSig.raw}")
+                        }
+                        changes.add(
+                            Change(
+                                file,
+                                line,
+                                "Trim ${droppedParams.size} unused 26.2 trailing parameter(s) from @Inject $dstTarget.$methodName matching 26.1.2 SDK descriptor",
+                                before,
+                                md.declarationAsString,
+                                Confidence.HIGH,
+                                RULE_MIXIN_INJECT_TRIMMED_PARAMS,
+                            )
+                        )
+                        match.accept()
+                        changed = true
+                    }
+                }
+            }
+        }
+        return changed
+    }
+
+    /**
+     * Generic paired-SDK bytecode verifier for Mixin targets (`@Inject`, `@Redirect`, `@Modify*`,
+     * `@Overwrite`, `@Shadow`, `@Accessor`, `@Invoker`, and `@At(INVOKE / FIELD)`).
+     */
+    private fun verifyAndMigrateMixinTargets(
+        file: Path,
+        cu: CompilationUnit,
+        resolver: Fabric262To2612AstResolver,
+        classRenames: Map<String, String>,
+        methodRenames: Map<Triple<String, String, Int>, String>,
+        exec: RuleExecution,
+        changes: MutableList<Change>,
+    ): Boolean {
+        var changed = false
+        val reported = mutableSetOf<Pair<Int, String>>()
+
+        fun refuseOnce(line: Int, key: String, reason: String) {
+            if (reported.add(line to key)) {
+                exec.match(RULE_MIXIN_TARGET_VERIFICATION, file, line).refuse(reason)
+            }
+        }
+
+        for (td in cu.findAll(TypeDeclaration::class.java)) {
+            val targets = resolver.resolveExactMixinTargets(td) ?: continue
+            if (targets.size != 1) continue
+            val rawTarget = targets.single().replace('$', '.')
+            val dstTarget = classRenames[rawTarget] ?: rawTarget
+            val srcMembers = sdk.declaredMembersInSource(rawTarget)
+                ?: if (rawTarget == "net.minecraft.client.gui.Gui") sdk.declaredMembersInSource("net.minecraft.client.gui.Hud") else null
+            val dstMembers = sdk.declaredMembersInTarget(dstTarget)
+            if (srcMembers == null || dstMembers == null) continue
+
+            // 1. Verify @Shadow fields
+            for (fd in td.members.filterIsInstance<FieldDeclaration>()) {
+                if (fd.annotations.none { it.nameAsString.substringAfterLast('.') == "Shadow" }) continue
+                val line = fd.begin.map { it.line }.orElse(1)
+                for (v in fd.variables) {
+                    val fName = v.nameAsString
+                    if (fName in srcMembers.fields && !sdk.hasFieldInTargetHierarchy(dstTarget, fName)) {
+                        refuseOnce(
+                            line,
+                            "shadow-field:$fName",
+                            "[MISSING_TARGET_SDK] @Shadow field '$fName' on $dstTarget does not exist in Minecraft 26.1.2 SDK."
+                        )
+                    }
+                }
+            }
+
+            // 2. Verify Mixin methods, @Accessor/@Invoker, explicit descriptors, and @At(INVOKE/FIELD) points
+            for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                for (ann in md.annotations) {
+                    val annSimple = ann.nameAsString.substringAfterLast('.')
+                    val annLine = ann.begin.map { it.line }.orElse(md.begin.map { it.line }.orElse(1))
+                    if (isOptionalMixinAnnotation(ann)) continue
+
+                    if (annSimple == "Accessor") {
+                        val explicitField = extractSingleStringAttr(ann, "value")
+                        if (explicitField != null &&
+                            explicitField in srcMembers.fields &&
+                            !sdk.hasFieldInTargetHierarchy(dstTarget, explicitField)
+                        ) {
+                            refuseOnce(
+                                annLine,
+                                "accessor:$explicitField",
+                                "[MISSING_TARGET_SDK] @Accessor field '$explicitField' on $dstTarget does not exist in Minecraft 26.1.2 SDK."
+                            )
+                        }
+                        continue
+                    }
+
+                    val targetMethodSpecs: List<Pair<StringLiteralExpr?, String>> = when {
+                        annSimple in MIXIN_METHOD_ANNOTATIONS -> extractMixinMethodLiterals(ann)
+                        annSimple == "Overwrite" || annSimple == "Shadow" -> listOf(null to md.nameAsString)
+                        annSimple == "Invoker" -> extractSingleStringAttr(ann, "value")?.let { listOf(null to it) } ?: emptyList()
+                        else -> emptyList()
+                    }
+                    if (targetMethodSpecs.isEmpty()) continue
+
+                    for ((litExpr, rawSpec) in targetMethodSpecs) {
+                        if ('*' in rawSpec) continue
+                        val methodName = normalizeMixinMethodName(rawSpec)
+                        if (methodName.isEmpty()) continue
+                        val explicitDesc = rawSpec.indexOf('(').let { if (it >= 0) rawSpec.substring(it) else null }
+
+                        val srcDescs = srcMembers.methodDescriptors[methodName].orEmpty()
+                        if (srcDescs.isEmpty()) continue
+
+                        var activeMethodName = methodName
+                        var dstDescs = dstMembers.methodDescriptors[methodName].orEmpty()
+                        if (dstDescs.isEmpty() && !sdk.hasMethodInTargetHierarchy(dstTarget, methodName)) {
+                            val renamedCandidate = findVerifiedRenamedMixinMethod(
+                                rawTarget = rawTarget,
+                                dstTarget = dstTarget,
+                                oldMethodName = methodName,
+                                srcDescs = srcDescs,
+                                explicitDesc = explicitDesc,
+                                dstMembers = dstMembers,
+                                classRenames = classRenames,
+                                methodRenames = methodRenames,
+                            )
+                            if (renamedCandidate != null && litExpr != null) {
+                                val (newMethodName, newExplicitDesc) = renamedCandidate
+                                val before = litExpr.value
+                                val prefixOwner = if (';' in rawSpec.substringBefore('(')) {
+                                    rawSpec.substringBefore('(').substringBeforeLast(';') + ";"
+                                } else {
+                                    ""
+                                }
+                                val updated = if (newExplicitDesc != null) {
+                                    "$prefixOwner$newMethodName$newExplicitDesc"
+                                } else {
+                                    "$prefixOwner$newMethodName"
+                                }
+                                val match = exec.match(RULE_MIXIN_TARGET_VERIFICATION, file, annLine)
+                                litExpr.setString(updated)
+                                changes.add(
+                                    Change(
+                                        file,
+                                        annLine,
+                                        "Rename Mixin @$annSimple target method $dstTarget.$methodName -> $newMethodName verified in 26.1.2 SDK",
+                                        before,
+                                        updated,
+                                        Confidence.HIGH,
+                                        RULE_MIXIN_TARGET_VERIFICATION,
+                                    )
+                                )
+                                match.accept()
+                                changed = true
+                                activeMethodName = newMethodName
+                                dstDescs = dstMembers.methodDescriptors[newMethodName].orEmpty()
+                            } else {
+                                refuseOnce(
+                                    annLine,
+                                    "method:$methodName",
+                                    "[MISSING_TARGET_SDK] Mixin @$annSimple target method '$rawSpec' on $dstTarget does not exist in Minecraft 26.1.2 SDK."
+                                )
+                                continue
+                            }
+                        }
+
+                        var activeDstDesc: String? = explicitDesc
+                        if (explicitDesc != null && explicitDesc in srcDescs) {
+                            val mappedDesc = remapJvmDescriptor(explicitDesc, classRenames)
+                            if (explicitDesc !in dstDescs) {
+                                if (mappedDesc != explicitDesc && mappedDesc in dstDescs && litExpr != null) {
+                                    val before = litExpr.value
+                                    val updated = "${litExpr.value.substringBefore('(')}$mappedDesc"
+                                    val match = exec.match(RULE_MIXIN_TARGET_VERIFICATION, file, annLine)
+                                    litExpr.setString(updated)
+                                    changes.add(
+                                        Change(
+                                            file,
+                                            annLine,
+                                            "Update Mixin @$annSimple explicit descriptor for $dstTarget.$activeMethodName matching 26.1.2 SDK",
+                                            before,
+                                            updated,
+                                            Confidence.HIGH,
+                                            RULE_MIXIN_TARGET_VERIFICATION,
+                                        )
+                                    )
+                                    match.accept()
+                                    changed = true
+                                    activeDstDesc = mappedDesc
+                                } else if (mappedDesc !in dstDescs) {
+                                    refuseOnce(
+                                        annLine,
+                                        "method-desc:$rawSpec",
+                                        "[MISSING_TARGET_SDK] Mixin @$annSimple target descriptor '$rawSpec' on $dstTarget does not exist in Minecraft 26.1.2 SDK."
+                                    )
+                                    continue
+                                } else {
+                                    activeDstDesc = mappedDesc
+                                }
+                            }
+                        }
+
+                        if (annSimple !in MIXIN_METHOD_ANNOTATIONS) continue
+
+                        val srcKeys = if (explicitDesc != null) listOf("$methodName$explicitDesc") else srcDescs.map { "$methodName$it" }
+                        val dstKeys = if (activeDstDesc != null) listOf("$activeMethodName$activeDstDesc") else dstDescs.map { "$activeMethodName$it" }
+                        if (srcKeys.isEmpty() || dstKeys.isEmpty()) continue
+                        if (!srcKeys.all { it in srcMembers.methodInvokes } || !dstKeys.all { it in dstMembers.methodInvokes }) continue
+
+                        val srcInvokes = srcKeys.flatMapTo(linkedSetOf()) { srcMembers.methodInvokes[it].orEmpty() }
+                        val dstInvokes = dstKeys.flatMapTo(linkedSetOf()) { dstMembers.methodInvokes[it].orEmpty() }
+                        val srcFields = srcKeys.flatMapTo(linkedSetOf()) { srcMembers.methodFields[it].orEmpty() }
+                        val dstFields = dstKeys.flatMapTo(linkedSetOf()) { dstMembers.methodFields[it].orEmpty() }
+
+                        for (atAnn in ann.findAll(NormalAnnotationExpr::class.java)) {
+                            val atName = atAnn.nameAsString.substringAfterLast('.')
+                            if (atName != "At") continue
+                            val atValue = (atAnn.pairs.firstOrNull { it.nameAsString == "value" }?.value as? StringLiteralExpr)?.value ?: continue
+                            val targetLit = atAnn.pairs.firstOrNull { it.nameAsString == "target" }?.value as? StringLiteralExpr ?: continue
+                            val rawAtTarget = targetLit.value
+                            if ('*' in rawAtTarget) continue
+
+                            val isInvoke = atValue == "INVOKE" || atValue == "INVOKE_ASSIGN" || atValue == "INVOKE_STRING"
+                            val isField = atValue == "FIELD"
+                            if (!isInvoke && !isField) continue
+
+                            val parsedTarget = parseMixinAtTarget(rawAtTarget, isField) ?: continue
+                            val (owner, member, desc) = parsedTarget
+                            val srcRefs = if (isField) srcFields else srcInvokes
+                            val dstRefs = if (isField) dstFields else dstInvokes
+
+                            if (!matchesBytecodeTarget(srcRefs, owner, member, desc, isField)) continue
+                            if (matchesBytecodeTarget(dstRefs, owner, member, desc, isField)) continue
+
+                            val mappedOwner = remapInternalOwner(owner, classRenames, dstTarget)
+                            val mappedMember = if (!isField) remapMethodName(owner, member, desc, methodRenames) else member
+                            val mappedDesc = desc?.let { remapJvmDescriptor(it, classRenames) }
+                            val atLine = atAnn.begin.map { it.line }.orElse(annLine)
+
+                            if ((mappedOwner != owner || mappedMember != member || mappedDesc != desc) &&
+                                matchesBytecodeTarget(dstRefs, mappedOwner, mappedMember, mappedDesc, isField)
+                            ) {
+                                val updatedTarget = buildMixinAtTarget(mappedOwner, mappedMember, mappedDesc, isField)
+                                val match = exec.match(RULE_MIXIN_TARGET_VERIFICATION, file, atLine)
+                                targetLit.setString(updatedTarget)
+                                changes.add(
+                                    Change(
+                                        file,
+                                        atLine,
+                                        "Update @At($atValue) target matching 26.1.2 SDK class/method/descriptor",
+                                        rawAtTarget,
+                                        updatedTarget,
+                                        Confidence.HIGH,
+                                        RULE_MIXIN_TARGET_VERIFICATION,
+                                    )
+                                )
+                                match.accept()
+                                changed = true
+                            } else {
+                                refuseOnce(
+                                    atLine,
+                                    "at:$atValue:$rawAtTarget",
+                                    "[MISSING_TARGET_SDK] Mixin @$annSimple target $dstTarget.$activeMethodName does not contain @At(value=\"$atValue\", target=\"$rawAtTarget\") in Minecraft 26.1.2 SDK bytecode."
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return changed
+    }
+
+    private fun isOptionalMixinAnnotation(ann: AnnotationExpr): Boolean {
+        val normal = ann as? NormalAnnotationExpr ?: return false
+        val req = normal.pairs.firstOrNull { it.nameAsString == "require" }?.value
+        return req is IntegerLiteralExpr && req.asNumber().toInt() == 0
+    }
+
+    private fun extractMixinMethodLiterals(ann: AnnotationExpr): List<Pair<StringLiteralExpr?, String>> {
+        val expr: Expression? = when (ann) {
+            is NormalAnnotationExpr -> ann.pairs.firstOrNull { it.nameAsString == "method" }?.value
+            else -> null
+        }
+        return when (expr) {
+            is StringLiteralExpr -> listOf(expr to expr.value)
+            is ArrayInitializerExpr -> expr.values.filterIsInstance<StringLiteralExpr>().map { it to it.value }
+            else -> emptyList()
+        }
+    }
+
+    private fun parseMixinAtTarget(raw: String, isField: Boolean): Triple<String, String, String?>? {
+        if (!raw.startsWith("L")) return null
+        val semi = raw.indexOf(';')
+        if (semi <= 1 || semi >= raw.length - 1) return null
+        val owner = raw.substring(1, semi).replace('.', '/')
+        val rest = raw.substring(semi + 1)
+        return if (isField) {
+            val colon = rest.indexOf(':')
+            if (colon > 0) Triple(owner, rest.substring(0, colon), rest.substring(colon + 1))
+            else Triple(owner, rest, null)
+        } else {
+            val paren = rest.indexOf('(')
+            if (paren > 0) Triple(owner, rest.substring(0, paren), rest.substring(paren))
+            else Triple(owner, rest, null)
+        }
+    }
+
+    private fun buildMixinAtTarget(owner: String, member: String, desc: String?, isField: Boolean): String {
+        val sep = if (isField) ":" else ""
+        return if (desc != null) "L$owner;$member$sep$desc" else "L$owner;$member"
+    }
+
+    private fun matchesBytecodeTarget(
+        refs: Set<String>,
+        owner: String,
+        member: String,
+        desc: String?,
+        isField: Boolean,
+    ): Boolean {
+        return if (desc != null) {
+            val exact = if (isField) "L$owner;$member:$desc" else "L$owner;$member$desc"
+            exact in refs
+        } else {
+            val prefix = if (isField) "L$owner;$member:" else "L$owner;$member("
+            refs.any { it.startsWith(prefix) }
+        }
+    }
+
+    private fun remapInternalOwner(
+        ownerInternal: String,
+        classRenames: Map<String, String>,
+        dstMixinTarget: String,
+    ): String {
+        if (ownerInternal == "net/minecraft/client/gui/Hud" && dstMixinTarget == "net.minecraft.client.gui.Gui") {
+            return "net/minecraft/client/gui/Gui"
+        }
+        val dotFqn = ownerInternal.replace('/', '.').replace('$', '.')
+        val renamed = classRenames[dotFqn] ?: return ownerInternal
+        return Fabric262To2612SdkContext.toJvmInternalName(renamed)
+    }
+
+    private fun findVerifiedRenamedMixinMethod(
+        rawTarget: String,
+        dstTarget: String,
+        oldMethodName: String,
+        srcDescs: List<String>,
+        explicitDesc: String?,
+        dstMembers: Fabric262To2612SdkContext.ClassMembers,
+        classRenames: Map<String, String>,
+        methodRenames: Map<Triple<String, String, Int>, String>,
+    ): Pair<String, String?>? {
+        val relevantSrcDescs = if (explicitDesc != null) {
+            if (explicitDesc in srcDescs) listOf(explicitDesc) else return null
+        } else {
+            srcDescs
+        }
+        val mappedNames = linkedSetOf<String>()
+        for (sd in relevantSrcDescs) {
+            val arity = Fabric262To2612SdkContext.parseMethodDescriptor(sd)?.paramTypes?.size ?: return null
+            val renamed = methodRenames[Triple(rawTarget, oldMethodName, arity)]
+                ?: methodRenames[Triple(dstTarget, oldMethodName, arity)]
+                ?: return null
+            mappedNames.add(renamed)
+        }
+        if (mappedNames.size != 1) return null
+        val newName = mappedNames.single()
+        val dstDescs = dstMembers.methodDescriptors[newName].orEmpty()
+        if (dstDescs.isEmpty()) return null
+        for (sd in relevantSrcDescs) {
+            val expectedDstDesc = remapJvmDescriptor(sd, classRenames)
+            if (expectedDstDesc !in dstDescs) return null
+        }
+        val newExplicit = explicitDesc?.let { remapJvmDescriptor(it, classRenames) }
+        return newName to newExplicit
+    }
+
+    private fun remapMethodName(
+        ownerInternal: String,
+        memberName: String,
+        desc: String?,
+        methodRenames: Map<Triple<String, String, Int>, String>,
+    ): String {
+        val ownerDot = ownerInternal.replace('/', '.').replace('$', '.')
+        if (desc != null) {
+            val arity = Fabric262To2612SdkContext.parseMethodDescriptor(desc)?.paramTypes?.size ?: return memberName
+            return methodRenames[Triple(ownerDot, memberName, arity)] ?: memberName
+        }
+        val matches = methodRenames.entries
+            .filter { (k, _) -> k.first == ownerDot && k.second == memberName }
+            .map { it.value }
+            .toSet()
+        return if (matches.size == 1) matches.single() else memberName
+    }
+
+    private fun remapJvmDescriptor(desc: String, classRenames: Map<String, String>): String {
+        val sb = StringBuilder(desc.length)
+        var i = 0
+        while (i < desc.length) {
+            if (desc[i] == 'L') {
+                val semi = desc.indexOf(';', i + 1)
+                if (semi > i + 1) {
+                    val internal = desc.substring(i + 1, semi)
+                    val dotFqn = internal.replace('/', '.').replace('$', '.')
+                    val renamed = classRenames[dotFqn]
+                    sb.append('L')
+                    sb.append(if (renamed != null) Fabric262To2612SdkContext.toJvmInternalName(renamed) else internal)
+                    sb.append(';')
+                    i = semi + 1
+                    continue
+                }
+            }
+            sb.append(desc[i])
+            i++
+        }
+        return sb.toString()
+    }
+
+    private fun unwrapDelegateChain(expr: Expression, delegatePath: String): Expression? {
+        val segments = delegatePath.split('.')
+        var cur: Expression = expr
+        for (i in segments.lastIndex downTo 0) {
+            val fa = cur as? FieldAccessExpr ?: return null
+            if (fa.nameAsString != segments[i]) return null
+            cur = fa.scope
+        }
+        return cur
+    }
+
+    private fun applyHudHideToOptions(
+        file: Path,
+        cu: CompilationUnit,
+        resolver: Fabric262To2612AstResolver,
+        exec: RuleExecution,
+        changes: MutableList<Change>,
+    ): Boolean {
+        var changed = false
+        for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+            if (mc.arguments.isNotEmpty()) continue
+            val mName = mc.nameAsString
+            if (mName != "isHidden" && mName != "toggle") continue
+            val scopeExpr = mc.scope.orElse(null) ?: continue
+            val rootExpr = unwrapDelegateChain(scopeExpr, "gui.hud") ?: continue
+            val rootFqn = resolver.resolveExprType(rootExpr)?.replace('$', '.') ?: continue
+            if (rootFqn != "net.minecraft.client.Minecraft") continue
+
+            val line = mc.begin.map { it.line }.orElse(1)
+            val before = mc.toString()
+
+            if (mName == "isHidden") {
+                val match = exec.match(RULE_HUD_HIDE_TO_OPTIONS, file, line)
+                val rep = FieldAccessExpr(FieldAccessExpr(rootExpr.clone(), "options"), "hideGui")
+                mc.replace(rep)
+                changes.add(
+                    Change(
+                        file,
+                        line,
+                        "Backport Minecraft.gui.hud.isHidden() to Minecraft.options.hideGui",
+                        before,
+                        rep.toString(),
+                        Confidence.HIGH,
+                        RULE_HUD_HIDE_TO_OPTIONS,
+                    )
+                )
+                match.accept()
+                changed = true
+            } else if (mName == "toggle") {
+                if (mc.parentNode.orElse(null) !is ExpressionStmt) {
+                    exec.match(RULE_HUD_HIDE_TO_OPTIONS, file, line).refuse(
+                        "[NON_LOSSLESS_FEATURE] Minecraft.gui.hud.toggle() can only be backported in statement position."
+                    )
+                    continue
+                }
+                if (!isSideEffectFreeExpr(rootExpr)) {
+                    exec.match(RULE_HUD_HIDE_TO_OPTIONS, file, line).refuse(
+                        "[EVALUATION_ORDER_UNSAFE] Minecraft.gui.hud.toggle() receiver '$rootExpr' may have side effects and cannot be evaluated twice."
+                    )
+                    continue
+                }
+                val match = exec.match(RULE_HUD_HIDE_TO_OPTIONS, file, line)
+                val targetField = FieldAccessExpr(FieldAccessExpr(rootExpr.clone(), "options"), "hideGui")
+                val negated = UnaryExpr(
+                    FieldAccessExpr(FieldAccessExpr(rootExpr.clone(), "options"), "hideGui"),
+                    UnaryExpr.Operator.LOGICAL_COMPLEMENT,
+                )
+                val rep = AssignExpr(targetField, negated, AssignExpr.Operator.ASSIGN)
+                mc.replace(rep)
+                changes.add(
+                    Change(
+                        file,
+                        line,
+                        "Backport Minecraft.gui.hud.toggle() on side-effect-free receiver to options.hideGui = !options.hideGui",
+                        before,
+                        rep.toString(),
+                        Confidence.HIGH,
+                        RULE_HUD_HIDE_TO_OPTIONS,
+                    )
+                )
+                match.accept()
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    private fun applyMemberUnwrappings(
+        file: Path,
+        cu: CompilationUnit,
+        resolver: Fabric262To2612AstResolver,
+        unwrappings: List<Fabric262To2612RuleTables.MemberUnwrapping>,
+        exec: RuleExecution,
+        changes: MutableList<Change>,
+    ): Boolean {
+        var changed = false
+        val methodUnwrappings = unwrappings.filter { it.oldKind == "method" }
+        val fieldUnwrappings = unwrappings.filter { it.oldKind == "field-any" }
+
+        // 1. Method unwrappings (e.g. mc.gui.setScreen(s) -> mc.setScreen(s), mc.gui.screen() -> mc.screen, gui.hud.getChat() -> gui.getChat())
+        for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+            val scopeExpr = mc.scope.orElse(null) ?: continue
+            val mName = mc.nameAsString
+            val arity = mc.arguments.size
+            for (rule in methodUnwrappings) {
+                if (rule.oldMember != mName || rule.arity != arity) continue
+                val rootExpr = unwrapDelegateChain(scopeExpr, rule.delegatePath) ?: continue
+                val rootFqn = resolver.resolveExprType(rootExpr)?.replace('$', '.') ?: continue
+                if (rootFqn != rule.rootOwnerFqn) continue
+
+                val line = mc.begin.map { it.line }.orElse(1)
+                val before = mc.toString()
+                val match = exec.match(RULE_MEMBER_UNWRAPPINGS, file, line)
+
+                if (rule.newKind == "field") {
+                    val rep = FieldAccessExpr(rootExpr.clone(), rule.newMember)
+                    mc.replace(rep)
+                    changes.add(
+                        Change(
+                            file,
+                            line,
+                            "Unwrap ${rule.rootOwnerFqn.substringAfterLast('.')}.${rule.delegatePath}.${rule.oldMember}() -> ${rule.newMember}",
+                            before,
+                            rep.toString(),
+                            Confidence.HIGH,
+                            RULE_MEMBER_UNWRAPPINGS,
+                        )
+                    )
+                } else {
+                    mc.setScope(rootExpr.clone())
+                    mc.setName(rule.newMember)
+                    changes.add(
+                        Change(
+                            file,
+                            line,
+                            "Unwrap ${rule.rootOwnerFqn.substringAfterLast('.')}.${rule.delegatePath}.${rule.oldMember}(...) -> ${rule.newMember}(...)",
+                            before,
+                            mc.toString(),
+                            Confidence.HIGH,
+                            RULE_MEMBER_UNWRAPPINGS,
+                        )
+                    )
+                }
+                match.accept()
+                changed = true
+                break
+            }
+        }
+
+        // 2. Field unwrappings (e.g. gui.hud.vignetteBrightness -> gui.vignetteBrightness)
+        for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+            val fName = fa.nameAsString
+            for (rule in fieldUnwrappings) {
+                if (rule.oldMember != fName) continue
+                val rootExpr = unwrapDelegateChain(fa.scope, rule.delegatePath) ?: continue
+                val rootFqn = resolver.resolveExprType(rootExpr)?.replace('$', '.') ?: continue
+                if (rootFqn != rule.rootOwnerFqn) continue
+
+                val line = fa.begin.map { it.line }.orElse(1)
+                val before = fa.toString()
+                val match = exec.match(RULE_MEMBER_UNWRAPPINGS, file, line)
+                fa.setScope(rootExpr.clone())
+                fa.setName(rule.newMember)
+                changes.add(
+                    Change(
+                        file,
+                        line,
+                        "Unwrap ${rule.rootOwnerFqn.substringAfterLast('.')}.${rule.delegatePath}.${rule.oldMember} -> ${rule.newMember}",
+                        before,
+                        fa.toString(),
+                        Confidence.HIGH,
+                        RULE_MEMBER_UNWRAPPINGS,
+                    )
+                )
+                match.accept()
+                changed = true
+                break
+            }
+        }
+
+        return changed
+    }
+
+    private fun applyMethodRenamesAndLightCoords(
+        file: Path,
+        cu: CompilationUnit,
+        resolver: Fabric262To2612AstResolver,
+        methodRenames: Map<Triple<String, String, Int>, String>,
+        exec: RuleExecution,
+        changes: MutableList<Change>,
+    ): Boolean {
+        var changed = false
+        val renamesByNameArity: Map<Pair<String, Int>, List<Pair<String, String>>> = methodRenames.entries
+            .groupBy({ (k, _) -> k.second to k.third }, { (k, v) -> k.first to v })
+
+        for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+            val scopeExpr = mc.scope.orElse(null)
+            val line = mc.begin.map { it.line }.orElse(1)
+
+            // LightCoordsUtil.getLightCoords(...) -> LevelRenderer.getLightCoords(...)
+            if (scopeExpr != null && mc.nameAsString == "getLightCoords" && (mc.arguments.size == 2 || mc.arguments.size == 4)) {
+                val staticOwner = resolver.resolveStaticTypeExpr(scopeExpr)?.replace('$', '.')
+                if (staticOwner == "net.minecraft.util.LightCoordsUtil") {
+                    val before = mc.toString()
+                    val match = exec.match(RULE_LIGHT_COORDS_RELOCATION, file, line)
+                    val newScope = buildStaticOwnerScope(cu, resolver, mc, "net.minecraft.client.renderer.LevelRenderer")
+                    mc.setScope(newScope)
+                    changes.add(
+                        Change(
+                            file,
+                            line,
+                            "Relocate static LightCoordsUtil.getLightCoords(...) back to LevelRenderer.getLightCoords(...)",
+                            before,
+                            mc.toString(),
+                            Confidence.HIGH,
+                            RULE_LIGHT_COORDS_RELOCATION,
+                        )
+                    )
+                    match.accept()
+                    changed = true
+                    continue
+                }
+            }
+
+            val candidates = renamesByNameArity[mc.nameAsString to mc.arguments.size] ?: continue
+            val receiverFqn: String?
+            var shadowedInEnclosing = false
+            if (scopeExpr != null) {
+                receiverFqn = resolver.resolveExprType(scopeExpr)?.replace('$', '.')
+            } else {
+                val encl = resolver.findEnclosingTypeAndFqn(mc)
+                receiverFqn = encl?.second?.replace('$', '.')
+                if (encl != null) {
+                    shadowedInEnclosing = encl.first.members.filterIsInstance<MethodDeclaration>()
+                        .any { it.nameAsString == mc.nameAsString && it.parameters.size == mc.arguments.size }
+                }
+            }
+            if (receiverFqn == null || shadowedInEnclosing) continue
+
+            val matched = candidates.firstOrNull { (ownerFqn, _) ->
+                receiverFqn == ownerFqn || resolver.isSubtypeOrEqual(receiverFqn, setOf(ownerFqn))
+            } ?: continue
+            val (matchedOwner, newName) = matched
+            val oldName = mc.nameAsString
+            val before = mc.toString()
+            val match = exec.match(RULE_METHOD_RENAMES, file, line)
+            mc.setName(newName)
+            changes.add(
+                Change(
+                    file,
+                    line,
+                    "Rename ${matchedOwner.substringAfterLast('.')}.$oldName -> $newName",
+                    before,
+                    mc.toString(),
+                    Confidence.HIGH,
+                    RULE_METHOD_RENAMES,
+                )
+            )
+            match.accept()
+            changed = true
+        }
+        return changed
+    }
+
+    private fun applyEntitySpawnRequestUnwrap(
+        file: Path,
+        cu: CompilationUnit,
+        resolver: Fabric262To2612AstResolver,
+        exec: RuleExecution,
+        changes: MutableList<Change>,
+    ): Boolean {
+        var changed = false
+        for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+            val scopeExpr = mc.scope.orElse(null) ?: continue
+            val staticOwner = resolver.resolveStaticTypeExpr(scopeExpr)?.replace('$', '.') ?: continue
+            if (staticOwner != "net.minecraft.world.entity.EntityType") continue
+            val isTargetCall = (mc.nameAsString == "create" && mc.arguments.size == 3) ||
+                (mc.nameAsString == "loadEntityRecursive" && mc.arguments.size == 4)
+            if (!isTargetCall) continue
+
+            val reqArg = mc.getArgument(2)
+            val oc = reqArg as? ObjectCreationExpr ?: continue
+            val ocFqn = resolver.resolveTypeFqn(oc.type)?.replace('$', '.') ?: continue
+            if (ocFqn != "net.minecraft.world.entity.EntitySpawnRequest" || oc.arguments.size != 2) continue
+
+            val line = mc.begin.map { it.line }.orElse(1)
+            val ignoreChecks = oc.getArgument(1)
+            if (ignoreChecks !is BooleanLiteralExpr || ignoreChecks.value) {
+                exec.match(RULE_ENTITY_SPAWN_REQUEST_UNWRAP, file, line).refuse(
+                    "[NON_LOSSLESS_FEATURE] EntitySpawnRequest with ignoreChecks='$ignoreChecks' cannot be losslessly backported to 26.1.2 EntitySpawnReason."
+                )
+                continue
+            }
+
+            val before = mc.toString()
+            val match = exec.match(RULE_ENTITY_SPAWN_REQUEST_UNWRAP, file, line)
+            mc.setArgument(2, oc.getArgument(0).clone())
+            changes.add(
+                Change(
+                    file,
+                    line,
+                    "Unwrap new EntitySpawnRequest(reason, false) to EntitySpawnReason for EntityType.${mc.nameAsString}",
+                    before,
+                    mc.toString(),
+                    Confidence.HIGH,
+                    RULE_ENTITY_SPAWN_REQUEST_UNWRAP,
+                )
+            )
+            match.accept()
+            changed = true
+        }
+        return changed
+    }
+
+    private fun applyBlendFunctionUnwrap(
+        file: Path,
+        cu: CompilationUnit,
+        resolver: Fabric262To2612AstResolver,
+        exec: RuleExecution,
+        changes: MutableList<Change>,
+    ): Boolean {
+        var changed = false
+        for (oc in cu.findAll(ObjectCreationExpr::class.java).toList()) {
+            val ocFqn = resolver.resolveTypeFqn(oc.type)?.replace('$', '.') ?: continue
+            if (ocFqn != "com.mojang.blaze3d.pipeline.BlendFunction") continue
+            val argCount = oc.arguments.size
+            if (argCount != 2 && argCount != 4) continue
+
+            val extracted = mutableListOf<Pair<Boolean, String>>() // isSource -> constName
+            var allBlendFactorLiterals = true
+            var anyBlendFactor = false
+            for (i in 0 until argCount) {
+                val isSource = (i % 2 == 0)
+                val constName = extractBlendFactorConst(oc.getArgument(i), resolver)
+                if (constName == null) {
+                    allBlendFactorLiterals = false
+                } else {
+                    anyBlendFactor = true
+                    extracted.add(isSource to constName)
+                }
+            }
+            if (!anyBlendFactor || !allBlendFactorLiterals) continue
+
+            val line = oc.begin.map { it.line }.orElse(1)
+            val invalidDest = extracted.firstOrNull { (isSrc, c) -> !isSrc && c !in VALID_DEST_FACTORS }
+            if (invalidDest != null) {
+                exec.match(RULE_BLEND_FUNCTION_UNWRAP, file, line).refuse(
+                    "[NON_LOSSLESS_FEATURE] BlendFactor.${invalidDest.second} is invalid for 26.1.2 DestFactor slot in BlendFunction constructor."
+                )
+                continue
+            }
+            val invalidSrc = extracted.firstOrNull { (isSrc, c) -> isSrc && c !in VALID_SOURCE_FACTORS }
+            if (invalidSrc != null) {
+                exec.match(RULE_BLEND_FUNCTION_UNWRAP, file, line).refuse(
+                    "[NON_LOSSLESS_FEATURE] Unknown BlendFactor constant ${invalidSrc.second}."
+                )
+                continue
+            }
+
+            val before = oc.toString()
+            val match = exec.match(RULE_BLEND_FUNCTION_UNWRAP, file, line)
+            for (i in 0 until argCount) {
+                val (isSrc, cName) = extracted[i]
+                val targetOwner = if (isSrc) "com.mojang.blaze3d.platform.SourceFactor" else "com.mojang.blaze3d.platform.DestFactor"
+                val ownerScope = buildStaticOwnerScope(cu, resolver, oc, targetOwner)
+                oc.setArgument(i, FieldAccessExpr(ownerScope, cName))
+            }
+            changes.add(
+                Change(
+                    file,
+                    line,
+                    "Disambiguate BlendFunction(BlendFactor...) constructor back to SourceFactor/DestFactor",
+                    before,
+                    oc.toString(),
+                    Confidence.HIGH,
+                    RULE_BLEND_FUNCTION_UNWRAP,
+                )
+            )
+            match.accept()
+            changed = true
+        }
+        return changed
+    }
+
+    private fun extractBlendFactorConst(expr: Expression, resolver: Fabric262To2612AstResolver): String? {
+        if (expr is FieldAccessExpr) {
+            val owner = resolver.resolveStaticTypeExpr(expr.scope)?.replace('$', '.')
+            if (owner == "com.mojang.blaze3d.platform.BlendFactor") return expr.nameAsString
+        } else if (expr is NameExpr) {
+            if (resolver.findDeclaredVariableType(expr, expr.nameAsString) == null) {
+                val stOwner = resolver.staticImportOwnerFor(expr.nameAsString)
+                if (stOwner == "com.mojang.blaze3d.platform.BlendFactor") return expr.nameAsString
+                if ("com.mojang.blaze3d.platform.BlendFactor" in resolver.staticWildcardImportedOwners() &&
+                    expr.nameAsString in VALID_SOURCE_FACTORS
+                ) {
+                    return expr.nameAsString
+                }
+            }
+        }
+        return null
+    }
+
+    private fun applyStaticFieldRelocations(
+        file: Path,
+        cu: CompilationUnit,
+        resolver: Fabric262To2612AstResolver,
+        staticRelocs: Map<Pair<String, String>, Fabric262To2612RuleTables.StaticFieldTarget>,
+        exec: RuleExecution,
+        changes: MutableList<Change>,
+    ): Set<String> {
+        val touchedOldOwners = linkedSetOf<String>()
+
+        // 1. Explicit static imports
+        for (imp in cu.imports.toList()) {
+            if (!imp.isStatic || imp.isAsterisk) continue
+            val full = imp.nameAsString
+            val owner = full.substringBeforeLast('.', "")
+            val member = full.substringAfterLast('.')
+            val target = staticRelocs[owner to member] ?: continue
+            val line = imp.begin.map { it.line }.orElse(1)
+            val newFull = "${target.newOwnerFqn}.${target.newFieldName}"
+            val match = exec.match(RULE_STATIC_FIELD_RELOCATIONS, file, line)
+            imp.setName(newFull)
+            changes.add(
+                Change(
+                    file,
+                    line,
+                    "Relocate static import $full -> $newFull",
+                    "import static $full;",
+                    "import static $newFull;",
+                    Confidence.HIGH,
+                    RULE_STATIC_FIELD_RELOCATIONS,
+                )
+            )
+            match.accept()
+            touchedOldOwners.add(owner)
+        }
+
+        // 2. Qualified / simple static FieldAccessExpr
+        for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+            val ownerFqn = resolver.resolveStaticTypeExpr(fa.scope)?.replace('$', '.') ?: continue
+            val oldFieldName = fa.nameAsString
+            val target = staticRelocs[ownerFqn to oldFieldName] ?: continue
+            val line = fa.begin.map { it.line }.orElse(1)
+            val before = fa.toString()
+            val match = exec.match(RULE_STATIC_FIELD_RELOCATIONS, file, line)
+            val newScope = buildStaticOwnerScope(cu, resolver, fa, target.newOwnerFqn)
+            fa.setScope(newScope)
+            if (oldFieldName != target.newFieldName) fa.setName(target.newFieldName)
+            changes.add(
+                Change(
+                    file,
+                    line,
+                    "Relocate static field $ownerFqn.$oldFieldName -> ${target.newOwnerFqn}.${target.newFieldName}",
+                    before,
+                    fa.toString(),
+                    Confidence.HIGH,
+                    RULE_STATIC_FIELD_RELOCATIONS,
+                )
+            )
+            match.accept()
+            touchedOldOwners.add(ownerFqn)
+        }
+
+        // 3. Wildcard static imports
+        val wildcardOwners = resolver.staticWildcardImportedOwners()
+        if (wildcardOwners.isNotEmpty()) {
+            for (ne in cu.findAll(NameExpr::class.java).toList()) {
+                if (ne.parentNode.map { it is FieldAccessExpr && it.scope === ne }.orElse(false)) continue
+                if (resolver.findDeclaredVariableType(ne, ne.nameAsString) != null) continue
+                val matchedOwner = wildcardOwners.firstOrNull { (it to ne.nameAsString) in staticRelocs } ?: continue
+                val target = staticRelocs[matchedOwner to ne.nameAsString] ?: continue
+                val line = ne.begin.map { it.line }.orElse(1)
+                val match = exec.match(RULE_STATIC_FIELD_RELOCATIONS, file, line)
+                val newScope = buildStaticOwnerScope(cu, resolver, ne, target.newOwnerFqn)
+                val rep = FieldAccessExpr(newScope, target.newFieldName)
+                ne.replace(rep)
+                changes.add(
+                    Change(
+                        file,
+                        line,
+                        "Relocate wildcard-imported static field $matchedOwner.${ne.nameAsString} -> ${target.newOwnerFqn}.${target.newFieldName}",
+                        ne.nameAsString,
+                        rep.toString(),
+                        Confidence.HIGH,
+                        RULE_STATIC_FIELD_RELOCATIONS,
+                    )
+                )
+                match.accept()
+                touchedOldOwners.add(matchedOwner)
+            }
+        }
+
+        return touchedOldOwners
+    }
+
+    private fun applyCollectionFieldUnwrappings(
+        file: Path,
+        cu: CompilationUnit,
+        resolver: Fabric262To2612AstResolver,
+        collUnwrappings: Map<Triple<String, String, String>, Fabric262To2612RuleTables.CollectionFieldUnwrapping>,
+        exec: RuleExecution,
+        changes: MutableList<Change>,
+    ): Set<String> {
+        val touchedOldOwners = linkedSetOf<String>()
+
+        // 1. Qualified static FieldAccessExpr roots: Blocks.WOOL.red(), Blocks.COPPER_BLOCK.weathering().exposed(), BlockItemTags.OAK_LOGS.block()
+        for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+            val ownerFqn = resolver.resolveStaticTypeExpr(fa.scope)?.replace('$', '.') ?: continue
+            val fieldName = fa.nameAsString
+            val chainPair = detectCollectionAccessorChain(fa) ?: continue
+            val (chain, outerCall) = chainPair
+            val target = collUnwrappings[Triple(ownerFqn, fieldName, chain)] ?: continue
+            val line = outerCall.begin.map { it.line }.orElse(1)
+            val before = outerCall.toString()
+            val match = exec.match(RULE_COLLECTION_FIELD_UNWRAPPINGS, file, line)
+            val newScope = buildStaticOwnerScope(cu, resolver, outerCall, target.newOwnerFqn)
+            val rep = FieldAccessExpr(newScope, target.newFieldName)
+            outerCall.replace(rep)
+            changes.add(
+                Change(
+                    file,
+                    line,
+                    "Unwrap ${ownerFqn.substringAfterLast('.')}.$fieldName.$chain -> ${target.newOwnerFqn.substringAfterLast('.')}.${target.newFieldName}",
+                    before,
+                    rep.toString(),
+                    Confidence.HIGH,
+                    RULE_COLLECTION_FIELD_UNWRAPPINGS,
+                )
+            )
+            match.accept()
+            touchedOldOwners.add(ownerFqn)
+        }
+
+        // 2. Statically imported collection fields: import static net.minecraft.world.level.block.Blocks.WOOL; -> WOOL.red()
+        val staticImportsToRemove = mutableListOf<ImportDeclaration>()
+        for (ne in cu.findAll(NameExpr::class.java).toList()) {
+            if (resolver.findDeclaredVariableType(ne, ne.nameAsString) != null) continue
+            val p1 = ne.parentNode.orElse(null) as? MethodCallExpr ?: continue
+            if (p1.scope.orElse(null) !== ne || p1.arguments.isNotEmpty()) continue
+            val p2 = p1.parentNode.orElse(null) as? MethodCallExpr
+            val (chain, outerCall) = if (p2 != null && p2.scope.orElse(null) === p1 && p2.arguments.isEmpty()) {
+                "${p1.nameAsString}().${p2.nameAsString}()" to p2
+            } else {
+                "${p1.nameAsString}()" to p1
+            }
+            val ownerFqn = resolver.staticImportOwnerFor(ne.nameAsString)
+                ?: resolver.staticWildcardImportedOwners().firstOrNull { Triple(it, ne.nameAsString, chain) in collUnwrappings }
+                ?: continue
+            val target = collUnwrappings[Triple(ownerFqn, ne.nameAsString, chain)] ?: continue
+            val line = outerCall.begin.map { it.line }.orElse(1)
+            val before = outerCall.toString()
+            val match = exec.match(RULE_COLLECTION_FIELD_UNWRAPPINGS, file, line)
+            val newScope = buildStaticOwnerScope(cu, resolver, outerCall, target.newOwnerFqn)
+            val rep = FieldAccessExpr(newScope, target.newFieldName)
+            outerCall.replace(rep)
+            changes.add(
+                Change(
+                    file,
+                    line,
+                    "Unwrap statically imported $before -> ${rep}",
+                    before,
+                    rep.toString(),
+                    Confidence.HIGH,
+                    RULE_COLLECTION_FIELD_UNWRAPPINGS,
+                )
+            )
+            match.accept()
+            touchedOldOwners.add(ownerFqn)
+            cu.imports.firstOrNull { it.isStatic && !it.isAsterisk && it.nameAsString == "$ownerFqn.${ne.nameAsString}" }
+                ?.let { staticImportsToRemove.add(it) }
+        }
+        for (imp in staticImportsToRemove.distinct()) {
+            imp.remove()
+        }
+
+        return touchedOldOwners
+    }
+
+    private fun applyClassRenames(
+        file: Path,
+        cu: CompilationUnit,
+        resolver: Fabric262To2612AstResolver,
+        renameMap: Map<String, String>,
+        exec: RuleExecution,
+        changes: MutableList<Change>,
+    ): Boolean {
+        var changed = false
+        val importedTargets = linkedSetOf<String>()
+
+        for (imp in cu.imports) {
+            if (imp.isStatic || imp.isAsterisk) continue
+            renameMap[imp.nameAsString]?.let { importedTargets.add(it) }
+        }
+
+        val astHits = resolver.rewriteTypeReferences(renameMap, importedTargets) { oldFqn, newFqn, line ->
+            val match = exec.match(RULE_CLASS_RENAMES, file, line)
+            changes.add(
+                Change(
+                    file,
+                    line,
+                    "Backport type reference $oldFqn -> $newFqn",
+                    oldFqn,
+                    newFqn,
+                    Confidence.HIGH,
+                    RULE_CLASS_RENAMES,
+                )
+            )
+            match.accept()
+        }
+        if (astHits > 0) changed = true
+
+        for (imp in cu.imports.toList()) {
+            val line = imp.begin.map { it.line }.orElse(1)
+            if (imp.isStatic && !imp.isAsterisk) {
+                val owner = imp.nameAsString.substringBeforeLast('.', "")
+                val member = imp.nameAsString.substringAfterLast('.')
+                val mappedOwner = renameMap[owner] ?: continue
+                val newFull = "$mappedOwner.$member"
+                val match = exec.match(RULE_CLASS_RENAMES, file, line)
+                if (cu.imports.any { it !== imp && it.isStatic && !it.isAsterisk && it.nameAsString == newFull }) {
+                    imp.remove()
+                } else {
+                    imp.setName(newFull)
+                }
+                changes.add(
+                    Change(
+                        file,
+                        line,
+                        "Update static import ${imp.nameAsString} -> $newFull",
+                        "import static $owner.$member;",
+                        "import static $newFull;",
+                        Confidence.HIGH,
+                        RULE_CLASS_RENAMES,
+                    )
+                )
+                match.accept()
+                changed = true
+                continue
+            }
+            if (imp.isStatic && imp.isAsterisk) {
+                val mappedOwner = renameMap[imp.nameAsString] ?: continue
+                val match = exec.match(RULE_CLASS_RENAMES, file, line)
+                if (cu.imports.any { it !== imp && it.isStatic && it.isAsterisk && it.nameAsString == mappedOwner }) {
+                    imp.remove()
+                } else {
+                    imp.setName(mappedOwner)
+                }
+                changes.add(
+                    Change(
+                        file,
+                        line,
+                        "Update static wildcard import -> $mappedOwner.*",
+                        "import static ${imp.nameAsString}.*;",
+                        "import static $mappedOwner.*;",
+                        Confidence.HIGH,
+                        RULE_CLASS_RENAMES,
+                    )
+                )
+                match.accept()
+                changed = true
+                continue
+            }
+            if (!imp.isStatic && !imp.isAsterisk) {
+                val oldFqn = imp.nameAsString
+                val newFqn = renameMap[oldFqn] ?: continue
+                val match = exec.match(RULE_CLASS_RENAMES, file, line)
+                val targetSimple = newFqn.substringAfterLast('.')
+                val conflictsWithOtherImport = cu.imports.any { other ->
+                    other !== imp && !other.isStatic && !other.isAsterisk &&
+                        other.nameAsString != newFqn &&
+                        other.nameAsString.substringAfterLast('.') == targetSimple
+                }
+                val duplicateOfExisting = cu.imports.any { other ->
+                    other !== imp && !other.isStatic && !other.isAsterisk && other.nameAsString == newFqn
+                }
+                if (duplicateOfExisting || conflictsWithOtherImport) {
+                    imp.remove()
+                } else {
+                    imp.setName(newFqn)
+                }
+                changes.add(
+                    Change(
+                        file,
+                        line,
+                        "Update import $oldFqn -> $newFqn",
+                        "import $oldFqn;",
+                        "import $newFqn;",
+                        Confidence.HIGH,
+                        RULE_CLASS_RENAMES,
+                    )
+                )
+                match.accept()
+                changed = true
+            }
+        }
+
+        return changed
+    }
+
+    private fun buildStaticOwnerScope(
+        cu: CompilationUnit,
+        resolver: Fabric262To2612AstResolver,
+        anchor: Node,
+        targetFqn: String,
+    ): Expression {
+        val simple = targetFqn.substringAfterLast('.')
+        return if (resolver.isSimpleNameSafeAt(anchor, simple, targetFqn, willImportTarget = true, allowVarCollision = false)) {
+            ensureImport(cu, targetFqn)
+            NameExpr(simple)
+        } else {
+            resolver.buildQualifiedExpr(targetFqn)
+        }
+    }
+
+    private fun ensureImport(cu: CompilationUnit, fqn: String) {
+        if (cu.imports.none { !it.isStatic && !it.isAsterisk && it.nameAsString == fqn }) {
+            cu.addImport(fqn)
+        }
+    }
+
+    private fun pruneUnusedExplicitImports(cu: CompilationUnit, candidateFqns: Set<String>) {
+        if (candidateFqns.isEmpty()) return
+        for (imp in cu.imports.toList()) {
+            if (imp.isStatic || imp.isAsterisk) continue
+            if (imp.nameAsString !in candidateFqns) continue
+            val simple = imp.nameAsString.substringAfterLast('.')
+            val usedInType = cu.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == simple && it.scope.isEmpty }
+            val usedInName = cu.findAll(NameExpr::class.java).any { it.nameAsString == simple }
+            if (!usedInType && !usedInName) {
+                imp.remove()
+            }
+        }
+    }
+
+    private fun isSideEffectFreeExpr(expr: Expression): Boolean = when (expr) {
+        is NameExpr, is ThisExpr -> true
+        is FieldAccessExpr -> isSideEffectFreeExpr(expr.scope)
+        is EnclosedExpr -> isSideEffectFreeExpr(expr.inner)
+        else -> false
+    }
+}
