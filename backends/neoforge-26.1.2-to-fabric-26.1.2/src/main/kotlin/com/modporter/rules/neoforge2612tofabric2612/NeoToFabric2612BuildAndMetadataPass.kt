@@ -808,10 +808,10 @@ java.toolchain.languageVersion = JavaLanguageVersion.of($TARGET_JAVA)
             """(?m)^[ \t]*expand[ \t]*\(?(?:mapOf\s*\()?[ \t]*['"][A-Za-z0-9_.-]+['"][ \t]*(?::|to)[ \t]*$NEO_PROP_REF_PAT[ \t]*\)?\)?[ \t]*\r?\n?"""
         )
         private val NEO_EXPAND_LEADING_ENTRY_RX = Regex(
-            """['"][A-Za-z0-9_.-]+['"][ \t]*(?::|to)[ \t]*$NEO_PROP_REF_PAT[ \t]*,\s*"""
+            """['"]?[A-Za-z0-9_.-]+['"]?[ \t]*(?::|to)[ \t]*$NEO_PROP_REF_PAT[ \t]*,\s*"""
         )
         private val NEO_EXPAND_TRAILING_ENTRY_RX = Regex(
-            """,\s*['"][A-Za-z0-9_.-]+['"][ \t]*(?::|to)[ \t]*$NEO_PROP_REF_PAT"""
+            """,\s*['"]?[A-Za-z0-9_.-]+['"]?[ \t]*(?::|to)[ \t]*$NEO_PROP_REF_PAT"""
         )
 
         private fun stripRemovedNeoExpandEntries(text: String): String {

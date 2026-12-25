@@ -809,6 +809,7 @@ import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.HolderLookup;
 import net.minecraft.core.Registry;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
@@ -988,10 +989,15 @@ public final class ModporterFabricEvents {
     }
 
     public static final class LootTableLoadEvent {
-        private final Identifier name;
+        private final ResourceKey<LootTable> key;
+        private final HolderLookup.Provider registries;
         private LootTable table;
-        public LootTableLoadEvent(Identifier name, LootTable table) { this.name = name; this.table = table; }
-        public Identifier getName() { return name; }
+        public LootTableLoadEvent(ResourceKey<LootTable> key, LootTable table, HolderLookup.Provider registries) {
+            this.key = key; this.table = table; this.registries = registries;
+        }
+        public ResourceKey<LootTable> getKey() { return key; }
+        public Identifier getName() { return key.identifier(); }
+        public HolderLookup.Provider getRegistries() { return registries; }
         public LootTable getTable() { return table; }
         public void setTable(LootTable table) { this.table = table; }
     }
@@ -1128,7 +1134,7 @@ public final class ModporterFabricEvents {
             } else if (cls == LootTableLoadEvent.class) {
                 Consumer<LootTableLoadEvent> l = (Consumer<LootTableLoadEvent>) listener;
                 LootTableEvents.REPLACE.register((key, orig, source, regs) -> {
-                    LootTableLoadEvent ev = new LootTableLoadEvent(key.identifier(), orig);
+                    LootTableLoadEvent ev = new LootTableLoadEvent(key, orig, regs);
                     l.accept(ev);
                     return ev.getTable() == orig ? null : ev.getTable();
                 });

@@ -233,6 +233,8 @@ class NeoToFabric2612MigrationTest {
                             modEventBus.addListener(this::onCommon);
                             modEventBus.addListener(this::onTabs);
                             boolean client = FMLLoader.getCurrent().getDist() == Dist.CLIENT;
+                            boolean clientCall = FMLLoader.getCurrent().getDist().isClient();
+                            java.util.function.Consumer<BuildCreativeModeTabContentsEvent> tabRef = this::onTabs;
                             boolean prod = FMLLoader.getCurrent().isProduction();
                             boolean loaded = ModList.get().isLoaded("demo_neo");
                             boolean early = FMLLoader.getCurrent().getLoadingModList().getModFileById("demo_neo") != null;
@@ -240,7 +242,9 @@ class NeoToFabric2612MigrationTest {
                             NeoForge.EVENT_BUS.addListener((ServerStartedEvent e) -> {});
                             NeoForge.EVENT_BUS.addListener((ServerTickEvent.Post e) -> {});
                             NeoForge.EVENT_BUS.addListener((RegisterCommandsEvent e) -> e.getDispatcher().register(Commands.literal("demo")));
-                            NeoForge.EVENT_BUS.addListener((LootTableLoadEvent e) -> {});
+                            NeoForge.EVENT_BUS.addListener((LootTableLoadEvent e) -> {
+                                if (e.getKey() != null && e.getRegistries() != null) e.setTable(e.getTable());
+                            });
                             NeoForge.EVENT_BUS.addListener((PlayerInteractEvent.RightClickBlock e) -> {
                                 e.setCanceled(true);
                                 e.setCancellationResult(InteractionResult.SUCCESS);
@@ -299,6 +303,8 @@ class NeoToFabric2612MigrationTest {
         assertFalse(modSrc.contains("net.neoforged."))
         assertFalse(modSrc.contains("@Mod"))
         assertTrue(modSrc.contains("FabricLoader.getInstance().getEnvironmentType() == EnvType.CLIENT"))
+        assertTrue(modSrc.contains("((FabricLoader.getInstance().getEnvironmentType()) == EnvType.CLIENT)"))
+        assertTrue(modSrc.contains("Consumer<com.synth.demo.modporter_fabric.ModporterFabricEvents.BuildCreativeModeTabContentsEvent>"))
         assertTrue(modSrc.contains("(!FabricLoader.getInstance().isDevelopmentEnvironment())"))
         assertTrue(modSrc.contains("FabricLoader.getInstance().isModLoaded(\"demo_neo\")"))
         assertTrue(modSrc.contains("FabricLoader.getInstance().getConfigDir()"))

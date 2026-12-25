@@ -423,12 +423,18 @@ internal class NeoToFabric2612ApiPass(
                     }
                 }
 
-                // Dist.isClient() / Dist.isDedicatedServer()
+                // Dist.isClient() / Dist.isDedicatedServer() (also matches scope already rewritten to FabricLoader.getInstance().getEnvironmentType())
                 if ((call.nameAsString == "isClient" || call.nameAsString == "isDedicatedServer") &&
                     call.arguments.isEmpty() && scope != null
                 ) {
                     val scopeType = resolver.resolveExprType(scope)?.replace('$', '.')
-                    if (scopeType == "net.neoforged.api.distmarker.Dist") {
+                    val isRewrittenEnvType = scope is MethodCallExpr &&
+                        scope.nameAsString == "getEnvironmentType" &&
+                        scope.toString().contains("FabricLoader.getInstance()")
+                    if (scopeType == "net.neoforged.api.distmarker.Dist" ||
+                        scopeType == "net.fabricmc.api.EnvType" ||
+                        isRewrittenEnvType
+                    ) {
                         val before = call.toString()
                         val envConst = if (call.nameAsString == "isClient") "EnvType.CLIENT" else "EnvType.SERVER"
                         val after = "(($scope) == $envConst)"
@@ -580,12 +586,11 @@ internal class NeoToFabric2612ApiPass(
                 }
             }
 
-            // 1g. ClassOrInterfaceType rewrites (outermost-first so nested event names like ServerTickEvent.Post rewrite atomically!)
-            val typeNodes = cu.findAll(ClassOrInterfaceType::class.java).sortedBy { nodeDepth(it) }
+            // 1g. ClassOrInterfaceType rewrites (deepest-first; skip only qualifier scope of a larger qualified type like ServerTickEvent in ServerTickEvent.Post, never skip generic type arguments!)
+            val typeNodes = cu.findAll(ClassOrInterfaceType::class.java).sortedByDescending { nodeDepth(it) }
             for (t in typeNodes) {
                 if (t.findAncestor(CompilationUnit::class.java).isEmpty) continue
-                // Skip if part of a larger ClassOrInterfaceType already waiting as parent
-                if (t.parentNode.map { it is ClassOrInterfaceType }.orElse(false)) continue
+                if (t.parentNode.map { it is ClassOrInterfaceType && it.scope.orElse(null) === t }.orElse(false)) continue
                 val fqn = resolver.resolveTypeFqn(t)?.replace('$', '.') ?: continue
                 if (!fqn.startsWith("net.neoforged.")) continue
                 val line = t.begin.map { it.line }.orElse(1)

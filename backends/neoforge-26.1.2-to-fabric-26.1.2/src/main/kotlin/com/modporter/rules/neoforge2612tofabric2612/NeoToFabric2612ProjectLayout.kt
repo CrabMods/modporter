@@ -123,6 +123,7 @@ internal object NeoToFabric2612ProjectLayout {
         val resRels = linkedSetOf("src/main/resources")
         val hasGenerated = root.resolve("src/main/generated").isDirectory()
         if (hasGenerated) resRels.add("src/main/generated")
+        if (root.resolve("src/main/templates").isDirectory()) resRels.add("src/main/templates")
         if (buildText != null) {
             for (m in SRC_DIR_RX.findAll(buildText)) {
                 val target = if (m.groupValues[1] == "java") javaRels else resRels
