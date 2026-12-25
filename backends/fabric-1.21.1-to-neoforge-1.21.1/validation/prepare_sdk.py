@@ -216,11 +216,18 @@ def _export_neoforge_1211_jar(
     jdk21_home: Path,
     gradle_home: Path,
     out_jar: Path,
-) -> Path:
+    jars_dir: Path,
+) -> tuple[Path, list[Path]]:
     markers = ("net/minecraft/resources/ResourceLocation.class", "net/neoforged/fml/common/Mod.class")
     mc_markers = ("net/minecraft/resources/ResourceLocation.class", "net/minecraft/client/gui/GuiGraphics.class")
+    neo_extra_markers = (
+        ("neoforge-fml-loader.jar", ("net/neoforged/fml/ModList.class",)),
+        ("neoforge-bus.jar", ("net/neoforged/bus/api/IEventBus.class",)),
+        ("neoforge-api.jar", ("net/neoforged/neoforge/common/NeoForge.class",)),
+    )
     if out_jar.is_file() and (_has_entries(out_jar, markers) or _has_entries(out_jar, mc_markers)):
-        return out_jar
+        existing_extras = [jars_dir / fname for fname, _ in neo_extra_markers if (jars_dir / fname).is_file()]
+        return out_jar, existing_extras
     if ws_dir.exists():
         shutil.rmtree(ws_dir)
     ws_dir.mkdir(parents=True, exist_ok=True)
@@ -267,14 +274,35 @@ tasks.register('exportClasspathSpec') {
     (src_pkg / "Placeholder.java").write_text("package modporter.sdk; class Placeholder {}\n", encoding="utf-8")
     _run_gradle(ws_dir, jdk21_home, gradle_home, "exportClasspathSpec")
     spec = json.loads((ws_dir / "classpath-spec.json").read_text(encoding="utf-8"))
-    for raw in spec["compileClasspath"]:
-        p = Path(raw)
-        if p.is_file() and p.suffix == ".jar":
-            if _has_entries(p, markers) or _has_entries(p, mc_markers):
-                out_jar.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(p, out_jar)
-                return out_jar
-    raise RuntimeError("Could not locate NeoForge 1.21.1 Mojang-mapped JAR on compileClasspath")
+    cp_jars = [Path(raw) for raw in spec["compileClasspath"] if Path(raw).is_file() and Path(raw).suffix == ".jar"]
+
+    chosen_main: Path | None = None
+    for p in cp_jars:
+        if _has_entries(p, markers):
+            chosen_main = p
+            break
+    if chosen_main is None:
+        for p in cp_jars:
+            if _has_entries(p, mc_markers):
+                chosen_main = p
+                break
+    if chosen_main is None:
+        raise RuntimeError("Could not locate NeoForge 1.21.1 Mojang-mapped JAR on compileClasspath")
+
+    out_jar.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(chosen_main, out_jar)
+
+    extra_paths: list[Path] = []
+    for fname, req_entries in neo_extra_markers:
+        if _has_entries(chosen_main, req_entries):
+            continue
+        for p in cp_jars:
+            if p != chosen_main and _has_entries(p, req_entries):
+                dest = jars_dir / fname
+                shutil.copy2(p, dest)
+                extra_paths.append(dest)
+                break
+    return out_jar, extra_paths
 
 
 def _run_gradle(ws_dir: Path, jdk_home: Path, gradle_home: Path, task: str) -> None:
@@ -322,17 +350,20 @@ def prepare_sdks(sdk_root: Path, repo_root: Path, jdk21_home: Path, gradle_home:
 
     loom_jdk = jdk25_home if (jdk25_home and jdk25_home.is_dir()) else jdk21_home
     src_mc_jar = _export_fabric_1211_jar(sdk_root / "ws-fabric-1211", repo_root, loom_jdk, gradle_home, jars_dir / "minecraft-1.21.1-yarn.jar")
-    dst_mc_jar = _export_neoforge_1211_jar(sdk_root / "ws-neoforge-1211", repo_root, jdk21_home, gradle_home, jars_dir / "minecraft-1.21.1-neoforge.jar")
+    dst_mc_jar, dst_extra_jars = _export_neoforge_1211_jar(
+        sdk_root / "ws-neoforge-1211", repo_root, jdk21_home, gradle_home, jars_dir / "minecraft-1.21.1-neoforge.jar", jars_dir
+    )
 
     src_sha = _sha256(src_mc_jar)
     dst_sha = _sha256(dst_mc_jar)
+    target_cp = [{"path": p.relative_to(sdk_root).as_posix(), "sha256": _sha256(p)} for p in dst_extra_jars]
     lock_body = {
         "schema": "modporter.sdk-pair.v1",
         "route": ROUTE_ID,
         "source": {"path": src_mc_jar.relative_to(sdk_root).as_posix(), "sha256": src_sha},
         "target": {"path": dst_mc_jar.relative_to(sdk_root).as_posix(), "sha256": dst_sha},
         "sourceClasspath": source_cp,
-        "targetClasspath": [],
+        "targetClasspath": target_cp,
     }
     lock_path = sdk_root / "sdk-lock.json"
     lock_path.write_text(json.dumps(lock_body, indent=2) + "\n", encoding="utf-8", newline="\n")
@@ -341,6 +372,7 @@ def prepare_sdks(sdk_root: Path, repo_root: Path, jdk21_home: Path, gradle_home:
         "sourceSha256": src_sha,
         "targetSha256": dst_sha,
         "sourceClasspathCount": len(source_cp),
+        "targetClasspathCount": len(target_cp),
     }
 
 

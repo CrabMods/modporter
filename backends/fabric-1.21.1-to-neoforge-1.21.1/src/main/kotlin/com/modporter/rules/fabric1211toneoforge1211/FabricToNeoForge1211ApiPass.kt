@@ -4,18 +4,28 @@ import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.Modifier
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.expr.AnnotationExpr
+import com.github.javaparser.ast.expr.Expression
+import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.MethodReferenceExpr
+import com.github.javaparser.ast.expr.Name
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.NormalAnnotationExpr
 import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
+import com.github.javaparser.ast.stmt.BlockStmt
+import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.ReportNote
-import com.modporter.core.pipeline.RuleRefusal
+import com.modporter.core.pipeline.RuleExecution
 import com.modporter.routes.MigrationContext
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Path
@@ -23,12 +33,20 @@ import kotlin.io.path.readText
 import kotlin.io.path.writeText
 
 /**
- * Cross-loader Fabric API 1.21.1 -> NeoForge 1.21.1 API pass.
+ * Cross-loader Fabric API 1.21.1 -> NeoForge 1.21.1 AST pass.
  * Handles:
- * - Entrypoints: ModInitializer / ClientModInitializer / DedicatedServerModInitializer -> @Mod / Dist checks
- * - FabricLoader.getInstance().isModLoaded(id) -> ModList.get().isLoaded(id)
- * - FabricLoader.getInstance().getEnvironmentType() == EnvType.CLIENT -> FMLEnvironment.dist == Dist.CLIENT
- * - Explicit refusals for unsupported Fabric-only APIs with no provable lossless NeoForge equivalent
+ * - Entrypoints: ModInitializer / ClientModInitializer / DedicatedServerModInitializer -> @Mod / Dist
+ * - @Environment(EnvType.*) -> @OnlyIn(Dist.*) and EnvType -> Dist
+ * - FabricLoader.getInstance() utilities -> ModList / FMLPaths / FMLEnvironment
+ * - CommandRegistrationCallback -> RegisterCommandsEvent on NeoForge.EVENT_BUS
+ * - ServerLifecycleEvents / ServerTickEvents / ClientTickEvents -> NeoForge.EVENT_BUS
+ * - ItemTooltipCallback -> ItemTooltipEvent on NeoForge.EVENT_BUS
+ * - ItemGroupEvents.modifyEntriesEvent -> BuildCreativeModeTabContentsEvent on modEventBus
+ * - KeyBindingHelper.registerKeyBinding -> RegisterKeyMappingsEvent on modEventBus
+ * - ServerPlayNetworking.send / ClientPlayNetworking.send -> PacketDistributor
+ * - Registry.register(BuiltInRegistries.*, id, val) -> deferred RegisterEvent registration
+ * - Fail-closed explicit refusals (UNSUPPORTED_LOADER_API / NON_LOSSLESS_FEATURE) for
+ *   Access Wideners, FRAPI, Transfer API, Loader internals, or any residual Fabric API imports.
  */
 internal class FabricToNeoForge1211ApiPass(
     private val sdk: FabricToNeoForge1211SdkContext,
@@ -40,11 +58,26 @@ internal class FabricToNeoForge1211ApiPass(
         "f2n.1211.api.entrypoint-main",
         "f2n.1211.api.entrypoint-client",
         "f2n.1211.api.entrypoint-server",
+        "f2n.1211.api.modmenu-config-screen",
+        "f2n.1211.api.environment-annotation",
         "f2n.1211.api.fabric-loader-is-mod-loaded",
         "f2n.1211.api.fabric-loader-env-type",
         "f2n.1211.api.fabric-loader-config-dir",
+        "f2n.1211.api.fabric-loader-game-dir",
+        "f2n.1211.api.fabric-loader-dev-env",
+        "f2n.1211.api.fabric-loader-mod-container",
+        "f2n.1211.api.command-registration",
+        "f2n.1211.api.server-lifecycle-events",
+        "f2n.1211.api.server-tick-events",
+        "f2n.1211.api.client-tick-events",
+        "f2n.1211.api.item-tooltip-callback",
+        "f2n.1211.api.item-group-events",
+        "f2n.1211.api.keybinding-helper",
+        "f2n.1211.api.networking-send",
+        "f2n.1211.api.registry-register-deferred",
         "f2n.1211.api.refusal-unsupported-api",
         "f2n.1211.api.refusal-access-widener",
+        "f2n.1211.api.refusal-residual-fabric-import",
     )
 
     companion object {
@@ -55,6 +88,13 @@ internal class FabricToNeoForge1211ApiPass(
             "net.fabricmc.fabric.api.object.builder.v1.entity.FabricEntityTypeBuilder" to "Legacy FabricEntityTypeBuilder is deprecated/unsupported; migrate explicitly to EntityType.Builder",
             "net.fabricmc.loader.impl." to "Fabric Loader internals are not portable to NeoForge",
             "net.fabricmc.accesswidener." to "Access wideners require explicit NeoForge access transformer conversion",
+        )
+
+        private val SERVER_LIFECYCLE_MAP = mapOf(
+            "SERVER_STARTING" to "net.neoforged.neoforge.event.server.ServerAboutToStartEvent",
+            "SERVER_STARTED" to "net.neoforged.neoforge.event.server.ServerStartedEvent",
+            "SERVER_STOPPING" to "net.neoforged.neoforge.event.server.ServerStoppingEvent",
+            "SERVER_STOPPED" to "net.neoforged.neoforge.event.server.ServerStoppedEvent",
         )
     }
 
@@ -74,23 +114,16 @@ internal class FabricToNeoForge1211ApiPass(
         val root = projectDir.toAbsolutePath().normalize()
         val info = FabricToNeoForge1211ProjectLayout.inspect(root)
         val changes = mutableListOf<Change>()
-        val refusals = mutableListOf<RuleRefusal>()
         val notes = mutableListOf<ReportNote>()
-        val accepted = mutableListOf<String>()
+        val exec = RuleExecution()
 
         val modId = info.metadata?.id
 
         // Refuse access wideners explicitly if declared in fabric.mod.json
         val aw = info.metadata?.accessWidener
         if (!aw.isNullOrBlank()) {
-            refusals.add(
-                RuleRefusal(
-                    "f2n.1211.api.refusal-access-widener",
-                    info.fabricModJson ?: root.resolve("src/main/resources/fabric.mod.json"),
-                    1,
-                    "Access widener '$aw' has no automatic lossless NeoForge access transformer mapping; explicit refusal."
-                )
-            )
+            exec.match("f2n.1211.api.refusal-access-widener", info.fabricModJson ?: root.resolve("src/main/resources/fabric.mod.json"), 1)
+                .refuse("NON_LOSSLESS_FEATURE: Access widener '$aw' has no automatic lossless NeoForge access transformer mapping.")
         }
 
         val parser = JavaParser(
@@ -102,41 +135,97 @@ internal class FabricToNeoForge1211ApiPass(
         val mainEpSet = info.metadata?.mainEntrypoints?.toSet().orEmpty()
         val clientEpSet = info.metadata?.clientEntrypoints?.toSet().orEmpty()
         val serverEpSet = info.metadata?.serverEntrypoints?.toSet().orEmpty()
+        val modMenuEpSet = info.metadata?.otherEntrypoints?.get("modmenu")?.toSet().orEmpty()
 
+        // Parse all files first so cross-file @Mod helper injection (MOD_EVENT_BUS / registerDeferred) works cleanly
+        val parsedFiles = linkedMapOf<Path, CompilationUnit>()
         for (javaFile in info.allJavaFiles) {
-            val orig = javaFile.readText(UTF_8)
-            val parseRes = parser.parse(orig)
-            val cu = parseRes.result.orElse(null) ?: continue
+            val res = parser.parse(javaFile.readText(UTF_8))
+            val cu = res.result.orElse(null) ?: continue
+            parsedFiles[javaFile] = cu
+        }
 
+        // Locate primary @Mod entrypoint class FQN (if any) so helper calls can reference its static bus/deferred helpers
+        val primaryMainFqn: String? = mainEpSet.firstOrNull() ?: run {
+            parsedFiles.values.firstNotNullOfOrNull { cu ->
+                val pkg = cu.packageDeclaration.map { it.nameAsString }.orElse("")
+                cu.findAll(ClassOrInterfaceDeclaration::class.java)
+                    .firstOrNull { it.implementedTypes.any { t -> t.nameAsString == "ModInitializer" } }
+                    ?.let { cls -> if (pkg.isEmpty()) cls.nameAsString else "$pkg.${cls.nameAsString}" }
+            }
+        }
+        val primaryClientFqn: String? = clientEpSet.firstOrNull() ?: run {
+            parsedFiles.values.firstNotNullOfOrNull { cu ->
+                val pkg = cu.packageDeclaration.map { it.nameAsString }.orElse("")
+                cu.findAll(ClassOrInterfaceDeclaration::class.java)
+                    .firstOrNull { it.implementedTypes.any { t -> t.nameAsString == "ClientModInitializer" } }
+                    ?.let { cls -> if (pkg.isEmpty()) cls.nameAsString else "$pkg.${cls.nameAsString}" }
+            }
+        }
+
+        var needsModBusRegistrationHelper = false
+        var needsModBusCreativeTabQueue = false
+        var needsClientKeyMappingQueue = false
+        val modifiedFiles = linkedSetOf<Path>()
+
+        for ((javaFile, cu) in parsedFiles) {
             var modified = false
 
-            // 1. Refuse unsupported Fabric-only imports explicitly
+            // 1. Refuse known unsupported Fabric-only imports explicitly
+            val explicitlyRefusedImports = mutableSetOf<String>()
             for (imp in cu.imports) {
                 val impName = imp.nameAsString
                 for ((prefix, reason) in UNSUPPORTED_FABRIC_IMPORTS) {
                     if (impName == prefix.removeSuffix(".") || impName.startsWith(prefix)) {
-                        refusals.add(
-                            RuleRefusal(
-                                "f2n.1211.api.refusal-unsupported-api",
-                                javaFile,
-                                imp.begin.map { it.line }.orElse(1),
-                                "Unsupported Fabric import '$impName': $reason."
-                            )
-                        )
+                        val line = imp.begin.map { it.line }.orElse(1)
+                        exec.match("f2n.1211.api.refusal-unsupported-api", javaFile, line)
+                            .refuse("UNSUPPORTED_LOADER_API: Unsupported Fabric import '$impName': $reason.")
+                        explicitlyRefusedImports.add(impName)
                     }
                 }
             }
 
-            // 2. Transform FabricLoader utility calls when imported cleanly
-            val hasFabricLoaderImport = cu.imports.any { it.nameAsString == "net.fabricmc.loader.api.FabricLoader" }
+            // 2. Transform @Environment(EnvType.*) -> @OnlyIn(Dist.*) and EnvType.* -> Dist.*
+            val hasEnvAnnImport = cu.imports.any { it.nameAsString == "net.fabricmc.api.Environment" }
             val hasEnvTypeImport = cu.imports.any { it.nameAsString == "net.fabricmc.api.EnvType" }
-            var addedModListImport = false
-            var addedFmlPathsImport = false
-            var addedFmlEnvImport = false
             var addedDistImport = false
+            var addedOnlyInImport = false
 
+            if (hasEnvAnnImport) {
+                for (ann in cu.findAll(AnnotationExpr::class.java).toList()) {
+                    if (ann.nameAsString == "Environment" || ann.nameAsString == "net.fabricmc.api.Environment") {
+                        val line = ann.begin.map { it.line }.orElse(1)
+                        ann.setName("OnlyIn")
+                        addedOnlyInImport = true
+                        changes.add(Change(javaFile, line, "Replace Fabric @Environment with NeoForge @OnlyIn", "@Environment", "@OnlyIn", Confidence.HIGH, "f2n.1211.api.environment-annotation"))
+                        exec.match("f2n.1211.api.environment-annotation", javaFile, line).accept()
+                        modified = true
+                    }
+                }
+            }
+            if (hasEnvTypeImport) {
+                for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+                    if (fa.scope.toString() == "EnvType") {
+                        val mapped = when (fa.nameAsString) {
+                            "CLIENT" -> "CLIENT"
+                            "SERVER" -> "DEDICATED_SERVER"
+                            else -> null
+                        } ?: continue
+                        val line = fa.begin.map { it.line }.orElse(1)
+                        fa.setScope(NameExpr("Dist"))
+                        fa.setName(mapped)
+                        addedDistImport = true
+                        changes.add(Change(javaFile, line, "Replace EnvType.${fa.nameAsString} with Dist.$mapped", "EnvType", "Dist.$mapped", Confidence.HIGH, "f2n.1211.api.fabric-loader-env-type"))
+                        exec.match("f2n.1211.api.fabric-loader-env-type", javaFile, line).accept()
+                        modified = true
+                    }
+                }
+            }
+
+            // 3. Transform FabricLoader.getInstance() utility calls
+            val hasFabricLoaderImport = cu.imports.any { it.nameAsString == "net.fabricmc.loader.api.FabricLoader" }
             if (hasFabricLoaderImport) {
-                for (call in cu.findAll(MethodCallExpr::class.java)) {
+                for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
                     val scope = call.scope.orElse(null) as? MethodCallExpr ?: continue
                     val isFabricGetInstance = scope.nameAsString == "getInstance" &&
                         scope.scope.map { it.toString() == "FabricLoader" }.orElse(false)
@@ -144,69 +233,342 @@ internal class FabricToNeoForge1211ApiPass(
                     val line = call.begin.map { it.line }.orElse(1)
                     when (call.nameAsString) {
                         "isModLoaded" -> {
-                            val replacement = StaticJavaParser.parseExpression<com.github.javaparser.ast.expr.Expression>("ModList.get().isLoaded(${call.arguments.joinToString(", ")})")
-                            call.replace(replacement)
-                            addedModListImport = true
+                            call.replace(StaticJavaParser.parseExpression<Expression>("ModList.get().isLoaded(${call.arguments.joinToString(", ")})"))
+                            cu.addImport("net.neoforged.fml.ModList")
                             changes.add(Change(javaFile, line, "Replace FabricLoader.getInstance().isModLoaded with ModList.get().isLoaded", "FabricLoader.getInstance().isModLoaded(...)", "ModList.get().isLoaded(...)", Confidence.HIGH, "f2n.1211.api.fabric-loader-is-mod-loaded"))
-                            accepted.add("f2n.1211.api.fabric-loader-is-mod-loaded")
+                            exec.match("f2n.1211.api.fabric-loader-is-mod-loaded", javaFile, line).accept()
                             modified = true
                         }
                         "getConfigDir" -> {
-                            val replacement = StaticJavaParser.parseExpression<com.github.javaparser.ast.expr.Expression>("FMLPaths.CONFIGDIR.get()")
-                            call.replace(replacement)
-                            addedFmlPathsImport = true
+                            call.replace(StaticJavaParser.parseExpression<Expression>("FMLPaths.CONFIGDIR.get()"))
+                            cu.addImport("net.neoforged.fml.loading.FMLPaths")
                             changes.add(Change(javaFile, line, "Replace FabricLoader.getInstance().getConfigDir() with FMLPaths.CONFIGDIR.get()", "FabricLoader.getInstance().getConfigDir()", "FMLPaths.CONFIGDIR.get()", Confidence.HIGH, "f2n.1211.api.fabric-loader-config-dir"))
-                            accepted.add("f2n.1211.api.fabric-loader-config-dir")
+                            exec.match("f2n.1211.api.fabric-loader-config-dir", javaFile, line).accept()
+                            modified = true
+                        }
+                        "getGameDir" -> {
+                            call.replace(StaticJavaParser.parseExpression<Expression>("FMLPaths.GAMEDIR.get()"))
+                            cu.addImport("net.neoforged.fml.loading.FMLPaths")
+                            changes.add(Change(javaFile, line, "Replace FabricLoader.getInstance().getGameDir() with FMLPaths.GAMEDIR.get()", "FabricLoader.getInstance().getGameDir()", "FMLPaths.GAMEDIR.get()", Confidence.HIGH, "f2n.1211.api.fabric-loader-game-dir"))
+                            exec.match("f2n.1211.api.fabric-loader-game-dir", javaFile, line).accept()
                             modified = true
                         }
                         "getEnvironmentType" -> {
-                            val replacement = StaticJavaParser.parseExpression<com.github.javaparser.ast.expr.Expression>("FMLEnvironment.dist")
-                            call.replace(replacement)
-                            addedFmlEnvImport = true
+                            call.replace(StaticJavaParser.parseExpression<Expression>("FMLEnvironment.dist"))
+                            cu.addImport("net.neoforged.fml.loading.FMLEnvironment")
                             changes.add(Change(javaFile, line, "Replace FabricLoader.getInstance().getEnvironmentType() with FMLEnvironment.dist", "FabricLoader.getInstance().getEnvironmentType()", "FMLEnvironment.dist", Confidence.HIGH, "f2n.1211.api.fabric-loader-env-type"))
-                            accepted.add("f2n.1211.api.fabric-loader-env-type")
+                            exec.match("f2n.1211.api.fabric-loader-env-type", javaFile, line).accept()
+                            modified = true
+                        }
+                        "isDevelopmentEnvironment" -> {
+                            call.replace(StaticJavaParser.parseExpression<Expression>("(!FMLEnvironment.production)"))
+                            cu.addImport("net.neoforged.fml.loading.FMLEnvironment")
+                            changes.add(Change(javaFile, line, "Replace FabricLoader.getInstance().isDevelopmentEnvironment() with (!FMLEnvironment.production)", "FabricLoader.getInstance().isDevelopmentEnvironment()", "(!FMLEnvironment.production)", Confidence.HIGH, "f2n.1211.api.fabric-loader-dev-env"))
+                            exec.match("f2n.1211.api.fabric-loader-dev-env", javaFile, line).accept()
+                            modified = true
+                        }
+                        "getModContainer" -> {
+                            call.replace(StaticJavaParser.parseExpression<Expression>("ModList.get().getModContainerById(${call.arguments.joinToString(", ")})"))
+                            cu.addImport("net.neoforged.fml.ModList")
+                            changes.add(Change(javaFile, line, "Replace FabricLoader.getInstance().getModContainer with ModList.get().getModContainerById", "FabricLoader.getInstance().getModContainer(...)", "ModList.get().getModContainerById(...)", Confidence.HIGH, "f2n.1211.api.fabric-loader-mod-container"))
+                            exec.match("f2n.1211.api.fabric-loader-mod-container", javaFile, line).accept()
                             modified = true
                         }
                     }
                 }
             }
 
-            if (hasEnvTypeImport && addedFmlEnvImport) {
-                for (fa in cu.findAll(com.github.javaparser.ast.expr.FieldAccessExpr::class.java)) {
-                    if (fa.scope.toString() == "EnvType") {
-                        val mapped = when (fa.nameAsString) {
-                            "CLIENT" -> "CLIENT"
-                            "SERVER" -> "DEDICATED_SERVER"
-                            else -> null
-                        } ?: continue
-                        fa.setScope(NameExpr("Dist"))
-                        fa.setName(mapped)
-                        addedDistImport = true
+            if (addedOnlyInImport) cu.addImport("net.neoforged.api.distmarker.OnlyIn")
+            if (addedDistImport) cu.addImport("net.neoforged.api.distmarker.Dist")
+
+            // 4. CommandRegistrationCallback.EVENT.register(...) -> NeoForge.EVENT_BUS.addListener((RegisterCommandsEvent _ev) -> ...)
+            if (cu.imports.any { it.nameAsString == "net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback" }) {
+                for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    if (call.nameAsString != "register" || call.arguments.size != 1) continue
+                    val scopeStr = call.scope.map { it.toString() }.orElse("")
+                    if (scopeStr != "CommandRegistrationCallback.EVENT") continue
+                    val arg = call.arguments[0]
+                    val line = call.begin.map { it.line }.orElse(1)
+                    val listenerExpr = when (arg) {
+                        is LambdaExpr -> if (arg.parameters.size == 3) {
+                            val p0 = arg.parameters[0].nameAsString
+                            val p1 = arg.parameters[1].nameAsString
+                            val p2 = arg.parameters[2].nameAsString
+                            val bodyStr = wrapLambdaBodyAsBlock(arg)
+                            "NeoForge.EVENT_BUS.addListener((RegisterCommandsEvent _f2nEv) -> { var $p0 = _f2nEv.getDispatcher(); var $p1 = _f2nEv.getBuildContext(); var $p2 = _f2nEv.getCommandSelection(); $bodyStr })"
+                        } else null
+                        is MethodReferenceExpr -> {
+                            "NeoForge.EVENT_BUS.addListener((RegisterCommandsEvent _f2nEv) -> ${arg.scope}.${arg.identifier}(_f2nEv.getDispatcher(), _f2nEv.getBuildContext(), _f2nEv.getCommandSelection()))"
+                        }
+                        else -> null
+                    }
+                    if (listenerExpr != null) {
+                        call.replace(StaticJavaParser.parseExpression<Expression>(listenerExpr))
+                        cu.addImport("net.neoforged.neoforge.common.NeoForge")
+                        cu.addImport("net.neoforged.neoforge.event.RegisterCommandsEvent")
+                        changes.add(Change(javaFile, line, "Convert CommandRegistrationCallback to NeoForge RegisterCommandsEvent", "CommandRegistrationCallback.EVENT.register(...)", "NeoForge.EVENT_BUS.addListener(RegisterCommandsEvent)", Confidence.HIGH, "f2n.1211.api.command-registration"))
+                        exec.match("f2n.1211.api.command-registration", javaFile, line).accept()
                         modified = true
                     }
                 }
             }
 
-            if (addedModListImport) {
-                cu.addImport("net.neoforged.fml.ModList")
-            }
-            if (addedFmlPathsImport) {
-                cu.addImport("net.neoforged.fml.loading.FMLPaths")
-            }
-            if (addedFmlEnvImport) {
-                cu.addImport("net.neoforged.fml.loading.FMLEnvironment")
-            }
-            if (addedDistImport) {
-                cu.addImport("net.neoforged.api.distmarker.Dist")
-                cu.imports.removeIf { it.nameAsString == "net.fabricmc.api.EnvType" }
-            }
-            if ((addedModListImport || addedFmlPathsImport || addedFmlEnvImport) &&
-                !cu.toString().contains("FabricLoader")
-            ) {
-                cu.imports.removeIf { it.nameAsString == "net.fabricmc.loader.api.FabricLoader" }
+            // 5. ServerLifecycleEvents.* -> NeoForge.EVENT_BUS
+            if (cu.imports.any { it.nameAsString == "net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents" }) {
+                for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    if (call.nameAsString != "register" || call.arguments.size != 1) continue
+                    val scope = call.scope.orElse(null) as? FieldAccessExpr ?: continue
+                    if (scope.scope.toString() != "ServerLifecycleEvents") continue
+                    val neoEventFqn = SERVER_LIFECYCLE_MAP[scope.nameAsString] ?: continue
+                    val neoEventSimple = neoEventFqn.substringAfterLast('.')
+                    val arg = call.arguments[0]
+                    val line = call.begin.map { it.line }.orElse(1)
+                    val exprStr = when (arg) {
+                        is LambdaExpr -> if (arg.parameters.size == 1) {
+                            val p0 = arg.parameters[0].nameAsString
+                            "NeoForge.EVENT_BUS.addListener(($neoEventSimple _f2nEv) -> { var $p0 = _f2nEv.getServer(); ${wrapLambdaBodyAsBlock(arg)} })"
+                        } else null
+                        is MethodReferenceExpr -> {
+                            "NeoForge.EVENT_BUS.addListener(($neoEventSimple _f2nEv) -> ${arg.scope}.${arg.identifier}(_f2nEv.getServer()))"
+                        }
+                        else -> null
+                    }
+                    if (exprStr != null) {
+                        call.replace(StaticJavaParser.parseExpression<Expression>(exprStr))
+                        cu.addImport("net.neoforged.neoforge.common.NeoForge")
+                        cu.addImport(neoEventFqn)
+                        changes.add(Change(javaFile, line, "Convert ServerLifecycleEvents.${scope.nameAsString} to $neoEventSimple", "ServerLifecycleEvents.${scope.nameAsString}", neoEventSimple, Confidence.HIGH, "f2n.1211.api.server-lifecycle-events"))
+                        exec.match("f2n.1211.api.server-lifecycle-events", javaFile, line).accept()
+                        modified = true
+                    }
+                }
             }
 
-            // 3. Transform entrypoints -> @Mod
+            // 6. ServerTickEvents.* -> ServerTickEvent / LevelTickEvent
+            if (cu.imports.any { it.nameAsString == "net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents" }) {
+                for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    if (call.nameAsString != "register" || call.arguments.size != 1) continue
+                    val scope = call.scope.orElse(null) as? FieldAccessExpr ?: continue
+                    if (scope.scope.toString() != "ServerTickEvents") continue
+                    val arg = call.arguments[0]
+                    val line = call.begin.map { it.line }.orElse(1)
+                    when (scope.nameAsString) {
+                        "START_SERVER_TICK", "END_SERVER_TICK" -> {
+                            val evType = if (scope.nameAsString == "START_SERVER_TICK") "ServerTickEvent.Pre" else "ServerTickEvent.Post"
+                            val exprStr = when (arg) {
+                                is LambdaExpr -> if (arg.parameters.size == 1) {
+                                    val p0 = arg.parameters[0].nameAsString
+                                    "NeoForge.EVENT_BUS.addListener(($evType _f2nEv) -> { var $p0 = _f2nEv.getServer(); ${wrapLambdaBodyAsBlock(arg)} })"
+                                } else null
+                                is MethodReferenceExpr ->
+                                    "NeoForge.EVENT_BUS.addListener(($evType _f2nEv) -> ${arg.scope}.${arg.identifier}(_f2nEv.getServer()))"
+                                else -> null
+                            }
+                            if (exprStr != null) {
+                                call.replace(StaticJavaParser.parseExpression<Expression>(exprStr))
+                                cu.addImport("net.neoforged.neoforge.common.NeoForge")
+                                cu.addImport("net.neoforged.neoforge.event.tick.ServerTickEvent")
+                                changes.add(Change(javaFile, line, "Convert ServerTickEvents.${scope.nameAsString} to $evType", "ServerTickEvents.${scope.nameAsString}", evType, Confidence.HIGH, "f2n.1211.api.server-tick-events"))
+                                exec.match("f2n.1211.api.server-tick-events", javaFile, line).accept()
+                                modified = true
+                            }
+                        }
+                        "START_WORLD_TICK", "END_WORLD_TICK" -> {
+                            val evType = if (scope.nameAsString == "START_WORLD_TICK") "LevelTickEvent.Pre" else "LevelTickEvent.Post"
+                            val exprStr = when (arg) {
+                                is LambdaExpr -> if (arg.parameters.size == 1) {
+                                    val p0 = arg.parameters[0].nameAsString
+                                    "NeoForge.EVENT_BUS.addListener(($evType _f2nEv) -> { if (_f2nEv.getLevel() instanceof ServerLevel $p0) { ${wrapLambdaBodyAsBlock(arg)} } })"
+                                } else null
+                                is MethodReferenceExpr ->
+                                    "NeoForge.EVENT_BUS.addListener(($evType _f2nEv) -> { if (_f2nEv.getLevel() instanceof ServerLevel _f2nLvl) { ${arg.scope}.${arg.identifier}(_f2nLvl); } })"
+                                else -> null
+                            }
+                            if (exprStr != null) {
+                                call.replace(StaticJavaParser.parseExpression<Expression>(exprStr))
+                                cu.addImport("net.neoforged.neoforge.common.NeoForge")
+                                cu.addImport("net.neoforged.neoforge.event.tick.LevelTickEvent")
+                                cu.addImport("net.minecraft.server.level.ServerLevel")
+                                changes.add(Change(javaFile, line, "Convert ServerTickEvents.${scope.nameAsString} to $evType", "ServerTickEvents.${scope.nameAsString}", evType, Confidence.HIGH, "f2n.1211.api.server-tick-events"))
+                                exec.match("f2n.1211.api.server-tick-events", javaFile, line).accept()
+                                modified = true
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 7. ClientTickEvents.* -> ClientTickEvent.Pre / Post
+            if (cu.imports.any { it.nameAsString == "net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents" }) {
+                for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    if (call.nameAsString != "register" || call.arguments.size != 1) continue
+                    val scope = call.scope.orElse(null) as? FieldAccessExpr ?: continue
+                    if (scope.scope.toString() != "ClientTickEvents") continue
+                    val evType = when (scope.nameAsString) {
+                        "START_CLIENT_TICK" -> "ClientTickEvent.Pre"
+                        "END_CLIENT_TICK" -> "ClientTickEvent.Post"
+                        else -> null
+                    } ?: continue
+                    val arg = call.arguments[0]
+                    val line = call.begin.map { it.line }.orElse(1)
+                    val exprStr = when (arg) {
+                        is LambdaExpr -> if (arg.parameters.size == 1) {
+                            val p0 = arg.parameters[0].nameAsString
+                            "NeoForge.EVENT_BUS.addListener(($evType _f2nEv) -> { var $p0 = Minecraft.getInstance(); ${wrapLambdaBodyAsBlock(arg)} })"
+                        } else null
+                        is MethodReferenceExpr ->
+                            "NeoForge.EVENT_BUS.addListener(($evType _f2nEv) -> ${arg.scope}.${arg.identifier}(Minecraft.getInstance()))"
+                        else -> null
+                    }
+                    if (exprStr != null) {
+                        call.replace(StaticJavaParser.parseExpression<Expression>(exprStr))
+                        cu.addImport("net.neoforged.neoforge.common.NeoForge")
+                        cu.addImport("net.neoforged.neoforge.client.event.ClientTickEvent")
+                        cu.addImport("net.minecraft.client.Minecraft")
+                        changes.add(Change(javaFile, line, "Convert ClientTickEvents.${scope.nameAsString} to $evType", "ClientTickEvents.${scope.nameAsString}", evType, Confidence.HIGH, "f2n.1211.api.client-tick-events"))
+                        exec.match("f2n.1211.api.client-tick-events", javaFile, line).accept()
+                        modified = true
+                    }
+                }
+            }
+
+            // 8. ItemTooltipCallback.EVENT.register(...) -> ItemTooltipEvent
+            if (cu.imports.any { it.nameAsString == "net.fabricmc.fabric.api.client.item.v1.ItemTooltipCallback" }) {
+                for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    if (call.nameAsString != "register" || call.arguments.size != 1) continue
+                    if (call.scope.map { it.toString() }.orElse("") != "ItemTooltipCallback.EVENT") continue
+                    val arg = call.arguments[0]
+                    val line = call.begin.map { it.line }.orElse(1)
+                    val exprStr = when (arg) {
+                        is LambdaExpr -> if (arg.parameters.size == 4) {
+                            val p0 = arg.parameters[0].nameAsString
+                            val p1 = arg.parameters[1].nameAsString
+                            val p2 = arg.parameters[2].nameAsString
+                            val p3 = arg.parameters[3].nameAsString
+                            "NeoForge.EVENT_BUS.addListener((ItemTooltipEvent _f2nEv) -> { var $p0 = _f2nEv.getItemStack(); var $p1 = _f2nEv.getContext(); var $p2 = _f2nEv.getFlags(); var $p3 = _f2nEv.getToolTip(); ${wrapLambdaBodyAsBlock(arg)} })"
+                        } else null
+                        else -> null
+                    }
+                    if (exprStr != null) {
+                        call.replace(StaticJavaParser.parseExpression<Expression>(exprStr))
+                        cu.addImport("net.neoforged.neoforge.common.NeoForge")
+                        cu.addImport("net.neoforged.neoforge.event.entity.player.ItemTooltipEvent")
+                        changes.add(Change(javaFile, line, "Convert ItemTooltipCallback to NeoForge ItemTooltipEvent", "ItemTooltipCallback.EVENT.register(...)", "NeoForge.EVENT_BUS.addListener(ItemTooltipEvent)", Confidence.HIGH, "f2n.1211.api.item-tooltip-callback"))
+                        exec.match("f2n.1211.api.item-tooltip-callback", javaFile, line).accept()
+                        modified = true
+                    }
+                }
+            }
+
+            // 9. ItemGroupEvents.modifyEntriesEvent(tabKey).register(entries -> ...)
+            if (primaryMainFqn != null && cu.imports.any { it.nameAsString == "net.fabricmc.fabric.api.itemgroup.v1.ItemGroupEvents" }) {
+                for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    if (call.nameAsString != "register" || call.arguments.size != 1) continue
+                    val scope = call.scope.orElse(null) as? MethodCallExpr ?: continue
+                    if (scope.nameAsString != "modifyEntriesEvent" || scope.arguments.size != 1) continue
+                    if (scope.scope.map { it.toString() }.orElse("") != "ItemGroupEvents") continue
+                    val tabKeyExpr = scope.arguments[0].toString()
+                    val arg = call.arguments[0] as? LambdaExpr ?: continue
+                    if (arg.parameters.size != 1) continue
+                    val p0 = arg.parameters[0].nameAsString
+                    val clonedBody = arg.clone()
+                    for (mc in clonedBody.findAll(MethodCallExpr::class.java)) {
+                        if (mc.scope.map { it.toString() == p0 }.orElse(false) && mc.nameAsString == "add") {
+                            mc.setName("accept")
+                        }
+                    }
+                    val line = call.begin.map { it.line }.orElse(1)
+                    val exprStr = "$primaryMainFqn.f2nRegisterCreativeTab($tabKeyExpr, ($p0) -> { ${wrapLambdaBodyAsBlock(clonedBody)} })"
+                    call.replace(StaticJavaParser.parseExpression<Expression>(exprStr))
+                    needsModBusCreativeTabQueue = true
+                    changes.add(Change(javaFile, line, "Convert ItemGroupEvents.modifyEntriesEvent to BuildCreativeModeTabContentsEvent", "ItemGroupEvents.modifyEntriesEvent(...)", "BuildCreativeModeTabContentsEvent", Confidence.HIGH, "f2n.1211.api.item-group-events"))
+                    exec.match("f2n.1211.api.item-group-events", javaFile, line).accept()
+                    modified = true
+                }
+            }
+
+            // 10. KeyBindingHelper.registerKeyBinding(key)
+            val keyTargetOwner = primaryClientFqn ?: primaryMainFqn
+            if (keyTargetOwner != null && cu.imports.any { it.nameAsString == "net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper" }) {
+                for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    if (call.nameAsString != "registerKeyBinding" || call.arguments.size != 1) continue
+                    if (call.scope.map { it.toString() }.orElse("") != "KeyBindingHelper") continue
+                    val line = call.begin.map { it.line }.orElse(1)
+                    call.replace(StaticJavaParser.parseExpression<Expression>("$keyTargetOwner.f2nRegisterKeyMapping(${call.arguments[0]})"))
+                    needsClientKeyMappingQueue = true
+                    changes.add(Change(javaFile, line, "Convert KeyBindingHelper.registerKeyBinding to RegisterKeyMappingsEvent", "KeyBindingHelper.registerKeyBinding(...)", "RegisterKeyMappingsEvent", Confidence.HIGH, "f2n.1211.api.keybinding-helper"))
+                    exec.match("f2n.1211.api.keybinding-helper", javaFile, line).accept()
+                    modified = true
+                }
+            }
+
+            // 11. ServerPlayNetworking.send / ClientPlayNetworking.send -> PacketDistributor
+            val hasServerNet = cu.imports.any { it.nameAsString == "net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking" }
+            val hasClientNet = cu.imports.any { it.nameAsString == "net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking" }
+            if (hasServerNet || hasClientNet) {
+                for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    val sc = call.scope.map { it.toString() }.orElse("")
+                    if (hasServerNet && sc == "ServerPlayNetworking" && call.nameAsString == "send" && call.arguments.size == 2) {
+                        val line = call.begin.map { it.line }.orElse(1)
+                        call.replace(StaticJavaParser.parseExpression<Expression>("PacketDistributor.sendToPlayer(${call.arguments[0]}, ${call.arguments[1]})"))
+                        cu.addImport("net.neoforged.neoforge.network.PacketDistributor")
+                        changes.add(Change(javaFile, line, "Convert ServerPlayNetworking.send to PacketDistributor.sendToPlayer", "ServerPlayNetworking.send(...)", "PacketDistributor.sendToPlayer(...)", Confidence.HIGH, "f2n.1211.api.networking-send"))
+                        exec.match("f2n.1211.api.networking-send", javaFile, line).accept()
+                        modified = true
+                    } else if (hasClientNet && sc == "ClientPlayNetworking" && call.nameAsString == "send" && call.arguments.size == 1) {
+                        val line = call.begin.map { it.line }.orElse(1)
+                        call.replace(StaticJavaParser.parseExpression<Expression>("PacketDistributor.sendToServer(${call.arguments[0]})"))
+                        cu.addImport("net.neoforged.neoforge.network.PacketDistributor")
+                        changes.add(Change(javaFile, line, "Convert ClientPlayNetworking.send to PacketDistributor.sendToServer", "ClientPlayNetworking.send(...)", "PacketDistributor.sendToServer(...)", Confidence.HIGH, "f2n.1211.api.networking-send"))
+                        exec.match("f2n.1211.api.networking-send", javaFile, line).accept()
+                        modified = true
+                    }
+                }
+            }
+
+            // 12. Registry.register(BuiltInRegistries.*, id, value) -> deferred RegisterEvent queue
+            if (primaryMainFqn != null && cu.imports.any { it.nameAsString == "net.minecraft.core.Registry" }) {
+                for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    if (call.nameAsString != "register" || call.arguments.size != 3) continue
+                    if (call.scope.map { it.toString() }.orElse("") != "Registry") continue
+                    val regArg = call.arguments[0].toString()
+                    if (!regArg.startsWith("BuiltInRegistries.") && !regArg.startsWith("net.minecraft.core.registries.BuiltInRegistries.")) continue
+                    val line = call.begin.map { it.line }.orElse(1)
+                    call.replace(
+                        StaticJavaParser.parseExpression<Expression>(
+                            "$primaryMainFqn.f2nRegisterDeferred(${call.arguments[0]}, ${call.arguments[1]}, ${call.arguments[2]})"
+                        )
+                    )
+                    needsModBusRegistrationHelper = true
+                    changes.add(Change(javaFile, line, "Defer vanilla Registry.register($regArg, ...) to NeoForge RegisterEvent", "Registry.register(...)", "f2nRegisterDeferred(...)", Confidence.HIGH, "f2n.1211.api.registry-register-deferred"))
+                    exec.match("f2n.1211.api.registry-register-deferred", javaFile, line).accept()
+                    modified = true
+                }
+            }
+
+            // Clean up Fabric imports that are no longer referenced anywhere in cu.types
+            val removableFabricImports = listOf(
+                "net.fabricmc.loader.api.FabricLoader" to "FabricLoader",
+                "net.fabricmc.api.EnvType" to "EnvType",
+                "net.fabricmc.api.Environment" to "Environment",
+                "net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback" to "CommandRegistrationCallback",
+                "net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents" to "ServerLifecycleEvents",
+                "net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents" to "ServerTickEvents",
+                "net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents" to "ClientTickEvents",
+                "net.fabricmc.fabric.api.client.item.v1.ItemTooltipCallback" to "ItemTooltipCallback",
+                "net.fabricmc.fabric.api.itemgroup.v1.ItemGroupEvents" to "ItemGroupEvents",
+                "net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper" to "KeyBindingHelper",
+                "net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking" to "ServerPlayNetworking",
+                "net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking" to "ClientPlayNetworking",
+            )
+            for ((fqn, simple) in removableFabricImports) {
+                if (cu.imports.any { it.nameAsString == fqn } && !isIdentifierReferencedInTypes(cu, simple)) {
+                    cu.imports.removeIf { it.nameAsString == fqn }
+                    modified = true
+                }
+            }
+
+            // 13. Transform entrypoints -> @Mod
             val pkgName = cu.packageDeclaration.map { it.nameAsString }.orElse("")
             for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
                 val fqn = if (pkgName.isEmpty()) cls.nameAsString else "$pkgName.${cls.nameAsString}"
@@ -219,21 +581,19 @@ internal class FabricToNeoForge1211ApiPass(
                     cls.implementedTypes.removeIf { it.nameAsString == "ModInitializer" }
                     cu.imports.removeIf { it.nameAsString == "net.fabricmc.api.ModInitializer" }
                     if (!cls.isAnnotationPresent("Mod")) {
-                        cls.addAnnotation(SingleMemberAnnotationExpr(com.github.javaparser.ast.expr.Name("Mod"), StringLiteralExpr(modId)))
+                        cls.addAnnotation(SingleMemberAnnotationExpr(Name("Mod"), StringLiteralExpr(modId)))
                         cu.addImport("net.neoforged.fml.common.Mod")
                     }
-                    // Rename onInitialize() to constructor if no constructor exists, otherwise leave hook comment/note
                     val onInit = cls.getMethodsByName("onInitialize").firstOrNull { it.parameters.isEmpty() }
                     if (onInit != null) {
                         onInit.annotations.removeIf { it.nameAsString == "Override" }
                         if (cls.constructors.isEmpty()) {
-                            val ctor = cls.addConstructor(com.github.javaparser.ast.Modifier.Keyword.PUBLIC)
-                            val body = ctor.createBody()
-                            body.addStatement("this.onInitialize();")
+                            val ctor = cls.addConstructor(Modifier.Keyword.PUBLIC)
+                            ctor.createBody().addStatement("this.onInitialize();")
                         }
                     }
                     changes.add(Change(javaFile, line, "Convert Fabric ModInitializer '$fqn' to NeoForge @Mod(\"$modId\")", "implements ModInitializer", "@Mod(\"$modId\")", Confidence.HIGH, "f2n.1211.api.entrypoint-main"))
-                    accepted.add("f2n.1211.api.entrypoint-main")
+                    exec.match("f2n.1211.api.entrypoint-main", javaFile, line).accept()
                     modified = true
                 }
 
@@ -256,12 +616,12 @@ internal class FabricToNeoForge1211ApiPass(
                     if (onClient != null) {
                         onClient.annotations.removeIf { it.nameAsString == "Override" }
                         if (cls.constructors.isEmpty()) {
-                            val ctor = cls.addConstructor(com.github.javaparser.ast.Modifier.Keyword.PUBLIC)
+                            val ctor = cls.addConstructor(Modifier.Keyword.PUBLIC)
                             ctor.createBody().addStatement("this.onInitializeClient();")
                         }
                     }
                     changes.add(Change(javaFile, line, "Convert Fabric ClientModInitializer '$fqn' to NeoForge @Mod(value = \"$modId\", dist = Dist.CLIENT)", "implements ClientModInitializer", "@Mod(value = \"$modId\", dist = Dist.CLIENT)", Confidence.HIGH, "f2n.1211.api.entrypoint-client"))
-                    accepted.add("f2n.1211.api.entrypoint-client")
+                    exec.match("f2n.1211.api.entrypoint-client", javaFile, line).accept()
                     modified = true
                 }
 
@@ -284,28 +644,226 @@ internal class FabricToNeoForge1211ApiPass(
                     if (onServer != null) {
                         onServer.annotations.removeIf { it.nameAsString == "Override" }
                         if (cls.constructors.isEmpty()) {
-                            val ctor = cls.addConstructor(com.github.javaparser.ast.Modifier.Keyword.PUBLIC)
+                            val ctor = cls.addConstructor(Modifier.Keyword.PUBLIC)
                             ctor.createBody().addStatement("this.onInitializeServer();")
                         }
                     }
                     changes.add(Change(javaFile, line, "Convert Fabric DedicatedServerModInitializer '$fqn' to NeoForge @Mod(value = \"$modId\", dist = Dist.DEDICATED_SERVER)", "implements DedicatedServerModInitializer", "@Mod(value = \"$modId\", dist = Dist.DEDICATED_SERVER)", Confidence.HIGH, "f2n.1211.api.entrypoint-server"))
-                    accepted.add("f2n.1211.api.entrypoint-server")
+                    exec.match("f2n.1211.api.entrypoint-server", javaFile, line).accept()
                     modified = true
+                }
+
+                // 13b. ModMenuApi -> NeoForge @Mod(value = modId, dist = Dist.CLIENT) + IConfigScreenFactory
+                val implModMenu = cls.implementedTypes.any { it.nameAsString == "ModMenuApi" } || fqn in modMenuEpSet
+                if (implModMenu && modId != null) {
+                    val getFactory = cls.getMethodsByName("getModConfigScreenFactory").firstOrNull { it.parameters.isEmpty() }
+                    val hasOtherModMenuOverrides = cls.methods.any {
+                        it.nameAsString in setOf("getProvidedConfigScreenFactories", "attachCustomBadges", "updateBadges")
+                    }
+                    if (getFactory != null && !hasOtherModMenuOverrides) {
+                        val line = cls.begin.map { it.line }.orElse(1)
+                        cls.implementedTypes.removeIf { it.nameAsString == "ModMenuApi" }
+                        cu.imports.removeIf {
+                            it.nameAsString == "com.terraformersmc.modmenu.api.ModMenuApi" ||
+                                it.nameAsString == "com.terraformersmc.modmenu.api.ConfigScreenFactory"
+                        }
+                        getFactory.annotations.removeIf { it.nameAsString == "Override" }
+                        getFactory.setType(
+                            StaticJavaParser.parseType(
+                                "java.util.function.Function<net.minecraft.client.gui.screens.Screen, net.minecraft.client.gui.screens.Screen>"
+                            )
+                        )
+                        if (!cls.isAnnotationPresent("Mod")) {
+                            cls.addAnnotation(
+                                NormalAnnotationExpr().apply {
+                                    setName("Mod")
+                                    addPair("value", StringLiteralExpr(modId))
+                                    addPair("dist", NameExpr("Dist.CLIENT"))
+                                }
+                            )
+                            cu.addImport("net.neoforged.fml.common.Mod")
+                            cu.addImport("net.neoforged.api.distmarker.Dist")
+                        }
+                        cu.addImport("net.neoforged.fml.ModContainer")
+                        cu.addImport("net.neoforged.neoforge.client.gui.IConfigScreenFactory")
+                        if (cls.constructors.isEmpty()) {
+                            val ctor = cls.addConstructor(Modifier.Keyword.PUBLIC)
+                            ctor.addParameter("ModContainer", "modContainer")
+                            ctor.createBody().addStatement(
+                                "modContainer.registerExtensionPoint(IConfigScreenFactory.class, (container, parent) -> this.getModConfigScreenFactory().apply(parent));"
+                            )
+                        }
+                        changes.add(Change(javaFile, line, "Convert Fabric ModMenuApi '$fqn' to NeoForge IConfigScreenFactory extension point", "implements ModMenuApi", "@Mod(value = \"$modId\", dist = Dist.CLIENT) + IConfigScreenFactory", Confidence.HIGH, "f2n.1211.api.modmenu-config-screen"))
+                        exec.match("f2n.1211.api.modmenu-config-screen", javaFile, line).accept()
+                        modified = true
+                    }
                 }
             }
 
-            if (modified && write) {
-                javaFile.writeText(cu.toString(), UTF_8)
+            // 14. Fail-closed residual check: any remaining net.fabricmc.* import not already refused is refused explicitly!
+            for (imp in cu.imports) {
+                val impName = imp.nameAsString
+                if (impName.startsWith("net.fabricmc.") && impName !in explicitlyRefusedImports) {
+                    val line = imp.begin.map { it.line }.orElse(1)
+                    exec.match("f2n.1211.api.refusal-residual-fabric-import", javaFile, line)
+                        .refuse("UNSUPPORTED_LOADER_API: Residual Fabric import '$impName' has no automated lossless NeoForge 1.21.1 rule.")
+                }
+            }
+
+            if (modified) modifiedFiles.add(javaFile)
+        }
+
+        // Inject mod-bus registration helpers onto primary @Mod class ONLY when used
+        if (needsModBusRegistrationHelper || needsModBusCreativeTabQueue || (needsClientKeyMappingQueue && primaryClientFqn == null)) {
+            injectModBusHelpers(
+                parsedFiles = parsedFiles,
+                targetFqn = primaryMainFqn,
+                addDeferredRegistry = needsModBusRegistrationHelper,
+                addCreativeTabs = needsModBusCreativeTabQueue,
+                addKeyMappings = needsClientKeyMappingQueue && primaryClientFqn == null,
+                modifiedFiles = modifiedFiles,
+            )
+        }
+        if (needsClientKeyMappingQueue && primaryClientFqn != null) {
+            injectModBusHelpers(
+                parsedFiles = parsedFiles,
+                targetFqn = primaryClientFqn,
+                addDeferredRegistry = false,
+                addCreativeTabs = false,
+                addKeyMappings = true,
+                modifiedFiles = modifiedFiles,
+            )
+        }
+
+        if (write) {
+            for (f in modifiedFiles) {
+                val cu = parsedFiles[f] ?: continue
+                f.writeText(cu.toString(), UTF_8)
             }
         }
 
-        return PassResult(
-            passName = name,
-            changes = changes,
-            refusals = refusals,
-            notes = notes,
-            acceptedMatches = accepted,
-            registeredRuleIds = registeredRuleIds,
+        return exec.recordIn(
+            PassResult(
+                passName = name,
+                changes = changes,
+                notes = notes,
+                registeredRuleIds = registeredRuleIds,
+            )
         )
+    }
+
+    private fun injectModBusHelpers(
+        parsedFiles: Map<Path, CompilationUnit>,
+        targetFqn: String?,
+        addDeferredRegistry: Boolean,
+        addCreativeTabs: Boolean,
+        addKeyMappings: Boolean,
+        modifiedFiles: MutableSet<Path>,
+    ) {
+        if (targetFqn == null) return
+        for ((path, cu) in parsedFiles) {
+            val pkg = cu.packageDeclaration.map { it.nameAsString }.orElse("")
+            val cls = cu.findAll(ClassOrInterfaceDeclaration::class.java).firstOrNull { c ->
+                val fqn = if (pkg.isEmpty()) c.nameAsString else "$pkg.${c.nameAsString}"
+                fqn == targetFqn
+            } ?: continue
+
+            cu.addImport("net.neoforged.bus.api.IEventBus")
+            val ctor = cls.constructors.firstOrNull() ?: cls.addConstructor(Modifier.Keyword.PUBLIC)
+            if (ctor.parameters.none { it.typeAsString.endsWith("IEventBus") }) {
+                ctor.addParameter("IEventBus", "f2nModEventBus")
+            }
+            val busParam = ctor.parameters.first { it.typeAsString.endsWith("IEventBus") }.nameAsString
+
+            if (addDeferredRegistry) {
+                cls.addMember(
+                    StaticJavaParser.parseBodyDeclaration(
+                        "private static final java.util.List<java.util.function.Consumer<net.neoforged.neoforge.registries.RegisterEvent>> F2N_REGISTRATIONS = new java.util.ArrayList<>();"
+                    )
+                )
+                cls.addMember(
+                    StaticJavaParser.parseBodyDeclaration(
+                        """
+                        public static <T> T f2nRegisterDeferred(net.minecraft.core.Registry<T> registry, net.minecraft.resources.ResourceLocation id, T value) {
+                            F2N_REGISTRATIONS.add(event -> event.register(registry.key(), helper -> helper.register(id, value)));
+                            return value;
+                        }
+                        """.trimIndent()
+                    )
+                )
+                cls.addMember(
+                    StaticJavaParser.parseBodyDeclaration(
+                        """
+                        public static <T> T f2nRegisterDeferred(net.minecraft.core.Registry<T> registry, net.minecraft.resources.ResourceKey<T> key, T value) {
+                            F2N_REGISTRATIONS.add(event -> event.register(registry.key(), helper -> helper.register(key.location(), value)));
+                            return value;
+                        }
+                        """.trimIndent()
+                    )
+                )
+                ctor.body.addStatement(
+                    "$busParam.addListener((net.neoforged.neoforge.registries.RegisterEvent _ev) -> { for (var _fn : F2N_REGISTRATIONS) { _fn.accept(_ev); } });"
+                )
+            }
+            if (addCreativeTabs) {
+                cls.addMember(
+                    StaticJavaParser.parseBodyDeclaration(
+                        "private static final java.util.List<java.util.function.Consumer<net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent>> F2N_TAB_HANDLERS = new java.util.ArrayList<>();"
+                    )
+                )
+                cls.addMember(
+                    StaticJavaParser.parseBodyDeclaration(
+                        """
+                        public static void f2nRegisterCreativeTab(net.minecraft.resources.ResourceKey<net.minecraft.world.item.CreativeModeTab> tabKey, java.util.function.Consumer<net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent> handler) {
+                            F2N_TAB_HANDLERS.add(event -> { if (event.getTabKey().equals(tabKey)) handler.accept(event); });
+                        }
+                        """.trimIndent()
+                    )
+                )
+                ctor.body.addStatement(
+                    "$busParam.addListener((net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent _ev) -> { for (var _fn : F2N_TAB_HANDLERS) { _fn.accept(_ev); } });"
+                )
+            }
+            if (addKeyMappings) {
+                cls.addMember(
+                    StaticJavaParser.parseBodyDeclaration(
+                        "private static final java.util.List<net.minecraft.client.KeyMapping> F2N_KEY_MAPPINGS = new java.util.ArrayList<>();"
+                    )
+                )
+                cls.addMember(
+                    StaticJavaParser.parseBodyDeclaration(
+                        """
+                        public static net.minecraft.client.KeyMapping f2nRegisterKeyMapping(net.minecraft.client.KeyMapping mapping) {
+                            F2N_KEY_MAPPINGS.add(mapping);
+                            return mapping;
+                        }
+                        """.trimIndent()
+                    )
+                )
+                ctor.body.addStatement(
+                    "$busParam.addListener((net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent _ev) -> { for (var _km : F2N_KEY_MAPPINGS) { _ev.register(_km); } });"
+                )
+            }
+            modifiedFiles.add(path)
+            return
+        }
+    }
+
+    private fun wrapLambdaBodyAsBlock(lambda: LambdaExpr): String {
+        val body = lambda.body
+        return when (body) {
+            is BlockStmt -> body.statements.joinToString(" ") { it.toString() }
+            is ExpressionStmt -> body.toString()
+            else -> body.toString()
+        }
+    }
+
+    private fun isIdentifierReferencedInTypes(cu: CompilationUnit, simpleName: String): Boolean {
+        for (td in cu.types) {
+            if (td.findAll(NameExpr::class.java).any { it.nameAsString == simpleName }) return true
+            if (td.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == simpleName }) return true
+            if (td.findAll(AnnotationExpr::class.java).any { it.nameAsString.substringAfterLast('.') == simpleName }) return true
+        }
+        return false
     }
 }

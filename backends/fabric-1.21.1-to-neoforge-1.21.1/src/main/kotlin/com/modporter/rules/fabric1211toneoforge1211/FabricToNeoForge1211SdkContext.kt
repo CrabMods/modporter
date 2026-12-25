@@ -7,6 +7,7 @@ import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeS
 import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
 import com.modporter.registry.SdkPair
 import java.io.ByteArrayInputStream
+import java.io.DataInputStream
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 import java.nio.file.Path
@@ -17,47 +18,283 @@ import kotlin.io.path.readText
 
 /**
  * Paired SDK context for Fabric 1.21.1 (Yarn or Official) -> NeoForge 1.21.1 (Mojang).
- * Joins pinned Intermediary v2, Yarn v2, and official Mojang 1.21.1 ProGuard mappings
- * into exact class, method, and field translation tables (zero blind regex guessing).
+ * Joins pinned Intermediary v2, Yarn v2, official Mojang 1.21.1 ProGuard mappings,
+ * and bytecode class hierarchy from the pinned Yarn Minecraft SDK JAR into exact
+ * class, method (arity & descriptor aware), field, and Mixin descriptor tables.
  */
 internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
 
-    data class MemberKey(val ownerObfOrMoj: String, val name: String, val descriptor: String? = null)
+    data class MethodSignature(
+        val yarnOwnerDot: String,
+        val yarnName: String,
+        val yarnDesc: String,
+        val paramCount: Int,
+        val paramTypesDot: List<String>,
+        val mojangName: String,
+    )
+
+    sealed class MemberResolution {
+        data class Unique(val mojangName: String) : MemberResolution()
+        data class Ambiguous(val candidates: Set<String>) : MemberResolution()
+        data object NotFound : MemberResolution()
+    }
 
     data class MappingTables(
+        /** Both dotted (Outer.Inner) and binary-$ (Outer$Inner) Yarn FQN -> Mojang FQN (dotted). */
         val yarnToMojangClass: Map<String, String>,
-        /** (yarnOwnerFqn, yarnMethodName, descWithoutReturnOrFull) -> mojangMethodName */
-        val yarnToMojangMethods: Map<String, Map<String, Set<String>>>,
-        /** (yarnOwnerFqn, yarnFieldName) -> mojangFieldName */
-        val yarnToMojangFields: Map<String, Map<String, Set<String>>>,
-        /** Detailed method mapping keyed by (yarnOwnerFqn, yarnName, yarnDesc) -> mojangName */
+        /** Binary slash Yarn class (net/minecraft/item/Item$Settings) -> Binary slash Mojang class. */
+        val yarnToMojangBinaryClass: Map<String, String>,
+        /** Dotted Yarn owner -> yarnMethodName -> all MethodSignatures */
+        val yarnMethodsByOwner: Map<String, Map<String, List<MethodSignature>>>,
+        /** Detailed method mapping keyed by (yarnOwnerBinaryOrDot, yarnName, yarnDesc) -> mojangName */
         val yarnMethodByDesc: Map<Triple<String, String, String>, String>,
-        /** Detailed field mapping keyed by (yarnOwnerFqn, yarnName) -> mojangName (only when unique) */
+        /** Detailed field mapping keyed by (yarnOwnerDot, yarnName) -> mojangName (only when unique) */
         val yarnFieldUnique: Map<Pair<String, String>, String>,
-        val mojangClassToSuper: Map<String, String>,
+        /** Detailed field mapping keyed by (yarnOwnerDot, yarnName) -> all Mojang names (detects ambiguity) */
+        val yarnFieldAll: Map<Pair<String, String>, Set<String>>,
+        /** Dotted Yarn class -> direct parent dotted Yarn classes (superclass + interfaces) from SDK JAR */
+        val yarnClassToParents: Map<String, Set<String>>,
         val loaded: Boolean,
     ) {
-        fun resolveClass(yarnFqn: String): String? = yarnToMojangClass[yarnFqn]
-
-        fun resolveMethod(yarnOwnerFqn: String, yarnName: String, desc: String? = null): String? {
-            if (desc != null) {
-                yarnMethodByDesc[Triple(yarnOwnerFqn, yarnName, desc)]?.let { return it }
+        fun resolveClass(yarnFqn: String): String? {
+            yarnToMojangClass[yarnFqn]?.let { return it }
+            val dot = yarnFqn.replace('$', '.')
+            yarnToMojangClass[dot]?.let { return it }
+            val parts = dot.split('.')
+            for (i in parts.size - 1 downTo 1) {
+                val candidate = parts.subList(0, i).joinToString(".") + "$" + parts.subList(i, parts.size).joinToString("$")
+                yarnToMojangClass[candidate]?.let { return it }
             }
-            val names = yarnToMojangMethods[yarnOwnerFqn]?.get(yarnName) ?: return null
-            return if (names.size == 1) names.single() else null
+            return null
+        }
+
+        fun resolveBinaryClass(yarnSlash: String): String? =
+            yarnToMojangBinaryClass[yarnSlash]
+
+        fun ancestorsOf(yarnFqn: String): List<String> {
+            val start = yarnFqn.replace('$', '.')
+            val visited = LinkedHashSet<String>()
+            val queue = ArrayDeque<String>()
+            queue.add(start)
+            while (queue.isNotEmpty()) {
+                val cur = queue.removeFirst()
+                if (!visited.add(cur)) continue
+                yarnClassToParents[cur]?.forEach { parent ->
+                    if (parent !in visited) queue.add(parent)
+                }
+            }
+            return visited.toList()
+        }
+
+        fun isSubtypeOrEqual(yarnSubFqn: String, targetYarnFqns: Set<String>): Boolean {
+            val normalizedTargets = targetYarnFqns.map { it.replace('$', '.') }.toSet()
+            return ancestorsOf(yarnSubFqn).any { it in normalizedTargets }
+        }
+
+        fun resolveMethod(yarnOwnerFqn: String, yarnName: String, desc: String? = null): String? =
+            when (val r = resolveMethodDetailed(yarnOwnerFqn, yarnName, desc = desc)) {
+                is MemberResolution.Unique -> r.mojangName
+                else -> null
+            }
+
+        fun resolveMethodDetailed(
+            yarnOwnerFqn: String,
+            yarnName: String,
+            arity: Int? = null,
+            argTypesDot: List<String?>? = null,
+            desc: String? = null,
+        ): MemberResolution {
+            val owners = ancestorsOf(yarnOwnerFqn)
+            if (desc != null) {
+                for (owner in owners) {
+                    yarnMethodByDesc[Triple(owner, yarnName, desc)]?.let { return MemberResolution.Unique(it) }
+                }
+            }
+            val collected = mutableListOf<MethodSignature>()
+            for (owner in owners) {
+                val sigs = yarnMethodsByOwner[owner]?.get(yarnName)
+                if (sigs != null) collected.addAll(sigs)
+            }
+            if (collected.isEmpty()) return MemberResolution.NotFound
+
+            var filtered = if (arity != null) collected.filter { it.paramCount == arity } else collected
+            if (filtered.isEmpty()) return MemberResolution.NotFound
+
+            val distinctNames = filtered.map { it.mojangName }.toSet()
+            if (distinctNames.size == 1) return MemberResolution.Unique(distinctNames.single())
+
+            if (argTypesDot != null && argTypesDot.any { it != null }) {
+                val exactMatch = filtered.filter { sig ->
+                    sig.paramTypesDot.size == argTypesDot.size &&
+                        sig.paramTypesDot.indices.all { i ->
+                            val actual = argTypesDot[i] ?: return@all true
+                            typesCompatible(actual, sig.paramTypesDot[i])
+                        }
+                }
+                if (exactMatch.isNotEmpty()) {
+                    filtered = exactMatch
+                    val names = filtered.map { it.mojangName }.toSet()
+                    if (names.size == 1) return MemberResolution.Unique(names.single())
+                }
+            }
+
+            // If a subclass overrides or declares a unique method at the closest owner level, prefer closest owner
+            for (owner in owners) {
+                val atOwner = filtered.filter { it.yarnOwnerDot == owner }
+                if (atOwner.isNotEmpty()) {
+                    val names = atOwner.map { it.mojangName }.toSet()
+                    if (names.size == 1) return MemberResolution.Unique(names.single())
+                }
+            }
+
+            return MemberResolution.Ambiguous(filtered.map { it.mojangName }.toSet())
+        }
+
+        private fun typesCompatible(actualRaw: String, expectedRaw: String): Boolean {
+            val actual = normalizeTypeName(actualRaw)
+            val expected = normalizeTypeName(expectedRaw)
+            if (actual == expected) return true
+            if (unboxPrimitive(actual) == unboxPrimitive(expected)) return true
+            if (actual == "null" && expected !in PRIMITIVES) return true
+            if (expected == "java.lang.Object" && actual !in PRIMITIVES) return true
+            if (actual.substringAfterLast('.') == expected.substringAfterLast('.') && !actual.contains('.')) return true
+            if (expected in ancestorsOf(actual)) return true
+            return false
+        }
+
+        private fun normalizeTypeName(raw: String): String {
+            var s = raw.trim().replace('$', '.')
+            val lt = s.indexOf('<')
+            if (lt >= 0) s = s.substring(0, lt)
+            return s
+        }
+
+        private fun unboxPrimitive(t: String): String = when (t) {
+            "java.lang.Boolean" -> "boolean"
+            "java.lang.Byte" -> "byte"
+            "java.lang.Character" -> "char"
+            "java.lang.Short" -> "short"
+            "java.lang.Integer" -> "int"
+            "java.lang.Long" -> "long"
+            "java.lang.Float" -> "float"
+            "java.lang.Double" -> "double"
+            else -> t
         }
 
         fun resolveField(yarnOwnerFqn: String, yarnName: String): String? =
-            yarnFieldUnique[yarnOwnerFqn to yarnName]
+            when (val r = resolveFieldDetailed(yarnOwnerFqn, yarnName)) {
+                is MemberResolution.Unique -> r.mojangName
+                else -> null
+            }
+
+        fun resolveFieldDetailed(yarnOwnerFqn: String, yarnName: String): MemberResolution {
+            for (owner in ancestorsOf(yarnOwnerFqn)) {
+                val all = yarnFieldAll[owner to yarnName] ?: continue
+                if (all.size == 1) return MemberResolution.Unique(all.single())
+                if (all.size > 1) return MemberResolution.Ambiguous(all)
+            }
+            return MemberResolution.NotFound
+        }
+
+        fun remapJvmDescriptor(yarnDesc: String): String =
+            remapDesc(yarnDesc, yarnToMojangBinaryClass)
+
+        /**
+         * Remaps a Mixin target selector string (e.g. from @Inject(method=...), @At(target=...),
+         * @Redirect(method=...), @Accessor, @Invoker) from Yarn 1.21.1 to Official Mojang 1.21.1.
+         * Supports:
+         * - Full method selector: "Lnet/minecraft/pkg/Cls;methodName(L...;)L...;"
+         * - Full field selector:  "Lnet/minecraft/pkg/Cls;fieldName:L...;"
+         * - Ownerless method+desc: "methodName(L...;)L...;" (resolved against mixinTargetOwners)
+         * - Ownerless bare method: "methodName" or "methodName*" (resolved against mixinTargetOwners)
+         */
+        fun remapMixinSelector(selector: String, mixinTargetOwnersDot: Set<String> = emptySet()): String? {
+            val trimmed = selector.trim()
+            if (trimmed.isEmpty()) return null
+
+            // Case 1: Full owner-qualified selector Lowner;member...
+            if (trimmed.startsWith("L")) {
+                val semi = trimmed.indexOf(';')
+                if (semi > 1) {
+                    val yarnOwnerSlash = trimmed.substring(1, semi)
+                    val rest = trimmed.substring(semi + 1)
+                    val mojOwnerSlash = yarnToMojangBinaryClass[yarnOwnerSlash] ?: yarnOwnerSlash
+                    val yarnOwnerDot = yarnOwnerSlash.replace('/', '.').replace('$', '.')
+
+                    val paren = rest.indexOf('(')
+                    val colon = rest.indexOf(':')
+                    if (paren >= 0) {
+                        val memberName = rest.substring(0, paren)
+                        val yarnDesc = rest.substring(paren)
+                        val mojDesc = remapJvmDescriptor(yarnDesc)
+                        val mojName = if (memberName == "<init>" || memberName == "<clinit>") {
+                            memberName
+                        } else {
+                            resolveMethod(yarnOwnerDot, memberName, desc = yarnDesc) ?: memberName
+                        }
+                        val out = "L$mojOwnerSlash;$mojName$mojDesc"
+                        return if (out != trimmed) out else null
+                    } else if (colon >= 0) {
+                        val fieldName = rest.substring(0, colon)
+                        val yarnFieldDesc = rest.substring(colon + 1)
+                        val mojFieldDesc = remapJvmDescriptor(yarnFieldDesc)
+                        val mojField = resolveField(yarnOwnerDot, fieldName) ?: fieldName
+                        val out = "L$mojOwnerSlash;$mojField:$mojFieldDesc"
+                        return if (out != trimmed) out else null
+                    } else if (rest.isEmpty()) {
+                        val out = "L$mojOwnerSlash;"
+                        return if (out != trimmed) out else null
+                    }
+                }
+            }
+
+            // Case 2: Ownerless method + descriptor: name(desc)ret
+            val paren = trimmed.indexOf('(')
+            if (paren > 0 && !trimmed.contains(';') || (paren > 0 && trimmed.indexOf(';') > paren)) {
+                val memberName = trimmed.substring(0, paren)
+                val yarnDesc = trimmed.substring(paren)
+                val mojDesc = remapJvmDescriptor(yarnDesc)
+                var mojName = memberName
+                if (memberName != "<init>" && memberName != "<clinit>") {
+                    for (owner in mixinTargetOwnersDot) {
+                        val mapped = resolveMethod(owner, memberName, desc = yarnDesc)
+                        if (mapped != null) {
+                            mojName = mapped
+                            break
+                        }
+                    }
+                }
+                val out = "$mojName$mojDesc"
+                return if (out != trimmed) out else null
+            }
+
+            // Case 3: Ownerless bare method name (optional trailing '*')
+            if (mixinTargetOwnersDot.isNotEmpty() && Regex("""^[A-Za-z_][A-Za-z0-9_$]*\*?$""").matches(trimmed)) {
+                val hasStar = trimmed.endsWith("*")
+                val bare = trimmed.removeSuffix("*")
+                val resolvedNames = mixinTargetOwnersDot.mapNotNull { owner ->
+                    resolveMethod(owner, bare)
+                }.toSet()
+                if (resolvedNames.size == 1) {
+                    val out = resolvedNames.single() + if (hasStar) "*" else ""
+                    return if (out != trimmed) out else null
+                }
+            }
+
+            return null
+        }
 
         companion object {
+            private val PRIMITIVES = setOf("void", "boolean", "byte", "char", "short", "int", "long", "float", "double")
+
             val EMPTY = MappingTables(
                 yarnToMojangClass = emptyMap(),
-                yarnToMojangMethods = emptyMap(),
-                yarnToMojangFields = emptyMap(),
+                yarnToMojangBinaryClass = emptyMap(),
+                yarnMethodsByOwner = emptyMap(),
                 yarnMethodByDesc = emptyMap(),
                 yarnFieldUnique = emptyMap(),
-                mojangClassToSuper = emptyMap(),
+                yarnFieldAll = emptyMap(),
+                yarnClassToParents = emptyMap(),
                 loaded = false,
             )
         }
@@ -90,7 +327,8 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
         val interJar = findMappingFile("intermediary-1.21.1", ".jar") ?: return MappingTables.EMPTY
         val yarnJar = findMappingFile("yarn-1.21.1", ".jar") ?: return MappingTables.EMPTY
         val mojangTxt = findMappingFile("mojang-client-mappings-1.21.1", ".txt") ?: return MappingTables.EMPTY
-        return parseMappingJoin(interJar, yarnJar, mojangTxt.readText(UTF_8))
+        val hierarchy = sdkPair?.source?.takeIf { it.isRegularFile() }?.let { readClassHierarchyFromJar(it) } ?: emptyMap()
+        return parseMappingJoin(interJar, yarnJar, mojangTxt.readText(UTF_8), hierarchy)
     }
 
     fun createSourceSolver(info: FabricToNeoForge1211ProjectLayout.ProjectInfo): CombinedTypeSolver? {
@@ -141,6 +379,118 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
     companion object {
         private data class ObfMemberKey(val obfOwner: String, val obfName: String, val obfDesc: String)
 
+        /**
+         * Reads exact JVM classfile headers (thisClass -> superClass + interfaces) from a JAR
+         * with zero external bytecode library dependencies. Supports Java 8..25 classfile constant pools.
+         */
+        fun readClassHierarchyFromJar(jarPath: Path): Map<String, Set<String>> {
+            val hierarchy = HashMap<String, MutableSet<String>>(8192)
+            runCatching {
+                JarFile(jarPath.toFile()).use { jf ->
+                    val entries = jf.entries()
+                    while (entries.hasMoreElements()) {
+                        val entry = entries.nextElement()
+                        if (entry.isDirectory || !entry.name.endsWith(".class")) continue
+                        if (entry.name == "module-info.class" || entry.name.endsWith("/package-info.class")) continue
+                        runCatching {
+                            jf.getInputStream(entry).buffered().use { raw ->
+                                parseClassParents(DataInputStream(raw))?.let { (cls, parents) ->
+                                    if (parents.isNotEmpty()) {
+                                        hierarchy.getOrPut(cls) { linkedSetOf() }.addAll(parents)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return hierarchy
+        }
+
+        private fun parseClassParents(dis: DataInputStream): Pair<String, Set<String>>? {
+            if (dis.readInt() != 0xCAFEBABE.toInt()) return null
+            dis.readUnsignedShort() // minor
+            dis.readUnsignedShort() // major
+            val cpCount = dis.readUnsignedShort()
+            val utf8 = arrayOfNulls<String>(cpCount)
+            val classNameIdx = IntArray(cpCount)
+            var i = 1
+            while (i < cpCount) {
+                when (dis.readUnsignedByte()) {
+                    1 -> utf8[i] = dis.readUTF()
+                    3, 4 -> dis.skipBytes(4)
+                    5, 6 -> {
+                        dis.skipBytes(8)
+                        i++ // Long & Double take two constant pool slots
+                    }
+                    7 -> classNameIdx[i] = dis.readUnsignedShort()
+                    8, 16, 19, 20 -> dis.skipBytes(2)
+                    9, 10, 11, 12, 17, 18 -> dis.skipBytes(4)
+                    15 -> dis.skipBytes(3)
+                    else -> return null
+                }
+                i++
+            }
+            dis.readUnsignedShort() // access_flags
+            val thisIdx = dis.readUnsignedShort()
+            val superIdx = dis.readUnsignedShort()
+            val ifaceCount = dis.readUnsignedShort()
+            fun resolveClassDot(cpIdx: Int): String? {
+                if (cpIdx <= 0 || cpIdx >= cpCount) return null
+                val nameIdx = classNameIdx[cpIdx]
+                if (nameIdx <= 0 || nameIdx >= cpCount) return null
+                return utf8[nameIdx]?.replace('/', '.')?.replace('$', '.')
+            }
+            val thisDot = resolveClassDot(thisIdx) ?: return null
+            val parents = linkedSetOf<String>()
+            resolveClassDot(superIdx)?.takeIf { it != "java.lang.Object" }?.let { parents.add(it) }
+            repeat(ifaceCount) {
+                resolveClassDot(dis.readUnsignedShort())?.let { parents.add(it) }
+            }
+            return thisDot to parents
+        }
+
+        internal fun parseMethodDescParams(desc: String): List<String> {
+            val open = desc.indexOf('(')
+            val close = desc.indexOf(')')
+            if (open < 0 || close <= open) return emptyList()
+            val body = desc.substring(open + 1, close)
+            val params = mutableListOf<String>()
+            var i = 0
+            while (i < body.length) {
+                var dims = 0
+                while (i < body.length && body[i] == '[') {
+                    dims++
+                    i++
+                }
+                if (i >= body.length) break
+                val base = when (body[i]) {
+                    'Z' -> { i++; "boolean" }
+                    'B' -> { i++; "byte" }
+                    'C' -> { i++; "char" }
+                    'S' -> { i++; "short" }
+                    'I' -> { i++; "int" }
+                    'J' -> { i++; "long" }
+                    'F' -> { i++; "float" }
+                    'D' -> { i++; "double" }
+                    'L' -> {
+                        val semi = body.indexOf(';', i + 1)
+                        if (semi < 0) {
+                            i = body.length
+                            "java.lang.Object"
+                        } else {
+                            val cls = body.substring(i + 1, semi).replace('/', '.').replace('$', '.')
+                            i = semi + 1
+                            cls
+                        }
+                    }
+                    else -> { i++; "java.lang.Object" }
+                }
+                params.add(base + "[]".repeat(dims))
+            }
+            return params
+        }
+
         private fun typeToDesc(typeName: String, mojToObf: Map<String, String>): String {
             val trimmed = typeName.trim()
             if (trimmed.endsWith("[]")) {
@@ -164,7 +514,7 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
             }
         }
 
-        private fun remapDesc(desc: String, fromToTo: Map<String, String>): String {
+        internal fun remapDesc(desc: String, fromToTo: Map<String, String>): String {
             val sb = StringBuilder(desc.length)
             var i = 0
             while (i < desc.length) {
@@ -186,22 +536,27 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
             return sb.toString()
         }
 
-        /**
-         * Joins Intermediary Tiny v2 + Yarn Tiny v2 + Official Mojang ProGuard mappings.
-         * Class names are joined via Intermediary -> Obf -> Mojang.
-         * Method/field names are joined via (ObfOwner, ObfName, ObfDesc) -> MojangName.
-         */
-        fun parseMappingJoin(interJar: Path, yarnJar: Path, mojangProguardText: String): MappingTables {
+        fun parseMappingJoin(
+            interJar: Path,
+            yarnJar: Path,
+            mojangProguardText: String,
+            yarnHierarchy: Map<String, Set<String>> = emptyMap(),
+        ): MappingTables {
             val interTiny = JarFile(interJar.toFile()).use { jf ->
                 jf.getInputStream(jf.getJarEntry("mappings/mappings.tiny")).bufferedReader(UTF_8).use { it.readText() }
             }
             val yarnTiny = JarFile(yarnJar.toFile()).use { jf ->
                 jf.getInputStream(jf.getJarEntry("mappings/mappings.tiny")).bufferedReader(UTF_8).use { it.readText() }
             }
-            return parseMappingJoinFromText(interTiny, yarnTiny, mojangProguardText)
+            return parseMappingJoinFromText(interTiny, yarnTiny, mojangProguardText, yarnHierarchy)
         }
 
-        fun parseMappingJoinFromText(interTiny: String, yarnTiny: String, mojangProguardText: String): MappingTables {
+        fun parseMappingJoinFromText(
+            interTiny: String,
+            yarnTiny: String,
+            mojangProguardText: String,
+            yarnHierarchy: Map<String, Set<String>> = emptyMap(),
+        ): MappingTables {
             // 1. Parse Mojang ProGuard mappings: mojClass -> obfClass, obfClass -> mojClass
             val mojToObfClass = HashMap<String, String>(16384)
             val obfToMojClass = HashMap<String, String>(16384)
@@ -215,7 +570,7 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
                 obfToMojClass[obf] = moj
             }
 
-            // 2. Parse Mojang members keyed by (obfOwner, obfName, obfDesc) for methods and (obfOwner, obfName) for fields
+            // 2. Parse Mojang members keyed by (obfOwner, obfName, obfDesc) and (obfOwner, obfName)
             val obfMethodToMoj = HashMap<ObfMemberKey, String>(65536)
             val obfFieldToMoj = HashMap<Pair<String, String>, String>(65536)
             var currentObfClass: String? = null
@@ -234,7 +589,6 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
                 val obfMember = trimmed.substring(arrow + 4).trim()
                 val parenOpen = left.indexOf('(')
                 if (parenOpen >= 0) {
-                    // Method: [start:end:]returnType methodName(arg1,arg2) -> obfName
                     val parenClose = left.indexOf(')', parenOpen)
                     if (parenClose < 0) continue
                     var sigPart = left.substring(0, parenOpen)
@@ -249,7 +603,6 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
                     val obfDesc = "($argDesc)${typeToDesc(retType, mojToObfClass)}"
                     obfMethodToMoj[ObfMemberKey(owner, obfMember, obfDesc)] = mojName
                 } else {
-                    // Field: fieldType fieldName -> obfName
                     val sp = left.lastIndexOf(' ')
                     if (sp <= 0) continue
                     val mojName = left.substring(sp + 1)
@@ -259,9 +612,8 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
 
             // 3. Parse Intermediary Tiny v2 (official -> intermediary)
             val interToObfClass = HashMap<String, String>(16384)
-            val interMethodToObf = HashMap<Pair<String, String>, Pair<String, String>>(65536) // (interOwner, interName+desc) -> (obfName, obfDesc)
             val interMethodByNameDesc = HashMap<Triple<String, String, String>, Pair<String, String>>(65536)
-            val interFieldToObf = HashMap<Pair<String, String>, String>(65536) // (interOwner, interName) -> obfName
+            val interFieldToObf = HashMap<Pair<String, String>, String>(65536)
             var curInterClass: String? = null
             for (line in interTiny.lineSequence()) {
                 if (line.startsWith("c\t")) {
@@ -277,7 +629,6 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
                         val obfName = parts[3]
                         val interName = parts[4]
                         interMethodByNameDesc[Triple(curInterClass, interName, obfDesc)] = obfName to obfDesc
-                        interMethodToObf[curInterClass to interName] = obfName to obfDesc
                     }
                 } else if (curInterClass != null && line.startsWith("\tf\t")) {
                     val parts = line.split('\t')
@@ -291,55 +642,54 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
             val obfToInterClass = HashMap<String, String>(interToObfClass.size)
             for ((inter, obf) in interToObfClass) obfToInterClass[obf] = inter
 
-            val yarnToMojClass = HashMap<String, String>(16384)
-            val yarnToMojMethods = HashMap<String, MutableMap<String, MutableSet<String>>>(8192)
-            val yarnToMojFields = HashMap<String, MutableMap<String, MutableSet<String>>>(8192)
+            val yarnToMojClass = HashMap<String, String>(32768)
+            val yarnToMojBinaryClass = HashMap<String, String>(16384)
+            val yarnMethodsByOwner = HashMap<String, MutableMap<String, MutableList<MethodSignature>>>(8192)
             val yarnMethodByDesc = HashMap<Triple<String, String, String>, String>(65536)
+            val yarnFieldAll = HashMap<Pair<String, String>, MutableSet<String>>(65536)
             val yarnFieldUnique = HashMap<Pair<String, String>, String>(65536)
             val interToYarnClass = HashMap<String, String>(16384)
 
-            // First pass on Yarn classes so descriptor remapping works cleanly
             for (line in yarnTiny.lineSequence()) {
                 if (line.startsWith("c\t")) {
                     val parts = line.split('\t')
                     if (parts.size >= 3) {
                         val inter = parts[1]
-                        val yarn = parts[2]
-                        interToYarnClass[inter] = yarn
+                        val yarnSlash = parts[2]
+                        interToYarnClass[inter] = yarnSlash
                         val obf = interToObfClass[inter] ?: continue
-                        val moj = obfToMojClass[obf] ?: continue
-                        yarnToMojClass[yarn.replace('/', '.')] = moj.replace('/', '.')
+                        val mojSlash = obfToMojClass[obf] ?: continue
+                        yarnToMojBinaryClass[yarnSlash] = mojSlash
+                        val mojDot = mojSlash.replace('/', '.').replace('$', '.')
+                        val yarnRawDot = yarnSlash.replace('/', '.')
+                        val yarnNormDot = yarnRawDot.replace('$', '.')
+                        yarnToMojClass[yarnRawDot] = mojDot
+                        yarnToMojClass[yarnNormDot] = mojDot
                     }
                 }
             }
 
-            val yarnToObfClass = HashMap<String, String>(interToYarnClass.size)
-            for ((inter, yarn) in interToYarnClass) {
-                val obf = interToObfClass[inter] ?: continue
-                yarnToObfClass[yarn] = obf
-            }
-
-            // Build (interOwner, interName, obfDesc) lookup
-            var curInter: String? = null
-            var curYarnFqn: String? = null
-            var curObfOwner: String? = null
             val interMethodByInterDesc = HashMap<Triple<String, String, String>, Pair<String, String>>(65536)
             for ((k, v) in interMethodByNameDesc) {
                 val interDesc = remapDesc(k.third, obfToInterClass)
                 interMethodByInterDesc[Triple(k.first, k.second, interDesc)] = v
             }
 
+            var curInter: String? = null
+            var curYarnDot: String? = null
+            var curObfOwner: String? = null
+
             for (line in yarnTiny.lineSequence()) {
                 if (line.startsWith("c\t")) {
                     val parts = line.split('\t')
                     if (parts.size >= 3) {
                         curInter = parts[1]
-                        curYarnFqn = parts[2].replace('/', '.')
+                        curYarnDot = parts[2].replace('/', '.').replace('$', '.')
                         curObfOwner = interToObfClass[curInter]
                     } else {
-                        curInter = null; curYarnFqn = null; curObfOwner = null
+                        curInter = null; curYarnDot = null; curObfOwner = null
                     }
-                } else if (curInter != null && curYarnFqn != null && curObfOwner != null && line.startsWith("\tm\t")) {
+                } else if (curInter != null && curYarnDot != null && curObfOwner != null && line.startsWith("\tm\t")) {
                     val parts = line.split('\t')
                     if (parts.size >= 5) {
                         val interDesc = parts[2]
@@ -348,42 +698,40 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
                         val obfPair = interMethodByInterDesc[Triple(curInter, interName, interDesc)] ?: continue
                         val mojName = obfMethodToMoj[ObfMemberKey(curObfOwner, obfPair.first, obfPair.second)] ?: continue
                         val yarnDesc = remapDesc(interDesc, interToYarnClass)
-                        yarnMethodByDesc[Triple(curYarnFqn, yarnName, yarnDesc)] = mojName
-                        yarnToMojMethods
-                            .getOrPut(curYarnFqn) { mutableMapOf() }
-                            .getOrPut(yarnName) { mutableSetOf() }
-                            .add(mojName)
+                        val paramTypes = parseMethodDescParams(yarnDesc)
+                        val sig = MethodSignature(curYarnDot, yarnName, yarnDesc, paramTypes.size, paramTypes, mojName)
+                        yarnMethodByDesc[Triple(curYarnDot, yarnName, yarnDesc)] = mojName
+                        yarnMethodsByOwner
+                            .getOrPut(curYarnDot) { mutableMapOf() }
+                            .getOrPut(yarnName) { mutableListOf() }
+                            .add(sig)
                     }
-                } else if (curInter != null && curYarnFqn != null && curObfOwner != null && line.startsWith("\tf\t")) {
+                } else if (curInter != null && curYarnDot != null && curObfOwner != null && line.startsWith("\tf\t")) {
                     val parts = line.split('\t')
                     if (parts.size >= 5) {
                         val interName = parts[3]
                         val yarnName = parts[4]
                         val obfField = interFieldToObf[curInter to interName] ?: continue
                         val mojName = obfFieldToMoj[curObfOwner to obfField] ?: continue
-                        val bucket = yarnToMojFields
-                            .getOrPut(curYarnFqn) { mutableMapOf() }
-                            .getOrPut(yarnName) { mutableSetOf() }
-                        bucket.add(mojName)
+                        yarnFieldAll.getOrPut(curYarnDot to yarnName) { linkedSetOf() }.add(mojName)
                     }
                 }
             }
 
-            for ((owner, byName) in yarnToMojFields) {
-                for ((yarnName, mojNames) in byName) {
-                    if (mojNames.size == 1) {
-                        yarnFieldUnique[owner to yarnName] = mojNames.single()
-                    }
+            for ((key, mojNames) in yarnFieldAll) {
+                if (mojNames.size == 1) {
+                    yarnFieldUnique[key] = mojNames.single()
                 }
             }
 
             return MappingTables(
                 yarnToMojangClass = yarnToMojClass,
-                yarnToMojangMethods = yarnToMojMethods,
-                yarnToMojangFields = yarnToMojFields,
+                yarnToMojangBinaryClass = yarnToMojBinaryClass,
+                yarnMethodsByOwner = yarnMethodsByOwner,
                 yarnMethodByDesc = yarnMethodByDesc,
                 yarnFieldUnique = yarnFieldUnique,
-                mojangClassToSuper = emptyMap(),
+                yarnFieldAll = yarnFieldAll,
+                yarnClassToParents = yarnHierarchy,
                 loaded = yarnToMojClass.isNotEmpty(),
             )
         }

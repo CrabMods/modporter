@@ -5,8 +5,14 @@ import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.ReportNote
-import com.modporter.core.pipeline.RuleRefusal
+import com.modporter.core.pipeline.RuleExecution
 import com.modporter.routes.MigrationContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 import java.nio.file.Path
@@ -15,11 +21,12 @@ import kotlin.io.path.readText
 import kotlin.io.path.writeText
 
 /**
- * Migrates Fabric 1.21.1 Gradle/Loom build files and metadata to NeoForge 1.21.1:
+ * Migrates Fabric 1.21.1 Gradle/Loom build files, Mixin configs, and metadata to NeoForge 1.21.1:
  * - gradle-wrapper.properties -> Gradle 8.14.4
- * - build.gradle -> ModDevGradle 2.0.140 / NeoForge 21.1.230 / Java 21
+ * - build.gradle -> ModDevGradle 2.0.140 / NeoForge 21.1.230 / Java 21 (including split client source sets)
  * - settings.gradle -> NeoForged Maven repository
  * - fabric.mod.json -> META-INF/neoforge.mods.toml
+ * - *.mixins.json -> strip Fabric refmap, normalize JAVA_21, map client/server environment arrays
  */
 internal class FabricToNeoForge1211GradlePass(
     private val sdk: FabricToNeoForge1211SdkContext,
@@ -34,6 +41,7 @@ internal class FabricToNeoForge1211GradlePass(
         "f2n.1211.gradle.settings",
         "f2n.1211.gradle.properties",
         "f2n.1211.meta.neoforge-mods-toml",
+        "f2n.1211.meta.mixin-config-normalize",
         "f2n.1211.gradle.refusal-kotlin-dsl",
     )
 
@@ -42,6 +50,8 @@ internal class FabricToNeoForge1211GradlePass(
         const val TARGET_MODDEV_VERSION = "2.0.140"
         const val TARGET_NEOFORGE_VERSION = "21.1.230"
         const val TARGET_JAVA = 21
+
+        private val prettyJson = Json { prettyPrint = true }
     }
 
     override fun isApplicable(projectDir: Path): Boolean =
@@ -60,20 +70,13 @@ internal class FabricToNeoForge1211GradlePass(
         val root = projectDir.toAbsolutePath().normalize()
         val info = FabricToNeoForge1211ProjectLayout.inspect(root)
         val changes = mutableListOf<Change>()
-        val refusals = mutableListOf<RuleRefusal>()
         val notes = mutableListOf<ReportNote>()
-        val accepted = mutableListOf<String>()
+        val exec = RuleExecution()
 
         if (info.hasBuildGradleKts && info.buildGradleText == null) {
-            refusals.add(
-                RuleRefusal(
-                    "f2n.1211.gradle.refusal-kotlin-dsl",
-                    root.resolve("build.gradle.kts"),
-                    1,
-                    "Kotlin DSL build.gradle.kts is not yet automatically rewritten for Fabric->NeoForge 1.21.1; explicit refusal."
-                )
-            )
-            return PassResult(name, changes, refusals = refusals, notes = notes, registeredRuleIds = registeredRuleIds)
+            exec.match("f2n.1211.gradle.refusal-kotlin-dsl", root.resolve("build.gradle.kts"), 1)
+                .refuse("NON_LOSSLESS_FEATURE: Kotlin DSL build.gradle.kts is not automatically rewritten for Fabric->NeoForge 1.21.1.")
+            return exec.recordIn(PassResult(name, changes, notes = notes, registeredRuleIds = registeredRuleIds))
         }
 
         val modId = info.metadata?.id ?: info.properties["mod_id"] ?: "modid"
@@ -93,13 +96,12 @@ internal class FabricToNeoForge1211GradlePass(
             } else {
                 orig
             }
-            // Remove old Fabric Gradle SHA-256 so wrapper doesn't fail on mismatch
             val cleaned = updated.lineSequence()
                 .filterNot { it.trimStart().startsWith("distributionSha256Sum=") }
                 .joinToString("\n") + "\n"
             if (cleaned != orig) {
                 changes.add(Change(wrapperProps, 1, "Upgrade Gradle wrapper to $TARGET_GRADLE_VERSION for ModDevGradle $TARGET_MODDEV_VERSION", "gradle-wrapper.properties (Fabric)", "gradle-$TARGET_GRADLE_VERSION-bin.zip", Confidence.HIGH, "f2n.1211.gradle.wrapper"))
-                accepted.add("f2n.1211.gradle.wrapper")
+                exec.match("f2n.1211.gradle.wrapper", wrapperProps, 1).accept()
                 if (write) wrapperProps.writeText(cleaned, UTF_8)
             }
         }
@@ -122,7 +124,7 @@ internal class FabricToNeoForge1211GradlePass(
         """.trimIndent() + "\n"
         if (settingsFile.isRegularFile() && settingsFile.readText(UTF_8) != settingsContent) {
             changes.add(Change(settingsFile, 1, "Rewrite settings.gradle for NeoForged ModDevGradle", "settings.gradle (Fabric)", "settings.gradle (NeoForge)", Confidence.HIGH, "f2n.1211.gradle.settings"))
-            accepted.add("f2n.1211.gradle.settings")
+            exec.match("f2n.1211.gradle.settings", settingsFile, 1).accept()
             if (write) settingsFile.writeText(settingsContent, UTF_8)
         }
 
@@ -140,11 +142,35 @@ internal class FabricToNeoForge1211GradlePass(
         }
         if (propsFile.isRegularFile() && propsFile.readText(UTF_8) != propsContent) {
             changes.add(Change(propsFile, 1, "Rewrite gradle.properties for NeoForge $TARGET_NEOFORGE_VERSION", "gradle.properties (Fabric)", "gradle.properties (NeoForge)", Confidence.HIGH, "f2n.1211.gradle.properties"))
-            accepted.add("f2n.1211.gradle.properties")
+            exec.match("f2n.1211.gradle.properties", propsFile, 1).accept()
             if (write) propsFile.writeText(propsContent, UTF_8)
         }
 
-        // 4. build.gradle -> ModDevGradle 2.0.140
+        // 4. build.gradle -> ModDevGradle 2.0.140 (preserving extra / split-client sourceDirs)
+        val extraJavaDirs = info.javaRoots
+            .map { info.relativeUnix(it) }
+            .filter { it != "src/main/java" }
+        val extraResDirs = info.resourceRoots
+            .map { info.relativeUnix(it) }
+            .filter { it != "src/main/resources" }
+        val sourceSetsBlock = if (extraJavaDirs.isNotEmpty() || extraResDirs.isNotEmpty()) {
+            buildString {
+                appendLine()
+                appendLine("sourceSets {")
+                appendLine("    main {")
+                if (extraJavaDirs.isNotEmpty()) {
+                    appendLine("        java.srcDirs += [${extraJavaDirs.joinToString(", ") { "'$it'" }}]")
+                }
+                if (extraResDirs.isNotEmpty()) {
+                    appendLine("        resources.srcDirs += [${extraResDirs.joinToString(", ") { "'$it'" }}]")
+                }
+                appendLine("    }")
+                appendLine("}")
+            }
+        } else {
+            ""
+        }
+
         val buildFile = root.resolve("build.gradle")
         val buildContent = """
             plugins {
@@ -160,7 +186,7 @@ internal class FabricToNeoForge1211GradlePass(
             }
 
             java.toolchain.languageVersion = JavaLanguageVersion.of($TARGET_JAVA)
-
+            $sourceSetsBlock
             neoForge {
                 version = project.neo_version
                 validateAccessTransformers = true
@@ -172,6 +198,9 @@ internal class FabricToNeoForge1211GradlePass(
                     }
                     client {
                         client()
+                    }
+                    gameTestServer {
+                        type = 'gameTestServer'
                     }
                 }
 
@@ -193,32 +222,66 @@ internal class FabricToNeoForge1211GradlePass(
         """.trimIndent() + "\n"
         if (buildFile.isRegularFile()) {
             changes.add(Change(buildFile, 1, "Rewrite build.gradle from Fabric Loom to NeoForged ModDevGradle $TARGET_MODDEV_VERSION", "build.gradle (Loom)", "build.gradle (ModDevGradle)", Confidence.HIGH, "f2n.1211.gradle.build-script"))
-            accepted.add("f2n.1211.gradle.build-script")
+            exec.match("f2n.1211.gradle.build-script", buildFile, 1).accept()
             if (write) buildFile.writeText(buildContent, UTF_8)
         }
 
-        // 5. Generate META-INF/neoforge.mods.toml from fabric.mod.json
+        // 5. Normalize Mixin configs (strip refmap, enforce JAVA_21, map client/server environment arrays)
+        for (mx in info.mixinDeclarations) {
+            val cfgPath = mx.configPath ?: continue
+            val origJson = cfgPath.readText(UTF_8)
+            val parsed = runCatching { Json.parseToJsonElement(origJson).jsonObject }.getOrNull() ?: continue
+            val updatedMap = parsed.toMutableMap()
+            var changed = false
+
+            if (updatedMap.remove("refmap") != null) {
+                changed = true
+            }
+            if (updatedMap["compatibilityLevel"]?.toString()?.trim('"') != "JAVA_21") {
+                updatedMap["compatibilityLevel"] = JsonPrimitive("JAVA_21")
+                changed = true
+            }
+            if (mx.environment == "client" && mx.commonMixins.isNotEmpty()) {
+                val mergedClient = (mx.clientMixins + mx.commonMixins).distinct().map { JsonPrimitive(it) }
+                updatedMap["client"] = JsonArray(mergedClient)
+                updatedMap.remove("mixins")
+                changed = true
+            } else if (mx.environment == "server" && mx.commonMixins.isNotEmpty()) {
+                val mergedServer = (mx.serverMixins + mx.commonMixins).distinct().map { JsonPrimitive(it) }
+                updatedMap["server"] = JsonArray(mergedServer)
+                updatedMap.remove("mixins")
+                changed = true
+            }
+
+            if (changed) {
+                val rendered = prettyJson.encodeToString(JsonObject(updatedMap)) + "\n"
+                changes.add(Change(cfgPath, 1, "Normalize Mixin config '${mx.configName}' for NeoForge 1.21.1 (no refmap, JAVA_21, dist arrays)", mx.configName, "normalized ${mx.configName}", Confidence.HIGH, "f2n.1211.meta.mixin-config-normalize"))
+                exec.match("f2n.1211.meta.mixin-config-normalize", cfgPath, 1).accept()
+                if (write) cfgPath.writeText(rendered, UTF_8)
+            }
+        }
+
+        // 6. Generate META-INF/neoforge.mods.toml from fabric.mod.json
         val meta = info.metadata
         if (meta != null) {
             val tomlPath = info.primaryResourceRoot.resolve("META-INF/neoforge.mods.toml")
             val tomlContent = buildNeoForgeModsToml(meta, info.mixinDeclarations)
             changes.add(Change(tomlPath, 1, "Generate META-INF/neoforge.mods.toml from fabric.mod.json", "fabric.mod.json", "META-INF/neoforge.mods.toml", Confidence.HIGH, "f2n.1211.meta.neoforge-mods-toml"))
-            accepted.add("f2n.1211.meta.neoforge-mods-toml")
+            exec.match("f2n.1211.meta.neoforge-mods-toml", tomlPath, 1).accept()
             if (write) {
                 Files.createDirectories(tomlPath.parent)
                 tomlPath.writeText(tomlContent, UTF_8)
-                // Remove fabric.mod.json only after generating neoforge.mods.toml so target is a pure NeoForge mod
                 info.fabricModJson?.let { Files.deleteIfExists(it) }
             }
         }
 
-        return PassResult(
-            passName = name,
-            changes = changes,
-            refusals = refusals,
-            notes = notes,
-            acceptedMatches = accepted,
-            registeredRuleIds = registeredRuleIds,
+        return exec.recordIn(
+            PassResult(
+                passName = name,
+                changes = changes,
+                notes = notes,
+                registeredRuleIds = registeredRuleIds,
+            )
         )
     }
 
