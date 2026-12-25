@@ -289,6 +289,51 @@ class RuleCatalogTest(unittest.TestCase):
         self.assertNotIn("result", one_way[1])
         self.assertEqual(contracts.classify(one_way[1], True, dict.fromkeys(one_way[1]["requires"], True)), "REJECT")
 
+    def test_all_seven_legacy_forge_routes_have_verified_contracts_and_policies(self):
+        legacy_forge_routes = (
+            "forge-1.7.10-to-forge-1.8.9",
+            "forge-1.8.9-to-forge-1.12.2",
+            "forge-1.12.2-to-forge-1.16.5",
+            "forge-1.16.5-to-forge-1.18.2",
+            "forge-1.18.2-to-forge-1.19.2",
+            "forge-1.19.2-to-forge-1.20.1",
+            "forge-1.20.1-to-forge-1.19.2",
+        )
+        self.assertGreaterEqual(len(self.specs), 120)
+        summary_by_route = {row["id"]: row for row in rules.review(ROOT) if "contracts" in row}
+        for route_id in legacy_forge_routes:
+            with self.subTest(route=route_id):
+                cids = summary_by_route[route_id]["contracts"]
+                self.assertTrue(cids, f"Expected reviewed contracts on {route_id}")
+                for cid in cids:
+                    spec = self.specs[cid]
+                    fwd, rev = contracts.project(spec, self.edges)
+                    self.assertTrue(fwd["reviewOnly"] and rev["reviewOnly"])
+                    fwd_known = dict.fromkeys(fwd["requires"], True)
+                    self.assertEqual(contracts.classify(fwd, True, fwd_known), "MATCH")
+                    self.assertEqual(contracts.classify(fwd, False, fwd_known), "UNRELATED")
+                    self.assertEqual(contracts.classify(fwd, None, fwd_known), "REJECT")
+                    for guard in fwd_known:
+                        self.assertEqual(contracts.classify(fwd, True, {**fwd_known, guard: False}), "REJECT")
+                    if spec["operation"] == "merge-types":
+                        self.assertEqual(rev["operation"], "reject-ambiguous")
+                        self.assertNotIn("result", rev)
+                        self.assertEqual(contracts.classify(rev, True, dict.fromkeys(rev["requires"], True)), "REJECT")
+                    else:
+                        self.assertEqual(fwd["match"], rev["result"])
+                        self.assertEqual(fwd["result"], rev["match"])
+                        rev_known = dict.fromkeys(rev["requires"], True)
+                        self.assertEqual(contracts.classify(rev, True, rev_known), "MATCH")
+                        self.assertEqual(contracts.classify(rev, False, rev_known), "UNRELATED")
+                        self.assertEqual(contracts.classify(rev, None, rev_known), "REJECT")
+        paired_1192_1201 = [
+            c for c in self.specs.values()
+            if {c["route"], c.get("reverse", {}).get("route")} == {
+                "forge-1.19.2-to-forge-1.20.1", "forge-1.20.1-to-forge-1.19.2"
+            }
+        ]
+        self.assertEqual(len(paired_1192_1201), 12)
+
 
 if __name__ == "__main__":
     unittest.main()

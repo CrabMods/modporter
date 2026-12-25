@@ -1,0 +1,21 @@
+{
+  "id": "minecraft.forge1122.clipping-helper",
+  "route": "forge-1.12.2-to-forge-1.16.5",
+  "table": "class-renames.tsv",
+  "kind": "ONE_WAY",
+  "operation": "merge-types",
+  "from": [
+    "net.minecraft.client.renderer.culling.ICamera",
+    "net.minecraft.client.renderer.culling.Frustum"
+  ],
+  "to": "net.minecraft.client.renderer.culling.ClippingHelper",
+  "requires": [
+    "resolved-owner",
+    "target-sdk"
+  ],
+  "reject": [
+    "ambiguous-target",
+    "missing-target",
+    "shadowed-owner"
+  ]
+}
