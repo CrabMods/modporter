@@ -42,8 +42,6 @@ import com.modporter.core.pipeline.RuleExecution
 import com.modporter.routes.MigrationContext
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Path
-import kotlin.io.path.readText
-import kotlin.io.path.writeText
 
 /**
  * AST + SDK-hierarchy + symbol-ownership pass converting Yarn-mapped Minecraft 1.21.1 sources
@@ -99,10 +97,28 @@ internal class FabricToNeoForge1211MappingPass(
         val notes = mutableListOf<ReportNote>()
         val exec = RuleExecution()
 
+        fun finish(): PassResult {
+            val result = exec.recordIn(
+                PassResult(
+                    passName = name,
+                    changes = changes,
+                    notes = notes,
+                    registeredRuleIds = registeredRuleIds,
+                )
+            )
+            if (result.refusals.isNotEmpty()) {
+                sdk.recordRefusal()
+            }
+            if (!sdk.stagedPipeline) {
+                sdk.flushOrDiscard(write = write, clearModFlag = false)
+            }
+            return result
+        }
+
         if (info.mappingMode == FabricToNeoForge1211ProjectLayout.MappingMode.AMBIGUOUS) {
             exec.match("f2n.1211.mapping.refusal-ambiguous-mode", root.resolve("build.gradle"), 1)
                 .refuse("AMBIGUOUS_TARGET: build.gradle declares both Yarn and officialMojangMappings.")
-            return exec.recordIn(PassResult(name, changes, notes = notes, registeredRuleIds = registeredRuleIds))
+            return finish()
         }
 
         if (info.mappingMode == FabricToNeoForge1211ProjectLayout.MappingMode.OFFICIAL) {
@@ -113,19 +129,19 @@ internal class FabricToNeoForge1211MappingPass(
                     .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
             )
             for (javaFile in info.allJavaFiles) {
-                val cu = offParser.parse(javaFile.readText(UTF_8)).result.orElse(null) ?: continue
-                if (applyNeoForgeMixinOverloadBridges(cu, javaFile, changes, exec) && write) {
-                    javaFile.writeText(cu.toString(), UTF_8)
+                val cu = offParser.parse(sdk.readProjectText(javaFile)).result.orElse(null) ?: continue
+                if (applyNeoForgeMixinOverloadBridges(cu, javaFile, changes, exec)) {
+                    sdk.stageWrite(javaFile, cu.toString())
                 }
             }
-            return exec.recordIn(PassResult(name, changes, notes = notes, registeredRuleIds = registeredRuleIds))
+            return finish()
         }
 
         val tables = sdk.mappings
         if (!tables.loaded) {
             exec.match("f2n.1211.mapping.refusal-missing-tables", root.resolve("build.gradle"), 1)
                 .refuse("MISSING_TARGET_SDK: Yarn->Mojang mapping tables are missing from --sdk-lock source classpath (need intermediary-1.21.1, yarn-1.21.1, mojang-client-mappings-1.21.1.txt).")
-            return exec.recordIn(PassResult(name, changes, notes = notes, registeredRuleIds = registeredRuleIds))
+            return finish()
         }
 
         val sourceSolver = sdk.createSourceSolver(info)
@@ -181,7 +197,7 @@ internal class FabricToNeoForge1211MappingPass(
         }
 
         for (javaFile in info.allJavaFiles) {
-            val orig = javaFile.readText(UTF_8)
+            val orig = sdk.readProjectText(javaFile)
             val parseRes = parser.parse(orig)
             val cu = parseRes.result.orElse(null)
             if (cu == null) {
@@ -1287,19 +1303,12 @@ internal class FabricToNeoForge1211MappingPass(
                 fileModified = true
             }
 
-            if (fileModified && write) {
-                javaFile.writeText(cu.toString(), UTF_8)
+            if (fileModified) {
+                sdk.stageWrite(javaFile, cu.toString())
             }
         }
 
-        return exec.recordIn(
-            PassResult(
-                passName = name,
-                changes = changes,
-                notes = notes,
-                registeredRuleIds = registeredRuleIds,
-            )
-        )
+        return finish()
     }
 
     private fun remapAccessorAnnotation(

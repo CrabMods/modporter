@@ -57,6 +57,9 @@ internal object FabricToNeoForge1211ProjectLayout {
         val depends: Map<String, String>,
         val suggests: Map<String, String>,
         val rawMixins: List<String>,
+        val languageAdapters: Map<String, String> = emptyMap(),
+        val jars: List<String> = emptyList(),
+        val nonDefaultEntrypointAdapters: List<String> = emptyList(),
     ) {
         /** NeoForge FML requires modId to match ^[a-z][a-z0-9_]{1,63}$ (hyphens are invalid). */
         val neoForgeId: String
@@ -147,6 +150,23 @@ internal object FabricToNeoForge1211ProjectLayout {
         }
     }
 
+    private fun extractNonDefaultEntrypointAdapters(epObj: JsonObject?): List<String> {
+        if (epObj == null) return emptyList()
+        val adapters = mutableListOf<String>()
+        for ((_, v) in epObj) {
+            val arr = v as? JsonArray ?: continue
+            for (el in arr) {
+                if (el is JsonObject) {
+                    val adapter = el["adapter"]?.jsonPrimitive?.content?.trim()
+                    if (!adapter.isNullOrEmpty() && adapter != "default") {
+                        adapters.add(adapter)
+                    }
+                }
+            }
+        }
+        return adapters
+    }
+
     private fun extractStringMap(obj: JsonObject?, key: String): Map<String, String> {
         val mapObj = obj?.get(key) as? JsonObject ?: return emptyMap()
         val out = linkedMapOf<String, String>()
@@ -235,6 +255,15 @@ internal object FabricToNeoForge1211ProjectLayout {
                 else -> null
             }
         }.orEmpty()
+        val languageAdapters = extractStringMap(obj, "languageAdapters")
+        val jars = (obj["jars"] as? JsonArray)?.mapNotNull { el ->
+            when (el) {
+                is JsonPrimitive -> el.content
+                is JsonObject -> el["file"]?.jsonPrimitive?.content
+                else -> null
+            }
+        }.orEmpty()
+        val nonDefaultEntrypointAdapters = extractNonDefaultEntrypointAdapters(epObj)
         return FabricMetadata(
             id = id,
             version = version,
@@ -255,6 +284,9 @@ internal object FabricToNeoForge1211ProjectLayout {
             depends = depends,
             suggests = suggests,
             rawMixins = rawMixins,
+            languageAdapters = languageAdapters,
+            jars = jars,
+            nonDefaultEntrypointAdapters = nonDefaultEntrypointAdapters,
         )
     }
 

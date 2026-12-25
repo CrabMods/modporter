@@ -24,6 +24,7 @@ MOJANG_MANIFEST_URL = "https://piston-meta.mojang.com/mc/game/version_manifest_v
 GRADLE_970_URL = "https://services.gradle.org/distributions/gradle-9.7.0-bin.zip"
 GRADLE_970_SHA256 = "84fbba45c7f4c64abc77460e1c00f541e9f960e3c7ed2538f1ede19eacd873ae"
 GRADLE_8144_URL = "https://services.gradle.org/distributions/gradle-8.14.4-bin.zip"
+GRADLE_8144_SHA256 = "f1771298a70f6db5a29daf62378c4e18a17fc33c9ba6b14362e0cdf40610380d"
 
 MOJANG_MAPPINGS_1211_SHA256 = "140c47931cccc8fc9e4c22d7603e2d714d1a953a146f51ea7397d95c955536ec"
 
@@ -231,7 +232,7 @@ def _export_neoforge_1211_jar(
     if ws_dir.exists():
         shutil.rmtree(ws_dir)
     ws_dir.mkdir(parents=True, exist_ok=True)
-    _copy_wrapper(repo_root, ws_dir, GRADLE_8144_URL, None)
+    _copy_wrapper(repo_root, ws_dir, GRADLE_8144_URL, GRADLE_8144_SHA256)
     (ws_dir / "settings.gradle").write_text(
         "pluginManagement {\n"
         "    repositories {\n"
@@ -306,11 +307,15 @@ tasks.register('exportClasspathSpec') {
 
 
 def _run_gradle(ws_dir: Path, jdk_home: Path, gradle_home: Path, task: str) -> None:
-    java_exe = jdk_home.resolve(strict=True) / "bin" / ("java.exe" if os.name == "nt" else "java")
+    resolved_jdk = jdk_home.resolve(strict=True)
+    java_exe = resolved_jdk / "bin" / ("java.exe" if os.name == "nt" else "java")
     env = os.environ.copy()
-    env["JAVA_HOME"] = str(jdk_home.resolve())
+    env["JAVA_HOME"] = str(resolved_jdk)
     env["GRADLE_USER_HOME"] = str(gradle_home.resolve())
-    env["PATH"] = f"{jdk_home.resolve() / 'bin'}{os.pathsep}{env.get('PATH', '')}"
+    env["PATH"] = f"{resolved_jdk / 'bin'}{os.pathsep}{env.get('PATH', '')}"
+    existing_jto = env.get("JAVA_TOOL_OPTIONS", "").strip()
+    if "-Duser.language=" not in existing_jto:
+        env["JAVA_TOOL_OPTIONS"] = f"{existing_jto} -Duser.language=en -Duser.country=US".strip()
     print(f"[prepare_sdk] running {task} in {ws_dir}", flush=True)
     subprocess.run(
         [
@@ -322,6 +327,7 @@ def _run_gradle(ws_dir: Path, jdk_home: Path, gradle_home: Path, task: str) -> N
             "--no-daemon",
             "--max-workers=3",
             "--console=plain",
+            f"-Porg.gradle.java.installations.paths={resolved_jdk}",
         ],
         cwd=str(ws_dir),
         env=env,

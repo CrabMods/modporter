@@ -13,7 +13,7 @@ class FabricToNeoForge1211RulePackProvider : RulePackProvider {
     override val id = "fabric1211-neoforge1211"
 
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> {
-        val sdkContext = FabricToNeoForge1211SdkContext(options.sdkPair)
+        val sdkContext = FabricToNeoForge1211SdkContext(options.sdkPair, stagedPipeline = true)
         return listOf(
             FabricToNeoForge1211MappingPass(sdkContext),
             FabricToNeoForge1211ApiPass(sdkContext),
