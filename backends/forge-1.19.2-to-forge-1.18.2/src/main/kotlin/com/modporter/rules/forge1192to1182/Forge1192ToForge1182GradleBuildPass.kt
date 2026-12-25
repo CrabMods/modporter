@@ -289,10 +289,14 @@ internal class Forge1192ToForge1182GradleBuildPass(
             Regex("""id\s*\(?\s*['"]org\.spongepowered\.mixin['"]\s*\)?\s+version\s+['"][^'"]+['"]"""),
             "id 'org.spongepowered.mixin' version '$TARGET_MIXIN_GRADLE_VERSION'",
         )
-        text = text.replace(Regex("""(?m)^[ \t]*id\s*\(?\s*['"]org\.parchmentmc\.librarian\.forgegradle['"]\s*\)?\s+version\s+['"][^'"]+['"][ \t]*\r?\n?"""), "")
-        text = text.replace(Regex("""(?m)^[ \t]*apply\s+plugin\s*:\s*['"]org\.parchmentmc\.librarian\.forgegradle['"][ \t]*\r?\n?"""), "")
-        text = text.replace(Regex("""(?m)^[ \t]*classpath\s+['"]org\.parchmentmc:librarian:[^'"]+['"][ \t]*\r?\n?"""), "")
+        text = text.replace(Regex("""(?m)^[ \t]*id\s*\(?\s*['"](?:org\.parchmentmc\.librarian\.forgegradle|com\.matthewprenger\.cursegradle|net\.darkhax\.curseforgegradle|com\.modrinth\.minotaur)['"]\s*\)?(?:\s+version\s+['"][^'"]+['"])?[^\r\n]*\r?\n?"""), "")
+        text = text.replace(Regex("""(?m)^[ \t]*apply\s+plugin\s*:\s*['"](?:org\.parchmentmc\.librarian\.forgegradle|com\.matthewprenger\.cursegradle|net\.darkhax\.curseforgegradle|com\.modrinth\.minotaur|maven)['"][^\r\n]*\r?\n?"""), "")
+        text = text.replace(Regex("""(?m)^[ \t]*classpath\s+['"](?:org\.parchmentmc:librarian|gradle\.plugin\.com\.matthewprenger|net\.darkhax\.curseforgegradle|com\.modrinth\.minotaur):[^'"]+['"][^\r\n]*\r?\n?"""), "")
+        text = text.replace(Regex("""(?m)^[ \t]*classpath\s+[^\r\n]*\bgroup\s*:\s*['"](?:gradle\.plugin\.com\.matthewprenger|net\.darkhax\.curseforgegradle|com\.modrinth\.minotaur|org\.parchmentmc)['"][^\r\n]*\r?\n?"""), "")
         text = text.replace(Regex("""(?m)^[ \t]*jcenter\(\)[ \t]*\r?\n?"""), "")
+        text = stripTopLevelBlock(text, "modrinth")
+        text = stripTopLevelBlock(text, "curseforge")
+        text = stripTopLevelBlock(text, "uploadArchives")
         text = text.replace(
             Regex("""(?m)^([ \t]*)classifier(?:\s*=\s*|\s+)(['"][^'"\r\n]*['"])[ \t]*(?=\r?$)"""),
             "${'$'}1archiveClassifier.set(${'$'}2)",
@@ -397,6 +401,52 @@ internal class Forge1192ToForge1182GradleBuildPass(
             if (!Regex("""\b(?:classes|jar)\.dependsOn\s*[( ]?\s*['"]?${Regex.escape(tn)}['"]?""").containsMatchIn(text)) {
                 text += "${nl}classes.dependsOn '$tn'${nl}"
             }
+        }
+        return text
+    }
+
+    private fun stripTopLevelBlock(source: String, blockName: String): String {
+        var text = source
+        val headerRegex = Regex("""(?m)^[ \t]*${Regex.escape(blockName)}[ \t]*\{""")
+        while (true) {
+            val m = headerRegex.find(text) ?: break
+            val startIdx = m.range.first
+            var depth = 0
+            var pos = m.range.last
+            var inSingle = false
+            var inDouble = false
+            var inLineComment = false
+            var inBlockComment = false
+            while (pos < text.length) {
+                val c = text[pos]
+                val next = text.getOrNull(pos + 1)
+                when {
+                    inLineComment -> if (c == '\n') inLineComment = false
+                    inBlockComment -> if (c == '*' && next == '/') { inBlockComment = false; pos++ }
+                    inSingle -> if (c == '\\') pos++ else if (c == '\'') inSingle = false
+                    inDouble -> if (c == '\\') pos++ else if (c == '"') inDouble = false
+                    c == '/' && next == '/' -> { inLineComment = true; pos++ }
+                    c == '/' && next == '*' -> { inBlockComment = true; pos++ }
+                    c == '\'' -> inSingle = true
+                    c == '"' -> inDouble = true
+                    c == '{' -> depth++
+                    c == '}' -> {
+                        depth--
+                        if (depth == 0) {
+                            pos++
+                            break
+                        }
+                    }
+                }
+                pos++
+            }
+            if (depth != 0) break
+            while (pos < text.length && (text[pos] == ' ' || text[pos] == '\t' || text[pos] == '\r' || text[pos] == '\n')) {
+                val wasNl = text[pos] == '\n'
+                pos++
+                if (wasNl) break
+            }
+            text = text.substring(0, startIdx) + text.substring(pos)
         }
         return text
     }
@@ -527,7 +577,7 @@ internal class Forge1192ToForge1182GradleBuildPass(
             "${'$'}1[40,)${'$'}2",
         )
         text = text.replace(
-            Regex("""(?m)^([ \t]*versionRange[ \t]*=[ \t]*["'])\[1\.19(?:\.[0-9]+)?,\s*[^"'\r\n]*(["'])"""),
+            Regex("""(?m)^([ \t]*versionRange[ \t]*=[ \t]*["'])\[1\.19(?:\.[0-9]+)?(?:\s*,\s*[^"'\r\n]*|\])(["'])"""),
             "${'$'}1[1.18.2,1.19)${'$'}2",
         )
         text = text.replace(

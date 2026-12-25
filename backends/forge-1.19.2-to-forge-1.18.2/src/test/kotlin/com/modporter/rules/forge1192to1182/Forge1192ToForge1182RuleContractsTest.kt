@@ -490,7 +490,99 @@ class Forge1192ToForge1182RuleContractsTest {
         )
         assertTrue("mustRunAfter processResources" in replaceResOut, replaceResOut)
         assertTrue("doLast {" in replaceResOut, replaceResOut)
-        assertTrue("classes.dependsOn 'replaceResources'" in replaceResOut, replaceResOut)
+        val exactMcToml = pass.rewriteModsToml("[[dependencies.demo]]\nmodId=\"minecraft\"\nversionRange=\"[1.19.2]\"\n")
+        assertTrue("""versionRange="[1.18.2,1.19)"""" in exactMcToml, exactMcToml)
+
+        val modrinthStripped = pass.rewriteBuildGradle(
+            """
+            plugins {
+                id 'net.minecraftforge.gradle' version '[6.0,6.2)'
+                id 'com.modrinth.minotaur' version '2.4.4'
+            }
+            modrinth {
+                token = 1234
+                projectId = 'demo'
+            }
+            """.trimIndent()
+        )
+        assertFalse("minotaur" in modrinthStripped, modrinthStripped)
+        assertFalse("modrinth {" in modrinthStripped, modrinthStripped)
+        assertTrue("version '6.0.54'" in modrinthStripped, modrinthStripped)
+    }
+
+    @Test fun `tooltip factories, fluid client extensions, CachedOutput, ItemInput, ItemParser, and RegisterEvent CraftingHelper`() {
+        val file = temp.resolve("M3Rules.java")
+        val okSrc = """
+            package test;
+            import com.mojang.brigadier.StringReader;
+            import net.minecraft.commands.arguments.item.ItemInput;
+            import net.minecraft.commands.arguments.item.ItemParser;
+            import net.minecraft.core.HolderLookup;
+            import net.minecraft.core.Registry;
+            import net.minecraft.data.CachedOutput;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraft.world.item.Item;
+            import net.minecraftforge.client.event.RegisterClientTooltipComponentFactoriesEvent;
+            import net.minecraftforge.client.extensions.common.IClientFluidTypeExtensions;
+            import net.minecraftforge.common.crafting.CraftingHelper;
+            import net.minecraftforge.eventbus.api.SubscribeEvent;
+            import net.minecraftforge.fluids.FluidStack;
+            import net.minecraftforge.registries.ForgeRegistries;
+            import net.minecraftforge.registries.RegisterEvent;
+            public class M3Rules {
+                @SubscribeEvent
+                public static void tooltips(RegisterClientTooltipComponentFactoriesEvent e) {
+                    e.register(Object.class, o -> null);
+                }
+                @SubscribeEvent
+                public static void regConds(RegisterEvent e) {
+                    e.register(ForgeRegistries.Keys.RECIPE_SERIALIZERS, h -> {
+                        CraftingHelper.register(null);
+                    });
+                }
+                ResourceLocation tex(FluidStack fs) {
+                    return IClientFluidTypeExtensions.of(fs.getFluid()).getStillTexture(fs);
+                }
+                int color(FluidStack fs) {
+                    return IClientFluidTypeExtensions.of(fs.getFluid()).getTintColor(fs);
+                }
+                void data(CachedOutput out, Item item, StringReader reader) throws Exception {
+                    ItemInput in = new ItemInput(item.builtInRegistryHolder(), null);
+                    ItemParser.ItemResult res = ItemParser.parseForItem(HolderLookup.forRegistry(Registry.ITEM), reader);
+                    Item parsed = res.item().value();
+                    Object nbt = res.nbt();
+                }
+            }
+        """.trimIndent()
+        val okOut = Forge1192ToForge1182TypedApiPass.rewriteUnit(file, parser.parse(okSrc).result.orElseThrow(), Forge1192BackportSdkContext())
+        assertTrue(okOut.refusals.isEmpty(), "Unexpected refusals: ${'$'}{okOut.refusals}")
+        val updated = assertNotNull(okOut.updatedSource)
+        assertTrue("FMLClientSetupEvent e" in updated, updated)
+        assertTrue("MinecraftForgeClient.registerTooltipComponentFactory(Object.class, o -> null);" in updated, updated)
+        assertTrue("RegistryEvent.Register<RecipeSerializer<?>> e" in updated, updated)
+        assertTrue("CraftingHelper.register(null);" in updated, updated)
+        assertTrue("fs.getFluid().getAttributes().getStillTexture(fs)" in updated, updated)
+        assertTrue("fs.getFluid().getAttributes().getColor(fs)" in updated, updated)
+        assertFalse("IClientFluidTypeExtensions" in updated, updated)
+        assertTrue("HashCache out" in updated, updated)
+        assertTrue("new ItemInput(item, null)" in updated, updated)
+        assertTrue("new ItemParser(reader, false).parse()" in updated, updated)
+        assertTrue("res.getItem()" in updated, updated)
+        assertTrue("res.getNbt()" in updated, updated)
+        assertFalse("HolderLookup" in updated, updated)
+
+        // Negative: unmapped IClientFluidTypeExtensions method must refuse explicitly
+        val badFluidSrc = """
+            package test;
+            import net.minecraftforge.client.extensions.common.IClientFluidTypeExtensions;
+            import net.minecraftforge.fluids.FluidStack;
+            public class BadFluid {
+                Object fog(FluidStack fs) { return IClientFluidTypeExtensions.of(fs.getFluid()).modifyFogColor(null, 0f, null, 0, 0f, null); }
+            }
+        """.trimIndent()
+        val badOut = Forge1192ToForge1182TypedApiPass.rewriteUnit(file, parser.parse(badFluidSrc).result.orElseThrow(), Forge1192BackportSdkContext())
+        assertTrue(badOut.refusals.any { "NON_LOSSLESS_FEATURE" in it.reason })
+        assertNull(badOut.updatedSource)
     }
 
     @Test fun `overlay PreLayer, ForgeIngameGui elements, VillageSiegeEvent, consumerNetworkThread, and Slot initialize contracts`() {

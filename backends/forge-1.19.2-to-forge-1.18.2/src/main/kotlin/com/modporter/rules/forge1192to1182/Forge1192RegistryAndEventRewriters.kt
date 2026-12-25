@@ -478,28 +478,34 @@ internal object Forge1192RegistryAndEventRewriters {
                     }
                     for (ls in lambdaStmts) {
                         val lCall = (ls as? ExpressionStmt)?.expression as? MethodCallExpr
-                        if (lCall == null || lCall.nameAsString != "register" ||
-                            lCall.scope.map { it.toString() }.orElse("") != helperParam ||
-                            lCall.arguments.size != 2
+                        if (lCall != null && lCall.nameAsString == "register" &&
+                            lCall.scope.map { it.toString() }.orElse("") == helperParam &&
+                            lCall.arguments.size == 2
                         ) {
-                            refusals += refusal(
-                                RULE_REGISTER_EVENT, file, ls, CAT_NON_LOSSLESS_FEATURE,
-                                "Unsupported statement inside RegisterEvent helper lambda: ${ls.toString().trim()}",
+                            val rlExpr = buildResourceLocationExpr(
+                                lCall.arguments[0], modIdExpr, cu, explicitImports, wildcardPackages, sdkContext, neededImports,
                             )
-                            return null
+                            if (rlExpr == null) {
+                                refusals += refusal(
+                                    RULE_REGISTER_EVENT, file, lCall.arguments[0], CAT_AMBIGUOUS_TARGET,
+                                    "Cannot prove ResourceLocation namespace for RegisterEvent key '${lCall.arguments[0]}'",
+                                )
+                                return null
+                            }
+                            val valText = wrapForMemberCall(lCall.arguments[1])
+                            outStmts += StaticJavaParser.parseStatement("$evName.getRegistry().register($valText.setRegistryName($rlExpr));")
+                            continue
                         }
-                        val rlExpr = buildResourceLocationExpr(
-                            lCall.arguments[0], modIdExpr, cu, explicitImports, wildcardPackages, sdkContext, neededImports,
+                        val refsHelper = ls.findAll(NameExpr::class.java).any { it.nameAsString == helperParam }
+                        if (!refsHelper) {
+                            outStmts += ls.clone()
+                            continue
+                        }
+                        refusals += refusal(
+                            RULE_REGISTER_EVENT, file, ls, CAT_NON_LOSSLESS_FEATURE,
+                            "Unsupported statement inside RegisterEvent helper lambda: ${ls.toString().trim()}",
                         )
-                        if (rlExpr == null) {
-                            refusals += refusal(
-                                RULE_REGISTER_EVENT, file, lCall.arguments[0], CAT_AMBIGUOUS_TARGET,
-                                "Cannot prove ResourceLocation namespace for RegisterEvent key '${lCall.arguments[0]}'",
-                            )
-                            return null
-                        }
-                        val valText = wrapForMemberCall(lCall.arguments[1])
-                        outStmts += StaticJavaParser.parseStatement("$evName.getRegistry().register($valText.setRegistryName($rlExpr));")
+                        return null
                     }
                 } else {
                     val rlExpr = buildResourceLocationExpr(

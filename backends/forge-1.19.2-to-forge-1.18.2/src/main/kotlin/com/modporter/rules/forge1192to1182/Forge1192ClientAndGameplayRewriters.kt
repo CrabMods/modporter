@@ -44,6 +44,8 @@ internal object Forge1192ClientAndGameplayRewriters {
     const val RULE_MODEL_EVENTS = "forge1192-1182.client.model-events"
     const val RULE_ITEM_EXTENSIONS = "forge1192-1182.client.item-extensions"
     const val RULE_KEY_MAPPINGS = "forge1192-1182.client.key-mappings"
+    const val RULE_TOOLTIP_FACTORIES = "forge1192-1182.client.tooltip-factories"
+    const val RULE_FLUID_CLIENT_EXT = "forge1192-1182.client.fluid-extensions"
     const val RULE_GAMEPLAY_APIS = "forge1192-1182.gameplay.apis"
 
     val ALL_RULE_IDS = setOf(
@@ -53,6 +55,8 @@ internal object Forge1192ClientAndGameplayRewriters {
         RULE_MODEL_EVENTS,
         RULE_ITEM_EXTENSIONS,
         RULE_KEY_MAPPINGS,
+        RULE_TOOLTIP_FACTORIES,
+        RULE_FLUID_CLIENT_EXT,
         RULE_GAMEPLAY_APIS,
     )
 
@@ -65,9 +69,12 @@ internal object Forge1192ClientAndGameplayRewriters {
     private const val QUAD_TRANSFORMER_FQN = "net.minecraftforge.client.model.QuadTransformer"
     private const val CHUNK_RENDER_TYPE_SET_FQN = "net.minecraftforge.client.ChunkRenderTypeSet"
     private const val ICLIENT_ITEM_EXT_FQN = "net.minecraftforge.client.extensions.common.IClientItemExtensions"
+    private const val ICLIENT_FLUID_EXT_FQN = "net.minecraftforge.client.extensions.common.IClientFluidTypeExtensions"
     private const val IITEM_RENDER_PROPS_FQN = "net.minecraftforge.client.IItemRenderProperties"
     private const val RENDER_PROPS_FQN = "net.minecraftforge.client.RenderProperties"
     private const val REGISTER_KEY_MAPPINGS_FQN = "net.minecraftforge.client.event.RegisterKeyMappingsEvent"
+    private const val REGISTER_TOOLTIP_FACTORIES_FQN = "net.minecraftforge.client.event.RegisterClientTooltipComponentFactoriesEvent"
+    private const val MINECRAFT_FORGE_CLIENT_FQN = "net.minecraftforge.client.MinecraftForgeClient"
     private const val FML_CLIENT_SETUP_FQN = "net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent"
     private const val CLIENT_REGISTRY_FQN = "net.minecraftforge.client.ClientRegistry"
 
@@ -87,8 +94,10 @@ internal object Forge1192ClientAndGameplayRewriters {
         rewriteBakedModelAndAppearance(file, cu, sdkContext, explicitImports, wildcardPackages, neededImports, changes, refusals)
         rewriteModelEvents(file, cu, sdkContext, explicitImports, wildcardPackages, neededImports, changes)
         rewriteItemExtensions(file, cu, sdkContext, explicitImports, wildcardPackages, neededImports, changes)
+        rewriteFluidClientExtensions(file, cu, explicitImports, wildcardPackages, removableImports, changes, refusals)
         rewriteKeyMappings(file, cu, explicitImports, wildcardPackages, neededImports, removableImports, changes, refusals)
-        rewriteGameplayApis(file, cu, sdkContext, explicitImports, wildcardPackages, neededImports, changes, refusals)
+        rewriteTooltipFactories(file, cu, explicitImports, wildcardPackages, neededImports, removableImports, changes, refusals)
+        rewriteGameplayApis(file, cu, sdkContext, explicitImports, wildcardPackages, neededImports, removableImports, changes, refusals)
     }
 
     private fun rewriteModelData(
@@ -555,6 +564,137 @@ internal object Forge1192ClientAndGameplayRewriters {
         }
     }
 
+    private fun rewriteTooltipFactories(
+        file: Path,
+        cu: CompilationUnit,
+        explicitImports: Map<String, String>,
+        wildcardPackages: Set<String>,
+        neededImports: MutableSet<String>,
+        removableImports: MutableSet<String>,
+        changes: MutableList<Change>,
+        refusals: MutableList<RuleRefusal>,
+    ) {
+        val hasTip = explicitImports["RegisterClientTooltipComponentFactoriesEvent"] == REGISTER_TOOLTIP_FACTORIES_FQN ||
+            ("net.minecraftforge.client.event" in wildcardPackages &&
+                cu.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == "RegisterClientTooltipComponentFactoriesEvent" })
+        if (!hasTip) return
+
+        val handlers = cu.findAll(MethodDeclaration::class.java).filter { md ->
+            md.parameters.any { p -> matchesTypeRef(p.typeAsString, REGISTER_TOOLTIP_FACTORIES_FQN, explicitImports, wildcardPackages) }
+        }
+        if (handlers.isEmpty()) {
+            val anchor = cu.imports.firstOrNull { it.nameAsString == REGISTER_TOOLTIP_FACTORIES_FQN }
+            refusals += refusal(RULE_TOOLTIP_FACTORIES, file, anchor, CAT_NON_LOSSLESS_FEATURE, "RegisterClientTooltipComponentFactoriesEvent usage outside a handler method cannot be lowered automatically")
+            return
+        }
+
+        var allOk = true
+        for (md in handlers) {
+            val hasSub = md.annotations.any { it.nameAsString.substringAfterLast('.') == "SubscribeEvent" }
+            val ownerName = md.findAncestor(ClassOrInterfaceDeclaration::class.java).map { it.nameAsString }.orElse(null)
+            val hasAddListener = !hasSub && cu.findAll(MethodCallExpr::class.java).any { call ->
+                call.nameAsString == "addListener" && call.arguments.any { arg ->
+                    arg is MethodReferenceExpr && arg.identifier == md.nameAsString &&
+                        (arg.scope.toString() == "this" || arg.scope.toString() == ownerName)
+                }
+            }
+            val body = md.body.orElse(null)
+            if ((!hasSub && !hasAddListener) || md.parameters.size != 1 || body == null || body.statements.isEmpty()) {
+                refusals += refusal(RULE_TOOLTIP_FACTORIES, file, md, CAT_NON_LOSSLESS_FEATURE, "RegisterClientTooltipComponentFactoriesEvent handler '${md.nameAsString}' is not a single-parameter @SubscribeEvent or addListener method")
+                allOk = false
+                continue
+            }
+            val evName = md.parameters[0].nameAsString
+            val mfcRef = targetTypeRef(cu, MINECRAFT_FORGE_CLIENT_FQN, neededImports)
+            val loweredStmts = mutableListOf<String>()
+            var ok = true
+            var sawRegister = false
+            for (stmt in body.statements) {
+                val call = (stmt as? ExpressionStmt)?.expression as? MethodCallExpr
+                if (call != null && call.nameAsString == "register" && call.arguments.size == 2 &&
+                    call.scope.map { it.toString() }.orElse("") == evName
+                ) {
+                    loweredStmts += "    $mfcRef.registerTooltipComponentFactory(${call.arguments[0]}, ${call.arguments[1]});"
+                    sawRegister = true
+                    continue
+                }
+                val referencesEvent = stmt.findAll(NameExpr::class.java).any { it.nameAsString == evName }
+                if (!referencesEvent) {
+                    loweredStmts += "    ${stmt.toString().trim()}"
+                    continue
+                }
+                refusals += refusal(RULE_TOOLTIP_FACTORIES, file, stmt, CAT_NON_LOSSLESS_FEATURE, "RegisterClientTooltipComponentFactoriesEvent statement '${stmt.toString().trim()}' is not a direct $evName.register(cls, factory) call")
+                ok = false
+                break
+            }
+            if (!ok || !sawRegister) {
+                allOk = false
+                continue
+            }
+            val setupRef = targetTypeRef(cu, FML_CLIENT_SETUP_FQN, neededImports)
+            val before = md.declarationAsString
+            md.parameters[0].setType(StaticJavaParser.parseType(setupRef))
+            val innerStmts = loweredStmts.joinToString("\n")
+            md.setBody(StaticJavaParser.parseBlock("{\n    $evName.enqueueWork(() -> {\n$innerStmts\n    });\n}"))
+            changes += Change(file, lineOf(md), "Lower RegisterClientTooltipComponentFactoriesEvent to $setupRef + $mfcRef.registerTooltipComponentFactory", before, md.declarationAsString, Confidence.HIGH, RULE_TOOLTIP_FACTORIES)
+        }
+        if (allOk) {
+            removableImports += REGISTER_TOOLTIP_FACTORIES_FQN
+        }
+    }
+
+    private fun rewriteFluidClientExtensions(
+        file: Path,
+        cu: CompilationUnit,
+        explicitImports: Map<String, String>,
+        wildcardPackages: Set<String>,
+        removableImports: MutableSet<String>,
+        changes: MutableList<Change>,
+        refusals: MutableList<RuleRefusal>,
+    ) {
+        val hasExt = explicitImports["IClientFluidTypeExtensions"] == ICLIENT_FLUID_EXT_FQN ||
+            ("net.minecraftforge.client.extensions.common" in wildcardPackages &&
+                cu.findAll(NameExpr::class.java).any { it.nameAsString == "IClientFluidTypeExtensions" }) ||
+            cu.findAll(ClassOrInterfaceType::class.java).any { it.nameWithScope.substringBefore('<') == ICLIENT_FLUID_EXT_FQN }
+        if (!hasExt) return
+
+        val supportedMethods = mapOf(
+            "getStillTexture" to "getStillTexture",
+            "getFlowingTexture" to "getFlowingTexture",
+            "getOverlayTexture" to "getOverlayTexture",
+            "getTintColor" to "getColor",
+        )
+        var allLowered = true
+        for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+            if (mc.nameAsString != "of" || mc.arguments.size != 1) continue
+            val scStr = mc.scope.map { it.toString() }.orElse("")
+            val isFluidExt = scStr == ICLIENT_FLUID_EXT_FQN ||
+                (scStr == "IClientFluidTypeExtensions" && !isTypeShadowed(mc, "IClientFluidTypeExtensions"))
+            if (!isFluidExt) continue
+            val parentCall = mc.parentNode.orElse(null) as? MethodCallExpr
+            val mappedMethod = parentCall?.takeIf { it.scope.orElse(null) === mc }?.let { supportedMethods[it.nameAsString] }
+            if (parentCall != null && mappedMethod != null) {
+                val before = parentCall.toString()
+                val argExpr = mc.arguments[0].clone()
+                val getAttrs = MethodCallExpr(argExpr, "getAttributes")
+                parentCall.setScope(getAttrs)
+                parentCall.setName(mappedMethod)
+                changes += Change(file, lineOf(parentCall), "Lower IClientFluidTypeExtensions.of(...).${parentCall.nameAsString} to Fluid#getAttributes().$mappedMethod", before, parentCall.toString(), Confidence.HIGH, RULE_FLUID_CLIENT_EXT)
+            } else {
+                allLowered = false
+                refusals += refusal(RULE_FLUID_CLIENT_EXT, file, mc, CAT_NON_LOSSLESS_FEATURE, "IClientFluidTypeExtensions usage '${parentCall ?: mc}' has no direct 1.18.2 FluidAttributes lowering")
+            }
+        }
+        val remainingRefs = cu.findAll(ClassOrInterfaceType::class.java).any {
+            matchesTypeRef(it.nameWithScope, ICLIENT_FLUID_EXT_FQN, explicitImports, wildcardPackages)
+        }
+        if (allLowered && !remainingRefs) {
+            removableImports += ICLIENT_FLUID_EXT_FQN
+        } else if (remainingRefs) {
+            refusals += refusal(RULE_FLUID_CLIENT_EXT, file, null, CAT_NON_LOSSLESS_FEATURE, "IClientFluidTypeExtensions type reference has no direct 1.18.2 FluidAttributes lowering")
+        }
+    }
+
     private fun rewriteGameplayApis(
         file: Path,
         cu: CompilationUnit,
@@ -562,6 +702,7 @@ internal object Forge1192ClientAndGameplayRewriters {
         explicitImports: Map<String, String>,
         wildcardPackages: Set<String>,
         neededImports: MutableSet<String>,
+        removableImports: MutableSet<String>,
         changes: MutableList<Change>,
         refusals: MutableList<RuleRefusal>,
     ) {
@@ -857,7 +998,7 @@ internal object Forge1192ClientAndGameplayRewriters {
             }
         }
 
-        // Constructor rewrites: ItemInHandLayer(parent, renderer) -> (parent), AbstractSoundInstance 3-arg -> 2-arg
+        // Constructor rewrites: ItemInHandLayer(parent, renderer) -> (parent), AbstractSoundInstance 3-arg -> 2-arg, ItemInput(item.builtInRegistryHolder(), nbt) -> ItemInput(item, nbt)
         for (oce in cu.findAll(ObjectCreationExpr::class.java).toList()) {
             val simple = oce.type.nameWithScope.substringBefore('<').substringAfterLast('.')
             if (simple == "ItemInHandLayer" && oce.arguments.size == 2) {
@@ -868,7 +1009,51 @@ internal object Forge1192ClientAndGameplayRewriters {
                 val before = oce.toString()
                 oce.arguments.removeAt(2)
                 changes += Change(file, lineOf(oce), "Drop 3rd RandomSource arg from $simple constructor", before, oce.toString(), Confidence.HIGH, RULE_GAMEPLAY_APIS)
+            } else if (simple == "ItemInput" && oce.arguments.size == 2) {
+                val arg0 = oce.arguments[0] as? MethodCallExpr
+                if (arg0 != null && arg0.nameAsString == "builtInRegistryHolder" && arg0.arguments.isEmpty() && arg0.scope.isPresent) {
+                    val before = oce.toString()
+                    oce.arguments[0] = arg0.scope.get().clone()
+                    changes += Change(file, lineOf(oce), "Unwrap Item#builtInRegistryHolder() in 1.18.2 ItemInput(Item, CompoundTag)", before, oce.toString(), Confidence.HIGH, RULE_GAMEPLAY_APIS)
+                }
             }
+        }
+
+        // ItemParser.ItemResult r = ItemParser.parseForItem(HolderLookup.forRegistry(Registry.ITEM), reader) -> ItemParser r = new ItemParser(reader, false).parse()
+        var rewroteItemParser = false
+        for (vd in cu.findAll(VariableDeclarator::class.java).toList()) {
+            val tName = vd.typeAsString.substringBefore('<')
+            if (tName != "ItemParser.ItemResult" && tName != "net.minecraft.commands.arguments.item.ItemParser.ItemResult") continue
+            val initCall = vd.initializer.orElse(null) as? MethodCallExpr ?: continue
+            if (initCall.nameAsString != "parseForItem" || initCall.arguments.size != 2) continue
+            val readerArg = initCall.arguments[1].clone()
+            val varName = vd.nameAsString
+            val before = vd.toString()
+            val ipRef = targetTypeRef(cu, "net.minecraft.commands.arguments.item.ItemParser", neededImports)
+            vd.setType(StaticJavaParser.parseType(ipRef))
+            vd.setInitializer(StaticJavaParser.parseExpression("new $ipRef($readerArg, false).parse()"))
+            val parentBlock = vd.findAncestor(com.github.javaparser.ast.stmt.BlockStmt::class.java).orElse(null)
+            if (parentBlock != null) {
+                for (mc in parentBlock.findAll(MethodCallExpr::class.java).toList()) {
+                    if (mc.nameAsString == "value" && mc.arguments.isEmpty()) {
+                        val inner = mc.scope.orElse(null) as? MethodCallExpr
+                        if (inner != null && inner.nameAsString == "item" && inner.arguments.isEmpty() &&
+                            inner.scope.map { it.toString() == varName }.orElse(false)
+                        ) {
+                            mc.replace(MethodCallExpr(NameExpr(varName), "getItem"))
+                        }
+                    } else if (mc.nameAsString == "nbt" && mc.arguments.isEmpty() &&
+                        mc.scope.map { it.toString() == varName }.orElse(false)
+                    ) {
+                        mc.setName("getNbt")
+                    }
+                }
+            }
+            rewroteItemParser = true
+            changes += Change(file, lineOf(vd), "Rewrite 1.19 ItemParser.parseForItem(...) to 1.18.2 new ItemParser(reader, false).parse()", before, vd.toString(), Confidence.HIGH, RULE_GAMEPLAY_APIS)
+        }
+        if (rewroteItemParser && cu.findAll(NameExpr::class.java).none { it.nameAsString == "HolderLookup" }) {
+            removableImports += "net.minecraft.core.HolderLookup"
         }
     }
 }

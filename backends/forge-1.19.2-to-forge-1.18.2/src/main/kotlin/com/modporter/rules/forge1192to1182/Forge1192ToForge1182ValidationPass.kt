@@ -58,6 +58,8 @@ internal class Forge1192ToForge1182ValidationPass(
             "net.minecraftforge.client.model.IQuadTransformer",
             "net.minecraftforge.client.model.QuadTransformers",
             "net.minecraftforge.client.extensions.common.IClientItemExtensions",
+            "net.minecraftforge.client.extensions.common.IClientFluidTypeExtensions",
+            "net.minecraftforge.client.event.RegisterClientTooltipComponentFactoriesEvent",
             "net.minecraftforge.client.extensions.common.IClientBlockExtensions",
             "net.minecraftforge.client.event.RegisterKeyMappingsEvent",
             "net.minecraftforge.event.entity.EntityJoinLevelEvent",

@@ -1,4 +1,5 @@
 net.minecraft.client.multiplayer.chat.ChatListener	net.minecraft.client.gui.chat.ChatListener
+net.minecraft.data.CachedOutput	net.minecraft.data.HashCache
 net.minecraft.network.chat.contents.TranslatableFormatException	net.minecraft.network.chat.TranslatableFormatException
 net.minecraft.world.level.levelgen.structure.structures.BuriedTreasurePieces	net.minecraft.world.level.levelgen.structure.BuriedTreasurePieces
 net.minecraft.world.level.levelgen.structure.structures.BuriedTreasurePieces$BuriedTreasurePiece	net.minecraft.world.level.levelgen.structure.BuriedTreasurePieces$BuriedTreasurePiece

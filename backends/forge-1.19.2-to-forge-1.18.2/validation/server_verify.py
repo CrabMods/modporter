@@ -490,8 +490,14 @@ def main(argv: list[str] | None = None) -> int:
         probe_classes,
     )
     init_console = out / "server-initial.log"
-    with init_console.open("w", encoding="utf-8") as lf:
-        p1 = subprocess.run(init_cmd, cwd=str(server_dir), env=env, stdout=lf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=args.timeout)
+    p1_rc = 124
+    p1_timeout = False
+    try:
+        with init_console.open("w", encoding="utf-8") as lf:
+            p1 = subprocess.run(init_cmd, cwd=str(server_dir), env=env, stdout=lf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=args.timeout)
+            p1_rc = p1.returncode
+    except subprocess.TimeoutExpired:
+        p1_timeout = True
     init_game = out / "server-initial-latest.log"
     if (server_dir / "logs" / "latest.log").is_file():
         shutil.copy2(server_dir / "logs" / "latest.log", init_game)
@@ -510,8 +516,15 @@ def main(argv: list[str] | None = None) -> int:
         probe_classes,
     )
     reopen_console = out / "server-reopen.log"
-    with reopen_console.open("w", encoding="utf-8") as lf:
-        p2 = subprocess.run(reopen_cmd, cwd=str(server_dir), env=env, stdout=lf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=args.timeout)
+    p2_rc = 124
+    p2_timeout = False
+    if not p1_timeout:
+        try:
+            with reopen_console.open("w", encoding="utf-8") as lf:
+                p2 = subprocess.run(reopen_cmd, cwd=str(server_dir), env=env, stdout=lf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=args.timeout)
+                p2_rc = p2.returncode
+        except subprocess.TimeoutExpired:
+            p2_timeout = True
     reopen_game = out / "server-reopen-latest.log"
     if (server_dir / "logs" / "latest.log").is_file():
         shutil.copy2(server_dir / "logs" / "latest.log", reopen_game)
@@ -542,10 +555,14 @@ def main(argv: list[str] | None = None) -> int:
             audits[role] = {"role": role, "missing": True, "blockingDiagnostics": [f"Missing log {role}"]}
 
     errors: list[str] = []
-    if p1.returncode != 0:
-        errors.append(f"server-initial exit={p1.returncode}")
-    if p2.returncode != 0:
-        errors.append(f"server-reopen exit={p2.returncode}")
+    if p1_timeout:
+        errors.append(f"server-initial timed out after {args.timeout}s")
+    elif p1_rc != 0:
+        errors.append(f"server-initial exit={p1_rc}")
+    if p2_timeout:
+        errors.append(f"server-reopen timed out after {args.timeout}s")
+    elif p2_rc != 0:
+        errors.append(f"server-reopen exit={p2_rc}")
     if init_receipt is None or init_receipt.get("passed") is not True:
         errors.append(f"server-initial receipt failed: {init_receipt}")
     if reopen_receipt is None or reopen_receipt.get("passed") is not True:
@@ -567,8 +584,8 @@ def main(argv: list[str] | None = None) -> int:
         "passed": passed,
         "productionJar": str(prod_jar) if prod_jar else None,
         "productionJarSha256": prod_jar_sha,
-        "serverInitialExit": p1.returncode,
-        "serverReopenExit": p2.returncode,
+        "serverInitialExit": p1_rc,
+        "serverReopenExit": p2_rc,
         "serverInitialReceipt": init_receipt,
         "serverReopenReceipt": reopen_receipt,
         "logAudits": audits,
