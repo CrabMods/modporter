@@ -224,7 +224,8 @@ def main(argv: list[str] | None = None) -> int:
     env = os.environ.copy()
     env["JAVA_HOME"] = str(jdk21_home)
     env["PATH"] = f"{jdk21_home / 'bin'}{os.pathsep}{env.get('PATH', '')}"
-    env["JAVA_TOOL_OPTIONS"] = "-Duser.language=en -Duser.country=US"
+    existing_tool_opts = env.get("JAVA_TOOL_OPTIONS", "").strip()
+    env["JAVA_TOOL_OPTIONS"] = f"{existing_tool_opts} -Duser.language=en -Duser.country=US".strip()
     subprocess.run(
         [
             java21,
