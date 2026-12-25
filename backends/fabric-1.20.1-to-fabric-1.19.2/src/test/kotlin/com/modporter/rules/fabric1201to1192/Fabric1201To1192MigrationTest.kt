@@ -451,7 +451,7 @@ class Fabric1201To1192MigrationTest {
     }
 
     @Test
-    fun `generates Fabric Maven settings gradle when absent and validates Mixin targets and unmapped Intermediary fallback`() {
+    fun `generates Fabric Maven settings gradle validates Mixin targets resolves Yarn-to-Intermediary and validates mod-local events and fabric mod json bounds`() {
         // 1. Missing settings.gradle -> generated with maven.fabricmc.net for fabric-loom 1.8.13
         val noSettings = tempDir.resolve("no-settings-1201")
         writeProject(noSettings, emptyMap())
@@ -516,8 +516,8 @@ class Fabric1201To1192MigrationTest {
         assertTrue(mRes.refusals.any { it.reason.contains("breed(Lnet/minecraft/server/world/ServerWorld;") }, "${mRes.refusals}")
         assertTrue(mRes.refusals.any { it.reason.contains("expects 3 target parameter(s)") }, "${mRes.refusals}")
 
-        // 3. Unmapped-in-1.19.2 Yarn Intermediary fallback verified against target class bytecode
-        val jarsDir = tempDir.resolve("sdk-inter-fallback/jars")
+        // 3. Primary deterministic bytecode-verified Yarn-to-Intermediary resolution (when 1.19.2 Yarn left a symbol unmapped)
+        val jarsDir = tempDir.resolve("sdk-inter-primary/jars")
         Files.createDirectories(jarsDir)
         val dummySrc = jarsDir.resolve("minecraft-1.20.1-yarn.jar")
         val dummyTgt = jarsDir.resolve("minecraft-1.19.2-yarn.jar")
@@ -551,5 +551,124 @@ class Fabric1201To1192MigrationTest {
             Fabric1201To1192MappingTable.MemberLookup.Renamed("method_41626"),
             interTable.lookupMethod("net.minecraft.structure.SimpleStructurePiece", "getPlacementData", 0),
         )
+
+        // 4. Refuse 1.20.1-only LootContext.Builder.build(Identifier) and missing target 1.19.2 Fabric API static fields (e.g. LootTableEvents.ALL_LOADED)
+        val badLoot = tempDir.resolve("bad-loot-1201")
+        writeProject(
+            badLoot,
+            mapOf(
+                "com/synth/demo1201/BadLoot.java" to """
+                    package com.synth.demo1201;
+                    import net.fabricmc.fabric.api.loot.v2.LootTableEvents;
+                    import net.minecraft.loot.context.LootContext;
+                    import net.minecraft.util.Identifier;
+                    public class BadLoot {
+                        public Object f(LootContext.Builder builder, Identifier id) {
+                            Object ev = LootTableEvents.ALL_LOADED;
+                            Object ok = LootTableEvents.MODIFY;
+                            return "" + ev + ok + builder.build(id);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val lootTable = Fabric1201To1192MappingTable(
+            yarn1201To1192Class = emptyMap(),
+            ambiguousClasses = emptySet(),
+            yarn1201To1192Field = emptyMap(),
+            unchangedFields = emptySet(),
+            ambiguousFields = emptySet(),
+            yarn1201To1192Method = emptyMap(),
+            unchangedMethods = emptySet(),
+            ambiguousMethods = emptySet(),
+            sourceHierarchy = emptyMap(),
+            sourceFieldTypes = emptyMap(),
+            sourceMethodReturnTypes = emptyMap(),
+            sourceMinecraftClasses = emptySet(),
+            targetClasses = setOf(
+                "net.fabricmc.fabric.api.loot.v2.LootTableEvents",
+                "net.minecraft.loot.context.LootContext",
+                "net.minecraft.loot.context.LootContext.Builder",
+                "net.minecraft.util.Identifier",
+            ),
+            targetFields = setOf("net.fabricmc.fabric.api.loot.v2.LootTableEvents" to "MODIFY"),
+        )
+        val lootCtx = Fabric1201To1192SdkContext(null, mappingTableOverride = lootTable)
+        val lootApiRes = Fabric1201To1192TypedApiPass(lootCtx).apply(badLoot)
+        assertTrue(lootApiRes.refusals.any { it.reason.contains("LootContext.Builder.build(Identifier)") }, "${lootApiRes.refusals}")
+        val lootValRes = Fabric1201To1192ValidationPass(lootCtx).apply(badLoot)
+        assertTrue(lootValRes.refusals.any { it.ruleId == "fabric.b1201.validate-target-sdk-types" && it.reason.contains("LootTableEvents.ALL_LOADED") }, "${lootValRes.refusals}")
+        assertFalse(lootValRes.refusals.any { it.reason.contains("LootTableEvents.MODIFY") }, "${lootValRes.refusals}")
+
+        // 5. Mod-local Fabric Event<T> untyped lambda parameter resolution: refuses LootContext.Builder.build(Identifier)
+        //    and rewrites ServerPlayerEntity.getServerWorld() -> getWorld() inside mod-local event callbacks
+        val evProj = tempDir.resolve("mod-local-event-1201")
+        writeProject(
+            evProj,
+            mapOf(
+                "com/synth/demo1201/CustomDropEvent.java" to """
+                    package com.synth.demo1201;
+                    import net.fabricmc.fabric.api.event.Event;
+                    import net.minecraft.loot.context.LootContext;
+                    import net.minecraft.util.Identifier;
+                    public interface CustomDropEvent {
+                        Event<CustomDropEvent> EVENT = null;
+                        boolean onDrop(Identifier id, LootContext.Builder builder);
+                    }
+                """.trimIndent(),
+                "com/synth/demo1201/CustomDropListener.java" to """
+                    package com.synth.demo1201;
+                    public class CustomDropListener {
+                        public void init() {
+                            CustomDropEvent.EVENT.register((id, builder) -> {
+                                builder.build(id);
+                                return true;
+                            });
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo1201/CustomPlayerEvent.java" to """
+                    package com.synth.demo1201;
+                    import net.fabricmc.fabric.api.event.Event;
+                    import net.minecraft.server.network.ServerPlayerEntity;
+                    public interface CustomPlayerEvent {
+                        Event<CustomPlayerEvent> EVENT = null;
+                        void onTick(ServerPlayerEntity player);
+                    }
+                """.trimIndent(),
+                "com/synth/demo1201/CustomPlayerListener.java" to """
+                    package com.synth.demo1201;
+                    public class CustomPlayerListener {
+                        public void init() {
+                            CustomPlayerEvent.EVENT.register((player) -> {
+                                player.getServerWorld();
+                            });
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val evRes = Fabric1201To1192TypedApiPass(lootCtx).apply(evProj)
+        assertTrue(evRes.refusals.any { it.reason.contains("LootContext.Builder.build(Identifier)") }, "${evRes.refusals}")
+        val playerListenerOut = evProj.resolve("src/main/java/com/synth/demo1201/CustomPlayerListener.java").readText()
+        assertTrue(playerListenerOut.contains("player.getWorld();"), playerListenerOut)
+
+        // 6. fabric.mod.json depends.minecraft fails closed on non-1.20.1 / non-1.19.2 constraints (e.g. ~1.21, ~1.20.4)
+        val badMcFmj = tempDir.resolve("bad-mc-fmj")
+        writeProject(badMcFmj, emptyMap())
+        badMcFmj.resolve("src/main/resources/fabric.mod.json").writeText(
+            """{"schemaVersion":1,"id":"demo","version":"1.0.0","depends":{"fabricloader":">=0.15","minecraft":"~1.21","java":">=17"}}"""
+        )
+        val badFmjRes = Fabric1201To1192GradleBuildPass(ctx).apply(badMcFmj)
+        assertTrue(badFmjRes.refusals.any { it.ruleId == "fabric.b1201.fabric-mod-json" && it.reason.contains("~1.21") }, "${badFmjRes.refusals}")
+
+        val okRangeFmj = tempDir.resolve("ok-range-fmj")
+        writeProject(okRangeFmj, emptyMap())
+        okRangeFmj.resolve("src/main/resources/fabric.mod.json").writeText(
+            """{"schemaVersion":1,"id":"demo","version":"1.0.0","depends":{"fabricloader":">=0.15","minecraft":">=1.19.2","java":">=17"}}"""
+        )
+        val okFmjRes = Fabric1201To1192GradleBuildPass(ctx).apply(okRangeFmj)
+        assertEquals(0, okFmjRes.refusals.size, "${okFmjRes.refusals}")
+        assertTrue(okRangeFmj.resolve("src/main/resources/fabric.mod.json").readText().contains(">=1.19.2"))
     }
 }

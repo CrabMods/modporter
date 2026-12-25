@@ -296,10 +296,67 @@ internal class Fabric1201To1192TypedApiPass(
             add("net.minecraft.network.packet.s2c.play.EntitySpawnS2CPacket")
             add("net.minecraft.server.network.ServerPlayNetworkHandler")
             add("net.minecraft.loot.LootManager")
+            add("net.minecraft.loot.context.LootContext")
+            add("net.minecraft.loot.context.LootContext.Builder")
+            add("net.minecraft.util.Identifier")
+            add("net.fabricmc.fabric.api.event.Event")
+            addAll(table.targetClasses)
             addAll(mergedHierarchy.keys)
             addAll(mergedMethodRets.keys.map { it.first })
             addAll(mergedFieldTypes.keys.map { it.first })
         }
+
+        val projectSamParams = linkedMapOf<String, List<String>>()
+        val projectEventCallbacks = linkedMapOf<Pair<String, String>, String>()
+        for ((_, cu) in parsed) {
+            val rPre = Fabric1201To1192AstResolver(
+                cu = cu,
+                allTypes = allTypes,
+                knownMethodReturnTypes = mergedMethodRets,
+                knownFieldTypes = mergedFieldTypes,
+                hierarchyParents = mergedHierarchy,
+                symbolSolverActive = sourceSolver != null,
+                knownTypeFqns = knownTypes,
+                typeSolver = sourceSolver,
+            )
+            val pkg = cu.packageDeclaration.map { it.nameAsString }.orElse("")
+            for (td in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                val parts = mutableListOf(td.nameAsString)
+                var pNode = td.parentNode.orElse(null)
+                while (pNode != null) {
+                    if (pNode is TypeDeclaration<*>) parts.add(pNode.nameAsString)
+                    pNode = pNode.parentNode.orElse(null)
+                }
+                parts.reverse()
+                val ownerFqn = if (pkg.isEmpty()) parts.joinToString(".") else "$pkg.${parts.joinToString(".")}"
+                if (td.isInterface) {
+                    val samMethods = td.members.filterIsInstance<MethodDeclaration>().filter { md ->
+                        !md.isDefault && !md.isStatic && !md.isPrivate &&
+                            md.nameAsString !in setOf("equals", "hashCode", "toString")
+                    }
+                    if (samMethods.size == 1) {
+                        val params = samMethods[0].parameters.mapNotNull { param ->
+                            rPre.resolveTypeFqn(param.type)?.replace('$', '.')
+                        }
+                        if (params.size == samMethods[0].parameters.size) {
+                            projectSamParams.putIfAbsent(ownerFqn, params)
+                        }
+                    }
+                }
+                for (fd in td.members.filterIsInstance<FieldDeclaration>()) {
+                    val elemType = fd.elementType as? ClassOrInterfaceType ?: continue
+                    val elemFqn = rPre.resolveTypeFqn(elemType)?.replace('$', '.')
+                    if (elemFqn != "net.fabricmc.fabric.api.event.Event") continue
+                    val typeArg = elemType.typeArguments.orElse(null)?.singleOrNull() ?: continue
+                    val cbFqn = rPre.resolveTypeFqn(typeArg)?.replace('$', '.') ?: continue
+                    for (v in fd.variables) {
+                        projectEventCallbacks.putIfAbsent(ownerFqn to v.nameAsString, cbFqn)
+                    }
+                }
+            }
+        }
+        val mergedSamParams = table.functionalSamParams + projectSamParams
+        val mergedEventCallbacks = table.fabricEventCallbackTypes + projectEventCallbacks
 
         for ((file, cu) in parsed) {
             val r = Fabric1201To1192AstResolver(
@@ -311,8 +368,8 @@ internal class Fabric1201To1192TypedApiPass(
                 symbolSolverActive = sourceSolver != null,
                 knownTypeFqns = knownTypes,
                 typeSolver = sourceSolver,
-                functionalSamParams = table.functionalSamParams,
-                fabricEventCallbackTypes = table.fabricEventCallbackTypes,
+                functionalSamParams = mergedSamParams,
+                fabricEventCallbackTypes = mergedEventCallbacks,
             )
             val projectHierarchy = r.buildProjectHierarchy()
             val hitRules = linkedSetOf<String>()
@@ -348,17 +405,31 @@ internal class Fabric1201To1192TypedApiPass(
             }
 
             // Refuse AbstractBlock.Settings.create() / FabricBlockSettings.create() (cannot guess removed Material)
+            // and 1.20.1 LootContext.Builder.build(Identifier) (1.19.2 requires LootContextType)
             for (mc in cu.findAll(MethodCallExpr::class.java)) {
-                if (mc.nameAsString != "create" || mc.arguments.isNotEmpty()) continue
-                val scFqn = mc.scope.map { r.resolveStaticTypeExpr(it)?.replace('$', '.') }.orElse(null)
-                if (scFqn == "net.minecraft.block.AbstractBlock.Settings" ||
-                    scFqn == "net.fabricmc.fabric.api.object.builder.v1.block.FabricBlockSettings"
-                ) {
-                    refuse(
-                        "fabric.b1201.refuse-unsupported-1201-feature",
-                        mc.begin.map { it.line }.orElse(1),
-                        "[NON_LOSSLESS_FEATURE] $scFqn.create() omits Minecraft 1.19.2 Material; refusing to guess a default Material.",
-                    )
+                if (mc.nameAsString == "create" && mc.arguments.isEmpty()) {
+                    val scFqn = mc.scope.map { r.resolveStaticTypeExpr(it)?.replace('$', '.') }.orElse(null)
+                    if (scFqn == "net.minecraft.block.AbstractBlock.Settings" ||
+                        scFqn == "net.fabricmc.fabric.api.object.builder.v1.block.FabricBlockSettings"
+                    ) {
+                        refuse(
+                            "fabric.b1201.refuse-unsupported-1201-feature",
+                            mc.begin.map { it.line }.orElse(1),
+                            "[NON_LOSSLESS_FEATURE] $scFqn.create() omits Minecraft 1.19.2 Material; refusing to guess a default Material.",
+                        )
+                    }
+                } else if (mc.nameAsString == "build" && mc.arguments.size == 1 && mc.scope.isPresent) {
+                    val recvFqn = r.resolveExprType(mc.scope.get())?.replace('$', '.')
+                    if (recvFqn == "net.minecraft.loot.context.LootContext.Builder") {
+                        val argType = r.resolveExprType(mc.getArgument(0))?.replace('$', '.')
+                        if (argType == "net.minecraft.util.Identifier") {
+                            refuse(
+                                "fabric.b1201.refuse-unsupported-1201-feature",
+                                mc.begin.map { it.line }.orElse(1),
+                                "[NON_LOSSLESS_FEATURE] LootContext.Builder.build(Identifier) is 1.20.1-only; Fabric 1.19.2 requires LootContext.Builder.build(LootContextType).",
+                            )
+                        }
+                    }
                 }
             }
 

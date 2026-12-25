@@ -378,21 +378,32 @@ internal class Fabric1201To1192GradleBuildPass(
                 val mcEl = deps["minecraft"]
                 if (mcEl is JsonPrimitive && mcEl.isString) {
                     val oldMc = mcEl.content.trim()
-                    val mcMatch = Regex("""^(~|\^|>=|=)?1\.20(?:\.(?:[0-9]+|[xX]))?$""").matchEntire(oldMc)
-                    val newMc = when {
-                        mcMatch != null -> "${mcMatch.groupValues[1]}1.19.2"
-                        Regex("""\b1\.20(?:\.[0-9xX]+)?\b""").containsMatchIn(oldMc) -> "~1.19.2"
-                        else -> oldMc
-                    }
-                    if (newMc != oldMc) {
-                        deps["minecraft"] = JsonPrimitive(newMc)
-                        fmjChanged = true
+                    if (oldMc != "*" && "\${" !in oldMc && !satisfiesFabricMcVersion(oldMc, 1, 19, 2)) {
+                        if (satisfiesFabricMcVersion(oldMc, 1, 20, 1)) {
+                            val mcMatch = Regex("""^(~|\^|>=|=)?1\.20(?:\.(?:0|1|[xX]))?$""").matchEntire(oldMc)
+                            val newMc = if (mcMatch != null) "${mcMatch.groupValues[1]}1.19.2" else "~1.19.2"
+                            if (newMc != oldMc) {
+                                deps["minecraft"] = JsonPrimitive(newMc)
+                                fmjChanged = true
+                            }
+                        } else {
+                            execution.match("fabric.b1201.fabric-mod-json", fmj, 1).refuse(
+                                "[UNSUPPORTED_LOADER_API] fabric.mod.json depends.minecraft='$oldMc' does not match source Minecraft 1.20.1 or target Minecraft 1.19.2; refusing to guess a rewritten constraint."
+                            )
+                        }
                     }
                 } else if (mcEl is JsonArray) {
-                    val elems = mcEl.mapNotNull { (it as? JsonPrimitive)?.content }
-                    if (elems.isNotEmpty() && elems.any { it.startsWith("1.20") }) {
-                        deps["minecraft"] = JsonPrimitive("~1.19.2")
-                        fmjChanged = true
+                    val elems = mcEl.mapNotNull { (it as? JsonPrimitive)?.content?.trim() }
+                    val already1192 = elems.any { it == "*" || "\${" in it || satisfiesFabricMcVersion(it, 1, 19, 2) }
+                    if (elems.isNotEmpty() && !already1192) {
+                        if (elems.any { satisfiesFabricMcVersion(it, 1, 20, 1) }) {
+                            deps["minecraft"] = JsonPrimitive("~1.19.2")
+                            fmjChanged = true
+                        } else {
+                            execution.match("fabric.b1201.fabric-mod-json", fmj, 1).refuse(
+                                "[UNSUPPORTED_LOADER_API] fabric.mod.json depends.minecraft=$elems does not match source Minecraft 1.20.1 or target Minecraft 1.19.2; refusing to guess a rewritten constraint."
+                            )
+                        }
                     }
                 }
                 val javaEl = deps["java"]
@@ -577,6 +588,68 @@ internal class Fabric1201To1192GradleBuildPass(
         if (bMaj != tMaj) return bMaj > tMaj
         if (bMin != tMin) return bMin > tMin
         return bPat > tPat
+    }
+
+    private fun satisfiesFabricMcVersion(range: String, maj: Int, min: Int, pat: Int): Boolean {
+        fun cmp(aMaj: Int, aMin: Int, aPat: Int, bMaj: Int, bMin: Int, bPat: Int): Int {
+            if (aMaj != bMaj) return aMaj.compareTo(bMaj)
+            if (aMin != bMin) return aMin.compareTo(bMin)
+            return aPat.compareTo(bPat)
+        }
+        val orAlts = range.split("||").map { it.trim() }.filter { it.isNotEmpty() }
+        if (orAlts.isEmpty()) return false
+        for (alt in orAlts) {
+            val tokens = alt.split(Regex("""\s+""")).filter { it.isNotEmpty() }
+            if (tokens.isEmpty()) continue
+            var allOk = true
+            for (tok in tokens) {
+                if (tok == "*" || tok.equals("x", ignoreCase = true)) continue
+                val m = Regex("""^(>=|<=|>|<|~|\^|=)?(\d+)(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?(?:[-+].*)?$""").matchEntire(tok)
+                if (m == null) {
+                    allOk = false
+                    break
+                }
+                val op = m.groupValues[1]
+                val tMaj = m.groupValues[2].toIntOrNull()
+                if (tMaj == null) {
+                    allOk = false
+                    break
+                }
+                val rawMin = m.groupValues[3]
+                val rawPat = m.groupValues[4]
+                val minWild = rawMin.isEmpty() || rawMin.equals("x", ignoreCase = true) || rawMin == "*"
+                val patWild = rawPat.isEmpty() || rawPat.equals("x", ignoreCase = true) || rawPat == "*"
+                val tMin = if (minWild) 0 else rawMin.toIntOrNull()
+                val tPat = if (patWild) 0 else rawPat.toIntOrNull()
+                if (tMin == null || tPat == null) {
+                    allOk = false
+                    break
+                }
+                val ok = when (op) {
+                    "" , "=" -> maj == tMaj && (minWild || min == tMin) && (patWild || pat == tPat)
+                    ">=" -> cmp(maj, min, pat, tMaj, tMin, tPat) >= 0
+                    "<=" -> cmp(maj, min, pat, tMaj, tMin, tPat) <= 0
+                    ">" -> cmp(maj, min, pat, tMaj, tMin, tPat) > 0
+                    "<" -> cmp(maj, min, pat, tMaj, tMin, tPat) < 0
+                    "^" -> maj == tMaj && cmp(maj, min, pat, tMaj, tMin, tPat) >= 0
+                    "~" -> {
+                        val upperOk = if (rawPat.isEmpty() || patWild) {
+                            maj == tMaj && (minWild || min >= tMin)
+                        } else {
+                            maj == tMaj && min == tMin
+                        }
+                        upperOk && cmp(maj, min, pat, tMaj, tMin, tPat) >= 0
+                    }
+                    else -> false
+                }
+                if (!ok) {
+                    allOk = false
+                    break
+                }
+            }
+            if (allOk) return true
+        }
+        return false
     }
 
     private fun backportLootAnyOf(

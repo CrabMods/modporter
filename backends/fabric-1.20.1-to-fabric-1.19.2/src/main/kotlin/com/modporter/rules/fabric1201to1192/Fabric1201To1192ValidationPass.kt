@@ -112,7 +112,7 @@ internal class Fabric1201To1192ValidationPass(
                 knownFieldTypes = Fabric1201To1192AstResolver.YARN_1201_FIELD_TYPES,
                 hierarchyParents = Fabric1201To1192AstResolver.YARN_1201_HIERARCHY,
                 symbolSolverActive = false,
-                knownTypeFqns = forbiddenImports + deletedMovedImports,
+                knownTypeFqns = forbiddenImports + deletedMovedImports + targetClasses,
             )
             for (imp in cu.imports) {
                 val fqn = imp.nameAsString
@@ -166,12 +166,27 @@ internal class Fabric1201To1192ValidationPass(
                 }
             }
             for (fa in cu.findAll(FieldAccessExpr::class.java)) {
-                val fqn = resolver.resolveStaticTypeExpr(fa)?.replace('$', '.') ?: continue
-                if (fqn in forbiddenImports) {
+                val fqn = resolver.resolveStaticTypeExpr(fa)?.replace('$', '.')
+                if (fqn != null && fqn in forbiddenImports) {
                     hadFailure = true
                     execution.match("fabric.b1201.validate-no-1201-only-apis", file, fa.begin.map { it.line }.orElse(1)).refuse(
                         "[NON_LOSSLESS_FEATURE] 1.20.1-only qualified static reference remains after backport: $fqn"
                     )
+                    continue
+                }
+                if (fqn != null) continue // Nested type reference, not a static field access
+                if (table.targetFields.isNotEmpty()) {
+                    val ownerFqn = resolver.resolveStaticTypeExpr(fa.scope)?.replace('$', '.') ?: continue
+                    if ((ownerFqn.startsWith("net.minecraft.") || ownerFqn.startsWith("com.mojang.blaze3d.") || ownerFqn.startsWith("net.fabricmc.fabric.")) &&
+                        ownerFqn in targetClasses &&
+                        "$ownerFqn.${fa.nameAsString}" !in targetClasses &&
+                        !table.hasTargetField(ownerFqn, fa.nameAsString)
+                    ) {
+                        hadFailure = true
+                        execution.match("fabric.b1201.validate-target-sdk-types", file, fa.begin.map { it.line }.orElse(1)).refuse(
+                            "[MISSING_TARGET_SDK] Static field '$ownerFqn.${fa.nameAsString}' does not exist in target Fabric 1.19.2 SDK bytecode."
+                        )
+                    }
                 }
             }
             if (table.targetMethodDescriptors.isNotEmpty()) {

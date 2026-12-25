@@ -43,6 +43,20 @@ internal class Fabric1201To1192MappingTable(
     val targetFields: Set<Pair<String, String>> = emptySet(),
     val targetHierarchy: Map<String, Set<String>> = emptyMap(),
 ) {
+    fun hasTargetField(ownerFqn: String, fieldName: String): Boolean {
+        val clean = ownerFqn.replace('$', '.')
+        val visited = mutableSetOf<String>()
+        val queue = ArrayDeque<String>()
+        queue.add(clean)
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            if (!visited.add(cur)) continue
+            if ((cur to fieldName) in targetFields) return true
+            targetHierarchy[cur]?.forEach { queue.add(it) }
+        }
+        return false
+    }
+
     fun lookupTargetMethodDescriptors(ownerFqn: String, methodName: String, includeSupers: Boolean = false): Set<String> {
         val clean = ownerFqn.replace('$', '.')
         if (!includeSupers) return targetMethodDescriptors[clean to methodName].orEmpty()
@@ -300,7 +314,7 @@ internal class Fabric1201To1192MappingTable(
             val tgtHierarchy = linkedMapOf<String, MutableSet<String>>()
             indexTargetBytecodeJar(target, tgtClasses, tgtMethodDescs, tgtMethodArities, tgtFields, tgtHierarchy)
             for (cp in targetClasspath) {
-                collectJarClassNames(cp, tgtClasses)
+                indexTargetBytecodeJar(cp, tgtClasses, tgtMethodDescs, tgtMethodArities, tgtFields, tgtHierarchy)
             }
 
             val srcYarnJar = sourceClasspath.firstOrNull { it.fileName.toString().startsWith("yarn-1.20.1") }
@@ -525,6 +539,39 @@ internal class Fabric1201To1192MappingTable(
             }
         }
 
+        private fun indexTargetClassBytes(
+            bytes: ByteArray,
+            outClasses: MutableSet<String>,
+            outMethodDescs: MutableMap<Pair<String, String>, MutableSet<String>>,
+            outMethodArities: MutableSet<Triple<String, String, Int>>,
+            outFields: MutableSet<Pair<String, String>>,
+            outHierarchy: MutableMap<String, MutableSet<String>>,
+        ) {
+            runCatching {
+                val cf = ClassFile(DataInputStream(BufferedInputStream(ByteArrayInputStream(bytes))))
+                val dotName = cf.name.replace('$', '.')
+                outClasses.add(cf.name)
+                outClasses.add(dotName)
+                val parents = outHierarchy.computeIfAbsent(dotName) { linkedSetOf() }
+                val sup = cf.superclass
+                if (!sup.isNullOrEmpty() && sup != "java.lang.Object") {
+                    parents.add(sup.replace('$', '.'))
+                }
+                for (iface in cf.interfaces) {
+                    if (iface.isNotEmpty()) parents.add(iface.replace('$', '.'))
+                }
+                for (f in cf.fields) {
+                    outFields.add(dotName to f.name)
+                }
+                for (m in cf.methods) {
+                    val mName = m.name
+                    val desc = m.descriptor
+                    outMethodDescs.computeIfAbsent(dotName to mName) { linkedSetOf() }.add(desc)
+                    outMethodArities.add(Triple(dotName, mName, countDescriptorParams(desc)))
+                }
+            }
+        }
+
         private fun indexTargetBytecodeJar(
             jar: Path,
             outClasses: MutableSet<String>,
@@ -543,57 +590,14 @@ internal class Fabric1201To1192MappingTable(
                         val name = e.name
                         if (name.endsWith(".class") && !name.startsWith("META-INF/")) {
                             val bytes = jf.getInputStream(e).use { it.readBytes() }
-                            runCatching {
-                                val cf = ClassFile(DataInputStream(BufferedInputStream(ByteArrayInputStream(bytes))))
-                                val dotName = cf.name.replace('$', '.')
-                                outClasses.add(cf.name)
-                                outClasses.add(dotName)
-                                val parents = outHierarchy.computeIfAbsent(dotName) { linkedSetOf() }
-                                val sup = cf.superclass
-                                if (!sup.isNullOrEmpty() && sup != "java.lang.Object") {
-                                    parents.add(sup.replace('$', '.'))
-                                }
-                                for (iface in cf.interfaces) {
-                                    if (iface.isNotEmpty()) parents.add(iface.replace('$', '.'))
-                                }
-                                for (f in cf.fields) {
-                                    outFields.add(dotName to f.name)
-                                }
-                                for (m in cf.methods) {
-                                    val mName = m.name
-                                    val desc = m.descriptor
-                                    outMethodDescs.computeIfAbsent(dotName to mName) { linkedSetOf() }.add(desc)
-                                    outMethodArities.add(Triple(dotName, mName, countDescriptorParams(desc)))
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        private fun collectJarClassNames(jar: Path, out: MutableSet<String>) {
-            if (!jar.isRegularFile()) return
-            runCatching {
-                JarFile(jar.toFile()).use { jf ->
-                    val entries = jf.entries()
-                    while (entries.hasMoreElements()) {
-                        val e = entries.nextElement()
-                        if (e.isDirectory) continue
-                        val name = e.name
-                        if (name.endsWith(".class") && !name.startsWith("META-INF/")) {
-                            val cls = name.removeSuffix(".class").replace('/', '.')
-                            out.add(cls)
-                            out.add(cls.replace('$', '.'))
+                            indexTargetClassBytes(bytes, outClasses, outMethodDescs, outMethodArities, outFields, outHierarchy)
                         } else if (name.startsWith("META-INF/jars/") && name.endsWith(".jar")) {
                             val nested = jf.getInputStream(e).use { it.readBytes() }
                             ZipInputStream(ByteArrayInputStream(nested)).use { zis ->
                                 var sub = zis.nextEntry
                                 while (sub != null) {
                                     if (!sub.isDirectory && sub.name.endsWith(".class") && !sub.name.startsWith("META-INF/")) {
-                                        val cls = sub.name.removeSuffix(".class").replace('/', '.')
-                                        out.add(cls)
-                                        out.add(cls.replace('$', '.'))
+                                        indexTargetClassBytes(zis.readBytes(), outClasses, outMethodDescs, outMethodArities, outFields, outHierarchy)
                                     }
                                     sub = zis.nextEntry
                                 }
