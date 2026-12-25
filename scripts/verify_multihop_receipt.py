@@ -149,10 +149,40 @@ def _verify_bound_file(
     return canonical
 
 
+def compute_hop_provenance_sha256(
+    *,
+    hop_index: int,
+    edge_id: str,
+    from_coord: str,
+    to_coord: str,
+    producer_sha256: str,
+    sdk_lock_sha256: str | None,
+    rule_pack_revisions: dict[str, int],
+    input_inventory_sha256: str,
+    output_inventory_sha256: str,
+    previous_hop_provenance_sha256: str,
+) -> str:
+    """Deterministic per-hop chained provenance SHA-256 matching MultiHopComposer.computeHopProvenanceSha256."""
+    payload = {
+        "edgeId": edge_id,
+        "from": from_coord,
+        "hopIndex": hop_index,
+        "inputInventorySha256": input_inventory_sha256,
+        "outputInventorySha256": output_inventory_sha256,
+        "previousHopProvenanceSha256": previous_hop_provenance_sha256,
+        "producerSha256": producer_sha256,
+        "rulePackRevisions": dict(sorted(rule_pack_revisions.items())),
+        "sdkLockSha256": sdk_lock_sha256,
+        "to": to_coord,
+    }
+    return fingerprint(payload)
+
+
 def verify_multihop_receipt(
     receipt_path: Path,
     *,
     expected_producer_sha256: str | None = None,
+    expected_sdk_lock_sha256_by_edge: dict[str, str] | None = None,
     routes_by_id: dict[str, dict] | None = None,
     packs_by_id: dict[str, dict] | None = None,
 ) -> dict:
@@ -267,6 +297,9 @@ def verify_multihop_receipt(
     expected_coord = receipt_from
     expected_input_sha = recorded_source_sha
     expected_input_dir = source_dir
+    expected_prev_provenance_sha = recorded_source_sha
+    has_per_hop_producer: bool | None = None
+    has_provenance_chain: bool | None = None
 
     for idx, hop in enumerate(hops):
         expected_index = idx + 1
@@ -332,14 +365,46 @@ def verify_multihop_receipt(
             f"receipt={hop.get('rulePackRevisions')!r}, expected={expected_revisions!r}",
         )
 
-        requires_sdk = any(packs_by_id[pack_id].get("requiresSdkPair", False) for pack_id in registered["rulePacks"])
-        if requires_sdk:
-            _validate_sha256(hop.get("sdkLockSha256"), f"hop[{expected_index}].sdkLockSha256")
+        hop_producer_raw = hop.get("producerSha256")
+        hop_producer_present = hop_producer_raw is not None
+        if has_per_hop_producer is None:
+            has_per_hop_producer = hop_producer_present
         else:
             _require(
-                hop.get("sdkLockSha256") is None,
+                hop_producer_present == has_per_hop_producer,
+                f"Inconsistent per-hop producerSha256 binding at hop {expected_index} ({edge_id}); downstream chain invalidated",
+            )
+        if hop_producer_present:
+            effective_hop_producer = _validate_sha256(hop_producer_raw, f"hop[{expected_index}].producerSha256")
+            _require(
+                effective_hop_producer == producer_sha,
+                f"Hop {expected_index} ({edge_id}) producerSha256 mismatch: "
+                f"hop={effective_hop_producer} != receipt={producer_sha}; downstream chain invalidated",
+            )
+        else:
+            effective_hop_producer = producer_sha
+
+        requires_sdk = any(packs_by_id[pack_id].get("requiresSdkPair", False) for pack_id in registered["rulePacks"])
+        hop_sdk_path_raw = hop.get("sdkLockPath")
+        if requires_sdk:
+            recorded_sdk_sha = _validate_sha256(hop.get("sdkLockSha256"), f"hop[{expected_index}].sdkLockSha256")
+            if hop_sdk_path_raw is not None:
+                sdk_file = _resolve_receipt_path(receipt_base, hop_sdk_path_raw, f"hop[{expected_index}].sdkLockPath")
+                _require(
+                    _is_non_symlink_regular_file(sdk_file),
+                    f"Missing or invalid SDK lock file at hop {expected_index} ({edge_id}): {sdk_file}; downstream chain invalidated",
+                )
+                actual_sdk_sha = sha256(sdk_file.resolve(strict=True))
+                _require(
+                    actual_sdk_sha == recorded_sdk_sha,
+                    f"Tampered or changed SDK lock at hop {expected_index} ({edge_id}): "
+                    f"disk={actual_sdk_sha}, receipt={recorded_sdk_sha}; downstream chain invalidated",
+                )
+        else:
+            _require(
+                hop.get("sdkLockSha256") is None and hop_sdk_path_raw is None,
                 f"Hop {expected_index} ({edge_id}) does not require an SDK lock, "
-                f"but receipt recorded sdkLockSha256={hop.get('sdkLockSha256')!r}",
+                f"but receipt recorded sdkLockSha256={hop.get('sdkLockSha256')!r}, sdkLockPath={hop_sdk_path_raw!r}",
             )
 
         hop_input_sha = _validate_sha256(hop.get("inputInventorySha256"), f"hop[{expected_index}].inputInventorySha256")
@@ -383,9 +448,65 @@ def verify_multihop_receipt(
         _verify_bound_file(receipt_base, intermediate_root, hop.get("reportPath"), hop.get("reportSha256"), f"hop[{expected_index}].report")
         _verify_bound_file(receipt_base, intermediate_root, hop.get("ruleReportPath"), hop.get("ruleReportSha256"), f"hop[{expected_index}].ruleReport")
 
+        hop_has_provenance = (
+            hop.get("hopProvenanceSha256") is not None
+            or hop.get("previousHopProvenanceSha256") is not None
+        )
+        if has_provenance_chain is None:
+            has_provenance_chain = hop_has_provenance
+        else:
+            _require(
+                hop_has_provenance == has_provenance_chain,
+                f"Inconsistent provenance chain binding at hop {expected_index} ({edge_id}); downstream chain invalidated",
+            )
+        if hop_has_provenance:
+            recorded_prev_prov = _validate_sha256(
+                hop.get("previousHopProvenanceSha256"),
+                f"hop[{expected_index}].previousHopProvenanceSha256",
+            )
+            recorded_hop_prov = _validate_sha256(
+                hop.get("hopProvenanceSha256"),
+                f"hop[{expected_index}].hopProvenanceSha256",
+            )
+            _require(
+                recorded_prev_prov == expected_prev_provenance_sha,
+                f"Broken provenance chain at hop {expected_index} ({edge_id}): "
+                f"previousHopProvenanceSha256={recorded_prev_prov} != expected={expected_prev_provenance_sha}; downstream chain invalidated",
+            )
+            computed_hop_prov = compute_hop_provenance_sha256(
+                hop_index=expected_index,
+                edge_id=edge_id,
+                from_coord=hop_from,
+                to_coord=hop_to,
+                producer_sha256=effective_hop_producer,
+                sdk_lock_sha256=hop.get("sdkLockSha256"),
+                rule_pack_revisions=hop["rulePackRevisions"],
+                input_inventory_sha256=hop_input_sha,
+                output_inventory_sha256=hop_output_sha,
+                previous_hop_provenance_sha256=recorded_prev_prov,
+            )
+            _require(
+                recorded_hop_prov == computed_hop_prov,
+                f"Provenance hash mismatch at hop {expected_index} ({edge_id}): "
+                f"recorded={recorded_hop_prov} != computed={computed_hop_prov}; downstream chain invalidated",
+            )
+            expected_prev_provenance_sha = recorded_hop_prov
+
         expected_coord = hop_to
         expected_input_sha = hop_output_sha
         expected_input_dir = hop_output_dir
+
+    if expected_sdk_lock_sha256_by_edge:
+        hops_by_edge = {h["edgeId"]: h for h in hops}
+        for req_edge, expected_lock_sha in expected_sdk_lock_sha256_by_edge.items():
+            expected = _validate_sha256(expected_lock_sha, f"expectedSdkLockSha256[{req_edge}]")
+            hop = hops_by_edge.get(req_edge)
+            _require(hop is not None, f"Chain reopen references edge {req_edge!r} absent from receipt")
+            _require(
+                hop.get("sdkLockSha256") == expected,
+                f"Chain reopen SDK lock mismatch at hop {hop['hopIndex']} ({req_edge}): "
+                f"receipt={hop.get('sdkLockSha256')}, expected={expected}; downstream chain invalidated",
+            )
 
     _require(
         expected_coord == receipt_to,

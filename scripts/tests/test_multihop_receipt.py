@@ -48,6 +48,7 @@ def _build_valid_chain(
     source_sha = vmr.compute_directory_inventory_sha256(src, exclude_project_copy_ignored=True)
     prev_dir = src
     prev_sha = source_sha
+    prev_prov_sha = source_sha
     hops = []
 
     for idx, edge_id in enumerate(edges, start=1):
@@ -62,9 +63,25 @@ def _build_valid_chain(
 
         requires_sdk = any(packs[p].get("requiresSdkPair", False) for p in edge["rulePacks"])
         sdk_lock_sha = None
+        sdk_lock_path = None
         if requires_sdk:
             sdk_file = _write_file(root / f"sdk-{idx}.json", json.dumps({"route": edge_id}))
             sdk_lock_sha = sha256(sdk_file)
+            sdk_lock_path = os.path.relpath(sdk_file, receipt_base).replace("\\", "/")
+
+        pack_revisions = {p: packs[p]["revision"] for p in edge["rulePacks"]}
+        hop_prov_sha = vmr.compute_hop_provenance_sha256(
+            hop_index=idx,
+            edge_id=edge_id,
+            from_coord=edge["from"],
+            to_coord=edge["to"],
+            producer_sha256=producer_sha,
+            sdk_lock_sha256=sdk_lock_sha,
+            rule_pack_revisions=pack_revisions,
+            input_inventory_sha256=prev_sha,
+            output_inventory_sha256=out_sha,
+            previous_hop_provenance_sha256=prev_prov_sha,
+        )
 
         hops.append({
             "hopIndex": idx,
@@ -73,12 +90,16 @@ def _build_valid_chain(
             "to": edge["to"],
             "routeStatus": edge["status"],
             "validationProfile": edge["validationProfile"],
-            "rulePackRevisions": {p: packs[p]["revision"] for p in edge["rulePacks"]},
+            "rulePackRevisions": pack_revisions,
+            "producerSha256": producer_sha,
+            "sdkLockPath": sdk_lock_path,
             "sdkLockSha256": sdk_lock_sha,
             "inputDir": os.path.relpath(prev_dir, receipt_base).replace("\\", "/"),
             "outputDir": os.path.relpath(proj, receipt_base).replace("\\", "/"),
             "inputInventorySha256": prev_sha,
             "outputInventorySha256": out_sha,
+            "previousHopProvenanceSha256": prev_prov_sha,
+            "hopProvenanceSha256": hop_prov_sha,
             "reportPath": os.path.relpath(report, receipt_base).replace("\\", "/"),
             "reportSha256": sha256(report),
             "ruleReportPath": os.path.relpath(rule_report, receipt_base).replace("\\", "/"),
@@ -91,6 +112,7 @@ def _build_valid_chain(
         })
         prev_dir = proj
         prev_sha = out_sha
+        prev_prov_sha = hop_prov_sha
 
     final_out = None
     final_sha = None
@@ -508,6 +530,133 @@ class MultiHopReceiptVerifierTest(unittest.TestCase):
             )
             with self.assertRaisesRegex(ValueError, "skips Minecraft versions"):
                 vmr.verify_multihop_receipt(r_skip, routes_by_id=routes, packs_by_id=packs)
+
+    def test_strict_chain_reopen_invalidates_downstream_on_intermediate_producer_sdk_or_inventory_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            edges = [
+                "forge-1.16.5-to-forge-1.18.2",
+                "forge-1.18.2-to-forge-1.19.2",
+                "forge-1.19.2-to-forge-1.20.1",
+            ]
+            receipt_path, receipt, _, inter, prod = _build_valid_chain(base, edges)
+            expected_locks = {h["edgeId"]: h["sdkLockSha256"] for h in receipt["hops"]}
+
+            # Baseline reopen passes with full provenance chain & expected SDK lock map.
+            ok = vmr.verify_multihop_receipt(
+                receipt_path,
+                expected_producer_sha256=prod,
+                expected_sdk_lock_sha256_by_edge=expected_locks,
+            )
+            self.assertTrue(ok["verified"])
+            self.assertEqual(ok["hops"], 3)
+
+            # 1a. Mutating intermediate hop 2 producerSha256 fails closed.
+            bad_prod = copy.deepcopy(receipt)
+            bad_prod["hops"][1]["producerSha256"] = "1" * 64
+            p_bad_prod = inter / "bad-hop2-prod.json"
+            p_bad_prod.write_text(json.dumps(bad_prod), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "producerSha256 mismatch"):
+                vmr.verify_multihop_receipt(p_bad_prod, expected_producer_sha256=prod)
+
+            # 1b. Stripping per-hop producerSha256 on hop 2 fails closed.
+            strip_prod = copy.deepcopy(receipt)
+            strip_prod["hops"][1]["producerSha256"] = None
+            p_strip_prod = inter / "strip-hop2-prod.json"
+            p_strip_prod.write_text(json.dumps(strip_prod), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Inconsistent per-hop producerSha256"):
+                vmr.verify_multihop_receipt(p_strip_prod, expected_producer_sha256=prod)
+
+            # 2a. Modifying hop 2 on-disk sdk-2.json invalidates reopen fail-closed.
+            sdk2 = base / "sdk-2.json"
+            orig_sdk2 = sdk2.read_text(encoding="utf-8")
+            sdk2.write_text(orig_sdk2 + "\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Tampered or changed SDK lock at hop 2"):
+                vmr.verify_multihop_receipt(receipt_path, expected_producer_sha256=prod)
+            sdk2.write_text(orig_sdk2, encoding="utf-8")
+
+            # 2b. Mutating hop 1 sdkLockSha256 (even if hop 1 provenance is recomputed and sdkLockPath removed)
+            #     still invalidates downstream hop 2's previousHopProvenanceSha256 fail-closed!
+            fake_sdk = "4" * 64
+            mut_sdk = copy.deepcopy(receipt)
+            h0 = mut_sdk["hops"][0]
+            h0["sdkLockPath"] = None
+            h0["sdkLockSha256"] = fake_sdk
+            h0["hopProvenanceSha256"] = vmr.compute_hop_provenance_sha256(
+                hop_index=1,
+                edge_id=h0["edgeId"],
+                from_coord=h0["from"],
+                to_coord=h0["to"],
+                producer_sha256=prod,
+                sdk_lock_sha256=fake_sdk,
+                rule_pack_revisions=h0["rulePackRevisions"],
+                input_inventory_sha256=h0["inputInventorySha256"],
+                output_inventory_sha256=h0["outputInventorySha256"],
+                previous_hop_provenance_sha256=receipt["sourceInventorySha256"],
+            )
+            p_mut_sdk = inter / "mut-hop1-sdk.json"
+            p_mut_sdk.write_text(json.dumps(mut_sdk), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Broken provenance chain at hop 2"):
+                vmr.verify_multihop_receipt(p_mut_sdk, expected_producer_sha256=prod)
+
+            # 2c. Reopen with mismatched expected_sdk_lock_sha256_by_edge fails closed.
+            with self.assertRaisesRegex(ValueError, "Chain reopen SDK lock mismatch at hop 2"):
+                vmr.verify_multihop_receipt(
+                    receipt_path,
+                    expected_producer_sha256=prod,
+                    expected_sdk_lock_sha256_by_edge={**expected_locks, "forge-1.18.2-to-forge-1.19.2": "5" * 64},
+                )
+
+            # 3a. Mutating hop 1 intermediate inventory on disk invalidates reopen fail-closed.
+            hop1_proj = inter / "hop-01-forge-1.16.5-to-forge-1.18.2/project"
+            hop1_java = hop1_proj / "src/main/java/example/ModMain.java"
+            orig_java = hop1_java.read_text(encoding="utf-8")
+            hop1_java.write_text(orig_java + "// mutated\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Tampered intermediate inventory at hop 1"):
+                vmr.verify_multihop_receipt(receipt_path, expected_producer_sha256=prod)
+
+            # 3b. Even if an attacker patches hop 1 outputInventorySha256 + hop 2 inputInventorySha256 + hop 1 provenance,
+            #     downstream hop 2 previousHopProvenanceSha256 STILL fails closed!
+            mut_inv_sha = vmr.compute_directory_inventory_sha256(hop1_proj, exclude_project_copy_ignored=False)
+            forged_inv = copy.deepcopy(receipt)
+            fh0 = forged_inv["hops"][0]
+            fh0["outputInventorySha256"] = mut_inv_sha
+            fh0["hopProvenanceSha256"] = vmr.compute_hop_provenance_sha256(
+                hop_index=1,
+                edge_id=fh0["edgeId"],
+                from_coord=fh0["from"],
+                to_coord=fh0["to"],
+                producer_sha256=prod,
+                sdk_lock_sha256=fh0["sdkLockSha256"],
+                rule_pack_revisions=fh0["rulePackRevisions"],
+                input_inventory_sha256=fh0["inputInventorySha256"],
+                output_inventory_sha256=mut_inv_sha,
+                previous_hop_provenance_sha256=receipt["sourceInventorySha256"],
+            )
+            forged_inv["hops"][1]["inputInventorySha256"] = mut_inv_sha
+            p_forged_inv = inter / "forged-inv-chain.json"
+            p_forged_inv.write_text(json.dumps(forged_inv), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Broken provenance chain at hop 2"):
+                vmr.verify_multihop_receipt(p_forged_inv, expected_producer_sha256=prod)
+
+            # 3c. Stripping provenance from hop 2 fails closed.
+            hop1_java.write_text(orig_java, encoding="utf-8")
+            strip_prov = copy.deepcopy(receipt)
+            strip_prov["hops"][1]["previousHopProvenanceSha256"] = None
+            strip_prov["hops"][1]["hopProvenanceSha256"] = None
+            p_strip_prov = inter / "strip-prov.json"
+            p_strip_prov.write_text(json.dumps(strip_prov), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Inconsistent provenance chain binding"):
+                vmr.verify_multihop_receipt(p_strip_prov, expected_producer_sha256=prod)
+
+            # Revert -> baseline passes again.
+            self.assertTrue(
+                vmr.verify_multihop_receipt(
+                    receipt_path,
+                    expected_producer_sha256=prod,
+                    expected_sdk_lock_sha256_by_edge=expected_locks,
+                )["verified"]
+            )
 
 
 if __name__ == "__main__":

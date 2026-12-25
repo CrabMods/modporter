@@ -32,14 +32,14 @@
       "reason": "Registers additive opt-in compose CLI command without altering existing single-step commands."
     },
     "src/main/kotlin/com/modporter/cli/VersionCommands.kt": {
-      "blob": "3cd8bb8285264ede40e6a47a070628d1ecab6e0c",
+      "blob": "80eac2aa7419b88b2f209e8f17527bbc96f47780",
       "routes": [],
-      "reason": "Implements additive opt-in multi-hop compose CLI command and --plan-json dry-run planner."
+      "reason": "Implements additive opt-in multi-hop compose CLI command, --plan-json, and --explain-plan dry-run JSON output."
     },
     "src/main/kotlin/com/modporter/routes/MultiHopComposer.kt": {
-      "blob": "3d36ae2003b01f377d5c34832db6d86e3d5ca370",
+      "blob": "c83fe8e98ec2492ee52547634590ae790b18aa68",
       "routes": [],
-      "reason": "Additive opt-in multi-hop intermediate-artifact composition executor with 26.2 ladder and same-version cross-loader adjacency (not invoked by existing single-step routes)."
+      "reason": "Additive opt-in multi-hop composition executor with 26.2 ladder, cross-loader adjacency proofs, --explain-plan / plan(), and chained per-hop provenance verification (not invoked by existing single-step routes)."
     }
   }
 }
