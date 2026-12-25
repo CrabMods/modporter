@@ -9,9 +9,10 @@ import kotlin.io.path.*
 
 /**
  * Backports pack.mcmeta formats from NeoForge 26.2 (resource 88.0, data 107.1)
- * to NeoForge 26.1.2 (resource 84.0, data 101.1), reverses moved class names / JVM
- * descriptors in Access Transformer configs (*accesstransformer.cfg), and synthesizes
- * NeoForge 26.1.2 global_loot_modifiers.json when 26.2 loot_modifiers JSONs exist without a manifest.
+ * to NeoForge 26.1.2 (resource 84.0, data 101.1) and reverses moved class names / JVM
+ * descriptors in Access Transformer configs (*accesstransformer.cfg).
+ * Note: NeoForge 26.1.2 already loads loot_modifiers JSON files natively without
+ * a legacy global_loot_modifiers.json manifest.
  */
 class Neo262To2612ResourcesPass(private val context: MigrationContext) : ProjectScopedPass {
     override val name = "NeoForge 26.2 -> 26.1.2 resources"
@@ -20,7 +21,6 @@ class Neo262To2612ResourcesPass(private val context: MigrationContext) : Project
         RULE_PACK_MCMETA,
         RULE_PACK_MCMETA_REFUSED,
         RULE_ACCESS_TRANSFORMER,
-        RULE_SYNTHESIZE_GLM_MANIFEST,
     )
 
     private val prettyJson = Json { prettyPrint = true }
@@ -46,16 +46,21 @@ class Neo262To2612ResourcesPass(private val context: MigrationContext) : Project
         val edits = linkedMapOf<Path, String>()
 
         val modRoot = GradleModLayout.modModule(project)
-        val roots = listOf(
-            modRoot.resolve("src/main/resources"),
-            modRoot.resolve("src/generated/resources"),
-            project.resolve("src/main/resources"),
-            project.resolve("src/generated/resources"),
-        ).distinct().filter { it.isDirectory() }
+        val roots = buildList {
+            add(modRoot.resolve("src/main/resources"))
+            add(modRoot.resolve("src/generated/resources"))
+            if (!modRoot.resolve("src/main/resources").isDirectory() && modRoot.resolve("resources").isDirectory()) {
+                add(modRoot.resolve("resources"))
+            }
+            add(project.resolve("src/main/resources"))
+            add(project.resolve("src/generated/resources"))
+            if (!project.resolve("src/main/resources").isDirectory() && project.resolve("resources").isDirectory()) {
+                add(project.resolve("resources"))
+            }
+        }.distinct().filter { it.isDirectory() }
 
         for (resRoot in roots) {
             migrateAccessTransformers(resRoot, edits, changes)
-            synthesizeGlmManifestIfNeeded(resRoot, roots, edits, changes)
             val packMcmeta = resRoot.resolve("pack.mcmeta")
             if (!packMcmeta.isRegularFile()) continue
             val before = packMcmeta.readText()
@@ -91,51 +96,6 @@ class Neo262To2612ResourcesPass(private val context: MigrationContext) : Project
             }
         }
         return PassResult(name, changes, refusals = refusals, registeredRuleIds = registeredRuleIds)
-    }
-
-    private fun synthesizeGlmManifestIfNeeded(
-        resRoot: Path,
-        allRoots: List<Path>,
-        edits: MutableMap<Path, String>,
-        changes: MutableList<Change>,
-    ) {
-        val dataDir = resRoot.resolve("data")
-        if (!dataDir.isDirectory()) return
-        val manifestPath = resRoot.resolve("data/neoforge/loot_modifiers/global_loot_modifiers.json")
-        if (allRoots.any { it.resolve("data/neoforge/loot_modifiers/global_loot_modifiers.json").isRegularFile() }) return
-        if (manifestPath in edits) return
-
-        val entries = mutableListOf<String>()
-        val namespaces = Files.list(dataDir).use { s -> s.filter { it.isDirectory() }.sorted().toList() }
-        for (nsDir in namespaces) {
-            val ns = nsDir.name
-            val lmDir = nsDir.resolve("loot_modifiers")
-            if (!lmDir.isDirectory()) continue
-            val files = Files.walk(lmDir).use { s ->
-                s.filter { it.isRegularFile() && it.extension == "json" }.sorted().toList()
-            }
-            for (jf in files) {
-                val rel = lmDir.relativize(jf).toString().replace('\\', '/').removeSuffix(".json")
-                if (ns == "neoforge" && rel == "global_loot_modifiers") continue
-                entries += "$ns:$rel"
-            }
-        }
-        if (entries.isEmpty()) return
-        val doc = buildJsonObject {
-            put("replace", JsonPrimitive(false))
-            put("entries", buildJsonArray { entries.sorted().forEach { add(JsonPrimitive(it)) } })
-        }
-        val content = prettyJson.encodeToString(JsonObject.serializer(), doc) + "\n"
-        edits[manifestPath] = content
-        changes += Change(
-            manifestPath,
-            1,
-            "Synthesize NeoForge 26.1.2 global_loot_modifiers.json manifest for ${entries.size} loot modifier(s)",
-            "",
-            content,
-            Confidence.HIGH,
-            RULE_SYNTHESIZE_GLM_MANIFEST,
-        )
     }
 
     private fun migratePackSection(
@@ -264,7 +224,6 @@ class Neo262To2612ResourcesPass(private val context: MigrationContext) : Project
         const val RULE_PACK_MCMETA = "neoforge-26.2-to-neoforge-26.1.2.resources.pack-mcmeta"
         const val RULE_PACK_MCMETA_REFUSED = "neoforge-26.2-to-neoforge-26.1.2.refuse.pack-mcmeta-unsupported"
         const val RULE_ACCESS_TRANSFORMER = "neoforge-26.2-to-neoforge-26.1.2.resources.access-transformer-type-rename"
-        const val RULE_SYNTHESIZE_GLM_MANIFEST = "neoforge-26.2-to-neoforge-26.1.2.resources.synthesize-glm-manifest"
 
         private val AT_LINE = Regex("""^(\s*)([a-zA-Z0-9+-]+)(\s+)([A-Za-z0-9_.$]+)(.*)$""")
         private val JVM_CLASS_DESC = Regex("""L([A-Za-z0-9_$/]+);""")

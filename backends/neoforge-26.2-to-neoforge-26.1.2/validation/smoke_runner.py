@@ -192,8 +192,8 @@ def main(argv: list[str] | None = None) -> int:
     work.mkdir(parents=True, exist_ok=True)
     repo_root = Path(__file__).resolve().parents[3]
 
-    cli_java = _resolve_java_home("MODPORTER_JAVA_21_HOME", "JAVA_HOME")
-    jdk25 = _resolve_java_home("MODPORTER_JAVA_25_HOME")
+    cli_java = _resolve_java_home("MODPORTER_JAVA_21_HOME", "MODPORTER_GATE_JAVA_21_HOME", "JAVA_HOME")
+    jdk25 = _resolve_java_home("MODPORTER_JAVA_25_HOME", "MODPORTER_GATE_JAVA_25_HOME")
 
     input_dir = args.source.resolve(strict=True) if args.source else work / "input-smoke"
     ported_dir = work / "ported"

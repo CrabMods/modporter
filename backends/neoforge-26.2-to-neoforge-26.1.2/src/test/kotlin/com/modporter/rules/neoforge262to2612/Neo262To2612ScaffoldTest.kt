@@ -150,7 +150,7 @@ class Neo262To2612ScaffoldTest {
     }
 
     @Test
-    fun resourcesPassBackportsPackFormatsAccessTransformersAndSynthesizesGlmManifest(@TempDir dir: Path) {
+    fun resourcesPassBackportsPackFormatsAccessTransformersAndPreservesNativeGlmFiles(@TempDir dir: Path) {
         val resDir = dir.resolve("src/main/resources").createDirectories()
         val pack = resDir.resolve("pack.mcmeta")
         pack.writeText(
@@ -175,7 +175,6 @@ class Neo262To2612ScaffoldTest {
         )
         val lmDir = resDir.resolve("data/exmod/loot_modifiers").createDirectories()
         lmDir.resolve("bonus.json").writeText("{\"type\":\"neoforge:add_table\"}\n")
-        lmDir.resolve("extra.json").writeText("{\"type\":\"neoforge:add_table\"}\n")
 
         val res = Neo262To2612ResourcesPass(context()).apply(dir)
         assertEquals(0, res.errorCount, "Unexpected refusals: ${res.refusals}")
@@ -195,17 +194,10 @@ class Neo262To2612ScaffoldTest {
         assertTrue(atOut.contains("public net.minecraft.world.entity.monster.Slime setSize(IZ)V # keep comment"), atOut)
         assertTrue(atOut.contains("public net.minecraft.world.level.Level myUnrelatedField"), atOut)
 
+        // NeoForge 26.1.2 already loads data/<ns>/loot_modifiers/*.json directly; do not synthesize broken legacy manifest
         val manifest = resDir.resolve("data/neoforge/loot_modifiers/global_loot_modifiers.json")
-        assertTrue(manifest.isRegularFile(), "Expected synthesized GLM manifest")
-        val manifestText = manifest.readText()
-        assertTrue(manifestText.contains("\"replace\": false"), manifestText)
-        assertTrue(manifestText.contains("\"exmod:bonus\""), manifestText)
-        assertTrue(manifestText.contains("\"exmod:extra\""), manifestText)
-
-        // Idempotent: second run should not emit duplicate manifest
-        val res2 = Neo262To2612ResourcesPass(context()).apply(dir)
-        assertEquals(0, res2.errorCount)
-        assertEquals(0, res2.changeCount)
+        assertFalse(manifest.exists(), "Must not synthesize legacy global_loot_modifiers.json for 26.1.2")
+        assertTrue(lmDir.resolve("bonus.json").isRegularFile())
 
         // Malformed pack.mcmeta must be refused
         pack.writeText("{not valid json")
@@ -253,11 +245,14 @@ class Neo262To2612ScaffoldTest {
                     Minecraft.getInstance().gui.setScreen(null);
                     Minecraft.getInstance().gui.hud.setOverlayMessage(null, false);
                     Object toast = Minecraft.getInstance().gui.toastManager();
+                    Object splash = Minecraft.getInstance().gui.splashManager();
+                    Object ov = Minecraft.getInstance().gui.overlay();
+                    Object cl = Minecraft.getInstance().gui.chatListener();
                     boolean hidden = Minecraft.getInstance().gui.hud.isHidden();
                     Object wp = Minecraft.getInstance().gui.hud.getWaypointStyles();
                     Object rt = Minecraft.getInstance().gameRenderer.mainRenderTarget();
                     Object cam = Minecraft.getInstance().gameRenderer.mainCamera();
-                    return new Object[] { cube, pred, mode, idx, heart, a, b, c, d, e, f, g, h, i, j, k, l, m, s, toast, hidden, wp, rt, cam };
+                    return new Object[] { cube, pred, mode, idx, heart, a, b, c, d, e, f, g, h, i, j, k, l, m, s, toast, splash, ov, cl, hidden, wp, rt, cam };
                 }
             }
             """.trimIndent() + "\n"
@@ -301,6 +296,9 @@ class Neo262To2612ScaffoldTest {
         assertTrue(out.contains("Minecraft.getInstance().setScreen(null)"), out)
         assertTrue(out.contains("Minecraft.getInstance().gui.setOverlayMessage(null, false)"), out)
         assertTrue(out.contains("Minecraft.getInstance().getToastManager()"), out)
+        assertTrue(out.contains("Minecraft.getInstance().getSplashManager()"), out)
+        assertTrue(out.contains("Minecraft.getInstance().getOverlay()"), out)
+        assertTrue(out.contains("Minecraft.getInstance().getChatListener()"), out)
         assertTrue(out.contains("Minecraft.getInstance().options.hideGui"), out)
         assertTrue(out.contains("Minecraft.getInstance().getWaypointStyles()"), out)
         assertTrue(out.contains("Minecraft.getInstance().getMainRenderTarget()"), out)
@@ -729,5 +727,67 @@ class Neo262To2612ScaffoldTest {
         assertEquals(espNoCodecSrc, espNoCodec.readText())
         assertEquals(rawBitSrc, rawBit.readText())
         assertEquals(safeShadowSrc, safeShadow.readText())
+    }
+
+    @Test
+    fun apiPassBackportsConstantDyeColorPickGuiHeightFieldsAndCustomJavaRootWithNegativeControls(@TempDir dir: Path) {
+        val pkg = dir.resolve("java/example").createDirectories()
+        val okFile = pkg.resolve("CustomRootHud.java")
+        okFile.writeText(
+            """
+            package example;
+            import net.minecraft.client.Minecraft;
+            import net.minecraft.world.item.DyeColor;
+            import net.minecraft.world.item.Items;
+            import net.minecraft.world.level.block.Blocks;
+            public class CustomRootHud {
+                public Object[] probe() {
+                    int l = Minecraft.getInstance().gui.hud.leftHeight;
+                    Minecraft.getInstance().gui.hud.rightHeight += 10;
+                    Object s = Minecraft.getInstance().gui.screen();
+                    return new Object[] {
+                        l, s,
+                        Items.STAINED_GLASS_PANE.pick(DyeColor.RED),
+                        Blocks.WOOL.pick(net.minecraft.world.item.DyeColor.LIGHT_BLUE)
+                    };
+                }
+            }
+            """.trimIndent() + "\n"
+        )
+        val res = Neo262To2612ApiPass(context()).apply(dir)
+        assertEquals(0, res.errorCount, "Unexpected refusals: ${res.refusals}")
+        val out = okFile.readText()
+        assertTrue(out.contains("Minecraft.getInstance().gui.leftHeight;"), out)
+        assertTrue(out.contains("Minecraft.getInstance().gui.rightHeight += 10;"), out)
+        assertTrue(out.contains("Minecraft.getInstance().screen;"), out)
+        assertTrue(out.contains("Items.RED_STAINED_GLASS_PANE"), out)
+        assertTrue(out.contains("Blocks.LIGHT_BLUE_WOOL"), out)
+
+        // Negative control: dynamic DyeColor argument to pick(...) MUST still be refused!
+        val dynFile = pkg.resolve("DynamicPick.java")
+        val dynSrc = """
+            package example;
+            import net.minecraft.world.item.DyeColor;
+            import net.minecraft.world.item.Items;
+            public class DynamicPick {
+                public Object pick(DyeColor color) { return Items.STAINED_GLASS.pick(color); }
+            }
+        """.trimIndent() + "\n"
+        dynFile.writeText(dynSrc)
+        val dynRes = Neo262To2612ApiPass(context()).apply(dir)
+        assertTrue(dynRes.refusals.any { it.ruleId == Neo262To2612ApiPass.RULE_REFUSE_COLLECTION_API && it.file == dynFile })
+        assertEquals(dynSrc, dynFile.readText())
+
+        // StructureProcessor interface implementation in 26.2 MUST be refused (26.1.2 uses abstract class + different processBlock)
+        val spFile = pkg.resolve("MyProcessor.java")
+        val spSrc = """
+            package example;
+            import net.minecraft.world.level.levelgen.structure.templatesystem.StructureProcessor;
+            public class MyProcessor implements StructureProcessor {}
+        """.trimIndent() + "\n"
+        spFile.writeText(spSrc)
+        val spRes = Neo262To2612ApiPass(context()).apply(dir)
+        assertTrue(spRes.refusals.any { it.ruleId == Neo262To2612ApiPass.RULE_REFUSE_STRUCTURE_PROCESSOR_INTERFACE && it.file == spFile })
+        assertEquals(spSrc, spFile.readText())
     }
 }
