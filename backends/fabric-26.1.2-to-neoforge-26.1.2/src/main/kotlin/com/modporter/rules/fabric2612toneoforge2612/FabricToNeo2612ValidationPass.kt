@@ -41,6 +41,7 @@ internal class FabricToNeo2612ValidationPass(
     private fun execute(projectDir: Path): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
         val info = FabricToNeo2612ProjectLayout.inspect(root)
+        val state = sdk.state(root)
         val exec = RuleExecution()
         val parser = JavaParser(
             ParserConfiguration()
@@ -50,6 +51,7 @@ internal class FabricToNeo2612ValidationPass(
 
         val parsed = linkedMapOf<Path, CompilationUnit>()
         for (file in info.allJavaFiles) {
+            if (file.toAbsolutePath().normalize() in state.removedDatagenFiles) continue
             val res = parser.parse(file)
             if (!res.isSuccessful || res.result.isEmpty) {
                 exec.match(FabricToNeo2612RuleIds.VALIDATE_NO_FABRIC_APIS, file, 1).refuse(

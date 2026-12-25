@@ -33,11 +33,21 @@ internal class FabricToNeo2612SdkContext(val sdkPair: SdkPair? = null) {
         var modId: String = ""
         var basePackage: String = ""
         var needsRuntimeBridge: Boolean = false
+        var needsCreativeTabBridge: Boolean = false
+        var needsLootSourceBridge: Boolean = false
+        var needsEntityAttributesBridge: Boolean = false
+        var needsSpawnPlacementsBridge: Boolean = false
+        var needsBiomeModifierBridge: Boolean = false
         var needsRegistryBridge: Boolean = false
         var needsNetworkBridge: Boolean = false
         var needsClientRuntimeBridge: Boolean = false
+        var needsClientKeyMappingBridge: Boolean = false
+        var needsClientReloadBridge: Boolean = false
+        var needsClientEntityRendererBridge: Boolean = false
+        var needsClientModelLayerBridge: Boolean = false
         var needsClientBootstrap: Boolean = false
         var convertedAccessTransformerRelPath: String? = null
+        val removedDatagenFiles: MutableSet<Path> = linkedSetOf()
         val clientEventBridges: MutableSet<String> = linkedSetOf()
     }
 

@@ -30,6 +30,7 @@ import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.expr.ThisExpr
+import com.github.javaparser.ast.expr.TypeExpr
 import com.github.javaparser.ast.expr.UnaryExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.BlockStmt
@@ -298,6 +299,7 @@ internal class FabricToNeo2612AstResolver(
 
     fun resolveStaticTypeExpr(expr: Expression): String? {
         return when (expr) {
+            is TypeExpr -> resolveTypeFqn(expr.type)
             is NameExpr -> {
                 if (findDeclaredVariableType(expr, expr.nameAsString) != null) return null
                 resolveUnqualifiedType(expr.nameAsString, expr)

@@ -139,9 +139,9 @@ tasks.withType(JavaCompile).configureEach {
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.fabricmc.fabric.api.creativetab.v1.CreativeModeTabEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
-import net.fabricmc.fabric.api.itemgroup.v1.ItemGroupEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.commands.Commands;
 import net.minecraft.core.Registry;
@@ -168,7 +168,7 @@ public class SmokeFabric2612Mod implements ModInitializer {
         if (FabricLoader.getInstance().getConfigDir() == null) {
             throw new IllegalStateException("missing config dir");
         }
-        ItemGroupEvents.modifyEntriesEvent(CreativeModeTabs.INGREDIENTS).register(entries -> {
+        CreativeModeTabEvents.modifyOutputEvent(CreativeModeTabs.INGREDIENTS).register(entries -> {
             entries.accept(SMOKE_ITEM);
         });
         ServerLifecycleEvents.SERVER_STARTED.register(server -> {

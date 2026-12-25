@@ -49,8 +49,12 @@ internal object FabricToNeo2612RuleIds {
     const val API_INTERACT_EVENTS = "fabric2612-neo2612.api.interaction-events"
     const val API_NETWORKING = "fabric2612-neo2612.api.networking"
     const val API_REGISTRY = "fabric2612-neo2612.api.registry-register"
+    const val API_LOOT_TABLES = "fabric2612-neo2612.api.loot-tables"
+    const val API_ENTITIES = "fabric2612-neo2612.api.entities"
+    const val API_BIOME_MODIFICATIONS = "fabric2612-neo2612.api.biome-modifications"
 
     // Build & metadata
+    const val BUILD_DATAGEN_CLEANUP = "fabric2612-neo2612.build.datagen-cleanup"
     const val BUILD_GRADLE_WRAPPER = "fabric2612-neo2612.build.gradle-wrapper"
     const val BUILD_SETTINGS_GRADLE = "fabric2612-neo2612.build.settings-gradle"
     const val BUILD_GRADLE_SCRIPT = "fabric2612-neo2612.build.moddev-gradle"

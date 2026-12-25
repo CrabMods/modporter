@@ -140,15 +140,42 @@ internal class FabricToNeo2612EntrypointAndBridgePass(
             emitFile(
                 FabricToNeo2612RuleIds.ENTRYPOINT_RUNTIME_BRIDGE,
                 "$bridgeDirRel/ModporterNeoForgeRuntime.java",
-                "Generate BuildCreativeModeTabContentsEvent runtime bridge",
-                renderRuntimeBridge(bridgePkg),
+                "Generate NeoForge mod-bus/data runtime bridge for migrated Fabric APIs",
+                renderRuntimeBridge(
+                    pkg = bridgePkg,
+                    modId = modId,
+                    withCreativeTab = state.needsCreativeTabBridge || (!state.needsLootSourceBridge && !state.needsEntityAttributesBridge && !state.needsSpawnPlacementsBridge && !state.needsBiomeModifierBridge),
+                    withLootSource = state.needsLootSourceBridge,
+                    withEntityAttributes = state.needsEntityAttributesBridge,
+                    withSpawnPlacements = state.needsSpawnPlacementsBridge,
+                    withBiomeModifiers = state.needsBiomeModifierBridge,
+                ),
             )
+        }
+        if (state.needsBiomeModifierBridge) {
+            val bmRel = "data/$modId/neoforge/biome_modifier/modporter_runtime.json"
+            val bmTarget = info.primaryResourceRoot.resolve(bmRel)
+            val bmContent = "{\n  \"type\": \"$modId:modporter_runtime\"\n}\n"
+            val m = exec.match(FabricToNeo2612RuleIds.ENTRYPOINT_RUNTIME_BRIDGE, bmTarget, 1)
+            if (Files.exists(bmTarget) && (!bmTarget.isRegularFile() || bmTarget.readText() != bmContent)) {
+                m.refuse(
+                    RefusalCategory.AMBIGUOUS_TARGET,
+                    "Generated NeoForge biome modifier '$bmRel' collides with existing project resource.",
+                )
+            } else {
+                m.accept()
+                changes.add(Change(bmTarget, 1, "Generate NeoForge runtime biome modifier registration JSON", "(generated)", bmRel, Confidence.HIGH, FabricToNeo2612RuleIds.ENTRYPOINT_RUNTIME_BRIDGE))
+                if (write) {
+                    Files.createDirectories(bmTarget.parent)
+                    bmTarget.writeText(bmContent)
+                }
+            }
         }
         if (state.needsClientRuntimeBridge) {
             emitFile(
                 FabricToNeo2612RuleIds.ENTRYPOINT_RUNTIME_BRIDGE,
                 "$bridgeDirRel/ModporterNeoForgeClientRuntime.java",
-                "Generate client-side RegisterKeyMappingsEvent / AddClientReloadListenersEvent bridge",
+                "Generate client-side mod-bus runtime bridge (key mappings, reloaders, entity renderers, model layers)",
                 renderClientRuntimeBridge(bridgePkg),
             )
         }
@@ -159,7 +186,13 @@ internal class FabricToNeo2612EntrypointAndBridgePass(
                 FabricToNeo2612RuleIds.ENTRYPOINT_CLIENT_BOOTSTRAP,
                 "$bridgeDirRel/ModporterNeoForgeClientBootstrap.java",
                 "Generate Dist.CLIENT bootstrap holder for Fabric client entrypoints & client bridges",
-                renderClientBootstrap(bridgePkg, clientEps, state.needsClientRuntimeBridge),
+                renderClientBootstrap(
+                    pkg = bridgePkg,
+                    clientEps = clientEps,
+                    needsClientRuntime = state.needsClientRuntimeBridge,
+                    needsClientEntityRenderers = state.needsClientEntityRendererBridge,
+                    needsClientModelLayers = state.needsClientModelLayerBridge,
+                ),
             )
         }
 
@@ -176,7 +209,10 @@ internal class FabricToNeo2612EntrypointAndBridgePass(
                 hasClientBootstrap = needClientHolder,
                 needsRegistry = state.needsRegistryBridge,
                 needsNetwork = state.needsNetworkBridge,
-                needsRuntime = state.needsRuntimeBridge,
+                needsCreativeTab = state.needsRuntimeBridge && (state.needsCreativeTabBridge || (!state.needsLootSourceBridge && !state.needsEntityAttributesBridge && !state.needsSpawnPlacementsBridge && !state.needsBiomeModifierBridge)),
+                needsEntityAttributes = state.needsEntityAttributesBridge,
+                needsSpawnPlacements = state.needsSpawnPlacementsBridge,
+                needsBiomeModifiers = state.needsBiomeModifierBridge,
             ),
         )
 
@@ -201,7 +237,10 @@ internal class FabricToNeo2612EntrypointAndBridgePass(
         hasClientBootstrap: Boolean,
         needsRegistry: Boolean,
         needsNetwork: Boolean,
-        needsRuntime: Boolean,
+        needsCreativeTab: Boolean,
+        needsEntityAttributes: Boolean,
+        needsSpawnPlacements: Boolean,
+        needsBiomeModifiers: Boolean,
     ): String {
         val sb = StringBuilder()
         sb.appendLine("package $pkg;")
@@ -222,8 +261,17 @@ internal class FabricToNeo2612EntrypointAndBridgePass(
         if (needsNetwork) {
             sb.appendLine("        modEventBus.addListener(ModporterNeoForgeNetwork::onRegisterPayloads);")
         }
-        if (needsRuntime) {
+        if (needsCreativeTab) {
             sb.appendLine("        modEventBus.addListener(ModporterNeoForgeRuntime::onBuildCreativeTabContents);")
+        }
+        if (needsEntityAttributes) {
+            sb.appendLine("        modEventBus.addListener(ModporterNeoForgeRuntime::onEntityAttributeCreation);")
+        }
+        if (needsSpawnPlacements) {
+            sb.appendLine("        modEventBus.addListener(ModporterNeoForgeRuntime::onRegisterSpawnPlacements);")
+        }
+        if (needsBiomeModifiers) {
+            sb.appendLine("        modEventBus.addListener(ModporterNeoForgeRuntime::onRegisterBiomeModifierSerializer);")
         }
         if (hasClientBootstrap) {
             sb.appendLine("        if (FMLEnvironment.getDist().isClient()) {")
@@ -254,6 +302,8 @@ internal class FabricToNeo2612EntrypointAndBridgePass(
         pkg: String,
         clientEps: List<FabricToNeo2612ProjectLayout.EntrypointSpec>,
         needsClientRuntime: Boolean,
+        needsClientEntityRenderers: Boolean,
+        needsClientModelLayers: Boolean,
     ): String {
         val sb = StringBuilder()
         sb.appendLine("package $pkg;")
@@ -267,6 +317,12 @@ internal class FabricToNeo2612EntrypointAndBridgePass(
         if (needsClientRuntime) {
             sb.appendLine("        modEventBus.addListener(ModporterNeoForgeClientRuntime::onRegisterKeyMappings);")
             sb.appendLine("        modEventBus.addListener(ModporterNeoForgeClientRuntime::onAddClientReloadListeners);")
+        }
+        if (needsClientEntityRenderers) {
+            sb.appendLine("        modEventBus.addListener(ModporterNeoForgeClientRuntime::onRegisterEntityRenderers);")
+        }
+        if (needsClientModelLayers) {
+            sb.appendLine("        modEventBus.addListener(ModporterNeoForgeClientRuntime::onRegisterLayerDefinitions);")
         }
         sb.appendLine("    }")
         sb.appendLine()
@@ -287,25 +343,33 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 import net.minecraft.core.Registry;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.neoforged.neoforge.registries.RegisterEvent;
 
 public final class ModporterNeoForgeRegistry {
-    private record Entry(Identifier id, Object value) {}
+    public interface Registrar<V> {
+        void register(Identifier id, V value);
 
-    private static final Map<ResourceKey<? extends Registry<?>>, List<Entry>> PENDING = new LinkedHashMap<>();
+        default void register(String id, V value) {
+            register(Identifier.parse(id), value);
+        }
+
+        default void register(ResourceKey<?> key, V value) {
+            register(key.identifier(), value);
+        }
+    }
+
+    private static final Map<ResourceKey<? extends Registry<?>>, List<Consumer<Registrar<Object>>>> PENDING = new LinkedHashMap<>();
     private static final Set<ResourceKey<? extends Registry<?>>> FIRED = new HashSet<>();
 
     private ModporterNeoForgeRegistry() {}
 
     public static synchronized <V, T extends V> T register(Registry<V> registry, Identifier id, T value) {
-        ResourceKey<? extends Registry<?>> key = registry.key();
-        if (FIRED.contains(key)) {
-            throw new IllegalStateException("Cannot register " + id + " into " + key + " after RegisterEvent already ran");
-        }
-        PENDING.computeIfAbsent(key, k -> new ArrayList<>()).add(new Entry(id, value));
+        registerDeferred(registry, id, () -> value, null);
         return value;
     }
 
@@ -317,17 +381,60 @@ public final class ModporterNeoForgeRegistry {
         return register(registry, key.identifier(), value);
     }
 
+    @SuppressWarnings("unchecked")
+    public static synchronized <V> void registerAction(Registry<V> registry, Consumer<Registrar<V>> action) {
+        ResourceKey<? extends Registry<?>> key = registry.key();
+        if (FIRED.contains(key)) {
+            throw new IllegalStateException("Cannot queue registration into " + key + " after RegisterEvent already ran");
+        }
+        PENDING.computeIfAbsent(key, k -> new ArrayList<>()).add(raw -> action.accept((Registrar<V>) raw));
+    }
+
+    public static synchronized <V, T extends V> void registerDeferred(
+        Registry<V> registry,
+        Identifier id,
+        Supplier<T> factory,
+        Consumer<T> assigner
+    ) {
+        registerAction(registry, helper -> {
+            T value = factory.get();
+            helper.register(id, value);
+            if (assigner != null) {
+                assigner.accept(value);
+            }
+        });
+    }
+
+    public static synchronized <V, T extends V> void registerDeferred(
+        Registry<V> registry,
+        String id,
+        Supplier<T> factory,
+        Consumer<T> assigner
+    ) {
+        registerDeferred(registry, Identifier.parse(id), factory, assigner);
+    }
+
+    public static synchronized <V, T extends V> void registerDeferred(
+        Registry<V> registry,
+        ResourceKey<V> key,
+        Supplier<T> factory,
+        Consumer<T> assigner
+    ) {
+        registerDeferred(registry, key.identifier(), factory, assigner);
+    }
+
     @SuppressWarnings({"unchecked", "rawtypes"})
     public static synchronized void onRegister(RegisterEvent event) {
         ResourceKey<? extends Registry<?>> key = event.getRegistryKey();
         FIRED.add(key);
-        List<Entry> entries = PENDING.remove(key);
-        if (entries == null || entries.isEmpty()) {
+        List<Consumer<Registrar<Object>>> actions = PENDING.remove(key);
+        if (actions == null || actions.isEmpty()) {
             return;
         }
         event.register((ResourceKey) key, helper -> {
-            for (Entry entry : entries) {
-                helper.register(entry.id(), entry.value());
+            Registrar<Object> registrar = helper::register;
+            for (Consumer<Registrar<Object>> action : actions) {
+                action.accept(registrar);
             }
         });
     }
@@ -401,40 +508,152 @@ public final class ModporterNeoForgeNetwork {
 }
 """
 
-    private fun renderRuntimeBridge(pkg: String): String = """package $pkg;
-
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.function.Consumer;
-import net.minecraft.resources.ResourceKey;
-import net.minecraft.world.item.CreativeModeTab;
-import net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent;
-
-public final class ModporterNeoForgeRuntime {
-    private static final Map<ResourceKey<CreativeModeTab>, List<Consumer<BuildCreativeModeTabContentsEvent>>> TAB_MODIFIERS = new LinkedHashMap<>();
-
-    private ModporterNeoForgeRuntime() {}
-
-    public static synchronized void modifyCreativeTab(
-        ResourceKey<CreativeModeTab> tabKey,
-        Consumer<BuildCreativeModeTabContentsEvent> modifier
-    ) {
-        TAB_MODIFIERS.computeIfAbsent(tabKey, k -> new ArrayList<>()).add(modifier);
-    }
-
-    public static synchronized void onBuildCreativeTabContents(BuildCreativeModeTabContentsEvent event) {
-        List<Consumer<BuildCreativeModeTabContentsEvent>> modifiers = TAB_MODIFIERS.get(event.getTabKey());
-        if (modifiers == null) {
-            return;
+    private fun renderRuntimeBridge(
+        pkg: String,
+        modId: String,
+        withCreativeTab: Boolean,
+        withLootSource: Boolean,
+        withEntityAttributes: Boolean,
+        withSpawnPlacements: Boolean,
+        withBiomeModifiers: Boolean,
+    ): String {
+        val sb = StringBuilder()
+        sb.appendLine("package $pkg;")
+        sb.appendLine()
+        sb.appendLine("import java.util.ArrayList;")
+        sb.appendLine("import java.util.LinkedHashMap;")
+        sb.appendLine("import java.util.List;")
+        sb.appendLine("import java.util.Map;")
+        sb.appendLine("import java.util.function.Consumer;")
+        if (withEntityAttributes || withSpawnPlacements || withBiomeModifiers) {
+            sb.appendLine("import java.util.function.Supplier;")
         }
-        for (Consumer<BuildCreativeModeTabContentsEvent> modifier : modifiers) {
-            modifier.accept(event);
+        if (withBiomeModifiers) {
+            sb.appendLine("import java.util.function.Predicate;")
+            sb.appendLine("import com.mojang.serialization.MapCodec;")
+            sb.appendLine("import net.minecraft.core.Holder;")
+            sb.appendLine("import net.minecraft.resources.Identifier;")
+            sb.appendLine("import net.minecraft.world.entity.EntityType;")
+            sb.appendLine("import net.minecraft.world.entity.MobCategory;")
+            sb.appendLine("import net.minecraft.world.level.biome.Biome;")
+            sb.appendLine("import net.minecraft.world.level.biome.MobSpawnSettings;")
+            sb.appendLine("import net.neoforged.neoforge.common.world.BiomeModifier;")
+            sb.appendLine("import net.neoforged.neoforge.common.world.ModifiableBiomeInfo;")
+            sb.appendLine("import net.neoforged.neoforge.registries.NeoForgeRegistries;")
+            sb.appendLine("import net.neoforged.neoforge.registries.RegisterEvent;")
         }
+        if (withCreativeTab) {
+            sb.appendLine("import net.minecraft.resources.ResourceKey;")
+            sb.appendLine("import net.minecraft.world.item.CreativeModeTab;")
+            sb.appendLine("import net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent;")
+        }
+        if (withEntityAttributes) {
+            if (!withBiomeModifiers) sb.appendLine("import net.minecraft.world.entity.EntityType;")
+            sb.appendLine("import net.minecraft.world.entity.LivingEntity;")
+            sb.appendLine("import net.minecraft.world.entity.ai.attributes.AttributeSupplier;")
+            sb.appendLine("import net.neoforged.neoforge.event.entity.EntityAttributeCreationEvent;")
+        }
+        if (withSpawnPlacements) {
+            sb.appendLine("import net.minecraft.world.entity.Entity;")
+            if (!withBiomeModifiers && !withEntityAttributes) sb.appendLine("import net.minecraft.world.entity.EntityType;")
+            sb.appendLine("import net.minecraft.world.entity.SpawnPlacementType;")
+            sb.appendLine("import net.minecraft.world.entity.SpawnPlacements;")
+            sb.appendLine("import net.minecraft.world.level.levelgen.Heightmap;")
+            sb.appendLine("import net.neoforged.neoforge.event.entity.RegisterSpawnPlacementsEvent;")
+        }
+        sb.appendLine()
+        sb.appendLine("public final class ModporterNeoForgeRuntime {")
+        if (withLootSource) {
+            sb.appendLine("    public enum LootTableSource { UNKNOWN }")
+            sb.appendLine()
+        }
+        if (withCreativeTab) {
+            sb.appendLine("    private static final Map<ResourceKey<CreativeModeTab>, List<Consumer<BuildCreativeModeTabContentsEvent>>> TAB_MODIFIERS = new LinkedHashMap<>();")
+        }
+        if (withEntityAttributes) {
+            sb.appendLine("    private record EntityAttrSpec(Supplier<? extends EntityType<? extends LivingEntity>> type, Supplier<?> attributes) {}")
+            sb.appendLine("    private static final List<EntityAttrSpec> ENTITY_ATTRIBUTES = new ArrayList<>();")
+        }
+        if (withSpawnPlacements) {
+            sb.appendLine("    private record SpawnPlacementSpec<T extends Entity>(Supplier<EntityType<T>> type, SpawnPlacementType placement, Heightmap.Types heightmap, SpawnPlacements.SpawnPredicate<T> predicate) {}")
+            sb.appendLine("    private static final List<SpawnPlacementSpec<?>> SPAWN_PLACEMENTS = new ArrayList<>();")
+        }
+        if (withBiomeModifiers) {
+            sb.appendLine("    private record BiomeSpawnSpec(Predicate<Holder<Biome>> selector, MobCategory category, Supplier<? extends EntityType<?>> entityType, int weight, int minGroupSize, int maxGroupSize) {}")
+            sb.appendLine("    private static final List<BiomeSpawnSpec> BIOME_SPAWNS = new ArrayList<>();")
+            sb.appendLine()
+            sb.appendLine("    public static final class RuntimeBiomeModifier implements BiomeModifier {")
+            sb.appendLine("        public static final RuntimeBiomeModifier INSTANCE = new RuntimeBiomeModifier();")
+            sb.appendLine("        public static final MapCodec<RuntimeBiomeModifier> CODEC = MapCodec.unit(INSTANCE);")
+            sb.appendLine("        private RuntimeBiomeModifier() {}")
+            sb.appendLine("        @Override")
+            sb.appendLine("        public void modify(Holder<Biome> biome, Phase phase, ModifiableBiomeInfo.BiomeInfo.Builder builder) {")
+            sb.appendLine("            if (phase != Phase.ADD) return;")
+            sb.appendLine("            for (BiomeSpawnSpec spec : BIOME_SPAWNS) {")
+            sb.appendLine("                if (spec.selector().test(biome)) {")
+            sb.appendLine("                    builder.getMobSpawnSettings().addSpawn(spec.category(), spec.weight(), new MobSpawnSettings.SpawnerData(spec.entityType().get(), spec.minGroupSize(), spec.maxGroupSize()));")
+            sb.appendLine("                }")
+            sb.appendLine("            }")
+            sb.appendLine("        }")
+            sb.appendLine("        @Override")
+            sb.appendLine("        public MapCodec<? extends BiomeModifier> codec() { return CODEC; }")
+            sb.appendLine("    }")
+        }
+        sb.appendLine()
+        sb.appendLine("    private ModporterNeoForgeRuntime() {}")
+        if (withCreativeTab) {
+            sb.appendLine()
+            sb.appendLine("    public static synchronized void modifyCreativeTab(ResourceKey<CreativeModeTab> tabKey, Consumer<BuildCreativeModeTabContentsEvent> modifier) {")
+            sb.appendLine("        TAB_MODIFIERS.computeIfAbsent(tabKey, k -> new ArrayList<>()).add(modifier);")
+            sb.appendLine("    }")
+            sb.appendLine()
+            sb.appendLine("    public static synchronized void onBuildCreativeTabContents(BuildCreativeModeTabContentsEvent event) {")
+            sb.appendLine("        List<Consumer<BuildCreativeModeTabContentsEvent>> modifiers = TAB_MODIFIERS.get(event.getTabKey());")
+            sb.appendLine("        if (modifiers == null) return;")
+            sb.appendLine("        for (Consumer<BuildCreativeModeTabContentsEvent> modifier : modifiers) { modifier.accept(event); }")
+            sb.appendLine("    }")
+        }
+        if (withEntityAttributes) {
+            sb.appendLine()
+            sb.appendLine("    public static synchronized void registerEntityAttributes(Supplier<? extends EntityType<? extends LivingEntity>> type, Supplier<?> attributes) {")
+            sb.appendLine("        ENTITY_ATTRIBUTES.add(new EntityAttrSpec(type, attributes));")
+            sb.appendLine("    }")
+            sb.appendLine()
+            sb.appendLine("    public static synchronized void onEntityAttributeCreation(EntityAttributeCreationEvent event) {")
+            sb.appendLine("        for (EntityAttrSpec spec : ENTITY_ATTRIBUTES) {")
+            sb.appendLine("            Object raw = spec.attributes().get();")
+            sb.appendLine("            AttributeSupplier attrs = raw instanceof AttributeSupplier.Builder b ? b.build() : (AttributeSupplier) raw;")
+            sb.appendLine("            event.put(spec.type().get(), attrs);")
+            sb.appendLine("        }")
+            sb.appendLine("    }")
+        }
+        if (withSpawnPlacements) {
+            sb.appendLine()
+            sb.appendLine("    public static synchronized <T extends Entity> void registerSpawnPlacement(Supplier<EntityType<T>> type, SpawnPlacementType placement, Heightmap.Types heightmap, SpawnPlacements.SpawnPredicate<T> predicate) {")
+            sb.appendLine("        SPAWN_PLACEMENTS.add(new SpawnPlacementSpec<>(type, placement, heightmap, predicate));")
+            sb.appendLine("    }")
+            sb.appendLine()
+            sb.appendLine("    @SuppressWarnings({\"unchecked\", \"rawtypes\"})")
+            sb.appendLine("    public static synchronized void onRegisterSpawnPlacements(RegisterSpawnPlacementsEvent event) {")
+            sb.appendLine("        for (SpawnPlacementSpec<?> spec : SPAWN_PLACEMENTS) {")
+            sb.appendLine("            event.register((EntityType) spec.type().get(), spec.placement(), spec.heightmap(), (SpawnPlacements.SpawnPredicate) spec.predicate(), RegisterSpawnPlacementsEvent.Operation.REPLACE);")
+            sb.appendLine("        }")
+            sb.appendLine("    }")
+        }
+        if (withBiomeModifiers) {
+            sb.appendLine()
+            sb.appendLine("    public static synchronized void addBiomeSpawn(Predicate<Holder<Biome>> selector, MobCategory category, Supplier<? extends EntityType<?>> entityType, int weight, int minGroupSize, int maxGroupSize) {")
+            sb.appendLine("        BIOME_SPAWNS.add(new BiomeSpawnSpec(selector, category, entityType, weight, minGroupSize, maxGroupSize));")
+            sb.appendLine("    }")
+            sb.appendLine()
+            sb.appendLine("    public static synchronized void onRegisterBiomeModifierSerializer(RegisterEvent event) {")
+            sb.appendLine("        if (!event.getRegistryKey().equals(NeoForgeRegistries.Keys.BIOME_MODIFIER_SERIALIZERS)) return;")
+            sb.appendLine("        event.register(NeoForgeRegistries.Keys.BIOME_MODIFIER_SERIALIZERS, helper -> helper.register(Identifier.fromNamespaceAndPath(\"$modId\", \"modporter_runtime\"), RuntimeBiomeModifier.CODEC));")
+            sb.appendLine("    }")
+        }
+        sb.appendLine("}")
+        return sb.toString()
     }
-}
-"""
 
     private fun renderClientRuntimeBridge(pkg: String): String = """package $pkg;
 
@@ -442,15 +661,29 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 import net.minecraft.client.KeyMapping;
+import net.minecraft.client.model.geom.ModelLayerLocation;
+import net.minecraft.client.model.geom.builders.LayerDefinition;
+import net.minecraft.client.renderer.entity.EntityRendererProvider;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.packs.resources.PreparableReloadListener;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
 import net.neoforged.neoforge.client.event.AddClientReloadListenersEvent;
+import net.neoforged.neoforge.client.event.EntityRenderersEvent;
 import net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent;
 
 public final class ModporterNeoForgeClientRuntime {
+    private record EntityRendererSpec<T extends Entity>(
+        Supplier<? extends EntityType<? extends T>> type,
+        EntityRendererProvider<T> provider
+    ) {}
+
     private static final List<KeyMapping> KEY_MAPPINGS = new ArrayList<>();
     private static final Map<Identifier, PreparableReloadListener> CLIENT_RELOADERS = new LinkedHashMap<>();
+    private static final List<EntityRendererSpec<?>> ENTITY_RENDERERS = new ArrayList<>();
+    private static final Map<ModelLayerLocation, Supplier<LayerDefinition>> MODEL_LAYERS = new LinkedHashMap<>();
 
     private ModporterNeoForgeClientRuntime() {}
 
@@ -463,6 +696,20 @@ public final class ModporterNeoForgeClientRuntime {
         CLIENT_RELOADERS.put(id, listener);
     }
 
+    public static synchronized <T extends Entity> void registerEntityRenderer(
+        Supplier<? extends EntityType<? extends T>> type,
+        EntityRendererProvider<T> provider
+    ) {
+        ENTITY_RENDERERS.add(new EntityRendererSpec<>(type, provider));
+    }
+
+    public static synchronized void registerModelLayer(
+        ModelLayerLocation location,
+        Supplier<LayerDefinition> provider
+    ) {
+        MODEL_LAYERS.put(location, provider);
+    }
+
     public static synchronized void onRegisterKeyMappings(RegisterKeyMappingsEvent event) {
         for (KeyMapping mapping : KEY_MAPPINGS) {
             event.register(mapping);
@@ -472,6 +719,19 @@ public final class ModporterNeoForgeClientRuntime {
     public static synchronized void onAddClientReloadListeners(AddClientReloadListenersEvent event) {
         for (Map.Entry<Identifier, PreparableReloadListener> entry : CLIENT_RELOADERS.entrySet()) {
             event.addListener(entry.getKey(), entry.getValue());
+        }
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static synchronized void onRegisterEntityRenderers(EntityRenderersEvent.RegisterRenderers event) {
+        for (EntityRendererSpec<?> spec : ENTITY_RENDERERS) {
+            event.registerEntityRenderer((EntityType) spec.type().get(), (EntityRendererProvider) spec.provider());
+        }
+    }
+
+    public static synchronized void onRegisterLayerDefinitions(EntityRenderersEvent.RegisterLayerDefinitions event) {
+        for (Map.Entry<ModelLayerLocation, Supplier<LayerDefinition>> entry : MODEL_LAYERS.entrySet()) {
+            event.registerLayerDefinition(entry.getKey(), entry.getValue());
         }
     }
 }

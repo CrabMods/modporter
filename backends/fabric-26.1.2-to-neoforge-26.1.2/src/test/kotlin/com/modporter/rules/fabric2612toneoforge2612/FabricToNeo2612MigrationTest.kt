@@ -172,10 +172,11 @@ class FabricToNeo2612MigrationTest {
                     import net.fabricmc.api.EnvType;
                     import net.fabricmc.api.ModInitializer;
                     import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+                    import net.fabricmc.fabric.api.creativetab.v1.CreativeModeTabEvents;
+                    import net.fabricmc.fabric.api.creativetab.v1.FabricCreativeModeTab;
+                    import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLevelEvents;
                     import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
                     import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
-                    import net.fabricmc.fabric.api.itemgroup.v1.FabricItemGroup;
-                    import net.fabricmc.fabric.api.itemgroup.v1.ItemGroupEvents;
                     import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
                     import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
                     import net.fabricmc.fabric.api.resource.v1.ResourceLoader;
@@ -190,6 +191,7 @@ class FabricToNeo2612MigrationTest {
                     public class DemoMod implements ModInitializer {
                         public static final Identifier RELOAD_ID = Identifier.fromNamespaceAndPath("demo_mod", "data");
                         public static final Item TOKEN = Registry.register(BuiltInRegistries.ITEM, RELOAD_ID, null);
+                        public static final Object SOUND = Registry.register(BuiltInRegistries.SOUND_EVENT, RELOAD_ID, null);
 
                         @Override
                         public void onInitialize() {
@@ -197,14 +199,16 @@ class FabricToNeo2612MigrationTest {
                             var cfg = FabricLoader.getInstance().getConfigDir();
                             var dev = FabricLoader.getInstance().isDevelopmentEnvironment();
                             boolean client = FabricLoader.getInstance().getEnvironmentType() == EnvType.CLIENT;
-                            var tabBuilder = FabricItemGroup.builder();
-                            ItemGroupEvents.modifyEntriesEvent(CreativeModeTabs.INGREDIENTS).register(entries -> {
+                            var tabBuilder = FabricCreativeModeTab.builder();
+                            CreativeModeTabEvents.modifyOutputEvent(CreativeModeTabs.INGREDIENTS).register(entries -> {
                                 entries.accept(TOKEN);
                             });
                             ServerLifecycleEvents.SERVER_STARTED.register(server -> {});
+                            ServerLevelEvents.LOAD.register((server, level) -> {});
                             ServerTickEvents.END_SERVER_TICK.register(this::onTick);
+                            ServerTickEvents.END_LEVEL_TICK.register(level -> {});
                             CommandRegistrationCallback.EVENT.register((dispatcher, access, env) -> {});
-                            ResourceLoader.get(PackType.SERVER_DATA).registerReloader(RELOAD_ID, null);
+                            ResourceLoader.get(PackType.SERVER_DATA).registerReloadListener(RELOAD_ID, null);
                             PayloadTypeRegistry.clientboundPlay().register(null, null);
                             PayloadTypeRegistry.serverboundPlay().register(null, null);
                             ServerPlayNetworking.registerGlobalReceiver(null, (payload, ctx) -> {
@@ -259,6 +263,18 @@ class FabricToNeo2612MigrationTest {
                     @Mixin(Entity.class)
                     public class DemoMixin {}
                 """.trimIndent(),
+                "com/synth/demo/mixin/DemoMixinPlugin.java" to """
+                    package com.synth.demo.mixin;
+
+                    import net.fabricmc.loader.api.FabricLoader;
+                    import org.spongepowered.asm.mixin.extensibility.IMixinConfigPlugin;
+
+                    public abstract class DemoMixinPlugin implements IMixinConfigPlugin {
+                        public boolean shouldApplyMixin(String t, String m) {
+                            return !FabricLoader.getInstance().isModLoaded("lithium");
+                        }
+                    }
+                """.trimIndent(),
             ),
         )
 
@@ -284,12 +300,19 @@ class FabricToNeo2612MigrationTest {
         assertTrue(modSrc.contains("FMLLoader.getCurrent().isProduction()"))
         assertTrue(modSrc.contains("FMLEnvironment.getDist().isClient()"))
         assertTrue(modSrc.contains("CreativeModeTab.builder()"))
+        assertTrue(modSrc.contains("ModporterNeoForgeRegistry.registerDeferred("))
         assertTrue(modSrc.contains("ModporterNeoForgeRegistry.register("))
         assertTrue(modSrc.contains("ModporterNeoForgeRuntime.modifyCreativeTab("))
         assertTrue(modSrc.contains("ModporterNeoForgeNetwork.registerClientboundPlay("))
         assertTrue(modSrc.contains("PacketDistributor.sendToPlayer("))
         assertTrue(modSrc.contains("this.onTick(_mpEv.getServer())"))
         assertTrue(modSrc.contains("AddServerReloadListenersEvent"))
+        assertTrue(modSrc.contains("LevelEvent.Load"))
+        assertTrue(modSrc.contains("LevelTickEvent.Post"))
+        val pluginSrc = proj.resolve("src/main/java/com/synth/demo/mixin/DemoMixinPlugin.java").readText()
+        assertTrue(pluginSrc.contains("FMLLoader.getCurrent().getLoadingModList().getModFileById(\"lithium\") != null"))
+        assertFalse(pluginSrc.contains("ModList.get()"))
+        assertFalse(pluginSrc.contains("import net.neoforged.fml.ModList;"))
 
         val clientSrc = proj.resolve("src/main/java/com/synth/demo/DemoClient.java").readText()
         assertFalse(clientSrc.contains("net.fabricmc."))
@@ -493,11 +516,16 @@ class FabricToNeo2612MigrationTest {
                     import net.fabricmc.api.ModInitializer;
                     import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
                     import net.fabricmc.fabric.api.resource.v1.ResourceLoader;
+                    import net.minecraft.core.Registry;
+                    import net.minecraft.core.registries.BuiltInRegistries;
                     import net.minecraft.resources.Identifier;
                     import net.minecraft.server.packs.PackType;
+                    import net.minecraft.world.item.Item;
                     public class DemoMod implements ModInitializer {
+                        public static final Item EAGER_ITEM = Registry.register(BuiltInRegistries.ITEM, Identifier.fromNamespaceAndPath("demo_mod", "eager"), null);
                         private Identifier nextId() { return null; }
                         @Override public void onInitialize() {
+                            System.out.println(EAGER_ITEM);
                             PackType dynamic = PackType.SERVER_DATA;
                             ResourceLoader.get(dynamic).registerReloader(null, null);
                             ResourceLoader.get(PackType.SERVER_DATA).registerReloader(nextId(), null);
@@ -514,6 +542,7 @@ class FabricToNeo2612MigrationTest {
         assertTrue(refusals.any { it.reason.startsWith("[AMBIGUOUS_TARGET]") && it.reason.contains("PackType") }, "$refusals")
         assertTrue(refusals.any { it.reason.startsWith("[EVALUATION_ORDER_UNSAFE]") && it.reason.contains("nextId()") }, "$refusals")
         assertTrue(refusals.any { it.reason.startsWith("[EVALUATION_ORDER_UNSAFE]") && it.reason.contains("nextType()") }, "$refusals")
+        assertTrue(refusals.any { it.reason.startsWith("[EVALUATION_ORDER_UNSAFE]") && it.reason.contains("EAGER_ITEM") }, "$refusals")
     }
 
     @Test
@@ -546,6 +575,183 @@ class FabricToNeo2612MigrationTest {
         assertEquals(beforeBuild, proj.resolve("build.gradle").readText())
         assertTrue(proj.resolve("src/main/resources/fabric.mod.json").exists())
         assertFalse(proj.resolve("src/main/resources/META-INF/neoforge.mods.toml").exists())
+    }
+
+    @Test
+    fun `migrates datagen cleanup, static registry helpers, loot table replace, entity rendering, attributes, spawn placements, and biome spawns`() {
+        val proj = tempDir.resolve("rich-mod")
+        writeFabric2612Project(
+            root = proj,
+            modId = "richmod",
+            entrypointsJson = """{"main": ["com.synth.rich.RichMod"], "client": ["com.synth.rich.RichClient"], "fabric-datagen": ["com.synth.rich.RichDataGen"]}""",
+            javaFiles = mapOf(
+                "com/synth/rich/RichMod.java" to """
+                    package com.synth.rich;
+                    import net.fabricmc.api.ModInitializer;
+                    import net.fabricmc.fabric.api.biome.v1.BiomeModifications;
+                    import net.fabricmc.fabric.api.biome.v1.BiomeSelectors;
+                    import net.fabricmc.fabric.api.loot.v3.LootTableEvents;
+                    import net.fabricmc.fabric.api.object.builder.v1.entity.FabricDefaultAttributeRegistry;
+                    import net.minecraft.core.Registry;
+                    import net.minecraft.core.registries.BuiltInRegistries;
+                    import net.minecraft.resources.Identifier;
+                    import net.minecraft.world.entity.EntityType;
+                    import net.minecraft.world.entity.MobCategory;
+                    import net.minecraft.world.entity.SpawnPlacementTypes;
+                    import net.minecraft.world.entity.SpawnPlacements;
+                    import net.minecraft.world.item.Item;
+                    import net.minecraft.world.level.levelgen.Heightmap;
+                    public class RichMod implements ModInitializer {
+                        public static final Item GEM = registerItem("gem", null);
+                        public static final EntityType<?> BIRD = registerEntity("bird", null);
+                        private static <T extends Item> T registerItem(String name, T item) {
+                            return Registry.register(BuiltInRegistries.ITEM, Identifier.fromNamespaceAndPath("richmod", name), item);
+                        }
+                        private static <T> EntityType<T> registerEntity(String name, EntityType<T> type) {
+                            return Registry.register(BuiltInRegistries.ENTITY_TYPE, Identifier.fromNamespaceAndPath("richmod", name), type);
+                        }
+                        @Override public void onInitialize() {
+                            LootTableEvents.REPLACE.register(RichLoot::replace);
+                            FabricDefaultAttributeRegistry.register(BIRD, null);
+                            SpawnPlacements.register(BIRD, SpawnPlacementTypes.ON_GROUND, Heightmap.Types.MOTION_BLOCKING, null);
+                            BiomeModifications.addSpawn(BiomeSelectors.foundInOverworld(), MobCategory.CREATURE, BIRD, 10, 1, 2);
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/rich/RichLoot.java" to """
+                    package com.synth.rich;
+                    import net.fabricmc.fabric.api.loot.v3.LootTableSource;
+                    import net.minecraft.core.HolderLookup;
+                    import net.minecraft.resources.ResourceKey;
+                    import net.minecraft.world.level.storage.loot.LootTable;
+                    public class RichLoot {
+                        public static LootTable replace(ResourceKey<LootTable> key, LootTable original, LootTableSource source, HolderLookup.Provider provider) {
+                            return null;
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/rich/RichClient.java" to """
+                    package com.synth.rich;
+                    import net.fabricmc.api.ClientModInitializer;
+                    import net.fabricmc.fabric.api.client.rendering.v1.EntityRendererRegistry;
+                    import net.fabricmc.fabric.api.client.rendering.v1.ModelLayerRegistry;
+                    public class RichClient implements ClientModInitializer {
+                        @Override public void onInitializeClient() {
+                            EntityRendererRegistry.register(RichMod.BIRD, null);
+                            ModelLayerRegistry.registerModelLayer(null, null);
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/rich/RichDataGen.java" to """
+                    package com.synth.rich;
+                    import net.fabricmc.fabric.api.datagen.v1.DataGeneratorEntrypoint;
+                    import net.fabricmc.fabric.api.datagen.v1.FabricDataGenerator;
+                    public class RichDataGen implements DataGeneratorEntrypoint {
+                        @Override public void onInitializeDataGenerator(FabricDataGenerator gen) {}
+                    }
+                """.trimIndent(),
+            ),
+        )
+        // Add pre-generated resources directory + fabricApi block + multi-plugin plugins {} block + machine-local org.gradle.java.home
+        Files.createDirectories(proj.resolve("src/main/generated/data/richmod/recipe"))
+        proj.resolve("src/main/generated/data/richmod/recipe/gem.json").writeText("{}\n")
+        proj.resolve("gradle.properties").writeText(
+            proj.resolve("gradle.properties").readText() + "org.gradle.java.home=C:/Users/author/.jdks/temurin-25\n"
+        )
+        proj.resolve("src/main/resources/fabric.mod.json").writeText(
+            proj.resolve("src/main/resources/fabric.mod.json").readText().replace("\"\${mod_version}\"", "\"\${version}\"")
+        )
+        proj.resolve("build.gradle").writeText(
+            """
+                plugins {
+                	id 'net.fabricmc.fabric-loom' version "${'$'}{loom_version}"
+                	id 'maven-publish'
+                }
+                fabricApi {
+                	configureDataGeneration {
+                		client = true
+                	}
+                }
+                dependencies {
+                	minecraft "com.mojang:minecraft:${'$'}{project.minecraft_version}"
+                	implementation "net.fabricmc:fabric-loader:${'$'}{project.loader_version}"
+                }
+            """.trimIndent() + "\n"
+        )
+
+        val results = runPipeline(proj, write = true)
+        val allRefusals = results.flatMap { it.refusals }
+        assertTrue(allRefusals.isEmpty(), "Expected zero refusals, got: $allRefusals")
+        assertFalse(proj.resolve("src/main/java/com/synth/rich/RichDataGen.java").exists())
+
+        val modSrc = proj.resolve("src/main/java/com/synth/rich/RichMod.java").readText()
+        assertFalse(modSrc.contains("net.fabricmc."))
+        assertTrue(modSrc.contains("ModporterNeoForgeRegistry.registerAction("))
+        assertTrue(modSrc.contains("Consumer<? super T>"))
+        assertTrue(modSrc.contains("LootTableLoadEvent"))
+        assertTrue(modSrc.contains("ModporterNeoForgeRuntime.registerEntityAttributes("))
+        assertTrue(modSrc.contains("ModporterNeoForgeRuntime.registerSpawnPlacement("))
+        assertTrue(modSrc.contains("ModporterNeoForgeRuntime.addBiomeSpawn("))
+
+        val lootSrc = proj.resolve("src/main/java/com/synth/rich/RichLoot.java").readText()
+        assertFalse(lootSrc.contains("net.fabricmc."))
+        assertTrue(lootSrc.contains("ModporterNeoForgeRuntime.LootTableSource"))
+
+        val clientSrc = proj.resolve("src/main/java/com/synth/rich/RichClient.java").readText()
+        assertFalse(clientSrc.contains("net.fabricmc."))
+        assertTrue(clientSrc.contains("ModporterNeoForgeClientRuntime.registerEntityRenderer("))
+        assertTrue(clientSrc.contains("ModporterNeoForgeClientRuntime.registerModelLayer("))
+
+        assertTrue(proj.resolve("src/main/resources/data/richmod/neoforge/biome_modifier/modporter_runtime.json").exists())
+        val buildSrc = proj.resolve("build.gradle").readText()
+        assertFalse(buildSrc.contains("fabricApi"))
+        assertTrue(buildSrc.contains("id 'net.neoforged.moddev' version '2.0.148'\n\tid 'maven-publish'"))
+        assertTrue(buildSrc.contains("src/main/generated"))
+        val propsSrc = proj.resolve("gradle.properties").readText()
+        assertFalse(propsSrc.contains("org.gradle.java.home"))
+        val richToml = proj.resolve("src/main/resources/META-INF/neoforge.mods.toml").readText()
+        assertTrue(richToml.contains("""version = "1.2.3""""))
+    }
+
+    @Test
+    fun `refuses runtime-referenced datagen, LootTableSource read, and unsupported BiomeSelector`() {
+        val proj = tempDir.resolve("refuse-rich")
+        writeFabric2612Project(
+            root = proj,
+            modId = "refuserich",
+            entrypointsJson = """{"main": ["com.synth.bad.BadMod"], "fabric-datagen": ["com.synth.bad.SharedDataGen"]}""",
+            javaFiles = mapOf(
+                "com/synth/bad/BadMod.java" to """
+                    package com.synth.bad;
+                    import net.fabricmc.api.ModInitializer;
+                    import net.fabricmc.fabric.api.biome.v1.BiomeModifications;
+                    import net.fabricmc.fabric.api.biome.v1.BiomeSelectors;
+                    import net.fabricmc.fabric.api.loot.v3.LootTableEvents;
+                    import net.minecraft.world.entity.MobCategory;
+                    public class BadMod implements ModInitializer {
+                        @Override public void onInitialize() {
+                            String tag = SharedDataGen.SHARED_TAG;
+                            LootTableEvents.REPLACE.register((key, orig, source, reg) -> source.isBuiltin() ? orig : null);
+                            BiomeModifications.addSpawn(BiomeSelectors.spawnsOneOf(null), MobCategory.CREATURE, null, 1, 1, 1);
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/bad/SharedDataGen.java" to """
+                    package com.synth.bad;
+                    import net.fabricmc.fabric.api.datagen.v1.DataGeneratorEntrypoint;
+                    import net.fabricmc.fabric.api.datagen.v1.FabricDataGenerator;
+                    public class SharedDataGen implements DataGeneratorEntrypoint {
+                        public static final String SHARED_TAG = "used_at_runtime";
+                        @Override public void onInitializeDataGenerator(FabricDataGenerator gen) {}
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val refusals = runPipeline(proj, write = true).flatMap { it.refusals }
+        assertTrue(proj.resolve("src/main/java/com/synth/bad/SharedDataGen.java").exists(), "Runtime-referenced datagen must NOT be deleted")
+        assertTrue(refusals.any { it.reason.startsWith("[NON_LOSSLESS_FEATURE]") && it.reason.contains("LootTableSource") }, "$refusals")
+        assertTrue(refusals.any { it.reason.startsWith("[UNSUPPORTED_LOADER_API]") && it.reason.contains("BiomeModifications.addSpawn") }, "$refusals")
+        assertTrue(refusals.any { it.reason.startsWith("[UNSUPPORTED_LOADER_API]") && it.reason.contains("DataGeneratorEntrypoint") }, "$refusals")
     }
 
     @Test

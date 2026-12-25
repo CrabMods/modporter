@@ -139,13 +139,18 @@ internal class FabricToNeo2612BuildAndMetadataPass(
                 val key = m.groupValues[2]
                 val sep = m.groupValues[3]
                 val oldVal = m.groupValues[4]
-                if (key in REMOVED_FABRIC_PROPS) {
+                if (key in REMOVED_FABRIC_PROPS || key == "org.gradle.java.home") {
+                    val desc = if (key == "org.gradle.java.home") {
+                        "Remove machine-local org.gradle.java.home (Java 25 toolchain is configured portably in build.gradle)"
+                    } else {
+                        "Remove Fabric-only property '$key'"
+                    }
                     exec.match(FabricToNeo2612RuleIds.BUILD_GRADLE_PROPERTIES, propsFile, idx + 1).accept()
                     changes.add(
                         Change(
                             propsFile,
                             idx + 1,
-                            "Remove Fabric-only property '$key'",
+                            desc,
                             line,
                             "(removed)",
                             Confidence.HIGH,
@@ -223,6 +228,7 @@ internal class FabricToNeo2612BuildAndMetadataPass(
                 isKts = info.isKotlinDsl,
                 modId = modId,
                 hasSplitClient = info.hasSplitClientSourceSet,
+                hasGeneratedResources = info.hasGeneratedResources,
                 convertedAtRelPath = convertedAtRelPath,
                 changes = changes,
                 exec = exec,
@@ -481,14 +487,15 @@ $orig"""
         isKts: Boolean,
         modId: String,
         hasSplitClient: Boolean,
+        hasGeneratedResources: Boolean,
         convertedAtRelPath: String?,
         changes: MutableList<Change>,
         exec: RuleExecution,
     ): String {
         var updated = orig
 
-        // 1. Replace Fabric Loom plugin with ModDevGradle 2.0.148
-        val loomPluginRx = Regex("""id\s*\(?\s*(['"])(?:net\.fabricmc\.fabric-loom(?:-remap)?|fabric-loom)\1\s*\)?\s*version\s*\(?\s*(['"])[^'"]+\2\s*\)?""")
+        // 1. Replace Fabric Loom plugin with ModDevGradle 2.0.148 (horizontal whitespace only so trailing newline is preserved!)
+        val loomPluginRx = Regex("""id[ \t]*\(?[ \t]*(['"])(?:net\.fabricmc\.fabric-loom(?:-remap)?|fabric-loom)\1[ \t]*\)?[ \t]*version[ \t]*\(?[ \t]*(['"])[^'"\r\n]+\2[ \t]*\)?""")
         if (loomPluginRx.containsMatchIn(updated)) {
             val before = loomPluginRx.find(updated)!!.value
             val rep = if (isKts) {
@@ -501,12 +508,18 @@ $orig"""
             changes.add(Change(file, 1, "Switch plugin from Fabric Loom to ModDevGradle $TARGET_MODDEV_VERSION", before, rep, Confidence.HIGH, FabricToNeo2612RuleIds.BUILD_GRADLE_SCRIPT))
         }
 
-        // 2. Remove loom { ... } block cleanly by balanced braces
+        // 2. Remove loom { ... } and fabricApi { ... } blocks cleanly by balanced braces
         val afterLoom = removeBalancedBlock(updated, "loom")
         if (afterLoom != updated) {
             updated = afterLoom
             exec.match(FabricToNeo2612RuleIds.BUILD_GRADLE_SCRIPT, file, 1).accept()
             changes.add(Change(file, 1, "Remove Fabric loom { ... } block", "loom { ... }", "(removed)", Confidence.HIGH, FabricToNeo2612RuleIds.BUILD_GRADLE_SCRIPT))
+        }
+        val afterFabricApi = removeBalancedBlock(updated, "fabricApi")
+        if (afterFabricApi != updated) {
+            updated = afterFabricApi
+            exec.match(FabricToNeo2612RuleIds.BUILD_GRADLE_SCRIPT, file, 1).accept()
+            changes.add(Change(file, 1, "Remove Fabric fabricApi { ... } block", "fabricApi { ... }", "(removed)", Confidence.HIGH, FabricToNeo2612RuleIds.BUILD_GRADLE_SCRIPT))
         }
 
         // 3. Remove Fabric-only dependency lines and check for unported Fabric mod dependencies
@@ -552,23 +565,34 @@ $orig"""
                 }
             } else ""
 
-            val splitBlock = if (hasSplitClient) {
-                if (isKts) {
-                    """
-sourceSets.named("main") {
-    java.srcDir("src/client/java")
-    resources.srcDir("src/client/resources")
-}
-"""
-                } else {
-                    """
-sourceSets.main {
-    java.srcDir 'src/client/java'
-    resources.srcDir 'src/client/resources'
-}
-"""
+            val extraSourceDirs = buildString {
+                if (hasSplitClient || hasGeneratedResources) {
+                    if (isKts) {
+                        appendLine("sourceSets.named(\"main\") {")
+                        if (hasSplitClient) {
+                            appendLine("    java.srcDir(\"src/client/java\")")
+                            appendLine("    resources.srcDir(\"src/client/resources\")")
+                        }
+                        if (hasGeneratedResources) {
+                            appendLine("    resources.srcDir(\"src/main/generated\")")
+                            appendLine("    resources.exclude(\".cache\", \".cache/**\")")
+                        }
+                        appendLine("}")
+                    } else {
+                        appendLine("sourceSets.main {")
+                        if (hasSplitClient) {
+                            appendLine("    java.srcDir 'src/client/java'")
+                            appendLine("    resources.srcDir 'src/client/resources'")
+                        }
+                        if (hasGeneratedResources) {
+                            appendLine("    resources.srcDir 'src/main/generated'")
+                            appendLine("    resources.exclude '.cache', '.cache/**'")
+                        }
+                        appendLine("}")
+                    }
                 }
-            } else ""
+            }
+            val splitBlock = extraSourceDirs
 
             val neoBlock = if (isKts) {
                 """
@@ -646,7 +670,11 @@ java.toolchain.languageVersion = JavaLanguageVersion.of($TARGET_JAVA)
         }
 
         val resolvedVersion = FabricToNeo2612ProjectLayout.resolvePropertyTemplate(meta.version, info.properties)
-            .let { v -> if ("\${" in v || v.isBlank()) "\${file.jarVersion}" else v }
+            .let { v ->
+                if ("\${" in v || v.isBlank()) {
+                    if (info.buildGradleText?.contains("expand") == true) "\${version}" else "\${file.jarVersion}"
+                } else v
+            }
 
         fun escToml(s: String): String = s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\r", "").replace("\n", " ")
 

@@ -60,6 +60,7 @@ internal object FabricToNeo2612ProjectLayout {
         val javaRoots: List<Path>,
         val resourceRoots: List<Path>,
         val hasSplitClientSourceSet: Boolean,
+        val hasGeneratedResources: Boolean,
         val fabricModJson: Path?,
         val metadata: FabricModMetadata?,
         val fabricModJsonParseError: String?,
@@ -162,9 +163,13 @@ internal object FabricToNeo2612ProjectLayout {
 
         val hasSplitClient = (buildText != null && SPLIT_ENV_RX.containsMatchIn(buildText)) ||
             root.resolve("src/client/java").isDirectory()
+        val hasGeneratedResources = root.resolve("src/main/generated").isDirectory()
 
         val javaRels = linkedSetOf("src/main/java")
         val resRels = linkedSetOf("src/main/resources")
+        if (hasGeneratedResources) {
+            resRels.add("src/main/generated")
+        }
         if (hasSplitClient) {
             if (root.resolve("src/client/java").isDirectory()) javaRels.add("src/client/java")
             if (root.resolve("src/client/resources").isDirectory()) resRels.add("src/client/resources")
@@ -181,6 +186,7 @@ internal object FabricToNeo2612ProjectLayout {
         val javaRoots = javaRels.map { root.resolve(it) }.filter { it.isDirectory() }.ifEmpty { listOf(root.resolve("src/main/java")) }
         val resRoots = resRels.map { root.resolve(it) }.filter { it.isDirectory() }.ifEmpty { listOf(root.resolve("src/main/resources")) }
 
+        val props = parseProperties(root)
         val fmj = resRoots.map { it.resolve("fabric.mod.json") }.firstOrNull { it.isRegularFile() }
         var metadata: FabricModMetadata? = null
         var parseError: String? = null
@@ -192,12 +198,15 @@ internal object FabricToNeo2612ProjectLayout {
                 parseError = parsed.exceptionOrNull()?.message ?: "Invalid fabric.mod.json"
             } else {
                 val obj = parsed.getOrThrow()
-                val id = obj["id"]?.jsonPrimitive?.content.orEmpty()
+                val id = resolvePropertyTemplate(obj["id"]?.jsonPrimitive?.content.orEmpty(), props)
                 val version = obj["version"]?.jsonPrimitive?.content ?: "1.0.0"
-                val name = obj["name"]?.jsonPrimitive?.content ?: id
-                val description = obj["description"]?.jsonPrimitive?.content.orEmpty()
+                val name = resolvePropertyTemplate(obj["name"]?.jsonPrimitive?.content ?: id, props)
+                val description = resolvePropertyTemplate(obj["description"]?.jsonPrimitive?.content.orEmpty(), props)
                 val authors = extractStringList(obj["authors"])
-                val license = extractStringList(obj["license"]).firstOrNull()?.takeIf { it.isNotBlank() } ?: "All Rights Reserved"
+                val license = resolvePropertyTemplate(
+                    extractStringList(obj["license"]).firstOrNull()?.takeIf { it.isNotBlank() } ?: "All Rights Reserved",
+                    props,
+                )
                 val icon = obj["icon"]?.let { el -> (el as? JsonPrimitive)?.content }
                 val contact = obj["contact"] as? JsonObject
                 val homepage = contact?.get("homepage")?.let { (it as? JsonPrimitive)?.content }
@@ -271,12 +280,13 @@ internal object FabricToNeo2612ProjectLayout {
             javaRoots = javaRoots,
             resourceRoots = resRoots,
             hasSplitClientSourceSet = hasSplitClient,
+            hasGeneratedResources = hasGeneratedResources,
             fabricModJson = fmj,
             metadata = metadata,
             fabricModJsonParseError = parseError,
             mixinDeclarations = mixins,
             accessWidenerFile = awFromMetadata ?: awFromBuild,
-            properties = parseProperties(root),
+            properties = props,
         )
     }
 
@@ -291,6 +301,12 @@ internal object FabricToNeo2612ProjectLayout {
 
     fun resolvePropertyTemplate(raw: String, props: Map<String, String>): String {
         val rx = Regex("""\$\{(?:project\.)?([A-Za-z0-9_.-]+)\}""")
-        return rx.replace(raw) { m -> props[m.groupValues[1]] ?: m.value }
+        return rx.replace(raw) { m ->
+            val key = m.groupValues[1]
+            props[key] ?: when (key) {
+                "version" -> props["mod_version"]
+                else -> null
+            } ?: m.value
+        }
     }
 }
