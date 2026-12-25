@@ -146,10 +146,16 @@ object UnifiedRuleShadowComparator {
         }
 
         val authSites = authResult.changes.map {
-            ChangeSite(it.file.toString().replace('\\', '/'), it.line, it.before, it.after)
+            ChangeSite(
+                UnifiedPlan.relativizeSafe(authoritativeDir, it.file).toString().replace('\\', '/'),
+                it.line, it.before, it.after
+            )
         }.sortedWith(compareBy({ it.file }, { it.line }, { it.before }, { it.after }))
         val shadowSites = shadowResult.changes.map {
-            ChangeSite(it.file.toString().replace('\\', '/'), it.line, it.before, it.after)
+            ChangeSite(
+                UnifiedPlan.relativizeSafe(shadowDir, it.file).toString().replace('\\', '/'),
+                it.line, it.before, it.after
+            )
         }.sortedWith(compareBy({ it.file }, { it.line }, { it.before }, { it.after }))
         if (authSites != shadowSites) {
             diffs += "Change-site mismatch: authoritative=$authSites vs shadow=$shadowSites"

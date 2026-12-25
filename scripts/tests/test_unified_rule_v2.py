@@ -425,6 +425,56 @@ class UnifiedRuleV2CatalogTest(unittest.TestCase):
         self.assertTrue(any(c["surface"] == "contract-to-unified-v2" and c["contractId"] == "forge.direction"
                             for c in checked))
 
+    def test_deterministic_shadow_exporter_covers_all_declarative_routes_with_zero_drift(self):
+        import tempfile
+        import export_unified_v2_shadow as exporter
+
+        first = exporter.export_all(ROOT, verify_drift=True)
+        second = exporter.export_all(ROOT, verify_drift=True)
+        self.assertEqual(len(first), len(second))
+        self.assertGreaterEqual(len(first), 9)
+
+        # Determinism: identical route order, identical rule counts, and byte-exact SHA-256 across runs.
+        for a, b in zip(first, second):
+            self.assertEqual(a["routeId"], b["routeId"])
+            self.assertEqual(a["ruleCount"], b["ruleCount"])
+            self.assertEqual(a["sha256"], b["sha256"])
+            self.assertEqual(a["bytes"], b["bytes"])
+            # Every exported document must pass strict unified-v2 schema validation independently.
+            inventory.validate_unified_v2(inventory.read_json(a["bytes"]))
+
+        by_route = {e["routeId"]: e for e in first}
+        for expected_route in (
+            "forge-1.7.10-to-forge-1.8.9",
+            "forge-1.8.9-to-forge-1.12.2",
+            "forge-1.12.2-to-forge-1.16.5",
+            "forge-1.16.5-to-forge-1.18.2",
+            "forge-1.18.2-to-forge-1.19.2",
+            "forge-1.19.2-to-forge-1.20.1",
+            "forge-1.20.1-to-forge-1.19.2",
+            "forge-1.20.1-to-neoforge-1.21.1",
+            "neoforge-1.21.1-to-neoforge-26.1.2",
+        ):
+            self.assertIn(expected_route, by_route, expected_route)
+            self.assertGreater(by_route[expected_route]["ruleCount"], 0, expected_route)
+
+        # Verify contract links are preserved across forward, backport, and ONE_WAY merges.
+        self.assertGreaterEqual(by_route["forge-1.8.9-to-forge-1.12.2"]["contractLinkedCount"], 1)
+        self.assertGreaterEqual(by_route["forge-1.16.5-to-forge-1.18.2"]["contractLinkedCount"], 1)
+        self.assertGreaterEqual(by_route["forge-1.20.1-to-forge-1.19.2"]["contractLinkedCount"], 3)
+        self.assertGreaterEqual(by_route["neoforge-1.21.1-to-neoforge-26.1.2"]["contractLinkedCount"], 3)
+
+        # Verify writing deterministic output files + manifest works cleanly.
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            exporter.export_all(ROOT, route_filter="forge-1.20.1-to-forge-1.19.2", out_dir=out_dir, verify_drift=True)
+            manifest = inventory.read_json((out_dir / "manifest.json").read_bytes())
+            self.assertEqual(len(manifest["routes"]), 1)
+            row = manifest["routes"][0]
+            written = (out_dir / row["file"]).read_bytes()
+            self.assertEqual(inventory.digest(written), row["sha256"])
+            self.assertEqual(row["sha256"], by_route["forge-1.20.1-to-forge-1.19.2"]["sha256"])
+
 
 if __name__ == "__main__":
     unittest.main()
