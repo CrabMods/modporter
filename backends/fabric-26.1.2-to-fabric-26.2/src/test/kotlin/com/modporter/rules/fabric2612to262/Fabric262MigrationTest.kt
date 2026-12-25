@@ -85,35 +85,79 @@ class Fabric262MigrationTest {
         }
     }
 
-    /** Builds a minimal valid JVM .class byte array declaring exact field/method names & descriptors for SDK bytecode tests. */
+    /**
+     * Builds a minimal valid JVM .class byte array declaring exact field/method names, descriptors,
+     * and optional `invokevirtual` bytecode instructions inside a method's `Code` attribute.
+     */
     private fun minimalClassBytes(
         internalName: String,
         fields: List<String>,
         methods: List<String>,
         methodDescs: Map<String, String> = emptyMap(),
+        methodInvokes: Map<String, List<Triple<String, String, String>>> = emptyMap(),
     ): ByteArray {
         val baos = ByteArrayOutputStream()
         val dos = DataOutputStream(baos)
-        val utf8s = linkedSetOf(internalName, "java/lang/Object", "I", "()V")
-        utf8s.addAll(fields)
-        utf8s.addAll(methods)
-        utf8s.addAll(methodDescs.values)
-        val utf8List = utf8s.toList()
-        val utf8Idx = utf8List.withIndex().associate { (i, s) -> s to (i + 1) }
-        val thisClassIdx = utf8List.size + 1
-        val superClassIdx = utf8List.size + 2
-        val cpCount = superClassIdx + 1
+        val cpEntries = mutableListOf<Pair<Int, Any>>() // 1-indexed via index+1
+
+        val utf8Map = linkedMapOf<String, Int>()
+        fun addUtf8(s: String): Int = utf8Map.getOrPut(s) {
+            cpEntries.add(1 to s)
+            cpEntries.size
+        }
+
+        val classMap = linkedMapOf<String, Int>()
+        fun addClass(name: String): Int = classMap.getOrPut(name) {
+            val nIdx = addUtf8(name)
+            cpEntries.add(7 to nIdx)
+            cpEntries.size
+        }
+
+        fun addNameAndType(name: String, desc: String): Int {
+            val nIdx = addUtf8(name)
+            val dIdx = addUtf8(desc)
+            cpEntries.add(12 to (nIdx to dIdx))
+            return cpEntries.size
+        }
+
+        fun addMethodRef(owner: String, name: String, desc: String): Int {
+            val cIdx = addClass(owner)
+            val natIdx = addNameAndType(name, desc)
+            cpEntries.add(10 to (cIdx to natIdx))
+            return cpEntries.size
+        }
+
+        val thisClassIdx = addClass(internalName)
+        val superClassIdx = addClass("java/lang/Object")
+        val intDescIdx = addUtf8("I")
+        val defaultMethodDescIdx = addUtf8("()V")
+        val codeAttrUtf8Idx = if (methodInvokes.isNotEmpty()) addUtf8("Code") else -1
+
+        val fieldNameIdxs = fields.map { addUtf8(it) }
+        val methodMeta = methods.map { m ->
+            val mNameIdx = addUtf8(m)
+            val mDescIdx = methodDescs[m]?.let { addUtf8(it) } ?: defaultMethodDescIdx
+            val invokeCpIdxs = methodInvokes[m]?.map { (owner, name, desc) -> addMethodRef(owner, name, desc) }
+            Triple(mNameIdx, mDescIdx, invokeCpIdxs)
+        }
 
         dos.writeInt(0xCAFEBABE.toInt())
         dos.writeShort(0)
         dos.writeShort(65) // Java 21 bytecode
-        dos.writeShort(cpCount)
-        for (s in utf8List) {
-            dos.writeByte(1)
-            dos.writeUTF(s)
+        dos.writeShort(cpEntries.size + 1)
+        for ((tag, payload) in cpEntries) {
+            dos.writeByte(tag)
+            when (tag) {
+                1 -> dos.writeUTF(payload as String)
+                7 -> dos.writeShort(payload as Int)
+                10, 12 -> {
+                    @Suppress("UNCHECKED_CAST")
+                    val p = payload as Pair<Int, Int>
+                    dos.writeShort(p.first)
+                    dos.writeShort(p.second)
+                }
+            }
         }
-        dos.writeByte(7); dos.writeShort(utf8Idx.getValue(internalName))
-        dos.writeByte(7); dos.writeShort(utf8Idx.getValue("java/lang/Object"))
 
         dos.writeShort(0x0021) // public super
         dos.writeShort(thisClassIdx)
@@ -121,19 +165,39 @@ class Fabric262MigrationTest {
         dos.writeShort(0) // interfaces
 
         dos.writeShort(fields.size)
-        for (f in fields) {
+        for (fIdx in fieldNameIdxs) {
             dos.writeShort(0x0002) // private
-            dos.writeShort(utf8Idx.getValue(f))
-            dos.writeShort(utf8Idx.getValue("I"))
+            dos.writeShort(fIdx)
+            dos.writeShort(intDescIdx)
             dos.writeShort(0)
         }
 
         dos.writeShort(methods.size)
-        for (m in methods) {
+        for ((mNameIdx, mDescIdx, invokeCpIdxs) in methodMeta) {
             dos.writeShort(0x0002) // private
-            dos.writeShort(utf8Idx.getValue(m))
-            dos.writeShort(utf8Idx.getValue(methodDescs[m] ?: "()V"))
-            dos.writeShort(0)
+            dos.writeShort(mNameIdx)
+            dos.writeShort(mDescIdx)
+            if (invokeCpIdxs != null) {
+                dos.writeShort(1) // Code attribute
+                val codeBytes = ByteArray(invokeCpIdxs.size * 3 + 1)
+                var pos = 0
+                for (cpIdx in invokeCpIdxs) {
+                    codeBytes[pos++] = 182.toByte() // invokevirtual
+                    codeBytes[pos++] = ((cpIdx ushr 8) and 0xFF).toByte()
+                    codeBytes[pos++] = (cpIdx and 0xFF).toByte()
+                }
+                codeBytes[pos] = 177.toByte() // return
+                dos.writeShort(codeAttrUtf8Idx)
+                dos.writeInt(12 + codeBytes.size)
+                dos.writeShort(4) // max_stack
+                dos.writeShort(4) // max_locals
+                dos.writeInt(codeBytes.size)
+                dos.write(codeBytes)
+                dos.writeShort(0) // exception_table_length
+                dos.writeShort(0) // attributes_count
+            } else {
+                dos.writeShort(0)
+            }
         }
         dos.writeShort(0) // class attributes
         dos.flush()
@@ -713,6 +777,182 @@ class Fabric262MigrationTest {
             },
             "Expected incompatible @Inject refusal, got: ${resBad.refusals}"
         )
+    }
+
+    @Test
+    fun `refuses FabricTagsProvider valueLookupBuilder explicitly while ignoring unrelated or locally overridden methods`() {
+        val proj = tempDir.resolve("tags-provider-m4")
+        writeProject(
+            proj,
+            javaFiles = mapOf(
+                "com/synth/demo/MyBlockTags.java" to """
+                    package com.synth.demo;
+
+                    import net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider;
+
+                    public class MyBlockTags extends FabricTagsProvider.BlockTagsProvider {
+                        public void addTags(Object lookup) {
+                            valueLookupBuilder("demo:tag");
+                            this.valueLookupBuilder("demo:tag2");
+                        }
+                    }
+                """.trimIndent() + "\n",
+                "com/synth/demo/ShadowedBlockTags.java" to """
+                    package com.synth.demo;
+
+                    import net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider;
+
+                    public class ShadowedBlockTags extends FabricTagsProvider.BlockTagsProvider {
+                        Object valueLookupBuilder(Object key) { return key; }
+                        public void addTags(Object lookup) {
+                            valueLookupBuilder("local");
+                        }
+                    }
+                """.trimIndent() + "\n",
+                "com/synth/demo/UnrelatedTags.java" to """
+                    package com.synth.demo;
+
+                    public class UnrelatedTags {
+                        Object valueLookupBuilder(Object key) { return key; }
+                        public void run() {
+                            valueLookupBuilder("keep");
+                        }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val ctx = Fabric262SdkContext(null)
+        val res = Fabric262ApiPass(ctx).apply(proj)
+        assertEquals(2, res.refusals.size, "Expected exactly 2 FabricTagsProvider.valueLookupBuilder refusals, got: ${res.refusals}")
+        assertTrue(res.refusals.all { it.reason.contains("[UNSUPPORTED_LOADER_API]") && it.reason.contains("valueLookupBuilder") })
+        assertTrue(res.refusals.all { it.file.fileName.toString() == "MyBlockTags.java" })
+        val outOther = proj.resolve("src/main/java/com/synth/demo/UnrelatedTags.java").readText()
+        assertTrue(outOther.contains("""valueLookupBuilder("keep");"""))
+    }
+
+    @Test
+    fun `verifies Mixin At INVOKE targets, missing methods, missing Shadow fields, optional require 0, and renamed At targets against paired SDK bytecode`() {
+        val sdkDir = tempDir.resolve("sdk-mixin-verify")
+        Files.createDirectories(sdkDir)
+        val srcJar = sdkDir.resolve("src-26.1.2.jar")
+        val dstJar = sdkDir.resolve("dst-26.2.jar")
+
+        JarOutputStream(Files.newOutputStream(srcJar)).use { jos ->
+            jos.putNextEntry(JarEntry("net/minecraft/client/gui/components/PlayerTabOverlay.class"))
+            jos.write(
+                minimalClassBytes(
+                    "net/minecraft/client/gui/components/PlayerTabOverlay",
+                    listOf("gui", "header"),
+                    listOf("extractRenderState", "removedHelper"),
+                    mapOf("extractRenderState" to "()V", "removedHelper" to "()V"),
+                    mapOf(
+                        "extractRenderState" to listOf(
+                            Triple("net/minecraft/network/Connection", "isEncrypted", "()Z"),
+                            Triple("net/minecraft/client/multiplayer/PlayerInfo", "getProfile", "()Ljava/lang/Object;"),
+                            Triple("net/minecraft/world/entity/monster/Slime", "getSize", "()I"),
+                        )
+                    ),
+                )
+            )
+            jos.closeEntry()
+        }
+        JarOutputStream(Files.newOutputStream(dstJar)).use { jos ->
+            jos.putNextEntry(JarEntry("net/minecraft/client/gui/components/PlayerTabOverlay.class"))
+            jos.write(
+                minimalClassBytes(
+                    "net/minecraft/client/gui/components/PlayerTabOverlay",
+                    listOf("hud", "header"),
+                    listOf("extractRenderState"),
+                    mapOf("extractRenderState" to "()V"),
+                    mapOf(
+                        "extractRenderState" to listOf(
+                            Triple("net/minecraft/client/multiplayer/PlayerInfo", "getProfile", "()Ljava/lang/Object;"),
+                            Triple("net/minecraft/world/entity/monster/cubemob/Slime", "getSize", "()I"),
+                        )
+                    ),
+                )
+            )
+            jos.closeEntry()
+        }
+
+        val ctx = Fabric262SdkContext(sourceJarOverride = srcJar, targetJarOverride = dstJar)
+
+        // Case 1: Missing @At(INVOKE), missing target method, missing @Shadow field -> all refused with [MISSING_TARGET_SDK]
+        val projBad = tempDir.resolve("mixin-verify-bad")
+        writeProject(
+            projBad,
+            javaFiles = mapOf(
+                "com/synth/demo/mixin/TabBadMixin.java" to """
+                    package com.synth.demo.mixin;
+
+                    import net.minecraft.client.gui.components.PlayerTabOverlay;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.Shadow;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.Redirect;
+
+                    @Mixin(PlayerTabOverlay.class)
+                    public class TabBadMixin {
+                        @Shadow private Object gui;
+
+                        @Redirect(method = "extractRenderState", at = @At(value = "INVOKE", target = "Lnet/minecraft/network/Connection;isEncrypted()Z"))
+                        private boolean isEnc(Object c) { return true; }
+
+                        @Inject(method = "removedHelper", at = @At("HEAD"))
+                        private void onRemoved() {}
+                    }
+                """.trimIndent() + "\n"
+            ),
+        )
+        val resBad = Fabric262ApiPass(ctx).apply(projBad)
+        assertTrue(
+            resBad.refusals.any { it.ruleId == Fabric262ApiPass.RULE_MIXIN_TARGET_VERIFICATION && it.reason.contains("[MISSING_TARGET_SDK]") && it.reason.contains("isEncrypted") },
+            "Expected missing @At(INVOKE) refusal, got: ${resBad.refusals}"
+        )
+        assertTrue(
+            resBad.refusals.any { it.ruleId == Fabric262ApiPass.RULE_MIXIN_TARGET_VERIFICATION && it.reason.contains("[MISSING_TARGET_SDK]") && it.reason.contains("removedHelper") },
+            "Expected missing target method refusal, got: ${resBad.refusals}"
+        )
+        assertTrue(
+            resBad.refusals.any { it.ruleId == Fabric262ApiPass.RULE_MIXIN_TARGET_VERIFICATION && it.reason.contains("[MISSING_TARGET_SDK]") && it.reason.contains("gui") },
+            "Expected missing @Shadow field refusal, got: ${resBad.refusals}"
+        )
+
+        // Case 2: Surviving @At(INVOKE), optional require=0 missing @At, and 1-to-1 class-renamed @At(INVOKE) -> 0 refusals + lossless rewrite
+        val projOk = tempDir.resolve("mixin-verify-ok")
+        writeProject(
+            projOk,
+            javaFiles = mapOf(
+                "com/synth/demo/mixin/TabOkMixin.java" to """
+                    package com.synth.demo.mixin;
+
+                    import net.minecraft.client.gui.components.PlayerTabOverlay;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.Shadow;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Redirect;
+
+                    @Mixin(PlayerTabOverlay.class)
+                    public class TabOkMixin {
+                        @Shadow private Object header;
+
+                        @Redirect(method = "extractRenderState", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/multiplayer/PlayerInfo;getProfile()Ljava/lang/Object;"))
+                        private Object onProfile(Object p) { return p; }
+
+                        @Redirect(method = "extractRenderState", at = @At(value = "INVOKE", target = "Lnet/minecraft/network/Connection;isEncrypted()Z"), require = 0)
+                        private boolean optEnc(Object c) { return true; }
+
+                        @Redirect(method = "extractRenderState", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/entity/monster/Slime;getSize()I"))
+                        private int onSlimeSize(Object s) { return 1; }
+                    }
+                """.trimIndent() + "\n"
+            ),
+        )
+        val resOk = Fabric262ApiPass(ctx).apply(projOk)
+        assertEquals(0, resOk.refusals.size, "Unexpected refusals: ${resOk.refusals}")
+        val outOk = projOk.resolve("src/main/java/com/synth/demo/mixin/TabOkMixin.java").readText()
+        assertTrue(outOk.contains("Lnet/minecraft/world/entity/monster/cubemob/Slime;getSize()I"))
     }
 
     @Test

@@ -73,6 +73,7 @@ internal class Fabric262ApiPass(
         RULE_MEMBER_DELEGATIONS,
         RULE_MIXIN_GUI_TO_HUD,
         RULE_MIXIN_INJECT_APPENDED_PARAMS,
+        RULE_MIXIN_TARGET_VERIFICATION,
         RULE_NON_LOSSLESS_REFUSAL,
         RULE_UNSUPPORTED_LOADER_REFUSAL,
     )
@@ -92,6 +93,7 @@ internal class Fabric262ApiPass(
         const val RULE_MEMBER_DELEGATIONS = "fabric-26.1.2-to-fabric-26.2.api.member-delegations"
         const val RULE_MIXIN_GUI_TO_HUD = "fabric-26.1.2-to-fabric-26.2.mixin.gui-to-hud"
         const val RULE_MIXIN_INJECT_APPENDED_PARAMS = "fabric-26.1.2-to-fabric-26.2.mixin.inject-appended-params"
+        const val RULE_MIXIN_TARGET_VERIFICATION = "fabric-26.1.2-to-fabric-26.2.mixin.target-verification"
         const val RULE_NON_LOSSLESS_REFUSAL = "fabric-26.1.2-to-fabric-26.2.api.non-lossless-refusal"
         const val RULE_UNSUPPORTED_LOADER_REFUSAL = "fabric-26.1.2-to-fabric-26.2.api.unsupported-loader-refusal"
 
@@ -233,6 +235,12 @@ internal class Fabric262ApiPass(
             add("net.fabricmc.fabric.api.client.rendering.v1.PictureInPictureRendererRegistry")
             add("net.fabricmc.fabric.api.client.rendering.v1.PictureInPictureRendererRegistry.Context")
             add("net.fabricmc.fabric.api.registry.DecoratedPotPatternRegistry")
+            add("net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider")
+            add("net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider.BlockTagsProvider")
+            add("net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider.ItemTagsProvider")
+            add("net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider.EntityTypeTagsProvider")
+            add("net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider.FluidTagsProvider")
+            add("net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider.BlockEntityTypeTagsProvider")
         }
 
         val guiTargetMembers = sdk.declaredMembersInTarget("net/minecraft/client/gui/Gui")
@@ -253,7 +261,8 @@ internal class Fabric262ApiPass(
             var fileModified = false
             val potentiallyOrphanedImports = linkedSetOf<String>()
 
-            // B. SDK-backed @Mixin(Gui.class) -> @Mixin(Hud.class) retargeting & @Inject appended-parameter migration
+            // B. SDK-backed @Mixin(Gui.class) -> @Mixin(Hud.class) retargeting, @Inject appended-param migration, and bytecode target verification
+            val allClassRenames = classRenames + BLEND_FACTOR_MERGES
             if (guiTargetMembers != null && hudTargetMembers != null) {
                 if (retargetGuiMixinsToHud(file, cu, resolver, guiTargetMembers, hudTargetMembers, exec, changes)) {
                     fileModified = true
@@ -261,6 +270,9 @@ internal class Fabric262ApiPass(
                 }
             }
             if (migrateInjectAppendedParams(file, cu, resolver, classRenames, exec, changes)) {
+                fileModified = true
+            }
+            if (verifyAndMigrateMixinTargets(file, cu, resolver, allClassRenames, exec, changes)) {
                 fileModified = true
             }
 
@@ -298,7 +310,6 @@ internal class Fabric262ApiPass(
             }
 
             // G. 1-to-1 class renames (class-renames.tsv) + 2-to-1 BlendFactor merge
-            val allClassRenames = classRenames + BLEND_FACTOR_MERGES
             if (applyClassRenames(file, cu, resolver, allClassRenames, BLEND_FACTOR_MERGES.keys, exec, changes)) {
                 fileModified = true
             }
@@ -404,9 +415,36 @@ internal class Fabric262ApiPass(
         // 4. Method calls with removed/incompatible signatures in 26.2
         for (mc in cu.findAll(MethodCallExpr::class.java)) {
             val line = mc.begin.map { it.line }.orElse(1)
-            val scopeFqn = mc.scope.map { resolver.resolveExprType(it)?.replace('$', '.') }.orElse(null) ?: continue
             val mName = mc.nameAsString
             val arity = mc.arguments.size
+
+            if (mName == "valueLookupBuilder" && arity == 1) {
+                val scopeExpr = mc.scope.orElse(null)
+                val receiverFqn: String?
+                var shadowedLocally = false
+                if (scopeExpr != null) {
+                    receiverFqn = resolver.resolveExprType(scopeExpr)?.replace('$', '.')
+                } else {
+                    val encl = resolver.findEnclosingTypeAndFqn(mc)
+                    receiverFqn = encl?.second?.replace('$', '.')
+                    if (encl != null) {
+                        shadowedLocally = encl.first.members.filterIsInstance<MethodDeclaration>()
+                            .any { it.nameAsString == mName && it.parameters.size == arity }
+                    }
+                }
+                if (!shadowedLocally && receiverFqn != null &&
+                    resolver.isSubtypeOrEqual(receiverFqn, setOf("net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider"))
+                ) {
+                    refuseOnce(
+                        RULE_UNSUPPORTED_LOADER_REFUSAL,
+                        line,
+                        "[UNSUPPORTED_LOADER_API] FabricTagsProvider.valueLookupBuilder(TagKey) was removed in Fabric API 0.161.2+26.2; builder(TagKey) now returns a key-based TagAppender (ResourceKey/BlockItemId) rather than raw value instances."
+                    )
+                    continue
+                }
+            }
+
+            val scopeFqn = mc.scope.map { resolver.resolveExprType(it)?.replace('$', '.') }.orElse(null) ?: continue
 
             when {
                 scopeFqn == "net.minecraft.ChatFormatting" && mName in REMOVED_CHAT_FORMATTING_METHODS -> {
@@ -817,6 +855,327 @@ internal class Fabric262ApiPass(
         return changed
     }
 
+    /**
+     * Generic paired-SDK bytecode verifier for Mixin targets (`@Inject`, `@Redirect`, `@Modify*`,
+     * `@Overwrite`, `@Shadow`, `@Accessor`, `@Invoker`, and `@At(INVOKE / FIELD)`).
+     *
+     * Strictly requires proof in BOTH source 26.1.2 and target 26.2 SDK bytecode:
+     * - If a target method, `@Shadow`/`@Accessor` field, or `@At(INVOKE/FIELD)` bytecode instruction
+     *   existed in 26.1.2 and vanished from 26.2 (and is not `require = 0`), fails closed with
+     *   `[MISSING_TARGET_SDK]` at port time instead of allowing a silent runtime client/server crash.
+     * - If a 1-to-1 class rename in `allClassRenames` transforms an explicit method descriptor or
+     *   `@At(INVOKE/FIELD)` target into a bytecode-verified 26.2 target, migrates it losslessly.
+     */
+    private fun verifyAndMigrateMixinTargets(
+        file: Path,
+        cu: CompilationUnit,
+        resolver: Fabric262AstResolver,
+        allClassRenames: Map<String, String>,
+        exec: RuleExecution,
+        changes: MutableList<Change>,
+    ): Boolean {
+        var changed = false
+        val reported = mutableSetOf<Pair<Int, String>>()
+
+        fun refuseOnce(line: Int, key: String, reason: String) {
+            if (reported.add(line to key)) {
+                exec.match(RULE_MIXIN_TARGET_VERIFICATION, file, line).refuse(reason)
+            }
+        }
+
+        for (td in cu.findAll(TypeDeclaration::class.java)) {
+            val targets = resolver.resolveExactMixinTargets(td) ?: continue
+            if (targets.size != 1) continue
+            val rawTarget = targets.single().replace('$', '.')
+            val dstTarget = allClassRenames[rawTarget] ?: rawTarget
+            val srcMembers = sdk.declaredMembersInSource(rawTarget)
+                ?: if (rawTarget == "net.minecraft.client.gui.Hud") sdk.declaredMembersInSource("net.minecraft.client.gui.Gui") else null
+            val dstMembers = sdk.declaredMembersInTarget(dstTarget)
+            if (srcMembers == null || dstMembers == null) continue
+
+            // 1. Verify @Shadow fields
+            for (fd in td.members.filterIsInstance<FieldDeclaration>()) {
+                if (fd.annotations.none { it.nameAsString.substringAfterLast('.') == "Shadow" }) continue
+                val line = fd.begin.map { it.line }.orElse(1)
+                for (v in fd.variables) {
+                    val fName = v.nameAsString
+                    if (fName in srcMembers.fields && !sdk.hasFieldInTargetHierarchy(dstTarget, fName)) {
+                        refuseOnce(
+                            line,
+                            "shadow-field:$fName",
+                            "[MISSING_TARGET_SDK] @Shadow field '$fName' on $dstTarget no longer exists in Minecraft 26.2 SDK."
+                        )
+                    }
+                }
+            }
+
+            // 2. Verify Mixin methods, @Accessor/@Invoker, explicit descriptors, and @At(INVOKE/FIELD) points
+            for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                for (ann in md.annotations) {
+                    val annSimple = ann.nameAsString.substringAfterLast('.')
+                    val annLine = ann.begin.map { it.line }.orElse(md.begin.map { it.line }.orElse(1))
+                    if (isOptionalMixinAnnotation(ann)) continue
+
+                    if (annSimple == "Accessor") {
+                        val explicitField = extractSingleStringAttr(ann, "value")
+                        if (explicitField != null &&
+                            explicitField in srcMembers.fields &&
+                            !sdk.hasFieldInTargetHierarchy(dstTarget, explicitField)
+                        ) {
+                            refuseOnce(
+                                annLine,
+                                "accessor:$explicitField",
+                                "[MISSING_TARGET_SDK] @Accessor field '$explicitField' on $dstTarget no longer exists in Minecraft 26.2 SDK."
+                            )
+                        }
+                        continue
+                    }
+
+                    val targetMethodSpecs: List<Pair<StringLiteralExpr?, String>> = when {
+                        annSimple in MIXIN_METHOD_ANNOTATIONS -> extractMixinMethodLiterals(ann)
+                        annSimple == "Overwrite" || annSimple == "Shadow" -> listOf(null to md.nameAsString)
+                        annSimple == "Invoker" -> extractSingleStringAttr(ann, "value")?.let { listOf(null to it) } ?: emptyList()
+                        else -> emptyList()
+                    }
+                    if (targetMethodSpecs.isEmpty()) continue
+
+                    for ((litExpr, rawSpec) in targetMethodSpecs) {
+                        if ('*' in rawSpec) continue
+                        val methodName = normalizeMixinMethodName(rawSpec)
+                        if (methodName.isEmpty()) continue
+                        val explicitDesc = rawSpec.indexOf('(').let { if (it >= 0) rawSpec.substring(it) else null }
+
+                        val srcDescs = srcMembers.methodDescriptors[methodName].orEmpty()
+                        if (srcDescs.isEmpty()) continue
+
+                        val dstDescs = dstMembers.methodDescriptors[methodName].orEmpty()
+                        if (dstDescs.isEmpty() && !sdk.hasMethodInTargetHierarchy(dstTarget, methodName)) {
+                            refuseOnce(
+                                annLine,
+                                "method:$methodName",
+                                "[MISSING_TARGET_SDK] Mixin @$annSimple target method '$rawSpec' on $dstTarget no longer exists in Minecraft 26.2 SDK."
+                            )
+                            continue
+                        }
+
+                        var activeDstDesc: String? = explicitDesc
+                        if (explicitDesc != null && explicitDesc in srcDescs) {
+                            val mappedDesc = remapJvmDescriptor(explicitDesc, allClassRenames)
+                            if (explicitDesc !in dstDescs) {
+                                if (mappedDesc != explicitDesc && mappedDesc in dstDescs && litExpr != null) {
+                                    val before = litExpr.value
+                                    val updated = "${rawSpec.substringBefore('(')}$mappedDesc"
+                                    val match = exec.match(RULE_MIXIN_TARGET_VERIFICATION, file, annLine)
+                                    litExpr.setString(updated)
+                                    changes.add(
+                                        Change(
+                                            file,
+                                            annLine,
+                                            "Update Mixin @$annSimple explicit descriptor for $dstTarget.$methodName matching 26.2 SDK",
+                                            before,
+                                            updated,
+                                            Confidence.HIGH,
+                                            RULE_MIXIN_TARGET_VERIFICATION,
+                                        )
+                                    )
+                                    match.accept()
+                                    changed = true
+                                    activeDstDesc = mappedDesc
+                                } else if (mappedDesc !in dstDescs) {
+                                    refuseOnce(
+                                        annLine,
+                                        "method-desc:$rawSpec",
+                                        "[MISSING_TARGET_SDK] Mixin @$annSimple target descriptor '$rawSpec' on $dstTarget no longer exists in Minecraft 26.2 SDK."
+                                    )
+                                    continue
+                                } else {
+                                    activeDstDesc = mappedDesc
+                                }
+                            }
+                        }
+
+                        if (annSimple !in MIXIN_METHOD_ANNOTATIONS) continue
+
+                        val srcKeys = if (explicitDesc != null) {
+                            listOf("$methodName$explicitDesc")
+                        } else {
+                            srcDescs.map { "$methodName$it" }
+                        }
+                        val dstKeys = if (activeDstDesc != null) {
+                            listOf("$methodName$activeDstDesc")
+                        } else {
+                            dstDescs.map { "$methodName$it" }
+                        }
+                        if (srcKeys.isEmpty() || dstKeys.isEmpty()) continue
+                        if (!srcKeys.all { it in srcMembers.methodInvokes } || !dstKeys.all { it in dstMembers.methodInvokes }) continue
+
+                        val srcInvokes = srcKeys.flatMapTo(linkedSetOf()) { srcMembers.methodInvokes[it].orEmpty() }
+                        val dstInvokes = dstKeys.flatMapTo(linkedSetOf()) { dstMembers.methodInvokes[it].orEmpty() }
+                        val srcFields = srcKeys.flatMapTo(linkedSetOf()) { srcMembers.methodFields[it].orEmpty() }
+                        val dstFields = dstKeys.flatMapTo(linkedSetOf()) { dstMembers.methodFields[it].orEmpty() }
+
+                        for (atAnn in ann.findAll(NormalAnnotationExpr::class.java)) {
+                            val atName = atAnn.nameAsString.substringAfterLast('.')
+                            if (atName != "At") continue
+                            val atValue = (atAnn.pairs.firstOrNull { it.nameAsString == "value" }?.value as? StringLiteralExpr)?.value ?: continue
+                            val targetLit = atAnn.pairs.firstOrNull { it.nameAsString == "target" }?.value as? StringLiteralExpr ?: continue
+                            val rawAtTarget = targetLit.value
+                            if ('*' in rawAtTarget) continue
+
+                            val isInvoke = atValue == "INVOKE" || atValue == "INVOKE_ASSIGN" || atValue == "INVOKE_STRING"
+                            val isField = atValue == "FIELD"
+                            if (!isInvoke && !isField) continue
+
+                            val parsedTarget = parseMixinAtTarget(rawAtTarget, isField) ?: continue
+                            val (owner, member, desc) = parsedTarget
+                            val srcRefs = if (isField) srcFields else srcInvokes
+                            val dstRefs = if (isField) dstFields else dstInvokes
+
+                            if (!matchesBytecodeTarget(srcRefs, owner, member, desc, isField)) continue
+                            if (matchesBytecodeTarget(dstRefs, owner, member, desc, isField)) continue
+
+                            val mappedOwner = remapInternalOwner(owner, allClassRenames, dstTarget)
+                            val mappedDesc = desc?.let { remapJvmDescriptor(it, allClassRenames) }
+                            val atLine = atAnn.begin.map { it.line }.orElse(annLine)
+
+                            if ((mappedOwner != owner || mappedDesc != desc) &&
+                                matchesBytecodeTarget(dstRefs, mappedOwner, member, mappedDesc, isField)
+                            ) {
+                                val updatedTarget = buildMixinAtTarget(mappedOwner, member, mappedDesc, isField)
+                                val match = exec.match(RULE_MIXIN_TARGET_VERIFICATION, file, atLine)
+                                targetLit.setString(updatedTarget)
+                                changes.add(
+                                    Change(
+                                        file,
+                                        atLine,
+                                        "Update @At($atValue) target matching renamed 26.2 SDK class/descriptor",
+                                        rawAtTarget,
+                                        updatedTarget,
+                                        Confidence.HIGH,
+                                        RULE_MIXIN_TARGET_VERIFICATION,
+                                    )
+                                )
+                                match.accept()
+                                changed = true
+                            } else {
+                                refuseOnce(
+                                    atLine,
+                                    "at:$atValue:$rawAtTarget",
+                                    "[MISSING_TARGET_SDK] Mixin @$annSimple target $dstTarget.$methodName no longer contains @At(value=\"$atValue\", target=\"$rawAtTarget\") in Minecraft 26.2 SDK bytecode."
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return changed
+    }
+
+    private fun isOptionalMixinAnnotation(ann: AnnotationExpr): Boolean {
+        val normal = ann as? NormalAnnotationExpr ?: return false
+        val req = normal.pairs.firstOrNull { it.nameAsString == "require" }?.value
+        return req is IntegerLiteralExpr && req.asNumber().toInt() == 0
+    }
+
+    private fun extractMixinMethodLiterals(ann: AnnotationExpr): List<Pair<StringLiteralExpr?, String>> {
+        val expr: Expression? = when (ann) {
+            is NormalAnnotationExpr -> ann.pairs.firstOrNull { it.nameAsString == "method" }?.value
+            else -> null
+        }
+        return when (expr) {
+            is StringLiteralExpr -> listOf(expr to expr.value)
+            is ArrayInitializerExpr -> expr.values.filterIsInstance<StringLiteralExpr>().map { it to it.value }
+            else -> emptyList()
+        }
+    }
+
+    private fun parseMixinAtTarget(raw: String, isField: Boolean): Triple<String, String, String?>? {
+        if (!raw.startsWith("L")) return null
+        val semi = raw.indexOf(';')
+        if (semi <= 1 || semi >= raw.length - 1) return null
+        val owner = raw.substring(1, semi).replace('.', '/')
+        val rest = raw.substring(semi + 1)
+        return if (isField) {
+            val colon = rest.indexOf(':')
+            if (colon > 0) Triple(owner, rest.substring(0, colon), rest.substring(colon + 1))
+            else Triple(owner, rest, null)
+        } else {
+            val paren = rest.indexOf('(')
+            if (paren > 0) Triple(owner, rest.substring(0, paren), rest.substring(paren))
+            else Triple(owner, rest, null)
+        }
+    }
+
+    private fun buildMixinAtTarget(owner: String, member: String, desc: String?, isField: Boolean): String {
+        val sep = if (isField) ":" else ""
+        return if (desc != null) "L$owner;$member$sep$desc" else "L$owner;$member"
+    }
+
+    private fun matchesBytecodeTarget(
+        refs: Set<String>,
+        owner: String,
+        member: String,
+        desc: String?,
+        isField: Boolean,
+    ): Boolean {
+        return if (desc != null) {
+            val exact = if (isField) "L$owner;$member:$desc" else "L$owner;$member$desc"
+            exact in refs
+        } else {
+            val prefix = if (isField) "L$owner;$member:" else "L$owner;$member("
+            refs.any { it.startsWith(prefix) }
+        }
+    }
+
+    private fun toJvmInternalName(fqn: String): String {
+        val parts = fqn.split('.')
+        val sb = StringBuilder(fqn.length)
+        var inClass = false
+        for (p in parts) {
+            if (sb.isNotEmpty()) sb.append(if (inClass) '$' else '/')
+            if (p.isNotEmpty() && p[0].isUpperCase()) inClass = true
+            sb.append(p)
+        }
+        return sb.toString()
+    }
+
+    private fun remapInternalOwner(
+        ownerInternal: String,
+        allClassRenames: Map<String, String>,
+        dstMixinTarget: String,
+    ): String {
+        if (ownerInternal == "net/minecraft/client/gui/Gui" && dstMixinTarget == "net.minecraft.client.gui.Hud") {
+            return "net/minecraft/client/gui/Hud"
+        }
+        val dotFqn = ownerInternal.replace('/', '.').replace('$', '.')
+        val renamed = allClassRenames[dotFqn] ?: return ownerInternal
+        return toJvmInternalName(renamed)
+    }
+
+    private fun remapJvmDescriptor(desc: String, allClassRenames: Map<String, String>): String {
+        val sb = StringBuilder(desc.length)
+        var i = 0
+        while (i < desc.length) {
+            if (desc[i] == 'L') {
+                val semi = desc.indexOf(';', i + 1)
+                if (semi > i + 1) {
+                    val internal = desc.substring(i + 1, semi)
+                    val dotFqn = internal.replace('/', '.').replace('$', '.')
+                    val renamed = allClassRenames[dotFqn]
+                    sb.append('L')
+                    sb.append(if (renamed != null) toJvmInternalName(renamed) else internal)
+                    sb.append(';')
+                    i = semi + 1
+                    continue
+                }
+            }
+            sb.append(desc[i])
+            i++
+        }
+        return sb.toString()
+    }
+
     private fun buildAstTypeFromJvmName(
         cu: CompilationUnit,
         resolver: Fabric262AstResolver,
@@ -950,12 +1309,15 @@ internal class Fabric262ApiPass(
         changes: MutableList<Change>,
     ): Boolean {
         var changed = false
+        val renamesByNameArity: Map<Pair<String, Int>, List<Pair<String, String>>> = methodRenames.entries
+            .groupBy({ (k, _) -> k.second to k.third }, { (k, v) -> k.first to v })
+
         for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
-            val scopeExpr = mc.scope.orElse(null) ?: continue
+            val scopeExpr = mc.scope.orElse(null)
             val line = mc.begin.map { it.line }.orElse(1)
 
             // LevelRenderer.getLightCoords(...) -> LightCoordsUtil.getLightCoords(...)
-            if (mc.nameAsString == "getLightCoords" && (mc.arguments.size == 2 || mc.arguments.size == 4)) {
+            if (scopeExpr != null && mc.nameAsString == "getLightCoords" && (mc.arguments.size == 2 || mc.arguments.size == 4)) {
                 val staticOwner = resolver.resolveStaticTypeExpr(scopeExpr)?.replace('$', '.')
                 if (staticOwner == "net.minecraft.client.renderer.LevelRenderer") {
                     val before = mc.toString()
@@ -980,8 +1342,26 @@ internal class Fabric262ApiPass(
                 }
             }
 
-            val scopeFqn = resolver.resolveExprType(scopeExpr)?.replace('$', '.') ?: continue
-            val newName = methodRenames[Triple(scopeFqn, mc.nameAsString, mc.arguments.size)] ?: continue
+            val candidates = renamesByNameArity[mc.nameAsString to mc.arguments.size] ?: continue
+            val receiverFqn: String?
+            var shadowedInEnclosing = false
+            if (scopeExpr != null) {
+                receiverFqn = resolver.resolveExprType(scopeExpr)?.replace('$', '.')
+            } else {
+                val encl = resolver.findEnclosingTypeAndFqn(mc)
+                receiverFqn = encl?.second?.replace('$', '.')
+                if (encl != null) {
+                    shadowedInEnclosing = encl.first.members.filterIsInstance<MethodDeclaration>()
+                        .any { it.nameAsString == mc.nameAsString && it.parameters.size == mc.arguments.size }
+                }
+            }
+            if (receiverFqn == null || shadowedInEnclosing) continue
+
+            val matched = candidates.firstOrNull { (ownerFqn, _) ->
+                receiverFqn == ownerFqn || resolver.isSubtypeOrEqual(receiverFqn, setOf(ownerFqn))
+            } ?: continue
+            val (matchedOwner, newName) = matched
+            val oldName = mc.nameAsString
             val before = mc.toString()
             val match = exec.match(RULE_METHOD_RENAMES, file, line)
             mc.setName(newName)
@@ -989,7 +1369,7 @@ internal class Fabric262ApiPass(
                 Change(
                     file,
                     line,
-                    "Rename ${scopeFqn.substringAfterLast('.')}.${before.substringAfterLast('.').substringBefore('(')} to $newName",
+                    "Rename ${matchedOwner.substringAfterLast('.')}.$oldName to $newName",
                     before,
                     mc.toString(),
                     Confidence.HIGH,

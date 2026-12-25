@@ -791,6 +791,11 @@ internal class Fabric262AstResolver(
         return null
     }
 
+    fun findEnclosingTypeAndFqn(node: Node): Pair<TypeDeclaration<*>, String>? {
+        val td = findEnclosingType(node) ?: return null
+        return td to typeDeclFqn(td)
+    }
+
     private fun findEnclosingType(node: Node): TypeDeclaration<*>? {
         var cur = node.parentNode.orElse(null)
         while (cur != null) {
@@ -1098,6 +1103,11 @@ internal class Fabric262AstResolver(
             "net.minecraft.world.level.block.SpeleothemBlock" to setOf("net.minecraft.world.level.block.Block"),
             "net.minecraft.world.entity.monster.cubemob.Slime" to setOf("net.minecraft.world.entity.monster.cubemob.AbstractCubeMob"),
             "net.minecraft.world.entity.monster.cubemob.MagmaCube" to setOf("net.minecraft.world.entity.monster.cubemob.Slime"),
+            "net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider.BlockTagsProvider" to setOf("net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider"),
+            "net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider.ItemTagsProvider" to setOf("net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider"),
+            "net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider.EntityTypeTagsProvider" to setOf("net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider"),
+            "net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider.FluidTagsProvider" to setOf("net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider"),
+            "net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider.BlockEntityTypeTagsProvider" to setOf("net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider"),
         )
 
         val OFFICIAL_FIELD_TYPES: Map<Pair<String, String>, String> = mapOf(

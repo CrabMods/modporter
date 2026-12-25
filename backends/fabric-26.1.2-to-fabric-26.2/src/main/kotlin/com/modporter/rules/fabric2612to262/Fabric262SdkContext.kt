@@ -34,6 +34,9 @@ internal class Fabric262SdkContext(
         val fields: Set<String>,
         val methods: Set<String>,
         val methodDescriptors: Map<String, List<String>> = emptyMap(),
+        val superInternalName: String? = null,
+        val methodInvokes: Map<String, Set<String>> = emptyMap(),
+        val methodFields: Map<String, Set<String>> = emptyMap(),
     )
     data class ParsedMethodDescriptor(
         val raw: String,
@@ -145,6 +148,37 @@ internal class Fabric262SdkContext(
         return null
     }
 
+    fun hasMethodInTargetHierarchy(fqnOrInternal: String, methodName: String): Boolean {
+        var cur: String? = fqnOrInternal.replace('.', '/')
+        val visited = mutableSetOf<String>()
+        while (cur != null && cur != "java/lang/Object" && visited.size < 16 && visited.add(cur)) {
+            val members = declaredMembersInTarget(cur) ?: break
+            if (methodName in members.methods) return true
+            cur = members.superInternalName
+        }
+        return false
+    }
+
+    fun hasFieldInTargetHierarchy(fqnOrInternal: String, fieldName: String): Boolean {
+        var cur: String? = fqnOrInternal.replace('.', '/')
+        val visited = mutableSetOf<String>()
+        while (cur != null && cur != "java/lang/Object" && visited.size < 16 && visited.add(cur)) {
+            val members = declaredMembersInTarget(cur) ?: break
+            if (fieldName in members.fields) return true
+            cur = members.superInternalName
+        }
+        return false
+    }
+
+    private fun DataInputStream.skipExact(count: Int) {
+        var rem = count
+        while (rem > 0) {
+            val skipped = skipBytes(rem)
+            if (skipped <= 0) throw java.io.EOFException("Unexpected EOF while skipping $rem bytes")
+            rem -= skipped
+        }
+    }
+
     private fun parseClassMembers(bytes: ByteArray): ClassMembers? {
         return runCatching {
             val dis = DataInputStream(ByteArrayInputStream(bytes))
@@ -153,64 +187,196 @@ internal class Fabric262SdkContext(
             dis.readUnsignedShort() // major
             val cpCount = dis.readUnsignedShort()
             val utf8 = arrayOfNulls<String>(cpCount)
+            val classNameIdx = IntArray(cpCount)
+            val memberRefTag = IntArray(cpCount)
+            val memberRefClassIdx = IntArray(cpCount)
+            val memberRefNatIdx = IntArray(cpCount)
+            val natNameIdx = IntArray(cpCount)
+            val natDescIdx = IntArray(cpCount)
             var i = 1
             while (i < cpCount) {
-                when (dis.readUnsignedByte()) {
+                when (val tag = dis.readUnsignedByte()) {
                     1 -> utf8[i] = dis.readUTF()
-                    3, 4 -> dis.skipBytes(4)
+                    3, 4 -> dis.skipExact(4)
                     5, 6 -> {
-                        dis.skipBytes(8)
+                        dis.skipExact(8)
                         i++
                     }
-                    7, 8, 16, 19, 20 -> dis.skipBytes(2)
-                    9, 10, 11, 12, 17, 18 -> dis.skipBytes(4)
-                    15 -> dis.skipBytes(3)
+                    7 -> classNameIdx[i] = dis.readUnsignedShort()
+                    8, 16, 19, 20 -> dis.skipExact(2)
+                    9, 10, 11 -> {
+                        memberRefTag[i] = tag
+                        memberRefClassIdx[i] = dis.readUnsignedShort()
+                        memberRefNatIdx[i] = dis.readUnsignedShort()
+                    }
+                    12 -> {
+                        natNameIdx[i] = dis.readUnsignedShort()
+                        natDescIdx[i] = dis.readUnsignedShort()
+                    }
+                    17, 18 -> dis.skipExact(4)
+                    15 -> dis.skipExact(3)
                     else -> return null
                 }
                 i++
             }
-            dis.skipBytes(6) // access, this, super
+            dis.readUnsignedShort() // access
+            dis.readUnsignedShort() // this
+            val superClassCpIdx = dis.readUnsignedShort() // super
+            val superInternal = if (superClassCpIdx in 1 until cpCount) {
+                utf8.getOrNull(classNameIdx[superClassCpIdx])
+            } else {
+                null
+            }
             val ifaceCount = dis.readUnsignedShort()
-            dis.skipBytes(ifaceCount * 2)
+            dis.skipExact(ifaceCount * 2)
 
             fun skipAttrs() {
                 val attrCount = dis.readUnsignedShort()
                 repeat(attrCount) {
-                    dis.skipBytes(2)
+                    dis.skipExact(2)
                     val len = dis.readInt()
-                    dis.skipBytes(len)
+                    dis.skipExact(len)
                 }
+            }
+
+            fun resolveCpMember(cpIdx: Int, expectField: Boolean): String? {
+                if (cpIdx !in 1 until cpCount) return null
+                val tag = memberRefTag[cpIdx]
+                if (expectField && tag != 9) return null
+                if (!expectField && tag != 10 && tag != 11) return null
+                val cIdx = memberRefClassIdx[cpIdx]
+                val nIdx = memberRefNatIdx[cpIdx]
+                if (cIdx !in 1 until cpCount || nIdx !in 1 until cpCount) return null
+                val owner = utf8.getOrNull(classNameIdx[cIdx]) ?: return null
+                val name = utf8.getOrNull(natNameIdx[nIdx]) ?: return null
+                val desc = utf8.getOrNull(natDescIdx[nIdx]) ?: return null
+                return if (expectField) "L$owner;$name:$desc" else "L$owner;$name$desc"
             }
 
             val fields = linkedSetOf<String>()
             val fieldCount = dis.readUnsignedShort()
             repeat(fieldCount) {
-                dis.skipBytes(2) // access
+                dis.skipExact(2) // access
                 val nameIdx = dis.readUnsignedShort()
-                dis.skipBytes(2) // desc
+                dis.skipExact(2) // desc
                 skipAttrs()
                 utf8.getOrNull(nameIdx)?.let { fields.add(it) }
             }
 
             val methods = linkedSetOf<String>()
             val methodDescriptors = linkedMapOf<String, MutableList<String>>()
+            val methodInvokes = linkedMapOf<String, Set<String>>()
+            val methodFields = linkedMapOf<String, Set<String>>()
             val methodCount = dis.readUnsignedShort()
             repeat(methodCount) {
-                dis.skipBytes(2) // access
+                dis.skipExact(2) // access
                 val nameIdx = dis.readUnsignedShort()
                 val descIdx = dis.readUnsignedShort()
-                skipAttrs()
                 val mName = utf8.getOrNull(nameIdx)
                 val mDesc = utf8.getOrNull(descIdx)
+                var decodedCode: Pair<Set<String>, Set<String>>? = null
+                val attrCount = dis.readUnsignedShort()
+                repeat(attrCount) {
+                    val attrNameIdx = dis.readUnsignedShort()
+                    val attrLen = dis.readInt()
+                    if (utf8.getOrNull(attrNameIdx) == "Code" && attrLen >= 12) {
+                        val attrBytes = ByteArray(attrLen)
+                        dis.readFully(attrBytes)
+                        decodedCode = extractCodeReferences(attrBytes, ::resolveCpMember)
+                    } else {
+                        dis.skipExact(attrLen)
+                    }
+                }
                 if (mName != null) {
                     methods.add(mName)
                     if (mDesc != null) {
                         methodDescriptors.getOrPut(mName) { mutableListOf() }.add(mDesc)
+                        if (decodedCode != null) {
+                            val key = "$mName$mDesc"
+                            methodInvokes[key] = decodedCode!!.first
+                            methodFields[key] = decodedCode!!.second
+                        }
                     }
                 }
             }
-            ClassMembers(fields = fields, methods = methods, methodDescriptors = methodDescriptors)
+            ClassMembers(
+                fields = fields,
+                methods = methods,
+                methodDescriptors = methodDescriptors,
+                superInternalName = superInternal,
+                methodInvokes = methodInvokes,
+                methodFields = methodFields,
+            )
         }.getOrNull()
+    }
+
+    private fun extractCodeReferences(
+        attrBytes: ByteArray,
+        resolveCpMember: (Int, Boolean) -> String?,
+    ): Pair<Set<String>, Set<String>>? {
+        if (attrBytes.size < 8) return null
+        fun b1(off: Int): Int = attrBytes[off].toInt() and 0xFF
+        fun b2(off: Int): Int = (b1(off) shl 8) or b1(off + 1)
+        fun b4(off: Int): Int = (b1(off) shl 24) or (b1(off + 1) shl 16) or (b1(off + 2) shl 8) or b1(off + 3)
+
+        val codeLen = b4(4)
+        val codeStart = 8
+        if (codeLen < 0 || codeStart.toLong() + codeLen.toLong() > attrBytes.size.toLong()) return null
+
+        val invokes = linkedSetOf<String>()
+        val fieldRefs = linkedSetOf<String>()
+        var pc = 0
+        while (pc < codeLen) {
+            val op = b1(codeStart + pc)
+            when (op) {
+                in 0..15, in 26..53, in 59..131, in 133..152, in 172..177, 190, 191, 194, 195 -> pc += 1
+                16, 18, in 21..25, in 54..58, 169, 188 -> pc += 2
+                17, 19, 20, 132, in 153..168, 187, 189, 192, 193, 198, 199 -> pc += 3
+                in 178..181 -> {
+                    if (pc + 3 > codeLen) return null
+                    resolveCpMember(b2(codeStart + pc + 1), true)?.let { fieldRefs.add(it) }
+                    pc += 3
+                }
+                in 182..184 -> {
+                    if (pc + 3 > codeLen) return null
+                    resolveCpMember(b2(codeStart + pc + 1), false)?.let { invokes.add(it) }
+                    pc += 3
+                }
+                185 -> {
+                    if (pc + 5 > codeLen) return null
+                    resolveCpMember(b2(codeStart + pc + 1), false)?.let { invokes.add(it) }
+                    pc += 5
+                }
+                186, 200, 201 -> pc += 5
+                197 -> pc += 4
+                196 -> {
+                    if (pc + 2 > codeLen) return null
+                    val subOp = b1(codeStart + pc + 1)
+                    pc += if (subOp == 132) 6 else 4
+                }
+                170 -> {
+                    val aligned = (pc + 4) and 3.inv()
+                    if (aligned + 12 > codeLen) return null
+                    val low = b4(codeStart + aligned + 4)
+                    val high = b4(codeStart + aligned + 8)
+                    if (high < low) return null
+                    val nextPc = aligned.toLong() + 12L + (high.toLong() - low.toLong() + 1L) * 4L
+                    if (nextPc > codeLen.toLong()) return null
+                    pc = nextPc.toInt()
+                }
+                171 -> {
+                    val aligned = (pc + 4) and 3.inv()
+                    if (aligned + 8 > codeLen) return null
+                    val npairs = b4(codeStart + aligned + 4)
+                    if (npairs < 0) return null
+                    val nextPc = aligned.toLong() + 8L + npairs.toLong() * 8L
+                    if (nextPc > codeLen.toLong()) return null
+                    pc = nextPc.toInt()
+                }
+                else -> return null
+            }
+        }
+        return invokes to fieldRefs
     }
 
     companion object {
