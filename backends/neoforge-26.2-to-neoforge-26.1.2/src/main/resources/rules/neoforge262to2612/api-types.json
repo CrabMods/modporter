@@ -620,6 +620,34 @@
       "targetName": "getMainCamera"
     },
     {
+      "owner": "net.minecraft.client.gui.Gui",
+      "name": "splashManager",
+      "parameters": [],
+      "targetOwner": "net.minecraft.client.Minecraft",
+      "targetName": "getSplashManager"
+    },
+    {
+      "owner": "net.minecraft.client.gui.Gui",
+      "name": "toastManager",
+      "parameters": [],
+      "targetOwner": "net.minecraft.client.Minecraft",
+      "targetName": "getToastManager"
+    },
+    {
+      "owner": "net.minecraft.client.gui.Gui",
+      "name": "overlay",
+      "parameters": [],
+      "targetOwner": "net.minecraft.client.Minecraft",
+      "targetName": "getOverlay"
+    },
+    {
+      "owner": "net.minecraft.client.gui.Gui",
+      "name": "chatListener",
+      "parameters": [],
+      "targetOwner": "net.minecraft.client.Minecraft",
+      "targetName": "getChatListener"
+    },
+    {
       "owner": "net.minecraft.world.effect.MobEffect",
       "name": "isInstantaneous",
       "parameters": [],

@@ -192,6 +192,7 @@ class Neo262To2612ApiPass(private val context: MigrationContext) : ProjectScoped
         add(RULE_REFUSE_UNMAPPED_BLOCK_ENTITY_TYPES)
         add(RULE_REFUSE_GEODE_BLOCK_SETTINGS_HOLDER_SET)
         add(RULE_REFUSE_ENTITY_SUB_PREDICATE_MISSING_CODEC)
+        add(RULE_REFUSE_STRUCTURE_PROCESSOR_INTERFACE)
         add(RULE_REFUSE_MIXIN_MISSING_TARGET)
         add(RULE_PARSE_ERROR)
         catalog.refusedTypes.forEach { add(it.ruleId) }
@@ -286,6 +287,8 @@ class Neo262To2612ApiPass(private val context: MigrationContext) : ProjectScoped
             packageName == "net.minecraft.world.level.block"
         val hasItemsImport = imports["Items"]?.nameAsString == ITEMS_FQN ||
             packageName == "net.minecraft.world.item"
+        val hasDyeColorImport = imports["DyeColor"]?.nameAsString == DYE_COLOR_FQN ||
+            packageName == "net.minecraft.world.item"
         val hasBlockItemTagsImport = imports["BlockItemTags"]?.nameAsString == BLOCK_ITEM_TAGS_FQN ||
             packageName == "net.minecraft.tags"
         val hasBlockTagsImport = imports["BlockTags"]?.nameAsString == BLOCK_TAGS_FQN ||
@@ -307,6 +310,8 @@ class Neo262To2612ApiPass(private val context: MigrationContext) : ProjectScoped
         val hasEntitySubPredicateImport = imports["EntitySubPredicate"]?.nameAsString in ENTITY_SUB_PREDICATE_FQNS ||
             packageName == "net.minecraft.advancements.predicates.entity" ||
             packageName == "net.minecraft.advancements.criterion"
+        val hasStructureProcessorImport = imports["StructureProcessor"]?.nameAsString == STRUCTURE_PROCESSOR_FQN ||
+            packageName == "net.minecraft.world.level.levelgen.structure.templatesystem"
         val hasMixinImport = imports["Mixin"]?.nameAsString == MIXIN_FQN ||
             cu.imports.any { it.isAsterisk && !it.isStatic && it.nameAsString == "org.spongepowered.asm.mixin" }
 
@@ -588,6 +593,34 @@ class Neo262To2612ApiPass(private val context: MigrationContext) : ProjectScoped
                 }
             }
 
+            // 4.1b Reverse ColorCollection.pick(DyeColor.<CONST>) -> Blocks/Items.<COLOR>_<SUFFIX>
+            if (name == "pick" && call.arguments.size == 1 && scope is FieldAccessExpr) {
+                val ownerStr = scope.scope.toString()
+                val collField = scope.nameAsString
+                val suffix = when {
+                    (ownerStr == "Blocks" && hasBlocksImport && "Blocks" !in locallyDeclared) || ownerStr == BLOCKS_FQN ->
+                        blocksColorSuffixByCollection[collField]
+                    (ownerStr == "Items" && hasItemsImport && "Items" !in locallyDeclared) || ownerStr == ITEMS_FQN ->
+                        itemsColorSuffixByCollection[collField]
+                    else -> null
+                }
+                if (suffix != null) {
+                    val colorConst = extractConstantDyeColor(call.getArgument(0), hasDyeColorImport, locallyDeclared)
+                    if (colorConst != null) {
+                        val replacement = "$ownerStr.${colorConst}_$suffix"
+                        call.replace(parser.parseExpression<Expression>(replacement).result.get())
+                        changed = true
+                        changes += Change(
+                            file, call.begin.map { it.line }.orElse(1),
+                            "Backport $scopeStr.pick(${call.getArgument(0)}) to $replacement",
+                            "$scopeStr.pick(${call.getArgument(0)})", replacement,
+                            Confidence.HIGH, RULE_OBJECT_COLLECTION_FIELD,
+                        )
+                        continue
+                    }
+                }
+            }
+
             // 4.2 Reverse WeatheringCopperCollection concrete accessor: Blocks/Items.<COLL>.weathering()/.waxed().<stage>()
             if (call.arguments.isEmpty() && name in COPPER_STAGE_METHODS && scope is MethodCallExpr &&
                 scope.arguments.isEmpty() && (scope.nameAsString == "weathering" || scope.nameAsString == "waxed")
@@ -765,14 +798,15 @@ class Neo262To2612ApiPass(private val context: MigrationContext) : ProjectScoped
                     )
                     continue
                 }
-                if (name == "toastManager" && call.arguments.isEmpty()) {
-                    val replacement = "$mcScope.getToastManager()"
+                val mappedGetter = GUI_TO_MINECRAFT_GETTERS[name]
+                if (mappedGetter != null && call.arguments.isEmpty()) {
+                    val replacement = "$mcScope.$mappedGetter()"
                     call.replace(parser.parseExpression<Expression>(replacement).result.get())
                     changed = true
                     changes += Change(
                         file, call.begin.map { it.line }.orElse(1),
-                        "Backport $mcScope.gui.toastManager() to $replacement",
-                        "$mcScope.gui.toastManager()", replacement, Confidence.HIGH, RULE_GUI_TOAST_MANAGER,
+                        "Backport $mcScope.gui.$name() to $replacement",
+                        "$mcScope.gui.$name()", replacement, Confidence.HIGH, RULE_GUI_TOAST_MANAGER,
                     )
                     continue
                 }
@@ -1109,6 +1143,24 @@ class Neo262To2612ApiPass(private val context: MigrationContext) : ProjectScoped
                 continue
             }
 
+            // NeoForge Gui#leftHeight / rightHeight moved to Hud in 26.2: <gui>.hud.leftHeight -> <gui>.leftHeight
+            if (fieldName in HUD_TO_GUI_FIELDS && fa.scope is FieldAccessExpr) {
+                val hudAccess = fa.scope as FieldAccessExpr
+                if (hudAccess.nameAsString == "hud" &&
+                    isGuiReceiver(hudAccess.scope, fa, fieldTypes, hasGuiImport, hasMinecraftImport, imports, packageName, locallyDeclared)
+                ) {
+                    fa.setScope(hudAccess.scope.clone())
+                    changed = true
+                    changes += Change(
+                        file, fa.begin.map { it.line }.orElse(1),
+                        "Backport ${hudAccess.scope}.hud.$fieldName to ${hudAccess.scope}.$fieldName",
+                        "${hudAccess.scope}.hud.$fieldName", "${hudAccess.scope}.$fieldName",
+                        Confidence.HIGH, RULE_GUI_HUD,
+                    )
+                    continue
+                }
+            }
+
             // Minecraft.levelExtractor.debugRenderer -> Minecraft.levelRenderer.debugRenderer (and refuse other levelExtractor fields)
             if (fa.scope is FieldAccessExpr) {
                 val inner = fa.scope as FieldAccessExpr
@@ -1197,6 +1249,23 @@ class Neo262To2612ApiPass(private val context: MigrationContext) : ProjectScoped
             changed = true
         }
 
+        // 8b. Explicit refusal: 26.2 StructureProcessor interface implementations (26.1.2 StructureProcessor is an abstract class with a different processBlock signature & getType())
+        for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+            val implementsSp = cls.implementedTypes.any { t ->
+                val raw = t.nameWithScope
+                raw == STRUCTURE_PROCESSOR_FQN ||
+                    (raw == "StructureProcessor" && hasStructureProcessorImport && "StructureProcessor" !in locallyDeclared)
+            }
+            if (implementsSp) {
+                refusals += RuleRefusal(
+                    RULE_REFUSE_STRUCTURE_PROCESSOR_INTERFACE,
+                    file,
+                    cls.begin.map { it.line }.orElse(1),
+                    "[NON_LOSSLESS_FEATURE] 26.2 StructureProcessor is an interface (MapCodec registry + templateRelativePos processBlock), whereas 26.1.2 StructureProcessor is an abstract class requiring StructureProcessorType#getType() and an originalBlockInfo processBlock signature.",
+                )
+            }
+        }
+
         // 9. Clean up obsolete 26.2-only imports & fail closed on any unmigrated references to removed 26.2 classes
         val cleanupTargets = listOf(
             Triple(BLOCK_ITEM_TAGS_FQN, "BlockItemTags", RULE_REFUSE_BLOCK_ITEM_TAG_ID),
@@ -1273,6 +1342,20 @@ class Neo262To2612ApiPass(private val context: MigrationContext) : ProjectScoped
         if (cu.findAll(ClassOrInterfaceType::class.java).any { it.nameWithScope == fqn }) return true
         if (cu.findAll(FieldAccessExpr::class.java).any { it.toString() == fqn }) return true
         return false
+    }
+
+    private fun extractConstantDyeColor(
+        arg: Expression,
+        hasDyeColorImport: Boolean,
+        locallyDeclared: Set<String>,
+    ): String? {
+        if (arg !is FieldAccessExpr) return null
+        val colorName = arg.nameAsString
+        if (colorName !in DYE_COLOR_CONSTANTS) return null
+        val owner = arg.scope.toString()
+        val isDyeColor = owner == DYE_COLOR_FQN ||
+            (owner == "DyeColor" && hasDyeColorImport && "DyeColor" !in locallyDeclared)
+        return if (isDyeColor) colorName else null
     }
 
     private fun resolveCopperFieldName(
@@ -1915,11 +1998,17 @@ class Neo262To2612ApiPass(private val context: MigrationContext) : ProjectScoped
 
     private fun discoverJavaRoots(project: Path): List<Path> {
         val modRoot = GradleModLayout.modModule(project)
-        return listOf(
-            modRoot.resolve("src/main/java"),
-            modRoot.resolve("src/client/java"),
-            project.resolve("src/main/java"),
-        ).distinct().filter { it.isDirectory() }
+        return buildList {
+            add(modRoot.resolve("src/main/java"))
+            add(modRoot.resolve("src/client/java"))
+            if (!modRoot.resolve("src/main/java").isDirectory() && modRoot.resolve("java").isDirectory()) {
+                add(modRoot.resolve("java"))
+            }
+            add(project.resolve("src/main/java"))
+            if (!project.resolve("src/main/java").isDirectory() && project.resolve("java").isDirectory()) {
+                add(project.resolve("java"))
+            }
+        }.distinct().filter { it.isDirectory() }
     }
 
     companion object {
@@ -1953,6 +2042,7 @@ class Neo262To2612ApiPass(private val context: MigrationContext) : ProjectScoped
         const val RULE_REFUSE_UNMAPPED_BLOCK_ENTITY_TYPES = "neoforge-26.2-to-neoforge-26.1.2.refuse.unmapped-block-entity-types"
         const val RULE_REFUSE_GEODE_BLOCK_SETTINGS_HOLDER_SET = "neoforge-26.2-to-neoforge-26.1.2.refuse.geode-block-settings-holder-set"
         const val RULE_REFUSE_ENTITY_SUB_PREDICATE_MISSING_CODEC = "neoforge-26.2-to-neoforge-26.1.2.refuse.entity-sub-predicate-missing-codec"
+        const val RULE_REFUSE_STRUCTURE_PROCESSOR_INTERFACE = "neoforge-26.2-to-neoforge-26.1.2.refuse.structure-processor-interface"
         const val RULE_REFUSE_MIXIN_MISSING_TARGET = "neoforge-26.2-to-neoforge-26.1.2.refuse.mixin-missing-target"
         const val RULE_PARSE_ERROR = "neoforge-26.2-to-neoforge-26.1.2.refuse.java25-parse-error"
 
@@ -1980,6 +2070,7 @@ class Neo262To2612ApiPass(private val context: MigrationContext) : ProjectScoped
         private const val BLOCK_ENTITY_TYPES_FQN = "net.minecraft.world.level.block.entity.BlockEntityTypes"
         private const val BLOCKS_FQN = "net.minecraft.world.level.block.Blocks"
         private const val ITEMS_FQN = "net.minecraft.world.item.Items"
+        private const val DYE_COLOR_FQN = "net.minecraft.world.item.DyeColor"
         private const val BLOCK_TAGS_FQN = "net.minecraft.tags.BlockTags"
         private const val BLOCK_ITEM_TAGS_FQN = "net.minecraft.tags.BlockItemTags"
         private const val RUINED_PORTAL_PIECE_FQN = "net.minecraft.world.level.levelgen.structure.structures.RuinedPortalPiece"
@@ -1989,6 +2080,7 @@ class Neo262To2612ApiPass(private val context: MigrationContext) : ProjectScoped
         private const val ATTRIBUTES_FQN = "net.minecraft.world.entity.ai.attributes.Attributes"
         private const val TREE_CONFIG_FQN = "net.minecraft.world.level.levelgen.feature.configurations.TreeConfiguration"
         private const val GEODE_BLOCK_SETTINGS_FQN = "net.minecraft.world.level.levelgen.GeodeBlockSettings"
+        private const val STRUCTURE_PROCESSOR_FQN = "net.minecraft.world.level.levelgen.structure.templatesystem.StructureProcessor"
         private const val MAP_CODEC_FQN = "com.mojang.serialization.MapCodec"
         private const val GUI_FQN = "net.minecraft.client.gui.Gui"
         private const val HUD_FQN = "net.minecraft.client.gui.Hud"
@@ -2016,6 +2108,12 @@ class Neo262To2612ApiPass(private val context: MigrationContext) : ProjectScoped
         )
         private val MIXIN_AT_TARGET = Regex("""^L([A-Za-z0-9_$/]+);([A-Za-z0-9_$]+)(\(.*|:.*)$""")
         private val GUI_TO_MINECRAFT_METHODS = setOf("setScreen", "setOverlay", "openChatScreen")
+        private val GUI_TO_MINECRAFT_GETTERS = mapOf(
+            "toastManager" to "getToastManager",
+            "splashManager" to "getSplashManager",
+            "overlay" to "getOverlay",
+            "chatListener" to "getChatListener",
+        )
         private val POST_SPAWN_FACTORY_METHODS = setOf(
             "createDefaultStackConfig",
             "appendDefaultStackConfig",
@@ -2065,6 +2163,11 @@ class Neo262To2612ApiPass(private val context: MigrationContext) : ProjectScoped
             "setTimes",
             "setTitle",
             "tick",
+        )
+        private val HUD_TO_GUI_FIELDS = setOf("leftHeight", "rightHeight")
+        private val DYE_COLOR_CONSTANTS = setOf(
+            "WHITE", "ORANGE", "MAGENTA", "LIGHT_BLUE", "YELLOW", "LIME", "PINK", "GRAY",
+            "LIGHT_GRAY", "CYAN", "PURPLE", "BLUE", "BROWN", "GREEN", "RED", "BLACK",
         )
         private val NON_LOSSLESS_COLLECTION_METHODS = setOf(
             "asList", "forEach", "map", "apply", "zipUnwaxedWaxed", "pick",

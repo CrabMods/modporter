@@ -98,6 +98,7 @@ class Neo262To2612BuildPass(private val context: MigrationContext) : ProjectScop
             for (tomlRel in listOf(
                 "src/main/resources/META-INF/neoforge.mods.toml",
                 "src/main/templates/META-INF/neoforge.mods.toml",
+                "resources/META-INF/neoforge.mods.toml",
             )) {
                 val toml = dir.resolve(tomlRel)
                 if (!toml.isRegularFile()) continue
