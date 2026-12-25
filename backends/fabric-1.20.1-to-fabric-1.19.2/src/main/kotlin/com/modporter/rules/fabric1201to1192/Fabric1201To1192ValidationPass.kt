@@ -3,7 +3,14 @@ package com.modporter.rules.fabric1201to1192
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.body.TypeDeclaration
+import com.github.javaparser.ast.expr.ArrayInitializerExpr
+import com.github.javaparser.ast.expr.BooleanLiteralExpr
 import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.NormalAnnotationExpr
+import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr
+import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
@@ -23,6 +30,11 @@ internal class Fabric1201To1192ValidationPass(
     override val registeredRuleIds = setOf(
         "fabric.b1201.validate-no-1201-only-apis",
         "fabric.b1201.validate-target-sdk-types",
+        "fabric.b1201.validate-mixin-targets",
+    )
+
+    private val validatedMixinAnns = setOf(
+        "Inject", "Redirect", "ModifyArg", "ModifyArgs", "ModifyVariable", "ModifyConstant", "Overwrite", "Invoker",
     )
 
     private val forbiddenImports = setOf(
@@ -87,7 +99,8 @@ internal class Fabric1201To1192ValidationPass(
             parsed[file] = result.result.get()
         }
         val allTypes = Fabric1201To1192AstResolver.collectProjectTypes(parsed)
-        val targetClasses = sdk.mappingTable.targetClasses
+        val table = sdk.mappingTable
+        val targetClasses = table.targetClasses
         val deletedMovedImports = sdk.classRenames.keys
 
         var hadFailure = false
@@ -161,14 +174,116 @@ internal class Fabric1201To1192ValidationPass(
                     )
                 }
             }
+            if (table.targetMethodDescriptors.isNotEmpty()) {
+                if (validateMixinTargetsInCu(cu, file, resolver, table, execution)) {
+                    hadFailure = true
+                }
+            }
         }
         val notes = if (!hadFailure && parsed.size == info.allJavaFiles.size) {
             execution.match("fabric.b1201.validate-no-1201-only-apis", root, 1).accept()
             if (targetClasses.isNotEmpty()) {
                 execution.match("fabric.b1201.validate-target-sdk-types", root, 1).accept()
             }
-            listOf(ReportNote("Validation", "Verified zero 1.20.1-only imports, qualified refs, or missing target 1.19.2 SDK types across ${info.allJavaFiles.size} Java files."))
+            if (table.targetMethodDescriptors.isNotEmpty()) {
+                execution.match("fabric.b1201.validate-mixin-targets", root, 1).accept()
+            }
+            listOf(ReportNote("Validation", "Verified zero 1.20.1-only imports, qualified refs, missing target 1.19.2 SDK types, or broken Mixin target signatures across ${info.allJavaFiles.size} Java files."))
         } else emptyList()
         return execution.recordIn(PassResult(name, emptyList(), notes = notes, registeredRuleIds = registeredRuleIds))
+    }
+
+    private fun validateMixinTargetsInCu(
+        cu: CompilationUnit,
+        file: Path,
+        resolver: Fabric1201To1192AstResolver,
+        table: Fabric1201To1192MappingTable,
+        execution: RuleExecution,
+    ): Boolean {
+        var failed = false
+        for (td in cu.findAll(TypeDeclaration::class.java)) {
+            val mixinAnn = td.annotations.firstOrNull { it.nameAsString.substringAfterLast('.') == "Mixin" } ?: continue
+            if (mixinAnn is NormalAnnotationExpr && mixinAnn.pairs.any {
+                    it.nameAsString == "remap" && (it.value as? BooleanLiteralExpr)?.value == false
+                }
+            ) continue
+            val targets = resolver.resolveMixinTargets(td)
+            if (targets.size != 1) continue
+            val targetFqn = targets.single().replace('$', '.')
+            if (targetFqn !in table.targetClasses) continue
+
+            for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                for (ann in md.annotations) {
+                    val annName = ann.nameAsString.substringAfterLast('.')
+                    if (annName !in validatedMixinAnns) continue
+                    if (ann is NormalAnnotationExpr) {
+                        val remapFalse = ann.pairs.any { it.nameAsString == "remap" && (it.value as? BooleanLiteralExpr)?.value == false }
+                        val optionalReq = ann.pairs.any { it.nameAsString == "require" && it.value.toString().trim() == "0" }
+                        if (remapFalse || optionalReq) continue
+                    }
+                    val selectors: List<String> = when (annName) {
+                        "Overwrite" -> listOf(md.nameAsString)
+                        "Invoker" -> when (ann) {
+                            is SingleMemberAnnotationExpr -> listOfNotNull((ann.memberValue as? StringLiteralExpr)?.value)
+                            is NormalAnnotationExpr -> listOfNotNull(
+                                (ann.pairs.firstOrNull { it.nameAsString == "value" }?.value as? StringLiteralExpr)?.value
+                            )
+                            else -> emptyList()
+                        }
+                        else -> {
+                            val methodVal = (ann as? NormalAnnotationExpr)?.pairs?.firstOrNull { it.nameAsString == "method" }?.value
+                            when (methodVal) {
+                                is StringLiteralExpr -> listOf(methodVal.value)
+                                is ArrayInitializerExpr -> methodVal.values.mapNotNull { (it as? StringLiteralExpr)?.value }
+                                else -> emptyList()
+                            }
+                        }
+                    }
+                    val line = md.begin.map { it.line }.orElse(1)
+                    for (rawSel in selectors) {
+                        val sel = rawSel.trim()
+                        if (sel.isEmpty() || "*" in sel || "?" in sel || "lambda$" in sel) continue
+                        var owner = targetFqn
+                        var memberPart = sel
+                        if (sel.startsWith("L") && ";" in sel) {
+                            val semi = sel.indexOf(';')
+                            owner = sel.substring(1, semi).replace('/', '.').replace('$', '.')
+                            memberPart = sel.substring(semi + 1)
+                            if (owner !in table.targetClasses) continue
+                        }
+                        val methodName = memberPart.substringBefore('(').substringAfterLast('.')
+                        if (methodName.isEmpty() || methodName == "<clinit>") continue
+                        val explicitDesc = if ('(' in memberPart) memberPart.substring(memberPart.indexOf('(')) else null
+                        val avail = table.lookupTargetMethodDescriptors(owner, methodName, includeSupers = (annName == "Invoker"))
+                        if (explicitDesc != null) {
+                            if (explicitDesc !in avail) {
+                                failed = true
+                                execution.match("fabric.b1201.validate-mixin-targets", file, line).refuse(
+                                    "[NON_LOSSLESS_FEATURE] Mixin @$annName target '${owner}.${methodName}${explicitDesc}' does not exist in Fabric 1.19.2 SDK bytecode (available: ${avail.ifEmpty { setOf("<none>") }})."
+                                )
+                            }
+                        } else if (avail.isEmpty()) {
+                            failed = true
+                            execution.match("fabric.b1201.validate-mixin-targets", file, line).refuse(
+                                "[NON_LOSSLESS_FEATURE] Mixin @$annName target method '${owner}.${methodName}' does not exist in Fabric 1.19.2 SDK bytecode."
+                            )
+                        } else if (annName == "Inject") {
+                            val ciIdx = md.parameters.indexOfFirst { p ->
+                                val s = p.type.asString()
+                                s == "CallbackInfo" || s.startsWith("CallbackInfoReturnable") ||
+                                    s.endsWith(".CallbackInfo") || s.contains(".CallbackInfoReturnable")
+                            }
+                            if (ciIdx > 0 && avail.none { Fabric1201To1192MappingTable.countDescriptorParams(it) == ciIdx }) {
+                                failed = true
+                                execution.match("fabric.b1201.validate-mixin-targets", file, line).refuse(
+                                    "[NON_LOSSLESS_FEATURE] Mixin @Inject handler '${md.nameAsString}' expects $ciIdx target parameter(s) on '${owner}.${methodName}', which matches no Fabric 1.19.2 SDK overload ($avail)."
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return failed
     }
 }

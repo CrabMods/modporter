@@ -39,7 +39,25 @@ internal class Fabric1201To1192MappingTable(
     val targetClasses: Set<String>,
     val functionalSamParams: Map<String, List<String>> = emptyMap(),
     val fabricEventCallbackTypes: Map<Pair<String, String>, String> = emptyMap(),
+    val targetMethodDescriptors: Map<Pair<String, String>, Set<String>> = emptyMap(),
+    val targetFields: Set<Pair<String, String>> = emptySet(),
+    val targetHierarchy: Map<String, Set<String>> = emptyMap(),
 ) {
+    fun lookupTargetMethodDescriptors(ownerFqn: String, methodName: String, includeSupers: Boolean = false): Set<String> {
+        val clean = ownerFqn.replace('$', '.')
+        if (!includeSupers) return targetMethodDescriptors[clean to methodName].orEmpty()
+        val out = linkedSetOf<String>()
+        val visited = mutableSetOf<String>()
+        val queue = ArrayDeque<String>()
+        queue.add(clean)
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            if (!visited.add(cur)) continue
+            targetMethodDescriptors[cur to methodName]?.let { out.addAll(it) }
+            targetHierarchy[cur]?.forEach { queue.add(it) }
+        }
+        return out
+    }
     sealed interface MemberLookup {
         data class Renamed(val targetName: String) : MemberLookup
         data object Unchanged : MemberLookup
@@ -194,7 +212,7 @@ internal class Fabric1201To1192MappingTable(
             return TinyYarn(classes, fields, methods, methodList, fieldList)
         }
 
-        private fun countDescriptorParams(desc: String): Int {
+        internal fun countDescriptorParams(desc: String): Int {
             if (!desc.startsWith("(")) return 0
             val end = desc.indexOf(')')
             if (end <= 1) return 0
@@ -276,7 +294,11 @@ internal class Fabric1201To1192MappingTable(
             srcMethodRetConflicts.forEach { srcMethodRets.remove(it) }
 
             val tgtClasses = linkedSetOf<String>()
-            collectJarClassNames(target, tgtClasses)
+            val tgtMethodDescs = linkedMapOf<Pair<String, String>, MutableSet<String>>()
+            val tgtMethodArities = HashSet<Triple<String, String, Int>>(65536)
+            val tgtFields = HashSet<Pair<String, String>>(32768)
+            val tgtHierarchy = linkedMapOf<String, MutableSet<String>>()
+            indexTargetBytecodeJar(target, tgtClasses, tgtMethodDescs, tgtMethodArities, tgtFields, tgtHierarchy)
             for (cp in targetClasspath) {
                 collectJarClassNames(cp, tgtClasses)
             }
@@ -302,6 +324,9 @@ internal class Fabric1201To1192MappingTable(
                     targetClasses = tgtClasses,
                     functionalSamParams = samParams,
                     fabricEventCallbackTypes = eventCallbacks,
+                    targetMethodDescriptors = tgtMethodDescs,
+                    targetFields = tgtFields,
+                    targetHierarchy = tgtHierarchy,
                 )
             }
 
@@ -322,7 +347,10 @@ internal class Fabric1201To1192MappingTable(
             val ambigFld = mutableSetOf<Pair<String, String>>()
             for ((interCls, interFld, srcFld) in srcTiny.interFieldEntries) {
                 val srcClsDot = srcTiny.interToNamedClass[interCls]?.replace('/', '.')?.replace('$', '.') ?: continue
-                val tgtFld = tgtTiny.interFieldToNamed[interCls to interFld] ?: continue
+                val tgtClsDot = tgtTiny.interToNamedClass[interCls]?.replace('/', '.')?.replace('$', '.') ?: srcClsDot
+                val tgtFld = tgtTiny.interFieldToNamed[interCls to interFld]
+                    ?: interFld.takeIf { (tgtClsDot to interFld) in tgtFields }
+                    ?: continue
                 val key = srcClsDot to srcFld
                 if (srcFld == tgtFld) {
                     if (key in fldMap) ambigFld.add(key) else unchFld.add(key)
@@ -341,7 +369,10 @@ internal class Fabric1201To1192MappingTable(
             for ((interCls, interMth, pairNamed) in srcTiny.interMethodNamedWithArity) {
                 val (srcMth, arity) = pairNamed
                 val srcClsDot = srcTiny.interToNamedClass[interCls]?.replace('/', '.')?.replace('$', '.') ?: continue
-                val tgtMth = tgtTiny.interMethodToNamed[Triple(interCls, interMth, arity)] ?: continue
+                val tgtClsDot = tgtTiny.interToNamedClass[interCls]?.replace('/', '.')?.replace('$', '.') ?: srcClsDot
+                val tgtMth = tgtTiny.interMethodToNamed[Triple(interCls, interMth, arity)]
+                    ?: interMth.takeIf { Triple(tgtClsDot, interMth, arity) in tgtMethodArities }
+                    ?: continue
                 val key = Triple(srcClsDot, srcMth, arity)
                 if (srcMth == tgtMth) {
                     if (key in mthMap) ambigMth.add(key) else unchMth.add(key)
@@ -370,6 +401,9 @@ internal class Fabric1201To1192MappingTable(
                 targetClasses = tgtClasses,
                 functionalSamParams = samParams,
                 fabricEventCallbackTypes = eventCallbacks,
+                targetMethodDescriptors = tgtMethodDescs,
+                targetFields = tgtFields,
+                targetHierarchy = tgtHierarchy,
             )
         }
 
@@ -486,6 +520,53 @@ internal class Fabric1201To1192MappingTable(
                 if (cf.isInterface && abstractSamMethods.size == 1) {
                     parseMethodParamTypes(abstractSamMethods[0])?.let { params ->
                         samParams.putIfAbsent(dotName, params)
+                    }
+                }
+            }
+        }
+
+        private fun indexTargetBytecodeJar(
+            jar: Path,
+            outClasses: MutableSet<String>,
+            outMethodDescs: MutableMap<Pair<String, String>, MutableSet<String>>,
+            outMethodArities: MutableSet<Triple<String, String, Int>>,
+            outFields: MutableSet<Pair<String, String>>,
+            outHierarchy: MutableMap<String, MutableSet<String>>,
+        ) {
+            if (!jar.isRegularFile()) return
+            runCatching {
+                JarFile(jar.toFile()).use { jf ->
+                    val entries = jf.entries()
+                    while (entries.hasMoreElements()) {
+                        val e = entries.nextElement()
+                        if (e.isDirectory) continue
+                        val name = e.name
+                        if (name.endsWith(".class") && !name.startsWith("META-INF/")) {
+                            val bytes = jf.getInputStream(e).use { it.readBytes() }
+                            runCatching {
+                                val cf = ClassFile(DataInputStream(BufferedInputStream(ByteArrayInputStream(bytes))))
+                                val dotName = cf.name.replace('$', '.')
+                                outClasses.add(cf.name)
+                                outClasses.add(dotName)
+                                val parents = outHierarchy.computeIfAbsent(dotName) { linkedSetOf() }
+                                val sup = cf.superclass
+                                if (!sup.isNullOrEmpty() && sup != "java.lang.Object") {
+                                    parents.add(sup.replace('$', '.'))
+                                }
+                                for (iface in cf.interfaces) {
+                                    if (iface.isNotEmpty()) parents.add(iface.replace('$', '.'))
+                                }
+                                for (f in cf.fields) {
+                                    outFields.add(dotName to f.name)
+                                }
+                                for (m in cf.methods) {
+                                    val mName = m.name
+                                    val desc = m.descriptor
+                                    outMethodDescs.computeIfAbsent(dotName to mName) { linkedSetOf() }.add(desc)
+                                    outMethodArities.add(Triple(dotName, mName, countDescriptorParams(desc)))
+                                }
+                            }
+                        }
                     }
                 }
             }

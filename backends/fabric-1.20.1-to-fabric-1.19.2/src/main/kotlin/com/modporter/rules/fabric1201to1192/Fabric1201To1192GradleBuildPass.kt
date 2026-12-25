@@ -216,13 +216,44 @@ internal class Fabric1201To1192GradleBuildPass(
             if (changed && write) propsFile.writeText(outLines.joinToString(nl))
         }
 
-        // 2b. settings.gradle(.kts) -> pin fabric-loom 1.8.13 if declared in pluginManagement
+        // 2b. settings.gradle(.kts) -> ensure Fabric Maven plugin repo & pin fabric-loom 1.8.13
         val settingsFile = info.settingsGradlePath
         if (settingsFile != null && settingsFile.isRegularFile()) {
             val origSettings = info.settingsGradleText ?: settingsFile.readText()
             val isSettingsKts = settingsFile.fileName.toString().endsWith(".kts")
-            val updatedSettings = rewriteLoomPluginInScript(origSettings, isSettingsKts, settingsFile, changes, execution)
+            var updatedSettings = rewriteLoomPluginInScript(origSettings, isSettingsKts, settingsFile, changes, execution)
+            if ("maven.fabricmc.net" !in updatedSettings && "fabric-loom" in origBuildText) {
+                val repoLine = if (isSettingsKts) {
+                    "        maven(url = \"https://maven.fabricmc.net/\") { name = \"Fabric\" }\n"
+                } else {
+                    "        maven { name = 'Fabric'; url = 'https://maven.fabricmc.net/' }\n"
+                }
+                val pmRepoRx = Regex("""(pluginManagement\s*\{[\s\S]*?repositories\s*\{)""")
+                val pmMatch = pmRepoRx.find(updatedSettings)
+                updatedSettings = if (pmMatch != null) {
+                    updatedSettings.replaceRange(pmMatch.range, "${pmMatch.groupValues[1]}\n$repoLine")
+                } else {
+                    val pmBlock = if (isSettingsKts) {
+                        "pluginManagement {\n    repositories {\n$repoLine        mavenCentral()\n        gradlePluginPortal()\n    }\n}\n\n"
+                    } else {
+                        "pluginManagement {\n    repositories {\n$repoLine        mavenCentral()\n        gradlePluginPortal()\n    }\n}\n\n"
+                    }
+                    pmBlock + updatedSettings
+                }
+                changes.add(Change(settingsFile, 1, "Add Fabric Maven repository to pluginManagement for fabric-loom $TARGET_LOOM_VERSION", "(missing maven.fabricmc.net)", "https://maven.fabricmc.net/", Confidence.HIGH, "fabric.b1201.loom-plugin"))
+                execution.match("fabric.b1201.loom-plugin", settingsFile, 1).accept()
+            }
             if (updatedSettings != origSettings && write) settingsFile.writeText(updatedSettings)
+        } else if (info.buildGradlePath != null && "fabric-loom" in origBuildText) {
+            val generatedSettings = root.resolve(if (info.isKotlinDsl) "settings.gradle.kts" else "settings.gradle")
+            val content = if (info.isKotlinDsl) {
+                "pluginManagement {\n    repositories {\n        maven(url = \"https://maven.fabricmc.net/\") { name = \"Fabric\" }\n        mavenCentral()\n        gradlePluginPortal()\n    }\n}\n"
+            } else {
+                "pluginManagement {\n    repositories {\n        maven { name = 'Fabric'; url = 'https://maven.fabricmc.net/' }\n        mavenCentral()\n        gradlePluginPortal()\n    }\n}\n"
+            }
+            changes.add(Change(generatedSettings, 1, "Create ${generatedSettings.fileName} with Fabric Maven pluginManagement repository for fabric-loom $TARGET_LOOM_VERSION", "(missing)", "https://maven.fabricmc.net/", Confidence.HIGH, "fabric.b1201.loom-plugin"))
+            execution.match("fabric.b1201.loom-plugin", generatedSettings, 1).accept()
+            if (write) generatedSettings.writeText(content)
         }
 
         // 3. build.gradle(.kts) -> fabric-loom 1.8.13, Java 17, target Maven coordinates

@@ -449,4 +449,107 @@ class Fabric1201To1192MigrationTest {
         assertTrue(valRes.refusals.any { it.ruleId == "fabric.b1201.validate-target-sdk-types" && it.reason.contains("CustomIngredient") }, "${valRes.refusals}")
         assertTrue(valRes.refusals.any { it.ruleId == "fabric.b1201.validate-no-1201-only-apis" && it.reason.contains("static import") }, "${valRes.refusals}")
     }
+
+    @Test
+    fun `generates Fabric Maven settings gradle when absent and validates Mixin targets and unmapped Intermediary fallback`() {
+        // 1. Missing settings.gradle -> generated with maven.fabricmc.net for fabric-loom 1.8.13
+        val noSettings = tempDir.resolve("no-settings-1201")
+        writeProject(noSettings, emptyMap())
+        val ctx = Fabric1201To1192SdkContext(null)
+        assertEquals(0, Fabric1201To1192GradleBuildPass(ctx).apply(noSettings).errorCount)
+        val genSettings = noSettings.resolve("settings.gradle")
+        assertTrue(Files.isRegularFile(genSettings), "settings.gradle must be generated when absent")
+        assertTrue(genSettings.readText().contains("https://maven.fabricmc.net/"), genSettings.readText())
+
+        // 2. Mixin target validation: accepts valid 2-arg AnimalEntity.breed, refuses 1.20.1-only 3-arg AnimalEntity.breed
+        val mixinProj = tempDir.resolve("mixin-validate-1201")
+        writeProject(
+            mixinProj,
+            mapOf(
+                "com/synth/demo1201/BadAnimalMixin.java" to """
+                    package com.synth.demo1201;
+                    import net.minecraft.entity.passive.AnimalEntity;
+                    import net.minecraft.entity.passive.PassiveEntity;
+                    import net.minecraft.server.world.ServerWorld;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(AnimalEntity.class)
+                    public class BadAnimalMixin {
+                        @Inject(method = "breed(Lnet/minecraft/server/world/ServerWorld;Lnet/minecraft/entity/passive/AnimalEntity;Lnet/minecraft/entity/passive/PassiveEntity;)V", at = @At("HEAD"))
+                        private void badExplicit(ServerWorld w, AnimalEntity o, PassiveEntity b, CallbackInfo ci) {}
+                        @Inject(method = "breed", at = @At("HEAD"))
+                        private void badArity(ServerWorld w, AnimalEntity o, PassiveEntity b, CallbackInfo ci) {}
+                        @Inject(method = "breed", at = @At("HEAD"))
+                        private void okTwoArg(ServerWorld w, AnimalEntity o, CallbackInfo ci) {}
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val mixinTable = Fabric1201To1192MappingTable(
+            yarn1201To1192Class = emptyMap(),
+            ambiguousClasses = emptySet(),
+            yarn1201To1192Field = emptyMap(),
+            unchangedFields = emptySet(),
+            ambiguousFields = emptySet(),
+            yarn1201To1192Method = emptyMap(),
+            unchangedMethods = emptySet(),
+            ambiguousMethods = emptySet(),
+            sourceHierarchy = emptyMap(),
+            sourceFieldTypes = emptyMap(),
+            sourceMethodReturnTypes = emptyMap(),
+            sourceMinecraftClasses = emptySet(),
+            targetClasses = setOf(
+                "net.minecraft.entity.passive.AnimalEntity",
+                "net.minecraft.entity.passive.PassiveEntity",
+                "net.minecraft.server.world.ServerWorld",
+            ),
+            targetMethodDescriptors = mapOf(
+                ("net.minecraft.entity.passive.AnimalEntity" to "breed") to setOf(
+                    "(Lnet/minecraft/server/world/ServerWorld;Lnet/minecraft/entity/passive/AnimalEntity;)V"
+                ),
+            ),
+        )
+        val mRes = Fabric1201To1192ValidationPass(Fabric1201To1192SdkContext(null, mappingTableOverride = mixinTable)).apply(mixinProj)
+        assertEquals(2, mRes.refusals.count { it.ruleId == "fabric.b1201.validate-mixin-targets" }, "${mRes.refusals}")
+        assertTrue(mRes.refusals.any { it.reason.contains("breed(Lnet/minecraft/server/world/ServerWorld;") }, "${mRes.refusals}")
+        assertTrue(mRes.refusals.any { it.reason.contains("expects 3 target parameter(s)") }, "${mRes.refusals}")
+
+        // 3. Unmapped-in-1.19.2 Yarn Intermediary fallback verified against target class bytecode
+        val jarsDir = tempDir.resolve("sdk-inter-fallback/jars")
+        Files.createDirectories(jarsDir)
+        val dummySrc = jarsDir.resolve("minecraft-1.20.1-yarn.jar")
+        val dummyTgt = jarsDir.resolve("minecraft-1.19.2-yarn.jar")
+        val srcYarn = jarsDir.resolve("yarn-1.20.1+build.10-v2.jar")
+        val tgtYarn = jarsDir.resolve("yarn-1.19.2+build.28-v2.jar")
+        val cf = javassist.bytecode.ClassFile(false, "net.minecraft.structure.SimpleStructurePiece", null)
+        cf.addMethod(javassist.bytecode.MethodInfo(cf.constPool, "method_41626", "()Ljava/lang/Object;"))
+        val baos = java.io.ByteArrayOutputStream()
+        cf.write(java.io.DataOutputStream(baos))
+        fun writeZipBytes(p: Path, entries: Map<String, ByteArray>) {
+            java.util.zip.ZipOutputStream(Files.newOutputStream(p)).use { zos ->
+                for ((k, v) in entries) {
+                    zos.putNextEntry(java.util.zip.ZipEntry(k))
+                    zos.write(v)
+                    zos.closeEntry()
+                }
+            }
+        }
+        writeZipBytes(dummySrc, emptyMap())
+        writeZipBytes(dummyTgt, mapOf("net/minecraft/structure/SimpleStructurePiece.class" to baos.toByteArray()))
+        writeZipBytes(
+            srcYarn,
+            mapOf("mappings/mappings.tiny" to "tiny\t2\t0\tintermediary\tnamed\nc\tnet/minecraft/class_3470\tnet/minecraft/structure/SimpleStructurePiece\n\tm\t()Ljava/lang/Object;\tmethod_41626\tgetPlacementData\n".toByteArray()),
+        )
+        writeZipBytes(
+            tgtYarn,
+            mapOf("mappings/mappings.tiny" to "tiny\t2\t0\tintermediary\tnamed\nc\tnet/minecraft/class_3470\tnet/minecraft/structure/SimpleStructurePiece\n".toByteArray()),
+        )
+        val interTable = Fabric1201To1192MappingTable.load(dummySrc, dummyTgt, listOf(srcYarn), listOf(tgtYarn))
+        assertEquals(
+            Fabric1201To1192MappingTable.MemberLookup.Renamed("method_41626"),
+            interTable.lookupMethod("net.minecraft.structure.SimpleStructurePiece", "getPlacementData", 0),
+        )
+    }
 }
