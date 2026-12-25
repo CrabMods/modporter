@@ -1,0 +1,432 @@
+"""Standalone fail-closed verifier for modporter.multihop-receipt.v1 provenance receipts."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(ROOT / "scripts"))
+
+import components
+from rules import STEP_BY_VERSION
+from strict_artifacts import fingerprint, sha256
+
+RECEIPT_SCHEMA = "modporter.multihop-receipt.v1"
+SHA256_RX = re.compile(r"^[a-f0-9]{64}$")
+ZERO_SHA256 = "0" * 64
+COORD_RX = re.compile(r"^(forge|neoforge|fabric)@([0-9][A-Za-z0-9.+_-]*)$")
+PROJECT_COPY_GENERATED_DIRS = frozenset({
+    ".git", ".gradle", "build", "out", "run", "run-client", "run-server", "runs"
+})
+
+
+def _require(condition: bool, message: str) -> None:
+    if not condition:
+        raise ValueError(message)
+
+
+def _validate_sha256(value: object, label: str) -> str:
+    _require(
+        isinstance(value, str) and bool(SHA256_RX.fullmatch(value)) and value != ZERO_SHA256,
+        f"Invalid or zero SHA-256 for {label}: {value!r}",
+    )
+    return value
+
+
+def _is_non_symlink_regular_file(path: Path) -> bool:
+    return path.exists() and not path.is_symlink() and path.is_file()
+
+
+def _require_non_symlink_dir(path: Path, label: str) -> Path:
+    _require(
+        path.exists() and not path.is_symlink() and path.is_dir(),
+        f"Expected an existing non-symlink directory for {label}: {path}",
+    )
+    canonical = path.resolve(strict=True)
+    if getattr(path, "is_junction", lambda: False)():
+        raise ValueError(f"Junction directory refused for {label}: {path}")
+    return canonical
+
+
+def _parse_coordinate(value: object, label: str) -> tuple[str, str]:
+    _require(isinstance(value, str), f"Expected coordinate string for {label}: {value!r}")
+    match = COORD_RX.fullmatch(value)
+    _require(match is not None, f"Invalid PlatformCoordinate for {label}: {value!r}")
+    return match.group(1), match.group(2)
+
+
+def _is_adjacent_minecraft(from_coord: str, to_coord: str) -> bool:
+    _, from_mc = _parse_coordinate(from_coord, "from")
+    _, to_mc = _parse_coordinate(to_coord, "to")
+    start = STEP_BY_VERSION.get(from_mc)
+    end = STEP_BY_VERSION.get(to_mc)
+    return start is not None and end is not None and abs(start - end) == 1
+
+
+def _resolve_receipt_path(receipt_base: Path, raw: object, label: str) -> Path:
+    _require(isinstance(raw, str) and bool(raw.strip()), f"Receipt contains blank path for {label}")
+    parsed = Path(raw)
+    combined = parsed if parsed.is_absolute() else (receipt_base / parsed)
+    return Path(os.path.normpath(str(combined)))
+
+
+def compute_directory_inventory_sha256(root: Path, *, exclude_project_copy_ignored: bool = False) -> str:
+    """Deterministic directory SHA-256 inventory matching MultiHopComposer.hashDirectoryInventory."""
+    canonical_root = _require_non_symlink_dir(Path(root), "inventory")
+    entries: dict[str, str] = {}
+
+    for current, dirnames, filenames in os.walk(canonical_root, topdown=True, followlinks=False):
+        current_path = Path(current)
+        if current_path.is_symlink() or getattr(current_path, "is_junction", lambda: False)():
+            raise ValueError(f"Symbolic link or junction directory refused in inventory: {current_path}")
+        if current_path.resolve(strict=True) != current_path:
+            raise ValueError(f"Non-canonical directory refused in inventory: {current_path}")
+
+        kept_dirs: list[str] = []
+        for dirname in sorted(dirnames):
+            child = current_path / dirname
+            if child.is_symlink() or getattr(child, "is_junction", lambda: False)():
+                raise ValueError(f"Symbolic link or junction directory refused in inventory: {child}")
+            if child.resolve(strict=True) != child:
+                raise ValueError(f"Non-canonical directory refused in inventory: {child}")
+            if exclude_project_copy_ignored:
+                parent_build = (
+                    current_path == canonical_root
+                    or _is_non_symlink_regular_file(current_path / "build.gradle")
+                    or _is_non_symlink_regular_file(current_path / "build.gradle.kts")
+                )
+                if parent_build and dirname in PROJECT_COPY_GENERATED_DIRS:
+                    continue
+                if child == canonical_root / ".modporter" / "tmp":
+                    continue
+            kept_dirs.append(dirname)
+        dirnames[:] = kept_dirs
+
+        for filename in sorted(filenames):
+            file_path = current_path / filename
+            if file_path.is_symlink() or file_path.resolve(strict=True) != file_path:
+                raise ValueError(f"Symbolic link file refused in inventory: {file_path}")
+            if exclude_project_copy_ignored and current_path == canonical_root and filename == ".git":
+                continue
+            _require(file_path.is_file(), f"Non-regular file refused in inventory: {file_path}")
+            rel = file_path.relative_to(canonical_root).as_posix()
+            _require(all(ord(ch) >= 0x20 for ch in rel), f"Control character in path refused: {rel!r}")
+            entries[rel] = sha256(file_path)
+
+    _require(bool(entries), f"Directory inventory is empty: {root}")
+    return fingerprint(entries)
+
+
+def _verify_bound_file(
+    receipt_base: Path,
+    intermediate_root: Path,
+    raw_path: object,
+    expected_sha: object,
+    label: str,
+) -> Path:
+    digest = _validate_sha256(expected_sha, f"{label}Sha256")
+    resolved = _resolve_receipt_path(receipt_base, raw_path, f"{label}Path")
+    _require(_is_non_symlink_regular_file(resolved), f"Missing or invalid {label} file: {resolved}")
+    canonical = resolved.resolve(strict=True)
+    _require(canonical.is_relative_to(intermediate_root), f"{label} file escapes intermediateRoot: {canonical}")
+    actual = sha256(canonical)
+    _require(actual == digest, f"Tampered {label} file: disk={actual}, receipt={digest}")
+    return canonical
+
+
+def verify_multihop_receipt(
+    receipt_path: Path,
+    *,
+    expected_producer_sha256: str | None = None,
+    routes_by_id: dict[str, dict] | None = None,
+    packs_by_id: dict[str, dict] | None = None,
+) -> dict:
+    """Verify a modporter.multihop-receipt.v1 JSON file and re-hash every intermediate inventory."""
+    receipt_file = Path(receipt_path)
+    _require(
+        _is_non_symlink_regular_file(receipt_file),
+        f"Multi-hop receipt must be an existing regular file: {receipt_file}",
+    )
+    canonical_receipt = receipt_file.resolve(strict=True)
+    receipt_base = canonical_receipt.parent
+    try:
+        receipt = json.loads(canonical_receipt.read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise ValueError(f"Malformed multi-hop receipt JSON ({receipt_file}): {exc}") from exc
+
+    _require(isinstance(receipt, dict), "Multi-hop receipt root must be a JSON object")
+    _require(
+        receipt.get("schema") == RECEIPT_SCHEMA,
+        f"Unsupported multi-hop receipt schema: {receipt.get('schema')!r} (expected {RECEIPT_SCHEMA!r})",
+    )
+    _require(
+        receipt.get("status") == "COMPLETED",
+        f"Multi-hop receipt is not COMPLETED (status={receipt.get('status')!r}, "
+        f"failedAtHopIndex={receipt.get('failedAtHopIndex')!r}): {receipt.get('failureReason') or 'incomplete chain'}",
+    )
+    _require(
+        receipt.get("failedAtHopIndex") is None and receipt.get("failureReason") is None,
+        "COMPLETED multi-hop receipt must not contain failure metadata",
+    )
+
+    producer_sha = _validate_sha256(receipt.get("producerSha256"), "producerSha256")
+    if expected_producer_sha256 is not None:
+        expected = _validate_sha256(expected_producer_sha256, "expectedProducerSha256")
+        _require(
+            producer_sha == expected,
+            f"Producer JAR SHA-256 mismatch: receipt={producer_sha}, expected={expected}",
+        )
+    producer_jar_raw = receipt.get("producerJarPath")
+    if producer_jar_raw is not None:
+        jar_path = _resolve_receipt_path(receipt_base, producer_jar_raw, "producerJarPath")
+        _require(
+            _is_non_symlink_regular_file(jar_path) and jar_path.suffix == ".jar",
+            f"Recorded producer JAR is missing or invalid: {jar_path}",
+        )
+        actual_jar_sha = sha256(jar_path.resolve(strict=True))
+        _require(
+            actual_jar_sha == producer_sha,
+            f"Recorded producer JAR SHA-256 mismatch on disk: actual={actual_jar_sha}, receipt={producer_sha}",
+        )
+
+    receipt_from = receipt.get("from")
+    receipt_to = receipt.get("to")
+    _parse_coordinate(receipt_from, "from")
+    _parse_coordinate(receipt_to, "to")
+    _require(receipt_from != receipt_to, f"Receipt source and target are identical: {receipt_from}")
+
+    allow_experimental = receipt.get("allowExperimental")
+    _require(isinstance(allow_experimental, bool), "allowExperimental must be a boolean")
+
+    if routes_by_id is None or packs_by_id is None:
+        catalog = components.load(ROOT)
+        routes_by_id = catalog.routes if routes_by_id is None else routes_by_id
+        packs_by_id = catalog.packs if packs_by_id is None else packs_by_id
+
+    planned_edges = receipt.get("plannedEdges")
+    _require(
+        isinstance(planned_edges, list)
+        and len(planned_edges) >= 2
+        and all(isinstance(edge, str) and edge for edge in planned_edges),
+        f"Multi-hop receipt must plan at least 2 edges: {planned_edges!r}",
+    )
+    _require(
+        len(set(planned_edges)) == len(planned_edges),
+        f"Multi-hop receipt plannedEdges contains duplicates: {planned_edges}",
+    )
+
+    hops = receipt.get("hops")
+    _require(isinstance(hops, list) and all(isinstance(h, dict) for h in hops), "Receipt hops must be a list of objects")
+    _require(
+        len(hops) == len(planned_edges),
+        f"Missing or extra hops in receipt: expected {len(planned_edges)} ({planned_edges}), found {len(hops)}",
+    )
+    executed_ids = [h.get("edgeId") for h in hops]
+    _require(
+        executed_ids == planned_edges,
+        f"Executed hop edgeIds {executed_ids} do not match plannedEdges {planned_edges}",
+    )
+
+    source_dir = _require_non_symlink_dir(
+        _resolve_receipt_path(receipt_base, receipt.get("sourceDir"), "sourceDir"),
+        "sourceDir",
+    )
+    intermediate_root = _require_non_symlink_dir(
+        _resolve_receipt_path(receipt_base, receipt.get("intermediateRoot"), "intermediateRoot"),
+        "intermediateRoot",
+    )
+    _require(
+        not intermediate_root.is_relative_to(source_dir) and not source_dir.is_relative_to(intermediate_root),
+        "Receipt intermediateRoot and sourceDir overlap",
+    )
+
+    recorded_source_sha = _validate_sha256(receipt.get("sourceInventorySha256"), "sourceInventorySha256")
+    actual_source_sha = compute_directory_inventory_sha256(source_dir, exclude_project_copy_ignored=True)
+    _require(
+        actual_source_sha == recorded_source_sha,
+        f"Source directory inventory tampered or changed: disk={actual_source_sha}, receipt={recorded_source_sha}",
+    )
+
+    visited_coords = {receipt_from}
+    seen_output_dirs: set[Path] = set()
+    expected_coord = receipt_from
+    expected_input_sha = recorded_source_sha
+    expected_input_dir = source_dir
+
+    for idx, hop in enumerate(hops):
+        expected_index = idx + 1
+        _require(
+            type(hop.get("hopIndex")) is int and hop["hopIndex"] == expected_index,
+            f"Non-consecutive hopIndex at position {idx}: expected {expected_index}, got {hop.get('hopIndex')!r}",
+        )
+        edge_id = hop.get("edgeId")
+        registered = routes_by_id.get(edge_id)
+        _require(registered is not None, f"Receipt references unregistered edge {edge_id!r}")
+
+        hop_from = hop.get("from")
+        hop_to = hop.get("to")
+        _parse_coordinate(hop_from, f"hop[{expected_index}].from")
+        _parse_coordinate(hop_to, f"hop[{expected_index}].to")
+        _require(
+            hop_from == registered["from"] and hop_to == registered["to"],
+            f"Hop {expected_index} ({edge_id}) endpoints {hop_from} -> {hop_to} disagree with "
+            f"registered route {registered['from']} -> {registered['to']}",
+        )
+        _require(
+            _is_adjacent_minecraft(hop_from, hop_to),
+            f"Hop {expected_index} ({edge_id}) skips Minecraft versions ({hop_from} -> {hop_to})",
+        )
+        _require(
+            hop_from == expected_coord,
+            f"Discontiguous hop {expected_index} ({edge_id}): expected source {expected_coord}, got {hop_from}",
+        )
+        _require(
+            hop_to not in visited_coords,
+            f"Cycle detected in receipt at hop {expected_index} ({edge_id}): coordinate {hop_to} repeated",
+        )
+        visited_coords.add(hop_to)
+
+        _require(
+            hop.get("routeStatus") == registered["status"],
+            f"Hop {expected_index} ({edge_id}) routeStatus {hop.get('routeStatus')!r} "
+            f"disagrees with registered {registered['status']!r}",
+        )
+        _require(registered["status"] != "PLANNED", f"Hop {expected_index} ({edge_id}) uses a PLANNED route")
+        _require(
+            registered["status"] == "AVAILABLE" or allow_experimental,
+            f"Hop {expected_index} ({edge_id}) is EXPERIMENTAL but receipt allowExperimental=false",
+        )
+        _require(
+            hop.get("status") == "PASSED",
+            f"Hop {expected_index} ({edge_id}) did not pass (status={hop.get('status')!r})",
+        )
+        for counter in ("errorCount", "refusalCount", "skippedCount"):
+            _require(
+                type(hop.get(counter)) is int and hop[counter] == 0,
+                f"Hop {expected_index} ({edge_id}) has non-zero {counter}: {hop.get(counter)!r}",
+            )
+        _require(
+            type(hop.get("changeCount")) is int and hop["changeCount"] >= 0,
+            f"Hop {expected_index} ({edge_id}) has invalid changeCount: {hop.get('changeCount')!r}",
+        )
+
+        expected_revisions = {pack_id: packs_by_id[pack_id]["revision"] for pack_id in registered["rulePacks"]}
+        _require(
+            hop.get("rulePackRevisions") == expected_revisions,
+            f"Hop {expected_index} ({edge_id}) rulePackRevisions mismatch: "
+            f"receipt={hop.get('rulePackRevisions')!r}, expected={expected_revisions!r}",
+        )
+
+        requires_sdk = any(packs_by_id[pack_id].get("requiresSdkPair", False) for pack_id in registered["rulePacks"])
+        if requires_sdk:
+            _validate_sha256(hop.get("sdkLockSha256"), f"hop[{expected_index}].sdkLockSha256")
+        else:
+            _require(
+                hop.get("sdkLockSha256") is None,
+                f"Hop {expected_index} ({edge_id}) does not require an SDK lock, "
+                f"but receipt recorded sdkLockSha256={hop.get('sdkLockSha256')!r}",
+            )
+
+        hop_input_sha = _validate_sha256(hop.get("inputInventorySha256"), f"hop[{expected_index}].inputInventorySha256")
+        hop_output_sha = _validate_sha256(hop.get("outputInventorySha256"), f"hop[{expected_index}].outputInventorySha256")
+        _require(
+            hop_input_sha == expected_input_sha,
+            f"Broken chain link at hop {expected_index} ({edge_id}): "
+            f"inputInventorySha256={hop_input_sha} != previous outputInventorySha256={expected_input_sha}",
+        )
+
+        hop_input_dir = _require_non_symlink_dir(
+            _resolve_receipt_path(receipt_base, hop.get("inputDir"), f"hop[{expected_index}].inputDir"),
+            f"hop[{expected_index}].inputDir",
+        )
+        _require(
+            hop_input_dir == expected_input_dir,
+            f"Hop {expected_index} ({edge_id}) inputDir ({hop_input_dir}) != previous directory ({expected_input_dir})",
+        )
+
+        hop_output_dir = _require_non_symlink_dir(
+            _resolve_receipt_path(receipt_base, hop.get("outputDir"), f"hop[{expected_index}].outputDir"),
+            f"hop[{expected_index}].outputDir",
+        )
+        _require(
+            hop_output_dir.is_relative_to(intermediate_root) and hop_output_dir != intermediate_root,
+            f"Hop {expected_index} ({edge_id}) outputDir escapes intermediateRoot: {hop_output_dir}",
+        )
+        _require(
+            hop_output_dir != source_dir and hop_output_dir not in seen_output_dirs,
+            f"Hop {expected_index} ({edge_id}) outputDir overlaps source or another hop: {hop_output_dir}",
+        )
+        seen_output_dirs.add(hop_output_dir)
+
+        actual_output_sha = compute_directory_inventory_sha256(hop_output_dir, exclude_project_copy_ignored=False)
+        _require(
+            actual_output_sha == hop_output_sha,
+            f"Tampered intermediate inventory at hop {expected_index} ({edge_id}): "
+            f"disk={actual_output_sha}, receipt={hop_output_sha}",
+        )
+
+        _verify_bound_file(receipt_base, intermediate_root, hop.get("reportPath"), hop.get("reportSha256"), f"hop[{expected_index}].report")
+        _verify_bound_file(receipt_base, intermediate_root, hop.get("ruleReportPath"), hop.get("ruleReportSha256"), f"hop[{expected_index}].ruleReport")
+
+        expected_coord = hop_to
+        expected_input_sha = hop_output_sha
+        expected_input_dir = hop_output_dir
+
+    _require(
+        expected_coord == receipt_to,
+        f"Receipt final hop target {expected_coord} does not match receipt target {receipt_to}",
+    )
+
+    final_dir_raw = receipt.get("finalOutputDir")
+    final_sha_raw = receipt.get("finalOutputInventorySha256")
+    if final_dir_raw is not None or final_sha_raw is not None:
+        _require(
+            final_dir_raw is not None and final_sha_raw is not None,
+            "Receipt finalOutputDir and finalOutputInventorySha256 must both be set or both be null",
+        )
+        final_recorded_sha = _validate_sha256(final_sha_raw, "finalOutputInventorySha256")
+        _require(
+            final_recorded_sha == expected_input_sha,
+            f"Receipt finalOutputInventorySha256 ({final_recorded_sha}) does not match final hop output ({expected_input_sha})",
+        )
+        final_dir = _require_non_symlink_dir(
+            _resolve_receipt_path(receipt_base, final_dir_raw, "finalOutputDir"),
+            "finalOutputDir",
+        )
+        actual_final_sha = compute_directory_inventory_sha256(final_dir, exclude_project_copy_ignored=False)
+        _require(
+            actual_final_sha == final_recorded_sha,
+            f"Tampered final output inventory: disk={actual_final_sha}, receipt={final_recorded_sha}",
+        )
+
+    return {
+        "verified": True,
+        "schema": RECEIPT_SCHEMA,
+        "from": receipt_from,
+        "to": receipt_to,
+        "hops": len(hops),
+        "producerSha256": producer_sha,
+        "sourceInventorySha256": recorded_source_sha,
+        "finalOutputInventorySha256": expected_input_sha,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("receipt", type=Path, help="Path to modporter.multihop-receipt.v1 JSON file")
+    parser.add_argument("--expected-producer-sha256", help="Require an exact producer JAR SHA-256")
+    args = parser.parse_args(argv)
+    try:
+        summary = verify_multihop_receipt(args.receipt, expected_producer_sha256=args.expected_producer_sha256)
+    except ValueError as exc:
+        print(f"Multi-hop receipt verification failed: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(summary, indent=2, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

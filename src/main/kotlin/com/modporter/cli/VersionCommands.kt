@@ -2,9 +2,11 @@ package com.modporter.cli
 
 import com.github.ajalt.clikt.core.CliktCommand
 import com.github.ajalt.clikt.core.UsageError
+import com.github.ajalt.clikt.parameters.options.flag
 import com.github.ajalt.clikt.parameters.options.option
 import com.github.ajalt.clikt.parameters.options.required
 import com.github.ajalt.clikt.parameters.types.path
+import com.modporter.AppInfo
 import com.modporter.dependencies.PortCandidateCatalog
 import com.modporter.platforms.PlatformCoordinate
 import com.modporter.platforms.ProjectInspector
@@ -84,5 +86,137 @@ class PlanCommand : CliktCommand(name = "plan", help = "Plan registered version 
         val pins = loadPortCandidates(catalog, target).verifyFor(target)
         pins.forEach { echo("  ModPorter candidate: ${it.entry.sourceModule} -> ${it.entry.coordinate}; SHA-256 ${it.entry.sha256}") }
         echo("No project files changed; runtime acceptance is a separate gate.")
+    }
+}
+
+class MultiHopCommand : CliktCommand(
+    name = "compose",
+    help = "Opt-in multi-hop intermediate-artifact composition executor and receipt verifier"
+) {
+    private val verifyReceipt by option(
+        "--verify-multihop-receipt",
+        help = "Verify a modporter.multihop-receipt.v1 JSON file and its intermediate inventories without executing a migration"
+    ).path(mustExist = true, canBeDir = false)
+    private val expectedProducerSha256 by option(
+        "--expected-producer-sha256",
+        help = "Require an exact producer JAR SHA-256 when verifying a multi-hop receipt"
+    )
+
+    private val src by option("--src", help = "Source mod project directory (never mutated)")
+        .path(mustExist = true, canBeFile = false)
+    private val intermediateRoot by option(
+        "--intermediate-root",
+        help = "Empty or new directory for isolated per-hop intermediate artifacts and reports"
+    ).path()
+    private val out by option("--out", help = "Optional final output directory (created only if all hops pass)")
+        .path()
+    private val from by option("--from", help = "Source loader@Minecraft version, or auto")
+    private val to by option("--to", help = "Target loader@Minecraft version")
+    private val edges by option(
+        "--edges",
+        help = "Explicit comma-separated sequence of registered adjacent route IDs"
+    )
+    private val experimental by option(
+        "--experimental",
+        help = "Enable experimental edges in the multi-hop plan"
+    ).flag(default = false)
+    private val sdkLockMap by option(
+        "--sdk-lock-map",
+        help = "JSON file mapping <route-id> -> <sdk-lock.json> for SDK-locked hops"
+    ).path(mustExist = true, canBeDir = false)
+    private val portCatalog by option(
+        "--port-catalog",
+        help = "Pinned ModPorter dependency candidates"
+    ).path(mustExist = true, canBeDir = false)
+    private val receipt by option(
+        "--receipt",
+        help = "Output path for the modporter.multihop-receipt.v1 JSON file (default: <intermediate-root>/multihop-receipt.json)"
+    ).path()
+    private val producerJar by option(
+        "--producer-jar",
+        help = "Explicit ModPorter producer JAR path when not running from the packaged JAR"
+    ).path(mustExist = true, canBeDir = false)
+    private val offline by option("--offline", help = "Skip online dependency resolution").flag(default = false)
+    private val resolveDeps by option("--resolve-deps", help = "Auto-resolve third-party dependencies (default: true)")
+        .flag("--no-resolve-deps", default = true)
+    private val addToolCredit by option("--add-tool-credit", help = "Append a ModPorter credit to supported mod metadata")
+        .flag(default = false)
+
+    override fun run() {
+        val receiptToVerify = verifyReceipt
+        if (receiptToVerify != null) {
+            if (listOfNotNull(src, intermediateRoot, out, from, to, edges, sdkLockMap, portCatalog, receipt, producerJar).isNotEmpty() ||
+                experimental || offline || addToolCredit || !resolveDeps) {
+                throw UsageError("--verify-multihop-receipt cannot be combined with composition execution options.")
+            }
+            val verified = migrationUsage { MultiHopComposer.verifyReceipt(receiptToVerify, expectedProducerSha256) }
+            echo("Verified multi-hop receipt: ${verified.receiptPath}")
+            echo("  Chain: ${verified.receipt.from} -> ${verified.receipt.to} (${verified.verifiedHops} hops)")
+            echo("  Producer SHA-256: ${verified.receipt.producerSha256}")
+            return
+        }
+        if (expectedProducerSha256 != null) {
+            throw UsageError("--expected-producer-sha256 requires --verify-multihop-receipt.")
+        }
+
+        val sourcePath = src ?: throw UsageError("--src is required unless using --verify-multihop-receipt.")
+        val hopRoot = intermediateRoot ?: throw UsageError("--intermediate-root is required for multi-hop composition.")
+        val explicitEdgeIds = edges?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
+        if (explicitEdgeIds == null && to == null) {
+            throw UsageError("Specify --to (shortest adjacent chain) or --edges <id1,id2,...>.")
+        }
+
+        val inspection = migrationUsage { ProjectInspector.inspectMigrationSource(sourcePath) }
+        val explicitFrom = from?.takeUnless { it == "auto" }?.let { migrationUsage { PlatformCoordinate.parse(it) } }
+        val explicitTo = to?.let { migrationUsage { PlatformCoordinate.parse(it) } }
+
+        val plan = migrationUsage {
+            if (explicitEdgeIds != null) {
+                val tentative = MultiHopComposer.planExplicit(explicitEdgeIds, explicitFrom, explicitTo, experimental)
+                val validatedSource = inspection.resolve(explicitFrom ?: tentative.source)
+                MultiHopComposer.planExplicit(explicitEdgeIds, validatedSource, explicitTo ?: tentative.target, experimental)
+            } else {
+                val resolvedSource = inspection.resolve(explicitFrom)
+                MultiHopComposer.planShortest(resolvedSource, requireNotNull(explicitTo), experimental)
+            }
+        }
+        val candidates = migrationUsage { portCatalog?.let(PortCandidateCatalog::load) ?: PortCandidateCatalog.EMPTY }
+
+        echo("===========================================")
+        echo("  ${AppInfo.name} v${AppInfo.version} (Opt-In Multi-Hop Composer)")
+        echo("  Chain: ${plan.source} -> ${plan.target} (${plan.steps.size} hops)")
+        plan.steps.forEachIndexed { idx, edge -> echo("    ${idx + 1}. ${edge.id} [${edge.status}]") }
+        echo("  Source: ${inspection.root}")
+        echo("  Intermediate root: $hopRoot")
+        if (out != null) echo("  Final output: $out")
+        echo("===========================================")
+
+        val outcome = try {
+            migrationUsage {
+                MultiHopComposer.execute(
+                    MultiHopExecutionRequest(
+                        sourceDir = inspection.root,
+                        intermediateRoot = hopRoot,
+                        plan = plan,
+                        finalOutputDir = out,
+                        receiptPath = receipt,
+                        sdkLockMapFile = sdkLockMap,
+                        producerJar = producerJar,
+                        sourceEvidence = inspection.evidence,
+                        offline = offline,
+                        resolveDeps = resolveDeps,
+                        addToolCredit = addToolCredit,
+                        portCandidates = candidates
+                    )
+                )
+            }
+        } catch (failed: MultiHopExecutionException) {
+            echo("Partial failure receipt written to: ${failed.receiptPath}")
+            throw UsageError(failed.message ?: "Multi-hop composition failed")
+        }
+
+        echo("Multi-hop composition completed cleanly (${outcome.receipt.hops.size} hops).")
+        echo("Final project: ${outcome.finalProjectDir}")
+        echo("Receipt written to: ${outcome.receiptPath}")
     }
 }
