@@ -569,5 +569,14 @@ class Fabric2612To1211MigrationTest {
         )
         val customRes = Fabric2612To1211GradleBuildPass(ctx).apply(customMapProj)
         assertTrue(customRes.refusals.any { it.reason.contains("UNSUPPORTED_LOADER_API") }, "${customRes.refusals}")
+
+        // Kotlin mod source (.kt) MUST be refused fail-closed
+        val ktProj = tempDir.resolve("kotlin-2612")
+        writeProject(ktProj, emptyMap())
+        val ktFile = ktProj.resolve("src/main/kotlin/com/synth/demo/DemoKtMod.kt")
+        Files.createDirectories(ktFile.parent)
+        ktFile.writeText("package com.synth.demo\nclass DemoKtMod\n")
+        val ktRes = Fabric2612To1211ValidationPass(ctx).apply(ktProj)
+        assertTrue(ktRes.refusals.any { it.reason.contains("UNSUPPORTED_LOADER_API") && it.reason.contains("Kotlin") }, "${ktRes.refusals}")
     }
 }

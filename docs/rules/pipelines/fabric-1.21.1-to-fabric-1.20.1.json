@@ -1,0 +1,16 @@
+{
+  "id": "fabric-1.21.1-to-fabric-1.20.1",
+  "packs": [
+    "fabric1211-fabric1201"
+  ],
+  "tables": {},
+  "directionSpecific": [
+    "Fabric1211To1201ProjectLayout.kt",
+    "Fabric1211To1201AstResolver.kt",
+    "Fabric1211To1201MappingTable.kt",
+    "Fabric1211To1201SdkContext.kt",
+    "Fabric1211To1201GradleBuildPass.kt",
+    "Fabric1211To1201TypedApiPass.kt",
+    "Fabric1211To1201ValidationPass.kt"
+  ]
+}

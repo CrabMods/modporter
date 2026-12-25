@@ -53,6 +53,21 @@ internal class Fabric2612To1211ValidationPass(
         val root = projectDir.toAbsolutePath().normalize()
         val info = Fabric2612To1211ProjectLayout.inspect(root)
         val execution = RuleExecution()
+        // Fail closed if the project contains Kotlin source files (.kt) under src/ (Java AST pass cannot migrate Kotlin MC APIs)
+        val srcDir = root.resolve("src")
+        if (java.nio.file.Files.isDirectory(srcDir)) {
+            val ktFiles = java.nio.file.Files.walk(srcDir).use { s ->
+                s.filter { java.nio.file.Files.isRegularFile(it) && it.fileName.toString().endsWith(".kt") }.sorted().toList()
+            }
+            for (kt in ktFiles) {
+                execution.match("fabric.b2612.validate-no-2612-only-apis", kt, 1).refuse(
+                    "[UNSUPPORTED_LOADER_API] Kotlin mod source '${root.relativize(kt)}' is unsupported by the Java AST backport pass."
+                )
+            }
+            if (ktFiles.isNotEmpty()) {
+                return execution.recordIn(PassResult(name, emptyList(), registeredRuleIds = registeredRuleIds))
+            }
+        }
         val parser = JavaParser(
             ParserConfiguration()
                 .setCharacterEncoding(UTF_8)
