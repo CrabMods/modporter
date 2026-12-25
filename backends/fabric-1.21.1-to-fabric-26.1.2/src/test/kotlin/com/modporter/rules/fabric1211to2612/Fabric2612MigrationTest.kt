@@ -3150,4 +3150,373 @@ class Fabric2612MigrationTest {
         assertTrue(offSrc.contains("BuiltInLootTables.EMPTY"), offSrc)
         assertTrue(offSrc.contains("of(net.minecraft.core.registries.BuiltInRegistries.ITEM, Items.SHEARS)"), offSrc)
     }
+
+    @Test
+    fun `migrates Gui and Screen Mixin render descriptors to extractRenderState while leaving unrelated mixins untouched`() {
+        val proj = tempDir.resolve("m7-gui-screen-mixin-extract")
+        writeProject(
+            proj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/HudMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.DeltaTracker;
+                    import net.minecraft.client.gui.Gui;
+                    import net.minecraft.client.gui.GuiGraphics;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(Gui.class)
+                    public class HudMixin {
+                        @Inject(method = "render(Lnet/minecraft/client/gui/GuiGraphics;Lnet/minecraft/client/DeltaTracker;)V", at = @At("TAIL"))
+                        private void onHud(GuiGraphics g, DeltaTracker dt, CallbackInfo ci) {}
+                        @Inject(method = "renderHotbarAndDecorations", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/Gui;renderFood(Lnet/minecraft/client/gui/GuiGraphics;Lnet/minecraft/world/entity/player/Player;II)V"))
+                        private void onHotbar(GuiGraphics g, DeltaTracker dt, CallbackInfo ci) {}
+                    }
+                """.trimIndent(),
+                "com/synth/demo/ScreenOverlayMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.gui.GuiGraphics;
+                    import net.minecraft.client.gui.screens.Screen;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(Screen.class)
+                    public class ScreenOverlayMixin {
+                        @Inject(method = "render(Lnet/minecraft/client/gui/GuiGraphics;IIF)V", at = @At("HEAD"))
+                        private void onScreen(GuiGraphics g, int mx, int my, float pt, CallbackInfo ci) {}
+                    }
+                """.trimIndent(),
+                "com/synth/demo/UnrelatedRenderMixin.java" to """
+                    package com.synth.demo;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(UnrelatedRenderMixin.CustomWidget.class)
+                    public class UnrelatedRenderMixin {
+                        public static class CustomWidget { public void render() {} }
+                        @Inject(method = "render", at = @At("HEAD"))
+                        private void onCustom(CallbackInfo ci) {}
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val res = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(proj)
+        assertTrue(res.refusals.isEmpty(), res.refusals.toString())
+
+        val hud = proj.resolve("src/main/java/com/synth/demo/HudMixin.java").readText()
+        assertTrue(hud.contains("method = \"extractRenderState(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/client/DeltaTracker;)V\""), hud)
+        assertTrue(hud.contains("method = \"extractHotbarAndDecorations\""), hud)
+        assertTrue(hud.contains("target = \"Lnet/minecraft/client/gui/Gui;extractFood(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/world/entity/player/Player;II)V\""), hud)
+
+        val scr = proj.resolve("src/main/java/com/synth/demo/ScreenOverlayMixin.java").readText()
+        assertTrue(scr.contains("method = \"extractRenderState(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IIF)V\""), scr)
+
+        val unrel = proj.resolve("src/main/java/com/synth/demo/UnrelatedRenderMixin.java").readText()
+        assertTrue(unrel.contains("method = \"render\""), unrel)
+    }
+
+    @Test
+    fun `migrates ItemStack tooltip LocalCapture LVT TypePatternExpr Fabric combat callbacks CommandSourceStack permissions water queries and gradle java home`() {
+        val proj = tempDir.resolve("m7-lvt-pattern-callbacks-perms")
+        writeProject(
+            proj,
+            """mappings "net.fabricmc:yarn:1.21.1+build.3:v2"""",
+            mapOf(
+                "com/synth/demo/TooltipLvtMixin.java" to """
+                    package com.synth.demo;
+                    import java.util.List;
+                    import net.minecraft.entity.player.PlayerEntity;
+                    import net.minecraft.item.Item;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.item.tooltip.TooltipType;
+                    import net.minecraft.text.Text;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+                    import org.spongepowered.asm.mixin.injection.callback.LocalCapture;
+                    @Mixin(ItemStack.class)
+                    public class TooltipLvtMixin {
+                        @Inject(method = "getTooltip", at = @At("TAIL"), locals = LocalCapture.CAPTURE_FAILHARD)
+                        private void onTooltip(Item.TooltipContext ctx, PlayerEntity p, TooltipType t, CallbackInfoReturnable<List<Text>> cir, List<Text> list) {}
+                    }
+                """.trimIndent(),
+                "com/synth/demo/EventsAndCommands.java" to """
+                    package com.synth.demo;
+                    import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
+                    import net.minecraft.entity.Entity;
+                    import net.minecraft.server.command.ServerCommandSource;
+                    import net.minecraft.server.network.ServerPlayerEntity;
+                    import net.minecraft.util.ActionResult;
+                    public class EventsAndCommands {
+                        public void init() {
+                            AttackEntityCallback.EVENT.register((player, world, hand, entity, hitResult) -> {
+                                if (!world.isClient()) return ActionResult.PASS;
+                                if (player.getAttackCooldownProgress(0) < 0.9f) return ActionResult.PASS;
+                                if (entity instanceof ServerPlayerEntity sp) {
+                                    sp.getWorld();
+                                }
+                                return ActionResult.PASS;
+                            });
+                        }
+                        public boolean check(ServerCommandSource src, int dynLevel, ServerPlayerEntity sp) {
+                            return src.hasPermissionLevel(2) && src.hasPermissionLevel(dynLevel) && src.getWorld() != null && sp.isTouchingWaterOrRain();
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        proj.resolve("gradle.properties").writeText(
+            "minecraft_version=1.21.1\nyarn_mappings=1.21.1+build.3\nloader_version=0.18.4\nfabric_version=0.116.7+1.21.1\norg.gradle.java.home=C:/Program Files/Eclipse Adoptium/jdk-21\n"
+        )
+        proj.resolve("build.gradle").writeText(
+            "plugins { id 'fabric-loom' version '1.7-SNAPSHOT' }\nmodrinth { versionName = archivesBaseName + '-1.0' }\ndependencies { minecraft \"com.mojang:minecraft:1.21.1\" }\n"
+        )
+
+        val sdkCtx = Fabric2612SdkContext(null)
+        assertTrue(Fabric2612YarnToOfficialPass(sdkCtx).apply(proj).refusals.isEmpty())
+        assertTrue(Fabric2612VanillaAndFabricApiPass(sdkCtx).apply(proj).refusals.isEmpty())
+        assertTrue(Fabric2612GradleAndResourcePass(sdkCtx).apply(proj).refusals.isEmpty())
+
+        val tip = proj.resolve("src/main/java/com/synth/demo/TooltipLvtMixin.java").readText()
+        assertTrue(tip.contains("method = \"getTooltipLines\""), tip)
+        assertTrue(tip.contains("net.minecraft.world.item.component.TooltipDisplay modporter\$tooltipDisplay, List<Component> list"), tip)
+
+        val ev = proj.resolve("src/main/java/com/synth/demo/EventsAndCommands.java").readText()
+        assertTrue(ev.contains("if (!world.isClientSide())"), ev)
+        assertTrue(ev.contains("player.getAttackStrengthScale(0)"), ev)
+        assertTrue(ev.contains("entity instanceof ServerPlayer sp"), ev)
+        assertTrue(ev.contains("(src).permissions().hasPermission(net.minecraft.server.permissions.Permissions.COMMANDS_GAMEMASTER)"), ev)
+        assertTrue(ev.contains("LegacyEntityAndServerQueries.hasPermission(src, dynLevel)"), ev)
+        assertTrue(ev.contains("src.getLevel()"), ev)
+        assertTrue(Files.isRegularFile(proj.resolve("src/main/java/com/synth/demo/modporter_compat/LegacyEntityAndServerQueries.java")))
+
+        val gp = proj.resolve("gradle.properties").readText()
+        assertFalse(gp.contains("org.gradle.java.home"), gp)
+        val bg = proj.resolve("build.gradle").readText()
+        assertTrue(bg.contains("versionName = base.archivesName.get() + '-1.0'"), bg)
+
+        // Official water/bubble query and Level.getDayTime -> getOverworldClockTime test
+        val offProj = tempDir.resolve("m7-water-query")
+        writeProject(
+            offProj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/WaterCheck.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.server.level.ServerLevel;
+                    import net.minecraft.server.level.ServerPlayer;
+                    public class WaterCheck {
+                        public boolean wet(ServerPlayer p) { return p.isInWaterRainOrBubble() || p.isInWaterOrBubble(); }
+                        public long day(ServerLevel l) { return l.getDayTime(); }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val offSdk = Fabric2612SdkContext(null)
+        assertTrue(Fabric2612VanillaAndFabricApiPass(offSdk).apply(offProj).refusals.isEmpty())
+        val ws = offProj.resolve("src/main/java/com/synth/demo/WaterCheck.java").readText()
+        assertTrue(ws.contains("LegacyEntityAndServerQueries.isInWaterRainOrBubble(p)"), ws)
+        assertTrue(ws.contains("LegacyEntityAndServerQueries.isInWaterOrBubble(p)"), ws)
+        assertTrue(ws.contains("l.getOverworldClockTime()"), ws)
+    }
+
+    @Test
+    fun `migrates Entity saveWithoutId and load mixins to ValueOutput and ValueInput with strict fail-closed refusals`() {
+        val proj = tempDir.resolve("m7-entity-value-io-pos")
+        writeProject(
+            proj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/EntityDataMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.nbt.CompoundTag;
+                    import net.minecraft.world.entity.Entity;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+                    @Mixin(Entity.class)
+                    public abstract class EntityDataMixin {
+                        private CompoundTag customData;
+                        @Inject(method = "saveWithoutId", at = @At("TAIL"))
+                        protected void onSave(CompoundTag nbt, CallbackInfoReturnable<CompoundTag> cir) {
+                            if (customData != null) {
+                                nbt.put("demo_data", customData);
+                            }
+                        }
+                        @Inject(method = "load", at = @At("TAIL"))
+                        protected void onLoad(CompoundTag nbt, CallbackInfo ci) {
+                            if (nbt.contains("demo_data", 10)) {
+                                customData = nbt.getCompound("demo_data");
+                            }
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/CustomHolder.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.nbt.CompoundTag;
+                    public class CustomHolder {
+                        public CompoundTag saveWithoutId(CompoundTag nbt) { return nbt; }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/UnrelatedMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.nbt.CompoundTag;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+                    @Mixin(CustomHolder.class)
+                    public class UnrelatedMixin {
+                        @Inject(method = "saveWithoutId", at = @At("TAIL"))
+                        protected void onSave(CompoundTag nbt, CallbackInfoReturnable<CompoundTag> cir) {
+                            nbt.putInt("x", 1);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val sdkCtx = Fabric2612SdkContext(null)
+        val apiRes = Fabric2612VanillaAndFabricApiPass(sdkCtx).apply(proj)
+        assertTrue(apiRes.refusals.isEmpty(), apiRes.refusals.toString())
+        val grRes = Fabric2612GradleAndResourcePass(sdkCtx).apply(proj)
+        assertTrue(grRes.refusals.isEmpty(), grRes.refusals.toString())
+
+        val mixinSrc = proj.resolve("src/main/java/com/synth/demo/EntityDataMixin.java").readText()
+        assertTrue(mixinSrc.contains("protected void onSave(ValueOutput modporter\$output, CallbackInfo cir)"), mixinSrc)
+        assertTrue(mixinSrc.contains("LegacyEntityValueIo.storeAll(modporter\$output, nbt);"), mixinSrc)
+        assertTrue(mixinSrc.contains("protected void onLoad(ValueInput modporter\$input, CallbackInfo ci)"), mixinSrc)
+        assertTrue(mixinSrc.contains("CompoundTag nbt = LegacyEntityValueIo.readAll(modporter\$input);"), mixinSrc)
+        assertTrue(Files.isRegularFile(proj.resolve("src/main/java/com/synth/demo/modporter_compat/LegacyEntityValueIo.java")))
+
+        val unrelSrc = proj.resolve("src/main/java/com/synth/demo/UnrelatedMixin.java").readText()
+        assertTrue(unrelSrc.contains("protected void onSave(CompoundTag nbt, CallbackInfoReturnable<CompoundTag> cir)"), unrelSrc)
+
+        // Negative: reading CompoundTag in saveWithoutId, accessing cir in saveWithoutId, or mutating CompoundTag in load MUST refuse!
+        val negProj = tempDir.resolve("m7-entity-value-io-neg")
+        writeProject(
+            negProj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/BadEntityMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.nbt.CompoundTag;
+                    import net.minecraft.world.entity.Entity;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+                    @Mixin(Entity.class)
+                    public abstract class BadEntityMixin {
+                        @Inject(method = "saveWithoutId", at = @At("TAIL"))
+                        protected void badSaveCir(CompoundTag nbt, CallbackInfoReturnable<CompoundTag> cir) {
+                            cir.setReturnValue(nbt);
+                        }
+                        @Inject(method = "addAdditionalSaveData", at = @At("TAIL"))
+                        protected void badSaveRead(CompoundTag nbt, CallbackInfo ci) {
+                            int v = nbt.getInt("x");
+                            nbt.putInt("y", v);
+                        }
+                        @Inject(method = "load", at = @At("TAIL"))
+                        protected void badLoadMut(CompoundTag nbt, CallbackInfo ci) {
+                            nbt.putInt("mutated", 1);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val negRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(negProj)
+        val ioRefusals = negRes.refusals.filter { it.ruleId == "fabric.h2.entity-value-io-mixin" && it.reason.contains("NON_LOSSLESS_FEATURE") }
+        assertTrue(ioRefusals.size == 3, negRes.refusals.toString())
+    }
+
+    @Test
+    fun `migrates GuiGraphicsExtractor item and tooltip draws Screen this renderBackground and ItemTooltipCallback qualified contains`() {
+        val proj = tempDir.resolve("m7-gui-item-tooltip-callback")
+        writeProject(
+            proj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/MyScreen.java" to """
+                    package com.synth.demo;
+                    import java.util.List;
+                    import net.minecraft.client.gui.GuiGraphics;
+                    import net.minecraft.client.gui.screens.Screen;
+                    import net.minecraft.network.chat.Component;
+                    import net.minecraft.world.item.ItemStack;
+                    public class MyScreen extends Screen {
+                        protected MyScreen() { super(Component.literal("x")); }
+                        @Override
+                        public void render(GuiGraphics ctx, int mx, int my, float dt) {
+                            this.renderBackground(ctx, mx, my, dt);
+                            ctx.renderItem(ItemStack.EMPTY, 10, 20);
+                            ctx.renderItemDecorations(this.font, ItemStack.EMPTY, 10, 20);
+                            ctx.renderComponentTooltip(this.font, List.of(Component.literal("hi")), mx, my);
+                            ctx.renderTooltip(this.font, Component.literal("one"), mx, my);
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/UnrelatedCanvas.java" to """
+                    package com.synth.demo;
+                    public class UnrelatedCanvas {
+                        public void renderBackground(Object a, int b, int c, float d) {}
+                        public void renderItem(Object s, int x, int y) {}
+                        public void call() {
+                            this.renderBackground(null, 0, 0, 0f);
+                            this.renderItem(null, 0, 0);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val sdkCtx = Fabric2612SdkContext(null)
+        assertTrue(Fabric2612VanillaAndFabricApiPass(sdkCtx).apply(proj).refusals.isEmpty())
+
+        val scr = proj.resolve("src/main/java/com/synth/demo/MyScreen.java").readText()
+        assertTrue(scr.contains("public void extractRenderState(GuiGraphicsExtractor ctx, int mx, int my, float dt)"), scr)
+        assertTrue(scr.contains("this.extractBackground(ctx, mx, my, dt);"), scr)
+        assertTrue(scr.contains("ctx.item(ItemStack.EMPTY, 10, 20);"), scr)
+        assertTrue(scr.contains("ctx.itemDecorations(this.font, ItemStack.EMPTY, 10, 20);"), scr)
+        assertTrue(scr.contains("ctx.setComponentTooltipForNextFrame(this.font, List.of(Component.literal(\"hi\")), mx, my);"), scr)
+        assertTrue(scr.contains("ctx.setTooltipForNextFrame(this.font, Component.literal(\"one\"), mx, my);"), scr)
+
+        val unrel = proj.resolve("src/main/java/com/synth/demo/UnrelatedCanvas.java").readText()
+        assertTrue(unrel.contains("this.renderBackground(null, 0, 0, 0f);"), unrel)
+        assertTrue(unrel.contains("this.renderItem(null, 0, 0);"), unrel)
+
+        // Yarn ItemTooltipCallback lambda inference + qualified DataComponentTypes.FOOD
+        val yarnProj = tempDir.resolve("m7-item-tooltip-callback-yarn")
+        writeProject(
+            yarnProj,
+            """mappings "net.fabricmc:yarn:1.21.1+build.3:v2"""",
+            mapOf(
+                "com/synth/demo/TipHook.java" to """
+                    package com.synth.demo;
+                    import net.fabricmc.fabric.api.client.item.v1.ItemTooltipCallback;
+                    import net.minecraft.text.Text;
+                    public class TipHook {
+                        public static void registerTip() {
+                            ItemTooltipCallback.EVENT.register((stack, ctx, type, lines) -> {
+                                if (stack.contains(net.minecraft.component.DataComponentTypes.FOOD)) {
+                                    lines.add(Text.literal("food"));
+                                }
+                            });
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val yarnSdk = Fabric2612SdkContext(null)
+        assertTrue(Fabric2612YarnToOfficialPass(yarnSdk).apply(yarnProj).refusals.isEmpty())
+        assertTrue(Fabric2612VanillaAndFabricApiPass(yarnSdk).apply(yarnProj).refusals.isEmpty())
+        val tip = yarnProj.resolve("src/main/java/com/synth/demo/TipHook.java").readText()
+        assertTrue(tip.contains("stack.has(net.minecraft.core.component.DataComponents.FOOD)"), tip)
+    }
 }

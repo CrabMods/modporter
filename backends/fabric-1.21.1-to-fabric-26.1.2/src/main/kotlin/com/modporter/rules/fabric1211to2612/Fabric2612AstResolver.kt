@@ -849,7 +849,15 @@ internal class Fabric2612AstResolver(
             } else {
                 buildQualifiedType(targetFqn, t)
             }
-            t.replace(replacement)
+            val parent = t.parentNode.orElse(null)
+            if (parent is com.github.javaparser.ast.expr.TypePatternExpr && parent.type === t) {
+                parent.setType(replacement)
+            } else if (parent is com.github.javaparser.ast.expr.InstanceOfExpr && parent.type === t) {
+                parent.setType(replacement)
+            } else if (!t.replace(replacement)) {
+                t.setName(replacement.nameAsString)
+                if (replacement.scope.isPresent) t.setScope(replacement.scope.get()) else t.removeScope()
+            }
             return count + 1
         }
         // Outer type didn't match; recurse into its scope
@@ -877,6 +885,14 @@ internal class Fabric2612AstResolver(
         }
         for (t in roots) {
             count += rewriteTypeNode(t, fqnRenameMap, importedTargets)
+        }
+        // 1b. Explicitly rewrite Java 16+/21 instanceof TypePatternExpr types (e.g. `entity instanceof ServerPlayerEntity player`)
+        for (tpe in cu.findAll(com.github.javaparser.ast.expr.TypePatternExpr::class.java).toList()) {
+            val pt = tpe.type as? ClassOrInterfaceType ?: continue
+            val resolved = resolveTypeFqn(pt)?.replace('$', '.') ?: continue
+            if (fqnRenameMap[resolved]?.takeIf { it != resolved } != null) {
+                count += rewriteTypeNode(pt, fqnRenameMap, importedTargets)
+            }
         }
 
         // 2. Outermost matching static-type FieldAccessExpr chains (e.g. net.minecraft.util.Identifier)
@@ -1090,6 +1106,18 @@ internal class Fabric2612AstResolver(
                             }
                         }
                         if (parentCall != null &&
+                            parentCall.nameAsString == "requires" &&
+                            parentCall.arguments.size == 1 &&
+                            parentCall.getArgument(0) === cur &&
+                            paramIdx == 0
+                        ) {
+                            return if ("net.minecraft.util.Identifier" in knownTypeFqns) {
+                                "net.minecraft.server.command.ServerCommandSource"
+                            } else {
+                                "net.minecraft.commands.CommandSourceStack"
+                            }
+                        }
+                        if (parentCall != null &&
                             parentCall.nameAsString in setOf("filter", "anyMatch", "allMatch", "noneMatch", "map", "flatMap", "forEach") &&
                             paramIdx == 0 &&
                             isTagStreamChain(parentCall.scope.orElse(null))
@@ -1169,22 +1197,70 @@ internal class Fabric2612AstResolver(
                 }
                 else -> null
             }
-            "net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientWorldEvents",
-            "net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLevelEvents" -> when (paramIdx) {
-                0 -> if (isYarn) "net.minecraft.client.MinecraftClient" else "net.minecraft.client.Minecraft"
-                1 -> if (isYarn) "net.minecraft.client.world.ClientWorld" else "net.minecraft.client.multiplayer.ClientLevel"
+            "net.fabricmc.fabric.api.event.player.AttackEntityCallback",
+            "net.fabricmc.fabric.api.event.player.UseEntityCallback" -> when (paramIdx) {
+                0 -> if (isYarn) "net.minecraft.entity.player.PlayerEntity" else "net.minecraft.world.entity.player.Player"
+                1 -> if (isYarn) "net.minecraft.world.World" else "net.minecraft.world.level.Level"
+                2 -> if (isYarn) "net.minecraft.util.Hand" else "net.minecraft.world.InteractionHand"
+                3 -> if (isYarn) "net.minecraft.entity.Entity" else "net.minecraft.world.entity.Entity"
+                4 -> if (isYarn) "net.minecraft.util.hit.EntityHitResult" else "net.minecraft.world.phys.EntityHitResult"
                 else -> null
             }
-            "net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents" ->
-                if (paramIdx == 0) "net.minecraft.server.MinecraftServer" else null
-            "net.fabricmc.fabric.api.event.player.UseBlockCallback",
-            "net.fabricmc.fabric.api.event.player.AttackBlockCallback",
+            "net.fabricmc.fabric.api.event.player.AttackBlockCallback" -> when (paramIdx) {
+                0 -> if (isYarn) "net.minecraft.entity.player.PlayerEntity" else "net.minecraft.world.entity.player.Player"
+                1 -> if (isYarn) "net.minecraft.world.World" else "net.minecraft.world.level.Level"
+                2 -> if (isYarn) "net.minecraft.util.Hand" else "net.minecraft.world.InteractionHand"
+                3 -> if (isYarn) "net.minecraft.util.math.BlockPos" else "net.minecraft.core.BlockPos"
+                4 -> if (isYarn) "net.minecraft.util.math.Direction" else "net.minecraft.core.Direction"
+                else -> null
+            }
+            "net.fabricmc.fabric.api.event.player.UseBlockCallback" -> when (paramIdx) {
+                0 -> if (isYarn) "net.minecraft.entity.player.PlayerEntity" else "net.minecraft.world.entity.player.Player"
+                1 -> if (isYarn) "net.minecraft.world.World" else "net.minecraft.world.level.Level"
+                2 -> if (isYarn) "net.minecraft.util.Hand" else "net.minecraft.world.InteractionHand"
+                3 -> if (isYarn) "net.minecraft.util.hit.BlockHitResult" else "net.minecraft.world.phys.BlockHitResult"
+                else -> null
+            }
             "net.fabricmc.fabric.api.event.player.UseItemCallback" -> when (paramIdx) {
                 0 -> if (isYarn) "net.minecraft.entity.player.PlayerEntity" else "net.minecraft.world.entity.player.Player"
                 1 -> if (isYarn) "net.minecraft.world.World" else "net.minecraft.world.level.Level"
                 2 -> if (isYarn) "net.minecraft.util.Hand" else "net.minecraft.world.InteractionHand"
                 else -> null
             }
+            "net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents" -> when (paramIdx) {
+                0 -> if (isYarn) "net.minecraft.world.World" else "net.minecraft.world.level.Level"
+                1 -> if (isYarn) "net.minecraft.entity.player.PlayerEntity" else "net.minecraft.world.entity.player.Player"
+                2 -> if (isYarn) "net.minecraft.util.math.BlockPos" else "net.minecraft.core.BlockPos"
+                3 -> if (isYarn) "net.minecraft.block.BlockState" else "net.minecraft.world.level.block.state.BlockState"
+                4 -> if (isYarn) "net.minecraft.block.entity.BlockEntity" else "net.minecraft.world.level.block.entity.BlockEntity"
+                else -> null
+            }
+            "net.fabricmc.fabric.api.entity.event.v1.EntitySleepEvents" -> when (paramIdx) {
+                0 -> if (isYarn) "net.minecraft.entity.LivingEntity" else "net.minecraft.world.entity.LivingEntity"
+                1 -> if (isYarn) "net.minecraft.util.math.BlockPos" else "net.minecraft.core.BlockPos"
+                else -> null
+            }
+            "net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback" -> when (paramIdx) {
+                0 -> "com.mojang.brigadier.CommandDispatcher"
+                1 -> if (isYarn) "net.minecraft.command.CommandRegistryAccess" else "net.minecraft.commands.CommandBuildContext"
+                2 -> if (isYarn) "net.minecraft.server.command.CommandManager.RegistrationEnvironment" else "net.minecraft.commands.Commands.CommandSelection"
+                else -> null
+            }
+            "net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientWorldEvents",
+            "net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLevelEvents" -> when (paramIdx) {
+                0 -> if (isYarn) "net.minecraft.client.MinecraftClient" else "net.minecraft.client.Minecraft"
+                1 -> if (isYarn) "net.minecraft.client.world.ClientWorld" else "net.minecraft.client.multiplayer.ClientLevel"
+                else -> null
+            }
+            "net.fabricmc.fabric.api.client.item.v1.ItemTooltipCallback" -> when (paramIdx) {
+                0 -> if (isYarn) "net.minecraft.item.ItemStack" else "net.minecraft.world.item.ItemStack"
+                1 -> if (isYarn) "net.minecraft.item.Item.TooltipContext" else "net.minecraft.world.item.Item.TooltipContext"
+                2 -> if (isYarn) "net.minecraft.item.tooltip.TooltipType" else "net.minecraft.world.item.TooltipFlag"
+                3 -> "java.util.List"
+                else -> null
+            }
+            "net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents" ->
+                if (paramIdx == 0) "net.minecraft.server.MinecraftServer" else null
             else -> null
         }
     }

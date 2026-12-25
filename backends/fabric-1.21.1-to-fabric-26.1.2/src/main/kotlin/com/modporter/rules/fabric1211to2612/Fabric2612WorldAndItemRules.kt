@@ -98,6 +98,8 @@ internal object Fabric2612WorldAndItemRules {
     private const val SAVED_DATA_TYPE = "net.minecraft.world.level.saveddata.SavedDataType"
     private const val TICKET = "net.minecraft.server.level.Ticket"
     private const val FRIENDLY_BYTE_BUF = "net.minecraft.network.FriendlyByteBuf"
+    private const val COMMAND_SOURCE_STACK = "net.minecraft.commands.CommandSourceStack"
+    private const val SHARED_SUGGESTION_PROVIDER = "net.minecraft.commands.SharedSuggestionProvider"
     private const val BLOCK_RENDER_LAYER_MAP = "net.fabricmc.fabric.api.blockrenderlayer.v1.BlockRenderLayerMap"
     private const val ITEM_PREDICATE_BUILDER_NEW = "net.minecraft.advancements.criterion.ItemPredicate.Builder"
     private const val ITEM_PREDICATE_BUILDER_OLD = "net.minecraft.advancements.critereon.ItemPredicate.Builder"
@@ -119,6 +121,8 @@ internal object Fabric2612WorldAndItemRules {
         legacySavedDataPkg: String = "com.example.modporter_compat",
         onNeedSavedData: () -> Unit = {},
         resourceRoots: List<Path> = emptyList(),
+        legacyEntityQueriesFqn: String = "com.example.modporter_compat.LegacyEntityAndServerQueries",
+        onNeedLegacyEntityQueries: () -> Unit = {},
     ) {
         fun parseExpr(src: String): Expression =
             parser.parseExpression<Expression>(src).result.orElseThrow { IllegalStateException("Failed to parse expr: $src") }
@@ -554,6 +558,10 @@ internal object Fabric2612WorldAndItemRules {
                     mc.replace(MethodCallExpr(MethodCallExpr(recv, "getRespawnData"), "pos"))
                     hitRules.add("fabric.h2.server-and-player-api")
                 }
+                "getDayTime" -> if (mc.arguments.isEmpty() && r.isSubtypeOrEqual(scopeFqn, setOf(LEVEL))) {
+                    mc.setName("getOverworldClockTime")
+                    hitRules.add("fabric.h2.server-and-player-api")
+                }
                 "getSpawnPos" -> if (mc.arguments.isEmpty() && r.isSubtypeOrEqual(scopeFqn, setOf(LEVEL_DATA))) {
                     val recv = scope?.clone() ?: com.github.javaparser.ast.expr.ThisExpr()
                     mc.replace(MethodCallExpr(MethodCallExpr(recv, "getRespawnData"), "pos"))
@@ -595,6 +603,43 @@ internal object Fabric2612WorldAndItemRules {
                 "getToasts" -> if (mc.arguments.isEmpty() && scopeFqn == "net.minecraft.client.Minecraft") {
                     mc.setName("getToastManager")
                     hitRules.add("fabric.h2.mc-class-moves")
+                }
+                "hasPermission" -> if (mc.arguments.size == 1 && r.isSubtypeOrEqual(scopeFqn, setOf(COMMAND_SOURCE_STACK, SHARED_SUGGESTION_PROVIDER))) {
+                    val recv = scope?.clone() ?: com.github.javaparser.ast.expr.ThisExpr()
+                    val arg0 = unwrap(mc.getArgument(0))
+                    val intLit = (arg0 as? com.github.javaparser.ast.expr.IntegerLiteralExpr)?.asNumber()?.toInt()
+                    val permConst = when (intLit) {
+                        1 -> "net.minecraft.server.permissions.Permissions.COMMANDS_MODERATOR"
+                        2 -> "net.minecraft.server.permissions.Permissions.COMMANDS_GAMEMASTER"
+                        3 -> "net.minecraft.server.permissions.Permissions.COMMANDS_ADMIN"
+                        4 -> "net.minecraft.server.permissions.Permissions.COMMANDS_OWNER"
+                        else -> null
+                    }
+                    if (permConst != null) {
+                        mc.replace(parseExpr("($recv).permissions().hasPermission($permConst)"))
+                    } else {
+                        onNeedLegacyEntityQueries()
+                        val helperRef = if (r.isSimpleNameSafeAt(mc, "LegacyEntityAndServerQueries", legacyEntityQueriesFqn, willImportTarget = true, allowVarCollision = false)) {
+                            ensureImport(cu, legacyEntityQueriesFqn)
+                            "LegacyEntityAndServerQueries"
+                        } else {
+                            legacyEntityQueriesFqn
+                        }
+                        mc.replace(parseExpr("$helperRef.hasPermission($recv, ${mc.getArgument(0).clone()})"))
+                    }
+                    hitRules.add("fabric.h2.server-and-player-api")
+                }
+                "isInWaterRainOrBubble", "isInWaterOrBubble" -> if (mc.arguments.isEmpty() && r.isSubtypeOrEqual(scopeFqn, setOf(ENTITY))) {
+                    val recv = scope?.clone() ?: com.github.javaparser.ast.expr.ThisExpr()
+                    onNeedLegacyEntityQueries()
+                    val helperRef = if (r.isSimpleNameSafeAt(mc, "LegacyEntityAndServerQueries", legacyEntityQueriesFqn, willImportTarget = true, allowVarCollision = false)) {
+                        ensureImport(cu, legacyEntityQueriesFqn)
+                        "LegacyEntityAndServerQueries"
+                    } else {
+                        legacyEntityQueriesFqn
+                    }
+                    mc.replace(parseExpr("$helperRef.${mc.nameAsString}($recv)"))
+                    hitRules.add("fabric.h2.server-and-player-api")
                 }
                 "displayClientMessage" -> if (mc.arguments.size == 2 && r.isSubtypeOrEqual(scopeFqn, setOf(PLAYER))) {
                     if (r.isSubtypeOrEqual(scopeFqn, setOf(SERVER_PLAYER))) {
@@ -1278,6 +1323,43 @@ public final class LegacySavedDataStorage {
             }
         }
         return Identifier.fromNamespaceAndPath(NAMESPACE, path.toString());
+    }
+}
+"""
+
+    fun generateLegacyEntityAndServerQueriesSource(fqn: String): String = """package ${fqn.substringBeforeLast('.')};
+
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.server.permissions.Permissions;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.level.block.Blocks;
+
+/**
+ * Evaluation-preserving Fabric 26.1.2 adapters for removed 1.21.1 Entity water/bubble queries
+ * and numeric CommandSourceStack.hasPermission(int).
+ */
+public final class LegacyEntityAndServerQueries {
+    private LegacyEntityAndServerQueries() {}
+
+    public static boolean isInWaterRainOrBubble(Entity entity) {
+        return entity.isInWaterOrRain() || entity.getInBlockState().is(Blocks.BUBBLE_COLUMN);
+    }
+
+    public static boolean isInWaterOrBubble(Entity entity) {
+        return entity.isInWater() || entity.getInBlockState().is(Blocks.BUBBLE_COLUMN);
+    }
+
+    public static boolean hasPermission(CommandSourceStack source, int requiredLevel) {
+        if (requiredLevel <= 0) {
+            return true;
+        }
+        return switch (requiredLevel) {
+            case 1 -> source.permissions().hasPermission(Permissions.COMMANDS_MODERATOR);
+            case 2 -> source.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER);
+            case 3 -> source.permissions().hasPermission(Permissions.COMMANDS_ADMIN);
+            case 4 -> source.permissions().hasPermission(Permissions.COMMANDS_OWNER);
+            default -> false;
+        };
     }
 }
 """

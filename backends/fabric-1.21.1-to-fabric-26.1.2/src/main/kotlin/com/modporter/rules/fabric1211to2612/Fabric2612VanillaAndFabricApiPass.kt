@@ -75,6 +75,8 @@ internal class Fabric2612VanillaAndFabricApiPass(
         "fabric.h2.jei-render-helper-mixin",
         "fabric.h2.cloth-autoconfig-client",
         "fabric.h2.model-mixin-moves",
+        "fabric.h2.tooltip-lvt-capture",
+        "fabric.h2.entity-value-io-mixin",
     ) + Fabric2612WorldAndItemRules.RULE_IDS + Fabric2612ClientUiAndModelRules.RULE_IDS
 
     private val removedRenderSystemCalls = setOf(
@@ -131,6 +133,8 @@ internal class Fabric2612VanillaAndFabricApiPass(
         var needLegacyRenderColors = false
         var needLegacyNbt = false
         var needSavedData = false
+        var needLegacyEntityQueries = false
+        var needLegacyEntityValueIo = false
         val clientRuleState = Fabric2612ClientUiAndModelRules.ClientRuleState()
         val compatPkg = "$basePkg.modporter_compat"
         val tintFqn = "$compatPkg.GuiTintState"
@@ -140,6 +144,8 @@ internal class Fabric2612VanillaAndFabricApiPass(
         val renderColorsFqn = "$compatPkg.LegacyRenderColors"
         val legacyNbtFqn = "$compatPkg.LegacyNbt"
         val keyCategoriesFqn = "$compatPkg.LegacyKeyCategories"
+        val legacyEntityQueriesFqn = "$compatPkg.LegacyEntityAndServerQueries"
+        val legacyEntityValueIoFqn = "$compatPkg.LegacyEntityValueIo"
         val validModId = info.modId?.takeIf { it.matches(Regex("[a-z0-9_.-]+")) }
 
         val knownOfficialTypes = setOf(
@@ -240,10 +246,14 @@ internal class Fabric2612VanillaAndFabricApiPass(
             "net.minecraft.world.level.saveddata.maps.MapItemSavedData",
             "net.minecraft.world.level.storage.DimensionDataStorage",
             "net.minecraft.world.level.storage.SavedDataStorage",
+            "net.minecraft.world.level.storage.ValueInput",
+            "net.minecraft.world.level.storage.ValueOutput",
             "net.minecraft.util.datafix.DataFixTypes",
             "net.minecraft.server.level.Ticket",
             "net.minecraft.network.FriendlyByteBuf",
             "net.minecraft.network.RegistryFriendlyByteBuf",
+            "net.minecraft.commands.CommandSourceStack",
+            "net.minecraft.commands.SharedSuggestionProvider",
             "net.minecraft.world.entity.RelativeMovement",
             "net.minecraft.world.entity.Relative",
             "net.minecraft.client.model.animal.camel.AdultCamelModel",
@@ -393,6 +403,7 @@ internal class Fabric2612VanillaAndFabricApiPass(
                 legacyNbtFqn, { needLegacyNbt = true },
                 compatPkg, { needSavedData = true },
                 info.resourceRoots,
+                legacyEntityQueriesFqn, { needLegacyEntityQueries = true },
             )
             Fabric2612ClientUiAndModelRules.applyFileRules(
                 file, cu, r, parser, drawCompatFqn, itemVisualsFqn, clientRuleState, hitRules, refusals, ::ensureImport,
@@ -408,6 +419,26 @@ internal class Fabric2612VanillaAndFabricApiPass(
                 when (mc.nameAsString) {
                     "drawString" -> {
                         mc.setName("text")
+                        hitRules.add("fabric.h2.gui-graphics-extractor")
+                    }
+                    "renderItem" -> if (mc.arguments.size in 3..5) {
+                        mc.setName("item")
+                        hitRules.add("fabric.h2.gui-graphics-extractor")
+                    }
+                    "renderFakeItem" -> if (mc.arguments.size in 3..4) {
+                        mc.setName("fakeItem")
+                        hitRules.add("fabric.h2.gui-graphics-extractor")
+                    }
+                    "renderItemDecorations" -> if (mc.arguments.size in 4..5) {
+                        mc.setName("itemDecorations")
+                        hitRules.add("fabric.h2.gui-graphics-extractor")
+                    }
+                    "renderComponentTooltip" -> if (mc.arguments.size == 4) {
+                        mc.setName("setComponentTooltipForNextFrame")
+                        hitRules.add("fabric.h2.gui-graphics-extractor")
+                    }
+                    "renderTooltip" -> if (mc.arguments.size in 4..5) {
+                        mc.setName("setTooltipForNextFrame")
                         hitRules.add("fabric.h2.gui-graphics-extractor")
                     }
                     "blit" -> {
@@ -754,6 +785,22 @@ internal class Fabric2612VanillaAndFabricApiPass(
                     }
                 }
             }
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                if (mc.arguments.size != 4) continue
+                if (mc.nameAsString != "render" && mc.nameAsString != "renderBackground") continue
+                val scope = mc.scope.orElse(null)
+                val onScreen = when (scope) {
+                    null, is com.github.javaparser.ast.expr.ThisExpr, is com.github.javaparser.ast.expr.SuperExpr -> {
+                        val enclTd = mc.findAncestor(TypeDeclaration::class.java).orElse(null)
+                        enclTd != null && r.hasSuperType(enclTd, screenTypes)
+                    }
+                    else -> r.resolveExprType(scope)?.let { r.isSubtypeOrEqual(it, screenTypes) } == true
+                }
+                if (onScreen) {
+                    mc.setName(if (mc.nameAsString == "render") "extractRenderState" else "extractBackground")
+                    hitRules.add("fabric.h2.screen-extract-api")
+                }
+            }
 
             // 10. AtlasSourceTypeRegistry -> SpriteSourceRegistry, SpriteSource API, and NativeImage.apply -> ARGB->ABGR loop
             if (hasAtlasRegistryImport || cu.findAll(MethodCallExpr::class.java).any {
@@ -894,18 +941,92 @@ internal class Fabric2612VanillaAndFabricApiPass(
                         }
                     }
                 }
-                // 12. @Mixin(Gui.class) renderPlayerHealth/renderFood/renderHearts -> extract*
+                // 12. @Mixin(Gui.class) / @Mixin(Screen.class) / @Mixin(AbstractWidget.class) render* -> extract*
+                //     Verified directly against MC 26.1.2 Gui, Screen, AbstractButton, AbstractWidget bytecode.
+                //     Handles bare names ("render"), method+desc ("render(L...;)V"), and full owner+method+desc ("Lnet/minecraft/client/gui/Gui;render(...)V").
+                val guiMixinRenames = mapOf(
+                    "render" to "extractRenderState",
+                    "renderBossOverlay" to "extractBossOverlay",
+                    "renderCameraOverlays" to "extractCameraOverlays",
+                    "renderSleepOverlay" to "extractSleepOverlay",
+                    "renderOverlayMessage" to "extractOverlayMessage",
+                    "renderTitle" to "extractTitle",
+                    "renderChat" to "extractChat",
+                    "renderScoreboardSidebar" to "extractScoreboardSidebar",
+                    "renderTabList" to "extractTabList",
+                    "renderCrosshair" to "extractCrosshair",
+                    "renderEffects" to "extractEffects",
+                    "renderHotbarAndDecorations" to "extractHotbarAndDecorations",
+                    "renderItemHotbar" to "extractItemHotbar",
+                    "renderSelectedItemName" to "extractSelectedItemName",
+                    "renderDemoOverlay" to "extractDemoOverlay",
+                    "renderPlayerHealth" to "extractPlayerHealth",
+                    "renderArmor" to "extractArmor",
+                    "renderHearts" to "extractHearts",
+                    "renderHeart" to "extractHeart",
+                    "renderAirBubbles" to "extractAirBubbles",
+                    "renderFood" to "extractFood",
+                    "renderVehicleHealth" to "extractVehicleHealth",
+                    "renderTextureOverlay" to "extractTextureOverlay",
+                    "renderSpyglassOverlay" to "extractSpyglassOverlay",
+                    "renderVignette" to "extractVignette",
+                    "renderPortalOverlay" to "extractPortalOverlay",
+                    "renderConfusionOverlay" to "extractConfusionOverlay",
+                    "renderSlot" to "extractSlot",
+                    "renderSavingIndicator" to "extractSavingIndicator",
+                )
+                val screenMixinRenames = mapOf(
+                    "render" to "extractRenderState",
+                    "renderBackground" to "extractBackground",
+                )
+                fun remapMixinMethodLit(raw: String, table: Map<String, String>, ownerInternal: String?): String {
+                    table[raw]?.let { return it }
+                    val paren = raw.indexOf('(')
+                    if (paren > 0 && !raw.startsWith("L")) {
+                        val mName = raw.substring(0, paren)
+                        val mapped = table[mName]
+                        if (mapped != null) return mapped + raw.substring(paren)
+                    }
+                    if (ownerInternal != null && raw.startsWith("L$ownerInternal;")) {
+                        val rest = raw.removePrefix("L$ownerInternal;")
+                        val rParen = rest.indexOf('(')
+                        val mName = if (rParen > 0) rest.substring(0, rParen) else rest
+                        val mapped = table[mName]
+                        if (mapped != null) {
+                            return "L$ownerInternal;$mapped" + if (rParen > 0) rest.substring(rParen) else ""
+                        }
+                    }
+                    return raw
+                }
                 if ("net.minecraft.client.gui.Gui" in targets) {
-                    val guiMixinRenames = mapOf(
-                        "renderPlayerHealth" to "extractPlayerHealth",
-                        "renderFood" to "extractFood",
-                        "renderHearts" to "extractHearts",
-                    )
                     for (ann in td.findAll(AnnotationExpr::class.java)) {
                         for (lit in ann.findAll(StringLiteralExpr::class.java)) {
-                            val mapped = guiMixinRenames[lit.value]
-                            if (mapped != null) {
-                                lit.setString(mapped)
+                            val updated = remapMixinMethodLit(lit.value, guiMixinRenames, "net/minecraft/client/gui/Gui")
+                            if (updated != lit.value) {
+                                lit.setString(updated)
+                                hitRules.add("fabric.h2.gui-and-debug-mixins")
+                            }
+                        }
+                    }
+                }
+                if (targets.any { r.isSubtypeOrEqual(it, setOf("net.minecraft.client.gui.screens.Screen")) }) {
+                    for (ann in td.findAll(AnnotationExpr::class.java)) {
+                        for (lit in ann.findAll(StringLiteralExpr::class.java)) {
+                            val updated = remapMixinMethodLit(lit.value, screenMixinRenames, "net/minecraft/client/gui/screens/Screen")
+                            if (updated != lit.value) {
+                                lit.setString(updated)
+                                hitRules.add("fabric.h2.gui-and-debug-mixins")
+                            }
+                        }
+                    }
+                }
+                // Also rewrite explicit Lnet/minecraft/client/gui/Gui;render* @At targets inside ANY mixin
+                for (ann in td.findAll(AnnotationExpr::class.java)) {
+                    for (lit in ann.findAll(StringLiteralExpr::class.java)) {
+                        if (lit.value.startsWith("Lnet/minecraft/client/gui/Gui;")) {
+                            val updated = remapMixinMethodLit(lit.value, guiMixinRenames, "net/minecraft/client/gui/Gui")
+                            if (updated != lit.value) {
+                                lit.setString(updated)
                                 hitRules.add("fabric.h2.gui-and-debug-mixins")
                             }
                         }
@@ -940,6 +1061,224 @@ internal class Fabric2612VanillaAndFabricApiPass(
                         ensureImport(cu, "net.minecraft.client.gui.GuiGraphicsExtractor")
                         ensureImport(cu, "org.spongepowered.asm.mixin.injection.callback.CallbackInfo")
                         hitRules.add("fabric.h2.gui-and-debug-mixins")
+                    }
+                }
+                // 13b. @Mixin(ItemStack.class) @Inject(method = "getTooltipLines...", locals = LocalCapture.*)
+                //      In MC 26.1.2, ItemStack.getTooltipLines allocates `TooltipDisplay` BEFORE `List<Component> list`,
+                //      shifting LocalCapture LVT by 1 slot. Insert TooltipDisplay parameter right before List<Component>.
+                if ("net.minecraft.world.item.ItemStack" in targets) {
+                    for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                        val inject = md.annotations.firstOrNull { it.nameAsString.substringAfterLast('.') == "Inject" } as? NormalAnnotationExpr ?: continue
+                        val targetsTooltipLines = inject.pairs.any { p ->
+                            p.nameAsString == "method" && p.value.findAll(StringLiteralExpr::class.java).any { lit ->
+                                lit.value == "getTooltipLines" || lit.value.startsWith("getTooltipLines(")
+                            }
+                        }
+                        if (!targetsTooltipLines) continue
+                        val hasLocalCapture = inject.pairs.any { p ->
+                            p.nameAsString == "locals" && p.value.toString().contains("CAPTURE")
+                        }
+                        if (!hasLocalCapture) continue
+                        val params = md.parameters
+                        val cirIdx = params.indexOfFirst { it.typeAsString.substringBefore('<').substringAfterLast('.') == "CallbackInfoReturnable" }
+                        if (cirIdx < 0 || cirIdx + 1 >= params.size) continue
+                        val nextType = params[cirIdx + 1].typeAsString.substringBefore('<').substringAfterLast('.')
+                        if (nextType == "List") {
+                            val tdParam = com.github.javaparser.ast.body.Parameter(
+                                parseType("net.minecraft.world.item.component.TooltipDisplay"),
+                                "modporter\$tooltipDisplay",
+                            )
+                            params.add(cirIdx + 1, tdParam)
+                            hitRules.add("fabric.h2.tooltip-lvt-capture")
+                        }
+                    }
+                }
+                // 13c. @Mixin(Entity.class) (or Entity subtype) @Inject saveWithoutId/addAdditionalSaveData/load/readAdditionalSaveData
+                //      In MC 26.1.2, Entity persistence migrated from CompoundTag to ValueOutput/ValueInput,
+                //      and Entity.saveWithoutId became void saveWithoutId(ValueOutput).
+                if (targets.any { r.isSubtypeOrEqual(it, setOf("net.minecraft.world.entity.Entity")) }) {
+                    val pureNbtWrites = setOf(
+                        "put", "putBoolean", "putByte", "putShort", "putInt", "putLong",
+                        "putFloat", "putDouble", "putString", "putByteArray", "putIntArray",
+                        "putLongArray", "putUUID",
+                    )
+                    val nbtMutators = pureNbtWrites + setOf("remove", "merge")
+                    for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                        val inject = md.annotations.firstOrNull { it.nameAsString.substringAfterLast('.') == "Inject" } as? NormalAnnotationExpr ?: continue
+                        val methodLits = inject.pairs.filter { it.nameAsString == "method" }
+                            .flatMap { it.value.findAll(StringLiteralExpr::class.java) }
+                        if (methodLits.isEmpty()) continue
+                        val writeLits = methodLits.filter { lit ->
+                            lit.value == "saveWithoutId" || lit.value.startsWith("saveWithoutId(") ||
+                                lit.value == "addAdditionalSaveData" || lit.value.startsWith("addAdditionalSaveData(")
+                        }
+                        val readLits = methodLits.filter { lit ->
+                            lit.value == "load" || lit.value.startsWith("load(") ||
+                                lit.value == "readAdditionalSaveData" || lit.value.startsWith("readAdditionalSaveData(")
+                        }
+                        if (writeLits.isEmpty() && readLits.isEmpty()) continue
+                        val params = md.parameters
+                        if (params.isEmpty()) continue
+                        val p0Fqn = r.resolveTypeFqn(params[0].type)?.replace('$', '.')
+                        if (p0Fqn != "net.minecraft.nbt.CompoundTag") continue
+                        val lineNo = md.begin.map { it.line }.orElse(1)
+                        val hasLocals = inject.pairs.any { it.nameAsString == "locals" }
+                        val body = md.body.orElse(null)
+                        if ((writeLits.isNotEmpty() && readLits.isNotEmpty()) || params.size != 2 || hasLocals || body == null) {
+                            refusals.add(
+                                RuleRefusal(
+                                    "fabric.h2.entity-value-io-mixin",
+                                    file,
+                                    lineNo,
+                                    "[NON_LOSSLESS_FEATURE] Entity persistence @Inject '${md.nameAsString}' has unsupported parameter list, LocalCapture, or mixed targets for 26.1.2 ValueInput/ValueOutput.",
+                                )
+                            )
+                            continue
+                        }
+                        val isSaveWithoutId = writeLits.any { it.value == "saveWithoutId" || it.value.startsWith("saveWithoutId(") }
+                        val cbSimple = params[1].typeAsString.substringBefore('<').substringAfterLast('.')
+                        val validCb = if (isSaveWithoutId) cbSimple == "CallbackInfoReturnable" else cbSimple == "CallbackInfo"
+                        if (!validCb) {
+                            refusals.add(
+                                RuleRefusal(
+                                    "fabric.h2.entity-value-io-mixin",
+                                    file,
+                                    lineNo,
+                                    "[NON_LOSSLESS_FEATURE] Entity persistence @Inject '${md.nameAsString}' has unexpected callback type '$cbSimple'.",
+                                )
+                            )
+                            continue
+                        }
+                        val nbtName = params[0].nameAsString
+                        val cbName = params[1].nameAsString
+                        val shadowedNbt = body.findAll(com.github.javaparser.ast.body.VariableDeclarator::class.java).any { it.nameAsString == nbtName } ||
+                            body.findAll(com.github.javaparser.ast.body.Parameter::class.java).any { it.nameAsString == nbtName }
+                        if (shadowedNbt) {
+                            refusals.add(
+                                RuleRefusal(
+                                    "fabric.h2.entity-value-io-mixin",
+                                    file,
+                                    lineNo,
+                                    "[NON_LOSSLESS_FEATURE] Entity persistence @Inject '${md.nameAsString}' shadows CompoundTag parameter '$nbtName'.",
+                                )
+                            )
+                            continue
+                        }
+                        val origNbtTypeStr = params[0].type.asString()
+                        val ioRef = if (r.isSimpleNameSafeAt(md, "LegacyEntityValueIo", legacyEntityValueIoFqn, willImportTarget = true, allowVarCollision = false)) {
+                            ensureImport(cu, legacyEntityValueIoFqn)
+                            "LegacyEntityValueIo"
+                        } else {
+                            legacyEntityValueIoFqn
+                        }
+                        if (writeLits.isNotEmpty()) {
+                            if (isSaveWithoutId && body.findAll(NameExpr::class.java).any { it.nameAsString == cbName }) {
+                                refusals.add(
+                                    RuleRefusal(
+                                        "fabric.h2.entity-value-io-mixin",
+                                        file,
+                                        lineNo,
+                                        "[NON_LOSSLESS_FEATURE] Entity.saveWithoutId became void in 26.1.2; handler '${md.nameAsString}' accesses CallbackInfoReturnable '$cbName'.",
+                                    )
+                                )
+                                continue
+                            }
+                            val nbtRefs = body.findAll(NameExpr::class.java).filter { it.nameAsString == nbtName }
+                            val allPureWrites = nbtRefs.all { ne ->
+                                val parent = ne.parentNode.orElse(null)
+                                parent is MethodCallExpr &&
+                                    parent.scope.orElse(null) === ne &&
+                                    parent.nameAsString in pureNbtWrites &&
+                                    parent.parentNode.orElse(null) is ExpressionStmt
+                            }
+                            if (!allPureWrites) {
+                                refusals.add(
+                                    RuleRefusal(
+                                        "fabric.h2.entity-value-io-mixin",
+                                        file,
+                                        lineNo,
+                                        "[NON_LOSSLESS_FEATURE] Entity save @Inject '${md.nameAsString}' reads, removes, escapes, or inspects return value of CompoundTag '$nbtName'; cannot losslessly bridge to write-only ValueOutput in 26.1.2.",
+                                    )
+                                )
+                                continue
+                            }
+                            for (lit in writeLits) {
+                                when {
+                                    lit.value.startsWith("saveWithoutId(") ->
+                                        lit.setString("saveWithoutId(Lnet/minecraft/world/level/storage/ValueOutput;)V")
+                                    lit.value.startsWith("addAdditionalSaveData(") ->
+                                        lit.setString("addAdditionalSaveData(Lnet/minecraft/world/level/storage/ValueOutput;)V")
+                                }
+                            }
+                            val voFqn = "net.minecraft.world.level.storage.ValueOutput"
+                            val voRef = if (r.isSimpleNameSafeAt(md, "ValueOutput", voFqn, willImportTarget = true, allowVarCollision = true)) {
+                                ensureImport(cu, voFqn)
+                                "ValueOutput"
+                            } else {
+                                voFqn
+                            }
+                            params[0].setType(parseType(voRef))
+                            params[0].setName("modporter\$output")
+                            if (isSaveWithoutId) {
+                                val ciFqn = "org.spongepowered.asm.mixin.injection.callback.CallbackInfo"
+                                val ciRef = if (r.isSimpleNameSafeAt(md, "CallbackInfo", ciFqn, willImportTarget = true, allowVarCollision = true)) {
+                                    ensureImport(cu, ciFqn)
+                                    "CallbackInfo"
+                                } else {
+                                    ciFqn
+                                }
+                                params[1].setType(parseType(ciRef))
+                            }
+                            val tryBlock = BlockStmt()
+                            for (stmt in body.statements.toList()) {
+                                tryBlock.addStatement(stmt.clone())
+                            }
+                            val finallyBlock = BlockStmt()
+                            finallyBlock.addStatement(parseStmt("$ioRef.storeAll(modporter\$output, $nbtName);"))
+                            body.statements.clear()
+                            body.addStatement(parseStmt("$origNbtTypeStr $nbtName = new $origNbtTypeStr();"))
+                            body.addStatement(com.github.javaparser.ast.stmt.TryStmt(tryBlock, NodeList(), finallyBlock))
+                            needLegacyEntityValueIo = true
+                            hitRules.add("fabric.h2.entity-value-io-mixin")
+                        } else {
+                            val nbtRefs = body.findAll(NameExpr::class.java).filter { it.nameAsString == nbtName }
+                            val hasMutation = nbtRefs.any { ne ->
+                                val parent = ne.parentNode.orElse(null)
+                                (parent is com.github.javaparser.ast.expr.AssignExpr && parent.target === ne) ||
+                                    (parent is MethodCallExpr && parent.scope.orElse(null) === ne && parent.nameAsString in nbtMutators)
+                            }
+                            if (hasMutation) {
+                                refusals.add(
+                                    RuleRefusal(
+                                        "fabric.h2.entity-value-io-mixin",
+                                        file,
+                                        lineNo,
+                                        "[NON_LOSSLESS_FEATURE] Entity load @Inject '${md.nameAsString}' mutates CompoundTag '$nbtName', which is read-only under ValueInput in 26.1.2.",
+                                    )
+                                )
+                                continue
+                            }
+                            for (lit in readLits) {
+                                when {
+                                    lit.value.startsWith("load(") ->
+                                        lit.setString("load(Lnet/minecraft/world/level/storage/ValueInput;)V")
+                                    lit.value.startsWith("readAdditionalSaveData(") ->
+                                        lit.setString("readAdditionalSaveData(Lnet/minecraft/world/level/storage/ValueInput;)V")
+                                }
+                            }
+                            val viFqn = "net.minecraft.world.level.storage.ValueInput"
+                            val viRef = if (r.isSimpleNameSafeAt(md, "ValueInput", viFqn, willImportTarget = true, allowVarCollision = true)) {
+                                ensureImport(cu, viFqn)
+                                "ValueInput"
+                            } else {
+                                viFqn
+                            }
+                            params[0].setType(parseType(viRef))
+                            params[0].setName("modporter\$input")
+                            body.statements.add(0, parseStmt("$origNbtTypeStr $nbtName = $ioRef.readAll(modporter\$input);"))
+                            needLegacyEntityValueIo = true
+                            hitRules.add("fabric.h2.entity-value-io-mixin")
+                        }
                     }
                 }
                 // 14. @Mixin(mezz.jei.fabric.platform.RenderHelper.class) TooltipPositioner -> ClientTooltipPositioner
@@ -1357,6 +1696,98 @@ internal class Fabric2612VanillaAndFabricApiPass(
                     source = Fabric2612WorldAndItemRules.generateLegacyNbtSource(legacyNbtFqn),
                     description = "Generate LegacyNbt replacing removed 1.21.1 CompoundTag.contains(k, type) and getList(k, type)",
                     ruleId = "fabric.h2.nbt-api",
+                )
+            )
+        }
+
+        if (needLegacyEntityQueries) {
+            sdk.recordGeneratedJava(
+                root,
+                Fabric2612SdkContext.GeneratedJava(
+                    relPath = legacyEntityQueriesFqn.replace('.', '/') + ".java",
+                    source = Fabric2612WorldAndItemRules.generateLegacyEntityAndServerQueriesSource(legacyEntityQueriesFqn),
+                    description = "Generate LegacyEntityAndServerQueries preserving 1.21.1 Entity water/bubble queries and CommandSourceStack.hasPermission(int)",
+                    ruleId = "fabric.h2.server-and-player-api",
+                )
+            )
+        }
+
+        if (needLegacyEntityValueIo) {
+            sdk.recordGeneratedJava(
+                root,
+                Fabric2612SdkContext.GeneratedJava(
+                    relPath = legacyEntityValueIoFqn.replace('.', '/') + ".java",
+                    source = """package ${legacyEntityValueIoFqn.substringBeforeLast('.')};
+
+import com.mojang.serialization.DataResult;
+import com.mojang.serialization.DynamicOps;
+import com.mojang.serialization.MapCodec;
+import com.mojang.serialization.MapLike;
+import com.mojang.serialization.RecordBuilder;
+import java.util.Objects;
+import java.util.stream.Stream;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.NbtOps;
+import net.minecraft.nbt.Tag;
+import net.minecraft.world.level.storage.ValueInput;
+import net.minecraft.world.level.storage.ValueOutput;
+
+/**
+ * Generated 26.1.2 ValueInput/ValueOutput CompoundTag bridge for Entity saveWithoutId/load
+ * and addAdditionalSaveData/readAdditionalSaveData mixins using vanilla MapCodec delegation.
+ */
+public final class LegacyEntityValueIo {
+    private static final MapCodec<CompoundTag> COMPOUND_MAP_CODEC = new MapCodec<CompoundTag>() {
+        @Override
+        public <T> Stream<T> keys(DynamicOps<T> ops) {
+            return Stream.empty();
+        }
+
+        @Override
+        public <T> DataResult<CompoundTag> decode(DynamicOps<T> ops, MapLike<T> input) {
+            CompoundTag out = new CompoundTag();
+            input.entries().forEach(pair -> {
+                ops.getStringValue(pair.getFirst()).result().ifPresent(key -> {
+                    Tag tag = ops.convertTo(NbtOps.INSTANCE, pair.getSecond());
+                    if (tag != null) {
+                        out.put(key, tag);
+                    }
+                });
+            });
+            return DataResult.success(out);
+        }
+
+        @Override
+        public <T> RecordBuilder<T> encode(CompoundTag value, DynamicOps<T> ops, RecordBuilder<T> prefix) {
+            RecordBuilder<T> builder = prefix;
+            for (String key : value.keySet()) {
+                Tag tag = value.get(key);
+                if (tag != null) {
+                    builder = builder.add(ops.createString(key), NbtOps.INSTANCE.convertTo(ops, tag));
+                }
+            }
+            return builder;
+        }
+    };
+
+    private LegacyEntityValueIo() {}
+
+    public static CompoundTag readAll(ValueInput input) {
+        Objects.requireNonNull(input, "input");
+        return input.read(COMPOUND_MAP_CODEC).orElseGet(CompoundTag::new);
+    }
+
+    public static void storeAll(ValueOutput output, CompoundTag tag) {
+        Objects.requireNonNull(output, "output");
+        if (tag == null || tag.isEmpty()) {
+            return;
+        }
+        output.store(COMPOUND_MAP_CODEC, tag);
+    }
+}
+""",
+                    description = "Generate LegacyEntityValueIo bridging 1.21.1 Entity CompoundTag mixins to 26.1.2 ValueInput/ValueOutput",
+                    ruleId = "fabric.h2.entity-value-io-mixin",
                 )
             )
         }

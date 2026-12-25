@@ -198,6 +198,12 @@ internal class Fabric2612GradleAndResourcePass(
                     changed = true
                     continue
                 }
+                if (key == "org.gradle.java.home") {
+                    changes.add(Change(propsFile, idx + 1, "Remove hardcoded local org.gradle.java.home property so Java 25 build environment is respected", line, "(removed)", Confidence.HIGH, "fabric.h2.java-release"))
+                    accepted.add("fabric.h2.java-release")
+                    changed = true
+                    continue
+                }
                 val newVal: String? = when (key) {
                     "minecraft_version" -> "26.1.2"
                     "loom_version" -> TARGET_LOOM_VERSION
@@ -361,6 +367,12 @@ internal class Fabric2612GradleAndResourcePass(
             if (Regex("""\bartifactId\s*=\s*archivesBaseName\b""").containsMatchIn(updated)) {
                 updated = updated.replace(Regex("""\bartifactId\s*=\s*archivesBaseName\b"""), "artifactId = base.archivesName.get()")
                 changes.add(Change(buildFile, 1, "Replace artifactId = archivesBaseName with base.archivesName.get() (Gradle 9)", "artifactId = archivesBaseName", "artifactId = base.archivesName.get()", Confidence.HIGH, "fabric.h2.archives-base-name"))
+                accepted.add("fabric.h2.archives-base-name")
+            }
+            val bareAbnRef = Regex("""(?<![.\w$])archivesBaseName\b(?!\s*=)""")
+            if (bareAbnRef.containsMatchIn(updated)) {
+                updated = bareAbnRef.replace(updated, "base.archivesName.get()")
+                changes.add(Change(buildFile, 1, "Replace bare archivesBaseName reference with base.archivesName.get() (Gradle 9)", "archivesBaseName", "base.archivesName.get()", Confidence.HIGH, "fabric.h2.archives-base-name"))
                 accepted.add("fabric.h2.archives-base-name")
             }
             // Gradle 9 removed jcenter() repository handler

@@ -136,6 +136,7 @@ internal class Fabric2612YarnToOfficialPass(
         "net.minecraft.resource.ResourcePackProfile" to "net.minecraft.server.packs.repository.Pack",
         "net.minecraft.resource.ResourceType" to "net.minecraft.server.packs.PackType",
         "net.minecraft.server.PlayerManager" to "net.minecraft.server.players.PlayerList",
+        "net.minecraft.server.command.ServerCommandSource" to "net.minecraft.commands.CommandSourceStack",
         "net.minecraft.server.SaveLoader" to "net.minecraft.server.WorldStem",
         "net.minecraft.server.WorldGenerationProgressListenerFactory" to "net.minecraft.server.level.progress.ChunkProgressListenerFactory",
         "net.minecraft.server.integrated.IntegratedServer" to "net.minecraft.client.server.IntegratedServer",
@@ -184,7 +185,7 @@ internal class Fabric2612YarnToOfficialPass(
         MethodRenameRule("asOrderedText", "getVisualOrderText", setOf("net.minecraft.text.Text"), setOf(0)),
         MethodRenameRule("getUuid", "getUUID", setOf("net.minecraft.entity.Entity"), setOf(0)),
         MethodRenameRule("getTicks", "getGuiTicks", setOf("net.minecraft.client.gui.hud.InGameHud"), setOf(0)),
-        MethodRenameRule("contains", "has", setOf("net.minecraft.item.ItemStack", "net.minecraft.component.ComponentHolder"), setOf(1), requiredArgPrefix = "DataComponent"),
+        MethodRenameRule("contains", "has", setOf("net.minecraft.item.ItemStack", "net.minecraft.component.ComponentHolder"), setOf(1)),
         MethodRenameRule("getHandle", "getWindow", setOf("net.minecraft.client.util.Window"), setOf(0)),
         MethodRenameRule("getScaledWidth", "getGuiScaledWidth", setOf("net.minecraft.client.util.Window"), setOf(0)),
         MethodRenameRule("getScaledHeight", "getGuiScaledHeight", setOf("net.minecraft.client.util.Window"), setOf(0)),
@@ -221,6 +222,11 @@ internal class Fabric2612YarnToOfficialPass(
         MethodRenameRule("create", "of", setOf("net.minecraft.block.AbstractBlock.Settings"), setOf(0)),
         MethodRenameRule("getCutout", "cutout", setOf("net.minecraft.client.render.RenderLayer"), setOf(0)),
         MethodRenameRule("getCutoutMipped", "cutoutMipped", setOf("net.minecraft.client.render.RenderLayer"), setOf(0)),
+        MethodRenameRule("isClient", "isClientSide", setOf("net.minecraft.world.World"), setOf(0)),
+        MethodRenameRule("getAttackCooldownProgress", "getAttackStrengthScale", setOf("net.minecraft.entity.player.PlayerEntity"), setOf(1)),
+        MethodRenameRule("hasPermissionLevel", "hasPermission", setOf("net.minecraft.server.command.ServerCommandSource"), setOf(1)),
+        MethodRenameRule("getWorld", "getLevel", setOf("net.minecraft.server.command.ServerCommandSource"), setOf(0)),
+        MethodRenameRule("nextBetween", "nextInt", setOf("net.minecraft.util.math.MathHelper"), setOf(3)),
     )
 
     private val fieldRenameRules = listOf(
