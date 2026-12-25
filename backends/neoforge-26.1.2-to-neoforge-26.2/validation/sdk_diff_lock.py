@@ -213,6 +213,19 @@ def verify_catalog(catalog_path: Path, c1: dict, c2: dict) -> list[str]:
             if old_name != coll and old_name in f2:
                 errors.append(f"copperCollection source still exists in 26.2 SDK: {owner}.{old_name}")
 
+    bit2 = {fn: fd for (fn, fd, st) in c2.get("net.minecraft.tags.BlockItemTags", (set(), set()))[0] if st}
+    for entry in data.get("blockItemTags", []):
+        owner = entry["owner"]
+        name = entry["name"]
+        f1 = {fn: fd for (fn, fd, st) in c1.get(owner, (set(), set()))[0] if st}
+        f2 = {fn: fd for (fn, fd, st) in c2.get(owner, (set(), set()))[0] if st}
+        if name not in f1:
+            errors.append(f"blockItemTag source missing in 26.1.2 SDK: {owner}.{name}")
+        if name in f2:
+            errors.append(f"blockItemTag source still exists in 26.2 SDK: {owner}.{name}")
+        if name not in bit2 or "BlockItemTagId" not in bit2[name]:
+            errors.append(f"blockItemTag target missing in 26.2 SDK: BlockItemTags.{name}")
+
     return errors
 
 

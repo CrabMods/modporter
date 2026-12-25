@@ -76,6 +76,13 @@ internal data class Neo262CopperCollection(
 )
 
 @Serializable
+internal data class Neo262BlockItemTagDelta(
+    val owner: String,
+    val name: String,
+    val accessor: String,
+)
+
+@Serializable
 internal data class Neo262ApiCatalog(
     val from: String,
     val to: String,
@@ -86,6 +93,7 @@ internal data class Neo262ApiCatalog(
     val refusedTypes: List<Neo262BreakingSymbol> = emptyList(),
     val colorCollections: List<Neo262ColorCollection> = emptyList(),
     val copperCollections: List<Neo262CopperCollection> = emptyList(),
+    val blockItemTags: List<Neo262BlockItemTagDelta> = emptyList(),
 )
 
 /**
@@ -117,6 +125,10 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         .map { it.name }.toSet()
     private val blocksCollectionExprs: Map<String, String> = buildCollectionMap(BLOCKS_FQN)
     private val itemsCollectionExprs: Map<String, String> = buildCollectionMap(ITEMS_FQN)
+    private val blockTagToBlockItemAccessor: Map<String, String> = catalog.blockItemTags
+        .filter { it.owner == BLOCK_TAGS_FQN }.associate { it.name to it.accessor }
+    private val itemTagToBlockItemAccessor: Map<String, String> = catalog.blockItemTags
+        .filter { it.owner == ITEM_TAGS_FQN }.associate { it.name to it.accessor }
 
     private fun buildCollectionMap(ownerFqn: String): Map<String, String> = buildMap {
         for (cc in catalog.colorCollections) {
@@ -142,10 +154,14 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         add(RULE_TYPE_RENAME)
         add(RULE_MOVED_REGISTRY_FIELD)
         add(RULE_OBJECT_COLLECTION_FIELD)
+        add(RULE_BLOCK_ITEM_TAGS)
         add(RULE_BLOCKPOS_CENTER)
         add(RULE_GUI_SCREEN)
         add(RULE_GUI_HUD)
+        add(RULE_GUI_TOAST_MANAGER)
         add(RULE_MOB_EFFECT_INSTANTANEOUS)
+        add(RULE_POST_SPAWN_PROCESSOR_APPLY)
+        add(RULE_RUINED_PORTAL_PROPERTIES_RECORD)
         add(RULE_TAGS_PROVIDER_KEY)
         add(RULE_LEVEL_EXTRACTOR)
         add(RULE_REFUSE_BLOCK_CHANGED_SIDE_EFFECT)
@@ -244,6 +260,13 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         val hasInstantMobEffectImport = imports["InstantenousMobEffect"]?.nameAsString == OLD_INSTANT_EFFECT_FQN ||
             imports["InstantaneousMobEffect"]?.nameAsString == NEW_INSTANT_EFFECT_FQN ||
             packageName == "net.minecraft.world.effect"
+        val hasBlockTagsImport = imports["BlockTags"]?.nameAsString == BLOCK_TAGS_FQN ||
+            packageName == "net.minecraft.tags"
+        val hasItemTagsImport = imports["ItemTags"]?.nameAsString == ITEM_TAGS_FQN ||
+            packageName == "net.minecraft.tags"
+        val hasRuinedPortalPieceImport = imports["RuinedPortalPiece"]?.nameAsString == RUINED_PORTAL_PIECE_FQN ||
+            imports["Properties"]?.nameAsString == "$RUINED_PORTAL_PIECE_FQN.Properties" ||
+            packageName == "net.minecraft.world.level.levelgen.structure.structures"
 
         val importsToAdd = linkedSetOf<String>()
         var changed = false
@@ -467,6 +490,64 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
                 continue
             }
 
+            // BlockTags.<TAG> -> BlockItemTags.<TAG>.block()
+            val blockTagAcc = blockTagToBlockItemAccessor[fieldName]
+            if (blockTagAcc != null &&
+                ((scopeStr == "BlockTags" && hasBlockTagsImport && "BlockTags" !in locallyDeclared) || scopeStr == BLOCK_TAGS_FQN)
+            ) {
+                val targetOwner = if (scopeStr == BLOCK_TAGS_FQN) BLOCK_ITEM_TAGS_FQN else {
+                    importsToAdd += BLOCK_ITEM_TAGS_FQN
+                    "BlockItemTags"
+                }
+                val replacement = "$targetOwner.$fieldName.$blockTagAcc()"
+                fa.replace(parser.parseExpression<Expression>(replacement).result.get())
+                changed = true
+                changes += Change(
+                    file, fa.begin.map { it.line }.orElse(1),
+                    "Rewrite $scopeStr.$fieldName to $replacement",
+                    "$scopeStr.$fieldName", replacement, Confidence.HIGH, RULE_BLOCK_ITEM_TAGS,
+                )
+                continue
+            }
+
+            // ItemTags.<TAG> -> BlockItemTags.<TAG>.item()
+            val itemTagAcc = itemTagToBlockItemAccessor[fieldName]
+            if (itemTagAcc != null &&
+                ((scopeStr == "ItemTags" && hasItemTagsImport && "ItemTags" !in locallyDeclared) || scopeStr == ITEM_TAGS_FQN)
+            ) {
+                val targetOwner = if (scopeStr == ITEM_TAGS_FQN) BLOCK_ITEM_TAGS_FQN else {
+                    importsToAdd += BLOCK_ITEM_TAGS_FQN
+                    "BlockItemTags"
+                }
+                val replacement = "$targetOwner.$fieldName.$itemTagAcc()"
+                fa.replace(parser.parseExpression<Expression>(replacement).result.get())
+                changed = true
+                changes += Change(
+                    file, fa.begin.map { it.line }.orElse(1),
+                    "Rewrite $scopeStr.$fieldName to $replacement",
+                    "$scopeStr.$fieldName", replacement, Confidence.HIGH, RULE_BLOCK_ITEM_TAGS,
+                )
+                continue
+            }
+
+            // RuinedPortalPiece.Properties record field reads -> accessor method calls
+            if (fieldName in RUINED_PORTAL_PROPERTIES_FIELDS &&
+                isRuinedPortalPropertiesReceiver(fa.scope, fa, fieldTypes, hasRuinedPortalPieceImport, locallyDeclared)
+            ) {
+                val parent = fa.parentNode.orElse(null)
+                if (!(parent is AssignExpr && parent.target === fa)) {
+                    val replacement = "${fa.scope}.$fieldName()"
+                    fa.replace(parser.parseExpression<Expression>(replacement).result.get())
+                    changed = true
+                    changes += Change(
+                        file, fa.begin.map { it.line }.orElse(1),
+                        "Rewrite RuinedPortalPiece.Properties.$fieldName field read to record accessor $fieldName()",
+                        "${fa.scope}.$fieldName", replacement, Confidence.HIGH, RULE_RUINED_PORTAL_PROPERTIES_RECORD,
+                    )
+                    continue
+                }
+            }
+
             // EntityType.<FIELD> -> EntityTypes.<FIELD>
             if (fieldName in entityTypeFields && ((scopeStr == "EntityType" && hasEntityTypeImport && "EntityType" !in locallyDeclared) || scopeStr == ENTITY_TYPE_FQN)) {
                 val newScope = if (scopeStr == ENTITY_TYPE_FQN) ENTITY_TYPES_FQN else {
@@ -611,6 +692,34 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
                     file, call.begin.map { it.line }.orElse(1),
                     "Route Minecraft.$name through Minecraft.gui",
                     "$scope.$name", "$scope.gui.$name", Confidence.HIGH, RULE_GUI_SCREEN,
+                )
+                continue
+            }
+
+            if (name == "getToastManager" && call.arguments.isEmpty() &&
+                isMinecraftReceiver(scope, call, fieldTypes, hasMinecraftImport, locallyDeclared)
+            ) {
+                val replacement = parser.parseExpression<Expression>("$scope.gui.toastManager()").result.get()
+                call.replace(replacement)
+                changed = true
+                changes += Change(
+                    file, call.begin.map { it.line }.orElse(1),
+                    "Rewrite Minecraft.getToastManager() to Minecraft.gui.toastManager()",
+                    "$scope.getToastManager()", "$scope.gui.toastManager()", Confidence.HIGH, RULE_GUI_TOAST_MANAGER,
+                )
+                continue
+            }
+
+            // EntityType.*StackConfig(...).accept(entity) -> .apply(entity) (PostSpawnProcessor in 26.2)
+            if (name == "accept" && call.arguments.size == 1 &&
+                isPostSpawnProcessorCall(scope, hasEntityTypeImport, locallyDeclared)
+            ) {
+                call.setName("apply")
+                changed = true
+                changes += Change(
+                    file, call.begin.map { it.line }.orElse(1),
+                    "Rewrite PostSpawnProcessor.accept(...) to apply(...)",
+                    "accept", "apply", Confidence.HIGH, RULE_POST_SPAWN_PROCESSOR_APPLY,
                 )
                 continue
             }
@@ -843,6 +952,34 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         }
     }
 
+    private fun isPostSpawnProcessorCall(
+        scope: Expression,
+        hasEntityTypeImport: Boolean,
+        locallyDeclared: Set<String>,
+    ): Boolean {
+        if (scope !is MethodCallExpr) return false
+        if (scope.nameAsString !in POST_SPAWN_FACTORY_METHODS) return false
+        val owner = scope.scope.orElse(null)?.toString() ?: return false
+        return owner == ENTITY_TYPE_FQN || (owner == "EntityType" && hasEntityTypeImport && "EntityType" !in locallyDeclared)
+    }
+
+    private fun isRuinedPortalPropertiesReceiver(
+        scope: Expression,
+        site: com.github.javaparser.ast.Node,
+        fieldTypes: Map<String, String>,
+        hasRuinedPortalPieceImport: Boolean,
+        locallyDeclared: Set<String>,
+    ): Boolean {
+        val varType = when {
+            scope is NameExpr -> resolveScopedVarType(scope.nameAsString, site, fieldTypes)
+            scope is FieldAccessExpr && scope.scope is ThisExpr -> fieldTypes[scope.nameAsString]
+            else -> null
+        } ?: return false
+        return varType == "$RUINED_PORTAL_PIECE_FQN.Properties" ||
+            (hasRuinedPortalPieceImport && (varType == "RuinedPortalPiece.Properties" ||
+                (varType == "Properties" && "Properties" !in locallyDeclared)))
+    }
+
     private fun isMobEffectReceiver(
         scope: com.github.javaparser.ast.expr.Expression,
         site: com.github.javaparser.ast.Node,
@@ -854,6 +991,23 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         if (scope is SuperExpr || scope is ThisExpr) {
             val enclosing = site.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: return false
             return extendsMobEffect(enclosing, hasMobEffectImport, hasInstantMobEffectImport, locallyDeclared)
+        }
+        if (scope is MethodCallExpr && scope.nameAsString == "value" && scope.arguments.isEmpty()) {
+            val holderScope = scope.scope.orElse(null)
+            val holderType = when {
+                holderScope is NameExpr -> resolveScopedVarType(holderScope.nameAsString, site, fieldTypes)
+                holderScope is FieldAccessExpr && holderScope.scope is ThisExpr -> fieldTypes[holderScope.nameAsString]
+                else -> null
+            }
+            if (holderType != null && (holderType.contains("MobEffect") || holderType.contains("InstantenousMobEffect") || holderType.contains("InstantaneousMobEffect"))) {
+                return hasMobEffectImport || hasInstantMobEffectImport || holderType.contains(MOB_EFFECT_FQN)
+            }
+            // Map.Entry<Holder<MobEffect>, ...>.getKey().value() when MobEffect is imported
+            if (holderScope is MethodCallExpr && holderScope.nameAsString in setOf("getKey", "getValue") &&
+                (hasMobEffectImport || hasInstantMobEffectImport)
+            ) {
+                return true
+            }
         }
         val varType = when {
             scope is NameExpr -> resolveScopedVarType(scope.nameAsString, site, fieldTypes)
@@ -942,10 +1096,14 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         const val RULE_TYPE_RENAME = "neo262-type-rename"
         const val RULE_MOVED_REGISTRY_FIELD = "neo262-moved-registry-field"
         const val RULE_OBJECT_COLLECTION_FIELD = "neoforge-26.1.2-to-neoforge-26.2.api.object-collection-field"
+        const val RULE_BLOCK_ITEM_TAGS = "neoforge-26.1.2-to-neoforge-26.2.api.block-item-tags"
         const val RULE_BLOCKPOS_CENTER = "neo262-blockpos-center"
         const val RULE_GUI_SCREEN = "neo262-gui-screen"
         const val RULE_GUI_HUD = "neo262-gui-hud"
+        const val RULE_GUI_TOAST_MANAGER = "neoforge-26.1.2-to-neoforge-26.2.api.gui-toast-manager"
         const val RULE_MOB_EFFECT_INSTANTANEOUS = "neoforge-26.1.2-to-neoforge-26.2.api.mob-effect-instantaneous-rename"
+        const val RULE_POST_SPAWN_PROCESSOR_APPLY = "neoforge-26.1.2-to-neoforge-26.2.api.post-spawn-processor-apply"
+        const val RULE_RUINED_PORTAL_PROPERTIES_RECORD = "neoforge-26.1.2-to-neoforge-26.2.api.ruined-portal-properties-record"
         const val RULE_TAGS_PROVIDER_KEY = "neoforge-26.1.2-to-neoforge-26.2.api.tags-provider-resource-key"
         const val RULE_LEVEL_EXTRACTOR = "neoforge-26.1.2-to-neoforge-26.2.api.level-renderer-to-extractor"
         const val RULE_REFUSE_BLOCK_CHANGED_SIDE_EFFECT = "neoforge-26.1.2-to-neoforge-26.2.refuse.level-renderer-block-changed-side-effect"
@@ -968,6 +1126,10 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         private const val BLOCK_ENTITY_TYPES_FQN = "net.minecraft.world.level.block.entity.BlockEntityTypes"
         private const val BLOCKS_FQN = "net.minecraft.world.level.block.Blocks"
         private const val ITEMS_FQN = "net.minecraft.world.item.Items"
+        private const val BLOCK_TAGS_FQN = "net.minecraft.tags.BlockTags"
+        private const val ITEM_TAGS_FQN = "net.minecraft.tags.ItemTags"
+        private const val BLOCK_ITEM_TAGS_FQN = "net.minecraft.tags.BlockItemTags"
+        private const val RUINED_PORTAL_PIECE_FQN = "net.minecraft.world.level.levelgen.structure.structures.RuinedPortalPiece"
         private const val BLOCK_POS_FQN = "net.minecraft.core.BlockPos"
         private const val VEC3_FQN = "net.minecraft.world.phys.Vec3"
         private const val MINECRAFT_FQN = "net.minecraft.client.Minecraft"
@@ -981,6 +1143,15 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         private const val INDEX_TYPE_FQN = "com.mojang.blaze3d.IndexType"
 
         private val MINECRAFT_TO_GUI_METHODS = setOf("setScreen", "setOverlay", "openChatScreen")
+        private val POST_SPAWN_FACTORY_METHODS = setOf(
+            "createDefaultStackConfig",
+            "appendDefaultStackConfig",
+            "appendComponentsConfig",
+            "appendCustomEntityStackConfig",
+        )
+        private val RUINED_PORTAL_PROPERTIES_FIELDS = setOf(
+            "cold", "mossiness", "airPocket", "overgrown", "vines", "replaceWithBlackstone",
+        )
         private val LEVEL_RENDERER_TO_EXTRACTOR_METHODS = setOf(
             "setBlocksDirty",
             "setSectionDirtyWithNeighbors",

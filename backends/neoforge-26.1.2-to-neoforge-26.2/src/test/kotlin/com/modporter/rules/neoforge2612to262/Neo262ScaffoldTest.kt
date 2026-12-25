@@ -415,6 +415,12 @@ class Neo262ScaffoldTest {
                 public Object arg() {
                     return net.minecraft.commands.arguments.ColorArgument.color();
                 }
+                public Object unrelatedField() {
+                    return com.example.CriteriaTriggers.CUSTOM;
+                }
+                public Object unrelatedCall() {
+                    return com.example.ColorArgument.color();
+                }
             }
             """.trimIndent() + "\n"
         )
@@ -423,6 +429,78 @@ class Neo262ScaffoldTest {
         val out = file.readText()
         assertTrue(out.contains("net.minecraft.advancements.triggers.CriteriaTriggers.SUMMONED_ENTITY"), out)
         assertTrue(out.contains("net.minecraft.commands.arguments.TeamColorArgument.color()"), out)
+        assertTrue(out.contains("com.example.CriteriaTriggers.CUSTOM"), out)
+        assertTrue(out.contains("com.example.ColorArgument.color()"), out)
+    }
+
+    @Test
+    fun buildPassMigratesDependencyRangePropertyVariants(@TempDir dir: Path) {
+        dir.resolve("build.gradle").writeText("plugins { id 'net.neoforged.moddev' version '2.0.151' }\n")
+        dir.resolve("gradle.properties").writeText(
+            """
+            minecraft_version=26.1.2
+            minecraft_dependency=[26.1.2,26.2)
+            neoforge_version=26.1.2.22-beta
+            neoforge_dependency=[26.1.2.22-beta,)
+            other_dependency=[26.1.2,)
+            """.trimIndent() + "\n"
+        )
+        val res = Neo262BuildPass(context()).apply(dir)
+        assertEquals(0, res.errorCount)
+        val props = dir.resolve("gradle.properties").readText()
+        assertTrue(props.contains("minecraft_version=26.2"), props)
+        assertTrue(props.contains("minecraft_dependency=[26.2]"), props)
+        assertTrue(props.contains("neoforge_version=26.2.0.95"), props)
+        assertTrue(props.contains("neoforge_dependency=[26.2.0.95,)"), props)
+        assertTrue(props.contains("other_dependency=[26.1.2,)"), props)
+    }
+
+    @Test
+    fun apiPassMigratesBlockItemTagsToastPostSpawnProcessorHolderMobEffectAndRuinedPortalRecord(@TempDir dir: Path) {
+        val pkg = dir.resolve("src/main/java/example").createDirectories()
+        val file = pkg.resolve("Wave2Api.java")
+        file.writeText(
+            """
+            package example;
+            import net.minecraft.client.Minecraft;
+            import net.minecraft.core.Holder;
+            import net.minecraft.tags.BlockTags;
+            import net.minecraft.tags.ItemTags;
+            import net.minecraft.world.effect.MobEffect;
+            import net.minecraft.world.entity.EntityType;
+            import net.minecraft.world.level.levelgen.structure.structures.RuinedPortalPiece;
+            public class Wave2Api {
+                private RuinedPortalPiece.Properties properties;
+                public Object tags() {
+                    return new Object[] { BlockTags.DIAMOND_ORES, BlockTags.SAPLINGS, ItemTags.DOORS, BlockTags.DIRT };
+                }
+                public Object toast(Minecraft mc) {
+                    return mc.getToastManager();
+                }
+                public void spawn(Object frame) {
+                    EntityType.createDefaultStackConfig(null, null, null).accept(frame);
+                }
+                public boolean instant(Holder<MobEffect> holder) {
+                    return holder.value().isInstantenous();
+                }
+                public boolean portal() {
+                    return this.properties.overgrown && this.properties.vines;
+                }
+            }
+            """.trimIndent() + "\n"
+        )
+        val res = Neo262ApiPass(context()).apply(dir)
+        assertEquals(0, res.errorCount, "Unexpected refusals: ${res.refusals}")
+        val out = file.readText()
+        assertTrue(out.contains("import net.minecraft.tags.BlockItemTags;"), out)
+        assertTrue(out.contains("BlockItemTags.DIAMOND_ORES.block()"), out)
+        assertTrue(out.contains("BlockItemTags.SAPLINGS.block()"), out)
+        assertTrue(out.contains("BlockItemTags.DOORS.item()"), out)
+        assertTrue(out.contains("BlockTags.DIRT"), out)
+        assertTrue(out.contains("mc.gui.toastManager()"), out)
+        assertTrue(out.contains("EntityType.createDefaultStackConfig(null, null, null).apply(frame)"), out)
+        assertTrue(out.contains("holder.value().isInstantaneous()"), out)
+        assertTrue(out.contains("this.properties.overgrown() && this.properties.vines()"), out)
     }
 
     @Test

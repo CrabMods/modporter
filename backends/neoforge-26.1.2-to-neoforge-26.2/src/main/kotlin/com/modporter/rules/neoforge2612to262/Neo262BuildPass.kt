@@ -134,11 +134,13 @@ class Neo262BuildPass(private val context: MigrationContext) : ProjectScopedPass
                 "org.gradle.java.home" -> null
                 "minecraft_version", "minecraftVersion", "mc_version", "mcVersion" ->
                     if (value.startsWith("26.1")) "$prefix$key$sep$targetMc" else line
-                "minecraft_version_range", "minecraftVersionRange", "mc_version_range", "mcVersionRange" ->
+                "minecraft_version_range", "minecraftVersionRange", "mc_version_range", "mcVersionRange",
+                "minecraft_dependency", "minecraftDependency" ->
                     if (value.contains("26.1")) "$prefix$key$sep$targetMcRange" else line
                 "neo_version", "neoVersion", "neoforge_version", "neoforgeVersion" ->
                     if (value.startsWith("26.1")) "$prefix$key$sep$targetNeo" else line
-                "neo_version_range", "neoVersionRange", "neoforge_version_range", "neoforgeVersionRange" ->
+                "neo_version_range", "neoVersionRange", "neoforge_version_range", "neoforgeVersionRange",
+                "neoforge_dependency", "neoforgeDependency", "neo_dependency", "neoDependency" ->
                     if (value.contains("26.1")) "$prefix$key$sep$targetNeoRange" else line
                 else -> line
             }
