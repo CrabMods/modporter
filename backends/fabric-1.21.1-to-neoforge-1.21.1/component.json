@@ -1,0 +1,73 @@
+{
+  "module": "backend-fabric-to-neoforge-1211",
+  "api": 1,
+  "version": "1.0.0",
+  "order": 10,
+  "routes": [
+    {
+      "id": "fabric-1.21.1-to-neoforge-1.21.1",
+      "from": "fabric@1.21.1",
+      "to": "neoforge@1.21.1",
+      "rulePacks": [
+        "fabric1211-neoforge1211"
+      ],
+      "validationProfile": "neoforge-1.21.1-fabric-port",
+      "status": "EXPERIMENTAL",
+      "note": "Use --experimental and --sdk-lock with named Fabric 1.21.1 (Yarn or Official) and NeoForge 1.21.1 (Mojang) SDKs."
+    }
+  ],
+  "packs": [
+    {
+      "id": "fabric1211-neoforge1211",
+      "revision": 1,
+      "requiresSdkPair": true,
+      "from": "fabric@1.21.1",
+      "to": "neoforge@1.21.1",
+      "previewOnProjectCopy": true,
+      "validationPatterns": [
+        "net.fabricmc.api.ModInitializer",
+        "net.fabricmc.api.ClientModInitializer",
+        "net.fabricmc.fabric.api.",
+        "fabric.mod.json"
+      ]
+    }
+  ],
+  "profiles": [
+    {
+      "platform": "fabric@1.21.1",
+      "javaRelease": 21,
+      "mappingMode": "yarn",
+      "loaderVersion": "0.18.4",
+      "gradleVersion": "9.7.0",
+      "buildPlugin": "net.fabricmc.fabric-loom-remap",
+      "buildPluginVersion": "1.18.2",
+      "minecraftRange": "1.21.1",
+      "loaderRange": ">=0.18.4",
+      "dataPackFormat": 48,
+      "resourcePackFormat": 34,
+      "gradleDistributionSha256": "84fbba45c7f4c64abc77460e1c00f541e9f960e3c7ed2538f1ede19eacd873ae"
+    },
+    {
+      "platform": "neoforge@1.21.1",
+      "javaRelease": 21,
+      "mappingMode": "mojang-mapped",
+      "loaderVersion": "21.1.230",
+      "gradleVersion": "8.14.4",
+      "buildPlugin": "net.neoforged.moddev",
+      "buildPluginVersion": "2.0.140",
+      "minecraftRange": "[1.21.1,1.22)",
+      "loaderRange": "[21.1,)",
+      "dataPackFormat": 48,
+      "resourcePackFormat": 34
+    }
+  ],
+  "providers": {
+    "fabric1211-neoforge1211": "com.modporter.rules.fabric1211toneoforge1211.FabricToNeoForge1211RulePackProvider"
+  },
+  "smoke": {
+    "fabric-1.21.1-to-neoforge-1.21.1": {
+      "adapter": "component",
+      "runner": "validation/smoke_runner.py"
+    }
+  }
+}
