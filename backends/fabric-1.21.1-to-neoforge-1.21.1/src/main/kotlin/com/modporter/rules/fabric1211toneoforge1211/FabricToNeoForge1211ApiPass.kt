@@ -6,6 +6,7 @@ import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.Modifier
 import com.github.javaparser.ast.body.BodyDeclaration
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AnnotationExpr
@@ -75,12 +76,15 @@ internal class FabricToNeoForge1211ApiPass(
         "f2n.1211.api.fabric-item-group",
         "f2n.1211.api.fabric-block-entity-builder",
         "f2n.1211.api.block-render-layer-map",
+        "f2n.1211.api.block-entity-renderer-registry",
         "f2n.1211.api.entity-renderer-registry",
         "f2n.1211.api.entity-model-layer-registry",
+        "f2n.1211.api.entity-data-serializer",
         "f2n.1211.api.gamerule-registry",
         "f2n.1211.api.keybinding-helper",
         "f2n.1211.api.networking-send",
         "f2n.1211.api.registry-register-deferred",
+        "f2n.1211.api.refusal-eager-registry-use",
         "f2n.1211.api.refusal-unsupported-api",
         "f2n.1211.api.refusal-access-widener",
         "f2n.1211.api.refusal-residual-fabric-import",
@@ -228,9 +232,12 @@ internal class FabricToNeoForge1211ApiPass(
 
         var needsModBusRegistrationHelper = false
         var needsModBusCreativeTabQueue = false
+        var needsEntityDataSerializerQueue = false
         var needsClientKeyMappingQueue = false
         var needsClientEntityRendererQueue = false
+        var needsClientBlockEntityRendererQueue = false
         var needsClientModelLayerQueue = false
+        var needsClientRenderLayerQueue = false
         val modifiedFiles = linkedSetOf<Path>()
 
         for ((javaFile, cu) in parsedFiles) {
@@ -962,15 +969,21 @@ internal class FabricToNeoForge1211ApiPass(
                 }
             }
 
-            // 9d. BlockRenderLayerMap.INSTANCE.putBlock(block, layer) -> ItemBlockRenderTypes.setRenderLayer(block, layer)
+            // 9d. BlockRenderLayerMap.INSTANCE.putBlock(block, layer) -> deferred FMLClientSetupEvent ItemBlockRenderTypes.setRenderLayer
+            val clientTargetOwner = primaryClientFqn ?: primaryMainFqn
             if (cu.imports.any { it.nameAsString == "net.fabricmc.fabric.api.blockrenderlayer.v1.BlockRenderLayerMap" }) {
                 for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
                     if (call.scope.map { it.toString() == "BlockRenderLayerMap.INSTANCE" }.orElse(false)) {
                         val line = call.begin.map { it.line }.orElse(1)
                         if (call.nameAsString == "putBlock" && call.arguments.size == 2) {
-                            call.replace(parseExpr("ItemBlockRenderTypes.setRenderLayer(${call.arguments[0]}, ${call.arguments[1]})"))
-                            cu.addImport("net.minecraft.client.renderer.ItemBlockRenderTypes")
-                            changes.add(Change(javaFile, line, "Convert BlockRenderLayerMap.INSTANCE.putBlock to ItemBlockRenderTypes.setRenderLayer", "BlockRenderLayerMap.INSTANCE.putBlock(...)", "ItemBlockRenderTypes.setRenderLayer(...)", Confidence.HIGH, "f2n.1211.api.block-render-layer-map"))
+                            if (clientTargetOwner != null) {
+                                call.replace(parseExpr("$clientTargetOwner.f2nRegisterBlockRenderLayer(() -> ${call.arguments[0]}, () -> ${call.arguments[1]})"))
+                                needsClientRenderLayerQueue = true
+                            } else {
+                                call.replace(parseExpr("ItemBlockRenderTypes.setRenderLayer(${call.arguments[0]}, ${call.arguments[1]})"))
+                                cu.addImport("net.minecraft.client.renderer.ItemBlockRenderTypes")
+                            }
+                            changes.add(Change(javaFile, line, "Convert BlockRenderLayerMap.INSTANCE.putBlock to deferred FMLClientSetupEvent ItemBlockRenderTypes.setRenderLayer", "BlockRenderLayerMap.INSTANCE.putBlock(...)", "f2nRegisterBlockRenderLayer(...)", Confidence.HIGH, "f2n.1211.api.block-render-layer-map"))
                             exec.match("f2n.1211.api.block-render-layer-map", javaFile, line).accept()
                             modified = true
                         }
@@ -978,17 +991,32 @@ internal class FabricToNeoForge1211ApiPass(
                 }
             }
 
-            // 9e. EntityRendererRegistry.register(type, provider) -> EntityRenderersEvent.RegisterRenderers
-            val clientTargetOwner = primaryClientFqn ?: primaryMainFqn
+            // 9d2. BlockEntityRenderers.register(beType, provider) -> deferred EntityRenderersEvent.RegisterRenderers
+            if (clientTargetOwner != null && cu.imports.any { it.nameAsString == "net.minecraft.client.renderer.blockentity.BlockEntityRenderers" }) {
+                for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    if (call.nameAsString == "register" && call.arguments.size == 2 &&
+                        call.scope.map { it.toString() == "BlockEntityRenderers" }.orElse(false)
+                    ) {
+                        val line = call.begin.map { it.line }.orElse(1)
+                        call.replace(parseExpr("$clientTargetOwner.f2nRegisterBlockEntityRenderer(() -> ${call.arguments[0]}, ${call.arguments[1]})"))
+                        needsClientBlockEntityRendererQueue = true
+                        changes.add(Change(javaFile, line, "Defer BlockEntityRenderers.register to EntityRenderersEvent.RegisterRenderers", "BlockEntityRenderers.register(...)", "f2nRegisterBlockEntityRenderer(...)", Confidence.HIGH, "f2n.1211.api.block-entity-renderer-registry"))
+                        exec.match("f2n.1211.api.block-entity-renderer-registry", javaFile, line).accept()
+                        modified = true
+                    }
+                }
+            }
+
+            // 9e. EntityRendererRegistry.register(type, provider) -> deferred EntityRenderersEvent.RegisterRenderers (lazy Supplier for EntityType)
             if (clientTargetOwner != null && cu.imports.any { it.nameAsString == "net.fabricmc.fabric.api.client.rendering.v1.EntityRendererRegistry" }) {
                 for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
                     if (call.nameAsString == "register" && call.arguments.size == 2 &&
                         call.scope.map { it.toString() == "EntityRendererRegistry" }.orElse(false)
                     ) {
                         val line = call.begin.map { it.line }.orElse(1)
-                        call.replace(parseExpr("$clientTargetOwner.f2nRegisterEntityRenderer(${call.arguments[0]}, ${call.arguments[1]})"))
+                        call.replace(parseExpr("$clientTargetOwner.f2nRegisterEntityRenderer(() -> ${call.arguments[0]}, ${call.arguments[1]})"))
                         needsClientEntityRendererQueue = true
-                        changes.add(Change(javaFile, line, "Convert EntityRendererRegistry.register to EntityRenderersEvent.RegisterRenderers", "EntityRendererRegistry.register(...)", "EntityRenderersEvent.RegisterRenderers", Confidence.HIGH, "f2n.1211.api.entity-renderer-registry"))
+                        changes.add(Change(javaFile, line, "Convert EntityRendererRegistry.register to deferred EntityRenderersEvent.RegisterRenderers", "EntityRendererRegistry.register(...)", "EntityRenderersEvent.RegisterRenderers", Confidence.HIGH, "f2n.1211.api.entity-renderer-registry"))
                         exec.match("f2n.1211.api.entity-renderer-registry", javaFile, line).accept()
                         modified = true
                     }
@@ -1076,23 +1104,139 @@ internal class FabricToNeoForge1211ApiPass(
                 }
             }
 
-            // 12. Registry.register(BuiltInRegistries.*, id, value) -> deferred RegisterEvent queue
+            // 11b. EntityDataSerializers.registerSerializer(handler) -> NeoForge RegisterEvent(NeoForgeRegistries.Keys.ENTITY_DATA_SERIALIZERS)
+            if (primaryMainFqn != null && cu.imports.any { it.nameAsString == "net.minecraft.network.syncher.EntityDataSerializers" }) {
+                for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    if (call.nameAsString == "registerSerializer" && call.arguments.size == 1 &&
+                        call.scope.map { it.toString() == "EntityDataSerializers" }.orElse(false)
+                    ) {
+                        val line = call.begin.map { it.line }.orElse(1)
+                        call.replace(parseExpr("$primaryMainFqn.f2nRegisterEntityDataSerializer(() -> ${call.arguments[0]})"))
+                        needsEntityDataSerializerQueue = true
+                        changes.add(Change(javaFile, line, "Defer EntityDataSerializers.registerSerializer to NeoForge RegisterEvent(ENTITY_DATA_SERIALIZERS)", "EntityDataSerializers.registerSerializer(...)", "f2nRegisterEntityDataSerializer(...)", Confidence.HIGH, "f2n.1211.api.entity-data-serializer"))
+                        exec.match("f2n.1211.api.entity-data-serializer", javaFile, line).accept()
+                        modified = true
+                    }
+                }
+            }
+
+            // 12. Registry.register(BuiltInRegistries.*, id, value) -> LAZY deferred RegisterEvent queue
+            // NeoForge 1.21.1 freezes BuiltInRegistries BEFORE mod construction; constructing Block/Item/EntityType/Fluid
+            // eagerly during <clinit> or @Mod ctor throws IllegalStateException: Registry is already frozen!
             if (primaryMainFqn != null && cu.imports.any { it.nameAsString == "net.minecraft.core.Registry" }) {
+                val intrusiveRegistries = setOf("BLOCK", "ITEM", "ENTITY_TYPE", "FLUID", "GAME_EVENT")
+                val deferredStaticDeclsByClass = linkedMapOf<ClassOrInterfaceDeclaration, MutableList<Pair<String, String>>>()
+
                 for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
                     if (call.nameAsString != "register" || call.arguments.size != 3) continue
                     if (call.scope.map { it.toString() }.orElse("") != "Registry") continue
                     val regArg = call.arguments[0].toString()
                     if (!regArg.startsWith("BuiltInRegistries.") && !regArg.startsWith("net.minecraft.core.registries.BuiltInRegistries.")) continue
+                    val regShortName = regArg.substringAfterLast('.')
+                    val idArg = call.arguments[1].toString()
+                    val valArg = call.arguments[2].toString()
                     val line = call.begin.map { it.line }.orElse(1)
-                    call.replace(
-                        parseExpr(
-                            "$primaryMainFqn.f2nRegisterDeferred(${call.arguments[0]}, ${call.arguments[1]}, ${call.arguments[2]})"
+
+                    val parent = call.parentNode.orElse(null)
+                    // Case A: Static field initializer: `public static final T FIELD = Registry.register(...);`
+                    if (parent is VariableDeclarator) {
+                        val fd = parent.parentNode.orElse(null) as? FieldDeclaration
+                        val ownerCls = fd?.parentNode?.orElse(null) as? ClassOrInterfaceDeclaration
+                        if (fd != null && fd.isStatic && fd.variables.size == 1 && ownerCls != null) {
+                            val fieldName = parent.nameAsString
+                            fd.removeModifier(Modifier.Keyword.FINAL)
+                            parent.removeInitializer()
+                            val stmtCode = "$primaryMainFqn.f2nRegisterDeferredLazy($regArg, () -> $idArg, () -> { var _f2nVal = $valArg; ${ownerCls.nameAsString}.$fieldName = _f2nVal; return _f2nVal; });"
+                            deferredStaticDeclsByClass.getOrPut(ownerCls) { mutableListOf() }.add(fieldName to stmtCode)
+                            needsModBusRegistrationHelper = true
+                            changes.add(Change(javaFile, line, "Defer static field '$fieldName' construction & registration on $regArg to NeoForge RegisterEvent", "static final $fieldName = Registry.register(...)", "deferred RegisterEvent registration for $fieldName", Confidence.HIGH, "f2n.1211.api.registry-register-deferred"))
+                            exec.match("f2n.1211.api.registry-register-deferred", javaFile, line).accept()
+                            modified = true
+                            continue
+                        }
+
+                        // Case B: Local variable initializer inside a method (`var tieItem = Registry.register(...);`)
+                        val encMethod = call.findAncestor(MethodDeclaration::class.java).orElse(null)
+                        if (encMethod != null) {
+                            val varName = parent.nameAsString
+                            val allUses = encMethod.findAll(NameExpr::class.java).filter { it.nameAsString == varName }
+                            val allDeferred = allUses.all { use ->
+                                var curAnc = use.parentNode.orElse(null)
+                                var insideLambda = false
+                                while (curAnc != null && curAnc !== encMethod) {
+                                    if (curAnc is LambdaExpr) {
+                                        insideLambda = true
+                                        break
+                                    }
+                                    curAnc = curAnc.parentNode.orElse(null)
+                                }
+                                insideLambda
+                            }
+                            if (allDeferred) {
+                                parent.setType(VarType())
+                                call.replace(
+                                    parseExpr("$primaryMainFqn.f2nRegisterDeferredSupplier($regArg, () -> $idArg, () -> $valArg)")
+                                )
+                                for (use in allUses) {
+                                    use.replace(parseExpr("$varName.get()"))
+                                }
+                                needsModBusRegistrationHelper = true
+                                changes.add(Change(javaFile, line, "Defer local variable '$varName' registration on $regArg to lazy RegisterEvent Supplier", "Registry.register(...)", "f2nRegisterDeferredSupplier(...)", Confidence.HIGH, "f2n.1211.api.registry-register-deferred"))
+                                exec.match("f2n.1211.api.registry-register-deferred", javaFile, line).accept()
+                                modified = true
+                                continue
+                            } else if (regShortName in intrusiveRegistries) {
+                                exec.match("f2n.1211.api.refusal-eager-registry-use", javaFile, line)
+                                    .refuse("EVALUATION_ORDER_UNSAFE: Local variable '$varName' registered on intrusive registry '$regArg' is used eagerly before NeoForge RegisterEvent.")
+                                continue
+                            }
+                        }
+                    }
+
+                    // Case C: Standalone statement (`Registry.register(BuiltInRegistries.*, id, val);`)
+                    if (parent is ExpressionStmt) {
+                        call.replace(
+                            parseExpr("$primaryMainFqn.f2nRegisterDeferredLazy($regArg, () -> $idArg, () -> $valArg)")
                         )
-                    )
+                        needsModBusRegistrationHelper = true
+                        changes.add(Change(javaFile, line, "Defer standalone Registry.register($regArg, ...) to lazy NeoForge RegisterEvent", "Registry.register(...)", "f2nRegisterDeferredLazy(...)", Confidence.HIGH, "f2n.1211.api.registry-register-deferred"))
+                        exec.match("f2n.1211.api.registry-register-deferred", javaFile, line).accept()
+                        modified = true
+                        continue
+                    }
+
+                    // Case D: Non-intrusive expression return value (fallback to eager value + deferred registration)
+                    if (regShortName in intrusiveRegistries) {
+                        exec.match("f2n.1211.api.refusal-eager-registry-use", javaFile, line)
+                            .refuse("EVALUATION_ORDER_UNSAFE: Eager expression use of Registry.register($regArg, ...) cannot construct intrusive holders before NeoForge RegisterEvent.")
+                        continue
+                    }
+                    call.replace(parseExpr("$primaryMainFqn.f2nRegisterDeferred($regArg, $idArg, $valArg)"))
                     needsModBusRegistrationHelper = true
                     changes.add(Change(javaFile, line, "Defer vanilla Registry.register($regArg, ...) to NeoForge RegisterEvent", "Registry.register(...)", "f2nRegisterDeferred(...)", Confidence.HIGH, "f2n.1211.api.registry-register-deferred"))
                     exec.match("f2n.1211.api.registry-register-deferred", javaFile, line).accept()
                     modified = true
+                }
+
+                // Emit one static initializer block per class with deferred static fields + convert bound method refs on deferred fields to lazy lambdas
+                for ((ownerCls, entries) in deferredStaticDeclsByClass) {
+                    val deferredNames = entries.map { it.first }.toSet()
+                    val staticBlk = ownerCls.addStaticInitializer()
+                    for ((_, stmtCode) in entries) {
+                        staticBlk.addStatement(parseStmt(stmtCode))
+                    }
+                    // Convert bound method references like `CHAIN_DRIVE_TRACK::getDefaultInstance` in static field initializers
+                    // into lazy lambdas `() -> CHAIN_DRIVE_TRACK.getDefaultInstance()` so <clinit> does not capture null!
+                    for (fd in ownerCls.fields) {
+                        if (!fd.isStatic) continue
+                        for (mr in fd.findAll(MethodReferenceExpr::class.java).toList()) {
+                            val scopeStr = mr.scope.toString()
+                            if (scopeStr in deferredNames) {
+                                mr.replace(parseExpr("() -> $scopeStr.${mr.identifier}()"))
+                                modified = true
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1286,31 +1430,43 @@ internal class FabricToNeoForge1211ApiPass(
         }
 
         // Inject mod-bus registration helpers onto primary @Mod / @Mod(dist=CLIENT) classes ONLY when used
-        if (needsModBusRegistrationHelper || needsModBusCreativeTabQueue ||
+        if (needsModBusRegistrationHelper || needsModBusCreativeTabQueue || needsEntityDataSerializerQueue ||
             (needsClientKeyMappingQueue && primaryClientFqn == null) ||
             (needsClientEntityRendererQueue && primaryClientFqn == null) ||
-            (needsClientModelLayerQueue && primaryClientFqn == null)
+            (needsClientBlockEntityRendererQueue && primaryClientFqn == null) ||
+            (needsClientModelLayerQueue && primaryClientFqn == null) ||
+            (needsClientRenderLayerQueue && primaryClientFqn == null)
         ) {
             injectModBusHelpers(
                 parsedFiles = parsedFiles,
                 targetFqn = primaryMainFqn,
+                modId = modId ?: "modid",
                 addDeferredRegistry = needsModBusRegistrationHelper,
                 addCreativeTabs = needsModBusCreativeTabQueue,
+                addEntityDataSerializers = needsEntityDataSerializerQueue,
                 addKeyMappings = needsClientKeyMappingQueue && primaryClientFqn == null,
                 addEntityRenderers = needsClientEntityRendererQueue && primaryClientFqn == null,
+                addBlockEntityRenderers = needsClientBlockEntityRendererQueue && primaryClientFqn == null,
                 addModelLayers = needsClientModelLayerQueue && primaryClientFqn == null,
+                addBlockRenderLayers = needsClientRenderLayerQueue && primaryClientFqn == null,
                 modifiedFiles = modifiedFiles,
             )
         }
-        if ((needsClientKeyMappingQueue || needsClientEntityRendererQueue || needsClientModelLayerQueue) && primaryClientFqn != null) {
+        if ((needsClientKeyMappingQueue || needsClientEntityRendererQueue || needsClientBlockEntityRendererQueue ||
+                needsClientModelLayerQueue || needsClientRenderLayerQueue) && primaryClientFqn != null
+        ) {
             injectModBusHelpers(
                 parsedFiles = parsedFiles,
                 targetFqn = primaryClientFqn,
+                modId = modId ?: "modid",
                 addDeferredRegistry = false,
                 addCreativeTabs = false,
+                addEntityDataSerializers = false,
                 addKeyMappings = needsClientKeyMappingQueue,
                 addEntityRenderers = needsClientEntityRendererQueue,
+                addBlockEntityRenderers = needsClientBlockEntityRendererQueue,
                 addModelLayers = needsClientModelLayerQueue,
+                addBlockRenderLayers = needsClientRenderLayerQueue,
                 modifiedFiles = modifiedFiles,
             )
         }
@@ -1371,11 +1527,15 @@ internal class FabricToNeoForge1211ApiPass(
     private fun injectModBusHelpers(
         parsedFiles: Map<Path, CompilationUnit>,
         targetFqn: String?,
+        modId: String,
         addDeferredRegistry: Boolean,
         addCreativeTabs: Boolean,
+        addEntityDataSerializers: Boolean,
         addKeyMappings: Boolean,
         addEntityRenderers: Boolean,
+        addBlockEntityRenderers: Boolean,
         addModelLayers: Boolean,
+        addBlockRenderLayers: Boolean,
         modifiedFiles: MutableSet<Path>,
     ) {
         if (targetFqn == null) return
@@ -1404,9 +1564,37 @@ internal class FabricToNeoForge1211ApiPass(
                 cls.addMember(
                     parseDecl(
                         """
-                        public static <V, T extends V> T f2nRegisterDeferred(net.minecraft.core.Registry<V> registry, net.minecraft.resources.ResourceLocation id, T value) {
+                        public static <V, T extends V> void f2nRegisterDeferredLazy(net.minecraft.core.Registry<V> registry, java.util.function.Supplier<?> idOrKeySupplier, java.util.function.Supplier<T> valueSupplier) {
                             if (F2N_REGISTRATIONS == null) F2N_REGISTRATIONS = new java.util.ArrayList<>();
-                            F2N_REGISTRATIONS.add(event -> event.register(registry.key(), helper -> helper.register(id, value)));
+                            F2N_REGISTRATIONS.add(event -> event.register(registry.key(), helper -> {
+                                Object _idObj = idOrKeySupplier.get();
+                                net.minecraft.resources.ResourceLocation _loc = (_idObj instanceof net.minecraft.resources.ResourceKey<?> _rk) ? _rk.location() : (net.minecraft.resources.ResourceLocation) _idObj;
+                                helper.register(_loc, valueSupplier.get());
+                            }));
+                        }
+                        """.trimIndent()
+                    )
+                )
+                cls.addMember(
+                    parseDecl(
+                        """
+                        public static <V, T extends V> java.util.function.Supplier<T> f2nRegisterDeferredSupplier(net.minecraft.core.Registry<V> registry, java.util.function.Supplier<?> idOrKeySupplier, java.util.function.Supplier<T> valueSupplier) {
+                            final java.util.concurrent.atomic.AtomicReference<T> _ref = new java.util.concurrent.atomic.AtomicReference<>();
+                            f2nRegisterDeferredLazy(registry, idOrKeySupplier, () -> {
+                                T _val = valueSupplier.get();
+                                _ref.set(_val);
+                                return _val;
+                            });
+                            return _ref::get;
+                        }
+                        """.trimIndent()
+                    )
+                )
+                cls.addMember(
+                    parseDecl(
+                        """
+                        public static <V, T extends V> T f2nRegisterDeferred(net.minecraft.core.Registry<V> registry, net.minecraft.resources.ResourceLocation id, T value) {
+                            f2nRegisterDeferredLazy(registry, () -> id, () -> value);
                             return value;
                         }
                         """.trimIndent()
@@ -1416,8 +1604,7 @@ internal class FabricToNeoForge1211ApiPass(
                     parseDecl(
                         """
                         public static <V, T extends V> T f2nRegisterDeferred(net.minecraft.core.Registry<V> registry, net.minecraft.resources.ResourceKey<V> key, T value) {
-                            if (F2N_REGISTRATIONS == null) F2N_REGISTRATIONS = new java.util.ArrayList<>();
-                            F2N_REGISTRATIONS.add(event -> event.register(registry.key(), helper -> helper.register(key.location(), value)));
+                            f2nRegisterDeferredLazy(registry, () -> key, () -> value);
                             return value;
                         }
                         """.trimIndent()
@@ -1425,6 +1612,27 @@ internal class FabricToNeoForge1211ApiPass(
                 )
                 ctor.body.addStatement(
                     parseStmt("$busParam.addListener((net.neoforged.neoforge.registries.RegisterEvent _ev) -> { if (F2N_REGISTRATIONS != null) { for (var _fn : F2N_REGISTRATIONS) { _fn.accept(_ev); } } });")
+                )
+            }
+            if (addEntityDataSerializers) {
+                cls.members.add(
+                    0,
+                    parseDecl(
+                        "private static java.util.List<java.util.function.Supplier<net.minecraft.network.syncher.EntityDataSerializer<?>>> F2N_DATA_SERIALIZERS;"
+                    )
+                )
+                cls.addMember(
+                    parseDecl(
+                        """
+                        public static void f2nRegisterEntityDataSerializer(java.util.function.Supplier<net.minecraft.network.syncher.EntityDataSerializer<?>> supplier) {
+                            if (F2N_DATA_SERIALIZERS == null) F2N_DATA_SERIALIZERS = new java.util.ArrayList<>();
+                            F2N_DATA_SERIALIZERS.add(supplier);
+                        }
+                        """.trimIndent()
+                    )
+                )
+                ctor.body.addStatement(
+                    parseStmt("$busParam.addListener((net.neoforged.neoforge.registries.RegisterEvent _ev) -> { if (F2N_DATA_SERIALIZERS != null) { _ev.register(net.neoforged.neoforge.registries.NeoForgeRegistries.Keys.ENTITY_DATA_SERIALIZERS, _helper -> { int _idx = 0; for (var _sup : F2N_DATA_SERIALIZERS) { _helper.register(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath(\"$modId\", \"f2n_serializer_\" + (_idx++)), _sup.get()); } }); } });")
                 )
             }
             if (addCreativeTabs) {
@@ -1470,23 +1678,37 @@ internal class FabricToNeoForge1211ApiPass(
                     parseStmt("$busParam.addListener((net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent _ev) -> { if (F2N_KEY_MAPPINGS != null) { for (var _km : F2N_KEY_MAPPINGS) { _ev.register(_km); } } });")
                 )
             }
-            if (addEntityRenderers) {
+            if (addEntityRenderers || addBlockEntityRenderers) {
                 cls.members.add(
                     0,
                     parseDecl(
                         "private static java.util.List<java.util.function.Consumer<net.neoforged.neoforge.client.event.EntityRenderersEvent.RegisterRenderers>> F2N_ENTITY_RENDERERS;"
                     )
                 )
-                cls.addMember(
-                    parseDecl(
-                        """
-                        public static <E extends net.minecraft.world.entity.Entity> void f2nRegisterEntityRenderer(net.minecraft.world.entity.EntityType<? extends E> type, net.minecraft.client.renderer.entity.EntityRendererProvider<E> provider) {
-                            if (F2N_ENTITY_RENDERERS == null) F2N_ENTITY_RENDERERS = new java.util.ArrayList<>();
-                            F2N_ENTITY_RENDERERS.add(event -> event.registerEntityRenderer(type, provider));
-                        }
-                        """.trimIndent()
+                if (addEntityRenderers) {
+                    cls.addMember(
+                        parseDecl(
+                            """
+                            public static <E extends net.minecraft.world.entity.Entity> void f2nRegisterEntityRenderer(java.util.function.Supplier<net.minecraft.world.entity.EntityType<? extends E>> typeSupplier, net.minecraft.client.renderer.entity.EntityRendererProvider<E> provider) {
+                                if (F2N_ENTITY_RENDERERS == null) F2N_ENTITY_RENDERERS = new java.util.ArrayList<>();
+                                F2N_ENTITY_RENDERERS.add(event -> event.registerEntityRenderer(typeSupplier.get(), provider));
+                            }
+                            """.trimIndent()
+                        )
                     )
-                )
+                }
+                if (addBlockEntityRenderers) {
+                    cls.addMember(
+                        parseDecl(
+                            """
+                            public static <T extends net.minecraft.world.level.block.entity.BlockEntity> void f2nRegisterBlockEntityRenderer(java.util.function.Supplier<net.minecraft.world.level.block.entity.BlockEntityType<? extends T>> typeSupplier, net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider<T> provider) {
+                                if (F2N_ENTITY_RENDERERS == null) F2N_ENTITY_RENDERERS = new java.util.ArrayList<>();
+                                F2N_ENTITY_RENDERERS.add(event -> event.registerBlockEntityRenderer(typeSupplier.get(), provider));
+                            }
+                            """.trimIndent()
+                        )
+                    )
+                }
                 ctor.body.addStatement(
                     parseStmt("$busParam.addListener((net.neoforged.neoforge.client.event.EntityRenderersEvent.RegisterRenderers _ev) -> { if (F2N_ENTITY_RENDERERS != null) { for (var _fn : F2N_ENTITY_RENDERERS) { _fn.accept(_ev); } } });")
                 )
@@ -1510,6 +1732,28 @@ internal class FabricToNeoForge1211ApiPass(
                 )
                 ctor.body.addStatement(
                     parseStmt("$busParam.addListener((net.neoforged.neoforge.client.event.EntityRenderersEvent.RegisterLayerDefinitions _ev) -> { if (F2N_MODEL_LAYERS != null) { for (var _fn : F2N_MODEL_LAYERS) { _fn.accept(_ev); } } });")
+                )
+            }
+            if (addBlockRenderLayers) {
+                cls.members.add(
+                    0,
+                    parseDecl(
+                        "private static java.util.List<Runnable> F2N_BLOCK_RENDER_LAYERS;"
+                    )
+                )
+                cls.addMember(
+                    parseDecl(
+                        """
+                        @SuppressWarnings("deprecation")
+                        public static void f2nRegisterBlockRenderLayer(java.util.function.Supplier<net.minecraft.world.level.block.Block> blockSupplier, java.util.function.Supplier<net.minecraft.client.renderer.RenderType> layerSupplier) {
+                            if (F2N_BLOCK_RENDER_LAYERS == null) F2N_BLOCK_RENDER_LAYERS = new java.util.ArrayList<>();
+                            F2N_BLOCK_RENDER_LAYERS.add(() -> net.minecraft.client.renderer.ItemBlockRenderTypes.setRenderLayer(blockSupplier.get(), layerSupplier.get()));
+                        }
+                        """.trimIndent()
+                    )
+                )
+                ctor.body.addStatement(
+                    parseStmt("$busParam.addListener((net.neoforged.fml.event.lifecycle.FMLClientSetupEvent _ev) -> { _ev.enqueueWork(() -> { if (F2N_BLOCK_RENDER_LAYERS != null) { for (var _r : F2N_BLOCK_RENDER_LAYERS) { _r.run(); } } }); });")
                 )
             }
             modifiedFiles.add(path)

@@ -844,7 +844,7 @@ class FabricToNeoForge1211MigrationTest {
         assertTrue(trimHelper.contains("public net.minecraft.world.item.armortrim.TrimMaterial fromLocal(TrimMaterial local)"), trimHelper)
 
         val cmdBuilder = proj.resolve("src/main/java/com/example/demo/CmdAndBuilder.java").readText(UTF_8)
-        assertTrue(cmdBuilder.contains("b.build(null)"), cmdBuilder)
+        assertTrue(cmdBuilder.contains("b.build(\"\")"), cmdBuilder)
         assertTrue(cmdBuilder.contains("src.hasPermission(2)"), cmdBuilder)
 
         val clientHooks = proj.resolve("src/main/java/com/example/demo/ClientHooks.java").readText(UTF_8)
@@ -852,6 +852,78 @@ class FabricToNeoForge1211MigrationTest {
         assertTrue(clientHooks.contains("EntityRenderersEvent.RegisterLayerDefinitions"), clientHooks)
         assertTrue(clientHooks.contains("ScreenEvent.Init.Post"), clientHooks)
         assertFalse(clientHooks.contains("net.fabricmc."), clientHooks)
+    }
+
+    @Test
+    fun `defers static and local Registry register and EntityDataSerializers lazily and refuses eager local intrusive use`() {
+        val sdkPair = createSyntheticSdkLock(tempDir)
+        val sdk = FabricToNeoForge1211SdkContext(sdkPair)
+        val proj = tempDir.resolve("m8-lazy-registry")
+        writeFabricProject(
+            proj,
+            javaFiles = mapOf(
+                "com/example/demo/DemoMod.java" to """
+                    package com.example.demo;
+                    import net.fabricmc.api.ModInitializer;
+                    import net.fabricmc.fabric.api.itemgroup.v1.ItemGroupEvents;
+                    import net.minecraft.core.Registry;
+                    import net.minecraft.core.registries.BuiltInRegistries;
+                    import net.minecraft.network.syncher.EntityDataSerializers;
+                    import java.util.function.Supplier;
+                    public class DemoMod implements ModInitializer {
+                        public static final Object MY_BLOCK = Registry.register(BuiltInRegistries.BLOCK, null, new Object());
+                        public static final Object MY_ITEM = Registry.register(BuiltInRegistries.ITEM, null, new Object());
+                        public static final Supplier<Object> ICON = MY_ITEM::toString;
+                        @Override
+                        public void onInitialize() {
+                            var localItem = Registry.register(BuiltInRegistries.ITEM, null, new Object());
+                            ItemGroupEvents.modifyEntriesEvent(null).register(entries -> {
+                                entries.add(localItem.toString());
+                            });
+                            EntityDataSerializers.registerSerializer(null);
+                            Registry.register(BuiltInRegistries.CREATIVE_MODE_TAB, null, new Object());
+                        }
+                    }
+                """.trimIndent(),
+            )
+        )
+        val res = FabricToNeoForge1211ApiPass(sdk).apply(proj)
+        assertTrue(res.refusals.isEmpty(), "Unexpected refusals: ${res.refusals}")
+        val modJava = proj.resolve("src/main/java/com/example/demo/DemoMod.java").readText(UTF_8)
+        assertTrue(modJava.contains("public static Object MY_BLOCK;"), modJava)
+        assertFalse(modJava.contains("public static final Object MY_BLOCK"), modJava)
+        assertTrue(modJava.contains("f2nRegisterDeferredLazy(BuiltInRegistries.BLOCK"), modJava)
+        assertTrue(modJava.contains("() -> MY_ITEM.toString()"), modJava)
+        assertTrue(modJava.contains("f2nRegisterDeferredSupplier(BuiltInRegistries.ITEM"), modJava)
+        assertTrue(modJava.contains("localItem.get().toString()"), modJava)
+        assertTrue(modJava.contains("f2nRegisterEntityDataSerializer(() -> null)"), modJava)
+        assertTrue(modJava.contains("NeoForgeRegistries.Keys.ENTITY_DATA_SERIALIZERS"), modJava)
+
+        // Negative test: eager use of local intrusive registered variable MUST be refused with EVALUATION_ORDER_UNSAFE
+        val unsafeProj = tempDir.resolve("m8-eager-refusal")
+        writeFabricProject(
+            unsafeProj,
+            javaFiles = mapOf(
+                "com/example/demo/DemoMod.java" to """
+                    package com.example.demo;
+                    import net.fabricmc.api.ModInitializer;
+                    import net.minecraft.core.Registry;
+                    import net.minecraft.core.registries.BuiltInRegistries;
+                    public class DemoMod implements ModInitializer {
+                        @Override
+                        public void onInitialize() {
+                            var eagerBlk = Registry.register(BuiltInRegistries.BLOCK, null, new Object());
+                            System.out.println(eagerBlk.toString());
+                        }
+                    }
+                """.trimIndent(),
+            )
+        )
+        val unsafeRes = FabricToNeoForge1211ApiPass(sdk).apply(unsafeProj)
+        assertTrue(
+            unsafeRes.refusals.any { it.ruleId == "f2n.1211.api.refusal-eager-registry-use" && it.reason.startsWith("EVALUATION_ORDER_UNSAFE:") },
+            "Expected EVALUATION_ORDER_UNSAFE refusal, got: ${unsafeRes.refusals}"
+        )
     }
 
     @Test

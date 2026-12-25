@@ -24,7 +24,6 @@ import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.Name
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.NormalAnnotationExpr
-import com.github.javaparser.ast.expr.NullLiteralExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
@@ -945,8 +944,8 @@ internal class FabricToNeoForge1211MappingPass(
             }
             for (call in pendingEntityBuilderBuildNull) {
                 val line = call.begin.map { it.line }.orElse(1)
-                call.addArgument(NullLiteralExpr())
-                changes.add(Change(javaFile, line, "Add explicit null DataFixer id to EntityType.Builder.build(null)", "EntityType.Builder.build()", "EntityType.Builder.build(null)", Confidence.HIGH, "f2n.1211.mapping.entity-builder-build-null"))
+                call.addArgument(StringLiteralExpr(""))
+                changes.add(Change(javaFile, line, "Add empty DataFixer id to EntityType.Builder.build(\"\")", "EntityType.Builder.build()", "EntityType.Builder.build(\"\")", Confidence.HIGH, "f2n.1211.mapping.entity-builder-build-null"))
                 exec.match("f2n.1211.mapping.entity-builder-build-null", javaFile, line).accept()
                 fileModified = true
             }
