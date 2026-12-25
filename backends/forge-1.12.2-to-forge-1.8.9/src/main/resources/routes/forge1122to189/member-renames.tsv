@@ -1,0 +1,1217 @@
+# Verified Forge 1.12.2 -> Forge 1.8.9 field/method renames (exact descriptor, static, visibility checked)
+F	net.minecraft.block.Block	REGISTRY	blockRegistry
+F	net.minecraft.block.Block	blockSoundType	stepSound
+F	net.minecraft.block.Block	hasTileEntity	isBlockContainer
+F	net.minecraft.block.BlockDispenser	DISPENSE_BEHAVIOR_REGISTRY	dispenseBehaviorRegistry
+F	net.minecraft.block.material.MapColor	ADOBE	adobeColor
+F	net.minecraft.block.material.MapColor	AIR	airColor
+F	net.minecraft.block.material.MapColor	BLACK	blackColor
+F	net.minecraft.block.material.MapColor	BLUE	blueColor
+F	net.minecraft.block.material.MapColor	BROWN	brownColor
+F	net.minecraft.block.material.MapColor	CLAY	clayColor
+F	net.minecraft.block.material.MapColor	CLOTH	clothColor
+F	net.minecraft.block.material.MapColor	COLORS	mapColorArray
+F	net.minecraft.block.material.MapColor	CYAN	cyanColor
+F	net.minecraft.block.material.MapColor	DIAMOND	diamondColor
+F	net.minecraft.block.material.MapColor	DIRT	dirtColor
+F	net.minecraft.block.material.MapColor	EMERALD	emeraldColor
+F	net.minecraft.block.material.MapColor	FOLIAGE	foliageColor
+F	net.minecraft.block.material.MapColor	GOLD	goldColor
+F	net.minecraft.block.material.MapColor	GRASS	grassColor
+F	net.minecraft.block.material.MapColor	GRAY	grayColor
+F	net.minecraft.block.material.MapColor	GREEN	greenColor
+F	net.minecraft.block.material.MapColor	ICE	iceColor
+F	net.minecraft.block.material.MapColor	IRON	ironColor
+F	net.minecraft.block.material.MapColor	LAPIS	lapisColor
+F	net.minecraft.block.material.MapColor	LIGHT_BLUE	lightBlueColor
+F	net.minecraft.block.material.MapColor	LIME	limeColor
+F	net.minecraft.block.material.MapColor	MAGENTA	magentaColor
+F	net.minecraft.block.material.MapColor	NETHERRACK	netherrackColor
+F	net.minecraft.block.material.MapColor	OBSIDIAN	obsidianColor
+F	net.minecraft.block.material.MapColor	PINK	pinkColor
+F	net.minecraft.block.material.MapColor	PURPLE	purpleColor
+F	net.minecraft.block.material.MapColor	QUARTZ	quartzColor
+F	net.minecraft.block.material.MapColor	RED	redColor
+F	net.minecraft.block.material.MapColor	SAND	sandColor
+F	net.minecraft.block.material.MapColor	SILVER	silverColor
+F	net.minecraft.block.material.MapColor	SNOW	snowColor
+F	net.minecraft.block.material.MapColor	STONE	stoneColor
+F	net.minecraft.block.material.MapColor	TNT	tntColor
+F	net.minecraft.block.material.MapColor	WATER	waterColor
+F	net.minecraft.block.material.MapColor	WOOD	woodColor
+F	net.minecraft.block.material.MapColor	YELLOW	yellowColor
+F	net.minecraft.block.material.Material	AIR	air
+F	net.minecraft.block.material.Material	ANVIL	anvil
+F	net.minecraft.block.material.Material	BARRIER	barrier
+F	net.minecraft.block.material.Material	CACTUS	cactus
+F	net.minecraft.block.material.Material	CAKE	cake
+F	net.minecraft.block.material.Material	CARPET	carpet
+F	net.minecraft.block.material.Material	CIRCUITS	circuits
+F	net.minecraft.block.material.Material	CLAY	clay
+F	net.minecraft.block.material.Material	CLOTH	cloth
+F	net.minecraft.block.material.Material	CORAL	coral
+F	net.minecraft.block.material.Material	CRAFTED_SNOW	craftedSnow
+F	net.minecraft.block.material.Material	DRAGON_EGG	dragonEgg
+F	net.minecraft.block.material.Material	FIRE	fire
+F	net.minecraft.block.material.Material	GLASS	glass
+F	net.minecraft.block.material.Material	GOURD	gourd
+F	net.minecraft.block.material.Material	GRASS	grass
+F	net.minecraft.block.material.Material	GROUND	ground
+F	net.minecraft.block.material.Material	ICE	ice
+F	net.minecraft.block.material.Material	IRON	iron
+F	net.minecraft.block.material.Material	LAVA	lava
+F	net.minecraft.block.material.Material	LEAVES	leaves
+F	net.minecraft.block.material.Material	PACKED_ICE	packedIce
+F	net.minecraft.block.material.Material	PISTON	piston
+F	net.minecraft.block.material.Material	PLANTS	plants
+F	net.minecraft.block.material.Material	PORTAL	portal
+F	net.minecraft.block.material.Material	REDSTONE_LIGHT	redstoneLight
+F	net.minecraft.block.material.Material	ROCK	rock
+F	net.minecraft.block.material.Material	SAND	sand
+F	net.minecraft.block.material.Material	SNOW	snow
+F	net.minecraft.block.material.Material	SPONGE	sponge
+F	net.minecraft.block.material.Material	TNT	tnt
+F	net.minecraft.block.material.Material	VINE	vine
+F	net.minecraft.block.material.Material	WATER	water
+F	net.minecraft.block.material.Material	WEB	web
+F	net.minecraft.block.material.Material	WOOD	wood
+F	net.minecraft.client.Minecraft	IS_RUNNING_ON_MAC	isRunningOnMac
+F	net.minecraft.client.Minecraft	fontRenderer	fontRendererObj
+F	net.minecraft.client.Minecraft	player	thePlayer
+F	net.minecraft.client.Minecraft	world	theWorld
+F	net.minecraft.client.audio.SoundHandler	MISSING_SOUND	missing_sound
+F	net.minecraft.client.entity.EntityPlayerSP	connection	sendQueue
+F	net.minecraft.client.gui.Gui	ICONS	icons
+F	net.minecraft.client.gui.Gui	OPTIONS_BACKGROUND	optionsBackground
+F	net.minecraft.client.gui.Gui	STAT_ICONS	statIcons
+F	net.minecraft.client.gui.GuiButton	BUTTON_TEXTURES	buttonTextures
+F	net.minecraft.client.gui.GuiButton	x	xPosition
+F	net.minecraft.client.gui.GuiButton	y	yPosition
+F	net.minecraft.client.gui.GuiIngame	PUMPKIN_BLUR_TEX_PATH	pumpkinBlurTexPath
+F	net.minecraft.client.gui.GuiIngame	VIGNETTE_TEX_PATH	vignetteTexPath
+F	net.minecraft.client.gui.GuiIngame	WIDGETS_TEX_PATH	widgetsTexPath
+F	net.minecraft.client.gui.GuiIngame	animateOverlayMessageColor	recordIsPlaying
+F	net.minecraft.client.gui.GuiIngame	overlayMessage	recordPlaying
+F	net.minecraft.client.gui.GuiIngame	overlayMessageTime	recordPlayingUpFor
+F	net.minecraft.client.gui.GuiScreen	fontRenderer	fontRendererObj
+F	net.minecraft.client.gui.GuiTextField	x	xPosition
+F	net.minecraft.client.gui.GuiTextField	y	yPosition
+F	net.minecraft.client.gui.IProgressMeter	LOADING_STRINGS	lanSearchStates
+F	net.minecraft.client.gui.inventory.GuiContainer	INVENTORY_BACKGROUND	inventoryBackground
+F	net.minecraft.client.particle.ParticleManager	world	worldObj
+F	net.minecraft.client.renderer.EntityRenderer	SHADER_COUNT	shaderCount
+F	net.minecraft.client.renderer.entity.RenderManager	renderViewEntity	livingPlayer
+F	net.minecraft.client.renderer.entity.RenderManager	world	worldObj
+F	net.minecraft.client.renderer.texture.TextureMap	LOCATION_BLOCKS_TEXTURE	locationBlocksTexture
+F	net.minecraft.client.renderer.texture.TextureUtil	MISSING_TEXTURE	missingTexture
+F	net.minecraft.client.renderer.texture.TextureUtil	MISSING_TEXTURE_DATA	missingTextureData
+F	net.minecraft.client.renderer.tileentity.TileEntityRendererDispatcher	renderers	mapSpecialRenderers
+F	net.minecraft.client.renderer.tileentity.TileEntityRendererDispatcher	world	worldObj
+F	net.minecraft.client.resources.DefaultResourcePack	DEFAULT_RESOURCE_DOMAINS	defaultResourceDomains
+F	net.minecraft.client.resources.FileResourcePack	ENTRY_NAME_SPLITTER	entryNameSplitter
+F	net.minecraft.client.resources.LanguageManager	CURRENT_LOCALE	currentLocale
+F	net.minecraft.creativetab.CreativeTabs	BREWING	tabBrewing
+F	net.minecraft.creativetab.CreativeTabs	BUILDING_BLOCKS	tabBlock
+F	net.minecraft.creativetab.CreativeTabs	COMBAT	tabCombat
+F	net.minecraft.creativetab.CreativeTabs	CREATIVE_TAB_ARRAY	creativeTabArray
+F	net.minecraft.creativetab.CreativeTabs	DECORATIONS	tabDecorations
+F	net.minecraft.creativetab.CreativeTabs	FOOD	tabFood
+F	net.minecraft.creativetab.CreativeTabs	INVENTORY	tabInventory
+F	net.minecraft.creativetab.CreativeTabs	MATERIALS	tabMaterials
+F	net.minecraft.creativetab.CreativeTabs	MISC	tabMisc
+F	net.minecraft.creativetab.CreativeTabs	REDSTONE	tabRedstone
+F	net.minecraft.creativetab.CreativeTabs	SEARCH	tabAllSearch
+F	net.minecraft.creativetab.CreativeTabs	TOOLS	tabTools
+F	net.minecraft.creativetab.CreativeTabs	TRANSPORTATION	tabTransport
+F	net.minecraft.dispenser.IBehaviorDispenseItem	DEFAULT_BEHAVIOR	itemDispenseBehaviorProvider
+F	net.minecraft.enchantment.EnchantmentData	enchantment	enchantmentobj
+F	net.minecraft.entity.Entity	collided	isCollided
+F	net.minecraft.entity.Entity	collidedHorizontally	isCollidedHorizontally
+F	net.minecraft.entity.Entity	collidedVertically	isCollidedVertically
+F	net.minecraft.entity.Entity	dataManager	dataWatcher
+F	net.minecraft.entity.Entity	world	worldObj
+F	net.minecraft.entity.EntityList	ENTITY_EGGS	entityEggs
+F	net.minecraft.entity.EntityLiving	inventoryHandsDropChances	equipmentDropChances
+F	net.minecraft.entity.EntityLivingBase	idleTime	entityAge
+F	net.minecraft.entity.EntityLivingBase	interpTargetPitch	newPosX
+F	net.minecraft.entity.EntityTrackerEntry	range	trackingDistanceThreshold
+F	net.minecraft.entity.MultiPartEntityPart	parent	entityDragonObj
+F	net.minecraft.entity.SharedMonsterAttributes	ATTACK_DAMAGE	attackDamage
+F	net.minecraft.entity.SharedMonsterAttributes	FOLLOW_RANGE	followRange
+F	net.minecraft.entity.SharedMonsterAttributes	KNOCKBACK_RESISTANCE	knockbackResistance
+F	net.minecraft.entity.SharedMonsterAttributes	MAX_HEALTH	maxHealth
+F	net.minecraft.entity.SharedMonsterAttributes	MOVEMENT_SPEED	movementSpeed
+F	net.minecraft.entity.ai.EntityAIAvoidEntity	entity	theEntity
+F	net.minecraft.entity.ai.EntityAIDoorInteract	entity	theEntity
+F	net.minecraft.entity.ai.EntityAINearestAttackableTarget	sorter	theNearestAttackableTargetSorter
+F	net.minecraft.entity.ai.EntityAIWatchClosest	entity	theWatcher
+F	net.minecraft.entity.ai.attributes.AttributeMap	instancesByName	descriptionToAttributeInstanceMap
+F	net.minecraft.entity.monster.EntityZombie	SPAWN_REINFORCEMENTS_CHANCE	reinforcementChance
+F	net.minecraft.entity.monster.IMob	MOB_SELECTOR	mobSelector
+F	net.minecraft.entity.passive.EntityVillager$EmeraldForItems	buyingItem	sellItem
+F	net.minecraft.entity.player.EntityPlayer	bedLocation	playerLocation
+F	net.minecraft.entity.player.EntityPlayerMP	connection	playerNetServerHandler
+F	net.minecraft.entity.player.EntityPlayerMP	interactionManager	theItemInWorldManager
+F	net.minecraft.entity.player.EntityPlayerMP	queuedEndExit	playerConqueredTheEnd
+F	net.minecraft.entity.projectile.EntityArrow	pickupStatus	canBePickedUp
+F	net.minecraft.init.Blocks	ACACIA_DOOR	acacia_door
+F	net.minecraft.init.Blocks	ACACIA_FENCE	acacia_fence
+F	net.minecraft.init.Blocks	ACACIA_FENCE_GATE	acacia_fence_gate
+F	net.minecraft.init.Blocks	ACACIA_STAIRS	acacia_stairs
+F	net.minecraft.init.Blocks	ACTIVATOR_RAIL	activator_rail
+F	net.minecraft.init.Blocks	AIR	air
+F	net.minecraft.init.Blocks	ANVIL	anvil
+F	net.minecraft.init.Blocks	BARRIER	barrier
+F	net.minecraft.init.Blocks	BEACON	beacon
+F	net.minecraft.init.Blocks	BED	bed
+F	net.minecraft.init.Blocks	BEDROCK	bedrock
+F	net.minecraft.init.Blocks	BIRCH_DOOR	birch_door
+F	net.minecraft.init.Blocks	BIRCH_FENCE	birch_fence
+F	net.minecraft.init.Blocks	BIRCH_FENCE_GATE	birch_fence_gate
+F	net.minecraft.init.Blocks	BIRCH_STAIRS	birch_stairs
+F	net.minecraft.init.Blocks	BOOKSHELF	bookshelf
+F	net.minecraft.init.Blocks	BREWING_STAND	brewing_stand
+F	net.minecraft.init.Blocks	BRICK_BLOCK	brick_block
+F	net.minecraft.init.Blocks	BRICK_STAIRS	brick_stairs
+F	net.minecraft.init.Blocks	BROWN_MUSHROOM	brown_mushroom
+F	net.minecraft.init.Blocks	BROWN_MUSHROOM_BLOCK	brown_mushroom_block
+F	net.minecraft.init.Blocks	CACTUS	cactus
+F	net.minecraft.init.Blocks	CAKE	cake
+F	net.minecraft.init.Blocks	CARPET	carpet
+F	net.minecraft.init.Blocks	CARROTS	carrots
+F	net.minecraft.init.Blocks	CAULDRON	cauldron
+F	net.minecraft.init.Blocks	CHEST	chest
+F	net.minecraft.init.Blocks	CLAY	clay
+F	net.minecraft.init.Blocks	COAL_BLOCK	coal_block
+F	net.minecraft.init.Blocks	COAL_ORE	coal_ore
+F	net.minecraft.init.Blocks	COBBLESTONE	cobblestone
+F	net.minecraft.init.Blocks	COBBLESTONE_WALL	cobblestone_wall
+F	net.minecraft.init.Blocks	COCOA	cocoa
+F	net.minecraft.init.Blocks	COMMAND_BLOCK	command_block
+F	net.minecraft.init.Blocks	CRAFTING_TABLE	crafting_table
+F	net.minecraft.init.Blocks	DARK_OAK_DOOR	dark_oak_door
+F	net.minecraft.init.Blocks	DARK_OAK_FENCE	dark_oak_fence
+F	net.minecraft.init.Blocks	DARK_OAK_FENCE_GATE	dark_oak_fence_gate
+F	net.minecraft.init.Blocks	DARK_OAK_STAIRS	dark_oak_stairs
+F	net.minecraft.init.Blocks	DAYLIGHT_DETECTOR	daylight_detector
+F	net.minecraft.init.Blocks	DAYLIGHT_DETECTOR_INVERTED	daylight_detector_inverted
+F	net.minecraft.init.Blocks	DEADBUSH	deadbush
+F	net.minecraft.init.Blocks	DETECTOR_RAIL	detector_rail
+F	net.minecraft.init.Blocks	DIAMOND_BLOCK	diamond_block
+F	net.minecraft.init.Blocks	DIAMOND_ORE	diamond_ore
+F	net.minecraft.init.Blocks	DIRT	dirt
+F	net.minecraft.init.Blocks	DISPENSER	dispenser
+F	net.minecraft.init.Blocks	DOUBLE_PLANT	double_plant
+F	net.minecraft.init.Blocks	DOUBLE_STONE_SLAB	double_stone_slab
+F	net.minecraft.init.Blocks	DOUBLE_STONE_SLAB2	double_stone_slab2
+F	net.minecraft.init.Blocks	DOUBLE_WOODEN_SLAB	double_wooden_slab
+F	net.minecraft.init.Blocks	DRAGON_EGG	dragon_egg
+F	net.minecraft.init.Blocks	DROPPER	dropper
+F	net.minecraft.init.Blocks	EMERALD_BLOCK	emerald_block
+F	net.minecraft.init.Blocks	EMERALD_ORE	emerald_ore
+F	net.minecraft.init.Blocks	ENCHANTING_TABLE	enchanting_table
+F	net.minecraft.init.Blocks	ENDER_CHEST	ender_chest
+F	net.minecraft.init.Blocks	END_PORTAL	end_portal
+F	net.minecraft.init.Blocks	END_PORTAL_FRAME	end_portal_frame
+F	net.minecraft.init.Blocks	END_STONE	end_stone
+F	net.minecraft.init.Blocks	FARMLAND	farmland
+F	net.minecraft.init.Blocks	FIRE	fire
+F	net.minecraft.init.Blocks	FLOWER_POT	flower_pot
+F	net.minecraft.init.Blocks	FLOWING_LAVA	flowing_lava
+F	net.minecraft.init.Blocks	FLOWING_WATER	flowing_water
+F	net.minecraft.init.Blocks	FURNACE	furnace
+F	net.minecraft.init.Blocks	GLASS	glass
+F	net.minecraft.init.Blocks	GLASS_PANE	glass_pane
+F	net.minecraft.init.Blocks	GLOWSTONE	glowstone
+F	net.minecraft.init.Blocks	GOLDEN_RAIL	golden_rail
+F	net.minecraft.init.Blocks	GOLD_BLOCK	gold_block
+F	net.minecraft.init.Blocks	GOLD_ORE	gold_ore
+F	net.minecraft.init.Blocks	GRASS	grass
+F	net.minecraft.init.Blocks	GRAVEL	gravel
+F	net.minecraft.init.Blocks	HARDENED_CLAY	hardened_clay
+F	net.minecraft.init.Blocks	HAY_BLOCK	hay_block
+F	net.minecraft.init.Blocks	HEAVY_WEIGHTED_PRESSURE_PLATE	heavy_weighted_pressure_plate
+F	net.minecraft.init.Blocks	HOPPER	hopper
+F	net.minecraft.init.Blocks	ICE	ice
+F	net.minecraft.init.Blocks	IRON_BARS	iron_bars
+F	net.minecraft.init.Blocks	IRON_BLOCK	iron_block
+F	net.minecraft.init.Blocks	IRON_DOOR	iron_door
+F	net.minecraft.init.Blocks	IRON_ORE	iron_ore
+F	net.minecraft.init.Blocks	IRON_TRAPDOOR	iron_trapdoor
+F	net.minecraft.init.Blocks	JUKEBOX	jukebox
+F	net.minecraft.init.Blocks	JUNGLE_DOOR	jungle_door
+F	net.minecraft.init.Blocks	JUNGLE_FENCE	jungle_fence
+F	net.minecraft.init.Blocks	JUNGLE_FENCE_GATE	jungle_fence_gate
+F	net.minecraft.init.Blocks	JUNGLE_STAIRS	jungle_stairs
+F	net.minecraft.init.Blocks	LADDER	ladder
+F	net.minecraft.init.Blocks	LAPIS_BLOCK	lapis_block
+F	net.minecraft.init.Blocks	LAPIS_ORE	lapis_ore
+F	net.minecraft.init.Blocks	LAVA	lava
+F	net.minecraft.init.Blocks	LEAVES	leaves
+F	net.minecraft.init.Blocks	LEAVES2	leaves2
+F	net.minecraft.init.Blocks	LEVER	lever
+F	net.minecraft.init.Blocks	LIGHT_WEIGHTED_PRESSURE_PLATE	light_weighted_pressure_plate
+F	net.minecraft.init.Blocks	LIT_FURNACE	lit_furnace
+F	net.minecraft.init.Blocks	LIT_PUMPKIN	lit_pumpkin
+F	net.minecraft.init.Blocks	LIT_REDSTONE_LAMP	lit_redstone_lamp
+F	net.minecraft.init.Blocks	LIT_REDSTONE_ORE	lit_redstone_ore
+F	net.minecraft.init.Blocks	LOG	log
+F	net.minecraft.init.Blocks	LOG2	log2
+F	net.minecraft.init.Blocks	MELON_BLOCK	melon_block
+F	net.minecraft.init.Blocks	MELON_STEM	melon_stem
+F	net.minecraft.init.Blocks	MOB_SPAWNER	mob_spawner
+F	net.minecraft.init.Blocks	MONSTER_EGG	monster_egg
+F	net.minecraft.init.Blocks	MOSSY_COBBLESTONE	mossy_cobblestone
+F	net.minecraft.init.Blocks	MYCELIUM	mycelium
+F	net.minecraft.init.Blocks	NETHERRACK	netherrack
+F	net.minecraft.init.Blocks	NETHER_BRICK	nether_brick
+F	net.minecraft.init.Blocks	NETHER_BRICK_FENCE	nether_brick_fence
+F	net.minecraft.init.Blocks	NETHER_BRICK_STAIRS	nether_brick_stairs
+F	net.minecraft.init.Blocks	NETHER_WART	nether_wart
+F	net.minecraft.init.Blocks	NOTEBLOCK	noteblock
+F	net.minecraft.init.Blocks	OAK_DOOR	oak_door
+F	net.minecraft.init.Blocks	OAK_FENCE	oak_fence
+F	net.minecraft.init.Blocks	OAK_FENCE_GATE	oak_fence_gate
+F	net.minecraft.init.Blocks	OAK_STAIRS	oak_stairs
+F	net.minecraft.init.Blocks	OBSIDIAN	obsidian
+F	net.minecraft.init.Blocks	PACKED_ICE	packed_ice
+F	net.minecraft.init.Blocks	PISTON	piston
+F	net.minecraft.init.Blocks	PISTON_EXTENSION	piston_extension
+F	net.minecraft.init.Blocks	PISTON_HEAD	piston_head
+F	net.minecraft.init.Blocks	PLANKS	planks
+F	net.minecraft.init.Blocks	PORTAL	portal
+F	net.minecraft.init.Blocks	POTATOES	potatoes
+F	net.minecraft.init.Blocks	POWERED_COMPARATOR	powered_comparator
+F	net.minecraft.init.Blocks	POWERED_REPEATER	powered_repeater
+F	net.minecraft.init.Blocks	PRISMARINE	prismarine
+F	net.minecraft.init.Blocks	PUMPKIN	pumpkin
+F	net.minecraft.init.Blocks	PUMPKIN_STEM	pumpkin_stem
+F	net.minecraft.init.Blocks	QUARTZ_BLOCK	quartz_block
+F	net.minecraft.init.Blocks	QUARTZ_ORE	quartz_ore
+F	net.minecraft.init.Blocks	QUARTZ_STAIRS	quartz_stairs
+F	net.minecraft.init.Blocks	RAIL	rail
+F	net.minecraft.init.Blocks	REDSTONE_BLOCK	redstone_block
+F	net.minecraft.init.Blocks	REDSTONE_LAMP	redstone_lamp
+F	net.minecraft.init.Blocks	REDSTONE_ORE	redstone_ore
+F	net.minecraft.init.Blocks	REDSTONE_TORCH	redstone_torch
+F	net.minecraft.init.Blocks	REDSTONE_WIRE	redstone_wire
+F	net.minecraft.init.Blocks	RED_FLOWER	red_flower
+F	net.minecraft.init.Blocks	RED_MUSHROOM	red_mushroom
+F	net.minecraft.init.Blocks	RED_MUSHROOM_BLOCK	red_mushroom_block
+F	net.minecraft.init.Blocks	RED_SANDSTONE	red_sandstone
+F	net.minecraft.init.Blocks	RED_SANDSTONE_STAIRS	red_sandstone_stairs
+F	net.minecraft.init.Blocks	REEDS	reeds
+F	net.minecraft.init.Blocks	SAND	sand
+F	net.minecraft.init.Blocks	SANDSTONE	sandstone
+F	net.minecraft.init.Blocks	SANDSTONE_STAIRS	sandstone_stairs
+F	net.minecraft.init.Blocks	SAPLING	sapling
+F	net.minecraft.init.Blocks	SEA_LANTERN	sea_lantern
+F	net.minecraft.init.Blocks	SKULL	skull
+F	net.minecraft.init.Blocks	SLIME_BLOCK	slime_block
+F	net.minecraft.init.Blocks	SNOW	snow
+F	net.minecraft.init.Blocks	SNOW_LAYER	snow_layer
+F	net.minecraft.init.Blocks	SOUL_SAND	soul_sand
+F	net.minecraft.init.Blocks	SPONGE	sponge
+F	net.minecraft.init.Blocks	SPRUCE_DOOR	spruce_door
+F	net.minecraft.init.Blocks	SPRUCE_FENCE	spruce_fence
+F	net.minecraft.init.Blocks	SPRUCE_FENCE_GATE	spruce_fence_gate
+F	net.minecraft.init.Blocks	SPRUCE_STAIRS	spruce_stairs
+F	net.minecraft.init.Blocks	STAINED_GLASS	stained_glass
+F	net.minecraft.init.Blocks	STAINED_GLASS_PANE	stained_glass_pane
+F	net.minecraft.init.Blocks	STAINED_HARDENED_CLAY	stained_hardened_clay
+F	net.minecraft.init.Blocks	STANDING_BANNER	standing_banner
+F	net.minecraft.init.Blocks	STANDING_SIGN	standing_sign
+F	net.minecraft.init.Blocks	STICKY_PISTON	sticky_piston
+F	net.minecraft.init.Blocks	STONE	stone
+F	net.minecraft.init.Blocks	STONEBRICK	stonebrick
+F	net.minecraft.init.Blocks	STONE_BRICK_STAIRS	stone_brick_stairs
+F	net.minecraft.init.Blocks	STONE_BUTTON	stone_button
+F	net.minecraft.init.Blocks	STONE_PRESSURE_PLATE	stone_pressure_plate
+F	net.minecraft.init.Blocks	STONE_SLAB	stone_slab
+F	net.minecraft.init.Blocks	STONE_SLAB2	stone_slab2
+F	net.minecraft.init.Blocks	STONE_STAIRS	stone_stairs
+F	net.minecraft.init.Blocks	TALLGRASS	tallgrass
+F	net.minecraft.init.Blocks	TNT	tnt
+F	net.minecraft.init.Blocks	TORCH	torch
+F	net.minecraft.init.Blocks	TRAPDOOR	trapdoor
+F	net.minecraft.init.Blocks	TRAPPED_CHEST	trapped_chest
+F	net.minecraft.init.Blocks	TRIPWIRE	tripwire
+F	net.minecraft.init.Blocks	TRIPWIRE_HOOK	tripwire_hook
+F	net.minecraft.init.Blocks	UNLIT_REDSTONE_TORCH	unlit_redstone_torch
+F	net.minecraft.init.Blocks	UNPOWERED_COMPARATOR	unpowered_comparator
+F	net.minecraft.init.Blocks	UNPOWERED_REPEATER	unpowered_repeater
+F	net.minecraft.init.Blocks	VINE	vine
+F	net.minecraft.init.Blocks	WALL_BANNER	wall_banner
+F	net.minecraft.init.Blocks	WALL_SIGN	wall_sign
+F	net.minecraft.init.Blocks	WATER	water
+F	net.minecraft.init.Blocks	WATERLILY	waterlily
+F	net.minecraft.init.Blocks	WEB	web
+F	net.minecraft.init.Blocks	WHEAT	wheat
+F	net.minecraft.init.Blocks	WOODEN_BUTTON	wooden_button
+F	net.minecraft.init.Blocks	WOODEN_PRESSURE_PLATE	wooden_pressure_plate
+F	net.minecraft.init.Blocks	WOODEN_SLAB	wooden_slab
+F	net.minecraft.init.Blocks	WOOL	wool
+F	net.minecraft.init.Blocks	YELLOW_FLOWER	yellow_flower
+F	net.minecraft.init.Items	ACACIA_DOOR	acacia_door
+F	net.minecraft.init.Items	APPLE	apple
+F	net.minecraft.init.Items	ARMOR_STAND	armor_stand
+F	net.minecraft.init.Items	ARROW	arrow
+F	net.minecraft.init.Items	BAKED_POTATO	baked_potato
+F	net.minecraft.init.Items	BANNER	banner
+F	net.minecraft.init.Items	BED	bed
+F	net.minecraft.init.Items	BEEF	beef
+F	net.minecraft.init.Items	BIRCH_DOOR	birch_door
+F	net.minecraft.init.Items	BLAZE_POWDER	blaze_powder
+F	net.minecraft.init.Items	BLAZE_ROD	blaze_rod
+F	net.minecraft.init.Items	BOAT	boat
+F	net.minecraft.init.Items	BONE	bone
+F	net.minecraft.init.Items	BOOK	book
+F	net.minecraft.init.Items	BOW	bow
+F	net.minecraft.init.Items	BOWL	bowl
+F	net.minecraft.init.Items	BREAD	bread
+F	net.minecraft.init.Items	BREWING_STAND	brewing_stand
+F	net.minecraft.init.Items	BRICK	brick
+F	net.minecraft.init.Items	BUCKET	bucket
+F	net.minecraft.init.Items	CAKE	cake
+F	net.minecraft.init.Items	CARROT	carrot
+F	net.minecraft.init.Items	CARROT_ON_A_STICK	carrot_on_a_stick
+F	net.minecraft.init.Items	CAULDRON	cauldron
+F	net.minecraft.init.Items	CHAINMAIL_BOOTS	chainmail_boots
+F	net.minecraft.init.Items	CHAINMAIL_CHESTPLATE	chainmail_chestplate
+F	net.minecraft.init.Items	CHAINMAIL_HELMET	chainmail_helmet
+F	net.minecraft.init.Items	CHAINMAIL_LEGGINGS	chainmail_leggings
+F	net.minecraft.init.Items	CHEST_MINECART	chest_minecart
+F	net.minecraft.init.Items	CHICKEN	chicken
+F	net.minecraft.init.Items	CLAY_BALL	clay_ball
+F	net.minecraft.init.Items	CLOCK	clock
+F	net.minecraft.init.Items	COAL	coal
+F	net.minecraft.init.Items	COMMAND_BLOCK_MINECART	command_block_minecart
+F	net.minecraft.init.Items	COMPARATOR	comparator
+F	net.minecraft.init.Items	COMPASS	compass
+F	net.minecraft.init.Items	COOKED_BEEF	cooked_beef
+F	net.minecraft.init.Items	COOKED_CHICKEN	cooked_chicken
+F	net.minecraft.init.Items	COOKED_FISH	cooked_fish
+F	net.minecraft.init.Items	COOKED_MUTTON	cooked_mutton
+F	net.minecraft.init.Items	COOKED_PORKCHOP	cooked_porkchop
+F	net.minecraft.init.Items	COOKED_RABBIT	cooked_rabbit
+F	net.minecraft.init.Items	COOKIE	cookie
+F	net.minecraft.init.Items	DARK_OAK_DOOR	dark_oak_door
+F	net.minecraft.init.Items	DIAMOND	diamond
+F	net.minecraft.init.Items	DIAMOND_AXE	diamond_axe
+F	net.minecraft.init.Items	DIAMOND_BOOTS	diamond_boots
+F	net.minecraft.init.Items	DIAMOND_CHESTPLATE	diamond_chestplate
+F	net.minecraft.init.Items	DIAMOND_HELMET	diamond_helmet
+F	net.minecraft.init.Items	DIAMOND_HOE	diamond_hoe
+F	net.minecraft.init.Items	DIAMOND_HORSE_ARMOR	diamond_horse_armor
+F	net.minecraft.init.Items	DIAMOND_LEGGINGS	diamond_leggings
+F	net.minecraft.init.Items	DIAMOND_PICKAXE	diamond_pickaxe
+F	net.minecraft.init.Items	DIAMOND_SHOVEL	diamond_shovel
+F	net.minecraft.init.Items	DIAMOND_SWORD	diamond_sword
+F	net.minecraft.init.Items	DYE	dye
+F	net.minecraft.init.Items	EGG	egg
+F	net.minecraft.init.Items	EMERALD	emerald
+F	net.minecraft.init.Items	ENCHANTED_BOOK	enchanted_book
+F	net.minecraft.init.Items	ENDER_EYE	ender_eye
+F	net.minecraft.init.Items	ENDER_PEARL	ender_pearl
+F	net.minecraft.init.Items	EXPERIENCE_BOTTLE	experience_bottle
+F	net.minecraft.init.Items	FEATHER	feather
+F	net.minecraft.init.Items	FERMENTED_SPIDER_EYE	fermented_spider_eye
+F	net.minecraft.init.Items	FILLED_MAP	filled_map
+F	net.minecraft.init.Items	FIREWORKS	fireworks
+F	net.minecraft.init.Items	FIREWORK_CHARGE	firework_charge
+F	net.minecraft.init.Items	FIRE_CHARGE	fire_charge
+F	net.minecraft.init.Items	FISH	fish
+F	net.minecraft.init.Items	FISHING_ROD	fishing_rod
+F	net.minecraft.init.Items	FLINT	flint
+F	net.minecraft.init.Items	FLINT_AND_STEEL	flint_and_steel
+F	net.minecraft.init.Items	FLOWER_POT	flower_pot
+F	net.minecraft.init.Items	FURNACE_MINECART	furnace_minecart
+F	net.minecraft.init.Items	GHAST_TEAR	ghast_tear
+F	net.minecraft.init.Items	GLASS_BOTTLE	glass_bottle
+F	net.minecraft.init.Items	GLOWSTONE_DUST	glowstone_dust
+F	net.minecraft.init.Items	GOLDEN_APPLE	golden_apple
+F	net.minecraft.init.Items	GOLDEN_AXE	golden_axe
+F	net.minecraft.init.Items	GOLDEN_BOOTS	golden_boots
+F	net.minecraft.init.Items	GOLDEN_CARROT	golden_carrot
+F	net.minecraft.init.Items	GOLDEN_CHESTPLATE	golden_chestplate
+F	net.minecraft.init.Items	GOLDEN_HELMET	golden_helmet
+F	net.minecraft.init.Items	GOLDEN_HOE	golden_hoe
+F	net.minecraft.init.Items	GOLDEN_HORSE_ARMOR	golden_horse_armor
+F	net.minecraft.init.Items	GOLDEN_LEGGINGS	golden_leggings
+F	net.minecraft.init.Items	GOLDEN_PICKAXE	golden_pickaxe
+F	net.minecraft.init.Items	GOLDEN_SHOVEL	golden_shovel
+F	net.minecraft.init.Items	GOLDEN_SWORD	golden_sword
+F	net.minecraft.init.Items	GOLD_INGOT	gold_ingot
+F	net.minecraft.init.Items	GOLD_NUGGET	gold_nugget
+F	net.minecraft.init.Items	GUNPOWDER	gunpowder
+F	net.minecraft.init.Items	HOPPER_MINECART	hopper_minecart
+F	net.minecraft.init.Items	IRON_AXE	iron_axe
+F	net.minecraft.init.Items	IRON_BOOTS	iron_boots
+F	net.minecraft.init.Items	IRON_CHESTPLATE	iron_chestplate
+F	net.minecraft.init.Items	IRON_DOOR	iron_door
+F	net.minecraft.init.Items	IRON_HELMET	iron_helmet
+F	net.minecraft.init.Items	IRON_HOE	iron_hoe
+F	net.minecraft.init.Items	IRON_HORSE_ARMOR	iron_horse_armor
+F	net.minecraft.init.Items	IRON_INGOT	iron_ingot
+F	net.minecraft.init.Items	IRON_LEGGINGS	iron_leggings
+F	net.minecraft.init.Items	IRON_PICKAXE	iron_pickaxe
+F	net.minecraft.init.Items	IRON_SHOVEL	iron_shovel
+F	net.minecraft.init.Items	IRON_SWORD	iron_sword
+F	net.minecraft.init.Items	ITEM_FRAME	item_frame
+F	net.minecraft.init.Items	JUNGLE_DOOR	jungle_door
+F	net.minecraft.init.Items	LAVA_BUCKET	lava_bucket
+F	net.minecraft.init.Items	LEAD	lead
+F	net.minecraft.init.Items	LEATHER	leather
+F	net.minecraft.init.Items	LEATHER_BOOTS	leather_boots
+F	net.minecraft.init.Items	LEATHER_CHESTPLATE	leather_chestplate
+F	net.minecraft.init.Items	LEATHER_HELMET	leather_helmet
+F	net.minecraft.init.Items	LEATHER_LEGGINGS	leather_leggings
+F	net.minecraft.init.Items	MAGMA_CREAM	magma_cream
+F	net.minecraft.init.Items	MAP	map
+F	net.minecraft.init.Items	MELON	melon
+F	net.minecraft.init.Items	MELON_SEEDS	melon_seeds
+F	net.minecraft.init.Items	MILK_BUCKET	milk_bucket
+F	net.minecraft.init.Items	MINECART	minecart
+F	net.minecraft.init.Items	MUSHROOM_STEW	mushroom_stew
+F	net.minecraft.init.Items	MUTTON	mutton
+F	net.minecraft.init.Items	NAME_TAG	name_tag
+F	net.minecraft.init.Items	NETHERBRICK	netherbrick
+F	net.minecraft.init.Items	NETHER_STAR	nether_star
+F	net.minecraft.init.Items	NETHER_WART	nether_wart
+F	net.minecraft.init.Items	OAK_DOOR	oak_door
+F	net.minecraft.init.Items	PAINTING	painting
+F	net.minecraft.init.Items	PAPER	paper
+F	net.minecraft.init.Items	POISONOUS_POTATO	poisonous_potato
+F	net.minecraft.init.Items	PORKCHOP	porkchop
+F	net.minecraft.init.Items	POTATO	potato
+F	net.minecraft.init.Items	POTIONITEM	potionitem
+F	net.minecraft.init.Items	PRISMARINE_CRYSTALS	prismarine_crystals
+F	net.minecraft.init.Items	PRISMARINE_SHARD	prismarine_shard
+F	net.minecraft.init.Items	PUMPKIN_PIE	pumpkin_pie
+F	net.minecraft.init.Items	PUMPKIN_SEEDS	pumpkin_seeds
+F	net.minecraft.init.Items	QUARTZ	quartz
+F	net.minecraft.init.Items	RABBIT	rabbit
+F	net.minecraft.init.Items	RABBIT_FOOT	rabbit_foot
+F	net.minecraft.init.Items	RABBIT_HIDE	rabbit_hide
+F	net.minecraft.init.Items	RABBIT_STEW	rabbit_stew
+F	net.minecraft.init.Items	RECORD_11	record_11
+F	net.minecraft.init.Items	RECORD_13	record_13
+F	net.minecraft.init.Items	RECORD_BLOCKS	record_blocks
+F	net.minecraft.init.Items	RECORD_CAT	record_cat
+F	net.minecraft.init.Items	RECORD_CHIRP	record_chirp
+F	net.minecraft.init.Items	RECORD_FAR	record_far
+F	net.minecraft.init.Items	RECORD_MALL	record_mall
+F	net.minecraft.init.Items	RECORD_MELLOHI	record_mellohi
+F	net.minecraft.init.Items	RECORD_STAL	record_stal
+F	net.minecraft.init.Items	RECORD_STRAD	record_strad
+F	net.minecraft.init.Items	RECORD_WAIT	record_wait
+F	net.minecraft.init.Items	RECORD_WARD	record_ward
+F	net.minecraft.init.Items	REDSTONE	redstone
+F	net.minecraft.init.Items	REEDS	reeds
+F	net.minecraft.init.Items	REPEATER	repeater
+F	net.minecraft.init.Items	ROTTEN_FLESH	rotten_flesh
+F	net.minecraft.init.Items	SADDLE	saddle
+F	net.minecraft.init.Items	SHEARS	shears
+F	net.minecraft.init.Items	SIGN	sign
+F	net.minecraft.init.Items	SKULL	skull
+F	net.minecraft.init.Items	SLIME_BALL	slime_ball
+F	net.minecraft.init.Items	SNOWBALL	snowball
+F	net.minecraft.init.Items	SPAWN_EGG	spawn_egg
+F	net.minecraft.init.Items	SPECKLED_MELON	speckled_melon
+F	net.minecraft.init.Items	SPIDER_EYE	spider_eye
+F	net.minecraft.init.Items	SPRUCE_DOOR	spruce_door
+F	net.minecraft.init.Items	STICK	stick
+F	net.minecraft.init.Items	STONE_AXE	stone_axe
+F	net.minecraft.init.Items	STONE_HOE	stone_hoe
+F	net.minecraft.init.Items	STONE_PICKAXE	stone_pickaxe
+F	net.minecraft.init.Items	STONE_SHOVEL	stone_shovel
+F	net.minecraft.init.Items	STONE_SWORD	stone_sword
+F	net.minecraft.init.Items	STRING	string
+F	net.minecraft.init.Items	SUGAR	sugar
+F	net.minecraft.init.Items	TNT_MINECART	tnt_minecart
+F	net.minecraft.init.Items	WATER_BUCKET	water_bucket
+F	net.minecraft.init.Items	WHEAT	wheat
+F	net.minecraft.init.Items	WHEAT_SEEDS	wheat_seeds
+F	net.minecraft.init.Items	WOODEN_AXE	wooden_axe
+F	net.minecraft.init.Items	WOODEN_HOE	wooden_hoe
+F	net.minecraft.init.Items	WOODEN_PICKAXE	wooden_pickaxe
+F	net.minecraft.init.Items	WOODEN_SHOVEL	wooden_shovel
+F	net.minecraft.init.Items	WOODEN_SWORD	wooden_sword
+F	net.minecraft.init.Items	WRITABLE_BOOK	writable_book
+F	net.minecraft.init.Items	WRITTEN_BOOK	written_book
+F	net.minecraft.inventory.Container	listeners	crafters
+F	net.minecraft.inventory.Slot	xPos	xDisplayPosition
+F	net.minecraft.inventory.Slot	yPos	yDisplayPosition
+F	net.minecraft.item.Item	ATTACK_DAMAGE_MODIFIER	itemModifierUUID
+F	net.minecraft.item.Item	REGISTRY	itemRegistry
+F	net.minecraft.item.ItemDye	DYE_COLORS	dyeColors
+F	net.minecraft.item.ItemHoe	toolMaterial	theToolMaterial
+F	net.minecraft.item.ItemMultiTexture	unused	theBlock
+F	net.minecraft.item.ItemTool	efficiency	efficiencyOnProperMaterial
+F	net.minecraft.network.NetHandlerPlayServer	player	playerEntity
+F	net.minecraft.network.NetworkManager	NETWORK_MARKER	logMarkerNetwork
+F	net.minecraft.network.NetworkManager	NETWORK_PACKETS_MARKER	logMarkerPackets
+F	net.minecraft.network.NetworkManager	PROTOCOL_ATTRIBUTE_KEY	attrKeyConnectionState
+F	net.minecraft.network.NetworkSystem	SERVER_NIO_EVENTLOOP	eventLoops
+F	net.minecraft.network.rcon.RConUtils	HEX_DIGITS	hexDigits
+F	net.minecraft.pathfinding.PathNavigate	entity	theEntity
+F	net.minecraft.pathfinding.PathNavigate	world	worldObj
+F	net.minecraft.pathfinding.PathPoint	x	xCoord
+F	net.minecraft.pathfinding.PathPoint	y	yCoord
+F	net.minecraft.pathfinding.PathPoint	z	zCoord
+F	net.minecraft.scoreboard.IScoreCriteria	DEATH_COUNT	deathCount
+F	net.minecraft.scoreboard.IScoreCriteria	HEALTH	health
+F	net.minecraft.scoreboard.IScoreCriteria	PLAYER_KILL_COUNT	playerKillCount
+F	net.minecraft.scoreboard.IScoreCriteria	TOTAL_KILL_COUNT	totalKillCount
+F	net.minecraft.scoreboard.Score	SCORE_COMPARATOR	scoreComparator
+F	net.minecraft.server.MinecraftServer	profiler	theProfiler
+F	net.minecraft.server.MinecraftServer	worlds	worldServers
+F	net.minecraft.server.management.PlayerInteractionManager	player	thisPlayerMP
+F	net.minecraft.server.management.PlayerInteractionManager	world	theWorld
+F	net.minecraft.server.management.PlayerProfileCache	DATE_FORMAT	dateFormat
+F	net.minecraft.server.management.UserList	LOGGER	logger
+F	net.minecraft.server.management.UserListEntryBan	DATE_FORMAT	dateFormat
+F	net.minecraft.stats.StatList	ALL_STATS	allStats
+F	net.minecraft.stats.StatList	ANIMALS_BRED	animalsBredStat
+F	net.minecraft.stats.StatList	DROP	dropStat
+F	net.minecraft.stats.StatList	FALL_ONE_CM	distanceFallenStat
+F	net.minecraft.stats.StatList	JUMP	jumpStat
+F	net.minecraft.stats.StatList	LEAVE_GAME	leaveGameStat
+F	net.minecraft.stats.StatList	OBJECT_BREAK_STATS	objectBreakStats
+F	net.minecraft.stats.StatList	OBJECT_USE_STATS	objectUseStats
+F	net.minecraft.stats.StatList	PLAYER_KILLS	playerKillsStat
+F	net.minecraft.stats.StatList	SWIM_ONE_CM	distanceSwumStat
+F	net.minecraft.tileentity.TileEntity	world	worldObj
+F	net.minecraft.tileentity.TileEntityBeacon	EFFECTS_LIST	effectsList
+F	net.minecraft.util.ChatAllowedCharacters	ILLEGAL_FILE_CHARACTERS	allowedCharactersArray
+F	net.minecraft.util.DamageSource	ANVIL	anvil
+F	net.minecraft.util.DamageSource	CACTUS	cactus
+F	net.minecraft.util.DamageSource	DROWN	drown
+F	net.minecraft.util.DamageSource	FALL	fall
+F	net.minecraft.util.DamageSource	FALLING_BLOCK	fallingBlock
+F	net.minecraft.util.DamageSource	GENERIC	generic
+F	net.minecraft.util.DamageSource	IN_FIRE	inFire
+F	net.minecraft.util.DamageSource	IN_WALL	inWall
+F	net.minecraft.util.DamageSource	LAVA	lava
+F	net.minecraft.util.DamageSource	LIGHTNING_BOLT	lightningBolt
+F	net.minecraft.util.DamageSource	MAGIC	magic
+F	net.minecraft.util.DamageSource	ON_FIRE	onFire
+F	net.minecraft.util.DamageSource	OUT_OF_WORLD	outOfWorld
+F	net.minecraft.util.DamageSource	STARVE	starve
+F	net.minecraft.util.DamageSource	WITHER	wither
+F	net.minecraft.util.EntitySelectors	HAS_INVENTORY	selectInventories
+F	net.minecraft.util.EntitySelectors	IS_ALIVE	selectAnything
+F	net.minecraft.util.math.ChunkPos	x	chunkXPos
+F	net.minecraft.util.math.ChunkPos	z	chunkZPos
+F	net.minecraft.util.math.Vec3d	x	xCoord
+F	net.minecraft.util.math.Vec3d	y	yCoord
+F	net.minecraft.util.math.Vec3d	z	zCoord
+F	net.minecraft.util.text.TextComponentTranslation	STRING_VARIABLE_PATTERN	stringVariablePattern
+F	net.minecraft.world.ChunkCache	empty	hasExtendedLevels
+F	net.minecraft.world.ChunkCache	world	worldObj
+F	net.minecraft.world.World	eventListeners	worldAccesses
+F	net.minecraft.world.World	profiler	theProfiler
+F	net.minecraft.world.World	villageCollection	villageCollectionObj
+F	net.minecraft.world.WorldProvider	MOON_PHASE_FACTORS	moonPhaseFactors
+F	net.minecraft.world.WorldProvider	biomeProvider	worldChunkMgr
+F	net.minecraft.world.WorldProvider	doesWaterVaporize	isHellWorld
+F	net.minecraft.world.WorldProvider	nether	hasNoSky
+F	net.minecraft.world.WorldProvider	world	worldObj
+F	net.minecraft.world.WorldServerDemo	DEMO_WORLD_SETTINGS	demoWorldSettings
+F	net.minecraft.world.WorldType	DEBUG_ALL_BLOCK_STATES	DEBUG_WORLD
+F	net.minecraft.world.WorldType	WORLD_TYPES	worldTypes
+F	net.minecraft.world.biome.Biome	TEMPERATURE_NOISE	temperatureNoise
+F	net.minecraft.world.biome.Biome	baseHeight	minHeight
+F	net.minecraft.world.biome.Biome	decorator	theBiomeDecorator
+F	net.minecraft.world.biome.Biome	heightVariation	maxHeight
+F	net.minecraft.world.biome.Biome	waterColor	waterColorMultiplier
+F	net.minecraft.world.biome.BiomeCache$Block	x	xPosition
+F	net.minecraft.world.biome.BiomeCache$Block	z	zPosition
+F	net.minecraft.world.biome.BiomeDecorator	flowerGen	yellowFlowerGen
+F	net.minecraft.world.biome.BiomeDecorator	generateFalls	generateLakes
+F	net.minecraft.world.biome.BiomeDecorator	gravelPatchesPerChunk	sandPerChunk
+F	net.minecraft.world.biome.BiomeDecorator	sandPatchesPerChunk	sandPerChunk2
+F	net.minecraft.world.chunk.Chunk	x	xPosition
+F	net.minecraft.world.chunk.Chunk	z	zPosition
+F	net.minecraft.world.gen.ChunkProviderServer	world	worldObj
+F	net.minecraft.world.gen.MapGenBase	world	worldObj
+F	net.minecraft.world.gen.structure.ComponentScatteredFeaturePieces$Feature	depth	scatteredFeatureSizeZ
+F	net.minecraft.world.gen.structure.ComponentScatteredFeaturePieces$Feature	height	scatteredFeatureSizeY
+F	net.minecraft.world.gen.structure.ComponentScatteredFeaturePieces$Feature	width	scatteredFeatureSizeX
+F	net.minecraft.world.gen.structure.MapGenVillage	VILLAGE_SPAWN_BIOMES	villageSpawnBiomes
+F	net.minecraft.world.gen.structure.StructureNetherBridgePieces$Start	lastPlaced	theNetherBridgePieceWeight
+F	net.minecraft.world.gen.structure.StructureStrongholdPieces$Stairs2	lastPlaced	strongholdPieceWeight
+F	net.minecraft.world.gen.structure.StructureVillagePieces$Start	biomeProvider	worldChunkMngr
+F	net.minecraft.world.gen.structure.StructureVillagePieces$Start	lastPlaced	structVillagePieceWeight
+F	net.minecraft.world.storage.MapData$MapInfo	player	entityplayerObj
+M	net.minecraft.block.Block	getSilkTouchDrop	(Lnet/minecraft/block/state/IBlockState;)	createStackedBlock
+M	net.minecraft.block.Block	getStateForPlacement	(Lnet/minecraft/world/World;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/util/EnumFacing;FFFILnet/minecraft/entity/EntityLivingBase;)	onBlockPlaced
+M	net.minecraft.block.Block	onEntityWalk	(Lnet/minecraft/world/World;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/entity/Entity;)	onEntityCollidedWithBlock
+M	net.minecraft.block.BlockAnvil	getStateForPlacement	(Lnet/minecraft/world/World;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/util/EnumFacing;FFFILnet/minecraft/entity/EntityLivingBase;)	onBlockPlaced
+M	net.minecraft.block.BlockButton	getStateForPlacement	(Lnet/minecraft/world/World;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/util/EnumFacing;FFFILnet/minecraft/entity/EntityLivingBase;)	onBlockPlaced
+M	net.minecraft.block.BlockChest	getStateForPlacement	(Lnet/minecraft/world/World;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/util/EnumFacing;FFFILnet/minecraft/entity/EntityLivingBase;)	onBlockPlaced
+M	net.minecraft.block.BlockCocoa	getStateForPlacement	(Lnet/minecraft/world/World;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/util/EnumFacing;FFFILnet/minecraft/entity/EntityLivingBase;)	onBlockPlaced
+M	net.minecraft.block.BlockCommandBlock	getStateForPlacement	(Lnet/minecraft/world/World;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/util/EnumFacing;FFFILnet/minecraft/entity/EntityLivingBase;)	onBlockPlaced
+M	net.minecraft.block.BlockDispenser	getStateForPlacement	(Lnet/minecraft/world/World;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/util/EnumFacing;FFFILnet/minecraft/entity/EntityLivingBase;)	onBlockPlaced
+M	net.minecraft.block.BlockEndPortalFrame	getStateForPlacement	(Lnet/minecraft/world/World;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/util/EnumFacing;FFFILnet/minecraft/entity/EntityLivingBase;)	onBlockPlaced
+M	net.minecraft.block.BlockEnderChest	getStateForPlacement	(Lnet/minecraft/world/World;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/util/EnumFacing;FFFILnet/minecraft/entity/EntityLivingBase;)	onBlockPlaced
+M	net.minecraft.block.BlockFenceGate	getStateForPlacement	(Lnet/minecraft/world/World;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/util/EnumFacing;FFFILnet/minecraft/entity/EntityLivingBase;)	onBlockPlaced
+M	net.minecraft.block.BlockFurnace	getStateForPlacement	(Lnet/minecraft/world/World;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/util/EnumFacing;FFFILnet/minecraft/entity/EntityLivingBase;)	onBlockPlaced
+M	net.minecraft.block.BlockHopper	getStateForPlacement	(Lnet/minecraft/world/World;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/util/EnumFacing;FFFILnet/minecraft/entity/EntityLivingBase;)	onBlockPlaced
+M	net.minecraft.block.BlockHugeMushroom	getStateForPlacement	(Lnet/minecraft/world/World;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/util/EnumFacing;FFFILnet/minecraft/entity/EntityLivingBase;)	onBlockPlaced
+M	net.minecraft.block.BlockLadder	getStateForPlacement	(Lnet/minecraft/world/World;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/util/EnumFacing;FFFILnet/minecraft/entity/EntityLivingBase;)	onBlockPlaced
+M	net.minecraft.block.BlockLever	getStateForPlacement	(Lnet/minecraft/world/World;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/util/EnumFacing;FFFILnet/minecraft/entity/EntityLivingBase;)	onBlockPlaced
+M	net.minecraft.block.BlockLiquid	causesDownwardCurrent	(Lnet/minecraft/world/IBlockAccess;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/util/EnumFacing;)	isBlockSolid
+M	net.minecraft.block.BlockLog	getStateForPlacement	(Lnet/minecraft/world/World;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/util/EnumFacing;FFFILnet/minecraft/entity/EntityLivingBase;)	onBlockPlaced
+M	net.minecraft.block.BlockNewLeaf	getSilkTouchDrop	(Lnet/minecraft/block/state/IBlockState;)	createStackedBlock
+M	net.minecraft.block.BlockNewLog	getSilkTouchDrop	(Lnet/minecraft/block/state/IBlockState;)	createStackedBlock
+M	net.minecraft.block.BlockOldLeaf	getSilkTouchDrop	(Lnet/minecraft/block/state/IBlockState;)	createStackedBlock
+M	net.minecraft.block.BlockOldLog	getSilkTouchDrop	(Lnet/minecraft/block/state/IBlockState;)	createStackedBlock
+M	net.minecraft.block.BlockPistonBase	getStateForPlacement	(Lnet/minecraft/world/World;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/util/EnumFacing;FFFILnet/minecraft/entity/EntityLivingBase;)	onBlockPlaced
+M	net.minecraft.block.BlockPumpkin	getStateForPlacement	(Lnet/minecraft/world/World;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/util/EnumFacing;FFFILnet/minecraft/entity/EntityLivingBase;)	onBlockPlaced
+M	net.minecraft.block.BlockQuartz	getSilkTouchDrop	(Lnet/minecraft/block/state/IBlockState;)	createStackedBlock
+M	net.minecraft.block.BlockQuartz	getStateForPlacement	(Lnet/minecraft/world/World;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/util/EnumFacing;FFFILnet/minecraft/entity/EntityLivingBase;)	onBlockPlaced
+M	net.minecraft.block.BlockRedstoneComparator	getStateForPlacement	(Lnet/minecraft/world/World;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/util/EnumFacing;FFFILnet/minecraft/entity/EntityLivingBase;)	onBlockPlaced
+M	net.minecraft.block.BlockRedstoneDiode	getStateForPlacement	(Lnet/minecraft/world/World;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/util/EnumFacing;FFFILnet/minecraft/entity/EntityLivingBase;)	onBlockPlaced
+M	net.minecraft.block.BlockRedstoneLight	getSilkTouchDrop	(Lnet/minecraft/block/state/IBlockState;)	createStackedBlock
+M	net.minecraft.block.BlockRedstoneOre	getSilkTouchDrop	(Lnet/minecraft/block/state/IBlockState;)	createStackedBlock
+M	net.minecraft.block.BlockRedstoneOre	onEntityWalk	(Lnet/minecraft/world/World;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/entity/Entity;)	onEntityCollidedWithBlock
+M	net.minecraft.block.BlockSilverfish	getSilkTouchDrop	(Lnet/minecraft/block/state/IBlockState;)	createStackedBlock
+M	net.minecraft.block.BlockSkull	getStateForPlacement	(Lnet/minecraft/world/World;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/util/EnumFacing;FFFILnet/minecraft/entity/EntityLivingBase;)	onBlockPlaced
+M	net.minecraft.block.BlockSlab	getStateForPlacement	(Lnet/minecraft/world/World;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/util/EnumFacing;FFFILnet/minecraft/entity/EntityLivingBase;)	onBlockPlaced
+M	net.minecraft.block.BlockSlime	onEntityWalk	(Lnet/minecraft/world/World;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/entity/Entity;)	onEntityCollidedWithBlock
+M	net.minecraft.block.BlockStairs	getStateForPlacement	(Lnet/minecraft/world/World;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/util/EnumFacing;FFFILnet/minecraft/entity/EntityLivingBase;)	onBlockPlaced
+M	net.minecraft.block.BlockStairs	onEntityWalk	(Lnet/minecraft/world/World;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/entity/Entity;)	onEntityCollidedWithBlock
+M	net.minecraft.block.BlockTorch	getStateForPlacement	(Lnet/minecraft/world/World;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/util/EnumFacing;FFFILnet/minecraft/entity/EntityLivingBase;)	onBlockPlaced
+M	net.minecraft.block.BlockTrapDoor	getStateForPlacement	(Lnet/minecraft/world/World;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/util/EnumFacing;FFFILnet/minecraft/entity/EntityLivingBase;)	onBlockPlaced
+M	net.minecraft.block.BlockTripWireHook	getStateForPlacement	(Lnet/minecraft/world/World;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/util/EnumFacing;FFFILnet/minecraft/entity/EntityLivingBase;)	onBlockPlaced
+M	net.minecraft.block.BlockVine	getStateForPlacement	(Lnet/minecraft/world/World;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/util/EnumFacing;FFFILnet/minecraft/entity/EntityLivingBase;)	onBlockPlaced
+M	net.minecraft.block.state.BlockStateContainer$StateImplementation	getPropertyKeys	()	getPropertyNames
+M	net.minecraft.block.state.IBlockState	getPropertyKeys	()	getPropertyNames
+M	net.minecraft.block.state.pattern.BlockPattern$PatternHelper	getForwards	()	getFinger
+M	net.minecraft.block.state.pattern.BlockPattern$PatternHelper	getFrontTopLeft	()	getPos
+M	net.minecraft.block.state.pattern.BlockPattern$PatternHelper	getUp	()	getThumb
+M	net.minecraft.client.Minecraft	getConnection	()	getNetHandler
+M	net.minecraft.client.entity.EntityOtherPlayerMP	canUseCommand	(ILjava/lang/String;)	canCommandSenderUseCommand
+M	net.minecraft.client.entity.EntityOtherPlayerMP	sendMessage	(Lnet/minecraft/util/text/ITextComponent;)	addChatMessage
+M	net.minecraft.client.entity.EntityOtherPlayerMP	setPositionAndRotationDirect	(DDDFFIZ)	setPositionAndRotation2
+M	net.minecraft.client.entity.EntityPlayerSP	canUseCommand	(ILjava/lang/String;)	canCommandSenderUseCommand
+M	net.minecraft.client.entity.EntityPlayerSP	dropItem	(Z)	dropOneItem
+M	net.minecraft.client.entity.EntityPlayerSP	getServerBrand	()	getClientBrand
+M	net.minecraft.client.entity.EntityPlayerSP	sendMessage	(Lnet/minecraft/util/text/ITextComponent;)	addChatMessage
+M	net.minecraft.client.entity.EntityPlayerSP	setServerBrand	(Ljava/lang/String;)	setClientBrand
+M	net.minecraft.client.gui.FontRenderer	getWordWrappedHeight	(Ljava/lang/String;I)	splitStringWidth
+M	net.minecraft.client.gui.GuiCustomizeWorldScreen	setEntryValue	(IF)	onTick
+M	net.minecraft.client.gui.GuiIngame	renderHotbar	(Lnet/minecraft/client/gui/ScaledResolution;F)	renderTooltip
+M	net.minecraft.client.gui.GuiIngame	setOverlayMessage	(Ljava/lang/String;Z)	setRecordPlaying
+M	net.minecraft.client.gui.GuiIngame	setOverlayMessage	(Lnet/minecraft/util/text/ITextComponent;Z)	setRecordPlaying
+M	net.minecraft.client.gui.GuiOptionButton	getOption	()	returnEnumOptions
+M	net.minecraft.client.gui.GuiPageButtonList$GuiResponder	setEntryValue	(IF)	onTick
+M	net.minecraft.client.gui.GuiRepair	sendWindowProperty	(Lnet/minecraft/inventory/Container;II)	sendProgressBarUpdate
+M	net.minecraft.client.gui.inventory.CreativeCrafting	sendWindowProperty	(Lnet/minecraft/inventory/Container;II)	sendProgressBarUpdate
+M	net.minecraft.client.model.ModelBiped	setVisible	(Z)	setInvisible
+M	net.minecraft.client.model.ModelPlayer	setVisible	(Z)	setInvisible
+M	net.minecraft.client.multiplayer.ChunkProviderClient	tick	()	unloadQueuedChunks
+M	net.minecraft.client.multiplayer.WorldClient	spawnEntity	(Lnet/minecraft/entity/Entity;)	spawnEntityInWorld
+M	net.minecraft.client.network.NetHandlerPlayClient	handleDisplayObjective	(Lnet/minecraft/network/play/server/SPacketDisplayObjective;)	handleDisplayScoreboard
+M	net.minecraft.client.network.NetHandlerPlayClient	sendPacket	(Lnet/minecraft/network/Packet;)	addToSendQueue
+M	net.minecraft.client.particle.Barrier$Factory	createParticle	(ILnet/minecraft/world/World;DDDDDD[I)	getEntityFX
+M	net.minecraft.client.particle.IParticleFactory	createParticle	(ILnet/minecraft/world/World;DDDDDD[I)	getEntityFX
+M	net.minecraft.client.renderer.RenderGlobal	playEvent	(Lnet/minecraft/entity/player/EntityPlayer;ILnet/minecraft/util/math/BlockPos;I)	playAuxSFX
+M	net.minecraft.client.renderer.Tessellator	getBuffer	()	getWorldRenderer
+M	net.minecraft.client.renderer.chunk.RenderChunk	needsUpdate	()	isNeedsUpdate
+M	net.minecraft.client.renderer.entity.RenderArmorStand	applyRotations	(Lnet/minecraft/entity/item/EntityArmorStand;FFF)	rotateCorpse
+M	net.minecraft.client.renderer.entity.RenderBat	applyRotations	(Lnet/minecraft/entity/passive/EntityBat;FFF)	rotateCorpse
+M	net.minecraft.client.renderer.entity.RenderDragon	applyRotations	(Lnet/minecraft/entity/boss/EntityDragon;FFF)	rotateCorpse
+M	net.minecraft.client.renderer.entity.RenderIronGolem	applyRotations	(Lnet/minecraft/entity/monster/EntityIronGolem;FFF)	rotateCorpse
+M	net.minecraft.client.renderer.entity.RenderLivingBase	applyRotations	(Lnet/minecraft/entity/EntityLivingBase;FFF)	rotateCorpse
+M	net.minecraft.client.renderer.entity.RenderManager	setWorld	(Lnet/minecraft/world/World;)	set
+M	net.minecraft.client.renderer.entity.RenderPlayer	applyRotations	(Lnet/minecraft/entity/EntityLivingBase;FFF)	rotateCorpse
+M	net.minecraft.client.renderer.entity.RenderSquid	applyRotations	(Lnet/minecraft/entity/passive/EntitySquid;FFF)	rotateCorpse
+M	net.minecraft.client.renderer.tileentity.TileEntityRendererDispatcher	getRenderer	(Ljava/lang/Class;)	getSpecialRendererByClass
+M	net.minecraft.client.renderer.tileentity.TileEntityRendererDispatcher	getRenderer	(Lnet/minecraft/tileentity/TileEntity;)	getSpecialRenderer
+M	net.minecraft.client.renderer.tileentity.TileEntityRendererDispatcher	render	(Lnet/minecraft/tileentity/TileEntity;DDDF)	renderTileEntityAt
+M	net.minecraft.client.renderer.tileentity.TileEntityRendererDispatcher	render	(Lnet/minecraft/tileentity/TileEntity;FI)	renderTileEntity
+M	net.minecraft.client.resources.ResourcePackRepository	getServerResourcePack	()	getResourcePackInstance
+M	net.minecraft.client.resources.ResourcePackRepository	setServerResourcePack	(Ljava/io/File;)	setResourcePackInstance
+M	net.minecraft.client.settings.GameSettings$Options	byOrdinal	(I)	getEnumOptions
+M	net.minecraft.client.settings.GameSettings$Options	getOrdinal	()	returnEnumOrdinal
+M	net.minecraft.client.settings.GameSettings$Options	getTranslation	()	getEnumString
+M	net.minecraft.client.settings.GameSettings$Options	isBoolean	()	getEnumBoolean
+M	net.minecraft.client.settings.GameSettings$Options	isFloat	()	getEnumFloat
+M	net.minecraft.client.shader.Shader	render	(F)	loadShader
+M	net.minecraft.client.shader.ShaderGroup	render	(F)	loadShaderGroup
+M	net.minecraft.command.CommandBase	getAliases	()	getCommandAliases
+M	net.minecraft.command.CommandBase	notifyCommandListener	(Lnet/minecraft/command/ICommandSender;Lnet/minecraft/command/ICommand;ILjava/lang/String;[Ljava/lang/Object;)	notifyOperators
+M	net.minecraft.command.CommandBase	notifyCommandListener	(Lnet/minecraft/command/ICommandSender;Lnet/minecraft/command/ICommand;Ljava/lang/String;[Ljava/lang/Object;)	notifyOperators
+M	net.minecraft.command.CommandBase	setCommandListener	(Lnet/minecraft/command/ICommandListener;)	setAdminCommander
+M	net.minecraft.command.CommandBlockData	getName	()	getCommandName
+M	net.minecraft.command.CommandBlockData	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.CommandClearInventory	getName	()	getCommandName
+M	net.minecraft.command.CommandClearInventory	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.CommandClone	getName	()	getCommandName
+M	net.minecraft.command.CommandClone	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.CommandCompare	getName	()	getCommandName
+M	net.minecraft.command.CommandCompare	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.CommandDebug	getName	()	getCommandName
+M	net.minecraft.command.CommandDebug	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.CommandDefaultGameMode	getName	()	getCommandName
+M	net.minecraft.command.CommandDefaultGameMode	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.CommandDifficulty	getName	()	getCommandName
+M	net.minecraft.command.CommandDifficulty	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.CommandEffect	getName	()	getCommandName
+M	net.minecraft.command.CommandEffect	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.CommandEnchant	getName	()	getCommandName
+M	net.minecraft.command.CommandEnchant	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.CommandEntityData	getName	()	getCommandName
+M	net.minecraft.command.CommandEntityData	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.CommandExecuteAt	getName	()	getCommandName
+M	net.minecraft.command.CommandExecuteAt	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.CommandFill	getName	()	getCommandName
+M	net.minecraft.command.CommandFill	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.CommandGameMode	getName	()	getCommandName
+M	net.minecraft.command.CommandGameMode	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.CommandGameRule	getName	()	getCommandName
+M	net.minecraft.command.CommandGameRule	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.CommandGive	getName	()	getCommandName
+M	net.minecraft.command.CommandGive	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.CommandHandler	getTabCompletions	(Lnet/minecraft/command/ICommandSender;Ljava/lang/String;Lnet/minecraft/util/math/BlockPos;)	getTabCompletionOptions
+M	net.minecraft.command.CommandHelp	getAliases	()	getCommandAliases
+M	net.minecraft.command.CommandHelp	getName	()	getCommandName
+M	net.minecraft.command.CommandHelp	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.CommandKill	getName	()	getCommandName
+M	net.minecraft.command.CommandKill	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.CommandParticle	getName	()	getCommandName
+M	net.minecraft.command.CommandParticle	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.CommandPlaySound	getName	()	getCommandName
+M	net.minecraft.command.CommandPlaySound	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.CommandReplaceItem	getName	()	getCommandName
+M	net.minecraft.command.CommandReplaceItem	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.CommandResultStats$1	canUseCommand	(ILjava/lang/String;)	canCommandSenderUseCommand
+M	net.minecraft.command.CommandResultStats$1	sendMessage	(Lnet/minecraft/util/text/ITextComponent;)	addChatMessage
+M	net.minecraft.command.CommandServerKick	getName	()	getCommandName
+M	net.minecraft.command.CommandServerKick	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.CommandSetPlayerTimeout	getName	()	getCommandName
+M	net.minecraft.command.CommandSetPlayerTimeout	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.CommandSetSpawnpoint	getName	()	getCommandName
+M	net.minecraft.command.CommandSetSpawnpoint	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.CommandShowSeed	getName	()	getCommandName
+M	net.minecraft.command.CommandShowSeed	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.CommandSpreadPlayers	getName	()	getCommandName
+M	net.minecraft.command.CommandSpreadPlayers	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.CommandStats	getName	()	getCommandName
+M	net.minecraft.command.CommandStats	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.CommandTime	getName	()	getCommandName
+M	net.minecraft.command.CommandTime	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.CommandTitle	getName	()	getCommandName
+M	net.minecraft.command.CommandTitle	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.CommandToggleDownfall	getName	()	getCommandName
+M	net.minecraft.command.CommandToggleDownfall	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.CommandTrigger	getName	()	getCommandName
+M	net.minecraft.command.CommandTrigger	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.CommandWeather	getName	()	getCommandName
+M	net.minecraft.command.CommandWeather	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.CommandWorldBorder	getName	()	getCommandName
+M	net.minecraft.command.CommandWorldBorder	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.CommandXP	getName	()	getCommandName
+M	net.minecraft.command.CommandXP	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.EntitySelector	isSelector	(Ljava/lang/String;)	hasArguments
+M	net.minecraft.command.EntitySelector	matchEntitiesToTextComponent	(Lnet/minecraft/command/ICommandSender;Ljava/lang/String;)	matchEntitiesToChatComponent
+M	net.minecraft.command.ICommand	getAliases	()	getCommandAliases
+M	net.minecraft.command.ICommand	getName	()	getCommandName
+M	net.minecraft.command.ICommand	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.ICommandListener	notifyListener	(Lnet/minecraft/command/ICommandSender;Lnet/minecraft/command/ICommand;ILjava/lang/String;[Ljava/lang/Object;)	notifyOperators
+M	net.minecraft.command.ICommandManager	getTabCompletions	(Lnet/minecraft/command/ICommandSender;Ljava/lang/String;Lnet/minecraft/util/math/BlockPos;)	getTabCompletionOptions
+M	net.minecraft.command.ICommandSender	canUseCommand	(ILjava/lang/String;)	canCommandSenderUseCommand
+M	net.minecraft.command.ICommandSender	sendMessage	(Lnet/minecraft/util/text/ITextComponent;)	addChatMessage
+M	net.minecraft.command.ServerCommandManager	notifyListener	(Lnet/minecraft/command/ICommandSender;Lnet/minecraft/command/ICommand;ILjava/lang/String;[Ljava/lang/Object;)	notifyOperators
+M	net.minecraft.command.server.CommandBanIp	getName	()	getCommandName
+M	net.minecraft.command.server.CommandBanIp	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.server.CommandBanPlayer	getName	()	getCommandName
+M	net.minecraft.command.server.CommandBanPlayer	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.server.CommandBroadcast	getName	()	getCommandName
+M	net.minecraft.command.server.CommandBroadcast	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.server.CommandDeOp	getName	()	getCommandName
+M	net.minecraft.command.server.CommandDeOp	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.server.CommandEmote	getName	()	getCommandName
+M	net.minecraft.command.server.CommandEmote	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.server.CommandListBans	getName	()	getCommandName
+M	net.minecraft.command.server.CommandListBans	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.server.CommandListPlayers	getName	()	getCommandName
+M	net.minecraft.command.server.CommandListPlayers	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.server.CommandMessage	getAliases	()	getCommandAliases
+M	net.minecraft.command.server.CommandMessage	getName	()	getCommandName
+M	net.minecraft.command.server.CommandMessage	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.server.CommandMessageRaw	getName	()	getCommandName
+M	net.minecraft.command.server.CommandMessageRaw	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.server.CommandOp	getName	()	getCommandName
+M	net.minecraft.command.server.CommandOp	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.server.CommandPardonIp	getName	()	getCommandName
+M	net.minecraft.command.server.CommandPardonIp	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.server.CommandPardonPlayer	getName	()	getCommandName
+M	net.minecraft.command.server.CommandPardonPlayer	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.server.CommandPublishLocalServer	getName	()	getCommandName
+M	net.minecraft.command.server.CommandPublishLocalServer	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.server.CommandSaveAll	getName	()	getCommandName
+M	net.minecraft.command.server.CommandSaveAll	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.server.CommandSaveOff	getName	()	getCommandName
+M	net.minecraft.command.server.CommandSaveOff	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.server.CommandSaveOn	getName	()	getCommandName
+M	net.minecraft.command.server.CommandSaveOn	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.server.CommandScoreboard	getName	()	getCommandName
+M	net.minecraft.command.server.CommandScoreboard	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.server.CommandSetBlock	getName	()	getCommandName
+M	net.minecraft.command.server.CommandSetBlock	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.server.CommandSetDefaultSpawnpoint	getName	()	getCommandName
+M	net.minecraft.command.server.CommandSetDefaultSpawnpoint	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.server.CommandStop	getName	()	getCommandName
+M	net.minecraft.command.server.CommandStop	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.server.CommandSummon	getName	()	getCommandName
+M	net.minecraft.command.server.CommandSummon	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.server.CommandTeleport	getName	()	getCommandName
+M	net.minecraft.command.server.CommandTeleport	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.server.CommandTestFor	getName	()	getCommandName
+M	net.minecraft.command.server.CommandTestFor	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.server.CommandTestForBlock	getName	()	getCommandName
+M	net.minecraft.command.server.CommandTestForBlock	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.command.server.CommandWhitelist	getName	()	getCommandName
+M	net.minecraft.command.server.CommandWhitelist	getUsage	(Lnet/minecraft/command/ICommandSender;)	getCommandUsage
+M	net.minecraft.entity.Entity	canBeAttackedWithItem	()	canAttackWithItem
+M	net.minecraft.entity.Entity	canExplosionDestroyBlock	(Lnet/minecraft/world/Explosion;Lnet/minecraft/world/World;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/block/state/IBlockState;F)	verifyExplosion
+M	net.minecraft.entity.Entity	canUseCommand	(ILjava/lang/String;)	canCommandSenderUseCommand
+M	net.minecraft.entity.Entity	doWaterSplashEffect	()	resetHeight
+M	net.minecraft.entity.Entity	markVelocityChanged	()	setBeenAttacked
+M	net.minecraft.entity.Entity	outOfWorld	()	kill
+M	net.minecraft.entity.Entity	sendMessage	(Lnet/minecraft/util/text/ITextComponent;)	addChatMessage
+M	net.minecraft.entity.Entity	setPositionAndRotationDirect	(DDDFFIZ)	setPositionAndRotation2
+M	net.minecraft.entity.Entity	turn	(FF)	setAngles
+M	net.minecraft.entity.EntityLiving	createNavigator	(Lnet/minecraft/world/World;)	getNewNavigator
+M	net.minecraft.entity.EntityLiving	getLeashHolder	()	getLeashedToEntity
+M	net.minecraft.entity.EntityLiving	setLeashHolder	(Lnet/minecraft/entity/Entity;Z)	setLeashedToEntity
+M	net.minecraft.entity.EntityLivingBase	getIdleTime	()	getAge
+M	net.minecraft.entity.EntityLivingBase	getLastAttackedEntity	()	getLastAttacker
+M	net.minecraft.entity.EntityLivingBase	getLastAttackedEntityTime	()	getLastAttackerTime
+M	net.minecraft.entity.EntityLivingBase	getRevengeTarget	()	getAITarget
+M	net.minecraft.entity.EntityLivingBase	handleJumpWater	()	updateAITick
+M	net.minecraft.entity.EntityLivingBase	markVelocityChanged	()	setBeenAttacked
+M	net.minecraft.entity.EntityLivingBase	outOfWorld	()	kill
+M	net.minecraft.entity.EntityLivingBase	setLastAttackedEntity	(Lnet/minecraft/entity/Entity;)	setLastAttacker
+M	net.minecraft.entity.EntityLivingBase	setPositionAndRotationDirect	(DDDFFIZ)	setPositionAndRotation2
+M	net.minecraft.entity.EntityTracker	sendToTracking	(Lnet/minecraft/entity/Entity;Lnet/minecraft/network/Packet;)	sendToAllTrackingEntity
+M	net.minecraft.entity.EntityTracker	tick	()	updateTrackedEntities
+M	net.minecraft.entity.EntityTracker	track	(Lnet/minecraft/entity/Entity;)	trackEntity
+M	net.minecraft.entity.EntityTracker	track	(Lnet/minecraft/entity/Entity;II)	trackEntity
+M	net.minecraft.entity.EntityTracker	track	(Lnet/minecraft/entity/Entity;IIZ)	addEntityToTracker
+M	net.minecraft.entity.EntityTracker	untrack	(Lnet/minecraft/entity/Entity;)	untrackEntity
+M	net.minecraft.entity.IProjectile	shoot	(DDDFF)	setThrowableHeading
+M	net.minecraft.entity.ai.EntityAIAttackMelee	shouldContinueExecuting	()	continueExecuting
+M	net.minecraft.entity.ai.EntityAIAttackRanged	shouldContinueExecuting	()	continueExecuting
+M	net.minecraft.entity.ai.EntityAIAvoidEntity	shouldContinueExecuting	()	continueExecuting
+M	net.minecraft.entity.ai.EntityAIBase	shouldContinueExecuting	()	continueExecuting
+M	net.minecraft.entity.ai.EntityAIBeg	shouldContinueExecuting	()	continueExecuting
+M	net.minecraft.entity.ai.EntityAIBreakDoor	shouldContinueExecuting	()	continueExecuting
+M	net.minecraft.entity.ai.EntityAIDoorInteract	shouldContinueExecuting	()	continueExecuting
+M	net.minecraft.entity.ai.EntityAIEatGrass	shouldContinueExecuting	()	continueExecuting
+M	net.minecraft.entity.ai.EntityAIFindEntityNearest	shouldContinueExecuting	()	continueExecuting
+M	net.minecraft.entity.ai.EntityAIFindEntityNearestPlayer	shouldContinueExecuting	()	continueExecuting
+M	net.minecraft.entity.ai.EntityAIFleeSun	shouldContinueExecuting	()	continueExecuting
+M	net.minecraft.entity.ai.EntityAIFollowGolem	shouldContinueExecuting	()	continueExecuting
+M	net.minecraft.entity.ai.EntityAIFollowOwner	shouldContinueExecuting	()	continueExecuting
+M	net.minecraft.entity.ai.EntityAIFollowParent	shouldContinueExecuting	()	continueExecuting
+M	net.minecraft.entity.ai.EntityAIHarvestFarmland	shouldContinueExecuting	()	continueExecuting
+M	net.minecraft.entity.ai.EntityAILeapAtTarget	shouldContinueExecuting	()	continueExecuting
+M	net.minecraft.entity.ai.EntityAILookAtVillager	shouldContinueExecuting	()	continueExecuting
+M	net.minecraft.entity.ai.EntityAILookIdle	shouldContinueExecuting	()	continueExecuting
+M	net.minecraft.entity.ai.EntityAIMate	shouldContinueExecuting	()	continueExecuting
+M	net.minecraft.entity.ai.EntityAIMoveIndoors	shouldContinueExecuting	()	continueExecuting
+M	net.minecraft.entity.ai.EntityAIMoveThroughVillage	shouldContinueExecuting	()	continueExecuting
+M	net.minecraft.entity.ai.EntityAIMoveToBlock	shouldContinueExecuting	()	continueExecuting
+M	net.minecraft.entity.ai.EntityAIMoveTowardsRestriction	shouldContinueExecuting	()	continueExecuting
+M	net.minecraft.entity.ai.EntityAIMoveTowardsTarget	shouldContinueExecuting	()	continueExecuting
+M	net.minecraft.entity.ai.EntityAIOcelotAttack	shouldContinueExecuting	()	continueExecuting
+M	net.minecraft.entity.ai.EntityAIOpenDoor	shouldContinueExecuting	()	continueExecuting
+M	net.minecraft.entity.ai.EntityAIPanic	shouldContinueExecuting	()	continueExecuting
+M	net.minecraft.entity.ai.EntityAIPlay	shouldContinueExecuting	()	continueExecuting
+M	net.minecraft.entity.ai.EntityAIRestrictOpenDoor	shouldContinueExecuting	()	continueExecuting
+M	net.minecraft.entity.ai.EntityAIRunAroundLikeCrazy	shouldContinueExecuting	()	continueExecuting
+M	net.minecraft.entity.ai.EntityAITarget	shouldContinueExecuting	()	continueExecuting
+M	net.minecraft.entity.ai.EntityAITempt	shouldContinueExecuting	()	continueExecuting
+M	net.minecraft.entity.ai.EntityAIVillagerMate	shouldContinueExecuting	()	continueExecuting
+M	net.minecraft.entity.ai.EntityAIWander	shouldContinueExecuting	()	continueExecuting
+M	net.minecraft.entity.ai.EntityAIWatchClosest	shouldContinueExecuting	()	continueExecuting
+M	net.minecraft.entity.ai.attributes.AttributeMap	getDirtyInstances	()	getAttributeInstanceSet
+M	net.minecraft.entity.ai.attributes.BaseAttribute	getName	()	getAttributeUnlocalizedName
+M	net.minecraft.entity.ai.attributes.IAttribute	getName	()	getAttributeUnlocalizedName
+M	net.minecraft.entity.item.EntityBoat	setPositionAndRotationDirect	(DDDFFIZ)	setPositionAndRotation2
+M	net.minecraft.entity.item.EntityEnderEye	canBeAttackedWithItem	()	canAttackWithItem
+M	net.minecraft.entity.item.EntityFireworkRocket	canBeAttackedWithItem	()	canAttackWithItem
+M	net.minecraft.entity.item.EntityItem	canBeAttackedWithItem	()	canAttackWithItem
+M	net.minecraft.entity.item.EntityItem	getItem	()	getEntityItem
+M	net.minecraft.entity.item.EntityItem	setItem	(Lnet/minecraft/item/ItemStack;)	setEntityItemStack
+M	net.minecraft.entity.item.EntityMinecart	setPositionAndRotationDirect	(DDDFFIZ)	setPositionAndRotation2
+M	net.minecraft.entity.item.EntityMinecartContainer	isUsableByPlayer	(Lnet/minecraft/entity/player/EntityPlayer;)	isUseableByPlayer
+M	net.minecraft.entity.item.EntityMinecartTNT	canExplosionDestroyBlock	(Lnet/minecraft/world/Explosion;Lnet/minecraft/world/World;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/block/state/IBlockState;F)	verifyExplosion
+M	net.minecraft.entity.item.EntityPainting	setPositionAndRotationDirect	(DDDFFIZ)	setPositionAndRotation2
+M	net.minecraft.entity.item.EntityXPOrb	canBeAttackedWithItem	()	canAttackWithItem
+M	net.minecraft.entity.monster.EntityCreeper	ableToCauseSkullDrop	()	isAIEnabled
+M	net.minecraft.entity.monster.EntityEnderman$AIFindPlayer	shouldContinueExecuting	()	continueExecuting
+M	net.minecraft.entity.monster.EntityGhast$AIRandomFly	shouldContinueExecuting	()	continueExecuting
+M	net.minecraft.entity.monster.EntityGuardian	createNavigator	(Lnet/minecraft/world/World;)	getNewNavigator
+M	net.minecraft.entity.monster.EntityGuardian$AIGuardianAttack	shouldContinueExecuting	()	continueExecuting
+M	net.minecraft.entity.monster.EntitySilverfish$AIHideInStone	shouldContinueExecuting	()	continueExecuting
+M	net.minecraft.entity.monster.EntitySlime$AISlimeAttack	shouldContinueExecuting	()	continueExecuting
+M	net.minecraft.entity.monster.EntitySpider	createNavigator	(Lnet/minecraft/world/World;)	getNewNavigator
+M	net.minecraft.entity.monster.EntitySpider$AISpiderAttack	shouldContinueExecuting	()	continueExecuting
+M	net.minecraft.entity.monster.EntityWitch	setDrinkingPotion	(Z)	setAggressive
+M	net.minecraft.entity.passive.EntityRabbit$AIRaidFarm	shouldContinueExecuting	()	continueExecuting
+M	net.minecraft.entity.player.EntityPlayer	doWaterSplashEffect	()	resetHeight
+M	net.minecraft.entity.player.EntityPlayerMP	canUseCommand	(ILjava/lang/String;)	canCommandSenderUseCommand
+M	net.minecraft.entity.player.EntityPlayerMP	getServerWorld	()	getServerForPlayer
+M	net.minecraft.entity.player.EntityPlayerMP	sendMessage	(Lnet/minecraft/util/text/ITextComponent;)	addChatMessage
+M	net.minecraft.entity.player.EntityPlayerMP	sendWindowProperty	(Lnet/minecraft/inventory/Container;II)	sendProgressBarUpdate
+M	net.minecraft.entity.player.InventoryPlayer	isUsableByPlayer	(Lnet/minecraft/entity/player/EntityPlayer;)	isUseableByPlayer
+M	net.minecraft.entity.projectile.EntityArrow	canBeAttackedWithItem	()	canAttackWithItem
+M	net.minecraft.entity.projectile.EntityArrow	setPositionAndRotationDirect	(DDDFFIZ)	setPositionAndRotation2
+M	net.minecraft.entity.projectile.EntityArrow	shoot	(DDDFF)	setThrowableHeading
+M	net.minecraft.entity.projectile.EntityFishHook	setPositionAndRotationDirect	(DDDFFIZ)	setPositionAndRotation2
+M	net.minecraft.entity.projectile.EntityThrowable	shoot	(DDDFF)	setThrowableHeading
+M	net.minecraft.inventory.Container	addListener	(Lnet/minecraft/inventory/IContainerListener;)	onCraftGuiOpened
+M	net.minecraft.inventory.Container	removeListener	(Lnet/minecraft/inventory/IContainerListener;)	removeCraftingFromCrafters
+M	net.minecraft.inventory.ContainerBeacon	addListener	(Lnet/minecraft/inventory/IContainerListener;)	onCraftGuiOpened
+M	net.minecraft.inventory.ContainerBrewingStand	addListener	(Lnet/minecraft/inventory/IContainerListener;)	onCraftGuiOpened
+M	net.minecraft.inventory.ContainerEnchantment	addListener	(Lnet/minecraft/inventory/IContainerListener;)	onCraftGuiOpened
+M	net.minecraft.inventory.ContainerFurnace	addListener	(Lnet/minecraft/inventory/IContainerListener;)	onCraftGuiOpened
+M	net.minecraft.inventory.ContainerHorseInventory$2	isEnabled	()	canBeHovered
+M	net.minecraft.inventory.ContainerRepair	addListener	(Lnet/minecraft/inventory/IContainerListener;)	onCraftGuiOpened
+M	net.minecraft.inventory.IContainerListener	sendWindowProperty	(Lnet/minecraft/inventory/Container;II)	sendProgressBarUpdate
+M	net.minecraft.inventory.IInventory	isUsableByPlayer	(Lnet/minecraft/entity/player/EntityPlayer;)	isUseableByPlayer
+M	net.minecraft.inventory.InventoryBasic	isUsableByPlayer	(Lnet/minecraft/entity/player/EntityPlayer;)	isUseableByPlayer
+M	net.minecraft.inventory.InventoryCraftResult	isUsableByPlayer	(Lnet/minecraft/entity/player/EntityPlayer;)	isUseableByPlayer
+M	net.minecraft.inventory.InventoryCrafting	isUsableByPlayer	(Lnet/minecraft/entity/player/EntityPlayer;)	isUseableByPlayer
+M	net.minecraft.inventory.InventoryEnderChest	isUsableByPlayer	(Lnet/minecraft/entity/player/EntityPlayer;)	isUseableByPlayer
+M	net.minecraft.inventory.InventoryLargeChest	isUsableByPlayer	(Lnet/minecraft/entity/player/EntityPlayer;)	isUseableByPlayer
+M	net.minecraft.inventory.InventoryMerchant	isUsableByPlayer	(Lnet/minecraft/entity/player/EntityPlayer;)	isUseableByPlayer
+M	net.minecraft.inventory.Slot	isEnabled	()	canBeHovered
+M	net.minecraft.item.Item	isEnchantable	(Lnet/minecraft/item/ItemStack;)	isItemTool
+M	net.minecraft.item.Item	rayTrace	(Lnet/minecraft/world/World;Lnet/minecraft/entity/player/EntityPlayer;Z)	getMovingObjectPositionFromPlayer
+M	net.minecraft.item.Item$ToolMaterial	getAttackDamage	()	getDamageVsEntity
+M	net.minecraft.item.Item$ToolMaterial	getEfficiency	()	getEfficiencyOnProperMaterial
+M	net.minecraft.item.ItemBook	isEnchantable	(Lnet/minecraft/item/ItemStack;)	isItemTool
+M	net.minecraft.item.ItemEnchantedBook	isEnchantable	(Lnet/minecraft/item/ItemStack;)	isItemTool
+M	net.minecraft.item.ItemStack	getTextComponent	()	getChatComponent
+M	net.minecraft.item.ItemSword	getAttackDamage	()	getDamageVsEntity
+M	net.minecraft.network.NetHandlerPlayServer	processCustomPayload	(Lnet/minecraft/network/play/client/CPacketCustomPayload;)	processVanilla250Packet
+M	net.minecraft.network.NettyCompressionDecoder	setCompressionThreshold	(I)	setCompressionTreshold
+M	net.minecraft.network.NettyCompressionEncoder	setCompressionThreshold	(I)	setCompressionTreshold
+M	net.minecraft.network.NetworkManager	isEncrypted	()	getIsencrypted
+M	net.minecraft.network.NetworkManager	setCompressionThreshold	(I)	setCompressionTreshold
+M	net.minecraft.network.PacketBuffer	readCompoundTag	()	readNBTTagCompoundFromBuffer
+M	net.minecraft.network.PacketBuffer	readItemStack	()	readItemStackFromBuffer
+M	net.minecraft.network.PacketBuffer	readString	(I)	readStringFromBuffer
+M	net.minecraft.network.PacketBuffer	readTextComponent	()	readChatComponent
+M	net.minecraft.network.PacketBuffer	readUniqueId	()	readUuid
+M	net.minecraft.network.PacketBuffer	readVarInt	()	readVarIntFromBuffer
+M	net.minecraft.network.ServerStatusResponse	getPlayers	()	getPlayerCountData
+M	net.minecraft.network.ServerStatusResponse	getVersion	()	getProtocolVersionInfo
+M	net.minecraft.network.ServerStatusResponse	setPlayers	(Lnet/minecraft/network/ServerStatusResponse$Players;)	setPlayerCountData
+M	net.minecraft.network.ServerStatusResponse	setVersion	(Lnet/minecraft/network/ServerStatusResponse$Version;)	setProtocolVersionInfo
+M	net.minecraft.network.login.server.SPacketEnableCompression	getCompressionThreshold	()	getCompressionTreshold
+M	net.minecraft.network.play.INetHandlerPlayClient	handleDisplayObjective	(Lnet/minecraft/network/play/server/SPacketDisplayObjective;)	handleDisplayScoreboard
+M	net.minecraft.network.play.INetHandlerPlayServer	processCustomPayload	(Lnet/minecraft/network/play/client/CPacketCustomPayload;)	processVanilla250Packet
+M	net.minecraft.network.play.server.SPacketChat	isSystem	()	isChat
+M	net.minecraft.network.play.server.SPacketJoinGame	getPlayerId	()	getEntityId
+M	net.minecraft.network.play.server.SPacketSpawnPlayer	getUniqueId	()	getPlayer
+M	net.minecraft.network.play.server.SPacketWindowProperty	getProperty	()	getVarIndex
+M	net.minecraft.network.play.server.SPacketWindowProperty	getValue	()	getVarValue
+M	net.minecraft.network.rcon.IServer	getOnlinePlayerNames	()	getAllUsernames
+M	net.minecraft.network.rcon.RConConsoleSource	canUseCommand	(ILjava/lang/String;)	canCommandSenderUseCommand
+M	net.minecraft.network.rcon.RConConsoleSource	sendMessage	(Lnet/minecraft/util/text/ITextComponent;)	addChatMessage
+M	net.minecraft.pathfinding.PathNavigate	clearPath	()	clearPathEntity
+M	net.minecraft.scoreboard.Score	increaseScore	(I)	increseScore
+M	net.minecraft.scoreboard.ScorePlayerTeam	getColor	()	getChatFormat
+M	net.minecraft.scoreboard.ScorePlayerTeam	getDisplayName	()	getTeamName
+M	net.minecraft.scoreboard.ScorePlayerTeam	getName	()	getRegisteredName
+M	net.minecraft.scoreboard.ScorePlayerTeam	getPrefix	()	getColorPrefix
+M	net.minecraft.scoreboard.ScorePlayerTeam	getSuffix	()	getColorSuffix
+M	net.minecraft.scoreboard.ScorePlayerTeam	setColor	(Lnet/minecraft/util/text/TextFormatting;)	setChatFormat
+M	net.minecraft.scoreboard.ScorePlayerTeam	setDisplayName	(Ljava/lang/String;)	setTeamName
+M	net.minecraft.scoreboard.ScorePlayerTeam	setPrefix	(Ljava/lang/String;)	setNamePrefix
+M	net.minecraft.scoreboard.ScorePlayerTeam	setSuffix	(Ljava/lang/String;)	setNameSuffix
+M	net.minecraft.scoreboard.Scoreboard	broadcastTeamInfoUpdate	(Lnet/minecraft/scoreboard/ScorePlayerTeam;)	sendTeamUpdate
+M	net.minecraft.scoreboard.Scoreboard	getOrCreateScore	(Ljava/lang/String;Lnet/minecraft/scoreboard/ScoreObjective;)	getValueFromObjective
+M	net.minecraft.scoreboard.ServerScoreboard	broadcastTeamInfoUpdate	(Lnet/minecraft/scoreboard/ScorePlayerTeam;)	sendTeamUpdate
+M	net.minecraft.scoreboard.Team	getName	()	getRegisteredName
+M	net.minecraft.server.MinecraftServer	canUseCommand	(ILjava/lang/String;)	canCommandSenderUseCommand
+M	net.minecraft.server.MinecraftServer	createCommandManager	()	createNewCommandManager
+M	net.minecraft.server.MinecraftServer	getNetworkCompressionThreshold	()	getNetworkCompressionTreshold
+M	net.minecraft.server.MinecraftServer	getOnlinePlayerNames	()	getAllUsernames
+M	net.minecraft.server.MinecraftServer	getOnlinePlayerProfiles	()	getGameProfiles
+M	net.minecraft.server.MinecraftServer	getWorld	(I)	worldServerForDimension
+M	net.minecraft.server.MinecraftServer	init	()	startServer
+M	net.minecraft.server.MinecraftServer	sendMessage	(Lnet/minecraft/util/text/ITextComponent;)	addChatMessage
+M	net.minecraft.server.dedicated.DedicatedServer	getNetworkCompressionThreshold	()	getNetworkCompressionTreshold
+M	net.minecraft.server.dedicated.DedicatedServer	init	()	startServer
+M	net.minecraft.server.integrated.IntegratedServer	createCommandManager	()	createNewCommandManager
+M	net.minecraft.server.integrated.IntegratedServer	init	()	startServer
+M	net.minecraft.server.management.PlayerChunkMap	contains	(II)	hasPlayerInstance
+M	net.minecraft.server.management.PlayerChunkMap	tick	()	updatePlayerInstances
+M	net.minecraft.server.management.PlayerChunkMap	updateMovingPlayer	(Lnet/minecraft/entity/player/EntityPlayerMP;)	updateMountedMovingPlayer
+M	net.minecraft.server.management.PlayerList	getOnlinePlayerNames	()	getAllUsernames
+M	net.minecraft.server.management.PlayerList	getOnlinePlayerProfiles	()	getAllProfiles
+M	net.minecraft.server.management.PlayerList	getPlayers	()	getPlayerList
+M	net.minecraft.server.management.PlayerList	sendMessage	(Lnet/minecraft/util/text/ITextComponent;)	sendChatMsg
+M	net.minecraft.server.management.PlayerList	sendMessage	(Lnet/minecraft/util/text/ITextComponent;Z)	sendChatMsgImpl
+M	net.minecraft.server.management.PlayerList	sendMessageToTeamOrAllPlayers	(Lnet/minecraft/entity/player/EntityPlayer;Lnet/minecraft/util/text/ITextComponent;)	sendMessageToTeamOrEvryPlayer
+M	net.minecraft.server.management.PlayerList	serverUpdateMovingPlayer	(Lnet/minecraft/entity/player/EntityPlayerMP;)	serverUpdateMountedMovingPlayer
+M	net.minecraft.server.management.UserListBans	getBannedProfile	(Ljava/lang/String;)	isUsernameBanned
+M	net.minecraft.server.management.UserListWhitelist	getByName	(Ljava/lang/String;)	getBannedProfile
+M	net.minecraft.tileentity.CommandBlockBaseLogic	canUseCommand	(ILjava/lang/String;)	canCommandSenderUseCommand
+M	net.minecraft.tileentity.CommandBlockBaseLogic	sendMessage	(Lnet/minecraft/util/text/ITextComponent;)	addChatMessage
+M	net.minecraft.tileentity.TileEntity	hasWorld	()	hasWorldObj
+M	net.minecraft.tileentity.TileEntity	setWorld	(Lnet/minecraft/world/World;)	setWorldObj
+M	net.minecraft.tileentity.TileEntityBeacon	isUsableByPlayer	(Lnet/minecraft/entity/player/EntityPlayer;)	isUseableByPlayer
+M	net.minecraft.tileentity.TileEntityBrewingStand	isUsableByPlayer	(Lnet/minecraft/entity/player/EntityPlayer;)	isUseableByPlayer
+M	net.minecraft.tileentity.TileEntityFurnace	isUsableByPlayer	(Lnet/minecraft/entity/player/EntityPlayer;)	isUseableByPlayer
+M	net.minecraft.tileentity.TileEntityHopper	getSourceInventory	(Lnet/minecraft/tileentity/IHopper;)	getHopperInventory
+M	net.minecraft.tileentity.TileEntityHopper	pullItems	(Lnet/minecraft/tileentity/IHopper;)	captureDroppedItems
+M	net.minecraft.tileentity.TileEntitySign$1	canUseCommand	(ILjava/lang/String;)	canCommandSenderUseCommand
+M	net.minecraft.tileentity.TileEntitySign$2	canUseCommand	(ILjava/lang/String;)	canCommandSenderUseCommand
+M	net.minecraft.tileentity.TileEntitySign$2	sendMessage	(Lnet/minecraft/util/text/ITextComponent;)	addChatMessage
+M	net.minecraft.util.DamageSource	causeExplosionDamage	(Lnet/minecraft/world/Explosion;)	setExplosionSource
+M	net.minecraft.util.DamageSource	getImmediateSource	()	getSourceOfDamage
+M	net.minecraft.util.DamageSource	getTrueSource	()	getEntity
+M	net.minecraft.util.EntityDamageSource	getTrueSource	()	getEntity
+M	net.minecraft.util.EntityDamageSourceIndirect	getImmediateSource	()	getSourceOfDamage
+M	net.minecraft.util.EntityDamageSourceIndirect	getTrueSource	()	getEntity
+M	net.minecraft.util.math.AxisAlignedBB	contains	(Lnet/minecraft/util/math/Vec3d;)	isVecInside
+M	net.minecraft.util.math.AxisAlignedBB	intersects	(Lnet/minecraft/util/math/AxisAlignedBB;)	intersectsWith
+M	net.minecraft.util.math.BlockPos$MutableBlockPos	setPos	(III)	set
+M	net.minecraft.util.math.ChunkPos	asLong	(II)	chunkXZ2Int
+M	net.minecraft.util.math.MathHelper	absMax	(DD)	abs_max
+M	net.minecraft.util.math.MathHelper	ceil	(D)	ceiling_double_int
+M	net.minecraft.util.math.MathHelper	ceil	(F)	ceiling_float_int
+M	net.minecraft.util.math.MathHelper	clamp	(DDD)	clamp_double
+M	net.minecraft.util.math.MathHelper	clamp	(FFF)	clamp_float
+M	net.minecraft.util.math.MathHelper	clamp	(III)	clamp_int
+M	net.minecraft.util.math.MathHelper	clampedLerp	(DDD)	denormalizeClamp
+M	net.minecraft.util.math.MathHelper	fastFloor	(D)	truncateDoubleToInt
+M	net.minecraft.util.math.MathHelper	floor	(D)	floor_double
+M	net.minecraft.util.math.MathHelper	floor	(F)	floor_float
+M	net.minecraft.util.math.MathHelper	getDouble	(Ljava/lang/String;D)	parseDoubleWithDefault
+M	net.minecraft.util.math.MathHelper	getDouble	(Ljava/lang/String;DD)	parseDoubleWithDefaultAndMax
+M	net.minecraft.util.math.MathHelper	getInt	(Ljava/lang/String;I)	parseIntWithDefault
+M	net.minecraft.util.math.MathHelper	getInt	(Ljava/lang/String;II)	parseIntWithDefaultAndMax
+M	net.minecraft.util.math.MathHelper	getInt	(Ljava/util/Random;II)	getRandomIntegerInRange
+M	net.minecraft.util.math.MathHelper	getRandomUUID	(Ljava/util/Random;)	getRandomUuid
+M	net.minecraft.util.math.MathHelper	intFloorDiv	(II)	bucketInt
+M	net.minecraft.util.math.MathHelper	lfloor	(D)	floor_double_long
+M	net.minecraft.util.math.MathHelper	log2	(I)	calculateLogBaseTwo
+M	net.minecraft.util.math.MathHelper	nextDouble	(Ljava/util/Random;DD)	getRandomDoubleInRange
+M	net.minecraft.util.math.MathHelper	nextFloat	(Ljava/util/Random;FF)	randomFloatClamp
+M	net.minecraft.util.math.MathHelper	smallestEncompassingPowerOfTwo	(I)	roundUpToPowerOfTwo
+M	net.minecraft.util.math.MathHelper	sqrt	(D)	sqrt_double
+M	net.minecraft.util.math.MathHelper	sqrt	(F)	sqrt_float
+M	net.minecraft.util.math.MathHelper	wrapDegrees	(D)	wrapAngleTo180_double
+M	net.minecraft.util.math.MathHelper	wrapDegrees	(F)	wrapAngleTo180_float
+M	net.minecraft.util.text.ITextComponent	getStyle	()	getChatStyle
+M	net.minecraft.util.text.ITextComponent	getUnformattedComponentText	()	getUnformattedTextForChat
+M	net.minecraft.util.text.ITextComponent	setStyle	(Lnet/minecraft/util/text/Style;)	setChatStyle
+M	net.minecraft.util.text.Style	getClickEvent	()	getChatClickEvent
+M	net.minecraft.util.text.Style	getHoverEvent	()	getChatHoverEvent
+M	net.minecraft.util.text.Style	setClickEvent	(Lnet/minecraft/util/text/event/ClickEvent;)	setChatClickEvent
+M	net.minecraft.util.text.Style	setHoverEvent	(Lnet/minecraft/util/text/event/HoverEvent;)	setChatHoverEvent
+M	net.minecraft.util.text.TextComponentBase	getStyle	()	getChatStyle
+M	net.minecraft.util.text.TextComponentBase	setStyle	(Lnet/minecraft/util/text/Style;)	setChatStyle
+M	net.minecraft.util.text.TextComponentScore	getUnformattedComponentText	()	getUnformattedTextForChat
+M	net.minecraft.util.text.TextComponentSelector	getUnformattedComponentText	()	getUnformattedTextForChat
+M	net.minecraft.util.text.TextComponentString	getText	()	getChatComponentText_TextValue
+M	net.minecraft.util.text.TextComponentString	getUnformattedComponentText	()	getUnformattedTextForChat
+M	net.minecraft.util.text.TextComponentTranslation	getUnformattedComponentText	()	getUnformattedTextForChat
+M	net.minecraft.util.text.TextComponentTranslation	setStyle	(Lnet/minecraft/util/text/Style;)	setChatStyle
+M	net.minecraft.village.Village	getPlayerReputation	(Ljava/lang/String;)	getReputationForPlayer
+M	net.minecraft.village.Village	modifyPlayerReputation	(Ljava/lang/String;I)	setReputationForPlayer
+M	net.minecraft.village.VillageDoorInfo	getLastActivityTimestamp	()	getInsidePosY
+M	net.minecraft.world.ChunkCache	getBiome	(Lnet/minecraft/util/math/BlockPos;)	getBiomeGenForCoords
+M	net.minecraft.world.ChunkCache	isEmpty	()	extendedLevelsInChunkCache
+M	net.minecraft.world.GameType	hasLimitedInteractions	()	isAdventure
+M	net.minecraft.world.IBlockAccess	getBiome	(Lnet/minecraft/util/math/BlockPos;)	getBiomeGenForCoords
+M	net.minecraft.world.ServerWorldEventHandler	playEvent	(Lnet/minecraft/entity/player/EntityPlayer;ILnet/minecraft/util/math/BlockPos;I)	playAuxSFX
+M	net.minecraft.world.World	containsAnyLiquid	(Lnet/minecraft/util/math/AxisAlignedBB;)	isAnyLiquid
+M	net.minecraft.world.World	getBiome	(Lnet/minecraft/util/math/BlockPos;)	getBiomeGenForCoords
+M	net.minecraft.world.World	getBiomeProvider	()	getWorldChunkManager
+M	net.minecraft.world.World	loadData	(Ljava/lang/Class;Ljava/lang/String;)	loadItemData
+M	net.minecraft.world.World	playEvent	(ILnet/minecraft/util/math/BlockPos;I)	playAuxSFX
+M	net.minecraft.world.World	playEvent	(Lnet/minecraft/entity/player/EntityPlayer;ILnet/minecraft/util/math/BlockPos;I)	playAuxSFXAtEntity
+M	net.minecraft.world.World	removeEntityDangerously	(Lnet/minecraft/entity/Entity;)	removePlayerEntityDangerously
+M	net.minecraft.world.World	setData	(Ljava/lang/String;Lnet/minecraft/world/storage/WorldSavedData;)	setItemData
+M	net.minecraft.world.World	spawnEntity	(Lnet/minecraft/entity/Entity;)	spawnEntityInWorld
+M	net.minecraft.world.WorldProvider	createWorldBorder	()	getWorldBorder
+M	net.minecraft.world.WorldProvider	getBiomeProvider	()	getWorldChunkManager
+M	net.minecraft.world.WorldProvider	init	()	registerWorldChunkManager
+M	net.minecraft.world.WorldProvider	isNether	()	getHasNoSky
+M	net.minecraft.world.WorldProvider	setWorld	(Lnet/minecraft/world/World;)	registerWorld
+M	net.minecraft.world.WorldProviderEnd	init	()	registerWorldChunkManager
+M	net.minecraft.world.WorldProviderHell	createWorldBorder	()	getWorldBorder
+M	net.minecraft.world.WorldProviderHell	init	()	registerWorldChunkManager
+M	net.minecraft.world.WorldServer	flushToDisk	()	saveChunkData
+M	net.minecraft.world.WorldSettings	getGeneratorOptions	()	getWorldName
+M	net.minecraft.world.WorldSettings	setGeneratorOptions	(Ljava/lang/String;)	setWorldName
+M	net.minecraft.world.WorldType	canBeCreated	()	getCanBeCreated
+M	net.minecraft.world.WorldType	getId	()	getWorldTypeID
+M	net.minecraft.world.WorldType	getInfoTranslationKey	()	getTranslatedInfo
+M	net.minecraft.world.WorldType	getName	()	getWorldTypeName
+M	net.minecraft.world.WorldType	getTranslationKey	()	getTranslateName
+M	net.minecraft.world.WorldType	getVersion	()	getGeneratorVersion
+M	net.minecraft.world.WorldType	hasInfoNotice	()	showWorldInfoNotice
+M	net.minecraft.world.biome.Biome	getRainfall	()	getFloatRainfall
+M	net.minecraft.world.biome.Biome	getRandomTreeFeature	(Ljava/util/Random;)	genBigTreeChance
+M	net.minecraft.world.biome.Biome	getTemperature	(Lnet/minecraft/util/math/BlockPos;)	getFloatTemperature
+M	net.minecraft.world.biome.BiomeCache	getEntry	(II)	getBiomeCacheBlock
+M	net.minecraft.world.biome.BiomeCache$Block	getBiome	(II)	getBiomeGenAt
+M	net.minecraft.world.biome.BiomeForest	getRandomTreeFeature	(Ljava/util/Random;)	genBigTreeChance
+M	net.minecraft.world.biome.BiomeHills	getRandomTreeFeature	(Ljava/util/Random;)	genBigTreeChance
+M	net.minecraft.world.biome.BiomeJungle	getRandomTreeFeature	(Ljava/util/Random;)	genBigTreeChance
+M	net.minecraft.world.biome.BiomeMesa	getRandomTreeFeature	(Ljava/util/Random;)	genBigTreeChance
+M	net.minecraft.world.biome.BiomeProvider	getBiome	(Lnet/minecraft/util/math/BlockPos;)	getBiomeGenerator
+M	net.minecraft.world.biome.BiomeProvider	getBiome	(Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/world/biome/Biome;)	getBiomeGenerator
+M	net.minecraft.world.biome.BiomeProvider	getBiomes	([Lnet/minecraft/world/biome/Biome;IIII)	loadBlockGeneratorData
+M	net.minecraft.world.biome.BiomeProvider	getBiomes	([Lnet/minecraft/world/biome/Biome;IIIIZ)	getBiomeGenAt
+M	net.minecraft.world.biome.BiomeProviderSingle	getBiome	(Lnet/minecraft/util/math/BlockPos;)	getBiomeGenerator
+M	net.minecraft.world.biome.BiomeProviderSingle	getBiomes	([Lnet/minecraft/world/biome/Biome;IIII)	loadBlockGeneratorData
+M	net.minecraft.world.biome.BiomeProviderSingle	getBiomes	([Lnet/minecraft/world/biome/Biome;IIIIZ)	getBiomeGenAt
+M	net.minecraft.world.biome.BiomeSavanna	getRandomTreeFeature	(Ljava/util/Random;)	genBigTreeChance
+M	net.minecraft.world.biome.BiomeSnow	getRandomTreeFeature	(Ljava/util/Random;)	genBigTreeChance
+M	net.minecraft.world.biome.BiomeTaiga	getRandomTreeFeature	(Ljava/util/Random;)	genBigTreeChance
+M	net.minecraft.world.border.EnumBorderStatus	getColor	()	getID
+M	net.minecraft.world.chunk.Chunk	getEntitiesOfTypeWithinAABB	(Ljava/lang/Class;Lnet/minecraft/util/math/AxisAlignedBB;Ljava/util/List;Lcom/google/common/base/Predicate;)	getEntitiesOfTypeWithinAAAB
+M	net.minecraft.world.chunk.Chunk	getPos	()	getChunkCoordIntPair
+M	net.minecraft.world.chunk.Chunk	isEmptyBetween	(II)	getAreLevelsEmpty
+M	net.minecraft.world.chunk.Chunk	markDirty	()	setChunkModified
+M	net.minecraft.world.chunk.Chunk	markLoaded	(Z)	setChunkLoaded
+M	net.minecraft.world.chunk.Chunk	onLoad	()	onChunkLoad
+M	net.minecraft.world.chunk.Chunk	onUnload	()	onChunkUnload
+M	net.minecraft.world.chunk.EmptyChunk	getEntitiesOfTypeWithinAABB	(Ljava/lang/Class;Lnet/minecraft/util/math/AxisAlignedBB;Ljava/util/List;Lcom/google/common/base/Predicate;)	getEntitiesOfTypeWithinAAAB
+M	net.minecraft.world.chunk.EmptyChunk	isEmptyBetween	(II)	getAreLevelsEmpty
+M	net.minecraft.world.chunk.EmptyChunk	markDirty	()	setChunkModified
+M	net.minecraft.world.chunk.EmptyChunk	onLoad	()	onChunkLoad
+M	net.minecraft.world.chunk.EmptyChunk	onUnload	()	onChunkUnload
+M	net.minecraft.world.chunk.IChunkProvider	tick	()	unloadQueuedChunks
+M	net.minecraft.world.chunk.storage.AnvilChunkLoader	flush	()	saveExtraData
+M	net.minecraft.world.chunk.storage.ExtendedBlockStorage	getBlockLight	()	getBlocklightArray
+M	net.minecraft.world.chunk.storage.ExtendedBlockStorage	getBlockLight	(III)	getExtBlocklightValue
+M	net.minecraft.world.chunk.storage.ExtendedBlockStorage	getSkyLight	()	getSkylightArray
+M	net.minecraft.world.chunk.storage.ExtendedBlockStorage	getSkyLight	(III)	getExtSkylightValue
+M	net.minecraft.world.chunk.storage.ExtendedBlockStorage	needsRandomTick	()	getNeedsRandomTick
+M	net.minecraft.world.chunk.storage.ExtendedBlockStorage	recalculateRefCounts	()	removeInvalidBlocks
+M	net.minecraft.world.chunk.storage.ExtendedBlockStorage	setBlockLight	(IIII)	setExtBlocklightValue
+M	net.minecraft.world.chunk.storage.ExtendedBlockStorage	setBlockLight	(Lnet/minecraft/world/chunk/NibbleArray;)	setBlocklightArray
+M	net.minecraft.world.chunk.storage.ExtendedBlockStorage	setSkyLight	(IIII)	setExtSkylightValue
+M	net.minecraft.world.chunk.storage.ExtendedBlockStorage	setSkyLight	(Lnet/minecraft/world/chunk/NibbleArray;)	setSkylightArray
+M	net.minecraft.world.chunk.storage.IChunkLoader	flush	()	saveExtraData
+M	net.minecraft.world.gen.ChunkProviderServer	flushToDisk	()	saveExtraData
+M	net.minecraft.world.gen.ChunkProviderServer	queueUnloadAll	()	unloadAllChunks
+M	net.minecraft.world.gen.ChunkProviderServer	tick	()	unloadQueuedChunks
+M	net.minecraft.world.gen.structure.MapGenScatteredFeature	getMonsters	()	getScatteredFeatureSpawnList
+M	net.minecraft.world.gen.structure.StructureOceanMonument	getMonsters	()	getScatteredFeatureSpawnList
+M	net.minecraft.world.storage.MapStorage	getOrLoadData	(Ljava/lang/Class;Ljava/lang/String;)	loadData
+M	net.minecraft.world.storage.SaveDataMemoryStorage	getOrLoadData	(Ljava/lang/Class;Ljava/lang/String;)	loadData

@@ -1,0 +1,24 @@
+{
+  "id": "forge-1.12.2-to-forge-1.8.9",
+  "packs": [
+    "forge1122-forge189"
+  ],
+  "tables": {
+    "class-renames.tsv": "type-pairs",
+    "member-renames.tsv": "mapping"
+  },
+  "directionSpecific": [
+    "Forge1122BackportJavaLayout.kt",
+    "Forge1122BackportMappings.kt",
+    "Forge1122BackportNameResolution.kt",
+    "Forge1122BackportSdkContext.kt",
+    "Forge1122BackportSdkIndex.kt",
+    "Forge1122GameplayAndFmlRewriters.kt",
+    "Forge1122ToForge189GradleBuildPass.kt",
+    "Forge1122ToForge189ResourcePass.kt",
+    "Forge1122ToForge189RulePackProvider.kt",
+    "Forge1122ToForge189TypedApiPass.kt",
+    "Forge1122ToForge189ValidationPass.kt",
+    "Forge1122TypeAndMemberRewriters.kt"
+  ]
+}

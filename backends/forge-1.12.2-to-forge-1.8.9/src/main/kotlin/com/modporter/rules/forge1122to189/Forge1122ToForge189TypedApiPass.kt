@@ -1,0 +1,101 @@
+package com.modporter.rules.forge1122to189
+
+import com.github.javaparser.JavaParser
+import com.github.javaparser.ParserConfiguration
+import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.symbolsolver.JavaSymbolSolver
+import com.modporter.core.pipeline.Change
+import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.ProjectScopedPass
+import com.modporter.core.pipeline.RuleRefusal
+import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.Files
+import java.nio.file.Path
+
+/**
+ * Orchestrates SDK-verified Java AST rewrites for Forge 1.12.2 -> Forge 1.8.9.
+ * Requires `--sdk-lock` with named 1.12.2 and 1.8.9 Forge SDKs; emits explicit
+ * fail-closed refusals for unsupported 1.9-1.12 features or shadowed targets.
+ */
+internal class Forge1122ToForge189TypedApiPass(
+    private val sdkContext: Forge1122BackportSdkContext,
+) : ProjectScopedPass {
+    override val name = "Forge 1.12.2 -> 1.8.9 typed SDK-verified API migration"
+    override val order = 30
+    override val registeredRuleIds =
+        Forge1122TypeAndMemberRewriters.REGISTERED_RULE_IDS + Forge1122GameplayAndFmlRewriters.REGISTERED_RULE_IDS
+
+    override fun analyze(projectDir: Path) = run(projectDir, apply = false)
+    override fun apply(projectDir: Path) = run(projectDir, apply = true)
+    override fun finishProject(projectDir: Path) = Unit
+
+    private fun run(project: Path, apply: Boolean): PassResult {
+        if (sdkContext.sdkPair == null) {
+            return PassResult(
+                name,
+                emptyList(),
+                errors = listOf("Forge 1.12.2 -> 1.8.9 requires --sdk-lock with named 1.12.2 and 1.8.9 Forge SDK jars"),
+                registeredRuleIds = registeredRuleIds,
+            )
+        }
+        val javaFiles = Forge1122BackportJavaLayout.javaFiles(project, includeTests = false)
+        val changes = mutableListOf<Change>()
+        val errors = mutableListOf<String>()
+        val refusals = mutableListOf<RuleRefusal>()
+
+        val solverSession = sdkContext.createSourceSolverSession(project)
+        val parserCfg = ParserConfiguration()
+            .setCharacterEncoding(UTF_8)
+            .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_8)
+            .setTabSize(1)
+        if (solverSession != null) {
+            parserCfg.setSymbolResolver(JavaSymbolSolver(solverSession.solver))
+        }
+        val parser = JavaParser(parserCfg)
+
+        val parsedUnits = linkedMapOf<Path, Pair<String, CompilationUnit>>()
+        try {
+            for (file in javaFiles) {
+                val text = Forge1122BackportJavaLayout.readUtf8(file)
+                val res = parser.parse(text)
+                val cu = res.result.orElse(null)
+                if (cu != null && res.isSuccessful) {
+                    parsedUnits[file] = text to cu
+                }
+            }
+            val projectIndex = Forge1122BackportNameResolution.ProjectTypeIndex.fromUnits(parsedUnits.values.map { it.second })
+
+            for ((file, pair) in parsedUnits) {
+                val relFile = project.relativize(file)
+                val (_, cu) = pair
+                var dirty = false
+
+                // 1. Gameplay / FML / explicit refusal checks (must run before class renames so 1.12.2 types still resolve!)
+                val gameplayOut = Forge1122GameplayAndFmlRewriters.rewrite(relFile, cu, sdkContext)
+                changes += gameplayOut.changes
+                refusals += gameplayOut.refusals
+                if (gameplayOut.modified) dirty = true
+
+                // 2. Static constants, member renames, and injective class renames
+                val typeOut = Forge1122TypeAndMemberRewriters.rewrite(relFile, cu, sdkContext, projectIndex)
+                changes += typeOut.changes
+                refusals += typeOut.refusals
+                if (typeOut.modified) dirty = true
+
+                if (apply && dirty) {
+                    Files.writeString(file, cu.toString(), UTF_8)
+                }
+            }
+        } finally {
+            solverSession?.close()
+        }
+
+        return PassResult(
+            name,
+            changes,
+            errors = errors,
+            refusals = refusals,
+            registeredRuleIds = registeredRuleIds,
+        )
+    }
+}
