@@ -226,6 +226,7 @@ class ScopeTest(unittest.TestCase):
         self.assertEqual(plan["tasks"], [])
         self.assertIn("test_neo1211_to_forge1201_backport.py", plan["python"])
         self.assertIn("test_neo1211_backport_rule_scope.py", plan["python"])
+        self.assertIn("test_neo1211_backport_publication.py", plan["python"])
         self.assertTrue(ci.unchanged_package(["scripts/verify_neo1211_backport_rule_scope.py"]))
         ci_text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         self.assertIn("contains(fromJSON(steps.scope.outputs.scans), 'neo1211_backport')", ci_text)

@@ -76,6 +76,7 @@
   "isolated": true,
   "pythonTests": [
     "test_neo1211_to_forge1201_backport.py",
-    "test_neo1211_backport_rule_scope.py"
+    "test_neo1211_backport_rule_scope.py",
+    "test_neo1211_backport_publication.py"
   ]
 }

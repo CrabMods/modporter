@@ -2559,4 +2559,65 @@ class Neo1211ToForge1201RulesTest {
         assertEquals(ktsProps, ktsDir.resolve("gradle.properties").readText(), "gradle.properties must NOT be mutated on Kotlin DSL refusal")
         assertEquals(ktsBuild, ktsDir.resolve("build.gradle.kts").readText(), "build.gradle.kts must NOT be mutated")
     }
+
+    @Test
+    fun `processResources list filesMatching and ModContainer-only constructor getEventBus backport cleanly`() {
+        val (okDir, okRes) = runPipeline(
+            mapOf(
+                "gradle.properties" to "minecraft_version=1.21.1\nneo_version=21.1.230\nmod_id=rtmod\nmod_version=2.3.4\nmod_group_id=org.acme.rtmod\n",
+                "build.gradle" to """
+                    plugins {
+                        id 'java-library'
+                        id 'net.neoforged.moddev' version '2.0.140'
+                    }
+                    tasks.named('processResources', ProcessResources) {
+                        filesMatching(['META-INF/neoforge.mods.toml', 'pack.mcmeta']) {
+                            expand([mod_version: project.version])
+                        }
+                    }
+                """.trimIndent(),
+                "src/main/java/org/acme/rtmod/RtMod.java" to """
+                    package org.acme.rtmod;
+                    import net.neoforged.bus.api.IEventBus;
+                    import net.neoforged.fml.ModContainer;
+                    import net.neoforged.fml.common.Mod;
+                    import net.neoforged.fml.config.ModConfig;
+                    @Mod("rtmod")
+                    public class RtMod {
+                        public RtMod(ModContainer modContainer) {
+                            IEventBus modEventBus = modContainer.getEventBus();
+                            modContainer.registerConfig(ModConfig.Type.COMMON, null);
+                            if (modEventBus == null) throw new IllegalStateException();
+                        }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, okRes.totalErrors, okRes.passResults.flatMap { it.errors }.joinToString("\n"))
+        val bgOut = okDir.resolve("build.gradle").readText()
+        assertTrue("tasks.named('processResources', ProcessResources)" in bgOut, bgOut)
+        assertTrue("filesMatching(['META-INF/mods.toml', 'pack.mcmeta'])" in bgOut, bgOut)
+        val javaOut = okDir.resolve("src/main/java/org/acme/rtmod/RtMod.java").readText()
+        assertTrue("public RtMod()" in javaOut, javaOut)
+        assertTrue("FMLJavaModLoadingContext.get().getModEventBus()" in javaOut, javaOut)
+        assertTrue("ModLoadingContext.get().registerConfig(" in javaOut, javaOut)
+        assertFalse("modContainer.getEventBus()" in javaOut, javaOut)
+        assertFalse("getActiveContainer()" in javaOut, javaOut)
+
+        // Negative: unsupported second parameter alongside ModContainer fails closed.
+        val (_, badRes) = runPipeline(
+            mapOf(
+                "src/main/java/org/acme/rtmod/BadRtMod.java" to """
+                    package org.acme.rtmod;
+                    import net.neoforged.fml.ModContainer;
+                    import net.neoforged.fml.common.Mod;
+                    @Mod("rtmod")
+                    public class BadRtMod {
+                        public BadRtMod(ModContainer modContainer, String extra) {}
+                    }
+                """.trimIndent()
+            )
+        )
+        assertTrue(badRes.totalErrors > 0, "Expected explicit refusal on unsupported @Mod constructor parameter")
+    }
 }

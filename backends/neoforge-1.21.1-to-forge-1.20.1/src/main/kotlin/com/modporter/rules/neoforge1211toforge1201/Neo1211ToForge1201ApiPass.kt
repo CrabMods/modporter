@@ -628,7 +628,7 @@ internal class Neo1211ToForge1201ApiPass(
             }
         }
 
-        // 4. `@Mod` constructor `(IEventBus modBus[, ModContainer container])` -> `()`
+        // 4. `@Mod` constructor with `(IEventBus)`, `(ModContainer)`, or both in either order -> `()`
         for (cls in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
             val isMod = cls.annotations.any {
                 it.nameAsString == "net.neoforged.fml.common.Mod" || (hasModImport && it.nameAsString == "Mod")
@@ -636,16 +636,19 @@ internal class Neo1211ToForge1201ApiPass(
             if (!isMod) continue
             for (ctor in cls.constructors) {
                 if (ctor.parameters.isEmpty() || ctor.parameters.size > 2) continue
-                val p0Type = ctor.getParameter(0).typeAsString
-                val isBus = p0Type == "IEventBus" || p0Type == "net.neoforged.bus.api.IEventBus"
-                if (!isBus) continue
-                val p0Name = ctor.getParameter(0).nameAsString
-                val p1 = ctor.parameters.getOrNull(1)
-                if (p1 != null) {
-                    val p1Type = p1.typeAsString
-                    require(p1Type == "ModContainer" || p1Type == "net.neoforged.fml.ModContainer") {
-                        "Unsupported @Mod constructor second parameter: $p1Type"
+                fun isBusType(t: String) = t == "IEventBus" || t == "net.neoforged.bus.api.IEventBus"
+                fun isContainerType(t: String) = t == "ModContainer" || t == "net.neoforged.fml.ModContainer"
+                val busParam = ctor.parameters.firstOrNull { isBusType(it.typeAsString) }
+                val containerParam = ctor.parameters.firstOrNull { isContainerType(it.typeAsString) }
+                if (busParam == null && containerParam == null) continue
+                for (p in ctor.parameters) {
+                    require(isBusType(p.typeAsString) || isContainerType(p.typeAsString)) {
+                        "Unsupported @Mod constructor parameter: ${p.typeAsString}"
                     }
+                }
+                require(ctor.parameters.count { isBusType(it.typeAsString) } <= 1 &&
+                    ctor.parameters.count { isContainerType(it.typeAsString) } <= 1) {
+                    "Duplicate @Mod constructor parameter types in ${cls.nameAsString}"
                 }
                 val (ps, _) = bounds(ctor.parameters.first())
                 val (_, lastEnd) = bounds(ctor.parameters.last())
@@ -653,32 +656,42 @@ internal class Neo1211ToForge1201ApiPass(
                 val bodyStart = ctor.body.range.orElseThrow().begin
                 val openIdx = lineStarts[bodyStart.line - 1] + bodyStart.column
                 val injected = buildString {
-                    val busType = importName("net.minecraftforge.eventbus.api.IEventBus")
-                    val fmlCtx = importName("net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext")
-                    append("\n        $busType $p0Name = $fmlCtx.get().getModEventBus();")
-                    if (p1 != null) {
-                        val p1Name = p1.nameAsString
-                        val registerConfigScopes: MutableSet<Node> = java.util.Collections.newSetFromMap(java.util.IdentityHashMap())
-                        val matchingCalls = ctor.body.findAll(MethodCallExpr::class.java)
-                            .filter { it.nameAsString == "registerConfig" && it.scope.orElse(null)?.toString() == p1Name }
-                        val hasOtherP1Use = ctor.body.findAll(NameExpr::class.java)
-                            .any { it.nameAsString == p1Name && matchingCalls.none { mc -> mc.scope.get() === it } }
-                        if (matchingCalls.isNotEmpty() || hasOtherP1Use) {
+                    val fmlCtx by lazy { importName("net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext") }
+                    if (busParam != null) {
+                        val busType = importName("net.minecraftforge.eventbus.api.IEventBus")
+                        append("\n        $busType ${busParam.nameAsString} = $fmlCtx.get().getModEventBus();")
+                    }
+                    if (containerParam != null) {
+                        val cName = containerParam.nameAsString
+                        val getEventBusCalls = ctor.body.findAll(MethodCallExpr::class.java)
+                            .filter { it.nameAsString == "getEventBus" && it.arguments.isEmpty() && it.scope.orElse(null)?.toString() == cName }
+                        val registerConfigCalls = ctor.body.findAll(MethodCallExpr::class.java)
+                            .filter { it.nameAsString == "registerConfig" && it.scope.orElse(null)?.toString() == cName }
+                        val consumedScopes: MutableSet<Node> = java.util.Collections.newSetFromMap(java.util.IdentityHashMap())
+                        for (mc in getEventBusCalls) {
+                            consumedScopes += mc.scope.get()
+                            val (cs, ce) = bounds(mc)
+                            addEdit(cs, ce, "$fmlCtx.get().getModEventBus()")
+                        }
+                        val hasOtherUse = ctor.body.findAll(NameExpr::class.java)
+                            .any { it.nameAsString == cName && it !in consumedScopes && registerConfigCalls.none { rc -> rc.scope.get() === it } }
+                        if (registerConfigCalls.isNotEmpty() || hasOtherUse) {
                             val modCtx = importName("net.minecraftforge.fml.ModLoadingContext")
-                            for (mc in matchingCalls) {
+                            for (mc in registerConfigCalls) {
                                 val scopeNode = mc.scope.get()
-                                registerConfigScopes += scopeNode
                                 val (ss, se) = bounds(scopeNode)
                                 addEdit(ss, se, "$modCtx.get()")
                             }
-                            if (hasOtherP1Use) {
+                            if (hasOtherUse) {
                                 val mcType = importName("net.minecraftforge.fml.ModContainer")
-                                append("\n        $mcType $p1Name = $modCtx.get().getActiveContainer();")
+                                append("\n        $mcType $cName = $modCtx.get().getActiveContainer();")
                             }
                         }
                     }
                 }
-                addEdit(openIdx, openIdx, injected)
+                if (injected.isNotEmpty()) {
+                    addEdit(openIdx, openIdx, injected)
+                }
             }
         }
 

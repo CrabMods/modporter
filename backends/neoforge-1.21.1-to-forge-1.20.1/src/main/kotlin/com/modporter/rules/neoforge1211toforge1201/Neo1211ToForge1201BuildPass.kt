@@ -167,8 +167,9 @@ internal class Neo1211ToForge1201BuildPass(
                 val resolvedDeps = parseAndMapDependencies(bgClean, resolveProps, mixinConfigs)
                 val preserveBuildMavenLocal = validateRepositories(bgClean, resolvedDeps.normalizedRepoUrls, resolveProps)
 
-                val hasProcessResourcesExpand = "filesMatching('META-INF/neoforge.mods.toml')" in bgClean ||
-                    "filesMatching(\"META-INF/neoforge.mods.toml\")" in bgClean
+                val hasProcessResourcesExpand = Regex(
+                    """filesMatching\s*\([^)]*['"]META-INF/neoforge\.mods\.toml['"][^)]*\)"""
+                ).containsMatchIn(bgClean)
                 val hasGenerateModMetadata = "generateModMetadata" in bgClean && "src/main/templates" in bgClean
                 val extraBlocks = extractPreservedCustomBlocks(bgBefore)
                 val preservedSection = if (extraBlocks.isNotEmpty()) "\n\n" + extraBlocks.joinToString("\n\n") + "\n" else ""
@@ -393,7 +394,7 @@ rootProject.name = '$rootName'
         val rhs = findTopLevelAssignment(bgClean, "version")
         if (rhs != null) {
             val trimmed = rhs.trim()
-            if (trimmed == "mod_version" || trimmed == "project.mod_version") {
+            if (trimmed == "mod_version" || trimmed == "project.mod_version" || trimmed == "rootProject.mod_version") {
                 val propVal = sourceProps["mod_version"]?.trim()?.takeIf { it.isNotEmpty() }
                     ?: throw IllegalArgumentException("build.gradle version references '$trimmed', which is absent from gradle.properties")
                 val expanded = expandBuildPlaceholders(propVal, targetProps)
@@ -495,7 +496,7 @@ rootProject.name = '$rootName'
             }
             return expanded
         }
-        val propCall = Regex("""^(?:project\.)?(?:findProperty|property)[ \t]*\([ \t]*['"]([A-Za-z_][A-Za-z0-9_.-]*)['"][ \t]*\)$""")
+        val propCall = Regex("""^(?:(?:project|rootProject)\.)?(?:findProperty|property)[ \t]*\([ \t]*['"]([A-Za-z_][A-Za-z0-9_.-]*)['"][ \t]*\)$""")
             .matchEntire(rhs)
         if (propCall != null) {
             val key = propCall.groupValues[1]
@@ -507,7 +508,7 @@ rootProject.name = '$rootName'
             }
             return expanded
         }
-        val propIdent = Regex("""^(?:project\.)?([A-Za-z_][A-Za-z0-9_]*)$""").matchEntire(rhs)
+        val propIdent = Regex("""^(?:(?:project|rootProject)\.)?([A-Za-z_][A-Za-z0-9_]*)$""").matchEntire(rhs)
         if (propIdent != null) {
             val key = propIdent.groupValues[1]
             val value = props[key]?.trim()?.takeIf { it.isNotEmpty() }
@@ -655,7 +656,7 @@ rootProject.name = '$rootName'
 
     private fun expandBuildPlaceholders(raw: String, props: Map<String, String>): String {
         var current = raw
-        val braced = Regex("""\$\{(?:project\.)?([A-Za-z0-9_.-]+)\}""")
+        val braced = Regex("""\$\{(?:(?:project|rootProject)\.)?([A-Za-z0-9_.-]+)\}""")
         val bare = Regex("""\$([A-Za-z_][A-Za-z0-9_]*)""")
         repeat(3) {
             var next = braced.replace(current) { m -> props[m.groupValues[1]] ?: m.value }

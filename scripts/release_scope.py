@@ -23,6 +23,7 @@ FORGE1201 = ("forge@1.19.2", "forge@1.20.1")
 FORGE1182 = ("forge@1.16.5", "forge@1.18.2")
 FORGE1192 = ("forge@1.18.2", "forge@1.19.2")
 FORGE_BACKPORT = ("forge@1.20.1", "forge@1.19.2")
+NEO1211_BACKPORT = ("neoforge@1.21.1", "forge@1.20.1")
 FORGE1122 = ("forge@1.8.9", "forge@1.12.2")
 
 
@@ -424,6 +425,103 @@ def verify_forge_backport_publication(suite, forward, producer, tag):
               and digest(row["contractSha256"]), f"Missing reload or restart for {name}")
 
 
+def verify_neo1211_backport_publication(suite, producer, tag, forward=None):
+    """Bind NeoForge 1.21.1 -> Forge 1.20.1 release observations to producer bytes, paired logs, and explicit refusals."""
+    def digest(value):
+        return isinstance(value, str) and bool(re.fullmatch("[0-9a-f]{64}", value)) and value != "0" * 64
+
+    def source_pin(value):
+        return isinstance(value, str) and bool(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", value)) and value != "0" * len(value)
+
+    check(suite.get("schema") == "modporter.neo1211-backport-observations.v1"
+          and key(suite) == NEO1211_BACKPORT and suite.get("routeStatus") == "EXPERIMENTAL"
+          and suite.get("tag") == tag and re.fullmatch(r"v\d+\.\d+\.\d+", tag)
+          and suite.get("producerSha256") == producer and digest(producer)
+          and suite.get("policy") in {"verified-upstream-and-vanilla.v2", "verified-upstream-and-vanilla.v4"}
+          and suite.get("host") == "Windows"
+          and digest(suite.get("componentsZipSha256"))
+          and isinstance(suite.get("producerCommit"), str) and bool(re.fullmatch("[0-9a-f]{40}", suite["producerCommit"]))
+          and type(suite.get("producerRun")) is int and suite["producerRun"] > 0,
+          "Wrong NeoForge 1.21.1 -> Forge 1.20.1 backport producer, host, policy, or release")
+
+    forward_cases = {}
+    if forward is not None:
+        if forward.get("tag") == tag and "producerSha256" in forward:
+            check(forward["producerSha256"] == producer, "Forward and backport producerSha256 disagree")
+        for frow in forward.get("cases") or []:
+            if "id" in frow and "projectDigest" in frow:
+                forward_cases[frow["id"]] = frow
+
+    raw_cases = suite.get("cases") or []
+    check(len(raw_cases) > 0, "Empty NeoForge 1.21.1 -> Forge 1.20.1 observation suite")
+    cases = {}
+    for row in raw_cases:
+        kind = row.get("kind")
+        name = row.get("id")
+        check(kind in {"native", "chain", "roundtrip", "prereq"} and isinstance(name, str) and bool(name),
+              f"Invalid case kind or id: {kind!r}/{name!r}")
+        check((kind, name) not in cases, f"Duplicate NeoForge 1.21.1 backport case: {kind}/{name}")
+        cases[(kind, name)] = row
+
+    seen_logs = set()
+    for (kind, name), row in cases.items():
+        check(source_pin(row.get("source")), f"Missing or invalid source pin for {kind}/{name}")
+        if kind == "chain" and name in forward_cases:
+            check(row["source"] == forward_cases[name]["projectDigest"],
+                  f"Chained backport input differs from forward projectDigest for {name}")
+        elif kind == "roundtrip":
+            parent = cases.get(("native", name)) or cases.get(("chain", name))
+            check(parent is not None and row["source"] == parent["projectDigest"],
+                  f"Round-trip case {name} is not bound to its preceding hop projectDigest")
+        check(row.get("passed") is True and row.get("clientJoined") is True and row.get("loadedOnClient") is True
+              and not row.get("blockingErrors")
+              and row.get("blocks") == row.get("reopenedBlocks")
+              and all(type(row.get(k)) is int and row[k] >= 0 for k in ("blocks", "reopenedBlocks", "items", "entities", "blockEntities"))
+              and row.get("builtPayload") == row.get("testedPayload")
+              and row.get("verification") in ("fresh", "reused")
+              and (row["verification"] == "reused" or (row.get("testedProducer") == producer and row.get("jarSha256") == row.get("testedJar")))
+              and all(digest(row.get(k)) for k in (
+                  "reportSha256", "manifestSha256", "runtimeKey", "projectDigest",
+                  "jarSha256", "testedJar", "testedProducer", "userdevPayload",
+                  "testedPayload", "serverInitialSha256", "serverReopenSha256",
+                  "clientSha256", "screenshotSha256",
+              ))
+              and isinstance(row.get("dependencyPayloads"), list)
+              and all(digest(h) for h in row["dependencyPayloads"]),
+              f"Incomplete NeoForge 1.21.1 backport evidence for {kind}/{name}")
+        logs = row.get("rawLogSha256")
+        check(isinstance(logs, dict), f"Missing rawLogSha256 for {kind}/{name}")
+        phases = ["serverInitial", "client", "serverReopen"]
+        if row.get("clientReopenVerified"):
+            phases.append("clientReopen")
+            check(digest(row.get("clientReopenSha256")), f"Missing second client receipt for {kind}/{name}")
+        expected_log_keys = {phase + suffix for phase in phases for suffix in ("Log", "GameLog")}
+        check(set(logs) == expected_log_keys and all(digest(v) for v in logs.values())
+              and len(set(logs.values())) == len(logs) and seen_logs.isdisjoint(logs.values()),
+              f"Incomplete or replayed paired logs for {kind}/{name}")
+        seen_logs.update(logs.values())
+        if row.get("datapackReloadVerified"):
+            check(digest(row.get("contractSha256")), f"Missing datapack reload contractSha256 for {kind}/{name}")
+
+    refusals = suite.get("refusals") or []
+    check(len(refusals) > 0, "Expected explicit refusal records in NeoForge 1.21.1 backport suite")
+    refusal_ids = set()
+    valid_refusal_statuses = {
+        "refused_target_lacks_semantics",
+        "refused_unmapped_dependency",
+        "refused_unsupported_build_dsl",
+        "refused_out_of_scope_source_version",
+    }
+    for r in refusals:
+        rid = r.get("id")
+        check(isinstance(rid, str) and bool(rid) and rid not in refusal_ids, f"Invalid or duplicate refusal id: {rid!r}")
+        refusal_ids.add(rid)
+        check(source_pin(r.get("source")) and digest(r.get("reportSha256"))
+              and r.get("status") in valid_refusal_statuses
+              and type(r.get("errors")) is int and r["errors"] > 0,
+              f"Invalid refusal record for {rid}")
+
+
 
 
 def verify_forge1192_paired_suite(suite, producer, release=None):
@@ -690,6 +788,10 @@ def main():
         check(re.fullmatch(r"v\d+\.\d+\.\d+", forward_tag), "Invalid forward evidence tag")
         forward = json.loads(Path(f"docs/verification-{forward_tag[1:]}-forge1201.json").read_bytes())
         verify_forge_backport_publication(backport, forward, digest, args.tag)
+    if list(NEO1211_BACKPORT) in scope["affected"]:
+        check(args.tag and re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Missing version tag")
+        neo_backport = json.loads(Path(f"docs/verification-{args.tag[1:]}-neo1211-backport.json").read_bytes())
+        verify_neo1211_backport_publication(neo_backport, digest, args.tag)
     if list(FORGE1182) in scope["affected"]:
         check(args.tag and re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Missing version tag")
         suite = json.loads(Path(f"docs/strict-{args.tag[1:]}-forge1182.json").read_bytes())
