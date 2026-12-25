@@ -17,7 +17,10 @@ import com.github.javaparser.ast.stmt.ForStmt
 import com.github.javaparser.ast.stmt.LocalClassDeclarationStmt
 import com.github.javaparser.ast.type.TypeParameter
 import com.modporter.core.pipeline.RuleRefusal
+import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.Files
 import java.nio.file.Path
+import kotlin.streams.toList
 
 /**
  * Shared refusal taxonomy and lexical-scope target-name collision resolver for
@@ -257,5 +260,55 @@ internal object Forge1122BackportNameResolution {
             cur = parent
         }
         return false
+    }
+
+    /**
+     * Parses project Forge Access Transformer (`META-INF/<name>_at.cfg` / `accesstransformer.cfg`)
+     * declarations so member rewrites can verify AT-widened visibility strictly without guessing.
+     */
+    class ProjectAccessTransformers private constructor(
+        private val openedMembers: Set<Pair<String, String>>,
+    ) {
+        fun opensMethod(ownerBinary: String, methodName: String): Boolean =
+            (ownerBinary to methodName) in openedMembers ||
+                (ownerBinary to "*()") in openedMembers ||
+                (ownerBinary to "*") in openedMembers
+
+        fun opensField(ownerBinary: String, fieldName: String): Boolean =
+            (ownerBinary to fieldName) in openedMembers ||
+                (ownerBinary to "*") in openedMembers
+
+        companion object {
+            val EMPTY = ProjectAccessTransformers(emptySet())
+
+            fun fromProject(projectDir: Path): ProjectAccessTransformers {
+                val metaInf = projectDir.resolve("src/main/resources/META-INF")
+                if (!Files.isDirectory(metaInf)) return EMPTY
+                val opened = hashSetOf<Pair<String, String>>()
+                val files = Files.list(metaInf).use { s ->
+                    s.filter {
+                        Files.isRegularFile(it) && (it.fileName.toString().endsWith("_at.cfg") || it.fileName.toString() == "accesstransformer.cfg")
+                    }.toList()
+                }
+                for (file in files) {
+                    val lines = runCatching { Files.readAllLines(file, UTF_8) }.getOrDefault(emptyList())
+                    for (raw in lines) {
+                        val stripped = raw.substringBefore('#').trim()
+                        if (stripped.isEmpty()) continue
+                        val parts = stripped.split(Regex("\\s+"))
+                        if (parts.size < 3) continue
+                        val access = parts[0]
+                        if (!access.startsWith("public") && !access.startsWith("protected")) continue
+                        val owner = parts[1].replace('/', '.')
+                        val rawMember = parts[2]
+                        val memberName = if (rawMember == "*()") "*()" else rawMember.substringBefore('(')
+                        if (memberName.isNotEmpty()) {
+                            opened += owner to memberName
+                        }
+                    }
+                }
+                return ProjectAccessTransformers(opened)
+            }
+        }
     }
 }

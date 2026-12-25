@@ -7,17 +7,25 @@ import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.expr.AnnotationExpr
 import com.github.javaparser.ast.expr.AssignExpr
 import com.github.javaparser.ast.expr.BinaryExpr
+import com.github.javaparser.ast.expr.BooleanLiteralExpr
+import com.github.javaparser.ast.expr.DoubleLiteralExpr
 import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.IntegerLiteralExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.NormalAnnotationExpr
 import com.github.javaparser.ast.expr.NullLiteralExpr
+import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
+import com.github.javaparser.ast.expr.SuperExpr
+import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.expr.UnaryExpr
 import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
+import com.github.javaparser.ast.type.VoidType
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.RuleRefusal
@@ -40,6 +48,15 @@ internal object Forge1122GameplayAndFmlRewriters {
     const val RULE_BLOCK_SOUND_TYPE = "forge1122-189.block.sound-type"
     const val RULE_BLOCK_ACTIVATED = "forge1122-189.block.on-block-activated"
     const val RULE_WORLDGEN_SIGNATURE = "forge1122-189.worldgen.generate-signature"
+    const val RULE_STRIP_MCP_NULLABILITY = "forge1122-189.annotation.mcp-nonnull"
+    const val RULE_ICOMMAND_BRIDGE = "forge1122-189.command.icommand-189"
+    const val RULE_MOD_GUI_FACTORY = "forge1122-189.fml.mod-gui-factory"
+    const val RULE_ITEM_CREATOR_MODID = "forge1122-189.item.creator-modid"
+    const val RULE_GUI_WIDGET_SIGNATURES = "forge1122-189.gui.widget-signatures"
+    const val RULE_NBT_WRITE_VOID = "forge1122-189.nbt.write-to-nbt-void"
+    const val RULE_VEC3I_GET_DISTANCE = "forge1122-189.math.vec3i-get-distance"
+    const val RULE_PLAYER_INTERACT_SUBEVENT = "forge1122-189.event.player-interact-subevent"
+    const val RULE_REFUSE_ASM_COREMOD = "forge1122-189.refusal.asm-coremod"
 
     const val RULE_REFUSE_OFFHAND = "forge1122-189.refusal.offhand"
     const val RULE_REFUSE_ADVANCEMENTS = "forge1122-189.refusal.advancements"
@@ -62,6 +79,15 @@ internal object Forge1122GameplayAndFmlRewriters {
         RULE_BLOCK_SOUND_TYPE,
         RULE_BLOCK_ACTIVATED,
         RULE_WORLDGEN_SIGNATURE,
+        RULE_STRIP_MCP_NULLABILITY,
+        RULE_ICOMMAND_BRIDGE,
+        RULE_MOD_GUI_FACTORY,
+        RULE_ITEM_CREATOR_MODID,
+        RULE_GUI_WIDGET_SIGNATURES,
+        RULE_NBT_WRITE_VOID,
+        RULE_VEC3I_GET_DISTANCE,
+        RULE_PLAYER_INTERACT_SUBEVENT,
+        RULE_REFUSE_ASM_COREMOD,
         RULE_REFUSE_OFFHAND,
         RULE_REFUSE_ADVANCEMENTS,
         RULE_REFUSE_LOOT_TABLES,
@@ -93,14 +119,16 @@ internal object Forge1122GameplayAndFmlRewriters {
         // 1. Fail-closed checks across imports AND full AST (FQN + wildcard + direct usages)
         checkUnsupportedApisAcrossAst(relFile, cu, sdkContext, refusals)
 
-        // 2. @Mod(acceptedMinecraftVersions = "...") -> "[1.8.9]"
+        // 2. @Mod(acceptedMinecraftVersions = "...") -> "[1.8.9]" and strip compile-only @mcp.MethodsReturnNonnullByDefault
         if (rewriteModAnnotation(relFile, cu, changes)) modified = true
+        if (stripMcpNullabilityAnnotation(relFile, cu, sdkContext, changes)) modified = true
 
-        // 3. EntityPlayer#sendMessage(ITextComponent) -> addChatMessage(IChatComponent)
-        if (rewritePlayerSendMessage(relFile, cu, sdkContext, changes)) modified = true
+        // 3. EntityPlayer#sendMessage(ITextComponent) / sendStatusMessage(msg, false) -> addChatMessage(IChatComponent)
+        if (rewritePlayerSendMessage(relFile, cu, sdkContext, changes, refusals)) modified = true
 
-        // 4. ItemStack.EMPTY, isEmpty(), getCount(), setCount(), grow(), shrink()
+        // 4. ItemStack.EMPTY, isEmpty(), getCount(), setCount(), grow(), shrink() & Item#getCreatorModId
         if (rewriteItemStackApis(relFile, cu, sdkContext, changes, refusals)) modified = true
+        if (rewriteItemCreatorModId(relFile, cu, sdkContext, changes, refusals)) modified = true
 
         // 5. World#getBiome(BlockPos) -> getBiomeGenForCoords(BlockPos)
         if (rewriteWorldGetBiome(relFile, cu, sdkContext, changes)) modified = true
@@ -113,6 +141,14 @@ internal object Forge1122GameplayAndFmlRewriters {
 
         // 8. IWorldGenerator#generate(..., IChunkGenerator, IChunkProvider) -> (..., IChunkProvider, IChunkProvider)
         if (rewriteWorldGeneratorSignature(relFile, cu, sdkContext, changes)) modified = true
+
+        // 9. ICommand 1.12.2 (MinecraftServer param) -> 1.8.9, IModGuiFactory, GUI widget signatures, TileEntity/WorldSavedData#writeToNBT -> void, Vec3i#getDistance, and PlayerInteractEvent subevents
+        if (rewriteICommandMethods(relFile, cu, sdkContext, changes, refusals)) modified = true
+        if (rewriteModGuiFactory(relFile, cu, sdkContext, changes, refusals)) modified = true
+        if (rewriteGuiWidgetSignatures(relFile, cu, sdkContext, changes, refusals)) modified = true
+        if (rewriteWriteToNbtVoid(relFile, cu, sdkContext, changes, refusals)) modified = true
+        if (rewriteVec3iGetDistance(relFile, cu, sdkContext, changes)) modified = true
+        if (rewritePlayerInteractSubevents(relFile, cu, sdkContext, changes, refusals)) modified = true
 
         return Output(modified, changes, refusals)
     }
@@ -143,6 +179,17 @@ internal object Forge1122GameplayAndFmlRewriters {
                     )
                     return
                 }
+            }
+            // 1b. 1.12.2 ASM coremods (patch 1.12.2 bytecode/obf internals directly; non-lossless across MC versions)
+            if (fqn == "net.minecraftforge.fml.relauncher.IFMLLoadingPlugin" ||
+                fqn.startsWith("net.minecraftforge.fml.relauncher.IFMLLoadingPlugin.") ||
+                fqn == "net.minecraft.launchwrapper.IClassTransformer"
+            ) {
+                emitAbsent(
+                    RULE_REFUSE_ASM_COREMOD, line, fqn, RefusalCategory.NON_LOSSLESS_FEATURE,
+                    "1.12.2 ASM coremod interface '$fqn' patches 1.12.2 bytecode directly and cannot be losslessly backported to 1.8.9",
+                )
+                return
             }
             // 2. Absent 1.9-1.12 specific types (exact or nested like RegistryEvent.Register, Config.Comment, Mod.EventBusSubscriber)
             for ((absentFqn, ruleId) in Forge1122BackportMappings.ABSENT_API_TYPES) {
@@ -207,9 +254,10 @@ internal object Forge1122GameplayAndFmlRewriters {
             }
         }
 
-        // B. AST ClassOrInterfaceType (catches FQN without import AND wildcard-imported absent types!)
+        // B. AST ClassOrInterfaceType (catches FQN without import, generic type args, AND wildcard-imported absent types!)
         for (typeNode in cu.findAll(ClassOrInterfaceType::class.java)) {
-            if (typeNode.parentNode.orElse(null) is ClassOrInterfaceType) continue
+            val pt = typeNode.parentNode.orElse(null) as? ClassOrInterfaceType
+            if (pt != null && pt.scope.orElse(null) === typeNode) continue
             val line = typeNode.begin.map { it.line }.orElse(1)
             val resolved = runCatching { typeNode.resolve().asReferenceType().qualifiedName }.getOrNull()
             if (resolved != null) {
@@ -323,15 +371,77 @@ internal object Forge1122GameplayAndFmlRewriters {
             val isModAnn = ann.nameAsString == "net.minecraftforge.fml.common.Mod" ||
                 (ann.nameAsString == "Mod" && importsFmlMod)
             if (!isModAnn) continue
-            val verPair = ann.pairs.firstOrNull { it.nameAsString == "acceptedMinecraftVersions" } ?: continue
-            val lit = verPair.value as? StringLiteralExpr ?: continue
-            val prev = lit.asString()
-            if ("1.12" in prev && "1.8.9" !in prev) {
-                lit.replace(StringLiteralExpr("[1.8.9]"))
+            val line = ann.begin.map { it.line }.orElse(1)
+            val verPair = ann.pairs.firstOrNull { it.nameAsString == "acceptedMinecraftVersions" }
+            val verLit = verPair?.value as? StringLiteralExpr
+            if (verLit != null) {
+                val prev = verLit.asString()
+                if ("1.12" in prev && "1.8.9" !in prev) {
+                    verLit.replace(StringLiteralExpr("[1.8.9]"))
+                    changes += Change(
+                        relFile, line,
+                        "Update @Mod acceptedMinecraftVersions to [1.8.9]",
+                        prev, "[1.8.9]", Confidence.HIGH, RULE_MOD_MCVERSION,
+                    )
+                    modified = true
+                }
+            }
+            // Forge 1.8.9 modid is case-sensitive "Forge" (1.12.2 lowercased it to "forge"); clamp 14.x Forge bounds to 11.15.1.2318
+            val depPair = ann.pairs.firstOrNull { it.nameAsString == "dependencies" }
+            val depLit = depPair?.value as? StringLiteralExpr
+            if (depLit != null) {
+                val prevDep = depLit.asString()
+                val fixedDep = Regex("""(\b(?:required-)?(?:after|before):)forge(\b|@)""")
+                    .replace(prevDep) { m -> "${m.groupValues[1]}Forge${m.groupValues[2]}" }
+                    .let { s ->
+                        Regex("""(\bForge@\[)14\.(?:21|22|23)\.\d+\.\d+""")
+                            .replace(s) { m -> "${m.groupValues[1]}11.15.1.2318" }
+                    }
+                if (fixedDep != prevDep) {
+                    depLit.replace(StringLiteralExpr(fixedDep))
+                    changes += Change(
+                        relFile, line,
+                        "Rewrite @Mod dependencies Forge modid casing and 1.12.2 version bound for Forge 1.8.9",
+                        prevDep, fixedDep, Confidence.HIGH, RULE_MOD_MCVERSION,
+                    )
+                    modified = true
+                }
+            }
+        }
+        return modified
+    }
+
+    private fun stripMcpNullabilityAnnotation(
+        relFile: Path,
+        cu: CompilationUnit,
+        sdkContext: Forge1122BackportSdkContext,
+        changes: MutableList<Change>,
+    ): Boolean {
+        val targetIndex = sdkContext.targetIndex ?: return false
+        if (targetIndex.has("mcp.MethodsReturnNonnullByDefault")) return false
+        val importsMcp = cu.imports.any { !it.isStatic && it.nameAsString == "mcp.MethodsReturnNonnullByDefault" }
+        var modified = false
+        for (ann in cu.findAll(AnnotationExpr::class.java).toList()) {
+            val name = ann.nameAsString
+            if (name == "mcp.MethodsReturnNonnullByDefault" || (name == "MethodsReturnNonnullByDefault" && importsMcp)) {
+                val line = ann.begin.map { it.line }.orElse(1)
+                ann.remove()
                 changes += Change(
-                    relFile, ann.begin.map { it.line }.orElse(1),
-                    "Update @Mod acceptedMinecraftVersions to [1.8.9]",
-                    prev, "[1.8.9]", Confidence.HIGH, RULE_MOD_MCVERSION,
+                    relFile, line,
+                    "Remove compile-time-only @mcp.MethodsReturnNonnullByDefault absent in Forge 1.8.9",
+                    "@$name", "", Confidence.HIGH, RULE_STRIP_MCP_NULLABILITY,
+                )
+                modified = true
+            }
+        }
+        for (imp in cu.imports.toList()) {
+            if (!imp.isStatic && imp.nameAsString == "mcp.MethodsReturnNonnullByDefault") {
+                val line = imp.begin.map { it.line }.orElse(1)
+                imp.remove()
+                changes += Change(
+                    relFile, line,
+                    "Remove import mcp.MethodsReturnNonnullByDefault absent in Forge 1.8.9",
+                    "import mcp.MethodsReturnNonnullByDefault;", "", Confidence.HIGH, RULE_STRIP_MCP_NULLABILITY,
                 )
                 modified = true
             }
@@ -344,26 +454,106 @@ internal object Forge1122GameplayAndFmlRewriters {
         cu: CompilationUnit,
         sdkContext: Forge1122BackportSdkContext,
         changes: MutableList<Change>,
+        refusals: MutableList<RuleRefusal>,
     ): Boolean {
         val sourceIndex = sdkContext.sourceIndex ?: return false
         val targetIndex = sdkContext.targetIndex ?: return false
         if (targetIndex.findMethodByArity("net.minecraft.command.ICommandSender", "addChatMessage", 1).isEmpty()) return false
         var modified = false
         for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
-            if (call.nameAsString != "sendMessage" || call.arguments.size != 1) continue
             val scope = call.scope.orElse(null)
-            val isSender = if (scope != null) {
-                Forge1122TypeAndMemberRewriters.isSdkSubtype(scope, cu, sourceIndex, "net.minecraft.command.ICommandSender")
-            } else {
-                "net.minecraft.command.ICommandSender" in Forge1122TypeAndMemberRewriters.resolveEnclosingSdkAncestors(cu, call, sourceIndex)
+            if (call.nameAsString == "sendMessage" && call.arguments.size == 1) {
+                val isSender = if (scope != null) {
+                    Forge1122TypeAndMemberRewriters.isSdkSubtype(scope, cu, sourceIndex, "net.minecraft.command.ICommandSender")
+                } else {
+                    "net.minecraft.command.ICommandSender" in Forge1122TypeAndMemberRewriters.resolveEnclosingSdkAncestors(cu, call, sourceIndex)
+                }
+                if (!isSender) continue
+                val before = call.toString()
+                call.setName("addChatMessage")
+                changes += Change(
+                    relFile, call.begin.map { it.line }.orElse(1),
+                    "Rewrite ICommandSender#sendMessage -> addChatMessage for Forge 1.8.9",
+                    before, call.toString(), Confidence.HIGH, RULE_PLAYER_SEND_MESSAGE,
+                )
+                modified = true
+            } else if (call.nameAsString == "sendStatusMessage" && call.arguments.size == 2) {
+                val isPlayer = if (scope != null) {
+                    Forge1122TypeAndMemberRewriters.isSdkSubtype(scope, cu, sourceIndex, "net.minecraft.entity.player.EntityPlayer")
+                } else {
+                    "net.minecraft.entity.player.EntityPlayer" in Forge1122TypeAndMemberRewriters.resolveEnclosingSdkAncestors(cu, call, sourceIndex)
+                }
+                if (!isPlayer) continue
+                val line = call.begin.map { it.line }.orElse(1)
+                val actionBarArg = call.getArgument(1)
+                if (actionBarArg is BooleanLiteralExpr && !actionBarArg.value) {
+                    val before = call.toString()
+                    call.setName("addChatMessage")
+                    call.arguments.removeAt(1)
+                    changes += Change(
+                        relFile, line,
+                        "Rewrite EntityPlayer#sendStatusMessage(msg, false) -> addChatMessage(msg) for Forge 1.8.9",
+                        before, call.toString(), Confidence.HIGH, RULE_PLAYER_SEND_MESSAGE,
+                    )
+                    modified = true
+                } else {
+                    refusals += Forge1122BackportNameResolution.refusal(
+                        RULE_PLAYER_SEND_MESSAGE, relFile, line,
+                        RefusalCategory.NON_LOSSLESS_FEATURE,
+                        "EntityPlayer#sendStatusMessage with actionBar=$actionBarArg cannot be losslessly lowered to addChatMessage in 1.8.9",
+                    )
+                }
             }
-            if (!isSender) continue
+        }
+        return modified
+    }
+
+    private fun rewriteItemCreatorModId(
+        relFile: Path,
+        cu: CompilationUnit,
+        sdkContext: Forge1122BackportSdkContext,
+        changes: MutableList<Change>,
+        refusals: MutableList<RuleRefusal>,
+    ): Boolean {
+        val sourceIndex = sdkContext.sourceIndex ?: return false
+        val targetIndex = sdkContext.targetIndex ?: return false
+        val hasFindUid = targetIndex.findMethod(
+            "net.minecraftforge.fml.common.registry.GameRegistry",
+            "findUniqueIdentifierFor",
+            "(Lnet/minecraft/item/Item;)",
+        )?.isVisible == true
+        if (!hasFindUid) return false
+        var modified = false
+        for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+            if (call.nameAsString != "getCreatorModId" || call.arguments.size != 1) continue
+            val scope = call.scope.orElse(null)
+            val isItem = if (scope != null) {
+                Forge1122TypeAndMemberRewriters.isSdkSubtype(scope, cu, sourceIndex, "net.minecraft.item.Item")
+            } else {
+                "net.minecraft.item.Item" in Forge1122TypeAndMemberRewriters.resolveEnclosingSdkAncestors(cu, call, sourceIndex)
+            }
+            if (!isItem) continue
+            val line = call.begin.map { it.line }.orElse(1)
+            val receiver: Expression = scope ?: ThisExpr()
+            val sideEffectFree = receiver is NameExpr || receiver is ThisExpr ||
+                (receiver is FieldAccessExpr && receiver.scope.let { it is NameExpr || it is ThisExpr })
+            if (!sideEffectFree) {
+                refusals += Forge1122BackportNameResolution.refusal(
+                    RULE_ITEM_CREATOR_MODID, relFile, line,
+                    RefusalCategory.EVALUATION_ORDER_UNSAFE,
+                    "Item#getCreatorModId receiver '$receiver' may have side effects and cannot be duplicated safely for null-checked GameRegistry lookup",
+                )
+                continue
+            }
             val before = call.toString()
-            call.setName("addChatMessage")
+            val recvText = receiver.toString()
+            val exprText = "(net.minecraftforge.fml.common.registry.GameRegistry.findUniqueIdentifierFor($recvText) == null ? null : net.minecraftforge.fml.common.registry.GameRegistry.findUniqueIdentifierFor($recvText).modId)"
+            val replacement = StaticJavaParser.parseExpression<Expression>(exprText)
+            call.replace(replacement)
             changes += Change(
-                relFile, call.begin.map { it.line }.orElse(1),
-                "Rewrite ICommandSender#sendMessage -> addChatMessage for Forge 1.8.9",
-                before, call.toString(), Confidence.HIGH, RULE_PLAYER_SEND_MESSAGE,
+                relFile, line,
+                "Rewrite Item#getCreatorModId -> GameRegistry.findUniqueIdentifierFor($recvText).modId for Forge 1.8.9",
+                before, replacement.toString(), Confidence.HIGH, RULE_ITEM_CREATOR_MODID,
             )
             modified = true
         }
@@ -626,6 +816,511 @@ internal object Forge1122GameplayAndFmlRewriters {
         if (modified && cu.findAll(ClassOrInterfaceType::class.java).none { it.nameAsString == "IChunkGenerator" }) {
             cu.imports.filter { !it.isStatic && it.nameAsString == "net.minecraft.world.gen.IChunkGenerator" }
                 .forEach { it.remove() }
+        }
+        return modified
+    }
+
+    private fun rewriteICommandMethods(
+        relFile: Path,
+        cu: CompilationUnit,
+        sdkContext: Forge1122BackportSdkContext,
+        changes: MutableList<Change>,
+        refusals: MutableList<RuleRefusal>,
+    ): Boolean {
+        val sourceIndex = sdkContext.sourceIndex ?: return false
+        val targetIndex = sdkContext.targetIndex ?: return false
+        val hasGetServer = targetIndex.findMethod("net.minecraft.server.MinecraftServer", "getServer", "()")?.isVisible == true
+        var modified = false
+        val mapping = mapOf(
+            ("execute" to 3) to "processCommand",
+            ("checkPermission" to 2) to "canCommandSenderUseCommand",
+            ("getTabCompletions" to 4) to "addTabCompletionOptions",
+        )
+        for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java).toList()) {
+            if ("net.minecraft.command.ICommand" !in Forge1122TypeAndMemberRewriters.resolveClassSdkAncestors(cu, cls, sourceIndex)) {
+                continue
+            }
+            for (decl in cls.methods.toList()) {
+                val targetName = mapping[decl.nameAsString to decl.parameters.size] ?: continue
+                val firstParam = decl.getParameter(0)
+                if (firstParam.type.asString().substringAfterLast('.') != "MinecraftServer") continue
+                val line = decl.begin.map { it.line }.orElse(1)
+                val targetArity = decl.parameters.size - 1
+                val existing189 = cls.methods.any { other ->
+                    other !== decl && other.nameAsString == targetName && other.parameters.size == targetArity
+                }
+                val body = decl.body.orElse(null)
+                val serverParamName = firstParam.nameAsString
+                val usesServerDirect = body?.findAll(NameExpr::class.java)?.any { it.nameAsString == serverParamName } == true
+                if (existing189) {
+                    val isBridge = body != null && body.statements.size == 1 && run {
+                        val stmt = body.statements[0]
+                        val call = when (stmt) {
+                            is ReturnStmt -> stmt.expression.orElse(null) as? MethodCallExpr
+                            is ExpressionStmt -> stmt.expression as? MethodCallExpr
+                            else -> null
+                        }
+                        call != null && call.nameAsString == targetName && !usesServerDirect &&
+                            call.scope.let { !it.isPresent || it.get() is ThisExpr }
+                    }
+                    if (isBridge) {
+                        val oldName = decl.nameAsString
+                        decl.remove()
+                        changes += Change(
+                            relFile, line,
+                            "Remove redundant 1.12.2 ICommand bridge $oldName -> existing 1.8.9 $targetName",
+                            oldName, "(removed bridge to $targetName)", Confidence.HIGH, RULE_ICOMMAND_BRIDGE,
+                        )
+                        modified = true
+                    } else {
+                        refusals += Forge1122BackportNameResolution.refusal(
+                            RULE_ICOMMAND_BRIDGE, relFile, line,
+                            RefusalCategory.AMBIGUOUS_TARGET,
+                            "ICommand method ${decl.nameAsString} conflicts with existing $targetName in ${cls.nameAsString}",
+                        )
+                    }
+                } else {
+                    // Check if server parameter is ever mutated; if mutated, refuse fail-closed
+                    val serverMutated = body?.findAll(AssignExpr::class.java)?.any {
+                        (it.target as? NameExpr)?.nameAsString == serverParamName
+                    } == true
+                    if (serverMutated) {
+                        refusals += Forge1122BackportNameResolution.refusal(
+                            RULE_ICOMMAND_BRIDGE, relFile, line,
+                            RefusalCategory.NON_LOSSLESS_FEATURE,
+                            "ICommand#${decl.nameAsString} reassigns MinecraftServer parameter '$serverParamName'",
+                        )
+                        continue
+                    }
+                    // Rewrite `super.execute/checkPermission/getTabCompletions(server, ...)` -> `super.processCommand/canCommandSenderUseCommand/addTabCompletionOptions(...)`
+                    if (body != null) {
+                        for (superCall in body.findAll(MethodCallExpr::class.java).toList()) {
+                            if (superCall.scope.orElse(null) is SuperExpr &&
+                                superCall.nameAsString == decl.nameAsString &&
+                                superCall.arguments.size == decl.parameters.size
+                            ) {
+                                superCall.setName(targetName)
+                                superCall.arguments.removeAt(0)
+                            }
+                        }
+                    }
+                    val remainingServerRefs = body?.findAll(NameExpr::class.java)
+                        ?.filter { it.nameAsString == serverParamName }.orEmpty()
+                    if (remainingServerRefs.isNotEmpty() && !hasGetServer) {
+                        refusals += Forge1122BackportNameResolution.refusal(
+                            RULE_ICOMMAND_BRIDGE, relFile, line,
+                            RefusalCategory.MISSING_TARGET_SDK,
+                            "ICommand#${decl.nameAsString} uses MinecraftServer '$serverParamName' and MinecraftServer.getServer() is absent from target SDK",
+                        )
+                        continue
+                    }
+                    for (ref in remainingServerRefs) {
+                        ref.replace(StaticJavaParser.parseExpression("MinecraftServer.getServer()"))
+                    }
+                    val oldName = decl.nameAsString
+                    decl.parameters.removeAt(0)
+                    decl.setName(targetName)
+                    changes += Change(
+                        relFile, line,
+                        "Rewrite 1.12.2 ICommand#$oldName(MinecraftServer, ...) -> 1.8.9 $targetName(...)",
+                        oldName, targetName, Confidence.HIGH, RULE_ICOMMAND_BRIDGE,
+                    )
+                    modified = true
+                }
+            }
+        }
+        return modified
+    }
+
+    private fun rewriteModGuiFactory(
+        relFile: Path,
+        cu: CompilationUnit,
+        sdkContext: Forge1122BackportSdkContext,
+        changes: MutableList<Change>,
+        refusals: MutableList<RuleRefusal>,
+    ): Boolean {
+        val sourceIndex = sdkContext.sourceIndex ?: return false
+        val targetIndex = sdkContext.targetIndex ?: return false
+        if (targetIndex.findMethodByArity("net.minecraftforge.fml.client.IModGuiFactory", "mainConfigGuiClass", 0).isEmpty()) {
+            return false
+        }
+        var modified = false
+        for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java).toList()) {
+            if ("net.minecraftforge.fml.client.IModGuiFactory" !in Forge1122TypeAndMemberRewriters.resolveClassSdkAncestors(cu, cls, sourceIndex)) {
+                continue
+            }
+            val hasConfigGui = cls.methods.firstOrNull { it.nameAsString == "hasConfigGui" && it.parameters.isEmpty() }
+            val createConfigGui = cls.methods.firstOrNull { it.nameAsString == "createConfigGui" && it.parameters.size == 1 }
+            if (hasConfigGui == null && createConfigGui == null) continue
+            val line = (createConfigGui ?: hasConfigGui)!!.begin.map { it.line }.orElse(1)
+
+            // Verify trivial `return new SomeGui(parent);` pattern; refuse custom factories fail-closed
+            val guiClassTypeName: String? = createConfigGui?.let { m ->
+                val stmts = m.body.orElse(null)?.statements ?: return@let null
+                if (stmts.size != 1) return@let null
+                val ret = stmts[0] as? ReturnStmt ?: return@let null
+                val ctor = ret.expression.orElse(null) as? ObjectCreationExpr ?: return@let null
+                val parentParamName = m.getParameter(0).nameAsString
+                if (ctor.arguments.size == 1 && (ctor.getArgument(0) as? NameExpr)?.nameAsString == parentParamName) {
+                    ctor.type.nameWithScope
+                } else null
+            }
+            val hasIsFalse = hasConfigGui?.body?.orElse(null)?.statements?.singleOrNull()
+                ?.let { (it as? ReturnStmt)?.expression?.orElse(null) as? BooleanLiteralExpr }
+                ?.value == false
+
+            if (guiClassTypeName == null && !hasIsFalse) {
+                refusals += Forge1122BackportNameResolution.refusal(
+                    RULE_MOD_GUI_FACTORY, relFile, line,
+                    RefusalCategory.NON_LOSSLESS_FEATURE,
+                    "Custom IModGuiFactory#createConfigGui in ${cls.nameAsString} cannot be losslessly lowered to 1.8.9 mainConfigGuiClass()",
+                )
+                continue
+            }
+
+            hasConfigGui?.remove()
+            createConfigGui?.remove()
+            val returnExpr = if (hasIsFalse) "null" else "$guiClassTypeName.class"
+            if (cls.methods.none { it.nameAsString == "mainConfigGuiClass" && it.parameters.isEmpty() }) {
+                val mainGuiMethod = StaticJavaParser.parseBodyDeclaration(
+                    "@Override\npublic Class<? extends GuiScreen> mainConfigGuiClass() {\n    return $returnExpr;\n}",
+                ).asMethodDeclaration()
+                cls.addMember(mainGuiMethod)
+                Forge1122TypeAndMemberRewriters.ensureImport(cu, "net.minecraft.client.gui.GuiScreen")
+            }
+            if (cls.methods.none { it.nameAsString == "getHandlerFor" && it.parameters.size == 1 }) {
+                val runtimeCats = cls.methods.firstOrNull { it.nameAsString == "runtimeGuiCategories" && it.parameters.isEmpty() }
+                val returnsNull = runtimeCats?.body?.orElse(null)?.statements?.singleOrNull()
+                    ?.let { (it as? ReturnStmt)?.expression?.orElse(null) is NullLiteralExpr } == true
+                if (!returnsNull && runtimeCats != null) {
+                    refusals += Forge1122BackportNameResolution.refusal(
+                        RULE_MOD_GUI_FACTORY, relFile, line,
+                        RefusalCategory.NON_LOSSLESS_FEATURE,
+                        "IModGuiFactory#${cls.nameAsString} implements non-null runtimeGuiCategories() without a 1.8.9 getHandlerFor implementation",
+                    )
+                    continue
+                }
+                val handlerMethod = StaticJavaParser.parseBodyDeclaration(
+                    "@Override\npublic RuntimeOptionGuiHandler getHandlerFor(RuntimeOptionCategoryElement element) {\n    return null;\n}",
+                ).asMethodDeclaration()
+                cls.addMember(handlerMethod)
+            }
+            changes += Change(
+                relFile, line,
+                "Rewrite 1.12.2 IModGuiFactory (hasConfigGui/createConfigGui) -> 1.8.9 mainConfigGuiClass/getHandlerFor",
+                "createConfigGui", "mainConfigGuiClass -> $returnExpr", Confidence.HIGH, RULE_MOD_GUI_FACTORY,
+            )
+            modified = true
+        }
+        return modified
+    }
+
+    private fun rewriteGuiWidgetSignatures(
+        relFile: Path,
+        cu: CompilationUnit,
+        sdkContext: Forge1122BackportSdkContext,
+        changes: MutableList<Change>,
+        refusals: MutableList<RuleRefusal>,
+    ): Boolean {
+        val sourceIndex = sdkContext.sourceIndex ?: return false
+        val targetIndex = sdkContext.targetIndex ?: return false
+        var modified = false
+
+        // 1. GuiButton#drawButton(Minecraft, int, int, float) -> 3-arg drawButton(Minecraft, int, int) in 1.8.9
+        if (targetIndex.findMethod("net.minecraft.client.gui.GuiButton", "drawButton", "(Lnet/minecraft/client/Minecraft;II)") != null) {
+            for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+                if (call.nameAsString != "drawButton" || call.arguments.size != 4) continue
+                val scope = call.scope.orElse(null)
+                val isBtn = if (scope != null) {
+                    Forge1122TypeAndMemberRewriters.isSdkSubtype(scope, cu, sourceIndex, "net.minecraft.client.gui.GuiButton")
+                } else {
+                    "net.minecraft.client.gui.GuiButton" in Forge1122TypeAndMemberRewriters.resolveEnclosingSdkAncestors(cu, call, sourceIndex)
+                }
+                if (!isBtn) continue
+                val line = call.begin.map { it.line }.orElse(1)
+                val partialArg = call.getArgument(3)
+                val pureArg = partialArg is DoubleLiteralExpr || partialArg is IntegerLiteralExpr || partialArg is NameExpr
+                if (!pureArg) {
+                    refusals += Forge1122BackportNameResolution.refusal(
+                        RULE_GUI_WIDGET_SIGNATURES, relFile, line,
+                        RefusalCategory.EVALUATION_ORDER_UNSAFE,
+                        "GuiButton#drawButton 4th argument '$partialArg' may have side effects and cannot be dropped for 1.8.9 3-arg drawButton",
+                    )
+                    continue
+                }
+                val before = call.toString()
+                call.arguments.removeAt(3)
+                changes += Change(
+                    relFile, line,
+                    "Drop 1.12.2 partialTicks argument from GuiButton#drawButton for 1.8.9 3-arg signature",
+                    before, call.toString(), Confidence.HIGH, RULE_GUI_WIDGET_SIGNATURES,
+                )
+                modified = true
+            }
+        }
+
+        // 2. IGuiListEntry#drawEntry(9 args ending in float) -> 8 args in 1.8.9 (prune redundant bridge or drop unused partialTicks)
+        if (targetIndex.findMethodByArity("net.minecraft.client.gui.GuiListExtended\$IGuiListEntry", "drawEntry", 8).isNotEmpty()) {
+            for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java).toList()) {
+                if ("net.minecraft.client.gui.GuiListExtended\$IGuiListEntry" !in Forge1122TypeAndMemberRewriters.resolveClassSdkAncestors(cu, cls, sourceIndex)) {
+                    continue
+                }
+                for (decl in cls.methods.toList()) {
+                    if (decl.nameAsString != "drawEntry" || decl.parameters.size != 9) continue
+                    if (decl.getParameter(8).type.asString() != "float") continue
+                    val line = decl.begin.map { it.line }.orElse(1)
+                    val ptName = decl.getParameter(8).nameAsString
+                    val body = decl.body.orElse(null)
+                    val usesPt = body?.findAll(NameExpr::class.java)?.any { it.nameAsString == ptName } == true
+                    val has8Arg = cls.methods.any { other ->
+                        other !== decl && other.nameAsString == "drawEntry" && other.parameters.size == 8
+                    }
+                    if (has8Arg) {
+                        val isBridge = body != null && body.statements.size == 1 &&
+                            (body.statements[0] as? ExpressionStmt)?.expression?.let { expr ->
+                                expr is MethodCallExpr && expr.nameAsString == "drawEntry" && expr.arguments.size == 8 && !usesPt
+                            } == true
+                        if (isBridge) {
+                            decl.remove()
+                            changes += Change(
+                                relFile, line,
+                                "Remove redundant 1.12.2 9-arg IGuiListEntry#drawEntry bridge",
+                                "drawEntry(9 args)", "(removed bridge to 8-arg drawEntry)", Confidence.HIGH, RULE_GUI_WIDGET_SIGNATURES,
+                            )
+                            modified = true
+                        } else {
+                            refusals += Forge1122BackportNameResolution.refusal(
+                                RULE_GUI_WIDGET_SIGNATURES, relFile, line,
+                                RefusalCategory.AMBIGUOUS_TARGET,
+                                "IGuiListEntry#drawEntry(9 args) conflicts with existing 8-arg drawEntry in ${cls.nameAsString}",
+                            )
+                        }
+                    } else if (!usesPt) {
+                        decl.parameters.removeAt(8)
+                        changes += Change(
+                            relFile, line,
+                            "Drop unused partialTicks parameter from IGuiListEntry#drawEntry for 1.8.9 8-arg signature",
+                            "drawEntry(9 args)", "drawEntry(8 args)", Confidence.HIGH, RULE_GUI_WIDGET_SIGNATURES,
+                        )
+                        modified = true
+                    } else {
+                        refusals += Forge1122BackportNameResolution.refusal(
+                            RULE_GUI_WIDGET_SIGNATURES, relFile, line,
+                            RefusalCategory.NON_LOSSLESS_FEATURE,
+                            "IGuiListEntry#drawEntry uses 1.12.2 partialTicks parameter '$ptName' which does not exist in 1.8.9",
+                        )
+                    }
+                }
+            }
+        }
+        return modified
+    }
+
+    /**
+     * Rewrites 1.12.2 `NBTTagCompound writeToNBT(NBTTagCompound compound)` on `TileEntity` / `WorldSavedData`
+     * subclasses to 1.8.9 `void writeToNBT(NBTTagCompound compound)` when every return statement returns
+     * the parameter directly (and `super.writeToNBT(compound)` return values are unused). Refuses fail-closed
+     * if a non-parameter value is returned.
+     */
+    private fun rewriteWriteToNbtVoid(
+        relFile: Path,
+        cu: CompilationUnit,
+        sdkContext: Forge1122BackportSdkContext,
+        changes: MutableList<Change>,
+        refusals: MutableList<RuleRefusal>,
+    ): Boolean {
+        val sourceIndex = sdkContext.sourceIndex ?: return false
+        val targetIndex = sdkContext.targetIndex ?: return false
+        val eligibleOwners = listOf(
+            "net.minecraft.tileentity.TileEntity",
+            "net.minecraft.world.WorldSavedData",
+        ).filter { owner ->
+            targetIndex.findMethod(owner, "writeToNBT", "(Lnet/minecraft/nbt/NBTTagCompound;)")?.desc?.endsWith(")V") == true
+        }.toSet()
+        if (eligibleOwners.isEmpty()) return false
+
+        var modified = false
+        for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java).toList()) {
+            val ancestors = Forge1122TypeAndMemberRewriters.resolveClassSdkAncestors(cu, cls, sourceIndex)
+            if (ancestors.none { it in eligibleOwners }) continue
+            for (decl in cls.methods.toList()) {
+                if (decl.nameAsString != "writeToNBT" || decl.parameters.size != 1) continue
+                if (decl.type.asString().substringAfterLast('.') != "NBTTagCompound") continue
+                if (decl.getParameter(0).type.asString().substringAfterLast('.') != "NBTTagCompound") continue
+                val line = decl.begin.map { it.line }.orElse(1)
+                val paramName = decl.getParameter(0).nameAsString
+                val body = decl.body.orElse(null) ?: continue
+
+                // Collect return statements belonging strictly to this method (not nested lambdas/anonymous classes)
+                val returns = body.findAll(ReturnStmt::class.java).filter { ret ->
+                    ret.findAncestor(MethodDeclaration::class.java).orElse(null) === decl
+                }
+                val validReturns = returns.all { ret ->
+                    val expr = ret.expression.orElse(null)
+                    (expr is NameExpr && expr.nameAsString == paramName) ||
+                        (expr is MethodCallExpr && expr.scope.orElse(null) is SuperExpr && expr.nameAsString == "writeToNBT")
+                }
+                if (!validReturns) {
+                    refusals += Forge1122BackportNameResolution.refusal(
+                        RULE_NBT_WRITE_VOID, relFile, line,
+                        RefusalCategory.NON_LOSSLESS_FEATURE,
+                        "writeToNBT(NBTTagCompound) in ${cls.nameAsString} returns an expression other than '$paramName' and cannot be losslessly lowered to 1.8.9 void",
+                    )
+                    continue
+                }
+                // Rewrite `return super.writeToNBT(compound);` -> `super.writeToNBT(compound);` and drop `return compound;`
+                for (ret in returns) {
+                    val expr = ret.expression.orElse(null)
+                    if (expr is MethodCallExpr && expr.scope.orElse(null) is SuperExpr && expr.nameAsString == "writeToNBT") {
+                        ret.replace(ExpressionStmt(expr.clone()))
+                    } else if (ret === body.statements.lastOrNull()) {
+                        ret.remove()
+                    } else {
+                        ret.setExpression(null)
+                    }
+                }
+                // Also drop assignment from `super.writeToNBT(compound)` if assigned to `compound = super.writeToNBT(compound);`
+                for (stmt in body.findAll(ExpressionStmt::class.java).toList()) {
+                    val assign = stmt.expression as? AssignExpr ?: continue
+                    val rhs = assign.value as? MethodCallExpr ?: continue
+                    if (rhs.scope.orElse(null) is SuperExpr && rhs.nameAsString == "writeToNBT" &&
+                        (assign.target as? NameExpr)?.nameAsString == paramName
+                    ) {
+                        stmt.setExpression(rhs.clone())
+                    }
+                }
+                decl.setType(VoidType())
+                changes += Change(
+                    relFile, line,
+                    "Rewrite 1.12.2 NBTTagCompound writeToNBT(NBTTagCompound) -> 1.8.9 void writeToNBT(NBTTagCompound)",
+                    "NBTTagCompound writeToNBT", "void writeToNBT", Confidence.HIGH, RULE_NBT_WRITE_VOID,
+                )
+                modified = true
+            }
+        }
+        return modified
+    }
+
+    /** Rewrites 1.12.2 `Vec3i#getDistance(int x, int y, int z)` -> `Math.sqrt(pos.distanceSq(x, y, z))` for 1.8.9. */
+    private fun rewriteVec3iGetDistance(
+        relFile: Path,
+        cu: CompilationUnit,
+        sdkContext: Forge1122BackportSdkContext,
+        changes: MutableList<Change>,
+    ): Boolean {
+        val sourceIndex = sdkContext.sourceIndex ?: return false
+        val targetIndex = sdkContext.targetIndex ?: return false
+        if (targetIndex.findMethod("net.minecraft.util.Vec3i", "distanceSq", "(DDD)") == null) return false
+        var modified = false
+        for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+            if (call.nameAsString != "getDistance" || call.arguments.size != 3) continue
+            val scope = call.scope.orElse(null)
+            val isVec3i = if (scope != null) {
+                Forge1122TypeAndMemberRewriters.isSdkSubtype(scope, cu, sourceIndex, "net.minecraft.util.math.Vec3i")
+            } else {
+                "net.minecraft.util.math.Vec3i" in Forge1122TypeAndMemberRewriters.resolveEnclosingSdkAncestors(cu, call, sourceIndex)
+            }
+            if (!isVec3i) continue
+            val line = call.begin.map { it.line }.orElse(1)
+            val before = call.toString()
+            val innerCall = call.clone()
+            innerCall.setName("distanceSq")
+            val replacement = StaticJavaParser.parseExpression<Expression>("Math.sqrt($innerCall)")
+            call.replace(replacement)
+            changes += Change(
+                relFile, line,
+                "Rewrite Vec3i#getDistance(x, y, z) -> Math.sqrt(distanceSq(x, y, z)) for Forge 1.8.9",
+                before, replacement.toString(), Confidence.HIGH, RULE_VEC3I_GET_DISTANCE,
+            )
+            modified = true
+        }
+        return modified
+    }
+
+    /**
+     * Lowers 1.12.2 `@SubscribeEvent` handlers taking `PlayerInteractEvent.RightClickBlock`,
+     * `LeftClickBlock`, or `RightClickItem` to 1.8.9 `PlayerInteractEvent` with an early guard
+     * `if (event.action != PlayerInteractEvent.Action.<ACTION>) return;`. Refuses fail-closed if
+     * 1.9+-only subevent methods (`getHand`, `getItemStack`, `getHitVec`, `getUseBlock`, `getUseItem`)
+     * are accessed or if the event is passed to another method expecting the 1.12.2 subtype.
+     */
+    private fun rewritePlayerInteractSubevents(
+        relFile: Path,
+        cu: CompilationUnit,
+        sdkContext: Forge1122BackportSdkContext,
+        changes: MutableList<Change>,
+        refusals: MutableList<RuleRefusal>,
+    ): Boolean {
+        val targetIndex = sdkContext.targetIndex ?: return false
+        if (targetIndex.visibleField("net.minecraftforge.event.entity.player.PlayerInteractEvent", "action") == null) {
+            return false
+        }
+        val subeventToAction = mapOf(
+            "RightClickBlock" to "RIGHT_CLICK_BLOCK",
+            "LeftClickBlock" to "LEFT_CLICK_BLOCK",
+            "RightClickItem" to "RIGHT_CLICK_AIR",
+        )
+        val unsupportedMethods = setOf(
+            "getHand", "getItemStack", "getHitVec",
+            "getUseBlock", "setUseBlock", "getUseItem", "setUseItem",
+            "getCancellationResult", "setCancellationResult",
+        )
+        var modified = false
+        for (decl in cu.findAll(MethodDeclaration::class.java).toList()) {
+            if (decl.parameters.size != 1) continue
+            val hasSubscribe = decl.annotations.any { it.nameAsString.substringAfterLast('.') == "SubscribeEvent" }
+            if (!hasSubscribe) continue
+            val param = decl.getParameter(0)
+            val paramType = param.type as? ClassOrInterfaceType ?: continue
+            val rawTypeName = paramType.nameWithScope
+            val simpleSub = paramType.nameAsString
+            val actionConst = subeventToAction[simpleSub] ?: continue
+            val isPlayerInteract = rawTypeName.endsWith("PlayerInteractEvent.$simpleSub") ||
+                cu.imports.any { !it.isStatic && it.nameAsString == "net.minecraftforge.event.entity.player.PlayerInteractEvent.$simpleSub" }
+            if (!isPlayerInteract) continue
+
+            val line = decl.begin.map { it.line }.orElse(1)
+            val body = decl.body.orElse(null) ?: continue
+            val evName = param.nameAsString
+
+            // Check every call on `evName` for 1.9+-only subevent methods
+            var blocked = false
+            for (call in body.findAll(MethodCallExpr::class.java)) {
+                val scopeName = (call.scope.orElse(null) as? NameExpr)?.nameAsString
+                if (scopeName == evName && call.nameAsString in unsupportedMethods) {
+                    refusals += Forge1122BackportNameResolution.refusal(
+                        RULE_PLAYER_INTERACT_SUBEVENT, relFile, call.begin.map { it.line }.orElse(line),
+                        RefusalCategory.NON_LOSSLESS_FEATURE,
+                        "PlayerInteractEvent.$simpleSub#${call.nameAsString}() has no 1.8.9 PlayerInteractEvent equivalent",
+                    )
+                    blocked = true
+                }
+            }
+            if (blocked) continue
+
+            // Change parameter type to 1.8.9 `PlayerInteractEvent` (getters like getWorld/getPos/getFace/getEntityPlayer
+            // stay valid on 1.12.2 `PlayerInteractEvent` so chained SDK calls resolve before `GETTER_TO_FIELD_RENAMES` lowers them!)
+            param.setType(StaticJavaParser.parseClassOrInterfaceType("PlayerInteractEvent"))
+            Forge1122TypeAndMemberRewriters.ensureImport(cu, "net.minecraftforge.event.entity.player.PlayerInteractEvent")
+            val guardStmt = StaticJavaParser.parseStatement(
+                "if ($evName.action != net.minecraftforge.event.entity.player.PlayerInteractEvent.Action.$actionConst) return;",
+            )
+            body.statements.add(0, guardStmt)
+            changes += Change(
+                relFile, line,
+                "Lower 1.12.2 PlayerInteractEvent.$simpleSub handler -> 1.8.9 PlayerInteractEvent with Action.$actionConst guard",
+                "PlayerInteractEvent.$simpleSub", "PlayerInteractEvent (Action.$actionConst)", Confidence.HIGH, RULE_PLAYER_INTERACT_SUBEVENT,
+            )
+            modified = true
+        }
+        // Clean up explicit subevent imports if no longer referenced
+        if (modified) {
+            for (sub in subeventToAction.keys) {
+                val fqn = "net.minecraftforge.event.entity.player.PlayerInteractEvent.$sub"
+                if (cu.findAll(ClassOrInterfaceType::class.java).none { it.nameAsString == sub }) {
+                    cu.imports.filter { !it.isStatic && it.nameAsString == fqn }.forEach { it.remove() }
+                }
+            }
         }
         return modified
     }

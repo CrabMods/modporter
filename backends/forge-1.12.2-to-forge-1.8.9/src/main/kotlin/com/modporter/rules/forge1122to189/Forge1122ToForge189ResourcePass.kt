@@ -59,7 +59,7 @@ internal class Forge1122ToForge189ResourcePass(
         val classRenames = sdkContext.mappings.classRenames
 
         for (root in roots) {
-            // 1. mcmod.info
+            // 1. mcmod.info (mcversion, acceptedMinecraftVersions, and case-sensitive Forge 1.8.9 modid "Forge" vs 1.12.2 "forge")
             val mcmod = root.resolve("mcmod.info")
             if (Files.isRegularFile(mcmod)) {
                 val before = Forge1122BackportJavaLayout.readUtf8(mcmod)
@@ -69,11 +69,20 @@ internal class Forge1122ToForge189ResourcePass(
                         Regex("""("acceptedMinecraftVersions"\s*:\s*")[^"]*1\.12[^"]*(")""")
                             .replace(s) { m -> "${m.groupValues[1]}[1.8.9]${m.groupValues[2]}" }
                     }
+                    .let { s ->
+                        Regex("""("(?:requiredMods|dependencies)"\s*:\s*\[(?:[^"\\]|"(?:\\.|[^"\\])*")*?\])""")
+                            .replace(s) { arrMatch ->
+                                Regex(""""forge(?:@[^"]*)?"""").replace(arrMatch.value) { m ->
+                                    m.value.replaceFirst("\"forge", "\"Forge")
+                                        .replace(Regex("""14\.(?:21|22|23)\.\d+\.\d+"""), "11.15.1.2318")
+                                }
+                            }
+                    }
                 if (after != before) {
                     changes += Change(
                         project.relativize(mcmod), 1,
-                        "Update mcmod.info mcversion to 1.8.9",
-                        "1.12.2", "1.8.9", Confidence.HIGH, RULE_MCMOD_INFO,
+                        "Update mcmod.info mcversion and case-sensitive Forge modid for Forge 1.8.9",
+                        "1.12.2/forge", "1.8.9/Forge", Confidence.HIGH, RULE_MCMOD_INFO,
                     )
                     pendingWrites[mcmod] = after
                 }
@@ -149,11 +158,14 @@ internal class Forge1122ToForge189ResourcePass(
                 }
             }
 
-            // 4. Relocate class names in Access Transformer configs (*_at.cfg)
+            // 4. Relocate class names in Access Transformer configs (*_at.cfg and accesstransformer.cfg)
             val atDirs = listOf(root, root.resolve("META-INF")).filter { Files.isDirectory(it) }
             for (atDir in atDirs) {
                 Files.list(atDir).use { stream ->
-                    stream.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith("_at.cfg") }
+                    stream.filter {
+                        Files.isRegularFile(it) && (it.fileName.toString().endsWith("_at.cfg") ||
+                            it.fileName.toString() == "accesstransformer.cfg")
+                    }
                         .sorted()
                         .toList()
                 }.forEach { atFile ->

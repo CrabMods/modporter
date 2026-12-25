@@ -65,6 +65,7 @@ internal class Forge1122ToForge189TypedApiPass(
                 }
             }
             val projectIndex = Forge1122BackportNameResolution.ProjectTypeIndex.fromUnits(parsedUnits.values.map { it.second })
+            val projectAt = Forge1122BackportNameResolution.ProjectAccessTransformers.fromProject(project)
 
             for ((file, pair) in parsedUnits) {
                 val relFile = project.relativize(file)
@@ -78,7 +79,7 @@ internal class Forge1122ToForge189TypedApiPass(
                 if (gameplayOut.modified) dirty = true
 
                 // 2. Static constants, full-descriptor member renames, and injective class renames
-                val typeOut = Forge1122TypeAndMemberRewriters.rewrite(relFile, cu, sdkContext, projectIndex)
+                val typeOut = Forge1122TypeAndMemberRewriters.rewrite(relFile, cu, sdkContext, projectIndex, projectAt)
                 changes += typeOut.changes
                 refusals += typeOut.refusals
                 if (typeOut.modified) dirty = true

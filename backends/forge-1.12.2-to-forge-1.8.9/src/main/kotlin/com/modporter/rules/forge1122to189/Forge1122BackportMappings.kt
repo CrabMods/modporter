@@ -242,6 +242,7 @@ internal class Forge1122BackportMappings private constructor(
             "net.minecraft.entity.projectile.EntitySpectralArrow",
             "net.minecraft.entity.projectile.EntityLlamaSpit",
             "net.minecraft.entity.projectile.EntityEvokerFangs",
+            "net.minecraft.potion.PotionUtils",
         )
 
         /** 1.9-1.12 packages absent from 1.8.9 that require explicit fail-closed refusal. */
@@ -249,6 +250,60 @@ internal class Forge1122BackportMappings private constructor(
             "net.minecraft.advancements." to "forge1122-189.refusal.advancements",
             "net.minecraft.world.storage.loot." to "forge1122-189.refusal.loot-tables",
             "net.minecraftforge.energy." to "forge1122-189.refusal.forge-energy",
+            "net.minecraft.network.datasync." to "forge1122-189.refusal.removed-vanilla-api",
+            "net.minecraftforge.client.settings." to "forge1122-189.refusal.removed-vanilla-api",
+        )
+
+        /** Verified 1.12.2 0-arg getters that were public fields in Forge 1.8.9 (verified against targetIndex at rewrite time). */
+        val GETTER_TO_FIELD_RENAMES: Map<Pair<String, String>, String> = mapOf(
+            ("net.minecraftforge.fml.client.event.ConfigChangedEvent" to "getModID") to "modID",
+            ("net.minecraftforge.event.entity.EntityEvent" to "getEntity") to "entity",
+            ("net.minecraftforge.event.entity.player.PlayerEvent" to "getEntityPlayer") to "entityPlayer",
+            ("net.minecraftforge.event.world.WorldEvent" to "getWorld") to "world",
+            ("net.minecraftforge.event.entity.player.PlayerInteractEvent" to "getWorld") to "world",
+            ("net.minecraftforge.event.entity.player.PlayerInteractEvent" to "getPos") to "pos",
+            ("net.minecraftforge.event.entity.player.PlayerInteractEvent" to "getFace") to "face",
+            ("net.minecraftforge.event.entity.player.ItemTooltipEvent" to "getItemStack") to "itemStack",
+            ("net.minecraftforge.event.entity.player.ItemTooltipEvent" to "getToolTip") to "toolTip",
+            ("net.minecraftforge.event.entity.player.ItemTooltipEvent" to "isShowAdvancedItemTooltips") to "showAdvancedItemTooltips",
+            ("net.minecraftforge.event.entity.player.ItemTooltipEvent" to "getEntityPlayer") to "entityPlayer",
+            ("net.minecraftforge.common.config.Property" to "getComment") to "comment",
+            ("net.minecraftforge.client.event.GuiOpenEvent" to "getGui") to "gui",
+            ("net.minecraftforge.client.event.GuiScreenEvent" to "getGui") to "gui",
+            ("net.minecraftforge.client.event.GuiScreenEvent\$ActionPerformedEvent" to "getButton") to "button",
+            ("net.minecraftforge.client.event.GuiScreenEvent\$ActionPerformedEvent" to "getButtonList") to "buttonList",
+            ("net.minecraftforge.client.event.GuiScreenEvent\$InitGuiEvent" to "getButtonList") to "buttonList",
+        )
+
+        /** Verified 1.12.2 1-arg setters that were public fields in Forge 1.8.9 (rewritten only in ExpressionStmt, verified against targetIndex). */
+        val SETTER_TO_FIELD_RENAMES: Map<Pair<String, String>, String> = mapOf(
+            ("net.minecraftforge.common.config.Property" to "setComment") to "comment",
+            ("net.minecraftforge.client.event.GuiOpenEvent" to "setGui") to "gui",
+            ("net.minecraftforge.client.event.GuiScreenEvent\$ActionPerformedEvent" to "setButton") to "button",
+            ("net.minecraftforge.client.event.GuiScreenEvent\$InitGuiEvent" to "setButtonList") to "buttonList",
+        )
+
+        /** Verified 1.12.2 -> 1.8.9 exact-descriptor method renames (Forge-added or cross-SRG renames). */
+        val EXTRA_METHOD_RENAMES: List<MethodRenameEntry> = listOf(
+            MethodRenameEntry(
+                "net.minecraft.world.WorldProvider", "getDimension", 0, "getDimensionId",
+                "()I", "()I",
+            ),
+            MethodRenameEntry(
+                "net.minecraft.world.WorldProvider", "getBiomeForCoords", 1, "getBiomeGenForCoords",
+                "(Lnet/minecraft/util/math/BlockPos;)Lnet/minecraft/world/biome/Biome;",
+                "(Lnet/minecraft/util/BlockPos;)Lnet/minecraft/world/biome/BiomeGenBase;",
+            ),
+            MethodRenameEntry(
+                "net.minecraft.server.MinecraftServer", "getPlayerList", 0, "getConfigurationManager",
+                "()Lnet/minecraft/server/management/PlayerList;",
+                "()Lnet/minecraft/server/management/ServerConfigurationManager;",
+            ),
+            MethodRenameEntry(
+                "net.minecraft.client.gui.GuiOptionsRowList", "createButton", 4, "func_148182_a",
+                "(Lnet/minecraft/client/Minecraft;IILnet/minecraft/client/settings/GameSettings\$Options;)Lnet/minecraft/client/gui/GuiButton;",
+                "(Lnet/minecraft/client/Minecraft;IILnet/minecraft/client/settings/GameSettings\$Options;)Lnet/minecraft/client/gui/GuiButton;",
+            ),
         )
 
         /** Absent 1.9-1.12 types mapped to their exact refusal rule IDs (checked across imports, FQNs, and wildcards). */
@@ -346,6 +401,18 @@ internal class Forge1122BackportMappings private constructor(
                     }
                     val entry = MethodRenameEntry(owner, fromName, arity, toName, desc1122, desc189)
                     methodRenames.getOrPut(Triple(owner, fromName, arity)) { mutableListOf() }.add(entry)
+                }
+            }
+            for (extra in EXTRA_METHOD_RENAMES) {
+                require(FULL_METHOD_DESC_RE.matches(extra.descriptor1122) && FULL_METHOD_DESC_RE.matches(extra.descriptor189)) {
+                    "Invalid descriptor in EXTRA_METHOD_RENAMES: $extra"
+                }
+                require(extra.arity == Forge1122BackportSdkIndex.descriptorArity(extra.descriptor1122)) {
+                    "Arity mismatch in EXTRA_METHOD_RENAMES: $extra"
+                }
+                val list = methodRenames.getOrPut(Triple(extra.owner1122, extra.fromName, extra.arity)) { mutableListOf() }
+                if (list.none { it.descriptor1122 == extra.descriptor1122 && it.toName == extra.toName }) {
+                    list.add(extra)
                 }
             }
             return Forge1122BackportMappings(classRenames, fieldRenames, methodRenames)

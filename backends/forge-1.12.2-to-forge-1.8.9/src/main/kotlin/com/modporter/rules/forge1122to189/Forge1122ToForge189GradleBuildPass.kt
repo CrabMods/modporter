@@ -64,6 +64,26 @@ internal class Forge1122ToForge189GradleBuildPass(
             "libraries.minecraft.net",
             "oss.sonatype.org",
         )
+
+        private val ALLOWED_PLUGINS_BLOCK_IDS = setOf(
+            "java",
+            "maven",
+            "maven-publish",
+            "eclipse",
+            "idea",
+            "signing",
+            "distribution",
+            "application",
+            "groovy",
+            "scala",
+            "base",
+            "net.minecraftforge.gradle",
+            "net.minecraftforge.gradle.forge",
+            "com.matthewprenger.cursegradle",
+            "net.darkhax.curseforgegradle",
+            "com.modrinth.minotaur",
+            "com.jfrog.bintray",
+        )
     }
 
     override fun analyze(projectDir: Path) = run(projectDir, apply = false)
@@ -95,7 +115,7 @@ internal class Forge1122ToForge189GradleBuildPass(
         val buildFile = project.resolve(buildRel)
         if (Files.isRegularFile(buildFile)) {
             val before = Forge1122BackportJavaLayout.readUtf8(buildFile)
-            inspectUnsupportedDependenciesAndRepos(before, buildRel, refusals)
+            inspectBuildAndAppliedScripts(project, buildFile, before, buildRel, refusals, hashSetOf())
             if (refusals.isEmpty()) {
                 val after = rewriteBuildGradle(before)
                 if (after != before) {
@@ -159,12 +179,72 @@ internal class Forge1122ToForge189GradleBuildPass(
         )
     }
 
+    private fun inspectBuildAndAppliedScripts(
+        project: Path,
+        scriptFile: Path,
+        source: String,
+        relPath: Path,
+        refusals: MutableList<RuleRefusal>,
+        visited: MutableSet<Path>,
+    ) {
+        val canonical = runCatching { scriptFile.toRealPath() }.getOrElse { scriptFile.toAbsolutePath().normalize() }
+        if (!visited.add(canonical)) return
+        inspectUnsupportedDependenciesAndRepos(source, relPath, refusals)
+
+        // Recursively inspect local `apply from: '<relative>.gradle'` scripts inside the project root
+        val uncommented = SourceMask.mask(source, literals = false)
+        val projectReal = runCatching { project.toRealPath() }.getOrElse { project.toAbsolutePath().normalize() }
+        val localApplyRe = Regex("""(?m)^[ \t]*apply\s+from\s*:\s*['"]([^'"]+\.gradle)['"]""")
+        for (m in localApplyRe.findAll(uncommented)) {
+            val target = m.groupValues[1]
+            if (target.startsWith("http://") || target.startsWith("https://")) continue
+            val resolved = scriptFile.parent.resolve(target).normalize()
+            if (!Files.isRegularFile(resolved)) continue
+            val resolvedReal = runCatching { resolved.toRealPath() }.getOrElse { resolved.toAbsolutePath().normalize() }
+            if (!resolvedReal.startsWith(projectReal)) continue
+            val childRel = projectReal.relativize(resolvedReal)
+            val childSrc = Forge1122BackportJavaLayout.readUtf8(resolvedReal)
+            inspectBuildAndAppliedScripts(project, resolvedReal, childSrc, childRel, refusals, visited)
+        }
+    }
+
     private fun inspectUnsupportedDependenciesAndRepos(
         source: String,
         buildRel: Path,
         refusals: MutableList<RuleRefusal>,
     ) {
         val uncommented = SourceMask.mask(source, literals = false)
+
+        // 0. Refuse unsupported loader/bytecode plugins (LiteLoader, Sponge Mixin / MixinGradle) and unmapped `plugins { id '...' }` entries
+        for (match in Regex("""(?m)^[ \t]*apply\s+plugin\s*:\s*['"](net\.minecraftforge\.gradle\.liteloader|org\.spongepowered\.mixin)['"]""").findAll(uncommented)) {
+            val line = source.take(match.range.first).count { it == '\n' } + 1
+            refusals += Forge1122BackportNameResolution.refusal(
+                RULE_GRADLE_UNMAPPED_DEP,
+                buildRel,
+                line,
+                RefusalCategory.UNSUPPORTED_LOADER_API,
+                "Build plugin '${match.groupValues[1]}' is not supported by the Forge 1.8.9 ForgeGradle 2.1 target",
+            )
+        }
+        val pluginsBlockSpan = findBlockSpan(uncommented, Regex("""(?m)^[ \t]*plugins[ \t]*\{"""))
+        if (pluginsBlockSpan != null) {
+            val pText = uncommented.substring(pluginsBlockSpan.first, pluginsBlockSpan.last + 1)
+            val pStartLine = source.take(pluginsBlockSpan.first).count { it == '\n' } + 1
+            val idRe = Regex("""\bid\s*\(?[ \t]*['"]([^'"]+)['"][ \t]*\)?""")
+            for (pm in idRe.findAll(pText)) {
+                val pid = pm.groupValues[1]
+                if (pid !in ALLOWED_PLUGINS_BLOCK_IDS) {
+                    val line = pStartLine + pText.take(pm.range.first).count { it == '\n' }
+                    refusals += Forge1122BackportNameResolution.refusal(
+                        RULE_GRADLE_UNMAPPED_DEP,
+                        buildRel,
+                        line,
+                        RefusalCategory.UNSUPPORTED_LOADER_API,
+                        "Unmapped Gradle plugin '$pid' in plugins { ... } cannot be resolved in offline ForgeGradle 2.1 builds",
+                    )
+                }
+            }
+        }
 
         // 1. Refuse fg.deobf(...) explicitly (never silently unwrap 1.12.2 coordinates onto 1.8.9)
         for (match in Regex("""\bfg\.deobf\s*\([^)]*\)""").findAll(uncommented)) {
@@ -232,6 +312,26 @@ internal class Forge1122ToForge189GradleBuildPass(
                 }
             }
         }
+
+        // 4. Refuse unknown remote `apply from: 'http...'` scripts (allow only known optional secrets/publishing scripts stripped in rewrite)
+        val remoteApplyRe = Regex("""(?m)^[ \t]*apply\s+from\s*:\s*['"](https?://[^'"]+)['"]""")
+        for (rm in remoteApplyRe.findAll(uncommented)) {
+            val url = rm.groupValues[1]
+            val lower = url.lowercase()
+            val isOptionalPublishingScript = lower.endsWith("/secrets.gradle") ||
+                lower.endsWith("/curseforge.gradle") ||
+                lower.endsWith("/publishing.gradle")
+            if (!isOptionalPublishingScript) {
+                val line = source.take(rm.range.first).count { it == '\n' } + 1
+                refusals += Forge1122BackportNameResolution.refusal(
+                    RULE_GRADLE_UNMAPPED_REPO,
+                    buildRel,
+                    line,
+                    RefusalCategory.UNSUPPORTED_LOADER_API,
+                    "Remote Gradle script '$url' cannot be resolved in offline Forge 1.8.9 builds",
+                )
+            }
+        }
     }
 
     private fun findBlockSpan(text: String, headerRe: Regex): IntRange? {
@@ -280,8 +380,45 @@ internal class Forge1122ToForge189GradleBuildPass(
             text = pluginsBlockRe.replace(text, "apply plugin: 'net.minecraftforge.gradle.forge'$nl")
         }
 
-        // 3. Rewrite `minecraft { ... }` block cleanly for FG 2.1 while preserving AT/replace directives
-        text = rewriteMinecraftBlock(text, nl)
+        // 2b. Strip optional remote mod-publishing Gradle plugins/blocks & remote secrets scripts so offline builds succeed
+        text = text.replace(
+            Regex("""(?m)^[ \t]*classpath\s+[^\r\n]*['"][^'"]*(?:com\.matthewprenger:CurseGradle|net\.darkhax\.curseforgegradle|com\.modrinth\.minotaur|com\.jfrog\.bintray\.gradle:gradle-bintray-plugin)[^'"]*['"][^\r\n]*\r?\n?"""),
+            "",
+        )
+        text = text.replace(
+            Regex("""(?m)^[ \t]*apply\s+plugin\s*:\s*['"](?:com\.matthewprenger\.cursegradle|net\.darkhax\.curseforgegradle|com\.modrinth\.minotaur|com\.jfrog\.bintray)['"][^\r\n]*\r?\n?"""),
+            "",
+        )
+        text = text.replace(
+            Regex("""(?m)^[ \t]*apply\s+plugin\s*:\s*com\.matthewprenger\.cursegradle\.CurseGradlePlugin[^\r\n]*\r?\n?"""),
+            "",
+        )
+        text = text.replace(
+            Regex("""(?m)^[ \t]*id\s*\(?[ \t]*['"](?:com\.matthewprenger\.cursegradle|net\.darkhax\.curseforgegradle|com\.modrinth\.minotaur|com\.jfrog\.bintray)['"][ \t]*\)?(?:\s+version\s+['"][^'"]+['"])?[^\r\n]*\r?\n?"""),
+            "",
+        )
+        text = text.replace(Regex("""(?m)^[ \t]*plugins\s*\{\s*\}[ \t]*\r?\n?"""), "")
+        text = text.replace(
+            Regex("""(?m)^[ \t]*apply\s+from\s*:\s*['"]https?://[^'"]*/(?:secrets|curseforge|publishing)\.gradle['"][^\r\n]*\r?\n?"""),
+            "",
+        )
+        text = stripTopLevelBlock(text, "curseforge")
+        text = stripTopLevelBlock(text, "modrinth")
+        text = stripTopLevelBlock(text, "bintray")
+        text = text.replace(Regex("""(?m)^[ \t]*tasks\.(?:curseforge|modrinth|bintray)\b[^\r\n]*\r?\n?"""), "")
+        text = deferEagerGitExecTasks(text, nl)
+
+        // 3. Rewrite `minecraft { ... }` block cleanly for FG 2.1, lowering FG3 `accessTransformer` to FG 2.1 `FMLAT` manifest
+        val (mcRewritten, extractedAtFiles) = rewriteMinecraftBlock(text, nl)
+        text = mcRewritten
+        if (extractedAtFiles.isNotEmpty() && "'FMLAT'" !in SourceMask.mask(text, literals = false) && "\"FMLAT\"" !in SourceMask.mask(text, literals = false)) {
+            val fmlatVal = extractedAtFiles.joinToString(" ")
+            text = text.trimEnd() + "${nl}${nl}jar {${nl}    manifest {${nl}        attributes 'FMLAT': '$fmlatVal'${nl}    }${nl}}${nl}"
+        }
+
+        // Scoped `mcversion` literal in processResources (`inputs.property "mcversion", '1.12.2'` / `'mcversion': '1.12.2'`)
+        text = Regex("""((?:inputs\.property\s+['"]mcversion['"]\s*,\s*|['"]mcversion['"]\s*:\s*))(['"])1\.12(?:\.2)?\2""")
+            .replace(text) { m -> "${m.groupValues[1]}${m.groupValues[2]}1.8.9${m.groupValues[2]}" }
 
         // 4. Strip ONLY the Forge 1.12.2 SDK dependency line (never guess or unwrap 3rd-party deps)
         text = text.replace(
@@ -293,6 +430,11 @@ internal class Forge1122ToForge189GradleBuildPass(
         text = text.replace(
             Regex("""(?m)^[ \t]*java\.toolchain\.languageVersion\s*=[^\r\n]*\r?\n?"""),
             "",
+        )
+        // ForgeGradle 2.1 already creates a built-in `sourceJar` task; configure it instead of re-declaring it
+        text = text.replace(
+            Regex("""(?m)^([ \t]*)task[ \t]+sourceJar[ \t]*\(\s*type\s*:\s*Jar\s*\)[ \t]*\{"""),
+            "$1sourceJar {",
         )
         text = text.replace(Regex("""\barchiveClassifier\.set\s*\(([^)]+)\)"""), "classifier = $1")
         text = text.replace(Regex("""\barchiveBaseName\.set\s*\(([^)]+)\)"""), "baseName = $1")
@@ -328,25 +470,74 @@ internal class Forge1122ToForge189GradleBuildPass(
         return text
     }
 
-    private fun rewriteMinecraftBlock(source: String, nl: String): String {
+    private fun stripTopLevelBlock(source: String, blockName: String): String {
+        var text = source
+        val headerRe = Regex("""(?m)^[ \t]*$blockName[ \t]*\{""")
+        while (true) {
+            val masked = SourceMask.mask(text)
+            val m = headerRe.find(masked) ?: break
+            val span = findBlockSpanFromOpen(masked, m.range.last) ?: break
+            var end = span.last + 1
+            while (end < text.length && (text[end] == ' ' || text[end] == '\t')) end++
+            if (end < text.length && text[end] == '\r') end++
+            if (end < text.length && text[end] == '\n') end++
+            text = text.substring(0, m.range.first) + text.substring(end)
+        }
+        return text
+    }
+
+    /**
+     * Wraps configuration-time `task foo() { ... exec { commandLine 'git', ... } }` bodies (missing `doLast`)
+     * into `doLast { ... }` so exported projects without `.git` do not crash Gradle 2.14 during configuration.
+     */
+    private fun deferEagerGitExecTasks(source: String, nl: String): String {
+        val masked = SourceMask.mask(source, literals = false)
+        val taskHeaderRe = Regex("""(?m)^[ \t]*task[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*(?:\([ \t]*\))?[ \t]*\{""")
+        val replacements = mutableListOf<Pair<IntRange, String>>()
+        for (m in taskHeaderRe.findAll(masked)) {
+            val span = findBlockSpanFromOpen(masked, m.range.last) ?: continue
+            val bodyMasked = masked.substring(m.range.last + 1, span.last)
+            if ("doLast" in bodyMasked || "doFirst" in bodyMasked) continue
+            val hasGitExec = Regex("""\bcommandLine\b[^\r\n]*['"]git['"]""").containsMatchIn(bodyMasked)
+            if (!hasGitExec) continue
+            val header = source.substring(m.range.first, m.range.last + 1)
+            val rawBody = source.substring(m.range.last + 1, span.last)
+            val wrapped = "$header${nl}    doLast {$rawBody    }${nl}}"
+            replacements += (m.range.first..span.last) to wrapped
+        }
+        if (replacements.isEmpty()) return source
+        var result = source
+        for ((range, rep) in replacements.sortedByDescending { it.first.first }) {
+            result = result.substring(0, range.first) + rep + result.substring(range.last + 1)
+        }
+        return result
+    }
+
+    private fun rewriteMinecraftBlock(source: String, nl: String): Pair<String, List<String>> {
         val masked = SourceMask.mask(source)
         val mcMatch = Regex("""(?m)^[ \t]*minecraft[ \t]*\{""").find(masked)
-            ?: return source
-        val span = findBlockSpanFromOpen(masked, mcMatch.range.last) ?: return source
+            ?: return source to emptyList()
+        val span = findBlockSpanFromOpen(masked, mcMatch.range.last) ?: return source to emptyList()
         val body = source.substring(mcMatch.range.last + 1, span.last)
 
-        // Preserve `replace`, `replaceIn`, `makeObfSourceJar`, AND `at` / `accessTransformer` declarations!
+        // Preserve FG 2.1 directives (`replace`, `replaceIn`, `makeObfSourceJar`); lower FG3 `accessTransformer`
+        // to FG 2.1 `FMLAT` manifest entries since FG 2.1 `ForgeExtension` has no `accessTransformer` property.
         val preserved = mutableListOf<String>()
+        val atFiles = mutableListOf<String>()
+        val atPathRe = Regex("""['"]([^'"]+\.cfg)['"]""")
         for (rawLine in body.lines()) {
             val trimmed = rawLine.trim()
             if (trimmed.startsWith("replace ") || trimmed.startsWith("replace(") ||
                 trimmed.startsWith("replaceIn ") || trimmed.startsWith("replaceIn(") ||
-                trimmed.startsWith("makeObfSourceJar") ||
-                trimmed.startsWith("at ") || trimmed.startsWith("at(") || trimmed.startsWith("at=") || trimmed.startsWith("at =") ||
-                trimmed.startsWith("accessTransformer ") || trimmed.startsWith("accessTransformer(") ||
-                trimmed.startsWith("accessTransformer=") || trimmed.startsWith("accessTransformer =")
+                trimmed.startsWith("makeObfSourceJar")
             ) {
                 preserved += "    $trimmed"
+            } else if (trimmed.startsWith("at ") || trimmed.startsWith("at(") || trimmed.startsWith("at=") || trimmed.startsWith("at =") ||
+                trimmed.startsWith("accessTransformer")
+            ) {
+                atPathRe.find(trimmed)?.let { m ->
+                    atFiles += m.groupValues[1].substringAfterLast('/').substringAfterLast('\\')
+                }
             }
         }
         val lines = mutableListOf(
@@ -358,14 +549,14 @@ internal class Forge1122ToForge189GradleBuildPass(
         lines.addAll(preserved)
         lines.add("}")
         val replacement = lines.joinToString(nl)
-        return source.substring(0, mcMatch.range.first) + replacement + source.substring(span.last + 1)
+        return (source.substring(0, mcMatch.range.first) + replacement + source.substring(span.last + 1)) to atFiles.distinct()
     }
 
     internal fun rewriteProperties(source: String): String {
         var text = source
-        text = Regex("""(?m)^([ \t]*(?:minecraft_version|minecraftVersion|mc_version|mcVersion)[ \t]*[=:][ \t]*)1\.12(?:\.2)?([ \t]*)$""")
+        text = Regex("""(?m)^([ \t]*(?:minecraft_version|minecraftVersion|mc_version|mcVersion|mcversion)[ \t]*[=:][ \t]*)1\.12(?:\.2)?([ \t]*)$""")
             .replace(text) { m -> "${m.groupValues[1]}1.8.9${m.groupValues[2]}" }
-        text = Regex("""(?m)^([ \t]*(?:forge_version|forgeVersion)[ \t]*[=:][ \t]*)(?:1\.12\.2-)?14\.23\.\d+\.\d+([ \t]*)$""")
+        text = Regex("""(?m)^([ \t]*(?:forge_version|forgeVersion|forgeversion)[ \t]*[=:][ \t]*)(?:1\.12\.2-)?14\.23\.\d+\.\d+([ \t]*)$""")
             .replace(text) { m -> "${m.groupValues[1]}$TARGET_FORGE_BUILD${m.groupValues[2]}" }
         text = Regex("""(?m)^([ \t]*(?:mappings_version|mapping_version|mappings|mcp_mappings)[ \t]*[=:][ \t]*)(?:snapshot|stable)_[^\r\n]+$""")
             .replace(text) { m -> "${m.groupValues[1]}$TARGET_MAPPINGS" }

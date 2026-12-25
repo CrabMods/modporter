@@ -40,13 +40,15 @@ internal class Forge1122ToForge189ValidationPass(
             "net.minecraft.util.text.",
             "net.minecraft.advancements.",
             "net.minecraft.world.storage.loot.",
-            "net.minecraftforge.event.RegistryEvent",
-            "net.minecraftforge.client.event.ModelRegistryEvent",
-            "net.minecraftforge.fml.common.Mod.EventBusSubscriber",
+            "net.minecraft.network.datasync.",
+            "net.minecraftforge.client.settings.",
+            "net.minecraftforge.event.RegistryEvent.",
+            "net.minecraftforge.client.event.ModelRegistryEvent.",
+            "net.minecraftforge.fml.common.Mod.EventBusSubscriber.",
             "net.minecraftforge.energy.",
-            "net.minecraftforge.fluids.capability.CapabilityFluidHandler",
-            "net.minecraftforge.fluids.capability.IFluidHandler",
-            "net.minecraftforge.common.config.Config",
+            "net.minecraftforge.fluids.capability.CapabilityFluidHandler.",
+            "net.minecraftforge.fluids.capability.IFluidHandler.",
+            "net.minecraftforge.common.config.Config.",
         )
 
         private val FORBIDDEN_1122_EXACT_TYPES = setOf(
@@ -64,6 +66,21 @@ internal class Forge1122ToForge189ValidationPass(
             "net.minecraft.world.gen.IChunkGenerator",
             "net.minecraft.inventory.EntityEquipmentSlot",
             "net.minecraftforge.fml.common.registry.ForgeRegistries",
+            "net.minecraftforge.event.RegistryEvent",
+            "net.minecraftforge.client.event.ModelRegistryEvent",
+            "net.minecraftforge.fml.common.Mod.EventBusSubscriber",
+            "net.minecraftforge.fluids.capability.CapabilityFluidHandler",
+            "net.minecraftforge.fluids.capability.IFluidHandler",
+            "net.minecraftforge.common.config.Config",
+            "net.minecraftforge.event.entity.player.PlayerInteractEvent.RightClickBlock",
+            "net.minecraftforge.event.entity.player.PlayerInteractEvent.LeftClickBlock",
+            "net.minecraftforge.event.entity.player.PlayerInteractEvent.RightClickItem",
+            "net.minecraftforge.event.entity.player.PlayerInteractEvent.LeftClickEmpty",
+            "net.minecraftforge.event.entity.player.PlayerInteractEvent.RightClickEmpty",
+            "net.minecraftforge.event.entity.player.PlayerInteractEvent.EntityInteract",
+            "net.minecraftforge.event.entity.player.PlayerInteractEvent.EntityInteractSpecific",
+            "net.minecraftforge.fml.relauncher.IFMLLoadingPlugin",
+            "net.minecraft.launchwrapper.IClassTransformer",
         ) + Forge1122BackportMappings.REMOVED_VANILLA_TYPES
 
         private fun isForbidden1122Type(name: String, isWildcardPkg: Boolean = false): Boolean {
@@ -137,9 +154,10 @@ internal class Forge1122ToForge189ValidationPass(
                 }
             }
 
-            // 2. AST ClassOrInterfaceType (catches FQN and wildcard-imported residual 1.12.2 types)
+            // 2. AST ClassOrInterfaceType (catches FQN and wildcard-imported residual 1.12.2 types, including generic type args)
             for (t in cu.findAll(ClassOrInterfaceType::class.java)) {
-                if (t.parentNode.orElse(null) is ClassOrInterfaceType) continue
+                val pt = t.parentNode.orElse(null) as? ClassOrInterfaceType
+                if (pt != null && pt.scope.orElse(null) === t) continue
                 checkName(t.nameWithScope, t.begin.map { it.line }.orElse(1))
             }
 

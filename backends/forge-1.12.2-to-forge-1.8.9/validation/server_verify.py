@@ -1,0 +1,402 @@
+"""Forge 1.8.9-11.15.1.2318 Dedicated Server Boot #1/#2 & verified-upstream-and-vanilla.v2 log audit."""
+
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+
+FORGE_189_VERSION = "1.8.9-11.15.1.2318-1.8.9"
+FORGE_INSTALLER_URL = (
+    f"https://maven.minecraftforge.net/net/minecraftforge/forge/{FORGE_189_VERSION}/"
+    f"forge-{FORGE_189_VERSION}-installer.jar"
+)
+UNIVERSAL_JAR_NAME = f"forge-{FORGE_189_VERSION}-universal.jar"
+VANILLA_SERVER_NAME = "minecraft_server.1.8.9.jar"
+
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+TIME_RE = re.compile(r"^\[\d{2}:\d{2}:\d{2}\]\s+")
+DIAG_LEVEL_RE = re.compile(r"/(WARN(?:ING)?|ERROR|FATAL|SEVERE)\]")
+FATAL_CRASH_RE = re.compile(r"Exception in thread|/(FATAL|SEVERE)\]|There was a severe problem during mod loading|cpw\.mods\.fml|net\.minecraftforge\.fml\.common\.LoaderException")
+OVERLOAD_RE = re.compile(r"Can't keep up! Did the system time change, or is the server overloaded\?")
+MOD_STATE_RE = re.compile(r"^\s*([ULCHIJADE]{5,7})\s+([^\s{]+)\{([^}]+)\}\s+\[([^\]]+)\]")
+FML_SENT_EVENT_RE = re.compile(r"Sent event (FMLPostInitializationEvent|FMLServerStartedEvent|FMLServerStoppedEvent) to mod ([^\s]+)")
+FML_LOADED_COUNT_RE = re.compile(r"Forge Mod Loader has successfully loaded (\d+) mods")
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _resolve_java8(explicit: Path | None) -> Path:
+    exe = "java.exe" if os.name == "nt" else "java"
+    for cand in (
+        explicit,
+        Path(os.environ["MODPORTER_JAVA_8_HOME"]) if os.environ.get("MODPORTER_JAVA_8_HOME") else None,
+        Path("/opt/jdks/jdk8"),
+    ):
+        if cand and (cand / "bin" / exe).is_file():
+            return (cand / "bin" / exe).resolve()
+    raise FileNotFoundError("Could not locate Java 8 for Forge 1.8.9 dedicated server")
+
+
+def ensure_server_template(cache_dir: Path, java8: Path, vanilla_server_src: Path | None = None) -> Path:
+    """Install Forge 1.8.9-11.15.1.2318 server template once and reuse across all runs."""
+    template = cache_dir / "template-1.8.9"
+    universal = template / UNIVERSAL_JAR_NAME
+    vanilla = template / VANILLA_SERVER_NAME
+    if universal.is_file() and vanilla.is_file() and (template / "libraries").is_dir():
+        return template
+
+    template.mkdir(parents=True, exist_ok=True)
+    if vanilla_server_src and vanilla_server_src.is_file() and not vanilla.is_file():
+        shutil.copyfile(vanilla_server_src, vanilla)
+
+    installer = cache_dir / f"forge-{FORGE_189_VERSION}-installer.jar"
+    if not installer.is_file():
+        print(f"Downloading {FORGE_INSTALLER_URL} ...", flush=True)
+        part = cache_dir / f"forge-{FORGE_189_VERSION}-installer.jar.part"
+        subprocess.run(
+            ["curl.exe" if os.name == "nt" else "curl", "-fsSL", "--retry", "3",
+             "--max-time", "180", "-o", str(part), FORGE_INSTALLER_URL],
+            check=True,
+            timeout=240,
+        )
+        part.replace(installer)
+
+    log_path = cache_dir / "install-server.log"
+    with log_path.open("wb") as log:
+        proc = subprocess.run(
+            [str(java8), "-Djava.awt.headless=true", "-jar", str(installer), "--installServer"],
+            cwd=template,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            timeout=600,
+        )
+    if proc.returncode != 0 or not universal.is_file():
+        tail = log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-40:]
+        raise RuntimeError(f"Forge 1.8.9 --installServer failed (rc={proc.returncode}):\n" + "\n".join(tail))
+    return template
+
+
+def _normalize_line(raw: str, run_dir: Path) -> str:
+    line = ANSI_RE.sub("", raw).strip()
+    line = TIME_RE.sub("", line)
+    line = line.replace(str(run_dir.resolve()), "<runtime>")
+    return line
+
+
+def _extract_diagnostics(text: str, run_dir: Path) -> Counter:
+    counts: Counter = Counter()
+    for raw in text.splitlines():
+        norm = _normalize_line(raw, run_dir)
+        if not norm:
+            continue
+        if OVERLOAD_RE.search(norm):
+            continue
+        if DIAG_LEVEL_RE.search(norm):
+            counts[norm] += 1
+    return counts
+
+
+def _extract_loaded_mods(fml_log_text: str) -> dict[str, dict]:
+    mods: dict[str, dict] = {}
+    for line in fml_log_text.splitlines():
+        m = MOD_STATE_RE.search(line)
+        if m:
+            state, modid, version, name = m.groups()
+            mods[modid] = {"state": state, "version": version, "name": name}
+            continue
+        em = FML_SENT_EVENT_RE.search(line)
+        if em:
+            evt, modid = em.groups()
+            row = mods.setdefault(modid, {"state": "AVAILABLE", "events": []})
+            if evt not in row.setdefault("events", []):
+                row["events"].append(evt)
+    return mods
+
+
+def _run_single_boot(run_dir: Path, java8: Path, boot_name: str, timeout_sec: int = 180) -> dict:
+    port = _free_port()
+    (run_dir / "eula.txt").write_text("eula=true\n", encoding="utf-8")
+    (run_dir / "server.properties").write_text(
+        f"server-port={port}\n"
+        "online-mode=false\n"
+        "level-name=world\n"
+        "spawn-protection=0\n"
+        "snooper-enabled=false\n"
+        "max-players=4\n"
+        "view-distance=4\n"
+        "motd=ModPorter 1.8.9 Dedicated Verify\n",
+        encoding="utf-8",
+    )
+
+    console_log = run_dir / f"{boot_name}-console.log"
+    cmd = [
+        str(java8),
+        "-Xms256m",
+        "-Xmx1024m",
+        "-Djava.awt.headless=true",
+        "-Dfile.encoding=UTF-8",
+        "-Dforge.disableVersionCheck=true",
+        "-Dlog4j2.formatMsgNoLookups=true",
+        "-jar",
+        UNIVERSAL_JAR_NAME,
+        "nogui",
+    ]
+    env = dict(os.environ, JAVA_HOME=str(java8.parent.parent))
+    env.pop("JAVA_TOOL_OPTIONS", None)
+
+    done_event = threading.Event()
+    crash_event = threading.Event()
+    lines: list[str] = []
+
+    proc = subprocess.Popen(
+        cmd,
+        cwd=run_dir,
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
+    )
+
+    def reader_thread():
+        assert proc.stdout is not None
+        with console_log.open("w", encoding="utf-8", newline="\n") as out:
+            for line in proc.stdout:
+                out.write(line)
+                out.flush()
+                lines.append(line)
+                if "Done (" in line and "For help, type" in line:
+                    done_event.set()
+                if "This crash report has been saved to:" in line or "Fatal errors were detected" in line:
+                    crash_event.set()
+
+    t = threading.Thread(target=reader_thread, daemon=True)
+    t.start()
+
+    start = time.monotonic()
+    reached_done = False
+    while time.monotonic() - start < timeout_sec:
+        if done_event.is_set():
+            reached_done = True
+            break
+        if crash_event.is_set() or proc.poll() is not None:
+            break
+        time.sleep(0.25)
+
+    if reached_done and proc.poll() is None:
+        try:
+            assert proc.stdin is not None
+            proc.stdin.write("save-all\n")
+            proc.stdin.flush()
+            time.sleep(2.5)
+            proc.stdin.write("stop\n")
+            proc.stdin.flush()
+        except Exception:
+            pass
+
+    try:
+        rc = proc.wait(timeout=60)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        rc = proc.wait(timeout=15)
+    t.join(timeout=10)
+
+    latest_log = run_dir / "logs/latest.log"
+    fml_log = run_dir / "logs/fml-server-latest.log"
+    saved_latest = run_dir / f"{boot_name}-latest.log"
+    saved_fml = run_dir / f"{boot_name}-fml.log"
+    if latest_log.is_file():
+        shutil.copyfile(latest_log, saved_latest)
+    if fml_log.is_file():
+        shutil.copyfile(fml_log, saved_fml)
+
+    console_text = console_log.read_text(encoding="utf-8", errors="replace") if console_log.is_file() else ""
+    latest_text = saved_latest.read_text(encoding="utf-8", errors="replace") if saved_latest.is_file() else ""
+    fml_text = saved_fml.read_text(encoding="utf-8", errors="replace") if saved_fml.is_file() else ""
+
+    level_dat = run_dir / "world/level.dat"
+    has_crash = bool(FATAL_CRASH_RE.search(console_text) or FATAL_CRASH_RE.search(latest_text))
+    loaded_mods = _extract_loaded_mods(fml_text)
+
+    return {
+        "boot": boot_name,
+        "reachedDone": reached_done,
+        "exitCode": rc,
+        "worldSaved": level_dat.is_file() and level_dat.stat().st_size > 0,
+        "hasCrash": has_crash,
+        "consoleLogSha256": _sha256(console_log) if console_log.is_file() else None,
+        "latestLogSha256": _sha256(saved_latest) if saved_latest.is_file() else None,
+        "consoleDiagnostics": dict(_extract_diagnostics(console_text, run_dir)),
+        "latestDiagnostics": dict(_extract_diagnostics(latest_text, run_dir)),
+        "loadedMods": loaded_mods,
+        "fmlLoadedCount": int(m.group(1)) if (m := FML_LOADED_COUNT_RE.search(console_text)) else 0,
+        "erroredMods": [k for k, v in loaded_mods.items() if "E" in v["state"] and v["state"] != "AVAILABLE"],
+    }
+
+
+def _stage_runtime_dir(template: Path, run_dir: Path, mod_jars: list[Path]) -> None:
+    if run_dir.exists():
+        shutil.rmtree(run_dir)
+    run_dir.mkdir(parents=True)
+    for name in (UNIVERSAL_JAR_NAME, VANILLA_SERVER_NAME):
+        shutil.copyfile(template / name, run_dir / name)
+    os.symlink(template / "libraries", run_dir / "libraries")
+    mods_dir = run_dir / "mods"
+    mods_dir.mkdir()
+    for jar in mod_jars:
+        shutil.copyfile(jar, mods_dir / jar.name)
+
+
+def ensure_vanilla_control(cache_dir: Path, template: Path, java8: Path) -> dict:
+    control_file = cache_dir / "vanilla-1.8.9-control.json"
+    if control_file.is_file():
+        return json.loads(control_file.read_bytes())
+    run_dir = cache_dir / "vanilla-control-run"
+    _stage_runtime_dir(template, run_dir, [])
+    boot1 = _run_single_boot(run_dir, java8, "boot1")
+    boot2 = _run_single_boot(run_dir, java8, "boot2")
+    if not (boot1["reachedDone"] and boot1["exitCode"] == 0 and boot1["worldSaved"]
+            and boot2["reachedDone"] and boot2["exitCode"] == 0):
+        raise RuntimeError(f"Clean vanilla Forge 1.8.9 control failed: boot1={boot1} boot2={boot2}")
+    data = {
+        "schema": "modporter.forge189-vanilla-control.v1",
+        "forgeVersion": FORGE_189_VERSION,
+        "boot1": boot1,
+        "boot2": boot2,
+    }
+    control_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    return data
+
+
+def audit_against_vanilla(boot: dict, vanilla_boot: dict) -> list[str]:
+    findings: list[str] = []
+    if not boot["reachedDone"]:
+        findings.append(f"{boot['boot']}: server did not reach Done state")
+    if boot["exitCode"] != 0:
+        findings.append(f"{boot['boot']}: non-zero exit code {boot['exitCode']}")
+    if not boot["worldSaved"]:
+        findings.append(f"{boot['boot']}: world/level.dat missing or empty")
+    if boot["hasCrash"]:
+        findings.append(f"{boot['boot']}: fatal/crash marker detected in logs")
+    if boot["erroredMods"]:
+        findings.append(f"{boot['boot']}: errored FML mods {boot['erroredMods']}")
+    for role in ("consoleDiagnostics", "latestDiagnostics"):
+        actual = Counter(boot[role])
+        base = Counter(vanilla_boot[role])
+        extra = actual - base
+        for line, count in sorted(extra.items()):
+            findings.append(f"{boot['boot']}/{role} (x{count}): {line}")
+    return findings
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--server-cache", type=Path, required=True)
+    parser.add_argument("--work", type=Path, required=True)
+    parser.add_argument("--result", type=Path, required=True)
+    parser.add_argument("--mod-jar", type=Path, action="append", default=[])
+    parser.add_argument("--expected-modid", default=None)
+    parser.add_argument("--client-side-only", action="store_true",
+                        help="Expect FML to log 'Disabling mod <id> it is client side only.' on Dedicated Server")
+    parser.add_argument("--vanilla-server-jar", type=Path, default=None)
+    parser.add_argument("--java-8", type=Path, default=None)
+    args = parser.parse_args()
+
+    java8 = _resolve_java8(args.java_8)
+    cache_dir = args.server_cache.resolve()
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    template = ensure_server_template(cache_dir, java8, args.vanilla_server_jar)
+    vanilla = ensure_vanilla_control(cache_dir, template, java8)
+
+    mod_jars = [p.resolve(strict=True) for p in args.mod_jar]
+    work = args.work.resolve()
+    _stage_runtime_dir(template, work, mod_jars)
+
+    boot1 = _run_single_boot(work, java8, "boot1")
+    boot2 = _run_single_boot(work, java8, "boot2")
+
+    findings = audit_against_vanilla(boot1, vanilla["boot1"]) + audit_against_vanilla(boot2, vanilla["boot2"])
+    if boot1["latestLogSha256"] and boot1["latestLogSha256"] == boot2["latestLogSha256"]:
+        findings.append("boot2: latest.log digest matches boot1 (stale log)")
+
+    non_builtin = {
+        k: v for k, v in boot1["loadedMods"].items()
+        if k not in {"mcp", "FML", "Forge"}
+    }
+    if args.client_side_only:
+        b1_console = (work / "boot1-console.log").read_text(encoding="utf-8", errors="replace") if (work / "boot1-console.log").is_file() else ""
+        b2_console = (work / "boot2-console.log").read_text(encoding="utf-8", errors="replace") if (work / "boot2-console.log").is_file() else ""
+        if args.expected_modid:
+            marker = f"Disabling mod {args.expected_modid} it is client side only."
+            if marker.lower() not in b1_console.lower():
+                findings.append(f"boot1: expected FML client-side-only recognition marker '{marker}' not found")
+            if marker.lower() not in b2_console.lower():
+                findings.append(f"boot2: expected FML client-side-only recognition marker '{marker}' not found")
+    else:
+        if mod_jars and not non_builtin:
+            findings.append("boot1: no non-builtin mod loaded in FML state table")
+        if args.expected_modid:
+            expected = args.expected_modid.lower()
+            found_ids = {k.lower(): v for k, v in boot1["loadedMods"].items()}
+            if expected not in found_ids or "A" not in found_ids[expected]["state"]:
+                findings.append(f"boot1: expected modid '{args.expected_modid}' not Available in FML loaded mods {list(non_builtin)}")
+            found_ids2 = {k.lower(): v for k, v in boot2["loadedMods"].items()}
+            if expected not in found_ids2 or "A" not in found_ids2[expected]["state"]:
+                findings.append(f"boot2: expected modid '{args.expected_modid}' not Available in FML loaded mods")
+
+    passed = len(findings) == 0
+    receipt = {
+        "schema": "modporter.forge189-server-verify.v1",
+        "policy": "verified-upstream-and-vanilla.v2",
+        "verificationTier": "Linux Candidate Verified (pending final Windows Client Strict)",
+        "forgeVersion": FORGE_189_VERSION,
+        "passed": passed,
+        "modJars": [{"name": p.name, "sha256": _sha256(p)} for p in mod_jars],
+        "expectedModId": args.expected_modid,
+        "loadedNonBuiltinMods": non_builtin,
+        "blockingFindingCount": len(findings),
+        "blockingFindings": findings,
+        "boot1": boot1,
+        "boot2": boot2,
+    }
+    args.result.parent.mkdir(parents=True, exist_ok=True)
+    args.result.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps({
+        "passed": passed,
+        "loadedMods": list(non_builtin.keys()),
+        "blockingFindingCount": len(findings),
+        "findingsSample": findings[:5],
+    }), flush=True)
+    if not passed:
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

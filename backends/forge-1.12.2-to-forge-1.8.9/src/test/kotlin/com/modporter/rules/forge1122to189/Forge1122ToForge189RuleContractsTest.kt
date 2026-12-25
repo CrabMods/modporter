@@ -66,10 +66,23 @@ class Forge1122ToForge189RuleContractsTest {
         val srcJar = writeJar(
             dir.resolve("sdk-1.12.2.jar"),
             listOf(
-                ClassSpec("net.minecraft.util.math.BlockPos"),
+                ClassSpec("net.minecraft.util.math.Vec3i", methods = listOf(
+                    Triple("getDistance", "(III)D", pub),
+                )),
+                ClassSpec("net.minecraft.util.math.BlockPos", superName = "net.minecraft.util.math.Vec3i"),
                 ClassSpec("net.minecraft.util.math.Vec3d"),
                 ClassSpec("net.minecraft.util.math.ChunkPos"),
                 ClassSpec("net.minecraft.util.math.RayTraceResult"),
+                ClassSpec(
+                    "net.minecraft.util.math.MathHelper",
+                    methods = listOf(
+                        Triple("clamp", "(III)I", pubStat),
+                        Triple("clamp", "(FFF)F", pubStat),
+                        Triple("clamp", "(DDD)D", pubStat),
+                        Triple("ceil", "(F)I", pubStat),
+                        Triple("ceil", "(D)I", pubStat),
+                    ),
+                ),
                 ClassSpec("net.minecraft.util.text.ITextComponent", isInterface = true),
                 ClassSpec("net.minecraft.util.text.TextComponentString", interfaces = listOf("net.minecraft.util.text.ITextComponent")),
                 ClassSpec("net.minecraft.util.text.TextFormatting"),
@@ -97,6 +110,11 @@ class Forge1122ToForge189RuleContractsTest {
                     ),
                 ),
                 ClassSpec("net.minecraft.world.biome.Biome"),
+                ClassSpec("net.minecraft.world.biome.Biome\$SpawnListEntry"),
+                ClassSpec("net.minecraft.nbt.NBTTagCompound"),
+                ClassSpec("net.minecraft.world.WorldSavedData", methods = listOf(
+                    Triple("writeToNBT", "(Lnet/minecraft/nbt/NBTTagCompound;)Lnet/minecraft/nbt/NBTTagCompound;", pub),
+                )),
                 ClassSpec("net.minecraft.init.Biomes", fields = listOf(
                     Triple("PLAINS", "Lnet/minecraft/world/biome/Biome;", pubStat),
                     Triple("VOID", "Lnet/minecraft/world/biome/Biome;", pubStat),
@@ -116,12 +134,18 @@ class Forge1122ToForge189RuleContractsTest {
                         Triple("spawnEntity", "(Lnet/minecraft/entity/Entity;)Z", pub),
                         Triple("spawnEntity", "(Ljava/lang/String;)Z", pub),
                         Triple("getBiome", "(Lnet/minecraft/util/math/BlockPos;)Lnet/minecraft/world/biome/Biome;", pub),
+                        Triple("getMinecraftServer", "()Lnet/minecraft/server/MinecraftServer;", pub),
                     ),
                 ),
-                ClassSpec("net.minecraft.command.ICommandSender", isInterface = true, methods = listOf(Triple("sendMessage", "(Lnet/minecraft/util/text/ITextComponent;)V", pub))),
+                ClassSpec("net.minecraft.command.ICommandSender", isInterface = true, methods = listOf(
+                    Triple("sendMessage", "(Lnet/minecraft/util/text/ITextComponent;)V", pub),
+                    Triple("getServer", "()Lnet/minecraft/server/MinecraftServer;", pub),
+                )),
                 ClassSpec("net.minecraft.entity.Entity", fields = listOf(Triple("world", "Lnet/minecraft/world/World;", pub))),
                 ClassSpec("net.minecraft.entity.EntityLivingBase", superName = "net.minecraft.entity.Entity", methods = listOf(Triple("getHeldItemOffhand", "()Lnet/minecraft/item/ItemStack;", pub))),
-                ClassSpec("net.minecraft.entity.player.EntityPlayer", superName = "net.minecraft.entity.EntityLivingBase", interfaces = listOf("net.minecraft.command.ICommandSender")),
+                ClassSpec("net.minecraft.entity.player.EntityPlayer", superName = "net.minecraft.entity.EntityLivingBase", interfaces = listOf("net.minecraft.command.ICommandSender"), methods = listOf(
+                    Triple("sendStatusMessage", "(Lnet/minecraft/util/text/ITextComponent;Z)V", pub),
+                )),
                 ClassSpec(
                     "net.minecraft.item.ItemStack",
                     fields = listOf(Triple("EMPTY", "Lnet/minecraft/item/ItemStack;", pubStat)),
@@ -142,6 +166,97 @@ class Forge1122ToForge189RuleContractsTest {
                 ClassSpec("net.minecraft.world.storage.loot.LootTable"),
                 ClassSpec("net.minecraft.item.ItemElytra"),
                 ClassSpec("net.minecraftforge.common.config.Config", isInterface = true),
+                ClassSpec("net.minecraftforge.common.config.Configuration"),
+                ClassSpec("net.minecraftforge.common.config.ConfigElement"),
+                ClassSpec(
+                    "net.minecraftforge.common.config.Property",
+                    methods = listOf(
+                        Triple("getComment", "()Ljava/lang/String;", pub),
+                        Triple("setComment", "(Ljava/lang/String;)V", pub),
+                    ),
+                ),
+                ClassSpec(
+                    "net.minecraftforge.fml.client.event.ConfigChangedEvent",
+                    methods = listOf(Triple("getModID", "()Ljava/lang/String;", pub)),
+                ),
+                ClassSpec(
+                    "net.minecraftforge.fml.client.event.ConfigChangedEvent\$OnConfigChangedEvent",
+                    superName = "net.minecraftforge.fml.client.event.ConfigChangedEvent",
+                ),
+                ClassSpec(
+                    "net.minecraftforge.event.entity.player.ItemTooltipEvent",
+                    methods = listOf(
+                        Triple("getItemStack", "()Lnet/minecraft/item/ItemStack;", pub),
+                        Triple("getToolTip", "()Ljava/util/List;", pub),
+                    ),
+                ),
+                ClassSpec(
+                    "net.minecraft.world.WorldProvider",
+                    methods = listOf(
+                        Triple("getDimension", "()I", pub),
+                        Triple("getBiomeForCoords", "(Lnet/minecraft/util/math/BlockPos;)Lnet/minecraft/world/biome/Biome;", pub),
+                    ),
+                ),
+                ClassSpec("net.minecraft.item.Item", methods = listOf(Triple("getCreatorModId", "(Lnet/minecraft/item/ItemStack;)Ljava/lang/String;", pub))),
+                ClassSpec("net.minecraft.server.management.PlayerList"),
+                ClassSpec("net.minecraft.server.MinecraftServer", methods = listOf(
+                    Triple("getPlayerList", "()Lnet/minecraft/server/management/PlayerList;", pub),
+                )),
+                ClassSpec("net.minecraftforge.fml.common.eventhandler.SubscribeEvent", isInterface = true),
+                ClassSpec("net.minecraftforge.event.entity.player.PlayerEvent", methods = listOf(
+                    Triple("getEntityPlayer", "()Lnet/minecraft/entity/player/EntityPlayer;", pub),
+                )),
+                ClassSpec(
+                    "net.minecraftforge.event.entity.player.PlayerInteractEvent",
+                    superName = "net.minecraftforge.event.entity.player.PlayerEvent",
+                    methods = listOf(
+                        Triple("getWorld", "()Lnet/minecraft/world/World;", pub),
+                        Triple("getPos", "()Lnet/minecraft/util/math/BlockPos;", pub),
+                    ),
+                ),
+                ClassSpec(
+                    "net.minecraftforge.event.entity.player.PlayerInteractEvent\$RightClickBlock",
+                    superName = "net.minecraftforge.event.entity.player.PlayerInteractEvent",
+                    methods = listOf(Triple("getHand", "()Lnet/minecraft/util/EnumHand;", pub)),
+                ),
+                ClassSpec("net.minecraftforge.fml.relauncher.IFMLLoadingPlugin", isInterface = true),
+                ClassSpec("net.minecraft.command.ICommand", isInterface = true, methods = listOf(
+                    Triple("getName", "()Ljava/lang/String;", pub),
+                    Triple("execute", "(Lnet/minecraft/server/MinecraftServer;Lnet/minecraft/command/ICommandSender;[Ljava/lang/String;)V", pub),
+                )),
+                ClassSpec("net.minecraft.client.gui.GuiScreen"),
+                ClassSpec("net.minecraft.client.Minecraft"),
+                ClassSpec(
+                    "net.minecraft.client.gui.GuiButton",
+                    fields = listOf(Triple("BUTTON_TEXTURES", "Lnet/minecraft/util/ResourceLocation;", pubStat)),
+                    methods = listOf(Triple("drawButton", "(Lnet/minecraft/client/Minecraft;IIF)V", pub)),
+                ),
+                ClassSpec("net.minecraft.client.settings.GameSettings\$Options"),
+                ClassSpec(
+                    "net.minecraft.client.gui.GuiOptionsRowList",
+                    methods = listOf(
+                        Triple(
+                            "createButton",
+                            "(Lnet/minecraft/client/Minecraft;IILnet/minecraft/client/settings/GameSettings\$Options;)Lnet/minecraft/client/gui/GuiButton;",
+                            AccessFlag.PRIVATE,
+                        ),
+                    ),
+                ),
+                ClassSpec("net.minecraft.client.gui.GuiListExtended\$IGuiListEntry", isInterface = true, methods = listOf(
+                    Triple("drawEntry", "(IIIIIIIZF)V", pub),
+                )),
+                ClassSpec(
+                    "net.minecraftforge.client.event.GuiOpenEvent",
+                    methods = listOf(
+                        Triple("getGui", "()Lnet/minecraft/client/gui/GuiScreen;", pub),
+                        Triple("setGui", "(Lnet/minecraft/client/gui/GuiScreen;)V", pub),
+                    ),
+                ),
+                ClassSpec("net.minecraftforge.fml.client.IModGuiFactory", isInterface = true),
+                ClassSpec("mcp.MethodsReturnNonnullByDefault", isInterface = true),
+                ClassSpec("net.minecraft.network.datasync.DataParameter"),
+                ClassSpec("net.minecraft.potion.PotionUtils"),
+                ClassSpec("net.minecraftforge.client.settings.KeyConflictContext"),
                 ClassSpec("net.minecraftforge.event.RegistryEvent"),
                 ClassSpec("net.minecraftforge.energy.IEnergyStorage", isInterface = true),
                 ClassSpec("net.minecraftforge.fluids.capability.CapabilityFluidHandler"),
@@ -150,10 +265,23 @@ class Forge1122ToForge189RuleContractsTest {
         val tgtJar = writeJar(
             dir.resolve("sdk-1.8.9.jar"),
             listOf(
-                ClassSpec("net.minecraft.util.BlockPos"),
+                ClassSpec("net.minecraft.util.Vec3i", methods = listOf(
+                    Triple("distanceSq", "(DDD)D", pub),
+                )),
+                ClassSpec("net.minecraft.util.BlockPos", superName = "net.minecraft.util.Vec3i"),
                 ClassSpec("net.minecraft.util.Vec3"),
                 ClassSpec("net.minecraft.world.ChunkCoordIntPair"),
                 ClassSpec("net.minecraft.util.MovingObjectPosition"),
+                ClassSpec(
+                    "net.minecraft.util.MathHelper",
+                    methods = listOf(
+                        Triple("clamp_int", "(III)I", pubStat),
+                        Triple("clamp_float", "(FFF)F", pubStat),
+                        Triple("clamp_double", "(DDD)D", pubStat),
+                        Triple("ceiling_float_int", "(F)I", pubStat),
+                        Triple("ceiling_double_int", "(D)I", pubStat),
+                    ),
+                ),
                 ClassSpec("net.minecraft.util.IChatComponent", isInterface = true),
                 ClassSpec("net.minecraft.util.ChatComponentText", interfaces = listOf("net.minecraft.util.IChatComponent")),
                 ClassSpec("net.minecraft.util.EnumChatFormatting"),
@@ -169,6 +297,29 @@ class Forge1122ToForge189RuleContractsTest {
                     ),
                 ),
                 ClassSpec("net.minecraft.world.biome.BiomeGenBase", fields = listOf(Triple("plains", "Lnet/minecraft/world/biome/BiomeGenBase;", pubStat))),
+                ClassSpec("net.minecraft.world.biome.BiomeGenBase\$SpawnListEntry"),
+                ClassSpec("net.minecraft.nbt.NBTTagCompound"),
+                ClassSpec("net.minecraft.world.WorldSavedData", methods = listOf(
+                    Triple("writeToNBT", "(Lnet/minecraft/nbt/NBTTagCompound;)V", pub),
+                )),
+                ClassSpec("net.minecraft.server.management.ServerConfigurationManager"),
+                ClassSpec("net.minecraft.server.MinecraftServer", methods = listOf(
+                    Triple("getServer", "()Lnet/minecraft/server/MinecraftServer;", pubStat),
+                    Triple("getConfigurationManager", "()Lnet/minecraft/server/management/ServerConfigurationManager;", pub),
+                )),
+                ClassSpec("net.minecraftforge.fml.common.eventhandler.SubscribeEvent", isInterface = true),
+                ClassSpec("net.minecraftforge.event.entity.player.PlayerEvent", fields = listOf(
+                    Triple("entityPlayer", "Lnet/minecraft/entity/player/EntityPlayer;", pub),
+                )),
+                ClassSpec(
+                    "net.minecraftforge.event.entity.player.PlayerInteractEvent",
+                    superName = "net.minecraftforge.event.entity.player.PlayerEvent",
+                    fields = listOf(
+                        Triple("action", "Ljava/lang/Object;", pub),
+                        Triple("world", "Lnet/minecraft/world/World;", pub),
+                        Triple("pos", "Lnet/minecraft/util/BlockPos;", pub),
+                    ),
+                ),
                 ClassSpec("net.minecraft.potion.Potion", fields = listOf(Triple("moveSpeed", "Lnet/minecraft/potion/Potion;", pubStat))),
                 ClassSpec("net.minecraft.enchantment.Enchantment", fields = listOf(Triple("sharpness", "Lnet/minecraft/enchantment/Enchantment;", pubStat))),
                 ClassSpec("net.minecraft.world.IBlockAccess", isInterface = true),
@@ -188,6 +339,70 @@ class Forge1122ToForge189RuleContractsTest {
                 ClassSpec("net.minecraft.world.chunk.IChunkProvider", isInterface = true),
                 ClassSpec("net.minecraftforge.fml.common.IWorldGenerator", isInterface = true),
                 ClassSpec("net.minecraftforge.fml.common.Mod", isInterface = true),
+                ClassSpec("net.minecraftforge.common.config.Configuration"),
+                ClassSpec("net.minecraftforge.common.config.ConfigElement"),
+                ClassSpec(
+                    "net.minecraftforge.common.config.Property",
+                    fields = listOf(Triple("comment", "Ljava/lang/String;", pub)),
+                ),
+                ClassSpec(
+                    "net.minecraftforge.fml.client.event.ConfigChangedEvent",
+                    fields = listOf(Triple("modID", "Ljava/lang/String;", pub)),
+                ),
+                ClassSpec(
+                    "net.minecraftforge.fml.client.event.ConfigChangedEvent\$OnConfigChangedEvent",
+                    superName = "net.minecraftforge.fml.client.event.ConfigChangedEvent",
+                ),
+                ClassSpec(
+                    "net.minecraftforge.event.entity.player.ItemTooltipEvent",
+                    fields = listOf(
+                        Triple("itemStack", "Lnet/minecraft/item/ItemStack;", pub),
+                        Triple("toolTip", "Ljava/util/List;", pub),
+                    ),
+                ),
+                ClassSpec(
+                    "net.minecraft.world.WorldProvider",
+                    methods = listOf(
+                        Triple("getDimensionId", "()I", pub),
+                        Triple("getBiomeGenForCoords", "(Lnet/minecraft/util/BlockPos;)Lnet/minecraft/world/biome/BiomeGenBase;", pub),
+                    ),
+                ),
+                ClassSpec("net.minecraft.item.Item"),
+                ClassSpec("net.minecraftforge.fml.common.registry.GameRegistry\$UniqueIdentifier", fields = listOf(Triple("modId", "Ljava/lang/String;", pub))),
+                ClassSpec("net.minecraftforge.fml.common.registry.GameRegistry", methods = listOf(
+                    Triple("findUniqueIdentifierFor", "(Lnet/minecraft/item/Item;)Lnet/minecraftforge/fml/common/registry/GameRegistry\$UniqueIdentifier;", pubStat),
+                )),
+                ClassSpec("net.minecraft.command.ICommand", isInterface = true, methods = listOf(
+                    Triple("getCommandName", "()Ljava/lang/String;", pub),
+                )),
+                ClassSpec("net.minecraft.client.gui.GuiScreen"),
+                ClassSpec("net.minecraft.client.Minecraft"),
+                ClassSpec(
+                    "net.minecraft.client.gui.GuiButton",
+                    fields = listOf(Triple("buttonTextures", "Lnet/minecraft/util/ResourceLocation;", pubStat)),
+                    methods = listOf(Triple("drawButton", "(Lnet/minecraft/client/Minecraft;II)V", pub)),
+                ),
+                ClassSpec("net.minecraft.client.settings.GameSettings\$Options"),
+                ClassSpec(
+                    "net.minecraft.client.gui.GuiOptionsRowList",
+                    methods = listOf(
+                        Triple(
+                            "func_148182_a",
+                            "(Lnet/minecraft/client/Minecraft;IILnet/minecraft/client/settings/GameSettings\$Options;)Lnet/minecraft/client/gui/GuiButton;",
+                            AccessFlag.PRIVATE,
+                        ),
+                    ),
+                ),
+                ClassSpec("net.minecraft.client.gui.GuiListExtended\$IGuiListEntry", isInterface = true, methods = listOf(
+                    Triple("drawEntry", "(IIIIIIIZ)V", pub),
+                )),
+                ClassSpec(
+                    "net.minecraftforge.client.event.GuiOpenEvent",
+                    fields = listOf(Triple("gui", "Lnet/minecraft/client/gui/GuiScreen;", pub)),
+                ),
+                ClassSpec("net.minecraftforge.fml.client.IModGuiFactory", isInterface = true, methods = listOf(
+                    Triple("mainConfigGuiClass", "()Ljava/lang/Class;", pub),
+                )),
             ),
         )
         fun sha256(p: Path): String =
@@ -264,7 +479,11 @@ class Forge1122ToForge189RuleContractsTest {
         classpath 'net.minecraftforge.gradle:ForgeGradle:3.0.197'
     }
 }
+plugins {
+    id "com.matthewprenger.cursegradle" version "1.4.0"
+}
 apply plugin: 'net.minecraftforge.gradle'
+apply from: 'https://raw.githubusercontent.com/MinecraftModDevelopment/Gradle-Collection/abc/generic/secrets.gradle'
 archivesBaseName = 'demo-1.12.2'
 // Keep note about original 1.12.2 source intact
 minecraft {
@@ -274,12 +493,24 @@ minecraft {
 dependencies {
     minecraft 'net.minecraftforge:forge:1.12.2-14.23.5.2860'
 }
+curseforge {
+    apiKey = 0
+    project { id = '12345' }
+}
+task genGitChangelog() {
+    exec {
+        commandLine 'git', 'log', '-n', '1'
+    }
+}
+task sourceJar(type: Jar) {
+    classifier = 'sources'
+}
 """,
             UTF_8,
         )
         Files.writeString(
             fg3Project.resolve("gradle.properties"),
-            "minecraft_version=1.12.2\nforge_version=14.23.5.2860\nmappings_version=snapshot_20171003\n",
+            "minecraft_version=1.12.2\nmcversion=1.12.2\nforge_version=14.23.5.2860\nforgeversion=14.23.5.2860\nmappings_version=snapshot_20171003\n",
             UTF_8,
         )
         Files.writeString(
@@ -298,15 +529,51 @@ dependencies {
         assertTrue("apply plugin: 'net.minecraftforge.gradle.forge'" in build)
         assertTrue("version = '1.8.9-11.15.1.2318-1.8.9'" in build)
         assertTrue("mappings = 'stable_22'" in build)
-        assertTrue("accessTransformer = file('src/main/resources/META-INF/accesstransformer.cfg')" in build, "AT declaration must be preserved")
+        assertFalse("accessTransformer =" in build, "FG3 accessTransformer must be lowered out of minecraft block for FG 2.1")
+        assertTrue("attributes 'FMLAT': 'accesstransformer.cfg'" in build, "AT declaration must be lowered to FG 2.1 FMLAT manifest")
         assertTrue("archivesBaseName = 'demo-1.8.9'" in build)
         assertTrue("// Keep note about original 1.12.2 source intact" in build, "Must not blindly replace 1.12.2 globally")
         assertTrue("jar.finalizedBy('reobfJar')" in build)
         assertTrue("options.encoding = 'UTF-8'" in build)
         assertFalse("net.minecraftforge:forge:1.12.2" in build)
+        assertFalse("cursegradle" in build.lowercase(), "Optional CurseGradle plugin must be stripped")
+        assertFalse("curseforge {" in build, "Optional curseforge block must be stripped")
+        assertFalse("secrets.gradle" in build, "Optional remote secrets.gradle must be stripped")
+        assertTrue("task genGitChangelog() {\n    doLast {" in build, "Configuration-time git exec task must be deferred to doLast")
+        assertTrue("sourceJar {\n    classifier = 'sources'" in build, "Built-in FG 2.1 sourceJar must be configured rather than redeclared")
+
+        // Negative: local applied dependencies.gradle and Mixin/LiteLoader plugins must refuse fail-closed with zero disk mutation
+        val localDepProj = tmp.resolve("local-dep")
+        Files.createDirectories(localDepProj)
+        val localBuild = "apply plugin: 'net.minecraftforge.gradle.forge'\napply from: 'dependencies.gradle'\n"
+        Files.writeString(localDepProj.resolve("build.gradle"), localBuild, UTF_8)
+        Files.writeString(localDepProj.resolve("dependencies.gradle"), "dependencies {\n    deobfCompile 'jei:jei_1.12.2:4.8.5.157'\n}\n", UTF_8)
+        val localDepRes = pass.apply(localDepProj)
+        assertTrue(localDepRes.refusals.any { it.ruleId == Forge1122ToForge189GradleBuildPass.RULE_GRADLE_UNMAPPED_DEP })
+        assertEquals(localBuild, Files.readString(localDepProj.resolve("build.gradle"), UTF_8))
+
+        val mixinProj = tmp.resolve("mixin-proj")
+        Files.createDirectories(mixinProj)
+        val mixinBuild = "plugins {\n    id 'org.ajoberstar.grgit' version '1.3.2'\n}\napply plugin: 'net.minecraftforge.gradle.liteloader'\napply plugin: 'org.spongepowered.mixin'\n"
+        Files.writeString(mixinProj.resolve("build.gradle"), mixinBuild, UTF_8)
+        val mixinRes = pass.apply(mixinProj)
+        assertTrue(mixinRes.refusals.size >= 3, "Expected refusals for grgit, liteloader, and mixin: ${mixinRes.refusals}")
+        assertTrue(mixinRes.refusals.any { "org.ajoberstar.grgit" in it.reason })
+        assertEquals(mixinBuild, Files.readString(mixinProj.resolve("build.gradle"), UTF_8))
+
+        // Negative: unknown remote apply script must refuse fail-closed
+        val remoteScriptProj = tmp.resolve("remote-script")
+        Files.createDirectories(remoteScriptProj)
+        val remoteOrig = "apply plugin: 'net.minecraftforge.gradle'\napply from: 'https://example.invalid/custom-build.gradle'\n"
+        Files.writeString(remoteScriptProj.resolve("build.gradle"), remoteOrig, UTF_8)
+        val remoteRes = pass.apply(remoteScriptProj)
+        assertTrue(remoteRes.refusals.any { it.ruleId == Forge1122ToForge189GradleBuildPass.RULE_GRADLE_UNMAPPED_REPO })
+        assertEquals(remoteOrig, Files.readString(remoteScriptProj.resolve("build.gradle"), UTF_8))
 
         val props = Files.readString(fg3Project.resolve("gradle.properties"), UTF_8)
         assertTrue("minecraft_version=1.8.9" in props)
+        assertTrue("mcversion=1.8.9" in props)
+        assertTrue("forgeversion=11.15.1.2318-1.8.9" in props)
         assertTrue("mappings_version=stable_22" in props)
 
         val wrapper = Files.readString(fg3Project.resolve("gradle/wrapper/gradle-wrapper.properties"), UTF_8)
@@ -361,14 +628,16 @@ dependencies {
         val resRoot = ok.resolve("src/main/resources")
         Files.createDirectories(resRoot.resolve("assets/demo/lang"))
         Files.createDirectories(resRoot.resolve("META-INF"))
-        Files.writeString(resRoot.resolve("mcmod.info"), """[{"modid":"demo","mcversion":"1.12.2"}]""", UTF_8)
+        Files.writeString(resRoot.resolve("mcmod.info"), """[{"modid":"demo","mcversion":"1.12.2","requiredMods":["forge@[14.23.5.2860,)"]}]""", UTF_8)
         Files.writeString(resRoot.resolve("pack.mcmeta"), """{"pack":{"pack_format":3}}""", UTF_8)
         Files.writeString(resRoot.resolve("assets/demo/lang/en_us.lang"), "key=val\n", UTF_8)
         Files.writeString(resRoot.resolve("META-INF/demo_at.cfg"), "public net.minecraft.util.math.BlockPos\n", UTF_8)
 
         val res = pass.apply(ok)
         assertEquals(0, res.errorCount)
-        assertTrue("1.8.9" in Files.readString(resRoot.resolve("mcmod.info"), UTF_8))
+        val mcmodOut = Files.readString(resRoot.resolve("mcmod.info"), UTF_8)
+        assertTrue("1.8.9" in mcmodOut)
+        assertTrue("\"Forge@[11.15.1.2318,)\"" in mcmodOut, "Case-sensitive Forge modid and version bound must be normalized: $mcmodOut")
         assertTrue("\"pack_format\":2" in Files.readString(resRoot.resolve("pack.mcmeta"), UTF_8))
         assertTrue(Files.isRegularFile(resRoot.resolve("assets/demo/lang/en_US.lang")))
         assertTrue("public net.minecraft.util.BlockPos" in Files.readString(resRoot.resolve("META-INF/demo_at.cfg"), UTF_8))
@@ -430,6 +699,7 @@ import net.minecraft.potion.Potion;
 import net.minecraft.util.EnumFacing;
 import net.minecraft.util.EnumHand;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.text.TextComponentString;
 import net.minecraft.util.text.TextFormatting;
 import net.minecraft.world.World;
@@ -438,9 +708,13 @@ import net.minecraft.world.chunk.IChunkProvider;
 import net.minecraft.world.gen.IChunkGenerator;
 import net.minecraftforge.fml.common.IWorldGenerator;
 import net.minecraftforge.fml.common.Mod;
+import net.minecraftforge.common.config.Configuration;
+import net.minecraftforge.common.config.ConfigElement;
 
-@Mod(modid = "demo", acceptedMinecraftVersions = "[1.12.2]")
+@Mod(modid = "demo", acceptedMinecraftVersions = "[1.12.2]", dependencies = "required-after:forge@[14.23.0.2500,);")
 public class DemoMod extends Block implements IWorldGenerator {
+    public Configuration cfg;
+    public ConfigElement cfgElem;
     public DemoMod() {
         super(Material.ROCK);
         this.setSoundType(SoundType.STONE);
@@ -468,7 +742,12 @@ public class DemoMod extends Block implements IWorldGenerator {
             return stack.getCount();
         }
         ItemStack empty = ItemStack.EMPTY;
-        return empty == null ? 0 : 1;
+        int clampedI = MathHelper.clamp(5, 0, 10);
+        float clampedF = MathHelper.clamp(0.5f, 0.0f, 1.0f);
+        double clampedD = MathHelper.clamp(0.5, 0.0, 1.0);
+        int ceilF = MathHelper.ceil(1.5f);
+        int ceilD = MathHelper.ceil(1.5);
+        return empty == null ? clampedI + ceilF + ceilD + (int) clampedF + (int) clampedD : 1;
     }
 
     @Override
@@ -506,6 +785,7 @@ public class UserHelper {
 
         val demo = Files.readString(pkg.resolve("DemoMod.java"), UTF_8)
         assertTrue("acceptedMinecraftVersions = \"[1.8.9]\"" in demo)
+        assertTrue("dependencies = \"required-after:Forge@[11.15.1.2318,);\"" in demo, "Case-sensitive Forge modid required in 1.8.9: $demo")
         assertTrue("Material.rock" in demo)
         assertTrue("this.setStepSound(Block.soundTypePiston)" in demo)
         assertTrue("import net.minecraft.util.BlockPos;" in demo)
@@ -525,6 +805,11 @@ public class UserHelper {
         assertTrue("entity.worldObj.spawnEntity(\"not-an-entity-overload\")" in demo, "Non-matching (String) overload must stay untouched")
         assertTrue("return stack.stackSize;" in demo)
         assertTrue("ItemStack empty = null;" in demo)
+        assertTrue("MathHelper.clamp_int(5, 0, 10)" in demo, "int overload must pick clamp_int without ambiguity")
+        assertTrue("MathHelper.clamp_float(0.5f, 0.0f, 1.0f)" in demo, "float overload must pick clamp_float")
+        assertTrue("MathHelper.clamp_double(0.5, 0.0, 1.0)" in demo, "double overload must pick clamp_double")
+        assertTrue("MathHelper.ceiling_float_int(1.5f)" in demo, "float overload must pick ceiling_float_int")
+        assertTrue("MathHelper.ceiling_double_int(1.5)" in demo, "double overload must pick ceiling_double_int")
         assertTrue("IChunkProvider gen, IChunkProvider prov" in demo)
         assertFalse("EnumHand" in demo)
 
@@ -566,6 +851,9 @@ public class FqnAndWildcardRefuse {
     public net.minecraft.advancements.Advancement adv;
     public net.minecraft.world.storage.loot.LootTable loot;
     public net.minecraft.item.ItemElytra elytra;
+    public net.minecraft.network.datasync.DataParameter dataParam;
+    public net.minecraft.potion.PotionUtils potionUtils;
+    public net.minecraftforge.client.settings.KeyConflictContext keyCtx;
     public net.minecraftforge.energy.IEnergyStorage energy;
     public net.minecraftforge.event.RegistryEvent reg;
     public net.minecraftforge.fluids.capability.CapabilityFluidHandler fluid;
@@ -607,5 +895,230 @@ public class FqnAndWildcardRefuse {
         // ValidationPass must ALSO catch residual FQN and wildcard-imported 1.12.2 APIs directly!
         val valOut = valPass.apply(proj)
         assertTrue(valOut.refusals.size >= 8, "ValidationPass must catch residual FQN & wildcard 1.12.2 APIs, got: ${valOut.refusals}")
+    }
+
+    @Test
+    fun `m2 generic rules backport getters-to-fields generics ICommand IModGuiFactory and refuse non-lossless variants`(@TempDir tmp: Path) {
+        val ctx = Forge1122BackportSdkContext(createSyntheticSdkPair(tmp))
+        val typedPass = Forge1122ToForge189TypedApiPass(ctx)
+        val valPass = Forge1122ToForge189ValidationPass(ctx)
+
+        val okProj = tmp.resolve("m2-ok")
+        val pkg = okProj.resolve("src/main/java/com/example")
+        Files.createDirectories(pkg)
+        Files.writeString(
+            pkg.resolve("package-info.java"),
+            "@MethodsReturnNonnullByDefault\npackage com.example;\nimport mcp.MethodsReturnNonnullByDefault;\n",
+            UTF_8,
+        )
+        Files.writeString(
+            pkg.resolve("M2Clean.java"),
+            """package com.example;
+
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Set;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiButton;
+import net.minecraft.client.gui.GuiListExtended;
+import net.minecraft.client.gui.GuiScreen;
+import net.minecraft.command.ICommand;
+import net.minecraft.command.ICommandSender;
+import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
+import net.minecraft.nbt.NBTTagCompound;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.text.TextComponentString;
+import net.minecraft.util.text.TextFormatting;
+import net.minecraft.world.World;
+import net.minecraft.world.WorldProvider;
+import net.minecraft.world.WorldSavedData;
+import net.minecraft.world.biome.Biome;
+import net.minecraftforge.client.event.GuiOpenEvent;
+import net.minecraftforge.common.config.Property;
+import net.minecraftforge.event.entity.player.ItemTooltipEvent;
+import net.minecraftforge.event.entity.player.PlayerInteractEvent;
+import net.minecraftforge.fml.client.IModGuiFactory;
+import net.minecraftforge.fml.client.event.ConfigChangedEvent;
+import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+
+public class M2Clean extends GuiButton implements ICommand, IModGuiFactory, GuiListExtended.IGuiListEntry {
+    public EnumSet<TextFormatting> colors = EnumSet.allOf(TextFormatting.class);
+    public Biome.SpawnListEntry spawnEntry;
+
+    public static class SavedDataDemo extends WorldSavedData {
+        @Override
+        public NBTTagCompound writeToNBT(NBTTagCompound compound) {
+            return compound;
+        }
+    }
+
+    @SubscribeEvent
+    public void onRightClick(PlayerInteractEvent.RightClickBlock event) {
+        World w = event.getWorld();
+        BlockPos p = event.getPos();
+        double d = p.getDistance(1, 2, 3);
+        Object pl = w.getMinecraftServer().getPlayerList();
+        if (d > 0 && pl != null && event.getEntityPlayer() != null) {}
+    }
+
+    public String handleEvents(ConfigChangedEvent.OnConfigChangedEvent cfgEv, ItemTooltipEvent tipEv,
+                               GuiOpenEvent guiEv, Minecraft mc, GuiButton btn,
+                               Property prop, WorldProvider wp, EntityPlayer player, Item item, ItemStack stack) {
+        prop.setComment("hello");
+        List<String> tip = tipEv.getToolTip();
+        ItemStack s = tipEv.getItemStack();
+        GuiScreen g = guiEv.getGui();
+        guiEv.setGui(g);
+        btn.drawButton(mc, 1, 2, 0.0F);
+        int dim = wp.getDimension();
+        Biome b = wp.getBiomeForCoords(new BlockPos());
+        player.sendStatusMessage(new TextComponentString("dim=" + dim + b), false);
+        String creator = item.getCreatorModId(s);
+        return cfgEv.getModID() + prop.getComment() + tip.size() + creator + BUTTON_TEXTURES;
+    }
+
+    public void drawEntry(int a, int b, int c, int d, int e, int f, int g, boolean h) {}
+    @Override public void drawEntry(int a, int b, int c, int d, int e, int f, int g, boolean h, float pt) {
+        drawEntry(a, b, c, d, e, f, g, h);
+    }
+
+    public String getCommandName() { return "m2"; }
+    public void processCommand(ICommandSender sender, String[] args) {}
+    @Override public String getName() { return getCommandName(); }
+    @Override public void execute(MinecraftServer srv, ICommandSender sender, String[] args) { processCommand(sender, args); }
+
+    @Override public boolean hasConfigGui() { return true; }
+    @Override public GuiScreen createConfigGui(GuiScreen parent) { return new GuiScreen(parent); }
+    @Override public Set<RuntimeOptionCategoryElement> runtimeGuiCategories() { return null; }
+}
+""",
+            UTF_8,
+        )
+
+        val out = typedPass.apply(okProj)
+        assertEquals(0, out.errorCount, "Unexpected refusals: ${out.refusals}")
+        val valOut = valPass.apply(okProj)
+        assertEquals(0, valOut.errorCount, "Validation refusals: ${valOut.refusals}")
+
+        val pkgInfo = Files.readString(pkg.resolve("package-info.java"), UTF_8)
+        assertFalse("MethodsReturnNonnullByDefault" in pkgInfo)
+        val clean = Files.readString(pkg.resolve("M2Clean.java"), UTF_8)
+        assertTrue("EnumSet<EnumChatFormatting>" in clean, "Generic type argument must be renamed: $clean")
+        assertTrue("BiomeGenBase.SpawnListEntry spawnEntry;" in clean, "Nested outer class qualifier must be renamed: $clean")
+        assertTrue("public void writeToNBT(NBTTagCompound compound)" in clean, "WorldSavedData#writeToNBT must lower to void: $clean")
+        assertTrue("public void onRightClick(PlayerInteractEvent event)" in clean, "RightClickBlock must lower to PlayerInteractEvent: $clean")
+        assertTrue("Action.RIGHT_CLICK_BLOCK" in clean, "RightClickBlock action guard required: $clean")
+        assertTrue("Math.sqrt(p.distanceSq(1, 2, 3))" in clean, "Vec3i#getDistance must lower to Math.sqrt(distanceSq): $clean")
+        assertTrue("MinecraftServer.getServer().getConfigurationManager()" in clean, "getMinecraftServer().getPlayerList() must lower cleanly: $clean")
+        assertTrue("prop.comment = \"hello\";" in clean)
+        assertTrue("tipEv.toolTip" in clean)
+        assertTrue("tipEv.itemStack" in clean)
+        assertTrue("wp.getDimensionId()" in clean)
+        assertTrue("wp.getBiomeGenForCoords(" in clean, "WorldProvider#getBiomeForCoords must rename to getBiomeGenForCoords: $clean")
+        assertTrue("player.addChatMessage(new ChatComponentText(\"dim=\" + dim + b))" in clean)
+        assertTrue("GameRegistry.findUniqueIdentifierFor(item)" in clean)
+        assertTrue("cfgEv.modID" in clean)
+        assertTrue("prop.comment" in clean)
+        assertTrue("guiEv.gui" in clean)
+        assertTrue("guiEv.gui = g;" in clean)
+        assertTrue("btn.drawButton(mc, 1, 2);" in clean)
+        assertTrue("buttonTextures" in clean, "Inherited unqualified field BUTTON_TEXTURES must rename to buttonTextures")
+        assertFalse("float pt" in clean, "Redundant 9-arg IGuiListEntry#drawEntry bridge must be pruned")
+        assertFalse("public String getName()" in clean, "Redundant ICommand getName bridge must be pruned")
+        assertFalse("public void execute(" in clean, "Redundant ICommand execute bridge must be pruned")
+        assertTrue("mainConfigGuiClass()" in clean && "return GuiScreen.class;" in clean)
+        assertTrue("getHandlerFor(RuntimeOptionCategoryElement element)" in clean)
+
+        // Negative: sendStatusMessage(true), side-effecting getCreatorModId receiver, and ICommand using MinecraftServer must refuse!
+        val badProj = tmp.resolve("m2-bad")
+        val badPkg = badProj.resolve("src/main/java/com/example")
+        Files.createDirectories(badPkg)
+        val badSrc = """package com.example;
+
+import net.minecraft.command.ICommand;
+import net.minecraft.command.ICommandSender;
+import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
+import net.minecraft.nbt.NBTTagCompound;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.util.text.TextComponentString;
+import net.minecraft.world.WorldSavedData;
+import net.minecraftforge.event.entity.player.PlayerInteractEvent;
+import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+import net.minecraftforge.fml.relauncher.IFMLLoadingPlugin;
+
+public class M2Bad extends WorldSavedData implements ICommand, IFMLLoadingPlugin {
+    Item fetchItem() { return null; }
+    public String bad(EntityPlayer p, ItemStack s) {
+        p.sendStatusMessage(new TextComponentString("hud"), true);
+        return fetchItem().getCreatorModId(s);
+    }
+    @SubscribeEvent public void badInteract(PlayerInteractEvent.RightClickBlock e) {
+        e.getHand();
+    }
+    @Override public void execute(MinecraftServer srv, ICommandSender sender, String[] args) {
+        srv = null;
+    }
+    @Override public NBTTagCompound writeToNBT(NBTTagCompound compound) {
+        return new NBTTagCompound();
+    }
+}
+"""
+        Files.writeString(badPkg.resolve("M2Bad.java"), badSrc, UTF_8)
+        val badOut = typedPass.apply(badProj)
+        val badRules = badOut.refusals.map { it.ruleId }.toSet()
+        assertTrue(Forge1122GameplayAndFmlRewriters.RULE_PLAYER_SEND_MESSAGE in badRules, "actionBar=true must refuse")
+        assertTrue(Forge1122GameplayAndFmlRewriters.RULE_ITEM_CREATOR_MODID in badRules, "side-effecting receiver must refuse")
+        assertTrue(Forge1122GameplayAndFmlRewriters.RULE_ICOMMAND_BRIDGE in badRules, "reassigned MinecraftServer param must refuse")
+        assertTrue(Forge1122GameplayAndFmlRewriters.RULE_NBT_WRITE_VOID in badRules, "writeToNBT returning new tag must refuse")
+        assertTrue(Forge1122GameplayAndFmlRewriters.RULE_PLAYER_INTERACT_SUBEVENT in badRules, "RightClickBlock#getHand must refuse")
+        assertTrue(Forge1122GameplayAndFmlRewriters.RULE_REFUSE_ASM_COREMOD in badRules, "IFMLLoadingPlugin ASM coremod must refuse")
+        assertEquals(badSrc, Files.readString(badPkg.resolve("M2Bad.java"), UTF_8), "Zero disk mutation on refusal")
+
+        // Positive + Negative AT-widened private method visibility check (GuiOptionsRowList#createButton -> func_148182_a)
+        val atSrc = """package com.example;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiButton;
+import net.minecraft.client.gui.GuiOptionsRowList;
+import net.minecraft.client.settings.GameSettings;
+
+public class CustomOptionsList extends GuiOptionsRowList {
+    public GuiButton func_148182_a(Minecraft mc, int a, int b, GameSettings.Options opt) {
+        return super.createButton(mc, a, b, opt);
+    }
+}
+"""
+        val withAtProj = tmp.resolve("with-at")
+        val withAtPkg = withAtProj.resolve("src/main/java/com/example")
+        val withAtMeta = withAtProj.resolve("src/main/resources/META-INF")
+        Files.createDirectories(withAtPkg)
+        Files.createDirectories(withAtMeta)
+        Files.writeString(withAtPkg.resolve("CustomOptionsList.java"), atSrc, UTF_8)
+        Files.writeString(
+            withAtMeta.resolve("demo_at.cfg"),
+            "public net.minecraft.client.gui.GuiOptionsRowList func_148182_a(Lnet/minecraft/client/Minecraft;IILnet/minecraft/client/settings/GameSettings\$Options;)Lnet/minecraft/client/gui/GuiButton;\n",
+            UTF_8,
+        )
+        val withAtOut = typedPass.apply(withAtProj)
+        assertEquals(0, withAtOut.errorCount, "AT-opened method should migrate cleanly: ${withAtOut.refusals}")
+        assertTrue(
+            "super.func_148182_a(" in Files.readString(withAtPkg.resolve("CustomOptionsList.java"), UTF_8),
+            "AT-widened private target method must rewrite super.createButton -> super.func_148182_a",
+        )
+
+        val noAtProj = tmp.resolve("no-at")
+        val noAtPkg = noAtProj.resolve("src/main/java/com/example")
+        Files.createDirectories(noAtPkg)
+        Files.writeString(noAtPkg.resolve("CustomOptionsList.java"), atSrc, UTF_8)
+        typedPass.apply(noAtProj)
+        assertFalse(
+            "super.func_148182_a(" in Files.readString(noAtPkg.resolve("CustomOptionsList.java"), UTF_8),
+            "Private target method must NOT be rewritten without an explicit Access Transformer",
+        )
     }
 }
