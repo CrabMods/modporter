@@ -1508,4 +1508,123 @@ class Fabric1201MigrationTest {
         val rBad = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(badRef)
         assertTrue(rBad.refusals.any { it.ruleId == "fabric.h1.custom-payload" }, "Expected refusal on method-ref readItemStack: ${rBad.refusals}")
     }
+
+    @Test
+    fun `migrates Wave 3b FabricItemSettings, Block getCodec, BlockEntity WrapperLookup NBT, parenthesized PlayNetworking lambda, and UTF-8 BOM recipe JSON`() {
+        val proj = tempDir.resolve("wave3b-rules")
+        writeSyntheticProject(
+            proj,
+            mapOf(
+                "com/synth/demo/DemoItems.java" to """
+                    package com.synth.demo;
+                    import net.fabricmc.fabric.api.item.v1.FabricItemSettings;
+                    import net.minecraft.item.Item;
+                    public class DemoItems {
+                        public static Item make() {
+                            FabricItemSettings s = new FabricItemSettings().maxCount(16);
+                            return new Item(s);
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/GravityDemoBlock.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.block.FallingBlock;
+                    public class GravityDemoBlock extends FallingBlock {
+                        public GravityDemoBlock(Settings settings) { super(settings); }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/CustomBe.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.block.entity.LootableContainerBlockEntity;
+                    import net.minecraft.inventory.Inventories;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.nbt.NbtCompound;
+                    import net.minecraft.util.collection.DefaultedList;
+                    public abstract class CustomBe extends LootableContainerBlockEntity {
+                        private DefaultedList<ItemStack> items;
+                        @Override
+                        public void readNbt(NbtCompound nbt) {
+                            super.readNbt(nbt);
+                            if (!this.deserializeLootTable(nbt)) {
+                                Inventories.readNbt(nbt, this.items);
+                            }
+                        }
+                        @Override
+                        protected void writeNbt(NbtCompound nbt) {
+                            super.writeNbt(nbt);
+                            if (!this.serializeLootTable(nbt)) {
+                                Inventories.writeNbt(nbt, this.items);
+                            }
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/ParenNet.java" to """
+                    package com.synth.demo;
+                    import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+                    import net.minecraft.util.Identifier;
+                    public class ParenNet {
+                        public static final Identifier SORT_CH = new Identifier("synthdemo", "sort_ch");
+                        public static void reg() {
+                            ServerPlayNetworking.registerGlobalReceiver(SORT_CH, ((server, player, handler, buf, sender) -> {
+                                boolean b = buf.readBoolean();
+                                server.execute(() -> player.setSilent(b));
+                            }));
+                        }
+                    }
+                """.trimIndent(),
+            ),
+            extraResources = mapOf(
+                "data/synthdemo/recipes/bom_bag.json" to "\uFEFF{\"type\":\"minecraft:crafting_shaped\",\"pattern\":[\"#\"],\"key\":{\"#\":{\"item\":\"minecraft:wheat\"}},\"result\":{\"item\":\"synthdemo:bag\",\"count\":1}}",
+            ),
+        )
+        val ctx = Fabric1201SdkContext(null)
+        val r2 = Fabric1201TypedApiPass(ctx).apply(proj)
+        val r3 = Fabric1201ResourceAndValidationPass(ctx).apply(proj)
+        assertEquals(0, r2.errorCount, "Typed API errors: ${r2.refusals}")
+        assertEquals(0, r3.errorCount, "Resource errors: ${r3.refusals}")
+
+        val itemsSrc = proj.resolve("java/com/synth/demo/DemoItems.java").readText()
+        assertFalse(itemsSrc.contains("FabricItemSettings"), itemsSrc)
+        assertTrue(itemsSrc.contains("net.minecraft.item.Item.Settings"), itemsSrc)
+
+        val gravSrc = proj.resolve("java/com/synth/demo/GravityDemoBlock.java").readText()
+        assertTrue(gravSrc.contains("MODPORTER_CODEC = createCodec(GravityDemoBlock::new)"), gravSrc)
+        assertTrue(gravSrc.contains("getCodec()"), gravSrc)
+
+        val beSrc = proj.resolve("java/com/synth/demo/CustomBe.java").readText()
+        assertTrue(beSrc.contains("readNbt(NbtCompound nbt, RegistryWrapper.WrapperLookup registryLookup)"), beSrc)
+        assertTrue(beSrc.contains("super.readNbt(nbt, registryLookup)"), beSrc)
+        assertTrue(beSrc.contains("this.readLootTable(nbt)"), beSrc)
+        assertTrue(beSrc.contains("Inventories.readNbt(nbt, this.items, registryLookup)"), beSrc)
+        assertTrue(beSrc.contains("writeNbt(NbtCompound nbt, RegistryWrapper.WrapperLookup registryLookup)"), beSrc)
+        assertTrue(beSrc.contains("this.writeLootTable(nbt)"), beSrc)
+        assertTrue(beSrc.contains("Inventories.writeNbt(nbt, this.items, registryLookup)"), beSrc)
+
+        val netSrc = proj.resolve("java/com/synth/demo/ParenNet.java").readText()
+        assertTrue(netSrc.contains("SortChPayload.ID"), netSrc)
+        assertTrue(netSrc.contains("modporterPayload.toBuf()"), netSrc)
+
+        val recipeText = proj.resolve("resources/data/synthdemo/recipe/bom_bag.json").readText()
+        assertTrue(recipeText.contains("\"id\": \"synthdemo:bag\""), recipeText)
+        assertFalse(recipeText.contains("\"item\": \"synthdemo:bag\""), recipeText)
+
+        // Negative: FabricItemSettings.equipmentSlot(...) must be explicitly refused
+        val badFis = tempDir.resolve("wave3b-refuse-fis-equip")
+        writeSyntheticProject(
+            badFis,
+            mapOf(
+                "com/synth/demo/BadFis.java" to """
+                    package com.synth.demo;
+                    import net.fabricmc.fabric.api.item.v1.FabricItemSettings;
+                    public class BadFis {
+                        public Object make() {
+                            return new FabricItemSettings().equipmentSlot(s -> null);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rBad = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(badFis)
+        assertTrue(rBad.refusals.any { it.ruleId == "fabric.h1.fabric-item-settings" }, "Expected refusal on equipmentSlot: ${rBad.refusals}")
+    }
 }

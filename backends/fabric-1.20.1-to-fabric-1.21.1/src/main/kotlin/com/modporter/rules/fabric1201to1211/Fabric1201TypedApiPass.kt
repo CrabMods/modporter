@@ -13,6 +13,7 @@ import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.expr.AnnotationExpr
 import com.github.javaparser.ast.expr.BinaryExpr
 import com.github.javaparser.ast.expr.CastExpr
+import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.LambdaExpr
@@ -73,6 +74,9 @@ internal class Fabric1201TypedApiPass(
         "fabric.h1.entity-teleport",
         "fabric.h1.lootable-container-be",
         "fabric.h1.block-on-use",
+        "fabric.h1.fabric-item-settings",
+        "fabric.h1.block-codec",
+        "fabric.h1.block-entity-nbt",
     )
 
     private enum class PayloadKind { SINGLE_FLOAT, RAW_BUF }
@@ -761,11 +765,13 @@ internal class Fabric1201TypedApiPass(
             for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
                 val targetName = when {
                     mc.nameAsString == "checkLootInteraction" && mc.arguments.size == 1 -> "generateLoot"
+                    mc.nameAsString == "deserializeLootTable" && mc.arguments.size == 1 -> "readLootTable"
+                    mc.nameAsString == "serializeLootTable" && mc.arguments.size == 1 -> "writeLootTable"
                     mc.nameAsString == "getInvStackList" && mc.arguments.isEmpty() -> "getHeldStacks"
                     mc.nameAsString == "setInvStackList" && mc.arguments.size == 1 -> "setHeldStacks"
                     else -> continue
                 }
-                val owners = if (targetName == "generateLoot") lootableOwners else heldStackOwners
+                val owners = if (targetName in setOf("generateLoot", "readLootTable", "writeLootTable")) lootableOwners else heldStackOwners
                 val scope = mc.scope.orElse(null)
                 val isMatch = when (scope) {
                     null, is ThisExpr, is SuperExpr -> {
@@ -852,6 +858,176 @@ internal class Fabric1201TypedApiPass(
                     "Remove unused Hand parameter from AbstractBlock.onUse override for 1.21.1",
                     beforeSig,
                     "onUse(BlockState, World, BlockPos, PlayerEntity, BlockHitResult)",
+                )
+            }
+
+            // Rule: fabric.h1.fabric-item-settings
+            // net.fabricmc.fabric.api.item.v1.FabricItemSettings -> net.minecraft.item.Item.Settings
+            // Fails closed when removed Fabric-only methods (equipmentSlot, customDamage) are invoked on FabricItemSettings.
+            run {
+                val hasFabricItemSettings = cu.imports.any {
+                    !it.isStatic && !it.isAsterisk && it.nameAsString == "net.fabricmc.fabric.api.item.v1.FabricItemSettings"
+                } || cu.findAll(ClassOrInterfaceType::class.java).any {
+                    resolver.resolveTypeFqn(it)?.replace('$', '.') == "net.fabricmc.fabric.api.item.v1.FabricItemSettings"
+                }
+                if (hasFabricItemSettings) {
+                    val unsupportedCalls = cu.findAll(MethodCallExpr::class.java).filter { mc ->
+                        if (mc.nameAsString != "equipmentSlot" && mc.nameAsString != "customDamage") return@filter false
+                        val sc = mc.scope.orElse(null) ?: return@filter false
+                        val fqn = resolver.resolveExprType(sc)?.replace('$', '.')
+                        fqn == "net.fabricmc.fabric.api.item.v1.FabricItemSettings" ||
+                            sc.toString().contains("FabricItemSettings")
+                    }
+                    if (unsupportedCalls.isNotEmpty()) {
+                        for (bad in unsupportedCalls) {
+                            refusals.add(
+                                RuleRefusal(
+                                    "fabric.h1.fabric-item-settings",
+                                    file,
+                                    bad.begin.map { it.line }.orElse(1),
+                                    "[NON_LOSSLESS_FEATURE] FabricItemSettings.${bad.nameAsString}(...) has no direct 1.21.1 Item.Settings equivalent."
+                                )
+                            )
+                        }
+                    } else {
+                        resolver.rewriteTypeReferences(
+                            mapOf("net.fabricmc.fabric.api.item.v1.FabricItemSettings" to "net.minecraft.item.Item.Settings"),
+                            emptySet(),
+                        ) { fromFqn, toFqn, line ->
+                            mark(
+                                "fabric.h1.fabric-item-settings",
+                                line,
+                                "Replace removed FabricItemSettings with net.minecraft.item.Item.Settings",
+                                fromFqn,
+                                toFqn,
+                            )
+                        }
+                        for (imp in cu.imports.toList()) {
+                            if (!imp.isStatic && !imp.isAsterisk && imp.nameAsString == "net.fabricmc.fabric.api.item.v1.FabricItemSettings") {
+                                val line = imp.begin.map { it.line }.orElse(1)
+                                imp.remove()
+                                mark(
+                                    "fabric.h1.fabric-item-settings",
+                                    line,
+                                    "Remove obsolete FabricItemSettings import",
+                                    "net.fabricmc.fabric.api.item.v1.FabricItemSettings",
+                                    "(removed)",
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Rule: fabric.h1.block-codec
+            // Concrete subclasses of FallingBlock / HorizontalFacingBlock / BlockWithEntity / FacingBlock
+            // with a 1-arg (Settings) constructor receive the required 1.21.1 getCodec() override.
+            run {
+                val codecBases = setOf(
+                    "net.minecraft.block.FallingBlock",
+                    "net.minecraft.block.HorizontalFacingBlock",
+                    "net.minecraft.block.BlockWithEntity",
+                    "net.minecraft.block.FacingBlock",
+                )
+                fun needsBlockCodec(td: ClassOrInterfaceDeclaration, visited: MutableSet<String> = mutableSetOf()): Boolean {
+                    val tdCu = td.findCompilationUnit().orElse(cu)
+                    val tdResolver = if (tdCu === cu) resolver else Fabric1201AstResolver(
+                        cu = tdCu,
+                        allTypes = allTypes,
+                        typeSolver = sourceSolver,
+                        symbolSolverActive = hasSymbolSolver,
+                        bytecodeIndex = sdk.sourceIndex,
+                    )
+                    val fqn = tdResolver.typeDeclFqn(td)
+                    if (!visited.add(fqn)) return false
+                    if (td.methods.any { it.nameAsString == "getCodec" && it.parameters.isEmpty() }) return false
+                    val ext = td.extendedTypes.firstOrNull() ?: return false
+                    val parentFqn = tdResolver.resolveTypeFqn(ext)?.replace('$', '.') ?: return false
+                    if (parentFqn in codecBases) return true
+                    val parentTd = allTypes[parentFqn] as? ClassOrInterfaceDeclaration ?: return false
+                    return parentTd.isAbstract && needsBlockCodec(parentTd, visited)
+                }
+                for (td in cu.findAll(ClassOrInterfaceDeclaration::class.java).toList()) {
+                    if (td.isInterface || td.isAbstract) continue
+                    if (td.findAncestor(com.github.javaparser.ast.stmt.LocalClassDeclarationStmt::class.java).isPresent) continue
+                    if (td.isNestedType && !td.isStatic) continue
+                    if (!needsBlockCodec(td)) continue
+                    val hasSingleSettingsCtor = td.constructors.any { ctor ->
+                        if (ctor.parameters.size != 1) return@any false
+                        val pt = ctor.parameters[0].type
+                        val pFqn = resolver.resolveTypeFqn(pt)?.replace('$', '.')
+                        pFqn == "net.minecraft.block.AbstractBlock.Settings" ||
+                            pt.asString() == "Settings" ||
+                            pt.asString() == "AbstractBlock.Settings"
+                    }
+                    if (!hasSingleSettingsCtor) continue
+                    val simpleName = td.nameAsString
+                    val codecField = com.github.javaparser.StaticJavaParser.parseBodyDeclaration(
+                        "public static final com.mojang.serialization.MapCodec<$simpleName> MODPORTER_CODEC = createCodec($simpleName::new);"
+                    )
+                    val codecMethod = com.github.javaparser.StaticJavaParser.parseBodyDeclaration(
+                        "@Override protected com.mojang.serialization.MapCodec<$simpleName> getCodec() { return MODPORTER_CODEC; }"
+                    )
+                    td.addMember(codecField)
+                    td.addMember(codecMethod)
+                    mark(
+                        "fabric.h1.block-codec",
+                        td.begin.map { it.line }.orElse(1),
+                        "Generate required 1.21.1 getCodec() override for $simpleName",
+                        "class $simpleName (no getCodec)",
+                        "MODPORTER_CODEC + getCodec()",
+                    )
+                }
+            }
+
+            // Rule: fabric.h1.block-entity-nbt
+            // BlockEntity.readNbt(NbtCompound) -> readNbt(NbtCompound, RegistryWrapper.WrapperLookup)
+            // BlockEntity.writeNbt(NbtCompound) -> writeNbt(NbtCompound, RegistryWrapper.WrapperLookup)
+            // Also propagates RegistryWrapper.WrapperLookup into super.readNbt / super.writeNbt and Inventories.readNbt / writeNbt.
+            for (method in cu.findAll(MethodDeclaration::class.java).toList()) {
+                if ((method.nameAsString != "readNbt" && method.nameAsString != "writeNbt") || method.parameters.size != 1) continue
+                val p0Fqn = resolver.resolveTypeFqn(method.parameters[0].type)?.replace('$', '.')
+                if (p0Fqn != "net.minecraft.nbt.NbtCompound") continue
+                val td = method.findAncestor(TypeDeclaration::class.java).orElse(null) ?: continue
+                if (!resolver.isSubtypeOrEqual(resolver.typeDeclFqn(td), setOf("net.minecraft.block.entity.BlockEntity"))) continue
+                val existingNames = buildSet {
+                    method.parameters.forEach { add(it.nameAsString) }
+                    method.body.ifPresent { body ->
+                        body.findAll(NameExpr::class.java).forEach { add(it.nameAsString) }
+                        body.findAll(com.github.javaparser.ast.body.VariableDeclarator::class.java).forEach { add(it.nameAsString) }
+                    }
+                }
+                val lookupName = if ("registryLookup" !in existingNames) "registryLookup" else "modporterRegistryLookup"
+                val lookupType = if (resolver.isSimpleNameSafeAt(method, "RegistryWrapper", "net.minecraft.registry.RegistryWrapper", willImportTarget = true)) {
+                    ensureImport(cu, "net.minecraft.registry.RegistryWrapper")
+                    "RegistryWrapper.WrapperLookup"
+                } else {
+                    "net.minecraft.registry.RegistryWrapper.WrapperLookup"
+                }
+                val beforeSig = "${method.nameAsString}(${method.parameters.joinToString(", ")})"
+                method.addParameter(lookupType, lookupName)
+                method.body.ifPresent { body ->
+                    for (call in body.findAll(MethodCallExpr::class.java).toList()) {
+                        val sc = call.scope.orElse(null)
+                        when {
+                            sc is SuperExpr && (call.nameAsString == "readNbt" || call.nameAsString == "writeNbt") && call.arguments.size == 1 -> {
+                                call.addArgument(NameExpr(lookupName))
+                            }
+                            sc != null && resolver.resolveStaticTypeExpr(sc)?.replace('$', '.') == "net.minecraft.inventory.Inventories" &&
+                                ((call.nameAsString == "readNbt" && call.arguments.size == 2) ||
+                                    (call.nameAsString == "writeNbt" && (call.arguments.size == 2 || call.arguments.size == 3))) -> {
+                                call.addArgument(NameExpr(lookupName))
+                            }
+                        }
+                    }
+                }
+                val afterSig = "${method.nameAsString}(${method.parameters.joinToString(", ")})"
+                mark(
+                    "fabric.h1.block-entity-nbt",
+                    method.begin.map { it.line }.orElse(1),
+                    "Add RegistryWrapper.WrapperLookup parameter to BlockEntity.${method.nameAsString} and propagate to super/Inventories calls",
+                    beforeSig,
+                    afterSig,
                 )
             }
 
@@ -1309,7 +1485,7 @@ internal class Fabric1201TypedApiPass(
                     }
                     scopeFqn == "net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking" &&
                         mc.nameAsString == "registerGlobalReceiver" && mc.arguments.size == 2 -> {
-                        val handlerArg = mc.getArgument(1)
+                        val handlerArg = unwrapExpr(mc.getArgument(1))
                         val lambda = handlerArg as? LambdaExpr
                         val mref = handlerArg as? MethodReferenceExpr
                         if (lambda != null && lambda.parameters.size == 2) continue // Already 1.21.1 shape
@@ -1388,7 +1564,7 @@ internal class Fabric1201TypedApiPass(
                     }
                     scopeFqn == "net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking" &&
                         mc.nameAsString == "registerGlobalReceiver" && mc.arguments.size == 2 -> {
-                        val handlerArg = mc.getArgument(1)
+                        val handlerArg = unwrapExpr(mc.getArgument(1))
                         val lambda = handlerArg as? LambdaExpr
                         val mref = handlerArg as? MethodReferenceExpr
                         if (lambda != null && lambda.parameters.size == 2) continue // Already 1.21.1 shape
@@ -1631,7 +1807,7 @@ internal class Fabric1201TypedApiPass(
         for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
             if (mc.nameAsString != "registerGlobalReceiver" || mc.arguments.size != 2) continue
             val ch = lookupChannel(mc.getArgument(0)) ?: continue
-            val handlerArg = mc.getArgument(1)
+            val handlerArg = unwrapExpr(mc.getArgument(1))
             val mref = handlerArg as? MethodReferenceExpr
             if (mref != null && ch.kind == PayloadKind.RAW_BUF) {
                 val scopeFqn = mc.scope.orElse(null)?.let { resolver.resolveStaticTypeExpr(it)?.replace('$', '.') }
@@ -1902,6 +2078,14 @@ $regs
         if (cu.imports.none { it.nameAsString == fqn && !it.isStatic && !it.isAsterisk }) {
             cu.addImport(fqn)
         }
+    }
+
+    private fun unwrapExpr(expr: Expression): Expression {
+        var cur = expr
+        while (cur is EnclosedExpr) {
+            cur = cur.inner
+        }
+        return cur
     }
 
     private fun resolveProjectMethodRef(

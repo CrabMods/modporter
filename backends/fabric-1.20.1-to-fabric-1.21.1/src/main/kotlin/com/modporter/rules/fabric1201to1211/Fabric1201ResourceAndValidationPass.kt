@@ -61,6 +61,7 @@ internal class Fabric1201ResourceAndValidationPass(
         "net.minecraft.client.util.Session",
         "net.minecraft.text.LiteralTextContent",
         "net.minecraft.util.math.BlockPointerImpl",
+        "net.fabricmc.fabric.api.item.v1.FabricItemSettings",
     )
 
     private val singularDataDirs = mapOf(
@@ -195,7 +196,7 @@ internal class Fabric1201ResourceAndValidationPass(
         // 2. Update fabric.mod.json (loader range + generated entrypoints)
         val fmj = info.fabricModJson
         if (fmj != null && fmj.isRegularFile()) {
-            val orig = fmj.readText()
+            val orig = fmj.readText().removePrefix("\uFEFF")
             val obj = Json.parseToJsonElement(orig).jsonObject.toMutableMap()
             var changed = false
 
@@ -299,7 +300,7 @@ internal class Fabric1201ResourceAndValidationPass(
         for (decl in info.mixinDeclarations) {
             val cfgPath = decl.configPath ?: continue
             if (!cfgPath.isRegularFile()) continue
-            val orig = cfgPath.readText()
+            val orig = cfgPath.readText().removePrefix("\uFEFF")
             val obj = Json.parseToJsonElement(orig).jsonObject.toMutableMap()
             var changed = false
 
@@ -555,7 +556,7 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
             val metadata = resRoot.resolve("pack.mcmeta")
             if (!metadata.isRegularFile()) continue
             val document = try {
-                Json.parseToJsonElement(metadata.readText()).jsonObject
+                Json.parseToJsonElement(metadata.readText().removePrefix("\uFEFF")).jsonObject
             } catch (ex: Exception) {
                 refusals.add(
                     RuleRefusal(
@@ -728,7 +729,7 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
                         s.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".json") }.sorted().toList()
                     }
                     for (rf in jsonFiles) {
-                        val rootObj = runCatching { Json.parseToJsonElement(rf.readText()).jsonObject }.getOrNull() ?: continue
+                        val rootObj = runCatching { Json.parseToJsonElement(rf.readText().removePrefix("\uFEFF")).jsonObject }.getOrNull() ?: continue
                         val recipeType = (rootObj["type"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: continue
                         val normType = if (':' in recipeType) recipeType else "minecraft:$recipeType"
                         val resultEl = rootObj["result"] ?: continue
