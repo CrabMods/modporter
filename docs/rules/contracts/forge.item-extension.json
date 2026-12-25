@@ -16,5 +16,14 @@
     "shadowed-owner",
     "missing-target",
     "ambiguous-target"
-  ]
+  ],
+  "reverse": {
+    "route": "neoforge-1.21.1-to-forge-1.20.1",
+    "source": "Neo1211ToForge1201ApiPass.kt",
+    "evidence": [
+      "private val reverseTypes: Map<String, String> by lazy { loadReverseTypes() }",
+      "\"backport-neo1211-forge1201-api\"",
+      "val collision = unit.findAll(TypeDeclaration::class.java)"
+    ]
+  }
 }

@@ -216,3 +216,18 @@ class ScopeTest(unittest.TestCase):
         self.assertIn("contains(fromJSON(steps.scope.outputs.scans), 'forge1192')", ci_text)
         self.assertIn("python -B scripts/verify_forge1192_rule_scope.py\n", ci_text)
         self.assertIn("python -B scripts/verify_forge1192_rule_scope.py --jar $jars[0].FullName", ci_text)
+
+    def test_neo1211_backport_rule_scope_and_ci_wiring(self):
+        catalog = components.load(ROOT)
+        route = "neoforge-1.21.1-to-forge-1.20.1"
+        plan = checks.plan(["scripts/verify_neo1211_backport_rule_scope.py"], catalog)
+        self.assertEqual(checks.native_routes(plan), [route])
+        self.assertEqual(plan["scans"], ["neo1211_backport"])
+        self.assertEqual(plan["tasks"], [])
+        self.assertIn("test_neo1211_to_forge1201_backport.py", plan["python"])
+        self.assertIn("test_neo1211_backport_rule_scope.py", plan["python"])
+        self.assertTrue(ci.unchanged_package(["scripts/verify_neo1211_backport_rule_scope.py"]))
+        ci_text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        self.assertIn("contains(fromJSON(steps.scope.outputs.scans), 'neo1211_backport')", ci_text)
+        self.assertIn("python -B scripts/verify_neo1211_backport_rule_scope.py\n", ci_text)
+        self.assertIn("python -B scripts/verify_neo1211_backport_rule_scope.py --jar $jars[0].FullName", ci_text)

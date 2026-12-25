@@ -1,0 +1,109 @@
+{
+  "renames": [
+    {
+      "from": "tags/block",
+      "to": "tags/blocks",
+      "description": "Inverse: Data folder depluralisation"
+    },
+    {
+      "from": "tags/item",
+      "to": "tags/items",
+      "description": "Inverse: Data folder depluralisation"
+    },
+    {
+      "from": "tags/entity_type",
+      "to": "tags/entity_types",
+      "description": "Inverse: Data folder depluralisation"
+    },
+    {
+      "from": "tags/fluid",
+      "to": "tags/fluids",
+      "description": "Inverse: Data folder depluralisation"
+    },
+    {
+      "from": "tags/game_event",
+      "to": "tags/game_events",
+      "description": "Inverse: Data folder depluralisation"
+    },
+    {
+      "from": "tags/damage_type",
+      "to": "tags/damage_types",
+      "description": "Inverse: Data folder depluralisation"
+    },
+    {
+      "from": "tags/worldgen/biome",
+      "to": "tags/worldgen/biomes",
+      "description": "Inverse: Data folder depluralisation"
+    },
+    {
+      "from": "tags/worldgen/flat_level_generator_preset",
+      "to": "tags/worldgen/flat_level_generator_presets",
+      "description": "Inverse: Data folder depluralisation"
+    },
+    {
+      "from": "tags/worldgen/structure",
+      "to": "tags/worldgen/structures",
+      "description": "Inverse: Data folder depluralisation"
+    },
+    {
+      "from": "tags/worldgen/world_preset",
+      "to": "tags/worldgen/world_presets",
+      "description": "Inverse: Data folder depluralisation"
+    },
+    {
+      "from": "tags/painting_variant",
+      "to": "tags/painting_variants",
+      "description": "Inverse: Data folder depluralisation"
+    },
+    {
+      "from": "tags/banner_pattern",
+      "to": "tags/banner_patterns",
+      "description": "Inverse: Data folder depluralisation"
+    },
+    {
+      "from": "tags/cat_variant",
+      "to": "tags/cat_variants",
+      "description": "Inverse: Data folder depluralisation"
+    },
+    {
+      "from": "tags/function",
+      "to": "tags/functions",
+      "description": "Inverse: Data folder depluralisation"
+    },
+    {
+      "from": "advancement",
+      "to": "advancements",
+      "description": "Inverse: Data folder depluralisation"
+    },
+    {
+      "from": "recipe",
+      "to": "recipes",
+      "description": "Inverse: Data folder depluralisation"
+    },
+    {
+      "from": "structure",
+      "to": "structures",
+      "description": "Inverse: Data folder depluralisation"
+    },
+    {
+      "from": "loot_table",
+      "to": "loot_tables",
+      "description": "Inverse: Data folder depluralisation"
+    },
+    {
+      "from": "predicate",
+      "to": "predicates",
+      "description": "Inverse: Data folder depluralisation"
+    },
+    {
+      "from": "item_modifier",
+      "to": "item_modifiers",
+      "description": "Inverse: Data folder depluralisation"
+    },
+    {
+      "from": "function",
+      "to": "functions",
+      "description": "Inverse: Data folder depluralisation"
+    }
+  ]
+}

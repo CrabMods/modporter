@@ -1,0 +1,62 @@
+{
+  "description": "Verified reverse dependency mappings for NeoForge 1.21.1 -> Forge 1.20.1",
+  "sourceLoader": "neoforge",
+  "sourceGameVersion": "1.21.1",
+  "targetLoader": "forge",
+  "targetGameVersion": "1.20.1",
+  "dependencies": [
+    {
+      "sourcePrefix": "mezz.jei:jei-1.21.1-",
+      "mavenUrl": "https://maven.blamejared.com",
+      "forgeDeps": [
+        {
+          "config": "compileOnly",
+          "coord": "mezz.jei:jei-1.20.1-common-api:15.2.0.22",
+          "deobf": true
+        },
+        {
+          "config": "compileOnly",
+          "coord": "mezz.jei:jei-1.20.1-forge-api:15.2.0.22",
+          "deobf": true
+        }
+      ],
+      "notes": "JEI 1.20.1 Forge API (common-api + forge-api) matching forge2neo/neoforge-deps.json"
+    },
+    {
+      "sourcePrefix": "vazkii.botania:botania-neoforge-1.21.1",
+      "mavenUrl": "https://maven.blamejared.com",
+      "forgeDeps": [
+        {
+          "config": "compileOnly",
+          "coord": "vazkii.botania:Botania:1.20.1-441-FORGE-SNAPSHOT:api",
+          "deobf": true
+        }
+      ],
+      "notes": "Botania 1.20.1 Forge API artifact"
+    },
+    {
+      "sourcePrefix": "curse.maven:the-one-probe-",
+      "mavenUrl": "https://www.cursemaven.com",
+      "forgeDeps": [
+        {
+          "config": "compileOnly",
+          "coord": "curse.maven:the-one-probe-245211:4629624",
+          "deobf": true
+        }
+      ],
+      "notes": "The One Probe 1.20.1 Forge jar (verified META-INF/mods.toml loaderVersion=[47,))"
+    },
+    {
+      "sourcePrefix": "curse.maven:jade-",
+      "mavenUrl": "https://www.cursemaven.com",
+      "forgeDeps": [
+        {
+          "config": "compileOnly",
+          "coord": "curse.maven:jade-324717:6855440",
+          "deobf": true
+        }
+      ],
+      "notes": "Jade 11.13.2+forge for 1.20.1 (verified META-INF/mods.toml loaderVersion=[46,)) and snownee.jade.api.* + ItemStackElement present"
+    }
+  ]
+}

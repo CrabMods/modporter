@@ -1,0 +1,25 @@
+{
+  "id": "neoforge-1.21.1-to-forge-1.20.1",
+  "packs": [
+    "neoforge1211-forge1201"
+  ],
+  "tables": {
+    "api-types.json": "api",
+    "event-buses.json": "index",
+    "resource-renames.json": "mapping",
+    "reverse-deps.json": "mapping",
+    "target-members-forge-1.20.1.tsv.gz": "index",
+    "target-tags-forge-1.20.1.json": "index"
+  },
+  "directionSpecific": [
+    "Neo1211ToForge1201RulePackProvider.kt",
+    "Neo1211SourceClasspath.kt",
+    "Neo1211ToForge1201BuildPass.kt",
+    "Neo1211BackportToolComponent.kt",
+    "Neo1211BackportNetworking.kt",
+    "Neo1211BackportEnchantments.kt",
+    "Neo1211ToForge1201ApiPass.kt",
+    "Neo1211ToForge1201ResourcesPass.kt",
+    "Neo1211ToForge1201MetadataPass.kt"
+  ]
+}

@@ -1,0 +1,2899 @@
+{
+  "route": "neoforge-1.21.1-to-forge-1.20.1",
+  "sourceSdk": "neoforge@1.21.1 (21.1.230)",
+  "targetSdk": "forge@1.20.1 (47.4.0)",
+  "targetIndexSha256": "e945f04fcaf299a6c55431a50c66348c8f32c36c5ba99581ca55473bcdcfba5d",
+  "sourceIndexSha256": "f175b8370ee10951597b786c80d60da18c3e60be99ccd4b92f9d5feda8f66984",
+  "types": [
+    {
+      "from": "com.mojang.blaze3d.vertex.MeshData",
+      "to": "com.mojang.blaze3d.vertex.BufferBuilder.RenderedBuffer",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.minecraft.client.gui.screens.options.OptionsScreen",
+      "to": "net.minecraft.client.gui.screens.OptionsScreen",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.minecraft.core.dispenser.BlockSource",
+      "to": "net.minecraft.core.BlockSource",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.minecraft.world.level.block.EnchantingTableBlock",
+      "to": "net.minecraft.world.level.block.EnchantmentTableBlock",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.minecraft.world.level.block.entity.EnchantingTableBlockEntity",
+      "to": "net.minecraft.world.level.block.entity.EnchantmentTableBlockEntity",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.minecraft.world.level.chunk.status.ChunkStatus",
+      "to": "net.minecraft.world.level.chunk.ChunkStatus",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.minecraft.world.level.pathfinder.PathType",
+      "to": "net.minecraft.world.level.pathfinder.BlockPathTypes",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.api.distmarker.Dist",
+      "to": "net.minecraftforge.api.distmarker.Dist",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.api.distmarker.OnlyIn",
+      "to": "net.minecraftforge.api.distmarker.OnlyIn",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.api.distmarker.OnlyIns",
+      "to": "net.minecraftforge.api.distmarker.OnlyIns",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.bus.BusBuilderImpl",
+      "to": "net.minecraftforge.eventbus.BusBuilderImpl",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.bus.EventBus",
+      "to": "net.minecraftforge.eventbus.EventBus",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.bus.EventBusErrorMessage",
+      "to": "net.minecraftforge.eventbus.EventBusErrorMessage",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.bus.ListenerList",
+      "to": "net.minecraftforge.eventbus.ListenerList",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.bus.LockHelper",
+      "to": "net.minecraftforge.eventbus.LockHelper",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.bus.LogMarkers",
+      "to": "net.minecraftforge.eventbus.LogMarkers",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.bus.api.BusBuilder",
+      "to": "net.minecraftforge.eventbus.api.BusBuilder",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.bus.api.Event",
+      "to": "net.minecraftforge.eventbus.api.Event",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.bus.api.EventPriority",
+      "to": "net.minecraftforge.eventbus.api.EventPriority",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.bus.api.IEventBus",
+      "to": "net.minecraftforge.eventbus.api.IEventBus",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.bus.api.IEventExceptionHandler",
+      "to": "net.minecraftforge.eventbus.api.IEventExceptionHandler",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.bus.api.SubscribeEvent",
+      "to": "net.minecraftforge.eventbus.api.SubscribeEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.CrashReportCallables",
+      "to": "net.minecraftforge.fml.CrashReportCallables",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.DeferredWorkQueue",
+      "to": "net.minecraftforge.fml.DeferredWorkQueue",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.IBindingsProvider",
+      "to": "net.minecraftforge.fml.IBindingsProvider",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.IExtensionPoint",
+      "to": "net.minecraftforge.fml.IExtensionPoint",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.ISystemReportExtender",
+      "to": "net.minecraftforge.fml.ISystemReportExtender",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.InterModComms",
+      "to": "net.minecraftforge.fml.InterModComms",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.Logging",
+      "to": "net.minecraftforge.fml.Logging",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.LogicalSide",
+      "to": "net.minecraftforge.fml.LogicalSide",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.ModContainer",
+      "to": "net.minecraftforge.fml.ModContainer",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.ModList",
+      "to": "net.minecraftforge.fml.ModList",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.ModLoader",
+      "to": "net.minecraftforge.fml.ModLoader",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.ModLoadingContext",
+      "to": "net.minecraftforge.fml.ModLoadingContext",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.ModLoadingException",
+      "to": "net.minecraftforge.fml.ModLoadingException",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.ModWorkManager",
+      "to": "net.minecraftforge.fml.ModWorkManager",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.VersionChecker",
+      "to": "net.minecraftforge.fml.VersionChecker",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.common.Mod",
+      "to": "net.minecraftforge.fml.common.Mod",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.config.ConfigTracker",
+      "to": "net.minecraftforge.fml.config.ConfigTracker",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.config.IConfigSpec",
+      "to": "net.minecraftforge.fml.config.IConfigSpec",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.config.ModConfig",
+      "to": "net.minecraftforge.fml.config.ModConfig",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.event.IModBusEvent",
+      "to": "net.minecraftforge.fml.event.IModBusEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.event.config.ModConfigEvent",
+      "to": "net.minecraftforge.fml.event.config.ModConfigEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.event.lifecycle.FMLClientSetupEvent",
+      "to": "net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.event.lifecycle.FMLCommonSetupEvent",
+      "to": "net.minecraftforge.fml.event.lifecycle.FMLCommonSetupEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.event.lifecycle.FMLConstructModEvent",
+      "to": "net.minecraftforge.fml.event.lifecycle.FMLConstructModEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.event.lifecycle.FMLDedicatedServerSetupEvent",
+      "to": "net.minecraftforge.fml.event.lifecycle.FMLDedicatedServerSetupEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.event.lifecycle.FMLLoadCompleteEvent",
+      "to": "net.minecraftforge.fml.event.lifecycle.FMLLoadCompleteEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.event.lifecycle.InterModEnqueueEvent",
+      "to": "net.minecraftforge.fml.event.lifecycle.InterModEnqueueEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.event.lifecycle.InterModProcessEvent",
+      "to": "net.minecraftforge.fml.event.lifecycle.InterModProcessEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.event.lifecycle.ModLifecycleEvent",
+      "to": "net.minecraftforge.fml.event.lifecycle.ModLifecycleEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.event.lifecycle.ParallelDispatchEvent",
+      "to": "net.minecraftforge.fml.event.lifecycle.ParallelDispatchEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.javafmlmod.AutomaticEventSubscriber",
+      "to": "net.minecraftforge.fml.javafmlmod.AutomaticEventSubscriber",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.javafmlmod.FMLJavaModLanguageProvider",
+      "to": "net.minecraftforge.fml.javafmlmod.FMLJavaModLanguageProvider",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.javafmlmod.FMLModContainer",
+      "to": "net.minecraftforge.fml.javafmlmod.FMLModContainer",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.BackgroundWaiter",
+      "to": "net.minecraftforge.fml.loading.BackgroundWaiter",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.ClasspathLocatorUtils",
+      "to": "net.minecraftforge.fml.loading.ClasspathLocatorUtils",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.ClasspathTransformerDiscoverer",
+      "to": "net.minecraftforge.fml.loading.ClasspathTransformerDiscoverer",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.FMLConfig",
+      "to": "net.minecraftforge.fml.loading.FMLConfig",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.FMLEnvironment",
+      "to": "net.minecraftforge.fml.loading.FMLEnvironment",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.FMLLoader",
+      "to": "net.minecraftforge.fml.loading.FMLLoader",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.FMLPaths",
+      "to": "net.minecraftforge.fml.loading.FMLPaths",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.FMLServiceProvider",
+      "to": "net.minecraftforge.fml.loading.FMLServiceProvider",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.FileUtils",
+      "to": "net.minecraftforge.fml.loading.FileUtils",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.ImmediateWindowHandler",
+      "to": "net.minecraftforge.fml.loading.ImmediateWindowHandler",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.JarVersionLookupHandler",
+      "to": "net.minecraftforge.fml.loading.JarVersionLookupHandler",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.LauncherVersion",
+      "to": "net.minecraftforge.fml.loading.LauncherVersion",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.LibraryFinder",
+      "to": "net.minecraftforge.fml.loading.LibraryFinder",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.LoadingModList",
+      "to": "net.minecraftforge.fml.loading.LoadingModList",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.LogMarkers",
+      "to": "net.minecraftforge.fml.loading.LogMarkers",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.MavenCoordinateResolver",
+      "to": "net.minecraftforge.fml.loading.MavenCoordinateResolver",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.ModDirTransformerDiscoverer",
+      "to": "net.minecraftforge.fml.loading.ModDirTransformerDiscoverer",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.ModSorter",
+      "to": "net.minecraftforge.fml.loading.ModSorter",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.StringSubstitutor",
+      "to": "net.minecraftforge.fml.loading.StringSubstitutor",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.StringUtils",
+      "to": "net.minecraftforge.fml.loading.StringUtils",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.TracingPrintStream",
+      "to": "net.minecraftforge.fml.loading.TracingPrintStream",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.UniqueModListBuilder",
+      "to": "net.minecraftforge.fml.loading.UniqueModListBuilder",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.VersionInfo",
+      "to": "net.minecraftforge.fml.loading.VersionInfo",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.VersionSupportMatrix",
+      "to": "net.minecraftforge.fml.loading.VersionSupportMatrix",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.log4j.ForgeHighlight",
+      "to": "net.minecraftforge.fml.loading.log4j.ForgeHighlight",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.log4j.SLF4JFixerLaunchPluginService",
+      "to": "net.minecraftforge.fml.loading.log4j.SLF4JFixerLaunchPluginService",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.moddiscovery.CoreModFile",
+      "to": "net.minecraftforge.fml.loading.moddiscovery.CoreModFile",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.moddiscovery.ModDiscoverer",
+      "to": "net.minecraftforge.fml.loading.moddiscovery.ModDiscoverer",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.moddiscovery.ModFile",
+      "to": "net.minecraftforge.fml.loading.moddiscovery.ModFile",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.moddiscovery.ModFileInfo",
+      "to": "net.minecraftforge.fml.loading.moddiscovery.ModFileInfo",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.moddiscovery.ModFileParser",
+      "to": "net.minecraftforge.fml.loading.moddiscovery.ModFileParser",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.moddiscovery.ModInfo",
+      "to": "net.minecraftforge.fml.loading.moddiscovery.ModInfo",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.moddiscovery.ModJarMetadata",
+      "to": "net.minecraftforge.fml.loading.moddiscovery.ModJarMetadata",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.moddiscovery.ModListHandler",
+      "to": "net.minecraftforge.fml.loading.moddiscovery.ModListHandler",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.moddiscovery.ModValidator",
+      "to": "net.minecraftforge.fml.loading.moddiscovery.ModValidator",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.moddiscovery.NightConfigWrapper",
+      "to": "net.minecraftforge.fml.loading.moddiscovery.NightConfigWrapper",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.progress.Message",
+      "to": "net.minecraftforge.fml.loading.progress.Message",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.progress.ProgressMeter",
+      "to": "net.minecraftforge.fml.loading.progress.ProgressMeter",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.progress.StartupNotificationManager",
+      "to": "net.minecraftforge.fml.loading.progress.StartupNotificationManager",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.targets.ArgumentList",
+      "to": "net.minecraftforge.fml.loading.targets.ArgumentList",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.targets.CommonClientLaunchHandler",
+      "to": "net.minecraftforge.fml.loading.targets.CommonClientLaunchHandler",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.targets.CommonDevLaunchHandler",
+      "to": "net.minecraftforge.fml.loading.targets.CommonDevLaunchHandler",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.targets.CommonLaunchHandler",
+      "to": "net.minecraftforge.fml.loading.targets.CommonLaunchHandler",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.targets.CommonServerLaunchHandler",
+      "to": "net.minecraftforge.fml.loading.targets.CommonServerLaunchHandler",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.targets.CommonUserdevLaunchHandler",
+      "to": "net.minecraftforge.fml.loading.targets.CommonUserdevLaunchHandler",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.toposort.CyclePresentException",
+      "to": "net.minecraftforge.fml.loading.toposort.CyclePresentException",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.toposort.StronglyConnectedComponentDetector",
+      "to": "net.minecraftforge.fml.loading.toposort.StronglyConnectedComponentDetector",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.loading.toposort.TopologicalSort",
+      "to": "net.minecraftforge.fml.loading.toposort.TopologicalSort",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.util.CertificateHelper",
+      "to": "net.minecraftforge.fml.util.CertificateHelper",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.util.EnhancedRuntimeException",
+      "to": "net.minecraftforge.fml.util.EnhancedRuntimeException",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.util.LoaderException",
+      "to": "net.minecraftforge.fml.util.LoaderException",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.util.LoaderExceptionModCrash",
+      "to": "net.minecraftforge.fml.util.LoaderExceptionModCrash",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.util.ObfuscationReflectionHelper",
+      "to": "net.minecraftforge.fml.util.ObfuscationReflectionHelper",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.util.thread.EffectiveSide",
+      "to": "net.minecraftforge.fml.util.thread.EffectiveSide",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.util.thread.SidedThreadGroup",
+      "to": "net.minecraftforge.fml.util.thread.SidedThreadGroup",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.fml.util.thread.SidedThreadGroups",
+      "to": "net.minecraftforge.fml.util.thread.SidedThreadGroups",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.capabilities.Capabilities",
+      "to": "net.minecraftforge.common.capabilities.ForgeCapabilities",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.ChunkRenderTypeSet",
+      "to": "net.minecraftforge.client.ChunkRenderTypeSet",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.ClientCommandHandler",
+      "to": "net.minecraftforge.client.ClientCommandHandler",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.ClientCommandSourceStack",
+      "to": "net.minecraftforge.client.ClientCommandSourceStack",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.ColorResolverManager",
+      "to": "net.minecraftforge.client.ColorResolverManager",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.CreativeModeTabSearchRegistry",
+      "to": "net.minecraftforge.client.CreativeModeTabSearchRegistry",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.DimensionSpecialEffectsManager",
+      "to": "net.minecraftforge.client.DimensionSpecialEffectsManager",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.EntitySpectatorShaderManager",
+      "to": "net.minecraftforge.client.EntitySpectatorShaderManager",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.ExtendedServerListData",
+      "to": "net.minecraftforge.client.ExtendedServerListData",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.FireworkShapeFactoryRegistry",
+      "to": "net.minecraftforge.client.FireworkShapeFactoryRegistry",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.IArmPoseTransformer",
+      "to": "net.minecraftforge.client.IArmPoseTransformer",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.IItemDecorator",
+      "to": "net.minecraftforge.client.IItemDecorator",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.ItemDecoratorHandler",
+      "to": "net.minecraftforge.client.ItemDecoratorHandler",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.NamedRenderTypeManager",
+      "to": "net.minecraftforge.client.NamedRenderTypeManager",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.PresetEditorManager",
+      "to": "net.minecraftforge.client.PresetEditorManager",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.RecipeBookManager",
+      "to": "net.minecraftforge.client.RecipeBookManager",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.RenderTypeGroup",
+      "to": "net.minecraftforge.client.RenderTypeGroup",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.RenderTypeHelper",
+      "to": "net.minecraftforge.client.RenderTypeHelper",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.StencilManager",
+      "to": "net.minecraftforge.client.StencilManager",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.ClientChatEvent",
+      "to": "net.minecraftforge.client.event.ClientChatEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.ClientChatReceivedEvent",
+      "to": "net.minecraftforge.client.event.ClientChatReceivedEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.ClientPlayerChangeGameTypeEvent",
+      "to": "net.minecraftforge.client.event.ClientPlayerChangeGameTypeEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent",
+      "to": "net.minecraftforge.client.event.ClientPlayerNetworkEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.ComputeFovModifierEvent",
+      "to": "net.minecraftforge.client.event.ComputeFovModifierEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.ContainerScreenEvent",
+      "to": "net.minecraftforge.client.event.ContainerScreenEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.CustomizeGuiOverlayEvent",
+      "to": "net.minecraftforge.client.event.CustomizeGuiOverlayEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.EntityRenderersEvent",
+      "to": "net.minecraftforge.client.event.EntityRenderersEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.InputEvent",
+      "to": "net.minecraftforge.client.event.InputEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.ModelEvent",
+      "to": "net.minecraftforge.client.event.ModelEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.MovementInputUpdateEvent",
+      "to": "net.minecraftforge.client.event.MovementInputUpdateEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.RecipesUpdatedEvent",
+      "to": "net.minecraftforge.client.event.RecipesUpdatedEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.RegisterClientCommandsEvent",
+      "to": "net.minecraftforge.client.event.RegisterClientCommandsEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.RegisterClientReloadListenersEvent",
+      "to": "net.minecraftforge.client.event.RegisterClientReloadListenersEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.RegisterClientTooltipComponentFactoriesEvent",
+      "to": "net.minecraftforge.client.event.RegisterClientTooltipComponentFactoriesEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.RegisterColorHandlersEvent",
+      "to": "net.minecraftforge.client.event.RegisterColorHandlersEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.RegisterDimensionSpecialEffectsEvent",
+      "to": "net.minecraftforge.client.event.RegisterDimensionSpecialEffectsEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.RegisterEntitySpectatorShadersEvent",
+      "to": "net.minecraftforge.client.event.RegisterEntitySpectatorShadersEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.RegisterItemDecorationsEvent",
+      "to": "net.minecraftforge.client.event.RegisterItemDecorationsEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent",
+      "to": "net.minecraftforge.client.event.RegisterKeyMappingsEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.RegisterNamedRenderTypesEvent",
+      "to": "net.minecraftforge.client.event.RegisterNamedRenderTypesEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.RegisterParticleProvidersEvent",
+      "to": "net.minecraftforge.client.event.RegisterParticleProvidersEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.RegisterPresetEditorsEvent",
+      "to": "net.minecraftforge.client.event.RegisterPresetEditorsEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.RegisterRecipeBookCategoriesEvent",
+      "to": "net.minecraftforge.client.event.RegisterRecipeBookCategoriesEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.RegisterShadersEvent",
+      "to": "net.minecraftforge.client.event.RegisterShadersEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.RenderArmEvent",
+      "to": "net.minecraftforge.client.event.RenderArmEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.RenderBlockScreenEffectEvent",
+      "to": "net.minecraftforge.client.event.RenderBlockScreenEffectEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.RenderGuiEvent",
+      "to": "net.minecraftforge.client.event.RenderGuiEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.RenderGuiLayerEvent",
+      "to": "net.minecraftforge.client.event.RenderGuiOverlayEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.RenderHandEvent",
+      "to": "net.minecraftforge.client.event.RenderHandEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.RenderHighlightEvent",
+      "to": "net.minecraftforge.client.event.RenderHighlightEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.RenderItemInFrameEvent",
+      "to": "net.minecraftforge.client.event.RenderItemInFrameEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.RenderLevelStageEvent",
+      "to": "net.minecraftforge.client.event.RenderLevelStageEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.RenderLivingEvent",
+      "to": "net.minecraftforge.client.event.RenderLivingEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.RenderNameTagEvent",
+      "to": "net.minecraftforge.client.event.RenderNameTagEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.RenderPlayerEvent",
+      "to": "net.minecraftforge.client.event.RenderPlayerEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.RenderTooltipEvent",
+      "to": "net.minecraftforge.client.event.RenderTooltipEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.ScreenEvent",
+      "to": "net.minecraftforge.client.event.ScreenEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.ScreenshotEvent",
+      "to": "net.minecraftforge.client.event.ScreenshotEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.ToastAddEvent",
+      "to": "net.minecraftforge.client.event.ToastAddEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.ViewportEvent",
+      "to": "net.minecraftforge.client.event.ViewportEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.sound.PlaySoundEvent",
+      "to": "net.minecraftforge.client.event.sound.PlaySoundEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.sound.PlaySoundSourceEvent",
+      "to": "net.minecraftforge.client.event.sound.PlaySoundSourceEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.sound.PlayStreamingSourceEvent",
+      "to": "net.minecraftforge.client.event.sound.PlayStreamingSourceEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.sound.SoundEngineLoadEvent",
+      "to": "net.minecraftforge.client.event.sound.SoundEngineLoadEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.event.sound.SoundEvent",
+      "to": "net.minecraftforge.client.event.sound.SoundEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.extensions.IBakedModelExtension",
+      "to": "net.minecraftforge.client.extensions.IForgeBakedModel",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.extensions.IDimensionSpecialEffectsExtension",
+      "to": "net.minecraftforge.client.extensions.IForgeDimensionSpecialEffects",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.extensions.IFontExtension",
+      "to": "net.minecraftforge.client.extensions.IForgeFont",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.extensions.IGuiGraphicsExtension",
+      "to": "net.minecraftforge.client.extensions.IForgeGuiGraphics",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.extensions.IKeyMappingExtension",
+      "to": "net.minecraftforge.client.extensions.IForgeKeyMapping",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.extensions.IMinecraftExtension",
+      "to": "net.minecraftforge.client.extensions.IForgeMinecraft",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.extensions.IModelBakerExtension",
+      "to": "net.minecraftforge.client.extensions.IForgeModelBaker",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.extensions.IPoseStackExtension",
+      "to": "net.minecraftforge.client.extensions.IForgePoseStack",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.extensions.IVertexConsumerExtension",
+      "to": "net.minecraftforge.client.extensions.IForgeVertexConsumer",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.extensions.common.IClientBlockExtensions",
+      "to": "net.minecraftforge.client.extensions.common.IClientBlockExtensions",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.extensions.common.IClientFluidTypeExtensions",
+      "to": "net.minecraftforge.client.extensions.common.IClientFluidTypeExtensions",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.extensions.common.IClientItemExtensions",
+      "to": "net.minecraftforge.client.extensions.common.IClientItemExtensions",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.extensions.common.IClientMobEffectExtensions",
+      "to": "net.minecraftforge.client.extensions.common.IClientMobEffectExtensions",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.gui.ClientTooltipComponentManager",
+      "to": "net.minecraftforge.client.gui.ClientTooltipComponentManager",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.gui.CreativeTabsScreenPage",
+      "to": "net.minecraftforge.client.gui.CreativeTabsScreenPage",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.gui.LoadingErrorScreen",
+      "to": "net.minecraftforge.client.gui.LoadingErrorScreen",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.gui.ModListScreen",
+      "to": "net.minecraftforge.client.gui.ModListScreen",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.gui.ModMismatchDisconnectedScreen",
+      "to": "net.minecraftforge.client.gui.ModMismatchDisconnectedScreen",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.gui.ScreenUtils",
+      "to": "net.minecraftforge.client.gui.ScreenUtils",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.gui.widget.ExtendedButton",
+      "to": "net.minecraftforge.client.gui.widget.ExtendedButton",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.gui.widget.ModListWidget",
+      "to": "net.minecraftforge.client.gui.widget.ModListWidget",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.gui.widget.ScrollPanel",
+      "to": "net.minecraftforge.client.gui.widget.ScrollPanel",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.gui.widget.UnicodeGlyphButton",
+      "to": "net.minecraftforge.client.gui.widget.UnicodeGlyphButton",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.loading.ClientModLoader",
+      "to": "net.minecraftforge.client.loading.ClientModLoader",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.loading.NoVizFallback",
+      "to": "net.minecraftforge.client.loading.NoVizFallback",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.BakedModelWrapper",
+      "to": "net.minecraftforge.client.model.BakedModelWrapper",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.CompositeModel",
+      "to": "net.minecraftforge.client.model.CompositeModel",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.DynamicFluidContainerModel",
+      "to": "net.minecraftforge.client.model.DynamicFluidContainerModel",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.ElementsModel",
+      "to": "net.minecraftforge.client.model.ElementsModel",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.EmptyModel",
+      "to": "net.minecraftforge.client.model.EmptyModel",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.ExtendedBlockModelDeserializer",
+      "to": "net.minecraftforge.client.model.ExtendedBlockModelDeserializer",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.IDynamicBakedModel",
+      "to": "net.minecraftforge.client.model.IDynamicBakedModel",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.IModelBuilder",
+      "to": "net.minecraftforge.client.model.IModelBuilder",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.IQuadTransformer",
+      "to": "net.minecraftforge.client.model.IQuadTransformer",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.ItemLayerModel",
+      "to": "net.minecraftforge.client.model.ItemLayerModel",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.QuadTransformers",
+      "to": "net.minecraftforge.client.model.QuadTransformers",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.SeparateTransformsModel",
+      "to": "net.minecraftforge.client.model.SeparateTransformsModel",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.SimpleModelState",
+      "to": "net.minecraftforge.client.model.SimpleModelState",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.data.ModelData",
+      "to": "net.minecraftforge.client.model.data.ModelData",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.data.ModelDataManager",
+      "to": "net.minecraftforge.client.model.data.ModelDataManager",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.data.ModelProperty",
+      "to": "net.minecraftforge.client.model.data.ModelProperty",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.data.MultipartModelData",
+      "to": "net.minecraftforge.client.model.data.MultipartModelData",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.generators.BlockModelBuilder",
+      "to": "net.minecraftforge.client.model.generators.BlockModelBuilder",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.generators.BlockModelProvider",
+      "to": "net.minecraftforge.client.model.generators.BlockModelProvider",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.generators.BlockStateProvider",
+      "to": "net.minecraftforge.client.model.generators.BlockStateProvider",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.generators.ConfiguredModel",
+      "to": "net.minecraftforge.client.model.generators.ConfiguredModel",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.generators.CustomLoaderBuilder",
+      "to": "net.minecraftforge.client.model.generators.CustomLoaderBuilder",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.generators.IGeneratedBlockState",
+      "to": "net.minecraftforge.client.model.generators.IGeneratedBlockState",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.generators.ItemModelBuilder",
+      "to": "net.minecraftforge.client.model.generators.ItemModelBuilder",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.generators.ItemModelProvider",
+      "to": "net.minecraftforge.client.model.generators.ItemModelProvider",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.generators.ModelBuilder",
+      "to": "net.minecraftforge.client.model.generators.ModelBuilder",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.generators.ModelFile",
+      "to": "net.minecraftforge.client.model.generators.ModelFile",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.generators.ModelProvider",
+      "to": "net.minecraftforge.client.model.generators.ModelProvider",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.generators.MultiPartBlockStateBuilder",
+      "to": "net.minecraftforge.client.model.generators.MultiPartBlockStateBuilder",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.generators.VariantBlockStateBuilder",
+      "to": "net.minecraftforge.client.model.generators.VariantBlockStateBuilder",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.generators.loaders.CompositeModelBuilder",
+      "to": "net.minecraftforge.client.model.generators.loaders.CompositeModelBuilder",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.generators.loaders.DynamicFluidContainerModelBuilder",
+      "to": "net.minecraftforge.client.model.generators.loaders.DynamicFluidContainerModelBuilder",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.generators.loaders.ItemLayerModelBuilder",
+      "to": "net.minecraftforge.client.model.generators.loaders.ItemLayerModelBuilder",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.generators.loaders.ObjModelBuilder",
+      "to": "net.minecraftforge.client.model.generators.loaders.ObjModelBuilder",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.generators.loaders.SeparateTransformsModelBuilder",
+      "to": "net.minecraftforge.client.model.generators.loaders.SeparateTransformsModelBuilder",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.geometry.BlockGeometryBakingContext",
+      "to": "net.minecraftforge.client.model.geometry.BlockGeometryBakingContext",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.geometry.GeometryLoaderManager",
+      "to": "net.minecraftforge.client.model.geometry.GeometryLoaderManager",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.geometry.IGeometryBakingContext",
+      "to": "net.minecraftforge.client.model.geometry.IGeometryBakingContext",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.geometry.IGeometryLoader",
+      "to": "net.minecraftforge.client.model.geometry.IGeometryLoader",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.geometry.IUnbakedGeometry",
+      "to": "net.minecraftforge.client.model.geometry.IUnbakedGeometry",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.geometry.SimpleUnbakedGeometry",
+      "to": "net.minecraftforge.client.model.geometry.SimpleUnbakedGeometry",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.geometry.StandaloneGeometryBakingContext",
+      "to": "net.minecraftforge.client.model.geometry.StandaloneGeometryBakingContext",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.geometry.UnbakedGeometryHelper",
+      "to": "net.minecraftforge.client.model.geometry.UnbakedGeometryHelper",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.lighting.FlatQuadLighter",
+      "to": "net.minecraftforge.client.model.lighting.FlatQuadLighter",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.lighting.QuadLighter",
+      "to": "net.minecraftforge.client.model.lighting.QuadLighter",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.lighting.SmoothQuadLighter",
+      "to": "net.minecraftforge.client.model.lighting.SmoothQuadLighter",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.obj.ObjLoader",
+      "to": "net.minecraftforge.client.model.obj.ObjLoader",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.obj.ObjMaterialLibrary",
+      "to": "net.minecraftforge.client.model.obj.ObjMaterialLibrary",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.obj.ObjModel",
+      "to": "net.minecraftforge.client.model.obj.ObjModel",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.obj.ObjTokenizer",
+      "to": "net.minecraftforge.client.model.obj.ObjTokenizer",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.pipeline.QuadBakingVertexConsumer",
+      "to": "net.minecraftforge.client.model.pipeline.QuadBakingVertexConsumer",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.pipeline.RemappingVertexPipeline",
+      "to": "net.minecraftforge.client.model.pipeline.RemappingVertexPipeline",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.pipeline.TransformingVertexPipeline",
+      "to": "net.minecraftforge.client.model.pipeline.TransformingVertexPipeline",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.pipeline.VertexConsumerWrapper",
+      "to": "net.minecraftforge.client.model.pipeline.VertexConsumerWrapper",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.renderable.BakedModelRenderable",
+      "to": "net.minecraftforge.client.model.renderable.BakedModelRenderable",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.renderable.CompositeRenderable",
+      "to": "net.minecraftforge.client.model.renderable.CompositeRenderable",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.renderable.IRenderable",
+      "to": "net.minecraftforge.client.model.renderable.IRenderable",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.model.renderable.ITextureRenderTypeLookup",
+      "to": "net.minecraftforge.client.model.renderable.ITextureRenderTypeLookup",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.settings.IKeyConflictContext",
+      "to": "net.minecraftforge.client.settings.IKeyConflictContext",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.settings.KeyConflictContext",
+      "to": "net.minecraftforge.client.settings.KeyConflictContext",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.settings.KeyMappingLookup",
+      "to": "net.minecraftforge.client.settings.KeyMappingLookup",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.settings.KeyModifier",
+      "to": "net.minecraftforge.client.settings.KeyModifier",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.textures.UnitTextureAtlasSprite",
+      "to": "net.minecraftforge.client.textures.UnitTextureAtlasSprite",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.BasicItemListing",
+      "to": "net.minecraftforge.common.BasicItemListing",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.CreativeModeTabRegistry",
+      "to": "net.minecraftforge.common.CreativeModeTabRegistry",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.DeferredSpawnEggItem",
+      "to": "net.minecraftforge.common.ForgeSpawnEggItem",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.FarmlandWaterManager",
+      "to": "net.minecraftforge.common.FarmlandWaterManager",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.IMinecartCollisionHandler",
+      "to": "net.minecraftforge.common.IMinecartCollisionHandler",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.IShearable",
+      "to": "net.minecraftforge.common.IForgeShearable",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.LenientUnboundedMapCodec",
+      "to": "net.minecraftforge.common.LenientUnboundedMapCodec",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.ModConfigSpec",
+      "to": "net.minecraftforge.common.ForgeConfigSpec",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.NeoForge",
+      "to": "net.minecraftforge.common.MinecraftForge",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.SoundAction",
+      "to": "net.minecraftforge.common.SoundAction",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.SoundActions",
+      "to": "net.minecraftforge.common.SoundActions",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.Tags",
+      "to": "net.minecraftforge.common.Tags",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.UsernameCache",
+      "to": "net.minecraftforge.common.UsernameCache",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.VillagerTradingManager",
+      "to": "net.minecraftforge.common.VillagerTradingManager",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.WorldWorkerManager",
+      "to": "net.minecraftforge.common.WorldWorkerManager",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.brewing.BrewingRecipe",
+      "to": "net.minecraftforge.common.brewing.BrewingRecipe",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.brewing.BrewingRecipeRegistry",
+      "to": "net.minecraftforge.common.brewing.BrewingRecipeRegistry",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.brewing.IBrewingRecipe",
+      "to": "net.minecraftforge.common.brewing.IBrewingRecipe",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.command.EntitySelectorManager",
+      "to": "net.minecraftforge.common.command.EntitySelectorManager",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.command.IEntitySelectorType",
+      "to": "net.minecraftforge.common.command.IEntitySelectorType",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.crafting.CompoundIngredient",
+      "to": "net.minecraftforge.common.crafting.CompoundIngredient",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.crafting.CraftingHelper",
+      "to": "net.minecraftforge.common.crafting.CraftingHelper",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.crafting.DifferenceIngredient",
+      "to": "net.minecraftforge.common.crafting.DifferenceIngredient",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.crafting.IRecipeContainer",
+      "to": "net.minecraftforge.common.crafting.IRecipeContainer",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.crafting.IntersectionIngredient",
+      "to": "net.minecraftforge.common.crafting.IntersectionIngredient",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.data.BlockTagsProvider",
+      "to": "net.minecraftforge.common.data.BlockTagsProvider",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.data.DatapackBuiltinEntriesProvider",
+      "to": "net.minecraftforge.common.data.DatapackBuiltinEntriesProvider",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.data.ExistingFileHelper",
+      "to": "net.minecraftforge.common.data.ExistingFileHelper",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.data.GlobalLootModifierProvider",
+      "to": "net.minecraftforge.common.data.GlobalLootModifierProvider",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.data.JsonCodecProvider",
+      "to": "net.minecraftforge.common.data.JsonCodecProvider",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.data.LanguageProvider",
+      "to": "net.minecraftforge.common.data.LanguageProvider",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.data.ParticleDescriptionProvider",
+      "to": "net.minecraftforge.common.data.ParticleDescriptionProvider",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.data.SoundDefinition",
+      "to": "net.minecraftforge.common.data.SoundDefinition",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.data.SoundDefinitionsProvider",
+      "to": "net.minecraftforge.common.data.SoundDefinitionsProvider",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.data.SpriteSourceProvider",
+      "to": "net.minecraftforge.common.data.SpriteSourceProvider",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.extensions.IAbstractMinecartExtension",
+      "to": "net.minecraftforge.common.extensions.IForgeAbstractMinecart",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.extensions.IBaseRailBlockExtension",
+      "to": "net.minecraftforge.common.extensions.IForgeBaseRailBlock",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.extensions.IBlockEntityExtension",
+      "to": "net.minecraftforge.common.extensions.IForgeBlockEntity",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.extensions.IBlockExtension",
+      "to": "net.minecraftforge.common.extensions.IForgeBlock",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.extensions.IBlockGetterExtension",
+      "to": "net.minecraftforge.common.extensions.IForgeBlockGetter",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.extensions.IBlockStateExtension",
+      "to": "net.minecraftforge.common.extensions.IForgeBlockState",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.extensions.IBoatExtension",
+      "to": "net.minecraftforge.common.extensions.IForgeBoat",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.extensions.IBucketPickupExtension",
+      "to": "net.minecraftforge.common.extensions.IForgeBucketPickup",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.extensions.IEntityExtension",
+      "to": "net.minecraftforge.common.extensions.IForgeEntity",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.extensions.IFluidExtension",
+      "to": "net.minecraftforge.common.extensions.IForgeFluid",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.extensions.IFluidStateExtension",
+      "to": "net.minecraftforge.common.extensions.IForgeFluidState",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.extensions.IFriendlyByteBufExtension",
+      "to": "net.minecraftforge.common.extensions.IForgeFriendlyByteBuf",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.extensions.IHolderSetExtension",
+      "to": "net.minecraftforge.common.extensions.IForgeHolderSet",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.extensions.IItemExtension",
+      "to": "net.minecraftforge.common.extensions.IForgeItem",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.extensions.IItemStackExtension",
+      "to": "net.minecraftforge.common.extensions.IForgeItemStack",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.extensions.ILevelExtension",
+      "to": "net.minecraftforge.common.extensions.IForgeLevel",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.extensions.ILivingEntityExtension",
+      "to": "net.minecraftforge.common.extensions.IForgeLivingEntity",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.extensions.IMenuTypeExtension",
+      "to": "net.minecraftforge.common.extensions.IForgeMenuType",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.extensions.IMobEffectExtension",
+      "to": "net.minecraftforge.common.extensions.IForgeMobEffect",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.extensions.IPackResourcesExtension",
+      "to": "net.minecraftforge.common.extensions.IForgePackResources",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.extensions.IPlayerExtension",
+      "to": "net.minecraftforge.common.extensions.IForgePlayer",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.extensions.ITagAppenderExtension",
+      "to": "net.minecraftforge.common.extensions.IForgeTagAppender",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.extensions.ITransformationExtension",
+      "to": "net.minecraftforge.common.extensions.IForgeTransformation",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.loot.IGlobalLootModifier",
+      "to": "net.minecraftforge.common.loot.IGlobalLootModifier",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.loot.LootModifier",
+      "to": "net.minecraftforge.common.loot.LootModifier",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.loot.LootModifierManager",
+      "to": "net.minecraftforge.common.loot.LootModifierManager",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.loot.LootTableIdCondition",
+      "to": "net.minecraftforge.common.loot.LootTableIdCondition",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.property.Properties",
+      "to": "net.minecraftforge.common.property.Properties",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.ticket.AABBTicket",
+      "to": "net.minecraftforge.common.ticket.AABBTicket",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.ticket.ChunkTicketManager",
+      "to": "net.minecraftforge.common.ticket.ChunkTicketManager",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.ticket.ITicketGetter",
+      "to": "net.minecraftforge.common.ticket.ITicketGetter",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.ticket.ITicketManager",
+      "to": "net.minecraftforge.common.ticket.ITicketManager",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.ticket.SimpleTicket",
+      "to": "net.minecraftforge.common.ticket.SimpleTicket",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.util.BlockSnapshot",
+      "to": "net.minecraftforge.common.util.BlockSnapshot",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.util.CenterChunkPosComparator",
+      "to": "net.minecraftforge.common.util.CenterChunkPosComparator",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.util.ConcatenatedListView",
+      "to": "net.minecraftforge.common.util.ConcatenatedListView",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.util.DummySavedData",
+      "to": "net.minecraftforge.common.util.DummySavedData",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.util.FakePlayer",
+      "to": "net.minecraftforge.common.util.FakePlayer",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.util.FakePlayerFactory",
+      "to": "net.minecraftforge.common.util.FakePlayerFactory",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.util.HexDumper",
+      "to": "net.minecraftforge.common.util.HexDumper",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.util.INBTSerializable",
+      "to": "net.minecraftforge.common.util.INBTSerializable",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.util.ItemStackMap",
+      "to": "net.minecraftforge.common.util.ItemStackMap",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.util.JsonUtils",
+      "to": "net.minecraftforge.common.util.JsonUtils",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.util.Lazy",
+      "to": "net.minecraftforge.common.util.Lazy",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.util.LogMessageAdapter",
+      "to": "net.minecraftforge.common.util.LogMessageAdapter",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.util.LogicalSidedProvider",
+      "to": "net.minecraftforge.common.util.LogicalSidedProvider",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.util.MutableHashedLinkedMap",
+      "to": "net.minecraftforge.common.util.MutableHashedLinkedMap",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.util.RecipeMatcher",
+      "to": "net.minecraftforge.common.util.RecipeMatcher",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.util.Size2i",
+      "to": "net.minecraftforge.common.util.Size2i",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.util.SortedProperties",
+      "to": "net.minecraftforge.common.util.SortedProperties",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.util.TablePrinter",
+      "to": "net.minecraftforge.common.util.TablePrinter",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.util.TextTable",
+      "to": "net.minecraftforge.common.util.TextTable",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.util.TransformationHelper",
+      "to": "net.minecraftforge.common.util.TransformationHelper",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.util.TriPredicate",
+      "to": "net.minecraftforge.common.util.TriPredicate",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.world.BiomeGenerationSettingsBuilder",
+      "to": "net.minecraftforge.common.world.BiomeGenerationSettingsBuilder",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.world.BiomeModifier",
+      "to": "net.minecraftforge.common.world.BiomeModifier",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.world.BiomeSpecialEffectsBuilder",
+      "to": "net.minecraftforge.common.world.BiomeSpecialEffectsBuilder",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.world.ClimateSettingsBuilder",
+      "to": "net.minecraftforge.common.world.ClimateSettingsBuilder",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.world.MobSpawnSettingsBuilder",
+      "to": "net.minecraftforge.common.world.MobSpawnSettingsBuilder",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.world.ModifiableBiomeInfo",
+      "to": "net.minecraftforge.common.world.ModifiableBiomeInfo",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.world.ModifiableStructureInfo",
+      "to": "net.minecraftforge.common.world.ModifiableStructureInfo",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.world.NoneBiomeModifier",
+      "to": "net.minecraftforge.common.world.NoneBiomeModifier",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.world.NoneStructureModifier",
+      "to": "net.minecraftforge.common.world.NoneStructureModifier",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.world.PieceBeardifierModifier",
+      "to": "net.minecraftforge.common.world.PieceBeardifierModifier",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.world.StructureModifier",
+      "to": "net.minecraftforge.common.world.StructureModifier",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.world.StructureSettingsBuilder",
+      "to": "net.minecraftforge.common.world.StructureSettingsBuilder",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.data.event.GatherDataEvent",
+      "to": "net.minecraftforge.data.event.GatherDataEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.data.loading.DatagenModLoader",
+      "to": "net.minecraftforge.data.loading.DatagenModLoader",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.energy.EmptyEnergyStorage",
+      "to": "net.minecraftforge.energy.EmptyEnergyStorage",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.energy.EnergyStorage",
+      "to": "net.minecraftforge.energy.EnergyStorage",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.energy.IEnergyStorage",
+      "to": "net.minecraftforge.energy.IEnergyStorage",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.entity.PartEntity",
+      "to": "net.minecraftforge.entity.PartEntity",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.AddPackFindersEvent",
+      "to": "net.minecraftforge.event.AddPackFindersEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.AddReloadListenerEvent",
+      "to": "net.minecraftforge.event.AddReloadListenerEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.AnvilUpdateEvent",
+      "to": "net.minecraftforge.event.AnvilUpdateEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent",
+      "to": "net.minecraftforge.event.BuildCreativeModeTabContentsEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.CommandEvent",
+      "to": "net.minecraftforge.event.CommandEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.DifficultyChangeEvent",
+      "to": "net.minecraftforge.event.DifficultyChangeEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.EventHooks",
+      "to": "net.minecraftforge.event.ForgeEventFactory",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.GameShuttingDownEvent",
+      "to": "net.minecraftforge.event.GameShuttingDownEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.GrindstoneEvent",
+      "to": "net.minecraftforge.event.GrindstoneEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.ItemAttributeModifierEvent",
+      "to": "net.minecraftforge.event.ItemAttributeModifierEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.ItemStackedOnOtherEvent",
+      "to": "net.minecraftforge.event.ItemStackedOnOtherEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.LootTableLoadEvent",
+      "to": "net.minecraftforge.event.LootTableLoadEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.ModMismatchEvent",
+      "to": "net.minecraftforge.event.ModMismatchEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.OnDatapackSyncEvent",
+      "to": "net.minecraftforge.event.OnDatapackSyncEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.PlayLevelSoundEvent",
+      "to": "net.minecraftforge.event.PlayLevelSoundEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.RegisterCommandsEvent",
+      "to": "net.minecraftforge.event.RegisterCommandsEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.RegisterGameTestsEvent",
+      "to": "net.minecraftforge.event.RegisterGameTestsEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.RegisterStructureConversionsEvent",
+      "to": "net.minecraftforge.event.RegisterStructureConversionsEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.ServerChatEvent",
+      "to": "net.minecraftforge.event.ServerChatEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.TagsUpdatedEvent",
+      "to": "net.minecraftforge.event.TagsUpdatedEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.VanillaGameEvent",
+      "to": "net.minecraftforge.event.VanillaGameEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.brewing.PlayerBrewedPotionEvent",
+      "to": "net.minecraftforge.event.brewing.PlayerBrewedPotionEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.brewing.PotionBrewEvent",
+      "to": "net.minecraftforge.event.brewing.PotionBrewEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.enchanting.EnchantmentLevelSetEvent",
+      "to": "net.minecraftforge.event.enchanting.EnchantmentLevelSetEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.EntityAttributeCreationEvent",
+      "to": "net.minecraftforge.event.entity.EntityAttributeCreationEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.EntityAttributeModificationEvent",
+      "to": "net.minecraftforge.event.entity.EntityAttributeModificationEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.EntityEvent",
+      "to": "net.minecraftforge.event.entity.EntityEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.EntityJoinLevelEvent",
+      "to": "net.minecraftforge.event.entity.EntityJoinLevelEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.EntityLeaveLevelEvent",
+      "to": "net.minecraftforge.event.entity.EntityLeaveLevelEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.EntityMobGriefingEvent",
+      "to": "net.minecraftforge.event.entity.EntityMobGriefingEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.EntityMountEvent",
+      "to": "net.minecraftforge.event.entity.EntityMountEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.EntityStruckByLightningEvent",
+      "to": "net.minecraftforge.event.entity.EntityStruckByLightningEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.EntityTeleportEvent",
+      "to": "net.minecraftforge.event.entity.EntityTeleportEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.EntityTravelToDimensionEvent",
+      "to": "net.minecraftforge.event.entity.EntityTravelToDimensionEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.ProjectileImpactEvent",
+      "to": "net.minecraftforge.event.entity.ProjectileImpactEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.item.ItemEvent",
+      "to": "net.minecraftforge.event.entity.item.ItemEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.item.ItemExpireEvent",
+      "to": "net.minecraftforge.event.entity.item.ItemExpireEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.item.ItemTossEvent",
+      "to": "net.minecraftforge.event.entity.item.ItemTossEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.living.AnimalTameEvent",
+      "to": "net.minecraftforge.event.entity.living.AnimalTameEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.living.BabyEntitySpawnEvent",
+      "to": "net.minecraftforge.event.entity.living.BabyEntitySpawnEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.living.EnderManAngerEvent",
+      "to": "net.minecraftforge.event.entity.living.EnderManAngerEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.living.FinalizeSpawnEvent",
+      "to": "net.minecraftforge.event.entity.living.MobSpawnEvent.FinalizeSpawn",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.living.LivingBreatheEvent",
+      "to": "net.minecraftforge.event.entity.living.LivingBreatheEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.living.LivingChangeTargetEvent",
+      "to": "net.minecraftforge.event.entity.living.LivingChangeTargetEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.living.LivingConversionEvent",
+      "to": "net.minecraftforge.event.entity.living.LivingConversionEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.living.LivingDeathEvent",
+      "to": "net.minecraftforge.event.entity.living.LivingDeathEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.living.LivingDestroyBlockEvent",
+      "to": "net.minecraftforge.event.entity.living.LivingDestroyBlockEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.living.LivingDropsEvent",
+      "to": "net.minecraftforge.event.entity.living.LivingDropsEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.living.LivingDrownEvent",
+      "to": "net.minecraftforge.event.entity.living.LivingDrownEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.living.LivingEntityUseItemEvent",
+      "to": "net.minecraftforge.event.entity.living.LivingEntityUseItemEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.living.LivingEquipmentChangeEvent",
+      "to": "net.minecraftforge.event.entity.living.LivingEquipmentChangeEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.living.LivingEvent",
+      "to": "net.minecraftforge.event.entity.living.LivingEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.living.LivingExperienceDropEvent",
+      "to": "net.minecraftforge.event.entity.living.LivingExperienceDropEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.living.LivingFallEvent",
+      "to": "net.minecraftforge.event.entity.living.LivingFallEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.living.LivingGetProjectileEvent",
+      "to": "net.minecraftforge.event.entity.living.LivingGetProjectileEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.living.LivingHealEvent",
+      "to": "net.minecraftforge.event.entity.living.LivingHealEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.living.LivingIncomingDamageEvent",
+      "to": "net.minecraftforge.event.entity.living.LivingAttackEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.living.LivingKnockBackEvent",
+      "to": "net.minecraftforge.event.entity.living.LivingKnockBackEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.living.LivingShieldBlockEvent",
+      "to": "net.minecraftforge.event.entity.living.ShieldBlockEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.living.LivingSwapItemsEvent",
+      "to": "net.minecraftforge.event.entity.living.LivingSwapItemsEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.living.LivingUseTotemEvent",
+      "to": "net.minecraftforge.event.entity.living.LivingUseTotemEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.living.MobEffectEvent",
+      "to": "net.minecraftforge.event.entity.living.MobEffectEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.living.MobSpawnEvent",
+      "to": "net.minecraftforge.event.entity.living.MobSpawnEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.player.AdvancementEvent",
+      "to": "net.minecraftforge.event.entity.player.AdvancementEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.player.AnvilRepairEvent",
+      "to": "net.minecraftforge.event.entity.player.AnvilRepairEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.player.ArrowLooseEvent",
+      "to": "net.minecraftforge.event.entity.player.ArrowLooseEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.player.ArrowNockEvent",
+      "to": "net.minecraftforge.event.entity.player.ArrowNockEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.player.AttackEntityEvent",
+      "to": "net.minecraftforge.event.entity.player.AttackEntityEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.player.BonemealEvent",
+      "to": "net.minecraftforge.event.entity.player.BonemealEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.player.CriticalHitEvent",
+      "to": "net.minecraftforge.event.entity.player.CriticalHitEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.player.ItemFishedEvent",
+      "to": "net.minecraftforge.event.entity.player.ItemFishedEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.player.ItemTooltipEvent",
+      "to": "net.minecraftforge.event.entity.player.ItemTooltipEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.player.PermissionsChangedEvent",
+      "to": "net.minecraftforge.event.entity.player.PermissionsChangedEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.player.PlayerContainerEvent",
+      "to": "net.minecraftforge.event.entity.player.PlayerContainerEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.player.PlayerDestroyItemEvent",
+      "to": "net.minecraftforge.event.entity.player.PlayerDestroyItemEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.player.PlayerEvent",
+      "to": "net.minecraftforge.event.entity.player.PlayerEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.player.PlayerFlyableFallEvent",
+      "to": "net.minecraftforge.event.entity.player.PlayerFlyableFallEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.player.PlayerInteractEvent",
+      "to": "net.minecraftforge.event.entity.player.PlayerInteractEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.player.PlayerNegotiationEvent",
+      "to": "net.minecraftforge.event.entity.player.PlayerNegotiationEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.player.PlayerSetSpawnEvent",
+      "to": "net.minecraftforge.event.entity.player.PlayerSetSpawnEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.player.PlayerSpawnPhantomsEvent",
+      "to": "net.minecraftforge.event.entity.player.PlayerSpawnPhantomsEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.player.PlayerWakeUpEvent",
+      "to": "net.minecraftforge.event.entity.player.PlayerWakeUpEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.player.PlayerXpEvent",
+      "to": "net.minecraftforge.event.entity.player.PlayerXpEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.player.TradeWithVillagerEvent",
+      "to": "net.minecraftforge.event.entity.player.TradeWithVillagerEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.furnace.FurnaceFuelBurnTimeEvent",
+      "to": "net.minecraftforge.event.furnace.FurnaceFuelBurnTimeEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.level.AlterGroundEvent",
+      "to": "net.minecraftforge.event.level.AlterGroundEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.level.BlockEvent",
+      "to": "net.minecraftforge.event.level.BlockEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.level.ChunkDataEvent",
+      "to": "net.minecraftforge.event.level.ChunkDataEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.level.ChunkEvent",
+      "to": "net.minecraftforge.event.level.ChunkEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.level.ChunkTicketLevelUpdatedEvent",
+      "to": "net.minecraftforge.event.level.ChunkTicketLevelUpdatedEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.level.ChunkWatchEvent",
+      "to": "net.minecraftforge.event.level.ChunkWatchEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.level.ExplosionEvent",
+      "to": "net.minecraftforge.event.level.ExplosionEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.level.LevelEvent",
+      "to": "net.minecraftforge.event.level.LevelEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.level.NoteBlockEvent",
+      "to": "net.minecraftforge.event.level.NoteBlockEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.level.PistonEvent",
+      "to": "net.minecraftforge.event.level.PistonEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.level.SleepFinishedTimeEvent",
+      "to": "net.minecraftforge.event.level.SleepFinishedTimeEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.server.ServerAboutToStartEvent",
+      "to": "net.minecraftforge.event.server.ServerAboutToStartEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.server.ServerLifecycleEvent",
+      "to": "net.minecraftforge.event.server.ServerLifecycleEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.server.ServerStartedEvent",
+      "to": "net.minecraftforge.event.server.ServerStartedEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.server.ServerStartingEvent",
+      "to": "net.minecraftforge.event.server.ServerStartingEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.server.ServerStoppedEvent",
+      "to": "net.minecraftforge.event.server.ServerStoppedEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.server.ServerStoppingEvent",
+      "to": "net.minecraftforge.event.server.ServerStoppingEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.village.VillageSiegeEvent",
+      "to": "net.minecraftforge.event.village.VillageSiegeEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.village.VillagerTradesEvent",
+      "to": "net.minecraftforge.event.village.VillagerTradesEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.village.WandererTradesEvent",
+      "to": "net.minecraftforge.event.village.WandererTradesEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.fluids.DispenseFluidContainer",
+      "to": "net.minecraftforge.fluids.DispenseFluidContainer",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.fluids.FluidActionResult",
+      "to": "net.minecraftforge.fluids.FluidActionResult",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.fluids.FluidInteractionRegistry",
+      "to": "net.minecraftforge.fluids.FluidInteractionRegistry",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.fluids.FluidStack",
+      "to": "net.minecraftforge.fluids.FluidStack",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.fluids.FluidType",
+      "to": "net.minecraftforge.fluids.FluidType",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.fluids.FluidUtil",
+      "to": "net.minecraftforge.fluids.FluidUtil",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.fluids.IFluidTank",
+      "to": "net.minecraftforge.fluids.IFluidTank",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.fluids.capability.IFluidHandler",
+      "to": "net.minecraftforge.fluids.capability.IFluidHandler",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.fluids.capability.IFluidHandlerItem",
+      "to": "net.minecraftforge.fluids.capability.IFluidHandlerItem",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.fluids.capability.templates.EmptyFluidHandler",
+      "to": "net.minecraftforge.fluids.capability.templates.EmptyFluidHandler",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.fluids.capability.templates.FluidHandlerItemStack",
+      "to": "net.minecraftforge.fluids.capability.templates.FluidHandlerItemStack",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.fluids.capability.templates.FluidHandlerItemStackSimple",
+      "to": "net.minecraftforge.fluids.capability.templates.FluidHandlerItemStackSimple",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.fluids.capability.templates.FluidTank",
+      "to": "net.minecraftforge.fluids.capability.templates.FluidTank",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.fluids.capability.templates.VoidFluidHandler",
+      "to": "net.minecraftforge.fluids.capability.templates.VoidFluidHandler",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.fluids.capability.wrappers.BlockWrapper",
+      "to": "net.minecraftforge.fluids.capability.wrappers.BlockWrapper",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.fluids.capability.wrappers.BucketPickupHandlerWrapper",
+      "to": "net.minecraftforge.fluids.capability.wrappers.BucketPickupHandlerWrapper",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.fluids.capability.wrappers.FluidBucketWrapper",
+      "to": "net.minecraftforge.fluids.capability.wrappers.FluidBucketWrapper",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.forge.snapshots.ForgeSnapshotsMod",
+      "to": "net.minecraftforge.forge.snapshots.ForgeSnapshotsMod",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.forge.snapshots.ForgeSnapshotsModClient",
+      "to": "net.minecraftforge.forge.snapshots.ForgeSnapshotsModClient",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.gametest.BlockPosValueConverter",
+      "to": "net.minecraftforge.gametest.BlockPosValueConverter",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.gametest.GameTestHolder",
+      "to": "net.minecraftforge.gametest.GameTestHolder",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.gametest.GameTestHooks",
+      "to": "net.minecraftforge.gametest.ForgeGameTestHooks",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.gametest.PrefixGameTestTemplate",
+      "to": "net.minecraftforge.gametest.PrefixGameTestTemplate",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.internal.BrandingControl",
+      "to": "net.minecraftforge.internal.BrandingControl",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.items.IItemHandler",
+      "to": "net.minecraftforge.items.IItemHandler",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.items.IItemHandlerModifiable",
+      "to": "net.minecraftforge.items.IItemHandlerModifiable",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.items.ItemHandlerHelper",
+      "to": "net.minecraftforge.items.ItemHandlerHelper",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.items.ItemStackHandler",
+      "to": "net.minecraftforge.items.ItemStackHandler",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.items.SlotItemHandler",
+      "to": "net.minecraftforge.items.SlotItemHandler",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.items.VanillaHopperItemHandler",
+      "to": "net.minecraftforge.items.VanillaHopperItemHandler",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.items.VanillaInventoryCodeHooks",
+      "to": "net.minecraftforge.items.VanillaInventoryCodeHooks",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.items.wrapper.CombinedInvWrapper",
+      "to": "net.minecraftforge.items.wrapper.CombinedInvWrapper",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.items.wrapper.EntityArmorInvWrapper",
+      "to": "net.minecraftforge.items.wrapper.EntityArmorInvWrapper",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.items.wrapper.EntityEquipmentInvWrapper",
+      "to": "net.minecraftforge.items.wrapper.EntityEquipmentInvWrapper",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.items.wrapper.EntityHandsInvWrapper",
+      "to": "net.minecraftforge.items.wrapper.EntityHandsInvWrapper",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.items.wrapper.InvWrapper",
+      "to": "net.minecraftforge.items.wrapper.InvWrapper",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.items.wrapper.PlayerArmorInvWrapper",
+      "to": "net.minecraftforge.items.wrapper.PlayerArmorInvWrapper",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.items.wrapper.PlayerInvWrapper",
+      "to": "net.minecraftforge.items.wrapper.PlayerInvWrapper",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.items.wrapper.PlayerMainInvWrapper",
+      "to": "net.minecraftforge.items.wrapper.PlayerMainInvWrapper",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.items.wrapper.PlayerOffhandInvWrapper",
+      "to": "net.minecraftforge.items.wrapper.PlayerOffhandInvWrapper",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.items.wrapper.RangedWrapper",
+      "to": "net.minecraftforge.items.wrapper.RangedWrapper",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.items.wrapper.RecipeWrapper",
+      "to": "net.minecraftforge.items.wrapper.RecipeWrapper",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.items.wrapper.SidedInvWrapper",
+      "to": "net.minecraftforge.items.wrapper.SidedInvWrapper",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.logging.CrashReportExtender",
+      "to": "net.minecraftforge.logging.CrashReportExtender",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.logging.PacketDump",
+      "to": "net.minecraftforge.logging.PacketDump",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.registries.DataPackRegistriesHooks",
+      "to": "net.minecraftforge.registries.DataPackRegistriesHooks",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.registries.DataPackRegistryEvent",
+      "to": "net.minecraftforge.registries.DataPackRegistryEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.registries.DeferredHolder",
+      "to": "net.minecraftforge.registries.RegistryObject",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.registries.DeferredRegister",
+      "to": "net.minecraftforge.registries.DeferredRegister",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.registries.GameData",
+      "to": "net.minecraftforge.registries.GameData",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.registries.IdMappingEvent",
+      "to": "net.minecraftforge.registries.IdMappingEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.registries.NeoForgeRegistries",
+      "to": "net.minecraftforge.registries.ForgeRegistries",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.registries.NewRegistryEvent",
+      "to": "net.minecraftforge.registries.NewRegistryEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.registries.RegisterEvent",
+      "to": "net.minecraftforge.registries.RegisterEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.registries.RegistryBuilder",
+      "to": "net.minecraftforge.registries.RegistryBuilder",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.registries.RegistryManager",
+      "to": "net.minecraftforge.registries.RegistryManager",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.registries.holdersets.AndHolderSet",
+      "to": "net.minecraftforge.registries.holdersets.AndHolderSet",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.registries.holdersets.AnyHolderSet",
+      "to": "net.minecraftforge.registries.holdersets.AnyHolderSet",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.registries.holdersets.CompositeHolderSet",
+      "to": "net.minecraftforge.registries.holdersets.CompositeHolderSet",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.registries.holdersets.HolderSetType",
+      "to": "net.minecraftforge.registries.holdersets.HolderSetType",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.registries.holdersets.ICustomHolderSet",
+      "to": "net.minecraftforge.registries.holdersets.ICustomHolderSet",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.registries.holdersets.NotHolderSet",
+      "to": "net.minecraftforge.registries.holdersets.NotHolderSet",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.registries.holdersets.OrHolderSet",
+      "to": "net.minecraftforge.registries.holdersets.OrHolderSet",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.resource.ResourcePackLoader",
+      "to": "net.minecraftforge.resource.ResourcePackLoader",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.server.LanguageHook",
+      "to": "net.minecraftforge.server.LanguageHook",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.server.ServerLifecycleHooks",
+      "to": "net.minecraftforge.server.ServerLifecycleHooks",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.server.command.CommandHelper",
+      "to": "net.minecraftforge.server.command.CommandHelper",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.server.command.ConfigCommand",
+      "to": "net.minecraftforge.server.command.ConfigCommand",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.server.command.DimensionsCommand",
+      "to": "net.minecraftforge.server.command.DimensionsCommand",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.server.command.EntityCommand",
+      "to": "net.minecraftforge.server.command.EntityCommand",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.server.command.EnumArgument",
+      "to": "net.minecraftforge.server.command.EnumArgument",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.server.command.GenerateCommand",
+      "to": "net.minecraftforge.server.command.GenerateCommand",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.server.command.ModIdArgument",
+      "to": "net.minecraftforge.server.command.ModIdArgument",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.server.command.ModListCommand",
+      "to": "net.minecraftforge.server.command.ModListCommand",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.server.command.TPSCommand",
+      "to": "net.minecraftforge.server.command.TPSCommand",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.server.command.TagsCommand",
+      "to": "net.minecraftforge.server.command.TagsCommand",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.server.command.TrackCommand",
+      "to": "net.minecraftforge.server.command.TrackCommand",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.server.console.ConsoleCommandCompleter",
+      "to": "net.minecraftforge.server.console.ConsoleCommandCompleter",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.server.console.TerminalHandler",
+      "to": "net.minecraftforge.server.console.TerminalHandler",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.server.loading.ServerModLoader",
+      "to": "net.minecraftforge.server.loading.ServerModLoader",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.server.permission.PermissionAPI",
+      "to": "net.minecraftforge.server.permission.PermissionAPI",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.server.permission.events.PermissionGatherEvent",
+      "to": "net.minecraftforge.server.permission.events.PermissionGatherEvent",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.server.permission.exceptions.UnregisteredPermissionException",
+      "to": "net.minecraftforge.server.permission.exceptions.UnregisteredPermissionException",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.server.permission.handler.DefaultPermissionHandler",
+      "to": "net.minecraftforge.server.permission.handler.DefaultPermissionHandler",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.server.permission.handler.IPermissionHandler",
+      "to": "net.minecraftforge.server.permission.handler.IPermissionHandler",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.server.permission.handler.IPermissionHandlerFactory",
+      "to": "net.minecraftforge.server.permission.handler.IPermissionHandlerFactory",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.server.permission.nodes.PermissionDynamicContext",
+      "to": "net.minecraftforge.server.permission.nodes.PermissionDynamicContext",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.server.permission.nodes.PermissionDynamicContextKey",
+      "to": "net.minecraftforge.server.permission.nodes.PermissionDynamicContextKey",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.server.permission.nodes.PermissionNode",
+      "to": "net.minecraftforge.server.permission.nodes.PermissionNode",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.server.permission.nodes.PermissionType",
+      "to": "net.minecraftforge.server.permission.nodes.PermissionType",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.server.permission.nodes.PermissionTypes",
+      "to": "net.minecraftforge.server.permission.nodes.PermissionTypes",
+      "verifiedInBothSdks": "true"
+    },
+    {
+      "from": "net.neoforged.neoforge.server.timings.TimeTracker",
+      "to": "net.minecraftforge.server.timings.TimeTracker",
+      "verifiedInBothSdks": "true"
+    }
+  ],
+  "methods": [],
+  "fields": [],
+  "ambiguousTargets": [
+    {
+      "from": "net.minecraft.core.component.DataComponentType",
+      "reason": "No general 1.20.1 ItemStack NBT equivalent for arbitrary DataComponentType codecs"
+    },
+    {
+      "from": "net.minecraft.core.registries.BuiltInRegistries",
+      "reason": "ForgeRegistries vs vanilla BuiltInRegistries depends on individual registry ownership"
+    },
+    {
+      "from": "net.minecraft.network.protocol.common.custom.CustomPacketPayload",
+      "reason": "NeoForge 1.21.1 StreamCodec payload protocol requires dedicated SimpleChannel contract proof"
+    },
+    {
+      "from": "net.neoforged.neoforge.attachment.AttachmentType",
+      "reason": "NeoForge AttachmentType has no lossless automatic Capability reverse mapping without proof"
+    },
+    {
+      "from": "net.neoforged.neoforge.event.entity.living.LivingDamageEvent",
+      "reason": "Split into Pre (LivingHurtEvent) and Post (LivingDamageEvent); requires inner-event proof"
+    }
+  ],
+  "unverifiedSkipped": [
+    {
+      "from": "net.neoforged.neoforge.common.extensions.IEnchantmentExtension",
+      "to": "net.minecraftforge.common.extensions.IForgeEnchantment",
+      "in1211": "False",
+      "in1201": "True"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.extensions.IMobEffectInstanceExtension",
+      "to": "net.minecraftforge.common.extensions.IForgeMobEffectInstance",
+      "in1211": "False",
+      "in1201": "True"
+    },
+    {
+      "from": "net.neoforged.neoforge.common.extensions.ITagBuilderExtension",
+      "to": "net.minecraftforge.common.extensions.IForgeTagBuilder",
+      "in1211": "True",
+      "in1201": "False"
+    },
+    {
+      "from": "net.neoforged.neoforge.client.extensions.IBlockAndTintGetterExtension",
+      "to": "net.minecraftforge.client.extensions.IForgeBlockAndTintGetter",
+      "in1211": "False",
+      "in1201": "True"
+    }
+  ]
+}
