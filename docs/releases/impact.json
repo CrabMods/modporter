@@ -1,12 +1,45 @@
 {
-  "baseCommit": "2d3bc15167ad3f5385f9a44d94c4c70227ec1402",
+  "baseCommit": "b4271f513151828d8bb5bc4d5f6d685d5ebdb6a9",
   "files": {
-    "src/main/kotlin/com/modporter/platforms/ProjectInspector.kt": {
-      "blob": "48dc2990ffd130519dcaada04fc70f184bece947",
-      "routes": [
-        "forge-1.18.2-to-forge-1.19.2"
-      ],
-      "reason": "ProjectInspection.versionMatches now accepts 1.18 and 1.18.1 declarations for an explicit forge@1.18.2 source. Only the new 1.18.2 to 1.19.2 route consumes that source. Auto-detection, all prior source coordinates and destination handling are unchanged."
+    "src/main/kotlin/com/modporter/rules/unified/SymbolResolverAdapter.kt": {
+      "blob": "fd63b1bdef507afd8ea4194eb2a34e25abf5c7bd",
+      "routes": [],
+      "reason": "Additive Unified Rule Architecture v2 symbol resolver adapter (not wired into any existing route)."
+    },
+    "src/main/kotlin/com/modporter/rules/unified/UnifiedRuleLoader.kt": {
+      "blob": "0b15c3ce582b079ffe12bdb5f77b30f0cbf1733a",
+      "routes": [],
+      "reason": "Additive Unified Rule Architecture v2 declarative rule loader (not wired into any existing route)."
+    },
+    "src/main/kotlin/com/modporter/rules/unified/UnifiedRuleModel.kt": {
+      "blob": "1e52a7e8e3480b0ccda55b1da36176869c72ca73",
+      "routes": [],
+      "reason": "Additive Unified Rule Architecture v2 IR model (not wired into any existing route)."
+    },
+    "src/main/kotlin/com/modporter/rules/unified/UnifiedRulePassAdapter.kt": {
+      "blob": "96c7cbe99a4c72a393730b692aebf513eb4e8f98",
+      "routes": [],
+      "reason": "Additive Unified Rule Architecture v2 pass adapter (not wired into any existing route)."
+    },
+    "src/main/kotlin/com/modporter/rules/unified/UnifiedRulePlanner.kt": {
+      "blob": "f6ad8229ffca43f5a6b5e07cf8a644259a971921",
+      "routes": [],
+      "reason": "Additive Unified Rule Architecture v2 planner (not wired into any existing route)."
+    },
+    "src/main/kotlin/com/modporter/cli/Main.kt": {
+      "blob": "ed6b0e5e4c5608b5cb807f1dd32280ad0b397766",
+      "routes": [],
+      "reason": "Registers additive opt-in compose CLI command without altering existing single-step commands."
+    },
+    "src/main/kotlin/com/modporter/cli/VersionCommands.kt": {
+      "blob": "3cd8bb8285264ede40e6a47a070628d1ecab6e0c",
+      "routes": [],
+      "reason": "Implements additive opt-in multi-hop compose CLI command and --plan-json dry-run planner."
+    },
+    "src/main/kotlin/com/modporter/routes/MultiHopComposer.kt": {
+      "blob": "d861798952a7b98d52662ac23284e325da643ff8",
+      "routes": [],
+      "reason": "Additive opt-in multi-hop intermediate-artifact composition executor (not invoked by existing single-step routes)."
     }
   }
 }
