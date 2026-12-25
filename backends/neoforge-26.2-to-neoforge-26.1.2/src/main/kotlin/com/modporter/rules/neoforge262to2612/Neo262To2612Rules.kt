@@ -3,6 +3,62 @@ package com.modporter.rules.neoforge262to2612
 import com.modporter.core.pipeline.Pass
 import com.modporter.registry.PipelineOptions
 import com.modporter.routes.MigrationContext
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.io.path.writeText
+
+/**
+ * Route-scoped staging coordinator that buffers file edits across Build, API, and Resources
+ * passes and flushes them to disk only after all passes complete with zero errors and zero refusals.
+ */
+internal class Neo262To2612StagingCoordinator(private val expectedPasses: Int) {
+    private val stagedEdits = linkedMapOf<Path, String>()
+    private val recordedPasses = linkedSetOf<String>()
+    private var anyWriteMode = false
+    private var failed = false
+    private var flushed = false
+
+    fun recordPass(
+        passName: String,
+        writeMode: Boolean,
+        edits: Map<Path, String>,
+        hasBlockingFindings: Boolean,
+    ) {
+        if (flushed) {
+            reset()
+        }
+        recordedPasses += passName
+        if (writeMode) {
+            anyWriteMode = true
+            stagedEdits.putAll(edits)
+        }
+        if (hasBlockingFindings) {
+            failed = true
+        }
+    }
+
+    fun flushIfReady() {
+        if (flushed) return
+        flushed = true
+        if (!anyWriteMode || failed || recordedPasses.size < expectedPasses) {
+            stagedEdits.clear()
+            return
+        }
+        for ((file, content) in stagedEdits) {
+            file.parent?.let { Files.createDirectories(it) }
+            file.writeText(content)
+        }
+        stagedEdits.clear()
+    }
+
+    private fun reset() {
+        stagedEdits.clear()
+        recordedPasses.clear()
+        anyWriteMode = false
+        failed = false
+        flushed = false
+    }
+}
 
 object Neo262To2612Rules {
     const val SOURCE_PLATFORM = "neoforge@26.2"
@@ -30,10 +86,11 @@ object Neo262To2612Rules {
             "Rule pack neoforge262-neoforge2612 only supports $SOURCE_PLATFORM -> $TARGET_PLATFORM, " +
                 "got ${context.source.platform} -> ${context.target.platform}"
         }
+        val staging = Neo262To2612StagingCoordinator(expectedPasses = 3)
         return listOf(
-            Neo262To2612BuildPass(context),
-            Neo262To2612ApiPass(context),
-            Neo262To2612ResourcesPass(context),
+            Neo262To2612BuildPass(context, staging),
+            Neo262To2612ApiPass(context, staging),
+            Neo262To2612ResourcesPass(context, staging),
         )
     }
 }

@@ -14,7 +14,11 @@ import kotlin.io.path.*
  * Note: NeoForge 26.1.2 already loads loot_modifiers JSON files natively without
  * a legacy global_loot_modifiers.json manifest.
  */
-class Neo262To2612ResourcesPass(private val context: MigrationContext) : ProjectScopedPass {
+class Neo262To2612ResourcesPass internal constructor(
+    private val context: MigrationContext,
+    private val staging: Neo262To2612StagingCoordinator? = null,
+) : ProjectScopedPass {
+    constructor(context: MigrationContext) : this(context, null)
     override val name = "NeoForge 26.2 -> 26.1.2 resources"
     override val order = 3
     override val registeredRuleIds = setOf(
@@ -36,7 +40,9 @@ class Neo262To2612ResourcesPass(private val context: MigrationContext) : Project
         require(context.source.platform == Neo262To2612Rules.SOURCE_PLATFORM && context.target.platform == Neo262To2612Rules.TARGET_PLATFORM)
     }
 
-    override fun finishProject(projectDir: Path) = Unit
+    override fun finishProject(projectDir: Path) {
+        staging?.flushIfReady()
+    }
     override fun analyze(projectDir: Path) = process(projectDir, write = false)
     override fun apply(projectDir: Path) = process(projectDir, write = true)
 
@@ -89,7 +95,10 @@ class Neo262To2612ResourcesPass(private val context: MigrationContext) : Project
             }
         }
 
-        if (write && refusals.isEmpty()) {
+        val hasBlocking = refusals.isNotEmpty()
+        if (staging != null) {
+            staging.recordPass(name, write, if (hasBlocking) emptyMap() else edits, hasBlocking)
+        } else if (write && !hasBlocking) {
             for ((file, content) in edits) {
                 file.parent?.let { Files.createDirectories(it) }
                 file.writeText(content)
