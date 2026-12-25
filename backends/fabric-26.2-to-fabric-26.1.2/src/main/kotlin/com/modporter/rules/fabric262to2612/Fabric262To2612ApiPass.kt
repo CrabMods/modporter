@@ -25,12 +25,14 @@ import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.NormalAnnotationExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.SimpleName
 import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.expr.UnaryExpr
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
+import com.github.javaparser.ast.type.UnknownType
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
@@ -72,6 +74,7 @@ internal class Fabric262To2612ApiPass(
         RULE_ENTITY_SPAWN_REQUEST_UNWRAP,
         RULE_BLOCK_ENTITY_TYPE_CTOR,
         RULE_TAGS_PROVIDER_TAG_TO_BUILDER,
+        RULE_EMISSIVE_RENDERING_PREDICATE,
         RULE_MEMBER_UNWRAPPINGS,
         RULE_HUD_HIDE_TO_OPTIONS,
         RULE_MIXIN_HUD_TO_GUI,
@@ -92,6 +95,7 @@ internal class Fabric262To2612ApiPass(
         const val RULE_ENTITY_SPAWN_REQUEST_UNWRAP = "fabric-26.2-to-fabric-26.1.2.api.entity-spawn-request-unwrap"
         const val RULE_BLOCK_ENTITY_TYPE_CTOR = "fabric-26.2-to-fabric-26.1.2.api.block-entity-type-ctor"
         const val RULE_TAGS_PROVIDER_TAG_TO_BUILDER = "fabric-26.2-to-fabric-26.1.2.api.tags-provider-tag-to-builder"
+        const val RULE_EMISSIVE_RENDERING_PREDICATE = "fabric-26.2-to-fabric-26.1.2.api.emissive-rendering-predicate"
         const val RULE_MEMBER_UNWRAPPINGS = "fabric-26.2-to-fabric-26.1.2.api.member-unwrappings"
         const val RULE_HUD_HIDE_TO_OPTIONS = "fabric-26.2-to-fabric-26.1.2.api.hud-hide-to-options"
         const val RULE_MIXIN_HUD_TO_GUI = "fabric-26.2-to-fabric-26.1.2.mixin.hud-to-gui"
@@ -239,6 +243,12 @@ internal class Fabric262To2612ApiPass(
             add("net.minecraft.world.entity.EntitySpawnRequest")
             add("net.minecraft.world.level.block.Block")
             add("net.minecraft.world.level.block.Blocks")
+            add("net.minecraft.world.level.block.state.BlockBehaviour")
+            add("net.minecraft.world.level.block.state.BlockBehaviour.Properties")
+            add("net.minecraft.world.level.block.state.BlockBehaviour.StatePredicate")
+            add("net.minecraft.world.level.block.state.BlockState")
+            add("net.minecraft.world.level.BlockGetter")
+            add("net.minecraft.core.BlockPos")
             add("net.minecraft.world.item.Items")
             add("net.minecraft.tags.BlockItemTags")
             add("net.minecraft.tags.BlockTags")
@@ -317,6 +327,9 @@ internal class Fabric262To2612ApiPass(
                 fileModified = true
             }
             if (applyTagsProviderTagToBuilder(file, cu, resolver, exec, changes)) {
+                fileModified = true
+            }
+            if (applyEmissiveRenderingPredicate(file, cu, resolver, exec, changes)) {
                 fileModified = true
             }
 
@@ -1970,6 +1983,123 @@ internal class Fabric262To2612ApiPass(
                     mc.toString(),
                     Confidence.HIGH,
                     RULE_TAGS_PROVIDER_TAG_TO_BUILDER,
+                )
+            )
+            match.accept()
+            changed = true
+        }
+        return changed
+    }
+
+    /**
+     * Backports Minecraft 26.2 `BlockBehaviour.Properties.emissiveRendering(Predicate<BlockState>)`
+     * to Minecraft 26.1.2 `BlockBehaviour.Properties.emissiveRendering(BlockBehaviour.StatePredicate)`
+     * (`(state, level, pos) -> ...`) for inline 1-arg lambdas.
+     *
+     * Bytecode-verifies the 26.1.2 `StatePredicate` overload when target SDK is present and
+     * fails closed on non-lambda / ambiguous expressions.
+     */
+    private fun applyEmissiveRenderingPredicate(
+        file: Path,
+        cu: CompilationUnit,
+        resolver: Fabric262To2612AstResolver,
+        exec: RuleExecution,
+        changes: MutableList<Change>,
+    ): Boolean {
+        var changed = false
+        val targetStatePredDesc =
+            "(Lnet/minecraft/world/level/block/state/BlockBehaviour\$StatePredicate;)Lnet/minecraft/world/level/block/state/BlockBehaviour\$Properties;"
+
+        for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+            if (mc.nameAsString != "emissiveRendering" || mc.arguments.size != 1) continue
+            val scopeExpr = mc.scope.orElse(null) ?: continue
+            val scopeFqn = resolver.resolveExprType(scopeExpr)?.replace('$', '.') ?: continue
+            if (scopeFqn != "net.minecraft.world.level.block.state.BlockBehaviour.Properties") continue
+
+            val line = mc.begin.map { it.line }.orElse(1)
+            val arg = mc.getArgument(0)
+            if (arg is LambdaExpr && arg.parameters.size == 3) continue
+
+            if (sdk.targetClassIndex.isNotEmpty()) {
+                val propsMembers = sdk.declaredMembersInTarget(
+                    "net/minecraft/world/level/block/state/BlockBehaviour\$Properties"
+                )
+                val descs = propsMembers?.methodDescriptors?.get("emissiveRendering").orEmpty()
+                if (targetStatePredDesc !in descs) {
+                    exec.match(RULE_EMISSIVE_RENDERING_PREDICATE, file, line).refuse(
+                        "[MISSING_TARGET_SDK] Target 26.1.2 SDK does not provide BlockBehaviour.Properties.emissiveRendering(StatePredicate)."
+                    )
+                    continue
+                }
+            }
+
+            if (arg !is LambdaExpr || arg.parameters.size != 1) {
+                exec.match(RULE_EMISSIVE_RENDERING_PREDICATE, file, line).refuse(
+                    "[NON_LOSSLESS_FEATURE] BlockBehaviour.Properties.emissiveRendering($arg) changed from 26.2 Predicate<BlockState> to 26.1.2 3-arg StatePredicate and requires an inline 1-arg lambda for lossless backporting."
+                )
+                continue
+            }
+
+            val origParam = arg.parameters[0]
+            val usedNames = arg.findAll(SimpleName::class.java).map { it.identifier }.toMutableSet()
+            fun freshName(base: String): String {
+                var cand = base
+                var suffix = 1
+                while (cand in usedNames || resolver.findDeclaredVariableType(arg, cand) != null) {
+                    cand = "$base${suffix++}"
+                }
+                usedNames.add(cand)
+                return cand
+            }
+            val levelName = freshName("mpLevel")
+            val posName = freshName("mpPos")
+
+            val newParams: NodeList<Parameter> = if (origParam.type.isUnknownType) {
+                NodeList(
+                    origParam.clone(),
+                    Parameter(UnknownType(), levelName),
+                    Parameter(UnknownType(), posName),
+                )
+            } else {
+                val pFqn = resolver.resolveTypeFqn(origParam.type)?.replace('$', '.')
+                if (pFqn != "net.minecraft.world.level.block.state.BlockState") {
+                    exec.match(RULE_EMISSIVE_RENDERING_PREDICATE, file, line).refuse(
+                        "[NON_LOSSLESS_FEATURE] BlockBehaviour.Properties.emissiveRendering lambda parameter type '${origParam.type}' is not proven to be BlockState."
+                    )
+                    continue
+                }
+                val getterType = if (resolver.isSimpleNameSafeAt(arg, "BlockGetter", "net.minecraft.world.level.BlockGetter", willImportTarget = true)) {
+                    ensureImport(cu, "net.minecraft.world.level.BlockGetter")
+                    ClassOrInterfaceType(null, "BlockGetter")
+                } else {
+                    resolver.buildQualifiedType("net.minecraft.world.level.BlockGetter")
+                }
+                val posType = if (resolver.isSimpleNameSafeAt(arg, "BlockPos", "net.minecraft.core.BlockPos", willImportTarget = true)) {
+                    ensureImport(cu, "net.minecraft.core.BlockPos")
+                    ClassOrInterfaceType(null, "BlockPos")
+                } else {
+                    resolver.buildQualifiedType("net.minecraft.core.BlockPos")
+                }
+                NodeList(
+                    origParam.clone(),
+                    Parameter(getterType, levelName),
+                    Parameter(posType, posName),
+                )
+            }
+
+            val before = arg.toString()
+            val match = exec.match(RULE_EMISSIVE_RENDERING_PREDICATE, file, line)
+            val expanded = LambdaExpr(newParams, arg.body.clone(), true)
+            mc.setArgument(0, expanded)
+            changes.add(
+                Change(
+                    file,
+                    line,
+                    "Expand 26.2 1-arg emissiveRendering(Predicate<BlockState>) lambda to 26.1.2 3-arg StatePredicate",
+                    before,
+                    expanded.toString(),
+                    Confidence.HIGH,
+                    RULE_EMISSIVE_RENDERING_PREDICATE,
                 )
             )
             match.accept()

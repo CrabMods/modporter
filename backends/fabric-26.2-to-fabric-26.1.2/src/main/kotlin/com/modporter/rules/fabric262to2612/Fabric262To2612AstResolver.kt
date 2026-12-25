@@ -885,6 +885,7 @@ internal class Fabric262To2612AstResolver(
                         if (!p.type.isUnknownType) return resolveTypeFqn(p.type)
                         val pIdx = cur.parameters.indexOf(p)
                         resolveEventLambdaParamType(cur, pIdx)?.let { return it }
+                        resolveSameCuCallLambdaParamType(cur, pIdx)?.let { return it }
                         if (sourceSolver != null || targetSolver != null) {
                             runCatching { p.resolve().type.describe() }.getOrNull()?.let { desc ->
                                 val clean = stripGenerics(desc)
@@ -921,6 +922,24 @@ internal class Fabric262To2612AstResolver(
             return v.initializer.orElse(null)?.let { resolveExprType(it) }
         }
         return resolveTypeFqn(v.type)
+    }
+
+    private fun resolveSameCuCallLambdaParamType(lambda: LambdaExpr, paramIndex: Int): String? {
+        if (paramIndex != 0) return null
+        val parentCall = lambda.parentNode.orElse(null) as? MethodCallExpr ?: return null
+        val argIdx = parentCall.arguments.indexOfFirst { it === lambda }
+        if (argIdx < 0) return null
+        val enclType = findEnclosingType(parentCall) ?: return null
+        val cands = enclType.members.filterIsInstance<MethodDeclaration>().filter {
+            it.nameAsString == parentCall.nameAsString && it.parameters.size == parentCall.arguments.size
+        }
+        if (cands.size != 1) return null
+        val paramType = cands[0].parameters[argIdx].type as? ClassOrInterfaceType ?: return null
+        val simple = paramType.nameAsString
+        if (simple !in setOf("Function", "UnaryOperator", "Consumer", "Predicate")) return null
+        val typeArgs = paramType.typeArguments.orElse(null) ?: return null
+        if (typeArgs.isEmpty()) return null
+        return resolveTypeFqn(typeArgs[0])
     }
 
     private fun resolveEventLambdaParamType(lambda: LambdaExpr, paramIndex: Int): String? {
@@ -1145,6 +1164,35 @@ internal class Fabric262To2612AstResolver(
             ("net.minecraft.client.renderer.GameRenderer" to "mainRenderTarget") to "com.mojang.blaze3d.pipeline.RenderTarget",
             ("net.minecraft.client.renderer.GameRenderer" to "renderBuffers") to "net.minecraft.client.renderer.RenderBuffers",
             ("net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking.Context" to "client") to "net.minecraft.client.Minecraft",
+            ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "of") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+            ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "ofFullCopy") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+            ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "ofLegacyCopy") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+            ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "strength") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+            ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "destroyTime") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+            ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "explosionResistance") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+            ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "requiresCorrectToolForDrops") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+            ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "lightLevel") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+            ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "sound") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+            ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "isValidSpawn") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+            ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "isRedstoneConductor") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+            ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "isSuffocating") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+            ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "isViewBlocking") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+            ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "emissiveRendering") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+            ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "noOcclusion") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+            ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "noCollision") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+            ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "mapColor") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+            ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "setId") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+            ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "ignitedByLava") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+            ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "randomTicks") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+            ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "pushReaction") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+            ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "dynamicShape") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+            ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "instabreak") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+            ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "friction") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+            ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "speedFactor") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+            ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "jumpFactor") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+            ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "noLootTable") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+            ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "replaceable") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+            ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "instrument") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
         )
     }
 }

@@ -1444,6 +1444,128 @@ class Fabric262To2612MigrationTest {
     }
 
     @Test
+    fun `backports BlockBehaviour Properties emissiveRendering 1-arg lambda to 3-arg StatePredicate with collision-safety, shadowing, and strict refusals`() {
+        val targetPropsJar = tempDir.resolve("mc-26.1.2-props.jar")
+        writeSyntheticJar(
+            targetPropsJar,
+            mapOf(
+                "net/minecraft/world/level/block/state/BlockBehaviour\$Properties" to minimalClassBytes(
+                    "net/minecraft/world/level/block/state/BlockBehaviour\$Properties",
+                    fields = emptyList(),
+                    methods = listOf("emissiveRendering"),
+                    methodDescs = mapOf(
+                        "emissiveRendering" to "(Lnet/minecraft/world/level/block/state/BlockBehaviour\$StatePredicate;)Lnet/minecraft/world/level/block/state/BlockBehaviour\$Properties;",
+                    ),
+                ),
+            ),
+        )
+        val sdkOk = Fabric262To2612SdkContext(targetJarOverride = targetPropsJar)
+
+        // Positive: untyped fluent lambda (including same-CU Function<BlockBehaviour.Properties, Block> inference), typed BlockState lambda, and lexical collision avoidance
+        val dirOk = tempDir.resolve("emissive-ok")
+        writeProject(
+            dirOk,
+            javaFiles = mapOf(
+                "com/synth/demo/MyBlocks.java" to """
+                    package com.synth.demo;
+                    import java.util.function.Function;
+                    import net.minecraft.world.level.block.Block;
+                    import net.minecraft.world.level.block.state.BlockBehaviour;
+                    import net.minecraft.world.level.block.state.BlockState;
+                    public class MyBlocks {
+                        public static final Block B1 = register("b1", properties -> new Block(
+                            properties.strength(0.5f).requiresCorrectToolForDrops().emissiveRendering(s -> true)
+                        ));
+                        public BlockBehaviour.Properties typed(BlockBehaviour.Properties p, int mpLevel) {
+                            return p.emissiveRendering((BlockState state) -> state != null && mpLevel > 0);
+                        }
+                        public BlockBehaviour.Properties already3Arg(BlockBehaviour.Properties p) {
+                            return p.emissiveRendering((s, g, pos) -> true);
+                        }
+                        private static Block register(String n, Function<BlockBehaviour.Properties, Block> fn) { return null; }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val okRes = Fabric262To2612ApiPass(sdkOk).apply(dirOk)
+        assertTrue(okRes.refusals.isEmpty(), "${okRes.refusals}")
+        val outOk = dirOk.resolve("src/main/java/com/synth/demo/MyBlocks.java").readText()
+        assertTrue(outOk.contains(".emissiveRendering((s, mpLevel, mpPos) -> true)"), outOk)
+        assertTrue(outOk.contains(".emissiveRendering((BlockState state, BlockGetter mpLevel1, BlockPos mpPos) -> state != null && mpLevel > 0)"), outOk)
+        assertTrue(outOk.contains(".emissiveRendering((s, g, pos) -> true)"), outOk)
+
+        // Shadowed local Properties class must remain completely untouched
+        val dirShadow = tempDir.resolve("emissive-shadow")
+        writeProject(
+            dirShadow,
+            javaFiles = mapOf(
+                "com/synth/demo/ShadowProps.java" to """
+                    package com.synth.demo;
+                    import java.util.function.Predicate;
+                    public class ShadowProps {
+                        static class Properties { Properties emissiveRendering(Predicate<String> p) { return this; } }
+                        public Properties run(Properties p) { return p.emissiveRendering(s -> true); }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val shadowRes = Fabric262To2612ApiPass(sdkOk).apply(dirShadow)
+        assertTrue(shadowRes.refusals.isEmpty() && shadowRes.changes.isEmpty(), "${shadowRes.refusals} ${shadowRes.changes}")
+
+        // Negative 1: non-lambda / impure expression (variable or method call or method reference) -> refuses [NON_LOSSLESS_FEATURE]
+        val dirBadExpr = tempDir.resolve("emissive-bad-expr")
+        writeProject(
+            dirBadExpr,
+            javaFiles = mapOf(
+                "com/synth/demo/BadEmissive.java" to """
+                    package com.synth.demo;
+                    import java.util.function.Predicate;
+                    import net.minecraft.world.level.block.state.BlockBehaviour;
+                    import net.minecraft.world.level.block.state.BlockState;
+                    public class BadEmissive {
+                        public BlockBehaviour.Properties badVar(BlockBehaviour.Properties p, Predicate<BlockState> pred) {
+                            return p.emissiveRendering(pred);
+                        }
+                        public BlockBehaviour.Properties badRef(BlockBehaviour.Properties p) {
+                            return p.emissiveRendering(BlockState::isAir);
+                        }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val badExprRes = Fabric262To2612ApiPass(sdkOk).apply(dirBadExpr)
+        assertEquals(2, badExprRes.refusals.count { it.ruleId == Fabric262To2612ApiPass.RULE_EMISSIVE_RENDERING_PREDICATE && it.reason.contains("[NON_LOSSLESS_FEATURE]") }, "${badExprRes.refusals}")
+
+        // Negative 2: target SDK populated without StatePredicate overload -> refuses [MISSING_TARGET_SDK]
+        val badPropsJar = tempDir.resolve("mc-26.1.2-props-bad.jar")
+        writeSyntheticJar(
+            badPropsJar,
+            mapOf("net/minecraft/resources/Identifier" to minimalClassBytes("net/minecraft/resources/Identifier", emptyList(), emptyList())),
+        )
+        val dirNoSdk = tempDir.resolve("emissive-no-sdk")
+        writeProject(
+            dirNoSdk,
+            javaFiles = mapOf(
+                "com/synth/demo/NoSdkEmissive.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.world.level.block.state.BlockBehaviour;
+                    public class NoSdkEmissive {
+                        public BlockBehaviour.Properties f(BlockBehaviour.Properties p) { return p.emissiveRendering(s -> true); }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val noSdkRes = Fabric262To2612ApiPass(Fabric262To2612SdkContext(targetJarOverride = badPropsJar)).apply(dirNoSdk)
+        assertTrue(
+            noSdkRes.refusals.any {
+                it.ruleId == Fabric262To2612ApiPass.RULE_EMISSIVE_RENDERING_PREDICATE &&
+                    it.reason.contains("[MISSING_TARGET_SDK]")
+            },
+            "${noSdkRes.refusals}"
+        )
+    }
+
+    @Test
     fun `refuses unparseable Java source cleanly`() {
         val dir = tempDir.resolve("bad-java")
         writeProject(
