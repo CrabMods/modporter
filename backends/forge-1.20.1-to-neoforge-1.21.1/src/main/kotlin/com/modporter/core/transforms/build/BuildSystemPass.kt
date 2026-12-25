@@ -1130,7 +1130,7 @@ class BuildSystemPass(
 
         // 2. Replace Forge dependency with neoForge block
         val forgeDependencyPatterns = listOf(
-            Regex("""minecraft[^\S\r\n]*\(?[^\S\r\n]*['"]net\.(?:minecraftforge|neoforged):forge:[^'"]+['"][^\S\r\n]*\)?"""),
+            Regex("""minecraft[^\S\r\n]*\(?[^\S\r\n]*['"]net\.(?:minecraftforge|neoforged):forge:[^'"\r\n]*['"][^\r\n]*\)?"""),
             Regex("""implementation\s+['"]net\.minecraftforge:forge:[^'"]+['"]"""),
             Regex("""implementation[^\S\r\n]*\([^\S\r\n]*['"]net\.minecraftforge:forge:[^'"]+['"][^\S\r\n]*\)"""),
         )
@@ -7151,7 +7151,7 @@ $body
         // Also check for "modid" (no underscore) and remap it to "mod_id"
         if (!content.contains("mod_id=") && !content.contains("mod_id =")) {
             val modIdFromProps = Regex("""^modid\s*=\s*(\S+)""", RegexOption.MULTILINE).find(content)?.groupValues?.get(1)
-            val modId = modIdFromProps ?: detectModId(file.parent)
+            val modId = modIdFromProps ?: detectModId(file.parent) ?: declaredModId(file.parent)
             if (modId != null) {
                 content += "\n# Added by modporter\nmod_id=$modId\n"
                 changes.add(Change(
@@ -7177,8 +7177,13 @@ $body
      */
     /** The single mod id the module's mods.toml (or neoforge.mods.toml) declares. */
     private fun declaredModId(projectDir: Path): String? {
-        val metaInf = projectDir.resolve("src/main/resources/META-INF")
-        val toml = listOf("neoforge.mods.toml", "mods.toml").map { metaInf.resolve(it) }.firstOrNull { it.exists() } ?: return null
+        val resourceRoots = linkedSetOf(projectDir.resolve("src/main/resources"), projectDir.resolve("resources"))
+        resourceRoots.addAll(customSourceSetDirs(projectDir, "resources"))
+        val toml = resourceRoots.asSequence()
+            .map { it.resolve("META-INF") }
+            .flatMap { metaInf -> sequenceOf(metaInf.resolve("neoforge.mods.toml"), metaInf.resolve("mods.toml")) }
+            .firstOrNull { it.exists() }
+            ?: return null
         val active = toml.readText().lineSequence().filterNot { it.trimStart().startsWith("#") }.joinToString("\n")
         return Regex("""(?m)^\s*modId\s*=\s*"([a-z][a-z0-9_]{1,63})"""").findAll(active)
             .map { it.groupValues[1] }
@@ -7187,14 +7192,39 @@ $body
             .singleOrNull()
     }
 
+    private fun customSourceSetDirs(projectDir: Path, kind: String): List<Path> {
+        val result = mutableListOf<Path>()
+        for (name in listOf("build.gradle", "build.gradle.kts")) {
+            val script = projectDir.resolve(name)
+            if (!script.exists()) continue
+            val text = runCatching { script.readText() }.getOrDefault("")
+            Regex("""sourceSets\.main\.${Regex.escape(kind)}\.srcDirs\s*(?:\+=|=)\s*['"]([^'"]+)['"]""")
+                .findAll(text)
+                .forEach { m ->
+                    val dir = projectDir.resolve(m.groupValues[1]).normalize()
+                    if (dir.startsWith(projectDir.normalize()) && Files.isDirectory(dir)) {
+                        result.add(dir)
+                    }
+                }
+        }
+        return result
+    }
+
     private fun detectModId(projectDir: Path): String? {
-        val srcDir = projectDir.resolve("src/main/java")
-        if (!srcDir.exists()) return null
+        val javaRoots = linkedSetOf<Path>()
+        val standardSrc = projectDir.resolve("src/main/java")
+        if (Files.isDirectory(standardSrc)) javaRoots.add(standardSrc)
+        javaRoots.addAll(customSourceSetDirs(projectDir, "java"))
+        val topJava = projectDir.resolve("java")
+        if (javaRoots.isEmpty() && Files.isDirectory(topJava)) javaRoots.add(topJava)
+        if (javaRoots.isEmpty()) return null
         val candidates = linkedSetOf<String>()
         try {
-            val javaFiles = java.nio.file.Files.walk(srcDir)
-                .filter { it.toString().endsWith(".java") }
-                .toList()
+            val javaFiles = javaRoots.flatMap { root ->
+                java.nio.file.Files.walk(root).use { stream ->
+                    stream.filter { it.toString().endsWith(".java") }.toList()
+                }
+            }
             for (file in javaFiles) {
                 val text = file.toFile().readText()
                 val code = maskJavaComments(text)

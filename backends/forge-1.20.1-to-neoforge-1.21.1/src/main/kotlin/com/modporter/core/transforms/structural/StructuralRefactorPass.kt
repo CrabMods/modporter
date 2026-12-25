@@ -1480,6 +1480,14 @@ class StructuralRefactorPass : Pass {
             errors.add("Legacy SimpleChannel packet wrapper migration error: ${e.message}")
         }
 
+        try {
+            val batch3Result = LegacyBatch3GenericRules.migrate(this, projectDir, dryRun)
+            changes.addAll(batch3Result.changes)
+            errors.addAll(batch3Result.errors)
+        } catch (e: Exception) {
+            errors.add("Legacy batch3 generic rules error: ${e.message}")
+        }
+
         return PassResult(name, changes, errors, skipped, notes)
     }
 

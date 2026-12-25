@@ -966,4 +966,309 @@ class Forge1201Batch2GenericRulesTest {
             "Expected explicit [UNSUPPORTED_LOADER_API] refusal, got: ${result.errors}"
         )
     }
+
+    @Test
+    fun `BuildSystemPass and ResourceMigrationPass support custom sourceSets java and resources roots for mod_id and mods_toml`() {
+        directory.resolve("build.gradle").writeText(
+            """
+            plugins {
+                id 'net.minecraftforge.gradle' version '6.+'
+            }
+            java.toolchain.languageVersion = JavaLanguageVersion.of(17)
+            minecraft {
+                mappings channel: 'official', version: '1.20.1'
+            }
+            sourceSets.main.java.srcDirs += 'java'
+            sourceSets.main.resources.srcDirs += 'resources'
+            dependencies {
+                minecraft 'net.minecraftforge:forge:'+minecraft_version+'-'+forge_version
+            }
+            """.trimIndent()
+        )
+        directory.resolve("gradle.properties").writeText("minecraft_version=1.20.1\nforge_version=47.0.18\n")
+        val customJava = directory.resolve("java/example/CustomRootMod.java")
+        customJava.parent.createDirectories()
+        customJava.writeText("package example;\nimport net.minecraftforge.fml.common.Mod;\n@Mod(\"customroot\")\npublic class CustomRootMod {}\n")
+        val customToml = directory.resolve("resources/META-INF/mods.toml")
+        customToml.parent.createDirectories()
+        customToml.writeText("modLoader=\"javafml\"\nloaderVersion=\"[47,)\"\n[[mods]]\nmodId=\"customroot\"\nversion=\"1.0\"\n")
+
+        val buildRes = BuildSystemPass().apply(directory)
+        assertTrue(buildRes.errors.isEmpty(), buildRes.errors.joinToString("\n"))
+        assertTrue(directory.resolve("gradle.properties").readText().contains("mod_id=customroot"))
+        assertFalse(directory.resolve("build.gradle").readText().contains("minecraft 'net.minecraftforge:forge:'"))
+
+        val resRes = com.modporter.resources.ResourceMigrationPass(MappingDatabase.loadDefault()).apply(directory)
+        assertTrue(resRes.errors.isEmpty(), resRes.errors.joinToString("\n"))
+        assertTrue(directory.resolve("resources/META-INF/neoforge.mods.toml").exists())
+    }
+
+    @Test
+    fun `LegacyBatch3GenericRules migrates Holder get, StructureManager checkStructurePresence, CommonHooks getBurnTime, and Capabilities ENERGY`() {
+        val worker = writeJava(
+            "example/SearchWorker.java",
+            """
+            package example;
+            import net.minecraft.core.Holder;
+            import net.minecraft.server.level.ServerLevel;
+            import net.minecraft.world.level.ChunkPos;
+            import net.minecraft.world.level.levelgen.structure.Structure;
+            import net.minecraft.world.level.levelgen.structure.StructureCheckResult;
+            import net.minecraft.world.level.levelgen.structure.StructureSet.StructureSelectionEntry;
+            import net.minecraft.world.level.levelgen.structure.placement.StructurePlacement;
+            public class SearchWorker<T extends StructurePlacement> {
+                private T placement;
+                StructureCheckResult check(ServerLevel level, ChunkPos pos, Structure s) {
+                    return level.structureManager().checkStructurePresence(pos, s, false);
+                }
+                boolean matches(StructureSelectionEntry entry, Structure target, Holder<Structure> direct) {
+                    return entry.structure().get().equals(target) && direct.get().equals(target);
+                }
+            }
+            """
+        )
+        val tile = writeJava(
+            "example/ChargerTile.java",
+            """
+            package example;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.crafting.RecipeType;
+            import net.minecraft.world.level.block.entity.BlockEntity;
+            import net.minecraft.world.level.block.state.BlockState;
+            import net.neoforged.neoforge.capabilities.Capabilities;
+            import net.neoforged.neoforge.common.CommonHooks;
+            public class ChargerTile extends BlockEntity {
+                public ChargerTile(BlockPos pos, BlockState state) { super(null, pos, state); }
+                boolean canFuel(ItemStack stack) {
+                    return stack.getCapability(Capabilities.ENERGY) != null || CommonHooks.getBurnTime(stack, RecipeType.SMELTING) > 0;
+                }
+                void charge(ItemStack stack) {
+                    this.getCapability(Capabilities.ENERGY).ifPresent(beEnergy -> stack.getCapability(Capabilities.ENERGY).ifPresent(itemEnergy -> {}));
+                }
+            }
+            """
+        )
+        val datagen = writeJava(
+            "example/ModDataGen.java",
+            """
+            package example;
+            import net.minecraft.core.WritableRegistry;
+            import net.minecraft.data.DataGenerator;
+            import net.minecraft.data.loot.LootTableProvider;
+            import net.minecraft.data.recipes.RecipeProvider;
+            import net.minecraft.util.ProblemReporter;
+            import net.minecraft.world.level.storage.loot.LootTable;
+            import net.minecraft.world.level.storage.loot.ValidationContext;
+            import net.neoforged.bus.api.SubscribeEvent;
+            import net.neoforged.neoforge.data.event.GatherDataEvent;
+            public class ModDataGen {
+                @SubscribeEvent
+                public static void gatherData(GatherDataEvent event) {
+                    var packOutput = event.getGenerator().getPackOutput();
+                    event.getGenerator().addProvider(true, new Loots(packOutput));
+                }
+                static class Loots extends LootTableProvider {
+                    public Loots(net.minecraft.data.PackOutput out) { super(out, java.util.Set.of(), java.util.List.of()); }
+                    @Override
+                    protected void validate(WritableRegistry<LootTable> reg, ValidationContext ctx, ProblemReporter.Collector collector) {
+                        map.forEach((name, table) -> table.validate(ctx.setParams(table.getParamSet()).enterElement("{" + name + "}", new LootDataId<>(LootDataType.TABLE, name))));
+                    }
+                }
+                static class Recipes extends RecipeProvider {
+                    public Recipes(DataGenerator gen) {
+                        super(gen.getPackOutput());
+                    }
+                }
+            }
+            """
+        )
+
+        val result = StructuralRefactorPass().apply(directory)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString("\n"))
+
+        val workerText = worker.readText()
+        assertTrue(workerText.contains("checkStructurePresence(pos, s, placement, false)"), workerText)
+        assertTrue(workerText.contains("entry.structure().value().equals(target)"), workerText)
+        assertTrue(workerText.contains("direct.value().equals(target)"), workerText)
+
+        val tileText = tile.readText()
+        assertTrue(tileText.contains("stack.getCapability(Capabilities.EnergyStorage.ITEM) != null"), tileText)
+        assertTrue(tileText.contains("stack.getBurnTime(RecipeType.SMELTING) > 0"), tileText)
+        assertTrue(tileText.contains("java.util.Optional.ofNullable((this.getLevel() != null ? this.getLevel().getCapability(Capabilities.EnergyStorage.BLOCK, this.getBlockPos(), null) : null)).ifPresent("), tileText)
+        assertTrue(tileText.contains("java.util.Optional.ofNullable(stack.getCapability(Capabilities.EnergyStorage.ITEM)).ifPresent("), tileText)
+
+        val datagenText = datagen.readText()
+        assertTrue(datagenText.contains("public static void gatherData(GatherDataEvent event)"), datagenText)
+        assertFalse(datagenText.contains("gatherData(GatherDataEvent event, CompletableFuture"), datagenText)
+        assertTrue(datagenText.contains("super.validate(reg, ctx, collector);"), datagenText)
+        assertTrue(datagenText.contains("public Recipes(DataGenerator gen, CompletableFuture<HolderLookup.Provider> lookupProvider)"), datagenText)
+        assertTrue(datagenText.contains("super(gen.getPackOutput(), lookupProvider);"), datagenText)
+    }
+
+    @Test
+    fun `LegacyBatch3GenericRules migrates isPathfindable, canPlaceLiquid, static ItemAttributeModifiers, getEntries supplier, RecipeProvider Criterion, and RecipeHolder id`() {
+        val blockFile = writeJava(
+            "example/LampBlock.java",
+            """
+            package example;
+            import javax.annotation.Nonnull;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.level.BlockGetter;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.world.level.block.SimpleWaterloggedBlock;
+            import net.minecraft.world.level.block.state.BlockState;
+            import net.minecraft.world.level.material.Fluid;
+            import net.minecraft.world.level.pathfinder.PathComputationType;
+            public class LampBlock extends Block implements SimpleWaterloggedBlock {
+                public LampBlock(Properties props) { super(props); }
+                @Override
+                public boolean isPathfindable(@Nonnull BlockState state, @Nonnull BlockGetter level, @Nonnull BlockPos pos, @Nonnull PathComputationType type) {
+                    return false;
+                }
+                @Override
+                public boolean canPlaceLiquid(@Nonnull BlockGetter level, @Nonnull BlockPos pos, @Nonnull BlockState state, @Nonnull Fluid fluid) {
+                    return SimpleWaterloggedBlock.super.canPlaceLiquid(level, pos, state, fluid);
+                }
+            }
+            """
+        )
+        val itemFile = writeJava(
+            "example/LampItem.java",
+            """
+            package example;
+            import com.google.common.collect.ImmutableMultimap;
+            import com.google.common.collect.Multimap;
+            import net.minecraft.world.entity.EquipmentSlot;
+            import net.minecraft.world.entity.ai.attributes.Attribute;
+            import net.minecraft.world.entity.ai.attributes.AttributeModifier;
+            import net.minecraft.world.entity.ai.attributes.Attributes;
+            import net.minecraft.world.item.BlockItem;
+            import net.minecraft.world.level.block.Block;
+            public class LampItem extends BlockItem {
+                private static Multimap<Attribute, AttributeModifier> attributes;
+                public LampItem(Block block, Properties props) {
+                    super(block, props);
+                    ImmutableMultimap.Builder<Attribute, AttributeModifier> builder = ImmutableMultimap.builder();
+                    builder.put(Attributes.ATTACK_DAMAGE, new AttributeModifier(BASE_ATTACK_DAMAGE_ID, 4.0f, AttributeModifier.Operation.ADD_VALUE));
+                    attributes = builder.build();
+                }
+                @Override
+                public Multimap<Attribute, AttributeModifier> getDefaultAttributeModifiers(EquipmentSlot slot) {
+                    return slot == EquipmentSlot.MAINHAND ? attributes : super.getDefaultAttributeModifiers(slot);
+                }
+            }
+            """
+        )
+        val tagsAndRecipes = writeJava(
+            "example/DataHelpers.java",
+            """
+            package example;
+            import com.google.gson.JsonObject;
+            import java.util.ArrayList;
+            import java.util.concurrent.CompletableFuture;
+            import java.util.function.Supplier;
+            import net.minecraft.advancements.critereon.InventoryChangeTrigger;
+            import net.minecraft.data.CachedOutput;
+            import net.minecraft.data.recipes.RecipeOutput;
+            import net.minecraft.data.recipes.RecipeProvider;
+            import net.minecraft.data.recipes.ShapedRecipeBuilder;
+            import net.minecraft.server.MinecraftServer;
+            import net.minecraft.world.item.Items;
+            import net.minecraft.world.level.block.Block;
+            public class DataHelpers extends RecipeProvider {
+                public DataHelpers() { super(null, null); }
+                void tagAll() { ModBlocks.BLOCKS.getEntries().forEach(this::addPickaxe); }
+                private void addPickaxe(Supplier<Block> block) { block.get(); }
+                void filterRecipes(MinecraftServer server) {
+                    var recipes = new ArrayList<>(server.getRecipeManager().getRecipes());
+                    recipes.removeIf((r -> !r.getId().getNamespace().equals("example")));
+                }
+                @Override
+                protected CompletableFuture<?> saveAdvancement(CachedOutput out, RecipeOutput rec, JsonObject json) {
+                    return null;
+                }
+                static class MyBuilder extends ShapedRecipeBuilder {
+                    public static final InventoryChangeTrigger.TriggerInstance TRIGGER = has(Items.AIR);
+                    MyBuilder() { super(null, null, 1); }
+                }
+            }
+            """
+        )
+
+        val result = StructuralRefactorPass().apply(directory)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString("\n"))
+
+        val blockText = blockFile.readText()
+        assertTrue(blockText.contains("public boolean isPathfindable(@Nonnull BlockState state, @Nonnull PathComputationType type)"), blockText)
+        assertTrue(
+            blockText.contains("public boolean canPlaceLiquid(@Nullable Player player, @Nonnull BlockGetter level") ||
+                blockText.contains("public boolean canPlaceLiquid(@javax.annotation.Nullable Player modporterPlayer, @Nonnull BlockGetter level"),
+            blockText
+        )
+        assertTrue(
+            blockText.contains("SimpleWaterloggedBlock.super.canPlaceLiquid(player, level, pos, state, fluid)") ||
+                blockText.contains("SimpleWaterloggedBlock.super.canPlaceLiquid(modporterPlayer, level, pos, state, fluid)"),
+            blockText
+        )
+
+        val itemText = itemFile.readText()
+        assertTrue(itemText.contains("private static ItemAttributeModifiers attributes;"), itemText)
+        assertTrue(itemText.contains("ItemAttributeModifiers.Builder builder = ItemAttributeModifiers.builder()"), itemText)
+        assertTrue(itemText.contains("builder.add(Attributes.ATTACK_DAMAGE, new AttributeModifier(BASE_ATTACK_DAMAGE_ID, 4.0f, AttributeModifier.Operation.ADD_VALUE), EquipmentSlotGroup.MAINHAND)"), itemText)
+        assertTrue(itemText.contains("public ItemAttributeModifiers getDefaultAttributeModifiers(ItemStack stack)"), itemText)
+
+        val helperText = tagsAndRecipes.readText()
+        assertTrue(helperText.contains("private void addPickaxe(Supplier<? extends Block> block)"), helperText)
+        assertTrue(helperText.contains("recipes.removeIf((r -> !r.id().getNamespace().equals(\"example\")))"), helperText)
+        assertTrue(helperText.contains("public static final Criterion<InventoryChangeTrigger.TriggerInstance> TRIGGER = has(Items.AIR);"), helperText)
+        assertFalse(helperText.contains("@Override\n    protected CompletableFuture<?> saveAdvancement"), helperText)
+    }
+
+    @Test
+    fun `LegacyBatch3GenericRules refuses explicitly when StructurePlacement is missing or isPathfindable uses level or pos`() {
+        writeJava(
+            "example/AmbiguousWorker.java",
+            """
+            package example;
+            import net.minecraft.server.level.ServerLevel;
+            import net.minecraft.world.level.ChunkPos;
+            import net.minecraft.world.level.levelgen.structure.Structure;
+            import net.minecraft.world.level.levelgen.structure.StructureCheckResult;
+            public class AmbiguousWorker {
+                StructureCheckResult check(ServerLevel level, ChunkPos pos, Structure s) {
+                    return level.structureManager().checkStructurePresence(pos, s, false);
+                }
+            }
+            """
+        )
+        writeJava(
+            "example/PosDependentBlock.java",
+            """
+            package example;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.level.BlockGetter;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.world.level.block.state.BlockState;
+            import net.minecraft.world.level.pathfinder.PathComputationType;
+            public class PosDependentBlock extends Block {
+                public PosDependentBlock(Properties props) { super(props); }
+                @Override
+                public boolean isPathfindable(BlockState state, BlockGetter level, BlockPos pos, PathComputationType type) {
+                    return level.getBlockState(pos.above()).isAir();
+                }
+            }
+            """
+        )
+
+        val result = StructuralRefactorPass().apply(directory)
+        assertTrue(
+            result.errors.any { it.contains("[AMBIGUOUS_TARGET]") && it.contains("structure-check-presence-placement") },
+            "Expected [AMBIGUOUS_TARGET] refusal, got: ${result.errors}"
+        )
+        assertTrue(
+            result.errors.any { it.contains("[NON_LOSSLESS_FEATURE]") && it.contains("block-is-pathfindable-override") },
+            "Expected [NON_LOSSLESS_FEATURE] refusal, got: ${result.errors}"
+        )
+    }
 }

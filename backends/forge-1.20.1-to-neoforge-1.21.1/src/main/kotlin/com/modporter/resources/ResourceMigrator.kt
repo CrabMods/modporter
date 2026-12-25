@@ -610,6 +610,28 @@ class ResourceMigrationPass(
                 }
             }
         }
+        // Discover custom resource roots configured via sourceSets.main.resources.srcDirs (e.g. `resources/`).
+        for (buildFile in listOf("build.gradle", "build.gradle.kts")) {
+            val script = projectDir.resolve(buildFile)
+            if (!script.exists()) continue
+            val text = runCatching { script.readText() }.getOrDefault("")
+            Regex("""sourceSets\.main\.resources\.srcDirs\s*(?:\+=|=)\s*['"]([^'"]+)['"]""")
+                .findAll(text)
+                .forEach { m ->
+                    val candidate = projectDir.resolve(m.groupValues[1]).normalize()
+                    if (candidate.startsWith(projectDir.normalize()) && Files.isDirectory(candidate) && candidate !in dirs) {
+                        dirs.add(candidate)
+                    }
+                }
+        }
+        val topResources = projectDir.resolve("resources")
+        if (Files.isDirectory(topResources) && topResources !in dirs &&
+            (topResources.resolve("META-INF/mods.toml").exists() ||
+                topResources.resolve("META-INF/neoforge.mods.toml").exists() ||
+                topResources.resolve("pack.mcmeta").exists())
+        ) {
+            dirs.add(topResources)
+        }
         return dirs
     }
 

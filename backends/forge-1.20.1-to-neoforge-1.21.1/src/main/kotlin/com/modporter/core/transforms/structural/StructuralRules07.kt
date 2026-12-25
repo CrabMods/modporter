@@ -4473,6 +4473,22 @@ internal fun StructuralRefactorPass.threadLookupProviderIntoStaticDatagenHelpers
             }
         }
         if (!needsProvider) continue
+        val parsedParams = parameters.mapNotNull(::parseJavaParameter)
+        val gatherDataEventParam = parsedParams.firstOrNull { (type, _) ->
+            type.substringAfterLast('.') == "GatherDataEvent"
+        }
+        if (gatherDataEventParam != null) {
+            // Never widen a GatherDataEvent listener signature (breaks @SubscribeEvent single-arg contract);
+            // bind the lookup provider from the event inside the method body instead.
+            val openBrace = source.indexOf('{', method.range.first)
+            if (openBrace in method.range) {
+                edits += (openBrace + 1 until openBrace + 1) to
+                    "\n        CompletableFuture<HolderLookup.Provider> $provider = ${gatherDataEventParam.second}.getLookupProvider();"
+            }
+            continue
+        }
+        val annStart = annotationStartBefore(source, method.range.first)
+        if (source.substring(annStart, method.range.first).contains("@SubscribeEvent")) continue
         val span = callableParameterSpan(source, method.range) ?: continue
         val existing = source.substring(span.first + 1, span.second).trim()
         val newParameters = if (existing.isBlank()) "CompletableFuture<HolderLookup.Provider> $provider" else "$existing, CompletableFuture<HolderLookup.Provider> $provider"
@@ -4573,9 +4589,12 @@ internal fun StructuralRefactorPass.migrateLegacyRecipeProviderSource(
             val span = callableParameterSpan(result, constructor.range) ?: continue
             val params = callableParameters(result, constructor.range)
             val parsedParams = params.mapNotNull(::parseJavaParameter)
-            val outputParam = parsedParams.firstOrNull { (type, _) -> type.substringAfterLast('.') == "PackOutput" }
-                ?: continue
+            val outputParam = parsedParams.firstOrNull { (type, _) ->
+                val simple = type.substringAfterLast('.')
+                simple == "PackOutput" || simple == "DataGenerator"
+            } ?: continue
             if (parsedParams.firstOrNull() != outputParam) continue
+            val isDataGeneratorParam = outputParam.first.substringAfterLast('.') == "DataGenerator"
             val lookupParam = parsedParams.firstOrNull { (type, _) ->
                 type.contains("CompletableFuture") && type.contains("HolderLookup.Provider")
             }
@@ -4587,7 +4606,8 @@ internal fun StructuralRefactorPass.migrateLegacyRecipeProviderSource(
             val close = findMatchingParen(masked, call.range.last)
             if (close < 0 || close !in constructor.range) continue
             val superArgs = splitTopLevelJavaArgs(result.substring(call.range.last + 1, close)).map { it.trim() }
-            if (superArgs.firstOrNull() != outputParam.second) continue
+            val expectedSuperFirst = if (isDataGeneratorParam) "${outputParam.second}.getPackOutput()" else outputParam.second
+            if (superArgs.firstOrNull() != expectedSuperFirst) continue
             val keptParams = params.filter { param ->
                 val name = parseJavaParameter(param)?.second
                 name != outputParam.second && name != lookupParam?.second
@@ -4612,8 +4632,8 @@ internal fun StructuralRefactorPass.migrateLegacyRecipeProviderSource(
                 result.contains("import cn.mcmod_mmf.mmlib.data.AbstractRecipeProvider;")
             val newSuperArgs = if (mmlibParent) {
                 val namespace = keptSuperArgs.ifEmpty { singleProjectModIdExpression(result, projectModIdExpression)?.let(::listOf).orEmpty() }
-                (listOf(outputParam.second) + namespace + lookupName).joinToString(", ")
-            } else (listOf(outputParam.second, lookupName) + keptSuperArgs).joinToString(", ")
+                (listOf(expectedSuperFirst) + namespace + lookupName).joinToString(", ")
+            } else (listOf(expectedSuperFirst, lookupName) + keptSuperArgs).joinToString(", ")
             val parameterText = result.substring(span.first + 1, span.second)
             val argumentText = result.substring(call.range.last + 1, close)
             if (parameterText != newParams || argumentText != newSuperArgs) {
