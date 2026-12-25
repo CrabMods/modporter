@@ -63,6 +63,8 @@ internal class Fabric1201ResourceAndValidationPass(
         "net.minecraft.text.LiteralTextContent",
         "net.minecraft.util.math.BlockPointerImpl",
         "net.fabricmc.fabric.api.item.v1.FabricItemSettings",
+        "net.minecraft.potion.PotionUtil",
+        "net.minecraft.item.map.MapIcon",
     )
 
     private val singularDataDirs = mapOf(

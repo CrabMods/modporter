@@ -28,6 +28,7 @@ import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.stmt.BlockStmt
+import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
@@ -89,6 +90,10 @@ internal class Fabric1201TypedApiPass(
         "fabric.h1.item-stack-nbt",
         "fabric.h1.living-entity-drop",
         "fabric.h1.mob-initialize-mixin",
+        "fabric.h1.potion-contents",
+        "fabric.h1.map-decoration",
+        "fabric.h1.item-stack-custom-data",
+        "fabric.h1.clickable-widget-render",
     )
 
     private enum class PayloadKind { SINGLE_FLOAT, RAW_BUF }
@@ -1718,6 +1723,554 @@ internal class Fabric1201TypedApiPass(
                         }
                     }
                 }
+            }
+
+            // Rule: fabric.h1.potion-contents
+            // Migrates deleted 1.20.1 PotionUtil calls to 1.21.1 PotionContentsComponent + DataComponentTypes.POTION_CONTENTS.
+            // Explicitly refuses @Mixin(PotionUtil.class), unprovable argument types, or unsupported PotionUtil methods.
+            run {
+                val hasPotionUtil = cu.imports.any {
+                    !it.isStatic && !it.isAsterisk && it.nameAsString == "net.minecraft.potion.PotionUtil"
+                } || cu.findAll(NameExpr::class.java).any {
+                    resolver.resolveStaticTypeExpr(it)?.replace('$', '.') == "net.minecraft.potion.PotionUtil"
+                } || cu.findAll(ClassOrInterfaceType::class.java).any {
+                    resolver.resolveTypeFqn(it)?.replace('$', '.') == "net.minecraft.potion.PotionUtil"
+                }
+                if (hasPotionUtil) {
+                    var potionRefused = false
+                    for (td in cu.findAll(TypeDeclaration::class.java)) {
+                        if ("net.minecraft.potion.PotionUtil" in resolver.resolveMixinTargets(td)) {
+                            potionRefused = true
+                            refusals.add(
+                                RuleRefusal(
+                                    "fabric.h1.potion-contents",
+                                    file,
+                                    td.begin.map { it.line }.orElse(1),
+                                    "[MISSING_TARGET_SDK] @Mixin(PotionUtil.class) targets removed 1.20.1 class net.minecraft.potion.PotionUtil; replaced by PotionContentsComponent in 1.21.1."
+                                )
+                            )
+                        }
+                    }
+                    fun isPotionsConst(expr: Expression): Boolean {
+                        val u = unwrapExpr(expr)
+                        return u is FieldAccessExpr &&
+                            resolver.resolveStaticTypeExpr(u.scope)?.replace('$', '.') == "net.minecraft.potion.Potions"
+                    }
+                    fun isPotionUtilCall(expr: Expression, methodName: String, argCount: Int): MethodCallExpr? {
+                        val u = unwrapExpr(expr) as? MethodCallExpr ?: return null
+                        if (u.nameAsString != methodName || u.arguments.size != argCount) return null
+                        val sc = u.scope.orElse(null) ?: return null
+                        if (resolver.resolveStaticTypeExpr(sc)?.replace('$', '.') != "net.minecraft.potion.PotionUtil") return null
+                        return u
+                    }
+                    // 1. Direct equality/inequality: PotionUtil.getPotion(stack) == Potions.WATER -> matches(Potions.WATER)
+                    for (bin in cu.findAll(BinaryExpr::class.java).toList()) {
+                        if (bin.operator != BinaryExpr.Operator.EQUALS && bin.operator != BinaryExpr.Operator.NOT_EQUALS) continue
+                        val leftGet = isPotionUtilCall(bin.left, "getPotion", 1)
+                        val rightGet = isPotionUtilCall(bin.right, "getPotion", 1)
+                        val pair = when {
+                            leftGet != null && isPotionsConst(bin.right) -> leftGet to bin.right
+                            rightGet != null && isPotionsConst(bin.left) -> rightGet to bin.left
+                            else -> null
+                        } ?: continue
+                        val (getCall, potionConst) = pair
+                        val stackArg = getCall.getArgument(0)
+                        val stackType = resolver.resolveExprType(stackArg)?.replace('$', '.')
+                        if (stackType != null && stackType != "net.minecraft.item.ItemStack") continue
+                        val before = bin.toString()
+                        val matchesExpr = "($stackArg).getOrDefault(net.minecraft.component.DataComponentTypes.POTION_CONTENTS, net.minecraft.component.type.PotionContentsComponent.DEFAULT).matches($potionConst)"
+                        val repl = parseExpr(if (bin.operator == BinaryExpr.Operator.NOT_EQUALS) "!($matchesExpr)" else matchesExpr)
+                        bin.replace(repl)
+                        mark(
+                            "fabric.h1.potion-contents",
+                            bin.begin.map { it.line }.orElse(1),
+                            "Migrate PotionUtil.getPotion(stack) comparison against Potions constant to PotionContentsComponent.matches",
+                            before,
+                            repl.toString(),
+                        )
+                    }
+                    // 2. Remaining PotionUtil.* calls bottom-up (innermost first so nested getPotion(setPotion(...)) resolves cleanly)
+                    val rewrittenItemStackExprs = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Expression, Boolean>())
+                    val potionCalls = cu.findAll(MethodCallExpr::class.java).filter { mc ->
+                        val sc = mc.scope.orElse(null) ?: return@filter false
+                        resolver.resolveStaticTypeExpr(sc)?.replace('$', '.') == "net.minecraft.potion.PotionUtil"
+                    }.sortedByDescending { node ->
+                        var depth = 0
+                        var p = node.parentNode.orElse(null)
+                        while (p != null) { depth++; p = p.parentNode.orElse(null) }
+                        depth
+                    }
+                    for (mc in potionCalls) {
+                        val before = mc.toString()
+                        val line = mc.begin.map { it.line }.orElse(1)
+                        when {
+                            mc.nameAsString == "setPotion" && mc.arguments.size == 2 -> {
+                                val stackArg = mc.getArgument(0)
+                                val potionArg = mc.getArgument(1)
+                                val potionArgType = resolver.resolveExprType(potionArg)?.replace('$', '.')
+                                val repl = when {
+                                    isPotionsConst(potionArg) || potionArgType?.contains("RegistryEntry") == true -> {
+                                        parseExpr(
+                                            "((java.util.function.BiFunction<net.minecraft.item.ItemStack, net.minecraft.registry.entry.RegistryEntry<net.minecraft.potion.Potion>, net.minecraft.item.ItemStack>) (modporterStack, modporterPotion) -> {" +
+                                                " modporterStack.set(net.minecraft.component.DataComponentTypes.POTION_CONTENTS, new net.minecraft.component.type.PotionContentsComponent(modporterPotion));" +
+                                                " return modporterStack;" +
+                                                " }).apply($stackArg, $potionArg)"
+                                        )
+                                    }
+                                    potionArgType == "net.minecraft.potion.Potion" -> {
+                                        parseExpr(
+                                            "((java.util.function.BiFunction<net.minecraft.item.ItemStack, net.minecraft.potion.Potion, net.minecraft.item.ItemStack>) (modporterStack, modporterPotion) -> {" +
+                                                " modporterStack.set(net.minecraft.component.DataComponentTypes.POTION_CONTENTS, new net.minecraft.component.type.PotionContentsComponent(net.minecraft.registry.Registries.POTION.getEntry(modporterPotion)));" +
+                                                " return modporterStack;" +
+                                                " }).apply($stackArg, $potionArg)"
+                                        )
+                                    }
+                                    else -> {
+                                        potionRefused = true
+                                        refusals.add(
+                                            RuleRefusal(
+                                                "fabric.h1.potion-contents",
+                                                file,
+                                                line,
+                                                "[AMBIGUOUS_TARGET] PotionUtil.setPotion argument '$potionArg' has unprovable type (${potionArgType ?: "unknown"}); cannot safely distinguish Potion vs RegistryEntry<Potion>."
+                                            )
+                                        )
+                                        null
+                                    }
+                                }
+                                if (repl != null) {
+                                    mc.replace(repl)
+                                    rewrittenItemStackExprs.add(repl)
+                                    mark(
+                                        "fabric.h1.potion-contents",
+                                        line,
+                                        "Migrate PotionUtil.setPotion to DataComponentTypes.POTION_CONTENTS",
+                                        before,
+                                        "PotionContentsComponent.set",
+                                    )
+                                }
+                            }
+                            mc.nameAsString == "getPotion" && mc.arguments.size == 1 -> {
+                                val arg0 = mc.getArgument(0)
+                                val arg0Type = if (arg0 in rewrittenItemStackExprs) "net.minecraft.item.ItemStack" else resolver.resolveExprType(arg0)?.replace('$', '.')
+                                if (arg0Type == "net.minecraft.item.ItemStack") {
+                                    val repl = parseExpr(
+                                        "($arg0).getOrDefault(net.minecraft.component.DataComponentTypes.POTION_CONTENTS, net.minecraft.component.type.PotionContentsComponent.DEFAULT).potion().map(net.minecraft.registry.entry.RegistryEntry::value).orElse(null)"
+                                    )
+                                    mc.replace(repl)
+                                    mark(
+                                        "fabric.h1.potion-contents",
+                                        line,
+                                        "Migrate PotionUtil.getPotion(ItemStack) to PotionContentsComponent.potion()",
+                                        before,
+                                        repl.toString(),
+                                    )
+                                } else {
+                                    potionRefused = true
+                                    refusals.add(
+                                        RuleRefusal(
+                                            "fabric.h1.potion-contents",
+                                            file,
+                                            line,
+                                            "[NON_LOSSLESS_FEATURE] PotionUtil.getPotion with non-ItemStack argument (${arg0Type ?: "unknown"}) has no direct 1.21.1 PotionContentsComponent equivalent."
+                                        )
+                                    )
+                                }
+                            }
+                            mc.nameAsString == "getColor" && mc.arguments.size == 1 -> {
+                                val arg0 = mc.getArgument(0)
+                                val arg0Type = if (arg0 in rewrittenItemStackExprs) "net.minecraft.item.ItemStack" else resolver.resolveExprType(arg0)?.replace('$', '.')
+                                if (arg0Type == "net.minecraft.item.ItemStack") {
+                                    val repl = parseExpr(
+                                        "($arg0).getOrDefault(net.minecraft.component.DataComponentTypes.POTION_CONTENTS, net.minecraft.component.type.PotionContentsComponent.DEFAULT).getColor()"
+                                    )
+                                    mc.replace(repl)
+                                    mark(
+                                        "fabric.h1.potion-contents",
+                                        line,
+                                        "Migrate PotionUtil.getColor(ItemStack) to PotionContentsComponent.getColor()",
+                                        before,
+                                        repl.toString(),
+                                    )
+                                } else {
+                                    potionRefused = true
+                                    refusals.add(
+                                        RuleRefusal(
+                                            "fabric.h1.potion-contents",
+                                            file,
+                                            line,
+                                            "[NON_LOSSLESS_FEATURE] PotionUtil.getColor(${arg0Type ?: "unknown"}) is not a proven ItemStack overload."
+                                        )
+                                    )
+                                }
+                            }
+                            mc.nameAsString == "getPotionEffects" && mc.arguments.size == 1 -> {
+                                val arg0 = mc.getArgument(0)
+                                val arg0Type = if (arg0 in rewrittenItemStackExprs) "net.minecraft.item.ItemStack" else resolver.resolveExprType(arg0)?.replace('$', '.')
+                                if (arg0Type == "net.minecraft.item.ItemStack") {
+                                    val repl = parseExpr(
+                                        "((java.util.function.Function<net.minecraft.item.ItemStack, java.util.List<net.minecraft.entity.effect.StatusEffectInstance>>) modporterStack -> {" +
+                                            " java.util.List<net.minecraft.entity.effect.StatusEffectInstance> modporterEffects = new java.util.ArrayList<>();" +
+                                            " modporterStack.getOrDefault(net.minecraft.component.DataComponentTypes.POTION_CONTENTS, net.minecraft.component.type.PotionContentsComponent.DEFAULT).getEffects().forEach(modporterEffects::add);" +
+                                            " return modporterEffects;" +
+                                            " }).apply($arg0)"
+                                    )
+                                    mc.replace(repl)
+                                    mark(
+                                        "fabric.h1.potion-contents",
+                                        line,
+                                        "Migrate PotionUtil.getPotionEffects(ItemStack) to PotionContentsComponent.getEffects()",
+                                        before,
+                                        "PotionContentsComponent.getEffects()",
+                                    )
+                                } else {
+                                    potionRefused = true
+                                    refusals.add(
+                                        RuleRefusal(
+                                            "fabric.h1.potion-contents",
+                                            file,
+                                            line,
+                                            "[NON_LOSSLESS_FEATURE] PotionUtil.getPotionEffects(${arg0Type ?: "unknown"}) is not a proven ItemStack overload."
+                                        )
+                                    )
+                                }
+                            }
+                            else -> {
+                                potionRefused = true
+                                refusals.add(
+                                    RuleRefusal(
+                                        "fabric.h1.potion-contents",
+                                        file,
+                                        line,
+                                        "[NON_LOSSLESS_FEATURE] Unsupported 1.20.1 PotionUtil.${mc.nameAsString}(...) call has no proven lossless 1.21.1 mapping."
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    if (!potionRefused) {
+                        val remainingRefs = cu.findAll(NameExpr::class.java).any {
+                            resolver.resolveStaticTypeExpr(it)?.replace('$', '.') == "net.minecraft.potion.PotionUtil"
+                        } || cu.findAll(ClassOrInterfaceType::class.java).any {
+                            resolver.resolveTypeFqn(it)?.replace('$', '.') == "net.minecraft.potion.PotionUtil"
+                        }
+                        if (!remainingRefs) {
+                            for (imp in cu.imports.toList()) {
+                                if (!imp.isStatic && !imp.isAsterisk && imp.nameAsString == "net.minecraft.potion.PotionUtil") {
+                                    val line = imp.begin.map { it.line }.orElse(1)
+                                    imp.remove()
+                                    mark(
+                                        "fabric.h1.potion-contents",
+                                        line,
+                                        "Remove migrated PotionUtil import",
+                                        "net.minecraft.potion.PotionUtil",
+                                        "(removed)",
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Rule: fabric.h1.map-decoration
+            // MapIcon.Type.<CONST> -> net.minecraft.item.map.MapDecorationTypes.<CONST> (verified against target SDK)
+            run {
+                val knownMapDecorationConsts = setOf(
+                    "PLAYER", "FRAME", "RED_MARKER", "BLUE_MARKER", "TARGET_X", "TARGET_POINT",
+                    "PLAYER_OFF_MAP", "PLAYER_OFF_LIMITS", "MANSION", "MONUMENT", "RED_X",
+                    "BANNER_WHITE", "BANNER_ORANGE", "BANNER_MAGENTA", "BANNER_LIGHT_BLUE",
+                    "BANNER_YELLOW", "BANNER_LIME", "BANNER_PINK", "BANNER_GRAY",
+                    "BANNER_LIGHT_GRAY", "BANNER_CYAN", "BANNER_PURPLE", "BANNER_BLUE",
+                    "BANNER_BROWN", "BANNER_GREEN", "BANNER_RED", "BANNER_BLACK",
+                )
+                val hasMapIcon = cu.imports.any {
+                    !it.isStatic && !it.isAsterisk && (it.nameAsString == "net.minecraft.item.map.MapIcon" || it.nameAsString == "net.minecraft.item.map.MapIcon.Type")
+                } || cu.findAll(FieldAccessExpr::class.java).any {
+                    resolver.resolveStaticTypeExpr(it.scope)?.replace('$', '.') == "net.minecraft.item.map.MapIcon.Type"
+                }
+                if (hasMapIcon) {
+                    var mapRefused = false
+                    for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+                        if (resolver.resolveStaticTypeExpr(fa.scope)?.replace('$', '.') != "net.minecraft.item.map.MapIcon.Type") continue
+                        val constName = fa.nameAsString
+                        val line = fa.begin.map { it.line }.orElse(1)
+                        val existsInTarget = constName in knownMapDecorationConsts &&
+                            (sdk.targetIndex?.hasField("net.minecraft.item.map.MapDecorationTypes", constName) != false)
+                        if (!existsInTarget) {
+                            mapRefused = true
+                            refusals.add(
+                                RuleRefusal(
+                                    "fabric.h1.map-decoration",
+                                    file,
+                                    line,
+                                    "[MISSING_TARGET_SDK] MapIcon.Type.$constName has no verified 1.21.1 MapDecorationTypes constant."
+                                )
+                            )
+                            continue
+                        }
+                        val before = fa.toString()
+                        val repl = parseExpr("net.minecraft.item.map.MapDecorationTypes.$constName")
+                        fa.replace(repl)
+                        mark(
+                            "fabric.h1.map-decoration",
+                            line,
+                            "Migrate MapIcon.Type.$constName to MapDecorationTypes.$constName",
+                            before,
+                            repl.toString(),
+                        )
+                    }
+                    val remainingMapIcon = cu.findAll(ClassOrInterfaceType::class.java).any {
+                        val fqn = resolver.resolveTypeFqn(it)?.replace('$', '.')
+                        fqn == "net.minecraft.item.map.MapIcon" || fqn == "net.minecraft.item.map.MapIcon.Type"
+                    } || cu.findAll(NameExpr::class.java).any {
+                        val fqn = resolver.resolveStaticTypeExpr(it)?.replace('$', '.')
+                        fqn == "net.minecraft.item.map.MapIcon" || fqn == "net.minecraft.item.map.MapIcon.Type"
+                    }
+                    if (remainingMapIcon) {
+                        mapRefused = true
+                        refusals.add(
+                            RuleRefusal(
+                                "fabric.h1.map-decoration",
+                                file,
+                                1,
+                                "[NON_LOSSLESS_FEATURE] Remaining MapIcon/MapIcon.Type usage beyond static constants cannot be migrated automatically to MapDecoration."
+                            )
+                        )
+                    }
+                    if (!mapRefused) {
+                        for (imp in cu.imports.toList()) {
+                            if (!imp.isStatic && !imp.isAsterisk &&
+                                (imp.nameAsString == "net.minecraft.item.map.MapIcon" || imp.nameAsString == "net.minecraft.item.map.MapIcon.Type")
+                            ) {
+                                val line = imp.begin.map { it.line }.orElse(1)
+                                imp.remove()
+                                mark(
+                                    "fabric.h1.map-decoration",
+                                    line,
+                                    "Remove migrated MapIcon import",
+                                    imp.nameAsString,
+                                    "(removed)",
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Rule: fabric.h1.item-stack-custom-data
+            // Sound, strictly proven custom-data ItemStack.hasNbt() / read-only getNbt() / setNbt(nbt) -> DataComponentTypes.CUSTOM_DATA & NbtComponent.
+            // Fails closed with explicit [NON_LOSSLESS_FEATURE] refusal on reserved vanilla NBT keys, in-place getNbt() mutations, or getOrCreateNbt()/SubNbt APIs.
+            run {
+                val reservedVanillaNbtKeys = setOf(
+                    "Enchantments", "StoredEnchantments", "display", "Potion", "CustomPotionEffects",
+                    "CustomPotionColor", "Damage", "Unbreakable", "SkullOwner", "BlockEntityTag",
+                    "EntityTag", "AttributeModifiers", "Trim", "CanDestroy", "CanPlaceOn",
+                    "RepairCost", "ChargedProjectiles", "Charged", "Fireworks", "Explosion",
+                    "BucketVariantTag", "LodestonePos", "LodestoneDimension", "LodestoneTracked",
+                    "pages", "title", "author", "resolved", "generation", "Items", "map",
+                    "Decorations", "CustomModelData", "HideFlags", "Recipes", "Instrument",
+                )
+                val readOnlyNbtMethods = setOf(
+                    "contains", "getString", "getInt", "getLong", "getFloat", "getDouble",
+                    "getBoolean", "getByte", "getShort", "getUuid", "getIntArray", "getByteArray",
+                    "getLongArray", "getCompound", "getList", "getKeys", "isEmpty", "getSize",
+                    "getType", "get", "asString", "toString", "equals", "hashCode", "copy",
+                )
+                fun hasReservedVanillaKeys(scopeNode: com.github.javaparser.ast.Node): Boolean =
+                    scopeNode.findAll(StringLiteralExpr::class.java).any { it.value in reservedVanillaNbtKeys }
+
+                fun isReadOnlyGetNbtUsage(mc: MethodCallExpr): Boolean {
+                    val parent = mc.parentNode.orElse(null) ?: return false
+                    // Case 1: directly chained to a proven read-only NbtCompound accessor (e.g. stack.getNbt().getString("myKey"))
+                    if (parent is MethodCallExpr && parent.scope.orElse(null) === mc) {
+                        return parent.nameAsString in readOnlyNbtMethods
+                    }
+                    // Case 2: null-check comparison (stack.getNbt() != null)
+                    if (parent is BinaryExpr && (parent.operator == BinaryExpr.Operator.EQUALS || parent.operator == BinaryExpr.Operator.NOT_EQUALS)) {
+                        val other = if (parent.left === mc) parent.right else parent.left
+                        if (unwrapExpr(other) is NullLiteralExpr) return true
+                    }
+                    // Case 3: initializer of a local VariableDeclarator whose ONLY uses in enclosing method are null checks / read-only NbtCompound accessors
+                    if (parent is com.github.javaparser.ast.body.VariableDeclarator && parent.initializer.orElse(null) === mc) {
+                        val varName = parent.nameAsString
+                        val methodBody = mc.findAncestor(MethodDeclaration::class.java).flatMap { it.body }.orElse(null) ?: return false
+                        val refs = methodBody.findAll(NameExpr::class.java).filter { it.nameAsString == varName }
+                        if (refs.isEmpty()) return true
+                        return refs.all { ref ->
+                            val rp = ref.parentNode.orElse(null)
+                            when {
+                                rp is MethodCallExpr && rp.scope.orElse(null) === ref -> rp.nameAsString in readOnlyNbtMethods
+                                rp is BinaryExpr && (rp.operator == BinaryExpr.Operator.EQUALS || rp.operator == BinaryExpr.Operator.NOT_EQUALS) -> {
+                                    val other = if (rp.left === ref) rp.right else rp.left
+                                    unwrapExpr(other) is NullLiteralExpr
+                                }
+                                else -> false
+                            }
+                        }
+                    }
+                    return false
+                }
+
+                for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    val sc = mc.scope.orElse(null) ?: continue
+                    val mName = mc.nameAsString
+                    if (mName !in setOf("hasNbt", "getNbt", "setNbt", "getOrCreateNbt", "getSubNbt", "getOrCreateSubNbt", "removeSubNbt")) continue
+                    if (resolver.resolveExprType(sc)?.replace('$', '.') != "net.minecraft.item.ItemStack") continue
+                    val line = mc.begin.map { it.line }.orElse(1)
+                    val encMethod = mc.findAncestor(MethodDeclaration::class.java).orElse(null)
+                    val touchesVanilla = encMethod?.let(::hasReservedVanillaKeys) ?: true
+                    when {
+                        mName in setOf("getOrCreateNbt", "getSubNbt", "getOrCreateSubNbt", "removeSubNbt") -> {
+                            refusals.add(
+                                RuleRefusal(
+                                    "fabric.h1.item-stack-custom-data",
+                                    file,
+                                    line,
+                                    "[NON_LOSSLESS_FEATURE] ItemStack.$mName(...) mutates or slices 1.20.1 ItemStack NBT in place and cannot be migrated losslessly to 1.21.1 DataComponents."
+                                )
+                            )
+                        }
+                        mName == "hasNbt" && mc.arguments.isEmpty() -> {
+                            if (touchesVanilla) {
+                                refusals.add(
+                                    RuleRefusal(
+                                        "fabric.h1.item-stack-custom-data",
+                                        file,
+                                        line,
+                                        "[NON_LOSSLESS_FEATURE] ItemStack.hasNbt() appears alongside reserved vanilla NBT keys; in 1.21.1 vanilla data moved out of CUSTOM_DATA into dedicated DataComponentTypes."
+                                    )
+                                )
+                            } else {
+                                val before = mc.toString()
+                                mc.setName("contains")
+                                mc.addArgument(parseExpr("net.minecraft.component.DataComponentTypes.CUSTOM_DATA"))
+                                mark(
+                                    "fabric.h1.item-stack-custom-data",
+                                    line,
+                                    "Migrate custom-data ItemStack.hasNbt() to contains(DataComponentTypes.CUSTOM_DATA)",
+                                    before,
+                                    mc.toString(),
+                                )
+                            }
+                        }
+                        mName == "getNbt" && mc.arguments.isEmpty() -> {
+                            if (touchesVanilla || !isReadOnlyGetNbtUsage(mc)) {
+                                refusals.add(
+                                    RuleRefusal(
+                                        "fabric.h1.item-stack-custom-data",
+                                        file,
+                                        line,
+                                        "[NON_LOSSLESS_FEATURE] ItemStack.getNbt() accesses reserved vanilla NBT keys or is not strictly proven read-only; cannot safely route to NbtComponent.copyNbt()."
+                                    )
+                                )
+                            } else {
+                                val before = mc.toString()
+                                val repl = parseExpr(
+                                    "((java.util.function.Function<net.minecraft.item.ItemStack, net.minecraft.nbt.NbtCompound>) modporterStack -> {" +
+                                        " net.minecraft.component.type.NbtComponent modporterNbt = modporterStack.get(net.minecraft.component.DataComponentTypes.CUSTOM_DATA);" +
+                                        " return modporterNbt != null ? modporterNbt.copyNbt() : null;" +
+                                        " }).apply($sc)"
+                                )
+                                mc.replace(repl)
+                                mark(
+                                    "fabric.h1.item-stack-custom-data",
+                                    line,
+                                    "Migrate proven read-only custom-data ItemStack.getNbt() to DataComponentTypes.CUSTOM_DATA copyNbt()",
+                                    before,
+                                    "DataComponentTypes.CUSTOM_DATA.copyNbt()",
+                                )
+                            }
+                        }
+                        mName == "setNbt" && mc.arguments.size == 1 -> {
+                            if (touchesVanilla) {
+                                refusals.add(
+                                    RuleRefusal(
+                                        "fabric.h1.item-stack-custom-data",
+                                        file,
+                                        line,
+                                        "[NON_LOSSLESS_FEATURE] ItemStack.setNbt(...) appears alongside reserved vanilla NBT keys; cannot route vanilla keys into DataComponentTypes.CUSTOM_DATA."
+                                    )
+                                )
+                            } else {
+                                val before = mc.toString()
+                                val nbtArg = mc.getArgument(0)
+                                val repl = parseExpr(
+                                    "((java.util.function.BiConsumer<net.minecraft.item.ItemStack, net.minecraft.nbt.NbtCompound>) (modporterStack, modporterNbt) -> {" +
+                                        " if (modporterNbt != null) { net.minecraft.component.type.NbtComponent.set(net.minecraft.component.DataComponentTypes.CUSTOM_DATA, modporterStack, modporterNbt); }" +
+                                        " else { modporterStack.remove(net.minecraft.component.DataComponentTypes.CUSTOM_DATA); }" +
+                                        " }).accept($sc, $nbtArg)"
+                                )
+                                mc.replace(repl)
+                                mark(
+                                    "fabric.h1.item-stack-custom-data",
+                                    line,
+                                    "Migrate custom-data ItemStack.setNbt(NbtCompound) to NbtComponent.set(CUSTOM_DATA, ...)",
+                                    before,
+                                    "NbtComponent.set(CUSTOM_DATA, ...)",
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Rule: fabric.h1.clickable-widget-render
+            // ClickableWidget.render(DrawContext, int, int, float) became final in 1.21.1 -> override renderWidget(...).
+            // Explicitly refuses removed 1.20.1 UV-coordinate TexturedButtonWidget constructors (>= 7 args).
+            for (method in cu.findAll(MethodDeclaration::class.java).toList()) {
+                if (method.nameAsString != "render" || method.parameters.size != 4) continue
+                if (!method.type.isVoidType) continue
+                val p0 = resolver.resolveTypeFqn(method.parameters[0].type)?.replace('$', '.')
+                if (p0 != "net.minecraft.client.gui.DrawContext") continue
+                if (method.parameters[1].type.asString() != "int" ||
+                    method.parameters[2].type.asString() != "int" ||
+                    method.parameters[3].type.asString() != "float"
+                ) continue
+                val td = method.findAncestor(TypeDeclaration::class.java).orElse(null) ?: continue
+                if (!resolver.isSubtypeOrEqual(resolver.typeDeclFqn(td), setOf("net.minecraft.client.gui.widget.ClickableWidget"))) continue
+                method.setName("renderWidget")
+                method.body.ifPresent { body ->
+                    for (call in body.findAll(MethodCallExpr::class.java)) {
+                        if (call.nameAsString == "render" && call.arguments.size == 4 &&
+                            call.scope.map { it is SuperExpr }.orElse(false)
+                        ) {
+                            call.setName("renderWidget")
+                        }
+                    }
+                }
+                mark(
+                    "fabric.h1.clickable-widget-render",
+                    method.begin.map { it.line }.orElse(1),
+                    "Rename ClickableWidget.render override to 1.21.1 renderWidget",
+                    "render(DrawContext, int, int, float)",
+                    "renderWidget(DrawContext, int, int, float)",
+                )
+            }
+            for (oce in cu.findAll(ObjectCreationExpr::class.java)) {
+                if (oce.arguments.size < 7) continue
+                if (resolver.resolveTypeFqn(oce.type)?.replace('$', '.') != "net.minecraft.client.gui.widget.TexturedButtonWidget") continue
+                refusals.add(
+                    RuleRefusal(
+                        "fabric.h1.clickable-widget-render",
+                        file,
+                        oce.begin.map { it.line }.orElse(1),
+                        "[NON_LOSSLESS_FEATURE] Legacy UV-coordinate TexturedButtonWidget(${oce.arguments.size} args) constructor was removed in 1.21.1 in favor of ButtonTextures atlas sprites."
+                    )
+                )
+            }
+            for (ecis in cu.findAll(ExplicitConstructorInvocationStmt::class.java)) {
+                if (ecis.isThis || ecis.arguments.size < 7) continue
+                val td = ecis.findAncestor(TypeDeclaration::class.java).orElse(null) ?: continue
+                if (!resolver.isSubtypeOrEqual(resolver.typeDeclFqn(td), setOf("net.minecraft.client.gui.widget.TexturedButtonWidget"))) continue
+                refusals.add(
+                    RuleRefusal(
+                        "fabric.h1.clickable-widget-render",
+                        file,
+                        ecis.begin.map { it.line }.orElse(1),
+                        "[NON_LOSSLESS_FEATURE] Legacy UV-coordinate super(${ecis.arguments.size} args) call to TexturedButtonWidget was removed in 1.21.1 in favor of ButtonTextures atlas sprites."
+                    )
+                )
             }
 
             // Rules: declarative 1-to-1 Yarn type renames (type-renames.tsv, verified against target SDK)

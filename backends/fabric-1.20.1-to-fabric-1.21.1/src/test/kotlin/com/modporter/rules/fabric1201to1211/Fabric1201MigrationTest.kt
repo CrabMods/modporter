@@ -2010,4 +2010,124 @@ class Fabric1201MigrationTest {
         val rBad = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(badMixProj)
         assertTrue(rBad.refusals.any { it.ruleId == "fabric.h1.mob-initialize-mixin" }, "Expected refusal when override reads entityNbt: ${rBad.refusals}")
     }
+
+    @Test
+    fun `migrates Wave 6 PotionUtil, MapIcon constants, read-only custom ItemStack NBT, and ClickableWidget renderWidget with strict fail-closed refusals`() {
+        val proj = tempDir.resolve("wave6-rules")
+        writeSyntheticProject(
+            proj,
+            mapOf(
+                "com/synth/demo/DemoPotionsAndMap.java" to """
+                    package com.synth.demo;
+                    import java.util.List;
+                    import net.minecraft.entity.effect.StatusEffectInstance;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.item.Items;
+                    import net.minecraft.item.map.MapIcon;
+                    import net.minecraft.item.map.MapState;
+                    import net.minecraft.potion.Potion;
+                    import net.minecraft.potion.PotionUtil;
+                    import net.minecraft.potion.Potions;
+                    import net.minecraft.util.math.BlockPos;
+                    public class DemoPotionsAndMap {
+                        public ItemStack makeWater(Potion custom) {
+                            ItemStack s1 = PotionUtil.setPotion(new ItemStack(Items.POTION), Potions.WATER);
+                            ItemStack s2 = PotionUtil.setPotion(new ItemStack(Items.POTION), custom);
+                            if (PotionUtil.getPotion(s1) == Potions.WATER) {
+                                int col = PotionUtil.getColor(s1);
+                                List<StatusEffectInstance> effs = PotionUtil.getPotionEffects(s2);
+                                MapState.addDecorationsNbt(s1, BlockPos.ORIGIN, "+", MapIcon.Type.RED_X);
+                                if (col >= 0 && effs != null) return s1;
+                            }
+                            return s2;
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/DemoCustomDataAndWidget.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.gui.DrawContext;
+                    import net.minecraft.client.gui.widget.ButtonWidget;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.nbt.NbtCompound;
+                    public abstract class DemoCustomDataAndWidget extends ButtonWidget {
+                        public String readModTag(ItemStack stack) {
+                            if (!stack.hasNbt()) return "";
+                            NbtCompound tag = stack.getNbt();
+                            if (tag != null && tag.contains("synth_owner")) {
+                                return tag.getString("synth_owner");
+                            }
+                            return "";
+                        }
+                        public void writeModTag(ItemStack stack, NbtCompound custom) {
+                            stack.setNbt(custom);
+                        }
+                        @Override
+                        public void render(DrawContext ctx, int mouseX, int mouseY, float delta) {
+                            super.render(ctx, mouseX, mouseY, delta);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val ctx = Fabric1201SdkContext(null)
+        val r2 = Fabric1201TypedApiPass(ctx).apply(proj)
+        val r3 = Fabric1201ResourceAndValidationPass(ctx).apply(proj)
+        assertEquals(0, r2.errorCount, "Typed API errors: ${r2.refusals}")
+        assertEquals(0, r3.errorCount, "Resource errors: ${r3.refusals}")
+
+        val potSrc = proj.resolve("java/com/synth/demo/DemoPotionsAndMap.java").readText()
+        assertFalse(potSrc.contains("PotionUtil"), potSrc)
+        assertFalse(potSrc.contains("MapIcon"), potSrc)
+        assertTrue(potSrc.contains("PotionContentsComponent"), potSrc)
+        assertTrue(potSrc.contains("Registries.POTION.getEntry(modporterPotion)"), potSrc)
+        assertTrue(potSrc.contains(".matches(Potions.WATER)"), potSrc)
+        assertTrue(potSrc.contains(".getColor()"), potSrc)
+        assertTrue(potSrc.contains(".getEffects()"), potSrc)
+        assertTrue(potSrc.contains("net.minecraft.item.map.MapDecorationTypes.RED_X"), potSrc)
+
+        val wSrc = proj.resolve("java/com/synth/demo/DemoCustomDataAndWidget.java").readText()
+        assertTrue(wSrc.contains("stack.contains(net.minecraft.component.DataComponentTypes.CUSTOM_DATA)"), wSrc)
+        assertTrue(wSrc.contains("modporterNbt.copyNbt()"), wSrc)
+        assertTrue(wSrc.contains("NbtComponent.set(net.minecraft.component.DataComponentTypes.CUSTOM_DATA"), wSrc)
+        assertTrue(wSrc.contains("public void renderWidget(DrawContext ctx, int mouseX, int mouseY, float delta)"), wSrc)
+        assertTrue(wSrc.contains("super.renderWidget(ctx, mouseX, mouseY, delta)"), wSrc)
+
+        // Negative: @Mixin(PotionUtil.class), reserved vanilla NBT key ("Enchantments"), mutating getNbt(), and UV TexturedButtonWidget must all refuse explicitly
+        val badProj = tempDir.resolve("wave6-refusals")
+        writeSyntheticProject(
+            badProj,
+            mapOf(
+                "com/synth/demo/BadPotionMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.potion.PotionUtil;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    @Mixin(PotionUtil.class)
+                    public class BadPotionMixin {}
+                """.trimIndent(),
+                "com/synth/demo/BadNbtAndButton.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.gui.widget.TexturedButtonWidget;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.nbt.NbtCompound;
+                    import net.minecraft.util.Identifier;
+                    public class BadNbtAndButton extends TexturedButtonWidget {
+                        public BadNbtAndButton(Identifier tex) {
+                            super(0, 0, 10, 10, 0, 0, 10, tex, 16, 16, null);
+                        }
+                        public void mutateNbt(ItemStack stack) {
+                            NbtCompound tag = stack.getNbt();
+                            tag.putInt("x", 1);
+                        }
+                        public boolean hasVanillaEnch(ItemStack stack) {
+                            return stack.hasNbt() && stack.getNbt().contains("Enchantments");
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rBad = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(badProj)
+        assertTrue(rBad.refusals.any { it.ruleId == "fabric.h1.potion-contents" }, "Expected refusal on @Mixin(PotionUtil.class): ${rBad.refusals}")
+        assertTrue(rBad.refusals.count { it.ruleId == "fabric.h1.item-stack-custom-data" } >= 2, "Expected refusals on mutating/vanilla NBT: ${rBad.refusals}")
+        assertTrue(rBad.refusals.any { it.ruleId == "fabric.h1.clickable-widget-render" }, "Expected refusal on legacy UV TexturedButtonWidget: ${rBad.refusals}")
+    }
 }
