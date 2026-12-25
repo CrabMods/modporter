@@ -297,6 +297,7 @@ internal class Forge1192ToForge1182GradleBuildPass(
         text = stripTopLevelBlock(text, "modrinth")
         text = stripTopLevelBlock(text, "curseforge")
         text = stripTopLevelBlock(text, "uploadArchives")
+        text = text.replace(Regex("""(?m)^[ \t]*tasks\.(?:curseforge|modrinth)\b[^\r\n]*\r?\n?"""), "")
         text = text.replace(
             Regex("""(?m)^([ \t]*)classifier(?:\s*=\s*|\s+)(['"][^'"\r\n]*['"])[ \t]*(?=\r?$)"""),
             "${'$'}1archiveClassifier.set(${'$'}2)",

@@ -196,8 +196,8 @@ internal object Forge1192RegistryAndEventRewriters {
     private const val VANILLA_GUI_OVERLAY_FQN = "net.minecraftforge.client.gui.overlay.VanillaGuiOverlay"
     private const val FORGE_INGAME_GUI_FQN = "net.minecraftforge.client.gui.ForgeIngameGui"
 
-    // 100% SDK-verified 1:1 mapping: Forge 1.19.2 VanillaGuiOverlay.<X>.type() -> Forge 1.18.2 ForgeIngameGui.<Y>
-    private val OVERLAY_TO_INGAME_ELEMENT = mapOf(
+    // 100% SDK-verified 1:1 mapping: Forge 1.19.2 VanillaGuiOverlay.<X>.type()/id() -> Forge 1.18.2 ForgeIngameGui.<Y>
+    internal val OVERLAY_TO_INGAME_ELEMENT = mapOf(
         "VIGNETTE" to "VIGNETTE_ELEMENT",
         "SPYGLASS" to "SPYGLASS_ELEMENT",
         "HELMET" to "HELMET_ELEMENT",

@@ -585,6 +585,118 @@ class Forge1192ToForge1182RuleContractsTest {
         assertNull(badOut.updatedSource)
     }
 
+    @Test fun `DataProvider saveStable, BufferUploader drawWithShader, cross-file addListener, and ArgumentTypeInfo refusal contracts`() {
+        val file = temp.resolve("M3bRules.java")
+        val okSrc = """
+            package test;
+            import com.mojang.blaze3d.vertex.BufferBuilder;
+            import com.mojang.blaze3d.vertex.BufferUploader;
+            import com.mojang.brigadier.StringReader;
+            import net.minecraft.commands.arguments.item.ItemInput;
+            import net.minecraft.commands.arguments.item.ItemParser;
+            import net.minecraft.core.HolderLookup;
+            import net.minecraft.core.Registry;
+            import net.minecraft.data.CachedOutput;
+            import net.minecraft.data.DataProvider;
+            import net.minecraftforge.client.event.RegisterKeyMappingsEvent;
+            import java.nio.file.Path;
+            public class M3bRules {
+                public static void onRegisterKeyMappings(RegisterKeyMappingsEvent e) { e.register(null); }
+                void render(BufferBuilder buf) {
+                    BufferUploader.drawWithShader(buf.end());
+                }
+                void save(CachedOutput cache, Path p) throws Exception {
+                    DataProvider.saveStable(cache, null, p);
+                }
+                Object parse(StringReader reader) throws Exception {
+                    ItemParser.ItemResult r = ItemParser.parseForItem(HolderLookup.forRegistry(Registry.ITEM), reader);
+                    return new ItemInput(r.item(), r.nbt());
+                }
+            }
+        """.trimIndent()
+        val okOut = Forge1192ToForge1182TypedApiPass.rewriteUnit(
+            file,
+            parser.parse(okSrc).result.orElseThrow(),
+            Forge1192BackportSdkContext(),
+            projectAddListeners = setOf("M3bRules" to "onRegisterKeyMappings"),
+        )
+        assertTrue(okOut.refusals.isEmpty(), "Unexpected refusals: ${'$'}{okOut.refusals}")
+        val updated = assertNotNull(okOut.updatedSource)
+        assertTrue("FMLClientSetupEvent e" in updated, updated)
+        assertTrue("buf.end();" in updated && "BufferUploader.end(buf);" in updated, updated)
+        assertTrue("DataProvider.save(new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create(), cache, null, p)" in updated, updated)
+        assertTrue("new ItemInput(r.getItem(), r.getNbt())" in updated, updated)
+
+        // Negative 1: non-simple BufferUploader receiver refuses with EVALUATION_ORDER_UNSAFE
+        val unsafeBufSrc = """
+            package test;
+            import com.mojang.blaze3d.vertex.BufferBuilder;
+            import com.mojang.blaze3d.vertex.BufferUploader;
+            public class UnsafeBuf {
+                BufferBuilder getBuf() { return null; }
+                void bad() { BufferUploader.drawWithShader(getBuf().end()); }
+            }
+        """.trimIndent()
+        val unsafeOut = Forge1192ToForge1182TypedApiPass.rewriteUnit(file, parser.parse(unsafeBufSrc).result.orElseThrow(), Forge1192BackportSdkContext())
+        assertTrue(unsafeOut.refusals.any { "EVALUATION_ORDER_UNSAFE" in it.reason })
+        assertNull(unsafeOut.updatedSource)
+
+        // Negative 2: 1.19 ArgumentTypeInfo / CommandBuildContext refuse with MISSING_TARGET_SDK
+        val argInfoSrc = """
+            package test;
+            import net.minecraft.commands.synchronization.ArgumentTypeInfo;
+            public class CmdArg {}
+        """.trimIndent()
+        val argOut = Forge1192ToForge1182TypedApiPass.rewriteUnit(file, parser.parse(argInfoSrc).result.orElseThrow(), Forge1192BackportSdkContext())
+        assertTrue(argOut.refusals.any { "MISSING_TARGET_SDK" in it.reason })
+        assertNull(argOut.updatedSource)
+
+        // Positive + negative: RegisterGuiOverlaysEvent -> FMLClientSetupEvent + OverlayRegistry
+        val ovOkSrc = """
+            package test;
+            import net.minecraftforge.client.event.RegisterGuiOverlaysEvent;
+            import net.minecraftforge.client.gui.overlay.IGuiOverlay;
+            import net.minecraftforge.client.gui.overlay.VanillaGuiOverlay;
+            import net.minecraftforge.eventbus.api.SubscribeEvent;
+            public class HudOv {
+                static IGuiOverlay OV;
+                @SubscribeEvent
+                public static void reg(RegisterGuiOverlaysEvent event) {
+                    event.registerAbove(VanillaGuiOverlay.PORTAL.id(), "jumpscare", OV);
+                    event.registerAboveAll("top_hud", OV);
+                }
+            }
+        """.trimIndent()
+        val ovOkOut = Forge1192ToForge1182TypedApiPass.rewriteUnit(file, parser.parse(ovOkSrc).result.orElseThrow(), Forge1192BackportSdkContext())
+        assertTrue(ovOkOut.refusals.isEmpty(), "Unexpected refusals: ${'$'}{ovOkOut.refusals}")
+        val ovUp = assertNotNull(ovOkOut.updatedSource)
+        assertTrue("FMLClientSetupEvent event" in ovUp, ovUp)
+        assertTrue("OverlayRegistry.registerOverlayAbove(ForgeIngameGui.PORTAL_ELEMENT, \"jumpscare\", OV);" in ovUp, ovUp)
+        assertTrue("OverlayRegistry.registerOverlayTop(\"top_hud\", OV);" in ovUp, ovUp)
+        assertFalse("RegisterGuiOverlaysEvent" in ovUp, ovUp)
+        assertFalse("VanillaGuiOverlay" in ovUp, ovUp)
+
+        val ovBadSrc = """
+            package test;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraftforge.client.event.RegisterGuiOverlaysEvent;
+            import net.minecraftforge.eventbus.api.SubscribeEvent;
+            public class BadOv {
+                @SubscribeEvent
+                public static void reg(RegisterGuiOverlaysEvent event) {
+                    event.registerAbove(new ResourceLocation("other", "custom"), "x", null);
+                }
+            }
+        """.trimIndent()
+        val ovBadOut = Forge1192ToForge1182TypedApiPass.rewriteUnit(file, parser.parse(ovBadSrc).result.orElseThrow(), Forge1192BackportSdkContext())
+        assertTrue(ovBadOut.refusals.any { "NON_LOSSLESS_FEATURE" in it.reason })
+        assertNull(ovBadOut.updatedSource)
+
+        val gPass = Forge1192ToForge1182GradleBuildPass(Forge1192BackportSdkContext())
+        val curseTaskStripped = gPass.rewriteBuildGradle("curseforge { project { id = '1' } }\ntasks.curseforge.dependsOn build\n")
+        assertFalse("curseforge" in curseTaskStripped, curseTaskStripped)
+    }
+
     @Test fun `overlay PreLayer, ForgeIngameGui elements, VillageSiegeEvent, consumerNetworkThread, and Slot initialize contracts`() {
         val file = temp.resolve("OverlayAndNet.java")
         val okSrc = """

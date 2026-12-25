@@ -22,6 +22,7 @@ import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.RuleRefusal
 import com.modporter.rules.forge1192to1182.Forge1192BackportNameResolution.CAT_AMBIGUOUS_TARGET
+import com.modporter.rules.forge1192to1182.Forge1192BackportNameResolution.CAT_EVALUATION_ORDER_UNSAFE
 import com.modporter.rules.forge1192to1182.Forge1192BackportNameResolution.CAT_MISSING_TARGET_SDK
 import com.modporter.rules.forge1192to1182.Forge1192BackportNameResolution.CAT_NON_LOSSLESS_FEATURE
 import com.modporter.rules.forge1192to1182.Forge1192BackportNameResolution.isClassExtendingSdk
@@ -45,6 +46,7 @@ internal object Forge1192ClientAndGameplayRewriters {
     const val RULE_ITEM_EXTENSIONS = "forge1192-1182.client.item-extensions"
     const val RULE_KEY_MAPPINGS = "forge1192-1182.client.key-mappings"
     const val RULE_TOOLTIP_FACTORIES = "forge1192-1182.client.tooltip-factories"
+    const val RULE_GUI_OVERLAYS = "forge1192-1182.client.gui-overlays"
     const val RULE_FLUID_CLIENT_EXT = "forge1192-1182.client.fluid-extensions"
     const val RULE_GAMEPLAY_APIS = "forge1192-1182.gameplay.apis"
 
@@ -56,6 +58,7 @@ internal object Forge1192ClientAndGameplayRewriters {
         RULE_ITEM_EXTENSIONS,
         RULE_KEY_MAPPINGS,
         RULE_TOOLTIP_FACTORIES,
+        RULE_GUI_OVERLAYS,
         RULE_FLUID_CLIENT_EXT,
         RULE_GAMEPLAY_APIS,
     )
@@ -74,6 +77,10 @@ internal object Forge1192ClientAndGameplayRewriters {
     private const val RENDER_PROPS_FQN = "net.minecraftforge.client.RenderProperties"
     private const val REGISTER_KEY_MAPPINGS_FQN = "net.minecraftforge.client.event.RegisterKeyMappingsEvent"
     private const val REGISTER_TOOLTIP_FACTORIES_FQN = "net.minecraftforge.client.event.RegisterClientTooltipComponentFactoriesEvent"
+    private const val REGISTER_GUI_OVERLAYS_FQN = "net.minecraftforge.client.event.RegisterGuiOverlaysEvent"
+    private const val VANILLA_GUI_OVERLAY_FQN = "net.minecraftforge.client.gui.overlay.VanillaGuiOverlay"
+    private const val OVERLAY_REGISTRY_FQN = "net.minecraftforge.client.gui.OverlayRegistry"
+    private const val FORGE_INGAME_GUI_FQN = "net.minecraftforge.client.gui.ForgeIngameGui"
     private const val MINECRAFT_FORGE_CLIENT_FQN = "net.minecraftforge.client.MinecraftForgeClient"
     private const val FML_CLIENT_SETUP_FQN = "net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent"
     private const val CLIENT_REGISTRY_FQN = "net.minecraftforge.client.ClientRegistry"
@@ -88,6 +95,7 @@ internal object Forge1192ClientAndGameplayRewriters {
         removableImports: MutableSet<String>,
         changes: MutableList<Change>,
         refusals: MutableList<RuleRefusal>,
+        projectAddListeners: Set<Pair<String, String>> = emptySet(),
     ) {
         rewriteModelData(file, cu, sdkContext, explicitImports, wildcardPackages, neededImports, removableImports, changes)
         rewriteQuadTransformer(file, cu, sdkContext, explicitImports, wildcardPackages, neededImports, removableImports, changes, refusals)
@@ -95,8 +103,9 @@ internal object Forge1192ClientAndGameplayRewriters {
         rewriteModelEvents(file, cu, sdkContext, explicitImports, wildcardPackages, neededImports, changes)
         rewriteItemExtensions(file, cu, sdkContext, explicitImports, wildcardPackages, neededImports, changes)
         rewriteFluidClientExtensions(file, cu, explicitImports, wildcardPackages, removableImports, changes, refusals)
-        rewriteKeyMappings(file, cu, explicitImports, wildcardPackages, neededImports, removableImports, changes, refusals)
-        rewriteTooltipFactories(file, cu, explicitImports, wildcardPackages, neededImports, removableImports, changes, refusals)
+        rewriteKeyMappings(file, cu, explicitImports, wildcardPackages, neededImports, removableImports, changes, refusals, projectAddListeners)
+        rewriteTooltipFactories(file, cu, explicitImports, wildcardPackages, neededImports, removableImports, changes, refusals, projectAddListeners)
+        rewriteGuiOverlays(file, cu, explicitImports, wildcardPackages, neededImports, removableImports, changes, refusals, projectAddListeners)
         rewriteGameplayApis(file, cu, sdkContext, explicitImports, wildcardPackages, neededImports, removableImports, changes, refusals)
     }
 
@@ -494,6 +503,7 @@ internal object Forge1192ClientAndGameplayRewriters {
         removableImports: MutableSet<String>,
         changes: MutableList<Change>,
         refusals: MutableList<RuleRefusal>,
+        projectAddListeners: Set<Pair<String, String>>,
     ) {
         val hasKm = explicitImports["RegisterKeyMappingsEvent"] == REGISTER_KEY_MAPPINGS_FQN ||
             "net.minecraftforge.client.event" in wildcardPackages &&
@@ -513,12 +523,15 @@ internal object Forge1192ClientAndGameplayRewriters {
         for (md in handlers) {
             val hasSub = md.annotations.any { it.nameAsString.substringAfterLast('.') == "SubscribeEvent" }
             val ownerName = md.findAncestor(ClassOrInterfaceDeclaration::class.java).map { it.nameAsString }.orElse(null)
-            val hasAddListener = !hasSub && cu.findAll(MethodCallExpr::class.java).any { call ->
-                call.nameAsString == "addListener" && call.arguments.any { arg ->
-                    arg is MethodReferenceExpr && arg.identifier == md.nameAsString &&
-                        (arg.scope.toString() == "this" || arg.scope.toString() == ownerName)
-                }
-            }
+            val hasAddListener = !hasSub && (
+                (ownerName != null && (ownerName to md.nameAsString) in projectAddListeners) ||
+                    cu.findAll(MethodCallExpr::class.java).any { call ->
+                        call.nameAsString == "addListener" && call.arguments.any { arg ->
+                            arg is MethodReferenceExpr && arg.identifier == md.nameAsString &&
+                                (arg.scope.toString() == "this" || arg.scope.toString() == ownerName)
+                        }
+                    }
+                )
             val body = md.body.orElse(null)
             if ((!hasSub && !hasAddListener) || md.parameters.size != 1 || body == null || body.statements.isEmpty()) {
                 refusals += refusal(RULE_KEY_MAPPINGS, file, md, CAT_NON_LOSSLESS_FEATURE, "RegisterKeyMappingsEvent handler '${md.nameAsString}' is not a single-parameter @SubscribeEvent or addListener method")
@@ -573,6 +586,7 @@ internal object Forge1192ClientAndGameplayRewriters {
         removableImports: MutableSet<String>,
         changes: MutableList<Change>,
         refusals: MutableList<RuleRefusal>,
+        projectAddListeners: Set<Pair<String, String>>,
     ) {
         val hasTip = explicitImports["RegisterClientTooltipComponentFactoriesEvent"] == REGISTER_TOOLTIP_FACTORIES_FQN ||
             ("net.minecraftforge.client.event" in wildcardPackages &&
@@ -592,12 +606,15 @@ internal object Forge1192ClientAndGameplayRewriters {
         for (md in handlers) {
             val hasSub = md.annotations.any { it.nameAsString.substringAfterLast('.') == "SubscribeEvent" }
             val ownerName = md.findAncestor(ClassOrInterfaceDeclaration::class.java).map { it.nameAsString }.orElse(null)
-            val hasAddListener = !hasSub && cu.findAll(MethodCallExpr::class.java).any { call ->
-                call.nameAsString == "addListener" && call.arguments.any { arg ->
-                    arg is MethodReferenceExpr && arg.identifier == md.nameAsString &&
-                        (arg.scope.toString() == "this" || arg.scope.toString() == ownerName)
-                }
-            }
+            val hasAddListener = !hasSub && (
+                (ownerName != null && (ownerName to md.nameAsString) in projectAddListeners) ||
+                    cu.findAll(MethodCallExpr::class.java).any { call ->
+                        call.nameAsString == "addListener" && call.arguments.any { arg ->
+                            arg is MethodReferenceExpr && arg.identifier == md.nameAsString &&
+                                (arg.scope.toString() == "this" || arg.scope.toString() == ownerName)
+                        }
+                    }
+                )
             val body = md.body.orElse(null)
             if ((!hasSub && !hasAddListener) || md.parameters.size != 1 || body == null || body.statements.isEmpty()) {
                 refusals += refusal(RULE_TOOLTIP_FACTORIES, file, md, CAT_NON_LOSSLESS_FEATURE, "RegisterClientTooltipComponentFactoriesEvent handler '${md.nameAsString}' is not a single-parameter @SubscribeEvent or addListener method")
@@ -640,6 +657,132 @@ internal object Forge1192ClientAndGameplayRewriters {
         }
         if (allOk) {
             removableImports += REGISTER_TOOLTIP_FACTORIES_FQN
+        }
+    }
+
+    private fun rewriteGuiOverlays(
+        file: Path,
+        cu: CompilationUnit,
+        explicitImports: Map<String, String>,
+        wildcardPackages: Set<String>,
+        neededImports: MutableSet<String>,
+        removableImports: MutableSet<String>,
+        changes: MutableList<Change>,
+        refusals: MutableList<RuleRefusal>,
+        projectAddListeners: Set<Pair<String, String>>,
+    ) {
+        val hasOv = explicitImports["RegisterGuiOverlaysEvent"] == REGISTER_GUI_OVERLAYS_FQN ||
+            ("net.minecraftforge.client.event" in wildcardPackages &&
+                cu.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == "RegisterGuiOverlaysEvent" })
+        if (!hasOv) return
+
+        val handlers = cu.findAll(MethodDeclaration::class.java).filter { md ->
+            md.parameters.any { p -> matchesTypeRef(p.typeAsString, REGISTER_GUI_OVERLAYS_FQN, explicitImports, wildcardPackages) }
+        }
+        if (handlers.isEmpty()) {
+            val anchor = cu.imports.firstOrNull { it.nameAsString == REGISTER_GUI_OVERLAYS_FQN }
+            refusals += refusal(RULE_GUI_OVERLAYS, file, anchor, CAT_NON_LOSSLESS_FEATURE, "RegisterGuiOverlaysEvent usage outside a handler method cannot be lowered automatically")
+            return
+        }
+
+        fun lowerVanillaOverlayId(expr: Expression): String? {
+            val idCall = expr as? MethodCallExpr ?: return null
+            if (idCall.nameAsString != "id" || idCall.arguments.isNotEmpty()) return null
+            val fa = idCall.scope.orElse(null) as? FieldAccessExpr ?: return null
+            val outer = fa.scope.toString()
+            val isVgo = outer == VANILLA_GUI_OVERLAY_FQN ||
+                (outer == "VanillaGuiOverlay" &&
+                    (explicitImports["VanillaGuiOverlay"] == VANILLA_GUI_OVERLAY_FQN ||
+                        "net.minecraftforge.client.gui.overlay" in wildcardPackages))
+            if (!isVgo) return null
+            val elem = Forge1192RegistryAndEventRewriters.OVERLAY_TO_INGAME_ELEMENT[fa.nameAsString] ?: return null
+            val figRef = targetTypeRef(cu, FORGE_INGAME_GUI_FQN, neededImports)
+            return "$figRef.$elem"
+        }
+
+        var allOk = true
+        var rewroteVgo = false
+        for (md in handlers) {
+            val hasSub = md.annotations.any { it.nameAsString.substringAfterLast('.') == "SubscribeEvent" }
+            val ownerName = md.findAncestor(ClassOrInterfaceDeclaration::class.java).map { it.nameAsString }.orElse(null)
+            val hasAddListener = !hasSub && (
+                (ownerName != null && (ownerName to md.nameAsString) in projectAddListeners) ||
+                    cu.findAll(MethodCallExpr::class.java).any { call ->
+                        call.nameAsString == "addListener" && call.arguments.any { arg ->
+                            arg is MethodReferenceExpr && arg.identifier == md.nameAsString &&
+                                (arg.scope.toString() == "this" || arg.scope.toString() == ownerName)
+                        }
+                    }
+                )
+            val body = md.body.orElse(null)
+            if ((!hasSub && !hasAddListener) || md.parameters.size != 1 || body == null || body.statements.isEmpty()) {
+                refusals += refusal(RULE_GUI_OVERLAYS, file, md, CAT_NON_LOSSLESS_FEATURE, "RegisterGuiOverlaysEvent handler '${md.nameAsString}' is not a single-parameter @SubscribeEvent or addListener method")
+                allOk = false
+                continue
+            }
+            val evName = md.parameters[0].nameAsString
+            val ovRegRef = targetTypeRef(cu, OVERLAY_REGISTRY_FQN, neededImports)
+            val loweredStmts = mutableListOf<String>()
+            var ok = true
+            var sawRegister = false
+            for (stmt in body.statements) {
+                val call = (stmt as? ExpressionStmt)?.expression as? MethodCallExpr
+                val isEvCall = call != null && call.scope.map { it.toString() }.orElse("") == evName
+                if (isEvCall && call != null) {
+                    when (call.nameAsString) {
+                        "registerAboveAll" -> if (call.arguments.size == 2) {
+                            loweredStmts += "    $ovRegRef.registerOverlayTop(${call.arguments[0]}, ${call.arguments[1]});"
+                            sawRegister = true
+                            continue
+                        }
+                        "registerBelowAll" -> if (call.arguments.size == 2) {
+                            loweredStmts += "    $ovRegRef.registerOverlayBottom(${call.arguments[0]}, ${call.arguments[1]});"
+                            sawRegister = true
+                            continue
+                        }
+                        "registerAbove", "registerBelow" -> if (call.arguments.size == 3) {
+                            val anchorElem = lowerVanillaOverlayId(call.arguments[0])
+                            if (anchorElem != null) {
+                                val targetMethod = if (call.nameAsString == "registerAbove") "registerOverlayAbove" else "registerOverlayBelow"
+                                loweredStmts += "    $ovRegRef.$targetMethod($anchorElem, ${call.arguments[1]}, ${call.arguments[2]});"
+                                rewroteVgo = true
+                                sawRegister = true
+                                continue
+                            }
+                            refusals += refusal(RULE_GUI_OVERLAYS, file, call.arguments[0], CAT_NON_LOSSLESS_FEATURE, "RegisterGuiOverlaysEvent.${call.nameAsString} anchor '${call.arguments[0]}' is not a provable VanillaGuiOverlay.<X>.id()")
+                            ok = false
+                            break
+                        }
+                    }
+                    refusals += refusal(RULE_GUI_OVERLAYS, file, stmt, CAT_NON_LOSSLESS_FEATURE, "Unsupported RegisterGuiOverlaysEvent call '${stmt.toString().trim()}'")
+                    ok = false
+                    break
+                }
+                val refsEvent = stmt.findAll(NameExpr::class.java).any { it.nameAsString == evName }
+                if (!refsEvent) {
+                    loweredStmts += "    ${stmt.toString().trim()}"
+                    continue
+                }
+                refusals += refusal(RULE_GUI_OVERLAYS, file, stmt, CAT_NON_LOSSLESS_FEATURE, "Unsupported RegisterGuiOverlaysEvent statement '${stmt.toString().trim()}'")
+                ok = false
+                break
+            }
+            if (!ok || !sawRegister) {
+                allOk = false
+                continue
+            }
+            val setupRef = targetTypeRef(cu, FML_CLIENT_SETUP_FQN, neededImports)
+            val before = md.declarationAsString
+            md.parameters[0].setType(StaticJavaParser.parseType(setupRef))
+            val innerStmts = loweredStmts.joinToString("\n")
+            md.setBody(StaticJavaParser.parseBlock("{\n    $evName.enqueueWork(() -> {\n$innerStmts\n    });\n}"))
+            changes += Change(file, lineOf(md), "Lower RegisterGuiOverlaysEvent handler to $setupRef + $ovRegRef", before, md.declarationAsString, Confidence.HIGH, RULE_GUI_OVERLAYS)
+        }
+        if (allOk) {
+            removableImports += REGISTER_GUI_OVERLAYS_FQN
+            if (rewroteVgo && cu.findAll(NameExpr::class.java).none { it.nameAsString == "VanillaGuiOverlay" }) {
+                removableImports += VANILLA_GUI_OVERLAY_FQN
+            }
         }
     }
 
@@ -737,6 +880,57 @@ internal object Forge1192ClientAndGameplayRewriters {
                     val before = mc.toString()
                     mc.setName("consumer")
                     changes += Change(file, lineOf(mc), "Rewrite SimpleChannel.MessageBuilder#consumerNetworkThread to consumer", before, mc.toString(), Confidence.HIGH, RULE_GAMEPLAY_APIS)
+                    continue
+                }
+            }
+
+            // DataProvider.saveStable(cache, json, path) -> DataProvider.save(new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create(), cache, json, path)
+            if (mName == "saveStable" && mc.arguments.size == 3 && scope != null) {
+                val scStr = scope.toString()
+                val isDp = scStr == "net.minecraft.data.DataProvider" ||
+                    (scStr == "DataProvider" &&
+                        (explicitImports["DataProvider"] == "net.minecraft.data.DataProvider" ||
+                            "net.minecraft.data" in wildcardPackages) &&
+                        !isTypeShadowed(mc, "DataProvider"))
+                if (isDp) {
+                    val before = mc.toString()
+                    val gbRef = targetTypeRef(cu, "com.google.gson.GsonBuilder", neededImports)
+                    mc.setName("save")
+                    mc.arguments.add(0, StaticJavaParser.parseExpression("new $gbRef().setPrettyPrinting().disableHtmlEscaping().create()"))
+                    changes += Change(file, lineOf(mc), "Rewrite DataProvider.saveStable(...) to 1.18.2 DataProvider.save(Gson, ...)", before, mc.toString(), Confidence.HIGH, RULE_GAMEPLAY_APIS)
+                    continue
+                }
+            }
+
+            // BufferUploader.drawWithShader(buf.end()) / BufferUploader.draw(buf.end()) -> buf.end(); BufferUploader.end(buf);
+            if ((mName == "drawWithShader" || mName == "draw") && mc.arguments.size == 1 && scope != null) {
+                val scStr = scope.toString()
+                val isBu = scStr == "com.mojang.blaze3d.vertex.BufferUploader" ||
+                    (scStr == "BufferUploader" &&
+                        (explicitImports["BufferUploader"] == "com.mojang.blaze3d.vertex.BufferUploader" ||
+                            "com.mojang.blaze3d.vertex" in wildcardPackages) &&
+                        !isTypeShadowed(mc, "BufferUploader"))
+                if (isBu) {
+                    val argCall = mc.arguments[0] as? MethodCallExpr
+                    val parentStmt = mc.parentNode.orElse(null) as? ExpressionStmt
+                    val parentBlock = parentStmt?.parentNode?.orElse(null) as? com.github.javaparser.ast.stmt.BlockStmt
+                    if (argCall != null && argCall.nameAsString == "end" && argCall.arguments.isEmpty() && argCall.scope.isPresent && parentStmt != null && parentBlock != null) {
+                        val bufExpr = argCall.scope.get()
+                        if (bufExpr is NameExpr || bufExpr is FieldAccessExpr) {
+                            val before = parentStmt.toString().trim()
+                            val idx = parentBlock.statements.indexOf(parentStmt)
+                            if (idx >= 0) {
+                                parentBlock.statements.add(idx, StaticJavaParser.parseStatement("$bufExpr.end();"))
+                                mc.setName("end")
+                                mc.setArguments(NodeList(bufExpr.clone()))
+                                changes += Change(file, lineOf(mc), "Lower BufferUploader.$mName($bufExpr.end()) to $bufExpr.end(); BufferUploader.end($bufExpr);", before, "$bufExpr.end(); $mc;", Confidence.HIGH, RULE_GAMEPLAY_APIS)
+                            }
+                        } else {
+                            refusals += refusal(RULE_GAMEPLAY_APIS, file, mc, CAT_EVALUATION_ORDER_UNSAFE, "BufferUploader.$mName($bufExpr.end()) has a non-simple buffer receiver expression that cannot be evaluated twice safely")
+                        }
+                    } else {
+                        refusals += refusal(RULE_GAMEPLAY_APIS, file, mc, CAT_NON_LOSSLESS_FEATURE, "BufferUploader.$mName(...) without direct BufferBuilder#end() receiver cannot be lowered losslessly to 1.18.2 BufferUploader.end(BufferBuilder)")
+                    }
                     continue
                 }
             }
@@ -1042,6 +1236,10 @@ internal object Forge1192ClientAndGameplayRewriters {
                         ) {
                             mc.replace(MethodCallExpr(NameExpr(varName), "getItem"))
                         }
+                    } else if (mc.nameAsString == "item" && mc.arguments.isEmpty() &&
+                        mc.scope.map { it.toString() == varName }.orElse(false)
+                    ) {
+                        mc.setName("getItem")
                     } else if (mc.nameAsString == "nbt" && mc.arguments.isEmpty() &&
                         mc.scope.map { it.toString() == varName }.orElse(false)
                     ) {

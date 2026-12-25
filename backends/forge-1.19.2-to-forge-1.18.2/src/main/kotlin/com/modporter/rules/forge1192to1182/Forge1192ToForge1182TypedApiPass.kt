@@ -99,6 +99,10 @@ internal class Forge1192ToForge1182TypedApiPass(
             "net.minecraftforge.common.world.BiomeModifier" to (CAT_UNSUPPORTED_LOADER_API to "1.19 Forge BiomeModifier has no lossless 1.18.2 auto-lowering"),
             "net.minecraftforge.fluids.FluidType" to (CAT_NON_LOSSLESS_FEATURE to "1.19 Forge FluidType API has no lossless 1.18.2 FluidAttributes auto-lowering"),
             "net.minecraftforge.event.level.ChunkTicketLevelUpdatedEvent" to (CAT_MISSING_TARGET_SDK to "1.19 ChunkTicketLevelUpdatedEvent does not exist in Forge 1.18.2"),
+            "net.minecraft.commands.synchronization.ArgumentTypeInfo" to (CAT_MISSING_TARGET_SDK to "1.19 registry-backed ArgumentTypeInfo does not exist in Minecraft 1.18.2"),
+            "net.minecraft.commands.synchronization.ArgumentTypeInfos" to (CAT_MISSING_TARGET_SDK to "1.19 registry-backed ArgumentTypeInfos does not exist in Minecraft 1.18.2"),
+            "net.minecraft.commands.synchronization.SingletonArgumentInfo" to (CAT_MISSING_TARGET_SDK to "1.19 SingletonArgumentInfo does not exist in Minecraft 1.18.2"),
+            "net.minecraft.commands.CommandBuildContext" to (CAT_MISSING_TARGET_SDK to "1.19 CommandBuildContext does not exist in Minecraft 1.18.2"),
         )
 
         private val UNSUPPORTED_119_PREFIXES = listOf(
@@ -118,6 +122,7 @@ internal class Forge1192ToForge1182TypedApiPass(
             file: Path,
             cu: CompilationUnit,
             sdkContext: Forge1192BackportSdkContext,
+            projectAddListeners: Set<Pair<String, String>> = emptySet(),
         ): FileOutcome {
             val changes = mutableListOf<Change>()
             val refusals = mutableListOf<RuleRefusal>()
@@ -197,7 +202,7 @@ internal class Forge1192ToForge1182TypedApiPass(
             // 4. Client rendering (ModelData, QuadTransformers, BakedModel, ModelEvent, ItemExtensions, KeyMappings) & gameplay APIs
             Forge1192ClientAndGameplayRewriters.rewrite(
                 file, cu, sdkContext, explicitImports, wildcardPackages,
-                neededImports, removableImports, changes, refusals,
+                neededImports, removableImports, changes, refusals, projectAddListeners,
             )
 
             // 5. Component.* static factory rewrites -> 1.18.2 *Component classes
@@ -508,14 +513,23 @@ internal class Forge1192ToForge1182TypedApiPass(
             val allErrors = mutableListOf<String>()
             val allRefusals = mutableListOf<RuleRefusal>()
             val accepted = mutableListOf<String>()
+            val parsedUnits = mutableListOf<Pair<Path, CompilationUnit>>()
+            val projectAddListeners = linkedSetOf<Pair<String, String>>()
+            val addListenerRegex = Regex("""\.addListener\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)::([A-Za-z_][A-Za-z0-9_]*)\s*\)""")
             for (file in javaFiles) {
                 val raw = Forge1192BackportJavaLayout.readUtf8(file)
+                for (m in addListenerRegex.findAll(raw)) {
+                    projectAddListeners += (m.groupValues[1] to m.groupValues[2])
+                }
                 val cu = runCatching { parser.parse(raw).result.orElse(null) }.getOrNull()
                 if (cu == null) {
                     allErrors += "Failed to parse Java file: ${project.relativize(file)}"
                     continue
                 }
-                val outcome = rewriteUnit(file, cu, sdkContext)
+                parsedUnits += (file to cu)
+            }
+            for ((file, cu) in parsedUnits) {
+                val outcome = rewriteUnit(file, cu, sdkContext, projectAddListeners)
                 allChanges += outcome.changes
                 allRefusals += outcome.refusals
                 if (apply && outcome.refusals.isEmpty() && outcome.updatedSource != null) {
