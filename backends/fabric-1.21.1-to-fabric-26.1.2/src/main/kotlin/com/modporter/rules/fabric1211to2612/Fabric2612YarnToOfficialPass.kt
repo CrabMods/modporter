@@ -209,6 +209,7 @@ internal class Fabric2612YarnToOfficialPass(
         FieldRenameRule("client", "minecraft", setOf("net.minecraft.client.gui.screen.Screen")),
         FieldRenameRule("textRenderer", "font", setOf("net.minecraft.client.gui.screen.Screen")),
         FieldRenameRule("itemAge", "age", setOf("net.minecraft.entity.ItemEntity")),
+        FieldRenameRule("matrices", "pose", setOf("net.minecraft.client.gui.DrawContext")),
     )
 
     private val overrideRenameRules = listOf(
@@ -634,48 +635,67 @@ internal class Fabric2612YarnToOfficialPass(
             for (td in cu.findAll(TypeDeclaration::class.java)) {
                 val mixinTargets = resolver.resolveMixinTargets(td)
                 if (mixinTargets.isEmpty()) continue
-                if ("net.minecraft.util.Util" in mixinTargets) {
-                    val hasShadowedFields = mutableSetOf<String>()
-                    val hasShadowedMethods = mutableSetOf<String>()
-                    for (fd in td.members.filterIsInstance<com.github.javaparser.ast.body.FieldDeclaration>()) {
-                        if (fd.annotations.none { it.nameAsString.substringAfterLast('.') == "Shadow" }) continue
-                        for (v in fd.variables) {
-                            val newName = utilShadowFields[v.nameAsString] ?: continue
-                            hasShadowedFields.add(v.nameAsString)
-                            v.setName(newName)
-                            fileChanged = true
-                            accepted.add("fabric.h2.yarn-to-official-member")
-                        }
-                    }
-                    for (md in td.members.filterIsInstance<MethodDeclaration>()) {
-                        if (md.annotations.none { it.nameAsString.substringAfterLast('.') == "Shadow" }) continue
-                        val newName = utilShadowMethods[md.nameAsString] ?: continue
-                        hasShadowedMethods.add(md.nameAsString)
-                        md.setName(newName)
+                val renamedShadowFields = linkedMapOf<String, String>()
+                val renamedShadowMethods = linkedMapOf<String, String>()
+                for (fd in td.members.filterIsInstance<com.github.javaparser.ast.body.FieldDeclaration>()) {
+                    if (fd.annotations.none { it.nameAsString.substringAfterLast('.') == "Shadow" }) continue
+                    for (v in fd.variables) {
+                        val oldName = v.nameAsString
+                        val mappedNames = mixinTargets.mapNotNull { tgt ->
+                            (if (tgt == "net.minecraft.util.Util") utilShadowFields[oldName] else null)
+                                ?: fieldRenameRules.firstOrNull { it.yarnName == oldName && resolver.isSubtypeOrEqual(tgt, it.owners) }?.officialName
+                                ?: if (mappings.isLoaded) mappings.lookupField(tgt, oldName) { resolver.superTypesOf(it) } else null
+                        }.distinct()
+                        val newName = mappedNames.singleOrNull()?.takeIf { it != oldName } ?: continue
+                        renamedShadowFields[oldName] = newName
+                        v.setName(newName)
                         fileChanged = true
                         accepted.add("fabric.h2.yarn-to-official-member")
                     }
-                    if (hasShadowedFields.isNotEmpty()) {
-                        for (ne in td.findAll(NameExpr::class.java)) {
-                            if (ne.nameAsString in hasShadowedFields) {
-                                ne.setName(utilShadowFields.getValue(ne.nameAsString))
-                                fileChanged = true
-                            }
+                }
+                for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                    if (md.annotations.none { it.nameAsString.substringAfterLast('.') == "Shadow" }) continue
+                    val oldName = md.nameAsString
+                    val mappedNames = mixinTargets.mapNotNull { tgt ->
+                        (if (tgt == "net.minecraft.util.Util") utilShadowMethods[oldName] else null)
+                            ?: methodRenameRules.firstOrNull { it.yarnName == oldName && (it.arities.isEmpty() || md.parameters.size in it.arities) && resolver.isSubtypeOrEqual(tgt, it.owners) }?.officialName
+                            ?: if (mappings.isLoaded) mappings.lookupMethod(tgt, oldName, md.parameters.size) { resolver.superTypesOf(it) } else null
+                    }.distinct()
+                    val newName = mappedNames.singleOrNull()?.takeIf { it != oldName } ?: continue
+                    renamedShadowMethods[oldName] = newName
+                    md.setName(newName)
+                    fileChanged = true
+                    accepted.add("fabric.h2.yarn-to-official-member")
+                }
+                if (renamedShadowFields.isNotEmpty()) {
+                    for (ne in td.findAll(NameExpr::class.java)) {
+                        val repl = renamedShadowFields[ne.nameAsString] ?: continue
+                        // Skip local variables / parameters with the same name
+                        val enclCallable = ne.findAncestor(com.github.javaparser.ast.body.CallableDeclaration::class.java).orElse(null)
+                        if (enclCallable != null && enclCallable.parameters.any { it.nameAsString == ne.nameAsString }) continue
+                        ne.setName(repl)
+                        fileChanged = true
+                    }
+                    for (fa in td.findAll(FieldAccessExpr::class.java)) {
+                        if (fa.scope is com.github.javaparser.ast.expr.ThisExpr) {
+                            val repl = renamedShadowFields[fa.nameAsString] ?: continue
+                            fa.setName(repl)
+                            fileChanged = true
                         }
                     }
-                    if (hasShadowedMethods.isNotEmpty()) {
-                        for (mc in td.findAll(MethodCallExpr::class.java)) {
-                            if (mc.scope.isEmpty && mc.nameAsString in hasShadowedMethods) {
-                                mc.setName(utilShadowMethods.getValue(mc.nameAsString))
-                                fileChanged = true
-                            }
+                }
+                if (renamedShadowMethods.isNotEmpty()) {
+                    for (mc in td.findAll(MethodCallExpr::class.java)) {
+                        if (mc.scope.isEmpty || mc.scope.orElse(null) is com.github.javaparser.ast.expr.ThisExpr) {
+                            val repl = renamedShadowMethods[mc.nameAsString] ?: continue
+                            mc.setName(repl)
+                            fileChanged = true
                         }
-                        for (mr in td.findAll(MethodReferenceExpr::class.java)) {
-                            if (mr.identifier in hasShadowedMethods) {
-                                mr.setIdentifier(utilShadowMethods.getValue(mr.identifier))
-                                fileChanged = true
-                            }
-                        }
+                    }
+                    for (mr in td.findAll(MethodReferenceExpr::class.java)) {
+                        val repl = renamedShadowMethods[mr.identifier] ?: continue
+                        mr.setIdentifier(repl)
+                        fileChanged = true
                     }
                 }
                 val alreadyRemappedAnns = mutableSetOf<AnnotationExpr>()

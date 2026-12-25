@@ -49,6 +49,7 @@ internal class Fabric2612GradleAndResourcePass(
         "fabric.h2.pack-mcmeta",
         "fabric.h2.client-item-models",
         "fabric.h2.recipe-json",
+        "fabric.h2.tag-json",
         "fabric.h2.emit-generated-java",
     )
 
@@ -254,6 +255,18 @@ internal class Fabric2612GradleAndResourcePass(
                 changes.add(Change(settingsFile, 1, "Switch settings pluginManagement Loom plugin ID to $TARGET_LOOM_PLUGIN", before, TARGET_LOOM_PLUGIN, Confidence.HIGH, "fabric.h2.loom-plugin"))
                 accepted.add("fabric.h2.loom-plugin")
             }
+            val jcenterLineRx = Regex("""(?m)^([ \t]*)jcenter\s*\(\s*\)\s*\r?\n?""")
+            val jcenterInlineRx = Regex("""\bjcenter\s*\(\s*\)""")
+            if (jcenterInlineRx.containsMatchIn(updatedSettings)) {
+                val hasMc = updatedSettings.contains("mavenCentral()")
+                updatedSettings = if (jcenterLineRx.containsMatchIn(updatedSettings)) {
+                    jcenterLineRx.replace(updatedSettings) { m -> if (hasMc) "" else "${m.groupValues[1]}mavenCentral()\n" }
+                } else {
+                    jcenterInlineRx.replace(updatedSettings) { if (hasMc) "" else "mavenCentral()" }
+                }
+                changes.add(Change(settingsFile, 1, "Remove Gradle 9 removed jcenter() repository in ${settingsFile.fileName}", "jcenter()", if (hasMc) "(removed)" else "mavenCentral()", Confidence.HIGH, "fabric.h2.unobf-configs"))
+                accepted.add("fabric.h2.unobf-configs")
+            }
             if (updatedSettings != origSettings && write) settingsFile.writeText(updatedSettings)
         }
 
@@ -349,6 +362,19 @@ internal class Fabric2612GradleAndResourcePass(
                 updated = updated.replace(Regex("""\bartifactId\s*=\s*archivesBaseName\b"""), "artifactId = base.archivesName.get()")
                 changes.add(Change(buildFile, 1, "Replace artifactId = archivesBaseName with base.archivesName.get() (Gradle 9)", "artifactId = archivesBaseName", "artifactId = base.archivesName.get()", Confidence.HIGH, "fabric.h2.archives-base-name"))
                 accepted.add("fabric.h2.archives-base-name")
+            }
+            // Gradle 9 removed jcenter() repository handler
+            val buildJcenterLineRx = Regex("""(?m)^([ \t]*)jcenter\s*\(\s*\)\s*\r?\n?""")
+            val buildJcenterInlineRx = Regex("""\bjcenter\s*\(\s*\)""")
+            if (buildJcenterInlineRx.containsMatchIn(updated)) {
+                val hasMc = updated.contains("mavenCentral()")
+                updated = if (buildJcenterLineRx.containsMatchIn(updated)) {
+                    buildJcenterLineRx.replace(updated) { m -> if (hasMc) "" else "${m.groupValues[1]}mavenCentral()\n" }
+                } else {
+                    buildJcenterInlineRx.replace(updated) { if (hasMc) "" else "mavenCentral()" }
+                }
+                changes.add(Change(buildFile, 1, "Remove Gradle 9 removed jcenter() repository in ${buildFile.fileName}", "jcenter()", if (hasMc) "(removed)" else "mavenCentral()", Confidence.HIGH, "fabric.h2.unobf-configs"))
+                accepted.add("fabric.h2.unobf-configs")
             }
             // Gradle 9 removed Project.exec { ... } -> project.services.get(org.gradle.process.ExecOperations).exec { ... }
             val legacyExecRx = Regex("""(?m)^([ \t]*)(?:project\.)?exec\s*\{""")
@@ -1108,6 +1134,54 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
                         changes.add(Change(rf, 1, "Migrate 1.21.1 recipe JSON ingredients to 26.1.2 HolderSet format", rf.fileName.toString(), "26.1.2 recipe JSON", Confidence.HIGH, "fabric.h2.recipe-json"))
                         accepted.add("fabric.h2.recipe-json")
                         if (write) rf.writeText(prettyJson.encodeToString(JsonObject.serializer(), migrated) + "\n")
+                    }
+                }
+            }
+        }
+
+        // 10b. MC 1.21.1 -> 26.1.2 Vanilla item/block tag JSON renamed IDs (DataFixers v4541: minecraft:chain -> minecraft:iron_chain)
+        for (resRoot in info.resourceRoots) {
+            val dataDir = resRoot.resolve("data")
+            if (!Files.isDirectory(dataDir)) continue
+            val nsDirs = Files.list(dataDir).use { s -> s.filter { Files.isDirectory(it) }.toList() }
+            for (nsDir in nsDirs) {
+                for (sub in listOf("tags/item", "tags/block")) {
+                    val tagDir = nsDir.resolve(sub)
+                    if (!Files.isDirectory(tagDir)) continue
+                    val tagFiles = Files.walk(tagDir).use { s ->
+                        s.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".json") }.toList()
+                    }
+                    for (tf in tagFiles) {
+                        val orig = runCatching { tf.readText() }.getOrNull() ?: continue
+                        val parsedEl = runCatching { Json.parseToJsonElement(orig) }.getOrNull() as? JsonObject ?: continue
+                        val values = parsedEl["values"] as? JsonArray ?: continue
+                        var tagChanged = false
+                        val newValues = buildJsonArray {
+                            for (el in values) {
+                                when {
+                                    el is JsonPrimitive && el.isString && (el.content == "minecraft:chain" || el.content == "chain") -> {
+                                        add(JsonPrimitive("minecraft:iron_chain"))
+                                        tagChanged = true
+                                    }
+                                    el is JsonObject -> {
+                                        val idEl = el["id"] as? JsonPrimitive
+                                        if (idEl != null && idEl.isString && (idEl.content == "minecraft:chain" || idEl.content == "chain")) {
+                                            add(JsonObject(el + ("id" to JsonPrimitive("minecraft:iron_chain"))))
+                                            tagChanged = true
+                                        } else {
+                                            add(el)
+                                        }
+                                    }
+                                    else -> add(el)
+                                }
+                            }
+                        }
+                        if (tagChanged) {
+                            val migrated = JsonObject(parsedEl + ("values" to newValues))
+                            changes.add(Change(tf, 1, "Update renamed 26.1.2 tag entry minecraft:chain -> minecraft:iron_chain", "minecraft:chain", "minecraft:iron_chain", Confidence.HIGH, "fabric.h2.tag-json"))
+                            accepted.add("fabric.h2.tag-json")
+                            if (write) tf.writeText(prettyJson.encodeToString(JsonObject.serializer(), migrated) + "\n")
+                        }
                     }
                 }
             }

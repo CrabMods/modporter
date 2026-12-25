@@ -2651,4 +2651,66 @@ class Fabric2612MigrationTest {
         val badRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(badKeys)
         assertTrue(badRes.refusals.any { it.ruleId == "fabric.h2.key-mapping-api" && it.reason.contains("NON_LOSSLESS_FEATURE") }, badRes.refusals.toString())
     }
+
+    @Test
+    fun `migrates general Mixin Shadow fields tag JSON chain rename and Gradle 9 jcenter removal`() {
+        val proj = tempDir.resolve("m5-shadow-tags-jcenter")
+        writeProject(
+            proj,
+            """mappings "net.fabricmc:yarn:1.21.1+build.3:v2"""",
+            mapOf(
+                "com/synth/demo/DrawShadowMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.gui.DrawContext;
+                    import net.minecraft.client.util.math.MatrixStack;
+                    import org.spongepowered.asm.mixin.Final;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.Shadow;
+                    @Mixin(DrawContext.class)
+                    public class DrawShadowMixin {
+                        @Shadow @Final private MatrixStack matrices;
+                        private void shift(int dx, int dy) {
+                            this.matrices.push();
+                            this.matrices.translate(dx, dy, 0);
+                            this.matrices.pop();
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        proj.resolve("settings.gradle").writeText(
+            "pluginManagement {\n    repositories {\n        jcenter()\n        mavenCentral()\n    }\n}\n"
+        )
+        proj.resolve("build.gradle").writeText(
+            "plugins { id 'fabric-loom' version '1.7-SNAPSHOT' }\nrepositories { jcenter() }\ndependencies { minecraft \"com.mojang:minecraft:1.21.1\" }\n"
+        )
+        val tagFile = proj.resolve("src/main/resources/data/demo/tags/item/uncommon.json")
+        Files.createDirectories(tagFile.parent)
+        tagFile.writeText("""{"replace":false,"values":["minecraft:chain",{"id":"minecraft:chain","required":false},"minecraft:diamond"]}""")
+
+        val sdkCtx = Fabric2612SdkContext(null)
+        val yRes = Fabric2612YarnToOfficialPass(sdkCtx).apply(proj)
+        assertTrue(yRes.refusals.isEmpty(), yRes.refusals.toString())
+        val aRes = Fabric2612VanillaAndFabricApiPass(sdkCtx).apply(proj)
+        assertTrue(aRes.refusals.isEmpty(), aRes.refusals.toString())
+        val gRes = Fabric2612GradleAndResourcePass(sdkCtx).apply(proj)
+        assertTrue(gRes.refusals.isEmpty(), gRes.refusals.toString())
+
+        val mixinSrc = proj.resolve("src/main/java/com/synth/demo/DrawShadowMixin.java").readText()
+        assertTrue(mixinSrc.contains("Matrix3x2fStack pose;"), mixinSrc)
+        assertTrue(mixinSrc.contains("this.pose.pushMatrix()"), mixinSrc)
+        assertTrue(mixinSrc.contains("this.pose.translate(dx, dy)"), mixinSrc)
+        assertTrue(mixinSrc.contains("this.pose.popMatrix()"), mixinSrc)
+
+        val tagText = tagFile.readText()
+        assertFalse(tagText.contains("\"minecraft:chain\""), tagText)
+        assertTrue(tagText.contains("\"minecraft:iron_chain\""), tagText)
+        assertTrue(tagText.contains("\"minecraft:diamond\""), tagText)
+
+        val sg = proj.resolve("settings.gradle").readText()
+        assertFalse(sg.contains("jcenter()"), sg)
+        val bg = proj.resolve("build.gradle").readText()
+        assertFalse(bg.contains("jcenter()"), bg)
+        assertTrue(bg.contains("mavenCentral()"), bg)
+    }
 }

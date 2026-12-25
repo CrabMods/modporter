@@ -637,6 +637,15 @@ internal class Fabric2612AstResolver(
             }
             is FieldAccessExpr -> {
                 resolveStaticTypeExpr(expr)?.let { return it }
+                if (expr.scope is ThisExpr) {
+                    val td = findEnclosingType(expr)
+                    if (td != null) {
+                        for (fd in td.members.filterIsInstance<FieldDeclaration>()) {
+                            val v = fd.variables.firstOrNull { it.nameAsString == expr.nameAsString }
+                            if (v != null) return resolveVarDeclType(v)
+                        }
+                    }
+                }
                 val scopeFqn = resolveExprType(expr.scope) ?: return null
                 lookupFieldType(scopeFqn, expr.nameAsString)?.let { return it }
             }
@@ -1281,6 +1290,8 @@ internal class Fabric2612AstResolver(
             ("net.minecraft.client.Minecraft" to "font") to "net.minecraft.client.gui.Font",
             ("net.minecraft.client.Minecraft" to "ON_OSX") to "boolean",
             ("net.minecraft.client.gui.screens.Screen" to "minecraft") to "net.minecraft.client.Minecraft",
+            ("net.minecraft.client.gui.GuiGraphics" to "pose") to "com.mojang.blaze3d.vertex.PoseStack",
+            ("net.minecraft.client.gui.GuiGraphicsExtractor" to "pose") to "org.joml.Matrix3x2fStack",
             ("net.minecraft.server.level.ServerPlayer" to "connection") to "net.minecraft.server.network.ServerGamePacketListenerImpl",
             ("net.minecraft.core.registries.BuiltInRegistries" to "ITEM") to "net.minecraft.core.DefaultedRegistry",
             ("net.minecraft.core.registries.BuiltInRegistries" to "BLOCK") to "net.minecraft.core.DefaultedRegistry",
