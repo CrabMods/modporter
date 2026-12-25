@@ -8,15 +8,23 @@ import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
+import com.github.javaparser.ast.body.RecordDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.expr.AnnotationExpr
+import com.github.javaparser.ast.expr.ArrayInitializerExpr
 import com.github.javaparser.ast.expr.AssignExpr
+import com.github.javaparser.ast.expr.ClassExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.LiteralExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.NormalAnnotationExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr
+import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.type.ClassOrInterfaceType
@@ -26,7 +34,25 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.zip.GZIPInputStream
 import kotlin.io.path.*
+
+@Serializable
+internal data class Neo262MixinTargetEntry(
+    val sourceClass: String = "",
+    val removedMethods: Map<String, String> = emptyMap(),
+    val removedFields: Map<String, String> = emptyMap(),
+    val removedMethodDescs: List<String> = emptyList(),
+)
+
+@Serializable
+internal data class Neo262MixinTargetIndex(
+    val schema: String,
+    val sourceSha256: String,
+    val targetSha256: String,
+    val targetClassCount: Int = 0,
+    val targets: Map<String, Neo262MixinTargetEntry> = emptyMap(),
+)
 
 @Serializable
 internal data class Neo262TypeDelta(
@@ -165,6 +191,8 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         add(RULE_MODEL_RENDER_TO_BUFFER_COLOR)
         add(RULE_I18N_EXISTS)
         add(RULE_REMOVED_WILDCARD_IMPORT)
+        add(RULE_GEODE_BLOCK_SETTINGS_HOLDER_SET)
+        add(RULE_ENTITY_SUB_PREDICATE_CODEC)
         add(RULE_MOB_EFFECT_INSTANTANEOUS)
         add(RULE_POST_SPAWN_PROCESSOR_APPLY)
         add(RULE_RUINED_PORTAL_PROPERTIES_RECORD)
@@ -175,6 +203,8 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         add(RULE_REFUSE_NEOFORGE_NAMETAG_DISTANCE)
         add(RULE_REFUSE_EDITBOX_SET_FILTER)
         add(RULE_REFUSE_TREE_CONFIG_BUILDER_5ARG)
+        add(RULE_REFUSE_GEODE_BLOCK_SETTINGS_TAG)
+        add(RULE_REFUSE_MIXIN_MISSING_TARGET)
         add(RULE_PARSE_ERROR)
         catalog.refusedTypes.forEach { add(it.ruleId) }
     }
@@ -293,6 +323,17 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
             packageName == "net.minecraft.world.level.levelgen.feature.configurations"
         val hasTreeConfigBuilderImport = imports["TreeConfigurationBuilder"]?.nameAsString == "$TREE_CONFIG_FQN.TreeConfigurationBuilder" ||
             packageName == "net.minecraft.world.level.levelgen.feature.configurations"
+        val hasGeodeBlockSettingsImport = imports["GeodeBlockSettings"]?.nameAsString == GEODE_BLOCK_SETTINGS_FQN ||
+            packageName == "net.minecraft.world.level.levelgen"
+        val hasBootstrapContextImport = imports["BootstrapContext"]?.nameAsString == BOOTSTRAP_CONTEXT_FQN ||
+            packageName == "net.minecraft.data.worldgen"
+        val hasHolderGetterImport = imports["HolderGetter"]?.nameAsString == HOLDER_GETTER_FQN ||
+            packageName == "net.minecraft.core"
+        val hasEntitySubPredicateImport = imports["EntitySubPredicate"]?.nameAsString in ENTITY_SUB_PREDICATE_FQNS ||
+            packageName == "net.minecraft.advancements.predicates.entity" ||
+            packageName == "net.minecraft.advancements.criterion"
+        val hasMixinImport = imports["Mixin"]?.nameAsString == MIXIN_FQN ||
+            cu.imports.any { it.isAsterisk && !it.isStatic && it.nameAsString == "org.spongepowered.asm.mixin" }
 
         val importsToAdd = linkedSetOf<String>()
         var changed = false
@@ -392,6 +433,9 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
                 )
             }
         }
+
+        // 2d. Paired-SDK bytecode Mixin target verifier (@Mixin / @Shadow / injector targets)
+        verifyMixins(file, cu, imports, packageName, hasMixinImport, locallyDeclared, refusals)
 
         // Handle static imports of moved EntityType/BlockEntityType fields.
         for (imp in cu.findAll(ImportDeclaration::class.java)) {
@@ -1109,6 +1153,48 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
             }
         }
 
+        // 4c. GeodeBlockSettings (26.2 takes HolderSet<Block> for args 6 and 7 instead of TagKey<Block>)
+        for (ctor in cu.findAll(ObjectCreationExpr::class.java).toList()) {
+            if (ctor.arguments.size != 8) continue
+            val tName = ctor.type.nameWithScope
+            val isGeode = tName == GEODE_BLOCK_SETTINGS_FQN ||
+                (tName == "GeodeBlockSettings" && hasGeodeBlockSettingsImport && "GeodeBlockSettings" !in locallyDeclared)
+            if (!isGeode) continue
+            val tagIndices = listOf(6, 7).filter { idx ->
+                isBlockTagKeyExpr(ctor.getArgument(idx), ctor, fieldTypes, hasBlockTagsImport, imports, locallyDeclared)
+            }
+            if (tagIndices.isEmpty()) continue
+            val lookupExpr = findBlockHolderGetterExpr(ctor, hasBootstrapContextImport, hasHolderGetterImport, locallyDeclared)
+            if (lookupExpr == null) {
+                refusals += RuleRefusal(
+                    RULE_REFUSE_GEODE_BLOCK_SETTINGS_TAG,
+                    file,
+                    ctor.begin.map { it.line }.orElse(1),
+                    "[NON_LOSSLESS_FEATURE] GeodeBlockSettings now requires HolderSet<Block> instead of TagKey<Block>, and no BootstrapContext or HolderGetter<Block> is in scope.",
+                )
+                continue
+            }
+            val (getterPrefix, needsRegistriesImport) = lookupExpr
+            for (idx in tagIndices) {
+                val arg = ctor.getArgument(idx)
+                val replacement = "$getterPrefix.getOrThrow($arg)"
+                ctor.setArgument(idx, parser.parseExpression<Expression>(replacement).result.get())
+            }
+            if (needsRegistriesImport) importsToAdd += REGISTRIES_FQN
+            changed = true
+            changes += Change(
+                file, ctor.begin.map { it.line }.orElse(1),
+                "Convert GeodeBlockSettings TagKey<Block> arguments to HolderSet<Block> via $getterPrefix.getOrThrow(...)",
+                "GeodeBlockSettings(..., TagKey, TagKey)", "GeodeBlockSettings(..., $getterPrefix.getOrThrow(...))",
+                Confidence.HIGH, RULE_GEODE_BLOCK_SETTINGS_HOLDER_SET,
+            )
+        }
+
+        // 4d. EntitySubPredicate 26.2 migration (removed codec() interface method; Registries.ENTITY_SUB_PREDICATE_TYPE uses Codec instead of MapCodec)
+        if (migrateEntitySubPredicates(file, cu, parser, hasEntitySubPredicateImport, locallyDeclared, importsToAdd, changes)) {
+            changed = true
+        }
+
         // 5. Add any required target imports if not already present (and not in same package).
         val existingImports = cu.imports.filter { !it.isStatic && !it.isAsterisk }.map { it.nameAsString }.toSet()
         for (impFqn in importsToAdd) {
@@ -1483,6 +1569,365 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         return false
     }
 
+    private fun verifyMixins(
+        file: Path,
+        cu: CompilationUnit,
+        imports: Map<String, ImportDeclaration>,
+        packageName: String,
+        hasMixinImport: Boolean,
+        locallyDeclared: Set<String>,
+        refusals: MutableList<RuleRefusal>,
+    ) {
+        val mixinIndex = cachedMixinIndex ?: return
+        for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+            val mixinAnn = cls.annotations.firstOrNull { ann ->
+                val n = ann.nameAsString
+                n == MIXIN_FQN || (n == "Mixin" && hasMixinImport)
+            } ?: continue
+            val targetFqns = extractMixinTargets(mixinAnn, imports, packageName, locallyDeclared)
+                .map { fqn -> typeRenamesByFqn[fqn]?.to?.replace('$', '.') ?: fqn }
+                .distinct()
+            val targetEntries = targetFqns.mapNotNull { t -> mixinIndex.targets[t]?.let { t to it } }
+            if (targetEntries.isEmpty()) continue
+
+            for (method in cls.methods) {
+                val hasShadow = method.annotations.any { it.nameAsString == "Shadow" || it.nameAsString == SHADOW_FQN }
+                if (hasShadow) {
+                    val mName = method.nameAsString
+                    for ((targetFqn, entry) in targetEntries) {
+                        val movedTo = entry.removedMethods[mName] ?: continue
+                        val detail = if (movedTo.isNotEmpty()) {
+                            "moved to superclass $movedTo (Mixin @Shadow only binds direct target members)"
+                        } else {
+                            "was removed or renamed in 26.2"
+                        }
+                        refusals += RuleRefusal(
+                            RULE_REFUSE_MIXIN_MISSING_TARGET,
+                            file,
+                            method.begin.map { it.line }.orElse(1),
+                            "[MISSING_TARGET_SDK] @Mixin($targetFqn) @Shadow method '$mName' is not declared directly on $targetFqn in 26.2 ($detail).",
+                        )
+                    }
+                }
+                for (ann in method.annotations) {
+                    val annSimple = ann.nameAsString.substringAfterLast('.')
+                    if (annSimple !in MIXIN_METHOD_INJECTORS) continue
+                    val targetedSpecs = extractMixinMethodSpecs(ann)
+                    for ((rawName, fullDesc) in targetedSpecs) {
+                        for ((targetFqn, entry) in targetEntries) {
+                            val movedTo = entry.removedMethods[rawName]
+                            if (movedTo != null) {
+                                val detail = if (movedTo.isNotEmpty()) {
+                                    "moved to superclass $movedTo"
+                                } else {
+                                    "was removed or renamed in 26.2"
+                                }
+                                refusals += RuleRefusal(
+                                    RULE_REFUSE_MIXIN_MISSING_TARGET,
+                                    file,
+                                    ann.begin.map { it.line }.orElse(1),
+                                    "[MISSING_TARGET_SDK] @Mixin($targetFqn) @$annSimple target method '$rawName' is not declared directly on $targetFqn in 26.2 ($detail).",
+                                )
+                            } else if (fullDesc != null && fullDesc in entry.removedMethodDescs) {
+                                refusals += RuleRefusal(
+                                    RULE_REFUSE_MIXIN_MISSING_TARGET,
+                                    file,
+                                    ann.begin.map { it.line }.orElse(1),
+                                    "[MISSING_TARGET_SDK] @Mixin($targetFqn) @$annSimple target descriptor '$fullDesc' changed signature or was removed on $targetFqn in 26.2.",
+                                )
+                            }
+                        }
+                    }
+                    // Verify nested @At(target = "Lowner;member(desc)ret" / "Lowner;field:desc") references against paired-SDK bytecode index
+                    for (atAnn in ann.findAll(NormalAnnotationExpr::class.java)) {
+                        if (atAnn.nameAsString.substringAfterLast('.') != "At") continue
+                        for (pair in atAnn.pairs) {
+                            if (pair.nameAsString != "target") continue
+                            val targetSpec = (pair.value as? StringLiteralExpr)?.asString()?.trim() ?: continue
+                            val m = MIXIN_AT_TARGET.matchEntire(targetSpec) ?: continue
+                            val ownerRaw = m.groupValues[1].replace('/', '.').replace('$', '.')
+                            val owner262 = typeRenamesByFqn[ownerRaw]?.to?.replace('$', '.') ?: ownerRaw
+                            val entry = mixinIndex.targets[owner262] ?: continue
+                            val memberName = m.groupValues[2]
+                            val desc = m.groupValues[3]
+                            if (desc.startsWith("(")) {
+                                val fullSig = "$memberName$desc"
+                                val movedTo = entry.removedMethods[memberName]
+                                if (movedTo != null || fullSig in entry.removedMethodDescs) {
+                                    val detail = when {
+                                        movedTo != null && movedTo.isNotEmpty() -> "moved to superclass $movedTo"
+                                        movedTo != null -> "was removed or renamed in 26.2"
+                                        else -> "signature '$fullSig' no longer exists in 26.2"
+                                    }
+                                    refusals += RuleRefusal(
+                                        RULE_REFUSE_MIXIN_MISSING_TARGET,
+                                        file,
+                                        atAnn.begin.map { it.line }.orElse(1),
+                                        "[MISSING_TARGET_SDK] @At(target = \"$targetSpec\") references missing 26.2 target on $owner262 ($detail).",
+                                    )
+                                }
+                            } else if (desc.startsWith(":") && memberName in entry.removedFields) {
+                                val movedTo = entry.removedFields[memberName].orEmpty()
+                                val detail = if (movedTo.isNotEmpty()) "moved to superclass $movedTo" else "was removed in 26.2"
+                                refusals += RuleRefusal(
+                                    RULE_REFUSE_MIXIN_MISSING_TARGET,
+                                    file,
+                                    atAnn.begin.map { it.line }.orElse(1),
+                                    "[MISSING_TARGET_SDK] @At(target = \"$targetSpec\") references missing 26.2 field '$memberName' on $owner262 ($detail).",
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            for (field in cls.fields) {
+                val hasShadow = field.annotations.any { it.nameAsString == "Shadow" || it.nameAsString == SHADOW_FQN }
+                if (!hasShadow) continue
+                for (v in field.variables) {
+                    val fName = v.nameAsString
+                    for ((targetFqn, entry) in targetEntries) {
+                        val movedTo = entry.removedFields[fName] ?: continue
+                        val detail = if (movedTo.isNotEmpty()) {
+                            "moved to superclass $movedTo"
+                        } else {
+                            "was removed or renamed in 26.2"
+                        }
+                        refusals += RuleRefusal(
+                            RULE_REFUSE_MIXIN_MISSING_TARGET,
+                            file,
+                            field.begin.map { it.line }.orElse(1),
+                            "[MISSING_TARGET_SDK] @Mixin($targetFqn) @Shadow field '$fName' is not declared directly on $targetFqn in 26.2 ($detail).",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun extractMixinTargets(
+        ann: AnnotationExpr,
+        imports: Map<String, ImportDeclaration>,
+        packageName: String,
+        locallyDeclared: Set<String>,
+    ): List<String> {
+        val out = mutableListOf<String>()
+        fun collectExpr(expr: Expression) {
+            when (expr) {
+                is ClassExpr -> {
+                    val raw = expr.type.asString()
+                    val resolved = if (raw.contains('.')) {
+                        val head = raw.substringBefore('.')
+                        val rest = raw.substringAfter('.')
+                        val imp = imports[head]?.nameAsString
+                        if (imp != null && head !in locallyDeclared) "$imp.$rest" else raw
+                    } else {
+                        imports[raw]?.nameAsString ?: if (packageName.isNotEmpty()) "$packageName.$raw" else raw
+                    }
+                    out += resolved
+                }
+                is StringLiteralExpr -> {
+                    out += expr.asString().replace('/', '.').replace('$', '.')
+                }
+                is ArrayInitializerExpr -> expr.values.forEach(::collectExpr)
+            }
+        }
+        when (ann) {
+            is SingleMemberAnnotationExpr -> collectExpr(ann.memberValue)
+            is NormalAnnotationExpr -> ann.pairs
+                .filter { it.nameAsString == "value" || it.nameAsString == "targets" }
+                .forEach { collectExpr(it.value) }
+        }
+        return out
+    }
+
+    private fun extractMixinMethodSpecs(ann: AnnotationExpr): List<Pair<String, String?>> {
+        val raw = mutableListOf<String>()
+        fun collect(expr: Expression) {
+            when (expr) {
+                is StringLiteralExpr -> raw += expr.asString()
+                is ArrayInitializerExpr -> expr.values.forEach(::collect)
+            }
+        }
+        if (ann is NormalAnnotationExpr) {
+            ann.pairs.filter { it.nameAsString == "method" }.forEach { collect(it.value) }
+        }
+        return raw.mapNotNull { spec ->
+            var s = spec.trim()
+            if (s.startsWith("L") && s.contains(';')) {
+                s = s.substringAfter(';')
+            }
+            val paren = s.indexOf('(')
+            val name = (if (paren >= 0) s.substring(0, paren) else s).trim()
+            val fullDesc = if (paren >= 0) s else null
+            if (name.isEmpty() || name == "<init>" || name == "<clinit>" || name.contains('*')) null else (name to fullDesc)
+        }
+    }
+
+    private fun isBlockTagKeyExpr(
+        expr: Expression,
+        site: com.github.javaparser.ast.Node,
+        fieldTypes: Map<String, String>,
+        hasBlockTagsImport: Boolean,
+        imports: Map<String, ImportDeclaration>,
+        locallyDeclared: Set<String>,
+    ): Boolean {
+        val txt = expr.toString()
+        if (txt.contains(".getOrThrow(")) return false
+        if (expr is FieldAccessExpr) {
+            val sc = expr.scope.toString()
+            if ((sc == "BlockTags" && hasBlockTagsImport && "BlockTags" !in locallyDeclared) || sc == BLOCK_TAGS_FQN) {
+                return true
+            }
+        }
+        if (expr is MethodCallExpr && expr.nameAsString == "block" && expr.arguments.isEmpty()) {
+            val sc = expr.scope.orElse(null)
+            if (sc is FieldAccessExpr) {
+                val owner = sc.scope.toString()
+                val hasBit = imports["BlockItemTags"]?.nameAsString == BLOCK_ITEM_TAGS_FQN
+                if ((owner == "BlockItemTags" && hasBit && "BlockItemTags" !in locallyDeclared) || owner == BLOCK_ITEM_TAGS_FQN) {
+                    return true
+                }
+            }
+        }
+        if (expr is NameExpr) {
+            val t = resolveScopedVarType(expr.nameAsString, site, fieldTypes) ?: return false
+            return t.startsWith("TagKey<") || t.startsWith("net.minecraft.tags.TagKey<")
+        }
+        return false
+    }
+
+    private fun findBlockHolderGetterExpr(
+        site: com.github.javaparser.ast.Node,
+        hasBootstrapContextImport: Boolean,
+        hasHolderGetterImport: Boolean,
+        locallyDeclared: Set<String>,
+    ): Pair<String, Boolean>? {
+        val callable = generateSequence(site.parentNode.orElse(null)) { it.parentNode.orElse(null) }
+            .firstOrNull { it is com.github.javaparser.ast.body.CallableDeclaration<*> } as? com.github.javaparser.ast.body.CallableDeclaration<*>
+            ?: return null
+        for (p in callable.parameters) {
+            val raw = p.type.asString()
+            val base = raw.substringBefore('<').trim()
+            if (base == BOOTSTRAP_CONTEXT_FQN || (base == "BootstrapContext" && hasBootstrapContextImport && "BootstrapContext" !in locallyDeclared)) {
+                return "${p.nameAsString}.lookup(Registries.BLOCK)" to true
+            }
+            if ((base == HOLDER_GETTER_FQN || (base == "HolderGetter" && hasHolderGetterImport && "HolderGetter" !in locallyDeclared)) &&
+                raw.contains("Block") && !raw.contains("BlockEntity")
+            ) {
+                return p.nameAsString to false
+            }
+        }
+        for (v in callable.findAll(VariableDeclarator::class.java)) {
+            val raw = v.type.asString()
+            val base = raw.substringBefore('<').trim()
+            if ((base == HOLDER_GETTER_FQN || (base == "HolderGetter" && hasHolderGetterImport && "HolderGetter" !in locallyDeclared)) &&
+                raw.contains("Block") && !raw.contains("BlockEntity")
+            ) {
+                return v.nameAsString to false
+            }
+        }
+        return null
+    }
+
+    private fun migrateEntitySubPredicates(
+        file: Path,
+        cu: CompilationUnit,
+        parser: JavaParser,
+        hasEntitySubPredicateImport: Boolean,
+        locallyDeclared: Set<String>,
+        importsToAdd: MutableSet<String>,
+        changes: MutableList<Change>,
+    ): Boolean {
+        var modified = false
+        fun implementsEntitySubPredicate(types: List<ClassOrInterfaceType>): Boolean = types.any { t ->
+            val raw = t.nameWithScope
+            raw in ENTITY_SUB_PREDICATE_FQNS ||
+                (raw == "EntitySubPredicate" && hasEntitySubPredicateImport && "EntitySubPredicate" !in locallyDeclared)
+        }
+
+        // 1. Strip dead @Override on codec() in EntitySubPredicate implementations (records & classes)
+        val implMethods = buildList {
+            for (rec in cu.findAll(RecordDeclaration::class.java)) {
+                if (implementsEntitySubPredicate(rec.implementedTypes)) addAll(rec.methods)
+            }
+            for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                if (implementsEntitySubPredicate(cls.implementedTypes)) addAll(cls.methods)
+            }
+        }
+        for (m in implMethods) {
+            if (m.nameAsString != "codec" || m.parameters.isNotEmpty()) continue
+            val ov = m.annotations.firstOrNull { it.nameAsString == "Override" || it.nameAsString == "java.lang.Override" } ?: continue
+            ov.remove()
+            modified = true
+            changes += Change(
+                file, m.begin.map { it.line }.orElse(1),
+                "Remove obsolete @Override on EntitySubPredicate#codec() (removed from EntitySubPredicate interface in 26.2)",
+                "@Override public ... codec()", "public ... codec()",
+                Confidence.HIGH, RULE_ENTITY_SUB_PREDICATE_CODEC,
+            )
+        }
+
+        // 2. Rewrite DeferredRegister<MapCodec<? extends EntitySubPredicate>> & its DeferredHolder<MapCodec<...>, MapCodec<T>> entries
+        val espRegisters = mutableSetOf<String>()
+        for (field in cu.findAll(FieldDeclaration::class.java)) {
+            val fTypeStr = field.commonType.asString()
+            if (!fTypeStr.contains("DeferredRegister") || !fTypeStr.contains("MapCodec") || !fTypeStr.contains("EntitySubPredicate")) continue
+            val hasEspInit = field.variables.any { v ->
+                val init = v.initializer.orElse(null)?.toString() ?: ""
+                init.contains("ENTITY_SUB_PREDICATE_TYPE")
+            }
+            if (!hasEspInit) continue
+            field.commonType.findAll(ClassOrInterfaceType::class.java)
+                .filter { it.nameAsString == "MapCodec" }
+                .forEach { it.setName("Codec") }
+            importsToAdd += CODEC_FQN
+            field.variables.forEach { espRegisters += it.nameAsString }
+            modified = true
+            changes += Change(
+                file, field.begin.map { it.line }.orElse(1),
+                "Migrate DeferredRegister<MapCodec<? extends EntitySubPredicate>> to Codec for 26.2 Registries.ENTITY_SUB_PREDICATE_TYPE",
+                fTypeStr, field.commonType.asString(),
+                Confidence.HIGH, RULE_ENTITY_SUB_PREDICATE_CODEC,
+            )
+        }
+
+        if (espRegisters.isNotEmpty()) {
+            for (field in cu.findAll(FieldDeclaration::class.java)) {
+                val fTypeStr = field.commonType.asString()
+                if (!fTypeStr.contains("DeferredHolder") || !fTypeStr.contains("MapCodec")) continue
+                val matchedVars = field.variables.filter { v ->
+                    val call = v.initializer.orElse(null) as? MethodCallExpr ?: return@filter false
+                    val sc = call.scope.orElse(null)?.toString() ?: return@filter false
+                    call.nameAsString == "register" && sc in espRegisters && call.arguments.size == 2
+                }
+                if (matchedVars.isEmpty()) continue
+                field.commonType.findAll(ClassOrInterfaceType::class.java)
+                    .filter { it.nameAsString == "MapCodec" }
+                    .forEach { it.setName("Codec") }
+                importsToAdd += CODEC_FQN
+                for (v in matchedVars) {
+                    val call = v.initializer.get() as MethodCallExpr
+                    val supplier = call.getArgument(1)
+                    if (supplier is LambdaExpr) {
+                        val body = supplier.expressionBody.orElse(null)
+                        if (body != null && !body.toString().endsWith(".codec()")) {
+                            val wrapped = parser.parseExpression<Expression>("$body.codec()").result.get()
+                            body.replace(wrapped)
+                        }
+                    }
+                }
+                modified = true
+                changes += Change(
+                    file, field.begin.map { it.line }.orElse(1),
+                    "Migrate DeferredHolder<MapCodec<...>> EntitySubPredicate registration to Codec via .codec()",
+                    fTypeStr, field.commonType.asString(),
+                    Confidence.HIGH, RULE_ENTITY_SUB_PREDICATE_CODEC,
+                )
+            }
+        }
+        return modified
+    }
+
     private fun discoverJavaRoots(project: Path): List<Path> {
         val modRoot = GradleModLayout.modModule(project)
         return listOf(
@@ -1507,6 +1952,8 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         const val RULE_MODEL_RENDER_TO_BUFFER_COLOR = "neoforge-26.1.2-to-neoforge-26.2.api.model-render-to-buffer-color"
         const val RULE_I18N_EXISTS = "neoforge-26.1.2-to-neoforge-26.2.api.i18n-exists-to-language-has"
         const val RULE_REMOVED_WILDCARD_IMPORT = "neoforge-26.1.2-to-neoforge-26.2.api.removed-wildcard-import"
+        const val RULE_GEODE_BLOCK_SETTINGS_HOLDER_SET = "neoforge-26.1.2-to-neoforge-26.2.api.geode-block-settings-holder-set"
+        const val RULE_ENTITY_SUB_PREDICATE_CODEC = "neoforge-26.1.2-to-neoforge-26.2.api.entity-sub-predicate-codec"
         const val RULE_MOB_EFFECT_INSTANTANEOUS = "neoforge-26.1.2-to-neoforge-26.2.api.mob-effect-instantaneous-rename"
         const val RULE_POST_SPAWN_PROCESSOR_APPLY = "neoforge-26.1.2-to-neoforge-26.2.api.post-spawn-processor-apply"
         const val RULE_RUINED_PORTAL_PROPERTIES_RECORD = "neoforge-26.1.2-to-neoforge-26.2.api.ruined-portal-properties-record"
@@ -1517,7 +1964,16 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         const val RULE_REFUSE_NEOFORGE_NAMETAG_DISTANCE = "neoforge-26.1.2-to-neoforge-26.2.refuse.neoforge-nametag-distance"
         const val RULE_REFUSE_EDITBOX_SET_FILTER = "neoforge-26.1.2-to-neoforge-26.2.refuse.editbox-set-filter"
         const val RULE_REFUSE_TREE_CONFIG_BUILDER_5ARG = "neoforge-26.1.2-to-neoforge-26.2.refuse.tree-configuration-builder-5arg"
+        const val RULE_REFUSE_GEODE_BLOCK_SETTINGS_TAG = "neoforge-26.1.2-to-neoforge-26.2.refuse.geode-block-settings-tag"
+        const val RULE_REFUSE_MIXIN_MISSING_TARGET = "neoforge-26.1.2-to-neoforge-26.2.refuse.mixin-missing-target"
         const val RULE_PARSE_ERROR = "neo262-java25-parse-error"
+
+        private val cachedMixinIndex: Neo262MixinTargetIndex? by lazy {
+            val stream = Neo262ApiPass::class.java.getResourceAsStream("/rules/neoforge2612to262/mixin-target-diff.json.gz")
+                ?: return@lazy null
+            val raw = GZIPInputStream(stream).bufferedReader().use { it.readText() }
+            Json { ignoreUnknownKeys = false }.decodeFromString<Neo262MixinTargetIndex>(raw)
+        }
 
         internal fun loadCatalog(): Neo262ApiCatalog =
             Json { ignoreUnknownKeys = false }.decodeFromString<Neo262ApiCatalog>(
@@ -1552,6 +2008,23 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         private const val I18N_FQN = "net.minecraft.client.resources.language.I18n"
         private const val LANGUAGE_FQN = "net.minecraft.locale.Language"
         private const val TREE_CONFIG_FQN = "net.minecraft.world.level.levelgen.feature.configurations.TreeConfiguration"
+        private const val GEODE_BLOCK_SETTINGS_FQN = "net.minecraft.world.level.levelgen.GeodeBlockSettings"
+        private const val BOOTSTRAP_CONTEXT_FQN = "net.minecraft.data.worldgen.BootstrapContext"
+        private const val HOLDER_GETTER_FQN = "net.minecraft.core.HolderGetter"
+        private const val REGISTRIES_FQN = "net.minecraft.core.registries.Registries"
+        private const val CODEC_FQN = "com.mojang.serialization.Codec"
+        private const val MIXIN_FQN = "org.spongepowered.asm.mixin.Mixin"
+        private const val SHADOW_FQN = "org.spongepowered.asm.mixin.Shadow"
+        private val ENTITY_SUB_PREDICATE_FQNS = setOf(
+            "net.minecraft.advancements.criterion.EntitySubPredicate",
+            "net.minecraft.advancements.predicates.entity.EntitySubPredicate",
+        )
+        private val MIXIN_METHOD_INJECTORS = setOf(
+            "Inject", "Redirect", "ModifyArg", "ModifyArgs", "ModifyConstant",
+            "ModifyVariable", "ModifyExpressionValue", "ModifyReturnValue",
+            "WrapOperation", "WrapMethod",
+        )
+        private val MIXIN_AT_TARGET = Regex("""^L([A-Za-z0-9_$/]+);([A-Za-z0-9_$]+)(\(.*|:.*)$""")
         private val REMOVED_WILDCARD_PACKAGES = setOf(
             "net.minecraft.advancements.criterion",
         )

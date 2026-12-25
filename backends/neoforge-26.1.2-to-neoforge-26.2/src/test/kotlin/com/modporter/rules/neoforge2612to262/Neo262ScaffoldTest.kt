@@ -824,4 +824,200 @@ class Neo262ScaffoldTest {
         assertTrue(badRes.refusals.any { it.ruleId == Neo262ApiPass.RULE_REFUSE_TREE_CONFIG_BUILDER_5ARG && it.file == badTree && it.reason.contains("[NON_LOSSLESS_FEATURE]") })
         assertEquals(badTreeSrc, badTree.readText())
     }
+
+    @Test
+    fun apiPassPairedSdkMixinVerifierCatchesMovedSlimeShadowAndAllowsSurvivingTargets(@TempDir dir: Path) {
+        val pkg = dir.resolve("src/main/java/example").createDirectories()
+        val brokenMixin = pkg.resolve("SlimeMixin.java")
+        val brokenSrc = """
+            package example;
+            import net.minecraft.world.entity.monster.Slime;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.Shadow;
+            import org.spongepowered.asm.mixin.injection.At;
+            import org.spongepowered.asm.mixin.injection.Inject;
+            @Mixin(Slime.class)
+            public abstract class SlimeMixin {
+                @Shadow public abstract int getSize();
+                @Inject(method = "isTiny()Z", at = @At("HEAD"))
+                private void onTiny() {}
+            }
+        """.trimIndent() + "\n"
+        brokenMixin.writeText(brokenSrc)
+
+        val brokenAtMixin = pkg.resolve("KnockbackMixin.java")
+        val brokenAtSrc = """
+            package example;
+            import net.minecraft.world.entity.player.Player;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.injection.At;
+            import org.spongepowered.asm.mixin.injection.Inject;
+            @Mixin(Player.class)
+            public abstract class KnockbackMixin {
+                @Inject(method = "attack", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/entity/LivingEntity;knockback(DDD)V"))
+                private void onKnockback() {}
+            }
+        """.trimIndent() + "\n"
+        brokenAtMixin.writeText(brokenAtSrc)
+
+        val validMixin = pkg.resolve("ValidSlimeMixin.java")
+        validMixin.writeText(
+            """
+            package example;
+            import net.minecraft.world.entity.monster.Slime;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.Shadow;
+            import org.spongepowered.asm.mixin.injection.At;
+            import org.spongepowered.asm.mixin.injection.Inject;
+            @Mixin(Slime.class)
+            public abstract class ValidSlimeMixin {
+                @Shadow public abstract void setSize(int size, boolean resetHealth);
+                @Inject(method = "setSize", at = @At("TAIL"))
+                private void afterSetSize() {}
+            }
+            """.trimIndent() + "\n"
+        )
+
+        val res = Neo262ApiPass(context()).apply(dir)
+        assertTrue(
+            res.refusals.any {
+                it.ruleId == Neo262ApiPass.RULE_REFUSE_MIXIN_MISSING_TARGET &&
+                    it.file == brokenMixin &&
+                    it.reason.contains("[MISSING_TARGET_SDK]") &&
+                    it.reason.contains("getSize") &&
+                    it.reason.contains("AbstractCubeMob")
+            },
+            "Expected SlimeMixin @Shadow getSize refusal, got: ${res.refusals}",
+        )
+        assertTrue(
+            res.refusals.any {
+                it.ruleId == Neo262ApiPass.RULE_REFUSE_MIXIN_MISSING_TARGET &&
+                    it.file == brokenMixin &&
+                    it.reason.contains("isTiny")
+            },
+            "Expected SlimeMixin @Inject isTiny refusal, got: ${res.refusals}",
+        )
+        assertTrue(
+            res.refusals.any {
+                it.ruleId == Neo262ApiPass.RULE_REFUSE_MIXIN_MISSING_TARGET &&
+                    it.file == brokenAtMixin &&
+                    it.reason.contains("knockback(DDD)V")
+            },
+            "Expected KnockbackMixin @At(target=...) descriptor refusal, got: ${res.refusals}",
+        )
+        assertTrue(res.refusals.none { it.file == validMixin }, "ValidSlimeMixin should not be refused: ${res.refusals}")
+        assertEquals(brokenSrc, brokenMixin.readText())
+        assertEquals(brokenAtSrc, brokenAtMixin.readText())
+    }
+
+    @Test
+    fun apiPassMigratesGeodeBlockSettingsAndEntitySubPredicatesWithNegativeControls(@TempDir dir: Path) {
+        val pkg = dir.resolve("src/main/java/example").createDirectories()
+        val geodeFile = pkg.resolve("GeodeReg.java")
+        geodeFile.writeText(
+            """
+            package example;
+            import net.minecraft.data.worldgen.BootstrapContext;
+            import net.minecraft.tags.BlockTags;
+            import net.minecraft.world.level.levelgen.GeodeBlockSettings;
+            public class GeodeReg {
+                public Object make(BootstrapContext<?> context) {
+                    return new GeodeBlockSettings(null, null, null, null, null, null, BlockTags.FEATURES_CANNOT_REPLACE, BlockTags.GEODE_INVALID_BLOCKS);
+                }
+            }
+            """.trimIndent() + "\n"
+        )
+        val espImpl = pkg.resolve("WetPredicate.java")
+        espImpl.writeText(
+            """
+            package example;
+            import com.mojang.serialization.MapCodec;
+            import net.minecraft.advancements.criterion.EntitySubPredicate;
+            public record WetPredicate() implements EntitySubPredicate {
+                public static final MapCodec<WetPredicate> CODEC = MapCodec.unit(new WetPredicate());
+                @Override
+                public MapCodec<WetPredicate> codec() { return CODEC; }
+            }
+            """.trimIndent() + "\n"
+        )
+        val espReg = pkg.resolve("ModConditions.java")
+        espReg.writeText(
+            """
+            package example;
+            import com.mojang.serialization.MapCodec;
+            import net.minecraft.advancements.criterion.EntitySubPredicate;
+            import net.minecraft.core.registries.Registries;
+            import net.minecraft.world.level.storage.loot.predicates.LootItemCondition;
+            import net.neoforged.neoforge.registries.DeferredHolder;
+            import net.neoforged.neoforge.registries.DeferredRegister;
+            public class ModConditions {
+                public static final DeferredRegister<MapCodec<? extends LootItemCondition>> LOOT = DeferredRegister.create(Registries.LOOT_CONDITION_TYPE, "ex");
+                public static final DeferredRegister<MapCodec<? extends EntitySubPredicate>> ESP = DeferredRegister.create(Registries.ENTITY_SUB_PREDICATE_TYPE, "ex");
+                public static final DeferredHolder<MapCodec<? extends EntitySubPredicate>, MapCodec<WetPredicate>> WET = ESP.register("wet", () -> WetPredicate.CODEC);
+            }
+            """.trimIndent() + "\n"
+        )
+
+        val res = Neo262ApiPass(context()).apply(dir)
+        assertEquals(0, res.errorCount, "Unexpected refusals: ${res.refusals}")
+        val geodeOut = geodeFile.readText()
+        assertTrue(geodeOut.contains("import net.minecraft.core.registries.Registries;"), geodeOut)
+        assertTrue(geodeOut.contains("context.lookup(Registries.BLOCK).getOrThrow(BlockTags.FEATURES_CANNOT_REPLACE)"), geodeOut)
+        assertTrue(geodeOut.contains("context.lookup(Registries.BLOCK).getOrThrow(BlockTags.GEODE_INVALID_BLOCKS)"), geodeOut)
+
+        val implOut = espImpl.readText()
+        assertTrue(implOut.contains("import net.minecraft.advancements.predicates.entity.EntitySubPredicate;"), implOut)
+        assertFalse(implOut.contains("@Override"), implOut)
+
+        val regOut = espReg.readText()
+        assertTrue(regOut.contains("import com.mojang.serialization.Codec;"), regOut)
+        assertTrue(regOut.contains("DeferredRegister<MapCodec<? extends LootItemCondition>> LOOT"), regOut)
+        assertTrue(regOut.contains("DeferredRegister<Codec<? extends EntitySubPredicate>> ESP"), regOut)
+        assertTrue(regOut.contains("DeferredHolder<Codec<? extends EntitySubPredicate>, Codec<WetPredicate>> WET"), regOut)
+        assertTrue(regOut.contains("() -> WetPredicate.CODEC.codec()"), regOut)
+
+        // Negative control: GeodeBlockSettings without BootstrapContext in scope MUST be refused
+        val badGeode = pkg.resolve("NoCtxGeode.java")
+        val badSrc = """
+            package example;
+            import net.minecraft.tags.BlockTags;
+            import net.minecraft.world.level.levelgen.GeodeBlockSettings;
+            public class NoCtxGeode {
+                public Object make() {
+                    return new GeodeBlockSettings(null, null, null, null, null, null, BlockTags.FEATURES_CANNOT_REPLACE, BlockTags.GEODE_INVALID_BLOCKS);
+                }
+            }
+        """.trimIndent() + "\n"
+        badGeode.writeText(badSrc)
+        val badRes = Neo262ApiPass(context()).apply(dir)
+        assertTrue(badRes.refusals.any { it.ruleId == Neo262ApiPass.RULE_REFUSE_GEODE_BLOCK_SETTINGS_TAG && it.file == badGeode })
+        assertEquals(badSrc, badGeode.readText())
+    }
+
+    @Test
+    fun resourcesPassRemovesValidLegacyGlmManifestRefusesReplaceAndFlagsTypeSpecificJson(@TempDir dir: Path) {
+        val resRoot = dir.resolve("src/main/resources")
+        val modGlmDir = resRoot.resolve("data/exmod/loot_modifiers").createDirectories()
+        modGlmDir.resolve("bonus.json").writeText("{\"type\":\"neoforge:add_table\"}\n")
+        val manifest = resRoot.resolve("data/neoforge/loot_modifiers").createDirectories().resolve("global_loot_modifiers.json")
+        manifest.writeText("{\"entries\":[\"exmod:bonus\"]}\n")
+
+        val okRes = Neo262ResourcesPass(context()).apply(dir)
+        assertEquals(0, okRes.errorCount, "Unexpected refusals: ${okRes.refusals}")
+        assertFalse(manifest.exists(), "Valid legacy GLM manifest should be removed")
+        assertTrue(modGlmDir.resolve("bonus.json").exists(), "Actual modifier JSON must remain")
+
+        // Replace=true manifest MUST be refused and preserved
+        manifest.writeText("{\"replace\":true,\"entries\":[\"exmod:bonus\"]}\n")
+        val badGlm = Neo262ResourcesPass(context()).apply(dir)
+        assertTrue(badGlm.refusals.any { it.ruleId == Neo262ResourcesPass.RULE_REFUSE_LEGACY_GLM_MANIFEST })
+        assertTrue(manifest.exists(), "Refused manifest must not be deleted")
+        manifest.deleteIfExists()
+
+        // Legacy EntityPredicate JSON with 'type_specific' MUST be refused
+        val advFile = resRoot.resolve("data/exmod/advancement").createDirectories().resolve("wet.json")
+        advFile.writeText("{\"criteria\":{\"wet\":{\"conditions\":{\"player\":{\"type_specific\":{\"type\":\"exmod:wet\"}}}}}}\n")
+        val badAdv = Neo262ResourcesPass(context()).apply(dir)
+        assertTrue(badAdv.refusals.any { it.ruleId == Neo262ResourcesPass.RULE_REFUSE_ENTITY_PREDICATE_TYPE_SPECIFIC_JSON && it.file == advFile })
+    }
 }

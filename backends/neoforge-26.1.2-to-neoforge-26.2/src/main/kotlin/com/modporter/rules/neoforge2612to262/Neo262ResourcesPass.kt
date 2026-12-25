@@ -19,6 +19,9 @@ class Neo262ResourcesPass(private val context: MigrationContext) : ProjectScoped
         RULE_PACK_MCMETA,
         RULE_PACK_MCMETA_REFUSED,
         RULE_ACCESS_TRANSFORMER,
+        RULE_REMOVE_LEGACY_GLM_MANIFEST,
+        RULE_REFUSE_LEGACY_GLM_MANIFEST,
+        RULE_REFUSE_ENTITY_PREDICATE_TYPE_SPECIFIC_JSON,
     )
 
     private val prettyJson = Json { prettyPrint = true }
@@ -42,6 +45,7 @@ class Neo262ResourcesPass(private val context: MigrationContext) : ProjectScoped
         val changes = mutableListOf<Change>()
         val refusals = mutableListOf<RuleRefusal>()
         val edits = linkedMapOf<Path, String>()
+        val deletions = linkedSetOf<Path>()
 
         val modRoot = GradleModLayout.modModule(project)
         val roots = listOf(
@@ -53,6 +57,8 @@ class Neo262ResourcesPass(private val context: MigrationContext) : ProjectScoped
 
         for (resRoot in roots) {
             migrateAccessTransformers(resRoot, edits, changes)
+            migrateGlobalLootModifiers(resRoot, roots, deletions, changes, refusals)
+            auditEntityPredicateJson(resRoot, refusals)
             val packMcmeta = resRoot.resolve("pack.mcmeta")
             if (!packMcmeta.isRegularFile()) continue
             val before = packMcmeta.readText()
@@ -86,8 +92,142 @@ class Neo262ResourcesPass(private val context: MigrationContext) : ProjectScoped
                 file.parent?.let { Files.createDirectories(it) }
                 file.writeText(content)
             }
+            for (file in deletions) {
+                Files.deleteIfExists(file)
+            }
         }
         return PassResult(name, changes, refusals = refusals, registeredRuleIds = registeredRuleIds)
+    }
+
+    private fun migrateGlobalLootModifiers(
+        resRoot: Path,
+        allRoots: List<Path>,
+        deletions: MutableSet<Path>,
+        changes: MutableList<Change>,
+        refusals: MutableList<RuleRefusal>,
+    ) {
+        val glmFile = resRoot.resolve("data/neoforge/loot_modifiers/global_loot_modifiers.json")
+        if (!glmFile.isRegularFile()) return
+        val before = glmFile.readText()
+        val parsed = try {
+            Json.parseToJsonElement(before.removePrefix("\uFEFF")).jsonObject
+        } catch (e: Exception) {
+            refusals += RuleRefusal(
+                RULE_REFUSE_LEGACY_GLM_MANIFEST,
+                glmFile,
+                1,
+                "[NON_LOSSLESS_FEATURE] Unparseable legacy global_loot_modifiers.json: ${e.message}",
+            )
+            return
+        }
+        val extraKeys = parsed.keys - setOf("entries", "replace")
+        if (extraKeys.isNotEmpty()) {
+            refusals += RuleRefusal(
+                RULE_REFUSE_LEGACY_GLM_MANIFEST,
+                glmFile,
+                1,
+                "[NON_LOSSLESS_FEATURE] Legacy global_loot_modifiers.json contains unexpected keys $extraKeys; refusing automatic removal.",
+            )
+            return
+        }
+        val replaceEl = parsed["replace"]
+        if (replaceEl != null) {
+            val replaceBool = (replaceEl as? JsonPrimitive)?.booleanOrNull
+            if (replaceBool == null || replaceBool) {
+                refusals += RuleRefusal(
+                    RULE_REFUSE_LEGACY_GLM_MANIFEST,
+                    glmFile,
+                    1,
+                    "[NON_LOSSLESS_FEATURE] Legacy global_loot_modifiers.json sets replace=$replaceEl; NeoForge 26.2 auto-loads data/*/loot_modifiers/*.json without a replace manifest.",
+                )
+                return
+            }
+        }
+        val entriesArr = parsed["entries"] as? JsonArray
+        if (entriesArr == null) {
+            refusals += RuleRefusal(
+                RULE_REFUSE_LEGACY_GLM_MANIFEST,
+                glmFile,
+                1,
+                "[NON_LOSSLESS_FEATURE] Legacy global_loot_modifiers.json is missing an 'entries' array.",
+            )
+            return
+        }
+        for (el in entriesArr) {
+            val id = (el as? JsonPrimitive)?.takeIf { it.isString }?.content
+            if (id == null || !id.contains(':')) {
+                refusals += RuleRefusal(
+                    RULE_REFUSE_LEGACY_GLM_MANIFEST,
+                    glmFile,
+                    1,
+                    "[NON_LOSSLESS_FEATURE] Invalid GLM entry '$el' in global_loot_modifiers.json.",
+                )
+                return
+            }
+            val ns = id.substringBefore(':')
+            val path = id.substringAfter(':')
+            val relTarget = "data/$ns/loot_modifiers/$path.json"
+            if (allRoots.none { it.resolve(relTarget).isRegularFile() }) {
+                refusals += RuleRefusal(
+                    RULE_REFUSE_LEGACY_GLM_MANIFEST,
+                    glmFile,
+                    1,
+                    "[NON_LOSSLESS_FEATURE] Legacy global_loot_modifiers.json references '$id' ($relTarget) which is absent from this project's resources; refusing removal.",
+                )
+                return
+            }
+        }
+        deletions.add(glmFile)
+        changes += Change(
+            glmFile,
+            1,
+            "Remove obsolete NeoForge 26.1.2 global_loot_modifiers.json manifest (NeoForge 26.2 LootModifierManager auto-loads data/*/loot_modifiers/*.json directly)",
+            before,
+            "",
+            Confidence.HIGH,
+            RULE_REMOVE_LEGACY_GLM_MANIFEST,
+        )
+    }
+
+    private fun auditEntityPredicateJson(
+        resRoot: Path,
+        refusals: MutableList<RuleRefusal>,
+    ) {
+        val dataDir = resRoot.resolve("data")
+        if (!dataDir.isDirectory()) return
+        val namespaces = Files.list(dataDir).use { s -> s.filter { it.isDirectory() }.sorted().toList() }
+        for (nsDir in namespaces) {
+            for (sub in listOf("advancement", "loot_table", "predicate")) {
+                val targetDir = nsDir.resolve(sub)
+                if (!targetDir.isDirectory()) continue
+                val files = Files.walk(targetDir).use { s ->
+                    s.filter { it.isRegularFile() && it.extension == "json" }.sorted().toList()
+                }
+                for (jf in files) {
+                    val text = jf.readText()
+                    if (!text.contains("\"type_specific\"")) continue
+                    val parsed = try {
+                        Json.parseToJsonElement(text.removePrefix("\uFEFF"))
+                    } catch (_: Exception) {
+                        continue
+                    }
+                    if (containsJsonKey(parsed, "type_specific")) {
+                        refusals += RuleRefusal(
+                            RULE_REFUSE_ENTITY_PREDICATE_TYPE_SPECIFIC_JSON,
+                            jf,
+                            1,
+                            "[NON_LOSSLESS_FEATURE] EntityPredicate JSON uses legacy 'type_specific' object removed in 26.2 (26.2 flattens entity sub-predicates directly into the EntityPredicate map).",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun containsJsonKey(el: JsonElement, key: String): Boolean = when (el) {
+        is JsonObject -> key in el || el.values.any { containsJsonKey(it, key) }
+        is JsonArray -> el.any { containsJsonKey(it, key) }
+        else -> false
     }
 
     private fun migratePackSection(
@@ -216,6 +356,9 @@ class Neo262ResourcesPass(private val context: MigrationContext) : ProjectScoped
         const val RULE_PACK_MCMETA = "neo262-pack-mcmeta"
         const val RULE_PACK_MCMETA_REFUSED = "neo262-pack-mcmeta-unsupported"
         const val RULE_ACCESS_TRANSFORMER = "neoforge-26.1.2-to-neoforge-26.2.resources.access-transformer-type-rename"
+        const val RULE_REMOVE_LEGACY_GLM_MANIFEST = "neoforge-26.1.2-to-neoforge-26.2.resources.remove-legacy-glm-manifest"
+        const val RULE_REFUSE_LEGACY_GLM_MANIFEST = "neoforge-26.1.2-to-neoforge-26.2.refuse.legacy-glm-manifest"
+        const val RULE_REFUSE_ENTITY_PREDICATE_TYPE_SPECIFIC_JSON = "neoforge-26.1.2-to-neoforge-26.2.refuse.entity-predicate-type-specific-json"
 
         private val AT_LINE = Regex("""^(\s*)([a-zA-Z0-9+-]+)(\s+)([A-Za-z0-9_.$]+)(.*)$""")
         private val JVM_CLASS_DESC = Regex("""L([A-Za-z0-9_$/]+);""")

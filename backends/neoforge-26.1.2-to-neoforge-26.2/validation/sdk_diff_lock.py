@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import json
 from pathlib import Path
@@ -62,40 +63,52 @@ def parse_class_header(data: bytes):
             return utf8(cp[idx][1]).replace("/", ".")
         return ""
 
-    _access, this_cls, _super_cls = struct.unpack_from(">HHH", data, pos)
+    _access, this_cls, super_cls = struct.unpack_from(">HHH", data, pos)
     pos += 6
     iface_count = struct.unpack_from(">H", data, pos)[0]
     pos += 2 + 2 * iface_count
 
     fields: set[tuple[str, str, bool]] = set()
+    all_fields: set[str] = set()
     fc = struct.unpack_from(">H", data, pos)[0]
     pos += 2
     for _ in range(fc):
         f_acc, f_name, f_desc, attr_c = struct.unpack_from(">HHHH", data, pos)
         pos += 8
+        fn = utf8(f_name)
+        if not (f_acc & 0x1000) and "$" not in fn:  # non-synthetic
+            all_fields.add(fn)
         if f_acc & 0x0001:  # ACC_PUBLIC
-            fields.add((utf8(f_name), utf8(f_desc), bool(f_acc & 0x0008)))
+            fields.add((fn, utf8(f_desc), bool(f_acc & 0x0008)))
         for _a in range(attr_c):
             _an, al = struct.unpack_from(">HI", data, pos)
             pos += 6 + al
 
     methods: set[tuple[str, str, bool]] = set()
+    all_methods: set[str] = set()
+    all_method_descs: set[str] = set()
     mc = struct.unpack_from(">H", data, pos)[0]
     pos += 2
     for _ in range(mc):
         m_acc, m_name, m_desc, attr_c = struct.unpack_from(">HHHH", data, pos)
         pos += 8
+        mn = utf8(m_name)
+        md = utf8(m_desc)
+        if not (m_acc & 0x1000) and not (m_acc & 0x0040) and mn not in ("<init>", "<clinit>") and "$" not in mn:
+            all_methods.add(mn)
+            all_method_descs.add(f"{mn}{md}")
         if m_acc & 0x0001:  # ACC_PUBLIC
-            methods.add((utf8(m_name), utf8(m_desc), bool(m_acc & 0x0008)))
+            methods.add((mn, md, bool(m_acc & 0x0008)))
         for _a in range(attr_c):
             _an, al = struct.unpack_from(">HI", data, pos)
             pos += 6 + al
 
-    return cls_name(this_cls), fields, methods
+    return cls_name(this_cls), fields, methods, cls_name(super_cls), all_fields, all_methods, all_method_descs
 
 
-def scan_jars(jar_paths: list[Path]) -> tuple[dict[str, tuple[set, set]], dict | None]:
+def scan_jars(jar_paths: list[Path]):
     classes: dict[str, tuple[set, set]] = {}
+    all_members: dict[str, tuple[str, set[str], set[str], set[str]]] = {}
     version_json: dict | None = None
     for jar_path in jar_paths:
         with zipfile.ZipFile(jar_path) as zf:
@@ -113,7 +126,76 @@ def scan_jars(jar_paths: list[Path]) -> tuple[dict[str, tuple[set, set]], dict |
                 info = parse_class_header(zf.read(name))
                 if info:
                     classes[info[0]] = (info[1], info[2])
-    return classes, version_json
+                    all_members[info[0]] = (info[3], info[4], info[5], info[6])
+    return classes, version_json, all_members
+
+
+def build_mixin_target_index(
+    m1: dict[str, tuple[str, set[str], set[str], set[str]]],
+    m2: dict[str, tuple[str, set[str], set[str], set[str]]],
+    catalog_path: Path | None,
+    src_sha: str,
+    dst_sha: str,
+) -> dict:
+    renames: dict[str, str] = {}
+    renames_internal: dict[str, str] = {}
+    if catalog_path and catalog_path.is_file():
+        cat = json.loads(catalog_path.read_text(encoding="utf-8"))
+        for row in cat.get("types", []):
+            renames[row["from"]] = row["to"]
+            renames_internal[row["from"].replace(".", "/")] = row["to"].replace(".", "/")
+
+    import re as _re
+    _desc_re = _re.compile(r"L([A-Za-z0-9_$/]+);")
+
+    def remap_desc(sig: str) -> str:
+        return _desc_re.sub(lambda m: f"L{renames_internal.get(m.group(1), m.group(1))};", sig)
+
+    def find_in_super(cls2: str, member: str, is_method: bool) -> str:
+        seen = {cls2}
+        cur = m2.get(cls2, ("", set(), set(), set()))[0]
+        while cur and cur not in seen and cur in m2:
+            seen.add(cur)
+            sup, sf, sm, _ = m2[cur]
+            if member in (sm if is_method else sf):
+                return cur
+            cur = sup
+        return ""
+
+    targets: dict[str, dict] = {}
+    for cls1 in sorted(m1):
+        cls2 = renames.get(cls1, cls1)
+        if cls2 not in m2:
+            continue
+        _, f1, meth1, mdesc1 = m1[cls1]
+        _, f2, meth2, mdesc2 = m2[cls2]
+        rem_m = sorted(meth1 - meth2)
+        rem_f = sorted(f1 - f2)
+        rem_m_set = set(rem_m)
+        rem_descs = sorted(
+            sig for sig in mdesc1
+            if sig.split("(", 1)[0] not in rem_m_set and remap_desc(sig) not in mdesc2
+        )
+        if not rem_m and not rem_f and not rem_descs:
+            continue
+        entry: dict = {}
+        if cls1 != cls2:
+            entry["sourceClass"] = cls1
+        if rem_m:
+            entry["removedMethods"] = {mn: find_in_super(cls2, mn, True) for mn in rem_m}
+        if rem_f:
+            entry["removedFields"] = {fn: find_in_super(cls2, fn, False) for fn in rem_f}
+        if rem_descs:
+            entry["removedMethodDescs"] = rem_descs
+        targets[cls2] = entry
+
+    return {
+        "schema": "modporter.nf262.mixin-target-diff.v1",
+        "sourceSha256": src_sha,
+        "targetSha256": dst_sha,
+        "targetClassCount": len(targets),
+        "targets": targets,
+    }
 
 
 def moved_static_fields(c1: dict, c2: dict, old_cls: str, new_cls: str) -> list[str]:
@@ -236,13 +318,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out-lock", type=Path, default=None, help="Output SDK lock JSON path")
     parser.add_argument("--out-diff", type=Path, default=None, help="Output SDK diff JSON path")
     parser.add_argument("--verify-catalog", type=Path, default=None, help="api-types.json path to verify")
+    parser.add_argument("--out-mixin-index", type=Path, default=None, help="Output gzipped paired-SDK mixin target diff JSON")
+    parser.add_argument("--verify-mixin-index", type=Path, default=None, help="Verify gzipped paired-SDK mixin target diff JSON")
     args = parser.parse_args(argv)
 
     src_jars = [p.resolve(strict=True) for p in args.source_jar]
     dst_jars = [p.resolve(strict=True) for p in args.target_jar]
 
-    c1, v1 = scan_jars(src_jars)
-    c2, v2 = scan_jars(dst_jars)
+    c1, v1, m1 = scan_jars(src_jars)
+    c2, v2, m2 = scan_jars(dst_jars)
 
     removed = sorted(set(c1) - set(c2))
     added = sorted(set(c2) - set(c1))
@@ -297,6 +381,28 @@ def main(argv: list[str] | None = None) -> int:
     if args.verify_catalog:
         catalog_errors = verify_catalog(args.verify_catalog.resolve(strict=True), c1, c2)
 
+    mixin_errors: list[str] = []
+    mixin_target_count: int | None = None
+    if args.out_mixin_index or args.verify_mixin_index:
+        idx = build_mixin_target_index(
+            m1, m2,
+            args.verify_catalog.resolve(strict=True) if args.verify_catalog else None,
+            sha256_file(src_jars[0]),
+            sha256_file(dst_jars[0]),
+        )
+        mixin_target_count = idx["targetClassCount"]
+        payload = (json.dumps(idx, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+        if args.out_mixin_index:
+            args.out_mixin_index.parent.mkdir(parents=True, exist_ok=True)
+            with gzip.GzipFile(filename="", mode="wb", fileobj=args.out_mixin_index.open("wb"), mtime=0) as gz:
+                gz.write(payload)
+        if args.verify_mixin_index:
+            actual = json.loads(gzip.decompress(args.verify_mixin_index.resolve(strict=True).read_bytes()).decode("utf-8"))
+            if actual != idx:
+                mixin_errors.append(
+                    f"mixin-target-diff mismatch: actual targetClassCount={actual.get('targetClassCount')} vs expected={idx['targetClassCount']}"
+                )
+
     result = {
         "sourceClassCount": len(c1),
         "targetClassCount": len(c2),
@@ -306,9 +412,12 @@ def main(argv: list[str] | None = None) -> int:
         "blockEntityTypeMovedFieldsCount": len(summary["blockEntityTypeMovedFields"]),
         "catalogVerified": args.verify_catalog is not None and not catalog_errors,
         "catalogErrors": catalog_errors,
+        "mixinTargetClassCount": mixin_target_count,
+        "mixinIndexVerified": args.verify_mixin_index is not None and not mixin_errors,
+        "mixinIndexErrors": mixin_errors,
     }
     print(json.dumps(result, indent=2))
-    return 1 if catalog_errors else 0
+    return 1 if (catalog_errors or mixin_errors) else 0
 
 
 if __name__ == "__main__":

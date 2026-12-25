@@ -4,7 +4,8 @@
     "neoforge2612-neoforge262"
   ],
   "tables": {
-    "api-types.json": "api"
+    "api-types.json": "api",
+    "mixin-target-diff.json.gz": "index"
   },
   "directionSpecific": [
     "Neo262BuildPass.kt",

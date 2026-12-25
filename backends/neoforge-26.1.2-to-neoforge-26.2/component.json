@@ -2,7 +2,7 @@
   "module": "backend-neoforge-262",
   "api": 1,
   "version": "1.0.0",
-  "order": 10,
+  "order": 13,
   "routes": [
     {
       "id": "neoforge-26.1.2-to-neoforge-26.2",
