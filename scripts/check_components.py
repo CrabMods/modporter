@@ -94,7 +94,8 @@ def plan(changes, catalog, previous=None):
         elif path == "scripts/update_release_readme.py":
             scripts.add("test_update_release_readme.py")
         elif path in {"scripts/check_components.py", "scripts/ci_scope.py", "scripts/release_scope.py"}:
-            scripts.update(("test_ci_scope.py", "test_strict_artifacts.py", "test_components.py", "test_case_graph.py"))
+            scripts.update(("test_ci_scope.py", "test_strict_artifacts.py", "test_components.py",
+                            "test_case_graph.py", "test_neo2612_backport_publication.py"))
         elif path.startswith("scripts/"):
             tools = True
             if path == "scripts/components.py":

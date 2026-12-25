@@ -24,6 +24,7 @@ FORGE1182 = ("forge@1.16.5", "forge@1.18.2")
 FORGE1192 = ("forge@1.18.2", "forge@1.19.2")
 FORGE_BACKPORT = ("forge@1.20.1", "forge@1.19.2")
 NEO1211_BACKPORT = ("neoforge@1.21.1", "forge@1.20.1")
+NEOFORGE_BACKPORT = ("neoforge@26.1.2", "neoforge@1.21.1")
 FORGE1122 = ("forge@1.8.9", "forge@1.12.2")
 
 
@@ -522,6 +523,171 @@ def verify_neo1211_backport_publication(suite, producer, tag, forward=None):
               f"Invalid refusal record for {rid}")
 
 
+def verify_neo2612_backport_publication(suite, producer, tag):
+    """Fail-closed release gate for the NeoForge 26.1.2 -> 1.21.1 backport route."""
+    def digest(value):
+        return isinstance(value, str) and bool(re.fullmatch(r"[0-9a-f]{64}", value)) and value != "0" * 64
+
+    def commit_sha(value):
+        return isinstance(value, str) and bool(re.fullmatch(r"[0-9a-f]{40}", value))
+
+    def no_machine_paths(value):
+        raw = json.dumps(value, ensure_ascii=False)
+        return not re.search(r"(?:[A-Za-z]:\\\\|/[Uu]sers/|/[Hh]ome/|/var/lib/mp-lane-)", raw)
+
+    check(isinstance(suite, dict)
+          and suite.get("schema") == "modporter.neo2612-backport-observations.v1"
+          and key(suite) == NEOFORGE_BACKPORT
+          and suite.get("routeStatus") == "EXPERIMENTAL"
+          and isinstance(tag, str) and bool(re.fullmatch(r"v\d+\.\d+\.\d+", tag))
+          and suite.get("tag") == tag
+          and digest(producer) and suite.get("producerSha256") == producer
+          and suite.get("policy") == "verified-upstream-and-vanilla.v2"
+          and suite.get("roundtripPolicy") == "verified-upstream-and-vanilla.v4"
+          and digest(suite.get("componentsZipSha256"))
+          and commit_sha(suite.get("producerCommit"))
+          and type(suite.get("producerRun")) is int and suite["producerRun"] > 0
+          and no_machine_paths(suite),
+          "Wrong NeoForge 26.1.2 backport producer, schema, policy or release metadata")
+
+    bp = suite.get("baselineProof")
+    check(isinstance(bp, dict)
+          and bp.get("schema") == "modporter.baseline-control-proof.v1"
+          and bp.get("origin") == "vanilla-sdk"
+          and digest(bp.get("sha256"))
+          and bp.get("minecraft") == "1.21.1"
+          and bp.get("loader") == "neoforge"
+          and bp.get("loaderVersion") == "21.1.230"
+          and bp.get("javaMajor") == 21,
+          "Missing or invalid NeoForge 1.21.1 baseline control proof")
+
+    raw_cases = suite.get("cases")
+    check(isinstance(raw_cases, list), "Missing NeoForge backport cases")
+    expected_cases = {
+        ("native", "cow_tools"),
+        ("chain", "player_presence_logger"),
+        ("roundtrip", "cow_tools"),
+    }
+    cases = {(r.get("kind"), r.get("id")): r for r in raw_cases if isinstance(r, dict)}
+    check(set(cases) == expected_cases and len(cases) == len(raw_cases),
+          "Missing, unexpected or duplicate NeoForge 26.1.2 backport case")
+
+    base_1211_logs = {
+        "buildLog",
+        "serverBoot1Log",
+        "serverBoot1GameLog",
+        "serverReloadLog",
+        "serverReloadGameLog",
+        "clientWorldLog",
+        "clientWorldGameLog",
+    }
+    optional_gt_logs = {"gameTestLog", "gameTestGameLog"}
+    required_2612_logs = {
+        "serverInitialLog",
+        "serverInitialGameLog",
+        "serverReopenLog",
+        "serverReopenGameLog",
+        "gameTestLog",
+        "gameTestGameLog",
+        "clientLog",
+        "clientGameLog",
+    }
+
+    seen_logs = set()
+    for (kind, name), row in cases.items():
+        if kind == "native":
+            check(commit_sha(row.get("source")), f"Missing upstream commit pin for native case {name}")
+        elif kind == "chain":
+            check(digest(row.get("source"))
+                  and commit_sha(row.get("upstreamSource"))
+                  and digest(row.get("previousHopReportSha256")),
+                  f"Unbound chained source provenance for {name}")
+        else:
+            check(row.get("source") == cases[("native", name)]["projectDigest"],
+                  f"Round-trip {name} input is not bound to its native backport output")
+
+        check(row.get("passed") is True
+              and isinstance(row.get("blockingErrors"), list) and not row["blockingErrors"]
+              and row.get("verification") in ("fresh", "reused")
+              and all(digest(row.get(k)) for k in (
+                  "reportSha256", "projectDigest", "jarSha256", "testedJar",
+                  "builtPayload", "testedPayload", "testedProducer", "runtimeKey",
+              ))
+              and row["builtPayload"] == row["testedPayload"]
+              and (row["verification"] == "reused"
+                   or (row["testedProducer"] == producer and row["jarSha256"] == row["testedJar"]))
+              and isinstance(row.get("dependencyPayloads"), list)
+              and all(digest(h) for h in row["dependencyPayloads"]),
+              f"Incomplete or mismatched NeoForge backport payload evidence for {kind}/{name}")
+
+        logs = row.get("rawLogSha256")
+        check(isinstance(logs, dict), f"Missing rawLogSha256 map for {kind}/{name}")
+        if kind in ("native", "chain"):
+            check(row.get("targetPlatform") == "neoforge@1.21.1"
+                  and row.get("runtimeWarningPolicy") == "verified-upstream-and-vanilla.v2"
+                  and row.get("serverBoot1Passed") is True
+                  and row.get("serverReloadPassed") is True
+                  and type(row.get("serverBoot1Port")) is int and row["serverBoot1Port"] > 0
+                  and type(row.get("serverReloadPort")) is int and row["serverReloadPort"] > 0
+                  and row["serverBoot1Port"] != row["serverReloadPort"]
+                  and row.get("creativeBrowsePassed") is True
+                  and row.get("dimensionVerifierPassed") is True
+                  and all(digest(row.get(k)) for k in (
+                      "strictReceiptSha256", "verifierAuditV2Sha256", "dimensionReceiptSha256",
+                  )),
+                  f"Incomplete NeoForge 1.21.1 Strict evidence for {kind}/{name}")
+            check(set(logs) in (base_1211_logs, base_1211_logs | optional_gt_logs),
+                  f"Incomplete paired 1.21.1 console/game log set for {kind}/{name}")
+        else:
+            check(row.get("targetPlatform") == "neoforge@26.1.2"
+                  and row.get("runtimeWarningPolicy") == "verified-upstream-and-vanilla.v4"
+                  and row.get("serverInitialPassed") is True
+                  and row.get("serverReopenPassed") is True
+                  and row.get("gameTestPassed") is True
+                  and row.get("clientStrictVerified") is True
+                  and all(digest(row.get(k)) for k in (
+                      "serverInitialSha256", "serverReopenSha256", "gameTestSha256",
+                      "clientSha256", "acceptanceSha256",
+                  )),
+                  f"Incomplete NeoForge 26.1.2 round-trip Strict evidence for {name}")
+            check(set(logs) == required_2612_logs,
+                  f"Incomplete paired 26.1.2 console/game log set for {name}")
+
+        check(all(digest(v) for v in logs.values())
+              and len(set(logs.values())) == len(logs)
+              and seen_logs.isdisjoint(logs.values()),
+              f"Invalid or replayed raw logs in {kind}/{name}")
+        seen_logs.update(logs.values())
+
+    refusals = suite.get("refusals")
+    check(isinstance(refusals, list) and len(refusals) == len({r.get("id") for r in refusals if isinstance(r, dict)})
+          and {"constructionwand", "extragolems"} <= {r.get("id") for r in refusals if isinstance(r, dict)},
+          "Missing or duplicate NeoForge 26.1.2 backport refusal records")
+    for refusal in refusals:
+        check(isinstance(refusal, dict)
+              and refusal.get("status") == "refused_target_lacks_semantics"
+              and refusal.get("portExit") == 1
+              and type(refusal.get("errors")) is int and refusal["errors"] > 0
+              and digest(refusal.get("reportSha256"))
+              and (commit_sha(refusal.get("source")) or digest(refusal.get("source"))),
+              f"Invalid NeoForge backport refusal record for {refusal.get('id') if isinstance(refusal, dict) else refusal!r}")
+        if refusal["id"] == "constructionwand":
+            apis = set(refusal.get("refusedApis") or [])
+            check(refusal["errors"] >= 3
+                  and {"net.minecraft.world.item.ToolMaterial",
+                       "net.neoforged.neoforge.data.event.GatherDataEvent.Client"} <= apis,
+                  "Incomplete refusal API proof for constructionwand")
+
+    reg = suite.get("routeBRegression")
+    check(isinstance(reg, dict)
+          and isinstance(reg.get("baselineTag"), str) and bool(re.fullmatch(r"v\d+\.\d+\.\d+", reg["baselineTag"]))
+          and digest(reg.get("baselineProducerSha256")) and reg["baselineProducerSha256"] != producer
+          and reg.get("byteIdenticalNonCowTools") is True
+          and type(reg.get("verifiedModsCount")) is int and reg["verifiedModsCount"] >= 4
+          and reg.get("elevenModStaticScanInterferenceCount") == 0,
+          "Missing or failing Route B non-regression proof")
+
+
 
 
 def verify_forge1192_paired_suite(suite, producer, release=None):
@@ -792,6 +958,10 @@ def main():
         check(args.tag and re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Missing version tag")
         neo_backport = json.loads(Path(f"docs/verification-{args.tag[1:]}-neo1211-backport.json").read_bytes())
         verify_neo1211_backport_publication(neo_backport, digest, args.tag)
+    if list(NEOFORGE_BACKPORT) in scope["affected"]:
+        check(args.tag and re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Missing version tag")
+        backport = json.loads(Path(f"docs/verification-{args.tag[1:]}-neo2612-backport.json").read_bytes())
+        verify_neo2612_backport_publication(backport, digest, args.tag)
     if list(FORGE1182) in scope["affected"]:
         check(args.tag and re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Missing version tag")
         suite = json.loads(Path(f"docs/strict-{args.tag[1:]}-forge1182.json").read_bytes())
