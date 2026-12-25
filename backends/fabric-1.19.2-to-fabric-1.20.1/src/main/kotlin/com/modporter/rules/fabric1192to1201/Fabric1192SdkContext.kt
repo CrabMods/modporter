@@ -127,6 +127,11 @@ internal class Fabric1192SdkContext(val sdkPair: SdkPair? = null) {
             return javassist.Modifier.isPublic(f.modifiers)
         }
 
+        fun getFieldDescriptor(ownerFqn: String, fieldName: String): String? {
+            val ct = getClass(ownerFqn) ?: return null
+            return runCatching { ct.getDeclaredField(fieldName).signature }.getOrNull()
+        }
+
         fun getMethodSignatures(ownerFqn: String, methodName: String): List<String> {
             val ct = getClass(ownerFqn) ?: return emptyList()
             return ct.declaredMethods.filter { it.name == methodName }.map { it.signature }
@@ -135,6 +140,35 @@ internal class Fabric1192SdkContext(val sdkPair: SdkPair? = null) {
         fun getConstructorSignatures(ownerFqn: String): List<String> {
             val ct = getClass(ownerFqn) ?: return emptyList()
             return ct.declaredConstructors.map { it.signature }
+        }
+
+        fun isStrictSubtype(subFqn: String, superFqn: String): Boolean {
+            val normSub = subFqn.replace('$', '.')
+            val normSup = superFqn.replace('$', '.')
+            if (normSub == normSup) return false
+            val visited = hashSetOf<String>()
+            val queue = ArrayDeque<String>()
+            queue.add(subFqn)
+            var steps = 0
+            while (queue.isNotEmpty() && steps < 64) {
+                steps++
+                val cur = queue.removeFirst()
+                if (!visited.add(cur)) continue
+                val ct = getClass(cur) ?: continue
+                val sup = runCatching { ct.superclass }.getOrNull()
+                if (sup != null) {
+                    val sName = sup.name
+                    if (sName.replace('$', '.') == normSup) return true
+                    queue.add(sName)
+                }
+                val ifaces = runCatching { ct.interfaces }.getOrNull() ?: emptyArray()
+                for (iface in ifaces) {
+                    val iName = iface.name
+                    if (iName.replace('$', '.') == normSup) return true
+                    queue.add(iName)
+                }
+            }
+            return false
         }
 
         /**

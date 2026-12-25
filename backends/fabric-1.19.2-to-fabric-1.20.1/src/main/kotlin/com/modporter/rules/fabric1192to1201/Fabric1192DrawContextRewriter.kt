@@ -17,8 +17,16 @@ import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.stmt.BlockStmt
+import com.github.javaparser.ast.stmt.DoStmt
 import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.stmt.ForEachStmt
+import com.github.javaparser.ast.stmt.ForStmt
+import com.github.javaparser.ast.stmt.IfStmt
+import com.github.javaparser.ast.stmt.Statement
+import com.github.javaparser.ast.stmt.SwitchStmt
+import com.github.javaparser.ast.stmt.TryStmt
+import com.github.javaparser.ast.stmt.WhileStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.resolution.TypeSolver
 import com.modporter.core.pipeline.Change
@@ -57,6 +65,7 @@ internal object Fabric1192DrawContextRewriter {
         HUD_RENDER_CALLBACK_FQN,
         "net.minecraft.client.gui.screen.Screen",
         "net.minecraft.client.gui.screen.ingame.HandledScreen",
+        "net.minecraft.client.gui.tooltip.TooltipComponent",
         CLICKABLE_WIDGET_FQN,
         ENTRY_LIST_WIDGET_FQN,
         ENTRY_LIST_ENTRY_FQN,
@@ -168,12 +177,13 @@ internal object Fabric1192DrawContextRewriter {
             }
 
             // 3. Migrate DrawableHelper.OPTIONS_BACKGROUND_TEXTURE -> Screen.OPTIONS_BACKGROUND_TEXTURE
+            //    and DrawableHelper.GUI_ICONS_TEXTURE -> new Identifier("textures/gui/icons.png")
             for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
                 val owner = resolver.resolveStaticTypeExpr(fa.scope)?.replace('$', '.') ?: continue
                 if (owner != DRAWABLE_HELPER_FQN) continue
+                val line = fa.begin.map { it.line }.orElse(1)
+                val before = fa.toString()
                 if (fa.nameAsString == "OPTIONS_BACKGROUND_TEXTURE") {
-                    val line = fa.begin.map { it.line }.orElse(1)
-                    val before = fa.toString()
                     val screenRef = if (resolver.isSimpleNameSafeAt(fa, "Screen", "net.minecraft.client.gui.screen.Screen", willImportTarget = true)) {
                         importsToAdd.add("net.minecraft.client.gui.screen.Screen")
                         "Screen"
@@ -181,6 +191,14 @@ internal object Fabric1192DrawContextRewriter {
                     val replSrc = "$screenRef.OPTIONS_BACKGROUND_TEXTURE"
                     fa.replace(parseExpr(replSrc))
                     mark(line, "Migrate DrawableHelper.OPTIONS_BACKGROUND_TEXTURE -> Screen.OPTIONS_BACKGROUND_TEXTURE", before, replSrc)
+                } else if (fa.nameAsString == "GUI_ICONS_TEXTURE") {
+                    val idRef = if (resolver.isSimpleNameSafeAt(fa, "Identifier", "net.minecraft.util.Identifier", willImportTarget = true)) {
+                        importsToAdd.add("net.minecraft.util.Identifier")
+                        "Identifier"
+                    } else "net.minecraft.util.Identifier"
+                    val replSrc = "new $idRef(\"textures/gui/icons.png\")"
+                    fa.replace(parseExpr(replSrc))
+                    mark(line, "Migrate removed DrawableHelper.GUI_ICONS_TEXTURE -> new Identifier(\"textures/gui/icons.png\")", before, replSrc)
                 }
             }
 
@@ -273,6 +291,30 @@ internal object Fabric1192DrawContextRewriter {
                         }
                     }
 
+                    if (md.nameAsString == "drawItems" && md.parameters.size == 6 && matrixParamIdx == 3) {
+                        val irParam = md.parameters[4].nameAsString
+                        val zParam = md.parameters[5].nameAsString
+                        md.body.ifPresent { body ->
+                            for (mc in body.findAll(MethodCallExpr::class.java).toList()) {
+                                val sc = mc.scope.orElse(null) as? NameExpr ?: continue
+                                if (sc.nameAsString == irParam && mc.nameAsString == "renderGuiItemIcon" && mc.arguments.size == 3) {
+                                    val before = mc.toString()
+                                    val replSrc = "$ctxVar.drawItem(${mc.arguments[0]}, ${mc.arguments[1]}, ${mc.arguments[2]})"
+                                    mc.replace(parseExpr(replSrc))
+                                    mark(mc.begin.map { it.line }.orElse(line), "Migrate TooltipComponent ItemRenderer.renderGuiItemIcon -> DrawContext.drawItem", before, replSrc)
+                                }
+                            }
+                        }
+                        val bodyNodes = md.body.map { it.findAll(NameExpr::class.java) }.orElse(emptyList())
+                        if (bodyNodes.any { it.nameAsString == irParam || it.nameAsString == zParam }) {
+                            refusals.add(RuleRefusal(RULE_ID, file, line, "[NON_LOSSLESS_FEATURE] TooltipComponent.drawItems references dropped 1.19.2 ItemRenderer or z parameter."))
+                            continue
+                        }
+                        md.parameters.removeAt(5)
+                        md.parameters.removeAt(4)
+                        mark(line, "Migrate TooltipComponent.drawItems 6-arg -> 4-arg 1.20.1 DrawContext signature", "drawItems(..., MatrixStack, ItemRenderer, int)", "drawItems(TextRenderer, int, int, DrawContext)")
+                    }
+
                     val ctxType = if (resolver.isSimpleNameSafeAt(param, "DrawContext", DRAW_CONTEXT_FQN, willImportTarget = true)) {
                         importsToAdd.add(DRAW_CONTEXT_FQN)
                         ClassOrInterfaceType(null, "DrawContext")
@@ -363,7 +405,13 @@ internal object Fabric1192DrawContextRewriter {
                     for (md in cd.methods) {
                         val key = MethodKey(clsFqn, md.nameAsString, md.parameters.size)
                         if (key in migratedHelpers) continue
-                        val paramIndices = helperCallSitesFromDrawContext[key] ?: continue
+                        val paramIndices = helperCallSitesFromDrawContext[key]
+                            ?: helperCallSitesFromDrawContext.entries.firstOrNull { (k, _) ->
+                                k.methodName == md.nameAsString &&
+                                    k.arity == md.parameters.size &&
+                                    resolver.isSubtypeOrEqual(clsFqn, setOf(k.ownerFqn))
+                            }?.value
+                            ?: continue
                         if (paramIndices.size != 1) continue
                         val pIdx = paramIndices.first()
                         if (pIdx !in md.parameters.indices) continue
@@ -454,12 +502,19 @@ internal object Fabric1192DrawContextRewriter {
             if (resolver.resolveStaticTypeExpr(fa.scope) != null) continue
             val recvType = resolver.resolveExprType(fa.scope)?.replace('$', '.') ?: continue
             if (!resolver.isSubtypeOrEqual(recvType, setOf(CLICKABLE_WIDGET_FQN))) continue
-            // Skip @Shadow fields in mixins
+            // Skip @Shadow fields in mixins (or fields declared directly in enclosing class / anonymous class)
             if (fa.scope is ThisExpr) {
+                val anonOwner = fa.findAncestor(ObjectCreationExpr::class.java).orElse(null)?.takeIf { it.anonymousClassBody.isPresent }
                 val td = resolver.findEnclosingType(fa)
-                val declaredOwn = td?.members?.filterIsInstance<FieldDeclaration>()?.any { fd ->
-                    fd.variables.any { it.nameAsString == fname }
-                } == true
+                val declaredOwn = if (anonOwner != null && (td == null || td.isAncestorOf(anonOwner))) {
+                    anonOwner.anonymousClassBody.get().filterIsInstance<FieldDeclaration>().any { fd ->
+                        fd.variables.any { it.nameAsString == fname }
+                    }
+                } else {
+                    td?.members?.filterIsInstance<FieldDeclaration>()?.any { fd ->
+                        fd.variables.any { it.nameAsString == fname }
+                    } == true
+                }
                 if (declaredOwn) continue
             }
             val line = fa.begin.map { it.line }.orElse(1)
@@ -550,10 +605,14 @@ internal object Fabric1192DrawContextRewriter {
 
     private fun findGuiMatrixParamIndex(md: MethodDeclaration, resolver: Fabric1192AstResolver): Int? {
         if (md.parameters.isEmpty()) return null
-        val p0Type = resolver.resolveTypeFqn(md.parameters[0].type)?.replace('$', '.') ?: return null
-        if (p0Type != MATRIX_STACK_FQN) return null
         val name = md.nameAsString
         val arity = md.parameters.size
+        if (name == "drawItems" && arity == 6) {
+            val p3Type = resolver.resolveTypeFqn(md.parameters[3].type)?.replace('$', '.')
+            if (p3Type == MATRIX_STACK_FQN) return 3
+        }
+        val p0Type = resolver.resolveTypeFqn(md.parameters[0].type)?.replace('$', '.') ?: return null
+        if (p0Type != MATRIX_STACK_FQN) return null
         return when {
             name == "render" && (arity == 2 || arity == 4 || arity == 10) -> 0
             name == "onHudRender" && arity == 2 -> 0
@@ -605,28 +664,33 @@ internal object Fabric1192DrawContextRewriter {
         fun parseExpr(src: String): Expression = parser.parseExpression<Expression>(src).result
             .orElseThrow { IllegalStateException("Failed to parse expression: $src") }
 
-        // Track last RenderSystem.setShaderTexture(0, tex) per block for DrawableHelper.drawTexture(...)
-        for (block in listOf(body) + body.findAll(BlockStmt::class.java)) {
-            var activeTexExpr: String? = null
-            for (stmt in block.statements.toList()) {
-                val es = stmt as? ExpressionStmt ?: continue
-                val mc = es.expression as? MethodCallExpr ?: continue
-                if (mc.nameAsString == "setShaderTexture" && mc.arguments.size == 2 &&
-                    mc.scope.orElse(null)?.toString()?.endsWith("RenderSystem") == true
+        // Track last RenderSystem.setShaderTexture(0, tex) recursively across control-flow statements for DrawableHelper.drawTexture(...)
+        rewriteDrawTextureWithActiveTex(body, null, ctxVar, resolver, ::parseExpr, mark)
+
+        // Rewrite Screen.renderTooltip(ctx, text/list, x, y) -> ctx.drawTooltip(this.textRenderer, text/list, x, y)
+        // and this.itemRenderer.renderGuiItemIcon(stack, x, y) -> ctx.drawItem(stack, x, y)
+        for (mc in body.findAll(MethodCallExpr::class.java).toList()) {
+            val line = mc.begin.map { it.line }.orElse(1)
+            val before = mc.toString()
+            val sc = mc.scope.orElse(null)
+            if (mc.nameAsString == "renderTooltip" && mc.arguments.size == 4 &&
+                mc.arguments[0].toString() == ctxVar &&
+                (sc == null || sc is ThisExpr) &&
+                resolver.isInsideTypeOrMixin(mc, setOf("net.minecraft.client.gui.screen.Screen"))
+            ) {
+                val replSrc = "$ctxVar.drawTooltip(this.textRenderer, ${mc.arguments[1]}, ${mc.arguments[2]}, ${mc.arguments[3]})"
+                mc.replace(parseExpr(replSrc))
+                mark(line, "Migrate Screen.renderTooltip -> DrawContext.drawTooltip", before, replSrc)
+                continue
+            }
+            if (mc.nameAsString == "renderGuiItemIcon" && mc.arguments.size == 3 && sc != null) {
+                val scStr = sc.toString()
+                if (scStr == "this.itemRenderer" || scStr == "itemRenderer" ||
+                    resolver.resolveExprType(sc)?.replace('$', '.') == "net.minecraft.client.render.item.ItemRenderer"
                 ) {
-                    activeTexExpr = mc.arguments[1].toString()
-                    continue
-                }
-                if (mc.nameAsString == "drawTexture" && mc.arguments.size >= 5 &&
-                    mc.arguments[0].toString() == ctxVar &&
-                    isDrawableHelperStaticOrImplicit(mc, resolver) && activeTexExpr != null
-                ) {
-                    val restArgs = mc.arguments.drop(1).joinToString(", ") { it.toString() }
-                    val replSrc = "$ctxVar.drawTexture($activeTexExpr, $restArgs)"
-                    val line = mc.begin.map { it.line }.orElse(1)
-                    val before = mc.toString()
+                    val replSrc = "$ctxVar.drawItem(${mc.arguments[0]}, ${mc.arguments[1]}, ${mc.arguments[2]})"
                     mc.replace(parseExpr(replSrc))
-                    mark(line, "Migrate DrawableHelper.drawTexture -> DrawContext.drawTexture", before, replSrc)
+                    mark(line, "Migrate ItemRenderer.renderGuiItemIcon -> DrawContext.drawItem", before, replSrc)
                 }
             }
         }
@@ -705,6 +769,68 @@ internal object Fabric1192DrawContextRewriter {
             mc.setScope(parseExpr("$ctxVar.getMatrices()"))
             mark(line, "Route MatrixStack.${mc.nameAsString} through DrawContext.getMatrices()", before, mc.toString())
         }
+    }
+
+    private fun rewriteDrawTextureWithActiveTex(
+        stmt: Statement,
+        initialTex: String?,
+        ctxVar: String,
+        resolver: Fabric1192AstResolver,
+        parseExpr: (String) -> Expression,
+        mark: (Int, String, String, String) -> Unit,
+    ): String? {
+        var curTex = initialTex
+        when (stmt) {
+            is BlockStmt -> {
+                for (child in stmt.statements.toList()) {
+                    curTex = rewriteDrawTextureWithActiveTex(child, curTex, ctxVar, resolver, parseExpr, mark)
+                }
+            }
+            is ExpressionStmt -> {
+                val mc = stmt.expression as? MethodCallExpr
+                if (mc != null) {
+                    if (mc.nameAsString == "setShaderTexture" && mc.arguments.size == 2 &&
+                        mc.scope.orElse(null)?.toString()?.endsWith("RenderSystem") == true
+                    ) {
+                        curTex = mc.arguments[1].toString()
+                    } else if (mc.nameAsString == "drawTexture" && mc.arguments.size >= 5 &&
+                        mc.arguments[0].toString() == ctxVar &&
+                        isDrawableHelperStaticOrImplicit(mc, resolver) && curTex != null
+                    ) {
+                        val restArgs = mc.arguments.drop(1).joinToString(", ") { it.toString() }
+                        val replSrc = "$ctxVar.drawTexture($curTex, $restArgs)"
+                        val line = mc.begin.map { it.line }.orElse(1)
+                        val before = mc.toString()
+                        mc.replace(parseExpr(replSrc))
+                        mark(line, "Migrate DrawableHelper.drawTexture -> DrawContext.drawTexture", before, replSrc)
+                    }
+                }
+            }
+            is IfStmt -> {
+                rewriteDrawTextureWithActiveTex(stmt.thenStmt, curTex, ctxVar, resolver, parseExpr, mark)
+                stmt.elseStmt.ifPresent { rewriteDrawTextureWithActiveTex(it, curTex, ctxVar, resolver, parseExpr, mark) }
+            }
+            is ForStmt -> rewriteDrawTextureWithActiveTex(stmt.body, curTex, ctxVar, resolver, parseExpr, mark)
+            is ForEachStmt -> rewriteDrawTextureWithActiveTex(stmt.body, curTex, ctxVar, resolver, parseExpr, mark)
+            is WhileStmt -> rewriteDrawTextureWithActiveTex(stmt.body, curTex, ctxVar, resolver, parseExpr, mark)
+            is DoStmt -> rewriteDrawTextureWithActiveTex(stmt.body, curTex, ctxVar, resolver, parseExpr, mark)
+            is TryStmt -> {
+                rewriteDrawTextureWithActiveTex(stmt.tryBlock, curTex, ctxVar, resolver, parseExpr, mark)
+                for (cc in stmt.catchClauses) {
+                    rewriteDrawTextureWithActiveTex(cc.body, curTex, ctxVar, resolver, parseExpr, mark)
+                }
+                stmt.finallyBlock.ifPresent { rewriteDrawTextureWithActiveTex(it, curTex, ctxVar, resolver, parseExpr, mark) }
+            }
+            is SwitchStmt -> {
+                for (entry in stmt.entries) {
+                    var entryTex = curTex
+                    for (s in entry.statements.toList()) {
+                        entryTex = rewriteDrawTextureWithActiveTex(s, entryTex, ctxVar, resolver, parseExpr, mark)
+                    }
+                }
+            }
+        }
+        return curTex
     }
 
     private fun isDrawableHelperStaticOrImplicit(mc: MethodCallExpr, resolver: Fabric1192AstResolver): Boolean {

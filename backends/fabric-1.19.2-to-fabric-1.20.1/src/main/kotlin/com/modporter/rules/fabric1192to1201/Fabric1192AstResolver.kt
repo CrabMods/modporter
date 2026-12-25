@@ -141,6 +141,15 @@ internal class Fabric1192AstResolver(
                     cur.members.filterIsInstance<TypeDeclaration<*>>()
                         .firstOrNull { it.nameAsString == simpleName }
                         ?.let { return typeDeclFqn(it) }
+                    if (simpleName == "Settings") {
+                        val curFqn = typeDeclFqn(cur)
+                        if (isSubtypeOrEqual(curFqn, setOf("net.minecraft.block.AbstractBlock"))) {
+                            return "net.minecraft.block.AbstractBlock.Settings"
+                        }
+                        if (isSubtypeOrEqual(curFqn, setOf("net.minecraft.item.Item"))) {
+                            return "net.minecraft.item.Item.Settings"
+                        }
+                    }
                     if (cur is ClassOrInterfaceDeclaration && cur.typeParameters.any { it.nameAsString == simpleName }) {
                         return "<typevar>:$simpleName"
                     }
@@ -264,8 +273,21 @@ internal class Fabric1192AstResolver(
             is CastExpr -> return resolveTypeFqn(expr.type)
             is ObjectCreationExpr -> return resolveTypeFqn(expr.type)
             is ThisExpr -> {
-                val td = findEnclosingType(expr) ?: return null
-                return resolveMixinTargets(td).firstOrNull() ?: typeDeclFqn(td)
+                var prev: Node = expr
+                var cur: Node? = expr.parentNode.orElse(null)
+                while (cur != null) {
+                    if (cur is ObjectCreationExpr && cur.anonymousClassBody.isPresent &&
+                        cur.anonymousClassBody.get().any { it === prev || it.isAncestorOf(expr) }
+                    ) {
+                        return resolveTypeFqn(cur.type)
+                    }
+                    if (cur is TypeDeclaration<*>) {
+                        return resolveMixinTargets(cur).firstOrNull() ?: typeDeclFqn(cur)
+                    }
+                    prev = cur
+                    cur = cur.parentNode.orElse(null)
+                }
+                return null
             }
             is SuperExpr -> {
                 val td = findEnclosingType(expr) as? ClassOrInterfaceDeclaration ?: return null
@@ -301,11 +323,24 @@ internal class Fabric1192AstResolver(
             }
             is FieldAccessExpr -> {
                 resolveStaticTypeExpr(expr)?.let { return it }
-                val scopeFqn = resolveExprType(expr.scope) ?: return null
+                val scopeFqn = resolveExprType(expr.scope)?.replace('$', '.') ?: return null
+                if (scopeFqn == "net.minecraft.client.MinecraftClient") {
+                    when (expr.nameAsString) {
+                        "player" -> return "net.minecraft.client.network.ClientPlayerEntity"
+                        "world" -> return "net.minecraft.client.world.ClientWorld"
+                    }
+                }
+                if (expr.nameAsString == "currentScreenHandler" && isSubtypeOrEqual(scopeFqn, setOf("net.minecraft.entity.player.PlayerEntity"))) {
+                    return "net.minecraft.screen.ScreenHandler"
+                }
                 allTypes[scopeFqn]?.let { td ->
+                    val targetCu = td.findCompilationUnit().orElse(null)
+                    val targetResolver = if (targetCu != null && targetCu !== cu) {
+                        Fabric1192AstResolver(targetCu, allTypes, knownTypeFqns, typeSolver, hierarchyParents, symbolSolverActive)
+                    } else this
                     for (fd in td.members.filterIsInstance<FieldDeclaration>()) {
                         val v = fd.variables.firstOrNull { it.nameAsString == expr.nameAsString } ?: continue
-                        return resolveVarDeclType(v)
+                        return targetResolver.resolveVarDeclType(v)
                     }
                 }
             }
@@ -329,12 +364,23 @@ internal class Fabric1192AstResolver(
                         if (clean.contains('.') || clean in PRIMITIVES) return clean
                     }
                 }
-                val ownerFqn = if (expr.scope.isPresent) resolveExprType(expr.scope.get())
-                else findEnclosingType(expr)?.let { resolveMixinTargets(it).firstOrNull() ?: typeDeclFqn(it) }
+                val ownerFqn = (if (expr.scope.isPresent) resolveExprType(expr.scope.get())
+                else findEnclosingType(expr)?.let { resolveMixinTargets(it).firstOrNull() ?: typeDeclFqn(it) })?.replace('$', '.')
                 if (ownerFqn != null) {
-                    allTypes[ownerFqn]?.members?.filterIsInstance<MethodDeclaration>()
-                        ?.firstOrNull { it.nameAsString == expr.nameAsString }
-                        ?.let { return resolveTypeFqn(it.type) }
+                    val td = allTypes[ownerFqn]
+                    if (td != null) {
+                        val targetCu = td.findCompilationUnit().orElse(null)
+                        val targetResolver = if (targetCu != null && targetCu !== cu) {
+                            Fabric1192AstResolver(targetCu, allTypes, knownTypeFqns, typeSolver, hierarchyParents, symbolSolverActive)
+                        } else this
+                        if (td is RecordDeclaration && expr.arguments.isEmpty()) {
+                            td.parameters.firstOrNull { it.nameAsString == expr.nameAsString }
+                                ?.let { return targetResolver.resolveTypeFqn(it.type) }
+                        }
+                        td.members.filterIsInstance<MethodDeclaration>()
+                            .firstOrNull { it.nameAsString == expr.nameAsString && it.parameters.size == expr.arguments.size }
+                            ?.let { return targetResolver.resolveTypeFqn(it.type) }
+                    }
                 }
             }
         }
@@ -698,7 +744,31 @@ internal class Fabric1192AstResolver(
                 if (argIdx < 0) null else {
                     val ownerFqn = parent.scope.orElse(null)?.let { resolveStaticTypeExpr(it) ?: resolveExprType(it) }
                         ?: findEnclosingType(parent)?.let { typeDeclFqn(it) }
-                    val targetTd = ownerFqn?.replace('$', '.')?.let { allTypes[it] } as? ClassOrInterfaceDeclaration
+                    val cleanOwner = ownerFqn?.replace('$', '.')
+                    if (cleanOwner == "net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking" &&
+                        parent.nameAsString == "registerGlobalReceiver" && argIdx == 1 && lambda.parameters.size == 4
+                    ) {
+                        val params = listOf(
+                            "net.minecraft.client.MinecraftClient",
+                            "net.minecraft.client.network.ClientPlayNetworkHandler",
+                            "net.minecraft.network.PacketByteBuf",
+                            "net.fabricmc.fabric.api.networking.v1.PacketSender",
+                        )
+                        return params.getOrNull(paramIdx)
+                    }
+                    if (cleanOwner == "net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking" &&
+                        parent.nameAsString == "registerGlobalReceiver" && argIdx == 1 && lambda.parameters.size == 5
+                    ) {
+                        val params = listOf(
+                            "net.minecraft.server.MinecraftServer",
+                            "net.minecraft.server.network.ServerPlayerEntity",
+                            "net.minecraft.server.network.ServerPlayNetworkHandler",
+                            "net.minecraft.network.PacketByteBuf",
+                            "net.fabricmc.fabric.api.networking.v1.PacketSender",
+                        )
+                        return params.getOrNull(paramIdx)
+                    }
+                    val targetTd = cleanOwner?.let { allTypes[it] } as? ClassOrInterfaceDeclaration
                     val targetCu = targetTd?.findCompilationUnit()?.orElse(null)
                     val md = targetTd?.methods?.firstOrNull { it.nameAsString == parent.nameAsString && it.parameters.size == parent.arguments.size }
                     if (md != null && targetCu != null) {
@@ -875,20 +945,37 @@ internal class Fabric1192AstResolver(
             "net.minecraft.entity.damage.DamageSource",
             "net.minecraft.entity.damage.DamageSources",
             "net.minecraft.entity.damage.DamageType",
+            "net.minecraft.entity.damage.DamageTypes",
             "net.minecraft.entity.damage.EntityDamageSource",
             "net.minecraft.entity.damage.ProjectileDamageSource",
+            "net.minecraft.client.gui.tooltip.TooltipComponent",
+            "net.minecraft.screen.ScreenHandler",
+            "net.minecraft.screen.ScreenHandlerType",
+            "net.minecraft.resource.featuretoggle.FeatureFlags",
             "net.minecraft.predicate.entity.EntityPredicate",
             "net.minecraft.predicate.entity.EntityPredicate.Extended",
             "net.minecraft.predicate.entity.LootContextPredicate",
             "net.minecraft.sound.SoundEvent",
+            "net.minecraft.sound.SoundEvents",
+            "net.minecraft.network.packet.s2c.play.PlaySoundS2CPacket",
+            "net.minecraft.server.world.ChunkHolder",
+            "net.minecraft.server.world.ChunkHolder.LevelType",
+            "net.minecraft.server.world.ChunkLevelType",
             "net.minecraft.util.math.BlockPos",
             "net.minecraft.util.math.Vec3d",
             "net.minecraft.util.math.Vec3i",
             "net.minecraft.util.math.Position",
             "net.minecraft.util.math.MathHelper",
             "net.minecraft.world.World",
+            "net.minecraft.world.WorldAccess",
             "net.minecraft.server.world.ServerWorld",
             "net.minecraft.client.world.ClientWorld",
+            "net.minecraft.fluid.Fluid",
+            "net.minecraft.fluid.FlowableFluid",
+            "net.minecraft.client.MinecraftClient",
+            "net.minecraft.client.network.AbstractClientPlayerEntity",
+            "net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking",
+            "net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking",
             "net.minecraft.client.render.model.json.ModelTransformation",
             "net.minecraft.client.render.model.json.ModelTransformation.Mode",
             "net.minecraft.client.render.model.json.ModelTransformationMode",
@@ -925,7 +1012,10 @@ internal class Fabric1192AstResolver(
             "net.minecraft.entity.LivingEntity" to setOf("net.minecraft.entity.Entity"),
             "net.minecraft.entity.player.PlayerEntity" to setOf("net.minecraft.entity.LivingEntity"),
             "net.minecraft.server.network.ServerPlayerEntity" to setOf("net.minecraft.entity.player.PlayerEntity"),
-            "net.minecraft.client.network.ClientPlayerEntity" to setOf("net.minecraft.entity.player.PlayerEntity"),
+            "net.minecraft.client.network.AbstractClientPlayerEntity" to setOf("net.minecraft.entity.player.PlayerEntity"),
+            "net.minecraft.client.network.ClientPlayerEntity" to setOf("net.minecraft.client.network.AbstractClientPlayerEntity"),
+            "net.minecraft.fluid.FlowableFluid" to setOf("net.minecraft.fluid.Fluid"),
+            "net.minecraft.world.World" to setOf("net.minecraft.world.WorldAccess"),
             "net.minecraft.entity.mob.MobEntity" to setOf("net.minecraft.entity.LivingEntity"),
             "net.minecraft.entity.ExperienceOrbEntity" to setOf("net.minecraft.entity.Entity"),
             "net.minecraft.entity.ItemEntity" to setOf("net.minecraft.entity.Entity"),

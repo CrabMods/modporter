@@ -336,6 +336,28 @@ internal class Fabric1192GradleBuildPass(
                 }
             }
 
+            // Migrate retired 2022 Maven mirror URLs that now serve HTML error pages instead of POMs
+            val retiredRepos = listOf(
+                "https://ladysnake.jfrog.io/artifactory/mods" to "https://maven.ladysnake.org/releases",
+            )
+            for ((oldUrl, newUrl) in retiredRepos) {
+                if (oldUrl in updated) {
+                    updated = updated.replace(oldUrl, newUrl)
+                    changes.add(
+                        Change(
+                            bf,
+                            1,
+                            "Update retired Maven repository URL $oldUrl -> $newUrl",
+                            oldUrl,
+                            newUrl,
+                            Confidence.HIGH,
+                            "fabric1192.dependency-coord",
+                        )
+                    )
+                    accepted.add("fabric1192.dependency-coord")
+                }
+            }
+
             if (updated != orig && write) {
                 bf.writeText(updated)
                 notes.add(ReportNote("Build", "Preserved sourceSets, publishing, LICENSE, excludes, and nested include declarations."))

@@ -1068,4 +1068,310 @@ class Fabric1192MigrationTest {
         )
         assertTrue(ambiguous is Fabric1192TypedApiPass.LvtAlignment.Incompatible)
     }
+
+    @Test
+    fun `migrates Wave 9 nested DrawTexture, GUI_ICONS_TEXTURE, TooltipComponent, ScreenHandler, DamageTypes, local Material, Block Settings, and LocalCapture subtype narrowing`() {
+        val proj = tempDir.resolve("wave9")
+        writeProject(
+            proj,
+            mapOf(
+                "com/demo/CustomHud.java" to """
+                    package com.demo;
+                    import com.mojang.blaze3d.systems.RenderSystem;
+                    import net.minecraft.client.gui.DrawableHelper;
+                    import net.minecraft.client.gui.hud.InGameHud;
+                    import net.minecraft.client.gui.tooltip.TooltipComponent;
+                    import net.minecraft.client.font.TextRenderer;
+                    import net.minecraft.client.render.item.ItemRenderer;
+                    import net.minecraft.client.util.math.MatrixStack;
+                    import net.minecraft.util.Identifier;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    public class CustomHud {
+                        private static final Identifier TEX = new Identifier("demo", "tex.png");
+                        public static void drawHud(MatrixStack matrices, boolean flag) {
+                            RenderSystem.setShaderTexture(0, TEX);
+                            if (flag) {
+                                DrawableHelper.drawTexture(matrices, 1, 2, 0, 0, 9, 9, 256, 256);
+                            }
+                            RenderSystem.setShaderTexture(0, DrawableHelper.GUI_ICONS_TEXTURE);
+                        }
+                        @Mixin(InGameHud.class)
+                        public static class HudMixin {
+                            @Inject(method = "render", at = @At("TAIL"))
+                            private void onRender(MatrixStack m, float tickDelta, CallbackInfo ci) {
+                                CustomHud.drawHud(m, true);
+                            }
+                        }
+                        public static class Tip implements TooltipComponent {
+                            @Override public int getHeight() { return 10; }
+                            @Override public int getWidth(TextRenderer tr) { return 10; }
+                            @Override
+                            public void drawItems(TextRenderer tr, int x, int y, MatrixStack matrices, ItemRenderer itemRenderer, int z) {
+                                RenderSystem.setShaderTexture(0, TEX);
+                                DrawableHelper.drawTexture(matrices, x, y, 0, 0, 9, 9, 256, 256);
+                            }
+                        }
+                    }
+                """.trimIndent() + "\n",
+                "com/demo/Wave9Core.java" to """
+                    package com.demo;
+                    import net.minecraft.block.Block;
+                    import net.minecraft.block.BlockState;
+                    import net.minecraft.block.Material;
+                    import net.minecraft.client.gui.widget.TextFieldWidget;
+                    import net.minecraft.entity.damage.DamageSource;
+                    import net.minecraft.entity.player.PlayerEntity;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.screen.ScreenHandler;
+                    import net.minecraft.screen.ScreenHandlerType;
+                    import net.minecraft.util.registry.Registry;
+                    public class Wave9Core extends Block {
+                        public static final ScreenHandlerType<MyHandler> TYPE = new ScreenHandlerType<>(MyHandler::new);
+                        public Wave9Core() {
+                            super(Settings.of(Material.STONE));
+                        }
+                        public boolean checkLiquid(BlockState state) {
+                            Material mat = state.getMaterial();
+                            return !mat.isLiquid();
+                        }
+                        public boolean isVoid(DamageSource src) {
+                            return src == DamageSource.OUT_OF_WORLD || src.isOutOfWorld();
+                        }
+                        public void focus(TextFieldWidget tf, PlayerEntity p) {
+                            tf.setTextFieldFocused(true);
+                            p.currentScreenHandler.close(p);
+                            var k1 = Registry.STRUCTURE_PROCESSOR_LIST_KEY;
+                            var k2 = Registry.STRUCTURE_POOL_KEY;
+                        }
+                        public static class MyHandler extends ScreenHandler {
+                            public MyHandler(int syncId, net.minecraft.entity.player.PlayerInventory inv) { super(TYPE, syncId); }
+                            @Override public ItemStack transferSlot(PlayerEntity player, int index) { return ItemStack.EMPTY; }
+                            @Override public boolean canUse(PlayerEntity player) { return true; }
+                        }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val sdk = Fabric1192SdkContext(null)
+        val apiRes = Fabric1192TypedApiPass(sdk).apply(proj)
+        val resRes = Fabric1192ResourcePass(sdk).apply(proj)
+        assertTrue(apiRes.refusals.isEmpty(), "Unexpected API refusals: ${apiRes.refusals}")
+        assertTrue(resRes.refusals.isEmpty(), "Unexpected resource refusals: ${resRes.refusals}")
+
+        val hud = proj.resolve("src/main/java/com/demo/CustomHud.java").readText()
+        assertTrue(hud.contains("public static void drawHud(DrawContext matrices, boolean flag)"), hud)
+        assertTrue(hud.contains("matrices.drawTexture(TEX, 1, 2, 0, 0, 9, 9, 256, 256);"), hud)
+        assertTrue(hud.contains("new Identifier(\"textures/gui/icons.png\")"), hud)
+        assertTrue(hud.contains("public void drawItems(TextRenderer tr, int x, int y, DrawContext matrices)"), hud)
+        assertFalse(hud.contains("DrawableHelper"), hud)
+
+        val core = proj.resolve("src/main/java/com/demo/Wave9Core.java").readText()
+        assertTrue(core.contains("Settings.create().mapColor(MapColor.STONE_GRAY)"), core)
+        assertTrue(core.contains("return !state.isLiquid();"), core)
+        assertFalse(core.contains("net.minecraft.block.Material"), core)
+        assertTrue(core.contains("src.isOf(DamageTypes.OUT_OF_WORLD)"), core)
+        assertTrue(core.contains("tf.setFocused(true);"), core)
+        assertTrue(core.contains("p.currentScreenHandler.onClosed(p);"), core)
+        assertTrue(core.contains("new ScreenHandlerType<>(MyHandler::new, FeatureFlags.VANILLA_FEATURES)"), core)
+        assertTrue(core.contains("public ItemStack quickMove(PlayerEntity player, int index)"), core)
+        assertTrue(core.contains("RegistryKeys.PROCESSOR_LIST"), core)
+        assertTrue(core.contains("RegistryKeys.TEMPLATE_POOL"), core)
+
+        // Positive LocalCapture subtype narrowing (HitResult -> BlockHitResult)
+        val narrow = Fabric1192TypedApiPass.alignLocalCaptureLvt(
+            expected = listOf("Ljava/util/List;", "Lnet/minecraft/util/hit/HitResult;", "Lnet/minecraft/util/math/BlockPos;"),
+            targetLvt = listOf("Ljava/util/List;", "Lnet/minecraft/util/hit/BlockHitResult;", "Lnet/minecraft/util/math/BlockPos;"),
+            isStrictSubtype = { sub, sup -> sub == "Lnet/minecraft/util/hit/BlockHitResult;" && sup == "Lnet/minecraft/util/hit/HitResult;" },
+        )
+        assertTrue(narrow is Fabric1192TypedApiPass.LvtAlignment.Narrow, "Expected subtype narrowing, got: $narrow")
+        assertEquals(mapOf(1 to "Lnet/minecraft/util/hit/BlockHitResult;"), narrow.narrowed)
+
+        // Negative: supertype widening (BlockHitResult -> HitResult) must still refuse
+        val widen = Fabric1192TypedApiPass.alignLocalCaptureLvt(
+            expected = listOf("Lnet/minecraft/util/hit/BlockHitResult;"),
+            targetLvt = listOf("Lnet/minecraft/util/hit/HitResult;"),
+            isStrictSubtype = { sub, sup -> sub == "Lnet/minecraft/util/hit/BlockHitResult;" && sup == "Lnet/minecraft/util/hit/HitResult;" },
+        )
+        assertTrue(widen is Fabric1192TypedApiPass.LvtAlignment.Incompatible, "Supertype widening must refuse: $widen")
+    }
+
+    @Test
+    fun `migrates Wave 10 record accessors, ClientPlayNetworking lambdas, PlayerPublicKey ctors, FlowableFluid, WorldAccess ticks, and refuses custom DamageSource subclass`() {
+        val proj = tempDir.resolve("wave10")
+        writeProject(
+            proj,
+            mapOf(
+                "com/demo/Ctx.java" to """
+                    package com.demo;
+                    import net.minecraft.server.network.ServerPlayerEntity;
+                    public record Ctx(ServerPlayerEntity player) {}
+                """.trimIndent() + "\n",
+                "com/demo/Handler.java" to """
+                    package com.demo;
+                    public interface Handler {
+                        void accept(Ctx ctx, String arg);
+                    }
+                """.trimIndent() + "\n",
+                "com/demo/Reg.java" to """
+                    package com.demo;
+                    public class Reg {
+                        public static void register(String id, Handler handler) {}
+                    }
+                """.trimIndent() + "\n",
+                "com/demo/Wave10Uses.java" to """
+                    package com.demo;
+                    import com.mojang.authlib.GameProfile;
+                    import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+                    import net.minecraft.client.gui.screen.Screen;
+                    import net.minecraft.client.gui.widget.TextFieldWidget;
+                    import net.minecraft.client.network.AbstractClientPlayerEntity;
+                    import net.minecraft.client.world.ClientWorld;
+                    import net.minecraft.entity.player.PlayerEntity;
+                    import net.minecraft.fluid.FlowableFluid;
+                    import net.minecraft.fluid.Fluids;
+                    import net.minecraft.network.encryption.PlayerPublicKey;
+                    import net.minecraft.server.world.ServerWorld;
+                    import net.minecraft.text.Text;
+                    import net.minecraft.util.Identifier;
+                    import net.minecraft.util.math.BlockPos;
+                    import net.minecraft.world.World;
+                    import net.minecraft.world.WorldAccess;
+                    public abstract class Wave10Uses extends FlowableFluid {
+                        public void registerAll() {
+                            Reg.register("w", (ctx, arg) -> {
+                                ServerWorld sw = ctx.player().getWorld();
+                            });
+                            ClientPlayNetworking.registerGlobalReceiver(new Identifier("demo", "pkt"), (client, handler, buf, sender) -> {
+                                client.execute(() -> {
+                                    var e = client.player.world.getEntityById(1);
+                                });
+                            });
+                        }
+                        @Override
+                        protected boolean isInfinite() {
+                            return false;
+                        }
+                        public void tickFluid(WorldAccess wa, BlockPos pos) {
+                            wa.createAndScheduleFluidTick(pos, Fluids.WATER, 5);
+                        }
+                        public abstract static class SubPlayer extends PlayerEntity {
+                            public SubPlayer(World w, BlockPos p, float y, GameProfile gp, PlayerPublicKey pk) {
+                                super(w, p, y, gp, pk);
+                            }
+                        }
+                        public abstract static class SubClientPlayer extends AbstractClientPlayerEntity {
+                            public SubClientPlayer(ClientWorld w, GameProfile gp, PlayerPublicKey pk) {
+                                super(w, gp, pk);
+                            }
+                        }
+                        public static class MyScreen extends Screen {
+                            int x = 10;
+                            protected MyScreen() { super(Text.empty()); }
+                            public void initField() {
+                                new TextFieldWidget(this.textRenderer, this.x + 5, 0, 20, 10, Text.empty()) {
+                                    public int innerX() { return this.x; }
+                                };
+                            }
+                        }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val sdk = Fabric1192SdkContext(null)
+        val apiRes = Fabric1192TypedApiPass(sdk).apply(proj)
+        assertTrue(apiRes.refusals.isEmpty(), "Unexpected refusals: ${apiRes.refusals}")
+
+        val out = proj.resolve("src/main/java/com/demo/Wave10Uses.java").readText()
+        assertTrue(out.contains("ServerWorld sw = ctx.player().getServerWorld();"), out)
+        assertTrue(out.contains("client.player.getWorld().getEntityById(1)"), out)
+        assertTrue(out.contains("protected boolean isInfinite(World world)"), out)
+        assertTrue(out.contains("wa.scheduleFluidTick(pos, Fluids.WATER, 5);"), out)
+        assertTrue(out.contains("super(w, p, y, gp);"), out)
+        assertTrue(out.contains("super(w, gp);"), out)
+        assertTrue(out.contains("this.x + 5"), "Outer Screen.x in constructor arg must NOT rewrite to getX(): $out")
+        assertTrue(out.contains("return this.getX();"), "Inner TextFieldWidget.x must rewrite to getX(): $out")
+
+        // Negative refusal: anonymous custom DamageSource(String) subclass
+        val negProj = tempDir.resolve("wave10-neg-ds")
+        writeProject(
+            negProj,
+            mapOf(
+                "com/demo/CustomDs.java" to """
+                    package com.demo;
+                    import net.minecraft.entity.damage.DamageSource;
+                    public class CustomDs {
+                        public static final DamageSource CUSTOM = new DamageSource("custom") {
+                            @Override public boolean bypassesArmor() { return true; }
+                        };
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val negRes = Fabric1192TypedApiPass(sdk).apply(negProj)
+        assertTrue(
+            negRes.refusals.any { it.ruleId == "fabric1192.damage-source" && it.reason.contains("[NON_LOSSLESS_FEATURE]") },
+            "Expected fail-closed refusal on anonymous custom DamageSource(String) subclass, got: ${negRes.refusals}",
+        )
+    }
+
+    @Test
+    fun `migrates Wave 11 SoundEvents Reference unwrap, PlaySoundS2CPacket entry wrap, ServerPlayerEntity mixin cast, ChunkLevelType, and retired Ladysnake repo URL`() {
+        val proj = tempDir.resolve("wave11")
+        writeProject(
+            proj,
+            mapOf(
+                "com/demo/Wave11Sound.java" to """
+                    package com.demo;
+                    import net.minecraft.entity.player.PlayerEntity;
+                    import net.minecraft.network.packet.s2c.play.PlaySoundS2CPacket;
+                    import net.minecraft.server.network.ServerPlayerEntity;
+                    import net.minecraft.server.world.ChunkHolder;
+                    import net.minecraft.sound.SoundCategory;
+                    import net.minecraft.sound.SoundEvent;
+                    import net.minecraft.sound.SoundEvents;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    public class Wave11Sound {
+                        void play(SoundEvent event) {
+                            play(SoundEvents.UI_BUTTON_CLICK);
+                            play(SoundEvents.BLOCK_NOTE_BLOCK_HAT);
+                            var p = new PlaySoundS2CPacket(event, SoundCategory.MASTER, 0, 0, 0, 1f, 1f, 0L);
+                        }
+                        boolean checkLevel(ChunkHolder.LevelType lt) {
+                            return lt == ChunkHolder.LevelType.ENTITY_TICKING;
+                        }
+                        @Mixin(ServerPlayerEntity.class)
+                        public abstract static class SpeMixin extends PlayerEntity {
+                            SpeMixin() { super(null, null, 0f, null); }
+                            void tickMe() {
+                                this.world.getTime();
+                            }
+                        }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        proj.resolve("build.gradle").writeText(
+            proj.resolve("build.gradle").readText() + "\nrepositories { maven { url 'https://ladysnake.jfrog.io/artifactory/mods' } }\n"
+        )
+        val sdk = Fabric1192SdkContext(null)
+        val buildRes = Fabric1192GradleBuildPass(sdk).apply(proj)
+        val apiRes = Fabric1192TypedApiPass(sdk).apply(proj)
+        assertTrue(buildRes.refusals.isEmpty(), "Unexpected build refusals: ${buildRes.refusals}")
+        assertTrue(apiRes.refusals.isEmpty(), "Unexpected API refusals: ${apiRes.refusals}")
+
+        val bg = proj.resolve("build.gradle").readText()
+        assertTrue(bg.contains("https://maven.ladysnake.org/releases"), bg)
+        assertFalse(bg.contains("ladysnake.jfrog.io"), bg)
+
+        val out = proj.resolve("src/main/java/com/demo/Wave11Sound.java").readText()
+        assertTrue(out.contains("play(SoundEvents.UI_BUTTON_CLICK.value());"), out)
+        assertTrue(out.contains("play(SoundEvents.BLOCK_NOTE_BLOCK_HAT.value());"), out)
+        assertTrue(out.contains("new PlaySoundS2CPacket(Registries.SOUND_EVENT.getEntry(event),"), out)
+        assertTrue(out.contains("boolean checkLevel(ChunkLevelType lt)"), out)
+        assertTrue(out.contains("return lt == ChunkLevelType.ENTITY_TICKING;"), out)
+        assertTrue(out.contains("((ServerPlayerEntity) (Object) this).getServerWorld().getTime();"), out)
+    }
 }
