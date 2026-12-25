@@ -1,0 +1,73 @@
+{
+  "module": "backend-neoforge-to-fabric-1211",
+  "api": 1,
+  "version": "1.0.0",
+  "order": 10,
+  "routes": [
+    {
+      "id": "neoforge-1.21.1-to-fabric-1.21.1",
+      "from": "neoforge@1.21.1",
+      "to": "fabric@1.21.1",
+      "rulePacks": [
+        "neoforge1211-fabric1211"
+      ],
+      "validationProfile": "fabric-1.21.1",
+      "status": "EXPERIMENTAL",
+      "note": "Use --experimental and --sdk-lock with named 1.21.1 Mojang NeoForge and Yarn Fabric development SDKs."
+    }
+  ],
+  "packs": [
+    {
+      "id": "neoforge1211-fabric1211",
+      "revision": 1,
+      "requiresSdkPair": true,
+      "from": "neoforge@1.21.1",
+      "to": "fabric@1.21.1",
+      "previewOnProjectCopy": true,
+      "validationPatterns": [
+        "net.neoforged.",
+        "cpw.mods.fml",
+        "META-INF/neoforge.mods.toml",
+        "DeferredRegister"
+      ]
+    }
+  ],
+  "profiles": [
+    {
+      "platform": "neoforge@1.21.1",
+      "javaRelease": 21,
+      "mappingMode": "mojang-mapped",
+      "loaderVersion": "21.1.230",
+      "gradleVersion": "8.14.4",
+      "buildPlugin": "net.neoforged.moddev",
+      "buildPluginVersion": "2.0.140",
+      "minecraftRange": "[1.21.1,1.22)",
+      "loaderRange": "[21.1,)",
+      "dataPackFormat": 48,
+      "resourcePackFormat": 34
+    },
+    {
+      "platform": "fabric@1.21.1",
+      "javaRelease": 21,
+      "mappingMode": "yarn",
+      "loaderVersion": "0.18.4",
+      "gradleVersion": "9.7.0",
+      "buildPlugin": "net.fabricmc.fabric-loom-remap",
+      "buildPluginVersion": "1.18.2",
+      "minecraftRange": "1.21.1",
+      "loaderRange": ">=0.18.4",
+      "dataPackFormat": 48,
+      "resourcePackFormat": 34,
+      "gradleDistributionSha256": "84fbba45c7f4c64abc77460e1c00f541e9f960e3c7ed2538f1ede19eacd873ae"
+    }
+  ],
+  "providers": {
+    "neoforge1211-fabric1211": "com.modporter.rules.neoforge1211tofabric1211.NeoForgeToFabric1211RulePackProvider"
+  },
+  "smoke": {
+    "neoforge-1.21.1-to-fabric-1.21.1": {
+      "adapter": "component",
+      "runner": "validation/smoke_runner.py"
+    }
+  }
+}

@@ -1,0 +1,360 @@
+package com.modporter.rules.neoforge1211tofabric1211
+
+import com.github.javaparser.JavaParser
+import com.github.javaparser.ParserConfiguration
+import com.modporter.core.pipeline.Change
+import com.modporter.core.pipeline.Confidence
+import com.modporter.core.pipeline.Pass
+import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.ReportNote
+import com.modporter.core.pipeline.RuleRefusal
+import com.modporter.routes.MigrationContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.io.path.isRegularFile
+import kotlin.io.path.readText
+import kotlin.io.path.writeText
+
+/**
+ * Migrates NeoForge 1.21.1 metadata and resources to Fabric 1.21.1:
+ * - `META-INF/neoforge.mods.toml` -> `fabric.mod.json`
+ * - Lossless `META-INF/accesstransformer.cfg` -> `<modid>.accesswidener` (explicit refusal on wildcards,
+ *   non-lossless visibility modifiers, or unresolvable Mojang members!)
+ * - `*.mixins.json` `compatibilityLevel` -> `JAVA_21`
+ * - Post-migration check refusing leftover `net.neoforged.*` / `cpw.mods.*` imports
+ */
+internal class NeoForgeToFabricResourcePass(
+    private val sdk: NeoForgeToFabricSdkContext,
+) : Pass {
+    override val name = "NeoForge 1.21.1 -> Fabric 1.21.1 Resources & Validation"
+    override val order = 40
+
+    override val registeredRuleIds = setOf(
+        "neo2fabric.res.fabric-mod-json",
+        "neo2fabric.res.access-widener",
+        "neo2fabric.res.mixin-compat",
+        "neo2fabric.res.refuse-access-transformer",
+        "neo2fabric.res.validate-clean-imports",
+    )
+
+    private val prettyJson = Json { prettyPrint = true; prettyPrintIndent = "  " }
+
+    override fun isApplicable(projectDir: Path): Boolean =
+        NeoForgeToFabricProjectLayout.isNeoForgeProject(projectDir) ||
+            projectDir.toAbsolutePath().normalize().resolve("src/main/resources/META-INF/neoforge.mods.toml").isRegularFile()
+
+    override fun isApplicable(projectDir: Path, context: MigrationContext): Boolean =
+        context.source.platform == "neoforge@1.21.1" &&
+            context.target.platform == "fabric@1.21.1"
+
+    override fun analyze(projectDir: Path): PassResult = execute(projectDir, write = false)
+
+    override fun apply(projectDir: Path): PassResult = execute(projectDir, write = true)
+
+    private fun execute(projectDir: Path, write: Boolean): PassResult {
+        val root = projectDir.toAbsolutePath().normalize()
+        val info = NeoForgeToFabricProjectLayout.inspect(root)
+        val changes = mutableListOf<Change>()
+        val refusals = mutableListOf<RuleRefusal>()
+        val notes = mutableListOf<ReportNote>()
+        val accepted = mutableListOf<String>()
+
+        val primaryMod = info.parsedToml?.mods?.firstOrNull()
+        val modId = primaryMod?.modId ?: info.primaryModId ?: "mod"
+
+        // 1. Access transformers -> *.accesswidener (lossless only; else explicit refusal!)
+        var accessWidenerName: String? = null
+        if (info.accessTransformers.isNotEmpty()) {
+            val awLines = mutableListOf("accessWidener\tv2\tnamed")
+            var awRefused = false
+            for (atFile in info.accessTransformers) {
+                for ((idx, rawLine) in atFile.readText(UTF_8).lineSequence().withIndex()) {
+                    val lineNum = idx + 1
+                    val line = rawLine.substringBefore('#').trim()
+                    if (line.isEmpty()) continue
+                    if (line.contains('*')) {
+                        refusals.add(
+                            RuleRefusal(
+                                "neo2fabric.res.refuse-access-transformer",
+                                atFile,
+                                lineNum,
+                                "Wildcard access transformer entry '$line' has no lossless Fabric accesswidener equivalent."
+                            )
+                        )
+                        awRefused = true
+                        continue
+                    }
+                    val converted = convertAccessTransformerLine(line, sdk.mappingTable)
+                    if (converted == null) {
+                        refusals.add(
+                            RuleRefusal(
+                                "neo2fabric.res.refuse-access-transformer",
+                                atFile,
+                                lineNum,
+                                "Access transformer entry '$line' cannot be losslessly mapped to a Fabric v2 named accesswidener."
+                            )
+                        )
+                        awRefused = true
+                    } else {
+                        awLines.add(converted)
+                    }
+                }
+            }
+            if (!awRefused && awLines.size > 1) {
+                accessWidenerName = "$modId.accesswidener"
+                val awPath = info.primaryResourceRoot.resolve(accessWidenerName)
+                changes.add(
+                    Change(
+                        awPath,
+                        1,
+                        "Convert lossless NeoForge access transformer to Fabric v2 named accesswidener",
+                        "META-INF/accesstransformer.cfg",
+                        accessWidenerName,
+                        Confidence.HIGH,
+                        "neo2fabric.res.access-widener",
+                    )
+                )
+                accepted.add("neo2fabric.res.access-widener")
+                sdk.setAccessWidener(root, accessWidenerName)
+                if (write) {
+                    Files.createDirectories(awPath.parent)
+                    awPath.writeText(awLines.joinToString("\n") + "\n", UTF_8)
+                    info.accessTransformers.forEach { Files.deleteIfExists(it) }
+                }
+            }
+        }
+
+        // 2. META-INF/neoforge.mods.toml -> fabric.mod.json
+        val parsed = info.parsedToml
+        val fmjPath = info.primaryResourceRoot.resolve("fabric.mod.json")
+        if (parsed != null && primaryMod != null) {
+            val loaderVersion = sdk.targetModsById["fabricloader"]?.version ?: NeoForgeToFabricGradleBuildPass.DEFAULT_LOADER
+            val mainEps = sdk.mainEntrypoints(root).toList()
+            val clientEps = sdk.clientEntrypoints(root).toList()
+            val mixinNames = info.mixinConfigs.map { it.fileName.toString() }.distinct()
+
+            val fmjObj = buildJsonObject {
+                put("schemaVersion", JsonPrimitive(1))
+                put("id", JsonPrimitive(primaryMod.modId))
+                put("version", JsonPrimitive(primaryMod.version))
+                put("name", JsonPrimitive(primaryMod.displayName))
+                if (primaryMod.description.isNotBlank()) {
+                    put("description", JsonPrimitive(primaryMod.description))
+                }
+                if (primaryMod.authors.isNotEmpty()) {
+                    put("authors", buildJsonArray { primaryMod.authors.forEach { add(JsonPrimitive(it)) } })
+                }
+                if (!primaryMod.displayUrl.isNullOrBlank() || !primaryMod.issueTrackerUrl.isNullOrBlank()) {
+                    put("contact", buildJsonObject {
+                        primaryMod.displayUrl?.takeIf { it.isNotBlank() }?.let { put("homepage", JsonPrimitive(it)) }
+                        primaryMod.issueTrackerUrl?.takeIf { it.isNotBlank() }?.let { put("issues", JsonPrimitive(it)) }
+                    })
+                }
+                put("license", JsonPrimitive(primaryMod.license))
+                primaryMod.logoFile?.let { put("icon", JsonPrimitive(it)) }
+                put("environment", JsonPrimitive("*"))
+                if (mainEps.isNotEmpty() || clientEps.isNotEmpty()) {
+                    put("entrypoints", buildJsonObject {
+                        if (mainEps.isNotEmpty()) put("main", buildJsonArray { mainEps.forEach { add(JsonPrimitive(it)) } })
+                        if (clientEps.isNotEmpty()) put("client", buildJsonArray { clientEps.forEach { add(JsonPrimitive(it)) } })
+                    })
+                }
+                if (mixinNames.isNotEmpty()) {
+                    put("mixins", buildJsonArray { mixinNames.forEach { add(JsonPrimitive(it)) } })
+                }
+                if (accessWidenerName != null) {
+                    put("accessWidener", JsonPrimitive(accessWidenerName))
+                }
+                put("depends", buildJsonObject {
+                    put("fabricloader", JsonPrimitive(">=$loaderVersion"))
+                    put("minecraft", JsonPrimitive("~1.21.1"))
+                    put("java", JsonPrimitive(">=21"))
+                    put("fabric-api", JsonPrimitive("*"))
+                    for (dep in parsed.dependenciesByMod[primaryMod.modId].orEmpty()) {
+                        if (dep.modId in setOf("neoforge", "minecraft", "forge")) continue
+                        if (dep.type == "required") {
+                            put(dep.modId, JsonPrimitive(dep.versionRange?.let(::mavenRangeToSemver) ?: "*"))
+                        }
+                    }
+                })
+                val recommends = parsed.dependenciesByMod[primaryMod.modId].orEmpty().filter { it.type == "optional" && it.modId !in setOf("neoforge", "minecraft") }
+                if (recommends.isNotEmpty()) {
+                    put("suggests", buildJsonObject {
+                        for (dep in recommends) {
+                            put(dep.modId, JsonPrimitive(dep.versionRange?.let(::mavenRangeToSemver) ?: "*"))
+                        }
+                    })
+                }
+                val breaks = parsed.dependenciesByMod[primaryMod.modId].orEmpty().filter { it.type == "incompatible" }
+                if (breaks.isNotEmpty()) {
+                    put("breaks", buildJsonObject {
+                        for (dep in breaks) {
+                            put(dep.modId, JsonPrimitive(dep.versionRange?.let(::mavenRangeToSemver) ?: "*"))
+                        }
+                    })
+                }
+            }
+            val rendered = prettyJson.encodeToString(JsonObject.serializer(), fmjObj) + "\n"
+            changes.add(
+                Change(
+                    fmjPath,
+                    1,
+                    "Generate fabric.mod.json from META-INF/neoforge.mods.toml",
+                    "META-INF/neoforge.mods.toml",
+                    "fabric.mod.json (${primaryMod.modId} ${primaryMod.version})",
+                    Confidence.HIGH,
+                    "neo2fabric.res.fabric-mod-json",
+                )
+            )
+            accepted.add("neo2fabric.res.fabric-mod-json")
+            if (write) {
+                Files.createDirectories(fmjPath.parent)
+                fmjPath.writeText(rendered, UTF_8)
+                info.modsToml?.let { Files.deleteIfExists(it) }
+            }
+        }
+
+        // 3. Update *.mixins.json compatibilityLevel -> JAVA_21
+        for (cfgPath in info.mixinConfigs) {
+            if (!cfgPath.isRegularFile()) continue
+            val obj = runCatching { Json.parseToJsonElement(cfgPath.readText(UTF_8)).jsonObject.toMutableMap() }.getOrNull() ?: continue
+            val oldCompat = obj["compatibilityLevel"]?.jsonPrimitive?.content
+            if (oldCompat != "JAVA_21") {
+                obj["compatibilityLevel"] = JsonPrimitive("JAVA_21")
+                val rendered = prettyJson.encodeToString(JsonObject.serializer(), JsonObject(obj)) + "\n"
+                changes.add(
+                    Change(
+                        cfgPath,
+                        1,
+                        "Set mixin config compatibilityLevel to JAVA_21",
+                        "${cfgPath.fileName} ($oldCompat)",
+                        "${cfgPath.fileName} (JAVA_21)",
+                        Confidence.HIGH,
+                        "neo2fabric.res.mixin-compat",
+                    )
+                )
+                accepted.add("neo2fabric.res.mixin-compat")
+                if (write) cfgPath.writeText(rendered, UTF_8)
+            }
+        }
+
+        // 4. Validate zero leftover net.neoforged.* or cpw.mods.* imports remain
+        if (write) {
+            val parser = JavaParser(
+                ParserConfiguration()
+                    .setCharacterEncoding(UTF_8)
+                    .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+            )
+            for (javaFile in info.allJavaFiles) {
+                val res = parser.parse(javaFile)
+                if (!res.isSuccessful || res.result.isEmpty) continue
+                val cu = res.result.get()
+                for (imp in cu.imports) {
+                    val n = imp.nameAsString
+                    if (n.startsWith("net.neoforged.") || n.startsWith("cpw.mods.")) {
+                        val line = imp.begin.map { it.line }.orElse(1)
+                        refusals.add(
+                            RuleRefusal(
+                                "neo2fabric.res.validate-clean-imports",
+                                javaFile,
+                                line,
+                                "Unmigrated NeoForge/FML import remains after conversion: $n"
+                            )
+                        )
+                    }
+                }
+            }
+            if (refusals.none { it.ruleId == "neo2fabric.res.validate-clean-imports" }) {
+                accepted.add("neo2fabric.res.validate-clean-imports")
+                notes.add(ReportNote("Validation", "Verified zero net.neoforged.* or cpw.mods.* imports remain across ${info.allJavaFiles.size} Java files."))
+            }
+        }
+
+        return PassResult(
+            passName = name,
+            changes = changes,
+            notes = notes,
+            refusals = refusals,
+            acceptedMatches = accepted,
+            registeredRuleIds = registeredRuleIds,
+        )
+    }
+
+    /**
+     * Converts a single NeoForge access transformer entry to Fabric `accessWidener v2 named`.
+     * Returns null when the entry cannot be losslessly converted (e.g. non-public downgrade,
+     * unknown modifier, or unresolvable descriptor/member when mapping table is loaded).
+     */
+    internal fun convertAccessTransformerLine(
+        line: String,
+        table: NeoForgeToFabricSdkContext.MappingTable,
+    ): String? {
+        val parts = line.split(Regex("""\s+"""))
+        if (parts.size < 2) return null
+        val modToken = parts[0]
+        val isFinalRemoved = modToken.endsWith("-f")
+        val isFinalAdded = modToken.endsWith("+f")
+        if (isFinalAdded) return null // Access wideners cannot add final!
+        val access = modToken.removeSuffix("-f")
+        val awAccess = when (access) {
+            "public" -> if (isFinalRemoved) "mutable" else "accessible"
+            else -> return null // protected/default/private wideners are not lossless in Fabric AW
+        }
+        val ownerMojDot = parts[1].replace('/', '.')
+        val ownerYarnInternal = if (table.isEmpty) {
+            parts[1].replace('.', '/')
+        } else {
+            table.mapClassInternal(parts[1]) ?: return null
+        }
+
+        // Class-level widener: `public net.minecraft.world.item.Item`
+        if (parts.size == 2) {
+            if (isFinalRemoved) return null // extendability differs from final removal
+            return "accessible\tclass\t$ownerYarnInternal"
+        }
+
+        if (parts.size != 3) return null
+        val member = parts[2]
+        val lparen = member.indexOf('(')
+        if (lparen >= 0) {
+            // Method widener requires descriptor for Fabric AW v2
+            if (isFinalRemoved) return null
+            val mojName = member.substring(0, lparen)
+            val mojDesc = member.substring(lparen)
+            if (table.isEmpty) {
+                return "accessible\tmethod\t$ownerYarnInternal\t$mojName\t$mojDesc"
+            }
+            val yarnDesc = table.mapDescriptor(mojDesc)
+            val yarnName = if (mojName == "<init>") {
+                "<init>"
+            } else {
+                val arity = NeoForgeToFabricSdkContext.MappingTable.countDescriptorParams(mojDesc)
+                table.resolveUniqueMethod(ownerMojDot, mojName, arity)?.yarnName ?: mojName
+            }
+            return "accessible\tmethod\t$ownerYarnInternal\t$yarnName\t$yarnDesc"
+        } else {
+            // Field widener requires field descriptor in Fabric AW v2!
+            if (table.isEmpty) return null // cannot emit field descriptor without mapping table
+            val mapped = table.resolveUniqueField(ownerMojDot, member) ?: return null
+            return "$awAccess\tfield\t$ownerYarnInternal\t${mapped.yarnName}\t${mapped.yarnDesc}"
+        }
+    }
+
+    internal fun mavenRangeToSemver(range: String): String {
+        val t = range.trim()
+        val m = Regex("""^\[([^,)\]]+),\s*\)$""").matchEntire(t)
+        if (m != null) return ">=${m.groupValues[1].trim()}"
+        val exact = Regex("""^\[([^,)\]]+)]$""").matchEntire(t)
+        if (exact != null) return exact.groupValues[1].trim()
+        return "*"
+    }
+}

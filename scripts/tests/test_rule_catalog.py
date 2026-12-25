@@ -76,10 +76,13 @@ class RuleCatalogTest(unittest.TestCase):
             ("neoforge@1.21.1", "neoforge@26.1.2"),
             ("fabric@1.20.1", "fabric@1.21.1"),
             ("fabric@1.21.1", "fabric@26.1.2"),
+            ("neoforge@1.21.1", "fabric@1.21.1"),
         ]:
             for left, right in [(source, target), (target, source)]:
                 with self.subTest(source=left, target=right):
                     rules.check_adjacent_versions({"id": "example", "from": left, "to": right})
+        with self.assertRaisesRegex(ValueError, "cross-loader"):
+            rules.check_adjacent_versions({"id": "self", "from": "neoforge@1.21.1", "to": "neoforge@1.21.1"})
 
     def test_bidirectional_contracts_are_inspectable_not_executable(self):
         rows = []
