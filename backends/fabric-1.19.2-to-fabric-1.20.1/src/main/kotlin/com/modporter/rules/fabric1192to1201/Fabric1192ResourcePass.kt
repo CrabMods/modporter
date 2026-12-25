@@ -60,6 +60,7 @@ internal class Fabric1192ResourcePass(
         "net.minecraft.entity.damage.EntityDamageSource",
         "net.minecraft.entity.damage.ProjectileDamageSource",
         "net.minecraft.util.registry.BuiltinRegistries",
+        "net.minecraft.world.gen.structure.Structures",
         "net.fabricmc.fabric.api.client.itemgroup.FabricItemGroupBuilder",
         "net.fabricmc.fabric.api.event.client.ClientSpriteRegistryCallback",
     )
@@ -171,6 +172,40 @@ internal class Fabric1192ResourcePass(
                 changes.add(Change(fmj, 1, "Update fabric.mod.json minecraft/loader dependencies and entrypoints", "fabric.mod.json (1.19.2)", "fabric.mod.json (1.20.1)", Confidence.HIGH, "fabric1192.fabric-mod-json"))
                 accepted.add("fabric1192.fabric-mod-json")
                 if (write) fmj.writeText(rendered)
+            }
+
+            // 2b. Register any generated Mixin accessor classes in the project's primary mixins.json
+            val addedMixins = sdk.mixinClasses(root)
+            if (addedMixins.isNotEmpty()) {
+                val mixinConfigName = (obj["mixins"] as? JsonArray)?.firstNotNullOfOrNull { el ->
+                    when (el) {
+                        is JsonPrimitive -> el.content
+                        is JsonObject -> (el["config"] as? JsonPrimitive)?.content
+                        else -> null
+                    }
+                }
+                val mixinFile = mixinConfigName?.let { name ->
+                    info.resourceRoots.map { it.resolve(name) }.firstOrNull { it.isRegularFile() }
+                }
+                if (mixinFile != null) {
+                    val mOrig = mixinFile.readText()
+                    val mObj = Json.parseToJsonElement(mOrig).jsonObject.toMutableMap()
+                    val existing = (mObj["mixins"] as? JsonArray)?.map { it.jsonPrimitive.content }?.toMutableList() ?: mutableListOf()
+                    var mChanged = false
+                    for (relCls in addedMixins) {
+                        if (relCls !in existing) {
+                            existing.add(relCls)
+                            mChanged = true
+                        }
+                    }
+                    if (mChanged) {
+                        mObj["mixins"] = buildJsonArray { existing.forEach { add(JsonPrimitive(it)) } }
+                        val rendered = prettyJson.encodeToString(JsonObject.serializer(), JsonObject(mObj)) + "\n"
+                        changes.add(Change(mixinFile, 1, "Register generated Mixin accessor(s) in ${mixinFile.fileName}", "mixins.json", addedMixins.joinToString(", "), Confidence.HIGH, "fabric1192.emit-generated-java"))
+                        accepted.add("fabric1192.emit-generated-java")
+                        if (write) mixinFile.writeText(rendered)
+                    }
+                }
             }
         }
 

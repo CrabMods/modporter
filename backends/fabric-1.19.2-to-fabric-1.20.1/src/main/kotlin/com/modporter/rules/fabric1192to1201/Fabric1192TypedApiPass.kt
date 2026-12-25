@@ -17,8 +17,11 @@ import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.NormalAnnotationExpr
 import com.github.javaparser.ast.expr.NullLiteralExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr
+import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.expr.UnaryExpr
@@ -32,8 +35,15 @@ import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.RuleRefusal
 import com.modporter.routes.MigrationContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Path
+import kotlin.io.path.isRegularFile
+import kotlin.io.path.readText
 import kotlin.io.path.writeText
 
 /**
@@ -58,6 +68,11 @@ internal class Fabric1192TypedApiPass(
         "fabric1192.entity-world",
         "fabric1192.living-entity-api",
         "fabric1192.item-group",
+        "fabric1192.item-renderer",
+        "fabric1192.biome-api",
+        "fabric1192.worldgen-structure",
+        "fabric1192.loot-context",
+        "fabric1192.mixin-accessor-rename",
         "fabric1192.damage-source",
         "fabric1192.advancement-predicate",
         "fabric1192.draw-context",
@@ -124,6 +139,13 @@ internal class Fabric1192TypedApiPass(
             "net.minecraft.client.render.model.json.ModelTransformation.Mode" to "net.minecraft.client.render.model.json.ModelTransformationMode",
             "net.minecraft.network.packet.s2c.play.PlayerPositionLookS2CPacket.Flag" to "net.minecraft.network.packet.s2c.play.PositionFlag",
         )
+
+        /** Verified 1.19.2 -> 1.20.1 Mixin @Accessor target field renames: (targetClassFqn, oldField) -> newField. */
+        private val MIXIN_ACCESSOR_FIELD_RENAMES = mapOf(
+            ("net.minecraft.network.packet.s2c.play.EntitySpawnS2CPacket" to "entityTypeId") to "entityType",
+        )
+
+        private const val LOGIN_ACCESSOR_SIMPLE = "ModPorterLoginHandlerAccessor"
 
         /** 1.19.2 static DamageSource field -> 1.20.1 DamageSources zero-arg method name. */
         private val DAMAGE_SOURCE_STATIC_FIELDS = mapOf(
@@ -313,6 +335,20 @@ internal class Fabric1192TypedApiPass(
             accepted = accepted,
             modifiedFiles = projectModifiedFiles,
         )
+
+        // Project-wide LootContext.Builder -> LootContextParameterSet.Builder migration
+        rewriteLootContextBuildersProject(
+            parsed = parsed,
+            allTypes = allTypes,
+            sourceSolver = sourceSolver,
+            hasSolver = hasSolver,
+            changes = changes,
+            accepted = accepted,
+            modifiedFiles = projectModifiedFiles,
+        )
+
+        val mixinPkg = discoverPrimaryMixinPackage(info)
+        var needsLoginHandlerAccessor = false
 
         for ((file, cu) in parsed) {
             var modified = file in projectModifiedFiles
@@ -1077,7 +1113,9 @@ internal class Fabric1192TypedApiPass(
                 }
             }
 
-            // 4e. Rule: fabric1192.network-handler (ServerPlayNetworkHandler.connection.getAddress() -> getConnectionAddress())
+            // 4e. Rule: fabric1192.network-handler
+            //     - ServerPlayNetworkHandler.connection.getAddress() -> getConnectionAddress()
+            //     - ServerLoginNetworkHandler.connection -> generated ModPorterLoginHandlerAccessor Mixin
             if (targetIndex == null || targetIndex.hasMethod("net.minecraft.server.network.ServerPlayNetworkHandler", "getConnectionAddress")) {
                 for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
                     if (mc.nameAsString != "getAddress" || mc.arguments.isNotEmpty()) continue
@@ -1091,6 +1129,165 @@ internal class Fabric1192TypedApiPass(
                     val repl = MethodCallExpr(handlerExpr.clone(), "getConnectionAddress")
                     mc.replace(repl)
                     mark("fabric1192.network-handler", line, "Migrate private ServerPlayNetworkHandler.connection.getAddress() -> getConnectionAddress()", before, repl.toString())
+                }
+            }
+            val loginConnNonPublic = targetIndex == null ||
+                (targetIndex.hasField("net.minecraft.server.network.ServerLoginNetworkHandler", "connection") &&
+                    !targetIndex.isFieldPublic("net.minecraft.server.network.ServerLoginNetworkHandler", "connection"))
+            if (loginConnNonPublic) {
+                for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+                    if (fa.nameAsString != "connection") continue
+                    val handlerType = resolver.resolveExprType(fa.scope)?.replace('$', '.') ?: continue
+                    if (!resolver.isSubtypeOrEqual(handlerType, setOf("net.minecraft.server.network.ServerLoginNetworkHandler"))) continue
+                    val line = fa.begin.map { it.line }.orElse(1)
+                    if (mixinPkg == null) {
+                        refusals.add(
+                            RuleRefusal(
+                                "fabric1192.network-handler",
+                                file,
+                                line,
+                                "[NON_LOSSLESS_FEATURE] ServerLoginNetworkHandler.connection narrowed to package-private in 1.20.1 and project declares no mixins.json for accessor generation."
+                            )
+                        )
+                        continue
+                    }
+                    val accFqn = if (mixinPkg.isEmpty()) LOGIN_ACCESSOR_SIMPLE else "$mixinPkg.$LOGIN_ACCESSOR_SIMPLE"
+                    val accRef = if (resolver.isSimpleNameSafeAt(fa, LOGIN_ACCESSOR_SIMPLE, accFqn, willImportTarget = true)) {
+                        importsToAdd.add(accFqn)
+                        LOGIN_ACCESSOR_SIMPLE
+                    } else accFqn
+                    val before = fa.toString()
+                    val replSrc = "(($accRef) ${fa.scope}).modporter\$getConnection()"
+                    fa.replace(parseExpr(replSrc))
+                    needsLoginHandlerAccessor = true
+                    mark("fabric1192.network-handler", line, "Route package-private ServerLoginNetworkHandler.connection through generated $LOGIN_ACCESSOR_SIMPLE", before, replSrc)
+                }
+            }
+
+            // 4e2. Rule: fabric1192.item-renderer (ItemRenderer.renderItem 7-arg -> 8-arg with @Nullable World = null)
+            val hasRenderItem8 = targetIndex == null ||
+                (targetIndex.hasMethodWithArity("net.minecraft.client.render.item.ItemRenderer", "renderItem", 8) &&
+                    !targetIndex.hasMethodWithArity("net.minecraft.client.render.item.ItemRenderer", "renderItem", 7))
+            if (hasRenderItem8) {
+                for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    if (mc.nameAsString != "renderItem" || mc.arguments.size != 7) continue
+                    val scope = mc.scope.orElse(null) ?: continue
+                    val recvType = resolver.resolveExprType(scope)?.replace('$', '.') ?: continue
+                    if (!resolver.isSubtypeOrEqual(recvType, setOf("net.minecraft.client.render.item.ItemRenderer"))) continue
+                    val line = mc.begin.map { it.line }.orElse(1)
+                    val before = mc.toString()
+                    mc.arguments.add(6, NullLiteralExpr())
+                    mark("fabric1192.item-renderer", line, "Insert 1.20.1 @Nullable World argument into 7-arg ItemRenderer.renderItem(...)", before, mc.toString())
+                }
+            }
+
+            // 4e3. Rule: fabric1192.biome-api (Biome.getPrecipitation() -> Biome.getPrecipitation(BlockPos))
+            val hasBiomePrecip1 = targetIndex == null ||
+                (targetIndex.hasMethodWithArity("net.minecraft.world.biome.Biome", "getPrecipitation", 1) &&
+                    !targetIndex.hasMethodWithArity("net.minecraft.world.biome.Biome", "getPrecipitation", 0))
+            if (hasBiomePrecip1) {
+                for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    if (mc.nameAsString != "getPrecipitation" || mc.arguments.isNotEmpty()) continue
+                    val scope = mc.scope.orElse(null) ?: continue
+                    val recvType = resolver.resolveExprType(scope)?.replace('$', '.') ?: continue
+                    if (recvType != "net.minecraft.world.biome.Biome") continue
+                    val line = mc.begin.map { it.line }.orElse(1)
+                    val before = mc.toString()
+                    val posArg = resolver.findNearestVarOfType(mc, setOf("net.minecraft.util.math.BlockPos")) ?: run {
+                        if (resolver.isSimpleNameSafeAt(mc, "BlockPos", "net.minecraft.util.math.BlockPos", willImportTarget = true)) {
+                            importsToAdd.add("net.minecraft.util.math.BlockPos")
+                            "BlockPos.ORIGIN"
+                        } else "net.minecraft.util.math.BlockPos.ORIGIN"
+                    }
+                    mc.addArgument(parseExpr(posArg))
+                    mark("fabric1192.biome-api", line, "Migrate 0-arg Biome.getPrecipitation() -> getPrecipitation($posArg)", before, mc.toString())
+                }
+            }
+
+            // 4e4. Rule: fabric1192.worldgen-structure
+            //      - <chunkMgr>.getChunkGenerator().getStructurePlacement(entry, noiseCfg) -> <chunkMgr>.getStructurePlacementCalculator().getPlacements(entry)
+            //      - <chunkMgr>.getChunkGenerator().getConcentricRingsStartChunks(placement, noiseCfg) -> <chunkMgr>.getStructurePlacementCalculator().getPlacementPositions(placement)
+            //      - Structures.<CONST> -> <world>.getRegistryManager().get(RegistryKeys.STRUCTURE).get(StructureKeys.<CONST>)
+            val hasCalc = targetIndex == null || targetIndex.hasMethod("net.minecraft.server.world.ServerChunkManager", "getStructurePlacementCalculator")
+            if (hasCalc) {
+                for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    if (mc.arguments.size != 2) continue
+                    val newMeth = when (mc.nameAsString) {
+                        "getStructurePlacement" -> "getPlacements"
+                        "getConcentricRingsStartChunks" -> "getPlacementPositions"
+                        else -> null
+                    } ?: continue
+                    val genCall = mc.scope.orElse(null) as? MethodCallExpr ?: continue
+                    if (genCall.nameAsString != "getChunkGenerator" || genCall.arguments.isNotEmpty()) continue
+                    val chunkMgrExpr = genCall.scope.orElse(null) ?: continue
+                    val line = mc.begin.map { it.line }.orElse(1)
+                    val before = mc.toString()
+                    val replSrc = "$chunkMgrExpr.getStructurePlacementCalculator().$newMeth(${mc.arguments[0]})"
+                    mc.replace(parseExpr(replSrc))
+                    mark("fabric1192.worldgen-structure", line, "Migrate ChunkGenerator.${mc.nameAsString} -> ServerChunkManager.getStructurePlacementCalculator().$newMeth", before, replSrc)
+                }
+            }
+            for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+                val owner = resolver.resolveStaticTypeExpr(fa.scope)?.replace('$', '.') ?: continue
+                if (owner != "net.minecraft.world.gen.structure.Structures") continue
+                val fieldName = fa.nameAsString
+                val line = fa.begin.map { it.line }.orElse(1)
+                if (targetIndex != null && !targetIndex.hasField("net.minecraft.world.gen.structure.StructureKeys", fieldName)) {
+                    refusals.add(RuleRefusal("fabric1192.worldgen-structure", file, line, "[MISSING_TARGET_SDK] Target StructureKeys missing field '$fieldName' for Structures.$fieldName"))
+                    continue
+                }
+                val worldVar = resolver.findNearestVarOfType(fa, setOf("net.minecraft.world.World"))
+                if (worldVar == null) {
+                    refusals.add(RuleRefusal("fabric1192.worldgen-structure", file, line, "[NON_LOSSLESS_FEATURE] Cannot resolve removed Structures.$fieldName without an in-scope World for RegistryManager lookup."))
+                    continue
+                }
+                val rkRef = if (resolver.isSimpleNameSafeAt(fa, "RegistryKeys", "net.minecraft.registry.RegistryKeys", willImportTarget = true)) {
+                    importsToAdd.add("net.minecraft.registry.RegistryKeys")
+                    "RegistryKeys"
+                } else "net.minecraft.registry.RegistryKeys"
+                val skRef = if (resolver.isSimpleNameSafeAt(fa, "StructureKeys", "net.minecraft.world.gen.structure.StructureKeys", willImportTarget = true)) {
+                    importsToAdd.add("net.minecraft.world.gen.structure.StructureKeys")
+                    "StructureKeys"
+                } else "net.minecraft.world.gen.structure.StructureKeys"
+                val before = fa.toString()
+                val replSrc = "$worldVar.getRegistryManager().get($rkRef.STRUCTURE).get($skRef.$fieldName)"
+                fa.replace(parseExpr(replSrc))
+                mark("fabric1192.worldgen-structure", line, "Migrate removed Structures.$fieldName to StructureKeys.$fieldName registry lookup", before, replSrc)
+            }
+            for (imp in cu.imports.toList()) {
+                if (!imp.isStatic && !imp.isAsterisk && imp.nameAsString == "net.minecraft.world.gen.structure.Structures" &&
+                    !stillReferencesFqn(cu, resolver, "net.minecraft.world.gen.structure.Structures")
+                ) {
+                    importsToRemove.add("net.minecraft.world.gen.structure.Structures")
+                    mark("fabric1192.worldgen-structure", imp.begin.map { it.line }.orElse(1), "Remove deleted Structures import", imp.nameAsString, "(removed)")
+                }
+            }
+
+            // 4e5. Rule: fabric1192.mixin-accessor-rename (SDK-verified 1.19.2 -> 1.20.1 @Accessor field renames)
+            for (td in cu.findAll(com.github.javaparser.ast.body.TypeDeclaration::class.java)) {
+                val targets = resolver.resolveMixinTargets(td)
+                if (targets.isEmpty()) continue
+                for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                    for (ann in md.annotations) {
+                        val annName = ann.nameAsString.substringAfterLast('.')
+                        if (annName != "Accessor") continue
+                        val strLit = when (ann) {
+                            is SingleMemberAnnotationExpr -> ann.memberValue as? StringLiteralExpr
+                            is NormalAnnotationExpr -> ann.pairs.firstOrNull { it.nameAsString == "value" }?.value as? StringLiteralExpr
+                            else -> null
+                        } ?: continue
+                        val oldField = strLit.value
+                        for (tgt in targets) {
+                            val newField = MIXIN_ACCESSOR_FIELD_RENAMES[tgt to oldField] ?: continue
+                            val validInTarget = targetIndex == null ||
+                                (targetIndex.hasField(tgt, newField) && !targetIndex.hasField(tgt, oldField))
+                            if (!validInTarget) continue
+                            val line = strLit.begin.map { it.line }.orElse(1)
+                            strLit.setValue(newField)
+                            mark("fabric1192.mixin-accessor-rename", line, "Rename Mixin @Accessor field '$oldField' -> '$newField' on $tgt", "@Accessor(\"$oldField\")", "@Accessor(\"$newField\")")
+                            break
+                        }
+                    }
                 }
             }
 
@@ -1359,6 +1556,20 @@ internal class Fabric1192TypedApiPass(
             }
         }
 
+        if (needsLoginHandlerAccessor && mixinPkg != null) {
+            val relPath = (if (mixinPkg.isEmpty()) "" else mixinPkg.replace('.', '/') + "/") + "$LOGIN_ACCESSOR_SIMPLE.java"
+            sdk.recordGeneratedJava(
+                root,
+                Fabric1192SdkContext.GeneratedJava(
+                    relPath = relPath,
+                    source = generateLoginHandlerAccessorSource(mixinPkg),
+                    description = "Generate Fabric Mixin @Accessor for package-private ServerLoginNetworkHandler.connection",
+                    ruleId = "fabric1192.network-handler",
+                )
+            )
+            sdk.addMixinClass(root, LOGIN_ACCESSOR_SIMPLE)
+        }
+
         return PassResult(
             passName = name,
             changes = changes,
@@ -1366,6 +1577,241 @@ internal class Fabric1192TypedApiPass(
             acceptedMatches = accepted,
             registeredRuleIds = registeredRuleIds,
         )
+    }
+
+    private data class LootParamKey(val ownerFqn: String, val methodName: String, val arity: Int, val paramIdx: Int)
+
+    private fun rewriteLootContextBuildersProject(
+        parsed: Map<Path, CompilationUnit>,
+        allTypes: Map<String, com.github.javaparser.ast.body.TypeDeclaration<*>>,
+        sourceSolver: com.github.javaparser.resolution.TypeSolver?,
+        hasSolver: Boolean,
+        changes: MutableList<Change>,
+        accepted: MutableList<String>,
+        modifiedFiles: MutableSet<Path>,
+    ) {
+        val targetIndex = sdk.targetIndex
+        if (targetIndex != null && !targetIndex.hasClass("net.minecraft.loot.context.LootContextParameterSet")) return
+
+        val ruleId = "fabric1192.loot-context"
+        val oldBuilderFqn = "net.minecraft.loot.context.LootContext.Builder"
+        val newOuterFqn = "net.minecraft.loot.context.LootContextParameterSet"
+        val migratedParams = linkedSetOf<LootParamKey>()
+
+        fun makeNewBuilderType(anchor: com.github.javaparser.ast.Node, resolver: Fabric1192AstResolver, importsToAdd: MutableSet<String>): ClassOrInterfaceType {
+            return if (resolver.isSimpleNameSafeAt(anchor, "LootContextParameterSet", newOuterFqn, willImportTarget = true)) {
+                importsToAdd.add(newOuterFqn)
+                ClassOrInterfaceType(ClassOrInterfaceType(null, "LootContextParameterSet"), "Builder")
+            } else {
+                resolver.buildQualifiedType("$newOuterFqn.Builder")
+            }
+        }
+
+        // Pass 1: find methods/locals/ctors using LootContext.Builder.build(LootContextType) or new LootContext.Builder(ServerWorld)
+        for ((file, cu) in parsed) {
+            val resolver = Fabric1192AstResolver(cu, allTypes, typeSolver = sourceSolver, symbolSolverActive = hasSolver)
+            var fileMod = false
+            val importsToAdd = linkedSetOf<String>()
+            val importsToRemove = linkedSetOf<String>()
+
+            fun mark(line: Int, desc: String, before: String, after: String) {
+                fileMod = true
+                modifiedFiles.add(file)
+                accepted.add(ruleId)
+                changes.add(Change(file, line.coerceAtLeast(1), desc, before, after, Confidence.HIGH, ruleId))
+            }
+
+            // LootManager.getTable(id) -> getLootTable(id)
+            if (targetIndex == null || targetIndex.hasMethod("net.minecraft.loot.LootManager", "getLootTable")) {
+                for (mc in cu.findAll(MethodCallExpr::class.java)) {
+                    if (mc.nameAsString != "getTable" || mc.arguments.size != 1) continue
+                    val scope = mc.scope.orElse(null) ?: continue
+                    if (resolver.resolveExprType(scope)?.replace('$', '.') != "net.minecraft.loot.LootManager") continue
+                    val before = mc.toString()
+                    mc.setName("getLootTable")
+                    mark(mc.begin.map { it.line }.orElse(1), "Migrate LootManager.getTable -> getLootTable", before, mc.toString())
+                }
+            }
+
+            // new LootContext.Builder(serverWorld) -> new LootContextParameterSet.Builder(serverWorld)
+            val migratedLocalNames = linkedSetOf<Pair<MethodDeclaration, String>>()
+            for (oce in cu.findAll(ObjectCreationExpr::class.java)) {
+                if (oce.arguments.size != 1) continue
+                val tFqn = resolver.resolveTypeFqn(oce.type)?.replace('$', '.') ?: continue
+                if (tFqn != oldBuilderFqn) continue
+                val arg0Type = resolver.resolveExprType(oce.arguments[0])?.replace('$', '.') ?: continue
+                if (!resolver.isSubtypeOrEqual(arg0Type, setOf("net.minecraft.server.world.ServerWorld"))) continue
+                val before = oce.type.toString()
+                val nt = makeNewBuilderType(oce, resolver, importsToAdd)
+                oce.setType(nt)
+                mark(oce.begin.map { it.line }.orElse(1), "Migrate new LootContext.Builder(ServerWorld) -> new LootContextParameterSet.Builder(ServerWorld)", before, nt.toString())
+                val vd = oce.findAncestor(VariableDeclarator::class.java).orElse(null)
+                val md = oce.findAncestor(MethodDeclaration::class.java).orElse(null)
+                if (vd != null && md != null) migratedLocalNames.add(md to vd.nameAsString)
+            }
+
+            for (mc in cu.findAll(MethodCallExpr::class.java)) {
+                if (mc.nameAsString != "build" || mc.arguments.size != 1) continue
+                val scope = mc.scope.orElse(null) ?: continue
+                val scopeType = resolver.resolveExprType(scope)?.replace('$', '.') ?: continue
+                if (scopeType != oldBuilderFqn) continue
+                val arg0 = mc.arguments[0]
+                val arg0Type = resolver.resolveExprType(arg0)?.replace('$', '.')
+                val isLootCtxType = arg0Type == "net.minecraft.loot.context.LootContextType" ||
+                    (arg0 is FieldAccessExpr && resolver.resolveStaticTypeExpr(arg0.scope)?.replace('$', '.') == "net.minecraft.loot.context.LootContextTypes")
+                if (!isLootCtxType) continue
+                val md = mc.findAncestor(MethodDeclaration::class.java).orElse(null) ?: continue
+                if (scope is NameExpr) {
+                    val vName = scope.nameAsString
+                    val pIdx = md.parameters.indexOfFirst { it.nameAsString == vName }
+                    if (pIdx >= 0) {
+                        val param = md.parameters[pIdx]
+                        if (resolver.resolveTypeFqn(param.type)?.replace('$', '.') == oldBuilderFqn) {
+                            val before = param.type.toString()
+                            val nt = makeNewBuilderType(param, resolver, importsToAdd)
+                            param.setType(nt)
+                            mark(param.begin.map { it.line }.orElse(1), "Migrate LootContext.Builder parameter -> LootContextParameterSet.Builder", before, nt.toString())
+                            val owner = resolver.findEnclosingType(md)?.let { resolver.typeDeclFqn(it) }
+                            if (owner != null) migratedParams.add(LootParamKey(owner, md.nameAsString, md.parameters.size, pIdx))
+                        }
+                    } else {
+                        migratedLocalNames.add(md to vName)
+                    }
+                }
+            }
+
+            for ((md, vName) in migratedLocalNames) {
+                for (vd in md.findAll(VariableDeclarator::class.java)) {
+                    if (vd.nameAsString != vName) continue
+                    if (resolver.resolveTypeFqn(vd.type)?.replace('$', '.') != oldBuilderFqn) continue
+                    val before = vd.type.toString()
+                    val nt = makeNewBuilderType(vd, resolver, importsToAdd)
+                    vd.setType(nt)
+                    mark(vd.begin.map { it.line }.orElse(1), "Migrate LootContext.Builder local variable -> LootContextParameterSet.Builder", before, nt.toString())
+                }
+            }
+
+            if (fileMod) {
+                if (!stillReferencesFqn(cu, resolver, "net.minecraft.loot.context.LootContext")) {
+                    importsToRemove.add("net.minecraft.loot.context.LootContext")
+                }
+                for (rm in importsToRemove) cu.imports.removeIf { !it.isStatic && !it.isAsterisk && it.nameAsString == rm }
+                for (add in importsToAdd) if (cu.imports.none { !it.isStatic && !it.isAsterisk && it.nameAsString == add }) cu.addImport(add)
+            }
+        }
+
+        // Pass 2: propagate LootContextParameterSet.Builder to direct callers (including Mixins into LivingEntity.dropLoot)
+        if (migratedParams.isNotEmpty()) {
+            for ((file, cu) in parsed) {
+                val resolver = Fabric1192AstResolver(cu, allTypes, typeSolver = sourceSolver, symbolSolverActive = hasSolver)
+                var fileMod = false
+                val importsToAdd = linkedSetOf<String>()
+                val importsToRemove = linkedSetOf<String>()
+
+                fun mark(line: Int, desc: String, before: String, after: String) {
+                    fileMod = true
+                    modifiedFiles.add(file)
+                    accepted.add(ruleId)
+                    changes.add(Change(file, line.coerceAtLeast(1), desc, before, after, Confidence.HIGH, ruleId))
+                }
+
+                for (mc in cu.findAll(MethodCallExpr::class.java)) {
+                    val scope = mc.scope.orElse(null)
+                    val ownerFqn = if (scope != null) {
+                        resolver.resolveStaticTypeExpr(scope)?.replace('$', '.')
+                            ?: resolver.resolveExprType(scope)?.replace('$', '.')
+                    } else {
+                        resolver.findEnclosingType(mc)?.let { resolver.typeDeclFqn(it) }
+                    } ?: continue
+                    for (key in migratedParams) {
+                        if (key.ownerFqn != ownerFqn || key.methodName != mc.nameAsString || key.arity != mc.arguments.size) continue
+                        val arg = mc.arguments[key.paramIdx] as? NameExpr ?: continue
+                        val callerMd = mc.findAncestor(MethodDeclaration::class.java).orElse(null) ?: continue
+                        val p = callerMd.parameters.firstOrNull { it.nameAsString == arg.nameAsString }
+                        if (p != null && resolver.resolveTypeFqn(p.type)?.replace('$', '.') == oldBuilderFqn) {
+                            val before = p.type.toString()
+                            val nt = makeNewBuilderType(p, resolver, importsToAdd)
+                            p.setType(nt)
+                            mark(p.begin.map { it.line }.orElse(1), "Propagate LootContextParameterSet.Builder to caller ${callerMd.nameAsString}", before, nt.toString())
+                            for (ann in callerMd.annotations) {
+                                for (lit in ann.findAll(StringLiteralExpr::class.java)) {
+                                    if ("Lnet/minecraft/loot/context/LootContext" in lit.value) {
+                                        val b = lit.value
+                                        val a = b.replace(
+                                            "Lnet/minecraft/loot/context/LootContext\$Builder;",
+                                            "Lnet/minecraft/loot/context/LootContextParameterSet\$Builder;"
+                                        ).replace(
+                                            "build(Lnet/minecraft/loot/context/LootContextType;)Lnet/minecraft/loot/context/LootContext;",
+                                            "build(Lnet/minecraft/loot/context/LootContextType;)Lnet/minecraft/loot/context/LootContextParameterSet;"
+                                        ).replace(
+                                            "generateLoot(Lnet/minecraft/loot/context/LootContext;",
+                                            "generateLoot(Lnet/minecraft/loot/context/LootContextParameterSet;"
+                                        )
+                                        if (a != b) {
+                                            lit.setValue(a)
+                                            mark(lit.begin.map { it.line }.orElse(1), "Update Mixin descriptor LootContext -> LootContextParameterSet", b, a)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        for (vd in callerMd.findAll(VariableDeclarator::class.java)) {
+                            if (vd.nameAsString == arg.nameAsString && resolver.resolveTypeFqn(vd.type)?.replace('$', '.') == oldBuilderFqn) {
+                                val before = vd.type.toString()
+                                val nt = makeNewBuilderType(vd, resolver, importsToAdd)
+                                vd.setType(nt)
+                                mark(vd.begin.map { it.line }.orElse(1), "Propagate LootContextParameterSet.Builder to caller local ${vd.nameAsString}", before, nt.toString())
+                            }
+                        }
+                    }
+                }
+
+                if (fileMod) {
+                    if (!stillReferencesFqn(cu, resolver, "net.minecraft.loot.context.LootContext")) {
+                        importsToRemove.add("net.minecraft.loot.context.LootContext")
+                    }
+                    for (rm in importsToRemove) cu.imports.removeIf { !it.isStatic && !it.isAsterisk && it.nameAsString == rm }
+                    for (add in importsToAdd) if (cu.imports.none { !it.isStatic && !it.isAsterisk && it.nameAsString == add }) cu.addImport(add)
+                }
+            }
+        }
+    }
+
+    private fun discoverPrimaryMixinPackage(info: Fabric1192ProjectLayout.ProjectInfo): String? {
+        val fmj = info.fabricModJson ?: return null
+        if (!fmj.isRegularFile()) return null
+        val obj = runCatching { Json.parseToJsonElement(fmj.readText()).jsonObject }.getOrNull() ?: return null
+        val mixinConfigName = (obj["mixins"] as? JsonArray)?.firstNotNullOfOrNull { el ->
+            when (el) {
+                is JsonPrimitive -> el.content
+                is JsonObject -> (el["config"] as? JsonPrimitive)?.content
+                else -> null
+            }
+        } ?: return null
+        val mixinFile = info.resourceRoots.map { it.resolve(mixinConfigName) }.firstOrNull { it.isRegularFile() } ?: return null
+        val mObj = runCatching { Json.parseToJsonElement(mixinFile.readText()).jsonObject }.getOrNull() ?: return null
+        return (mObj["package"] as? JsonPrimitive)?.content
+    }
+
+    private fun generateLoginHandlerAccessorSource(pkg: String): String {
+        val pkgLine = if (pkg.isEmpty()) "" else "package $pkg;\n\n"
+        return """
+            |${pkgLine}import net.minecraft.network.ClientConnection;
+            |import net.minecraft.server.network.ServerLoginNetworkHandler;
+            |import org.spongepowered.asm.mixin.Mixin;
+            |import org.spongepowered.asm.mixin.gen.Accessor;
+            |
+            |/**
+            | * Generated by ModPorter (fabric-1.19.2-to-fabric-1.20.1).
+            | * Exposes package-private ServerLoginNetworkHandler.connection on Minecraft 1.20.1.
+            | */
+            |@Mixin(ServerLoginNetworkHandler.class)
+            |public interface $LOGIN_ACCESSOR_SIMPLE {
+            |    @Accessor("connection")
+            |    ClientConnection modporter${'$'}getConnection();
+            |}
+            |
+        """.trimMargin()
     }
 
     private fun findDamageSourcesReceiver(

@@ -680,4 +680,151 @@ class Fabric1192MigrationTest {
             "Expected explicit NON_LOSSLESS_FEATURE refusal, got: ${apiRes.refusals}"
         )
     }
+
+    @Test
+    fun `migrates Wave 4 APIs ItemRenderer, InGameHud Mixin + transitive DrawContext helper, Biome precipitation, StructurePlacementCalculator, Structures, LootContextParameterSet, and LoginHandler Accessor`() {
+        val proj = tempDir.resolve("wave4-apis")
+        writeProject(
+            proj,
+            mapOf(
+                "com/demo/HudHelper.java" to """
+                    package com.demo;
+                    import net.minecraft.client.font.TextRenderer;
+                    import net.minecraft.client.util.math.MatrixStack;
+                    public class HudHelper {
+                        public static void drawTop(MatrixStack ms, TextRenderer tr, String s) {
+                            drawLeaf(ms, tr, s);
+                        }
+                        public static void drawLeaf(MatrixStack ms, TextRenderer tr, String s) {
+                            tr.drawWithShadow(ms, s, 1, 2, 0xFFFFFF);
+                        }
+                    }
+                """.trimIndent() + "\n",
+                "com/demo/mixin/DemoHudMixin.java" to """
+                    package com.demo.mixin;
+                    import com.demo.HudHelper;
+                    import net.minecraft.client.MinecraftClient;
+                    import net.minecraft.client.gui.DrawableHelper;
+                    import net.minecraft.client.gui.hud.InGameHud;
+                    import net.minecraft.client.util.math.MatrixStack;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.Shadow;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(InGameHud.class)
+                    public class DemoHudMixin extends DrawableHelper {
+                        @Shadow private MinecraftClient client;
+                        @Inject(method = "Lnet/minecraft/client/gui/hud/InGameHud;render(Lnet/minecraft/client/util/math/MatrixStack;F)V", at = @At("RETURN"))
+                        private void onRender(MatrixStack ms, float delta, CallbackInfo ci) {
+                            this.fillGradient(ms, 0, 0, 10, 10, 0, 0);
+                            HudHelper.drawTop(ms, client.textRenderer, "hi");
+                        }
+                    }
+                """.trimIndent() + "\n",
+                "com/demo/mixin/SpawnPktAccessor.java" to """
+                    package com.demo.mixin;
+                    import net.minecraft.entity.EntityType;
+                    import net.minecraft.network.packet.s2c.play.EntitySpawnS2CPacket;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.gen.Accessor;
+                    @Mixin(EntitySpawnS2CPacket.class)
+                    public interface SpawnPktAccessor {
+                        @Accessor("entityTypeId")
+                        void setEntityTypeId(EntityType<?> t);
+                    }
+                """.trimIndent() + "\n",
+                "com/demo/Wave4Misc.java" to """
+                    package com.demo;
+                    import net.minecraft.client.render.VertexConsumerProvider;
+                    import net.minecraft.client.render.item.ItemRenderer;
+                    import net.minecraft.client.render.model.json.ModelTransformation;
+                    import net.minecraft.client.util.math.MatrixStack;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.loot.LootTable;
+                    import net.minecraft.loot.context.LootContext;
+                    import net.minecraft.loot.context.LootContextTypes;
+                    import net.minecraft.server.network.ServerLoginNetworkHandler;
+                    import net.minecraft.server.world.ServerWorld;
+                    import net.minecraft.world.biome.Biome;
+                    import net.minecraft.world.gen.chunk.placement.ConcentricRingsStructurePlacement;
+                    import net.minecraft.world.gen.structure.Structure;
+                    import net.minecraft.world.gen.structure.Structures;
+                    import net.minecraft.util.registry.RegistryEntry;
+                    public class Wave4Misc {
+                        public void render(ItemRenderer ir, ItemStack s, MatrixStack ms, VertexConsumerProvider vcp) {
+                            ir.renderItem(s, ModelTransformation.Mode.FIXED, 15, 0, ms, vcp, 0);
+                        }
+                        public Object biome(Biome b) {
+                            return b.getPrecipitation();
+                        }
+                        public Object structures(ServerWorld world, RegistryEntry<Structure> entry, ConcentricRingsStructurePlacement p, Structure s) {
+                            Object a = world.getChunkManager().getChunkGenerator().getStructurePlacement(entry, world.getChunkManager().getNoiseConfig());
+                            Object b = world.getChunkManager().getChunkGenerator().getConcentricRingsStartChunks(p, world.getChunkManager().getNoiseConfig());
+                            return s == Structures.STRONGHOLD ? a : b;
+                        }
+                        public Object loot(LootTable table, LootContext.Builder builder) {
+                            return table.generateLoot(builder.build(LootContextTypes.ENTITY));
+                        }
+                        public Object callLoot(LootTable table, LootContext.Builder b) {
+                            return loot(table, b);
+                        }
+                        public Object loginAddr(ServerLoginNetworkHandler handler) {
+                            return handler.connection.getAddress();
+                        }
+                    }
+                """.trimIndent() + "\n",
+            ),
+            extraResources = mapOf(
+                "demo1192.mixins.json" to """{"required":true,"package":"com.demo.mixin","mixins":["DemoHudMixin","SpawnPktAccessor"]}""",
+            ),
+        )
+        // Add mixins entry to fabric.mod.json
+        proj.resolve("src/main/resources/fabric.mod.json").writeText(
+            """
+            {
+              "schemaVersion": 1,
+              "id": "demo1192",
+              "version": "1.0.0",
+              "mixins": ["demo1192.mixins.json"],
+              "depends": { "fabricloader": ">=0.14.10", "minecraft": "~1.19.2" }
+            }
+            """.trimIndent() + "\n"
+        )
+
+        val sdk = Fabric1192SdkContext(null)
+        val apiRes = Fabric1192TypedApiPass(sdk).apply(proj)
+        val resRes = Fabric1192ResourcePass(sdk).apply(proj)
+
+        assertTrue(apiRes.refusals.isEmpty(), "Unexpected API refusals: ${apiRes.refusals}")
+        assertTrue(resRes.refusals.isEmpty(), "Unexpected resource refusals: ${resRes.refusals}")
+
+        val hudMixin = proj.resolve("src/main/java/com/demo/mixin/DemoHudMixin.java").readText()
+        assertTrue(hudMixin.contains("Lnet/minecraft/client/gui/DrawContext;F)V"), hudMixin)
+        assertTrue(hudMixin.contains("private void onRender(DrawContext ms, float delta, CallbackInfo ci)"), hudMixin)
+        assertTrue(hudMixin.contains("ms.fillGradient(0, 0, 10, 10, 0, 0)"), hudMixin)
+
+        val helper = proj.resolve("src/main/java/com/demo/HudHelper.java").readText()
+        assertTrue(helper.contains("public static void drawTop(DrawContext ms, TextRenderer tr, String s)"), helper)
+        assertTrue(helper.contains("public static void drawLeaf(DrawContext ms, TextRenderer tr, String s)"), helper)
+        assertTrue(helper.contains("ms.drawTextWithShadow(tr, s, (int) (1), (int) (2), 0xFFFFFF)"), helper)
+
+        val spawnAcc = proj.resolve("src/main/java/com/demo/mixin/SpawnPktAccessor.java").readText()
+        assertTrue(spawnAcc.contains("@Accessor(\"entityType\")"), spawnAcc)
+
+        val misc = proj.resolve("src/main/java/com/demo/Wave4Misc.java").readText()
+        assertTrue(misc.contains("ir.renderItem(s, ModelTransformationMode.FIXED, 15, 0, ms, vcp, null, 0)"), misc)
+        assertTrue(misc.contains("b.getPrecipitation(BlockPos.ORIGIN)"), misc)
+        assertTrue(misc.contains("world.getChunkManager().getStructurePlacementCalculator().getPlacements(entry)"), misc)
+        assertTrue(misc.contains("world.getChunkManager().getStructurePlacementCalculator().getPlacementPositions(p)"), misc)
+        assertTrue(misc.contains("world.getRegistryManager().get(RegistryKeys.STRUCTURE).get(StructureKeys.STRONGHOLD)"), misc)
+        assertFalse(misc.contains("net.minecraft.world.gen.structure.Structures"), misc)
+        assertTrue(misc.contains("LootContextParameterSet.Builder builder"), misc)
+        assertTrue(misc.contains("LootContextParameterSet.Builder b"), misc)
+        assertTrue(misc.contains("((ModPorterLoginHandlerAccessor) handler).modporter\$getConnection().getAddress()"), misc)
+
+        val genAcc = proj.resolve("src/main/java/com/demo/mixin/ModPorterLoginHandlerAccessor.java")
+        assertTrue(Files.isRegularFile(genAcc), "Expected generated ModPorterLoginHandlerAccessor.java")
+        assertTrue(proj.resolve("src/main/resources/demo1192.mixins.json").readText().contains("ModPorterLoginHandlerAccessor"))
+    }
 }

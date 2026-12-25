@@ -120,6 +120,12 @@ internal class Fabric1192SdkContext(val sdkPair: SdkPair? = null) {
             return runCatching { ct.getDeclaredField(fieldName) != null }.getOrDefault(false)
         }
 
+        fun isFieldPublic(ownerFqn: String, fieldName: String): Boolean {
+            val ct = getClass(ownerFqn) ?: return false
+            val f = runCatching { ct.getDeclaredField(fieldName) }.getOrNull() ?: return false
+            return javassist.Modifier.isPublic(f.modifiers)
+        }
+
         fun getMethodSignatures(ownerFqn: String, methodName: String): List<String> {
             val ct = getClass(ownerFqn) ?: return emptyList()
             return ct.declaredMethods.filter { it.name == methodName }.map { it.signature }
@@ -234,6 +240,7 @@ internal class Fabric1192SdkContext(val sdkPair: SdkPair? = null) {
     private val generatedJava = ConcurrentHashMap<Path, MutableMap<String, GeneratedJava>>()
     private val addedMainEntrypoints = ConcurrentHashMap<Path, MutableSet<String>>()
     private val addedClientEntrypoints = ConcurrentHashMap<Path, MutableSet<String>>()
+    private val addedMixinClasses = ConcurrentHashMap<Path, MutableSet<String>>()
 
     fun recordGeneratedJava(project: Path, item: GeneratedJava) {
         generatedJava.computeIfAbsent(project.toAbsolutePath().normalize()) { linkedMapOf() }[item.relPath] = item
@@ -255,4 +262,11 @@ internal class Fabric1192SdkContext(val sdkPair: SdkPair? = null) {
 
     fun clientEntrypoints(project: Path): Set<String> =
         addedClientEntrypoints[project.toAbsolutePath().normalize()].orEmpty()
+
+    fun addMixinClass(project: Path, relClass: String) {
+        addedMixinClasses.computeIfAbsent(project.toAbsolutePath().normalize()) { linkedSetOf() }.add(relClass)
+    }
+
+    fun mixinClasses(project: Path): Set<String> =
+        addedMixinClasses[project.toAbsolutePath().normalize()].orEmpty()
 }
