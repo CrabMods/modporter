@@ -1,0 +1,19 @@
+{
+  "id": "minecraft.neo1211backport.options-screen",
+  "route": "neoforge-1.21.1-to-forge-1.20.1",
+  "table": "api-types.json",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.client.gui.screens.options.OptionsScreen",
+  "to": "net.minecraft.client.gui.screens.OptionsScreen",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

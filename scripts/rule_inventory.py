@@ -364,7 +364,8 @@ def json_records(name, value):
                 kind = "generated-helper"
             elif counts[row["to"]] > 1:
                 kind = "collision"
-            elif row.keys() - {"from", "to", "targetSource", "targetSourceSha256"}:
+            elif (row.keys() - {"from", "to", "targetSource", "targetSourceSha256", "verifiedInBothSdks"}) or (
+                    "verifiedInBothSdks" in row and row["verifiedInBothSdks"] != "true"):
                 kind = "constraints"
             else:
                 kind = "candidate"

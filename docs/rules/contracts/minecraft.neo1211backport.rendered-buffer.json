@@ -1,0 +1,19 @@
+{
+  "id": "minecraft.neo1211backport.rendered-buffer",
+  "route": "neoforge-1.21.1-to-forge-1.20.1",
+  "table": "api-types.json",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "com.mojang.blaze3d.vertex.MeshData",
+  "to": "com.mojang.blaze3d.vertex.BufferBuilder.RenderedBuffer",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

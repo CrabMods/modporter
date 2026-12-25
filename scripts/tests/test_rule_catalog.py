@@ -334,8 +334,16 @@ class RuleCatalogTest(unittest.TestCase):
         ]
         self.assertEqual(len(paired_1192_1201), 12)
 
-    def test_all_table_backed_routes_have_250_plus_verified_contracts(self):
-        self.assertGreaterEqual(len(self.specs), 250)
+    def test_verified_in_both_sdks_provenance_fails_closed_when_unverified(self):
+        verified_row = {"from": "net.neoforged.Foo", "to": "net.minecraftforge.Foo", "verifiedInBothSdks": "true"}
+        unverified_row = {"from": "net.neoforged.Bar", "to": "net.minecraftforge.Bar", "verifiedInBothSdks": "false"}
+        extra_key_row = {"from": "net.neoforged.Baz", "to": "net.minecraftforge.Baz", "verifiedInBothSdks": "true", "keepNested": ["Inner"]}
+        payload = {"types": [verified_row, unverified_row, extra_key_row], "methods": [], "fields": []}
+        rows = list(inventory.json_records("api-types.json", payload))
+        self.assertEqual([r[1] for r in rows], ["candidate", "constraints", "constraints"])
+
+    def test_all_table_backed_routes_have_335_plus_verified_contracts(self):
+        self.assertGreaterEqual(len(self.specs), 335)
         table_backed_routes = (
             "forge-1.7.10-to-forge-1.8.9",
             "forge-1.8.9-to-forge-1.12.2",
@@ -345,12 +353,18 @@ class RuleCatalogTest(unittest.TestCase):
             "forge-1.19.2-to-forge-1.20.1",
             "forge-1.20.1-to-forge-1.19.2",
             "forge-1.20.1-to-neoforge-1.21.1",
+            "neoforge-1.21.1-to-forge-1.20.1",
             "neoforge-1.21.1-to-neoforge-26.1.2",
         )
         summary_by_route = {row["id"]: row for row in rules.review(ROOT) if "contracts" in row}
         self.assertEqual(len(summary_by_route["forge-1.20.1-to-neoforge-1.21.1"]["contracts"]), 53)
-        self.assertGreaterEqual(len(summary_by_route["neoforge-1.21.1-to-neoforge-26.1.2"]["contracts"]), 55)
+        self.assertGreaterEqual(len(summary_by_route["neoforge-1.21.1-to-forge-1.20.1"]["contracts"]), 45)
+        self.assertGreaterEqual(len(summary_by_route["neoforge-1.21.1-to-neoforge-26.1.2"]["contracts"]), 95)
+        self.assertIn("minecraft.neo1211backport.block-path-types", summary_by_route["neoforge-1.21.1-to-forge-1.20.1"]["contracts"])
+        self.assertIn("neoforge.neo1211backport.forge-config-spec", summary_by_route["neoforge-1.21.1-to-forge-1.20.1"]["contracts"])
         self.assertIn("minecraft.neo2612.tag-appender", summary_by_route["neoforge-1.21.1-to-neoforge-26.1.2"]["contracts"])
+        self.assertIn("minecraft.neo2612.bee", summary_by_route["neoforge-1.21.1-to-neoforge-26.1.2"]["contracts"])
+        self.assertIn("minecraft.neo2612.player-trigger", summary_by_route["neoforge-1.21.1-to-neoforge-26.1.2"]["contracts"])
         for fabric_route in ("fabric-1.20.1-to-fabric-1.21.1", "fabric-1.21.1-to-fabric-26.1.2"):
             self.assertEqual(self.live[fabric_route]["tables"], {})
             self.assertEqual(summary_by_route[fabric_route]["contracts"], [])
