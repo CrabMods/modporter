@@ -1319,10 +1319,31 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
                 }
             }
 
+            val interDotToYarnDot = HashMap<String, String>(interToYarnClass.size)
+            for ((interSlash, yarnSlash) in interToYarnClass) {
+                interDotToYarnDot[interSlash.replace('/', '.').replace('$', '.')] =
+                    yarnSlash.replace('/', '.').replace('$', '.')
+            }
+            fun remapInterDotType(t: String): String {
+                val base = t.removeSuffix("[]")
+                val arrSuffix = t.substring(base.length)
+                return (interDotToYarnDot[base] ?: base) + arrSuffix
+            }
+
             val mergedReturns = HashMap<Triple<String, String, Int>, MutableSet<String>>(yarnMeta.methodReturnTypes.size + 4096)
-            for ((k, v) in yarnMeta.methodReturnTypes) mergedReturns[k] = v.toMutableSet()
+            for ((k, v) in yarnMeta.methodReturnTypes) {
+                val remappedKey = Triple(remapInterDotType(k.first), k.second, k.third)
+                mergedReturns.getOrPut(remappedKey) { linkedSetOf() }.addAll(v.map { remapInterDotType(it) })
+            }
             val mergedParams = HashMap<Triple<String, String, Int>, MutableList<List<String>>>(yarnMeta.methodParamTypes.size + 4096)
-            for ((k, v) in yarnMeta.methodParamTypes) mergedParams[k] = v.toMutableList()
+            for ((k, v) in yarnMeta.methodParamTypes) {
+                val remappedKey = Triple(remapInterDotType(k.first), k.second, k.third)
+                mergedParams.getOrPut(remappedKey) { mutableListOf() }.addAll(v.map { pl -> pl.map { remapInterDotType(it) } })
+            }
+            val remappedFieldTypes = HashMap<Pair<String, String>, String>(yarnMeta.fieldTypes.size)
+            for ((k, v) in yarnMeta.fieldTypes) {
+                remappedFieldTypes[remapInterDotType(k.first) to k.second] = remapInterDotType(v)
+            }
 
             for ((ownerDot, byName) in yarnMethodsByOwner) {
                 for ((mName, sigs) in byName) {
@@ -1349,16 +1370,6 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
                 nestedByOwner.getOrPut(outerDot) { linkedMapOf() }[simpleInner] = fullDot
             }
 
-            val interDotToYarnDot = HashMap<String, String>(interToYarnClass.size)
-            for ((interSlash, yarnSlash) in interToYarnClass) {
-                interDotToYarnDot[interSlash.replace('/', '.').replace('$', '.')] =
-                    yarnSlash.replace('/', '.').replace('$', '.')
-            }
-            fun remapInterDotType(t: String): String {
-                val base = t.removeSuffix("[]")
-                val arrSuffix = t.substring(base.length)
-                return (interDotToYarnDot[base] ?: base) + arrSuffix
-            }
             val remappedSamParams = HashMap<String, List<String>>(yarnMeta.samMethodParams.size)
             for ((iface, params) in yarnMeta.samMethodParams) {
                 remappedSamParams[remapInterDotType(iface)] = params.map { remapInterDotType(it) }
@@ -1378,7 +1389,7 @@ internal class FabricToNeoForge1211SdkContext(val sdkPair: SdkPair? = null) {
                 yarnClassToParents = yarnHierarchy,
                 yarnMethodReturnTypes = mergedReturns,
                 yarnMethodParamTypes = mergedParams,
-                yarnFieldTypes = yarnMeta.fieldTypes,
+                yarnFieldTypes = remappedFieldTypes,
                 yarnFieldGenericFirstArg = remappedFieldGenericFirstArg,
                 yarnSamParams = remappedSamParams,
                 yarnNestedTypesByOwner = nestedByOwner,
