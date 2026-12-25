@@ -35,7 +35,7 @@ Key structural gaps identified:
 | `forge-1.7.10-to-forge-1.8.9` | **None** (`0` of 5 active passes override `registeredRuleIds`; emits ad-hoc `Change.ruleId` strings) | **None** (`0` usages of `RuleRefusal`) | `Forge1710To189Directions` and `Forge1710To189VanillaMembersPass` collect string `refused` lists and surface them via `PassResult.errors`; `Forge1710To189FmlPass` rolls back writes on unresolved FML imports. |
 | `forge-1.8.9-to-forge-1.12.2` | **None** (`0` of 7 active passes override `registeredRuleIds`) | **None** (`0` usages of `RuleRefusal`) | `Forge189To1122TypedApiPass` and `Forge189HookContracts` suppress writes and emit `PassResult.errors` on unresolved hooks or SDK mismatches. |
 | `forge-1.12.2-to-forge-1.16.5` | **Full** (4 whole-mod `--sdk-lock` passes + all opt-in / native-pair passes declare `registeredRuleIds`) | **Partial** (`RuleRefusal` used in `ActionResultObservedAnalyze.kt` and `LootObservedAnalyze.kt`) | Observed-analysis stages emit structured `RuleRefusal`; main `--sdk-lock` `Forge1122To1165TypedApiPass` reports blocking failures via `PassResult.errors`. |
-| `forge-1.16.5-to-forge-1.18.2` | **Full** (all 5 passes declare `registeredRuleIds`; note early return at `Forge1165To1182TypedApiPass.kt:77` omits `registeredRuleIds = registeredRuleIds`) | **None** (`0` usages of `RuleRefusal`) | Stale 1.16.5 imports checked in `Forge1165To1182FmlValidationPass` via `PassResult.errors`; no structured `RuleRefusal` records on shadowed or missing targets. |
+| `forge-1.16.5-to-forge-1.18.2` | **Full** (all 5 passes declare `registeredRuleIds`; merged by `Pipeline`, though the direct early return at `Forge1165To1182TypedApiPass.kt:77` omits `registeredRuleIds = registeredRuleIds`) | **None** (`0` usages of `RuleRefusal`) | Stale 1.16.5 imports checked in `Forge1165To1182FmlValidationPass` via `PassResult.errors`; no structured `RuleRefusal` records on shadowed or missing targets. |
 | `forge-1.18.2-to-forge-1.19.2` | **Full** (all 5 passes declare `registeredRuleIds`; 10 semantic rule IDs in `Forge1182SemanticRewriters.ALL_RULE_IDS`) | **None** (`0` usages of `RuleRefusal`) | Forbidden 1.18.2 imports and missing SDK report via `PassResult.errors`; `acceptedMatches` populated across typed/validation/runtime-contract passes. |
 | `forge-1.19.2-to-forge-1.20.1` | **Full** (all 5 passes declare `registeredRuleIds`; 19 semantic rule IDs in `Forge1192SemanticRewriters.ALL_RULE_IDS`) | **None** (`0` usages of `RuleRefusal`) | Shadowed/ambiguous/missing-target renames preserve source code cleanly (verified in `Forge1192ToForge1201RuleContractsTest`), and surviving deleted 1.19.2 imports emit `PassResult.errors` in `ValidationPass` rather than structured `RuleRefusal`. |
 | `forge-1.20.1-to-forge-1.19.2` | **Full** (all 5 passes declare `registeredRuleIds`; 37 fine-grained rule IDs in `TypedApiPass`) | **Full (Gold Standard)** (`165` occurrences across 9 production files) | `Forge1201NameResolution` + all rewriters explicitly check SDK presence, lexical/top-level/package-root shadowing, and overload/override safety, emitting structured `RuleRefusal` records on every unproved input. |
@@ -97,15 +97,36 @@ Key structural gaps identified:
 - **1 backport-table-only pair**: `net.minecraft.world.item.ItemDisplayContext -> net.minecraft.client.renderer.block.model.ItemTransforms$TransformType`. Contracted on `forge-1.20.1-to-forge-1.19.2` with live reverse evidence in `Forge1192EntityAndApiRewriters.kt`.
 - **1 Kotlin-only backport entry**: `net.minecraft.world.level.block.BambooStalkBlock -> net.minecraft.world.level.block.BambooBlock` exists in `Forge1201TypeAndMemberRewriters.TYPE_RENAMES` but is absent from `forge-1.20.1-to-forge-1.19.2/class-renames.tsv` (flagged for future table alignment).
 
-## 5. Unification & Verification Roadmap
+## 5. Unification Coverage Summary & Roadmap
 
-1. **Declarative Contract Unification (Completed in Milestones 1–2)**:
-   - Cover 100% of verified `1.19.2 <-> 1.20.1` table pairs with live bidirectional evidence.
-   - Cover 100% of clean vanilla/SDK `1.7.10 -> 1.8.9` DSL type pairs and 100% of `1.18.2 -> 1.19.2` `merge-types` collisions.
-   - Expand guarded `rename-type` and `ONE_WAY` `merge-types` contracts across `1.8.9 -> 1.12.2`, `1.12.2 -> 1.16.5`, `1.16.5 -> 1.18.2`, and `1.18.2 -> 1.19.2` to **90–120+** total reviewed contracts, all validated by `scripts/rules.py check` and `test_rule_catalog.py`.
-2. **Cross-Backend Contract & Negative Testing (Milestone 2)**:
-   - Add focused JUnit contract/negative/shadowing/unrelated-symbol tests inside the 7 Forge backends' `src/test/kotlin` suites without altering production rewrite semantics.
-3. **Future Production Hygiene Follow-Ups (Out of Scope for Non-Behavioral Contract Unification)**:
-   - Migrate `FORGE_CLASS_MOVES` (`1.16.5 -> 1.18.2`), `EXTRA_CLASS_RENAMES` (`1.18.2 -> 1.19.2`), and `BambooStalkBlock` (`1.20.1 -> 1.19.2`) into declarative TSV tables and fix the stale `templatesystem.StructureManager` TSV row.
-   - Resolve the `BlockDirectional -> BlockHorizontal` cross-table duplication in `1.8.9 -> 1.12.2` and `IntRange` target conflict in `1.16.5 -> 1.18.2`.
-   - Adopt `registeredRuleIds` on `1.7.10 -> 1.8.9` / `1.8.9 -> 1.12.2` passes, fix the early return at `Forge1165To1182TypedApiPass.kt:77`, and adopt structured `RuleRefusal` consistently across pre-backport Forge backends.
+### 5.1 Declarative Contract Coverage (Baseline vs. Unified)
+
+| Route | Baseline (`e98de8eb9`) | Unified Total | Guarded `rename-type` | One-Way `merge-types` | Live Bidirectional Reverse Refs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `forge-1.7.10-to-forge-1.8.9` | 1 | 6 | 6 | 0 | 0 |
+| `forge-1.8.9-to-forge-1.12.2` | 1 | 24 | 24 | 0 | 0 |
+| `forge-1.12.2-to-forge-1.16.5` | 3 | 31 | 20 | 11 | 0 |
+| `forge-1.16.5-to-forge-1.18.2` | 1 | 25 | 25 | 0 | 0 |
+| `forge-1.18.2-to-forge-1.19.2` | 4 | 22 | 18 | 4 (100% of table merges) | 0 |
+| `forge-1.19.2-to-forge-1.20.1` | 3 | 12 | 12 (100% of table) | 0 | 11 (`forge-1.20.1-to-forge-1.19.2`) |
+| `forge-1.20.1-to-forge-1.19.2` | 0 | 1 | 1 (100% of unique table rows) | 0 | 1 (`forge-1.19.2-to-forge-1.20.1`) |
+| **7 Legacy/Adjacent Forge Subtotal** | **13** | **121** | **106** | **15** | **12** |
+| Untouched NeoForge Routes (preserved) | 4 | 4 | 2 + 1 `append-literal` | 1 | 2 (dev snapshots) |
+| **Repository Total** | **17** | **125** | **109** | **16** | **14** |
+
+### 5.2 Cross-Backend Contract & Negative Test Suites Added
+
+Each of the 7 Forge backends now includes a self-contained JUnit rule-contract suite using synthetic paired SDKs (requiring zero external Minecraft downloads) that verifies positive matches, unrelated user symbols with identical simple names, and missing-target / shadowed-owner / forbidden-import refusals:
+
+- `backends/forge-1.7.10-to-forge-1.8.9/src/test/kotlin/com/modporter/routes/Forge1710To189RuleContractsTest.kt`
+- `backends/forge-1.8.9-to-forge-1.12.2/src/test/kotlin/com/modporter/rules/forge189to1122/Forge189To1122RuleContractsTest.kt`
+- `backends/forge-1.12.2-to-forge-1.16.5/src/test/kotlin/com/modporter/rules/forge1122to1165/Forge1122To1165RuleContractsTest.kt`
+- `backends/forge-1.16.5-to-forge-1.18.2/src/test/kotlin/com/modporter/rules/forge1165to1182/Forge1165To1182RuleContractsTest.kt`
+- `backends/forge-1.18.2-to-forge-1.19.2/src/test/kotlin/com/modporter/rules/forge1182to1192/Forge1182ToForge1192RuleContractsTest.kt`
+- `backends/forge-1.19.2-to-forge-1.20.1/src/test/kotlin/com/modporter/rules/forge1192to1201/Forge1192ToForge1201BidirectionalContractsTest.kt`
+- `backends/forge-1.20.1-to-forge-1.19.2/src/test/kotlin/com/modporter/rules/forge1201to1192/Forge1201ToForge1192BidirectionalContractsTest.kt`
+
+### 5.3 Future Production Hygiene Follow-Ups (Out of Scope for Non-Behavioral Contract Unification)
+- Migrate `FORGE_CLASS_MOVES` (`1.16.5 -> 1.18.2`), `EXTRA_CLASS_RENAMES` (`1.18.2 -> 1.19.2`), and `BambooStalkBlock` (`1.20.1 -> 1.19.2`) into declarative TSV tables and fix the stale `templatesystem.StructureManager` TSV row.
+- Resolve the `BlockDirectional -> BlockHorizontal` cross-table duplication in `1.8.9 -> 1.12.2` and `IntRange` target conflict in `1.16.5 -> 1.18.2`.
+- Adopt `registeredRuleIds` on `1.7.10 -> 1.8.9` / `1.8.9 -> 1.12.2` passes, fix the early return at `Forge1165To1182TypedApiPass.kt:77`, and adopt structured `RuleRefusal` consistently across pre-backport Forge backends.
