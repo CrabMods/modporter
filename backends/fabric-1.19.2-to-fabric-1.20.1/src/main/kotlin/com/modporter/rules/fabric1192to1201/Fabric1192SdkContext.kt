@@ -92,6 +92,29 @@ internal class Fabric1192SdkContext(val sdkPair: SdkPair? = null) {
             }
         }
 
+        fun hasMethodWithArity(ownerFqn: String, methodName: String, arity: Int): Boolean {
+            val ct = getClass(ownerFqn) ?: return false
+            return ct.declaredMethods.any { m ->
+                m.name == methodName && runCatching { m.parameterTypes.size == arity }.getOrDefault(false)
+            }
+        }
+
+        fun isMethodProtected(ownerFqn: String, methodName: String, arity: Int): Boolean {
+            val ct = getClass(ownerFqn) ?: return false
+            return ct.declaredMethods.any { m ->
+                m.name == methodName &&
+                    javassist.Modifier.isProtected(m.modifiers) &&
+                    runCatching { m.parameterTypes.size == arity }.getOrDefault(false)
+            }
+        }
+
+        fun hasConstructorWithArity(ownerFqn: String, arity: Int): Boolean {
+            val ct = getClass(ownerFqn) ?: return false
+            return ct.declaredConstructors.any { c ->
+                runCatching { c.parameterTypes.size == arity }.getOrDefault(false)
+            }
+        }
+
         fun hasField(ownerFqn: String, fieldName: String): Boolean {
             val ct = getClass(ownerFqn) ?: return false
             return runCatching { ct.getDeclaredField(fieldName) != null }.getOrDefault(false)

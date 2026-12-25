@@ -12,6 +12,7 @@
     "Fabric1192SdkContext.kt",
     "Fabric1192GradleBuildPass.kt",
     "Fabric1192ItemGroupRewriter.kt",
+    "Fabric1192DrawContextRewriter.kt",
     "Fabric1192TypedApiPass.kt",
     "Fabric1192ResourcePass.kt"
   ]

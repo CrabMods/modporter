@@ -413,4 +413,271 @@ class Fabric1192MigrationTest {
         assertTrue(Files.isRegularFile(bridgeFile), "Expected generated ModPorterItemGroupBridge.java")
         assertTrue(bridgeFile.readText().contains("FabricItemGroup.builder()"))
     }
+
+    @Test
+    fun `migrates wildcard JOML imports, EntityDamageSource, EntityPredicate Extended, and DrawableHelper to DrawContext`() {
+        val proj = tempDir.resolve("wave2b-rules")
+        writeProject(
+            proj,
+            mapOf(
+                "com/demo/WildcardMathAndDamage.java" to """
+                    package com.demo;
+                    import net.minecraft.entity.damage.EntityDamageSource;
+                    import net.minecraft.entity.player.PlayerEntity;
+                    import net.minecraft.predicate.entity.EntityPredicate;
+                    import net.minecraft.util.math.*;
+                    public class WildcardMathAndDamage {
+                        public static EntityDamageSource make(PlayerEntity p) {
+                            return new EntityDamageSource("custom", p);
+                        }
+                        public static EntityPredicate.Extended anyPred() {
+                            return EntityPredicate.Extended.ofLegacy(EntityPredicate.ANY);
+                        }
+                        public void useMath(Matrix4f mat, Vec3f vec) {
+                        }
+                    }
+                """.trimIndent() + "\n",
+                "com/demo/DemoScreen.java" to """
+                    package com.demo;
+                    import net.minecraft.client.gui.DrawableHelper;
+                    import net.minecraft.client.gui.screen.Screen;
+                    import net.minecraft.client.gui.widget.ButtonWidget;
+                    import net.minecraft.client.util.math.MatrixStack;
+                    import net.minecraft.text.Text;
+                    public class DemoScreen extends Screen {
+                        protected DemoScreen(Text title) { super(title); }
+                        public ButtonWidget makeBtn() {
+                            return new ButtonWidget(10, 20, 100, 20, Text.literal("OK"), b -> {});
+                        }
+                        @Override
+                        public void render(MatrixStack matrices, int mouseX, int mouseY, float delta) {
+                            matrices.push();
+                            DrawableHelper.fill(matrices, 0, 0, 10, 10, 0xFF000000);
+                            this.textRenderer.draw(matrices, "hi", 5, 5, 0xFFFFFF);
+                            matrices.pop();
+                        }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val sdk = Fabric1192SdkContext(null)
+        val apiRes = Fabric1192TypedApiPass(sdk).apply(proj)
+        val resRes = Fabric1192ResourcePass(sdk).apply(proj)
+
+        assertTrue(apiRes.refusals.isEmpty(), "Unexpected API refusals: ${apiRes.refusals}")
+        assertTrue(resRes.refusals.isEmpty(), "Unexpected resource refusals: ${resRes.refusals}")
+
+        val dmgOut = proj.resolve("src/main/java/com/demo/WildcardMathAndDamage.java").readText()
+        assertTrue(dmgOut.contains("public static DamageSource make(PlayerEntity p)"), dmgOut)
+        assertTrue(dmgOut.contains("new DamageSource(RegistryEntry.of(new DamageType(\"custom\", 0.1f)), p)"), dmgOut)
+        assertTrue(dmgOut.contains("public static LootContextPredicate anyPred()"), dmgOut)
+        assertTrue(dmgOut.contains("return LootContextPredicate.EMPTY;"), dmgOut)
+        assertTrue(dmgOut.contains("import org.joml.Matrix4f;"), dmgOut)
+        assertTrue(dmgOut.contains("import org.joml.Vector3f;"), dmgOut)
+        assertTrue(dmgOut.contains("useMath(Matrix4f mat, Vector3f vec)"), dmgOut)
+        assertFalse(dmgOut.contains("EntityDamageSource"), dmgOut)
+
+        val scrOut = proj.resolve("src/main/java/com/demo/DemoScreen.java").readText()
+        assertTrue(scrOut.contains("ButtonWidget.builder(Text.literal(\"OK\"), b -> {"), scrOut)
+        assertTrue(scrOut.contains(".dimensions(10, 20, 100, 20).build()"), scrOut)
+        assertTrue(scrOut.contains("public void render(DrawContext matrices, int mouseX, int mouseY, float delta)"), scrOut)
+        assertTrue(scrOut.contains("matrices.getMatrices().push();"), scrOut)
+        assertTrue(scrOut.contains("matrices.fill(0, 0, 10, 10, 0xFF000000);"), scrOut)
+        assertTrue(scrOut.contains("matrices.drawText(this.textRenderer, \"hi\", (int) (5), (int) (5), 0xFFFFFF, false);"), scrOut)
+        assertFalse(scrOut.contains("DrawableHelper"), scrOut)
+    }
+
+    @Test
+    fun `migrates Wave 3 APIs SoundEvent, BlockPos ofFloored, DamageSources, createSpawnPacket, ModelTransformationMode, MathHelper, lambda Entity world, and ServerPlayerEntity`() {
+        val proj = tempDir.resolve("wave3-apis")
+        writeProject(
+            proj,
+            mapOf(
+                "com/demo/SlashBase.java" to """
+                    package com.demo;
+                    import net.minecraft.entity.LivingEntity;
+                    public class SlashBase {
+                        public interface HitAction {
+                            void run(LivingEntity target);
+                        }
+                        public SlashBase(HitAction action) {}
+                    }
+                """.trimIndent() + "\n",
+                "com/demo/Wave3Mod.java" to """
+                    package com.demo;
+                    import javax.annotation.Nullable;
+                    import net.fabricmc.fabric.api.item.v1.FabricItemSettings;
+                    import net.minecraft.client.Keyboard;
+                    import net.minecraft.client.gui.widget.ButtonWidget;
+                    import net.minecraft.client.gui.widget.EntryListWidget;
+                    import net.minecraft.client.render.model.json.ModelTransformation;
+                    import net.minecraft.client.util.math.MatrixStack;
+                    import net.minecraft.entity.Entity;
+                    import net.minecraft.entity.damage.DamageSource;
+                    import net.minecraft.entity.player.PlayerEntity;
+                    import net.minecraft.item.Item;
+                    import net.minecraft.item.ItemGroup;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.network.Packet;
+                    import net.minecraft.network.packet.s2c.play.EntitySpawnS2CPacket;
+                    import net.minecraft.network.packet.s2c.play.EntityTrackerUpdateS2CPacket;
+                    import net.minecraft.network.packet.s2c.play.PlayerListS2CPacket;
+                    import net.minecraft.network.packet.s2c.play.PlayerPositionLookS2CPacket;
+                    import net.minecraft.server.MinecraftServer;
+                    import net.minecraft.server.command.ServerCommandSource;
+                    import net.minecraft.server.network.ServerPlayNetworkHandler;
+                    import net.minecraft.server.network.ServerPlayerEntity;
+                    import net.minecraft.server.world.ServerWorld;
+                    import net.minecraft.sound.SoundEvent;
+                    import net.minecraft.text.Text;
+                    import net.minecraft.util.Identifier;
+                    import net.minecraft.util.math.BlockPos;
+                    import net.minecraft.util.math.MathHelper;
+                    import net.minecraft.util.math.Vec3d;
+                    import com.mojang.blaze3d.systems.RenderSystem;
+                    import static net.minecraft.network.packet.s2c.play.PlayerListS2CPacket.Action.REMOVE_PLAYER;
+
+                    public class Wave3Mod extends SlashBase {
+                        public static final SoundEvent SWOOSH = new SoundEvent(new Identifier("demo1192", "swoosh"));
+                        public static final CustomItem CUSTOM = new CustomItem();
+
+                        public static class CustomItem extends Item {
+                            public CustomItem() {
+                                super(new FabricItemSettings().group(ItemGroup.TOOLS).maxCount(1));
+                            }
+                        }
+
+                        public Wave3Mod() {
+                            super(target -> {
+                                boolean c = target.world.isClient();
+                            });
+                        }
+
+                        @Nullable
+                        public Object misc(
+                            PlayerEntity player,
+                            ServerPlayerEntity sp,
+                            ServerCommandSource src,
+                            ServerPlayNetworkHandler handler,
+                            EntitySpawnS2CPacket spawnPkt,
+                            Vec3d pos,
+                            ItemStack stack,
+                            Keyboard kb,
+                            float f
+                        ) {
+                            BlockPos bp1 = new BlockPos(pos);
+                            BlockPos bp2 = new BlockPos(1.5, 2.0, 3.5);
+                            BlockPos bpInt = new BlockPos(1, 2, 3);
+                            float inv = MathHelper.fastInverseSqrt(f);
+                            ItemStack proj = player.getArrowType(stack);
+                            player.damage(DamageSource.MAGIC, 2f);
+                            player.damage(DamageSource.player(player), 4f);
+                            src.sendFeedback(Text.literal("ok"), false);
+                            Object addr = handler.connection.getAddress();
+                            Object et = spawnPkt.getEntityTypeId();
+                            Object sw = sp.getWorld();
+                            Object mode = ModelTransformation.Mode.GROUND;
+                            Object flagCls = PlayerPositionLookS2CPacket.Flag.class;
+                            RenderSystem.disableTexture();
+                            kb.setRepeatEvents(true);
+                            return new EntityTrackerUpdateS2CPacket(1, player.getDataTracker(), true);
+                        }
+
+                        public static abstract class CustomEntity extends Entity {
+                            @Override
+                            public Packet<?> createSpawnPacket() {
+                                return new EntitySpawnS2CPacket(this);
+                            }
+                        }
+
+                        public static class CustomServerPlayer extends ServerPlayerEntity {
+                            private final PlayerListS2CPacket removePkt;
+                            public CustomServerPlayer(MinecraftServer srv, ServerWorld w, com.mojang.authlib.GameProfile prof) {
+                                super(srv, w, prof, null);
+                                this.removePkt = new PlayerListS2CPacket(REMOVE_PLAYER, this);
+                            }
+                        }
+
+                        public static class CustomBtn extends ButtonWidget {
+                            public CustomBtn(int x, int y, int w, int h, Text msg, PressAction onPress) {
+                                super(x, y, w, h, msg, onPress);
+                            }
+                            @Override
+                            public void render(MatrixStack ms, int mx, int my, float delta) {
+                                int px = x + y;
+                                x = px;
+                            }
+                        }
+
+                        public static class CustomEntry extends EntryListWidget.Entry<CustomEntry> {
+                            @Override
+                            public void render(MatrixStack ms, int i, int y, int x, int w, int h, int mx, int my, boolean hov, float d) {}
+                        }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val sdk = Fabric1192SdkContext(null)
+        val apiRes = Fabric1192TypedApiPass(sdk).apply(proj)
+        val resRes = Fabric1192ResourcePass(sdk).apply(proj)
+
+        assertTrue(apiRes.refusals.isEmpty(), "Unexpected API refusals: ${apiRes.refusals}")
+        assertTrue(resRes.refusals.isEmpty(), "Unexpected resource refusals: ${resRes.refusals}")
+
+        val out = proj.resolve("src/main/java/com/demo/Wave3Mod.java").readText()
+        assertTrue(out.contains("import org.jetbrains.annotations.Nullable;"), out)
+        assertFalse(out.contains("javax.annotation.Nullable"), out)
+        assertTrue(out.contains("SoundEvent.of(new Identifier(\"demo1192\", \"swoosh\"))"), out)
+        assertTrue(out.contains("ModPorterItemGroupBridge.track(net.minecraft.item.ItemGroups.TOOLS, new CustomItem())"), out)
+        assertTrue(out.contains("super(new FabricItemSettings().maxCount(1))"), out)
+        assertTrue(out.contains("target.getWorld().isClient()"), out)
+        assertTrue(out.contains("BlockPos.ofFloored(pos)"), out)
+        assertTrue(out.contains("BlockPos.ofFloored(1.5, 2.0, 3.5)"), out)
+        assertTrue(out.contains("new BlockPos(1, 2, 3)"), out)
+        assertTrue(out.contains("MathHelper.inverseSqrt(f)"), out)
+        assertTrue(out.contains("player.getProjectileType(stack)"), out)
+        assertTrue(out.contains("player.getDamageSources().magic()"), out)
+        assertTrue(out.contains("player.getDamageSources().playerAttack(player)"), out)
+        assertTrue(out.contains("src.sendFeedback(() -> Text.literal(\"ok\"), false)"), out)
+        assertTrue(out.contains("handler.getConnectionAddress()"), out)
+        assertTrue(out.contains("spawnPkt.getEntityType()"), out)
+        assertTrue(out.contains("sp.getServerWorld()"), out)
+        assertTrue(out.contains("ModelTransformationMode.GROUND"), out)
+        assertTrue(out.contains("PositionFlag.class"), out)
+        assertFalse(out.contains("disableTexture"), out)
+        assertFalse(out.contains("setRepeatEvents"), out)
+        assertTrue(out.contains("getChangedEntries()"), out)
+        assertTrue(out.contains("public Packet<ClientPlayPacketListener> createSpawnPacket()"), out)
+        assertTrue(out.contains("super(srv, w, prof);"), out)
+        assertTrue(out.contains("private final Packet<?> removePkt;"), out)
+        assertTrue(out.contains("new PlayerRemoveS2CPacket(java.util.List.of(this.getUuid()))"), out)
+        assertTrue(out.contains("super(x, y, w, h, msg, onPress, DEFAULT_NARRATION_SUPPLIER);"), out)
+        assertTrue(out.contains("int px = this.getX() + this.getY();"), out)
+        assertTrue(out.contains("this.setX(px);"), out)
+        assertTrue(out.contains("extends ModPorterEntryListBridge.PublicEntry<CustomEntry>"), out)
+        assertTrue(out.contains("public void render(DrawContext ms, int i,"), out)
+        assertTrue(Files.isRegularFile(proj.resolve("src/main/java/com/demo/ModPorterEntryListBridge.java")))
+    }
+
+    @Test
+    fun `refuses static DamageSource without World or Entity in scope`() {
+        val proj = tempDir.resolve("wave3-refuse-damage")
+        writeProject(
+            proj,
+            mapOf(
+                "com/demo/StaticDamage.java" to """
+                    package com.demo;
+                    import net.minecraft.entity.damage.DamageSource;
+                    public class StaticDamage {
+                        public static final DamageSource BAD = DamageSource.GENERIC;
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val apiRes = Fabric1192TypedApiPass(Fabric1192SdkContext(null)).apply(proj)
+        assertTrue(
+            apiRes.refusals.any { it.ruleId == "fabric1192.damage-source" && it.reason.contains("[NON_LOSSLESS_FEATURE]") },
+            "Expected explicit NON_LOSSLESS_FEATURE refusal, got: ${apiRes.refusals}"
+        )
+    }
 }

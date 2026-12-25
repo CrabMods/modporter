@@ -1,0 +1,707 @@
+package com.modporter.rules.fabric1192to1201
+
+import com.github.javaparser.JavaParser
+import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.Modifier
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.FieldDeclaration
+import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.body.TypeDeclaration
+import com.github.javaparser.ast.expr.AssignExpr
+import com.github.javaparser.ast.expr.Expression
+import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.ThisExpr
+import com.github.javaparser.ast.stmt.BlockStmt
+import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
+import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.type.ClassOrInterfaceType
+import com.github.javaparser.resolution.TypeSolver
+import com.modporter.core.pipeline.Change
+import com.modporter.core.pipeline.Confidence
+import com.modporter.core.pipeline.RuleRefusal
+import java.nio.file.Path
+
+/**
+ * Type-safe project-wide AST migrator for Yarn Fabric 1.19.2 GUI / HUD APIs to 1.20.1:
+ * - `DrawableHelper` + `MatrixStack` overrides (and project-local GUI helpers) -> `DrawContext`
+ * - `ButtonWidget` 6-arg constructors & subclass `super(...)` -> `ButtonWidget.builder(...)` / `DEFAULT_NARRATION_SUPPLIER`
+ * - `ClickableWidget.x` / `.y` private fields -> `getX()` / `getY()` / `setX(...)` / `setY(...)`
+ * - `EntryListWidget.Entry` protected-visibility bridge (`ModPorterEntryListBridge.PublicEntry`)
+ * - `EntryListWidget.getRowBottom(int)` private -> protected visibility widening
+ * - Removed 1.19.3/1.19.4 Blaze3D/GLFW no-ops (`RenderSystem.enableTexture`/`disableTexture`, `Keyboard.setRepeatEvents`)
+ */
+internal object Fabric1192DrawContextRewriter {
+    const val RULE_ID = "fabric1192.draw-context"
+    const val ENTRY_BRIDGE_SIMPLE = "ModPorterEntryListBridge"
+
+    private const val DRAWABLE_HELPER_FQN = "net.minecraft.client.gui.DrawableHelper"
+    private const val DRAW_CONTEXT_FQN = "net.minecraft.client.gui.DrawContext"
+    private const val MATRIX_STACK_FQN = "net.minecraft.client.util.math.MatrixStack"
+    private const val BUTTON_WIDGET_FQN = "net.minecraft.client.gui.widget.ButtonWidget"
+    private const val CLICKABLE_WIDGET_FQN = "net.minecraft.client.gui.widget.ClickableWidget"
+    private const val ENTRY_LIST_WIDGET_FQN = "net.minecraft.client.gui.widget.EntryListWidget"
+    private const val ENTRY_LIST_ENTRY_FQN = "net.minecraft.client.gui.widget.EntryListWidget.Entry"
+    private const val RENDER_SYSTEM_FQN = "com.mojang.blaze3d.systems.RenderSystem"
+    private const val KEYBOARD_FQN = "net.minecraft.client.Keyboard"
+
+    private val GUI_SUBTYPE_OWNERS = setOf(
+        "net.minecraft.client.gui.Drawable",
+        "net.minecraft.client.gui.screen.Screen",
+        "net.minecraft.client.gui.screen.ingame.HandledScreen",
+        CLICKABLE_WIDGET_FQN,
+        ENTRY_LIST_WIDGET_FQN,
+        ENTRY_LIST_ENTRY_FQN,
+        "net.minecraft.client.gui.widget.AlwaysSelectedEntryListWidget",
+        "net.minecraft.client.gui.widget.AlwaysSelectedEntryListWidget.Entry",
+        "net.minecraft.client.gui.widget.ElementListWidget",
+        "net.minecraft.client.gui.widget.ElementListWidget.Entry",
+    )
+
+    private val MATRIX_STACK_METHODS = setOf("push", "pop", "translate", "scale", "multiply", "peek", "loadIdentity")
+
+    private val DIRECT_DRAW_METHODS = setOf(
+        "fill", "fillGradient", "drawHorizontalLine", "drawVerticalLine", "drawTextWithShadow"
+    )
+
+    private data class MethodKey(val ownerFqn: String, val methodName: String, val arity: Int)
+
+    fun rewriteProject(
+        root: Path,
+        parsed: Map<Path, CompilationUnit>,
+        allTypes: Map<String, TypeDeclaration<*>>,
+        sourceSolver: TypeSolver?,
+        hasSolver: Boolean,
+        sdk: Fabric1192SdkContext,
+        parser: JavaParser,
+        changes: MutableList<Change>,
+        refusals: MutableList<RuleRefusal>,
+        accepted: MutableList<String>,
+        modifiedFiles: MutableSet<Path>,
+    ) {
+        val basePkg = discoverBasePackage(parsed)
+        val entryBridgeFqn = if (basePkg.isEmpty()) ENTRY_BRIDGE_SIMPLE else "$basePkg.$ENTRY_BRIDGE_SIMPLE"
+        var needsEntryBridge = false
+        val targetIndex = sdk.targetIndex
+
+        fun parseExpr(src: String): Expression = parser.parseExpression<Expression>(src).result
+            .orElseThrow { IllegalStateException("Failed to parse expression: $src") }
+
+        // Track methods whose MatrixStack parameter was migrated to DrawContext
+        // plus helper calls observed inside migrated DrawContext methods: (ownerFqn, methodName, arity) -> Set<paramIdx>
+        val helperCallSitesFromDrawContext = linkedMapOf<MethodKey, MutableSet<Int>>()
+
+        for ((file, cu) in parsed) {
+            val resolver = Fabric1192AstResolver(cu, allTypes, typeSolver = sourceSolver, symbolSolverActive = hasSolver)
+            var fileModified = false
+            val importsToAdd = linkedSetOf<String>()
+            val importsToRemove = linkedSetOf<String>()
+
+            fun mark(line: Int, desc: String, before: String, after: String) {
+                fileModified = true
+                modifiedFiles.add(file)
+                accepted.add(RULE_ID)
+                changes.add(Change(file, line.coerceAtLeast(1), desc, before, after, Confidence.HIGH, RULE_ID))
+            }
+
+            // 1. Remove `extends DrawableHelper`
+            for (cd in cu.findAll(ClassOrInterfaceDeclaration::class.java).toList()) {
+                for (ext in cd.extendedTypes.toList()) {
+                    val fqn = resolver.resolveTypeFqn(ext)?.replace('$', '.') ?: continue
+                    val line = ext.begin.map { it.line }.orElse(1)
+                    if (fqn == DRAWABLE_HELPER_FQN) {
+                        cd.extendedTypes.remove(ext)
+                        mark(line, "Remove deleted extends DrawableHelper clause", "extends DrawableHelper", "(removed)")
+                    }
+                }
+            }
+
+            // 2. Migrate `new ButtonWidget(x, y, width, height, message, onPress)` -> ButtonWidget.builder(...)
+            for (oce in cu.findAll(ObjectCreationExpr::class.java).toList()) {
+                if (oce.anonymousClassBody.isPresent) continue
+                val tFqn = resolver.resolveTypeFqn(oce.type)?.replace('$', '.') ?: continue
+                if (tFqn != BUTTON_WIDGET_FQN) continue
+                if (oce.arguments.size == 6) {
+                    val args = oce.arguments.map { it.toString() }
+                    val line = oce.begin.map { it.line }.orElse(1)
+                    val before = oce.toString()
+                    val btnRef = if (resolver.isSimpleNameSafeAt(oce, "ButtonWidget", BUTTON_WIDGET_FQN, willImportTarget = true)) {
+                        importsToAdd.add(BUTTON_WIDGET_FQN)
+                        "ButtonWidget"
+                    } else BUTTON_WIDGET_FQN
+                    val replSrc = "$btnRef.builder(${args[4]}, ${args[5]}).dimensions(${args[0]}, ${args[1]}, ${args[2]}, ${args[3]}).build()"
+                    oce.replace(parseExpr(replSrc))
+                    mark(line, "Migrate 6-arg ButtonWidget constructor to ButtonWidget.builder(...)", before, replSrc)
+                }
+            }
+
+            // 2b. Migrate ButtonWidget subclass 6-arg `super(x, y, w, h, msg, onPress)` -> 7-arg `super(..., DEFAULT_NARRATION_SUPPLIER)`
+            val buttonHas7Arg = targetIndex == null || targetIndex.hasConstructorWithArity(BUTTON_WIDGET_FQN, 7)
+            if (buttonHas7Arg) {
+                for (cd in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                    val clsFqn = resolver.typeDeclFqn(cd)
+                    if (!resolver.isSubtypeOrEqual(clsFqn, setOf(BUTTON_WIDGET_FQN))) continue
+                    val directSuper = cd.extendedTypes.firstOrNull()?.let { resolver.resolveTypeFqn(it)?.replace('$', '.') }
+                    if (directSuper != BUTTON_WIDGET_FQN) continue
+                    for (ctor in cd.constructors) {
+                        for (superCall in ctor.body.findAll(ExplicitConstructorInvocationStmt::class.java).toList()) {
+                            if (superCall.isThis || superCall.arguments.size != 6) continue
+                            val line = superCall.begin.map { it.line }.orElse(1)
+                            val before = superCall.toString()
+                            superCall.addArgument(NameExpr("DEFAULT_NARRATION_SUPPLIER"))
+                            mark(line, "Append DEFAULT_NARRATION_SUPPLIER to ButtonWidget subclass 6-arg super(...)", before, superCall.toString())
+                        }
+                    }
+                }
+            }
+
+            // 3. Migrate DrawableHelper.OPTIONS_BACKGROUND_TEXTURE -> Screen.OPTIONS_BACKGROUND_TEXTURE
+            for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+                val owner = resolver.resolveStaticTypeExpr(fa.scope)?.replace('$', '.') ?: continue
+                if (owner != DRAWABLE_HELPER_FQN) continue
+                if (fa.nameAsString == "OPTIONS_BACKGROUND_TEXTURE") {
+                    val line = fa.begin.map { it.line }.orElse(1)
+                    val before = fa.toString()
+                    val screenRef = if (resolver.isSimpleNameSafeAt(fa, "Screen", "net.minecraft.client.gui.screen.Screen", willImportTarget = true)) {
+                        importsToAdd.add("net.minecraft.client.gui.screen.Screen")
+                        "Screen"
+                    } else "net.minecraft.client.gui.screen.Screen"
+                    val replSrc = "$screenRef.OPTIONS_BACKGROUND_TEXTURE"
+                    fa.replace(parseExpr(replSrc))
+                    mark(line, "Migrate DrawableHelper.OPTIONS_BACKGROUND_TEXTURE -> Screen.OPTIONS_BACKGROUND_TEXTURE", before, replSrc)
+                }
+            }
+
+            // 3b. Remove deleted Blaze3D/GLFW no-op statements:
+            //     - RenderSystem.enableTexture() / RenderSystem.disableTexture()
+            //     - keyboard.setRepeatEvents(boolean)
+            val textureToggleRemoved = targetIndex == null || !targetIndex.hasMethod(RENDER_SYSTEM_FQN, "enableTexture")
+            val repeatEventsRemoved = targetIndex == null || !targetIndex.hasMethod(KEYBOARD_FQN, "setRepeatEvents")
+            for (stmt in cu.findAll(ExpressionStmt::class.java).toList()) {
+                val mc = stmt.expression as? MethodCallExpr ?: continue
+                val scope = mc.scope.orElse(null) ?: continue
+                val line = stmt.begin.map { it.line }.orElse(1)
+                if (textureToggleRemoved && mc.arguments.isEmpty() &&
+                    (mc.nameAsString == "enableTexture" || mc.nameAsString == "disableTexture")
+                ) {
+                    val owner = resolver.resolveStaticTypeExpr(scope)?.replace('$', '.')
+                    if (owner == RENDER_SYSTEM_FQN) {
+                        val before = stmt.toString()
+                        stmt.remove()
+                        mark(line, "Remove deleted 1.19.4 no-op RenderSystem.${mc.nameAsString}()", before, "(removed)")
+                        continue
+                    }
+                }
+                if (repeatEventsRemoved && mc.nameAsString == "setRepeatEvents" && mc.arguments.size == 1) {
+                    val recvType = resolver.resolveExprType(scope)?.replace('$', '.')
+                    val isKeyboard = recvType == KEYBOARD_FQN ||
+                        (scope is FieldAccessExpr && scope.nameAsString == "keyboard")
+                    if (isKeyboard) {
+                        val before = stmt.toString()
+                        stmt.remove()
+                        mark(line, "Remove deleted 1.19.3 no-op Keyboard.setRepeatEvents(...)", before, "(removed)")
+                    }
+                }
+            }
+
+            // 3c. Widen private `getRowBottom(int)` -> protected on EntryListWidget subclasses (now protected in 1.20.1)
+            val rowBottomProtected = targetIndex == null || targetIndex.isMethodProtected(ENTRY_LIST_WIDGET_FQN, "getRowBottom", 1)
+            if (rowBottomProtected) {
+                for (cd in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                    val clsFqn = resolver.typeDeclFqn(cd)
+                    if (!resolver.isSubtypeOrEqual(clsFqn, setOf(ENTRY_LIST_WIDGET_FQN))) continue
+                    for (md in cd.methods) {
+                        if (md.nameAsString == "getRowBottom" && md.parameters.size == 1 && md.isPrivate) {
+                            val line = md.begin.map { it.line }.orElse(1)
+                            val before = md.declarationAsString
+                            md.removeModifier(Modifier.Keyword.PRIVATE)
+                            md.addModifier(Modifier.Keyword.PROTECTED)
+                            mark(line, "Widen EntryListWidget subclass getRowBottom(int) visibility from private to protected", before, md.declarationAsString)
+                        }
+                    }
+                }
+            }
+
+            // 3d. Migrate private ClickableWidget.x / .y field accesses -> getX()/getY()/setX(...)/setY(...)
+            rewriteClickableWidgetXY(cu, resolver, parser, file, refusals, ::mark)
+
+            // 4. Identify GUI override methods taking MatrixStack -> DrawContext
+            for (cd in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                val clsFqn = resolver.typeDeclFqn(cd)
+                val mixinTargets = resolver.resolveMixinTargets(cd)
+                val isGuiClass = resolver.isSubtypeOrEqual(clsFqn, GUI_SUBTYPE_OWNERS) ||
+                    mixinTargets.any { resolver.isSubtypeOrEqual(it, GUI_SUBTYPE_OWNERS) }
+                if (!isGuiClass) continue
+
+                for (md in cd.methods) {
+                    val matrixParamIdx = findGuiMatrixParamIndex(md, resolver) ?: continue
+                    val param = md.parameters[matrixParamIdx]
+                    val ctxVar = param.nameAsString
+                    val line = md.begin.map { it.line }.orElse(1)
+
+                    if (md.nameAsString == "renderButton" && md.parameters.size == 4) {
+                        md.setName("renderWidget")
+                        mark(line, "Rename ClickableWidget.renderButton -> renderWidget", "renderButton", "renderWidget")
+                    }
+
+                    if (md.nameAsString == "renderHeader" && md.parameters.size == 4) {
+                        val lastType = resolver.resolveTypeFqn(md.parameters[3].type)?.replace('$', '.')
+                        if (lastType == "net.minecraft.client.render.Tessellator") {
+                            md.parameters.removeAt(3)
+                            mark(line, "Remove dropped Tessellator parameter from EntryListWidget.renderHeader", "renderHeader(..., Tessellator)", "renderHeader(DrawContext, int, int)")
+                        }
+                    }
+
+                    val ctxType = if (resolver.isSimpleNameSafeAt(param, "DrawContext", DRAW_CONTEXT_FQN, willImportTarget = true)) {
+                        importsToAdd.add(DRAW_CONTEXT_FQN)
+                        ClassOrInterfaceType(null, "DrawContext")
+                    } else {
+                        resolver.buildQualifiedType(DRAW_CONTEXT_FQN)
+                    }
+                    param.setType(ctxType)
+                    mark(line, "Migrate GUI override ${md.nameAsString} parameter MatrixStack -> DrawContext", "MatrixStack $ctxVar", "DrawContext $ctxVar")
+
+                    md.body.ifPresent { body ->
+                        rewriteDrawContextBody(body, ctxVar, resolver, parser, ::mark)
+                        recordProjectHelperCalls(body, ctxVar, cu, resolver, allTypes, helperCallSitesFromDrawContext)
+                    }
+                }
+            }
+
+            // 4b. Bridge `extends EntryListWidget.Entry<T>` AFTER GUI override detection so render(...) is migrated first
+            for (cd in cu.findAll(ClassOrInterfaceDeclaration::class.java).toList()) {
+                for (ext in cd.extendedTypes.toList()) {
+                    val fqn = resolver.resolveTypeFqn(ext)?.replace('$', '.') ?: continue
+                    if (fqn == ENTRY_LIST_ENTRY_FQN && !isNestedInsideEntryListWidget(cd, resolver)) {
+                        val line = ext.begin.map { it.line }.orElse(1)
+                        val before = ext.toString()
+                        val bridgeRef = bridgeName(resolver, ext, entryBridgeFqn, ENTRY_BRIDGE_SIMPLE, importsToAdd)
+                        val newType = resolver.buildQualifiedType("$bridgeRef.PublicEntry", ext)
+                        ext.replace(newType)
+                        needsEntryBridge = true
+                        mark(line, "Bridge protected 1.20.1 EntryListWidget.Entry via $ENTRY_BRIDGE_SIMPLE.PublicEntry", before, newType.toString())
+                    }
+                }
+            }
+
+            if (fileModified) {
+                applyImports(cu, importsToAdd, importsToRemove)
+            }
+        }
+
+        // 5. Propagate DrawContext into project-local helper methods called from migrated DrawContext methods
+        //    (e.g. RenderUtils.drawString(MatrixStack, ...) whose body calls textRenderer.draw* / DrawableHelper.*)
+        if (helperCallSitesFromDrawContext.isNotEmpty()) {
+            for ((file, cu) in parsed) {
+                val resolver = Fabric1192AstResolver(cu, allTypes, typeSolver = sourceSolver, symbolSolverActive = hasSolver)
+                var fileModified = false
+                val importsToAdd = linkedSetOf<String>()
+                val importsToRemove = linkedSetOf<String>()
+
+                fun mark(line: Int, desc: String, before: String, after: String) {
+                    fileModified = true
+                    modifiedFiles.add(file)
+                    accepted.add(RULE_ID)
+                    changes.add(Change(file, line.coerceAtLeast(1), desc, before, after, Confidence.HIGH, RULE_ID))
+                }
+
+                for (cd in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                    val clsFqn = resolver.typeDeclFqn(cd)
+                    for (md in cd.methods) {
+                        val key = MethodKey(clsFqn, md.nameAsString, md.parameters.size)
+                        val paramIndices = helperCallSitesFromDrawContext[key] ?: continue
+                        if (paramIndices.size != 1) continue
+                        val pIdx = paramIndices.first()
+                        if (pIdx !in md.parameters.indices) continue
+                        val param = md.parameters[pIdx]
+                        val pType = resolver.resolveTypeFqn(param.type)?.replace('$', '.') ?: continue
+                        if (pType != MATRIX_STACK_FQN) continue
+                        val ctxVar = param.nameAsString
+                        val line = md.begin.map { it.line }.orElse(1)
+                        val ctxType = if (resolver.isSimpleNameSafeAt(param, "DrawContext", DRAW_CONTEXT_FQN, willImportTarget = true)) {
+                            importsToAdd.add(DRAW_CONTEXT_FQN)
+                            ClassOrInterfaceType(null, "DrawContext")
+                        } else {
+                            resolver.buildQualifiedType(DRAW_CONTEXT_FQN)
+                        }
+                        param.setType(ctxType)
+                        mark(line, "Propagate DrawContext to project GUI helper ${cd.nameAsString}.${md.nameAsString}", "MatrixStack $ctxVar", "DrawContext $ctxVar")
+                        md.body.ifPresent { body ->
+                            rewriteDrawContextBody(body, ctxVar, resolver, parser, ::mark)
+                        }
+                    }
+                }
+                if (fileModified) {
+                    applyImports(cu, importsToAdd, importsToRemove)
+                }
+            }
+        }
+
+        // 6. Clean up unused DrawableHelper / MatrixStack / RenderSystem imports in modified files
+        for ((file, cu) in parsed) {
+            val resolver = Fabric1192AstResolver(cu, allTypes, typeSolver = sourceSolver, symbolSolverActive = hasSolver)
+            val importsToRemove = linkedSetOf<String>()
+            val stillUsesDrawableHelper = cu.findAll(ClassOrInterfaceType::class.java).any {
+                resolver.resolveTypeFqn(it)?.replace('$', '.') == DRAWABLE_HELPER_FQN
+            } || cu.findAll(NameExpr::class.java).any {
+                resolver.resolveStaticTypeExpr(it)?.replace('$', '.') == DRAWABLE_HELPER_FQN
+            }
+            if (!stillUsesDrawableHelper) {
+                for (imp in cu.imports) {
+                    if (!imp.isStatic && !imp.isAsterisk && imp.nameAsString == DRAWABLE_HELPER_FQN) {
+                        importsToRemove.add(DRAWABLE_HELPER_FQN)
+                        modifiedFiles.add(file)
+                        accepted.add(RULE_ID)
+                        changes.add(Change(file, imp.begin.map { it.line }.orElse(1), "Remove unused DrawableHelper import", DRAWABLE_HELPER_FQN, "(removed)", Confidence.HIGH, RULE_ID))
+                    }
+                }
+            }
+            if (importsToRemove.isNotEmpty()) {
+                applyImports(cu, emptySet(), importsToRemove)
+            }
+        }
+
+        if (needsEntryBridge) {
+            val relPath = (if (basePkg.isEmpty()) "" else basePkg.replace('.', '/') + "/") + "$ENTRY_BRIDGE_SIMPLE.java"
+            sdk.recordGeneratedJava(
+                root,
+                Fabric1192SdkContext.GeneratedJava(
+                    relPath = relPath,
+                    source = generateEntryBridgeSource(basePkg),
+                    description = "Generate Fabric 1.20.1 public bridge for protected EntryListWidget.Entry superclass",
+                    ruleId = RULE_ID,
+                )
+            )
+        }
+    }
+
+    private fun rewriteClickableWidgetXY(
+        cu: CompilationUnit,
+        resolver: Fabric1192AstResolver,
+        parser: JavaParser,
+        file: Path,
+        refusals: MutableList<RuleRefusal>,
+        mark: (Int, String, String, String) -> Unit,
+    ) {
+        fun parseExpr(src: String): Expression = parser.parseExpression<Expression>(src).result
+            .orElseThrow { IllegalStateException("Failed to parse expression: $src") }
+
+        fun getterName(field: String) = if (field == "x") "getX" else "getY"
+        fun setterName(field: String) = if (field == "x") "setX" else "setY"
+
+        // 1. Qualified accesses `widget.x`, `this.x`, `widget.y`, `this.y`
+        for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+            val fname = fa.nameAsString
+            if (fname != "x" && fname != "y") continue
+            if (resolver.resolveStaticTypeExpr(fa.scope) != null) continue
+            val recvType = resolver.resolveExprType(fa.scope)?.replace('$', '.') ?: continue
+            if (!resolver.isSubtypeOrEqual(recvType, setOf(CLICKABLE_WIDGET_FQN))) continue
+            // Skip @Shadow fields in mixins
+            if (fa.scope is ThisExpr) {
+                val td = resolver.findEnclosingType(fa)
+                val declaredOwn = td?.members?.filterIsInstance<FieldDeclaration>()?.any { fd ->
+                    fd.variables.any { it.nameAsString == fname }
+                } == true
+                if (declaredOwn) continue
+            }
+            val line = fa.begin.map { it.line }.orElse(1)
+            val parent = fa.parentNode.orElse(null)
+            if (parent is AssignExpr && parent.target === fa) {
+                val before = parent.toString()
+                val scopeStr = fa.scope.toString()
+                val valStr = parent.value.toString()
+                val replSrc = when (parent.operator) {
+                    AssignExpr.Operator.ASSIGN -> "$scopeStr.${setterName(fname)}($valStr)"
+                    AssignExpr.Operator.PLUS -> "$scopeStr.${setterName(fname)}($scopeStr.${getterName(fname)}() + ($valStr))"
+                    AssignExpr.Operator.MINUS -> "$scopeStr.${setterName(fname)}($scopeStr.${getterName(fname)}() - ($valStr))"
+                    else -> {
+                        refusals.add(RuleRefusal(RULE_ID, file, line, "[NON_LOSSLESS_FEATURE] Unsupported compound assignment to ClickableWidget.$fname: $before"))
+                        continue
+                    }
+                }
+                parent.replace(parseExpr(replSrc))
+                mark(line, "Migrate ClickableWidget.$fname write to ${setterName(fname)}(...)", before, replSrc)
+            } else {
+                val before = fa.toString()
+                val repl = MethodCallExpr(fa.scope.clone(), getterName(fname))
+                fa.replace(repl)
+                mark(line, "Migrate ClickableWidget.$fname read to ${getterName(fname)}()", before, repl.toString())
+            }
+        }
+
+        // 2. Unqualified inherited `x` / `y` inside ClickableWidget subclasses
+        for (ne in cu.findAll(NameExpr::class.java).toList()) {
+            val fname = ne.nameAsString
+            if (fname != "x" && fname != "y") continue
+            if (!resolver.isInsideTypeOrMixin(ne, setOf(CLICKABLE_WIDGET_FQN))) continue
+            if (resolver.hasLocalOrParamNamed(ne, fname)) continue
+            val td = resolver.findEnclosingType(ne)
+            val hasDeclaredField = td?.members?.filterIsInstance<FieldDeclaration>()?.any { fd ->
+                fd.variables.any { it.nameAsString == fname }
+            } == true
+            if (hasDeclaredField) continue
+            val line = ne.begin.map { it.line }.orElse(1)
+            val parent = ne.parentNode.orElse(null)
+            if (parent is AssignExpr && parent.target === ne) {
+                val before = parent.toString()
+                val valStr = parent.value.toString()
+                val replSrc = when (parent.operator) {
+                    AssignExpr.Operator.ASSIGN -> "this.${setterName(fname)}($valStr)"
+                    AssignExpr.Operator.PLUS -> "this.${setterName(fname)}(this.${getterName(fname)}() + ($valStr))"
+                    AssignExpr.Operator.MINUS -> "this.${setterName(fname)}(this.${getterName(fname)}() - ($valStr))"
+                    else -> {
+                        refusals.add(RuleRefusal(RULE_ID, file, line, "[NON_LOSSLESS_FEATURE] Unsupported compound assignment to inherited ClickableWidget.$fname: $before"))
+                        continue
+                    }
+                }
+                parent.replace(parseExpr(replSrc))
+                mark(line, "Migrate inherited ClickableWidget.$fname write to this.${setterName(fname)}(...)", before, replSrc)
+            } else {
+                val before = ne.toString()
+                val repl = parseExpr("this.${getterName(fname)}()")
+                ne.replace(repl)
+                mark(line, "Migrate inherited ClickableWidget.$fname read to this.${getterName(fname)}()", before, repl.toString())
+            }
+        }
+    }
+
+    private fun recordProjectHelperCalls(
+        body: BlockStmt,
+        ctxVar: String,
+        cu: CompilationUnit,
+        resolver: Fabric1192AstResolver,
+        allTypes: Map<String, TypeDeclaration<*>>,
+        out: MutableMap<MethodKey, MutableSet<Int>>,
+    ) {
+        for (mc in body.findAll(MethodCallExpr::class.java)) {
+            val matchingArgIndices = mc.arguments.mapIndexedNotNull { idx, arg ->
+                if (arg is NameExpr && arg.nameAsString == ctxVar) idx else null
+            }
+            if (matchingArgIndices.size != 1) continue
+            val scope = mc.scope.orElse(null)
+            val ownerFqn = if (scope != null) {
+                resolver.resolveStaticTypeExpr(scope)?.replace('$', '.')
+                    ?: resolver.resolveExprType(scope)?.replace('$', '.')
+            } else {
+                resolver.findEnclosingType(mc)?.let { resolver.typeDeclFqn(it) }
+            } ?: continue
+            if (ownerFqn !in allTypes) continue
+            val key = MethodKey(ownerFqn, mc.nameAsString, mc.arguments.size)
+            out.computeIfAbsent(key) { linkedSetOf() }.add(matchingArgIndices.first())
+        }
+    }
+
+    private fun findGuiMatrixParamIndex(md: MethodDeclaration, resolver: Fabric1192AstResolver): Int? {
+        if (md.parameters.isEmpty()) return null
+        val p0Type = resolver.resolveTypeFqn(md.parameters[0].type)?.replace('$', '.') ?: return null
+        if (p0Type != MATRIX_STACK_FQN) return null
+        val name = md.nameAsString
+        val arity = md.parameters.size
+        return when {
+            name == "render" && (arity == 4 || arity == 10) -> 0
+            name == "renderButton" && arity == 4 -> 0
+            name == "renderWidget" && arity == 4 -> 0
+            name == "renderBackground" && arity in 1..2 -> 0
+            name == "drawBackground" && arity == 4 -> 0
+            name == "drawForeground" && arity == 3 -> 0
+            name == "renderList" && arity == 4 -> 0
+            name == "renderHeader" && arity in 3..4 -> 0
+            else -> null
+        }
+    }
+
+    private fun rewriteDrawContextBody(
+        body: BlockStmt,
+        ctxVar: String,
+        resolver: Fabric1192AstResolver,
+        parser: JavaParser,
+        mark: (Int, String, String, String) -> Unit,
+    ) {
+        fun parseExpr(src: String): Expression = parser.parseExpression<Expression>(src).result
+            .orElseThrow { IllegalStateException("Failed to parse expression: $src") }
+
+        // Track last RenderSystem.setShaderTexture(0, tex) per block for DrawableHelper.drawTexture(...)
+        for (block in listOf(body) + body.findAll(BlockStmt::class.java)) {
+            var activeTexExpr: String? = null
+            for (stmt in block.statements.toList()) {
+                val es = stmt as? ExpressionStmt ?: continue
+                val mc = es.expression as? MethodCallExpr ?: continue
+                if (mc.nameAsString == "setShaderTexture" && mc.arguments.size == 2 &&
+                    mc.scope.orElse(null)?.toString()?.endsWith("RenderSystem") == true
+                ) {
+                    activeTexExpr = mc.arguments[1].toString()
+                    continue
+                }
+                if (mc.nameAsString == "drawTexture" && mc.arguments.size >= 5 &&
+                    mc.arguments[0].toString() == ctxVar &&
+                    isDrawableHelperStaticOrImplicit(mc, resolver) && activeTexExpr != null
+                ) {
+                    val restArgs = mc.arguments.drop(1).joinToString(", ") { it.toString() }
+                    val replSrc = "$ctxVar.drawTexture($activeTexExpr, $restArgs)"
+                    val line = mc.begin.map { it.line }.orElse(1)
+                    val before = mc.toString()
+                    mc.replace(parseExpr(replSrc))
+                    mark(line, "Migrate DrawableHelper.drawTexture -> DrawContext.drawTexture", before, replSrc)
+                }
+            }
+        }
+
+        // Rewrite DrawableHelper static/inherited calls & TextRenderer.draw* calls
+        for (mc in body.findAll(MethodCallExpr::class.java).toList()) {
+            if (mc.arguments.isEmpty() || mc.arguments[0].toString() != ctxVar) continue
+            val line = mc.begin.map { it.line }.orElse(1)
+            val before = mc.toString()
+
+            if (isDrawableHelperStaticOrImplicit(mc, resolver)) {
+                val name = mc.nameAsString
+                val rest = mc.arguments.drop(1).joinToString(", ") { it.toString() }
+                when {
+                    name in DIRECT_DRAW_METHODS -> {
+                        val replSrc = "$ctxVar.$name($rest)"
+                        mc.replace(parseExpr(replSrc))
+                        mark(line, "Migrate DrawableHelper.$name -> DrawContext.$name", before, replSrc)
+                    }
+                    name == "drawCenteredText" -> {
+                        val replSrc = "$ctxVar.drawCenteredTextWithShadow($rest)"
+                        mc.replace(parseExpr(replSrc))
+                        mark(line, "Migrate DrawableHelper.drawCenteredText -> DrawContext.drawCenteredTextWithShadow", before, replSrc)
+                    }
+                    name == "drawStringWithShadow" -> {
+                        val replSrc = "$ctxVar.drawTextWithShadow($rest)"
+                        mc.replace(parseExpr(replSrc))
+                        mark(line, "Migrate DrawableHelper.drawStringWithShadow -> DrawContext.drawTextWithShadow", before, replSrc)
+                    }
+                }
+                continue
+            }
+
+            val scope = mc.scope.orElse(null)
+            if (scope != null && (mc.nameAsString == "draw" || mc.nameAsString == "drawWithShadow") && mc.arguments.size == 5) {
+                val scopeType = resolver.resolveExprType(scope)?.replace('$', '.')
+                val isTextRenderer = scopeType == "net.minecraft.client.font.TextRenderer" ||
+                    scope.toString().endsWith("textRenderer")
+                if (isTextRenderer) {
+                    val textArg = mc.arguments[1]
+                    val xArg = mc.arguments[2]
+                    val yArg = mc.arguments[3]
+                    val colArg = mc.arguments[4]
+                    val replSrc = if (mc.nameAsString == "drawWithShadow") {
+                        "$ctxVar.drawTextWithShadow($scope, $textArg, (int) ($xArg), (int) ($yArg), $colArg)"
+                    } else {
+                        "$ctxVar.drawText($scope, $textArg, (int) ($xArg), (int) ($yArg), $colArg, false)"
+                    }
+                    mc.replace(parseExpr(replSrc))
+                    mark(line, "Migrate TextRenderer.${mc.nameAsString} -> DrawContext.drawText*", before, replSrc)
+                }
+            }
+        }
+
+        // Rewrite super.renderButton -> super.renderWidget, super.renderHeader(..., tessellator) -> super.renderHeader(ctx, x, y)
+        for (mc in body.findAll(MethodCallExpr::class.java).toList()) {
+            if (mc.scope.orElse(null)?.toString() != "super") continue
+            val line = mc.begin.map { it.line }.orElse(1)
+            val before = mc.toString()
+            if (mc.nameAsString == "renderButton" && mc.arguments.size == 4) {
+                mc.setName("renderWidget")
+                mark(line, "Migrate super.renderButton -> super.renderWidget", before, mc.toString())
+            } else if (mc.nameAsString == "renderHeader" && mc.arguments.size == 4) {
+                mc.arguments.removeAt(3)
+                mark(line, "Migrate super.renderHeader to 3-arg 1.20.1 signature", before, mc.toString())
+            }
+        }
+
+        // Rewrite matrix stack calls `ctx.push()` -> `ctx.getMatrices().push()`
+        for (mc in body.findAll(MethodCallExpr::class.java).toList()) {
+            val scope = mc.scope.orElse(null) as? NameExpr ?: continue
+            if (scope.nameAsString != ctxVar) continue
+            if (mc.nameAsString !in MATRIX_STACK_METHODS) continue
+            val line = mc.begin.map { it.line }.orElse(1)
+            val before = mc.toString()
+            mc.setScope(parseExpr("$ctxVar.getMatrices()"))
+            mark(line, "Route MatrixStack.${mc.nameAsString} through DrawContext.getMatrices()", before, mc.toString())
+        }
+    }
+
+    private fun isDrawableHelperStaticOrImplicit(mc: MethodCallExpr, resolver: Fabric1192AstResolver): Boolean {
+        val scope = mc.scope.orElse(null)
+        if (scope == null) return true
+        val owner = resolver.resolveStaticTypeExpr(scope)?.replace('$', '.')
+        return owner == DRAWABLE_HELPER_FQN
+    }
+
+    private fun isNestedInsideEntryListWidget(cd: ClassOrInterfaceDeclaration, resolver: Fabric1192AstResolver): Boolean {
+        var cur = cd.parentNode.orElse(null)
+        while (cur != null) {
+            if (cur is ClassOrInterfaceDeclaration) {
+                val fqn = resolver.typeDeclFqn(cur)
+                if (resolver.isSubtypeOrEqual(fqn, setOf(ENTRY_LIST_WIDGET_FQN))) return true
+            }
+            cur = cur.parentNode.orElse(null)
+        }
+        return false
+    }
+
+    private fun bridgeName(
+        resolver: Fabric1192AstResolver,
+        anchor: com.github.javaparser.ast.Node,
+        bridgeFqn: String,
+        simple: String,
+        importsToAdd: MutableSet<String>,
+    ): String {
+        val pkg = bridgeFqn.substringBeforeLast('.', "")
+        val cuPkg = anchor.findCompilationUnit().flatMap { it.packageDeclaration }.map { it.nameAsString }.orElse("")
+        return if (pkg == cuPkg) {
+            simple
+        } else if (resolver.isSimpleNameSafeAt(anchor, simple, bridgeFqn, willImportTarget = true)) {
+            importsToAdd.add(bridgeFqn)
+            simple
+        } else {
+            bridgeFqn
+        }
+    }
+
+    private fun applyImports(cu: CompilationUnit, add: Set<String>, remove: Set<String>) {
+        for (rm in remove) {
+            cu.imports.removeIf { !it.isStatic && !it.isAsterisk && it.nameAsString == rm }
+        }
+        for (a in add) {
+            if (cu.imports.none { !it.isStatic && !it.isAsterisk && it.nameAsString == a }) {
+                cu.addImport(a)
+            }
+        }
+    }
+
+    private fun discoverBasePackage(parsed: Map<Path, CompilationUnit>): String {
+        val pkgs = parsed.values.mapNotNull { cu -> cu.packageDeclaration.map { it.nameAsString }.orElse(null) }
+        if (pkgs.isEmpty()) return "com.modporter.generated"
+        return pkgs.minByOrNull { it.length } ?: "com.modporter.generated"
+    }
+
+    private fun generateEntryBridgeSource(pkg: String): String {
+        val pkgLine = if (pkg.isEmpty()) "" else "package $pkg;\n\n"
+        return """
+            |${pkgLine}import net.fabricmc.api.EnvType;
+            |import net.fabricmc.api.Environment;
+            |import net.minecraft.client.MinecraftClient;
+            |import net.minecraft.client.gui.widget.EntryListWidget;
+            |
+            |/**
+            | * Generated by ModPorter (fabric-1.19.2-to-fabric-1.20.1).
+            | * Exposes EntryListWidget.Entry (which narrowed from public to protected in 1.20)
+            | * without adding abstract methods or altering EntryListWidget behavior.
+            | */
+            |@Environment(EnvType.CLIENT)
+            |public abstract class $ENTRY_BRIDGE_SIMPLE<E extends EntryListWidget.Entry<E>> extends EntryListWidget<E> {
+            |    protected $ENTRY_BRIDGE_SIMPLE(MinecraftClient client, int width, int height, int top, int bottom, int itemHeight) {
+            |        super(client, width, height, top, bottom, itemHeight);
+            |    }
+            |
+            |    public abstract static class PublicEntry<E extends EntryListWidget.Entry<E>> extends EntryListWidget.Entry<E> {
+            |    }
+            |}
+            |
+        """.trimMargin()
+    }
+}

@@ -77,6 +77,35 @@ PINNED_MAVEN: list[tuple[str, str, str, str]] = [
     ),
 ]
 
+PINNED_COMPAT_TARGET: list[tuple[str, str, str]] = [
+    # Optional 1.20.1 third-party compat JARs (metadata + SHA-256 only; never committed)
+    (
+        "modmenu-7.2.0.jar",
+        "https://maven.terraformersmc.com/releases/com/terraformersmc/modmenu/7.2.0/modmenu-7.2.0.jar",
+        "b5f1575aceb36a501df3271bbe989841125a53169ad3d817fd2a430630cf90b0",
+    ),
+    (
+        "cloth-config-fabric-11.1.136.jar",
+        "https://maven.shedaniel.me/me/shedaniel/cloth/cloth-config-fabric/11.1.136/cloth-config-fabric-11.1.136.jar",
+        "844f49c339c8f3144e167ab21b7d0059f0d571054e26285a0749348da25c49fa",
+    ),
+    (
+        "RoughlyEnoughItems-fabric-12.1.740.jar",
+        "https://maven.shedaniel.me/me/shedaniel/RoughlyEnoughItems-fabric/12.1.740/RoughlyEnoughItems-fabric-12.1.740.jar",
+        "4b3243272036450fdbfa228e421aada94f2e97a48c90c44c399516ab4c2d9401",
+    ),
+    (
+        "architectury-fabric-9.2.14.jar",
+        "https://maven.architectury.dev/dev/architectury/architectury-fabric/9.2.14/architectury-fabric-9.2.14.jar",
+        "51df74fd4c4f8dbd8742fc76139d30c2b96e0c4181521d5d8e3b33a30ac93581",
+    ),
+    (
+        "fabric-permissions-api-0.3.1.jar",
+        "https://repo1.maven.org/maven2/me/lucko/fabric-permissions-api/0.3.1/fabric-permissions-api-0.3.1.jar",
+        "1894f9db7ea6d70f95f6b088b92a8037e87df376e8774ee2b048ddcc0f967226",
+    ),
+]
+
 PINNED_MOJANG_CLIENTS: list[tuple[str, str, str, str]] = [
     ("source", "1.19.2", "mojang-client-1.19.2.jar", "e1ac65de9b471b6916cc457fdcff00c1bafac17027aa79100c4df893b3d956db"),
     ("target", "1.20.1", "mojang-client-1.20.1.jar", "56b71336d2b4fdffd197f56595b0da93e32a946f78f382a299b8f4b92758bb0f"),
@@ -289,6 +318,7 @@ def prepare_sdks(
     repo_root: Path,
     jdk17_home: Path,
     gradle_home: Path,
+    include_compat: bool = False,
 ) -> dict:
     sdk_root = sdk_root.resolve()
     jars_dir = sdk_root / "jars"
@@ -362,7 +392,8 @@ def prepare_sdks(
     }
     lock_path = sdk_root / "sdk-lock.json"
     lock_path.write_text(json.dumps(lock_body, indent=2) + "\n", encoding="utf-8", newline="\n")
-    return {
+
+    result = {
         "sdkLock": str(lock_path),
         "sourceSha256": src_sha,
         "targetSha256": dst_sha,
@@ -370,15 +401,31 @@ def prepare_sdks(
         "targetClasspathCount": len(target_cp),
     }
 
+    if include_compat:
+        compat_dir = sdk_root / "jars-compat"
+        compat_cp = list(target_cp)
+        for fname, url, sha in PINNED_COMPAT_TARGET:
+            dest = _download_verified(url, compat_dir / fname, sha)
+            compat_cp.append({"path": dest.relative_to(sdk_root).as_posix(), "sha256": sha})
+        compat_lock_body = dict(lock_body)
+        compat_lock_body["targetClasspath"] = compat_cp
+        compat_lock_path = sdk_root / "sdk-lock-compat.json"
+        compat_lock_path.write_text(json.dumps(compat_lock_body, indent=2) + "\n", encoding="utf-8", newline="\n")
+        result["sdkLockCompat"] = str(compat_lock_path)
+        result["compatTargetClasspathCount"] = len(compat_cp)
+
+    return result
+
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sdk-root", type=Path, required=True)
     parser.add_argument("--jdk-17", type=Path, required=True)
     parser.add_argument("--gradle-home", type=Path, required=True)
+    parser.add_argument("--include-compat", action="store_true", help="Also download pinned optional 1.20.1 compat JARs and write sdk-lock-compat.json")
     args = parser.parse_args(argv)
     repo_root = Path(__file__).resolve().parents[3]
-    summary = prepare_sdks(args.sdk_root, repo_root, args.jdk_17, args.gradle_home)
+    summary = prepare_sdks(args.sdk_root, repo_root, args.jdk_17, args.gradle_home, include_compat=args.include_compat)
     print(json.dumps(summary, indent=2))
     return 0
 

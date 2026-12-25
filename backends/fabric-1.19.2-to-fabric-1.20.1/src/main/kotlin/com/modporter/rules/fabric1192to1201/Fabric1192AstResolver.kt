@@ -11,12 +11,17 @@ import com.github.javaparser.ast.body.RecordDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.ArrayInitializerExpr
+import com.github.javaparser.ast.expr.BinaryExpr
+import com.github.javaparser.ast.expr.BooleanLiteralExpr
 import com.github.javaparser.ast.expr.CastExpr
 import com.github.javaparser.ast.expr.ClassExpr
+import com.github.javaparser.ast.expr.DoubleLiteralExpr
 import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.IntegerLiteralExpr
 import com.github.javaparser.ast.expr.LambdaExpr
+import com.github.javaparser.ast.expr.LongLiteralExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.NormalAnnotationExpr
@@ -25,6 +30,7 @@ import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.expr.ThisExpr
+import com.github.javaparser.ast.expr.UnaryExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ForEachStmt
@@ -70,7 +76,7 @@ internal class Fabric1192AstResolver(
         }
     }
 
-    private fun typeDeclFqn(td: TypeDeclaration<*>): String {
+    internal fun typeDeclFqn(td: TypeDeclaration<*>): String {
         val parts = mutableListOf(td.nameAsString)
         var parent = td.parentNode.orElse(null)
         while (parent != null) {
@@ -167,10 +173,7 @@ internal class Fabric1192AstResolver(
         if (!clean.contains('.')) return resolveUnqualifiedType(clean, anchor)
         val head = clean.substringBefore('.')
         val tail = clean.substringAfter('.')
-        val headLex = findLexicalType(head, anchor)
-            ?: cu.types.firstOrNull { it.nameAsString == head }?.let { typeDeclFqn(it) }
-            ?: explicitImports[head]
-            ?: (if (pkgName.isEmpty()) head else "$pkgName.$head").takeIf { it in allTypes }
+        val headLex = resolveUnqualifiedType(head, anchor)
         if (headLex != null && !headLex.startsWith("<typevar>:")) {
             val cand = "$headLex.$tail"
             if (isKnownType(cand) || cand in allTypes) return cand
@@ -268,9 +271,33 @@ internal class Fabric1192AstResolver(
                 val td = findEnclosingType(expr) as? ClassOrInterfaceDeclaration ?: return null
                 return td.extendedTypes.firstOrNull()?.let { resolveTypeFqn(it) }
             }
+            is DoubleLiteralExpr -> {
+                val raw = expr.value
+                return if (raw.endsWith("f", ignoreCase = true)) "float" else "double"
+            }
+            is IntegerLiteralExpr -> return "int"
+            is LongLiteralExpr -> return "long"
+            is BooleanLiteralExpr -> return "boolean"
+            is StringLiteralExpr -> return "java.lang.String"
+            is UnaryExpr -> return resolveExprType(expr.expression)
+            is BinaryExpr -> {
+                val op = expr.operator
+                if (op == BinaryExpr.Operator.PLUS || op == BinaryExpr.Operator.MINUS ||
+                    op == BinaryExpr.Operator.MULTIPLY || op == BinaryExpr.Operator.DIVIDE ||
+                    op == BinaryExpr.Operator.REMAINDER
+                ) {
+                    val lt = resolveExprType(expr.left)
+                    val rt = resolveExprType(expr.right)
+                    if (lt == "java.lang.String" || rt == "java.lang.String") return "java.lang.String"
+                    if (lt == "double" || rt == "double" || lt == "java.lang.Double" || rt == "java.lang.Double") return "double"
+                    if (lt == "float" || rt == "float" || lt == "java.lang.Float" || rt == "java.lang.Float") return "float"
+                    if (lt == "long" || rt == "long" || lt == "java.lang.Long" || rt == "java.lang.Long") return "long"
+                    if (lt == "int" && rt == "int") return "int"
+                }
+            }
             is NameExpr -> {
                 findDeclaredVariableType(expr, expr.nameAsString)?.let { return it }
-                return resolveUnqualifiedType(expr.nameAsString, expr)
+                resolveUnqualifiedType(expr.nameAsString, expr)?.let { return it }
             }
             is FieldAccessExpr -> {
                 resolveStaticTypeExpr(expr)?.let { return it }
@@ -376,14 +403,77 @@ internal class Fabric1192AstResolver(
         return null
     }
 
-    fun isInsideEntityTypeOrMixin(node: Node): Boolean {
+    fun isInsideTypeOrMixin(node: Node, allowedOwners: Set<String>): Boolean {
         val td = findEnclosingType(node) ?: return false
         val mixinTargets = resolveMixinTargets(td)
         if (mixinTargets.isNotEmpty()) {
-            return mixinTargets.any { isSubtypeOrEqual(it, setOf("net.minecraft.entity.Entity")) }
+            return mixinTargets.any { isSubtypeOrEqual(it, allowedOwners) }
         }
         val fqn = typeDeclFqn(td)
-        return isSubtypeOrEqual(fqn, setOf("net.minecraft.entity.Entity"))
+        return isSubtypeOrEqual(fqn, allowedOwners)
+    }
+
+    fun isInsideEntityTypeOrMixin(node: Node): Boolean =
+        isInsideTypeOrMixin(node, setOf("net.minecraft.entity.Entity"))
+
+    fun isSideEffectFreeExpr(expr: Expression): Boolean = when (expr) {
+        is NameExpr, is ThisExpr, is SuperExpr -> true
+        is EnclosedExpr -> isSideEffectFreeExpr(expr.inner)
+        is CastExpr -> isSideEffectFreeExpr(expr.expression)
+        is FieldAccessExpr -> isSideEffectFreeExpr(expr.scope)
+        else -> false
+    }
+
+    fun findNearestVarOfType(anchor: Node, allowedTypes: Set<String>): String? {
+        var cur: Node? = anchor
+        while (cur != null) {
+            when (cur) {
+                is BlockStmt -> {
+                    val anchorPos = findChildContaining(cur, anchor)
+                    for (stmt in cur.statements) {
+                        if (anchorPos != null && stmt === anchorPos) break
+                        if (stmt.isExpressionStmt) {
+                            val expr = stmt.asExpressionStmt().expression
+                            if (expr is VariableDeclarationExpr) {
+                                for (v in expr.variables) {
+                                    val t = resolveVarDeclType(v)?.replace('$', '.') ?: continue
+                                    if (isSubtypeOrEqual(t, allowedTypes)) return v.nameAsString
+                                }
+                            }
+                        }
+                    }
+                }
+                is ForEachStmt -> {
+                    val t = resolveVarDeclType(cur.variableDeclarator)?.replace('$', '.')
+                    if (t != null && isSubtypeOrEqual(t, allowedTypes)) return cur.variableDeclarator.nameAsString
+                }
+                is CallableDeclaration<*> -> {
+                    for (p in cur.parameters) {
+                        val t = resolveTypeFqn(p.type)?.replace('$', '.') ?: continue
+                        if (isSubtypeOrEqual(t, allowedTypes)) return p.nameAsString
+                    }
+                }
+                is LambdaExpr -> {
+                    for (p in cur.parameters) {
+                        val t = if (!p.type.isUnknownType) resolveTypeFqn(p.type)?.replace('$', '.') else null
+                        if (t != null && isSubtypeOrEqual(t, allowedTypes)) return p.nameAsString
+                    }
+                }
+                is TypeDeclaration<*> -> {
+                    val enclosingCallable = anchor.findAncestor(CallableDeclaration::class.java).orElse(null)
+                    val isStaticContext = enclosingCallable?.isStatic == true
+                    for (fd in cur.members.filterIsInstance<FieldDeclaration>()) {
+                        if (isStaticContext && !fd.isStatic) continue
+                        for (v in fd.variables) {
+                            val t = resolveVarDeclType(v)?.replace('$', '.') ?: continue
+                            if (isSubtypeOrEqual(t, allowedTypes)) return v.nameAsString
+                        }
+                    }
+                }
+            }
+            cur = cur.parentNode.orElse(null)
+        }
+        return null
     }
 
     fun hasLocalOrParamNamed(anchor: Node, varName: String): Boolean {
@@ -502,8 +592,12 @@ internal class Fabric1192AstResolver(
                         ?.let { return resolveTypeFqn(it.type) }
                 }
                 is LambdaExpr -> {
-                    cur.parameters.firstOrNull { it.nameAsString == varName }?.let { p ->
-                        return if (!p.type.isUnknownType) resolveTypeFqn(p.type) else null
+                    val idx = cur.parameters.indexOfFirst { it.nameAsString == varName }
+                    if (idx >= 0) {
+                        val p = cur.parameters[idx]
+                        if (!p.type.isUnknownType) return resolveTypeFqn(p.type)
+                        resolveUntypedLambdaParamType(cur, idx)?.let { return it }
+                        return null
                     }
                 }
                 is TypeDeclaration<*> -> {
@@ -521,6 +615,63 @@ internal class Fabric1192AstResolver(
     private fun resolveVarDeclType(v: VariableDeclarator): String? {
         if (v.type.isVarType) return v.initializer.orElse(null)?.let { resolveExprType(it) }
         return resolveTypeFqn(v.type)
+    }
+
+    private fun resolveUntypedLambdaParamType(lambda: LambdaExpr, paramIdx: Int): String? {
+        val parent = lambda.parentNode.orElse(null) ?: return null
+        val funcIfaceFqn: String? = when (parent) {
+            is com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt -> {
+                val argIdx = parent.arguments.indexOfFirst { it === lambda }
+                if (argIdx < 0) null else {
+                    val enclosing = findEnclosingType(parent) as? ClassOrInterfaceDeclaration
+                    val targetClsFqn = if (parent.isThis) {
+                        enclosing?.let { typeDeclFqn(it) }
+                    } else {
+                        enclosing?.extendedTypes?.firstOrNull()?.let { resolveTypeFqn(it)?.replace('$', '.') }
+                    }
+                    val targetTd = targetClsFqn?.let { allTypes[it] } as? ClassOrInterfaceDeclaration
+                    val targetCu = targetTd?.findCompilationUnit()?.orElse(null)
+                    val ctor = targetTd?.constructors?.firstOrNull { it.parameters.size == parent.arguments.size }
+                    if (ctor != null && targetCu != null) {
+                        val targetResolver = Fabric1192AstResolver(targetCu, allTypes, knownTypeFqns, typeSolver, hierarchyParents, symbolSolverActive)
+                        targetResolver.resolveTypeFqn(ctor.parameters[argIdx].type)?.replace('$', '.')
+                    } else null
+                }
+            }
+            is ObjectCreationExpr -> {
+                val argIdx = parent.arguments.indexOfFirst { it === lambda }
+                if (argIdx < 0) null else {
+                    val targetClsFqn = resolveTypeFqn(parent.type)?.replace('$', '.')
+                    val targetTd = targetClsFqn?.let { allTypes[it] } as? ClassOrInterfaceDeclaration
+                    val targetCu = targetTd?.findCompilationUnit()?.orElse(null)
+                    val ctor = targetTd?.constructors?.firstOrNull { it.parameters.size == parent.arguments.size }
+                    if (ctor != null && targetCu != null) {
+                        val targetResolver = Fabric1192AstResolver(targetCu, allTypes, knownTypeFqns, typeSolver, hierarchyParents, symbolSolverActive)
+                        targetResolver.resolveTypeFqn(ctor.parameters[argIdx].type)?.replace('$', '.')
+                    } else null
+                }
+            }
+            is MethodCallExpr -> {
+                val argIdx = parent.arguments.indexOfFirst { it === lambda }
+                if (argIdx < 0) null else {
+                    val ownerFqn = parent.scope.orElse(null)?.let { resolveStaticTypeExpr(it) ?: resolveExprType(it) }
+                        ?: findEnclosingType(parent)?.let { typeDeclFqn(it) }
+                    val targetTd = ownerFqn?.replace('$', '.')?.let { allTypes[it] } as? ClassOrInterfaceDeclaration
+                    val targetCu = targetTd?.findCompilationUnit()?.orElse(null)
+                    val md = targetTd?.methods?.firstOrNull { it.nameAsString == parent.nameAsString && it.parameters.size == parent.arguments.size }
+                    if (md != null && targetCu != null) {
+                        val targetResolver = Fabric1192AstResolver(targetCu, allTypes, knownTypeFqns, typeSolver, hierarchyParents, symbolSolverActive)
+                        targetResolver.resolveTypeFqn(md.parameters[argIdx].type)?.replace('$', '.')
+                    } else null
+                }
+            }
+            else -> null
+        }
+        val ifaceTd = funcIfaceFqn?.let { allTypes[it] } as? ClassOrInterfaceDeclaration ?: return null
+        val ifaceCu = ifaceTd.findCompilationUnit().orElse(null) ?: return null
+        val sam = ifaceTd.methods.firstOrNull { !it.isDefault && !it.isStatic && it.parameters.size == lambda.parameters.size } ?: return null
+        val ifaceResolver = Fabric1192AstResolver(ifaceCu, allTypes, knownTypeFqns, typeSolver, hierarchyParents, symbolSolverActive)
+        return ifaceResolver.resolveTypeFqn(sam.parameters[paramIdx].type)?.replace('$', '.')
     }
 
     private fun findChildContaining(parent: Node, descendant: Node): Node? {
@@ -639,13 +790,67 @@ internal class Fabric1192AstResolver(
             "net.minecraft.world.tick.TickPriority",
             "net.minecraft.client.gui.DrawableHelper",
             "net.minecraft.client.gui.DrawContext",
+            "net.minecraft.client.gui.Drawable",
+            "net.minecraft.client.gui.screen.Screen",
+            "net.minecraft.client.gui.screen.ingame.HandledScreen",
+            "net.minecraft.client.gui.widget.ClickableWidget",
+            "net.minecraft.client.gui.widget.ButtonWidget",
+            "net.minecraft.client.gui.widget.EntryListWidget",
+            "net.minecraft.client.gui.widget.EntryListWidget.Entry",
+            "net.minecraft.client.gui.widget.AlwaysSelectedEntryListWidget",
+            "net.minecraft.client.gui.widget.AlwaysSelectedEntryListWidget.Entry",
+            "net.minecraft.client.gui.widget.ElementListWidget",
+            "net.minecraft.client.gui.widget.ElementListWidget.Entry",
+            "net.minecraft.client.util.math.MatrixStack",
+            "net.minecraft.client.font.TextRenderer",
             "net.minecraft.client.font.TextVisitFactory",
             "net.minecraft.text.TextVisitFactory",
+            "net.minecraft.entity.damage.DamageSource",
+            "net.minecraft.entity.damage.DamageSources",
+            "net.minecraft.entity.damage.DamageType",
+            "net.minecraft.entity.damage.EntityDamageSource",
+            "net.minecraft.entity.damage.ProjectileDamageSource",
+            "net.minecraft.predicate.entity.EntityPredicate",
+            "net.minecraft.predicate.entity.EntityPredicate.Extended",
+            "net.minecraft.predicate.entity.LootContextPredicate",
+            "net.minecraft.sound.SoundEvent",
+            "net.minecraft.util.math.BlockPos",
+            "net.minecraft.util.math.Vec3d",
+            "net.minecraft.util.math.Vec3i",
+            "net.minecraft.util.math.Position",
+            "net.minecraft.util.math.MathHelper",
+            "net.minecraft.world.World",
+            "net.minecraft.server.world.ServerWorld",
+            "net.minecraft.client.world.ClientWorld",
+            "net.minecraft.client.render.model.json.ModelTransformation",
+            "net.minecraft.client.render.model.json.ModelTransformation.Mode",
+            "net.minecraft.client.render.model.json.ModelTransformationMode",
+            "net.minecraft.network.packet.s2c.play.PlayerPositionLookS2CPacket",
+            "net.minecraft.network.packet.s2c.play.PlayerPositionLookS2CPacket.Flag",
+            "net.minecraft.network.packet.s2c.play.PositionFlag",
+            "net.minecraft.network.packet.s2c.play.EntitySpawnS2CPacket",
+            "net.minecraft.network.packet.s2c.play.EntityTrackerUpdateS2CPacket",
+            "net.minecraft.network.packet.s2c.play.PlayerListS2CPacket",
+            "net.minecraft.network.packet.s2c.play.PlayerListS2CPacket.Action",
+            "net.minecraft.network.packet.s2c.play.PlayerRemoveS2CPacket",
+            "net.minecraft.network.listener.ClientPlayPacketListener",
+            "net.minecraft.entity.data.DataTracker",
+            "net.minecraft.server.command.ServerCommandSource",
+            "net.minecraft.server.network.ServerPlayNetworkHandler",
+            "net.minecraft.server.network.ServerLoginNetworkHandler",
+            "net.minecraft.client.Keyboard",
+            "com.mojang.blaze3d.systems.RenderSystem",
+            "net.minecraft.client.gui.widget.TextFieldWidget",
+            "net.minecraft.client.gui.widget.PressableWidget",
             "net.minecraft.entity.Entity",
             "net.minecraft.entity.LivingEntity",
             "net.minecraft.entity.player.PlayerEntity",
             "net.minecraft.server.network.ServerPlayerEntity",
             "net.minecraft.client.network.ClientPlayerEntity",
+            "net.minecraft.entity.projectile.ProjectileEntity",
+            "net.minecraft.entity.projectile.PersistentProjectileEntity",
+            "net.minecraft.entity.projectile.thrown.ThrownEntity",
+            "net.minecraft.entity.projectile.thrown.ThrownItemEntity",
             "net.fabricmc.fabric.api.object.builder.v1.block.FabricBlockSettings",
         )
 
@@ -658,7 +863,14 @@ internal class Fabric1192AstResolver(
             "net.minecraft.entity.ExperienceOrbEntity" to setOf("net.minecraft.entity.Entity"),
             "net.minecraft.entity.ItemEntity" to setOf("net.minecraft.entity.Entity"),
             "net.minecraft.entity.projectile.ProjectileEntity" to setOf("net.minecraft.entity.Entity"),
+            "net.minecraft.entity.projectile.PersistentProjectileEntity" to setOf("net.minecraft.entity.projectile.ProjectileEntity"),
+            "net.minecraft.entity.projectile.thrown.ThrownEntity" to setOf("net.minecraft.entity.projectile.ProjectileEntity"),
+            "net.minecraft.entity.projectile.thrown.ThrownItemEntity" to setOf("net.minecraft.entity.projectile.thrown.ThrownEntity"),
             "net.minecraft.entity.passive.AnimalEntity" to setOf("net.minecraft.entity.mob.MobEntity"),
+            "net.minecraft.server.world.ServerWorld" to setOf("net.minecraft.world.World"),
+            "net.minecraft.client.world.ClientWorld" to setOf("net.minecraft.world.World"),
+            "net.minecraft.util.math.Vec3d" to setOf("net.minecraft.util.math.Position"),
+            "net.minecraft.util.math.BlockPos" to setOf("net.minecraft.util.math.Vec3i"),
             "net.fabricmc.fabric.api.item.v1.FabricItemSettings" to setOf("net.minecraft.item.Item.Settings"),
             "net.minecraft.item.BlockItem" to setOf("net.minecraft.item.Item"),
             "net.minecraft.item.AliasedBlockItem" to setOf("net.minecraft.item.BlockItem"),
@@ -666,6 +878,22 @@ internal class Fabric1192AstResolver(
             "net.minecraft.item.SwordItem" to setOf("net.minecraft.item.ToolItem"),
             "net.minecraft.item.MiningToolItem" to setOf("net.minecraft.item.ToolItem"),
             "net.minecraft.item.ArmorItem" to setOf("net.minecraft.item.Item"),
+            "net.minecraft.item.RangedWeaponItem" to setOf("net.minecraft.item.Item"),
+            "net.minecraft.item.BowItem" to setOf("net.minecraft.item.RangedWeaponItem"),
+            "net.minecraft.client.gui.screen.Screen" to setOf("net.minecraft.client.gui.Drawable"),
+            "net.minecraft.client.gui.screen.ingame.HandledScreen" to setOf("net.minecraft.client.gui.screen.Screen"),
+            "net.minecraft.client.gui.widget.ClickableWidget" to setOf("net.minecraft.client.gui.Drawable"),
+            "net.minecraft.client.gui.widget.PressableWidget" to setOf("net.minecraft.client.gui.widget.ClickableWidget"),
+            "net.minecraft.client.gui.widget.ButtonWidget" to setOf("net.minecraft.client.gui.widget.PressableWidget"),
+            "net.minecraft.client.gui.widget.TexturedButtonWidget" to setOf("net.minecraft.client.gui.widget.ButtonWidget"),
+            "net.minecraft.client.gui.widget.TextFieldWidget" to setOf("net.minecraft.client.gui.widget.ClickableWidget"),
+            "net.minecraft.client.gui.widget.EntryListWidget" to setOf("net.minecraft.client.gui.Drawable"),
+            "net.minecraft.client.gui.widget.AlwaysSelectedEntryListWidget" to setOf("net.minecraft.client.gui.widget.EntryListWidget"),
+            "net.minecraft.client.gui.widget.ElementListWidget" to setOf("net.minecraft.client.gui.widget.EntryListWidget"),
+            "net.minecraft.client.gui.widget.AlwaysSelectedEntryListWidget.Entry" to setOf("net.minecraft.client.gui.widget.EntryListWidget.Entry"),
+            "net.minecraft.client.gui.widget.ElementListWidget.Entry" to setOf("net.minecraft.client.gui.widget.EntryListWidget.Entry"),
+            "net.minecraft.entity.damage.EntityDamageSource" to setOf("net.minecraft.entity.damage.DamageSource"),
+            "net.minecraft.entity.damage.ProjectileDamageSource" to setOf("net.minecraft.entity.damage.EntityDamageSource"),
         )
 
         fun stripGenerics(raw: String): String {

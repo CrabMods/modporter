@@ -57,6 +57,8 @@ internal class Fabric1192ResourcePass(
         "net.minecraft.block.StoneButtonBlock",
         "net.minecraft.block.WoodenButtonBlock",
         "net.minecraft.client.gui.DrawableHelper",
+        "net.minecraft.entity.damage.EntityDamageSource",
+        "net.minecraft.entity.damage.ProjectileDamageSource",
         "net.minecraft.util.registry.BuiltinRegistries",
         "net.fabricmc.fabric.api.client.itemgroup.FabricItemGroupBuilder",
         "net.fabricmc.fabric.api.event.client.ClientSpriteRegistryCallback",

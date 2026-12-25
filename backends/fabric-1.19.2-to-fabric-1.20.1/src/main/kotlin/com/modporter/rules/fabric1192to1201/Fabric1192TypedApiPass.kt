@@ -3,14 +3,28 @@ package com.modporter.rules.fabric1192to1201
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.NodeList
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.FieldDeclaration
+import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AssignExpr
 import com.github.javaparser.ast.expr.BinaryExpr
+import com.github.javaparser.ast.expr.BooleanLiteralExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.NullLiteralExpr
+import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.SuperExpr
+import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.expr.UnaryExpr
+import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
+import com.github.javaparser.ast.type.WildcardType
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
@@ -37,9 +51,20 @@ internal class Fabric1192TypedApiPass(
         "fabric1192.class-renames",
         "fabric1192.registry-move",
         "fabric1192.joml-math",
+        "fabric1192.math-helper",
         "fabric1192.material-to-mapcolor",
+        "fabric1192.sound-event",
+        "fabric1192.blockpos-floored",
         "fabric1192.entity-world",
+        "fabric1192.living-entity-api",
         "fabric1192.item-group",
+        "fabric1192.damage-source",
+        "fabric1192.advancement-predicate",
+        "fabric1192.draw-context",
+        "fabric1192.entity-packet",
+        "fabric1192.network-handler",
+        "fabric1192.command-feedback",
+        "fabric1192.nullable-import",
     )
 
     companion object {
@@ -92,6 +117,57 @@ internal class Fabric1192TypedApiPass(
 
         private val ROTATION_AXES = setOf(
             "POSITIVE_X", "NEGATIVE_X", "POSITIVE_Y", "NEGATIVE_Y", "POSITIVE_Z", "NEGATIVE_Z"
+        )
+
+        /** 1.19.2 nested classes extracted to 1.20.1 top-level classes. */
+        private val NESTED_TO_TOP_LEVEL_RENAMES = mapOf(
+            "net.minecraft.client.render.model.json.ModelTransformation.Mode" to "net.minecraft.client.render.model.json.ModelTransformationMode",
+            "net.minecraft.network.packet.s2c.play.PlayerPositionLookS2CPacket.Flag" to "net.minecraft.network.packet.s2c.play.PositionFlag",
+        )
+
+        /** 1.19.2 static DamageSource field -> 1.20.1 DamageSources zero-arg method name. */
+        private val DAMAGE_SOURCE_STATIC_FIELDS = mapOf(
+            "IN_FIRE" to "inFire",
+            "LIGHTNING_BOLT" to "lightningBolt",
+            "ON_FIRE" to "onFire",
+            "LAVA" to "lava",
+            "HOT_FLOOR" to "hotFloor",
+            "IN_WALL" to "inWall",
+            "CRAMMING" to "cramming",
+            "DROWN" to "drown",
+            "STARVE" to "starve",
+            "CACTUS" to "cactus",
+            "FALL" to "fall",
+            "FLY_INTO_WALL" to "flyIntoWall",
+            "OUT_OF_WORLD" to "outOfWorld",
+            "GENERIC" to "generic",
+            "MAGIC" to "magic",
+            "WITHER" to "wither",
+            "DRAGON_BREATH" to "dragonBreath",
+            "DRYOUT" to "dryOut",
+            "SWEET_BERRY_BUSH" to "sweetBerryBush",
+            "FREEZE" to "freeze",
+            "STALAGMITE" to "stalagmite",
+        )
+
+        /** 1.19.2 static DamageSource factory -> (1.20.1 DamageSources method name, expected arg count). */
+        private val DAMAGE_SOURCE_STATIC_FACTORIES = mapOf(
+            "player" to ("playerAttack" to 1),
+            "mob" to ("mobAttack" to 1),
+            "mobProjectile" to ("mobProjectile" to 2),
+            "arrow" to ("arrow" to 2),
+            "trident" to ("trident" to 2),
+            "thrownProjectile" to ("thrown" to 2),
+            "magic" to ("indirectMagic" to 2),
+            "thorns" to ("thorns" to 1),
+            "fallingBlock" to ("fallingBlock" to 1),
+            "anvil" to ("fallingAnvil" to 1),
+            "sting" to ("sting" to 1),
+            "sonicBoom" to ("sonicBoom" to 1),
+            "witherSkull" to ("witherSkull" to 2),
+            "firework" to ("fireworks" to 2),
+            "fireball" to ("fireball" to 2),
+            "explosion" to ("explosion" to 1),
         )
 
         private val MATERIAL_STATE_PREDICATES = setOf(
@@ -206,7 +282,7 @@ internal class Fabric1192TypedApiPass(
             parsed[file] = res.result.get()
         }
         val allTypes = Fabric1192AstResolver.collectProjectTypes(parsed)
-        val itemGroupModifiedFiles = linkedSetOf<Path>()
+        val projectModifiedFiles = linkedSetOf<Path>()
 
         // Project-wide FabricItemGroupBuilder + Item.Settings.group(...) migration
         Fabric1192ItemGroupRewriter.rewriteProject(
@@ -220,11 +296,26 @@ internal class Fabric1192TypedApiPass(
             changes = changes,
             refusals = refusals,
             accepted = accepted,
-            modifiedFiles = itemGroupModifiedFiles,
+            modifiedFiles = projectModifiedFiles,
+        )
+
+        // Project-wide DrawableHelper/DrawContext, ButtonWidget, ClickableWidget.x/y, EntryListWidget.Entry migration
+        Fabric1192DrawContextRewriter.rewriteProject(
+            root = root,
+            parsed = parsed,
+            allTypes = allTypes,
+            sourceSolver = sourceSolver,
+            hasSolver = hasSolver,
+            sdk = sdk,
+            parser = parser,
+            changes = changes,
+            refusals = refusals,
+            accepted = accepted,
+            modifiedFiles = projectModifiedFiles,
         )
 
         for ((file, cu) in parsed) {
-            var modified = file in itemGroupModifiedFiles
+            var modified = file in projectModifiedFiles
             val resolver = Fabric1192AstResolver(
                 cu = cu,
                 allTypes = allTypes,
@@ -555,8 +646,564 @@ internal class Fabric1192TypedApiPass(
                 mark("fabric1192.entity-world", line, "Migrate inherited Entity.world identifier to this.getWorld()", before, "this.getWorld()")
             }
 
-            // 5. Rule: fabric1192.class-renames (table-driven 1-to-1 class renames from class-renames.tsv)
             val targetIndex = sdk.targetIndex
+
+            // 4a. Rule: fabric1192.living-entity-api
+            //     - ServerPlayerEntity.getWorld() -> getServerWorld() (covariant ServerWorld return moved in 1.20)
+            //     - LivingEntity/PlayerEntity.getArrowType(stack) -> getProjectileType(stack)
+            val hasGetServerWorld = targetIndex == null || targetIndex.hasMethod("net.minecraft.server.network.ServerPlayerEntity", "getServerWorld")
+            val hasGetProjectileType = targetIndex == null ||
+                targetIndex.hasMethod("net.minecraft.entity.LivingEntity", "getProjectileType") ||
+                targetIndex.hasMethod("net.minecraft.entity.player.PlayerEntity", "getProjectileType")
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                val line = mc.begin.map { it.line }.orElse(1)
+                if (hasGetServerWorld && mc.nameAsString == "getWorld" && mc.arguments.isEmpty()) {
+                    val enclosingMethod = mc.findAncestor(MethodDeclaration::class.java).orElse(null)
+                    if (enclosingMethod?.nameAsString == "getWorld" || enclosingMethod?.nameAsString == "getServerWorld") continue
+                    val scope = mc.scope.orElse(null)
+                    if (scope is SuperExpr) continue
+                    val isServerPlayer = if (scope != null) {
+                        val t = resolver.resolveExprType(scope)?.replace('$', '.')
+                        t != null && resolver.isSubtypeOrEqual(t, setOf("net.minecraft.server.network.ServerPlayerEntity"))
+                    } else {
+                        resolver.isInsideTypeOrMixin(mc, setOf("net.minecraft.server.network.ServerPlayerEntity"))
+                    }
+                    if (isServerPlayer) {
+                        val before = mc.toString()
+                        mc.setName("getServerWorld")
+                        mark("fabric1192.living-entity-api", line, "Migrate ServerPlayerEntity.getWorld() -> getServerWorld()", before, mc.toString())
+                        continue
+                    }
+                }
+                if (hasGetProjectileType && mc.nameAsString == "getArrowType" && mc.arguments.size == 1) {
+                    val scope = mc.scope.orElse(null)
+                    val isLiving = if (scope != null) {
+                        val t = resolver.resolveExprType(scope)?.replace('$', '.')
+                        t != null && resolver.isSubtypeOrEqual(t, setOf("net.minecraft.entity.LivingEntity"))
+                    } else {
+                        resolver.isInsideTypeOrMixin(mc, setOf("net.minecraft.entity.LivingEntity"))
+                    }
+                    if (isLiving) {
+                        val before = mc.toString()
+                        mc.setName("getProjectileType")
+                        mark("fabric1192.living-entity-api", line, "Migrate LivingEntity.getArrowType(...) -> getProjectileType(...)", before, mc.toString())
+                    }
+                }
+            }
+
+            // 4a2. Rule: fabric1192.sound-event (new SoundEvent(id) -> SoundEvent.of(id))
+            val hasSoundEventOf = targetIndex == null || targetIndex.hasMethodWithArity("net.minecraft.sound.SoundEvent", "of", 1)
+            if (hasSoundEventOf) {
+                for (oce in cu.findAll(ObjectCreationExpr::class.java).toList()) {
+                    if (oce.anonymousClassBody.isPresent || oce.arguments.size != 1) continue
+                    val tFqn = resolver.resolveTypeFqn(oce.type)?.replace('$', '.') ?: continue
+                    if (tFqn != "net.minecraft.sound.SoundEvent") continue
+                    val line = oce.begin.map { it.line }.orElse(1)
+                    val before = oce.toString()
+                    val seRef = if (oce.type.scope.isEmpty && resolver.isSimpleNameSafeAt(oce, "SoundEvent", "net.minecraft.sound.SoundEvent", willImportTarget = true)) {
+                        "SoundEvent"
+                    } else "net.minecraft.sound.SoundEvent"
+                    val replSrc = "$seRef.of(${oce.arguments[0]})"
+                    oce.replace(parseExpr(replSrc))
+                    mark("fabric1192.sound-event", line, "Migrate removed SoundEvent(Identifier) constructor to SoundEvent.of(...)", before, replSrc)
+                }
+            }
+
+            // 4a3. Rule: fabric1192.blockpos-floored (new BlockPos(Vec3d) / new BlockPos(double, double, double) -> BlockPos.ofFloored(...))
+            val hasBlockPosFloored = targetIndex == null || targetIndex.hasMethod("net.minecraft.util.math.BlockPos", "ofFloored")
+            if (hasBlockPosFloored) {
+                for (oce in cu.findAll(ObjectCreationExpr::class.java).toList()) {
+                    if (oce.anonymousClassBody.isPresent) continue
+                    val tFqn = resolver.resolveTypeFqn(oce.type)?.replace('$', '.') ?: continue
+                    if (tFqn != "net.minecraft.util.math.BlockPos") continue
+                    val needsFloored = when (oce.arguments.size) {
+                        1 -> {
+                            val a0t = resolver.resolveExprType(oce.arguments[0])?.replace('$', '.')
+                            a0t != null && resolver.isSubtypeOrEqual(a0t, setOf("net.minecraft.util.math.Position", "net.minecraft.util.math.Vec3d")) &&
+                                !resolver.isSubtypeOrEqual(a0t, setOf("net.minecraft.util.math.Vec3i"))
+                        }
+                        3 -> oce.arguments.any { arg ->
+                            val t = resolver.resolveExprType(arg)
+                            t == "double" || t == "float" || t == "java.lang.Double" || t == "java.lang.Float"
+                        }
+                        else -> false
+                    }
+                    if (!needsFloored) continue
+                    val line = oce.begin.map { it.line }.orElse(1)
+                    val before = oce.toString()
+                    val bpRef = if (oce.type.scope.isEmpty && resolver.isSimpleNameSafeAt(oce, "BlockPos", "net.minecraft.util.math.BlockPos", willImportTarget = true)) {
+                        "BlockPos"
+                    } else "net.minecraft.util.math.BlockPos"
+                    val argsStr = oce.arguments.joinToString(", ") { it.toString() }
+                    val replSrc = "$bpRef.ofFloored($argsStr)"
+                    oce.replace(parseExpr(replSrc))
+                    mark("fabric1192.blockpos-floored", line, "Migrate removed floating/Position BlockPos constructor to BlockPos.ofFloored(...)", before, replSrc)
+                }
+            }
+
+            // 4a4. Rule: fabric1192.math-helper (MathHelper.fastInverseSqrt(float) -> MathHelper.inverseSqrt(float))
+            val hasFloatInverseSqrt = targetIndex == null ||
+                (targetIndex.hasMethod("net.minecraft.util.math.MathHelper", "inverseSqrt", "(F)F") &&
+                    !targetIndex.hasMethod("net.minecraft.util.math.MathHelper", "fastInverseSqrt", "(F)F"))
+            if (hasFloatInverseSqrt) {
+                for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    if (mc.nameAsString != "fastInverseSqrt" || mc.arguments.size != 1) continue
+                    val scope = mc.scope.orElse(null) ?: continue
+                    if (resolver.resolveStaticTypeExpr(scope)?.replace('$', '.') != "net.minecraft.util.math.MathHelper") continue
+                    val argType = resolver.resolveExprType(mc.arguments[0])
+                    if (argType != "float" && argType != "java.lang.Float") continue
+                    val line = mc.begin.map { it.line }.orElse(1)
+                    val before = mc.toString()
+                    mc.setName("inverseSqrt")
+                    mark("fabric1192.math-helper", line, "Migrate MathHelper.fastInverseSqrt(float) -> MathHelper.inverseSqrt(float)", before, mc.toString())
+                }
+            }
+
+            // 4b. Rule: fabric1192.damage-source
+            //     4b1. EntityDamageSource & ProjectileDamageSource -> DamageSource + RegistryEntry.of(new DamageType(...))
+            //     4b2. Static DamageSource.<FIELD> & DamageSource.<factory>(...) -> <entityOrWorld>.getDamageSources().<method>(...)
+            val hasDamageTypeApi = targetIndex == null ||
+                (targetIndex.hasClass("net.minecraft.entity.damage.DamageType") &&
+                    targetIndex.hasClass("net.minecraft.entity.damage.DamageSource"))
+            if (hasDamageTypeApi) {
+                val damageSourceFqns = setOf(
+                    "net.minecraft.entity.damage.EntityDamageSource",
+                    "net.minecraft.entity.damage.ProjectileDamageSource",
+                )
+                for (oce in cu.findAll(ObjectCreationExpr::class.java).toList()) {
+                    if (oce.anonymousClassBody.isPresent) continue
+                    val tFqn = resolver.resolveTypeFqn(oce.type)?.replace('$', '.') ?: continue
+                    if (tFqn !in damageSourceFqns) continue
+                    val isEntity = tFqn == "net.minecraft.entity.damage.EntityDamageSource" && oce.arguments.size == 2
+                    val isProj = tFqn == "net.minecraft.entity.damage.ProjectileDamageSource" && oce.arguments.size == 3
+                    if (!isEntity && !isProj) continue
+                    val line = oce.begin.map { it.line }.orElse(1)
+                    val before = oce.toString()
+                    val dsRef = if (resolver.isSimpleNameSafeAt(oce, "DamageSource", "net.minecraft.entity.damage.DamageSource", willImportTarget = true)) {
+                        importsToAdd.add("net.minecraft.entity.damage.DamageSource")
+                        "DamageSource"
+                    } else "net.minecraft.entity.damage.DamageSource"
+                    val dtRef = if (resolver.isSimpleNameSafeAt(oce, "DamageType", "net.minecraft.entity.damage.DamageType", willImportTarget = true)) {
+                        importsToAdd.add("net.minecraft.entity.damage.DamageType")
+                        "DamageType"
+                    } else "net.minecraft.entity.damage.DamageType"
+                    val reRef = if (resolver.isSimpleNameSafeAt(oce, "RegistryEntry", "net.minecraft.registry.entry.RegistryEntry", willImportTarget = true)) {
+                        importsToAdd.add("net.minecraft.registry.entry.RegistryEntry")
+                        "RegistryEntry"
+                    } else "net.minecraft.registry.entry.RegistryEntry"
+                    val nameArg = oce.arguments[0]
+                    val restArgs = oce.arguments.drop(1).joinToString(", ") { it.toString() }
+                    val replSrc = "new $dsRef($reRef.of(new $dtRef($nameArg, 0.1f)), $restArgs)"
+                    oce.replace(parseExpr(replSrc))
+                    mark("fabric1192.damage-source", line, "Migrate $tFqn constructor to 1.20.1 DamageSource + DamageType", before, replSrc)
+                }
+                for (t in cu.findAll(ClassOrInterfaceType::class.java).toList()) {
+                    val fqn = resolver.resolveTypeFqn(t)?.replace('$', '.') ?: continue
+                    if (fqn !in damageSourceFqns) continue
+                    val line = t.begin.map { it.line }.orElse(1)
+                    val before = t.toString()
+                    if (t.scope.isEmpty && resolver.isSimpleNameSafeAt(t, "DamageSource", "net.minecraft.entity.damage.DamageSource", willImportTarget = true)) {
+                        importsToAdd.add("net.minecraft.entity.damage.DamageSource")
+                        t.setName("DamageSource")
+                        mark("fabric1192.damage-source", line, "Migrate $fqn type to DamageSource", before, "DamageSource")
+                    } else {
+                        t.replace(resolver.buildQualifiedType("net.minecraft.entity.damage.DamageSource", t))
+                        mark("fabric1192.damage-source", line, "Migrate qualified $fqn type to DamageSource", before, "net.minecraft.entity.damage.DamageSource")
+                    }
+                }
+                for (imp in cu.imports.toList()) {
+                    if (!imp.isStatic && !imp.isAsterisk && imp.nameAsString in damageSourceFqns && !stillReferencesFqn(cu, resolver, imp.nameAsString)) {
+                        importsToRemove.add(imp.nameAsString)
+                        mark("fabric1192.damage-source", imp.begin.map { it.line }.orElse(1), "Remove deleted ${imp.nameAsString} import", imp.nameAsString, "(removed)")
+                    }
+                }
+
+                // 4b2. Static DamageSource.<FIELD> -> <receiver>.getDamageSources().<method>()
+                for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+                    val owner = resolver.resolveStaticTypeExpr(fa.scope)?.replace('$', '.') ?: continue
+                    if (owner != "net.minecraft.entity.damage.DamageSource") continue
+                    val targetMethod = DAMAGE_SOURCE_STATIC_FIELDS[fa.nameAsString] ?: continue
+                    val line = fa.begin.map { it.line }.orElse(1)
+                    if (targetIndex != null && !targetIndex.hasMethodWithArity("net.minecraft.entity.damage.DamageSources", targetMethod, 0)) {
+                        refusals.add(RuleRefusal("fabric1192.damage-source", file, line, "[MISSING_TARGET_SDK] Target DamageSources missing method '$targetMethod()' for DamageSource.${fa.nameAsString}"))
+                        continue
+                    }
+                    val receiver = findDamageSourcesReceiver(fa, emptyList(), resolver)
+                    if (receiver == null) {
+                        refusals.add(RuleRefusal("fabric1192.damage-source", file, line, "[NON_LOSSLESS_FEATURE] Cannot migrate static DamageSource.${fa.nameAsString} without a provable Entity or World in scope for getDamageSources()."))
+                        continue
+                    }
+                    val before = fa.toString()
+                    val replSrc = "$receiver.getDamageSources().$targetMethod()"
+                    fa.replace(parseExpr(replSrc))
+                    mark("fabric1192.damage-source", line, "Migrate static DamageSource.${fa.nameAsString} -> $replSrc", before, replSrc)
+                }
+
+                // 4b3. Static DamageSource.<factory>(...) -> <receiver>.getDamageSources().<targetMethod>(...)
+                for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    val scope = mc.scope.orElse(null) ?: continue
+                    val owner = resolver.resolveStaticTypeExpr(scope)?.replace('$', '.') ?: continue
+                    if (owner != "net.minecraft.entity.damage.DamageSource") continue
+                    val mapping = DAMAGE_SOURCE_STATIC_FACTORIES[mc.nameAsString] ?: continue
+                    val (targetMethod, expectedArity) = mapping
+                    if (mc.arguments.size != expectedArity) continue
+                    val line = mc.begin.map { it.line }.orElse(1)
+                    if (targetIndex != null && !targetIndex.hasMethodWithArity("net.minecraft.entity.damage.DamageSources", targetMethod, expectedArity)) {
+                        refusals.add(RuleRefusal("fabric1192.damage-source", file, line, "[MISSING_TARGET_SDK] Target DamageSources missing method '$targetMethod'/$expectedArity for DamageSource.${mc.nameAsString}"))
+                        continue
+                    }
+                    val receiver = findDamageSourcesReceiver(mc, mc.arguments.toList(), resolver)
+                    if (receiver == null) {
+                        refusals.add(RuleRefusal("fabric1192.damage-source", file, line, "[NON_LOSSLESS_FEATURE] Cannot migrate static DamageSource.${mc.nameAsString}(...) without a provable Entity or World in scope for getDamageSources()."))
+                        continue
+                    }
+                    val before = mc.toString()
+                    val argsStr = mc.arguments.joinToString(", ") { it.toString() }
+                    val replSrc = "$receiver.getDamageSources().$targetMethod($argsStr)"
+                    mc.replace(parseExpr(replSrc))
+                    mark("fabric1192.damage-source", line, "Migrate static DamageSource.${mc.nameAsString}(...) -> $receiver.getDamageSources().$targetMethod(...)", before, replSrc)
+                }
+            }
+
+            // 4c. Rule: fabric1192.advancement-predicate (EntityPredicate.Extended -> LootContextPredicate)
+            val hasLootPred = targetIndex == null || targetIndex.hasClass("net.minecraft.predicate.entity.LootContextPredicate")
+            if (hasLootPred) {
+                val extFqn = "net.minecraft.predicate.entity.EntityPredicate.Extended"
+                for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    if (mc.nameAsString != "ofLegacy" || mc.arguments.size != 1) continue
+                    val scope = mc.scope.orElse(null) ?: continue
+                    val owner = resolver.resolveStaticTypeExpr(scope)?.replace('$', '.') ?: continue
+                    if (owner != extFqn) continue
+                    val arg = mc.arguments[0]
+                    val line = mc.begin.map { it.line }.orElse(1)
+                    val before = mc.toString()
+                    val isAny = arg is FieldAccessExpr && arg.nameAsString == "ANY" &&
+                        resolver.resolveStaticTypeExpr(arg.scope)?.replace('$', '.') == "net.minecraft.predicate.entity.EntityPredicate"
+                    val replSrc = if (isAny) {
+                        val lpRef = if (resolver.isSimpleNameSafeAt(mc, "LootContextPredicate", "net.minecraft.predicate.entity.LootContextPredicate", willImportTarget = true)) {
+                            importsToAdd.add("net.minecraft.predicate.entity.LootContextPredicate")
+                            "LootContextPredicate"
+                        } else "net.minecraft.predicate.entity.LootContextPredicate"
+                        "$lpRef.EMPTY"
+                    } else {
+                        val epRef = if (resolver.isSimpleNameSafeAt(mc, "EntityPredicate", "net.minecraft.predicate.entity.EntityPredicate", willImportTarget = true)) {
+                            importsToAdd.add("net.minecraft.predicate.entity.EntityPredicate")
+                            "EntityPredicate"
+                        } else "net.minecraft.predicate.entity.EntityPredicate"
+                        "$epRef.asLootContextPredicate($arg)"
+                    }
+                    mc.replace(parseExpr(replSrc))
+                    mark("fabric1192.advancement-predicate", line, "Migrate EntityPredicate.Extended.ofLegacy(...) to 1.20.1 LootContextPredicate", before, replSrc)
+                }
+                for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+                    if (fa.nameAsString != "EMPTY") continue
+                    val owner = resolver.resolveStaticTypeExpr(fa.scope)?.replace('$', '.') ?: continue
+                    if (owner != extFqn) continue
+                    val line = fa.begin.map { it.line }.orElse(1)
+                    val before = fa.toString()
+                    val lpRef = if (resolver.isSimpleNameSafeAt(fa, "LootContextPredicate", "net.minecraft.predicate.entity.LootContextPredicate", willImportTarget = true)) {
+                        importsToAdd.add("net.minecraft.predicate.entity.LootContextPredicate")
+                        "LootContextPredicate"
+                    } else "net.minecraft.predicate.entity.LootContextPredicate"
+                    val replSrc = "$lpRef.EMPTY"
+                    fa.replace(parseExpr(replSrc))
+                    mark("fabric1192.advancement-predicate", line, "Migrate EntityPredicate.Extended.EMPTY -> LootContextPredicate.EMPTY", before, replSrc)
+                }
+                for (t in cu.findAll(ClassOrInterfaceType::class.java).toList()) {
+                    val fqn = resolver.resolveTypeFqn(t)?.replace('$', '.') ?: continue
+                    if (fqn != extFqn) continue
+                    val line = t.begin.map { it.line }.orElse(1)
+                    val before = t.toString()
+                    if (resolver.isSimpleNameSafeAt(t, "LootContextPredicate", "net.minecraft.predicate.entity.LootContextPredicate", willImportTarget = true)) {
+                        importsToAdd.add("net.minecraft.predicate.entity.LootContextPredicate")
+                        t.replace(ClassOrInterfaceType(null, "LootContextPredicate"))
+                        mark("fabric1192.advancement-predicate", line, "Migrate EntityPredicate.Extended -> LootContextPredicate", before, "LootContextPredicate")
+                    } else {
+                        t.replace(resolver.buildQualifiedType("net.minecraft.predicate.entity.LootContextPredicate", t))
+                        mark("fabric1192.advancement-predicate", line, "Migrate qualified EntityPredicate.Extended -> LootContextPredicate", before, "net.minecraft.predicate.entity.LootContextPredicate")
+                    }
+                }
+            }
+
+            // 4d. Rule: fabric1192.entity-packet
+            //     - Entity.createSpawnPacket(): Packet<?> -> Packet<ClientPlayPacketListener>
+            //     - EntitySpawnS2CPacket.getEntityTypeId() -> getEntityType()
+            //     - new EntityTrackerUpdateS2CPacket(id, tracker, force) -> 1.20.1 List<SerializedEntry<?>>
+            //     - ServerPlayerEntity 4-arg ctor / super(..., null) -> 3-arg
+            //     - new PlayerListS2CPacket(Action.REMOVE_PLAYER, entity) -> new PlayerRemoveS2CPacket(List.of(entity.getUuid()))
+            val hasClientPlayListener = targetIndex == null || targetIndex.hasClass("net.minecraft.network.listener.ClientPlayPacketListener")
+            if (hasClientPlayListener) {
+                for (md in cu.findAll(MethodDeclaration::class.java)) {
+                    if (md.nameAsString != "createSpawnPacket" || md.parameters.isNotEmpty()) continue
+                    if (!resolver.isInsideEntityTypeOrMixin(md)) continue
+                    val retType = md.type as? ClassOrInterfaceType ?: continue
+                    val retFqn = resolver.resolveTypeFqn(retType)?.replace('$', '.') ?: continue
+                    if (retFqn != "net.minecraft.network.Packet" && retFqn != "net.minecraft.network.packet.Packet") continue
+                    val typeArgs = retType.typeArguments.orElse(null) ?: continue
+                    if (typeArgs.size != 1 || typeArgs[0] !is WildcardType) continue
+                    val line = md.begin.map { it.line }.orElse(1)
+                    val before = retType.toString()
+                    val listenerType = if (resolver.isSimpleNameSafeAt(retType, "ClientPlayPacketListener", "net.minecraft.network.listener.ClientPlayPacketListener", willImportTarget = true)) {
+                        importsToAdd.add("net.minecraft.network.listener.ClientPlayPacketListener")
+                        ClassOrInterfaceType(null, "ClientPlayPacketListener")
+                    } else {
+                        resolver.buildQualifiedType("net.minecraft.network.listener.ClientPlayPacketListener")
+                    }
+                    retType.setTypeArguments(NodeList(listenerType))
+                    mark("fabric1192.entity-packet", line, "Migrate Entity.createSpawnPacket() return type Packet<?> -> Packet<ClientPlayPacketListener>", before, retType.toString())
+                }
+            }
+
+            if (targetIndex == null || targetIndex.hasMethod("net.minecraft.network.packet.s2c.play.EntitySpawnS2CPacket", "getEntityType")) {
+                for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    if (mc.nameAsString != "getEntityTypeId" || mc.arguments.isNotEmpty()) continue
+                    val scope = mc.scope.orElse(null) ?: continue
+                    val recvType = resolver.resolveExprType(scope)?.replace('$', '.') ?: continue
+                    if (recvType != "net.minecraft.network.packet.s2c.play.EntitySpawnS2CPacket") continue
+                    val line = mc.begin.map { it.line }.orElse(1)
+                    val before = mc.toString()
+                    mc.setName("getEntityType")
+                    mark("fabric1192.entity-packet", line, "Migrate EntitySpawnS2CPacket.getEntityTypeId() -> getEntityType()", before, mc.toString())
+                }
+            }
+
+            if (targetIndex == null || targetIndex.hasConstructorWithArity("net.minecraft.network.packet.s2c.play.EntityTrackerUpdateS2CPacket", 2)) {
+                for (oce in cu.findAll(ObjectCreationExpr::class.java).toList()) {
+                    if (oce.anonymousClassBody.isPresent || oce.arguments.size != 3) continue
+                    val tFqn = resolver.resolveTypeFqn(oce.type)?.replace('$', '.') ?: continue
+                    if (tFqn != "net.minecraft.network.packet.s2c.play.EntityTrackerUpdateS2CPacket") continue
+                    val idArg = oce.arguments[0]
+                    val trackerArg = oce.arguments[1]
+                    val forceArg = oce.arguments[2]
+                    val entriesExpr = when {
+                        forceArg is BooleanLiteralExpr && forceArg.value -> "$trackerArg.getChangedEntries()"
+                        forceArg is BooleanLiteralExpr && !forceArg.value -> "$trackerArg.getDirtyEntries()"
+                        else -> "(($forceArg) ? $trackerArg.getChangedEntries() : $trackerArg.getDirtyEntries())"
+                    }
+                    val line = oce.begin.map { it.line }.orElse(1)
+                    val before = oce.toString()
+                    val replSrc = "new ${oce.type}($idArg, java.util.Objects.requireNonNullElse($entriesExpr, java.util.List.of()))"
+                    oce.replace(parseExpr(replSrc))
+                    mark("fabric1192.entity-packet", line, "Migrate 3-arg EntityTrackerUpdateS2CPacket constructor to 1.20.1 serialized entries list", before, replSrc)
+                }
+            }
+
+            if (targetIndex == null || targetIndex.hasConstructorWithArity("net.minecraft.server.network.ServerPlayerEntity", 3)) {
+                for (oce in cu.findAll(ObjectCreationExpr::class.java).toList()) {
+                    if (oce.anonymousClassBody.isPresent || oce.arguments.size != 4) continue
+                    val tFqn = resolver.resolveTypeFqn(oce.type)?.replace('$', '.') ?: continue
+                    if (tFqn != "net.minecraft.server.network.ServerPlayerEntity") continue
+                    val arg3 = oce.arguments[3]
+                    val arg3Type = resolver.resolveExprType(arg3)?.replace('$', '.')
+                    if (arg3 is NullLiteralExpr || arg3Type == "net.minecraft.network.encryption.PlayerPublicKey") {
+                        val line = oce.begin.map { it.line }.orElse(1)
+                        val before = oce.toString()
+                        oce.arguments.removeAt(3)
+                        mark("fabric1192.entity-packet", line, "Drop removed 4th PlayerPublicKey argument from ServerPlayerEntity constructor", before, oce.toString())
+                    }
+                }
+                for (cd in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                    val directSuper = cd.extendedTypes.firstOrNull()?.let { resolver.resolveTypeFqn(it)?.replace('$', '.') }
+                    if (directSuper != "net.minecraft.server.network.ServerPlayerEntity") continue
+                    for (ctor in cd.constructors) {
+                        for (superCall in ctor.body.findAll(ExplicitConstructorInvocationStmt::class.java).toList()) {
+                            if (superCall.isThis || superCall.arguments.size != 4) continue
+                            val arg3 = superCall.arguments[3]
+                            val arg3Type = resolver.resolveExprType(arg3)?.replace('$', '.')
+                            if (arg3 is NullLiteralExpr || arg3Type == "net.minecraft.network.encryption.PlayerPublicKey") {
+                                val line = superCall.begin.map { it.line }.orElse(1)
+                                val before = superCall.toString()
+                                superCall.arguments.removeAt(3)
+                                mark("fabric1192.entity-packet", line, "Drop removed 4th PlayerPublicKey argument from ServerPlayerEntity super(...)", before, superCall.toString())
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (targetIndex == null || targetIndex.hasClass("net.minecraft.network.packet.s2c.play.PlayerRemoveS2CPacket")) {
+                val hasRemovePlayerStaticImport = cu.imports.any { imp ->
+                    imp.isStatic && (
+                        imp.nameAsString == "net.minecraft.network.packet.s2c.play.PlayerListS2CPacket.Action.REMOVE_PLAYER" ||
+                            (imp.isAsterisk && imp.nameAsString == "net.minecraft.network.packet.s2c.play.PlayerListS2CPacket.Action")
+                        )
+                }
+                var rewroteRemovePlayer = false
+                for (oce in cu.findAll(ObjectCreationExpr::class.java).toList()) {
+                    if (oce.anonymousClassBody.isPresent || oce.arguments.size != 2) continue
+                    val tFqn = resolver.resolveTypeFqn(oce.type)?.replace('$', '.') ?: continue
+                    if (tFqn != "net.minecraft.network.packet.s2c.play.PlayerListS2CPacket") continue
+                    val arg0 = oce.arguments[0]
+                    val isRemoveAction = when (arg0) {
+                        is FieldAccessExpr -> arg0.nameAsString == "REMOVE_PLAYER" &&
+                            resolver.resolveStaticTypeExpr(arg0.scope)?.replace('$', '.') == "net.minecraft.network.packet.s2c.play.PlayerListS2CPacket.Action"
+                        is NameExpr -> arg0.nameAsString == "REMOVE_PLAYER" && hasRemovePlayerStaticImport
+                        else -> false
+                    }
+                    if (!isRemoveAction) continue
+                    val targetArg = oce.arguments[1]
+                    val targetType = resolver.resolveExprType(targetArg)?.replace('$', '.')
+                    val uuidListExpr = if (targetType != null && resolver.isSubtypeOrEqual(targetType, setOf("net.minecraft.entity.Entity"))) {
+                        val base = if (targetArg is ThisExpr || targetArg is NameExpr) targetArg.toString() else "($targetArg)"
+                        "java.util.List.of($base.getUuid())"
+                    } else if (targetType != null && (targetType.startsWith("java.util.Collection") || targetType.startsWith("java.util.List") || targetType.startsWith("java.util.Set"))) {
+                        "($targetArg).stream().map(net.minecraft.entity.Entity::getUuid).toList()"
+                    } else continue
+                    val line = oce.begin.map { it.line }.orElse(1)
+                    val before = oce.toString()
+                    val pktRef = if (resolver.isSimpleNameSafeAt(oce, "PlayerRemoveS2CPacket", "net.minecraft.network.packet.s2c.play.PlayerRemoveS2CPacket", willImportTarget = true)) {
+                        importsToAdd.add("net.minecraft.network.packet.s2c.play.PlayerRemoveS2CPacket")
+                        "PlayerRemoveS2CPacket"
+                    } else "net.minecraft.network.packet.s2c.play.PlayerRemoveS2CPacket"
+
+                    // Widen assigned field / local variable type from PlayerListS2CPacket -> Packet<?> if needed
+                    widenAssignedPlayerListPacketType(oce, resolver, importsToAdd, ::mark)
+
+                    val replSrc = "new $pktRef($uuidListExpr)"
+                    oce.replace(parseExpr(replSrc))
+                    rewroteRemovePlayer = true
+                    mark("fabric1192.entity-packet", line, "Migrate PlayerListS2CPacket(REMOVE_PLAYER, ...) -> PlayerRemoveS2CPacket", before, replSrc)
+                }
+                if (rewroteRemovePlayer) {
+                    val stillUsesRemove = cu.findAll(NameExpr::class.java).any { it.nameAsString == "REMOVE_PLAYER" }
+                    if (!stillUsesRemove) {
+                        for (imp in cu.imports.toList()) {
+                            if (imp.isStatic && !imp.isAsterisk && imp.nameAsString == "net.minecraft.network.packet.s2c.play.PlayerListS2CPacket.Action.REMOVE_PLAYER") {
+                                cu.imports.remove(imp)
+                                mark("fabric1192.entity-packet", imp.begin.map { it.line }.orElse(1), "Remove deleted REMOVE_PLAYER static import", imp.nameAsString, "(removed)")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4e. Rule: fabric1192.network-handler (ServerPlayNetworkHandler.connection.getAddress() -> getConnectionAddress())
+            if (targetIndex == null || targetIndex.hasMethod("net.minecraft.server.network.ServerPlayNetworkHandler", "getConnectionAddress")) {
+                for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    if (mc.nameAsString != "getAddress" || mc.arguments.isNotEmpty()) continue
+                    val connAccess = mc.scope.orElse(null) as? FieldAccessExpr ?: continue
+                    if (connAccess.nameAsString != "connection") continue
+                    val handlerExpr = connAccess.scope
+                    val handlerType = resolver.resolveExprType(handlerExpr)?.replace('$', '.') ?: continue
+                    if (!resolver.isSubtypeOrEqual(handlerType, setOf("net.minecraft.server.network.ServerPlayNetworkHandler"))) continue
+                    val line = mc.begin.map { it.line }.orElse(1)
+                    val before = mc.toString()
+                    val repl = MethodCallExpr(handlerExpr.clone(), "getConnectionAddress")
+                    mc.replace(repl)
+                    mark("fabric1192.network-handler", line, "Migrate private ServerPlayNetworkHandler.connection.getAddress() -> getConnectionAddress()", before, repl.toString())
+                }
+            }
+
+            // 4f. Rule: fabric1192.command-feedback (ServerCommandSource.sendFeedback(text, broadcast) -> sendFeedback(() -> text, broadcast))
+            if (targetIndex == null || targetIndex.hasMethod("net.minecraft.server.command.ServerCommandSource", "sendFeedback", "(Ljava/util/function/Supplier;Z)V")) {
+                for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    if (mc.nameAsString != "sendFeedback" || mc.arguments.size != 2) continue
+                    val scope = mc.scope.orElse(null) ?: continue
+                    val recvType = resolver.resolveExprType(scope)?.replace('$', '.') ?: continue
+                    if (!resolver.isSubtypeOrEqual(recvType, setOf("net.minecraft.server.command.ServerCommandSource"))) continue
+                    val arg0 = mc.arguments[0]
+                    if (arg0 is LambdaExpr || arg0 is MethodReferenceExpr) continue
+                    val arg0Type = resolver.resolveExprType(arg0)?.replace('$', '.')
+                    if (arg0Type == "java.util.function.Supplier") continue
+                    val line = mc.begin.map { it.line }.orElse(1)
+                    val before = mc.toString()
+                    val wrapped = parseExpr("() -> $arg0")
+                    mc.setArgument(0, wrapped)
+                    mark("fabric1192.command-feedback", line, "Wrap ServerCommandSource.sendFeedback(Text, boolean) text argument in Supplier<Text>", before, mc.toString())
+                }
+            }
+
+            // 4g. Rule: fabric1192.nullable-import (javax.annotation.Nullable -> org.jetbrains.annotations.Nullable)
+            for (imp in cu.imports.toList()) {
+                if (imp.isStatic || imp.isAsterisk) continue
+                when (imp.nameAsString) {
+                    "javax.annotation.Nullable" -> {
+                        val line = imp.begin.map { it.line }.orElse(1)
+                        importsToRemove.add("javax.annotation.Nullable")
+                        importsToAdd.add("org.jetbrains.annotations.Nullable")
+                        mark("fabric1192.nullable-import", line, "Migrate removed javax.annotation.Nullable -> org.jetbrains.annotations.Nullable", imp.nameAsString, "org.jetbrains.annotations.Nullable")
+                    }
+                    "javax.annotation.Nonnull" -> {
+                        val line = imp.begin.map { it.line }.orElse(1)
+                        importsToRemove.add("javax.annotation.Nonnull")
+                        importsToAdd.add("org.jetbrains.annotations.NotNull")
+                        for (ann in cu.findAll(com.github.javaparser.ast.expr.AnnotationExpr::class.java)) {
+                            if (ann.nameAsString == "Nonnull") ann.setName("NotNull")
+                        }
+                        mark("fabric1192.nullable-import", line, "Migrate removed javax.annotation.Nonnull -> org.jetbrains.annotations.NotNull", imp.nameAsString, "org.jetbrains.annotations.NotNull")
+                    }
+                }
+            }
+
+            // 4h. Nested-to-top-level class renames (ModelTransformation.Mode -> ModelTransformationMode, PlayerPositionLookS2CPacket.Flag -> PositionFlag)
+            val touchedNestedOuters = linkedSetOf<String>()
+            for ((oldNested, newTop) in NESTED_TO_TOP_LEVEL_RENAMES) {
+                if (!isTargetClassPresent(newTop, targetIndex)) continue
+                val newSimple = newTop.substringAfterLast('.')
+                val oldOuter = oldNested.substringBeforeLast('.')
+                for (t in cu.findAll(ClassOrInterfaceType::class.java).toList()) {
+                    val fqn = resolver.resolveTypeFqn(t)?.replace('$', '.') ?: continue
+                    if (fqn != oldNested) continue
+                    val line = t.begin.map { it.line }.orElse(1)
+                    val before = t.toString()
+                    if (resolver.isSimpleNameSafeAt(t, newSimple, newTop, willImportTarget = true)) {
+                        importsToAdd.add(newTop)
+                        t.replace(ClassOrInterfaceType(null, newSimple))
+                        mark("fabric1192.class-renames", line, "Migrate nested type $oldNested -> $newTop", before, newSimple)
+                    } else {
+                        t.replace(resolver.buildQualifiedType(newTop, t))
+                        mark("fabric1192.class-renames", line, "Qualify nested type $oldNested -> $newTop", before, newTop)
+                    }
+                    touchedNestedOuters.add(oldOuter)
+                }
+                for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+                    val fqn = resolver.resolveStaticTypeExpr(fa)?.replace('$', '.') ?: continue
+                    if (fqn != oldNested) continue
+                    val line = fa.begin.map { it.line }.orElse(1)
+                    val before = fa.toString()
+                    if (resolver.isSimpleNameSafeAt(fa, newSimple, newTop, willImportTarget = true, allowVarCollision = false)) {
+                        importsToAdd.add(newTop)
+                        fa.replace(NameExpr(newSimple))
+                        mark("fabric1192.class-renames", line, "Migrate nested static type $oldNested -> $newTop", before, newSimple)
+                    } else {
+                        fa.replace(resolver.buildQualifiedExpr(newTop))
+                        mark("fabric1192.class-renames", line, "Qualify nested static type $oldNested -> $newTop", before, newTop)
+                    }
+                    touchedNestedOuters.add(oldOuter)
+                }
+                for (ne in cu.findAll(NameExpr::class.java).toList()) {
+                    val fqn = resolver.resolveStaticTypeExpr(ne)?.replace('$', '.') ?: continue
+                    if (fqn != oldNested) continue
+                    val line = ne.begin.map { it.line }.orElse(1)
+                    val before = ne.toString()
+                    if (resolver.isSimpleNameSafeAt(ne, newSimple, newTop, willImportTarget = true, allowVarCollision = false)) {
+                        importsToAdd.add(newTop)
+                        ne.setName(newSimple)
+                        mark("fabric1192.class-renames", line, "Migrate imported nested type $oldNested -> $newTop", before, newSimple)
+                    } else {
+                        ne.replace(resolver.buildQualifiedExpr(newTop))
+                        mark("fabric1192.class-renames", line, "Qualify imported nested type $oldNested -> $newTop", before, newTop)
+                    }
+                    touchedNestedOuters.add(oldOuter)
+                }
+                for (imp in cu.imports.toList()) {
+                    if (!imp.isStatic && !imp.isAsterisk && imp.nameAsString == oldNested) {
+                        importsToRemove.add(oldNested)
+                        importsToAdd.add(newTop)
+                        mark("fabric1192.class-renames", imp.begin.map { it.line }.orElse(1), "Migrate nested import $oldNested -> $newTop", oldNested, newTop)
+                    }
+                }
+            }
+            for (outerFqn in touchedNestedOuters) {
+                for (imp in cu.imports.toList()) {
+                    if (!imp.isStatic && !imp.isAsterisk && imp.nameAsString == outerFqn && !stillReferencesFqn(cu, resolver, outerFqn)) {
+                        importsToRemove.add(outerFqn)
+                        mark("fabric1192.class-renames", imp.begin.map { it.line }.orElse(1), "Remove unused outer import $outerFqn after nested class migration", outerFqn, "(removed)")
+                    }
+                }
+            }
+
+            // 5. Rule: fabric1192.class-renames (table-driven 1-to-1 class renames from class-renames.tsv)
             for (imp in cu.imports.toList()) {
                 if (imp.isAsterisk) continue
                 val fqn = imp.nameAsString
@@ -622,6 +1269,54 @@ internal class Fabric1192TypedApiPass(
                 }
             }
 
+            // Rewrite unqualified type/static refs resolved via wildcard imports (e.g. `import net.minecraft.util.math.*;` -> `Matrix4f`)
+            val hasWildcards = cu.imports.any { !it.isStatic && it.isAsterisk }
+            if (hasWildcards) {
+                for (t in cu.findAll(ClassOrInterfaceType::class.java).toList()) {
+                    if (t.scope.isPresent) continue
+                    val resolved = resolver.resolveTypeFqn(t)?.replace('$', '.') ?: continue
+                    val target = classRenames[resolved] ?: continue
+                    if (!isTargetClassPresent(target, targetIndex)) continue
+                    val ruleId = ruleIdForRename(resolved)
+                    val targetSimple = target.substringAfterLast('.')
+                    val line = t.begin.map { it.line }.orElse(1)
+                    val before = t.toString()
+                    if (t.nameAsString == targetSimple) {
+                        if (importsToAdd.add(target)) {
+                            mark(ruleId, line, "Add explicit import $target for wildcard-imported deleted type $resolved", before, target)
+                        }
+                    } else if (resolver.isSimpleNameSafeAt(t, targetSimple, target, willImportTarget = true)) {
+                        importsToAdd.add(target)
+                        t.setName(targetSimple)
+                        mark(ruleId, line, "Migrate wildcard-imported type $resolved -> $target", before, targetSimple)
+                    } else {
+                        t.replace(resolver.buildQualifiedType(target, t))
+                        mark(ruleId, line, "Qualify wildcard-imported type $resolved -> $target", before, target)
+                    }
+                }
+                for (ne in cu.findAll(NameExpr::class.java).toList()) {
+                    val resolved = resolver.resolveStaticTypeExpr(ne)?.replace('$', '.') ?: continue
+                    val target = classRenames[resolved] ?: continue
+                    if (!isTargetClassPresent(target, targetIndex)) continue
+                    val ruleId = ruleIdForRename(resolved)
+                    val targetSimple = target.substringAfterLast('.')
+                    val line = ne.begin.map { it.line }.orElse(1)
+                    val before = ne.toString()
+                    if (ne.nameAsString == targetSimple) {
+                        if (importsToAdd.add(target)) {
+                            mark(ruleId, line, "Add explicit import $target for wildcard-imported static type $resolved", before, target)
+                        }
+                    } else if (resolver.isSimpleNameSafeAt(ne, targetSimple, target, willImportTarget = true, allowVarCollision = false)) {
+                        importsToAdd.add(target)
+                        ne.setName(targetSimple)
+                        mark(ruleId, line, "Migrate wildcard-imported static type $resolved -> $target", before, targetSimple)
+                    } else {
+                        ne.replace(resolver.buildQualifiedExpr(target))
+                        mark(ruleId, line, "Qualify wildcard-imported static type $resolved -> $target", before, target)
+                    }
+                }
+            }
+
             // Rewrite fully-qualified type refs for classRenames
             for (t in cu.findAll(ClassOrInterfaceType::class.java).toList()) {
                 if (t.scope.isEmpty) continue
@@ -671,6 +1366,90 @@ internal class Fabric1192TypedApiPass(
             acceptedMatches = accepted,
             registeredRuleIds = registeredRuleIds,
         )
+    }
+
+    private fun findDamageSourcesReceiver(
+        node: com.github.javaparser.ast.Node,
+        factoryArgs: List<Expression>,
+        resolver: Fabric1192AstResolver,
+    ): String? {
+        // 1. Direct target of `<entity>.damage(DamageSource.*, ...)`
+        val parent = node.parentNode.orElse(null)
+        if (parent is MethodCallExpr && parent.nameAsString == "damage" &&
+            parent.arguments.isNotEmpty() && parent.arguments[0] === node
+        ) {
+            val targetScope = parent.scope.orElse(null)
+            if (targetScope != null && resolver.isSideEffectFreeExpr(targetScope)) {
+                val tType = resolver.resolveExprType(targetScope)?.replace('$', '.')
+                if (tType != null && resolver.isSubtypeOrEqual(tType, setOf("net.minecraft.entity.Entity"))) {
+                    return targetScope.toString()
+                }
+            } else if (targetScope == null && resolver.isInsideEntityTypeOrMixin(parent)) {
+                return "this"
+            }
+        }
+        // 2. Inside an Entity subclass or Entity mixin (non-static context)
+        val enclosingCallable = node.findAncestor(com.github.javaparser.ast.body.CallableDeclaration::class.java).orElse(null)
+        if (enclosingCallable?.isStatic != true && resolver.isInsideEntityTypeOrMixin(node)) {
+            return "this"
+        }
+        // 3. A side-effect-free Entity argument to the DamageSource factory (e.g. DamageSource.player(player))
+        for (arg in factoryArgs) {
+            if (!resolver.isSideEffectFreeExpr(arg)) continue
+            val t = resolver.resolveExprType(arg)?.replace('$', '.') ?: continue
+            if (resolver.isSubtypeOrEqual(t, setOf("net.minecraft.entity.Entity"))) {
+                return if (arg is NameExpr || arg is ThisExpr) arg.toString() else "($arg)"
+            }
+        }
+        // 4. Nearest in-scope World or Entity variable/parameter/field
+        return resolver.findNearestVarOfType(node, setOf("net.minecraft.world.World", "net.minecraft.entity.Entity"))
+    }
+
+    private fun widenAssignedPlayerListPacketType(
+        oce: ObjectCreationExpr,
+        resolver: Fabric1192AstResolver,
+        importsToAdd: MutableSet<String>,
+        mark: (String, Int, String, String, String) -> Unit,
+    ) {
+        val parent = oce.parentNode.orElse(null)
+        val existingPacket = resolver.resolveUnqualifiedType("Packet", oce)?.replace('$', '.')
+        val canUseSimplePacket = existingPacket == null ||
+            existingPacket == "net.minecraft.network.Packet" ||
+            existingPacket == "net.minecraft.network.packet.Packet"
+        val packetType = if (canUseSimplePacket) {
+            if (existingPacket == null) importsToAdd.add("net.minecraft.network.packet.Packet")
+            ClassOrInterfaceType(null, "Packet").setTypeArguments(NodeList(WildcardType()))
+        } else {
+            resolver.buildQualifiedType("net.minecraft.network.packet.Packet").setTypeArguments(NodeList(WildcardType()))
+        }
+        if (parent is VariableDeclarator && parent.initializer.orElse(null) === oce) {
+            val tFqn = resolver.resolveTypeFqn(parent.type)?.replace('$', '.')
+            if (tFqn == "net.minecraft.network.packet.s2c.play.PlayerListS2CPacket") {
+                val before = parent.type.toString()
+                parent.setType(packetType)
+                mark("fabric1192.entity-packet", parent.begin.map { it.line }.orElse(1), "Widen local variable type PlayerListS2CPacket -> Packet<?> for PlayerRemoveS2CPacket", before, packetType.toString())
+            }
+            return
+        }
+        if (parent is AssignExpr && parent.value === oce) {
+            val fieldName = when (val lhs = parent.target) {
+                is NameExpr -> lhs.nameAsString
+                is FieldAccessExpr -> if (lhs.scope is ThisExpr) lhs.nameAsString else null
+                else -> null
+            } ?: return
+            val td = resolver.findEnclosingType(oce) ?: return
+            for (fd in td.members.filterIsInstance<FieldDeclaration>()) {
+                if (fd.variables.size != 1) continue
+                val v = fd.variables[0]
+                if (v.nameAsString != fieldName) continue
+                val tFqn = resolver.resolveTypeFqn(v.type)?.replace('$', '.')
+                if (tFqn == "net.minecraft.network.packet.s2c.play.PlayerListS2CPacket") {
+                    val before = v.type.toString()
+                    v.setType(packetType)
+                    mark("fabric1192.entity-packet", fd.begin.map { it.line }.orElse(1), "Widen field '$fieldName' type PlayerListS2CPacket -> Packet<?> for PlayerRemoveS2CPacket", before, packetType.toString())
+                }
+            }
+        }
     }
 
     private fun isTargetClassPresent(targetFqn: String, targetIndex: Fabric1192SdkContext.BytecodeIndex?): Boolean {

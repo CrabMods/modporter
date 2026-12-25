@@ -9,6 +9,7 @@ import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
@@ -67,16 +68,18 @@ internal object Fabric1192ItemGroupRewriter {
         fun parseExpr(src: String): Expression = parser.parseExpression<Expression>(src).result
             .orElseThrow { IllegalStateException("Failed to parse expression: $src") }
 
-        // Pre-scan Item.Settings subclasses that set a default group inside their constructor
+        // Pre-scan Item.Settings subclasses, Item subclasses calling super(...group(G)...),
         // and helper methods returning Item.Settings with `.group(G)`
         val settingsSubclassGroup = linkedMapOf<String, String>()
         val settingsMethodGroup = linkedMapOf<Pair<String, String>, String>()
+        val itemSubclassGroup = linkedMapOf<String, String>()
+        val itemSubclassOrigin = linkedMapOf<String, Pair<Path, Int>>()
+        val trackedItemSubclasses = linkedSetOf<String>()
 
         for ((file, cu) in parsed) {
             val resolver = Fabric1192AstResolver(cu, allTypes, typeSolver = sourceSolver, symbolSolverActive = hasSolver)
-            val pkg = cu.packageDeclaration.map { it.nameAsString }.orElse("")
             for (cd in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
-                val clsFqn = if (pkg.isEmpty()) cd.nameAsString else "$pkg.${cd.nameAsString}"
+                val clsFqn = resolver.typeDeclFqn(cd)
                 val isSettingsSub = resolver.isSubtypeOrEqual(clsFqn, SETTINGS_TYPES)
                 if (isSettingsSub) {
                     for (ctor in cd.constructors) {
@@ -93,6 +96,27 @@ internal object Fabric1192ItemGroupRewriter {
                                 modifiedFiles.add(file)
                                 accepted.add(RULE_ID)
                                 changes.add(Change(file, line, "Remove deleted Item.Settings.group(...) from $clsFqn constructor (tracked on item registration)", before, "(removed; tracked via $BRIDGE_SIMPLE)", Confidence.HIGH, RULE_ID))
+                            }
+                        }
+                    }
+                }
+                if (resolver.isSubtypeOrEqual(clsFqn, setOf("net.minecraft.item.Item"))) {
+                    for (ctor in cd.constructors) {
+                        for (superCall in ctor.body.findAll(ExplicitConstructorInvocationStmt::class.java).toList()) {
+                            if (superCall.isThis) continue
+                            for (arg in superCall.arguments.toList()) {
+                                val inlineGroup = findInlineSettingsGroupCall(arg, resolver) ?: continue
+                                val strippedScope = inlineGroup.scope.orElse(null) ?: continue
+                                val argExpr = qualifyGroupExpr(inlineGroup.arguments[0], resolver)
+                                val line = inlineGroup.begin.map { it.line }.orElse(1)
+                                val before = inlineGroup.toString()
+                                inlineGroup.replace(strippedScope.clone())
+                                itemSubclassGroup[clsFqn] = argExpr
+                                itemSubclassOrigin[clsFqn] = file to line
+                                modifiedFiles.add(file)
+                                accepted.add(RULE_ID)
+                                changes.add(Change(file, line, "Strip removed Item.Settings.group(...) from $clsFqn super(...) constructor (tracked on item instantiation)", before, strippedScope.toString(), Confidence.HIGH, RULE_ID))
+                                break
                             }
                         }
                     }
@@ -216,15 +240,22 @@ internal object Fabric1192ItemGroupRewriter {
                     // Case 3c: helper method returning Item.Settings with `.group(G)`
                     if (arg is MethodCallExpr) {
                         val ownerFqn = arg.scope.orElse(null)?.let { resolver.resolveStaticTypeExpr(it) ?: resolver.resolveExprType(it) }
-                            ?: resolver.findEnclosingType(arg)?.let { td ->
-                                val pkg = cu.packageDeclaration.map { it.nameAsString }.orElse("")
-                                if (pkg.isEmpty()) td.nameAsString else "$pkg.${td.nameAsString}"
-                            }
+                            ?: resolver.findEnclosingType(arg)?.let { resolver.typeDeclFqn(it) }
                         val methGroup = ownerFqn?.let { settingsMethodGroup[it.replace('$', '.') to arg.nameAsString] }
                         if (methGroup != null) {
                             foundGroupExpr = methGroup
                             break
                         }
+                    }
+                }
+                // Case 3d: Item subclass whose own constructor called super(new Settings().group(G))
+                if (foundGroupExpr == null) {
+                    val matchedOwner = itemSubclassGroup.keys.firstOrNull { ownerCls ->
+                        createdType == ownerCls || resolver.isSubtypeOrEqual(createdType, setOf(ownerCls))
+                    }
+                    if (matchedOwner != null) {
+                        foundGroupExpr = itemSubclassGroup[matchedOwner]
+                        trackedItemSubclasses.add(matchedOwner)
                     }
                 }
                 if (foundGroupExpr != null) {
@@ -246,8 +277,7 @@ internal object Fabric1192ItemGroupRewriter {
                 // Check if inside a known settings helper method
                 val enclosingMethod = call.findAncestor(MethodDeclaration::class.java).orElse(null)
                 val enclosingClass = call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
-                val pkg = cu.packageDeclaration.map { it.nameAsString }.orElse("")
-                val clsFqn = enclosingClass?.let { if (pkg.isEmpty()) it.nameAsString else "$pkg.${it.nameAsString}" }
+                val clsFqn = enclosingClass?.let { resolver.typeDeclFqn(it) }
                 if (clsFqn != null && enclosingMethod != null && (clsFqn to enclosingMethod.nameAsString) in settingsMethodGroup) {
                     val line = call.begin.map { it.line }.orElse(1)
                     val before = call.toString()
@@ -306,7 +336,7 @@ internal object Fabric1192ItemGroupRewriter {
                 }
             }
 
-            // 5. Remove unused FabricItemGroupBuilder import
+            // 5. Remove unused FabricItemGroupBuilder / ItemGroup imports
             for (imp in cu.imports.toList()) {
                 if (!imp.isStatic && !imp.isAsterisk && imp.nameAsString == ITEM_GROUP_BUILDER_FQN) {
                     val stillUsed = cu.findAll(com.github.javaparser.ast.expr.NameExpr::class.java)
@@ -314,6 +344,16 @@ internal object Fabric1192ItemGroupRewriter {
                     if (!stillUsed) {
                         importsToRemove.add(ITEM_GROUP_BUILDER_FQN)
                         mark(imp.begin.map { it.line }.orElse(1), "Remove unused FabricItemGroupBuilder import", ITEM_GROUP_BUILDER_FQN, "(removed)")
+                    }
+                }
+                if (!imp.isStatic && !imp.isAsterisk && imp.nameAsString == "net.minecraft.item.ItemGroup") {
+                    val stillUsed = cu.findAll(com.github.javaparser.ast.type.ClassOrInterfaceType::class.java)
+                        .any { it.nameAsString == "ItemGroup" } ||
+                        cu.findAll(com.github.javaparser.ast.expr.NameExpr::class.java)
+                            .any { it.nameAsString == "ItemGroup" }
+                    if (!stillUsed) {
+                        importsToRemove.add("net.minecraft.item.ItemGroup")
+                        mark(imp.begin.map { it.line }.orElse(1), "Remove unused ItemGroup import after ItemGroups migration", "net.minecraft.item.ItemGroup", "(removed)")
                     }
                 }
             }
@@ -327,6 +367,20 @@ internal object Fabric1192ItemGroupRewriter {
                         cu.addImport(add)
                     }
                 }
+            }
+        }
+
+        // Refuse if an Item subclass stripped super(...group(G)...) but had zero tracked instantiations
+        for ((clsFqn, origin) in itemSubclassOrigin) {
+            if (clsFqn !in trackedItemSubclasses) {
+                refusals.add(
+                    RuleRefusal(
+                        RULE_ID,
+                        origin.first,
+                        origin.second,
+                        "[NON_LOSSLESS_FEATURE] Item subclass '$clsFqn' declared Item.Settings.group(...) in super(...) but no instantiation was found to track."
+                    )
+                )
             }
         }
 
@@ -350,7 +404,6 @@ internal object Fabric1192ItemGroupRewriter {
         var cur: Expression? = buildCall.scope.orElse(null)
         var iconExpr: String? = null
         var appendItemsExpr: String? = null
-        var idExpr: String? = null
         while (cur is MethodCallExpr) {
             when (cur.nameAsString) {
                 "icon" -> if (cur.arguments.size == 1) iconExpr = cur.arguments[0].toString() else return null
@@ -358,8 +411,7 @@ internal object Fabric1192ItemGroupRewriter {
                 "create" -> {
                     val scope = cur.scope.orElse(null) ?: return null
                     if (resolver.resolveStaticTypeExpr(scope)?.replace('$', '.') == ITEM_GROUP_BUILDER_FQN && cur.arguments.size == 1) {
-                        idExpr = cur.arguments[0].toString()
-                        return BuilderChain(idExpr, iconExpr, appendItemsExpr)
+                        return BuilderChain(cur.arguments[0].toString(), iconExpr, appendItemsExpr)
                     }
                     return null
                 }
